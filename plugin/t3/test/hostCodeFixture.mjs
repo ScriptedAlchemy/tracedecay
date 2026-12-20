@@ -13,19 +13,19 @@ const reaching = 'import { caller } from "./use";\nexport function reaches() { c
 export const symbol = { name: 'greet', filePath: 'src/defs.ts' };
 const gitEnv = { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
 
-export async function installedHostCode(t) {
+export async function installedHostCode(t, restart) {
   const store = process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE;
   const { environment } = JSON.parse(await readFile(join(store, 'selection.json'), 'utf8'));
   const { release } = JSON.parse(environment.T3CODE_FEATURE_PLUGINS).plugins.find(row => row.release.pluginId === identity.pluginId);
   assert.equal(release.releaseId, identity.releaseId);
-  return hostCode(t, undefined, false, release);
+  return hostCode(t, undefined, false, release, restart);
 }
 
-export async function hostCode(t, existingRoot, alias = false, packaged) {
+export async function hostCode(t, existingRoot, alias = false, packaged, restart) {
   const projectId = 'host-code';
-  const host = await fixtureHost(t, projectId, packaged);
-  const scratch = await realpath(await mkdtemp(join(tmpdir(), 'tracedecay-host-code-')));
-  t.after(() => rm(scratch, { recursive: true, force: true }));
+  const host = await fixtureHost(t, projectId, packaged, restart?.root);
+  const scratch = await realpath(restart?.root ?? await mkdtemp(join(tmpdir(), 'tracedecay-host-code-')));
+  if (!restart) t.after(() => rm(scratch, { recursive: true, force: true }));
   const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', env: gitEnv }).trim();
   // An existing checkout is only ever read. Disposable fixtures are written for every other test.
   const workspaceRoot = existingRoot ?? join(scratch, alias ? 'alias' : 'repo');
@@ -36,7 +36,9 @@ export async function hostCode(t, existingRoot, alias = false, packaged) {
   }
   let head;
   let edit;
-  if (existingRoot === undefined) {
+  if (restart?.phase) {
+    head = git(workspaceRoot, 'rev-parse', 'HEAD');
+  } else if (existingRoot === undefined) {
     await mkdir(join(workspaceRoot, 'src'), { recursive: true });
     edit = version => writeFile(join(workspaceRoot, symbol.filePath),
       definition.replace('"hello"', JSON.stringify(version)));
@@ -53,7 +55,7 @@ export async function hostCode(t, existingRoot, alias = false, packaged) {
   const createThread = (threadScope, metadata) => Effect.gen(function* () {
     yield* (yield* host.Sink.EventSinkV2).write({ events: [host.threadCreated(threadScope, metadata)] });
   });
-  await host.run(Effect.gen(function* () {
+  if (!restart?.phase) await host.run(Effect.gen(function* () {
     yield* host.createProjectAt(projectId, workspaceRoot);
     yield* createThread(scope);
   }), host.infrastructure);

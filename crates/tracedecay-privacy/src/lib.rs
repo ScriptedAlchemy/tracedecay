@@ -15,7 +15,6 @@ mod assessment;
 mod detect;
 pub mod detector_kernel;
 mod parse;
-mod privacy_remediation;
 mod rules;
 mod sanitize;
 mod structural_id;
@@ -38,12 +37,6 @@ pub use parse::{
     ParsedObservationRecordV1, PreparedObservationRecordV1,
     normalize_prepared_observation_record_v1, parse_normalized_observation_record_v1,
     parse_observation_record_v1, prepare_observation_record_v1,
-};
-pub use privacy_remediation::{
-    AdmittedPrivacyProjectV1, PrivacyLcmRemediationOutcomeV1, PrivacyMemoryRemediationOutcomeV1,
-    PrivacyRemediationDeniedV1, PrivacyRemediationGrantV1, granted_remediation_read_control,
-    granted_remediation_write_control, remediation_read_control, remediation_write_control,
-    run_at_rest_privacy_remediation, spawn_at_rest_privacy_remediation,
 };
 pub use rules::CredentialScanBatchV1;
 pub use sanitize::{

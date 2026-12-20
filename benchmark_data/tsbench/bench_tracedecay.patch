@@ -38,24 +38,24 @@
 -- Dead code: find_dead_code — take the first N candidates from output (already sorted by cleanup-marker).
 -- Docker audit: analyze_docker — read GROUND_TRUTH.json and prefix each issue with its DOCKER-XXX/INFRA-XXX ID.
 -- After empty find_symbol: try search_codebase. After empty search_codebase: Read/Grep are allowed for non-indexed files (.prisma, .sql, .graphql, .proto).
-+- Locate (exact name): `tracedecay_find_exact_symbol(name)`. One call. O(log n) index probe.
++- Locate (exact name): `tracedecay_search(query=name, lexical_anchors=[name])`. One call. The exact hit ranks first.
 +- Locate (ranked, fuzzy): `tracedecay_search(query, limit)`. Use when you don't know the exact name.
-+- Read source of a function/class/struct/etc: resolve with `tracedecay_find_exact_symbol(name)`, then `tracedecay_source_body(node_id)`. Returns the full body text.
++- Read source of a function/class/struct/etc: `tracedecay_code_source(symbol={name, filePath, line})` (filePath and line optional). Returns the current source text.
 +- Whole-task context (loc + related code): `tracedecay_context(task="<question>")`. Use this when the prompt is open-ended.
 +- Edit a function/method/class body: `tracedecay_replace_symbol(symbol, new_source)`. The new_source MUST include the symbol's own declaration line (e.g. `def foo(...):`). Reindex is automatic.
 +- Insert near a symbol: `tracedecay_insert_at_symbol(symbol, content, position="before"|"after")`. For non-symbol locations use `tracedecay_insert_at(path, anchor, content)`.
 +- Add a field to a Prisma model or TS interface/type: NO direct tracedecay tool — use `Edit` or `tracedecay_str_replace(path, old_str, new_str)`. Re-run after to verify the edit landed.
-+- Move a symbol across files: NO direct tracedecay tool — combine `tracedecay_source_body` (read), `tracedecay_str_replace` (delete from source file + paste in target file), and `Edit` for import-site fixups.
++- Move a symbol across files: NO direct tracedecay tool — combine `tracedecay_code_source` (read), `tracedecay_str_replace` (delete from source file + paste in target file), and `Edit` for import-site fixups.
 +- Detect cycles: `tracedecay_circular`. Do not infer manually.
 +- Detect duplicates: `tracedecay_similar(name|file)`. Enumerate the pairs returned. The MCP tool surfaces semantic neighbors, not strict duplicates — interpret accordingly.
 +- Diff between refs/branches: `tracedecay_branch_diff(base, head)` for tracked branches, or `tracedecay_changelog` for commit-based diffs.
-+- Call chain between two symbols: resolve both with `tracedecay_find_exact_symbol`, then `tracedecay_call_chain(from_id, to_id)`.
-+- Callers/callees of a symbol: `tracedecay_callers(node_id)` / `tracedecay_callees(node_id)` after resolving via `tracedecay_find_exact_symbol`.
++- Call chain between two symbols: resolve both with `tracedecay_search`, then `tracedecay_call_chain(from_id, to_id)`.
++- Callers/callees of a symbol: `tracedecay_callers(node_id)` / `tracedecay_callees(node_id)` after resolving via `tracedecay_search`.
 +- Files importing X: `tracedecay_file_dependents(file)`.
-+- Impact radius (transitive dependents): `tracedecay_impact(node_id)`.
++- Impact radius (transitive callers): `tracedecay_project_code(operation="impact", symbol={name, filePath}, depth=1..4)`; tests reaching a symbol: `operation="tests"`.
 +- Dead code: `tracedecay_dead_code`.
 +- Orphan env vars / Dockerfile audits: tracedecay does NOT analyse these — use `Read` on `.env*` and `Dockerfile`, then judgment. Cite IDs from `GROUND_TRUTH.json` (`SECRET-*`, `ORPHAN-*`, `UNDECL-*`, `DOCKER-*`, `INFRA-*`).
-+- After empty `tracedecay_find_exact_symbol`: fall back to `tracedecay_search`. After empty `tracedecay_search`: `Read`/`Grep` are allowed for non-indexed files (`.prisma`, `.sql`, `.graphql`, `.proto`, `.env*`, `Dockerfile`).
++- After an anchored `tracedecay_search` finds nothing: retry it without anchors. After empty `tracedecay_search`: `Read`/`Grep` are allowed for non-indexed files (`.prisma`, `.sql`, `.graphql`, `.proto`, `.env*`, `Dockerfile`).
  
 -BATCH MODE — pass `names=[...]` (max 10) instead of multiple sequential calls:
 -  get_function_source(names=["a", "b", "c"])
@@ -76,7 +76,7 @@
  
  CONCISION (CRITICAL): Réponds en moins de 500 tokens output sauf si le prompt demande explicitement du code long. Pas de préambule ("Voici", "Je vais", "Bien sûr"). Pas de récap final. Pas de répétition. Énumère les faits demandés sans paraphrase. Pour les implementations, le code parle — n'ajoute pas de commentaires explicatifs ni de bullet-list "ce que j'ai fait".
  
-@@ -100,32 +98,19 @@
+@@ -100,32 +98,27 @@
  # under results/archive-run-C-final-20260420/. Kept code path removed;
  # --run C is now refused at CLI level. If hybrid work resumes, revisit here.
  
@@ -102,10 +102,13 @@
 +# MCP config for Run B: tracedecay only. The tracedecay binary path is honored
 +# via TRACEDECAY_BIN env var; defaults to the release build of the local
 +# checkout. The serve subprocess gets `--timings` so per-call handler latency
-+# is recorded in `_meta.duration_us` for later analysis.
++# is recorded in `_meta.duration_us` for later analysis. Source reads, impact
++# and reaching tests come from the Effect standalone CLI's MCP server, named
++# by TRACEDECAY_STANDALONE.
 +_TRACEDECAY_BIN = os.environ.get(
 +    "TRACEDECAY_BIN", "/Users/enzol/Code/tracedecay/target/release/tracedecay"
 +)
++_TRACEDECAY_STANDALONE = os.environ.get("TRACEDECAY_STANDALONE", "tracedecay")
  TS_MCP_CONFIG = {
      "mcpServers": {
 -        "token-savior-recall": {
@@ -116,10 +119,15 @@
 -            "env": _TS_MCP_ENV,
 +            "command": _TRACEDECAY_BIN,
 +            "args": ["serve", "-p", str(ROOT), "--timings"],
++        },
++        "tracedecay_code": {
++            "type": "stdio",
++            "command": _TRACEDECAY_STANDALONE,
++            "args": [str(ROOT), "--mcp"],
          }
      }
  }
-@@ -210,7 +195,7 @@
+@@ -210,7 +203,7 @@
  
      # Seed-and-fork session strategy. Session ID is per-bench-run, cached on
      # disk so concurrent harness invocations on the same run share it.
@@ -128,7 +136,7 @@
      seed_uuid: str | None = None
      if seed_path.exists():
          try:
-@@ -245,7 +230,11 @@
+@@ -245,7 +238,11 @@
          # rename/add-field edit tasks by spawning an Agent sub-agent that
          # lacked MCP context, then returning CANNOT_ANSWER (TASK-011, 012).
          # Forcing them to use the direct edit primitives lifts those tasks.
@@ -141,7 +149,7 @@
          if extra_disallowed:
              base_disallowed = list(dict.fromkeys(base_disallowed + extra_disallowed))
          cmd += ["--disallowedTools", ",".join(base_disallowed)]
-@@ -265,7 +254,7 @@
+@@ -265,7 +262,7 @@
      # makes Claude terse/CANNOT_ANSWER too early.
      env["TS_MEMORY_DISABLE"] = "1"
      if run == "B":
@@ -150,27 +158,28 @@
  
      start = time.time()
      timed_lines: list[tuple[float, str]] = []
-@@ -442,7 +431,7 @@
+@@ -442,7 +439,7 @@
              if ev.get("is_error"):
                  error = ev.get("subtype") or "api_error"
  
 -    ts_prefixes = ("mcp__token-savior__", "mcp__token-savior-recall__")
-+    ts_prefixes = ("mcp__tracedecay__",)
++    ts_prefixes = ("mcp__tracedecay__", "mcp__tracedecay_code__")
  
      def _is_ts(name):
          return isinstance(name, str) and any(name.startswith(p) for p in ts_prefixes)
-@@ -546,7 +535,9 @@
+@@ -546,7 +543,10 @@
  
  
  def _is_ts_tool(name: str) -> bool:
 -    return bool(name) and (name.startswith("mcp__token-savior") or name.startswith("token-savior"))
 +    return bool(name) and (
-+        name.startswith("mcp__tracedecay__") or name.startswith("tracedecay_")
++        name.startswith(("mcp__tracedecay__", "mcp__tracedecay_code__"))
++        or name.startswith("tracedecay_")
 +    )
  
  
  
-@@ -1006,7 +997,7 @@
+@@ -1006,7 +1006,7 @@
      start of every prewarm so a stale uuid (claude session expired) can't
      cause --resume failures.
      """
@@ -179,7 +188,7 @@
      if seed_path.exists():
          try:
              seed_path.unlink()
-@@ -1030,7 +1021,7 @@
+@@ -1030,7 +1030,7 @@
      RESULTS_DIR.mkdir(parents=True, exist_ok=True)
      path.write_text(json.dumps(record, indent=2) + "\n")
      tb = " ".join(
@@ -188,7 +197,7 @@
          for k, v in record["tool_calls_breakdown"].items()
      )
      err = f" ERROR={record['error']}" if record.get("error") else ""
-@@ -1111,7 +1102,7 @@
+@@ -1111,7 +1111,7 @@
      sequentially, prewarm_run_b will overwrite this seed before run B
      starts — which is fine: each run pays its own warmup cost once.
      """
@@ -197,7 +206,7 @@
      if seed_path.exists():
          try:
              seed_path.unlink()
-@@ -1172,7 +1163,7 @@
+@@ -1172,7 +1172,7 @@
          "task_id": task_id,
          "run": run,
          "agent": agent,
@@ -206,7 +215,7 @@
          **metrics,
          "score": score,
          "max_score": max_score,
-@@ -1182,7 +1173,7 @@
+@@ -1182,7 +1182,7 @@
      RAW_DIR.mkdir(parents=True, exist_ok=True)
      out_path.write_text(json.dumps(record, indent=2) + "\n")
  
@@ -215,7 +224,7 @@
      err = f" ERROR={record['error']}" if record.get("error") else ""
      print(
          f"[{task_id} | Run {run} | {agent}] done — {record['wall_time_seconds']}s | "
-@@ -1383,8 +1374,8 @@
+@@ -1383,8 +1383,8 @@
      for name, n in top_a[:5]:
          lines.append(f"- `{name}` : {n}")
      total_b = sum(n for _, n in top_b) or 1

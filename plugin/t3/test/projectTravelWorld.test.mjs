@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { createReader } from '../engine.mjs';
+import { createReader, createWorker } from '../engine.mjs';
 import { nativeAddon } from './engineResources.mjs';
-import { builtInTour, hasSource, placeProgram, plant, sha256, streetLandings, workshopFolders } from './projectTravelWorld.mjs';
+import {
+  builtInTour, checkGraphReads, hasSource, placeProgram, plant, sha256, street, streetLandings, tourWorkshops, workshopFolders,
+} from './projectTravelWorld.mjs';
 
 const environmentId = 'project-travel-world';
 
@@ -38,7 +41,7 @@ async function world(t, project) {
   async function graph(directory) {
     const value = await survey(directory);
     const paths = value.entries.map(entry => entry.path);
-    return { paths, graph: await reader.query(null, { worldGraph: { ...address, paths } }) };
+    return { paths, input: { ...address, paths }, graph: await reader.query(null, { worldGraph: { ...address, paths } }) };
   }
   async function program(path) {
     const pages = [];
@@ -95,12 +98,15 @@ test('the built-in tour plants destinations whose bytes, definitions and links t
       assert.equal(hasSource(project.paths, paths), state === 'partial');
       if (state === 'unavailable') assert.deepEqual([value.nodes, value.edges], [[], []]);
     }
-    for (const [from, to] of project.links ?? []) {
-      const { graph: value } = await graph(from.split('/').slice(0, -1).join('/'));
-      const nodes = new Map(value.nodes.map(node => [node.id, node]));
-      assert.ok(value.edges.some(edge => edge.kind === 'imports' && edge.authority === 'module_resolved' &&
-        nodes.get(edge.source)?.path === from && nodes.get(edge.target)?.path === to), from + ' imports ' + to);
+    // Every street the tour can read here, judged as the installed tour judges the page's reads.
+    const directories = new Set(['', ...Object.keys(project.graphs ?? {}), ...(routes.get(project) ?? []),
+      ...[...project.links, ...project.calls].flat().map(path => path.split('/').slice(0, -1).join('/'))]);
+    const reads = [];
+    for (const directory of directories) {
+      const { input, graph: value } = await graph(directory);
+      reads.push({ input, result: { ok: true, value } });
     }
+    checkGraphReads({ id: project.id, paths: project.paths, head, links: project.links, calls: project.calls }, reads);
     const { destination } = project;
     if (!destination) continue;
     const bytes = await readFile(join(root, destination.path));
@@ -163,4 +169,150 @@ test('a declared workshop requires a reachable, planted source and a named defin
   assert.throws(() => workshopFolders({ projects: [shallow, {}, {}] }), /enclosing folders/);
   assert.throws(() => workshopFolders({ projects: [{}, origin, {}] }), /first and third/);
   assert.throws(() => workshopFolders({ projects: [{}, {}, {}, origin] }), /first and third/);
+});
+
+test('an installed tour must visit both workshops, so a custom world cannot skip a file-gate return', () => {
+  const [origin, second, third] = builtInTour.projects;
+  assert.deepEqual([...tourWorkshops(builtInTour).keys()], [origin, third]);
+  const bare = ({ destination, ...project }) => project;
+  assert.throws(() => tourWorkshops({ projects: [bare(origin), second, third] }), /orchard needs a destination.*first project/);
+  assert.throws(() => tourWorkshops({ projects: [origin, second, bare(third)] }), /quarry needs a destination.*third project/);
+  assert.throws(() => tourWorkshops({ projects: [origin, second] }), /third project needs a destination/);
+});
+
+test('graph reads keep each planted relation in its direction and refuse a reversed, missing or invented one', async t => {
+  const [orchard] = builtInTour.projects;
+  const { head, graph } = await world(t, orchard);
+  const reads = [];
+  for (const directory of ['', 'src', 'src/app']) {
+    const { input, graph: value } = await graph(directory);
+    reads.push({ input, result: { ok: true, value } });
+  }
+  const checkout = { id: orchard.id, paths: orchard.paths, head, links: orchard.links, calls: orchard.calls };
+  checkGraphReads(checkout, reads);
+  // The root and src streets are complete samples. Each shows the import and the call from main.ts.
+  assert.deepEqual(reads.map(({ result: { value } }) => value.coverage.truncated), [false, false, true]);
+  const pathOf = (value, id) => value.nodes.find(node => node.id === id).path;
+  const changed = change => reads.map((read, index) => {
+    const copy = structuredClone(read);
+    change(copy.result.value, index, copy.input);
+    return copy;
+  });
+  const isModule = edge => edge.kind === 'imports' && edge.authority === 'module_resolved';
+  assert.throws(() => checkGraphReads(checkout, changed(value => {
+    for (const edge of value.edges.filter(isModule)) [edge.source, edge.target] = [edge.target, edge.source];
+  })), /src\/app\/routes\.ts imports src\/app\/main\.ts, which was not planted/);
+  assert.throws(() => checkGraphReads(checkout, changed((value, index) => {
+    if (index === 0) value.edges = value.edges.filter(edge => !isModule(edge));
+  })), /is complete but omits src\/app\/main\.ts imports src\/app\/routes\.ts/);
+  assert.throws(() => checkGraphReads(checkout, changed(value => {
+    value.edges = value.edges.filter(edge => edge.kind !== 'calls');
+  })), /orchard: src\/app\/main\.ts calls src\/app\/routes\.ts/);
+  assert.throws(() => checkGraphReads({ ...checkout, calls: [] }, reads), /calls src\/app\/routes\.ts, which was not planted/);
+  assert.throws(() => checkGraphReads(checkout, changed((value, index, input) => {
+    if (index === 2) input.paths = ['src/app/main.ts'];
+  })), /shows src\/app\/routes\.ts, which is not a planted file at its addresses/);
+  assert.throws(() => checkGraphReads({ ...checkout, head: 'f'.repeat(40) }, reads), /asks for the planted commit/);
+  assert.throws(() => checkGraphReads(checkout, changed(value => { value.state = 'unavailable'; })), /partial/);
+  // A file that only imports itself is not a cross-file road.
+  checkGraphReads(checkout, changed(value => {
+    const own = value.nodes.find(node => node.path === 'src/app/main.ts').id;
+    value.edges.push({ id: 'self', source: own, target: own, kind: 'imports', authority: 'module_resolved' });
+  }));
+  assert.ok(reads.every(({ result: { value } }) => value.edges.every(edge =>
+    pathOf(value, edge.source) === 'src/app/main.ts')), 'every road leaves main.ts');
+});
+
+test('a folder without Git keeps its tracked sibling repositories as separate checkouts with their own graphs', async t => {
+  const temp = await realpath(await mkdtemp(join(tmpdir(), 'td-travel-siblings-')));
+  const worker = { close() {} };
+  t.after(async () => {
+    worker.close();
+    await rm(temp, { recursive: true, force: true });
+  });
+  const env = { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  const git = (cwd, args, input) => execFileSync('git', args, { cwd, input, encoding: 'utf8', env }).trim();
+  // Two repositories inside the project folder and a third that T3 tracks beside it.
+  const workspace = join(temp, 'workspace');
+  const loose = { id: 'workspace', paths: ['loose.ts', 'notes.md'], sources: { 'loose.ts': 'export const loose = 1;\n' } };
+  const repositories = [
+    { id: 'api', root: join(workspace, 'api'), paths: ['README.md', 'src/load.ts', 'src/parse.ts'], sources: {
+      'src/load.ts': "import { parse } from './parse';\n\nexport function load(text: string) {\n  return parse(text);\n}\n",
+      'src/parse.ts': 'export function parse(text: string) {\n  return text.length;\n}\n',
+    }, links: [['src/load.ts', 'src/parse.ts']], calls: [['src/load.ts', 'src/parse.ts']], destination: 'src/load.ts', definition: 'load' },
+    { id: 'web', root: join(workspace, 'web'), paths: ['src/load.ts', 'src/paint.ts'], sources: {
+      'src/load.ts': 'export function load() {\n  return 0;\n}\n',
+      'src/paint.ts': "import { load } from './load';\n\nexport function paint() {\n  return load();\n}\n",
+    }, links: [['src/paint.ts', 'src/load.ts']], calls: [['src/paint.ts', 'src/load.ts']], destination: 'src/load.ts', definition: 'load' },
+    { id: 'tools', root: join(temp, 'tools'), paths: ['bin/run.sh', 'docs/use.md'], links: [], calls: [] },
+  ];
+  await mkdir(workspace);
+  for (const path of loose.paths) await writeFile(join(workspace, path), loose.sources[path] ?? '');
+  for (const repository of repositories) {
+    await mkdir(repository.root);
+    git(repository.root, ['init', '-q', '-b', 'main', '--template=']);
+    plant(git, repository.root, repository);
+    git(repository.root, ['checkout-index', '-a', '-q']);
+    git(repository.root, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', repository.id]);
+    repository.head = git(repository.root, ['rev-parse', 'HEAD']);
+  }
+  const api = createRequire(import.meta.url)(nativeAddon);
+  Object.assign(worker, createWorker({ projectId: 'siblings', workspaceRoot: workspace }, api));
+  let id = 0;
+  const ask = (input, repositoryRoot) => worker.query({ id: ++id, worktreePath: null, input, ...(repositoryRoot && { repositoryRoot }) });
+  const root = { environmentId, directory: '', offset: 0, branches: false };
+
+  // The project folder is surveyed as a folder. It has no commit, so its source has no graph.
+  const folder = await ask({ survey: root });
+  assert.equal(folder.source, 'workspace');
+  assert.equal(folder.head, null);
+  assert.deepEqual(folder.entries.map(entry => entry.path), ['api', 'web', 'loose.ts', 'notes.md']);
+  const folderInput = { checkoutId: folder.checkoutId, head: null, paths: folder.entries.map(entry => entry.path) };
+  const folderGraph = await ask({ worldGraph: { environmentId, ...folderInput } });
+  assert.ok(hasSource(loose.paths, folderInput.paths), 'loose.ts is source, but a folder without Git has no graph');
+  checkGraphReads({ ...loose, head: null }, [{ input: folderInput, result: { ok: true, value: folderGraph } }]);
+
+  const checkouts = new Set([folder.checkoutId]);
+  for (const repository of repositories) {
+    const map = await ask({ survey: root }, repository.root);
+    assert.equal(map.source, undefined, repository.id + ' is surveyed from Git');
+    assert.equal(map.head, repository.head);
+    assert.equal(map.branch, 'main');
+    assert.deepEqual(map.entries.map(entry => entry.path), street(repository.paths, '').first.map(entry => entry.path));
+    checkouts.add(map.checkoutId);
+    const reads = [];
+    for (const directory of new Set(['', ...repository.paths.map(path => path.split('/').slice(0, -1).join('/'))])) {
+      const census = directory ? await ask({ survey: { ...root, directory } }, repository.root) : map;
+      assert.equal(census.checkoutId, map.checkoutId);
+      const input = { checkoutId: map.checkoutId, head: map.head, paths: census.entries.map(entry => entry.path) };
+      reads.push({ input, result: { ok: true, value: await ask({ worldGraph: { environmentId, ...input } }, repository.root) } });
+    }
+    checkGraphReads({ ...repository }, reads);
+    if (!repository.destination) continue;
+    const pages = [];
+    let generation, offset = 0;
+    do {
+      const page = await ask({ worldPlaces: { environmentId, checkoutId: map.checkoutId, head: map.head,
+        path: repository.destination, ...(generation && { generation, offset }) } }, repository.root);
+      assert.equal(page.state, 'page');
+      pages.push(page);
+      ({ generation, next: offset } = page);
+    } while (offset !== null);
+    const program = placeProgram(pages);
+    const file = program.files.find(row => row.path === repository.destination);
+    assert.equal(program.revision, repository.head);
+    assert.equal(file.digest, sha256(repository.sources[repository.destination]), repository.id + ' reads its own bytes');
+    assert.ok(file.definitions.some(row => row.name === repository.definition));
+  }
+  assert.equal(checkouts.size, repositories.length + 1, 'every repository has its own address');
+
+  // Same path, different repositories: an address from one never reads through another.
+  const [apiRepository, webRepository] = repositories;
+  const apiMap = await ask({ survey: root }, apiRepository.root);
+  const crossed = await ask({ worldGraph: { environmentId, checkoutId: apiMap.checkoutId, head: apiMap.head,
+    paths: ['src'] } }, webRepository.root);
+  assert.deepEqual([crossed.state, crossed.nodes, crossed.edges], ['unavailable', [], []]);
+  const crossedPlaces = await ask({ worldPlaces: { environmentId, checkoutId: apiMap.checkoutId, head: apiMap.head,
+    path: 'src/load.ts' } }, webRepository.root);
+  assert.equal(crossedPlaces.state, 'unavailable');
 });

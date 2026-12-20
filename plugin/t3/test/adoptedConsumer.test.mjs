@@ -165,7 +165,8 @@ test('verifying a summary is bound to the listed snapshot and reports refusal wi
   assert.match(verificationNotice(await check(refused('not-found'))), /not part of this thread’s adoption/);
   assert.deepEqual(await check(retracted()), { state: 'retracted', revision: 4, digest: digest('e'), collectionRevision: 3 });
   assert.deepEqual(await check(closed('unavailable')), { state: 'unavailable' });
-  assert.deepEqual(await check({ ok: false, code: 'forbidden', retryable: false }), { state: 'unavailable' });
+  for (const code of ['forbidden', 'invalid-scope', 'incompatible', 'unavailable'])
+    assert.deepEqual(await check({ ok: false, code, retryable: false }), { state: 'unavailable' });
   assert.deepEqual(await check(summariesPage([])), { state: 'failed', retryable: false });
 });
 

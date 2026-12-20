@@ -3,59 +3,41 @@ name: SDK conformance
 on:
   push:
     branches: [master]
-    paths:
+    paths: &conformance-inputs
       - ".github/actions/**"
+      - ".github/tools/remote-canary/package*.json"
       - ".github/workflows/**"
       - ".github/release-targets.json"
-      - "crates/tracedecay-api/**"
-      - "crates/tracedecay-contracts/**"
-      - "crates/tracedecay-daemon-service/**"
-      - "crates/tracedecay-domain/**"
-      - "crates/tracedecay-sdk/**"
-      - "crates/tracedecay-sdk-node/**"
-      - "crates/tracedecay-tool-catalog/**"
-      - "dashboard/codegen/**"
-      - "dashboard/package.json"
-      - "sdks/**"
-      - "pnpm-lock.yaml"
-      - "pnpm-workspace.yaml"
+      - ".bazelignore"
+      - ".bazelrc"
+      - ".bazelversion"
+      - ".cargo/**"
+      - ".release-please-manifest.json"
+      - "BUILD.bazel"
+      - "MODULE.bazel"
+      - "MODULE.bazel.lock"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "crates/**"
+      - "dashboard/**"
+      - "plugin/t3/**"
+      - "sdks/typescript/**"
+      - "patches/**"
+      - "scripts/bazel/**"
       - "scripts/check-sdk-publish-workflow.py"
       - "scripts/test-check-sdk-publish-workflow.py"
       - "scripts/extract-npm-pack-filename.py"
       - "scripts/check-github-hosted-runners.py"
       - "scripts/test-check-github-hosted-runners.py"
-      - "scripts/package-release-archive.py"
-      - "scripts/test-package-release-archive.py"
-      - "scripts/plan-release-recovery.py"
-      - "scripts/test-plan-release-recovery.py"
-      - "tests/release_safety_test.sh"
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
-    paths:
-      - ".github/workflows/sdk-conformance.yml"
-      - ".github/tools/remote-canary/package*.json"
-      - ".github/actions/build-sdk-addon/**"
-      - ".github/actions/setup-bazel/**"
-      - ".github/actions/setup-pnpm/**"
-      - ".github/release-targets.json"
-      - ".bazelrc"
-      - ".bazelversion"
-      - "MODULE.bazel"
-      - "MODULE.bazel.lock"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - ".cargo/acquisition.toml"
-      - "scripts/bazel/**"
-      - "crates/tracedecay-sdk/**"
-      - "crates/tracedecay-sdk-node/**"
-      - "crates/tracedecay-contracts/**"
-      - "crates/tracedecay-domain/**"
-      - "crates/tracedecay-policy/**"
-      - "crates/tracedecay-tool-catalog/**"
-      - "sdks/typescript/**"
+      - "scripts/package-dashboard.py"
       - "package.json"
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
+      - "version.txt"
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+    paths: *conformance-inputs
   workflow_dispatch:
 
 permissions:
@@ -96,42 +78,86 @@ jobs:
       - name: actionlint
         run: >-
           ./actionlint
+          .github/workflows/ci.yml
           .github/workflows/sdk-conformance.yml
+          .github/workflows/plugin-validation.yml
           .github/workflows/release.yml
           .github/workflows/release-beta.yml
           .github/workflows/release-please.yml
           .github/workflows/release-pr-integrity.yml
           .github/workflows/runner-policy.yml
-  packages:
-    if: github.event_name != 'pull_request'
+
+  package-installation:
+    name: Installed SDK, CLI, and dashboard
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     permissions:
       contents: read
       id-token: write
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 26
-      - uses: ./.github/actions/setup-pnpm
+          persist-credentials: false
+
       - uses: ./.github/actions/setup-bazel
         id: bazel
         with:
           release-download-token: ${{ github.token }}
           cache-key: sdk-conformance
+          remote-download-outputs: toplevel
           tailscale-client-id: >-
             ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
                 && ((github.actor_id == '25274700' && vars.TS_BAZEL_CLIENT_ID)
                     || (github.actor_id == '158243242' && vars.TS_BAZEL_BOT_CLIENT_ID)) || '' }}
-      - run: bazel test --config=ci //sdks/codegen:unit_test
-      - run: pnpm run contracts:check
-        working-directory: dashboard
-      - name: Test shared Rust and native Node SDK behavior
-        run: >-
-          bazel test --config=ci
-          //crates/tracedecay-sdk/...
-          //sdks/typescript:typecheck //sdks/typescript:unit_test
+
+      - name: Test the installed standalone CLI
+        id: standalone
+        uses: ./.github/actions/build-standalone
+        with:
+          platform: x86_64-linux
+
+      - name: Build the dashboard tarball
+        id: dashboard
+        shell: bash
+        run: |
+          bazel build --config=ci --remote_download_outputs=toplevel //dashboard:npm_package
+          package="$(bazel info --config=ci bazel-bin)/dashboard/tracedecay-dashboard.tgz"
+          test -s "$package"
+          echo "path=$package" >> "$GITHUB_OUTPUT"
+
+      - name: Typecheck, build, and pack the SDK
+        id: sdk
+        shell: bash
+        working-directory: sdks/typescript
+        run: |
+          pnpm run typecheck
+          pnpm run build
+          filename="$(npm pack --silent --offline --ignore-scripts --pack-destination "$RUNNER_TEMP")"
+          [[ $filename =~ ^tracedecay-sdk-[0-9][0-9A-Za-z.+-]*\.tgz$ ]]
+          test -s "$RUNNER_TEMP/$filename"
+          echo "path=$RUNNER_TEMP/$filename" >> "$GITHUB_OUTPUT"
+
+      - name: Test the SDK with the released package layout
+        working-directory: sdks/typescript
+        env:
+          TD_STANDALONE_TARBALL: ${{ steps.standalone.outputs.path }}
+          TD_DASHBOARD_TARBALL: ${{ steps.dashboard.outputs.path }}
+          TRACEDECAY_SDK_TARBALL: ${{ steps.sdk.outputs.path }}
+        run: pnpm run test:installed
+
+      - name: Retain the tested SDK for the PR preview
+        if: >-
+          vars.TD_PKG_PR_NEW == 'true' &&
+          github.event_name == 'pull_request' &&
+          !github.event.pull_request.draft &&
+          github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sdk-preview
+          path: ${{ steps.sdk.outputs.path }}
+          if-no-files-found: error
+          retention-days: 1
 
       - name: Save compiled Bazel actions
         if: always() && !cancelled() && github.ref == 'refs/heads/master' && steps.bazel.outputs.disk-cache-key != ''
@@ -155,145 +181,9 @@ jobs:
         shell: bash
         run: bash .github/actions/setup-bazel/report_disk.sh
 
-  production-router:
-    if: github.event_name != 'pull_request'
-    permissions:
-      contents: read
-      id-token: write
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 26
-      - uses: ./.github/actions/setup-pnpm
-      - name: Build and stage the production daemon
-        id: daemon
-        uses: ./.github/actions/build-cli
-        with:
-          release-download-token: ${{ github.token }}
-          config: ci
-          dest: target/debug
-          cache-key: sdk-conformance
-          tailscale-client-id: >-
-            ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-                && ((github.actor_id == '25274700' && vars.TS_BAZEL_CLIENT_ID)
-                    || (github.actor_id == '158243242' && vars.TS_BAZEL_BOT_CLIENT_ID)) || '' }}
-      # This job owns every sdk_suite test that needs the production daemon,
-      # which Bazel hands the suite as TRACEDECAY_TEST_BIN. Including the
-      # ignored tests is what keeps a daemon-backed test from silently never
-      # executing anywhere.
-      - run: >-
-          bazel test --config=ci //crates/tracedecay-sdk:sdk_suite
-          --test_arg=--include-ignored
-      - name: Build the installed SDK addon
-        id: addon
-        uses: ./.github/actions/build-sdk-addon
-        with:
-          config: ci
-          dest: target/debug
-      - run: pnpm run test:installed
-        working-directory: sdks/typescript
-        env:
-          TRACEDECAY_TEST_BIN: ${{ steps.daemon.outputs.path }}
-          TRACEDECAY_SDK_ADDON: ${{ steps.addon.outputs.path }}
-
-      - name: Report final build disk usage
-        if: ${{ always() && hashFiles('.github/actions/setup-bazel/report_disk.sh') != '' }}
-        continue-on-error: true
-        timeout-minutes: 2
-        shell: bash
-        run: bash .github/actions/setup-bazel/report_disk.sh
-
-  native-installation:
-    name: Native SDK installation (${{ matrix.target }})
-    if: >-
-      ${{ github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'pull_request' && !github.event.pull_request.draft) }}
-    permissions:
-      contents: read
-      id-token: write
-    runs-on: ${{ fromJSON(matrix.runner) }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: '"macos-26"'
-            target: aarch64-apple-darwin
-          - runner: '"ubuntu-22.04"'
-            target: x86_64-unknown-linux-gnu
-          - runner: '"ubuntu-22.04-arm"'
-            target: aarch64-unknown-linux-gnu
-          - runner: '"windows-latest"'
-            target: x86_64-pc-windows-msvc
-    env:
-      BAZEL_LINKOPTS: ${{ matrix.target == 'aarch64-unknown-linux-gnu' && '-fuse-ld=bfd' || '' }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 26
-      - uses: ./.github/actions/setup-pnpm
-      - uses: ./.github/actions/setup-bazel
-        id: bazel
-        with:
-          release-download-token: ${{ github.token }}
-          remote-download-outputs: toplevel
-          cache-key: sdk-native-${{ matrix.target }}
-          tailscale-client-id: >-
-            ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-                && ((github.actor_id == '25274700' && vars.TS_BAZEL_CLIENT_ID)
-                    || (github.actor_id == '158243242' && vars.TS_BAZEL_BOT_CLIENT_ID)) || '' }}
-      - name: Build the shipping native addon
-        id: addon
-        uses: ./.github/actions/build-sdk-addon
-        with:
-          config: dist
-          dest: native-artifact
-      - name: Build and link the release facade
-        shell: bash
-        run: |
-          pnpm --dir sdks/typescript run build
-          node sdks/typescript/scripts/native-packages.mjs link
-      - name: Verify offline package and companion installation
-        shell: bash
-        working-directory: sdks/typescript
-        env:
-          TRACEDECAY_SDK_ADDON: ${{ steps.addon.outputs.path }}
-          SDK_TARGET: ${{ matrix.target }}
-          TD_SDK_PREVIEW_DIR: sdk-preview
-        run: npm run test:native-package -- --target "$SDK_TARGET"
-      - name: Retain tested SDK inputs for the PR preview
-        if: >-
-          vars.TD_PKG_PR_NEW == 'true' &&
-          github.event_name == 'pull_request' &&
-          !github.event.pull_request.draft &&
-          github.event.pull_request.head.repo.full_name == github.repository
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: sdk-preview-${{ matrix.target }}
-          path: sdks/typescript/sdk-preview/
-          if-no-files-found: error
-          retention-days: 1
-      - name: Publish native artifact measurements
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: sdk-native-installation-${{ matrix.target }}
-          path: sdks/typescript/native-installation.json
-          if-no-files-found: error
-          retention-days: 7
-      - name: Report final build disk usage
-        if: ${{ always() && hashFiles('.github/actions/setup-bazel/report_disk.sh') != '' }}
-        continue-on-error: true
-        timeout-minutes: 2
-        shell: bash
-        run: bash .github/actions/setup-bazel/report_disk.sh
-
   sdk-preview:
     name: Publish SDK preview on pkg.pr.new
-    needs: [publish-workflow-policy, native-installation]
+    needs: [publish-workflow-policy, package-installation]
     if: >-
       vars.TD_PKG_PR_NEW == 'true' &&
       github.event_name == 'pull_request' &&
@@ -313,16 +203,19 @@ jobs:
           package-manager-cache: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          pattern: sdk-preview-*
+          name: sdk-preview
           path: ${{ runner.temp }}/inputs
-      - name: Assemble the tested facade and every native package
-        run: node sdks/typescript/scripts/preview.mjs stage "$RUNNER_TEMP/inputs" "$RUNNER_TEMP/packages"
-      - name: Publish the linked packages and record install URLs
+      - name: Unpack the tested SDK
+        run: |
+          mkdir "$RUNNER_TEMP/sdk"
+          tar -xzf "$RUNNER_TEMP"/inputs/tracedecay-sdk-*.tgz -C "$RUNNER_TEMP/sdk" --strip-components=1
+          npm pkg delete scripts --prefix "$RUNNER_TEMP/sdk"
+      - name: Publish the tested SDK and record its install URL
         env:
           npm_config_ignore_scripts: "true"
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           npm ci --prefix .github/tools/remote-canary --ignore-scripts --no-audit --no-fund
           .github/tools/remote-canary/node_modules/.bin/pkg-pr-new publish \
-            --no-compact --comment=off --previewVersion --json "$RUNNER_TEMP/preview.json" "$RUNNER_TEMP"/packages/*
-          node sdks/typescript/scripts/preview.mjs report "$RUNNER_TEMP/preview.json" "$RUNNER_TEMP/packages" >> "$GITHUB_STEP_SUMMARY"
+            --no-compact --comment=off --previewVersion --json "$RUNNER_TEMP/preview.json" "$RUNNER_TEMP/sdk"
+          node sdks/typescript/scripts/preview.mjs "$RUNNER_TEMP/preview.json" >> "$GITHUB_STEP_SUMMARY"

@@ -14,7 +14,7 @@ import { readCode, readRepositories } from './codeQueryDefinition.ts';
 import { readCodeLineage } from './lineage/definition.ts';
 import { discoverDelegationTool, readDelegationDiscovery } from './delegation/discover.ts';
 import { readDelegation } from './delegation/expand.ts';
-import { readDecisions } from './decisionSearch.ts';
+import { readDecisions } from './decisionSearchDefinition.ts';
 import { boatChecks, decisionDomain, decisions, readImpact } from './impact.ts';
 import { generationModels, identity, openIssues, readSquad, projectRepositories, projectSurvey, threadSurvey, projectGraph, threadGraph, projectPlaces, threadPlaces } from './schema.ts';
 import { memoryPlanToken, summaryPlanToken, summaryReadToken } from './services.ts';

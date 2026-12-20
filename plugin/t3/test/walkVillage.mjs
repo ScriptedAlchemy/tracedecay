@@ -25,6 +25,7 @@ export async function walkVillage(t, page, { target, touch, advance, checkSource
   const sign = walk.locator('.td-walk-sign strong');
   const footpath = walk.getByLabel('Village footpath');
   const zone = name => page.locator('.td-walk[data-zone="' + name + '"]');
+  const fallback = page.locator('.td-squad[data-display="fallback"] .td-squad-fallback');
   const importer = 'src/consumer.ts';
   const folder = 'src';
   let checkout;
@@ -58,6 +59,10 @@ export async function walkVillage(t, page, { target, touch, advance, checkSource
   }
 
   async function hold(key, until, midway) {
+    const waitForStreet = async destination => {
+      await destination.or(fallback).waitFor({ timeout: 35000 });
+      assert.ok(!await fallback.isVisible(), `Holding ${key} for ${destination}: 3D was replaced by the deployment map`);
+    };
     assert.ok(await walk.evaluate(element => element.contains(document.activeElement)));
     let release;
     if (touch) {
@@ -75,10 +80,10 @@ export async function walkVillage(t, page, { target, touch, advance, checkSource
     }
     try {
       if (midway) {
-        await zone('Approach').waitFor({ timeout: 35000 });
+        await waitForStreet(zone('Approach'));
         await midway();
       }
-      await (typeof until === 'string' ? zone(until) : until).waitFor({ timeout: 35000 });
+      await waitForStreet(typeof until === 'string' ? zone(until) : until);
     } finally {
       await release();
     }
@@ -207,8 +212,15 @@ export async function walkVillage(t, page, { target, touch, advance, checkSource
 
   const canvas = page.locator('.td-town canvas');
   const surface = await canvas.elementHandle();
+  const original = await surface.evaluate(node => {
+    if (node.dataset.scene) {
+      const gl = node.getContext('webgl2');
+      const info = gl?.getExtension('WEBGL_debug_renderer_info');
+      window.villageGraphics.renderer = info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : null;
+    }
+    return [node.dataset.gate, node.dataset.building];
+  });
   const addressInScene = () => surface.evaluate(node => [node.dataset.gate, node.dataset.building]);
-  const original = await addressInScene();
   assert.ok(original[0] && original[1]);
   if (touch) await choose(button('Map overview', walk));
   else {

@@ -1,70 +1,46 @@
 import { isUtf8 } from 'node:buffer';
-import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { constants, lstatSync, realpathSync } from 'node:fs';
+import { lstatSync, realpathSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
-import { lstat, open, opendir, realpath } from 'node:fs/promises';
+import { lstat, opendir, realpath } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { delimiter, dirname, extname, isAbsolute, join, posix, resolve, basename } from 'node:path';
-import { createInterface } from 'node:readline';
-import { promisify } from 'node:util';
+import { extname, isAbsolute, join, posix, resolve, basename } from 'node:path';
+import * as Clock from 'effect/Clock';
+import * as Stream from 'effect/Stream';
+import * as Effect from 'effect/Effect';
+import * as Option from 'effect/Option';
+import * as Schema from 'effect/Schema';
 import { districtPlan } from '../../dashboard/scripts/bramblewick-index/districts.mjs';
+import { ownCodeEngines, rankedSources, retainedCheckouts, roster } from './src/core/codeEngines.mjs';
+import { readFrameLines, writeFrames } from './src/core/stdioFrames.ts';
+import { defaultDeadlineMs } from './src/core/deadline.ts';
+import { queryCheckout } from './src/core/standaloneIdentity.ts';
+import { acquireReader } from './src/core/standaloneQuerySession.ts';
+import { git, runGit } from './src/core/git.mjs';
+import { capture, digest, extensions, headOf, logicalPath, placeSuffix, readHead, readSource, sample, source,
+  stillSample, testPath, verified } from './src/core/workerSources.mjs';
+import { ProjectCodeQuery, ProjectCodeQueryResult } from './src/core/projectCode.ts';
+import { queryFrameBytes as frameBytes, queryResultBytes as resultBytes } from './src/core/queryFrame.ts';
+import { maxProgramBytes, Places, PlaceSearchHit, placeSliceBytes, RepositoryGraph, Survey,
+  workerGraphInput, workerPlacesInput, workerSurveyInput } from './src/core/survey.ts';
+import { verifyEngineAddon } from './src/core/verifyEngineAddon.mjs';
 
-const execute = promisify(execFile);
-const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const unavailable = Object.freeze({ state: 'unavailable' });
-const frameBytes = 65_536;
-const resultBytes = frameBytes - 64; // Reserve the query-v1 envelope and numeric request ID.
-const maxFile = 1024 * 1024;
-// One reader serializes native work and keeps only the two most recently used
-// physical checkouts. Their generations share the addon's process-wide resident
-// memory admission budget; thread and path aliases never create another owner.
-const retainedWorktrees = 2;
 const importEvidence = new Set(['dependencies', 'references', 'impact', 'affected', 'dead-code']);
 const staticAuthorities = new Set(['syntax_exact', 'name_resolved', 'compiler_or_lsp_resolved']);
-// Nearby context shares the roster with query matches. Only matches can
-// spend the larger budget.
-const sample = Object.freeze({
-  context: { files: 64, bytes: 512 * 1024 },
-  relevant: { files: 256, bytes: 1024 * 1024 },
-  opens: 512,
-  discoveryFiles: 4096,
-});
-const extensions = new Set('rs ts tsx js jsx cjs mjs cts mts py go java kt c cc cpp cxx h hh hpp hxx rb cs swift scala php sh vue svelte'.split(' '));
-const source = name => extensions.has(extname(name).slice(1).toLowerCase());
-const sourcePatterns = (prefix, suffixes = extensions) => [...suffixes].map(ext => ':(icase)' + prefix + '*.' + ext);
-const declarationPrefixes = 'class|def|enum|fn|func|function|function*|interface|mod|struct|trait|export const|export let|export type|export var'.split('|');
-const testPath = path => /(?:^|[/._-])(?:__tests__|tests?|specs?)(?:[/._-]|$)/i.test(path);
-
-function logicalPath(path) {
-  return typeof path === 'string' && Buffer.byteLength(path) <= 360 && !/[\\:\x00-\x1f]/.test(path)
-    && path.split('/').every(part => part && part !== '.' && part !== '..' && part.toLowerCase() !== '.git');
+function validates(schema) {
+  const decode = Schema.decodeUnknownOption(schema, { onExcessProperty: 'error' });
+  return input => Option.isSome(decode(input));
 }
-
-export function windowsGit() {
-  for (const entry of (process.env.PATH ?? '').split(delimiter)) {
-    const directory = entry.replace(/^"(.*)"$/, '$1');
-    if (!isAbsolute(directory)) continue;
-    const executable = join(directory, 'git.exe');
-    if (lstatSync(executable, { throwIfNoEntry: false })?.isFile()) return executable;
-  }
-  throw new Error('Git for Windows must be on the execution host PATH.');
-}
-
-let gitExecutable;
-async function git(cwd, args, signal, patterns, timeout = 5000) {
-  gitExecutable ??= process.platform === 'win32' ? windowsGit() : 'git';
-  const result = execute(gitExecutable, ['--no-optional-locks', '-c', 'core.fsmonitor=false', ...args], {
-    cwd, signal, timeout, maxBuffer: 8 * maxFile,
-    env: { ...(process.platform === 'win32' && { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot }),
-      GIT_NO_LAZY_FETCH: '1', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null' },
-  });
-  if (patterns) {
-    result.child.stdin.on('error', () => {}); // A failed or interrupted Git may close stdin early.
-    result.child.stdin.end(patterns.join('\n') + '\n');
-  }
-  return (await result).stdout;
-}
+const validQuery = validates(ProjectCodeQuery);
+const validWorldGraph = validates(workerGraphInput);
+const validWorldPlaces = validates(workerPlacesInput);
+const validSurveyInput = validates(workerSurveyInput);
+const validProjectCodeResult = validates(ProjectCodeQueryResult);
+const validGraph = validates(RepositoryGraph);
+const validPlaces = validates(Places);
+const validSurvey = validates(Survey);
+const validSearchHit = Schema.is(PlaceSearchHit);
 
 function directoryIdentity(path) {
   const stat = lstatSync(path, { bigint: true });
@@ -75,316 +51,39 @@ function directoryIdentity(path) {
 async function repository(path, signal) {
   signal.throwIfAborted();
   if (typeof path !== 'string' || !isAbsolute(path)) return null;
-  const root = realpathSync.native(path);
-  const rootIdentity = directoryIdentity(root);
-  const [top, common] = (await git(root, ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'], signal)).split(/\r?\n/);
-  if (!top || !common || realpathSync.native(top) !== root) return null;
-  const commonDirectory = realpathSync.native(common);
-  const commonIdentity = directoryIdentity(commonDirectory);
-  if (realpathSync.native(path) !== root || directoryIdentity(root) !== rootIdentity) return null;
-  return { root, rootIdentity, commonDirectory, commonIdentity };
+  return Effect.runPromise(queryCheckout(path), { signal });
 }
 
-// A standalone history outlives the reader process. Use the same physical
-// Git directory across linked worktrees, independent of branch and HEAD.
 export async function repositoryIdentity(path, signal = new AbortController().signal) {
   const checkout = await repository(path, signal);
   if (!checkout) throw new Error('Unavailable checkout');
-  return digest(JSON.stringify([checkout.commonDirectory, checkout.commonIdentity]));
+  return checkout.projectId;
 }
 
 function sameCommonDirectory(a, b) {
-  return a.commonDirectory === b.commonDirectory && a.commonIdentity === b.commonIdentity;
+  return a.projectId === b.projectId;
 }
 
 function sameCheckout(a, b) {
-  return b !== null && a.root === b.root && a.rootIdentity === b.rootIdentity && sameCommonDirectory(a, b);
+  return a.checkoutId === b?.checkoutId;
 }
 
-function sourceStamp(stat) {
-  return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
-}
-
-async function stillSource(file, stamp) {
-  return await realpath(file) === file && sourceStamp(await lstat(file, { bigint: true })) === stamp;
-}
-
-// A file larger than `budget` is declined after fstat, before its bytes are read.
-async function readSource(root, path, budget = maxFile, cached, raw = false) {
+// Only disclose file presence for canonical paths admitted by the same Git
+// inventory as capture. A directory is never a file-impact target.
+async function unavailableImpact(root, path, signal) {
   const file = join(root, path);
-  if (await realpath(file) !== file) throw new Error('Noncanonical source');
-  const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
-    const stat = await handle.stat({ bigint: true });
-    if (!stat.isFile() || stat.size > maxFile) throw new Error('Unsupported source');
-    if (stat.size > budget) return null;
-    const size = Number(stat.size);
-    const stamp = sourceStamp(stat);
-    // The stamp only skips the first read. Publication still checks the bytes.
-    if (cached?.stamp === stamp) return cached;
-    const bytes = Buffer.alloc(size + 1);
-    let read = 0;
-    while (read < bytes.length) {
-      const { bytesRead } = await handle.read(bytes, read, bytes.length - read);
-      if (!bytesRead) break;
-      read += bytesRead;
-    }
-    if (read !== size || !await stillSource(file, stamp)) throw new Error('Source changed');
-    const content = bytes.subarray(0, read);
-    const source = raw ? content : new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(content);
-    return { path, source, sha: digest(content), size, stamp };
-  } finally {
-    await handle.close();
-  }
-}
-
-// Selection hint for a candidate whose stamp a verified read already retained.
-// One lstat answers it: a symlink, replaced or touched file has a different
-// stamp and takes the full readSource path. The hint opens nothing and decides
-// no evidence. verified() still reads, canonicalizes and hashes every admitted file.
-async function unchangedSource(root, path, budget, cached) {
-  const stat = await lstat(join(root, path), { bigint: true }).catch(() => null);
-  if (!stat?.isFile() || sourceStamp(stat) !== cached.stamp) return undefined;
-  return cached.size > budget ? null : cached;
-}
-
-// Keep literal path lists below the Windows command line limit.
-function literalPaths(names) {
-  const paths = [];
-  let size = 0;
-  for (const name of names) {
-    size += name.length + 12;
-    if (size > 16000) return;
-    paths.push(':(literal)' + name);
-  }
-  return paths;
-}
-
-// Git only steers extraction. The verified sample supplies all symbol evidence.
-async function matchingPaths(root, signal, scope, terms, identifiers) {
-  if (!terms?.length) return new Set();
-  if (!scope.search && scope.untracked.length)
-    signal = AbortSignal.any([signal, AbortSignal.timeout(scope.timeout)]);
-  const patterns = identifiers
-    ? ['-w', '(', ...identifiers.flatMap(name => ['-e', name]), ')', '--and', '(', '-f', '-', ')']
-    : ['-f', '-'];
-  async function grep(paths, walk) {
-    try {
-      const names = await git(root, ['grep', '--no-textconv', ...(walk ? ['--untracked', '--exclude-standard'] : []),
-        '--threads=' + scope.threads, '-I', '-F', ...(!identifiers || scope.search ? ['-i'] : []),
-        '-l', '-z', ...patterns, '--', ...paths], signal, terms, scope.timeout);
-      return names.split('\0').filter(Boolean);
-    } catch (error) {
-      signal.throwIfAborted();
-      if (error.code === 1) return [];
-      throw error;
-    }
-  }
-  // --untracked walks the tree again and skips tracked sources inside ignored
-  // directories. Let Git locate tracked files via the index, reading working bytes.
-  const matches = new Set(await grep(scope.paths, false));
-  if (scope.untracked.length) {
-    for (const path of await grep(scope.untracked, true)) matches.add(path);
-  }
-  return matches;
-}
-
-async function captureHints(root, signal, prefix, terms, untracked, count) {
-  // The two Git searches share ten seconds so rare names can spend most
-  // of the budget on discovery without extending the invocation deadline.
-  const search = terms?.search;
-  if (search) signal = AbortSignal.any([signal, AbortSignal.timeout(10000)]);
-  const paths = sourcePatterns(prefix, terms?.suffixes);
-  const scope = {
-    paths,
-    untracked: literalPaths(untracked) ?? paths,
-    search,
-    threads: search && count > sample.discoveryFiles ? 8 : 4,
-    timeout: terms?.suffixes ? 10000 : 5000,
-  };
-  const mentions = await matchingPaths(root, signal, scope, terms?.literals);
-  const identifiers = terms?.identifiers;
-  if (mentions.size < sample.context.files || !identifiers?.length) return { mentions };
-  const patterns = identifiers.flatMap(name => declarationPrefixes.flatMap(keyword =>
-    [keyword + ' ' + name, keyword + '\t' + name]));
-  if (search) scope.paths = literalPaths(mentions) ?? scope.paths;
-  const declarations = await matchingPaths(root, signal, scope, patterns, identifiers);
-  return { mentions, declarations };
-}
-
-async function headOf(root, signal) {
-  try {
-    return (await git(root, ['rev-parse', '--quiet', '--verify', 'HEAD'], signal)).trim();
+    if (await realpath(file) !== file) return { state: 'missing' };
+    const stat = await lstat(file);
+    if (stat.isDirectory()) return { state: 'invalid-path' };
+    if (!stat.isFile()) return unavailable;
+    const names = await runGit(root, ['--literal-pathspecs', 'ls-files', '--cached', '--others',
+      '--exclude-standard', '-z', '--', path], { signal });
+    return { state: names.split('\0').includes(path) ? 'unindexed' : 'missing' };
   } catch (error) {
-    if (error.code !== 1) throw error; // An unborn checkout has no HEAD.
-  }
-}
-
-async function stillSample(root, head, files, signal) {
-  if (head !== await headOf(root, signal)) return false;
-  // An earlier hashed file can change while later files or HEAD are read.
-  // Check the same file identities again without opening source bodies.
-  const present = await Promise.all(files.map(file =>
-    stillSource(join(root, file.path), file.stamp).catch(() => false)));
-  signal.throwIfAborted();
-  return present.every(Boolean);
-}
-
-// Recheck exactly the files supplying the generation. New candidates are
-// discovered on the next query. No second repository-wide grep is necessary.
-async function verified(root, snapshot, signal, confirmSample) {
-  const paths = snapshot.files.map(file => file.path);
-  const names = await git(root, ['--literal-pathspecs', 'ls-files', '--cached', '--others',
-    '--exclude-standard', '-z', '--', ...paths], signal);
-  const listed = new Set(names.split('\0'));
-  if (paths.some(path => !listed.has(path))) return null;
-  const files = [];
-  const batch = 4;
-  for (let start = 0; start < snapshot.files.length; start += batch) {
     signal.throwIfAborted();
-    const group = snapshot.files.slice(start, start + batch);
-    const checked = await Promise.all(group.map(file =>
-      readSource(root, file.path, maxFile, undefined, true).catch(() => null)));
-    if (checked.some((file, i) => file?.sha !== group[i].sha)) return null;
-    files.push(...checked);
+    return error.code === 'ENOENT' ? { state: 'missing' } : unavailable;
   }
-  signal.throwIfAborted();
-  return await confirmSample(snapshot.head, files) ? { ...snapshot, files } : null;
-}
-
-async function capture(root, path, signal, { other, compare = false, terms, retained, visiblePaths, placeExtensions }) {
-  const include = placeExtensions ? name => name === path || placeExtensions.has(placeSuffix(name)) : source;
-  const tagged = !path && terms?.literals?.length;
-  const names = await git(root, ['ls-files', '--cached', '-z', ...(tagged ? ['-t'] : []),
-    ...(path ? [] : ['--others', '--exclude-standard'])], signal);
-  const listed = new Set();
-  const untrackedSources = [];
-  for (const entry of names.split('\0')) {
-    if (!entry) continue;
-    const name = tagged ? entry.slice(2) : entry;
-    listed.add(name);
-    if (tagged && entry[0] === '?' && logicalPath(name) && include(name)) untrackedSources.push(name);
-  }
-  let prefix = '';
-  if (path) {
-    // On large checkouts the untracked walk alone can exhaust the Git deadline.
-    // Narrow it and grep together, keeping both explicitly requested endpoints.
-    let nearby = [...listed].filter(include);
-    for (const segment of path.split('/').slice(0, -1)) {
-      if (nearby.length <= sample.discoveryFiles || /[?*\[]/.test(segment)) break;
-      prefix += segment + '/';
-      nearby = nearby.filter(name => name.startsWith(prefix));
-    }
-    const additional = prefix ? [prefix] : [];
-    if (other && !other.startsWith(prefix)) additional.push(other);
-    const untracked = await git(root, ['--literal-pathspecs', 'ls-files', '--others',
-      '--exclude-standard', '-z', '--', ...additional], signal);
-    for (const name of untracked.split('\0')) {
-      if (!name) continue;
-      listed.add(name);
-      if (logicalPath(name) && include(name)) untrackedSources.push(name);
-    }
-  }
-  const paths = new Set([...listed].filter(name => logicalPath(name) && include(name)));
-  if (!compare && ((path && !paths.has(path)) || (other && !paths.has(other)))) return null;
-  if (terms?.suffixes || terms?.search) terms = { ...terms, suffixes: new Set(Array.from(paths, placeSuffix)) };
-  // Name-only Go queries also need module prefixes to bind package calls.
-  const goQuery = path ? path.endsWith('.go') || other?.endsWith('.go') : paths.values().some(name => name.endsWith('.go'));
-  if (!placeExtensions && goQuery) {
-    for (const name of listed) if ((name === 'go.mod' || name.endsWith('/go.mod')) && logicalPath(name)) paths.add(name);
-  }
-  // Prioritize the closest manifest for explicit endpoints. Its bytes obey
-  // the same sampling and freshness checks as any other resolution input.
-  const manifests = new Set();
-  for (const endpoint of placeExtensions ? [] : [path, other]) {
-    const filename = endpoint?.endsWith('.rs') ? 'Cargo.toml' : endpoint?.endsWith('.go') ? 'go.mod' : null;
-    if (!filename) continue;
-    for (let dir = posix.dirname(endpoint); ; dir = posix.dirname(dir)) {
-      const manifest = posix.join(dir, filename);
-      if (listed.has(manifest) && logicalPath(manifest)) {
-        paths.add(manifest);
-        manifests.add(manifest);
-        break;
-      }
-      if (dir === '.' || dir === '/') break;
-    }
-  }
-  const head = await headOf(root, signal);
-  const hints = visiblePaths ? {} : (compare ? retained?.hints : undefined) ??
-    (paths.size > sample.context.files ? await captureHints(root, signal, prefix, terms, untrackedSources, paths.size) : {});
-  const directory = path ? dirname(path).split('/') : [];
-  const searchName = terms?.search && terms.identifiers[0]?.toLowerCase();
-  const language = path && extname(path);
-  const rank = name => {
-    if (name === path) return -3;
-    if (name === other) return -2;
-    if (manifests.has(name)) return -1;
-    if (!path) {
-      if (!searchName || (hints.mentions && !hints.mentions.has(name))) return 0;
-      // Large mentions can spend the byte budget before the declaration is read.
-      const stem = basename(name).split('.', 1)[0].toLowerCase();
-      return (stem === searchName ? 0 : 2) + Number(testPath(name));
-    }
-    const parts = dirname(name).split('/');
-    let common = 0;
-    while (common < directory.length && directory[common] === parts[common]) common++;
-    const distance = directory.length + parts.length - 2 * common;
-    return distance * 4 + (extname(name) === language ? 0 : 2) + (/(?:test|spec)/i.test(name) ? 0 : 1);
-  };
-  // Nearby matches for a common basename (e.g. ./history) would otherwise
-  // lose every slot to alphabetically earlier but unrelated packages.
-  let candidates = [...paths].map(name => ({
-    name, priority: name === path || name === other || manifests.has(name) ? 0 : hints.declarations?.has(name) ? 1 : hints.mentions?.has(name) ? 2 : 3,
-    rank: rank(name),
-  })).sort((a, b) => a.priority - b.priority || a.rank - b.rank || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-  if (visiblePaths) {
-    // Each visible plot gets a turn in the same bounded native snapshot.
-    // A large first folder must not consume every slot before its neighbors.
-    const groups = [...new Set(visiblePaths)].sort().map(path => candidates.filter(({ name }) =>
-      name === path || name.startsWith(path + '/')));
-    const ordered = [], seen = new Set();
-    for (let offset = 0; groups.some(group => offset < group.length); offset++) {
-      for (const group of groups) {
-        const row = group[offset];
-        if (row && !seen.has(row.name)) { seen.add(row.name); ordered.push(row); }
-      }
-    }
-    candidates = ordered;
-  }
-  const files = [];
-  let size = 0, failed = 0, opens = 0, matched = 0, relevantOmitted = 0;
-  for (const { name, priority } of candidates) {
-    const relevant = priority < 3;
-    if (placeExtensions && terms && hints.mentions && !relevant) break;
-    const limit = relevant ? sample.relevant : sample.context;
-    if (relevant && priority) matched++;
-    if (files.length >= limit.files || size >= limit.bytes || opens >= sample.opens) {
-      if (!relevant) break;
-      if (priority) relevantOmitted++;
-      continue;
-    }
-    signal.throwIfAborted();
-    opens++;
-    let file;
-    try {
-      const budget = visiblePaths || files.length ? limit.bytes - size : maxFile;
-      const cached = compare ? undefined : retained?.sourceStamps?.get(name);
-      file = cached && await unchangedSource(root, name, budget, cached);
-      if (file === undefined) file = await readSource(root, name, budget, cached, !!placeExtensions);
-    } catch {
-      failed++;
-    }
-    if (!file) {
-      if (!compare && (name === path || name === other)) return null;
-      if (relevant && priority) relevantOmitted++;
-      continue;
-    }
-    size += file.size;
-    files.push(file);
-  }
-  const fingerprint = digest(JSON.stringify([root, head, files.map(file => [file.path, file.sha]).sort()]));
-  return { files, head, fingerprint, hints, omitted: paths.size - files.length, listed: listed.size, failed,
-    relevant: { matched, omitted: relevantOmitted, prefix } };
 }
 
 function qualifyDefinitions(path, entries, facts) {
@@ -537,35 +236,25 @@ function directoryEntries(paths, directory, changed, search, offset, filesOnly, 
 
 // A directory census uses Git's index and visible paths, independent of the
 // bounded symbol sample. No file bodies or checkout paths go into a map frame.
-async function survey(
+const survey = Effect.fn('TraceDecay.survey')(function* (
   { root, checkoutPath, registeredRoot, workspaceRoot, land },
   { directory, offset, branches, environmentId, search = '', filesOnly = false, locate },
-  signal,
 ) {
-  if (
-    (directory !== '' && !logicalPath(directory)) ||
-    (locate !== undefined && (typeof locate !== 'string' || !logicalPath(locate) || search || filesOnly || branches || offset)) ||
-    !Number.isSafeInteger(offset) ||
-    offset < 0 ||
-    typeof branches !== 'boolean' || typeof filesOnly !== 'boolean' ||
-    typeof search !== 'string' || search.length > 360 ||
-    typeof environmentId !== 'string'
-  )
-    return unavailable;
   search = search.trim().toLowerCase();
-  const run = (...args) => git(root, args, signal);
+  if (!branches && directory) {
+    const folder = join(root, directory);
+    const valid = yield* Effect.tryPromise(async () =>
+      await realpath(folder) === folder && (await lstat(folder)).isDirectory()).pipe(Effect.orElseSucceed(() => false));
+    if (!valid) return unavailable;
+  }
+  const run = (...args) => git(root, args);
   const id = (path) => digest(JSON.stringify([environmentId, resolve(path)]));
   const checkoutId = id(checkoutPath);
-  const branchOf = () =>
-    run('symbolic-ref', '--quiet', '--short', 'HEAD')
-      .then((s) => s.trim())
-      .catch((error) => {
-        if (error.code !== 1) throw error;
-        return null;
-      });
-  const [head, branch, refs, trees, shallow] = await Promise.all([
-    headOf(root, signal),
-    branchOf(),
+  const noMatch = Effect.catchIf(error => error.code === 1, () => Effect.succeed(null));
+  const branchOf = run('symbolic-ref', '--quiet', '--short', 'HEAD').pipe(Effect.map(s => s.trim()), noMatch);
+  const [head, branch, refs, trees, shallow] = yield* Effect.all([
+    readHead(root),
+    branchOf,
     run(
       'for-each-ref',
       '--format=%(refname)%00%(committerdate:unix)%00%(symref)',
@@ -574,7 +263,7 @@ async function survey(
     ),
     run('worktree', 'list', '--porcelain', '-z'),
     run('rev-parse', '--is-shallow-repository'),
-  ]);
+  ], { concurrency: sample.concurrency });
   let partial = false;
   let base = null;
   const local = new Map();
@@ -630,28 +319,24 @@ async function survey(
   const delta = new Map();
   const compare = window.flatMap((row) => (row.name && local.has(row.name) ? ['refs/heads/' + row.name] : []));
   if (base && compare.length) {
-    try {
-      const oid = (await run('rev-parse', '--verify', base)).trim();
-      const output = await run('for-each-ref', '--format=%(refname)%00%(ahead-behind:' + oid + ')', ...compare);
+    yield* Effect.gen(function* () {
+      const oid = (yield* run('rev-parse', '--verify', base)).trim();
+      const output = yield* run('for-each-ref', '--format=%(refname)%00%(ahead-behind:' + oid + ')', ...compare);
       for (const line of output.trimEnd().split('\n')) {
         const [ref, distance] = line.split('\0');
         if (!/^\d+ \d+$/.test(distance)) continue;
         if (!compare.includes(ref)) continue;
         const [ahead, behind] = distance.split(' ').map(Number);
         if (ahead && behind) {
-          const common = await run('merge-base', oid, ref).catch((error) => {
-            if (error.code !== 1) throw error;
-            return null;
-          });
+          const common = yield* run('merge-base', oid, ref).pipe(noMatch);
           if (!common) continue;
         }
         delta.set(ref.slice(11), { ahead, behind });
       }
-    } catch {
+    }).pipe(Effect.orElseSucceed(() => {
       // Older Git versions lack ahead-behind. A missing comparison is not zero.
-      signal.throwIfAborted();
       partial = true;
-    }
+    }));
   }
   const tips = window.map((row) => ({
     ...row,
@@ -675,10 +360,10 @@ async function survey(
       '-l200',
       '-z',
     ];
-    const [listed, deleted, working, committed] = await Promise.all([
+    const [listed, deleted, working, committed] = yield* Effect.all([
       run('ls-files', '--cached', '--others', '--exclude-standard', '-z'),
       run('ls-files', '--deleted', '-z'),
-      head ? run(...diff, head, '--') : '',
+      head ? run(...diff, head, '--') : Effect.succeed(''),
       head
         ? run(
             '-c',
@@ -698,15 +383,14 @@ async function survey(
             '-l200',
             head,
             '--',
-          ).catch(() => {
-            signal.throwIfAborted();
+          ).pipe(Effect.orElseSucceed(() => {
             // A very large commit can exceed the bounded Git output buffer.
             // Keep the live census and working changes usable without that history.
             partial = true;
             return '';
-          })
-        : '',
-    ]);
+          }))
+        : Effect.succeed(''),
+    ], { concurrency: sample.concurrency });
     const paths = new Set(listed.split('\0').filter(Boolean));
     for (const path of deleted.split('\0')) paths.delete(path);
     const recent = recentMoves(paths, working, committed, search);
@@ -729,19 +413,15 @@ async function survey(
     // Keep a physical scale for non-code doors (stylesheets, assets, docs).
     // Inspect only the visible page of this Git checkout, without opening
     // files or following links to another location.
-    await Promise.all(entries.map(async entry => {
+    yield* Effect.forEach(entries, entry => Effect.tryPromise(async () => {
       if (entry.folder || source(entry.path)) return;
       const path = join(root, entry.path);
-      try {
-        if (await realpath(path) !== path) return;
-        const stat = await lstat(path);
-        if (stat.isFile() && Number.isSafeInteger(stat.size)) entry.bytes = stat.size;
-      } catch {
-        // A withdrawn or unreadable entry retains only its surveyed address.
-      }
-    }));
+      if (await realpath(path) !== path) return;
+      const stat = await lstat(path);
+      if (stat.isFile() && Number.isSafeInteger(stat.size)) entry.bytes = stat.size;
+    }).pipe(Effect.ignore), { concurrency: sample.concurrency, discard: true });
   }
-  if (head !== (await headOf(root, signal)) || branch !== (await branchOf())) return unavailable;
+  if (head !== (yield* readHead(root)) || branch !== (yield* branchOf)) return unavailable;
   const result = {
     checkoutId,
     branch,
@@ -754,7 +434,7 @@ async function survey(
     ...(revision !== undefined && { directoryRevision: revision }),
     changes,
     partial,
-    observedAt: Date.now(),
+    observedAt: yield* Clock.currentTimeMillis,
     head: head ?? null,
     shallow: shallow.trim() === 'true',
   };
@@ -764,14 +444,7 @@ async function survey(
     while (changes.at(-1)?.from === from) changes.pop();
   }
   return Buffer.byteLength(JSON.stringify(result)) <= resultBytes ? result : unavailable;
-}
-
-export function verifyEngineAddon({ CodeEngine }) {
-  if (typeof CodeEngine?.prototype.selectProjectCodeV1 !== 'function' ||
-      typeof CodeEngine.prototype.indexRetained !== 'function') {
-    throw new Error('The code engine addon does not implement the worker indexing and selector contract');
-  }
-}
+});
 
 const lineageSymbolLimit = 64;
 const lineageSpanLimit = 32;
@@ -831,7 +504,7 @@ async function prioritizeLineage(engine, request, states, selected, signal) {
     // Native rows are ordered by declaration start. A page can split a line.
     if (line >= lastStart && remaining) {
       signal.throwIfAborted();
-      const focus = await engine.selectProjectCodeV1('symbols', remaining, 1, request.filePath, undefined, line);
+      const focus = await engine.selectProjectCodeV1('symbols', remaining, 1, request.filePath, undefined, { line });
       remaining -= focus.symbols.length;
       if (focus.state !== 'not-required' || focus.truncated || focus.files.length !== 1 ||
           focus.files[0].path !== request.filePath || focus.files[0].digest !== selected.files[0].digest) continue;
@@ -851,8 +524,8 @@ async function proveLineage(root, checkoutPath, request, engine, signal, confirm
   const { filePath, symbol, postimages } = request;
   const empty = { checkoutPath, filePath, state: 'unavailable', digest: null,
     symbolsComplete: false, symbols: [], postimages: [] };
-  const names = await git(root, ['--literal-pathspecs', 'ls-files', '--cached', '--others',
-    '--exclude-standard', '-z', '--', filePath], signal).catch(() => null);
+  const names = await runGit(root, ['--literal-pathspecs', 'ls-files', '--cached', '--others',
+    '--exclude-standard', '-z', '--', filePath], { signal }).catch(() => null);
   signal.throwIfAborted();
   if (names === null) return empty;
   if (!names.split('\0').includes(filePath)) {
@@ -862,7 +535,7 @@ async function proveLineage(root, checkoutPath, request, engine, signal, confirm
   const head = await headOf(root, signal);
   let file;
   try {
-    file = await readSource(root, filePath, maxFile, undefined, true);
+    file = await Effect.runPromise(readSource(root, filePath, { raw: true }), { signal });
   } catch (error) {
     signal.throwIfAborted();
     return error.code === 'ENOENT' ? { ...empty, state: 'missing' } : empty;
@@ -915,11 +588,9 @@ function folderBinding(root) {
 }
 
 async function workspacePage(root, identity, query, signal) {
-  const { directory, offset, branches, environmentId, search = '', filesOnly = false } = query;
+  const { directory, offset, branches, environmentId, search = '', filesOnly = false, locate } = query;
   const visible = part => !part.startsWith('.') && part !== 'node_modules';
-  if (query.locate !== undefined || !identity || branches !== false || !Number.isSafeInteger(offset) || offset < 0 ||
-      typeof environmentId !== 'string' || typeof search !== 'string' || search.length > 360 ||
-      typeof filesOnly !== 'boolean' || (directory !== '' && (!logicalPath(directory) || !directory.split('/').every(visible))))
+  if (locate !== undefined || !identity || branches || (directory && !directory.split('/').every(visible)))
     return unavailable;
   const folder = join(root, directory);
   if (folderBinding(root) !== identity || realpathSync.native(folder) !== folder) return unavailable;
@@ -949,96 +620,89 @@ async function workspacePage(root, identity, query, signal) {
   };
 }
 
-export function createReader(project, addon) {
-  return boundReader(project, addon ? require(addon) : loadStagedEngine());
+function codeEngineOwner(api, projectId) {
+  verifyEngineAddon(api);
+  return ownCodeEngines({ open: root => new api.CodeEngine(projectId, digest(root)) });
 }
 
-function boundReader({ workspaceRoot, projectId }, api, selection) {
-  verifyEngineAddon(api);
-  const { CodeEngine, catalog, rankBatch } = api;
+export function createReader(project, addon, editorDocuments) {
+  const worker = createWorker(project, addon ? require(addon) : loadStagedEngine(), editorDocuments);
+  return {
+    ready: worker.ready, close: worker.close,
+    query: (worktreePath, input) => worker.query({ worktreePath, input }),
+    read: (worktreePath, input) => worker.read({ worktreePath, input }),
+  };
+}
+
+function boundReader({ workspaceRoot, projectId }, api, { engines, signal: lifetime }, selection, editorDocuments) {
+  const { catalog, rankBatch } = api;
   let languages, placePage;
   const land = {};
-  let generation = 0;
-  const stop = new AbortController();
-  const { signal } = stop;
-  const lookup = path => repository(path, signal).catch(() => null);
+  const lookup = (path, signal) => repository(path, signal).catch(() => null);
   const folder = folderBinding(workspaceRoot);
-  const binding = selection ? Promise.resolve(selection) : lookup(workspaceRoot);
-  const generations = new Map();
+  const binding = selection ? Promise.resolve(selection) : lookup(workspaceRoot, lifetime);
   function clearGeneration(root) {
-    const retained = generations.get(root);
-    if (!retained) return;
-    generations.delete(root);
-    retained.engine.cancel();
-    retained.engine.close();
+    Effect.runSync(engines.release(root));
   }
-  function clearGenerations() {
-    for (const root of generations.keys()) clearGeneration(root);
+  function clearRepository(registered) {
+    Effect.runSync(engines.releaseWhere(({ current }) => sameCommonDirectory(current.checkout, registered)));
   }
-  function pruneGenerations() {
-    for (const { checkout } of generations.values()) {
-      try {
-        if (realpathSync.native(checkout.root) === checkout.root &&
-            directoryIdentity(checkout.root) === checkout.rootIdentity &&
-            directoryIdentity(checkout.commonDirectory) === checkout.commonIdentity) continue;
-      } catch { /* A removed checkout no longer owns a retained generation. */ }
-      clearGeneration(checkout.root);
+  function present({ root, rootIdentity, commonDirectory, commonIdentity }) {
+    try {
+      return realpathSync.native(root) === root && directoryIdentity(root) === rootIdentity &&
+        directoryIdentity(commonDirectory) === commonIdentity;
+    } catch {
+      return false; // A removed checkout no longer owns a retained generation.
     }
   }
-  function retainedGeneration(checkout) {
-    const retained = generations.get(checkout.root);
-    if (retained && !sameCheckout(retained.checkout, checkout)) {
+  function retainedSlot(checkout) {
+    const slot = Effect.runSync(engines.peek(checkout.root));
+    if (slot && !sameCheckout(slot.current.checkout, checkout)) {
       clearGeneration(checkout.root);
       return undefined;
     }
-    if (retained) {
-      generations.delete(checkout.root);
-      generations.set(checkout.root, retained);
-    }
-    return retained;
+    return slot;
   }
   function close() {
-    stop.abort();
     land.parcels = undefined;
     placePage = undefined;
-    clearGenerations();
   }
-  let busy = false;
-  async function query(worktreePath, input) {
-    const graph = validWorldGraph(input?.worldGraph) ? input.worldGraph : undefined;
+  async function query(worktreePath, input, signal) {
+    const graph = input?.worldGraph;
+    if (graph !== undefined && !validWorldGraph(graph)) return unavailable;
     const absent = () => graph ? unavailableGraph(graph) : unavailable;
-    if (busy) return absent();
-    busy = true;
     try {
-      const result = await read(worktreePath, input);
-      return graph && !result.coverage ? absent() : result;
+      const result = await read(worktreePath, input, signal);
+      signal.throwIfAborted();
+      if (graph) return validGraph(result) ? result : absent();
+      if (input?.worldPlaces !== undefined) return validPlaces(result) ? result : unavailable;
+      if (input?.projectCode !== undefined) return validProjectCodeResult(result) ? result : unavailable;
+      if (input?.survey !== undefined) return validSurvey(result) ? result : unavailable;
+      return result;
     } catch (error) {
-      if ((!input?.projectCode && !input?.codeLineage && !graph && !input?.worldPlaces) || stop.signal.aborted) throw error;
+      if ((!input?.projectCode && !input?.codeLineage && !graph && !input?.worldPlaces) || signal.aborted) throw error;
       return absent();
-    } finally {
-      busy = false;
     }
   }
-  async function read(worktreePath, input) {
+  async function read(worktreePath, input, signal) {
     const places = input?.worldPlaces;
     if (places !== undefined && (!validWorldPlaces(places) || Object.keys(input).length !== 1)) return unavailable;
+    if (input?.survey !== undefined && (!validSurveyInput(input.survey) || Object.keys(input).length !== 1)) return unavailable;
+    if (input?.projectCode !== undefined && (!validQuery(input.projectCode) || Object.keys(input).length !== 1)) return unavailable;
+    if (input?.worldGraph !== undefined && Object.keys(input).length !== 1) return unavailable;
     if (input?.codeLineage !== undefined && Object.keys(input).length !== 1) return unavailable;
     if (input?.memoryRank !== undefined) {
       const { query, tokens, candidates, now } = input.memoryRank;
-      if (stop.signal.aborted || !projectId || !Array.isArray(candidates) ||
+      if (signal.aborted || !projectId || !Array.isArray(candidates) ||
           candidates.length === 0 || candidates.length > 32 || typeof rankBatch !== 'function') return unavailable;
-      const scores = await rankBatch(query, tokens, candidates, now, stop.signal);
-      stop.signal.throwIfAborted();
+      const scores = await rankBatch(query, tokens, candidates, now, signal);
+      signal.throwIfAborted();
       return scores;
     }
     const code = input?.projectCode;
     if (input?.codeLineage !== undefined) {
-      if (!validLineage(input.codeLineage) || code || input.survey || input.worldGraph !== undefined) return unavailable;
-    } else if (input?.worldGraph !== undefined) {
-      if (!validWorldGraph(input.worldGraph) || Object.keys(input).length !== 1) return unavailable;
-    } else if (code !== undefined) {
-      if (!validQuery(code)) return unavailable;
-    } else if (!places && !input?.survey && (!logicalPath(input?.path) ||
+      if (!validLineage(input.codeLineage)) return unavailable;
+    } else if (!code && !input?.worldGraph && !places && !input?.survey && (!logicalPath(input?.path) ||
         (input.symbol !== undefined && (typeof input.symbol !== 'string' || !input.symbol.trim() || input.symbol.length > 256)))) {
       return { state: 'invalid-path' };
     }
@@ -1051,18 +715,18 @@ function boundReader({ workspaceRoot, projectId }, api, selection) {
           (worktreePath != null && worktreePath !== workspaceRoot)) return unavailable;
       return workspacePage(workspaceRoot, folder, input.survey, signal).catch(() => unavailable);
     }
-    pruneGenerations();
+    Effect.runSync(engines.releaseWhere(({ current }) => !present(current.checkout)));
     const checkoutPath = resolve(worktreePath ?? workspaceRoot);
     if (checkoutPath.length > 4096) return unavailable;
     async function boundCheckout() {
-      const main = await lookup(workspaceRoot);
+      const main = await lookup(workspaceRoot, signal);
       signal.throwIfAborted();
       if (!sameCheckout(registered, main)) {
-        clearGenerations();
+        clearRepository(registered);
         return null;
       }
       if (worktreePath == null) return main;
-      const linked = await lookup(worktreePath);
+      const linked = await lookup(worktreePath, signal);
       signal.throwIfAborted();
       if (linked && sameCommonDirectory(registered, linked)) return linked;
       // Release an invalidated physical checkout without disturbing its peers.
@@ -1082,18 +746,23 @@ function boundReader({ workspaceRoot, projectId }, api, selection) {
       stillBound = sameCheckout(checkout, await boundCheckout());
       return stillBound && stillSample(checkout.root, head, files, signal);
     }
+    const cancel = () => clearGeneration(checkout.root);
+    signal.addEventListener('abort', cancel, { once: true });
     try {
-      result = await readCheckout(checkout, checkoutPath, input, confirmSample, registered.root);
+      result = await readCheckout(checkout, checkoutPath, input, confirmSample, registered.root, signal);
     } finally {
+      signal.removeEventListener('abort', cancel);
+      signal.throwIfAborted();
       stillBound ??= sameCheckout(checkout, await boundCheckout());
       if (!stillBound) clearGeneration(checkout.root);
     }
     return stillBound ? result : unavailable;
   }
 
-  async function readCheckout(checkout, checkoutPath, input, confirmSample, registeredRoot) {
+  async function readCheckout(checkout, checkoutPath, input, confirmSample, registeredRoot, signal) {
     if (input.survey) {
-      return survey({ root: checkout.root, checkoutPath, registeredRoot, workspaceRoot, land }, input.survey, signal);
+      return Effect.runPromise(survey({ root: checkout.root, checkoutPath, registeredRoot, workspaceRoot, land },
+        input.survey), { signal });
     }
     const code = input.projectCode;
     const graph = input.worldGraph;
@@ -1101,12 +770,10 @@ function boundReader({ workspaceRoot, projectId }, api, selection) {
       if (graph.checkoutId !== digest(JSON.stringify([graph.environmentId, checkoutPath]))) return unavailableGraph(graph);
       if (graph.head !== ((await headOf(checkout.root, signal)) ?? null)) return unavailableGraph(graph, 'stale');
     }
-    const worktree = digest(checkout.root);
-    if (input.worldPlaces) return readPlaces(checkout, checkoutPath, input.worldPlaces, confirmSample);
-    if (input.codeLineage) return withTemporaryEngine(worktree, engine =>
+    const retained = retainedSlot(checkout)?.current;
+    if (input.worldPlaces) return readPlaces(checkout, checkoutPath, input.worldPlaces, confirmSample, signal);
+    if (input.codeLineage) return withTemporaryEngine(checkout.root, signal, engine =>
       proveLineage(checkout.root, checkoutPath, input.codeLineage, engine, signal, confirmSample));
-    const retained = retainedGeneration(checkout);
-    let current = retained;
     if (code && !languages) {
       const { revision, languages: descriptors } = catalog();
       languages = { catalogRevision: revision, languages: descriptors
@@ -1132,7 +799,7 @@ function boundReader({ workspaceRoot, projectId }, api, selection) {
       search: code?.operation === 'search',
     };
     const snapshot = await capture(checkout.root, path, signal, { other, compare, terms,
-      retained: graph && retained?.agent ? undefined : retained, visiblePaths: graph?.paths });
+      retained: graph && retained?.agent ? undefined : retained, visiblePaths: graph?.paths, editorDocuments });
     signal.throwIfAborted();
     if (graph && snapshot && graph.head !== (snapshot.head ?? null)) return unavailableGraph(graph, 'stale');
     // A map may warm the engine before the first code query. Its visible
@@ -1140,37 +807,14 @@ function boundReader({ workspaceRoot, projectId }, api, selection) {
     if (compare) return snapshot && await confirmSample(snapshot.head, snapshot.files)
       ? projectReport(checkoutPath, code.operation, languages, snapshot, retained?.agent ? retained : undefined) : unavailable;
     if (!snapshot || !snapshot.files.length || (other && !snapshot.files.some(file => file.path === other))) {
-      return graph ? unavailableGraph(graph, 'unavailable', snapshot?.listed) : code ? unavailable : { state: 'missing' };
+      return graph ? unavailableGraph(graph, 'unavailable', snapshot?.listed) : code ? unavailable : unavailableImpact(checkout.root, path, signal);
     }
     if (graph && retained?.agent && retained.fingerprint !== snapshot.fingerprint) {
-      return readMapSample(checkout, worktree, graph, snapshot, retained, confirmSample);
+      return readMapSample(checkout, graph, snapshot, retained, confirmSample, signal);
     }
-    if (!retained) {
-      while (generations.size >= retainedWorktrees) clearGeneration(generations.keys().next().value);
-      current = { checkout, engine: new CodeEngine(projectId, worktree) };
-      // Make the first index cancellable by close() before awaiting it.
-      generations.set(checkout.root, current);
-    }
-    const reused = current.fingerprint === snapshot.fingerprint;
-    if (!reused) {
-      const changed = [], unchanged = [];
-      for (const { path, source, sha, pathRank } of rankedSources(snapshot.files)) {
-        if (retained?.roster?.get(path) === sha) unchanged.push({ path, digest: 'sha256:' + sha, pathRank });
-        else changed.push({ path, source, pathRank });
-      }
-      try {
-        const indexed = unchanged.length
-          ? await current.engine.indexRetained(changed, unchanged, snapshot.head)
-          : await current.engine.index(changed, snapshot.head);
-        signal.throwIfAborted();
-        current = { checkout, engine: current.engine, indexed, indexedAt: Date.now(),
-          generation: ++generation, fingerprint: snapshot.fingerprint, roster: roster(snapshot) };
-        generations.set(checkout.root, current);
-      } catch (error) {
-        if (!retained) clearGeneration(checkout.root);
-        throw error;
-      }
-    }
+    const reused = retained?.fingerprint === snapshot.fingerprint;
+    const current = reused ? retained : await Effect.runPromise(engines.index(checkout, snapshot), { signal });
+    signal.throwIfAborted();
     // Identical samples can have distinct selectors. Refresh follows the most recent one.
     if (!graph) Object.assign(current, { agent: true, path, other, terms, hints: snapshot.hints,
       listed: snapshot.listed, failed: snapshot.failed, relevant: snapshot.relevant });
@@ -1178,7 +822,7 @@ function boundReader({ workspaceRoot, projectId }, api, selection) {
       const checked = await verified(checkout.root, snapshot, signal, confirmSample);
       signal.throwIfAborted();
       // The retained hint contains no raw source. Render only from checked bytes.
-      current.sourceStamps = checked && new Map(checked.files.map(({ path, sha, size, stamp }) =>
+      current.sourceStamps = checked && new Map(checked.files.filter(file => !file.editor).map(({ path, sha, size, stamp }) =>
         [path, { path, sha, size, stamp }]));
       return checked;
     }
@@ -1212,10 +856,20 @@ function boundReader({ workspaceRoot, projectId }, api, selection) {
       }
       if (code.operation === 'symbols' || code.operation === 'callers') {
         const selector = code.operation === 'symbols' ? code : code.symbol;
+        const line = selector.line && Math.min(selector.line, 0xffffffff);
+        let member;
         const select = async limit => {
           signal.throwIfAborted();
-          const value = await current.engine.selectProjectCodeV1(code.operation, limit, code.depth ?? 1,
-            selector.filePath, selector.name, selector.line && Math.min(selector.line, 0xffffffff));
+          const page = () => current.engine.selectProjectCodeV1(code.operation, limit, code.depth ?? 1,
+            selector.filePath, selector.name, { line, member });
+          let value = await page();
+          if (!member && value.memberCalls?.truncated) {
+            const [method] = value.symbols;
+            const language = value.files.find(file => file.path === method.path)?.language;
+            member = memberPattern(method, language, value.memberCalls.sameNameCount);
+            signal.throwIfAborted();
+            if (member) value = await page();
+          }
           signal.throwIfAborted();
           return value;
         };
@@ -1226,7 +880,7 @@ function boundReader({ workspaceRoot, projectId }, api, selection) {
         while (limit > 0) {
           const checked = await verifySnapshot();
           if (!checked) return unavailable;
-          const rendered = renderSelection(selection, report, checked, current.indexed.sourceWindows);
+          const rendered = renderSelection(selection, report, checked, current.indexed.sourceWindows, limit);
           const size = Buffer.byteLength(JSON.stringify(rendered));
           if (size <= resultBytes) {
             Object.assign(current, census);
@@ -1268,13 +922,13 @@ function boundReader({ workspaceRoot, projectId }, api, selection) {
     }
     if (moduleFacts) qualifyDefinitions(input.path, impact.symbols, moduleFacts);
     const importers = moduleFacts && importingModules(input.path, moduleFacts, checked, current.indexed.sourceWindows);
-    return bounded({ state: 'ready', ...impact, ...(importers && { importers }), worktree, digest: snapshot.files[0].sha,
+    return bounded({ state: 'ready', ...impact, ...(importers && { importers }), worktree: digest(checkout.root), digest: snapshot.files[0].sha,
       head: snapshot.head ?? null, omitted: snapshot.omitted, reused });
   }
 
   // Panning to a different sample must not replace the agent's retained index
   // or change the focus used by its next status or freshness query.
-  async function readMapSample(checkout, worktree, graph, snapshot, retained, confirmSample) {
+  async function readMapSample(checkout, graph, snapshot, retained, confirmSample, signal) {
     const key = digest(JSON.stringify([graph.checkoutId, [...graph.paths].sort(), snapshot.fingerprint, snapshot.listed,
       snapshot.failed, snapshot.omitted, snapshot.files.map(file => file.path)]));
     const verify = () => verified(checkout.root, snapshot, signal, confirmSample);
@@ -1283,7 +937,7 @@ function boundReader({ workspaceRoot, projectId }, api, selection) {
       if (!await verify()) return stale();
       return { ...structuredClone(retained.mapSample.result), observedAt: Date.now() };
     }
-    return withTemporaryEngine(worktree, async engine => {
+    return withTemporaryEngine(checkout.root, signal, async engine => {
       const { sourceWindows } = await engine.index(rankedSources(snapshot.files).map(
         ({ path, source, pathRank }) => ({ path, source, pathRank })), snapshot.head);
       signal.throwIfAborted();
@@ -1297,20 +951,15 @@ function boundReader({ workspaceRoot, projectId }, api, selection) {
     });
   }
 
-  async function withTemporaryEngine(worktree, read) {
+  function withTemporaryEngine(root, signal, read) {
     signal.throwIfAborted();
-    const engine = new CodeEngine(projectId, worktree);
-    const cancel = () => engine.cancel();
-    signal.addEventListener('abort', cancel, { once: true });
-    try {
-      return await read(engine);
-    } finally {
-      signal.removeEventListener('abort', cancel);
-      engine.close();
-    }
+    return Effect.runPromise(engines.temporary(root, read), { signal }).catch(error => {
+      signal.throwIfAborted();
+      throw error;
+    });
   }
 
-  async function readPlaces(checkout, checkoutPath, request, confirmSample) {
+  async function readPlaces(checkout, checkoutPath, request, confirmSample, signal) {
     const { root } = checkout;
     const { environmentId, checkoutId, head, path, search, generation, offset = 0 } = request;
     if (checkoutId !== digest(JSON.stringify([environmentId, checkoutPath]))) return unavailable;
@@ -1330,7 +979,7 @@ function boundReader({ workspaceRoot, projectId }, api, selection) {
       if (!snapshot) return generation || request.digest ? stalePlaces : unavailable;
       if (head !== (snapshot.head ?? null) || (request.digest && request.digest !== snapshot.files[0]?.sha)) return stalePlaces;
       if (search || page?.fingerprint !== snapshot.fingerprint || page.failed !== snapshot.failed || page.omitted !== snapshot.omitted) {
-        const result = await withTemporaryEngine(digest(root), engine =>
+        const result = await withTemporaryEngine(root, signal, engine =>
           collectPlaces(root, snapshot, engine, signal, { revision, scripts, suffixes }, request));
         signal.throwIfAborted();
         if (!result) return unavailable;
@@ -1360,25 +1009,25 @@ function boundReader({ workspaceRoot, projectId }, api, selection) {
   return { query, close, ready: binding.then(() => undefined) };
 }
 
-async function serve() {
-  const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
-  let reader, api, project;
+// The registered reader and each selected repository reader borrow from one
+// engine owner. Repository readers keep only their own survey and place state.
+export function createWorker(project, api, editorDocuments) {
+  const owner = codeEngineOwner(api, project.projectId);
+  const reader = boundReader(project, api, owner, undefined, editorDocuments);
   const repositories = new Map();
-  const stop = new AbortController();
-  function shutdown() {
-    stop.abort();
-    lines.close();
-    process.stdin.destroy();
-    reader?.close();
+  function close() {
+    reader.close();
     for (const entry of repositories.values()) entry.reader.close();
     repositories.clear();
+    owner.close();
   }
-  async function query({ repositoryRoot: root, worktreePath, input }) {
-    if (root === undefined) return reader.query(worktreePath, input);
+  async function dispatch({ repositoryRoot: root, worktreePath, input }, signal) {
+    if (root === undefined) return reader.query(worktreePath, input, signal);
 
     // Only the host envelope authorizes a fresh selection. This replaces the
     // reader's initial checkout lookup. Its final check stays pinned.
-    const checkout = await repository(root, stop.signal).catch(() => null);
+    const checkout = await repository(root, signal).catch(() => null);
+    signal.throwIfAborted();
     let entry = repositories.get(root);
     repositories.delete(root);
     if (entry && !sameCheckout(entry.checkout, checkout)) {
@@ -1387,65 +1036,66 @@ async function serve() {
     }
     if (!checkout) return unavailable;
     if (!entry) {
-      if (repositories.size >= 2) {
+      if (repositories.size >= retainedCheckouts) {
         const oldest = repositories.keys().next().value;
         repositories.get(oldest).reader.close();
         repositories.delete(oldest);
       }
-      entry = { checkout, reader: boundReader({ ...project, workspaceRoot: root }, api, checkout) };
+      entry = { checkout, reader: boundReader({ ...project, workspaceRoot: root }, api, owner, checkout) };
     }
     repositories.set(root, entry);
-    return entry.reader.query(null, input);
+    return entry.reader.query(null, input, signal);
   }
-  process.once('SIGTERM', shutdown);
-  try {
-    for await (const line of lines) {
-      const frame = JSON.parse(line);
-      if (!reader) {
-        if (frame.format !== 1 || !frame.project?.projectId) throw new Error('Expected a worker envelope');
-        project = frame.project;
-        api = loadStagedEngine();
-        reader = boundReader(project, api);
-        continue;
-      }
-      const value = await query(frame).catch(() => unavailable);
-      const reply = JSON.stringify({ id: frame.id, value });
-      process.stdout.write((Buffer.byteLength(reply) <= frameBytes ? reply :
-        JSON.stringify({ id: frame.id, value: unavailable })) + '\n');
-    }
-  } finally {
-    shutdown();
-  }
+  const read = frame => owner.engines.withExclusiveRead(async signal => {
+    owner.signal.throwIfAborted();
+    return dispatch(frame, AbortSignal.any([signal, owner.signal]));
+  }, () => validWorldGraph(frame.input?.worldGraph) ? unavailableGraph(frame.input.worldGraph) : unavailable);
+  const query = frame => {
+    const projectRead = frame.repositoryRoot !== undefined || frame.input?.memoryRank !== undefined;
+    if (projectRead && owner.signal.aborted) return Promise.resolve(unavailable);
+    return owner.run(read(frame));
+  };
+  return { query, read, close, ready: reader.ready };
 }
 
-function validWorldCheckout(query) {
-  return query !== null && typeof query === 'object' &&
-    typeof query.environmentId === 'string' && query.environmentId.length > 0 && query.environmentId.length <= 2048 &&
-    typeof query.checkoutId === 'string' && /^[a-f0-9]{64}$/.test(query.checkoutId) &&
-    (query.head === null || (typeof query.head === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(query.head)));
+function serve() {
+  const write = writeFrames(process.stdout);
+  const stopped = Effect.callback(resume => {
+    function shutdown() {
+      process.stdin.destroy();
+      resume(Effect.void);
+    }
+    process.once('SIGTERM', shutdown);
+    process.once('SIGINT', shutdown);
+    return Effect.sync(() => {
+      process.off('SIGTERM', shutdown);
+      process.off('SIGINT', shutdown);
+    });
+  });
+  let worker;
+  const dispatch = Effect.fn('TraceDecay.workerFrame')(function* (line) {
+    if (typeof line !== 'string') return yield* Effect.fail(new Error('Invalid worker frame'));
+    const frame = yield* Effect.try(() => JSON.parse(line));
+    if (!worker) {
+      if (frame.format !== 1 || !frame.project?.projectId) return yield* Effect.fail(new Error('Expected a worker envelope'));
+      worker = yield* acquireReader(Effect.try(() => createWorker(frame.project, loadStagedEngine())));
+      return;
+    }
+    const value = yield* worker.read(frame).pipe(Effect.timeout(defaultDeadlineMs), Effect.orElseSucceed(() => unavailable));
+    const reply = { id: frame.id, value };
+    yield* write(Buffer.byteLength(JSON.stringify(reply)) <= frameBytes ? reply : { id: frame.id, value: unavailable });
+  });
+  const frames = Stream.runForEach(readFrameLines(process.stdin, frameBytes), dispatch);
+  return Effect.runPromise(Effect.scoped(Effect.raceFirst(frames, stopped)));
 }
 
 const stalePlaces = Object.freeze({ state: 'stale' });
-const placeSliceBytes = 42_000;
-const maxProgramBytes = 8 * maxFile;
-const placeSuffix = path => (posix.extname(path).slice(1) || posix.basename(path)).toLowerCase();
-
-function validWorldPlaces(query) {
-  if (!validWorldCheckout(query)) return false;
-  const { offset = 0, search, path, generation, digest } = query;
-  const hash = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
-  if (!Number.isSafeInteger(offset) || offset < 0) return false;
-  if (search !== undefined) return typeof search === 'string' && search.length > 0 && search.length <= 128 &&
-    search.trim() === search && !/[\0\r\n]/.test(search) && path === undefined && digest === undefined && generation === undefined;
-  return logicalPath(path) && (digest === undefined || hash(digest)) && offset < maxProgramBytes &&
-    (offset ? hash(generation) && offset % placeSliceBytes === 0 : generation === undefined);
-}
 
 // Compare only the captured bytes to HEAD. Git status/diff against the working
 // tree could execute a checkout's configured clean filters.
 async function placeDirty(root, head, files, signal) {
   if (!head) return null;
-  const tree = await git(root, ['--literal-pathspecs', 'ls-tree', '-z', head, '--', ...files.map(file => file.path)], signal);
+  const tree = await runGit(root, ['--literal-pathspecs', 'ls-tree', '-z', head, '--', ...files.map(file => file.path)], { signal });
   const blobs = new Map();
   for (const row of tree.split('\0')) {
     const match = /^100(?:644|755) blob ([a-f0-9]+)\t(.+)$/.exec(row);
@@ -1595,9 +1245,9 @@ function searchPlaces(files, { checkoutId, head, search, offset = 0 }) {
   const matches = [];
   for (const { path, digest, definitions } of files) {
     for (const { id, owner, name, kind, line } of definitions) {
-      if (name.length <= 512 && kind.length <= 128 && owner.length <= 2048 && name.toLowerCase().includes(term)) {
-        matches.push({ path, digest, id, owner, name, kind, line });
-      }
+      if (!name.toLowerCase().includes(term)) continue;
+      const hit = { path, digest, id, owner, name, kind, line };
+      if (validSearchHit(hit)) matches.push(hit);
     }
   }
   matches.sort((a, b) => Number(b.name.toLowerCase() === term) - Number(a.name.toLowerCase() === term) ||
@@ -1612,11 +1262,6 @@ function searchPlaces(files, { checkoutId, head, search, offset = 0 }) {
   return result;
 }
 
-function validWorldGraph(query) {
-  return validWorldCheckout(query) && (query.reviewUnused === undefined || typeof query.reviewUnused === 'boolean') &&
-    Array.isArray(query.paths) && query.paths.length > 0 && query.paths.length <= 12 && query.paths.every(logicalPath);
-}
-
 function unavailableGraph(query, state = 'unavailable', filesListed = 0) {
   return { checkoutId: query.checkoutId, head: query.head, generation: null, observedAt: Date.now(),
     state, nodes: [], edges: [], coverage: { filesListed, filesIndexed: 0, unresolved: 0, truncated: false,
@@ -1624,47 +1269,8 @@ function unavailableGraph(query, state = 'unavailable', filesListed = 0) {
         'TraceDecay graph evidence is unavailable for this checkout.'] } };
 }
 
-function validQuery(query) {
-  const positive = value => Number.isSafeInteger(value) && value > 0;
-  const text = (value, length) => typeof value === 'string' && value.length > 0 && value.length <= length;
-  const selector = value => text(value?.name, 512) &&
-    (value.filePath === undefined || logicalPath(value.filePath)) &&
-    (value.line === undefined || positive(value.line));
-  if (!query || (query.limit !== undefined && (!positive(query.limit) || query.limit > 200)) ||
-    (query.depth !== undefined && (!positive(query.depth) || query.depth > (query.operation === 'path' ? 8 : 4)))) return false;
-  switch (query.operation) {
-    case 'status': case 'freshness': return true;
-    case 'symbols': return (query.filePath === undefined || logicalPath(query.filePath)) &&
-      (query.name === undefined ? !!query.filePath : text(query.name, 512));
-    case 'dead-code': return logicalPath(query.filePath);
-    case 'search': return text(query.text, 2048);
-    case 'dependencies': return logicalPath(query.filePath) && ['imports', 'imported-by'].includes(query.direction);
-    case 'affected': return logicalPath(query.filePath) && (query.lineRanges === undefined ||
-      (Array.isArray(query.lineRanges) && query.lineRanges.length <= 200 &&
-        query.lineRanges.every(range => positive(range?.start) && positive(range.end) && range.start <= range.end)));
-    case 'callers': case 'callees': case 'references': case 'impact': case 'tests': return selector(query.symbol);
-    case 'path': return selector(query.from) && selector(query.to);
-    default: return false;
-  }
-}
-
-function roster(snapshot) {
-  return new Map(snapshot.files.map(file => [file.path, file.sha]));
-}
-
 function generationCensus({ nodes, edges, files, indexedLanguages, pending, unverified }, lastUpdated) {
   return { stats: { nodes, edges, files, lastUpdated }, indexedLanguages, pending, unverified };
-}
-
-function rankedSources(files) {
-  // Use the same path collation for bounded native selection as for the
-  // other query modes. Paths that collate equally sort by declaration span.
-  const sorted = [...files].sort((a, b) => a.path.localeCompare(b.path));
-  let rank = 0;
-  return sorted.map((file, index) => {
-    if (index && sorted[index - 1].path.localeCompare(file.path)) rank++;
-    return { ...file, pathRank: rank };
-  });
 }
 
 function projectReport(checkoutPath, operation, languages, snapshot, current) {
@@ -1727,6 +1333,8 @@ function visibleSpan(row, window) {
 
 function coordinates(file, window, language) {
   const bytes = file.source;
+  // Keep raw byte offsets and checksums intact. The editor's first line starts after the UTF-8 signature.
+  const firstTextByte = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? 3 : 0;
   const suffix = window ? window.sanitizedBytes - window.suffixBytes : Infinity;
   const checkoutByte = offset => offset < suffix ? offset : offset + bytes.length - window.sanitizedBytes;
   const contains = row => visibleSpan(row, window);
@@ -1746,7 +1354,7 @@ function coordinates(file, window, language) {
       if (lines[mid] <= offset) low = mid;
       else high = mid;
     }
-    return { line: low + 1, column: bytes.toString('utf8', lines[low], offset).length };
+    return { line: low + 1, column: bytes.toString('utf8', Math.max(lines[low], firstTextByte), offset).length };
   }
   function declaration(row) {
     const lines = lineOffsets();
@@ -2070,14 +1678,63 @@ function displayReference(row, node, position, candidates) {
   return { from: node.id, name: row.name, kind: row.kind, filePath: node.path, language: node.language, ...position, candidates };
 }
 
-const rustReceiverLimitation = 'Rust receiver names suggest possible direct calls. The receiver types are unresolved.';
+function citeFiles(result, paths, indexed) {
+  for (const path of paths) {
+    result.files.push({ path });
+    result.sourceDigests.push({ path, digest: indexed.get(path).digest, verified: true });
+  }
+  return result;
+}
 
-function renderSelection(selection, report, snapshot, sourceWindows) {
-  if (selection.state === 'unavailable') return unavailable;
+function memberPattern(method, language, sameNameCount) {
+  if (method?.kind !== 'method' || language !== 'rust' || sameNameCount !== 1) return;
+  const owner = method.qualifiedName.split('::').at(-2)?.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase();
+  if (!owner || !/^[a-z][a-z0-9_]*$/.test(owner)) return;
+  const exact = owner + '.' + method.name;
+  if (exact.length <= 512) return { exact, suffix: '_' + exact };
+}
+
+function appendDisplayReferences({ result, target, members, unresolved, ids, limit, symbol, language, site, connect }) {
+  const member = memberPattern(target, target?.language, members?.sameNameCount);
+  const guesses = member ? unresolved.filter(row => row.kind === 'calls' && row.name.length <= 512 &&
+    (row.name === member.exact || row.name.endsWith(member.suffix)) && language(row.source) === 'rust' && site(row)) : [];
+  if (member && members.truncated) result.coverage.resultLimitReached = true;
+  if (guesses.length) {
+    result.coverage.limitations = [...result.coverage.limitations,
+      'Rust receiver names suggest possible direct calls. The receiver types are unresolved.'];
+    for (const row of guesses) {
+      if (!connect({ ...row, target: target.id, authority: 'heuristic_candidate' })) {
+        result.coverage.resultLimitReached = true;
+        break;
+      }
+    }
+    if (members.incompleteSources?.some(id => ids.has(id))) result.coverage.resultLimitReached = true;
+  }
+  const possible = new Set(guesses);
+  const ordered = guesses.length ? [...guesses, ...unresolved.filter(row => !possible.has(row))] : unresolved;
+  for (const row of ordered) {
+    if (!ids.has(row.source)) continue;
+    if (result.unresolvedReferences.length === limit) {
+      result.coverage.resultLimitReached = true;
+      break;
+    }
+    const position = site(row);
+    if (!position || row.name.length > 512) continue;
+    result.unresolvedReferences.push(displayReference(row, symbol(row.source), position,
+      possible.has(row) ? [target.id] : []));
+  }
+}
+
+function renderSelection(selection, report, snapshot, sourceWindows, limit) {
+  if (selection.state === 'unavailable' || selection.relations.some(edge => !staticAuthorities.has(edge.authority)))
+    return unavailable;
   const { indexed } = sourceEvidence(selection.files, snapshot, sourceWindows);
   if (indexed.size !== selection.files.length) return unavailable;
   const symbols = new Map();
-  for (const row of selection.symbols) {
+  const { memberCalls } = selection;
+  if (report.operation === 'callers' && selection.state === 'matched' &&
+      selection.symbols[0]?.kind === 'method' && !memberCalls) return unavailable;
+  for (const row of [...selection.symbols, ...(memberCalls?.sources ?? [])]) {
     const file = indexed.get(row.path);
     if (!file?.contains(row)) return unavailable;
     const node = displaySymbol(row, file);
@@ -2086,7 +1743,7 @@ function renderSelection(selection, report, snapshot, sourceWindows) {
   }
   const result = { ...report, coverage: { ...report.coverage, resultLimitReached: selection.truncated },
     files: [], sourceDigests: [], unresolvedReferences: [] };
-  const nodes = [...symbols.values()].map(({ node }) => node);
+  const nodes = selection.symbols.map(({ id }) => symbols.get(id).node);
   if (selection.state !== 'ambiguous') result.nodes = nodes;
   result.selection = { state: selection.state, candidates:
     selection.state === 'ambiguous' ? nodes : selection.state === 'matched' ? nodes.slice(0, 1) : [] };
@@ -2095,19 +1752,24 @@ function renderSelection(selection, report, snapshot, sourceWindows) {
     return referenceSite(edge, row, file, node);
   };
   result.edges = selection.relations.map(edge => displayRelation(edge, site(edge)));
-  for (const [index, row] of selection.unresolved.entries()) {
-    const position = site(row);
-    if (!position) return unavailable;
-    result.unresolvedReferences.push(displayReference(row, symbols.get(row.source).node, position,
-      index < selection.guessedReferences ? [nodes[0].id] : []));
-  }
-  if (selection.hasGuesses) result.coverage.limitations = [...result.coverage.limitations, rustReceiverLimitation];
-  for (const [path, file] of indexed) {
-    result.files.push({ path });
-    if (result.sourceDigests.length < 50) result.sourceDigests.push({ path, digest: file.digest, verified: true });
-    else result.coverage.resultLimitReached = true;
-  }
-  return result;
+  const ids = new Set(nodes.map(node => node.id));
+  const paths = memberCalls ? new Set(nodes.map(node => node.path)) : indexed.keys();
+  appendDisplayReferences({
+    result, target: nodes[0], members: memberCalls, unresolved: selection.unresolved, ids, limit, site,
+    symbol: id => symbols.get(id).node, language: id => symbols.get(id)?.file.language,
+    connect(edge) {
+      if (result.edges.length === limit || (!ids.has(edge.source) && ids.size === limit)) return false;
+      if (!ids.has(edge.source)) {
+        const { node } = symbols.get(edge.source);
+        ids.add(edge.source);
+        paths.add(node.path);
+        nodes.push(node);
+      }
+      result.edges.push(displayRelation(edge, site(edge)));
+      return true;
+    },
+  });
+  return citeFiles(result, paths, indexed);
 }
 
 // Java serialization discovers these methods by convention. Native methods
@@ -2150,8 +1812,8 @@ async function unusedFunctions(root, paths, facts, { coverage, sourceWindows, pa
   const batch = candidates.slice(0, 200);
   const counts = new Map(batch.map(row => [row.name, 0]));
   if (counts.size) {
-    const output = await git(root, ['grep', '--no-textconv', '--untracked', '--exclude-standard',
-      '--threads=4', '--no-color', '-I', '-h', '-o', '-w', '-F', '-f', '-', '--'], signal, [...counts.keys()]);
+    const output = await runGit(root, ['grep', '--no-textconv', '--untracked', '--exclude-standard',
+      '--threads=4', '--no-color', '-I', '-h', '-o', '-w', '-F', '-f', '-', '--'], { signal, patterns: [...counts.keys()] });
     for (const name of output.split('\n')) if (counts.has(name)) counts.set(name, counts.get(name) + 1);
   }
   return { ids: new Set(batch.filter(row => counts.get(row.name) === 1).map(row => row.id)),
@@ -2176,7 +1838,7 @@ function projectQuery(query, report, facts, snapshot, sourceWindows, unused) {
     incoming.get(edge.target).push(edge);
   }
   for (const edge of facts.relations) {
-    if (!symbols.has(edge.source) || !symbols.has(edge.target)) continue;
+    if (!staticAuthorities.has(edge.authority) || !symbols.has(edge.source) || !symbols.has(edge.target)) continue;
     incomingEdge(edge);
     if (!outgoing.has(edge.source)) outgoing.set(edge.source, []);
     outgoing.get(edge.source).push(edge);
@@ -2238,22 +1900,6 @@ function projectQuery(query, report, facts, snapshot, sourceWindows, unused) {
     if (edge.location !== undefined) return edge.location;
     const row = symbols.get(edge.source);
     return referenceSite(edge, row, indexed.get(row.path), symbol(row.id));
-  }
-  // An unbound Rust method call can be a useful lead without proving the
-  // receiver type. Never add these guesses to the graph used for traversal.
-  function receiverCandidates(id) {
-    const method = symbols.get(id);
-    if (method.kind !== 'method' || indexed.get(method.path).language !== 'rust' ||
-        declarations.some(row => row.id !== id && row.kind === 'method' && row.name === method.name)) return [];
-    const owner = method.qualifiedName.split('::').at(-2)?.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase();
-    if (!owner || !/^[a-z][a-z0-9_]*$/.test(owner)) return [];
-    return facts.unresolved.filter(row => {
-      const source = symbols.get(row.source);
-      if (row.kind !== 'calls' || !source || indexed.get(source.path).language !== 'rust' ||
-          row.name.length > 512 || !row.name.endsWith('.' + method.name)) return false;
-      const receiver = row.name.slice(0, -method.name.length - 1);
-      return (receiver === owner || receiver.endsWith('_' + owner)) && site(row);
-    });
   }
   // Admit whole rows and their identifiers together. Never sever an edge
   // from its endpoints or split a route to meet the worker's frame budget.
@@ -2362,7 +2008,7 @@ function projectQuery(query, report, facts, snapshot, sourceWindows, unused) {
         if (matches.length === 1) dependency(path, matches[0]);
       }
       for (const edge of facts.relations) {
-        if (!['calls', 'uses'].includes(edge.kind)) continue;
+        if (!staticAuthorities.has(edge.authority) || !['calls', 'uses'].includes(edge.kind)) continue;
         const from = symbols.get(edge.source), to = symbols.get(edge.target);
         if (from && to) dependency(from.path, to.path);
       }
@@ -2421,22 +2067,11 @@ function projectQuery(query, report, facts, snapshot, sourceWindows, unused) {
           if (found.truncated) limited();
           for (const edge of found.edges) connect(edge);
         }
-        const guesses = operation === 'references' ? receiverCandidates(id) : [];
-        const possible = new Set(guesses);
-        if (guesses.length) {
-          result.coverage.limitations = [...limitations, rustReceiverLimitation];
-          for (const row of guesses) {
-            if (!connect({ ...row, target: id, authority: 'heuristic_candidate' })) break;
-          }
-        }
-        for (const row of guesses.length ? [...guesses, ...facts.unresolved.filter(r => !possible.has(r))] : facts.unresolved) {
-          if (!ids.has(row.source)) continue;
-          if (result.unresolvedReferences.length >= limit) { limited(); break; }
-          const position = site(row);
-          if (!position || row.name.length > 512) continue;
-          const node = symbol(row.source);
-          result.unresolvedReferences.push(displayReference(row, node, position, possible.has(row) ? [id] : []));
-        }
+        const members = operation === 'references' && symbols.get(id).kind === 'method' ? {
+          sameNameCount: declarations.filter(row => row.kind === 'method' && row.name === symbols.get(id).name).length,
+        } : undefined;
+        appendDisplayReferences({ result, target: symbol(id), members, unresolved: facts.unresolved, ids, limit,
+          symbol, language: source => indexed.get(symbols.get(source)?.path)?.language, site, connect });
         if (operation === 'references' && ids.has(id)) {
           const { path } = symbols.get(id);
           if (!windows.has(path) && !incoming.get(id)?.some(edge => edge.kind === 'contains')) {
@@ -2445,13 +2080,7 @@ function projectQuery(query, report, facts, snapshot, sourceWindows, unused) {
         }
       }
     }
-    for (const path of paths) {
-      result.files.push({ path });
-      if (result.sourceDigests.length < 50)
-        result.sourceDigests.push({ path, digest: indexed.get(path).digest, verified: true });
-      else limited();
-    }
-    return result;
+    return citeFiles(result, paths, indexed);
   }
 
   if (operation === 'dead-code') limitations.push(

@@ -17,7 +17,7 @@
     ],
     "acceptable": [
       "tracedecay_callers",
-      "tracedecay_source_body",
+      "tracedecay_code_source",
       "Read"
     ],
     "forbidden_first": [

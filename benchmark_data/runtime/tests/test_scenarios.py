@@ -38,7 +38,13 @@ class ScenarioCatalogTest(unittest.TestCase):
 
         self.assertEqual(
             by_id["exact-symbol"].arguments(inputs),
-            {"name": "stable_symbol", "limit": 20, "format": "json"},
+            {
+                "query": "stable_symbol",
+                "lexical_anchors": ["stable_symbol"],
+                "prefer_symbol": True,
+                "limit": 20,
+                "format": "json",
+            },
         )
         self.assertEqual(
             set(by_id["exact-occurrence"].arguments(inputs)),

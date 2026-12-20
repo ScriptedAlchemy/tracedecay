@@ -20,13 +20,13 @@ it('projects an actionable gate label next to the persistent canvas slot and hid
     status: 'request', requests: 1 }]);
   cast.gate!.position.set(1, 0, -3);
   cast.labels(canvas, camera);
-  expect(label.style.left).toBe('60%');
+  expect(label.style.getPropertyValue('--character-x')).toBe('60cqi');
   expect(label.hidden).toBe(false);
   cast.labels(canvas, camera, true);
   expect(label.hidden).toBe(true);
   cast.gate!.position.x = -1;
   cast.labels(canvas, camera);
-  expect(label.style.left).toBe('40%');
+  expect(label.style.getPropertyValue('--character-x')).toBe('40cqi');
   expect(label.hidden).toBe(false);
   dispose(scene);
 });

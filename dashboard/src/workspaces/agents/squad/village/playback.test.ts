@@ -145,7 +145,7 @@ it('keeps workshop reservations across later arrivals and checkout round trips',
 
 it.each([
   ['rename', renamed, renamed.path],
-  ['deletion', { ...renamed, action: 'delete', path: original.path, previousPath: undefined }, null],
+  ['deletion', { ...original, id: renamed.id, at: renamed.at, action: 'delete' }, null],
 ])('retains a %s on its recorded checkout after the actor switches worktrees', (_action, move, path) => {
   const linkedEdit = { ...original, checkoutId: desktop.checkoutId };
   const live = [[

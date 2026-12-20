@@ -28,6 +28,7 @@ import { act, cleanup, render } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { codeIndexFreshnessQueryKey } from '../query/codeIndexFreshness.ts';
 import { MAX_QUEUED_EVENTS } from './types.ts';
 import { EventsProvider, useEventStreamState, useLiveActivity } from './useEvents.tsx';
 
@@ -259,25 +260,29 @@ describe('SSE overflow, exactly one canonical invalidation', () => {
     expect(invalidate).toHaveBeenCalledTimes(1);
     expect(invalidate).toHaveBeenCalledWith(undefined, { throwOnError: true });
 
-    // The stream does not stop while that refetch is in flight.
+    // The jump to 6,000 is a separate gap after the overflow snapshot.
     for (let revision = 6_000; revision < 6_010; revision += 1) {
       await act(async () => {
         source.emit('code_index_activity', frame(revision));
         vi.advanceTimersByTime(RENDER_TICK_MS);
       });
     }
-    expect(invalidate).toHaveBeenCalledTimes(1);
+    expect(invalidate.mock.calls).toEqual([
+      [undefined, { throwOnError: true }],
+      [{ queryKey: codeIndexFreshnessQueryKey({ kind: 'project', projectId: 'project.alpha' }) }, { throwOnError: true }],
+    ]);
 
-    // Once it settles the reducer reseeds, and an ordinary event goes back to
-    // the targeted path instead of the canonical one.
+    // Only one follow-up covers the gap and the rest of the burst.
     await act(async () => {
       refetch.resolve();
     });
+    expect(invalidate).toHaveBeenCalledTimes(3);
+    expect(invalidate).toHaveBeenLastCalledWith(undefined, { throwOnError: true });
     await act(async () => {
       source.emit('project_registry', registryFrame());
       vi.advanceTimersByTime(RENDER_TICK_MS);
     });
-    expect(invalidate).toHaveBeenCalledTimes(2);
+    expect(invalidate).toHaveBeenCalledTimes(4);
     expect(invalidate).toHaveBeenLastCalledWith({ queryKey: ['projects'] }, { throwOnError: true });
     invalidate.mockRestore();
   });

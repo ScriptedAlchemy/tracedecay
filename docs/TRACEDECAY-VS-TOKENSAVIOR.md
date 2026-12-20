@@ -171,27 +171,23 @@ lives" without needing to know the project root.
 
 ### 1.9 First-class CLI on top of the MCP
 
-Every MCP tool is dispatchable from the shell through the single `tracedecay
-tool <name>` entry point. Useful for one-off inspection or shell pipelines
-without spinning up an MCP client:
+The native CLI dispatches daemon tools through `tracedecay tool <name>`.
+Use `search` to obtain the node ID for `callers`.
 
 ```bash
 tracedecay tool search handle_body
-tracedecay tool find_exact_symbol --name extract_lines   # resolve a node_id
-tracedecay tool source_body --node-id <node_id>
-tracedecay tool impact --node-id <node_id> --max-depth 3
-tracedecay tool callers --node-id <node_id>
+tracedecay tool callers --node-id "$NODE_ID"
 tracedecay tool files --pattern '**/*.rs'
 tracedecay tool affected --args '{"files":["src/cli.rs"]}'
 ```
 
-Graph-traversal tools such as `impact` and `callers` take a `node_id`, not a
-bare symbol name, resolve one with `search` or `find_exact_symbol` first.
+The [standalone CLI](../plugin/t3/STANDALONE.md) resolves declarations and
+impact by symbol name in a checkout. From the TraceDecay repository, run
 
-There are no per-tool top-level subcommands (`tracedecay query`,
-`tracedecay files`, `tracedecay affected` and friends do not exist); run
-`tracedecay tool` for the list and `tracedecay tool <name> --help` for one
-tool's parameters.
+```bash
+node plugin/t3/standalone.mjs "$CHECKOUT" --source '{"symbol":{"name":"extract_lines"}}'
+node plugin/t3/standalone.mjs "$CHECKOUT" --project-code '{"operation":"impact","symbol":{"name":"extract_lines"},"depth":3}'
+```
 
 ---
 

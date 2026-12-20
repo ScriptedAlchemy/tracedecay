@@ -1,11 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { CommandId, PluginOperationScope } from '@t3tools/contracts';
+import { defineFeatureOperation } from '@t3tools/plugin-api/feature';
 import {
   FeatureTaskContext, defineFeatureDomainCommand, defineFeatureTask,
   type FeatureDomainImplementation,
 } from '@t3tools/plugin-api/feature-domain';
 import type { FeaturePluginRelease } from '@t3tools/plugin-api/feature-release';
-import type { ServerFeaturePlugin } from '@t3tools/plugin-api/feature-server';
+import {
+  FeatureDomainReadError, FeatureInvocation, implementFeatureOperation, type ServerFeaturePlugin,
+} from '@t3tools/plugin-api/feature-server';
 import { featureHostCompatibility } from '@t3tools/plugin-api/feature-sharing';
 import * as Effect from 'effect/Effect';
 import * as Result from 'effect/Result';
@@ -20,7 +23,7 @@ export const adoptionMaintenanceIdentity = {
 } as const;
 const domainId = 'adoption-maintenance';
 const command = { localId: 'run', version: '1' } as const;
-const subscription = { localId: 'adoption-status', version: '1', domainId } as const;
+const status = { localId: 'adoption-status', version: '1', scope: 'thread', access: 'read' } as const;
 const task = {
   localId: 'adopt', version: 1, lane: 'maintenance', recovery: 'process-bound',
   maxAttempts: 1, timeoutMs: 30_000, retryDelayMs: 0,
@@ -45,8 +48,13 @@ const Outcome = Schema.Union([
 ]);
 const RunId = Schema.String.check(Schema.isPattern(/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/));
 const State = Schema.NullOr(Schema.Struct({
-  runId: RunId, commandId: Schema.String, action: Action, outcome: Outcome,
+  runId: RunId, commandId: CommandId, action: Action, outcome: Outcome,
 }));
+const Queued = Schema.Struct({ queued: Schema.Literal(true) });
+const readStatus = defineFeatureOperation({
+  ...status, input: Schema.Struct({ runId: RunId, commandId: CommandId }), output: State, error: Schema.Never,
+});
+const decodeState = Schema.decodeUnknownEffect(State, { onExcessProperty: 'error' });
 const CommandError = Schema.Struct({ reason: Schema.Literal('scope-mismatch') });
 const decodeScope = Schema.decodeUnknownSync(PluginOperationScope);
 const isDigest = Schema.is(Digest);
@@ -55,13 +63,13 @@ const declaration = { localId: domainId, stateVersion: 1, commands: [command], e
 const commandIdFor = (runId: string, generation: string) => CommandId.make(runId + '.' + generation);
 
 export const adoptionMaintenanceProtocol = {
-  domainId, command, subscription, commandIdFor, decodeRunId, decodeState: Schema.decodeUnknownSync(State),
+  domainId, stateVersion: declaration.stateVersion, command, status, commandIdFor, decodeRunId, decodeState, isQueued: Schema.is(Queued),
 } as const;
 
 export function adoptionMaintenanceRelease(nodeEntry: string): FeaturePluginRelease {
   return {
     ...adoptionMaintenanceIdentity, ...featureHostCompatibility, format: 29,
-    operations: [], contributions: [], evidence: { version: '3' }, subscriptions: [subscription],
+    operations: [status], contributions: [], evidence: { version: '3' },
     artifacts: { node: { entry: nodeEntry, expose: './feature' } },
     domains: [declaration], projectStorage: [adoptionCollection.declaration],
   };
@@ -121,9 +129,9 @@ export function createAdoptionMaintenance(
     state: State,
     initialState: null,
     commands: [defineFeatureDomainCommand({
-      ...command, input: operation, output: Schema.Struct({ queued: Schema.Literal(true) }), error: CommandError,
+      ...command, input: operation, output: Queued, error: CommandError,
       decide: ({ snapshot, allocatedIds }) => expectedScope(snapshot.scope)
-        ? Result.succeed({ state: snapshot.state, result: { queued: true }, events: [], intents: [], jobs: [{
+        ? Result.succeed({ state: null, result: { queued: true }, events: [], intents: [], jobs: [{
           localId: task.localId, version: task.version, key: allocatedIds[0]!, serializationKey: domainId, payload: { runId },
         }] })
         : Result.fail({ reason: 'scope-mismatch' as const }),
@@ -142,9 +150,22 @@ export function createAdoptionMaintenance(
       }),
     })],
   } satisfies FeatureDomainImplementation;
+  const read = implementFeatureOperation(readStatus, Effect.fn('TraceDecay.readAdoptionStatus')(function* (query) {
+    const invocation = yield* FeatureInvocation;
+    const unavailable = () => new FeatureDomainReadError({ reason: 'unavailable' });
+    if (!expectedScope(invocation.scope) || query.runId !== runId) return yield* unavailable();
+    const snapshot = yield* invocation.readDomainSnapshot(domainId);
+    if (!expectedScope(snapshot.scope) || snapshot.pluginId !== adoptionMaintenanceIdentity.pluginId ||
+      snapshot.domainId !== domainId || snapshot.stateVersion !== declaration.stateVersion) return yield* unavailable();
+    const state = yield* decodeState(snapshot.state).pipe(Effect.mapError(unavailable));
+    // The durable domain can still hold a different invocation's last result.
+    if (state && (state.runId !== runId || state.commandId !== query.commandId || state.action !== input.action))
+      return yield* unavailable();
+    return state;
+  }));
   const featurePlugin = {
-    ...adoptionMaintenanceIdentity, target: 'node', activate: Effect.succeed([]),
+    ...adoptionMaintenanceIdentity, target: 'node', activate: Effect.succeed([read]),
     domains: [domain], projectStorage: [adoptionCollection],
   } satisfies ServerFeaturePlugin;
-  return { featurePlugin, domainId, command, subscription, runId };
+  return { featurePlugin, domainId, command, runId };
 }

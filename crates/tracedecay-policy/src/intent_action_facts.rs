@@ -741,7 +741,6 @@ pub fn asks_for_impact(text: &str) -> bool {
             "affected tests",
             "affected files",
             "test map",
-            "test_map",
             "what files are affected",
             "what code is affected",
             "which tests",

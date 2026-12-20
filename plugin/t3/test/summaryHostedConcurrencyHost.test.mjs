@@ -9,7 +9,7 @@ import * as Layer from 'effect/Layer';
 import { configureHostedSummary, hostedSummaryDomain, readHostedSummary } from '../src/lcm/hostedDefinition.ts';
 import { traceDecayRelease } from '../src/release.ts';
 import { identity } from '../src/schema.ts';
-import { fixtureHost } from './fixtureHost.mjs';
+import { currentFixtureHost } from './fixtureHost.mjs';
 import { generationWorker } from './generationFixture.mjs';
 import { barrier } from './summaryHostedConcurrencyFixture.mjs';
 
@@ -19,7 +19,7 @@ const modelSelection = { instanceId: 'fixture', model: 'simulated' };
 const skip = !process.env.T3_ROOT;
 
 async function contendedHost(t, projectId, { beforeCommit = () => Effect.void, afterRead = () => Effect.void } = {}) {
-  const host = await fixtureHost(t, projectId);
+  const host = await currentFixtureHost(t, projectId);
   const { featurePlugin } = await import('../src/server.ts');
   const { projectWorkers: _declaredWorkers, ...release } = traceDecayRelease(
     'http://127.0.0.1/mf-manifest.json', '/federation/tracedecay/mf-manifest.json');
@@ -51,7 +51,7 @@ async function contendedHost(t, projectId, { beforeCommit = () => Effect.void, a
     domains: source.domains.map(domain => domain.declaration.localId !== hostedSummaryDomain.localId ? domain :
       { ...domain, tasks: domain.tasks.map(observe) }),
   };
-  const selected = host.Runtime.layerFromSelectionWithDomains({ format: 1, plugins: [{ enabled: true, release }] },
+  const selected = host.Runtime.layerFromSelection({ format: 1, plugins: [{ enabled: true, release }] },
     async () => ({ featurePlugin: plugin })).pipe(Layer.provideMerge(host.infrastructure));
   const services = host.Domain.layer.pipe(Layer.provideMerge(selected));
   const scopeOf = threadId => ({ environmentId: host.environmentId, projectId, threadId });

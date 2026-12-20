@@ -6,9 +6,17 @@ use tracedecay_tool_catalog::{OperationId, SdkTransportBindingV1};
 fn established_primitive_tools_are_typed_sdk_operations() {
     let registry = sdk_executable_binding_registry().expect("canonical SDK registry");
 
+    for retired in ["find_exact_symbol", "impact", "source_body", "test_map"] {
+        let id =
+            OperationId::new(format!("operation.application.{retired}")).expect("operation ID");
+        assert!(
+            registry.get(&id).is_none(),
+            "{retired} is no longer a Rust SDK operation"
+        );
+    }
     for (operation, required) in [
         ("context", json!(["task"])),
-        ("impact", json!(["node_id"])),
+        ("by_qualified_name", json!(["qualified_name"])),
         ("node", json!(["node_id"])),
         ("port_order", json!(["source_dir"])),
         ("port_status", json!(["source_dir", "target_dir"])),

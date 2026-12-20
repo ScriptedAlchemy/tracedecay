@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { once } from 'node:events';
+import { Worker } from 'node:worker_threads';
 import { test } from 'node:test';
 import { AuthOrchestrationReadScope } from '@t3tools/contracts';
 import * as Effect from 'effect/Effect';
@@ -297,3 +299,32 @@ test('a handoff refuses a snapshot without reconciliation identities it cannot m
   assert.deepEqual(decisions.facts, [{ status: 'saved', id: 'clean-decision', revision: 1, content: 'Clean decision.',
     sources: [], userSourcePositions: [], supersedes: null, supersededBy: null, verdict: null, history: [] }]);
 });
+
+// Each host startup has a fresh federation container and loopback manifest.
+// Reopen the same SQLite store under the original environment and thread IDs.
+if (process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE) {
+  test('the installed release sees only reviewed, currently authorized adoptions', { skip: options.skip }, async t => {
+    const db = await adoptionHost(t, [message, siblingMessage]);
+    const snapshot = await approve(fixture);
+    const handoff = await approve(preservedHandoff({ digest: snapshot.approvalDigest, export: fixture }), 'handoff');
+    const retraction = await approve({ ...fixture, revision: 11, payload: { type: 'retraction', previousRevision: 10 } });
+    const phase = (name, request, status, state, revision) => t.test(name, options, async step => {
+      assert.equal((await db.invoke(prepare(request))).status, status);
+      step.signal.throwIfAborted();
+      const host = new Worker(new URL('./adoptionInstalled.mjs', import.meta.url), { workerData: {
+        root: db.root, state, decision, digest: snapshot.approvalDigest, handoffDigest: handoff.approvalDigest,
+        retractionDigest: retraction.approvalDigest,
+      } });
+      try {
+        const [code] = await once(host, 'exit', { signal: step.signal });
+        assert.equal(code, 0);
+      } finally {
+        await host.terminate();
+      }
+      assert.equal(db.commits(), revision);
+    });
+    await phase('an import alone stays hidden', snapshot, 'applied', 'unavailable', 1);
+    await phase('handoff enables only scoped reads', handoff, 'handed-off', 'ready', 2);
+    await phase('retraction withdraws all content', retraction, 'applied', 'retracted', 3);
+  });
+}

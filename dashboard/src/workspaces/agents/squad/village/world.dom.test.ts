@@ -18,10 +18,15 @@ import { lamplight } from './streetDetails.ts';
 import { surface as paintSurface } from './surfaces.ts';
 import { crossing } from './threadTravel.ts';
 import { mountWorld } from './world.ts';
-import { renderWorld } from './worldGraphics.ts';
+import { drawResources } from './worldGraphics.ts';
 
 const rendered = vi.hoisted(() => new Map<HTMLCanvasElement, { scene: T.Scene; camera: T.Camera }>());
+type PresentedFrame = { size: [number, number]; background: T.Scene['background'] };
+const presentations = vi.hoisted(() => new Map<HTMLCanvasElement, PresentedFrame>());
 let adapter: string | undefined;
+const appleParavirtualAdapter = 'ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)';
+let parallel = false;
+const completion = 0x91b1;
 
 vi.mock('three', async (importOriginal) => {
   const three = await importOriginal<typeof T>();
@@ -32,23 +37,56 @@ vi.mock('three', async (importOriginal) => {
       renderLists = { dispose: vi.fn() };
       toneMapping = 0;
       toneMappingExposure = 1;
+      outputColorSpace = three.SRGBColorSpace;
       canvas: HTMLCanvasElement;
       constructor({ canvas }: { canvas: HTMLCanvasElement }) {
         this.canvas = canvas;
       }
       get domElement() { return this.canvas; }
-      getContext = () => ({
+      info = { programs: [] as { program: object }[] };
+      compile = vi.fn(() => { this.info.programs.push({ program: {} }); });
+      gl = {
+        TIMEOUT_EXPIRED: 0x911b,
+        ALREADY_SIGNALED: 0x911a,
+        CONDITION_SATISFIED: 0x911c,
+        SYNC_GPU_COMMANDS_COMPLETE: 0x9117,
         isContextLost: () => false,
-        getExtension: () => adapter ? { UNMASKED_RENDERER_WEBGL: 0x9246 } : null,
+        getExtension: (name: string) => name === 'KHR_parallel_shader_compile'
+          ? parallel ? { COMPLETION_STATUS_KHR: completion } : null
+          : adapter ? { UNMASKED_RENDERER_WEBGL: 0x9246 } : null,
+        getProgramParameter: vi.fn(() => false),
         getParameter: () => adapter,
-        fenceSync: () => ({}), clientWaitSync: () => 0x911a, deleteSync() {},
-      });
-      setPixelRatio() {}
-      setSize() {}
-      render(scene: T.Scene, camera: T.Camera) {
-        rendered.set(this.canvas, { scene, camera });
-        scene.updateMatrixWorld();
+        fenceSync: () => ({ id: Symbol() }), clientWaitSync: () => 0x911a, deleteSync() {},
+        flush() {},
+      };
+      getContext = () => this.gl;
+      ratio = 1;
+      getPixelRatio() { return this.ratio; }
+      private target: T.WebGLRenderTarget | null = null;
+      private submitted = new Map<T.Texture, PresentedFrame & { scene: T.Scene; camera: T.Camera }>();
+      setRenderTarget(target: T.WebGLRenderTarget | null) { this.target = target; }
+      setDrawingBufferSize(width: number, height: number, ratio: number) {
+        this.canvas.width = Math.floor(width * ratio);
+        this.canvas.height = Math.floor(height * ratio);
+        this.ratio = ratio;
       }
+      render(scene: T.Scene | T.Mesh, camera: T.Camera) {
+        scene.updateMatrixWorld();
+        if (scene instanceof three.Mesh && scene.material instanceof three.RawShaderMaterial) {
+          const frame = this.submitted.get(scene.material.uniforms.tDiffuse!.value);
+          if (frame) {
+            rendered.set(this.canvas, frame);
+            presentations.set(this.canvas, frame);
+          }
+        } else if (scene instanceof three.Scene) {
+          const frame = { scene, camera };
+          if (this.target) this.submitted.set(this.target.texture, {
+            ...frame, size: [this.target.width, this.target.height], background: scene.background,
+          });
+          else rendered.set(this.canvas, frame);
+        }
+      }
+      clear() { rendered.delete(this.canvas); }
       dispose() {}
       forceContextLoss() {}
     }),
@@ -83,10 +121,12 @@ const mounted: { close(): void }[] = [];
 
 beforeEach(() => {
   adapter = undefined;
+  parallel = false;
   now = 0;
   frames = [];
   hidden = false;
   rendered.clear();
+  presentations.clear();
   vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: false }));
   vi.stubGlobal('Path2D', class { lineTo() {} moveTo() {} closePath() {} quadraticCurveTo() {} });
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => frames.push(callback));
@@ -125,8 +165,13 @@ function lead(...kinds: string[]): Resident {
 
 type Options = { id?: string | null; paused?: boolean };
 
-function mount(size = { width: 800, height: 600 }, bridge?: ReturnType<typeof crossing>) {
+function mount(size = { width: 800, height: 600 }, bridge?: ReturnType<typeof crossing>, performanceCaveat = false) {
   const canvas = document.createElement('canvas');
+  const context = vi.fn((type: string, options?: WebGLContextAttributes) =>
+    type === 'webgl2' && !(performanceCaveat && options?.failIfMajorPerformanceCaveat) ? {} : null);
+  Object.defineProperty(canvas, 'getContext', { value: context });
+  document.body.append(canvas);
+  mounted.push({ close() { canvas.remove(); } });
   Object.defineProperty(canvas, 'clientWidth', { get: () => size.width });
   Object.defineProperty(canvas, 'clientHeight', { get: () => size.height });
   canvas.getBoundingClientRect = () => new DOMRect(0, 0, 800, 600);
@@ -134,7 +179,7 @@ function mount(size = { width: 800, height: 600 }, bridge?: ReturnType<typeof cr
   const show = vi.fn();
   const scene = mountWorld(canvas, show, () => {}, () => {}, walk, 7, bridge);
   mounted.push(scene);
-  return { canvas, scene, walk, show };
+  return { canvas, scene, walk, show, context };
 }
 
 function world(row: Resident, options: Options = {}) {
@@ -143,7 +188,7 @@ function world(row: Resident, options: Options = {}) {
   const camera = new T.PerspectiveCamera(50, 4 / 3, .055, 145);
   const surface = scene.streets(() => {
     surface.map.frame(camera, 'library', now, false, new Map(), new Map());
-    surface.renderer.render(view, camera);
+    surface.submit(view, camera, () => {});
   });
   mounted.push({ close() { dispose(view); } });
   surface.map.attach(group(view));
@@ -259,15 +304,124 @@ it('draws the same software scene if the paint worker fails', () => {
   worker.onerror?.();
   firstFrame();
   expect(worker.terminate).toHaveBeenCalledOnce();
+  expect(canvas.dataset.scene).toBeUndefined();
+  step();
   expect(canvas.dataset.scene).toBe('street');
   expect(surface.renderer.shadowMap.enabled).toBe(false);
   const water = rendered.get(canvas)?.scene.getObjectByProperty('isReflector', true) as T.Mesh<T.BufferGeometry, T.ShaderMaterial>;
   expect(water.material.defines.SINGLE_PASS).toBe(1);
+  expect(presentations.get(canvas)?.background).toBeInstanceOf(T.Color);
+  step(2);
+  expect(presentations.get(canvas)?.background).toMatchObject({ mapping: T.EquirectangularReflectionMapping });
+});
+
+it.each(['SwiftShader', appleParavirtualAdapter])('waits for the current street buffer on %s', name => {
+  adapter = name;
+  vi.spyOn(performance, 'now').mockImplementation(() => now);
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+  let resize!: () => void;
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(callback: typeof resize) { resize = callback; }
+    observe() { resize(); }
+    disconnect() {}
+  });
+  vi.stubGlobal('devicePixelRatio', 2);
+  const size = { width: 800, height: 600 };
+  const { scene: world, canvas } = mount(size);
+  const surface = world.streets(() => coast.render());
+  const coast = coastalScene(surface, { workshop: 'Tools', hall: 'Local', growth: 1 }, surface.wake, vi.fn());
+  mounted.push({ close() { coast.close(); } });
+  const gl = surface.renderer.getContext() as WebGL2RenderingContext;
+  const wait = vi.spyOn(gl, 'clientWaitSync').mockReturnValue(gl.TIMEOUT_EXPIRED);
+  firstFrame();
+  expect(canvas.width).toBe(720);
+  expect(canvas.height).toBe(540);
+  expect(canvas.dataset.scene).toBeUndefined();
+  expect(rendered.has(canvas)).toBe(false);
+
+  size.width = 600;
+  size.height = 500;
+  resize();
+  step(3);
+  expect(canvas.width).toBe(720);
+  expect(rendered.has(canvas)).toBe(false);
+
+  wait.mockReturnValueOnce(gl.CONDITION_SATISFIED);
+  step();
+  expect(rendered.has(canvas)).toBe(false);
+  step(3);
+  expect(canvas.dataset.scene).toBeUndefined();
+  expect(canvas.width).toBe(600);
+  expect(canvas.height).toBe(500);
+  wait.mockReturnValueOnce(gl.ALREADY_SIGNALED);
+  step();
+  expect(canvas.dataset.scene).toBe('street');
+  expect(presentations.get(canvas)?.size).toEqual([600, 500]);
+
+  rendered.clear();
+  surface.wake();
+  step();
+  canvas.dispatchEvent(new Event('webglcontextlost'));
+  expect(canvas.dataset.scene).toBeUndefined();
+  step();
+  wait.mockReturnValue(gl.ALREADY_SIGNALED);
+  canvas.dispatchEvent(new Event('webglcontextrestored'));
+  firstFrame();
+  expect(rendered.has(canvas)).toBe(false);
+  step();
+  expect(canvas.dataset.scene).toBe('street');
+});
+
+it.each(['SwiftShader', appleParavirtualAdapter, undefined])('clears the staged street across owners on %s', name => {
+  adapter = name;
+  vi.spyOn(performance, 'now').mockImplementation(() => now);
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+  const bridge = crossing();
+  const { scene: world, canvas, context } = mount(undefined, bridge, name === undefined);
+  const surface = world.streets(() => coast.render());
+  expect(surface.software).toBe(true);
+  const front = { workshop: 'Tools', hall: 'Local', growth: 1 } as const;
+  const coast = coastalScene(surface, front, surface.wake, vi.fn());
+  const pose = { path: 'hall', distance: 0, side: 0, facing: 1 } as const;
+  coast.position(pose, 0);
+  firstFrame();
+  step();
+  expect(canvas.dataset.scene).toBe('street');
+  expect(rendered.has(canvas)).toBe(true);
+
+  const gl = surface.renderer.getContext() as WebGL2RenderingContext;
+  const wait = vi.spyOn(gl, 'clientWaitSync').mockReturnValue(gl.TIMEOUT_EXPIRED);
+  world.presence({ actorId: 'lead', state: 'composing' });
+  step();
+  expect(coast.depart(pose)).toBe(true);
+  expect(canvas.style.visibility).toBe('hidden');
+  expect(canvas.dataset.scene).toBeUndefined();
+  expect(rendered.has(canvas)).toBe(false);
+  surface.release(true, coast.close(true));
+  world.close();
+
+  const successor = mountWorld(canvas, vi.fn(), vi.fn(), vi.fn(), vi.fn(), 7, bridge);
+  mounted.push(successor);
+  const next = successor.streets(() => nextCoast.render());
+  expect(next.software).toBe(true);
+  expect(context).toHaveBeenCalledOnce();
+  const nextCoast = coastalScene(next, front, next.wake, vi.fn());
+  mounted.push({ close() { nextCoast.close(); } });
+  expect(next.renderer).toBe(surface.renderer);
+  step(3);
+  wait.mockReturnValue(gl.CONDITION_SATISFIED);
+  firstFrame();
+  expect(canvas.dataset.scene).toBeUndefined();
+  expect(rendered.has(canvas)).toBe(false);
+  step();
+  expect(canvas.dataset.scene).toBe('street');
+  expect(canvas.dataset.operator).toBeUndefined();
+  expect(canvas.style.visibility).toBe('');
 });
 
 function gpuScene(world: ReturnType<typeof mountWorld>, view: T.Scene) {
   const camera = new T.PerspectiveCamera();
-  const surface = world.streets(() => renderWorld(surface.renderer, view, camera));
+  const surface = world.streets(() => drawResources(surface.renderer).draw(view, camera));
   return surface;
 }
 
@@ -383,7 +537,7 @@ it('restores lamp geometry after a failed draw and evicts it when the last lamp 
     draw(scene, camera);
     throw new Error('draw failed');
   });
-  expect(() => renderWorld(surface.renderer, view, new T.Camera())).toThrow('draw failed');
+  expect(() => drawResources(surface.renderer).draw(view, new T.Camera())).toThrow('draw failed');
   expect(lamp.sprite.geometry).toBe(lamp.geometry);
   expect(probe.resources.has(lamp.geometry)).toBe(false);
   expect(probe.info.memory.geometries).toBe(1);
@@ -439,6 +593,7 @@ it('retains the public coast lamps across a canvas transfer and retires them on 
     vi.advanceTimersByTime(21000);
     firstFrame();
     expect(probe.render).toHaveBeenCalledTimes(2);
+    expect(surface.renderer.compile).toHaveBeenCalledOnce();
     expect(lamp.geometry).toBe(geometry);
     expect(probe.remove).not.toHaveBeenCalled();
     expect(probe.info.memory.geometries).toBe(1);
@@ -503,7 +658,7 @@ it('reuses mixed material bindings and restores the original list after a failed
     }
     expect(part.material).toBe(bound);
   });
-  expect(() => renderWorld(surface.renderer, view, new T.Camera())).toThrow('draw failed');
+  expect(() => drawResources(surface.renderer).draw(view, new T.Camera())).toThrow('draw failed');
   expect(part.material).toBe(source);
   firstFrame();
   expect(render).toHaveBeenCalledTimes(2);
@@ -635,12 +790,80 @@ it('leaves room for input after a slow draw and resumes with the latest activity
   expect(subject.stations).not.toContain('file_search');
 });
 
-it.each([undefined, 'ANGLE (Apple, ANGLE Metal Renderer)'])('keeps the full street view on %s', name => {
+it('suspends a hidden street, coalesces its return and ignores late resizes after release', () => {
+  let intersect!: (entries: { isIntersecting: boolean }[]) => void;
+  let resize!: () => void;
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(callback: typeof intersect) { intersect = callback; }
+    observe() {}
+    disconnect() {}
+  });
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(callback: typeof resize) { resize = callback; }
+    observe() { resize(); }
+    disconnect() {}
+  });
+  const pending = new Map<number, FrameRequestCallback>();
+  let id = 0;
+  vi.stubGlobal('requestAnimationFrame', (fn: FrameRequestCallback) => {
+    pending.set(id, fn);
+    return id++;
+  });
+  vi.stubGlobal('cancelAnimationFrame', (key: number) => pending.delete(key));
+  function paint() {
+    const callbacks = [...pending.values()];
+    pending.clear();
+    now += frameMs;
+    for (const callback of callbacks) callback(now);
+  }
+  const size = { width: 800, height: 600 };
+  const { scene } = mount(size);
+  const draw = vi.fn();
+  const surface = scene.streets(draw);
+  const buffer = vi.spyOn(surface.renderer, 'setDrawingBufferSize');
+  const wait = vi.spyOn(surface.renderer.getContext() as WebGL2RenderingContext, 'clientWaitSync');
+  intersect([{ isIntersecting: true }]);
+  surface.wake();
+  expect(pending.size).toBe(1);
+  paint();
+  paint();
+  paint();
+  expect(draw).toHaveBeenCalledOnce();
+  expect(pending.size).toBe(1);
+  intersect([{ isIntersecting: true }, { isIntersecting: false }]);
+  expect(pending.size).toBe(0);
+  hidden = true;
+  document.dispatchEvent(new Event('visibilitychange'));
+  intersect([{ isIntersecting: true }]);
+  surface.wake();
+  surface.wake();
+  now += 60_000;
+  expect(pending.size).toBe(0);
+  expect(wait).not.toHaveBeenCalled();
+  hidden = false;
+  document.dispatchEvent(new Event('visibilitychange'));
+  paint();
+  expect(draw).toHaveBeenCalledTimes(2);
+  paint();
+  resize();
+  expect(pending.size).toBe(0);
+  expect(buffer).not.toHaveBeenCalled();
+  surface.wake();
+  surface.release();
+  expect(pending.size).toBe(0);
+  scene.close();
+  size.width = 400;
+  resize();
+  expect(buffer).not.toHaveBeenCalled();
+  expect(pending.size).toBe(0);
+});
+
+it.each([undefined, 'ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)'])('keeps the full street on %s', name => {
   adapter = name;
   const { scene } = mount();
   const redraw = vi.fn();
   const view = scene.streets(redraw);
-  expect(view.singlePass).toBe(false);
+  expect(view.software).toBe(false);
   expect(view.renderer.shadowMap.enabled).toBe(true);
   view.wake();
   step(2);
@@ -682,7 +905,196 @@ it('leaves the software warmup paints free for input before the first shared fra
   step(2);
   expect(rendered.size).toBe(0);
   step();
+  expect(rendered.size).toBe(0);
+  step();
   expect(subject.resident.userData.actorId).toBe('lead');
+});
+
+it('does not charge software warmup for time spent elsewhere before visiting the street', () => {
+  adapter = 'SwiftShader';
+  now = 60_000;
+  vi.spyOn(performance, 'now').mockImplementation(() => now);
+  const { scene } = mount();
+  const draw = vi.fn();
+  scene.streets(draw).wake();
+  step(2);
+  expect(draw).not.toHaveBeenCalled();
+  step();
+  expect(draw).toHaveBeenCalledOnce();
+});
+
+it('submits the latest pose once cold street shaders finish linking', () => {
+  parallel = true;
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+  const { scene: world, canvas } = mount();
+  const front = { workshop: 'Tools', hall: 'Local', growth: 1 } as const;
+  const surface = world.streets(() => coast.render());
+  const coast = coastalScene(surface, front, surface.wake, vi.fn());
+  mounted.push({ close() { coast.close(); } });
+  const { renderer } = surface;
+  const gl = renderer.getContext() as WebGL2RenderingContext;
+  const fence = vi.spyOn(gl, 'fenceSync');
+  const pose = { path: 'hall', distance: 0, side: 0, facing: 1 } as const;
+  coast.position(pose, 0);
+  firstFrame();
+  expect(renderer.compile).toHaveBeenCalledOnce();
+  expect(rendered.has(canvas)).toBe(false);
+  expect(canvas.dataset.scene).toBeUndefined();
+  expect(fence).not.toHaveBeenCalled();
+  const next = { ...pose, distance: 2 };
+  coast.position(next, 0);
+  surface.wake();
+  step(3);
+  const program = renderer.info.programs![0]!.program;
+  expect(gl.getProgramParameter).toHaveBeenCalledWith(program, completion);
+  expect(renderer.compile).toHaveBeenCalledOnce();
+  expect(rendered.has(canvas)).toBe(false);
+  vi.mocked(gl.getProgramParameter).mockReturnValue(true);
+  step();
+  expect(fence).toHaveBeenCalledOnce();
+  expect(canvas.dataset.scene).toBe('street');
+  const actor = rendered.get(canvas)!.scene.getObjectByName('actor')!;
+  expect(actor.position).toEqual(coastalRoute('hall').position(next).at);
+});
+
+it('names the operator on the canvas only after a frame draws that presence', () => {
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+  const { scene: world, canvas } = mount();
+  const surface = world.streets(() => coast.render());
+  const coast = coastalScene(surface, { workshop: 'Tools', hall: 'Local', growth: 1 }, surface.wake, vi.fn());
+  coast.position({ path: 'hall', distance: 0, side: 0, facing: 1 }, 0);
+  firstFrame();
+  expect(canvas.dataset.scene).toBe('street');
+  expect(canvas.dataset.operator).toBeUndefined();
+  world.presence({ actorId: 'lead', state: 'focused' });
+  expect(canvas.dataset.operator).toBeUndefined();
+  step();
+  expect(canvas.dataset.operator).toBe('focused');
+  world.presence({ actorId: 'lead', state: 'composing' });
+  expect(canvas.dataset.operator).toBe('focused');
+  step();
+  expect(canvas.dataset.operator).toBe('composing');
+  world.presence();
+  step();
+  expect(canvas.dataset.operator).toBeUndefined();
+  world.presence({ actorId: 'lead', state: 'focused' });
+  step();
+  expect(canvas.dataset.operator).toBe('focused');
+  canvas.dispatchEvent(new Event('webglcontextlost'));
+  expect(canvas.dataset.operator).toBeUndefined();
+  canvas.dispatchEvent(new Event('webglcontextrestored'));
+  firstFrame();
+  expect(canvas.dataset.operator).toBe('focused');
+  coast.close();
+  expect(canvas.dataset.operator).toBeUndefined();
+});
+
+it('can leave before the first draw without forcing shader links in teardown', () => {
+  parallel = true;
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+  const { scene: world, canvas } = mount();
+  const surface = world.streets(() => coast.render());
+  const coast = coastalScene(surface, { workshop: 'Tools', hall: 'Local', growth: 1 }, surface.wake, vi.fn());
+  const pose = { path: 'hall', distance: 0, side: 0, facing: 1 } as const;
+  coast.position(pose, 0);
+  step(2);
+  expect(coast.depart(pose)).toBe(true);
+  surface.release(true, coast.close(true));
+  world.close();
+  step(5);
+  expect(rendered.has(canvas)).toBe(false);
+  expect(frames).toHaveLength(0);
+});
+
+it('keeps the in-flight GPU fence across remount without relinking the retained coast', () => {
+  parallel = true;
+  const bridge = crossing();
+  const { scene: world, canvas } = mount(undefined, bridge);
+  document.body.append(canvas);
+  const view = new T.Scene();
+  const camera = new T.PerspectiveCamera();
+  const draw = vi.fn();
+  const first = world.streets(draw);
+  first.prepare(view, camera);
+  const { renderer } = first;
+  const gl = renderer.getContext() as WebGL2RenderingContext;
+  vi.mocked(gl.getProgramParameter).mockReturnValue(true);
+  const wait = vi.spyOn(gl, 'clientWaitSync').mockReturnValue(gl.TIMEOUT_EXPIRED);
+  const retire = vi.spyOn(gl, 'deleteSync');
+  const fence = vi.spyOn(gl, 'fenceSync');
+  const resize = vi.spyOn(renderer, 'setDrawingBufferSize');
+  try {
+    firstFrame();
+    expect(draw).toHaveBeenCalledOnce();
+    first.release(true);
+    const departure = fence.mock.results.at(-1)!.value;
+    world.close();
+    expect(retire).not.toHaveBeenCalledWith(departure);
+    const successor = mountWorld(canvas, vi.fn(), vi.fn(), vi.fn(), vi.fn(), 7, bridge);
+    mounted.push(successor);
+    const next = successor.streets(draw);
+    next.prepare(view, camera);
+    next.wake();
+    step(6);
+    expect(wait).toHaveBeenCalledWith(departure, 0, 0);
+    expect(draw).toHaveBeenCalledOnce();
+    expect(resize).not.toHaveBeenCalled();
+    wait.mockReturnValue(0x911a);
+    firstFrame();
+    expect(retire).toHaveBeenCalledWith(departure);
+    expect(draw).toHaveBeenCalledTimes(2);
+    expect(renderer.compile).toHaveBeenCalledOnce();
+    expect(gl.getProgramParameter).toHaveBeenCalledOnce();
+
+    // A fresh street on this renderer owns different materials.
+    next.release(true);
+    const replacement = successor.streets(draw);
+    replacement.prepare(new T.Scene(), camera);
+    firstFrame();
+    expect(renderer.compile).toHaveBeenCalledTimes(2);
+    expect(draw).toHaveBeenCalledTimes(3);
+  } finally {
+    canvas.remove();
+    bridge.release();
+  }
+});
+
+it('abandons stale shader polls and GPU fences when the WebGL context is lost', () => {
+  parallel = true;
+  const { scene: world, canvas } = mount();
+  const view = new T.Scene();
+  const camera = new T.PerspectiveCamera();
+  const draw = vi.fn(() => { canvas.dataset.scene = 'street'; });
+  const surface = world.streets(draw);
+  surface.prepare(view, camera);
+  const { renderer } = surface;
+  const gl = renderer.getContext() as WebGL2RenderingContext;
+  const wait = vi.spyOn(gl, 'clientWaitSync');
+  firstFrame();
+  expect(draw).not.toHaveBeenCalled();
+  expect(gl.getProgramParameter).toHaveBeenCalledOnce();
+  canvas.dispatchEvent(new Event('webglcontextlost'));
+  surface.wake();
+  step(4);
+  expect(frames).toHaveLength(0);
+  expect(gl.getProgramParameter).toHaveBeenCalledOnce();
+
+  // Three creates a new program registry before notifying the owner.
+  renderer.info = new WebGLInfo(gl);
+  renderer.info.programs = [];
+  vi.mocked(gl.getProgramParameter).mockReturnValue(true);
+  canvas.dispatchEvent(new Event('webglcontextrestored'));
+  firstFrame();
+  expect(renderer.compile).toHaveBeenCalledTimes(2);
+  expect(draw).toHaveBeenCalledOnce();
+  expect(canvas.dataset.scene).toBe('street');
+  canvas.dispatchEvent(new Event('webglcontextlost'));
+  expect(canvas.dataset.scene).toBeUndefined();
+  step(3);
+  expect(wait).not.toHaveBeenCalled();
+  world.close();
+  canvas.dispatchEvent(new Event('webglcontextrestored'));
+  expect(frames).toHaveLength(0);
 });
 
 it('allows input between slow software frames and coalesces pending street draws', () => {
@@ -691,7 +1103,7 @@ it('allows input between slow software frames and coalesces pending street draws
   const { scene } = mount();
   const redraw = vi.fn();
   const view = scene.streets(redraw);
-  expect(view.singlePass).toBe(true);
+  expect(view.software).toBe(true);
   expect(view.renderer.shadowMap.enabled).toBe(false);
   view.wake();
   step();

@@ -324,7 +324,13 @@ def validate_stable_id(identifier: str) -> str:
 
 
 def _exact_symbol(i: WorkloadInputs) -> JsonObject:
-    return {"name": i.symbol, "limit": 20, "format": "json"}
+    return {
+        "query": i.symbol,
+        "lexical_anchors": [i.symbol],
+        "prefer_symbol": True,
+        "limit": 20,
+        "format": "json",
+    }
 
 
 def _exact_occurrence(i: WorkloadInputs) -> JsonObject:
@@ -416,13 +422,12 @@ API = (
 )
 
 WORKLOADS = (
-    Workload("exact-symbol", "code-retrieval", WorkloadKind.EXACT, "tracedecay_find_exact_symbol", _exact_symbol, QUERY),
+    Workload("exact-symbol", "code-retrieval", WorkloadKind.EXACT, "tracedecay_search", _exact_symbol, QUERY),
     Workload("exact-occurrence", "code-retrieval", WorkloadKind.EXACT, "tracedecay_code_exact_occurrence", _exact_occurrence, CODE),
     Workload("lexical-grep", "code-retrieval", WorkloadKind.LEXICAL, "tracedecay_grep", _lexical_grep, QUERY),
     Workload("lexical-phrase", "code-retrieval", WorkloadKind.LEXICAL, "tracedecay_code_phrase_search", _lexical_phrase, CODE),
     Workload("graph-callers", "graph-traversal", WorkloadKind.GRAPH, "tracedecay_callers", _node, QUERY),
     Workload("graph-callees", "graph-traversal", WorkloadKind.GRAPH, "tracedecay_callees", _node, QUERY),
-    Workload("graph-impact", "graph-traversal", WorkloadKind.GRAPH, "tracedecay_impact", _node, QUERY),
     Workload("query-search", "code-retrieval", WorkloadKind.QUERY, "tracedecay_search", _search, QUERY),
     Workload("session-message", "session-retrieval", WorkloadKind.SESSION, "tracedecay_message_search", _message, SESSION),
     Workload("session-grep", "session-retrieval", WorkloadKind.SESSION, "tracedecay_lcm_grep", _session, SESSION),

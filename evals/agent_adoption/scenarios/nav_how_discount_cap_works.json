@@ -13,8 +13,7 @@
     "required_first": [
       "tracedecay_context",
       "tracedecay_search",
-      "tracedecay_find_exact_symbol",
-      "tracedecay_source_body",
+      "tracedecay_code_source",
       "tracedecay_source_outline",
       "tracedecay_grep"
     ],

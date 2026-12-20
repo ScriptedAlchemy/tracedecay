@@ -16,13 +16,11 @@ use crate::result::OpaqueCursor;
 use crate::retrieval::catalog::primitive_read_operation;
 use crate::retrieval::source_read::SourceReadPrimitiveRequest;
 use crate::retrieval::symbol_graph::{
-    ExactSymbolRequest, GraphImpactPrimitiveRequest, GraphRelationRequest, ImplementationsRequest,
+    GraphImpactPrimitiveRequest, GraphRelationRequest, ImplementationsRequest,
     SignatureSearchRequest, SymbolPrimitiveRecord, SymbolSearchPrimitiveRequest,
     TypeHierarchyRequest,
 };
-use crate::retrieval::test_attribution::{
-    AffectedFileTestsPrimitiveRequest, TestMapPrimitiveRequest,
-};
+use crate::retrieval::test_attribution::AffectedFileTestsPrimitiveRequest;
 
 pub const MAX_APPLICATION_PAGE_SIZE: u32 = 1_000;
 
@@ -435,22 +433,6 @@ pub struct FileDependentsPrimitiveResult {
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub struct SourceBodyPrimitiveRequest {
-    pub node_id: String,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct SourceBodyPrimitiveResult {
-    pub node_id: String,
-    pub file: String,
-    pub start_line: u32,
-    pub end_line: u32,
-    pub body: String,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
 pub struct SourceOutlinePrimitiveRequest {
     pub file: String,
 }
@@ -552,7 +534,6 @@ pub struct DiagnosticsPrimitiveResult {
 pub enum PrimitiveRequest {
     #[serde(skip)]
     SymbolSearch(SymbolSearchPrimitiveRequest),
-    ExactSymbol(ExactSymbolRequest),
     SignatureSearch(SignatureSearchRequest),
     Implementations(ImplementationsRequest),
     TypeHierarchy(TypeHierarchyRequest),
@@ -560,14 +541,12 @@ pub enum PrimitiveRequest {
     Callees(GraphRelationRequest),
     Impact(GraphImpactPrimitiveRequest),
     SourceRead(SourceReadPrimitiveRequest),
-    TestMap(TestMapPrimitiveRequest),
     AffectedFileTests(AffectedFileTestsPrimitiveRequest),
     SessionLookup(SessionLookupRequest),
     QualifiedName(QualifiedNamePrimitiveRequest),
     CallChain(CallChainPrimitiveRequest),
     FileDependents(FileDependentsPrimitiveRequest),
     SourceLines(SourceLinesRequest),
-    SourceBody(SourceBodyPrimitiveRequest),
     SourceOutline(SourceOutlinePrimitiveRequest),
     ModuleApi(ModuleApiPrimitiveRequest),
     HealthRead(HealthReadRequest),
@@ -595,14 +574,13 @@ impl PrimitiveRequest {
             Self::CallChain(_) => ApplicationSurfaceOperation::CallChain,
             Self::FileDependents(_) => ApplicationSurfaceOperation::FileDependents,
             Self::SourceLines(_) => ApplicationSurfaceOperation::SourceLines,
-            Self::SourceBody(_) => ApplicationSurfaceOperation::SourceBody,
             Self::SourceOutline(_) => ApplicationSurfaceOperation::SourceOutline,
             Self::ModuleApi(_) => ApplicationSurfaceOperation::ModuleApi,
             Self::HealthRead(_) => ApplicationSurfaceOperation::HealthRead,
             Self::HealthDelta(_) => ApplicationSurfaceOperation::HealthDelta,
             Self::StorageStatus(_) => ApplicationSurfaceOperation::StorageStatus,
             Self::DiagnosticsRead(_) => ApplicationSurfaceOperation::DiagnosticsRead,
-            Self::ExactSymbol(_) | Self::Callees(_) | Self::SourceRead(_) | Self::TestMap(_) => {
+            Self::Callees(_) | Self::SourceRead(_) => {
                 return None;
             }
         })

@@ -26886,17 +26886,6 @@ var external_vscode_ = __rspack_context.r("vscode");
 // EXTERNAL MODULE: ../../node_modules/.pnpm/vscode-languageclient@12.0.0/node_modules/vscode-languageclient/lib/node/main.js
 var main = __rspack_context.r("../../node_modules/.pnpm/vscode-languageclient@12.0.0/node_modules/vscode-languageclient/lib/node/main.js");
 ;// CONCATENATED MODULE: ./src/nativeDiagnostics.ts
-const MAX_NATIVE_DIAGNOSTICS_PER_DOCUMENT = 100;
-const MAX_NATIVE_DIAGNOSTIC_MESSAGE_BYTES = 512;
-const MAX_NATIVE_DIAGNOSTIC_DOCUMENTS_PER_EVENT = 32;
-const MAX_NATIVE_DIAGNOSTIC_METADATA_BYTES = 256;
-const SAFE_DIAGNOSTIC_DATA_FIELDS = [
-    "category",
-    "href",
-    "kind",
-    "ruleId",
-    "url"
-];
 const PACKAGED_TRACEDECAY_BINARY = "__TRACEDECAY_BIN__";
 function nativeDiagnosticsDocumentSelector(workspaceUri) {
     return [
@@ -26931,28 +26920,6 @@ function admitNativeWorkspace(trusted, roots) {
         root: roots[0]
     };
 }
-function traceDecayInitializationOptions() {
-    return {
-        tracedecay: {
-            context: true,
-            mode: "cursor-native"
-        }
-    };
-}
-function toLspDiagnosticSeverity(vscodeSeverity) {
-    switch(vscodeSeverity){
-        case 0:
-            return 1;
-        case 1:
-            return 2;
-        case 2:
-            return 3;
-        case 3:
-            return 4;
-        default:
-            return undefined;
-    }
-}
 function resolveInstalledTraceDecayBinary(configuredBinary, environmentBinary, packagedBinary = PACKAGED_TRACEDECAY_BINARY) {
     for (const candidate of [
         configuredBinary,
@@ -26966,106 +26933,17 @@ function resolveInstalledTraceDecayBinary(configuredBinary, environmentBinary, p
     }
     return "tracedecay";
 }
-function limitAdmittedNativeDiagnosticDocuments(documents, isAdmitted) {
-    return documents.filter(isAdmitted).slice(0, MAX_NATIVE_DIAGNOSTIC_DOCUMENTS_PER_EVENT);
-}
-/** Split admitted documents into per-event batches at the notification cap. */ function batchAdmittedNativeDiagnosticDocuments(documents, isAdmitted) {
-    const admitted = documents.filter(isAdmitted);
-    const batches = [];
-    for(let offset = 0; offset < admitted.length; offset += MAX_NATIVE_DIAGNOSTIC_DOCUMENTS_PER_EVENT){
-        batches.push(admitted.slice(offset, offset + MAX_NATIVE_DIAGNOSTIC_DOCUMENTS_PER_EVENT));
-    }
-    return batches;
-}
-function createNativeDiagnosticsPayload(uri, version, diagnostics) {
-    return {
-        uri,
-        version: Number.isSafeInteger(version) ? version : 0,
-        diagnostics: diagnostics// Match the receiver's ASCII-insensitive producer prefix before the cap.
-        .filter((diagnostic)=>!/^tracedecay/i.test(diagnostic.source ?? "")).slice(0, MAX_NATIVE_DIAGNOSTICS_PER_DOCUMENT).map((diagnostic)=>{
-            const code = diagnostic.code === undefined ? undefined : truncateUtf8(String(diagnostic.code), MAX_NATIVE_DIAGNOSTIC_METADATA_BYTES);
-            const message = truncateUtf8(diagnostic.message, MAX_NATIVE_DIAGNOSTIC_MESSAGE_BYTES) || "Cursor diagnostic";
-            return {
-                range: diagnostic.range,
-                ...diagnostic.severity === undefined ? {} : {
-                    severity: diagnostic.severity
-                },
-                ...code === undefined || code.length === 0 ? {} : {
-                    code
-                },
-                source: truncateUtf8(diagnostic.source || "cursor", MAX_NATIVE_DIAGNOSTIC_METADATA_BYTES),
-                message,
-                data: sanitizeDiagnosticData(diagnostic.data)
-            };
-        })
-    };
-}
-function sanitizeDiagnosticData(data) {
-    if (!isRecord(data)) {
-        return null;
-    }
-    const safe = {};
-    for (const field of SAFE_DIAGNOSTIC_DATA_FIELDS){
-        const value = data[field];
-        if (typeof value === "boolean") {
-            safe[field] = value;
-        } else if (typeof value === "number" && Number.isFinite(value)) {
-            safe[field] = value;
-        } else if (typeof value === "string") {
-            safe[field] = truncateUtf8(value, MAX_NATIVE_DIAGNOSTIC_METADATA_BYTES);
-        }
-    }
-    return Object.keys(safe).length === 0 ? null : safe;
-}
-function isRecord(value) {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-function truncateUtf8(value, maximumBytes) {
-    if (Buffer.byteLength(value, "utf8") <= maximumBytes) {
-        return value;
-    }
-    let result = "";
-    let byteLength = 0;
-    for (const character of value){
-        const characterBytes = Buffer.byteLength(character, "utf8");
-        if (byteLength + characterBytes > maximumBytes) {
-            break;
-        }
-        result += character;
-        byteLength += characterBytes;
-    }
-    return result;
-}
 
 ;// CONCATENATED MODULE: ./src/extension.ts
 
 
 
-const TRACEDECAY_NATIVE_DIAGNOSTICS_METHOD = "tracedecay/nativeDiagnostics";
-const TRACEDECAY_CONTEXT_PROJECTIONS = [
-    {
-        kind: "diagnostics",
-        revision: 1
-    },
-    {
-        kind: "postEditImpact",
-        revision: 1
-    },
-    {
-        kind: "affectedTests",
-        revision: 1
-    },
-    {
-        kind: "testRunResults",
-        revision: 1
-    }
-];
 let activeController;
 async function activate(context) {
     if (!isCursorDesktop()) {
         return;
     }
-    const controller = new CursorNativeDiagnosticsController();
+    const controller = new CursorLanguageController();
     activeController = controller;
     context.subscriptions.push(controller);
     context.subscriptions.push(external_vscode_.workspace.onDidChangeWorkspaceFolders(()=>{
@@ -27080,7 +26958,7 @@ async function deactivate() {
     await activeController?.stop();
     activeController = undefined;
 }
-class CursorNativeDiagnosticsController {
+class CursorLanguageController {
     disposed = false;
     queue = Promise.resolve();
     session;
@@ -27094,14 +26972,14 @@ class CursorNativeDiagnosticsController {
             const admission = admitNativeWorkspace(external_vscode_.workspace.isTrusted, external_vscode_.workspace.workspaceFolders ?? []);
             if (admission.state === "unavailable") {
                 if (admission.reason === "workspace_root_count") {
-                    void external_vscode_.window.showWarningMessage("TraceDecay native diagnostics require exactly one workspace folder; multi-root workspaces are not supported yet.");
+                    void external_vscode_.window.showWarningMessage("TraceDecay language features require exactly one workspace folder; multi-root workspaces are not supported yet.");
                 }
                 return;
             }
             try {
-                this.session = await CursorNativeDiagnosticsSession.start(admission.root);
+                this.session = await startLanguageClient(admission.root);
             } catch (error) {
-                void external_vscode_.window.showWarningMessage(`TraceDecay native diagnostics could not start: ${String(error)}`);
+                void external_vscode_.window.showWarningMessage(`TraceDecay language features could not start: ${String(error)}`);
             }
         });
     }
@@ -27120,104 +26998,23 @@ class CursorNativeDiagnosticsController {
         return this.queue;
     }
 }
-class CursorNativeDiagnosticsSession {
-    client;
-    workspaceFolder;
-    disposed = false;
-    diagnosticsSubscription;
-    documentSubscription;
-    stateSubscription;
-    constructor(client, workspaceFolder){
-        this.client = client;
-        this.workspaceFolder = workspaceFolder;
-        this.diagnosticsSubscription = external_vscode_.languages.onDidChangeDiagnostics((event)=>{
-            this.sendChangedDiagnostics(event.uris);
-        });
-        this.documentSubscription = external_vscode_.workspace.onDidOpenTextDocument((document)=>{
-            this.sendChangedDiagnostics([
-                document.uri
-            ]);
-        });
-        this.stateSubscription = client.onDidChangeState((event)=>{
-            if (event.newState === main.State.Running) {
-                this.sendCurrentDiagnostics();
-            }
-        });
-    }
-    static async start(workspaceFolder) {
-        const serverOptions = {
-            command: resolveTraceDecayBinary(),
-            args: [
-                "lsp",
-                "bridge",
-                "--stdio"
-            ],
-            options: {
-                cwd: workspaceFolder.uri.fsPath
-            }
-        };
-        const clientOptions = {
-            documentSelector: nativeDiagnosticsDocumentSelector(workspaceFolder.uri.toString()),
-            initializationOptions: traceDecayInitializationOptions,
-            workspaceFolder
-        };
-        const client = new TraceDecayLanguageClient("tracedecayCursorNative", "TraceDecay Cursor Native Diagnostics", serverOptions, clientOptions);
-        await client.start();
-        const session = new CursorNativeDiagnosticsSession(client, workspaceFolder);
-        session.sendCurrentDiagnostics();
-        return session;
-    }
-    async stop() {
-        await this.disposeAsync();
-    }
-    dispose() {
-        void this.disposeAsync();
-    }
-    async disposeAsync() {
-        if (this.disposed) {
-            return;
+async function startLanguageClient(workspaceFolder) {
+    const directory = workspaceFolder.uri.fsPath;
+    const client = new main.LanguageClient("tracedecayCursorNative", "TraceDecay", {
+        command: resolveTraceDecayBinary(),
+        args: [
+            directory,
+            "--lsp"
+        ],
+        options: {
+            cwd: directory
         }
-        this.disposed = true;
-        this.diagnosticsSubscription.dispose();
-        this.documentSubscription.dispose();
-        this.stateSubscription.dispose();
-        await this.client.stop();
-    }
-    sendCurrentDiagnostics() {
-        const uris = external_vscode_.languages.getDiagnostics().map(([uri])=>uri);
-        this.sendChangedDiagnostics(uris);
-    }
-    sendChangedDiagnostics(uris) {
-        if (this.disposed) {
-            return;
-        }
-        for (const batch of batchAdmittedNativeDiagnosticDocuments(uris, (candidate)=>isAdmittedWorkspaceDocument(candidate, this.workspaceFolder))){
-            for (const uri of batch){
-                const document = external_vscode_.workspace.textDocuments.find((candidate)=>candidate.uri.toString() === uri.toString());
-                if (document === undefined) {
-                    continue;
-                }
-                const payload = createNativeDiagnosticsPayload(uri.toString(), document.version, external_vscode_.languages.getDiagnostics(uri).map(toNativeDiagnosticInput));
-                void this.client.sendNotification(TRACEDECAY_NATIVE_DIAGNOSTICS_METHOD, payload).catch((error)=>{
-                    this.client.warn(`TraceDecay native diagnostic notification was not delivered: ${String(error)}`);
-                });
-            }
-        }
-    }
-}
-class TraceDecayLanguageClient extends main.LanguageClient {
-    fillInitializeParams(params) {
-        super.fillInitializeParams(params);
-        const capabilities = params.capabilities;
-        capabilities.experimental = {
-            ...capabilities.experimental,
-            tracedecay: {
-                opaqueExpansion: true,
-                projections: TRACEDECAY_CONTEXT_PROJECTIONS,
-                revision: 1
-            }
-        };
-    }
+    }, {
+        documentSelector: nativeDiagnosticsDocumentSelector(workspaceFolder.uri.toString()),
+        workspaceFolder
+    });
+    await client.start();
+    return client;
 }
 function isCursorDesktop() {
     return external_vscode_.env.appName.toLocaleLowerCase().includes("cursor");
@@ -27225,36 +27022,6 @@ function isCursorDesktop() {
 function resolveTraceDecayBinary() {
     const configured = external_vscode_.workspace.getConfiguration("tracedecay").get("binaryPath")?.trim();
     return resolveInstalledTraceDecayBinary(configured, process.env.TRACEDECAY_BIN);
-}
-function isAdmittedWorkspaceDocument(uri, workspaceFolder) {
-    return uri.scheme === "file" && external_vscode_.workspace.getWorkspaceFolder(uri)?.uri.toString() === workspaceFolder.uri.toString();
-}
-function toNativeDiagnosticInput(diagnostic) {
-    const source = diagnostic.source?.trim();
-    const code = diagnostic.code;
-    const severity = toLspDiagnosticSeverity(diagnostic.severity);
-    return {
-        range: {
-            start: diagnostic.range.start,
-            end: diagnostic.range.end
-        },
-        ...severity === undefined ? {} : {
-            severity
-        },
-        ...code === undefined ? {} : {
-            code: diagnosticCode(code)
-        },
-        ...source === undefined || source.length === 0 ? {} : {
-            source
-        },
-        message: diagnostic.message,
-        data: diagnostic.tags?.length ? {
-            category: diagnostic.tags.join(",")
-        } : undefined
-    };
-}
-function diagnosticCode(code) {
-    return typeof code === "object" ? code.value : code;
 }
 
 })();

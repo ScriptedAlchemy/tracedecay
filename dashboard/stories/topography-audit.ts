@@ -49,7 +49,7 @@ import { installApiFixtures } from './fixtures/route.ts';
 
 const ROOT = process.cwd();
 const OUT_DIR = path.join(ROOT, 'topography-audit');
-const DIST_DIR = path.join(ROOT, 'app-dist');
+const DIST_DIR = path.join(OUT_DIR, 'bundle');
 
 const THEMES = ['dark', 'light'] as const;
 const WIDTHS = [320, 768, 1440] as const;
@@ -87,21 +87,14 @@ async function waitForServer(baseURL: string, timeoutMs = 90_000): Promise<void>
 }
 
 /**
- * Build the app, then serve the built output.
- *
- * Deliberately NOT `rsbuild dev`. The dev server compiles route chunks lazily,
- * and under a scripted walk that races: the Code route intermittently arrived
- * with `factory is undefined (GraphCanvas.tsx)` and rendered the router's error
- * boundary, which a screenshot pass is perfectly happy to photograph and
- * call clean. Auditing the production bundle removes that class of false green
- * outright and has the better property anyway. The artifact under test is the
- * one `build.rs` embeds in the binary.
+ * Build the story app ahead of the scripted walk. Lazy dev compilation
+ * can show a router error boundary while loading the Code route.
  */
 function buildApp(): Promise<void> {
   return new Promise((resolve, reject) => {
-    const child = spawn('npx', ['rsbuild', 'build'], {
+    const child = spawn('npx', ['rsbuild', 'build', '--config', 'rsbuild.stories.ts'], {
       cwd: ROOT,
-      env: { ...process.env, NO_COLOR: '1' },
+      env: { ...process.env, NO_COLOR: '1', TRACEDECAY_DASHBOARD_DIST_PATH: DIST_DIR },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     child.stdout?.on('data', () => {});
@@ -128,9 +121,7 @@ const CONTENT_TYPES: Record<string, string> = {
 };
 
 /**
- * Static host for `app-dist` with the SPA fallback the daemon also performs:
- * client-routed paths like `/code` are not files, so anything without an
- * extension is answered with the app shell.
+ * Fall back to the app shell for client-side routes.
  */
 function startStaticServer(): { server: Server; baseURL: string } {
   const server = createServer((req, res) => {

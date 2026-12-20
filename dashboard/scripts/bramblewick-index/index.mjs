@@ -8,8 +8,6 @@ import { programSchema } from '../../src/workspaces/agents/squad/village/program
 import { analyze } from './analyze.mjs';
 import { readRepository } from './repository.mjs';
 
-export { analyze };
-
 function* verifiedJson({ files, ...header }) {
   const metadata = programSchema.omit({ files: true }).parse(header);
   yield `${JSON.stringify(metadata).slice(0, -1)},"files":[\n`;

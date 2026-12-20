@@ -101,7 +101,6 @@ pub fn application_http_route_path(operation: ApplicationSurfaceOperation) -> St
         | ApplicationSurfaceOperation::CallChain
         | ApplicationSurfaceOperation::FileDependents
         | ApplicationSurfaceOperation::SourceLines
-        | ApplicationSurfaceOperation::SourceBody
         | ApplicationSurfaceOperation::SourceOutline
         | ApplicationSurfaceOperation::ModuleApi
         | ApplicationSurfaceOperation::HealthRead
@@ -110,14 +109,12 @@ pub fn application_http_route_path(operation: ApplicationSurfaceOperation) -> St
         | ApplicationSurfaceOperation::DiagnosticsRead
         | ApplicationSurfaceOperation::Context
         | ApplicationSurfaceOperation::Node
-        | ApplicationSurfaceOperation::Impact
         | ApplicationSurfaceOperation::Similar
         | ApplicationSurfaceOperation::Redundancy
         | ApplicationSurfaceOperation::RenamePreview
         | ApplicationSurfaceOperation::PortStatus
         | ApplicationSurfaceOperation::PortOrder
         | ApplicationSurfaceOperation::Todos
-        | ApplicationSurfaceOperation::TestMap
         | ApplicationSurfaceOperation::TestRisk
         | ApplicationSurfaceOperation::Gini
         | ApplicationSurfaceOperation::DependencyDepth
@@ -140,7 +137,6 @@ pub fn application_http_route_path(operation: ApplicationSurfaceOperation) -> St
         | ApplicationSurfaceOperation::UnsafePatterns
         | ApplicationSurfaceOperation::Constructors
         | ApplicationSurfaceOperation::FieldSites
-        | ApplicationSurfaceOperation::FindExactSymbol
         | ApplicationSurfaceOperation::ByQualifiedName
         | ApplicationSurfaceOperation::Signature
         | ApplicationSurfaceOperation::Derives
@@ -597,7 +593,6 @@ mod tests {
             ("call_chain", "/application/primitives/call_chain"),
             ("file_dependents", "/application/primitives/file_dependents"),
             ("source_lines", "/application/primitives/source_lines"),
-            ("source_body", "/application/primitives/source_body"),
             ("source_outline", "/application/primitives/source_outline"),
             ("module_api", "/application/primitives/module_api"),
             ("health_read", "/application/primitives/health_read"),

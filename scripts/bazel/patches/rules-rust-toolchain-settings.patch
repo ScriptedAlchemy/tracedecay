@@ -1,19 +1,31 @@
 diff --git a/rust/extensions.bzl b/rust/extensions.bzl
 --- a/rust/extensions.bzl
 +++ b/rust/extensions.bzl
-@@ -132,2 +132,2 @@
-             extra_rustc_flags = toolchain.extra_rustc_flags if toolchain.extra_rustc_flags else toolchain.extra_rustc_flags_triples
--            extra_exec_rustc_flags = toolchain.extra_exec_rustc_flags if toolchain.extra_rustc_flags else toolchain.extra_exec_rustc_flags_triples
-+            extra_exec_rustc_flags = toolchain.extra_exec_rustc_flags if toolchain.extra_exec_rustc_flags else toolchain.extra_exec_rustc_flags_triples
-@@ -146,7 +146,10 @@
-                 sha256s = toolchain.sha256s,
-                 extra_target_triples = toolchain.extra_target_triples,
+@@ -267,7 +267,7 @@
+                 sha256s = sha256s,
+                 extra_target_triples = extra_target_triples,
                  opt_level = toolchain.opt_level if toolchain.opt_level else None,
 -                strip_level = toolchain.strip_level if toolchain.strip_level else None,
-+                strip_level = {
-+                    triple: toolchain.strip_level
-+                    for triple in depset(list(toolchain_triples.keys()) + list(toolchain.extra_target_triples)).to_list()
-+                } if toolchain.strip_level else None,
++                strip_level = {triple: toolchain.strip_level for triple in all_triples} if toolchain.strip_level else None,
                  urls = toolchain.urls,
-                 versions = toolchain.versions,
+                 versions = versions,
                  compact_windows_names = True,
+diff --git a/rust/private/repositories.bzl b/rust/private/repositories.bzl
+--- a/rust/private/repositories.bzl
++++ b/rust/private/repositories.bzl
+@@ -122,4 +122,7 @@
+     COMPONENT.llvm_tools: LLVM_TOOLS_COMPONENTS,
+     RUST_ANALYZER_REPOSITORY: RUST_ANALYZER_COMPONENTS,
+-    COMPONENT.rustc: COMPILER_COMPONENTS,
++    # Fixture compilers run outside Bazel actions, without --sysroot.
++    # Rustc and rustdoc resolve the real compiler library through runfiles
++    # symlinks, so its own repository must include the native standard library.
++    COMPONENT.rustc: COMPILER_COMPONENTS + [COMPONENT.rust_std],
+ }
+@@ -1327,5 +1330,5 @@
+             netrc = netrc,
+             auth_patterns = auth_patterns,
+-            std_anchor = _std_repository(
++            std_anchor = shared[COMPONENT.rustc] if toolchain.target_triple == exec_triple and not dev_components else _std_repository(
+                 toolchain_name = toolchain.name,
+                 exec_triple = exec_triple,

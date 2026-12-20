@@ -17,21 +17,6 @@ pub const MAX_TEST_FILTER_BYTES: usize = 1_024;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub struct TestMapPrimitiveRequest {
-    pub file: Option<String>,
-    pub node_id: Option<String>,
-    pub meta: RetrievalRequestMeta,
-}
-
-impl TestMapPrimitiveRequest {
-    /// Exactly one of `file` / `node_id` selects the map root.
-    pub fn validate(&self) -> bool {
-        self.file.is_some() ^ self.node_id.is_some()
-    }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
 pub struct AffectedFileTestsPrimitiveRequest {
     pub files: Vec<String>,
     pub maximum_depth: usize,
@@ -49,45 +34,6 @@ impl AffectedFileTestsPrimitiveRequest {
                 .as_ref()
                 .is_none_or(|filter| filter.len() <= MAX_TEST_FILTER_BYTES)
     }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct TestReferenceV1 {
-    pub test_name: String,
-    pub test_file: String,
-    pub test_line: usize,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct TestMapCoverageV1 {
-    pub source_name: String,
-    pub source_id: String,
-    pub source_file: String,
-    pub source_line: usize,
-    pub tests: Vec<TestReferenceV1>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct UncoveredSourceV1 {
-    pub id: String,
-    pub name: String,
-    pub file: String,
-    pub line: usize,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct TestMapPrimitiveResultV1 {
-    pub covered_symbols: usize,
-    pub uncovered_symbols: usize,
-    pub test_files: Vec<String>,
-    pub coverage: Vec<TestMapCoverageV1>,
-    pub uncovered: Vec<UncoveredSourceV1>,
-    pub total: Option<u64>,
-    pub next_cursor: Option<OpaqueCursor>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
@@ -139,17 +85,8 @@ pub struct TestPrimitivePortContext<'a> {
     pub observed_at: UtcMicros,
 }
 
-/// Async application port for test-map and changed-file affected-test reads.
-///
-/// Implementations delegate matching, dependency traversal, and continuation
-/// to the established test-map and graph-query authorities.
+/// Async application port for changed-file affected-test reads.
 pub trait TestPrimitivePort {
-    fn test_map<'a>(
-        &'a self,
-        context: TestPrimitivePortContext<'a>,
-        request: &'a TestMapPrimitiveRequest,
-    ) -> TestPrimitivePortFuture<'a, TestMapPrimitiveResultV1>;
-
     fn affected_file_tests<'a>(
         &'a self,
         context: TestPrimitivePortContext<'a>,
@@ -168,28 +105,6 @@ mod tests {
             ResultProjection::Summary,
             RetrievalOrder::Relevance,
         )
-    }
-
-    #[test]
-    fn test_map_requires_exactly_one_selector() {
-        let both = TestMapPrimitiveRequest {
-            file: Some("src/lib.rs".to_owned()),
-            node_id: Some("node".to_owned()),
-            meta: meta(),
-        };
-        let neither = TestMapPrimitiveRequest {
-            file: None,
-            node_id: None,
-            meta: meta(),
-        };
-        let file_only = TestMapPrimitiveRequest {
-            file: Some("src/lib.rs".to_owned()),
-            node_id: None,
-            meta: meta(),
-        };
-        assert!(!both.validate());
-        assert!(!neither.validate());
-        assert!(file_only.validate());
     }
 
     #[test]

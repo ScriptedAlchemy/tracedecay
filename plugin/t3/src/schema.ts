@@ -173,10 +173,15 @@ export const projectRepositories = defineFeatureOperation({
   error: FeatureProjectStorageError,
 });
 
-const selectable = Schema.fieldsAssign({ repository: Schema.optionalKey(Schema.String.check(Schema.isBetweenLength(1, 512))) });
-export const projectSurvey = defineFeatureOperation({ ...survey, input: projectSelection(surveyInput), localId: 'project-map', scope: 'project' });
+const checkoutRepositoryId = Schema.String.check(Schema.isBetweenLength(1, 512));
+const selectable = Schema.fieldsAssign({ repository: Schema.optionalKey(checkoutRepositoryId) });
+// Only add a selector. The locate check still applies to the original survey fields.
+const repositorySurvey = (id: typeof projectRepositoryId) => surveyInput.mapFields(
+  fields => ({ ...fields, repository: Schema.optionalKey(id) }), { unsafePreserveChecks: true },
+);
+export const projectSurvey = defineFeatureOperation({ ...survey, input: repositorySurvey(projectRepositoryId), localId: 'project-map', scope: 'project' });
 export const threadSurvey = defineFeatureOperation({
-  ...survey, input: selectable(surveyInput), localId: 'checkout-map', scope: 'thread',
+  ...survey, input: repositorySurvey(checkoutRepositoryId), localId: 'checkout-map', scope: 'thread',
 });
 
 const graph = {

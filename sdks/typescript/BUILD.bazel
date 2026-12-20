@@ -1,58 +1,13 @@
-load("@aspect_rules_js//js:defs.bzl", "js_binary", "js_library")
 load("@npm//:defs.bzl", "npm_link_all_packages")
-load("@npm//sdks/typescript:vitest/package_json.bzl", vitest_bin = "bin")
 load("@npm//sdks/typescript:typescript/package_json.bzl", tsc_bin = "bin")
-load("@npm//sdks/typescript:@rslib/core/package_json.bzl", rslib_bin = "bin")
 
 npm_link_all_packages(name = "node_modules")
-
-js_library(
-    name = "pkg",
-    srcs = glob([
-        "src/**",
-        "package.json",
-    ]),
-    visibility = ["//visibility:public"],
-)
-
-# The physical transport journey consumes the same bundled SDK as publishing.
-rslib_bin.rslib(
-    name = "dist",
-    srcs = [":pkg", ":node_modules"] + glob(["*.json", "*.ts"]),
-    args = ["build"],
-    chdir = package_name(),
-    out_dirs = ["dist"],
-    visibility = ["//visibility:public"],
-)
-
-js_binary(
-    name = "typed_terminal_live",
-    entry_point = "test/typed-terminal-live.mjs",
-    data = [":dist", "package.json", "//crates/tracedecay-sdk-node:addon"],
-    env = {"TRACEDECAY_SDK_ADDON": "$(rootpath //crates/tracedecay-sdk-node:addon)"},
-    visibility = ["//visibility:public"],
-)
-
-# The suite drives the real native binding over loopback sockets, loading it
-# by explicit path exactly as an offline host does.
-vitest_bin.vitest_test(
-    name = "unit_test",
-    data = [
-        ":pkg",
-        ":node_modules",
-        "//crates/tracedecay-sdk:shared_client_fixtures",
-        "//crates/tracedecay-sdk-node:addon",
-    ] + glob(["test/**", "*.json", "*.ts"]),
-    args = ["run", "--exclude", "test/installed-package.test.ts"],
-    chdir = package_name(),
-    env = {"TRACEDECAY_SDK_ADDON": "$(rootpath //crates/tracedecay-sdk-node:addon)"},
-)
 
 tsc_bin.tsc_test(
     name = "typecheck",
     include_types = True,
     include_transitive_types = True,
-    data = [":pkg", ":node_modules"] + glob(["test/**", "*.json", "*.ts"]),
+    data = [":node_modules", "package.json", "tsconfig.json", "src/standalone.d.ts", "test/probe.ts"],
     args = ["-p", "tsconfig.json", "--noEmit"],
     chdir = package_name(),
 )

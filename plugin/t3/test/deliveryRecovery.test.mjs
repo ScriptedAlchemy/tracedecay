@@ -16,7 +16,7 @@ const options = { skip: !process.env.T3_ROOT, timeout: 30000 };
 
 async function crashAfterProviderConsumption(root, signal) {
   const child = fork(fileURLToPath(new URL('./deliveryRecoveryChild.mjs', import.meta.url)), [root],
-    { execArgv: [], stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
+    { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
   const exited = once(child, 'exit');
   try {
     const [ready] = await Promise.race([
@@ -34,9 +34,8 @@ async function crashAfterProviderConsumption(root, signal) {
 test('recall survives a lost acknowledgement and host loss without resending the original context', options, async t => {
   const root = await mkdtemp(join(tmpdir(), 'tracedecay-delivery-recovery-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await crashAfterProviderConsumption(root, t.signal);
-
-  const host = await recoveryHost(t, root);
+  // Import the server while the sender runs. No database opens here until the child is dead.
+  const [host] = await Promise.all([recoveryHost(t, root), crashAfterProviderConsumption(root, t.signal)]);
   const requests = [turnInput('lost-ack'), turnInput('crash')];
   const replacements = requests.map(input => ({ ...input, turn: {
     ...input.turn, attemptId: 'retry-' + input.turn.attemptId, providerThreadId: 'replacement-provider',
@@ -71,6 +70,7 @@ test('recall survives a lost acknowledgement and host loss without resending the
       if (!enabled) return;
 
       for (const replacement of replacements) {
+        yield* host.retry(replacement.turn);
         yield* coordinator.checkReplay(replacement.turn);
         yield* send(replacement);
       }
@@ -79,9 +79,9 @@ test('recall survives a lost acknowledgement and host loss without resending the
         { ...host.reader, id: 'change-reader-checkout', type: 'thread.metadata-updated',
           payload: { ...host.reader.payload, worktreePath: host.linked } },
         host.threadCreated(siblingScope),
-        host.message(moved.turn),
-        host.message(sibling.turn),
       ]);
+      yield* host.start(moved.turn);
+      yield* host.start(sibling.turn);
       const recovered = { ...requests[1], turn: { ...requests[1].turn, providerThreadId: 'replacement-provider' } };
       assert.equal((yield* send(recovered).pipe(Effect.flip)).reason, 'uncertain');
       yield* send(moved);

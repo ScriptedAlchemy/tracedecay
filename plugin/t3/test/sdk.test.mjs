@@ -13,6 +13,17 @@ const run = promisify(execFile);
 const root = resolve(import.meta.dirname, '../../..');
 const host = process.env.T3_ROOT;
 
+test('source builds use the thread-context example in both T3 layouts', async t => {
+  const checkout = await mkdtemp(join(tmpdir(), 'td-source-sdk-'));
+  t.after(() => rm(checkout, { recursive: true, force: true }));
+  for (const parent of ['packages', 'examples']) {
+    const example = join(checkout, parent, 'plugin-thread-context');
+    await mkdir(example, { recursive: true });
+    await writeFile(join(example, 'package.json'), '{}');
+    assert.equal((await featureSdk(checkout)).modules, join(example, 'node_modules'));
+  }
+});
+
 test('an incompatible SDK never falls back to the development checkout', async t => {
   const sdk = await mkdtemp(join(tmpdir(), 'td-incompatible-sdk-'));
   t.after(() => rm(sdk, { recursive: true, force: true }));

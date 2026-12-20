@@ -1,7 +1,7 @@
 {
   "name": "cursor-native",
-  "displayName": "TraceDecay Cursor Native Diagnostics",
-  "description": "Bridges Cursor's native diagnostics into the TraceDecay LSP gateway.",
+  "displayName": "TraceDecay Cursor Language Features",
+  "description": "Starts the standalone TraceDecay language server for one trusted checkout.",
   "publisher": "tracedecay",
   "version": "0.0.0",
   "private": true,

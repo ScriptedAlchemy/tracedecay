@@ -12,12 +12,13 @@ import * as Clock from 'effect/Clock';
 import * as Effect from 'effect/Effect';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
-import { decisionReview, modelReviewReader } from '../src/curation/assist.ts';
+import { decisionReview, decisionReviewReceiptStorage, modelReviewReader } from '../src/curation/assist.ts';
 import {
-  cancelReview, decisionReviewDomain, readModelReview, requestReview,
+  cancelReview, decisionReviewDomain, decisionReviewReceiptCollection, readModelReview, requestReview, ReviewReceipt,
 } from '../src/curation/assistDefinition.ts';
 import { configureHostedSummary } from '../src/lcm/hostedDefinition.ts';
 import { decisionKey } from '../src/impactHost.ts';
+import { generationStorage } from './generationFixture.mjs';
 
 const scope = { environmentId: 'fixture', projectId: 'project', threadId: 'thread' };
 const path = 'src/file.ts';
@@ -36,6 +37,7 @@ const decodePlan = Schema.decodeUnknownSync(FeatureDomainPlan);
 const decodeRequest = Schema.decodeUnknownSync(requestReview.input);
 const decodeRead = Schema.decodeUnknownSync(readModelReview.input);
 const decodeResponse = Schema.decodeUnknownSync(readModelReview.output);
+const decodeReceipt = Schema.decodeUnknownSync(ReviewReceipt, { onExcessProperty: 'error' });
 const decodePayload = Schema.decodeUnknownSync(task.payload);
 
 function fixture() {
@@ -54,7 +56,7 @@ function fixture() {
     if (collectionId === 'decision-review-receipts') {
       live.onReceiptRead?.();
       const value = receipts.get(key);
-      return { revision: receiptRevision, record: value ? { key, schemaVersion: 1, value } : null };
+      return { revision: receiptRevision, record: value ? { key, schemaVersion: decisionReviewReceiptCollection.schemaVersion, value } : null };
     }
     assert.equal(key, decisionKey(path, binding.decisionRevision));
     if (collectionId === 'decisions') return {
@@ -113,7 +115,7 @@ function fixture() {
   const validate = (command = input, options) =>
     request.validate({ command: decodeRequest(command), readProjectRecord: read, queryProjectWorker, ...options });
   return {
-    live, calls, validate,
+    live, calls, validate, receipts,
     request: (options) => Effect.gen(function* () {
       yield* validate(options?.command);
       const plan = yield* Effect.fromResult(request.decideValidated(inputFor(decodeRequest(options?.command ?? input), options)));
@@ -122,6 +124,7 @@ function fixture() {
     cancel: (target = binding) => Result.map(cancel.decide(inputFor(target)), commit),
     run: (job, context) => Effect.gen(function* () {
       const original = snapshot();
+      let admit = Effect.die('A review requires an admission check');
       const plan = yield* provide(task.run(decodePayload(job.payload))).pipe(
         Effect.provideService(FeatureTaskContext, {
           snapshot: original, queryProjectWorker, beginThreadRevalidation: Effect.succeed(true),
@@ -133,19 +136,41 @@ function fixture() {
             receiptRevision += live.competingReceiptWrite?.(changes[0].value.outcome) ? 1 : 0;
             if (original.revision !== revision || expectedRevision !== receiptRevision)
               return yield* Effect.fail(live.conflict ?? new FeatureProjectStorageError({ reason: 'conflict' }));
-            for (const { key, value } of changes) receipts.set(key, value);
+            for (const { key, value } of changes) receipts.set(key, decodeReceipt(value));
             live.onReceiptCommit?.();
             return { revision: ++receiptRevision, replayed: false };
           }),
         }),
-        Effect.provideService(FeatureGeneration, {
-          generate: request => Effect.suspend(() => {
+        Effect.provideService(FeatureGeneration, live.generation ?? {
+          ...(!live.unsupportedHost && { withDispatchAdmission: (check, operation) => Effect.suspend(() => {
+            admit = check;
+            return operation;
+          }) }),
+          generate: request => Effect.gen(function* () {
+            yield* Effect.sync(() => live.prepare?.());
+            if (!live.refuse) {
+              if (original.revision !== revision) return yield* new FeatureGenerationError({ code: 'stale', retryable: false });
+              yield* admit;
+            }
             calls.push(request);
-            return live.generate(request);
+            return yield* live.generate(request);
           }),
         }),
       );
-      if (original.revision === revision) commit(plan);
+      if (original.revision === revision && !live.interruptSettlement) {
+        for (const write of decodePlan(plan).projectWrites ?? []) {
+          assert.equal(write.collectionId, decisionReviewReceiptCollection.localId);
+          assert.equal(write.expectedRevision, receiptRevision);
+          assert.equal(write.expectedRecord.schemaVersion, decisionReviewReceiptCollection.schemaVersion);
+          assert.deepEqual(write.expectedRecord.value, receipts.get(write.expectedRecord.key));
+          assert.deepEqual(write.changes, [{
+            type: 'put', key: write.expectedRecord.key, value: { attempt: job.key, outcome: 'completed' },
+          }]);
+          receipts.set(write.expectedRecord.key, decodeReceipt(write.changes[0].value));
+          receiptRevision++;
+        }
+        commit(plan);
+      }
       return plan;
     }),
     read: (target = binding, ownedScope = scope) => {
@@ -234,7 +259,9 @@ test('an explicit request generates once in isolation and returns only a recomme
 
     const { state, projectWrites, intents, jobs } = yield* host.run(accepted.jobs[0]);
     assert.equal(state.state, 'ready');
-    assert.equal(projectWrites, undefined);
+    assert.equal(projectWrites.length, 1);
+    assert.equal(projectWrites[0].mutationId, 'settle-review');
+    assert.deepEqual([...host.receipts.values()], [{ attempt: accepted.jobs[0].key, outcome: 'completed' }]);
     assert.deepEqual(intents, []);
     assert.deepEqual(jobs, []);
     const [generation] = host.calls;
@@ -330,6 +357,7 @@ test('unsupported, malformed and abandoned generations settle without retries', 
       const host = fixture();
       const { jobs: [job] } = yield* host.request();
       host.live.generate = generate;
+      host.live.refuse = expected === 'unavailable';
       yield* host.run(job);
       assert.deepEqual(yield* host.read(), { state: expected });
       yield* host.run(job);
@@ -349,7 +377,7 @@ test('unsupported, malformed and abandoned generations settle without retries', 
     assert.deepEqual(host.calls, []);
   })));
 
-for (const boundary of ['onReceiptRead', 'onReceiptCommit']) {
+for (const boundary of ['onReceiptRead', 'onReceiptCommit', 'prepare']) {
   test('a review expiring during ' + boundary + ' cannot dispatch or leave uncertainty', () =>
     Effect.runPromise(Effect.gen(function* () {
       const host = fixture();
@@ -387,7 +415,7 @@ test('a result is withheld when a verdict changes during a subsequent read', () 
     assert.equal(host.calls.length, 1);
   })));
 
-for (const boundary of ['onReceiptRead', 'onReceiptCommit']) {
+for (const boundary of ['onReceiptRead', 'onReceiptCommit', 'prepare']) {
   test('withdrawal during ' + boundary + ' prevents sending the saved note', () =>
     Effect.runPromise(Effect.gen(function* () {
       for (const change of [{ exists: false }, { archived: true }, { verdict: null, feedbackRevision: 9 },
@@ -456,3 +484,96 @@ test('a reset review cannot invite another request against a retracted note', ()
     assert.equal(yield* host.request().pipe(Effect.flip), 'conflict');
     assert.equal(host.calls.length, 0);
   })));
+
+test('a review publication conflict reuses only the validated answer for the same pending request', () =>
+  Effect.runPromise(Effect.gen(function* () {
+    for (const change of ['none', 'retracted', 'replaced', 'expired']) {
+      const host = fixture();
+      const { jobs: [job] } = yield* host.request();
+      host.live.interruptSettlement = true;
+      yield* host.run(job);
+      assert.deepEqual(yield* host.read(), { state: 'pending' });
+      const [saved] = host.receipts.values();
+      assert.deepEqual(saved.checkpoint.output, recommendation);
+      assert.ok(!JSON.stringify(saved).includes(note));
+      host.live.interruptSettlement = false;
+      host.live.unsupportedHost = true;
+      if (change === 'retracted') host.live.exists = false;
+      if (change === 'replaced') host.live.checkoutBinding = 'e'.repeat(64);
+      const original = yield* Clock.Clock;
+      const clock = change !== 'expired' ? original : Object.create(original, {
+        currentTimeMillis: { value: Effect.map(original.currentTimeMillis, now => now + 61_000) },
+      });
+      yield* host.run(job, { claim: { scope, attempt: 2 } }).pipe(Effect.provideService(Clock.Clock, clock));
+      assert.deepEqual([...host.receipts.values()], [{ attempt: job.key, outcome: 'completed' }]);
+      assert.equal(host.calls.length, 1);
+      assert.deepEqual(yield* host.read(), change === 'none' ? { state: 'ready', ...recommendation }
+        : { state: change === 'expired' ? 'no-recommendation' : 'stale' });
+    }
+  })));
+
+test('a refused retry retains the original unacknowledged attempt and requires its exact confirmation', () =>
+  Effect.runPromise(Effect.gen(function* () {
+    const host = fixture();
+    const { jobs: [first] } = yield* host.request();
+    host.live.generate = () => Effect.fail(new FeatureGenerationError({ code: 'provider', retryable: true }));
+    yield* host.run(first);
+    const { jobs: [retry] } = yield* host.request({ command: { ...input, confirmUncertainAttempt: first.key } });
+    host.live.prepare = () => { host.live.digest = 'e'.repeat(64); };
+    yield* host.run(retry);
+    host.live.digest = digest;
+    assert.deepEqual(yield* host.read(), { state: 'uncertain', attempt: first.key });
+    assert.equal(yield* host.request().pipe(Effect.flip), 'conflict');
+    assert.equal(host.calls.length, 1);
+  })));
+
+test('a host without a transport admission hook cannot receive a review note', () =>
+  Effect.runPromise(Effect.gen(function* () {
+    const host = fixture();
+    host.live.unsupportedHost = true;
+    const { jobs: [job] } = yield* host.request();
+    yield* host.run(job);
+    assert.deepEqual(yield* host.read(), { state: 'unavailable' });
+    assert.equal(host.calls.length, 0);
+    assert.equal(host.receipts.size, 0);
+  })));
+
+test('the host preserves v1 review receipts and fences old readers after a v2 checkpoint',
+  { skip: !process.env.T3_ROOT, timeout: 60_000 }, async t => {
+    const { bind, runHost, Storage } = await generationStorage(t, 'tracedecay', scope, '2026-12-01T00:00:00Z');
+    const { localId } = decisionReviewReceiptCollection;
+    const legacy = {
+      declaration: { localId, schemaVersion: 1, minimumReaderVersion: 1, migrations: [] },
+      schema: Schema.Struct({ attempt: Schema.String, outcome: Schema.Literals(['completed', 'dispatched', 'not-dispatched']) }),
+      migrations: [],
+    };
+    const outcomes = ['dispatched', 'not-dispatched', 'completed'];
+    const receipts = outcomes.map(outcome => ({ type: 'put', key: outcome, value: { attempt: 'old-' + outcome, outcome } }));
+    const checkpoint = { attempt: 'new', outcome: 'completed', checkpoint: { binding: digest, output: recommendation } };
+    assert.ok(Result.isFailure(decisionReviewReceiptStorage.migrations[0].migrate(checkpoint)));
+    await runHost(Effect.gen(function* () {
+      const old = bind(yield* Storage.FeatureProjectStorageStore, legacy);
+      yield* old.writer.commit(localId, { mutationId: 'old-review', expectedRevision: 0, changes: receipts });
+    }));
+    await runHost(Effect.gen(function* () {
+      const store = yield* Storage.FeatureProjectStorageStore;
+      const current = bind(store, decisionReviewReceiptStorage);
+      for (const { key, value } of receipts) {
+        assert.deepEqual((yield* current.reader.read(localId, key)).record, { key, schemaVersion: 2, value });
+      }
+      assert.equal((yield* bind(store, legacy).reader.read(localId, 'dispatched')).record.schemaVersion, 1);
+      yield* current.writer.commit(localId, { mutationId: 'saved-answer', expectedRevision: 1,
+        changes: [{ type: 'put', key: 'new', value: checkpoint }] });
+    }));
+    await runHost(Effect.gen(function* () {
+      const store = yield* Storage.FeatureProjectStorageStore;
+      const old = bind(store, legacy);
+      for (const operation of [
+        old.reader.read(localId, 'new'), old.reader.list(localId, {}),
+        old.writer.commit(localId, { mutationId: 'old-delete', expectedRevision: 2, changes: [{ type: 'delete', key: 'new' }] }),
+      ]) assert.equal((yield* operation.pipe(Effect.flip)).reason, 'incompatible');
+      const { reader } = bind(store, decisionReviewReceiptStorage);
+      assert.deepEqual((yield* reader.read(localId, 'new')).record.value, checkpoint);
+      assert.deepEqual((yield* reader.read(localId, 'dispatched')).record.value, receipts[0].value);
+    }));
+  });

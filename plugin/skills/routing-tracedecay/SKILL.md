@@ -16,17 +16,17 @@ it. Stop when the question is answered. Locate a file before opening it.
 | Landed in a repo and need the code that matters for a task | exploring-code | `tracedecay_context` with the task text |
 | Who calls this symbol | tracing-functions | `tracedecay_callers` |
 | What this symbol calls | tracing-functions | `tracedecay_callees` |
-| Is it safe to change this symbol | assessing-impact | `tracedecay_impact` |
+| Is it safe to change this symbol | assessing-impact | `tracedecay <checkout> --project-code` with operation `impact` |
 | Find an exact string or config key | exploring-code | `tracedecay_grep` |
 | Recover what a prior session said | managing-session-context | `tracedecay_message_search` |
 | Recall a durable project fact | project-memory | `tracedecay_fact_store_search` |
 | Facts about one entity | project-memory | `tracedecay_fact_store_probe` |
 | Facts naming several entities together | project-memory | `tracedecay_fact_store_reason` |
 | Facts about an entity's neighbors | project-memory | `tracedecay_fact_store_related` |
-| Find a symbol by its bare name | exploring-code | `tracedecay_find_exact_symbol` |
+| Find a symbol by its bare name | exploring-code | `tracedecay_search` with the name as a lexical anchor |
 | Find a symbol by its full qualified name | exploring-code | `tracedecay_by_qualified_name` |
 | Read a known symbol's signature without its body | exploring-code | `tracedecay_signature` |
-| Read a known symbol's body | exploring-code | `tracedecay_source_body` with its `node_id` |
+| Read a known symbol's source | exploring-code | `tracedecay <checkout> --source` with its name, file and line |
 | Read a committed source span, including deleted code | exploring-code | `tracedecay_source_lines` with full `revision`, `file`, `start_line`, and `end_line` |
 | Summarize exact staged or net HEAD-to-worktree declarations | reviewing-changes | `tracedecay_commit_context` (`staged_only: true` for the index) |
 | Understand or review a PR or committed ref range | reviewing-changes | `tracedecay_pr_context` |
