@@ -69,7 +69,6 @@ FABRIC_PILOT = {
                     "working-directory": "benchmark_data/runtime",
                     "run": "python3 -m unittest discover -s tests -p 'test_*.py'",
                 },
-                {"run": "python3 scripts/test-claude-observation-benchmark-publication.py"},
             ],
         }
     },

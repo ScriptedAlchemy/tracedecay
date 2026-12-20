@@ -5,6 +5,7 @@ self-hosted-runner:
   labels:
     - ubuntu-26.04
     - ubuntu-26.04-arm
+    - fabric-linux
 # actionlint 1.7.12 (latest) does not know concurrency `queue: max`, which
 # GitHub accepts and pr-run-cleanup.yml needs so every close event runs.
 paths:

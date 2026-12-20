@@ -43,13 +43,14 @@ export function mountWorld(
   renderer.toneMappingExposure = 1.12;
   let graphics = drawResources(renderer);
   const { gl } = graphics;
-  function softwareRenderer() {
+  function needsSoftwareProfile() {
     const info = gl.getExtension('WEBGL_debug_renderer_info');
-    return !!info && /swiftshader|llvmpipe|softpipe|software rasterizer/i.test(
-      gl.getParameter(info.UNMASKED_RENDERER_WEBGL),
-    );
+    if (!info) return false;
+    const name = gl.getParameter(info.UNMASKED_RENDERER_WEBGL);
+    const softwareRasterizer = /swiftshader|llvmpipe|softpipe|software rasterizer/i.test(name);
+    return softwareRasterizer || /apple paravirtual device/i.test(name);
   }
-  const software = transfer ? !renderer.shadowMap.enabled : !accelerated || softwareRenderer();
+  const software = transfer ? !renderer.shadowMap.enabled : !accelerated || needsSoftwareProfile();
   renderer.shadowMap.enabled = !software;
   renderer.shadowMap.type = T.PCFSoftShadowMap;
   renderer.shadowMap.autoUpdate = false;
@@ -73,9 +74,6 @@ export function mountWorld(
   const initialPaints = 2;
   let warmup = initialPaints;
   function yieldForInput(now: number, elapsedMs: number) {
-    // On software renderers a draw can occupy several seconds. Reserve a
-    // quarter of that time for input, bounded so the view still advances.
-    // The frame timestamp predates layout and asset work in this same paint.
     yieldUntil = software
       ? performance.now() + T.MathUtils.clamp(elapsedMs / 4, overviewInterval, 600)
       : now + overviewInterval;
