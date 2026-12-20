@@ -345,11 +345,12 @@ declaration, hover, document symbols and workspace symbol search. Supply a
 nonempty workspace query. Definition and reference results use static
 relationships in the sampled graph. A name in a comment is insufficient.
 
-Save files before querying. A buffer that differs from disk, a file changed
-during a query or a lost document update can yield `ContentModified` (−32801)
-with `unsaved`, `stale` or `unsynchronized` in `error.data.state`. After a
-ranged change, close and reopen the document with its full text. Restart the
-session after an oversized notification. File reads can return
+Send a full document on open and a full replacement for each change. The server
+uses in-memory text for open documents, including new files. It checks path
+policy before reading an editor buffer. Closing the document returns future
+queries to the saved file. A changed revision or lost update can yield
+`ContentModified` (−32801). After a ranged change, send the full text again.
+Restart the session after an oversized notification. File reads can return
 `RequestFailed` (−32803) with `policy` set to `ignored`, `outside` or `missing`.
 Use `$/cancelRequest` to interrupt a query. Send `shutdown` followed by
 `exit` for a successful exit. An early `exit` returns status 1.
@@ -403,7 +404,9 @@ A missing config file disables automation. Its JSON schema has version 1,
 `settings`, `jobs`, `summaryConsent` and optional `summaryTargets`. Use
 `--list-operations` for request schemas. Change `status` to `tick` for one
 scheduling pass. Commands take a lease and report `busy` if another process
-owns it. No scheduler continues after exit.
+owns it. Add `--automation-every-ms` to repeat ticks while the process runs.
+See [local generation and recovery](AUTOMATION.md) for the explicit
+`--automation-provider` binding, retry policy and retired jobs.
 
 To resume publication after a history lock or interruption, supply both the
 checkout and the same private conversation history used at capture.
