@@ -49,6 +49,8 @@ Set `settings.enabled` to false to stop new dispatches. SIGINT or SIGTERM cancel
 
 Read `job` or `summary` and `summary-receipts` to inspect outcomes. A missing binding or refused connection reports `generation-unavailable` without a charge. If the server may have accepted a request, the attempt remains `indeterminate` or `uncertain` across restarts and edits. Stop the scheduler before issuing a command. Use `run-job` with the latest `expectedRunId` or `retry-summary` with `expectedGeneration`. Only set `acknowledgeUncertainBilling` if you accept a possible second charge. A failed paid delivery also requires an explicit retry.
 
+The [summary dispatch model](test/model/README.md) covers competing leases, withdrawal and interrupted publication.
+
 ## Retired background jobs
 
 | Job | Behavior |
