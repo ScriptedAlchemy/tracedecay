@@ -46,14 +46,29 @@ Pick whichever method suits your platform.
 curl -fsSL https://raw.githubusercontent.com/ScriptedAlchemy/tracedecay/master/install.sh | bash
 ```
 
+The installer installs the standalone application, a Node package with its
+own Effect runtime and native engine, and needs Node 26 or newer and Git. It
+unpacks the package into a new directory under `~/.local/lib/tracedecay`,
+checks that Node loads its engine, and then switches the `~/.local/bin/tracedecay`
+link to it in one rename. It then removes the previous package directory. Rerun
+it to update. `TRACEDECAY_PACKAGE_DIR` and `TRACEDECAY_INSTALL_DIR` choose
+other directories.
+
+If `~/.local/bin/tracedecay` is anything other than such a link, for example
+the earlier Rust CLI, the installer changes nothing and stops. Retire the Rust
+CLI first: run `tracedecay daemon uninstall-service` and `tracedecay uninstall`,
+then remove it and `tracedecay_sdk_node.node` beside it. Data under
+`~/.tracedecay` stays in place; the standalone application neither reads nor
+changes it. The Rust `tracedecay upgrade` refuses standalone archives because
+they lack the members it expects.
+
 The installer verifies the archive's build-provenance attestation with the
 [GitHub CLI](https://cli.github.com/) (`gh attestation verify`), so `gh` must
 be installed and signed in (`gh auth login`). Without `gh` it refuses, because
 the release's `SHA256SUMS` sits beside the archive in the same release and
 proves only that the download is intact, not who built it. To install on
 that checksum alone, set `TRACEDECAY_INSTALL_UNATTESTED=1`; the installer then
-warns that provenance was not verified. Later `tracedecay upgrade` runs verify
-the attestation themselves and need no `gh`.
+warns that provenance was not verified.
 
 To verify a downloaded archive by hand:
 
@@ -69,9 +84,10 @@ attestations from `.github/workflows/release.yml`.
 
 Download the x86_64 Windows archive from the
 [latest release](https://github.com/ScriptedAlchemy/tracedecay/releases/latest),
-extract `tracedecay.exe`, and place it on `PATH`.
-The Windows executable is unsigned; archive checksums and build-provenance
-attestations do not provide an executable code signature.
+verify it with `gh attestation verify`, and extract it. Run
+`node package\plugin\t3\standalone.mjs` with Node 26 or newer. The archive's
+native engine is unsigned; checksums and build-provenance attestations do not
+provide a code signature.
 
 **Prebuilt binaries:**
 

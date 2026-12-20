@@ -22,6 +22,16 @@ patch. For code analysis, build the native addon at
 The standalone runtime needs Effect and Git. Code operations load the addon in
 process. Conversation operations require no addon, daemon or provider.
 
+## Install a release
+
+Each GitHub release carries this package, built once per platform. The
+platform archive holds its files under `package/`, and the MCPB holds the same
+files under `server/`. On Linux and Apple silicon macOS, `install.sh` verifies
+the archive and links `tracedecay` to the unpacked package; see the
+[user guide](../../docs/USER-GUIDE.md#installing-tracedecay). An MCPB host
+asks for the Git checkout to serve and runs
+`node server/plugin/t3/standalone.mjs <checkout> --mcp` with Node 26 or newer.
+
 ## Build and install the standalone CLI
 
 Use Node 26 or newer. Run `pnpm install --frozen-lockfile` from the workspace

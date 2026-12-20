@@ -24,7 +24,7 @@ native graph engine in process.
 
 Use Git and Node.js 26 or newer. Install the standalone archive for your
 operating system, architecture and C library from a release that includes the
-Effect application. For an unpublished build, follow the [package
+Effect application. See the [install guide](docs/USER-GUIDE.md#installing-tracedecay) for verified downloads. For an unpublished build, follow the [package
 instructions](plugin/t3/STANDALONE.md#build-and-install-the-standalone-cli).
 
 Run these examples at the root of a Git checkout. Substitute a file and a
@@ -57,6 +57,8 @@ and conversation evidence.
 | --- | --- |
 | MCP | Run `tracedecay . --mcp` over stdio. Add `--history <file>` only to grant the client read access to that history. |
 | Editor | Run `tracedecay . --lsp` per checkout. Open documents use full-text updates and UTF-16 positions. |
+| Dashboard | Run `tracedecay . --dashboard [--history <file>]` after [installing the dashboard](docs/dashboard.md) alongside the app. |
+| TypeScript | Install the [SDK](sdks/typescript/README.md) alongside the app and call `await createClient({ root, history })`. |
 | External hooks | Use the [host registration instructions](plugin/README-host-bundles.md). Each session requires a capture grant. |
 | T3 | Install the [TraceDecay remote](plugin/t3/README.md) on the execution host. T3 supplies identity, evidence, storage and task scope. |
 | Automation | Configure [opt-in jobs and recovery](plugin/t3/AUTOMATION.md). The standalone scheduler runs in the foreground. |
