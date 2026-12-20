@@ -82,6 +82,145 @@ It uses the same root selection and falls back to the pinned Python image
 when no prepared root is configured or installed. Repeat `--on NAME`
 to select specific workers.
 
+## Run Linux checks for open PRs
+
+From a trusted TraceDecay checkout, use an enrolled Fabric CLI, Git with
+`merge-tree --write-tree`, `uv` and a signed-in `gh`. The submitter reads
+GitHub and fetches from this checkout's `origin`. It never posts checks,
+changes branches or starts GitHub Actions.
+
+```sh
+scripts/fabric_pr_ci.py --dry-run
+scripts/fabric_pr_ci.py
+scripts/fabric_pr_ci.py --pool
+scripts/fabric_pr_ci.py --pool --solo --provider gx10 --provider ubuntu-main
+scripts/fabric_pr_ci.py --span --wait-minutes 240
+scripts/fabric_pr_ci.py --pr 123 --check linux-test
+```
+
+For first use on a new submitter, run `scripts/fabric_pr_ci.py --prepare origin/master`
+with a trusted revision and Docker Buildx configured for both Linux architectures.
+This builds `~/.local/share/tracedecay/ci/{arm64,amd64}.tar` with Bazel and pnpm
+download caches. Refresh them after toolchain changes. You can point `--roots`
+at a directory with one or both images.
+
+The script merges each PR against the tip of its target branch in a temporary
+Git database. This includes PRs stacked on other open branches. Conflicts
+block only the affected PR. Each merged workflow supplies the commands for the
+benchmark harness and gates. Drafts always get the dashboard, full Bazel
+Linux build and tests (`//...`), and Clippy. Other PRs follow the target's
+change filters when the local policy matches. Grammar qualification and the
+release PR's shipped CLI check run when applicable. The runner adapts known
+setup and packaging steps. Hosted setup, uploads and reporting stay on GitHub.
+
+For the full Linux suite, configure the provider with `--work-disk-mib 65536`
+and use an image with the SQLite CLI. A 32 GiB disk filled up during CLI tests.
+The test job drops the root capabilities that bypass file permissions and
+makes the guest's `/dev` directory read-only so tests cannot create lock
+files there. Device I/O and `/dev/shm` remain available. It keeps Bazel's
+project fixtures outside the process temp directory, where
+TraceDecay ignores project markers. Both directories use the disposable
+ext4 work disk. Grammar and shipped CLI checks also use that disk because
+TraceDecay refuses database files on overlay mounts.
+
+By default, each check gets a native ARM64 or AMD64 Linux guest with 4 CPUs
+and 16 GiB. The Python harness needs only 1 CPU and 1 GiB. Shipping needs
+AMD64. Repeat `--provider NAME` to limit the run to specific machines.
+Guests receive the fetched history, separate from the submitter's
+checkout and credentials. Same-repository PRs have direct network access,
+including to provider networks. Forks always run alone with networking
+disabled and can fail if a dependency is missing.
+
+If a provider's network requires an extra certificate authority, verify the
+public root against that host's trusted certificate store. Put that single
+PEM certificate on the submitter in
+`~/.local/share/tracedecay/ci/provider-ca/<id>.pem`. Use the 64 lowercase
+hex digits after `SHA256:` in the provider ID from `fabric status --json`.
+Only same-repository checks assigned to that ID add the root to their
+disposable Linux trust bundle. An intercepting proxy trusted this way can
+read the guest's HTTPS traffic. Leave private keys out of this directory.
+
+Use `--span` only when you trust the same-repository branches to share guests.
+Each Span uses at least two ARM64 machines. Each member can run one set
+of gates or dashboard checks alongside up to two Python harnesses. Checks on a member share its CPU
+and memory. Fabric reserves those resources per machine until the batch ends.
+Spare machines can form a second Span or take individual checks. AMD64
+guests can take other checks concurrently, including shipping.
+
+Full Linux tests, Clippy, grammar and release builds run in separate native
+guests so each can stream its log without a long-lived shared mount. With
+`--span` and no size flags, each guest takes all the CPU and RAM its machine
+offers, sized separately: the free cores up to the per-guest core limit, and
+the smallest of free RAM, the guest RAM budget and the per-guest RAM limit.
+When free RAM is the limit, it is rounded down to a whole GiB so a small
+change in host memory between the status read and admission does not leave
+the guest waiting. A machine must still have 8 CPUs and 32 GiB for a build,
+4 CPUs and 16 GiB for gates or the dashboard run alone, and 1 CPU and 1 GiB
+for the Python harness. Each Span member gets its own machine's maximum
+through `fabric span --max-resources`. With a Fabric CLI whose
+`fabric span --help` does not list that option, every member requests the
+smallest CPU count and, separately, the smallest RAM among the members. Each
+check's `result.json` records the request: `max-resources` or the CPUs and
+MiB sent. Set `--cpus` and `--memory-mib` to fix the size. Without `--span`,
+guests keep the default sizes above. `--wait-minutes` limits how long an idle
+queue waits for capacity (default 15). It does not limit a running build.
+
+Use `--pool` to run a whole sweep as fast as the fleet allows. It also shares
+guests between same-repository branches. Each machine boots one native guest
+sized from its free CPUs and RAM, or several past 64 CPUs, which is the most an
+AMD64 guest brought online. The guests stay up and take check after check from
+one queue, on either architecture. Shipping still needs AMD64. A guest runs
+one build, test, Clippy, gates or dashboard check at a time, plus up to two
+Python harnesses. Each slot keeps its checkout and Bazel outputs on the
+guest's work disk, so the next PR rebuilds only what its changes reach. Fork
+PRs keep their own isolated guests.
+
+A guest takes the full tests, Clippy, grammar and shipping checks only with
+8 CPUs, 28 GiB, a 48 GiB work disk and enough of its provider's job limit left
+for the check. A smaller guest takes gates, the dashboard and the harness. A
+provider with the default 8 GiB work disk and one-hour job limit therefore
+never runs a build.
+
+ARM64 machines with the same job limit share one Span, and `--solo` gives
+every machine its own guest instead. Each check runs whole on one member
+either way. A Span's members exchange scripts and verdicts through its shared
+`/tmp`, which the submitter's provider serves. When a member loses that
+storage the Span ends, its running checks return to the queue without using an
+attempt, and its machines continue as separate guests. A check whose own setup
+fails twice, or whose guest disk fills twice, is reported `unknown`. A check
+that was running when the submitter stopped has no verdict and runs again on
+`--resume`.
+
+The capacity line totals the offered free CPUs and RAM on physical machines
+that can start at least one waiting check. A machine with several enrollments
+counts once. The queue uses one enrollment per machine while its guests run.
+If no waiting check fits, the runner shows the reasons it is waiting, such as
+no free slots, the provider's job limit, a missing root, a work disk refusal,
+architecture, CPU, or RAM.
+
+Each Span check uses a separate folder under `/span-local` for its checkout
+and home. Its private `/tmp` lives on the guest's ext4 work disk. The worker
+mounts the image's Bazel and pnpm caches with copy-on-write overlays. Cache
+writes go to that same disk and disappear at teardown. Workers exchange
+the archive, scripts and reports through shared storage. Directories provide
+no security boundary.
+
+The printed results directory contains `plan.json`, per-check logs and Fabric
+records, and a final `summary.json`. A moved head or target makes a result
+stale. Failed, stale, blocked or incomplete runs exit nonzero.
+
+```sh
+scripts/fabric_pr_ci.py --span --resume "$recent" --resume "$earlier"
+scripts/fabric_pr_ci.py --span --resume "$recent" --retry 123-dashboard
+```
+
+Use existing results directories in priority order. The first matching
+check for an identical merge is linked into the new run. Keep the referenced
+directories. Inspect the job with `fabric inspect JOB --json` before using
+`--retry PR-CHECK` for a confirmed failure or admission refusal. If the Span
+could not return its reports, a retry requires a finished failed Span and a
+matching nonzero guest exit in the receipt. Lost jobs stay incomplete.
+
 ## Existing private Bazel execution
 
 The following profile is for hosts running the NativeLink infrastructure.
