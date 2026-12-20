@@ -953,11 +953,11 @@ def main():
         seen, queue = set(), [base]
         while queue:
             root = queue.pop()
-            for f in root.rglob("*.rs"):
+            for f, source in rust_sources((root,)):
                 if f in seen:
                     continue
                 seen.add(f)
-                for m in RE_PATH_ATTR.finditer(f.read_text(encoding="utf-8")):
+                for m in RE_PATH_ATTR.finditer(source):
                     resolved = (f.parent / m.group(1)).resolve()
                     try:
                         repo_rel = resolved.relative_to(workspace)
@@ -1459,11 +1459,6 @@ def main():
                 'filegroup(\n    name = "fixtures",\n'
                 '    srcs = glob(["fixtures/**"]),\n'
                 '    visibility = ["//visibility:public"],\n)'
-            )
-        if pkg_dir == "benchmark_data":
-            rules.append(
-                'exports_files(["run_benchmarks.py"],\n'
-                '    visibility = ["//evals/memory:__pkg__"],\n)'
             )
         return rules
 

@@ -36,14 +36,7 @@ toml.workspace = true
 tracing.workspace = true
 tracedecay-capture = { path = "../tracedecay-capture" }
 tracedecay-domain = { path = "../tracedecay-domain" }
-tracedecay-store = { path = "../tracedecay-store" }
 url.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "time", "sync", "io-util", "net"] }
 hex.workspace = true
-tempfile.workspace = true
-tracedecay-daemon-identity = { path = "../tracedecay-daemon-identity" }
-tracedecay-runtime-core = { path = "../tracedecay-runtime-core", features = ["test-helpers"] }
-tracedecay-session-memory = { path = "../tracedecay-session-memory" }
-tracedecay-store-runtime = { path = "../tracedecay-store-runtime", features = ["test-helpers"] }

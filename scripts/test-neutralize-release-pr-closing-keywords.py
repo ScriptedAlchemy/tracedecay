@@ -184,17 +184,13 @@ class ManualReleasePrRefreshTests(unittest.TestCase):
             bazel_generator
             or """from pathlib import Path
 for path in (
-    "crates/tracedecay/BUILD.bazel",
-    "crates/tracedecay-cli/BUILD.bazel",
-    "crates/tracedecay-project/BUILD.bazel",
+    "crates/tracedecay-engine-node/BUILD.bazel",
 ):
     Path(path).write_text('version = "1.0.0-beta.58"\\n')
 """
         )
         for path in (
-            "crates/tracedecay/BUILD.bazel",
-            "crates/tracedecay-cli/BUILD.bazel",
-            "crates/tracedecay-project/BUILD.bazel",
+            "crates/tracedecay-engine-node/BUILD.bazel",
         ):
             build = main / path
             build.parent.mkdir(parents=True, exist_ok=True)
@@ -275,9 +271,7 @@ for path in (
                 Path(scratch),
                 """from pathlib import Path
 for path in (
-    "crates/tracedecay/BUILD.bazel",
-    "crates/tracedecay-cli/BUILD.bazel",
-    "crates/tracedecay-project/BUILD.bazel",
+    "crates/tracedecay-engine-node/BUILD.bazel",
 ):
     Path(path).write_text('version = "1.0.0-beta.58"\\n')
 """,
@@ -295,9 +289,7 @@ for path in (
                 scratch_path,
                 """from pathlib import Path
 for path in (
-    "crates/tracedecay/BUILD.bazel",
-    "crates/tracedecay-cli/BUILD.bazel",
-    "crates/tracedecay-project/BUILD.bazel",
+    "crates/tracedecay-engine-node/BUILD.bazel",
 ):
     Path(path).write_text('version = "1.0.0-beta.58"\\n')
 """,

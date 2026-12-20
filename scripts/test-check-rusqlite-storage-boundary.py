@@ -63,16 +63,13 @@ def package(
 
 def valid_metadata() -> dict:
     packages = [
-        package("tracedecay", features={"production": []}),
-        package("tracedecay-cli", features={"production": []}),
+        package("tracedecay-engine-node", features={"default": []}),
     ]
     packages.extend(
         package(owner, dependencies=[dependency("rusqlite")])
         for owner in (
-            "tracedecay-query",
             "tracedecay-runtime-core",
             "tracedecay-rusqlite-runtime",
-            "tracedecay-sessions",
         )
     )
     return {"packages": packages}
@@ -119,7 +116,7 @@ class StorageBoundaryTests(unittest.TestCase):
 
     def test_rejects_production_forward_to_test_helpers(self) -> None:
         metadata = valid_metadata()
-        metadata["packages"][0]["features"]["production"].append(
+        metadata["packages"][0]["features"]["default"].append(
             "fixture-consumer/test-helpers"
         )
         metadata["packages"][0]["dependencies"].append(
@@ -144,12 +141,12 @@ class StorageBoundaryTests(unittest.TestCase):
         metadata["packages"] = [
             package
             for package in metadata["packages"]
-            if package["name"] != "tracedecay-sessions"
+            if package["name"] != "tracedecay-rusqlite-runtime"
         ]
 
         with self.assertRaisesRegex(
             self.check.StorageBoundaryViolation,
-            "tracedecay-sessions",
+            "tracedecay-rusqlite-runtime",
         ):
             self.check.evaluate_storage_boundary(metadata)
 

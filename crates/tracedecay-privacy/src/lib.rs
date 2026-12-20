@@ -16,7 +16,6 @@
 mod assessment;
 mod detect;
 pub mod detector_kernel;
-mod privacy_remediation;
 mod rules;
 mod sanitize;
 mod structural_id;
@@ -33,12 +32,6 @@ pub use detect::{
     PrivacyDetectorV1, SanitizationActionV1, SanitizationEvidenceAnchorV1, SanitizationFindingV1,
     SanitizedPayloadVerificationError, sanitize_memory_fact_payload,
     verify_memory_fact_sanitization, verify_sanitized_json_payload,
-};
-pub use privacy_remediation::{
-    AdmittedPrivacyProjectV1, PrivacyLcmRemediationOutcomeV1, PrivacyMemoryRemediationOutcomeV1,
-    PrivacyRemediationDeniedV1, PrivacyRemediationGrantV1, granted_remediation_read_control,
-    granted_remediation_write_control, remediation_read_control, remediation_write_control,
-    run_at_rest_privacy_remediation, spawn_at_rest_privacy_remediation,
 };
 pub use rules::CredentialScanBatchV1;
 pub use sanitize::{
