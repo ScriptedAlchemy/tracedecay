@@ -70,7 +70,7 @@ jobs:
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "26.15.1"
+          node-version-file: t3code/package.json
           package-manager-cache: false
 
       - uses: ./.github/actions/setup-bazel
@@ -302,7 +302,7 @@ jobs:
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "26.15.1"
+          node-version-file: t3code/package.json
           package-manager-cache: false
 
       - uses: ./.github/actions/setup-bazel
