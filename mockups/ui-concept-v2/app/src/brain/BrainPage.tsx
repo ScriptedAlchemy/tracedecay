@@ -55,6 +55,9 @@ type BrainPageProps = {
   dim: BrainDim;
   setDim: (d: BrainDim) => void;
   focused: ProjectBody;
+  focusedId: string;
+  atlas: boolean;
+  setAtlas: (atlas: boolean) => void;
   setFocusedId: (id: string) => void;
   scoped: boolean;
   setScoped: (v: boolean) => void;
@@ -71,7 +74,9 @@ export function BrainPage(props: BrainPageProps) {
     return <SnapshotBrain
       view={props.view}
       setView={props.setView}
-      focusedId={props.focused.id}
+      focusedId={props.focusedId}
+      atlas={props.atlas}
+      setAtlas={props.setAtlas}
       setFocusedId={props.setFocusedId}
       setScoped={props.setScoped}
     />;
@@ -285,7 +290,7 @@ function BrainPageContent(props: BrainPageProps & {
         />
       )}
       <div className="overlay">
-        {five && !use3d && <BrainEvidence view={props.view} project={scopedProject}
+        {five && (!use3d || props.view === "scoped") && <BrainEvidence view={props.view} project={scopedProject}
           activityRequest={activityRequest}
           onInspect={(id) => { props.setFocusedId(id); setHoverId(id); }}
           onSelect={(id) => { props.setFocusedId(id); props.setScoped(true); props.setView("scoped"); }}

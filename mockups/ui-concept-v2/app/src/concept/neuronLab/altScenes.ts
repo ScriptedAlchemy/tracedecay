@@ -3,7 +3,7 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { Line2 } from "three/addons/lines/Line2.js";
 import { LineGeometry } from "three/addons/lines/LineGeometry.js";
 import { LineMaterial } from "three/addons/lines/LineMaterial.js";
-import { TRACEDECAY_PROJECT_ID, TRACEDECAY_WORKTREES, tracedecayArbor } from "../../data/tracedecay-pack";
+import { TRACEDECAY_PROJECT_ID, tracedecaySessions } from "../../data/tracedecay-pack";
 import { PROJECTS } from "../../data/fixtures";
 import {
   axonPts,
@@ -156,11 +156,10 @@ export function mountTubes(host: HTMLElement, hooks: LabHooks = {}): { dispose: 
     }
   }
 
-  const arbor = tracedecayArbor();
   const td = bodies.find((b) => b.project.id === TRACEDECAY_PROJECT_ID);
-  if (td) {
+  if (td && tracedecaySessions) {
     const rng = mulberry32(0x849);
-    for (let i = 0; i < Math.min(arbor.sessionWorktrees?.length ?? 0, 3); i += 1) {
+    for (let i = 0; i < Math.min(tracedecaySessions.length, 3); i += 1) {
       const p = td.pos.clone().add(new THREE.Vector3(rng() - 0.5, rng() * 0.4, rng() - 0.5).multiplyScalar(1.1));
       const m = new THREE.Mesh(new THREE.SphereGeometry(0.05, 8, 8), new THREE.MeshBasicMaterial({ color: 0x88aadd }));
       m.position.copy(p);
@@ -232,8 +231,8 @@ export function mountNet(host: HTMLElement, hooks: LabHooks = {}): { dispose: ()
   const world = new THREE.Group();
   scene.add(world);
   const bodies = layoutLabBodies();
-  const arbor = tracedecayArbor();
-  const sessionIds = (arbor.sessionIds ?? []).slice(0, 4);
+  const sessions = tracedecaySessions?.slice(0, 4) ?? [];
+  const worktrees = PROJECTS.find(project => project.id === TRACEDECAY_PROJECT_ID)?.checkouts.map(checkout => checkout.alias) ?? [];
 
   type P = { pos: THREE.Vector3; vel: THREE.Vector3; id: string; label: string; ident: boolean };
   const particles: P[] = [];
@@ -248,7 +247,7 @@ export function mountNet(host: HTMLElement, hooks: LabHooks = {}): { dispose: ()
   }
   const td = particles.find((p) => p.id === TRACEDECAY_PROJECT_ID);
   const origin = td?.pos.clone() ?? new THREE.Vector3();
-  TRACEDECAY_WORKTREES.forEach((wt, i) => {
+  worktrees.forEach((wt, i) => {
     const a = (i / 3) * Math.PI * 2;
     particles.push({
       pos: origin.clone().add(new THREE.Vector3(Math.cos(a), 0.2, Math.sin(a)).multiplyScalar(1.15)),
@@ -258,7 +257,7 @@ export function mountNet(host: HTMLElement, hooks: LabHooks = {}): { dispose: ()
       ident: true,
     });
   });
-  sessionIds.forEach((sid, i) => {
+  sessions.forEach(({ session_id: sid }, i) => {
     const a = (i / 4) * Math.PI * 2 + 0.3;
     particles.push({
       pos: origin.clone().add(new THREE.Vector3(Math.cos(a), -0.15, Math.sin(a)).multiplyScalar(1.7)),
@@ -320,7 +319,10 @@ export function mountNet(host: HTMLElement, hooks: LabHooks = {}): { dispose: ()
     if (p.label !== "cloud" && (PROJECTS.some((x) => x.id === p.id) || p.label.length < 22)) {
       const el = document.createElement("div");
       el.className = "nl-label";
-      el.innerHTML = `<div class="name">${p.label}</div>`;
+      const name = document.createElement("div");
+      name.className = "name";
+      name.textContent = p.label;
+      el.appendChild(name);
       labelLayer.appendChild(el);
       labels.push({ el, pos: p.pos });
     }
@@ -431,7 +433,7 @@ export function mountNet(host: HTMLElement, hooks: LabHooks = {}): { dispose: ()
     for (const p of particles) {
       if (!p.ident) continue;
       if (li >= labels.length) break;
-      if (labels[li] && (PROJECTS.some((x) => x.name === p.label) || p.label.includes("…") || TRACEDECAY_WORKTREES.includes(p.label))) {
+      if (labels[li] && (PROJECTS.some((x) => x.name === p.label) || p.label.includes("…") || worktrees.includes(p.label))) {
         tmp.copy(p.pos).project(camera);
         labels[li].el.style.transform = `translate(${(tmp.x * 0.5 + 0.5) * w + 10}px, ${(-tmp.y * 0.5 + 0.5) * h - 8}px)`;
         li++;

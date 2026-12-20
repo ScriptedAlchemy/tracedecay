@@ -383,17 +383,6 @@ function drawScoped(
   ctx.globalCompositeOperation = "lighter";
   for (const n of layout.nodes) {
     const iso = keepA(n.id);
-    if (n.dim) {
-      // A hollow, unlit node shows a known identity with unavailable data.
-      ctx.globalAlpha = 0.75 * iso;
-      ctx.strokeStyle = "rgba(148,163,178,0.55)";
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.arc(n.x, n.y, Math.max(3.4, n.r), 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.globalAlpha = 1;
-      continue;
-    }
     const g = ctx.createRadialGradient(n.x, n.y, 0, n.x, n.y, n.r * 3.4);
     g.addColorStop(0, `${mix(n.color, "#ffffff", 0.25)}`);
     g.addColorStop(0.35, n.color);
@@ -436,11 +425,7 @@ function drawScoped(
       ? "600 11px 'IBM Plex Mono', monospace"
       : "9px 'IBM Plex Mono', monospace";
     ctx.globalAlpha = keepA(n.id);
-    ctx.fillStyle = n.dim
-      ? "rgba(148,163,178,0.8)"
-      : hub
-        ? mix(n.color, "#ffffff", 0.42)
-        : mix(n.color, "#93a3b2", 0.42);
+    ctx.fillStyle = hub ? mix(n.color, "#ffffff", 0.42) : mix(n.color, "#93a3b2", 0.42);
     if (n.labelSide === "left") {
       ctx.textAlign = "right";
       ctx.fillText(n.label, n.x - n.r - 6, n.y + 3);
@@ -459,7 +444,7 @@ function drawScoped(
   const ne = graph.edges.length;
   const absences = graph.absences.length ? ` / ${graph.absences.join(" / ")}` : "";
   ctx.fillText(
-    `identities: ${nn} · relations: ${ne} (profile)${absences} / size = connectedness / hover isolates`,
+    `identities: ${nn} · relations: ${ne}${absences} / size = connectedness / hover isolates`,
     18,
     h - 12,
   );

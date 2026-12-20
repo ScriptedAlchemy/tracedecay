@@ -713,18 +713,11 @@ export function mountVoxelo(host: HTMLElement, hooks: LabHooks = {}): VoxeloHand
         posOf.set(n.id, p);
         const color = new THREE.Color(n.color);
         const r = n.isHub ? 0.3 + Math.min(0.35, n.degree * 0.035) : 0.11;
-        const mat = n.dim
-          ? new THREE.MeshBasicMaterial({
-              color: 0x64748b,
-              wireframe: true,
-              transparent: true,
-              opacity: 1,
-            })
-          : new THREE.MeshBasicMaterial({
-              color: color.clone().lerp(new THREE.Color(1, 1, 1), n.isHub ? 0.35 : 0.15),
-              transparent: true,
-              opacity: 1,
-            });
+        const mat = new THREE.MeshBasicMaterial({
+          color: color.clone().lerp(new THREE.Color(1, 1, 1), n.isHub ? 0.35 : 0.15),
+          transparent: true,
+          opacity: 1,
+        });
         const mesh = new THREE.Mesh(new THREE.SphereGeometry(r, 18, 14), mat);
         mesh.position.copy(p);
         mesh.userData.projectId = n.id;
@@ -732,8 +725,8 @@ export function mountVoxelo(host: HTMLElement, hooks: LabHooks = {}): VoxeloHand
         somaHits.push(mesh);
         const objs: { obj: THREE.Mesh; base: number }[] = [{ obj: mesh, base: 1 }];
         nameOf.set(n.id, n.label);
-        addLabel(n.label, p, r, n.id, "right", !n.isHub && !n.dim);
-        if (n.isHub && !n.dim) {
+        addLabel(n.label, p, r, n.id, "right", !n.isHub);
+        if (n.isHub) {
           const halo = new THREE.Mesh(
             new THREE.SphereGeometry(r * 2.1, 16, 12),
             new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.16, depthWrite: false }),
@@ -758,12 +751,12 @@ export function mountVoxelo(host: HTMLElement, hooks: LabHooks = {}): VoxeloHand
       if (!a || !b || !na) continue;
       link(e.a, e.b);
       link(e.b, e.a);
-      const base = na.dim ? 0.22 : 0.3;
+      const base = 0.3;
       const geo = new THREE.BufferGeometry().setFromPoints([a, b]);
       const line = new THREE.Line(
         geo,
         new THREE.LineBasicMaterial({
-          color: new THREE.Color(na.dim ? "#64748b" : na.color),
+          color: new THREE.Color(na.color),
           transparent: true,
           opacity: base,
           depthWrite: false,

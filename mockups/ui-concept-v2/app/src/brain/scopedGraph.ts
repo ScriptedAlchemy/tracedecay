@@ -1,17 +1,11 @@
-import tdSessions from "../../profile-pack/proj_ae394425f7837d4f/sessions.json";
-import tdMessages from "../../profile-pack/proj_ae394425f7837d4f/messages-spine.json";
-import tdObs from "../../profile-pack/proj_ae394425f7837d4f/observations-slim.json";
+import { TRACEDECAY_PROJECT_ID, tracedecaySessions, tracedecayMessages, tracedecayObservations } from "../data/tracedecay-pack";
 import { type GraphEdge, type GraphNode, type ProjectBody } from "../data/fixtures";
 import { sessionTufts, shortSessionLabel } from "../concept/neuronLab/interior";
 import { hash, mulberry32 } from "./particles";
 
-const TRACEDECAY_ID = "proj_ae394425f7837d4f";
-
 export type ScopedNode = GraphNode & {
   isHub: boolean;
   degree: number;
-  /** typed absence: unsealed store rendered as a hollow, dim identity */
-  dim?: boolean;
 };
 
 export type ScopedGraph = {
@@ -31,21 +25,7 @@ const CLUSTER_COLORS: Record<string, string> = {
   checkouts: "#9be15d",
   tools: "#fbbf24",
   agents: "#c084fc",
-  sealed: "#64748b",
 };
-
-type SessionRow = {
-  session_id: string;
-  provider?: string;
-  project_path?: string;
-};
-type MessageRow = {
-  session_id: string;
-  kind?: string;
-  model?: string;
-  tool_names?: string[] | string | null;
-};
-type ObsRow = { session_id?: string; kind?: string };
 
 function count<T>(rows: T[], key: (r: T) => string | null | undefined) {
   const m = new Map<string, number>();
@@ -61,99 +41,93 @@ function trimLabel(s: string, max = 26) {
   return s.length > max ? `${s.slice(0, max - 1)}…` : s;
 }
 
-/**
- * Read enrolled sessions, message kinds, models, tools, observation kinds,
- * and checkouts from the slim profile pack. The pack does not seal facts or
- * index data. Report their typed absence instead of inventing node counts.
- */
-function tracedecayGraph(): { nodes: GraphNode[]; edges: GraphEdge[]; absences: string[] } {
+function tracedecayGraph(project: ProjectBody) {
   const nodes: GraphNode[] = [];
   const edges: GraphEdge[] = [];
-  const C = CLUSTER_COLORS;
-  const sessions = tdSessions as SessionRow[];
-  const messages = tdMessages as MessageRow[];
-  const obs = tdObs as ObsRow[];
+  const absences = ["facts · unavailable", "retrieval anchors · unavailable"];
+  const sessions = tracedecaySessions;
+  const messages = tracedecayMessages;
+  const observations = tracedecayObservations;
 
   const hub = (id: string, label: string, cluster: string) => {
-    nodes.push({ id, label, cluster, color: C[cluster] });
+    nodes.push({ id, label, cluster, color: CLUSTER_COLORS[cluster] });
   };
   const sat = (id: string, label: string, cluster: string, hubId: string) => {
-    nodes.push({ id, label, cluster, color: C[cluster] });
+    hub(id, label, cluster);
     edges.push({ a: hubId, b: id });
   };
 
-  hub("h:sessions", `sessions · ${sessions.length}`, "sessions");
-  for (const s of sessions) {
-    sat(
-      `s:${s.session_id}`,
-      `${shortSessionLabel(s.session_id)} · ${s.provider ?? "?"}`,
-      "sessions",
-      "h:sessions",
-    );
+  hub("h:checkouts", `fixture checkouts · ${project.checkouts.length}`, "checkouts");
+  for (const checkout of project.checkouts) {
+    sat(`co:${checkout.alias}`, checkout.alias, "checkouts", "h:checkouts");
   }
 
-  hub("h:messages", `messages · ${messages.length}`, "messages");
-  for (const [kind, n] of count(messages, (m) => m.kind)) {
-    sat(`mk:${kind}`, `${kind} · ${n}`, "messages", "h:messages");
-  }
-
-  hub("h:obs", `observations · ${obs.length}`, "observations");
-  for (const [kind, n] of count(obs, (o) => o.kind).slice(0, 12)) {
-    sat(`ok:${kind}`, `${kind} · ${n}`, "observations", "h:obs");
-  }
-
-  const checkoutAliases = ["redesign", "ui-concept-first-party", "ui-concept-v2-final-followup"];
-  hub("h:checkouts", `checkouts · ${checkoutAliases.length}`, "checkouts");
-  for (const alias of checkoutAliases) {
-    sat(`co:${alias}`, alias, "checkouts", "h:checkouts");
-  }
-
-  const toolCounts = count(
-    messages.flatMap((m) => {
-      const tn = m.tool_names;
-      if (!tn) return [] as string[];
-      return Array.isArray(tn) ? tn : String(tn).split(",");
-    }).map((t) => ({ t: t.trim() })),
-    (r) => r.t || null,
-  );
-  const nToolCalls = messages.filter((m) => m.kind === "tool_invocation").length;
-  hub("h:tools", `tool_calls · ${nToolCalls}`, "tools");
-  for (const [tool, n] of toolCounts.slice(0, 6)) {
-    sat(`tool:${tool}`, `${trimLabel(tool)} · ${n}`, "tools", "h:tools");
-  }
-
-  const providers = count(sessions, (s) => s.provider);
-  const models = count(messages, (m) => (m.model && m.model !== "<synthetic>" ? m.model : null));
-  hub("h:agents", `providers · ${providers.length}`, "agents");
-  for (const [p, n] of providers) sat(`prov:${p}`, `${p} · ${n} sessions`, "agents", "h:agents");
-  for (const [mdl, n] of models.slice(0, 2)) sat(`model:${mdl}`, `${mdl} · ${n}`, "agents", "h:agents");
-
-  // typed absence: the pack ships no facts/index tables, unsealed, not zeroed
-  hub("h:facts", "facts · absent", "sealed");
-  sat("h:anchors", "retrieval_anchors · 0", "sealed", "h:facts");
-
-  // evidenced cross-relations only
-  edges.push({ a: "h:sessions", b: "h:messages" });
-  edges.push({ a: "h:sessions", b: "h:obs" });
-  edges.push({ a: "h:sessions", b: "h:agents" });
-  edges.push({ a: "mk:tool_invocation", b: "h:tools" });
-  for (const [mdl] of models.slice(0, 2)) edges.push({ a: "h:messages", b: `model:${mdl}` });
-  // only 01a045da carries a real filesystem path -> canonical checkout
-  for (const s of sessions) {
-    if (s.project_path?.startsWith("/")) {
-      edges.push({ a: `s:${s.session_id}`, b: "co:redesign" });
+  if (sessions) {
+    hub("h:sessions", `sessions · ${sessions.length}`, "sessions");
+    for (const session of sessions) {
+      const id = `s:${session.session_id}`;
+      sat(id, `${shortSessionLabel(session.session_id)} · ${session.provider ?? "?"}`, "sessions", "h:sessions");
+      const checkout = project.checkouts.find(checkout => checkout.path === session.project_path);
+      if (checkout) edges.push({ a: id, b: `co:${checkout.alias}` });
     }
+  } else {
+    absences.push("sessions · unavailable");
   }
 
-  return { nodes, edges, absences: ["facts · absent", "retrieval_anchors · 0"] };
+  if (messages) {
+    hub("h:messages", `messages · ${messages.length}`, "messages");
+    const kinds = count(messages, message => message.kind);
+    for (const [kind, n] of kinds) {
+      sat(`mk:${kind}`, `${kind} · ${n}`, "messages", "h:messages");
+    }
+    const toolCounts = count(
+      messages.flatMap(({ tool_names }) => Array.isArray(tool_names) ? tool_names : tool_names?.split(",") ?? []),
+      tool => tool.trim(),
+    );
+    const toolCalls = kinds.find(([kind]) => kind === "tool_invocation")?.[1] ?? 0;
+    hub("h:tools", `tool_calls · ${toolCalls}`, "tools");
+    for (const [tool, n] of toolCounts.slice(0, 6)) {
+      sat(`tool:${tool}`, `${trimLabel(tool)} · ${n}`, "tools", "h:tools");
+    }
+    if (toolCalls) edges.push({ a: "mk:tool_invocation", b: "h:tools" });
+    if (sessions) edges.push({ a: "h:sessions", b: "h:messages" });
+  } else {
+    absences.push("messages · unavailable");
+  }
+
+  if (observations) {
+    hub("h:obs", `observations · ${observations.length}`, "observations");
+    for (const [kind, n] of count(observations, observation => observation.kind).slice(0, 12)) {
+      sat(`ok:${kind}`, `${kind} · ${n}`, "observations", "h:obs");
+    }
+    if (sessions) edges.push({ a: "h:sessions", b: "h:obs" });
+  } else {
+    absences.push("observations · unavailable");
+  }
+
+  const providers = sessions && count(sessions, session => session.provider);
+  const models = messages && count(messages, message => message.model === "<synthetic>" ? null : message.model);
+  if (providers || models) {
+    hub("h:agents", providers ? `providers · ${providers.length}` : "models", "agents");
+    for (const [provider, n] of providers ?? []) {
+      sat(`prov:${provider}`, `${provider} · ${n} sessions`, "agents", "h:agents");
+    }
+    for (const [model, n] of models?.slice(0, 2) ?? []) {
+      sat(`model:${model}`, `${model} · ${n}`, "agents", "h:agents");
+      edges.push({ a: "h:messages", b: `model:${model}` });
+    }
+    if (sessions) edges.push({ a: "h:sessions", b: "h:agents" });
+  }
+
+  return { nodes, edges, absences };
 }
 
 export function buildScopedGraph(project: ProjectBody): ScopedGraph {
   let nodes: GraphNode[];
   let edges: GraphEdge[];
   let absences: string[] = [];
-  if (project.id === TRACEDECAY_ID) {
-    const g = tracedecayGraph();
+  if (project.id === TRACEDECAY_PROJECT_ID) {
+    const g = tracedecayGraph(project);
     nodes = g.nodes;
     edges = g.edges;
     absences = g.absences;
@@ -178,7 +152,7 @@ export function buildScopedGraph(project: ProjectBody): ScopedGraph {
         edges.push({ a: hubId, b: `br:${m}` });
       }
     });
-    absences = ["facts · absent", "retrieval_anchors · 0"];
+    absences = ["facts · unavailable", "retrieval anchors · unavailable"];
   } else {
     nodes = [];
     edges = [];
@@ -198,7 +172,7 @@ export function buildScopedGraph(project: ProjectBody): ScopedGraph {
       });
       edges.push({ a: hubId, b: `s:${t.sessionId}` });
     }
-    absences = ["facts · absent", "retrieval_anchors · 0"];
+    absences = ["facts · unavailable", "retrieval anchors · unavailable"];
   }
 
   const degree = new Map<string, number>();
@@ -221,7 +195,6 @@ export function buildScopedGraph(project: ProjectBody): ScopedGraph {
       ...n,
       degree: degree.get(n.id) ?? 0,
       isHub: hubOf.get(n.cluster) === n.id,
-      dim: n.cluster === "sealed",
     })),
     edges,
     clusters,
@@ -250,7 +223,6 @@ const TD_CENTERS: Record<string, [number, number]> = {
   checkouts: [0.215, 0.66],
   tools: [0.45, 0.79],
   agents: [0.76, 0.5],
-  sealed: [0.665, 0.76],
 };
 
 export function layoutScoped(w: number, h: number, g: ScopedGraph): ScopedLayout {

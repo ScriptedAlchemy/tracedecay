@@ -1,5 +1,6 @@
 import { profileRows } from "../../profilePack";
 import { PROJECTS, type ProjectBody } from "../../data/fixtures";
+import { TRACEDECAY_PROJECT_ID, tracedecaySessions, tracedecayMessages, tracedecayObservations } from "../../data/tracedecay-pack";
 import { HUB_ID, type AttributionHop, type LabGrain, type LabIdentity } from "./labUtil";
 
 export type { LabGrain };
@@ -12,20 +13,13 @@ type SessionRow = {
 
 type SpineRow = { session_id?: string };
 
-const tdSessions = profileRows<SessionRow>("proj_ae394425f7837d4f/sessions.json") ?? [];
-const tdMessages = profileRows<SpineRow>("proj_ae394425f7837d4f/messages-spine.json") ?? [];
-const tdObs = profileRows<SpineRow>("proj_ae394425f7837d4f/observations-slim.json") ?? [];
 const coreSessions = profileRows<SessionRow>("proj_2c558f8ce42d5cdf/sessions.json") ?? [];
 const zfsSessions = profileRows<SessionRow>("proj_e19f6f383c982ea8/sessions.json") ?? [];
 const iosSessions = profileRows<SessionRow>("proj_8007f36f3654e9be/sessions.json") ?? [];
 const movieSessions = profileRows<SessionRow>("proj_a812b7edf6fab331/sessions.json") ?? [];
 const mqvpnSessions = profileRows<SessionRow>("proj_2f28a204e57c569f/sessions.json") ?? [];
-export const PROFILE_INTERIOR_AVAILABLE = profileRows<SessionRow>("proj_ae394425f7837d4f/sessions.json") !== null;
-
-const TRACEDECAY_ID = "proj_ae394425f7837d4f";
-
 const SESSIONS: Record<string, SessionRow[]> = {
-  proj_ae394425f7837d4f: tdSessions as SessionRow[],
+  [TRACEDECAY_PROJECT_ID]: tracedecaySessions ?? [],
   proj_2c558f8ce42d5cdf: coreSessions as SessionRow[],
   proj_e19f6f383c982ea8: zfsSessions as SessionRow[],
   proj_8007f36f3654e9be: iosSessions as SessionRow[],
@@ -41,7 +35,7 @@ export function shortSessionLabel(id: string) {
 
 function messageMass(sessionId: string) {
   let n = 0;
-  for (const m of tdMessages as SpineRow[]) {
+  for (const m of tracedecayMessages ?? []) {
     if (m.session_id === sessionId) n++;
   }
   return Math.max(8, n);
@@ -128,7 +122,7 @@ export function sessionTufts(project: ProjectBody): SessionTuft[] {
       label: labeled ? shortSessionLabel(s.session_id) : null,
       checkoutId: checkoutForPath(project, s.project_path),
       labeled,
-      mass: project.id === TRACEDECAY_ID ? messageMass(s.session_id) : 16,
+      mass: project.id === TRACEDECAY_PROJECT_ID ? messageMass(s.session_id) : 16,
     };
   }).filter((t) => t.checkoutId);
 }
@@ -218,12 +212,12 @@ function worktreeHops(project: ProjectBody): AttributionHop[] {
 function sessionHops(projectId: string): AttributionHop[] {
   const rows = SESSIONS[projectId] ?? [];
   const hops = parentHops(rows);
-  if (projectId === TRACEDECAY_ID) {
+  if (projectId === TRACEDECAY_PROJECT_ID) {
     const enrolled = rows.map((r) => r.session_id);
     const seen = new Set(hops.map((h) => pairKey(h.aId, h.bId)));
     for (const hop of [
-      ...twoIdHops(enrolled, tdMessages as SpineRow[]),
-      ...twoIdHops(enrolled, tdObs as SpineRow[]),
+      ...twoIdHops(enrolled, tracedecayMessages ?? []),
+      ...twoIdHops(enrolled, tracedecayObservations ?? []),
     ]) {
       const key = pairKey(hop.aId, hop.bId);
       if (seen.has(key)) continue;
