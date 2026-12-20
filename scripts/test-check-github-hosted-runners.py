@@ -78,6 +78,37 @@ class GitHubHostedRunnerPolicyTests(unittest.TestCase):
     def test_rejects_custom_runner_label(self) -> None:
         self.assert_rejected("jobs:\n  test:\n    runs-on: tracedecay-linux-64core\n")
 
+    def test_fabric_label_only_applies_to_the_approved_dispatch(self) -> None:
+        pilot = yaml.safe_dump(self.policy.FABRIC_PILOT)
+        self.assert_rejected(pilot)
+        self.assert_rejected("jobs:\n  test:\n    runs-on: fabric-linux\n")
+        self.assert_rejected("jobs:\n  test:\n    runs-on: ubuntu-latest\n", ("fabric-linux",))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.write_repository(root, "jobs:\n  test:\n    runs-on: ubuntu-latest\n")
+            path = root / ".github/workflows/fabric-pilot.yml"
+            path.write_text(pilot, encoding="utf-8")
+            self.policy.validate_repository(root)
+            for change in (
+                lambda doc, job: doc.update(on={"pull_request": None}),
+                lambda doc, job: doc.update(permissions={"contents": "write"}),
+                lambda doc, job: doc.update(env={"KEY": "${{ secrets.KEY }}"}),
+                lambda doc, job: doc["jobs"].update(extra=job.copy()),
+                lambda doc, job: job.pop("if"),
+                lambda doc, job: job.update(permissions={"id-token": "write"}),
+                lambda doc, job: job.update(environment="production"),
+                lambda doc, job: job.update(strategy={"matrix": {"x": [1, 2]}}),
+                lambda doc, job: job["steps"].pop(0),
+                lambda doc, job: job["steps"][1]["with"].update(ref="topic"),
+                lambda doc, job: job["steps"][1]["with"].update({"persist-credentials": True}),
+                lambda doc, job: job["steps"].append({"run": "echo extra"}),
+            ):
+                document = yaml.safe_load(pilot)
+                change(document, document["jobs"]["benchmark-harness"])
+                path.write_text(yaml.safe_dump(document), encoding="utf-8")
+                with self.subTest(document=document), self.assertRaises(self.policy.PolicyViolation):
+                    self.policy.validate_repository(root)
+
     def test_rejects_runner_group(self) -> None:
         self.assert_rejected(
             "jobs:\n  test:\n    runs-on:\n      group: release-runners\n"
@@ -160,7 +191,7 @@ class RepositoryWorkflowPolicyTests(unittest.TestCase):
         path = self.workflows / name
         return yaml.safe_load(path.read_text(encoding="utf-8")) or {}
 
-    def test_workflows_resolve_to_standard_hosted_runners(self) -> None:
+    def test_workflows_satisfy_the_runner_policy(self) -> None:
         self.policy.validate_repository(REPOSITORY_ROOT)
 
     def test_change_scope_decides_without_a_write_token(self) -> None:
