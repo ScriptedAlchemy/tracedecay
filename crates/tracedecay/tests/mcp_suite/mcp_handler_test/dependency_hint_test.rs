@@ -166,21 +166,12 @@ export function GenerationAnchor() { return 2; }
         let after = search_payload(&server, json!({"query": "GenerationAnchor", "limit": 1})).await;
         assert_eq!(after["code_generation"], before["code_generation"]);
 
-        let exact = handle_real_server_tool_call_raw(
-            &server,
-            "tracedecay_find_exact_symbol",
-            json!({"name": "SparseWidget", "limit": 5}),
-        )
-        .await;
+        let lookup = search_payload(&server, json!({"query": "SparseWidget", "limit": 5})).await;
         assert!(
-            exact["error"].is_null(),
-            "the read-only hint must not disturb exact reads: {exact}"
-        );
-        let exact: Value = serde_json::from_str(extract_real_server_text(&exact["result"]))
-            .expect("post-hint exact-symbol response JSON");
-        assert_eq!(
-            exact["count"], 0,
-            "automatic hinting must not index the ignored dependency: {exact}"
+            lookup["results"].as_array().is_some_and(|items| items
+                .iter()
+                .all(|item| item["display"]["path"] != "node_modules/pkg/index.d.ts")),
+            "automatic hinting must not index the ignored dependency: {lookup}"
         );
     }
     fixture.harness.shutdown().await;
@@ -268,28 +259,15 @@ export function IndexedAnchor() { return 1; }
     fixture.harness.shutdown().await;
 }
 
-const GENERATION_ADVANCED_REASON: &str =
-    "application.symbol-graph.ignored-dependency-generation-advanced";
-
-enum DependencyImportStyle {
-    Named,
-    Default,
-}
-
-async fn lazy_dependency_fixture(
-    symbol: &str,
-    import_style: DependencyImportStyle,
-) -> ProductionCompositionFixture {
-    let (declaration, import) = match import_style {
-        DependencyImportStyle::Named => (
-            format!("export interface {symbol} {{ value: string }}\n"),
-            format!("import type {{ {symbol} }} from \"pkg\";\n"),
-        ),
-        DependencyImportStyle::Default => (
-            format!("export default interface {symbol} {{ value: string }}\n"),
-            format!("import type {symbol} from \"pkg\";\n"),
-        ),
-    };
+async fn lazy_dependency_fixture(symbol: &str) -> ProductionCompositionFixture {
+    let declaration = format!(
+        "export default interface {symbol} {{ value: string }}
+"
+    );
+    let import = format!(
+        "import type {symbol} from \"pkg\";
+"
+    );
     production_composition_fixture_with_sources(move |project| {
         fs::create_dir_all(project.join("src")).unwrap();
         write_dependency_declaration(project, "pkg", &declaration);
@@ -303,106 +281,16 @@ async fn lazy_dependency_fixture(
     .await
 }
 
-fn assert_generation_advanced_retry(response: &Value) {
-    let problem = refusal_problem(&response["result"]);
-    assert_eq!(
-        problem["kind"], "unavailable",
-        "the generation-advancing call must not return a same-call symbol payload: {response}"
-    );
-    assert_eq!(
-        problem["code"].as_str(),
-        Some(GENERATION_ADVANCED_REASON),
-        "lazy admission must expose the canonical usecase retry reason: {response}"
-    );
-    assert_eq!(
-        problem["message"],
-        "ignored dependency indexing advanced the graph generation; retry the request",
-        "{response}"
-    );
-    assert_eq!(problem["retryable"], true, "{response}");
-}
-
 fn code_generation(payload: &Value) -> &str {
     payload["code_generation"]
         .as_str()
         .unwrap_or_else(|| panic!("search response code generation: {payload}"))
 }
 
-async fn exact_symbol_payload(server: &McpServer, arguments: Value) -> Value {
-    let response =
-        handle_real_server_tool_call_raw(server, "tracedecay_find_exact_symbol", arguments).await;
-    assert!(
-        response["error"].is_null(),
-        "exact-symbol read must succeed: {response}"
-    );
-    serde_json::from_str(extract_real_server_text(&response["result"]))
-        .expect("exact-symbol response JSON")
-}
-
-#[tokio::test]
-async fn exact_symbol_explicit_lazy_admission_advances_generation_then_retry_finds_symbol_once() {
-    let fixture =
-        lazy_dependency_fixture("ExactOnlyDependency", DependencyImportStyle::Named).await;
-    let server = fixture
-        .harness
-        .server(&fixture.project_root)
-        .expect("production project server");
-    let before =
-        wait_for_search_payload(&server, json!({"query": "GenerationAnchor", "limit": 1})).await;
-
-    let zero =
-        exact_symbol_payload(&server, json!({"name": "ExactOnlyDependency", "limit": 5})).await;
-    assert_eq!(
-        zero["count"], 0,
-        "the ignored dependency must be absent before explicit admission: {zero}"
-    );
-    let after_zero =
-        wait_for_search_payload(&server, json!({"query": "GenerationAnchor", "limit": 1})).await;
-    assert_eq!(code_generation(&after_zero), code_generation(&before));
-
-    let arguments = json!({
-        "name": "ExactOnlyDependency",
-        "limit": 5,
-        "lazy_index_ignored_dependencies": true
-    });
-    let first = handle_real_server_tool_call_raw(
-        &server,
-        "tracedecay_find_exact_symbol",
-        arguments.clone(),
-    )
-    .await;
-    assert_generation_advanced_retry(&first);
-
-    let after =
-        wait_for_search_payload(&server, json!({"query": "GenerationAnchor", "limit": 1})).await;
-    assert_ne!(
-        code_generation(&after),
-        code_generation(&before),
-        "the scheduler must publish a new serving generation before requesting a retry"
-    );
-
-    let payload = exact_symbol_payload(&server, arguments).await;
-    assert_eq!(payload["count"], 1, "retry must find one symbol: {payload}");
-    let matches = payload["matches"]
-        .as_array()
-        .expect("exact-symbol retry matches");
-    assert_eq!(matches.len(), 1, "retry must find one symbol: {payload}");
-    assert_eq!(
-        matches[0]["name"], "ExactOnlyDependency",
-        "retry must return the requested dependency symbol: {payload}"
-    );
-    assert_eq!(
-        matches[0]["file"], "node_modules/pkg/index.d.ts",
-        "retry must return the ignored dependency declaration: {payload}"
-    );
-    fixture.harness.shutdown().await;
-}
-
 #[tokio::test]
 async fn search_explicit_lazy_admission_advances_generation_then_retry_finds_dependency_chunk_once()
 {
-    let fixture =
-        lazy_dependency_fixture("SearchOnlyDependency", DependencyImportStyle::Default).await;
+    let fixture = lazy_dependency_fixture("SearchOnlyDependency").await;
     let server = fixture
         .harness
         .server(&fixture.project_root)

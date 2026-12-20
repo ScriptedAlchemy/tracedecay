@@ -2,7 +2,7 @@ import type { PluginSearch, PluginSearchRequest } from '@t3tools/plugin-api/ui';
 import { adoptedRecallLimit, readAdoptedDecisions } from './adoption/readDefinition.ts';
 import { FeatureProjectStorageCursor } from '@t3tools/plugin-api/feature-project-storage';
 import * as Schema from 'effect/Schema';
-import { readDecisions } from './decisionSearch.ts';
+import { readDecisions } from './decisionSearchDefinition.ts';
 import { Decision } from './impact.ts';
 
 const maxResults = 10;

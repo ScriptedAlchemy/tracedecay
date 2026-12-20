@@ -3451,21 +3451,16 @@ async fn production_composition_mounts_core_query_without_optional_stage_evaluat
     let node_id = candidate["node_id"]
         .as_str()
         .unwrap_or_else(|| panic!("search result must address graph follow-up tools: {candidate}"));
-    let impact = harness
+    let node = harness
         .call_tool(
             &project,
-            "tracedecay_impact",
+            "tracedecay_node",
             json!({"node_id": node_id, "format": "json"}),
         )
         .await
-        .expect("production impact");
-    let impact_payload = production_composition_tool_json(&harness, &project, &impact).await;
-    assert!(
-        impact_payload["node_count"]
-            .as_u64()
-            .is_some_and(|count| count > 0),
-        "impact must consume the graph identity returned by core search: {impact_payload}"
-    );
+        .expect("production node details");
+    let node_payload = production_composition_tool_json(&harness, &project, &node).await;
+    assert_eq!(node_payload["id"], node_id, "{node_payload}");
     harness.shutdown().await;
 }
 

@@ -17,13 +17,16 @@ selector. Do not read `.tracedecay` databases directly.
 Make the one call for the moment, then stop when it answers the question:
 
 - Concept or architecture: `tracedecay_context`
-- Symbol discovery: `tracedecay_search` or `tracedecay_find_exact_symbol`
+- Symbol discovery: `tracedecay_search`, with a known name as a lexical anchor
 - Literal or regular expression: `tracedecay_grep`
 - File lookup: `tracedecay_files`
-- Source detail: `tracedecay_source_outline`, then `tracedecay_source_body`
+- Source detail: `tracedecay_source_outline`, then the standalone CLI's
+  `tracedecay <checkout> --source` request for one symbol
 - Calls: `tracedecay_callers` or `tracedecay_callees`
-- New helper or structural edit: `tracedecay_search`, then `tracedecay_impact`
-- Tests: `tracedecay_affected` or `tracedecay_test_map`, before any broad test run
+- New helper or structural edit: `tracedecay_search`, then the standalone CLI's
+  `tracedecay <checkout> --project-code` request with operation `impact`
+- Tests: `tracedecay_affected`, or `--project-code` operation `tests` for one
+  symbol, before any broad test run
 - Compiler work: `tracedecay_diagnostics` before a build; `tracedecay_diagnose` after an error
 - Review: `tracedecay_diff_context` before a raw diff
 - Index state: `tracedecay_status` and `tracedecay_active_project`

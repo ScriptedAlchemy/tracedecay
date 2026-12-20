@@ -46,7 +46,7 @@ not delete anything. These records stay in the profile either way:
 | Remote Brain status | CLI `remote status`, the dashboard and `tracedecay_remote_status` inspect the mounted local profile. | Use the local status read for readiness. A clear spool covers pending work only. [Status contract](../crates/tracedecay-contracts/src/remote/status.rs) |
 | Standalone shared memory | CLI and MCP fact and feedback tools, dashboard memory, project-memory hooks and skills, and profile-scoped recall for untethered sessions. Project enrollment supplies the project store. `memory_scope=user` selects the profile's `user-memory.db`. | Keep the standalone fact authority for local preferences and project facts across worktrees. Preserve fact IDs, revisions, assertions, original commands, evidence, feedback and tombstones. [Memory and configuration](USER-GUIDE.md#configuration-files) |
 | Standalone transcripts and session history | `tracedecay sessions` and local MCP, dashboard and summary consumers read the registered project or `user-sessions.db`. Installed Claude, Codex and Cursor hook manifests and the other host adapters deliver local events. `user.session_history_import_enabled.v1` controls automatic historical import. Live hooks and explicit imports remain available while it is off. | Keep local history, host admission spools, provider session and source identities, ingestion progress, ordered summary references, source digests, redactions and deletion records. [Host bundles](../plugin/README-host-bundles.md) · [Claude](../plugin/hooks/hooks-claude.json) · [Codex](../plugin/hooks/hooks-codex.json) · [Cursor](../plugin/hooks/hooks-cursor.json) |
-| Portable decisions and older T3 fork history | The standalone CLI opens an explicit local SQLite history. The earlier T3 fork owns facts, supersession, delivery and summaries under the original project and thread identities. | Use the [fork adoption procedure](../plugin/t3/ADOPTION.md) for its supported reviewed export and reconciliation. It preserves eligible identities and tombstones for that export. Keep all legacy caller paths whose records the export does not cover. |
+| Portable decisions and older T3 fork history | The standalone CLI opens an explicit local SQLite history. The earlier T3 fork owns facts, supersession, delivery and summaries under the original project and thread identities. | Use the [fork adoption procedure](../plugin/t3/ADOPTION.md) for its supported reviewed export and reconciliation. It preserves eligible identities and tombstones for that export. For records outside that export, retain access for recovery and erasure until the [Effect application](../plugin/t3/OWNERSHIP.md) can handle them. Legacy client compatibility is optional. |
 
 Remote Brain capture, drain, replay and exact query can reach the enrolled
 authority on another machine. The hosted paired read is a separate
@@ -130,8 +130,8 @@ the operator's normal profile). Request files are typed
    Keep the original profile and its `global.db`. The JSONL file is an
    archive. There is no restore command. The running daemon still uses
    the original database to enforce deletion decisions.
-6. Check every profile again. Once the spool is clear and every caller has a
-   supported path without the listener, restart the existing profile without
+6. Check every profile again. Once the spool is clear and recovery and
+   erasure work without the listener, restart the existing profile without
    the three Remote Brain listener flags. Keep the export, credential, trust
    root and original listener configuration for re-enable. Restarting the same
    profile with the original flags serves the same Brain, enrollments, fences

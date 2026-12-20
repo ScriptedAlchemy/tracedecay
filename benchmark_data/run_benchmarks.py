@@ -3,11 +3,12 @@
 Adapted from token-savior's benchmarks/run_benchmarks.py
 (https://github.com/Mibayy/token-savior). Runs both tools against the same
 clone of FastAPI and CPython, sharing a single random symbol sample so the
-query-timing column is apples-to-apples, and emits a comparison report.
+query timing uses the same inputs, and emits a comparison report.
 
 Prerequisites:
     pip install token-savior        # for the token-savior column
     tracedecay --version             # tracedecay CLI on PATH
+    node --version                   # Effect standalone entry point (plugin/t3/standalone.mjs)
 
 Usage:
     python benchmark_data/run_benchmarks.py
@@ -23,6 +24,7 @@ import argparse
 import json
 import os
 import random
+import shlex
 import shutil
 import subprocess
 import sys
@@ -45,6 +47,13 @@ RANDOM_SEED = 42
 NUM_QUERY_SAMPLES = 10
 
 TRACEDECAY_BIN = os.environ.get("TRACEDECAY_BIN", "tracedecay")
+# Symbol lookup, source and impact are served by the Effect standalone entry
+# point, not the Rust daemon. Override with the installed executable's command.
+STANDALONE_CMD = (
+    shlex.split(os.environ["TRACEDECAY_STANDALONE"])
+    if "TRACEDECAY_STANDALONE" in os.environ
+    else ["node", str(Path(__file__).resolve().parents[1] / "plugin" / "t3" / "standalone.mjs")]
+)
 
 
 def log(msg: str) -> None:
@@ -187,22 +196,21 @@ def run_timed(
 
 
 class TraceDecayMcp:
-    """Minimal JSON-RPC 2.0 client for `tracedecay serve` over stdio.
+    """Minimal JSON-RPC 2.0 client for the Effect standalone `--mcp` server.
 
     Spawns a long-lived server so per-call latency reflects actual query work
-    instead of process startup + DB open. Newline-delimited JSON, no Content-
-    Length framing, see src/mcp/transport.rs.
+    instead of process startup and indexing. One JSON message per line.
     """
 
-    def __init__(self, root: Path, env: dict[str, str] | None = None):
-        self.root = root
+    def __init__(self, command: list[str], env: dict[str, str] | None = None):
+        self.command = command
         self.env = env
         self.proc: subprocess.Popen | None = None
         self._next_id = 1
 
     def __enter__(self) -> "TraceDecayMcp":
         self.proc = subprocess.Popen(
-            [TRACEDECAY_BIN, "serve", "-p", str(self.root), "--timings"],
+            self.command,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
@@ -242,7 +250,7 @@ class TraceDecayMcp:
         while True:
             line = self.proc.stdout.readline()
             if not line:
-                raise RuntimeError("tracedecay serve closed stdout unexpectedly")
+                raise RuntimeError(f"{self.command[0]} closed stdout unexpectedly")
             try:
                 msg = json.loads(line)
             except json.JSONDecodeError:
@@ -261,18 +269,6 @@ class TraceDecayMcp:
 
     def call_tool(self, name: str, arguments: dict) -> dict:
         return self._request("tools/call", {"name": name, "arguments": arguments})
-
-    @staticmethod
-    def first_node_id(search_resp: dict) -> str | None:
-        """Extract the first node id from a tracedecay_search response."""
-        try:
-            text = search_resp["result"]["content"][0]["text"]
-            items = json.loads(text)
-            if isinstance(items, list) and items:
-                return items[0].get("id")
-        except (KeyError, IndexError, TypeError, json.JSONDecodeError):
-            return None
-        return None
 
 
 def benchmark_tracedecay(name: str, root: Path, sample_symbols: list[str]) -> dict:
@@ -316,62 +312,42 @@ def benchmark_tracedecay(name: str, root: Path, sample_symbols: list[str]) -> di
         log(f"[tk] {name}: query benchmarks via MCP ({len(sample_symbols)} symbols) ...")
         queries = [sym.split(".")[-1] for sym in sample_symbols]
 
-        def handler_us(resp: dict) -> int | None:
-            meta = resp.get("result", {}).get("_meta", {})
-            v = meta.get("duration_us")
-            return int(v) if isinstance(v, (int, float)) else None
-
         def avg_ms(samples: list[int]) -> float | None:
             return round(sum(samples) / len(samples) / 1000.0, 3) if samples else None
 
-        with TraceDecayMcp(root, env=env) as mcp:
-            # Warm-up so first-query DB/cache fill doesn't skew the averages.
-            # `_meta.duration_us` already excludes transport overhead, but the
-            # first call also pays one-time index warmup we want to drop.
-            if queries:
-                mcp.call_tool("tracedecay_search", {"query": queries[0], "limit": 5})
+        # Exclude warm-up calls. Measured round trips include stdio transport
+        # and any indexing performed by the server while answering the query.
+        with TraceDecayMcp([*STANDALONE_CMD, str(root), "--mcp"], env=env) as effect:
+            def wall_us(name: str, arguments: dict) -> int | None:
+                t0 = time.perf_counter()
+                resp = effect.call_tool(name, arguments)
+                elapsed = int((time.perf_counter() - t0) * 1_000_000)
+                result = resp.get("result")
+                return None if not isinstance(result, dict) or result.get("isError") else elapsed
 
-            # Apples-to-apples vs token-savior's find_symbol: bare-name index
-            # probe via `tracedecay_find_exact_symbol`, not BM25-ranked `search`.
+            if queries:
+                effect.call_tool("tracedecay_project_code", {"operation": "status"})
+                wall_us("tracedecay_code_source", {"symbol": {"name": queries[0]}})
+
+            # Use the same symbol name for both tools' lookup samples.
             find_us = [
-                d
-                for q in queries
-                if (
-                    d := handler_us(
-                        mcp.call_tool("tracedecay_find_exact_symbol", {"name": q})
-                    )
-                )
-                is not None
+                d for q in queries
+                if (d := wall_us("tracedecay_project_code",
+                                 {"operation": "symbols", "name": q, "limit": 1})) is not None
             ]
             out["find_symbol_avg_ms"] = avg_ms(find_us)
 
-            # Name-to-source is an exact lookup followed by `tracedecay_source_body`.
-            body_us: list[int] = []
-            for q in queries:
-                fresp = mcp.call_tool(
-                    "tracedecay_find_exact_symbol", {"name": q, "limit": 1, "format": "json"}
-                )
-                try:
-                    matches = json.loads(fresp["result"]["content"][0]["text"])["matches"]
-                    node_id = matches[0]["id"]
-                except (KeyError, IndexError, TypeError, json.JSONDecodeError):
-                    continue
-                bus = handler_us(mcp.call_tool("tracedecay_source_body", {"node_id": node_id}))
-                if bus is not None:
-                    body_us.append((handler_us(fresp) or 0) + bus)
+            body_us = [
+                d for q in queries
+                if (d := wall_us("tracedecay_code_source", {"symbol": {"name": q}})) is not None
+            ]
             out["get_function_source_avg_ms"] = avg_ms(body_us)
 
-            impact_us: list[int] = []
-            for q in queries:
-                sresp = mcp.call_tool("tracedecay_search", {"query": q, "limit": 1})
-                search_us = handler_us(sresp) or 0
-                node_id = TraceDecayMcp.first_node_id(sresp)
-                if node_id is None:
-                    continue
-                iresp = mcp.call_tool("tracedecay_impact", {"node_id": node_id, "max_depth": 3})
-                ius = handler_us(iresp)
-                if ius is not None:
-                    impact_us.append(search_us + ius)
+            impact_us = [
+                d for q in queries
+                if (d := wall_us("tracedecay_project_code",
+                                 {"operation": "impact", "symbol": {"name": q}, "depth": 3})) is not None
+            ]
             out["get_change_impact_avg_ms"] = avg_ms(impact_us)
 
         out["cache_size_bytes"] = status.get("db_size_bytes", 0)
@@ -432,21 +408,18 @@ def generate_report(results: list[dict], naive_sizes: dict[str, int]) -> str:
         "",
         "Side-by-side comparison on real-world Python repositories. Both tools index",
         "the same clone, and the same random sample of symbols (seed=42) is used for",
-        "query timing so the find_symbol column is directly comparable.",
+        "query timing.",
         "",
         "**Memory notes.** token-savior's peak memory is measured with `tracemalloc`",
         "(Python allocations only). TraceDecay reports the specific CLI child process",
         "peak RSS from `wait4`, where supported. This excludes a separate daemon.",
         "These measure different things and are reported in separate rows; no memory ratio is computed.",
         "",
-        "**Query timing.** token-savior is called in-process (pure Python dict",
-        "lookups). tracedecay is driven over MCP via `tracedecay serve --timings`",
-        "and the per-query column reports the handler's `_meta.duration_us`,",
-        "i.e. the time spent inside the Rust handler, with JSON-RPC / stdio /",
-        "Python-parse overhead stripped out. A warm-up call is issued before",
-        "each timed loop. `get_change_impact` for tracedecay sums the handler",
-        "times of `search → impact`, mirroring how an agent must resolve the",
-        "symbol to a node_id before querying.",
+        "**Query timing.** Token-Savior runs in-process. TraceDecay timings",
+        "measure successful JSON-RPC round trips to the Effect standalone MCP",
+        "server, including stdio transport and JSON parsing. Warm-up calls",
+        "are excluded. The change-impact query resolves the symbol and walks",
+        "incoming dependencies to depth 3 in one call.",
         "",
     ]
     for r in results:

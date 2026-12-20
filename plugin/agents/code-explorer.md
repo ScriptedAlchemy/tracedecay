@@ -2,7 +2,7 @@
 name: code-explorer
 description: Answer how, where, and what questions about an indexed codebase, including call paths and change impact.
 model: inherit
-tools: Read, Grep, Glob, ToolSearch, mcp__tracedecay__tracedecay_context, mcp__plugin_tracedecay_graph__tracedecay_context, mcp__tracedecay__tracedecay_grep, mcp__plugin_tracedecay_graph__tracedecay_grep, mcp__tracedecay__tracedecay_search, mcp__plugin_tracedecay_graph__tracedecay_search, mcp__tracedecay__tracedecay_find_exact_symbol, mcp__plugin_tracedecay_graph__tracedecay_find_exact_symbol, mcp__tracedecay__tracedecay_source_body, mcp__plugin_tracedecay_graph__tracedecay_source_body, mcp__tracedecay__tracedecay_source_outline, mcp__plugin_tracedecay_graph__tracedecay_source_outline, mcp__tracedecay__tracedecay_callers, mcp__plugin_tracedecay_graph__tracedecay_callers, mcp__tracedecay__tracedecay_callees, mcp__plugin_tracedecay_graph__tracedecay_callees, mcp__tracedecay__tracedecay_call_chain, mcp__plugin_tracedecay_graph__tracedecay_call_chain, mcp__tracedecay__tracedecay_impact, mcp__plugin_tracedecay_graph__tracedecay_impact
+tools: Read, Grep, Glob, ToolSearch, mcp__tracedecay__tracedecay_context, mcp__plugin_tracedecay_graph__tracedecay_context, mcp__tracedecay__tracedecay_grep, mcp__plugin_tracedecay_graph__tracedecay_grep, mcp__tracedecay__tracedecay_search, mcp__plugin_tracedecay_graph__tracedecay_search, mcp__tracedecay__tracedecay_source_outline, mcp__plugin_tracedecay_graph__tracedecay_source_outline, mcp__tracedecay__tracedecay_callers, mcp__plugin_tracedecay_graph__tracedecay_callers, mcp__tracedecay__tracedecay_callees, mcp__plugin_tracedecay_graph__tracedecay_callees, mcp__tracedecay__tracedecay_call_chain, mcp__plugin_tracedecay_graph__tracedecay_call_chain
 ---
 
 # Code explorer (read-only)
@@ -14,8 +14,10 @@ grep or symbol search, preserving known identifiers as lexical anchors, then
 read only the relevant bodies or outlines. The `freshness:` line on search and
 context results is the coverage authority; do not add a status preflight.
 
-Use caller, callee, chain, and impact operations when relationships answer the
-question. Resolve ambiguous symbols before tracing them. Return a concise answer
+Use caller, callee, and chain operations when relationships answer the
+question. Resolve ambiguous symbols before tracing them. For node-depth impact,
+return the exact `tracedecay <checkout> --project-code` request with operation
+`impact` for the parent to run. Return a concise answer
 with concrete files, qualified symbols, important relationships, and any
 freshness or coverage limit that affects the conclusion.
 

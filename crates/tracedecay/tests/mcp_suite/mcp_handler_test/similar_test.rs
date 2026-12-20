@@ -341,21 +341,12 @@ async fn tracedecay_similar_reports_verified_copy_paths_and_typed_denials() {
 async fn symbol_id(server: &McpServer, name: &str, file: &str) -> String {
     let response = handle_real_server_tool_call_raw(
         server,
-        "tracedecay_find_exact_symbol",
-        json!({"name": name, "limit": 20}),
+        "tracedecay_code_symbol_search",
+        crate::support::symbol_search_args(name),
     )
     .await;
     let payload = tool_text(&response);
-    payload["matches"]
-        .as_array()
-        .and_then(|matches| {
-            matches
-                .iter()
-                .find(|item| item["name"] == name && item["file"] == file)
-        })
-        .and_then(|item| item["id"].as_str())
-        .unwrap_or_else(|| panic!("exact symbol {name} in {file} missing: {payload}"))
-        .to_owned()
+    crate::support::searched_symbol_id(&payload, name, |row| row["file"] == file)
 }
 
 async fn similar_payload(server: &McpServer, arguments: Value) -> Value {

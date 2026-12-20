@@ -89,10 +89,10 @@ const evidence = (change = {}) => ({
   sources: [source(1, 'user', 'Question'), source(2, 'assistant', 'Answer')],
   excludedMessages: 0, otherItems: 3, work, ...change,
 });
-function verify(current, budget = 65_536, legacy = false) {
+function verify(current, budget = 65_536) {
   const selected = selectSummarySources(current, budget);
   assert.ok(selected);
-  return revalidateSummarySources(current, selected.sources.map(({ citation }) => citation), legacy ? undefined : selected.coverage);
+  return revalidateSummarySources(current, selected.sources.map(({ citation }) => citation), selected.coverage);
 }
 
 test('a verified publication offers the ledger only when every message is whole and the user is direct', () => {
@@ -114,13 +114,6 @@ test('a verified publication offers the ledger only when every message is whole 
 
   const delegated = verify(evidence({ sources: [source(1, 'agent', 'Investigate'), source(2, 'assistant', 'Answer')] }));
   assert.equal(delegated.handoff, null);
-});
-
-test('a publication from before coverage was recorded keeps its rule of no other item', () => {
-  assert.equal(verify(evidence(), 65_536, true).handoff, null);
-  assert.deepEqual(verify(evidence({ otherItems: 0, work: {} }), 65_536, true).handoff, {});
-  // Such a publication could not be read at all once a message was excluded.
-  assert.equal(verify(evidence({ otherItems: 0, excludedMessages: 1, work: { withheld: { progressMessages: 1 } } }), 65_536, true), null);
 });
 
 test('a changed count of excluded messages or other items retires the publication', () => {

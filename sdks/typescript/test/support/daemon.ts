@@ -1,6 +1,5 @@
 import { once } from "node:events";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { isAbsolute, resolve } from "node:path";
 
 import { createClient, type ClientOptions, type TraceDecayClient } from "../../src/client";
 
@@ -20,22 +19,6 @@ export interface FixtureDaemon {
   /** Resolves when the client closed the connection of the nth request. */
   closed(index: number): Promise<void>;
   client(options?: Partial<ClientOptions>): TraceDecayClient;
-}
-
-/**
- * The binding the Bazel test target built. Tests pass it explicitly, the same
- * path an offline host uses.
- */
-export function addonPath(): string {
-  const addon = process.env.TRACEDECAY_SDK_ADDON;
-  if (addon === undefined || addon === "") {
-    throw new Error("TRACEDECAY_SDK_ADDON must name the built tracedecay_sdk_node.node");
-  }
-  if (isAbsolute(addon)) return addon;
-  // Bazel passes a runfiles-root path; rules_js runs tests from the package.
-  const runfiles = process.env.JS_BINARY__RUNFILES;
-  if (runfiles === undefined) throw new Error("a relative TRACEDECAY_SDK_ADDON needs Bazel runfiles");
-  return resolve(runfiles, "_main", addon);
 }
 
 /**
@@ -87,7 +70,6 @@ export async function withDaemon(
           baseUrl,
           projectId: "project.sdk",
           token: "isolated-test-token",
-          addon: addonPath(),
           ...options,
         }),
     });

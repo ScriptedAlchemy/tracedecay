@@ -4,7 +4,7 @@ The dashboard is the daemon's graphical client for code intelligence,
 project memory, lossless context, session history, configuration, diagnostics,
 and usage. The native binary does not contain it. The UI ships as the optional
 npm package `@tracedecay/dashboard`, and each profile opts in by installing
-that package. CLI, MCP, and Hermes all start the same daemon-owned listener.
+that package. The CLI and MCP start the same daemon-owned listener.
 
 ## Install the dashboard package
 

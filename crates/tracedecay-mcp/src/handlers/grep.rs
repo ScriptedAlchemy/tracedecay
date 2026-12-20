@@ -339,12 +339,6 @@ fn render_grep_md(result: &GrepSearchResultV1) -> String {
             md.line(&format!("  _Enclosing symbol: `{symbol}` (`{node_id}`)_"));
         }
     }
-    if hits.iter().any(|hit| hit.node_id.is_some()) {
-        md.blank();
-        md.line(
-            "_Use `tracedecay_source_body` with a result's `node_id` to read the verified enclosing symbol._",
-        );
-    }
 
     md.blank();
     let mut summary = format!("_{} matches; {files_scanned} files scanned._", hits.len());

@@ -1,0 +1,234 @@
+import { closeSync, constants, lstatSync, openSync } from 'node:fs';
+import { basename, dirname } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { pathToFileURL } from 'node:url';
+import * as Data from 'effect/Data';
+import * as Effect from 'effect/Effect';
+import { ConversationError } from './lcm/standaloneConversation.ts';
+
+export class HistoryProfileError extends Data.TaggedError('HistoryProfileError')<{
+  readonly reason: 'incompatible' | 'unavailable';
+  readonly diagnostic: {
+    readonly format: 'native-profile' | 'foreign-schema' | 'unsupported-journal' | 'unreadable-store';
+    readonly recovery: string;
+  };
+}> {}
+
+const profileRefusal = (format: HistoryProfileError['diagnostic']['format']) => new HistoryProfileError({
+  reason: format === 'unreadable-store' ? 'unavailable' : 'incompatible',
+  diagnostic: { format, recovery: 'This profile cannot be adopted as standalone history. Keep it intact and choose a separate private SQLite file.' },
+});
+const nativeStores = new Set([
+  'global.db', 'memory.db', 'profile.db', 'sessions.db', 'user-sessions.db', 'tracedecay.db', 'facts.db', 'configuration.db',
+]);
+export const exchangeTable = `CREATE TABLE tracedecay_exchanges (
+  sequence INTEGER PRIMARY KEY, scope TEXT NOT NULL, runId TEXT NOT NULL,
+  revision TEXT NOT NULL, record TEXT, UNIQUE(scope, runId)
+) STRICT`;
+export const recentIndex = 'CREATE INDEX tracedecay_recent ON tracedecay_exchanges(scope, sequence)';
+export const erasureTable = `CREATE TABLE tracedecay_erasures (
+  scope TEXT PRIMARY KEY NOT NULL
+) STRICT, WITHOUT ROWID`;
+export const importTable = `CREATE TABLE tracedecay_history_imports (
+  scope TEXT PRIMARY KEY NOT NULL, receipt TEXT NOT NULL, remaining TEXT
+) STRICT, WITHOUT ROWID`;
+const normalizeSql = (sql: string) => sql.replace(/\s+/gu, ' ');
+const isNativePath = (file: string) => nativeStores.has(basename(file).toLowerCase());
+
+export const requireStandaloneHistory = Effect.fn('TraceDecay.requireStandaloneHistory')(function* (
+  db: DatabaseSync, file: string,
+) {
+  // Rollback journals are removed by SQLite at commit. WAL can retain old
+  // content after a successful secure_delete and belongs to a different writer.
+  const foreign = () => profileRefusal(isNativePath(file) ? 'native-profile' : 'foreign-schema');
+  const entries = yield* Effect.try({
+    try: () => {
+      if (db.prepare('PRAGMA journal_mode').get()?.journal_mode !== 'delete')
+        throw profileRefusal('unsupported-journal');
+      if (db.prepare('PRAGMA application_id').get()?.application_id !== 0 ||
+          db.prepare('PRAGMA user_version').get()?.user_version !== 0) throw foreign();
+      return db.prepare('SELECT type, name, tbl_name, sql FROM sqlite_schema').all();
+    },
+    catch: error => {
+      if (error instanceof HistoryProfileError) return error;
+      const code = (error as { errcode?: number })?.errcode;
+      // SQLite reports malformed profiles as SQLITE_CORRUPT or SQLITE_NOTADB.
+      if (typeof code === 'number' && [11, 26].includes(code & 0xff))
+        return profileRefusal(isNativePath(file) ? 'native-profile' : 'unreadable-store');
+      return failure(error);
+    },
+  });
+  if (!entries.length && isNativePath(file)) return yield* foreign();
+  const hasExchanges = entries.some(row => row.name === 'tracedecay_exchanges');
+  for (const { type, name, tbl_name, sql } of entries) {
+    if (type === 'table' && typeof sql === 'string') {
+      if (name === 'tracedecay_exchanges' && normalizeSql(sql) === normalizeSql(exchangeTable)) continue;
+      if (name === 'tracedecay_history_imports' && hasExchanges && sql === importTable) continue;
+      if (name === 'tracedecay_erasures' && hasExchanges && sql === erasureTable) continue;
+      // The capture service validates its own schema. A missing or damaged
+      // ledger must not prevent an operator from exporting retained exchanges.
+      if (name === 'tracedecay_capture' && hasExchanges) continue;
+      if (name === 'tracedecay_decisions') {
+        const columns = yield* historySql(() => db.prepare('PRAGMA table_xinfo(tracedecay_decisions)').all());
+        const expected = ['project TEXT', 'revision INTEGER', 'path TEXT', 'record TEXT'];
+        if (columns.length === expected.length && columns.every((row, i) =>
+          row.hidden === 0 && `${row.name} ${row.type}` === expected[i])) continue;
+      }
+    }
+    if (type === 'index' && (sql === recentIndex || (sql === null &&
+        (tbl_name === 'tracedecay_exchanges' || tbl_name === 'tracedecay_decisions' || tbl_name === 'tracedecay_capture')))) continue;
+    return yield* foreign();
+  }
+});
+
+export interface HistoryFile {
+  readonly db: DatabaseSync;
+  readonly identity: string;
+  // Fails with `stale` once the path no longer names the opened regular file.
+  readonly verifyIdentity: Effect.Effect<string, ConversationError>;
+}
+
+export function isHistoryBusy(error: unknown) {
+  // SQLite extended result codes retain the primary code in the low byte.
+  const code = (error as { errcode?: number } | null)?.errcode;
+  const primary = typeof code === 'number' ? code & 0xff : undefined;
+  return primary === 5 || primary === 6; // SQLITE_BUSY or SQLITE_LOCKED
+}
+
+const failure = (error: unknown) => error instanceof ConversationError ? error :
+  new ConversationError({ reason: isHistoryBusy(error) ? 'conflict' : 'unavailable' });
+
+export const historySql = <A, E = never>(work: () => A, preserve?: (error: unknown) => error is E) =>
+  Effect.try({ try: work, catch: error => preserve?.(error) ? error : failure(error) });
+
+export const scopeWasErased = (db: DatabaseSync, scope: string) => historySql(() =>
+  Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='tracedecay_erasures'").get() &&
+    db.prepare('SELECT 1 FROM tracedecay_erasures WHERE scope=?').get(scope)));
+
+// The identity of a regular leaf, `null` when it is missing, or `false` for a
+// symlink or another file type. Nothing is opened, so no lock is disturbed.
+const leaf = (file: string) => Effect.try({
+  try: () => {
+    const stat = lstatSync(file, { bigint: true, throwIfNoEntry: false });
+    if (stat === undefined) return null;
+    if (!stat.isFile() || stat.nlink !== 1n || (process.platform !== 'win32' && ((stat.mode & 0o077n) !== 0n || stat.uid !== BigInt(process.getuid!()))))
+      return false;
+    return `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
+  },
+  catch: failure,
+});
+
+// Only explicit creation adds a file, privately and never through a symlink.
+// The exclusive descriptor belongs to a file no connection has opened yet, so
+// closing it cannot release another connection's POSIX locks.
+const createPrivate = (file: string) => Effect.try({
+  try: () => {
+    try {
+      closeSync(openSync(file, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600));
+    } catch (error) {
+      if ((error as { code?: unknown } | null)?.code !== 'EEXIST') throw error;
+    }
+  },
+  catch: failure,
+});
+
+const historyPath = (file: unknown): file is string =>
+  typeof file === 'string' && file.length > 0 && file !== ':memory:' && !file.includes('\0');
+
+export const openPrivateSqlite = Effect.fn('TraceDecay.openPrivateSqlite')(function* (
+  file: string, options: { readonly create: boolean; readonly write: boolean },
+) {
+  const { create, write } = options;
+  if (!historyPath(file) || (create && !write))
+    return yield* new ConversationError({ reason: 'invalid-input' });
+  // Detect active WAL before SQLite has a chance to create or recover sidecars.
+  const wal = yield* historySql(() => ['-wal', '-shm'].some(suffix =>
+    lstatSync(file + suffix, { throwIfNoEntry: false }) !== undefined));
+  if (wal) return yield* profileRefusal('unsupported-journal');
+  let identity = yield* leaf(file);
+  if (identity === null && (yield* historySql(() => lstatSync(file + '-journal', { throwIfNoEntry: false }))))
+    return yield* profileRefusal('unsupported-journal');
+  if (identity === null && isNativePath(file)) return yield* profileRefusal('native-profile');
+  if (identity === null && create) {
+    yield* createPrivate(file);
+    identity = yield* leaf(file);
+  }
+  if (identity === false) return yield* new ConversationError({ reason: 'denied' });
+  if (identity === null) return yield* new ConversationError({ reason: 'unavailable' });
+  const opened = identity;
+  const verifyIdentity = leaf(file).pipe(
+    Effect.filterOrFail((current): current is string => current === opened,
+      () => new ConversationError({ reason: 'stale' })),
+  );
+  // URI modes keep SQLite from creating a file that disappeared after the check.
+  const location = pathToFileURL(file);
+  location.searchParams.set('mode', write ? 'rw' : 'ro');
+  const db = yield* Effect.acquireRelease(
+    Effect.try({ try: () => new DatabaseSync(location, { readOnly: !write }), catch: failure }),
+    db => Effect.sync(() => {
+      if (db.isOpen) db.close();
+    }),
+  );
+  // SQLite follows symlinks. Opening runs no statement, so a swapped leaf is
+  // refused here before anything reads or writes through the connection.
+  yield* verifyIdentity;
+  return { db, identity: opened, verifyIdentity } satisfies HistoryFile;
+});
+
+// The first statement on a writable connection can roll back a hot journal
+// before admission. Probe read-only first, then inspect the main file without
+// recovery only if SQLite says recovery is required. Never serve that snapshot.
+const checkJournal = Effect.fn('TraceDecay.checkHistoryJournal')(function* (file: string) {
+  const reader = yield* openPrivateSqlite(file, { create: false, write: false });
+  const hot = yield* historySql(() => {
+    try {
+      reader.db.prepare('PRAGMA journal_mode').get();
+      return false;
+    } catch (error) {
+      if ((error as { errcode?: number })?.errcode === 776) return true; // SQLITE_READONLY_ROLLBACK
+      throw error;
+    }
+  });
+  if (!hot) return;
+  const location = pathToFileURL(file);
+  location.searchParams.set('immutable', '1');
+  const snapshot = yield* Effect.acquireRelease(
+    historySql(() => new DatabaseSync(location, { readOnly: true })),
+    db => Effect.sync(() => db.close()),
+  );
+  yield* reader.verifyIdentity;
+  yield* requireStandaloneHistory(snapshot, file);
+  if (!(yield* historySql(() => snapshot.prepare('SELECT 1 FROM sqlite_schema LIMIT 1').get())))
+    return yield* profileRefusal('unsupported-journal');
+  // Recover only an admitted history, even if the interrupted caller restarts
+  // with a read. The actual operation still opens with its requested mode.
+  const recovery = yield* openPrivateSqlite(file, { create: false, write: true });
+  if (recovery.identity !== reader.identity) return yield* new ConversationError({ reason: 'stale' });
+  yield* requireStandaloneHistory(recovery.db, file);
+});
+
+export const openHistoryFile = Effect.fn('TraceDecay.openHistoryFile')(function* (
+  file: string, options: { readonly create: boolean; readonly write: boolean },
+) {
+  if (historyPath(file)) {
+    const journal = yield* leaf(file + '-journal');
+    if (journal === false) return yield* profileRefusal('unsupported-journal');
+    if (journal !== null) yield* Effect.scoped(checkJournal(file));
+  }
+  const store = yield* openPrivateSqlite(file, options);
+  const { db } = store;
+  yield* requireStandaloneHistory(db, file);
+  if (options.write) yield* historySql(() => db.exec('PRAGMA secure_delete = ON; PRAGMA synchronous = EXTRA'));
+  return store;
+});
+
+export const readDecisionHistoryFile = Effect.fn('TraceDecay.readDecisionHistoryFile')(function* (file: string) {
+  if (!historyPath(file)) return yield* new ConversationError({ reason: 'invalid-input' });
+  if ((yield* leaf(file)) === null) {
+    if (isNativePath(file)) return yield* profileRefusal('native-profile');
+    const parent = yield* historySql(() => lstatSync(dirname(file), { throwIfNoEntry: false }));
+    if (!parent?.isDirectory()) return yield* new ConversationError({ reason: 'unavailable' });
+    return null;
+  }
+  return yield* openHistoryFile(file, { create: false, write: false });
+});

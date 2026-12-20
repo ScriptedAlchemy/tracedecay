@@ -57,7 +57,7 @@ async function fixture(t, files, commit = true) {
     const chunks = [];
     let generation, gzip, offset = 0;
     do {
-      const page = await query({ ...input, generation, offset });
+      const page = await query({ ...input, ...(generation && { generation }), offset });
       assert.equal(page.state, 'page');
       generation ??= page.generation;
       gzip ??= page.gzip;
@@ -367,6 +367,19 @@ test('installed operation handlers bind place requests and reject malformed or c
   ]) {
     const handler = handlers.find(row => row.definition.localId === id);
     assert.equal(handler.definition.version, '2');
+    const accepts = Schema.is(handler.definition.input);
+    const path = 'src/app.ts';
+    const generation = hash('source');
+    for (const request of [{ path }, { path, generation, offset: 42_000 }, { search: 'read', offset: 1 }]) {
+      assert.ok(accepts({ ...address, ...request }));
+    }
+    for (const request of [
+      { search: ' read' }, { search: 'a\nb' }, { search: 'read', path }, { search: 'read', digest: generation },
+      { path, offset: 42_000 }, { path, generation }, { path, generation, offset: 1 },
+      { path, generation, offset: 42_000 * 200 },
+    ]) {
+      assert.equal(accepts({ ...address, ...request }), false, JSON.stringify(request));
+    }
     assert.ok(release.operations.some(row => row.localId === id && row.scope === type && row.version === '2'));
     const invoke = (reply, scopeType = type) => Effect.runPromise(handler.handle(input).pipe(Effect.provideService(service, {
       scope: { type: scopeType, environmentId, projectId: 'project', ...(type === 'thread' && { threadId: 'thread' }) },

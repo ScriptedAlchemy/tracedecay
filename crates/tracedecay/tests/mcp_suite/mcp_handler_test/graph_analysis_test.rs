@@ -2032,35 +2032,6 @@ async fn test_test_risk_attributes_ts_describe_it_tests() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn test_test_map_lists_ts_it_title_as_covering_test() {
-    let cg = setup_ts_describe_it_project().await;
-    let result = handle_tool_call(
-        &cg,
-        "tracedecay_test_map",
-        json!({ "file": "src/math.ts" }),
-        None,
-    )
-    .await
-    .unwrap();
-    let text = extract_text(&result.value);
-    let parsed: serde_json::Value = serde_json::from_str(text).unwrap();
-
-    let coverage = parsed["coverage"].as_array().expect("coverage array");
-    let add_cov = coverage
-        .iter()
-        .find(|c| c["source_name"].as_str() == Some("add"))
-        .expect("add should be covered, got: {text}");
-    let tests = add_cov["tests"].as_array().expect("tests array");
-    assert!(
-        tests
-            .iter()
-            .any(|t| t["test_name"].as_str() == Some("adds two numbers")),
-        "test_map should list the it title as the covering test, got: {text}"
-    );
-    close_test_graph(cg).await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn test_test_risk_excludes_non_src_functions_from_denominator_and_risks() {
     let cg = setup_test_risk_non_src_fixture().await;
     let result = handle_tool_call(
@@ -3239,24 +3210,19 @@ function helper() { return unrelated; }
 
     let exact = handle_tool_call(
         &cg,
-        "tracedecay_find_exact_symbol",
-        json!({"name": "Base", "limit": 20}),
+        "tracedecay_code_symbol_search",
+        crate::support::symbol_search_args("Base"),
         None,
     )
     .await
     .unwrap();
     let exact: Value = serde_json::from_str(extract_text(&exact.value)).unwrap();
-    let matches = exact["matches"].as_array().unwrap();
     let namespace_id = |namespace: &str| {
-        matches
-            .iter()
-            .find(|item| {
-                item["qualified_name"]
-                    .as_str()
-                    .is_some_and(|name| name.ends_with(&format!("::{namespace}::Base")))
-            })
-            .and_then(|item| item["id"].as_str())
-            .unwrap_or_else(|| panic!("{namespace}.Base missing from exact symbols: {exact}"))
+        crate::support::searched_symbol_id(&exact, "Base", |row| {
+            row["qualified_name"]
+                .as_str()
+                .is_some_and(|name| name.ends_with(&format!("::{namespace}::Base")))
+        })
     };
     for (namespace, contains_child) in [("left", false), ("right", true)] {
         let hierarchy = handle_tool_call(
@@ -4521,24 +4487,15 @@ async fn find_node_id(host: &impl AnalysisToolHost, name: &str) -> String {
     wait_for_current_graph(host).await;
     let result = handle_tool_call(
         host,
-        "tracedecay_find_exact_symbol",
-        json!({"name": name, "limit": 20}),
+        "tracedecay_code_symbol_search",
+        crate::support::symbol_search_args(name),
         None,
     )
     .await
-    .unwrap_or_else(|error| panic!("production exact-symbol read failed: {error}"));
+    .unwrap_or_else(|error| panic!("production symbol search read failed: {error}"));
     let payload: Value =
-        serde_json::from_str(extract_text(&result.value)).expect("exact-symbol JSON");
-    payload["matches"]
-        .as_array()
-        .and_then(|matches| {
-            matches
-                .iter()
-                .find(|result| result["name"].as_str() == Some(name))
-        })
-        .and_then(|result| result["id"].as_str())
-        .unwrap_or_else(|| panic!("node '{name}' not found in production generation: {payload}"))
-        .to_owned()
+        serde_json::from_str(extract_text(&result.value)).expect("symbol search JSON");
+    crate::support::searched_symbol_id(&payload, name, |_| true)
 }
 
 /// `tracedecay_diff_context` and `tracedecay_pr_context` warn when a change

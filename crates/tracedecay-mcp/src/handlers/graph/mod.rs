@@ -5,7 +5,6 @@ mod context;
 mod context_markdown;
 mod context_path;
 mod context_support;
-mod exact_symbol;
 mod lexical_routing;
 mod navigation;
 mod node_unresolved;
@@ -22,10 +21,7 @@ pub use clones::{
 };
 pub use context::compute_context;
 pub(crate) use context_markdown::render_context;
-pub use exact_symbol::compute_find_exact_symbol;
-pub use navigation::{
-    compute_by_qualified_name, compute_derives, compute_impact, compute_node, compute_signature,
-};
+pub use navigation::{compute_by_qualified_name, compute_derives, compute_node, compute_signature};
 pub(crate) use node_unresolved::render_node_md;
 pub use rename_preview::compute_rename_preview;
 pub use search::compute_search;
@@ -43,7 +39,7 @@ use std::collections::BTreeMap;
 
 use tracedecay_contracts::retrieval::PrimitiveNotFoundV1;
 use tracedecay_domain::SymbolOccurrenceId;
-use tracedecay_domain::errors::{Result, TraceDecayError};
+use tracedecay_domain::errors::Result;
 use tracedecay_domain::text::edit_distance_within;
 use tracedecay_graph_query::VerifiedGraphQuery;
 
@@ -53,15 +49,6 @@ use crate::{ToolResult, text_tool_result};
 
 pub(crate) fn user_line(line: u32) -> u32 {
     line.saturating_add(1)
-}
-
-pub(super) fn require_positive_depth(max_depth: u32) -> Result<()> {
-    if max_depth == 0 {
-        return Err(TraceDecayError::Config {
-            message: "invalid parameter: max_depth must be at least 1".to_owned(),
-        });
-    }
-    Ok(())
 }
 
 const NODE_SUGGESTION_LIMIT: usize = 5;

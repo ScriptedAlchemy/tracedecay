@@ -225,7 +225,7 @@ async fn default_serve_stubs_deferred_tools_and_keeps_every_name() {
         }
     }
     assert!(
-        has_full_schema(tool_named(&full_list.tools, "tracedecay_impact")),
+        has_full_schema(tool_named(&full_list.tools, "tracedecay_signature")),
         "--full-tool-list must keep every schema"
     );
     let missing: Vec<String> = plugin_agent_pins()
@@ -318,40 +318,47 @@ async fn plain_mcp_client_calls_a_stub_and_receives_its_schema() {
         has_full_schema(runtime),
         "the tools/list after list_changed must carry the full schema: {runtime}"
     );
-    let impact = tool_named(
+    let signature = tool_named(
         second["result"]["tools"].as_array().expect("tools"),
-        "tracedecay_impact",
+        "tracedecay_signature",
     );
     assert!(
-        !has_full_schema(impact),
-        "uncalled stubs stay stubs: {impact}"
+        !has_full_schema(signature),
+        "uncalled stubs stay stubs: {signature}"
     );
     assert!(
-        impact["description"]
+        signature["description"]
             .as_str()
             .is_some_and(|description| description.contains("Errors include full input schema")),
-        "the listing must explain recovery without initialize instructions: {impact}"
+        "the listing must explain recovery without initialize instructions: {signature}"
     );
 
     // Recover the exact schema using only the stub and the rejected response.
-    let guessed = client.request(tool_call(5, "tracedecay_impact", &json!({})));
-    assert_eq!(guessed["result"]["isError"], json!(true), "{guessed}");
+    let guessed = client.request(tool_call(5, "tracedecay_signature", &json!({})));
+    let schema_prefix = "Full input schema for tracedecay_signature: ";
     let schema_text = guessed["result"]["content"]
         .as_array()
         .and_then(|content| {
-            content.iter().find_map(|block| {
-                block["text"]
-                    .as_str()
-                    .and_then(|text| text.strip_prefix("Full input schema for tracedecay_impact: "))
-            })
+            content
+                .iter()
+                .find_map(|block| block["text"].as_str()?.strip_prefix(schema_prefix))
+        })
+        .or_else(|| {
+            guessed["error"]["message"]
+                .as_str()?
+                .split_once(schema_prefix)
+                .map(|(_, schema)| schema)
         })
         .unwrap_or_else(|| panic!("a rejected stub call must return its schema: {guessed}"));
     let recovered: Value = serde_json::from_str(schema_text).expect("recovered schema JSON");
-    assert_eq!(recovered["properties"]["node_id"]["type"], "string");
+    assert!(
+        recovered["properties"].get("node_id").is_some(),
+        "{recovered}"
+    );
     let third = client.request(tools_list(6));
     let promoted = tool_named(
         third["result"]["tools"].as_array().expect("tools"),
-        "tracedecay_impact",
+        "tracedecay_signature",
     );
     assert_eq!(promoted["inputSchema"], recovered);
 }

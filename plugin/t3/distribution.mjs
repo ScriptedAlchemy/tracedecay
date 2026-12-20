@@ -6,7 +6,7 @@ import { dirname, join, resolve, sep } from 'node:path';
 import { featureSdk } from './sdk.mjs';
 import { gunzipSync } from 'node:zlib';
 import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
-import { decodeFeaturePluginSelection, validateFeatureReleaseCompatibility } from '@t3tools/plugin-api/feature-release';
+import * as featureRelease from '@t3tools/plugin-api/feature-release';
 import { featureHostCompatibility } from '@t3tools/plugin-api/feature-sharing';
 import { featureResourceDirectory } from '@t3tools/plugin-api/feature-resources';
 import { identity } from './src/schema.ts';
@@ -325,7 +325,7 @@ export async function publish(output, produce) {
 const selectionFor = release => ({ format: 1, plugins: [{ enabled: true, release }] });
 
 export function decodeRelease(release, mismatch) {
-  const selection = decodeFeaturePluginSelection(selectionFor(release));
+  const selection = featureRelease.decodeFeaturePluginSelection(selectionFor(release));
   const decoded = selection.plugins[0].release;
   if (canonicalArtifactJson(decoded) !== canonicalArtifactJson(release)) throw new Error(mismatch);
   return decoded;
@@ -351,9 +351,12 @@ export async function pinnedVariants({ directory, pin }) {
   const canonical = companionManifest(manifest.variants);
   if (!bytes.equals(Buffer.from(canonicalArtifactJson(canonical))))
     throw new Error('Companion is not canonical or mixes release identities.');
+  // Inspection verifies the declared API and singleton versions. The execution
+  // host checks supported formats at activation. Older SDKs combined these checks.
+  const validateVersions = featureRelease.validateFeatureHostCompatibility ?? featureRelease.validateFeatureReleaseCompatibility;
   for (const { release } of canonical.variants) {
     decodeRelease(release, 'Unexpected release fields.');
-    validateFeatureReleaseCompatibility(release, featureHostCompatibility);
+    validateVersions(release, featureHostCompatibility);
   }
   return canonical.variants.map(variant => ({ ...variant, directory }));
 }

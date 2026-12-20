@@ -17,7 +17,7 @@
 
 TraceDecay builds a local semantic graph of your repository. AI coding agents query it for symbols, call relationships, affected callers, docs, and source snippets.
 
-Instead of repeated `grep`, `glob`, and file reads, agents use MCP tools such as `tracedecay_context`, `tracedecay_search`, `tracedecay_callers`, and `tracedecay_impact`.
+Instead of repeated `grep`, `glob`, and file reads, agents use MCP tools such as `tracedecay_context`, `tracedecay_search`, `tracedecay_callers`, and `tracedecay_affected`.
 
 ## Highlights
 
@@ -145,9 +145,9 @@ list and `tracedecay tool <name> --help` for one tool's parameters.
 The MCP server exposes tools grouped around normal coding workflows:
 
 - Discovery: `tracedecay_context`, `tracedecay_search`, `tracedecay_source_outline`, `tracedecay_files`
-- Graph traversal: `tracedecay_callers`, `tracedecay_callees`, `tracedecay_impact`, `tracedecay_affected`
+- Graph traversal: `tracedecay_callers`, `tracedecay_callees`, `tracedecay_affected`
 - Code health: `tracedecay_complexity`, `tracedecay_dead_code`, `tracedecay_unmounted_files`, `tracedecay_coupling`, `tracedecay_test_risk`
-- Git workflow: `tracedecay_pr_context`, `tracedecay_commit_context`, `tracedecay_diff_context`, `tracedecay_git_diff`, `tracedecay_changelog`, `tracedecay_test_map`
+- Git workflow: `tracedecay_pr_context`, `tracedecay_commit_context`, `tracedecay_diff_context`, `tracedecay_git_diff`, `tracedecay_changelog`
 - Editing: `tracedecay_str_replace`, `tracedecay_multi_str_replace`, `tracedecay_insert_at`, `tracedecay_ast_grep_rewrite`
 - Memory: exact `tracedecay_fact_store_add|search|probe|related|reason|contradict|get|update|remove|list` routes, plus `tracedecay_fact_feedback` and `tracedecay_memory_status`
 

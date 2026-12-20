@@ -62,18 +62,13 @@ async fn grep(server: &tracedecay::mcp::McpServer, arguments: Value) -> Value {
 async fn symbol_node_id(server: &tracedecay::mcp::McpServer, name: &str) -> String {
     let response = handle_real_server_tool_call(
         server,
-        "tracedecay_find_exact_symbol",
-        json!({"name": name, "limit": 20, "format": "json"}),
+        "tracedecay_code_symbol_search",
+        crate::support::symbol_search_args(name),
     )
     .await;
     let payload: Value = serde_json::from_str(extract_real_server_text(&response))
-        .unwrap_or_else(|error| panic!("exact-symbol JSON for {name}: {error}; {response}"));
-    payload["matches"]
-        .as_array()
-        .and_then(|matches| matches.iter().find(|item| item["name"] == name))
-        .and_then(|item| item["id"].as_str())
-        .unwrap_or_else(|| panic!("exact-symbol response did not contain {name}: {payload}"))
-        .to_owned()
+        .unwrap_or_else(|error| panic!("symbol search JSON for {name}: {error}; {response}"));
+    crate::support::searched_symbol_id(&payload, name, |_| true)
 }
 
 fn source_coverage(eligible: Option<u64>, returned: u64, partial: bool) -> Value {
@@ -192,8 +187,6 @@ freshness: fresh
 - src/lib.rs:3
   > {GREETING_LINE}
   _Enclosing symbol: `greet` (`{node_id}`)_
-
-_Use `tracedecay_source_body` with a result's `node_id` to read the verified enclosing symbol._
 
 _1 matches; {FILES_SCANNED} files scanned._
 "

@@ -32,6 +32,7 @@ export const createEnvironmentRpcCommand = (_, { tag }) => ({
 });
 export const readProject = () => window.project;
 export const threadPopoutWindow = () => null;
+export const isThreadPoppedOut = () => false;
 export const revealThreadPopout = () => { throw new Error('Unexpected popout'); };
 export const readPreparedConnection = () => window.connection;
 export const usePreparedConnection = () => Option.fromNullishOr(window.connection);
@@ -69,6 +70,11 @@ window.startVillage = async ({ scope, entry, workspaceRoot, permissions, project
   window.permissions = permissions;
   window.sources = [];
   window.destinations = [];
+  window.requestResults = [];
+  const recordRequest = result => {
+    window.requestResults.push(result);
+    return result;
+  };
   startI18n();
   await whenLocaleReady();
   startWorkspaceFocusIn(document);
@@ -94,10 +100,9 @@ window.startVillage = async ({ scope, entry, workspaceRoot, permissions, project
       sourceDialog());
   }
   if (projectRelease) {
-    const { usePageActions } = await import('~/components/plugins/usePluginPageRequestActions');
+    const { usePluginPageRequestActions } = await import('~/components/plugins/usePluginPageRequestActions');
     const { createHostFeatureClient } = await import('~/federation/featureClient');
     const { createFeatureClientLifetime } = await import('~/federation/featureClientLifetime');
-    const { getWebServiceContainer } = await import('~/federation/uiComposition');
     const installation = await initializeFederatedFeaturePlugins(undefined,
       { format: 1, plugins: [{ enabled: true, release: projectRelease }] }, load);
     const page = installation.registry.getSnapshot().pages.find(item => item.id === 'tracedecay/workspace/squad');
@@ -115,11 +120,15 @@ window.startVillage = async ({ scope, entry, workspaceRoot, permissions, project
     function Project() {
       const scope = project.useSearch();
       const href = useLocation({ select: location => location.href });
-      const actions = usePageActions(page, scope, href);
+      const { actions: pageActions, sourceHost } = usePluginPageRequestActions(page, scope, href);
+      const actions = pageActions && {
+        ...pageActions,
+        openRuntimeRequest: owner => pageActions.openRuntimeRequest(owner).then(recordRequest),
+      };
       // Keep T3's read admission. Only the accepted RPC crosses the fixture bridge.
       const access = createHostFeatureClient({ ...scope, threadId: null }, window.connection, config,
-        readEnvironmentScope(environmentId, AuthOrchestrationReadScope), false,
-        createFeatureClientLifetime(), getWebServiceContainer());
+        readEnvironmentScope(environmentId, AuthOrchestrationReadScope),
+        readEnvironmentScope(environmentId, AuthFilesystemReadScope), createFeatureClientLifetime());
       const scoped = {
         ...client,
         invoke: (identity, operation, input, options) =>
@@ -127,7 +136,9 @@ window.startVillage = async ({ scope, entry, workspaceRoot, permissions, project
             ? client.invoke(identity, operation, input, options)
             : access.invoke(identity, operation, input, options),
       };
-      return h(FeatureClientProvider, { client: scoped }, h(page.Component, { scope, actions }));
+      return h(Fragment, null,
+        h(FeatureClientProvider, { client: scoped }, h(page.Component, { scope, actions })),
+        h(WorkspaceSourceDialog, { host: sourceHost }));
     }
     window.connection = { environmentId };
     window.showProject = id => router.navigate(pluginPageLink(page, { environmentId, projectId: id }));
@@ -136,7 +147,10 @@ window.startVillage = async ({ scope, entry, workspaceRoot, permissions, project
     return;
   }
   const { createWorkspaceSourceAction } = await import('~/components/plugins/workspaceSource');
-  const { focusRuntimeRequest, workspaceRuntimeRequestGeneration } = await import('~/components/plugins/workspaceRuntimeRequests');
+  const { createRuntimeRequestFocusPort } = await import('~/components/plugins/workspaceFocusPort');
+  const { focusRuntimeRequest, requestDestination, workspaceRuntimeRequestGeneration } =
+    await import('~/components/plugins/workspaceRuntimeRequests');
+  const focus = createRuntimeRequestFocusPort();
   const { uiPlugin } = await load();
   const { Component } = uiPlugin.contributions.find(item => item.kind === 'workspace.panel');
   const navigation = { current: null };
@@ -165,15 +179,16 @@ window.startVillage = async ({ scope, entry, workspaceRoot, permissions, project
         if (!request) return { status: 'refused', reason: 'unavailable' };
         window.destinations.push(resource);
         const result = focusRuntimeRequest({
-          target: threadRef, request, document,
-          isAvailable: () => resolve() !== null,
+          target: threadRef, request, focus,
+          destination: requestDestination({ ownThread: true, view: window, mainWindow: window, popout: null }),
+          isAvailable: () => readEnvironmentScope(environmentId, AuthOrchestrationReadScope) && resolve() !== null,
           onUnavailable() { throw new Error('T3 could not focus the pending request'); },
           open() {
             history.pushState(null, '', '#conversation');
             renderRoute();
           },
         });
-        return { status: 'pending', result };
+        return { status: 'pending', result: result.then(recordRequest) };
       },
     },
   };

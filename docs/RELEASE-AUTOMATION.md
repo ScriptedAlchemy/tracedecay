@@ -22,7 +22,7 @@ authority:
    - Uploads release assets, checksums, and `install.sh`.
    - Updates the in-repository `server.json` MCP registry manifest.
    - Builds, conformance-tests, and publishes the TypeScript SDK
-     (`@tracedecay/sdk` and its platform packages) to npm, gated on the release
+     (`@tracedecay/sdk`) to npm, gated on the release
      verification job.
 
 Release packaging decision (owner, 2026-08-07): binaries ship through GitHub
@@ -64,17 +64,7 @@ to the publish job: a configured token shadows the OIDC exchange.
 npm's trusted publisher is configured in the settings of an existing package,
 so each brand-new package needs a one-time manual seed publish (an interactive
 `npm publish` by a maintainer with 2FA) before its trusted publisher can be
-added. Configure `@tracedecay/sdk` and every platform package in the release
-roster:
-
-- `@tracedecay/sdk-darwin-arm64`
-- `@tracedecay/sdk-linux-x64-gnu`
-- `@tracedecay/sdk-linux-arm64-gnu`
-- `@tracedecay/sdk-win32-x64-msvc`
-
-The authoritative roster is `.github/release-targets.json`; adding a target
-also requires configuring its npm package. Use the reviewed platform tarballs
-from the release build when seeding packages. On npmjs.com under
+added. Use the reviewed SDK tarball from the release build. On npmjs.com under
 Package → Settings → Trusted publishing, add a GitHub Actions publisher with
 exactly:
 
@@ -134,21 +124,12 @@ beside the executable for offline plugin installations; MCPB bundles continue
 to launch the CLI directly. The archive inventory records the addon digest
 and its own Rust dependency closure separately from the CLI's dependencies.
 
-The npm publication keeps build authority separate from its protected publish
-job. Unprivileged platform jobs stage one addon package per target from the
-same release roster. The TypeScript build verifies their names, versions,
-platform constraints, complete coverage, and exact addon bytes before linking
-them as optional dependencies at the SDK version. It regenerates the client
-exclusively from the canonical SDK executable-binding registry and verifies
-codegen parity before running typecheck, tests, a package dry-run, and
-real-daemon conformance against the exact facade and platform tarballs whose
-digests it records. The clean consumer resolves its installed platform
-package without a workspace addon override.
-The publish job depends on both that build and the release verification job,
-digest-verifies the artifact bytes, and publishes every platform package
-before the facade through tokenless npm
-trusted publishing (OIDC, provenance attached automatically) using the
-digest-pinned reviewed npm CLI.
+The TypeScript SDK bundles the Effect HTTP transport. The unprivileged build
+verifies code generation, typechecks the SDK, runs its loopback tests, and
+tests the exact SDK tarball against a production daemon. The protected publish
+job depends on that build and on release verification. It verifies the artifact
+digest and publishes through tokenless npm trusted publishing (OIDC and
+provenance) with the digest-pinned npm CLI.
 Missing schemas or mounted routes remain explicit unavailable entries in the
 binding registry; they are not compared against a separate manually
 maintained HTTP operation set.

@@ -150,6 +150,7 @@ export function hostedProject() {
       }))),
     };
     const generator = {
+      withDispatchAdmission: (check, work) => hooks.preflight ? hooks.preflight.pipe(Effect.andThen(check), Effect.andThen(work)) : check.pipe(Effect.andThen(work)),
       capabilities: selection => Effect.suspend(() => {
         assert.deepEqual(selection, modelSelection);
         return (hooks.capabilities ?? (() => Effect.succeed(available)))(++capabilityChecks);

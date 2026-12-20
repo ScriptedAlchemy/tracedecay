@@ -38,6 +38,7 @@ FORK_CALLS = {"clone", "clone3", "fork", "vfork"}
 EXEC_CALLS = {"execve", "execveat"}
 TRACE_CALLS = sorted(OPEN_CALLS | FORK_CALLS | EXEC_CALLS)
 SOURCE_BODY_PADDING_CHARS = 32 * 1024
+PADDING_LINES = 16
 REQUIRED_PHASES = (
     "cli_startup", "daemon_start", "initial_publication_and_verification",
     "memory_after_index", "warm_graph_reads", "memory_after_requests",
@@ -454,12 +455,33 @@ def current_graph_page(value: dict | None, generation: str) -> bool:
 def response_fixture_source(target: Path) -> tuple[str, str]:
     """The same semantic edit in both runs also forces real handle publication."""
     symbol = "tracedecay_file_open_audit_response_fixture"
-    padding = "x" * SOURCE_BODY_PADDING_CHARS
+    # Grep skips lines over 4096 bytes and may cap the reply at 20 matches.
+    # Each line identifies the fixture and its position within the exact edit.
+    marker = "//" if target.suffix == ".rs" else "#"
+    chunk = "x" * (SOURCE_BODY_PADDING_CHARS // PADDING_LINES)
+    padding = "\n".join(f"    {marker} {symbol}:{n}:{chunk}" for n in range(PADDING_LINES))
     if target.suffix == ".rs":
-        body = f"pub fn {symbol}() -> u64 {{\n    // {padding}\n    7u64\n}}"
+        body = f"pub fn {symbol}() -> u64 {{\n{padding}\n    7u64\n}}"
     else:
-        body = f"def {symbol}():\n    # {padding}\n    return 7"
+        body = f"def {symbol}():\n{padding}\n    return 7"
     return symbol, "\n" + body + "\n"
+
+
+def matches_response_fixture(result: dict | None, fixture: dict, node: str) -> bool:
+    """Verify every line against one graph node, including the trailing return."""
+    if not result or result.get("truncated") is not False:
+        return False
+    hits = result.get("results")
+    if not isinstance(hits, list) or len(hits) != PADDING_LINES + 1:
+        return False
+    expected = fixture["body"].splitlines()
+    for offset, hit in enumerate(hits):
+        if (not isinstance(hit, dict) or hit.get("file") != fixture["file"]
+                or hit.get("node_id") != node or type(hit.get("line")) is not int
+                or hit["line"] != hits[0]["line"] + offset
+                or hit.get("text") != expected[offset]):
+            return False
+    return hits[-1].get("after") == expected[len(hits):]
 
 
 class AuditRun(BENCH.Run):
@@ -846,13 +868,13 @@ class AuditRun(BENCH.Run):
             node = self.lookup_node(fixture["symbol"], self.generation, exact=True)
             if node is None:
                 raise AuditError("response fixture is not in the verified successor graph")
-            call = self.require(self.tool("tracedecay_source_body",
-                                          {"node_id": node, "format": "json"}),
-                                "response source body")
+            call = self.require(self.tool("tracedecay_grep", {
+                "pattern": fixture["symbol"], "fixed_strings": True, "case_sensitive": True,
+                "path_glob": fixture["file"], "context_lines": 2,
+                "max_results": PADDING_LINES + 1, "format": "json",
+            }), "response fixture search")
             envelope = json.loads(call.stdout)
-            body = completed_application_payload(structured_result(call))
-            if (body is None or body.get("node_id") != node or body.get("file") != fixture["file"]
-                    or body.get("body") != fixture["body"]):
+            if not matches_response_fixture(structured_result(call), fixture, node):
                 raise AuditError("response source body does not match the exact semantic edit")
             truncated = None
             for block in envelope.get("content", []):

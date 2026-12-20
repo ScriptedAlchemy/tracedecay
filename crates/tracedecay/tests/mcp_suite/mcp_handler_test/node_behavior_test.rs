@@ -6,7 +6,7 @@
 //! rows are the declarations in `SOURCE`, not values read back out of the
 //! handler. `full_file` is that file's 488 bytes divided by 4. `body` is the
 //! declaration's line count times 20. Node ids come from
-//! `tracedecay_find_exact_symbol` only so the call has an address; every
+//! `tracedecay_code_symbol_search` only so the call has an address; every
 //! assertion is on `tracedecay_node`.
 
 mod unresolved_calls;
@@ -578,21 +578,12 @@ async fn node_call(server: &McpServer, arguments: Value) -> Value {
 async fn occurrence_id(server: &McpServer, name: &str, kind: &str) -> String {
     let response = dispatch_mcp_tool_call(
         server,
-        "tracedecay_find_exact_symbol",
-        json!({"name": name, "format": "json"}),
+        "tracedecay_code_symbol_search",
+        crate::support::symbol_search_args(name),
     )
     .await;
     let payload = parse_json(&tool_text(&response));
-    payload["matches"]
-        .as_array()
-        .and_then(|matches| {
-            matches
-                .iter()
-                .find(|row| row["name"] == name && row["kind"] == kind)
-        })
-        .and_then(|row| row["id"].as_str())
-        .unwrap_or_else(|| panic!("no {kind} named {name} in {payload}"))
-        .to_owned()
+    crate::support::searched_symbol_id(&payload, name, |row| row["kind"] == kind)
 }
 
 fn tool_text(response: &Value) -> String {

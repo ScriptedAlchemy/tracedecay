@@ -14,8 +14,7 @@
       "tracedecay_call_chain",
       "tracedecay_context",
       "tracedecay_search",
-      "tracedecay_find_exact_symbol",
-      "tracedecay_source_body"
+      "tracedecay_code_source"
     ],
     "acceptable": [
       "tracedecay_grep",

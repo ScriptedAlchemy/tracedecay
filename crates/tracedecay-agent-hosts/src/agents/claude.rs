@@ -971,8 +971,8 @@ fn claude_md_guidance_text() -> String {
         "## TraceDecay code intelligence\n\n\
         Use the TraceDecay graph for unfamiliar code structure, callers, impact, or where \
         something lives. Use `tracedecay_context` for concepts, `tracedecay_search` for \
-        symbols, `tracedecay_grep` for literal or regex text, and `tracedecay_callers`, \
-        `tracedecay_callees`, or `tracedecay_impact` for relationships. Use `Read`, `Edit`, \
+        symbols, `tracedecay_grep` for literal or regex text, and `tracedecay_callers` or \
+        `tracedecay_callees` for relationships. Use `Read`, `Edit`, \
         and shell directly for known files, ordinary local edits, and non-indexed material. \
         If a needed tracedecay tool is deferred, load its schema with `ToolSearch`. The same \
         routing applies to subagents that load this CLAUDE.md.\n\n\

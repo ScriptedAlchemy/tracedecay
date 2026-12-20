@@ -362,19 +362,14 @@ async fn exact_symbol_id(fixture: &ProductionCompositionFixture, name: &str) -> 
         .harness
         .call_tool(
             &fixture.project_root,
-            "tracedecay_find_exact_symbol",
-            json!({"name": name, "limit": 20, "format": "json"}),
+            "tracedecay_code_symbol_search",
+            crate::support::symbol_search_args(name),
         )
         .await
         .expect("exact symbol read");
     assert!(response.error.is_none(), "{:?}", response.error);
     let payload = json_text(&response);
-    payload["matches"]
-        .as_array()
-        .and_then(|matches| matches.iter().find(|item| item["name"] == name))
-        .and_then(|item| item["id"].as_str())
-        .unwrap_or_else(|| panic!("symbol {name} missing from {payload}"))
-        .to_owned()
+    crate::support::searched_symbol_id(&payload, name, |_| true)
 }
 
 async fn diagnose_json(fixture: &ProductionCompositionFixture, arguments: Value) -> Value {

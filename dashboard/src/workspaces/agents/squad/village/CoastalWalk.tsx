@@ -27,7 +27,7 @@ import type { WalkPose } from './walkRoad.ts';
 import type { mountWorld, Tag } from './world.ts';
 import type { Plot, useSurvey } from './useSurvey.ts';
 import './Walk.css';
-import { districtPlaces, districtRoute, focusedGraphSample, matchesCheckout, streetFork, surveySize, type DistrictSite } from './coastalDistrict.ts';
+import { districtPlaces, districtRoute, fileAddress, focusedGraphSample, matchesCheckout, streetFork, surveySize, type DistrictSite } from './coastalDistrict.ts';
 
 export type CoastalSurvey = Pick<ReturnType<typeof useSurvey>,
   'query' | 'value' | 'projectCheckout' | 'go' | 'busy' | 'error' | 'refresh'> &
@@ -264,7 +264,9 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
         if (departure) region.go('hall', 'square');
       }
     }
-    if (gate.checkoutId !== value.checkoutId || gate.head !== value.head || gate.branch !== value.branch)
+    const address = fileAddress(value.checkoutId, gate.path);
+    if (gate.checkoutId !== value.checkoutId || gate.head !== value.head || gate.branch !== value.branch ||
+        gate.pose.path !== address || gate.route.path !== address)
       return missed();
     const controller = new AbortController();
     const { signal } = controller;
@@ -274,12 +276,12 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
       pendingGate.current = undefined;
       trail.current = street.parents;
       survey?.nearby?.adopt(street.query, street.page);
+      const arrival = { pose: gate.pose, route: gate.route, ...(gate.look && { look: gate.look }) };
       if (departure) {
         setLocation({ ...location, directory: street.query.directory, offset: street.query.offset });
-        region.go(gate.pose.path, { pose: gate.pose, route: gate.route });
+        region.go(address, arrival);
       } else {
-        setLocation({ directory: street.query.directory, offset: street.query.offset,
-          bookmark: { pose: gate.pose, route: gate.route } });
+        setLocation({ directory: street.query.directory, offset: street.query.offset, bookmark: arrival });
       }
     }, () => { if (!signal.aborted) missed(); });
     return () => controller.abort();
@@ -828,7 +830,7 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
     village={{ posts, workspace, projects: !!projectTravel, graph: map, journey, follow, region,
       enterRegion,
       rememberGate: value && !value.source && projectWork?.rememberGate
-        ? (path, pose, route) => projectWork.rememberGate?.({ path, pose, route,
+        ? gate => projectWork.rememberGate?.({ ...gate,
           checkoutId: value.checkoutId, head: value.head, branch: value.branch }) : undefined,
       requests: <>{agentsControl}
         {requests && <button type="button" onClick={event => requests(event.currentTarget)}>Requests</button>}

@@ -361,20 +361,13 @@ async fn symbol_id(
         .harness
         .call_tool(
             &fixture.project_root,
-            "tracedecay_find_exact_symbol",
-            json!({"name": name, "limit": 20, "format": "json"}),
+            "tracedecay_code_symbol_search",
+            crate::support::symbol_search_args(name),
         )
         .await
-        .expect("production exact-symbol call");
-    let payload: Value = serde_json::from_str(tool_text(&response)).expect("exact-symbol JSON");
-    payload["matches"]
-        .as_array()
-        .and_then(|matches| {
-            matches
-                .iter()
-                .find(|item| item["name"] == name && item["kind"] == kind && item["file"] == file)
-        })
-        .and_then(|item| item["id"].as_str())
-        .map(str::to_owned)
-        .unwrap_or_else(|| panic!("{kind} {name} in {file} missing from {payload}"))
+        .expect("production symbol search call");
+    let payload: Value = serde_json::from_str(tool_text(&response)).expect("symbol search JSON");
+    crate::support::searched_symbol_id(&payload, name, |row| {
+        row["kind"] == kind && row["file"] == file
+    })
 }

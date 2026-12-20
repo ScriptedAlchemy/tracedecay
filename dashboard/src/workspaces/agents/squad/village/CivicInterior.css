@@ -1,7 +1,1 @@
-/* The civic door sits above the symbol directory button at the same gate. */
-.td-town-viewport .td-walk .td-symbol-open.td-civic-open { bottom: 6.6rem; }
 .td-civic-interior ul button small { display: block; margin: .15rem 0 0; opacity: .82; font-size: .8rem; }
-@media (pointer: coarse) {
-  .td-town-viewport .td-walk .td-symbol-open.td-civic-open { bottom: 10.2rem; }
-  .td-town-viewport .td-walk:has(.td-coast-card) .td-symbol-open.td-civic-open { top: 10.2rem; }
-}

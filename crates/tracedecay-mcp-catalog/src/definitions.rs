@@ -98,12 +98,10 @@ const ALWAYS_LOADED_TOOL_NAMES: &[&str] = &[
     "tracedecay_node",
     RESPONSE_RETRIEVE_TOOL,
     "tracedecay_search",
-    "tracedecay_source_body",
     "tracedecay_source_lines",
     "tracedecay_source_outline",
     "tracedecay_status",
     "tracedecay_storage_status",
-    "tracedecay_test_map",
 ];
 
 fn object_schema(properties: Value) -> Value {

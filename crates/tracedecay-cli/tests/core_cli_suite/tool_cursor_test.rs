@@ -96,23 +96,27 @@ fn hub_node_id(home: &Path, project: &Path) -> String {
 }
 
 fn node_id(home: &Path, project: &Path, name: &str) -> String {
+    qualified_node_id(home, project, &format!("src/lib.rs::{name}"))
+}
+
+fn qualified_node_id(home: &Path, project: &Path, qualified_name: &str) -> String {
     let started = Instant::now();
     loop {
         let run = run_tool(
             home,
             project,
-            "find_exact_symbol",
-            &json!({"name": name, "format": "json"}),
+            "by_qualified_name",
+            &json!({"qualified_name": qualified_name, "format": "json"}),
         );
         // Until the first graph publishes, the lookup refuses with an empty stdout.
         if run.success
-            && let Some(id) = body_of("find_exact_symbol", &run)["matches"][0]["id"].as_str()
+            && let Some(id) = body_of("by_qualified_name", &run)[0]["node_id"].as_str()
         {
             return id.to_owned();
         }
         assert!(
             started.elapsed() < INDEX_READY_TIMEOUT,
-            "{name} never indexed:\n{}\n{}",
+            "{qualified_name} never indexed:\n{}\n{}",
             run.stdout,
             run.stderr
         );
@@ -126,28 +130,6 @@ fn callees_args(node_id: &str, cursor: Option<&str>) -> Value {
         meta["cursor"] = json!(cursor);
     }
     json!({"node_id": node_id, "maximum_depth": 1, "meta": meta})
-}
-
-#[test]
-fn source_body_returns_exact_source_across_tool_processes() {
-    let home = TempDir::new().unwrap();
-    let project = TempDir::new().unwrap();
-    let home = canonical_existing_path(home.path());
-    let project = canonical_existing_path(project.path());
-    let source = "pub fn source_anchor() -> u32 { 7 }";
-    committed_git_project(&project, source);
-    initialize_tracedecay_cli_project(&home, &project);
-    let occurrence = node_id(&home, &project, "source_anchor");
-    let run = run_tool(
-        &home,
-        &project,
-        "source_body",
-        &json!({"node_id": occurrence, "format": "json"}),
-    );
-    stop_managed_daemon(&home);
-    let (_, body) = json_answer(&run);
-    assert_eq!(body["outcome"]["outcome"], "evidence", "{body}");
-    assert_eq!(body["outcome"]["value"]["payload"]["body"], source);
 }
 
 fn page_names(body: &Value) -> Vec<String> {
@@ -516,7 +498,7 @@ fn a_search_cursor_replayed_with_another_query_or_malformed_is_refused() {
     }
     committed_git_project(&project, "pub fn unrelated() {}\n");
     initialize_tracedecay_cli_project(&home, &project);
-    node_id(&home, &project, "ledger_open");
+    qualified_node_id(&home, &project, "src/ledger_open.rs::ledger_open");
 
     let started = Instant::now();
     let (first, cursor) = loop {

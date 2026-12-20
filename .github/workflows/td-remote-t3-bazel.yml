@@ -31,7 +31,7 @@ permissions:
   contents: read
 
 env:
-  T3_PIN_SHA: 86ffc4cdd46fd5f9f54f6ed9e2f7d5c1775f35e2
+  T3_PIN_SHA: 46cf26180aac1a63419341f028165d9ac915c343
 
 concurrency:
   group: td-remote-t3-${{ github.event.pull_request.number || github.ref }}
@@ -154,8 +154,7 @@ jobs:
         run: |
           bash .github/tools/remote-canary/node-test.sh \
             plugin/t3/test/nativeSelector.test.mjs plugin/t3/test/nativeStaging.test.mjs plugin/t3/test/projectCode.test.mjs \
-            plugin/t3/test/distribution.test.mjs \
-            plugin/t3/test/peerActivity.test.mjs plugin/t3/test/portableParity.test.mjs
+            plugin/t3/test/distribution.test.mjs plugin/t3/test/portableParity.test.mjs
           # Two upgrade cases require a previous distribution and its pin.
           node --test plugin/t3/test/package.test.mjs
 

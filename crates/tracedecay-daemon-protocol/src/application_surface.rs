@@ -36,7 +36,7 @@ use tracedecay_contracts::git::{
 use tracedecay_contracts::retrieval::{
     CallChainPrimitiveRequest, DiagnosticsPrimitiveRequest, FileDependentsPrimitiveRequest,
     HealthDeltaRequest, ModuleApiPrimitiveRequest, PrimitiveRequest, QualifiedNamePrimitiveRequest,
-    SourceBodyPrimitiveRequest, SourceOutlinePrimitiveRequest, StorageStatusPrimitiveRequest,
+    SourceOutlinePrimitiveRequest, StorageStatusPrimitiveRequest,
 };
 use tracedecay_contracts::{
     ApplicationContractError, ApplicationResult, CallableCodeSurfaceRequest,
@@ -685,12 +685,6 @@ pub fn parse_application_surface_request(
                 .map(ApplicationSurfaceRequest::Primitive)
                 .map_err(ApplicationSurfaceAdapterError::invalid_request)
         }
-        ApplicationSurfaceOperation::SourceBody => {
-            serde_json::from_value::<SourceBodyPrimitiveRequest>(value)
-                .map(PrimitiveRequest::SourceBody)
-                .map(ApplicationSurfaceRequest::Primitive)
-                .map_err(ApplicationSurfaceAdapterError::invalid_request)
-        }
         ApplicationSurfaceOperation::SourceOutline => {
             serde_json::from_value::<SourceOutlinePrimitiveRequest>(value)
                 .map(PrimitiveRequest::SourceOutline)
@@ -862,14 +856,12 @@ pub fn parse_application_surface_request(
         }
         ApplicationSurfaceOperation::Context
         | ApplicationSurfaceOperation::Node
-        | ApplicationSurfaceOperation::Impact
         | ApplicationSurfaceOperation::Similar
         | ApplicationSurfaceOperation::Redundancy
         | ApplicationSurfaceOperation::RenamePreview
         | ApplicationSurfaceOperation::PortStatus
         | ApplicationSurfaceOperation::PortOrder
         | ApplicationSurfaceOperation::Todos
-        | ApplicationSurfaceOperation::TestMap
         | ApplicationSurfaceOperation::TestRisk
         | ApplicationSurfaceOperation::Gini
         | ApplicationSurfaceOperation::DependencyDepth
@@ -892,7 +884,6 @@ pub fn parse_application_surface_request(
         | ApplicationSurfaceOperation::UnsafePatterns
         | ApplicationSurfaceOperation::Constructors
         | ApplicationSurfaceOperation::FieldSites
-        | ApplicationSurfaceOperation::FindExactSymbol
         | ApplicationSurfaceOperation::ByQualifiedName
         | ApplicationSurfaceOperation::Signature
         | ApplicationSurfaceOperation::Derives

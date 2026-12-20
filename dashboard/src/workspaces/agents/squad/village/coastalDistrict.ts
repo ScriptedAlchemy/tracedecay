@@ -82,6 +82,10 @@ export type HomeGate = { id: string; label: string; style: HomeStyle; slot: numb
 
 type Census = Pick<RepositorySurvey, 'entries' | 'checkoutId' | 'largest' | 'total'>;
 
+export function fileAddress(checkoutId: string, path: string) {
+  return JSON.stringify(['path', checkoutId, path]);
+}
+
 export function districtPlaces(projects: readonly TravelPlace[], census?: Census, offset = 0, homes: HomeGate[] = []) {
   const places: DistrictSite[] = [];
   function place(slot: number, key: string, label: string, source: { project: TravelPlace } | { entry: RepositoryEntry } | { home: HomeGate }) {
@@ -91,7 +95,7 @@ export function districtPlaces(projects: readonly TravelPlace[], census?: Census
   }
   if (census) {
     const add = (entry: RepositoryEntry, slot: number) =>
-      place(address(entry, slot), JSON.stringify(['path', census.checkoutId, entry.path]), entry.path, { entry });
+      place(address(entry, slot), fileAddress(census.checkoutId, entry.path), entry.path, { entry });
     census.entries.forEach((entry, i) => add(entry, offset + i));
     for (const entry of census.largest) {
       const slot = entry.ordinal;

@@ -19,27 +19,28 @@ use crate::common::{
 /// The read-refresh cooldown plus one reconcile of a two-file fixture.
 const OBSERVATION_BUDGET: Duration = Duration::from_secs(90);
 
-/// `tracedecay tool find_exact_symbol` as a user runs it in the project.
+/// `tracedecay tool search` as a user runs it in the project.
 fn cli_exact_files(home: &Path, project: &Path, name: &str) -> Vec<String> {
     let output = tracedecay_command_with_home(home)
-        .args(["tool", "find_exact_symbol", "--json", "--args"])
-        .arg(json!({ "name": name }).to_string())
+        .args(["tool", "search", "--json", "--args"])
+        .arg(json!({ "query": name, "prefer_symbol": true }).to_string())
         .current_dir(project)
         .stdin(Stdio::null())
         .output()
-        .expect("run tracedecay tool find_exact_symbol");
+        .expect("run tracedecay tool search");
     assert!(
         output.status.success(),
-        "find_exact_symbol failed\nstdout:\n{}\nstderr:\n{}",
+        "search failed\nstdout:\n{}\nstderr:\n{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    let found: Value = serde_json::from_slice(&output.stdout).expect("find_exact_symbol JSON");
-    found["structuredContent"]["matches"]
+    let found: Value = serde_json::from_slice(&output.stdout).expect("search JSON");
+    found["structuredContent"]["results"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|symbol| symbol["file"].as_str().map(str::to_owned))
+        .filter(|row| row["display"]["name"] == name)
+        .filter_map(|row| row["display"]["path"].as_str().map(str::to_owned))
         .collect()
 }
 

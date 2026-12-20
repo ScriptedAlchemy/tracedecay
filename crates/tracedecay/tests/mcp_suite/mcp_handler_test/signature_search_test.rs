@@ -225,20 +225,20 @@ async fn assert_ids_match_exact_symbol(server: &McpServer, arguments: Value) {
         let name = item["name"].as_str().expect("match name");
         let response = handle_real_server_tool_call_raw(
             server,
-            "tracedecay_find_exact_symbol",
-            json!({"name": name, "limit": 20, "format": "json"}),
+            "tracedecay_by_qualified_name",
+            json!({"qualified_name": item["qualified_name"], "format": "json"}),
         )
         .await;
         let exact: Value = serde_json::from_str(extract_text(&response["result"]))
             .unwrap_or_else(|error| panic!("exact symbol JSON for {name} ({error}): {response}"));
-        let hits = exact["matches"]
+        let hits = exact
             .as_array()
             .unwrap_or_else(|| panic!("exact symbol payload for {name}: {exact}"))
             .iter()
             .filter(|candidate| candidate["name"] == name)
             .collect::<Vec<_>>();
         assert_eq!(hits.len(), 1, "exact symbol hits for {name}: {exact}");
-        assert_eq!(item["node_id"], hits[0]["id"], "{name}");
+        assert_eq!(item["node_id"], hits[0]["node_id"], "{name}");
     }
 }
 

@@ -163,7 +163,7 @@ _BANNED_PROMPT_PATTERNS = [
     re.compile(
         r"\b(fact_store|fact_feedback|message_search|sessions_for|diff_context|"
         r"pr_context|call_chain|dead_code|unused_imports|test_map|"
-        r"find_exact_symbol|run_affected_tests|map_architecture)\b",
+        r"find_exact_symbol|project_code|code_source|run_affected_tests|map_architecture)\b",
         re.I,
     ),
     re.compile(r"tracedecay:\S+", re.I),          # skill invocation form

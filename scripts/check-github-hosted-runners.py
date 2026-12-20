@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import re
 import sys
@@ -69,11 +70,15 @@ FABRIC_PILOT = {
                     "working-directory": "benchmark_data/runtime",
                     "run": "python3 -m unittest discover -s tests -p 'test_*.py'",
                 },
-                {"run": "python3 scripts/test-claude-observation-benchmark-publication.py"},
             ],
         }
     },
 }
+
+FABRIC_PILOT_WITH_PUBLICATION = copy.deepcopy(FABRIC_PILOT)
+FABRIC_PILOT_WITH_PUBLICATION["jobs"]["benchmark-harness"]["steps"].append(
+    {"run": "python3 scripts/test-claude-observation-benchmark-publication.py"}
+)
 
 
 class PolicyViolation(ValueError):
@@ -123,7 +128,7 @@ def validate_release_manifest(root: Path) -> None:
 
 def validate_workflow(path: Path) -> None:
     document = yaml.safe_load(path.read_text(encoding="utf-8"))
-    if path.name == "fabric-pilot.yml" and document == FABRIC_PILOT:
+    if path.name == "fabric-pilot.yml" and document in (FABRIC_PILOT, FABRIC_PILOT_WITH_PUBLICATION):
         return
     jobs = document.get("jobs") if isinstance(document, dict) else None
     if not isinstance(jobs, dict):

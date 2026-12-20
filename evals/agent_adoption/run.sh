@@ -47,6 +47,8 @@
 #   TRACEDECAY_BIN       prebuilt tracedecay binary to run instead of the Bazel
 #                        build (default: bazel build --config=release
 #                        //crates/tracedecay-cli:tracedecay)
+#   TRACEDECAY_STANDALONE  Effect MCP command before <checkout> --mcp
+#                         (default: node plugin/t3/standalone.mjs)
 #   TRACEDECAY_EVAL_BAZEL_CONFIG  Bazel config for that build (default: release;
 #                        dist builds the exact release bytes)
 #   EVAL_OUT            directory to also copy scoreboard.json + report.md into
@@ -538,15 +540,46 @@ JSON
 #   bare      hooks OFF | skills OFF | steering=none       (pure MCP-description/unprompted)
 #   cli-only  hooks OFF | skills ON  | MCP OFF              (supported shell fallback)
 plugin_src="$repo_root/plugin"
-mcp_cfg="$work/mcp-tracedecay.json"
 empty_mcp_cfg="$work/empty-mcp.json"
 printf '%s\n' '{"mcpServers":{}}' > "$empty_mcp_cfg"
 have_plugin=0
 if [[ -d "$plugin_src/.claude-plugin" ]]; then
   have_plugin=1
-  cat > "$mcp_cfg" <<JSON
-{"mcpServers":{"tracedecay":{"type":"stdio","command":"$TD","args":["serve","--full-tool-list"],"env":{"TRACEDECAY_DATA_DIR":"$TRACEDECAY_DATA_DIR","TRACEDECAY_DISABLE_GLOBAL_DB":"1"}}}}
-JSON
+  # Each Effect server is bound to the fixture used in that host session.
+  python3 - "$repo_root/plugin/t3/standalone.mjs" "$TD" "$work" \
+    "$fixture_main" "$fixture_broken" "$fixture_pr_review" <<'PY'
+import json
+import os
+from pathlib import Path
+import shlex
+import sys
+
+entry, binary, work, *fixtures = sys.argv[1:]
+override = os.environ.get("TRACEDECAY_STANDALONE")
+standalone = shlex.split(override) if override is not None else ["node", entry]
+if not standalone:
+    sys.exit("TRACEDECAY_STANDALONE must name an executable")
+command, *args = standalone
+addon = os.environ.get("TRACEDECAY_ENGINE_ADDON")
+environment = {"TRACEDECAY_ENGINE_ADDON": addon} if addon else {}
+graph = {
+    "type": "stdio",
+    "command": binary,
+    "args": ["serve", "--full-tool-list"],
+    "env": {"TRACEDECAY_DATA_DIR": os.environ["TRACEDECAY_DATA_DIR"], "TRACEDECAY_DISABLE_GLOBAL_DB": "1"},
+}
+for checkout in fixtures:
+    code = {"command": command, "args": [*args, checkout, "--mcp"]}
+    config = {"mcpServers": {"tracedecay": graph, "tracedecay_code": {"type": "stdio", "env": environment, **code}}}
+    path = Path(work, Path(checkout).name)
+    path.with_suffix(".mcp.json").write_text(json.dumps(config), encoding="utf-8")
+    toml_settings = {**code, **{f"env.{key}": value for key, value in environment.items()}}
+    path.with_suffix(".mcp-args").write_text(
+        "".join(f"mcp_servers.tracedecay_code.{key}={json.dumps(value, ensure_ascii=False)}\n"
+                for key, value in toml_settings.items()),
+        encoding="utf-8",
+    )
+PY
 fi
 
 provision_variant() {
@@ -588,7 +621,7 @@ claude_extra_for() {
     return 2
   fi
   provision_variant "$cond"
-  local selected_mcp="$mcp_cfg"
+  local selected_mcp="$work/$(basename "$fdir").mcp.json"
   [[ "$cond" == "cli-only" ]] && selected_mcp="$empty_mcp_cfg"
   # The user source is the throwaway profile, which holds only the carried
   # endpoint/auth env and model (see copy_claude_endpoint_profile); ambient
@@ -624,9 +657,15 @@ run_claude() {
 }
 run_codex() {
   local prompt="$1" fixture="$2" out="$3" err="$4" model="$5"
+  local setting
+  local -a code_mcp=()
+  while IFS= read -r setting; do
+    code_mcp+=(-c "$setting")
+  done < "$work/$(basename "$fixture").mcp-args"
   HOME="$CODEX_EVAL_HOME" CODEX_HOME="$CODEX_EVAL_CONFIG" PATH="$EVAL_PATH" \
     timeout "$SCENARIO_TIMEOUT" codex -a never -s workspace-write exec "$prompt" --json \
       -C "$fixture" --add-dir "$work" --skip-git-repo-check "${CODEX_EPHEMERAL[@]}" --ignore-rules \
+      "${code_mcp[@]}" \
       -m "$model" -c "model_reasoning_effort=\"$CODEX_REASONING_EFFORT\"" \
       </dev/null >"$out" 2>"$err"
 }

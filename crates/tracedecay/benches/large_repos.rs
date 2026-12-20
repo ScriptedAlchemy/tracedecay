@@ -1260,14 +1260,6 @@ fn run_audit(
                                     &verification_args,
                                     payload,
                                 )
-                            })
-                            .or_else(|| {
-                                verify_source_body(
-                                    q.tool,
-                                    &repository.dir,
-                                    &verification_args,
-                                    payload,
-                                )
                             });
                         if let Some(verified) = verified {
                             match verified {
@@ -1363,58 +1355,6 @@ fn run_audit(
     report.unverified_catalog_entries = catalog.difference(&verified).cloned().collect();
     report.unlisted_query_tools = represented.difference(&catalog).cloned().collect();
     report
-}
-
-fn verify_source_body(
-    tool: &str,
-    root: &std::path::Path,
-    args: &Value,
-    payload: &Value,
-) -> Option<Result<(), String>> {
-    if tool != "tracedecay_source_body" {
-        return None;
-    }
-    let payload = payload.pointer("/outcome/value/payload").unwrap_or(payload);
-    Some((|| {
-        let path = payload
-            .get("file")
-            .and_then(Value::as_str)
-            .ok_or("source_body omitted file")?;
-        if !std::path::Path::new(path)
-            .components()
-            .all(|part| matches!(part, std::path::Component::Normal(_)))
-        {
-            return Err("source_body returned an unsafe file path".to_owned());
-        }
-        let first = payload
-            .get("start_line")
-            .and_then(Value::as_u64)
-            .and_then(|line| usize::try_from(line).ok())
-            .filter(|line| *line > 0)
-            .ok_or("source_body omitted valid first line")?;
-        let last = payload
-            .get("end_line")
-            .and_then(Value::as_u64)
-            .and_then(|line| usize::try_from(line).ok())
-            .filter(|line| *line >= first)
-            .ok_or("source_body omitted valid last line")?;
-        let source = std::fs::read_to_string(root.join(path)).map_err(|error| error.to_string())?;
-        let lines = source.lines().collect::<Vec<_>>();
-        let expected = lines
-            .get(first - 1..last)
-            .ok_or("source_body returned out-of-range lines")?
-            .join("\n");
-        if expected.is_empty()
-            || payload.get("body").and_then(Value::as_str) != Some(expected.as_str())
-            || payload.get("node_id") != args.get("node_id")
-        {
-            return Err(
-                "source_body differs from requested symbol identity or exact fixture lines"
-                    .to_owned(),
-            );
-        }
-        Ok(())
-    })())
 }
 
 fn verify_source_lines(

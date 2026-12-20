@@ -14,7 +14,7 @@ Phases:
             `tracedecay init` once (full index) with no daemon running.
   sample  - over the SAME pre-indexed snapshot, cold-start a fresh daemon
             (OwnedDaemon), measure admission (start -> socket ready), then
-            run one exact-symbol query that must return a symbol from the
+            run one anchored symbol search that must return a symbol from the
             embedded repo tree (anti-vacuity), record daemon VmHWM/PSS, and
             stop the daemon. Repeat N times from the shell, each wrapped in
             /usr/bin/time -v.
@@ -162,7 +162,13 @@ def cmd_sample(args: argparse.Namespace) -> int:
         admission_ns = time.monotonic_ns() - daemon_started_ns
         assert daemon.process is not None
         request = json.dumps(
-            {"name": args.symbol, "limit": 20, "format": "json"},
+            {
+                "query": args.symbol,
+                "lexical_anchors": [args.symbol],
+                "prefer_symbol": True,
+                "limit": 20,
+                "format": "json",
+            },
             separators=(",", ":"),
             sort_keys=True,
         )
@@ -181,7 +187,7 @@ def cmd_sample(args: argparse.Namespace) -> int:
                 (
                     os.fspath(prepared.prebuilt_binary),
                     "tool",
-                    "tracedecay_find_exact_symbol",
+                    "tracedecay_search",
                     "--project",
                     os.fspath(prepared.project),
                     "--args",

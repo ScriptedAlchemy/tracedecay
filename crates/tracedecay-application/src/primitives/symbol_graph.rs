@@ -10,7 +10,7 @@ use tracedecay_code_index::graph_projection::{
 };
 use tracedecay_code_index::lineage::LineageSymbolRecordV1;
 use tracedecay_contracts::retrieval::{
-    ExactSymbolRequest, GraphImpactPrimitiveRequest, GraphRelationRequest, ImplementationRecord,
+    GraphImpactPrimitiveRequest, GraphRelationRequest, ImplementationRecord,
     ImplementationSelector, ImplementationsRequest, PrimitiveFailure, PrimitiveFailureKind,
     PrimitiveSupportGap, SignatureSearchRequest, SymbolGraphPage, SymbolGraphPortContext,
     SymbolGraphPortFuture, SymbolGraphPortOutcome, SymbolGraphPrimitivePort, SymbolGraphScope,
@@ -234,96 +234,6 @@ where
                 .await
             },
             tracing::trace_span!("usecases.primitives.symbol_search"),
-        ))
-    }
-
-    fn exact_symbol<'a>(
-        &'a self,
-        context: SymbolGraphPortContext<'a>,
-        request: &'a ExactSymbolRequest,
-    ) -> SymbolGraphPortFuture<'a, SymbolPrimitiveRecord> {
-        Box::pin(tracing::Instrument::instrument(
-            async move {
-                let binding = match cursor_binding("exact", &request.meta, |binding| {
-                    binding
-                        .parameter("name", &request.name)
-                        .parameter("scope", &request.scope)
-                        .parameter(
-                            "lazy_index_ignored_dependencies",
-                            &request.lazy_index_ignored_dependencies,
-                        )
-                }) {
-                    Ok(binding) => binding,
-                    Err(failure) => return failed_with(context, failure),
-                };
-                let claim =
-                    match claim_generation(&self.cursors, context, &request.meta.page, &binding)
-                        .await
-                    {
-                        Ok(claim) => claim,
-                        Err(failure) => return failed_with(context, failure),
-                    };
-                let graph = match open_graph(
-                    &self.code_graph,
-                    context,
-                    CodeGraphReadinessRequirement::Catalog,
-                )
-                .await
-                {
-                    Ok(graph) => graph,
-                    Err(error) => return failed_with(context, code_graph_read_failure(&error)),
-                };
-                if let Err(failure) = validate_claim_generation(&claim, &graph.reader) {
-                    return failed_with(context, failure);
-                }
-                let Ok(nodes) = graph.reader.resolve_simple_name(
-                    &request.name,
-                    None,
-                    MAX_COMPATIBILITY_RESULTS,
-                    Arc::clone(&graph.cancellation),
-                ) else {
-                    return failed(context, "exact symbol lookup failed");
-                };
-                let records = nodes
-                    .into_iter()
-                    .filter(|node| in_scope(node, &request.scope))
-                    .map(|node| symbol_record(node, None))
-                    .collect::<Result<Vec<_>, _>>();
-                let Ok(records) = records else {
-                    return failed(context, "exact symbol evidence was incomplete");
-                };
-                if let Err(failure) = admit_ignored_dependency(
-                    self.ignored_dependency_admission.as_ref(),
-                    context,
-                    &graph,
-                    &self.cursors,
-                    IgnoredDependencyRequest {
-                        binding: &binding,
-                        claim: &claim,
-                        normal_results_empty: records.is_empty(),
-                        requested: request.lazy_index_ignored_dependencies,
-                        query: &request.name,
-                        scope: &request.scope,
-                    },
-                )
-                .await
-                {
-                    return failed_with(context, failure);
-                }
-                complete_or_failed(
-                    &self.cursors,
-                    context,
-                    &request.meta.page,
-                    &binding,
-                    &claim,
-                    &graph,
-                    records,
-                    Vec::new(),
-                    None,
-                )
-                .await
-            },
-            tracing::trace_span!("usecases.primitives.exact_symbol"),
         ))
     }
 
@@ -1398,7 +1308,7 @@ pub(crate) fn symbol_record(
 
 /// Exact zero-based, inclusive `start_line..=end_line` source of one indexed
 /// symbol, the slice every symbol-body read serves.
-pub(crate) async fn read_symbol_source_body(
+async fn read_symbol_source_body(
     project_root: &Path,
     file: &str,
     start_line: u32,

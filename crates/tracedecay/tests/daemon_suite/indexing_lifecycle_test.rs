@@ -25,9 +25,9 @@ use tracedecay_domain::sha256_hex_suffix;
 
 use crate::code_index_journey::{
     ExactIndexIdentity, RECEIPT_TIMEOUT, assert_exact_identity, assert_project_identity,
-    commit_all, daemon_log_for_failure, deliver_save, exact_identity, exact_symbol, git,
-    initialize_tracedecay, result_paths, search, status, stop_daemon_gracefully, tool,
-    wait_for_readiness, wait_for_terminal_generation,
+    commit_all, daemon_log_for_failure, deliver_save, exact_identity, git, initialize_tracedecay,
+    result_paths, search, status, stop_daemon_gracefully, tool, wait_for_readiness,
+    wait_for_terminal_generation,
 };
 use crate::common::{
     IsolatedHome, daemon_socket_path, poll_until, spawn_tracedecay_daemon_logged,
@@ -504,9 +504,9 @@ async fn ignored_dependency_admission_survives_physical_daemon_restart_without_w
         Some("src/app.ts"),
     )
     .await;
-    let absent = exact_symbol(&socket, &handshake, "LifecycleIgnoredDependency", false).await;
-    assert_eq!(
-        absent["count"], 0,
+    let absent = search(&socket, &handshake, "LifecycleIgnoredDependency").await;
+    assert!(
+        !result_paths(&absent).contains(&"node_modules/pkg/index.d.ts"),
         "dependency starts outside the index: {absent}"
     );
 
@@ -517,10 +517,12 @@ async fn ignored_dependency_admission_survives_physical_daemon_restart_without_w
             let refusal = call_tool(
                 &socket,
                 &handshake,
-                "tracedecay_find_exact_symbol",
+                "tracedecay_code_symbol_search",
                 json!({
-                    "name": "LifecycleIgnoredDependency",
-                    "limit": 5,
+                    "query": "LifecycleIgnoredDependency",
+                    "scope": {"path_prefix": null},
+                    "meta": {"projection": "summary", "order": "relevance"},
+                    "format": "json",
                     "lazy_index_ignored_dependencies": true,
                 }),
             )
@@ -548,7 +550,7 @@ async fn ignored_dependency_admission_survives_physical_daemon_restart_without_w
             &json!(true),
             &json!("application.symbol-graph.ignored-dependency-generation-advanced"),
             &json!("ignored dependency indexing advanced the graph generation; retry the request"),
-            &json!(["retry"]),
+            &json!(["refresh"]),
         ),
         "generation-advancing admission must require a retry: {refusal}"
     );
@@ -558,10 +560,10 @@ async fn ignored_dependency_admission_survives_physical_daemon_restart_without_w
         baseline.generation_id
     );
     assert_exact_ignored_dependency_roster(&advanced);
-    let admitted = exact_symbol(&socket, &handshake, "LifecycleIgnoredDependency", true).await;
-    assert_eq!(
-        admitted["count"], 1,
-        "retry must find one symbol: {admitted}"
+    let admitted = search(&socket, &handshake, "LifecycleIgnoredDependency").await;
+    assert!(
+        result_paths(&admitted).contains(&"node_modules/pkg/index.d.ts"),
+        "retry must find the admitted dependency: {admitted}"
     );
     let sealed = read_active_generation(environment.home(), &project);
     assert_eq!(
@@ -593,9 +595,8 @@ async fn ignored_dependency_admission_survives_physical_daemon_restart_without_w
         Some("node_modules/pkg/index.d.ts"),
     )
     .await;
-    let retry_without_readmission =
-        exact_symbol(&socket, &handshake, "LifecycleIgnoredDependency", false).await;
-    assert_eq!(retry_without_readmission["count"], 1);
+    let retry_without_readmission = search(&socket, &handshake, "LifecycleIgnoredDependency").await;
+    assert!(result_paths(&retry_without_readmission).contains(&"node_modules/pkg/index.d.ts"));
     let sealed = read_active_generation(environment.home(), &project);
     assert_eq!(
         sealed.manifest().generation_id.as_str(),

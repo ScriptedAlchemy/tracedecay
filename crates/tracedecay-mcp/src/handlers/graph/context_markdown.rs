@@ -309,8 +309,7 @@ fn context_markdown(
     for symbol in oversized {
         let _ = writeln!(
             output,
-            "- **{}** ({}), {}:{}-{} is larger than one code block; read it with \
-             `tracedecay_source_body` or list its members with `tracedecay_source_outline`.",
+            "- **{}** ({}), {}:{}-{} is larger than one code block; list its members with `tracedecay_source_outline`.",
             symbol.name, symbol.kind, symbol.file, symbol.start_line, symbol.end_line,
         );
     }

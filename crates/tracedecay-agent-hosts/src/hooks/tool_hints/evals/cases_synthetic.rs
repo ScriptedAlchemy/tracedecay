@@ -153,19 +153,19 @@ pub(super) fn synthetic_prompt_cases() -> Vec<HintEval> {
             "affected-tests-question",
             "which tests should I run after changing src/hooks/tool_hints.rs?",
             Some(ContextScoutIntentKindV1::Impact),
-            &["tracedecay_affected", "tracedecay_test_map"],
+            &["tracedecay_affected"],
         ),
         prompt_eval(
             "diff-impact-question",
             "what is the blast radius of this diff before I push?",
             Some(ContextScoutIntentKindV1::Impact),
-            &["tracedecay_diff_context", "tracedecay_impact"],
+            &["tracedecay_diff_context", "tracedecay_callers"],
         ),
         prompt_eval(
             "what-breaks-question",
             "what breaks if I change the signature of classify_hint?",
             Some(ContextScoutIntentKindV1::Impact),
-            &["tracedecay_impact", "tracedecay_affected"],
+            &["tracedecay_callers", "tracedecay_affected"],
         ),
         prompt_eval(
             "symbol-definition-question",

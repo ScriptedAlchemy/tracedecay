@@ -150,9 +150,23 @@ test('emitted workspace panel retries an uncertain decision with its original co
     assert.equal(await tools.evaluate(element => element.open), false, 'the game opens with Tools collapsed');
     assert.equal(await button('Residents').getAttribute('aria-expanded'), 'false');
     assert.equal(await button('Requests').getAttribute('aria-expanded'), 'false');
-    // Check the initial controls while the street loads, then interact after its first draw.
-    await page.locator('.td-town canvas').waitFor();
-    await page.locator('.td-town canvas[data-scene="street"]').waitFor();
+    const town = page.locator('.td-town[data-ready=true]');
+    await town.waitFor();
+    await town.locator('canvas[data-scene="street"]').waitFor().catch(async error => {
+      const frame = await page.evaluate(() => {
+        const canvas = document.querySelector('.td-town canvas');
+        if (!canvas) return { mounted: false };
+        const gl = canvas.getContext('webgl2');
+        const info = gl?.getExtension('WEBGL_debug_renderer_info');
+        return {
+          renderer: info && gl.getParameter(info.UNMASKED_RENDERER_WEBGL),
+          lost: gl?.isContextLost(), visibility: getComputedStyle(canvas).visibility,
+          size: [canvas.width, canvas.height], ...canvas.dataset,
+        };
+      });
+      t.diagnostic(JSON.stringify({ frame, errors }));
+      throw error;
+    });
     await button('Requests').click();
     const compaction = page.getByText(/Provider compaction interrupted/);
     assert.equal(await compaction.isVisible(), false, 'provider details stay inside Tools');
@@ -299,10 +313,32 @@ test('emitted workspace panel retries an uncertain decision with its original co
       await walkTo('src/other.rs');
       await button('Return to square').click();
       await walkTo('src/lib.rs');
-      for (const width of [375,728]) {
-        await page.setViewportSize({width,height:900});
-        await page.waitForFunction(()=>document.querySelector('.td-town-viewport canvas')?.width > 300);
-        assert.equal(await walk.evaluate(node=>node.scrollWidth<=node.clientWidth),true);
+      const gate = await walk.getAttribute('data-road');
+      for (const width of [375, 728]) {
+        await page.setViewportSize({ width, height: 900 });
+        // A staged frame can still have the previous viewport's drawing buffer.
+        await page.waitForFunction(({ width, gate }) => {
+          const canvas = document.querySelector('.td-town-viewport canvas');
+          return canvas?.dataset.scene === 'street' && canvas.dataset.gate === gate &&
+            canvas.clientWidth === width && canvas.width > 300 &&
+            Math.abs(canvas.width - canvas.height * width / canvas.clientHeight) < 2;
+        }, { width, gate });
+        const bounds = await walk.evaluate(node => ({ content: node.scrollWidth, viewport: node.clientWidth }));
+        assert.ok(bounds.content <= bounds.viewport, `Walk content ${bounds.content}px exceeds ${bounds.viewport}px`);
+        // Scout is centered at this gate. Exercise the same button at the edges of the camera.
+        const insets = await walk.locator('[data-character="traveller"]').evaluate(label => {
+          const street = label.closest('.td-walk').getBoundingClientRect();
+          const projection = label.style.getPropertyValue('--character-x');
+          try {
+            label.style.setProperty('--character-x', '2cqi');
+            const left = label.getBoundingClientRect().left - street.left;
+            label.style.setProperty('--character-x', '98cqi');
+            return [left, street.right - label.getBoundingClientRect().right];
+          } finally {
+            label.style.setProperty('--character-x', projection);
+          }
+        });
+        assert.deepEqual(insets, [0, 0], `Resident button should fit at both edges of a ${width}px street`);
         if(process.env.TD_MAP_SHOTS) await walk.screenshot({path:join(process.env.TD_MAP_SHOTS,'walk-'+width+'.png')});
       }
       // Return to a file door while an earlier inspection is still outstanding.
@@ -617,11 +653,13 @@ test('the emitted summary panel requests consent, retries one change and hides w
     await page.evaluate(() => {
       window.summary = { state: 'ready', includeTools: false, multiStep: true, summary: {
         revision: 'a'.repeat(64), modelSelection: window.saves[0].input.modelSelection,
+        coverage: { omittedMessages: 2, clippedMessages: 0, excludedMessages: 0, otherItems: 0 },
         statements: [{ text: 'Persist the decision.', sourceKeys: ['b'.repeat(64)] }],
         sources: [{ key: 'b'.repeat(64), role: 'user', ordinal: 2 }],
       } };
     });
     await button('Refresh summary').click();
+    await page.getByText('Summary coverage is partial. 2 eligible messages omitted.', { exact: true }).waitFor();
     const citation = button('User message · item 2');
     await citation.click();
     await page.getByText('Original message').waitFor();

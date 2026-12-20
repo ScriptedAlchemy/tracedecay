@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdtemp, realpath, rename, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rename, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -20,6 +20,10 @@ const record = { ...run, operation: 'record', revision: null, messages: [
 ] };
 const publish = { ...run, operation: 'publish', summary: 'Maintain the stable export.' };
 const recall = { ...session, operation: 'recall', query: 'STABLE export' };
+const grant = { ...session, operation: 'capture-grant' };
+const capture = (consent, request = record) => ({
+  ...request, consentRevision: consent.consentRevision, cursor: consent.cursor,
+});
 
 async function fixture(t) {
   const scratch = await realpath(await mkdtemp(join(tmpdir(), 'td-conversation-')));
@@ -38,10 +42,12 @@ test('fresh portable processes plan, publish, recall, expand and retract one aut
   const installed = await installStandalone(scratch, { withAddon: false });
   const cli = (label, request, status = 0) => runCli(installed, scratch, label,
     [root, '--history', history, '--conversation'], { input: JSON.stringify(request), status });
-  assert.deepEqual(cli('oversized', { ...record, extra: 'x'.repeat(65_536) }, 1), { state: 'invalid-input' });
+  assert.deepEqual(cli('oversized', { ...record, extra: 'x'.repeat(262_144) }, 1), { state: 'invalid-input' });
   assert.deepEqual(cli('missing', recall, 1), { state: 'unavailable' });
+  assert.deepEqual(runCli(installed, scratch, 'missing-decision-read', [root, 'lib.rs', '--history', history]).decisions, []);
   assert.equal(existsSync(history), false);
-  const saved = cli('record', record);
+  const consent = cli('capture-grant', grant);
+  const saved = cli('record', capture(consent));
   const raw = cli('message-recall', { ...recall, target: 'messages' });
   assert.deepEqual(raw.hits[0].sources, saved.sources);
   assert.equal(raw.hits[0].text, undefined);
@@ -77,25 +83,30 @@ test('fresh portable processes plan, publish, recall, expand and retract one aut
   assert.deepEqual(cli('replacement', expand, 1), { state: 'denied' });
   await rename(root, join(scratch, 'replacement'));
   await rename(original, root);
-  const edit = cli('edit', { ...record, revision: publication.revision, messages: [record.messages[0]] });
+  const edit = cli('edit', capture({ ...consent, cursor: saved.cursor }, {
+    ...record, revision: publication.revision, messages: [record.messages[0]],
+  }));
   assert.deepEqual(cli('stale', expand, 1), { state: 'stale' });
   assert.deepEqual(cli('late', { ...publish, revision: saved.revision }, 1), { state: 'stale' });
   assert.deepEqual(cli('edited-recall', recall).hits, []);
   assert.deepEqual(cli('edited-handoff', { ...session, operation: 'handoff' }).offers, []);
   const revised = cli('republish', { ...publish, revision: edit.revision });
   assert.equal(cli('redact', { ...run, operation: 'redact', revision: revised.revision }).redacted, true);
-  assert.deepEqual(cli('replay', record, 1), { state: 'stale' });
+  assert.deepEqual(cli('replay', capture({ ...consent, cursor: edit.cursor }), 1), { state: 'stale' });
   assert.deepEqual(cli('after-redaction', { ...expand, revision: revised.revision }, 1), { state: 'stale' });
   assert.deepEqual(cli('no-summary', recall, 1), { state: 'unavailable' });
 });
 
 test('identical run and message IDs stay isolated across sessions and bounded handoffs', async t => {
   const { call } = await fixture(t);
+  const grants = new Map();
   for (const [runId, sessionId, summary] of [
     [run.runId, run.sessionId, 'stable export'], ['second', run.sessionId, 'stable export export'],
     [run.runId, 'other', 'foreign stable export'],
   ]) {
-    const { revision } = await call({ ...record, runId, sessionId });
+    const consent = grants.get(sessionId) ?? await call({ ...grant, sessionId });
+    const { revision, cursor } = await call(capture(consent, { ...record, runId, sessionId }));
+    grants.set(sessionId, { ...consent, cursor });
     await call({ ...publish, runId, sessionId, revision, summary });
   }
   const local = await call({ ...recall, limit: 1 });
@@ -115,11 +126,11 @@ test('invalid evidence, missing history and conflicting publishers fail closed',
     { ...record, messages: [...record.messages, record.messages[0]] },
     { ...record, messages: [{ ...record.messages[0], role: 'reasoning' }] },
     { ...record, privateText: 'excluded' }, { ...record, runId: 'x\0y' },
-  ]) await assert.rejects(call(request), { reason: 'invalid-input' });
+  ]) await assert.rejects(call(capture({ consentRevision: 'a'.repeat(64), cursor: 0 }, request)), { reason: 'invalid-input' });
   assert.equal(existsSync(history), false);
   await assert.rejects(call({ ...publish, revision: 'a'.repeat(64) }), { reason: 'unavailable' });
   assert.equal(existsSync(history), false);
-  const { revision } = await call(record);
+  const { revision } = await call(capture(await call(grant)));
   const results = await Promise.allSettled(['first', 'second'].map(summary => call({ ...publish, revision, summary })));
   assert.equal(results.filter(result => result.status === 'fulfilled').length, 1);
   assert.ok(['conflict', 'stale'].includes(results.find(result => result.status === 'rejected').reason.reason));
@@ -137,7 +148,7 @@ test('interrupting an uncommitted publication releases the writer and retains th
   const { history } = await fixture(t);
   const execute = (request, checkout = Effect.succeed('checkout'), signal) =>
     Effect.runPromise(Effect.scoped(conversationHistory(history, request, checkout)), { signal });
-  const saved = await execute(record);
+  const saved = await execute(capture(await execute(grant)));
   const pending = { ...publish, revision: saved.revision };
   const controller = new AbortController();
   const writing = await Effect.runPromise(Deferred.make());
@@ -164,7 +175,8 @@ test('a redaction during recall invalidates the in-flight response', async t => 
   const { history } = await fixture(t);
   const checkout = Effect.succeed('checkout');
   const execute = request => Effect.scoped(conversationHistory(history, request, checkout));
-  const saved = await Effect.runPromise(execute(record));
+  const consent = await Effect.runPromise(execute(grant));
+  const saved = await Effect.runPromise(execute(capture(consent)));
   const { revision } = await Effect.runPromise(execute({ ...publish, revision: saved.revision }));
   let checks = 0;
   const recheck = Effect.gen(function* () {
@@ -172,4 +184,60 @@ test('a redaction during recall invalidates the in-flight response', async t => 
     return 'checkout';
   });
   await assert.rejects(Effect.runPromise(Effect.scoped(conversationHistory(history, recall, recheck))), { reason: 'stale' });
+});
+
+test('export pages fit import, preserve provenance and never restore erased exchanges', async t => {
+  const { root, call, history, scratch } = await fixture(t);
+  const consent = await call(grant);
+  let cursor = consent.cursor;
+  const marker = 'erase-this-unique-marker';
+  for (let i = 0; i < 12; i++) {
+    const saved = await call(capture({ ...consent, cursor }, {
+      ...record, runId: String(i), messages: [{ id: 'question', role: 'user', text: (i === 0 ? marker : 'x').repeat(i === 0 ? 800 : 24_000) }],
+    }));
+    cursor = saved.cursor;
+  }
+  assert.ok((await readFile(history)).includes(Buffer.from(marker)));
+  const exportRequest = { ...session, operation: 'export' };
+  const imported = join(scratch, 'imported.sqlite');
+  const receive = request => standaloneConversation({ root, history: imported, request });
+  const first = await call(exportRequest);
+  assert.ok(first.nextAfter !== null);
+  const load = page => receive({ ...session, operation: 'import', archive: page.archive });
+  const counts = await load(first);
+  assert.equal(counts.inserted, first.archive.entries.length);
+  assert.equal((await load(first)).unchanged, first.archive.entries.length);
+  assert.deepEqual(await receive({ ...session, operation: 'capture-status' }), { state: 'disabled', cursor: 0 });
+  assert.deepEqual((await receive(exportRequest)).archive, first.archive);
+  assert.equal((await call({ ...exportRequest, after: first.nextAfter })).nextAfter, null);
+  await assert.rejects(receive({ ...session, sessionId: 'other', operation: 'import', archive: first.archive }), { reason: 'denied' });
+  assert.deepEqual(await call({ ...session, operation: 'erase' }), { erased: 12 });
+  assert.deepEqual(await call({ ...session, operation: 'capture-status' }), { state: 'disabled', cursor });
+  assert.equal((await readFile(history)).includes(Buffer.from(marker)), false);
+  const erased = await call(exportRequest);
+  assert.equal(erased.archive.entries.length, 12);
+  assert.ok(erased.archive.entries.every(entry => entry.record === null));
+  assert.equal((await load(erased)).tombstoned, first.archive.entries.length);
+  assert.equal((await load(first)).suppressed, first.archive.entries.length);
+  await assert.rejects(call(capture({ ...consent, cursor }, { ...record, runId: 'after-erase' })), { reason: 'denied' });
+});
+
+test('an absent or malformed capture ledger leaves recorded data accessible for export', async t => {
+  const { call, history } = await fixture(t);
+  const consent = await call(grant);
+  const saved = await call(capture(consent));
+  const db = new DatabaseSync(history);
+  try {
+    db.exec('DROP TABLE tracedecay_capture');
+    await assert.rejects(call(grant), { reason: 'unavailable' });
+    await assert.rejects(call({ ...session, operation: 'capture-status' }), { reason: 'unavailable' });
+    db.exec('CREATE TABLE tracedecay_capture (scope TEXT PRIMARY KEY, revision TEXT, cursor INTEGER)');
+    await assert.rejects(call(capture({ ...consent, cursor: saved.cursor }, { ...record, runId: 'next' })),
+      { reason: 'invalid-record' });
+    await assert.rejects(call({ ...session, operation: 'capture-revoke' }), { reason: 'invalid-record' });
+    const { archive } = await call({ ...session, operation: 'export' });
+    assert.deepEqual(archive.entries.map(row => row.revision), [saved.revision]);
+  } finally {
+    db.close();
+  }
 });

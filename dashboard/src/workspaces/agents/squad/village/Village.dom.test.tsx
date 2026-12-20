@@ -257,6 +257,33 @@ function villageFixture() {
 const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
 const tick = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
 
+it('keeps the mounted village through a WebGL reset and falls back on permanent loss', async () => {
+  const props = villageFixture();
+  const { container, unmount } = render(<Village {...props} />);
+  await waitFor(() => expect(container.querySelector('.td-town')?.getAttribute('data-ready')).toBe('true'));
+  const canvas = container.querySelector('canvas')!;
+  const lose = () => fireEvent(canvas, new Event('webglcontextlost', { cancelable: true }));
+  vi.useFakeTimers();
+  try {
+    expect(lose()).toBe(false);
+    await tick(250);
+    fireEvent(canvas, new Event('webglcontextrestored'));
+    await tick(2000);
+    expect(props.onUnavailable).not.toHaveBeenCalled();
+    expect(container.querySelector('canvas')).toBe(canvas);
+    lose();
+    await tick(2000);
+    expect(props.onUnavailable).toHaveBeenCalledOnce();
+    fireEvent(canvas, new Event('webglcontextrestored'));
+    lose();
+    unmount();
+    await tick(2000);
+    expect(props.onUnavailable).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('keeps the same Overlook and walker through on-foot roster inspection and map overview', async () => {
   const props = villageFixture();
   vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} });

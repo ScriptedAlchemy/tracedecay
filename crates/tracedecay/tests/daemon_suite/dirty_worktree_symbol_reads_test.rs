@@ -15,8 +15,8 @@ use serde_json::{Value, json};
 use tracedecay_daemon_protocol::DaemonHandshake;
 
 use crate::code_index_journey::{
-    commit_all, deliver_save, exact_identity, exact_symbol, git, initialize_tracedecay,
-    stop_daemon_gracefully, tool, wait_for_terminal_generation,
+    commit_all, deliver_save, exact_identity, git, initialize_tracedecay, stop_daemon_gracefully,
+    tool, wait_for_terminal_generation,
 };
 use crate::common::{IsolatedHome, daemon_socket_path, spawn_tracedecay_daemon_logged};
 
@@ -182,12 +182,6 @@ async fn dirty_worktree_serves_exact_and_typed_symbol_reads_without_a_source_rev
         dirty.search
     );
 
-    // Both read-only lanes bind to the sealed dirty generation.
-    let dirty_exact = exact_symbol(&socket, &handshake, "dirty_tracked_symbol", false).await;
-    assert_eq!(
-        dirty_exact["count"], 1,
-        "exact lookup must serve the dirty tracked edit: {dirty_exact}"
-    );
     let dirty_typed = symbol_search(&socket, &handshake, "dirty_tracked_symbol").await;
     assert_eq!(
         symbol_search_files(&dirty_typed),
@@ -247,16 +241,6 @@ async fn dirty_worktree_serves_exact_and_typed_symbol_reads_without_a_source_rev
     )
     .await;
     assert_ne!(rebound.generation_id, dirty.generation_id);
-    let stale_exact = exact_symbol(&socket, &handshake, "dirty_tracked_symbol", false).await;
-    assert_eq!(
-        stale_exact["count"], 0,
-        "exact lookup must drop the renamed dirty symbol: {stale_exact}"
-    );
-    let rebound_exact = exact_symbol(&socket, &handshake, "dirty_rebound_symbol", false).await;
-    assert_eq!(
-        rebound_exact["count"], 1,
-        "exact lookup must serve the renamed dirty symbol: {rebound_exact}"
-    );
     let stale_typed = symbol_search(&socket, &handshake, "dirty_tracked_symbol").await;
     assert!(
         symbol_search_files(&stale_typed).is_empty(),

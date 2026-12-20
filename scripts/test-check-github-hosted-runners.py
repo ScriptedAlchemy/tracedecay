@@ -99,6 +99,7 @@ class GitHubHostedRunnerPolicyTests(unittest.TestCase):
                 lambda doc, job: job.update(environment="production"),
                 lambda doc, job: job.update(strategy={"matrix": {"x": [1, 2]}}),
                 lambda doc, job: job["steps"].pop(0),
+                lambda doc, job: job["steps"].pop(),
                 lambda doc, job: job["steps"][1]["with"].update(ref="topic"),
                 lambda doc, job: job["steps"][1]["with"].update({"persist-credentials": True}),
                 lambda doc, job: job["steps"].append({"run": "echo extra"}),

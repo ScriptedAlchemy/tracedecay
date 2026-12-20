@@ -297,15 +297,15 @@ fn files_call_for_session(id: i64, session_id: &str) -> String {
     )
 }
 
-fn exact_symbol_call_for_session(id: i64, session_id: &str, name: &str) -> String {
+fn qualified_name_for_session(id: i64, session_id: &str, name: &str) -> String {
     jsonrpc_request(
         json!(id),
         "tools/call",
         json!({
-            "name": "tracedecay_find_exact_symbol",
+            "name": "tracedecay_by_qualified_name",
             "arguments": {
                 "session_id": session_id,
-                "name": name,
+                "qualified_name": name,
                 "format": "json"
             }
         }),
@@ -406,10 +406,10 @@ async fn daemon_routed_read_reconciles_an_unhinted_source_edit() {
 
     run_client_connection_with_messages(
         Arc::clone(&server),
-        vec![exact_symbol_call_for_session(
+        vec![qualified_name_for_session(
             1,
             session_id,
-            "routed_edit_visible",
+            "src/target_only.rs::routed_edit_visible",
         )],
     )
     .await;
@@ -417,26 +417,26 @@ async fn daemon_routed_read_reconciles_an_unhinted_source_edit() {
 
     let responses = run_client_connection_with_messages(
         server,
-        vec![exact_symbol_call_for_session(
+        vec![qualified_name_for_session(
             2,
             session_id,
-            "routed_edit_visible",
+            "src/target_only.rs::routed_edit_visible",
         )],
     )
     .await;
     let response = response_with_id(&responses, json!(2));
     let payload: Value = serde_json::from_str(successful_tool_text(
         &response,
-        "routed exact-symbol read after unhinted edit",
+        "routed qualified name read after unhinted edit",
     ))
-    .expect("routed exact-symbol JSON");
+    .expect("routed qualified name JSON");
     assert!(
-        payload["matches"].as_array().is_some_and(|matches| {
+        payload.as_array().is_some_and(|matches| {
             matches
                 .iter()
-                .any(|symbol| symbol["name"] == "routed_edit_visible")
+                .any(|symbol| symbol["qualified_name"] == "src/target_only.rs::routed_edit_visible")
         }),
-        "the routed exact-symbol read must expose the unhinted edit: {payload}"
+        "the routed qualified name read must expose the unhinted edit: {payload}"
     );
 
     projects.shutdown().await;

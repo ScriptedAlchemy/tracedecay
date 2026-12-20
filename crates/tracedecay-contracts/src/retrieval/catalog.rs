@@ -51,22 +51,20 @@ use crate::retrieval::git_context_surface::{
 };
 use crate::retrieval::graph_lookup_surface::{
     AstGrepSearchResultV1, AstGrepSearchSurfaceRequestV1, ByQualifiedNameResultV1,
-    ByQualifiedNameSurfaceRequestV1, DerivesResultV1, FindExactSymbolResultV1,
-    FindExactSymbolSurfaceRequestV1, GrepSearchResultV1, GrepSurfaceRequestV1, SignatureResultV1,
-    SymbolSelectorSurfaceRequestV1,
+    ByQualifiedNameSurfaceRequestV1, DerivesResultV1, GrepSearchResultV1, GrepSurfaceRequestV1,
+    SignatureResultV1, SymbolSelectorSurfaceRequestV1,
 };
 use crate::retrieval::graph_report_surface::{
     DependencyDepthSurfaceRequestV1, DiagnoseResultV1, DiagnoseSurfaceRequestV1, DsmResultV1,
     DsmSurfaceRequestV1, GiniResultV1, GiniSurfaceRequestV1, HealthResultV1,
-    HealthSurfaceRequestV1, TestMapResultV1, TestMapSurfaceRequestV1, TestRiskResultV1,
-    TestRiskSurfaceRequestV1,
+    HealthSurfaceRequestV1, TestRiskResultV1, TestRiskSurfaceRequestV1,
 };
 use crate::retrieval::primitive_surface::{
-    ContextResultV1, ContextSurfaceRequestV1, ImpactResultV1, NodeDepthSurfaceRequestV1,
-    NodeResultV1, NodeSurfaceRequestV1, PortOrderResultV1, PortOrderSurfaceRequestV1,
-    PortStatusResultV1, PortStatusSurfaceRequestV1, RedundancyResultV1, RedundancySurfaceRequestV1,
-    RenamePreviewPrimitiveOutcomeV1, RenamePreviewPrimitiveRequestV1, SimilarResultV1,
-    SimilarSurfaceRequestV1, TodosResultV1, TodosSurfaceRequestV1,
+    ContextResultV1, ContextSurfaceRequestV1, NodeResultV1, NodeSurfaceRequestV1,
+    PortOrderResultV1, PortOrderSurfaceRequestV1, PortStatusResultV1, PortStatusSurfaceRequestV1,
+    RedundancyResultV1, RedundancySurfaceRequestV1, RenamePreviewPrimitiveOutcomeV1,
+    RenamePreviewPrimitiveRequestV1, SimilarResultV1, SimilarSurfaceRequestV1, TodosResultV1,
+    TodosSurfaceRequestV1,
 };
 use crate::retrieval::project_file_surface::{
     ConfigResultV1, ConfigSurfaceRequestV1, FilesResultV1, FilesSurfaceRequestV1,
@@ -82,10 +80,9 @@ use crate::retrieval::requests::{
     DiagnosticsPrimitiveResult, FileDependentsPrimitiveRequest, FileDependentsPrimitiveResult,
     HealthDeltaRequest, HealthDeltaResult, HealthReadRequest, HealthReadResult,
     ModuleApiPrimitiveRequest, ModuleApiPrimitiveResult, QualifiedNamePrimitiveRequest,
-    QualifiedNamePrimitiveResult, SessionLookupRequest, SessionLookupResult,
-    SourceBodyPrimitiveRequest, SourceBodyPrimitiveResult, SourceLinesRequest, SourceLinesResult,
-    SourceOutlinePrimitiveRequest, SourceOutlinePrimitiveResult, StorageStatusPrimitiveRequest,
-    StorageStatusPrimitiveResult,
+    QualifiedNamePrimitiveResult, SessionLookupRequest, SessionLookupResult, SourceLinesRequest,
+    SourceLinesResult, SourceOutlinePrimitiveRequest, SourceOutlinePrimitiveResult,
+    StorageStatusPrimitiveRequest, StorageStatusPrimitiveResult,
 };
 use crate::retrieval::response_handle_surface::{RetrieveResultV1, RetrieveSurfaceRequestV1};
 use crate::retrieval::search_surface::{SearchResultV1, SearchSurfaceRequestV1};
@@ -220,7 +217,9 @@ fn primitive_lsp_methods(operation: &str) -> &'static [&'static str] {
             "callHierarchy/incomingCalls",
         ],
         "qualified_name" => &["textDocument/declaration"],
-        "source_body" => &["textDocument/hover"],
+        // The analyzer serves hover at a source position. Its admission belongs
+        // to the bounded source read, independent of whole-symbol body lookup.
+        "source_lines" => &["textDocument/hover"],
         "source_outline" => &["textDocument/documentSymbol"],
         "diagnostics_read" => &["textDocument/diagnostic"],
         _ => &[],
@@ -236,14 +235,12 @@ const PRIMITIVE_READ_SPECS: &[PrimitiveReadSpec] = &[
     primitive_spec_with_default_page_size("code_callers", 100),
     primitive_spec("context"),
     primitive_spec("node"),
-    primitive_spec("impact"),
     primitive_spec("similar"),
     primitive_spec("redundancy"),
     primitive_spec("rename_preview"),
     primitive_spec("port_status"),
     primitive_spec("port_order"),
     primitive_spec("todos"),
-    graph_report_spec("test_map"),
     graph_report_spec("test_risk"),
     graph_report_spec("gini"),
     graph_report_spec("dependency_depth"),
@@ -266,7 +263,6 @@ const PRIMITIVE_READ_SPECS: &[PrimitiveReadSpec] = &[
     graph_report_spec("unsafe_patterns"),
     graph_report_spec("constructors"),
     graph_report_spec("field_sites"),
-    graph_report_spec("find_exact_symbol"),
     graph_report_spec("by_qualified_name"),
     graph_report_spec("signature"),
     graph_report_spec("derives"),
@@ -311,7 +307,6 @@ const PRIMITIVE_READ_SPECS: &[PrimitiveReadSpec] = &[
         paginated: false,
         ..primitive_spec("source_lines")
     },
-    primitive_spec("source_body"),
     primitive_spec("source_outline"),
     primitive_spec("module_api"),
     primitive_spec("health_read"),
@@ -334,14 +329,12 @@ fn primitive_read_surfaces(spec: &PrimitiveReadSpec) -> &'static [BindingSurface
         // only; their typed results render as the established tool output.
         "context"
         | "node"
-        | "impact"
         | "similar"
         | "redundancy"
         | "rename_preview"
         | "port_status"
         | "port_order"
         | "todos"
-        | "test_map"
         | "test_risk"
         | "gini"
         | "dependency_depth"
@@ -364,7 +357,6 @@ fn primitive_read_surfaces(spec: &PrimitiveReadSpec) -> &'static [BindingSurface
         | "unsafe_patterns"
         | "constructors"
         | "field_sites"
-        | "find_exact_symbol"
         | "by_qualified_name"
         | "signature"
         | "derives"
@@ -459,7 +451,7 @@ fn primitive_read_description(operation: &str) -> &'static str {
             "Return retrieval anchors for one exact session ID from the mounted session store. Use message_search when you need to find session content rather than look up a known session."
         }
         "qualified_name" => {
-            "Resolve one exact, case-sensitive qualified name to every matching symbol record and node ID, up to 10000, including ambiguous matches. The required `page` never splits the result. Use by_qualified_name for locations only, find_exact_symbol for a bare name, and code_symbol_search for partial names or concepts."
+            "Resolve one exact, case-sensitive qualified name to every matching symbol record and node ID, up to 10000, including ambiguous matches. The required `page` never splits the result. Use by_qualified_name for locations only, and code_symbol_search for bare names, partial names, or concepts."
         }
         "call_chain" => {
             "Find the shortest Calls path between two symbol node IDs, bounded by maximum depth. Obtain node IDs from code_symbol_search, qualified_name, or another graph read; use callers for an inbound neighborhood."
@@ -468,13 +460,10 @@ fn primitive_read_description(operation: &str) -> &'static str {
             "Find files containing callers of symbols in one project-relative file. Use callers when you need the dependent symbols and call edges instead of file paths."
         }
         "source_lines" => {
-            "Read an indexed file occurrence and byte span, or exact historical lines using a full commit OID, repository-relative file, start_line, and end_line. Historical reads return whole lines and next_line when bounded; retain the revision and file when continuing. Use source_body for a current symbol node ID."
-        }
-        "source_body" => {
-            "Read the current source body and line range for a symbol node ID returned by code_symbol_search, qualified_name, or another graph read. Use source_lines for an exact occurrence span."
+            "Read an indexed file occurrence and byte span, or exact historical lines using a full commit OID, repository-relative file, start_line, and end_line. Historical reads return whole lines and next_line when bounded; retain the revision and file when continuing."
         }
         "source_outline" => {
-            "List indexed symbols in one project-relative file without reading their bodies. Use source_body with a returned node ID to inspect one symbol, or module_api for public symbols across a path."
+            "List indexed symbols in one project-relative file without reading their bodies. Use module_api for public symbols across a path."
         }
         "module_api" => {
             "List public indexed symbols in a project-relative file or directory tree. Use source_outline when you need every indexed symbol from one file, including non-public symbols."
@@ -490,9 +479,6 @@ fn primitive_read_description(operation: &str) -> &'static str {
         }
         "diagnostics_read" => {
             "Read retained diagnostics for the current indexed generation, scoped to the workspace or one file. This does not run a compiler or refresh diagnostics; use the project's build or typecheck when fresh post-edit results are required."
-        }
-        "test_map" => {
-            "Map a source file's or symbol's callables to the tests that reach them within three call-graph hops. Coverage is static attribution, not executed coverage."
         }
         "test_risk" => {
             "Rank source symbols with weak or no static test attribution by complexity, fan-in, and churn."
@@ -546,11 +532,8 @@ fn primitive_read_description(operation: &str) -> &'static str {
         "field_sites" => {
             "Find read and write sites of a named field, optionally narrowed to one owner's field."
         }
-        "find_exact_symbol" => {
-            "Find indexed symbols whose bare name equals `name` (case-insensitive, unranked, default 20 and at most 200), with near-miss name suggestions when none match. Use by_qualified_name when you have the full qualified path."
-        }
         "by_qualified_name" => {
-            "List the locations of up to 1000 symbols whose qualified name equals the input exactly and case-sensitively, covering overloads, generics, and separate impl blocks. Use find_exact_symbol for a bare name."
+            "List the locations of up to 1000 symbols whose qualified name equals the input exactly and case-sensitively, covering overloads, generics, and separate impl blocks. Use code_symbol_search for a bare name."
         }
         "signature" => {
             "Return signatures without bodies for the symbol at `node_id`, or for every symbol whose qualified name equals `qualified_name` exactly; `node_id` wins when both are set. Each row carries visibility, signature, docstring, async flag, kind, and location."
@@ -993,11 +976,6 @@ fn primitive_executable_schemas(
         FileDependentsPrimitiveResult
     );
     add!(
-        "source_body",
-        SourceBodyPrimitiveRequest,
-        SourceBodyPrimitiveResult
-    );
-    add!(
         "source_outline",
         SourceOutlinePrimitiveRequest,
         SourceOutlinePrimitiveResult
@@ -1038,7 +1016,6 @@ fn primitive_executable_schemas(
         SymbolGraphPage<SymbolRelationRecord>
     );
     add!("context", ContextSurfaceRequestV1, ContextResultV1);
-    add!("impact", NodeDepthSurfaceRequestV1, ImpactResultV1);
     add!("node", NodeSurfaceRequestV1, NodeResultV1);
     add!("similar", SimilarSurfaceRequestV1, SimilarResultV1);
     add!("redundancy", RedundancySurfaceRequestV1, RedundancyResultV1);
@@ -1054,7 +1031,6 @@ fn primitive_executable_schemas(
     );
     add!("port_order", PortOrderSurfaceRequestV1, PortOrderResultV1);
     add!("todos", TodosSurfaceRequestV1, TodosResultV1);
-    add!("test_map", TestMapSurfaceRequestV1, TestMapResultV1);
     add!("test_risk", TestRiskSurfaceRequestV1, TestRiskResultV1);
     add!("gini", GiniSurfaceRequestV1, GiniResultV1);
     add!(
@@ -1108,11 +1084,6 @@ fn primitive_executable_schemas(
         "field_sites",
         FieldSitesSurfaceRequestV1,
         FieldSitesResultV1
-    );
-    add!(
-        "find_exact_symbol",
-        FindExactSymbolSurfaceRequestV1,
-        FindExactSymbolResultV1
     );
     add!(
         "by_qualified_name",
@@ -1444,10 +1415,9 @@ fn symbol_search_scope() -> Result<ScopeRequirement, ApplicationContractError> {
 mod tests {
     use super::*;
 
-    const ESTABLISHED_TOOL_PRIMITIVES: [&str; 9] = [
+    const ESTABLISHED_TOOL_PRIMITIVES: [&str; 8] = [
         "context",
         "node",
-        "impact",
         "similar",
         "redundancy",
         "rename_preview",

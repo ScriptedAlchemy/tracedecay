@@ -17,9 +17,9 @@
       "tracedecay_search"
     ],
     "acceptable": [
-      "tracedecay_source_body",
+      "tracedecay_code_source",
       "tracedecay_grep",
-      "tracedecay_impact",
+      "tracedecay_project_code",
       "Read"
     ]
   },

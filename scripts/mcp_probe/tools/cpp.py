@@ -40,7 +40,6 @@ def probes_for(d):
         "tracedecay_node":              [{"node_id": i} for i in ids],
         "tracedecay_by_qualified_name": [{"qualified_name": q} for q in qns],
         "tracedecay_signature":         [{"node_id": i} for i in ids],
-        "tracedecay_source_body":       [{"node_id": i} for i in ids],
         # traversal
         "tracedecay_callers":           [{"node_id": i} for i in ids],
         "tracedecay_callees":           [{"node_id": i} for i in ids],
@@ -50,7 +49,6 @@ def probes_for(d):
         "tracedecay_similar":           [{"symbol": n} for n in names],
         "tracedecay_rank":              [{"edge_kind": k} for k in
                                         ["implements", "extends", "calls", "uses", "contains"]],
-        "tracedecay_impact":            [{"node_id": i} for i in ids],
         "tracedecay_rename_preview":    [{"node_id": i, "new_name": "renamed"} for i in ids],
         # analysis (whole-DB sweeps)
         "tracedecay_hotspots":          [{}, {"limit": 10}, {"path": "src"}, {"path": "include"}, {"path": "lib"}],
@@ -69,7 +67,6 @@ def probes_for(d):
         "tracedecay_coupling":          [{}, {"path": "src"}, {"path": "include"}, {"path": "lib"}, {"path": files[0]}],
         "tracedecay_dsm":               [{}, {"path": "src"}, {"path": "include"}, {"path": "lib"}, {"path": "tests"}],
         "tracedecay_module_api":        [{"path": f} for f in files],
-        "tracedecay_test_map":          [{"file": f} for f in files],
         "tracedecay_test_risk":         [{}, {"limit": 10}, {"path": "src"}, {"path": "lib"}, {"path": "tests"}],
         "tracedecay_todos":             [{}, {"limit": 10}, {"path": "src"}, {"path": "lib"}, {"path": "include"}],
         "tracedecay_files":             [{}, {"path": "src"}, {"path": "include"}, {"path": "lib"}, {"path": "tests"}],

@@ -553,7 +553,7 @@ async fn tracedecay_context_withholds_partial_windows_of_oversized_declarations(
         &markdown,
         &format!(
             "- **sprawling** (function), src/lib.rs:1-{end_line} is larger than one code block; \
-             read it with `tracedecay_source_body` or list its members with \
+             list its members with \
              `tracedecay_source_outline`."
         ),
     );

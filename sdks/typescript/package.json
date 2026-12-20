@@ -1,6 +1,6 @@
 {
   "name": "@tracedecay/sdk",
-  "version": "0.16.0",
+  "version": "0.17.0",
   "type": "module",
   "description": "Generated TraceDecay API contracts with a strict lifecycle client.",
   "author": "ScriptedAlchemy",
@@ -18,7 +18,7 @@
     "directory": "sdks/typescript"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   },
   "publishConfig": {
     "access": "public",
@@ -46,13 +46,14 @@
     "test": "vitest run --exclude test/installed-package.test.ts",
     "test:installed": "vitest run test/installed-package.test.ts",
     "prepack": "pnpm run build",
-    "prepublishOnly": "node scripts/native-packages.mjs verify-linked && pnpm run typecheck && pnpm test && pnpm run test:installed",
+    "prepublishOnly": "pnpm run typecheck && pnpm test && pnpm run test:installed",
     "pack": "npm pack --dry-run --ignore-scripts",
-    "test:native-package": "node scripts/check-native-installation.mjs"
+    "test:package": "node scripts/check-package.mjs"
   },
   "devDependencies": {
     "@rslib/core": "^1.0.0",
     "@types/node": "^26.1.2",
+    "effect": "4.2.0",
     "typescript": "^7.0.0",
     "vitest": "^5.0.0"
   }

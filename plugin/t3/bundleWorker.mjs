@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-export async function bundleWorker() {
+export async function bundleWorker({ externalEffect = false } = {}) {
   const packageRoot = import.meta.dirname;
   const dashboard = path.resolve(packageRoot, "../../dashboard");
   const { rspack } = createRequire(path.join(dashboard, "package.json"))("@rsbuild/core");
@@ -16,8 +16,16 @@ export async function bundleWorker() {
         mode: "none",
         target: "node",
         devtool: false,
+        ...(externalEffect && { externalsType: "module", externals: ["effect", /^effect\//] }),
         experiments: { outputModule: true },
-        module: { parser: { javascript: { importMeta: false, url: false, dynamicImportMode: "eager" } } },
+        module: {
+          parser: { javascript: { importMeta: false, url: false, dynamicImportMode: "eager" } },
+          rules: [{
+            test: /\.ts$/,
+            loader: "builtin:swc-loader",
+            options: { jsc: { parser: { syntax: "typescript" }, target: "es2024" } },
+          }],
+        },
         output: { path: output, filename: "engine.mjs", module: true, library: { type: "module" } },
       }, (error, stats) => {
         if (error) fail(error);

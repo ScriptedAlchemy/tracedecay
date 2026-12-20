@@ -229,6 +229,16 @@ test('the full project catalog fits a plugin reply without exposing host paths',
     row.localId === 'project-repositories' && row.scope === 'project' && row.access === 'read'));
 });
 
+test('hosted surveys retain the same locate constraints when a repository is selected', () => {
+  for (const [operation, repository] of [[projectSurvey, token('api')], [threadSurvey, repositoryId('api')]]) {
+    const decode = Schema.decodeUnknownSync(operation.input, { onExcessProperty: 'error' });
+    const locate = { ...root, locate: 'src/api.ts', repository };
+    assert.deepEqual(decode(locate), locate);
+    for (const change of [{ offset: 12 }, { branches: true }, { filesOnly: true }, { search: 'api' }])
+      assert.throws(() => decode({ ...locate, ...change }), Schema.isSchemaError);
+  }
+});
+
 test('project selectors accept digest pairs and reject paths and malformed IDs', () => {
   const strict = { onExcessProperty: 'error' };
   const address = { checkoutId: 'a'.repeat(64), head: null };

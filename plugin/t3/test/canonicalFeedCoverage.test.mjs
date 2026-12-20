@@ -1,42 +1,31 @@
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
 import * as DateTime from 'effect/DateTime';
 import * as Effect from 'effect/Effect';
-import * as Schema from 'effect/Schema';
 import * as SecureRandom from 'effect/crypto/SecureRandom';
 import { squadForProject, threadKey } from '../src/projection.ts';
 import { currentFixtureHost, serverImports } from './fixtureHost.mjs';
 
 // Recorded provider transcripts replayed by T3's own adapters. No live provider is contacted.
 const recorded = [
-  ['claude_compact_after_peer_turn', 'claudeAgent', 'ClaudeAdapterV2', 'ClaudeOrchestratorReplayHarness'],
-  ['claude_compact_after_peer_turn_no_echo', 'claudeAgent', 'ClaudeAdapterV2', 'ClaudeOrchestratorReplayHarness'],
-  ['claude_compact_after_resume_wake', 'claudeAgent', 'ClaudeAdapterV2', 'ClaudeOrchestratorReplayHarness'],
-  ['kiro_compaction', 'kiro', 'KiroAdapterV2', 'KiroOrchestratorReplayHarness'],
-  ['opencode2_compaction', 'opencode', 'OpenCode2AdapterV2', 'OpenCode2OrchestratorReplayHarness'],
-  ['pi_compaction', 'pi', 'PiAdapterV2', 'PiOrchestratorReplayHarness'],
+  ['claude_compact_after_peer_turn', 'claudeAgent', 'Claude'],
+  ['claude_compact_after_peer_turn_no_echo', 'claudeAgent', 'Claude'],
+  ['claude_compact_after_resume_wake', 'claudeAgent', 'Claude'],
+  ['kiro_compaction', 'kiro', 'Kiro'],
+  ['opencode2_compaction', 'opencode', 'OpenCode2'],
+  ['pi_compaction', 'pi', 'Pi'],
 ];
 const withheld = 'The latest compaction status could not be established.';
 const t3 = process.env.T3_ROOT;
-// The host contract bounds every evidence identifier. Detect the bound instead of assuming a host revision.
-const hostIdentifierLimit = t3 ? await (async () => {
-  const { FeatureEvidencePage } = await import(pathToFileURL(resolve(t3, 'packages/plugin-api/src/featureEvidence.ts')));
-  const accepts = length => Schema.is(FeatureEvidencePage)({ revision: 'r', watermark: 0, nextCursor: null,
-    completeness: 'complete', items: [{ id: 'x'.repeat(length), runId: null, characters: 0 }] });
-  let limit = 0;
-  for (const length of [512, 1024, 2048, 4096]) if (accepts(length)) limit = length;
-  return limit;
-})() : 0;
 const iso = value => typeof value === 'string' ? value : DateTime.formatIso(value);
 const results = [];
 
-async function replay(fixtureName, driverName, adapter, harnessName) {
-  const { load } = serverImports();
-  const { findReplayFixture, runReplayFixture } = await load('orchestration-v2/testkit/ProviderReplayFixtures');
-  const harness = (await load(`orchestration-v2/Adapters/${adapter}.testkit`))[harnessName];
+async function replay(fixtureName, driverName, adapter) {
+  const { load, testkit } = serverImports();
+  const { findReplayFixture, runReplayFixture } = await testkit('ProviderReplayFixtures');
+  const kit = await load(`orchestration-v2/Adapters/${adapter}Adapter.testkit`);
+  const harness = kit[adapter + 'OrchestratorReplayHarness'];
   const fixture = findReplayFixture(fixtureName);
   const driver = fixture?.providers.find(provider => provider.driver === driverName);
   assert.ok(driver, `${fixtureName}/${driverName} is not a recorded fixture`);
@@ -77,10 +66,10 @@ function rosterUntil(host, predicate, describe) {
   });
 }
 
-for (const [fixtureName, driverName, adapter, harnessName] of recorded) {
+for (const [fixtureName, driverName, adapter] of recorded) {
   test(`${fixtureName}/${driverName} reaches the project worker only as canonical compaction status`,
     { skip: !t3, timeout: 180_000 }, async t => {
-      const { projections, domainEvents } = await replay(fixtureName, driverName, adapter, harnessName);
+      const { projections, domainEvents } = await replay(fixtureName, driverName, adapter);
       const rows = [...projections].map(([threadId, projection]) => ({
         threadId, projection, compactions: projection.turnItems.filter(item => item.type === 'compaction'),
       }));
@@ -93,10 +82,6 @@ for (const [fixtureName, driverName, adapter, harnessName] of recorded) {
       const ids = rows.flatMap(row => ['turnItems', 'nodes', 'messages', 'subagents', 'runtimeRequests', 'providerThreads']
         .flatMap(kind => (row.projection[kind] ?? []).map(record => record.id.length)));
       const longest = Math.max(...ids);
-      if (longest > hostIdentifierLimit) {
-        t.todo(`T3 public evidence limits identifiers to ${hostIdentifierLimit} characters; this thread has ${longest}`);
-      }
-
       const host = await currentFixtureHost(t, projectId);
       const sink = Effect.flatMap(host.Sink.EventSinkV2, sink => sink.write({ events: domainEvents }));
       const scope = { environmentId: host.environmentId, projectId, threadId };

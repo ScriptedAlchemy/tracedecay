@@ -436,11 +436,7 @@ async fn graph_reads_carry_the_worktree_freshness_verdict_search_reports_case() 
         )
     };
     let reads = [
-        (
-            "tracedecay_find_exact_symbol",
-            json!({"name": "SparseLexicalWidget"}),
-            false,
-        ),
+        ("tracedecay_todos", json!({}), false),
         (
             "tracedecay_node",
             json!({"node_id": "node.absent-widget"}),

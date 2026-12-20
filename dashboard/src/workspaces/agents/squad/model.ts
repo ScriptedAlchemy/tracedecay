@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import type { RoadBounds, WalkPose } from './village/walkRoad.ts';
+import type { Look } from './village/springRoutes.ts';
 import type { BuildingProfile } from './village/buildingProfile.ts';
 import type { OperatorAction } from './village/operator.ts';
 
@@ -228,6 +229,7 @@ export type FileGate = Pick<RepositorySurvey, 'checkoutId' | 'branch' | 'head'> 
   path: string;
   pose: WalkPose;
   route: RoadBounds;
+  look?: Look;
 };
 
 export interface ProjectWork {

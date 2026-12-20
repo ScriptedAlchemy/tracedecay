@@ -1,8 +1,15 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
+import { ServerFeaturePlugin, WS_METHODS, WsRpcGroup } from '@t3tools/contracts';
 import * as Effect from 'effect/Effect';
-import { createAdoptionMaintenance } from '../src/adoption/operator.ts';
+import * as Layer from 'effect/Layer';
+import * as Schema from 'effect/Schema';
+import * as RpcTest from 'effect/rpc/RpcTest';
+import {
+  adoptionMaintenanceProtocol, createAdoptionMaintenance,
+} from '../src/adoption/operator.ts';
+import { runAdoptionCommand } from '../src/adoption/operatorCommand.ts';
 import { reviewAdoption } from '../src/adoption/store.ts';
 import { adoptionHost, hostOptions as options, now, other, scope, sibling, source, target } from './adoptionHost.mjs';
 
@@ -74,4 +81,82 @@ test('foreign scope, missing permission, changed bytes and wrong activation cann
   assert.deepEqual(await db.invoke(prepare({ action: 'inspect' })), { status: 'inspected', stored: null });
   assert.deepEqual(await db.invoke(prepare({ action: 'inspect' }, other), other), { status: 'inspected', stored: null });
   assert.deepEqual(await db.invoke(prepare(input)), { status: 'applied', collectionRevision: 1, replayed: false });
+});
+
+test('maintenance status uses the admitted scope, run, command and generation', options, async t => {
+  const db = await host(t);
+  const operation = prepare(await approve());
+  const { status, commandIdFor } = adoptionMaintenanceProtocol;
+  const { pluginsInvoke, pluginsCommand, serverGetConfig } = WS_METHODS;
+  const group = WsRpcGroup.omit(...[...WsRpcGroup.requests.keys()].filter(key => ![pluginsInvoke, pluginsCommand].includes(key)));
+  const authorization = await import(process.env.T3_ROOT + '/apps/server/src/auth/RpcAuthorization.ts');
+  const checkStatus = ({ runtime, principal, statusRead, drain, domain }) => Effect.gen(function* () {
+    const { input } = statusRead;
+    const catalog = Schema.decodeUnknownSync(ServerFeaturePlugin)(runtime.catalog[0]);
+    assert.deepEqual(catalog.operations, [status]);
+    const commandIds = [];
+    const reads = [];
+    const handlers = group.toLayer({
+      [pluginsCommand]: request => domain.execute(request, principal).pipe(Effect.tap(receipt => Effect.sync(() => {
+        commandIds.push(receipt.commandId);
+        assert.equal(receipt.replayed, true);
+      }))),
+      [pluginsInvoke]: request => runtime.invoke(request, principal).pipe(Effect.tap(reply => Effect.gen(function* () {
+        reads.push(reply.requestId);
+        // Settle the actual queued command between the client's status reads.
+        if (reads.length === 1) {
+          assert.equal(reply.value, null);
+          yield* drain;
+        }
+      }))),
+    });
+    const client = yield* RpcTest.makeClient(group).pipe(
+      Effect.provide(Layer.merge(handlers, authorization.layer(principal.scopes))));
+    const run = (release, extra = {}) => runAdoptionCommand({
+      [serverGetConfig]: () => Effect.succeed({ featurePlugins: [release] }),
+      [pluginsCommand]: client[pluginsCommand], [pluginsInvoke]: client[pluginsInvoke], ...extra,
+    }, scope, operation.runId);
+
+    for (const change of [{ available: false }, { releaseId: 'wrong' }, { operations: [] }, { domains: [] },
+      { operations: [{ ...status, scope: 'project' }] },
+      { domains: [{ ...catalog.domains[0], stateVersion: 2 }] }]) {
+      const denied = yield* Effect.flip(run({ ...catalog, ...change }));
+      assert.match(denied.message, /unavailable/);
+    }
+    assert.deepEqual(commandIds, []);
+    const state = yield* run(catalog);
+    assert.equal(reads.length, 2);
+    assert.notEqual(reads[0], reads[1]);
+    assert.deepEqual(commandIds, [input.commandId]);
+    const previous = commandIdFor(operation.runId, randomUUID());
+    for (const [patch, expected] of [
+      [{ scope: sibling }, 'unavailable'], [{ scope: other }, 'unavailable'],
+      [{ input: { ...input, runId: randomUUID() } }, 'unavailable'],
+      [{ input: { ...input, commandId: previous } }, 'unavailable'],
+      [{ generation: randomUUID() }, 'incompatible'],
+      [{ scope: { ...target, type: 'project' } }, 'invalid-scope'],
+    ]) {
+      const error = yield* Effect.flip(client[pluginsInvoke]({ ...statusRead, ...patch }));
+      assert.equal(error.code, expected);
+    }
+    assert.equal((yield* Effect.flip(runtime.invoke(statusRead, { ...principal, scopes: [] }))).code, 'forbidden');
+    // The client must also reject a delayed reply on the correct RPC method.
+    for (const patch of [{ runId: randomUUID() }, { commandId: previous }]) {
+      const error = yield* Effect.flip(run(catalog, {
+        [pluginsInvoke]: request => client[pluginsInvoke](request).pipe(
+          Effect.map(reply => ({ ...reply, value: { ...reply.value, ...patch } }))),
+      }));
+      assert.match(error.message, /Stale maintenance result/);
+    }
+    const commandsBeforeFailure = commandIds.length;
+    const interrupted = yield* Effect.flip(run(catalog, {
+      [pluginsInvoke]: () => Effect.fail(new Error('Disconnected after admission.')),
+    }));
+    assert.match(interrupted.message, /Disconnected/);
+    assert.equal(commandIds.length, commandsBeforeFailure + 1);
+    return state;
+  });
+  assert.deepEqual(await db.invoke(operation, scope, { checkStatus }),
+    { status: 'applied', collectionRevision: 1, replayed: false });
+  assert.equal(db.commits(), 1);
 });

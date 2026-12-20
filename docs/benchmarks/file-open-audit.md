@@ -80,15 +80,16 @@ symbol under its new generation. Raw status and read receipts remain in the
 artifacts when any check fails; the audit does not rewrite a residency label.
 
 The one-file semantic edit appends the same function in both runs, including a
-32 KiB ASCII comment inside its body. This adds no files to the corpus containing
+32 KiB ASCII payload across 16 numbered comments. This adds no files to the corpus containing
 324 Rust source files.
 The exact extension byte count is recorded in the operation receipts, worker
-record, and summary. Public `source_body` must return the entire exact edited
-body and publish a response handle through the normal 15,000-byte rendering
-limit. Retrieval must return the exact first 1,000 characters of that original
-serialized response, compared with the renderer's retained preview rather than
-a reserialized Python object. Missing handles and differing body/page content
-make the audit incomplete.
+record, and summary. A bounded `grep` read must return the declaration and
+all numbered lines in order, identify the same graph node on every hit, and
+include the function's remaining lines in the last hit's context. The normal
+15,000-byte rendering limit must publish a response handle. Retrieval must
+return the exact first 1,000 characters of the original serialized response,
+as recorded in the renderer's retained preview. Missing handles and differing
+body or page content make the audit incomplete.
 
 The helper never builds. Build Rust artifacts through Bazel separately, or use
 a checksum-verified release binary. The File-open audit workflow uses immutable

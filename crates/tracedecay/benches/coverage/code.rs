@@ -324,14 +324,6 @@ pub(crate) fn verify_code_fixture_read(
             verify_literal_symbol(item)
         })(
         )),
-        "tracedecay_find_exact_symbol" if crate::repos::small_fixture_enabled() => Some((|| {
-            let item = payload["matches"]
-                .as_array()
-                .and_then(|items| items.iter().find(|item| item["name"] == args["name"]))
-                .ok_or("exact symbol lookup omitted its literal requested name")?;
-            verify_literal_symbol(item)
-        })(
-        )),
         "tracedecay_field_sites"
             if crate::repos::small_fixture_enabled() && args["field"] == "quantity" =>
         {
@@ -1019,24 +1011,6 @@ pub(crate) fn groups(ctx: &QueryContext, out: &mut Vec<ToolGroup>) {
                     "is_async": if crate::repos::small_fixture_enabled() { false } else { i % 2 == 0 },
                     "scope": scope(),
                     "meta": meta("summary", "relevance"),
-                }),
-            )
-        }),
-    });
-    out.push(ToolGroup {
-        tool: "tracedecay_find_exact_symbol",
-        queries: five(|i| {
-            rq(
-                "tracedecay_find_exact_symbol",
-                "find_exact",
-                json!({
-                    "name": fixture_function_qname(ctx, i)
-                        .rsplit("::")
-                        .next()
-                        .unwrap_or("main")
-                        .to_owned(),
-                    "limit": 10,
-                    "lazy_index_ignored_dependencies": true,
                 }),
             )
         }),

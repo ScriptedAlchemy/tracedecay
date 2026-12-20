@@ -700,7 +700,6 @@ impl DaemonInvocationRequest {
             | ApplicationSurfaceOperation::CallChain
             | ApplicationSurfaceOperation::FileDependents
             | ApplicationSurfaceOperation::SourceLines
-            | ApplicationSurfaceOperation::SourceBody
             | ApplicationSurfaceOperation::SourceOutline
             | ApplicationSurfaceOperation::ModuleApi
             | ApplicationSurfaceOperation::HealthRead
@@ -788,14 +787,12 @@ impl DaemonInvocationRequest {
             }
             ApplicationSurfaceOperation::Context
             | ApplicationSurfaceOperation::Node
-            | ApplicationSurfaceOperation::Impact
             | ApplicationSurfaceOperation::Similar
             | ApplicationSurfaceOperation::Redundancy
             | ApplicationSurfaceOperation::RenamePreview
             | ApplicationSurfaceOperation::PortStatus
             | ApplicationSurfaceOperation::PortOrder
             | ApplicationSurfaceOperation::Todos
-            | ApplicationSurfaceOperation::TestMap
             | ApplicationSurfaceOperation::TestRisk
             | ApplicationSurfaceOperation::Gini
             | ApplicationSurfaceOperation::DependencyDepth
@@ -818,7 +815,6 @@ impl DaemonInvocationRequest {
             | ApplicationSurfaceOperation::UnsafePatterns
             | ApplicationSurfaceOperation::Constructors
             | ApplicationSurfaceOperation::FieldSites
-            | ApplicationSurfaceOperation::FindExactSymbol
             | ApplicationSurfaceOperation::ByQualifiedName
             | ApplicationSurfaceOperation::Signature
             | ApplicationSurfaceOperation::Derives
@@ -2525,11 +2521,6 @@ mod wire_input_fail_closed_tests {
                 ApplicationSurfaceOperation::SourceLines,
                 "source_lines",
                 serde_json::json!({"file":"file.pair", "span":{"start_byte":0,"end_byte":1}, "meta":meta}),
-            ),
-            (
-                ApplicationSurfaceOperation::SourceBody,
-                "source_body",
-                serde_json::json!({"node_id":"node.pair"}),
             ),
             (
                 ApplicationSurfaceOperation::SourceOutline,

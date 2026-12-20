@@ -435,7 +435,7 @@ mod tests {
     #[test]
     fn a_pointed_call_is_hinted_only_about_calls_with_other_arguments() {
         let mut queries = enabled();
-        let tool = "tracedecay_source_body";
+        let tool = "tracedecay_source_lines";
         let identical = json!({"query": "a b c d"});
         served(&mut queries, &call(1, tool, &identical), 1);
         let mut pointed = answer(2);
@@ -877,7 +877,7 @@ mod tests {
             class: "stuck loop",
             steps: &[
                 ok(
-                    "tracedecay_source_body",
+                    "tracedecay_source_lines",
                     r#"{"node_id":"fn:src/orders.rs:reserve_stock"}"#,
                     STOCK,
                 ),
@@ -888,7 +888,7 @@ mod tests {
                 ),
                 ok("tracedecay_grep", r#"{"pattern":"held_stock"}"#, STOCK),
                 ok(
-                    "tracedecay_source_body",
+                    "tracedecay_source_lines",
                     r#"{"node_id":"fn:src/orders.rs:reserve_stock"}"#,
                     STOCK,
                 ),

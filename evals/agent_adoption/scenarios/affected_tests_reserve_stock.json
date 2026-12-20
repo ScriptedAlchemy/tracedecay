@@ -10,9 +10,8 @@
   "prompt": "Which tests should I run to be confident a change to the pricing logic is safe?",
   "expected_tools": {
     "required_first": [
-      "tracedecay_test_map",
+      "tracedecay_project_code",
       "tracedecay_affected",
-      "tracedecay_impact",
       "tracedecay_run_affected_tests",
       "tracedecay_context"
     ],

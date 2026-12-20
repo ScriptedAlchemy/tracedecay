@@ -10,15 +10,14 @@
   "prompt": "If I change the signature of compute_total, what will break? What should I re-test?",
   "expected_tools": {
     "required_first": [
-      "tracedecay_impact",
+      "tracedecay_project_code",
       "tracedecay_affected",
       "tracedecay_callers",
       "tracedecay_context"
     ],
     "acceptable": [
-      "tracedecay_test_map",
       "tracedecay_search",
-      "tracedecay_source_body",
+      "tracedecay_code_source",
       "Read"
     ]
   },

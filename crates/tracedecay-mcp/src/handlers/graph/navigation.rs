@@ -4,9 +4,9 @@ use serde_json::Value;
 use tracedecay_contracts::graph_tool::{GraphToolCompletionV1, GraphToolResultV1};
 use tracedecay_contracts::retrieval::{
     ByQualifiedNameResultV1, ByQualifiedNameSurfaceRequestV1, DeriveAnnotationV1,
-    DeriveEvidenceClassV1, DerivesResultV1, DerivesSymbolV1, ImpactNodeV1, ImpactRadiusV1,
-    ImpactResultV1, NodeDepthSurfaceRequestV1, NodeDetailsV1, NodeExpansionCostV1, NodeResultV1,
-    NodeSurfaceRequestV1, SignatureResultV1, SymbolSelectorSurfaceRequestV1, SymbolSignatureV1,
+    DeriveEvidenceClassV1, DerivesResultV1, DerivesSymbolV1, NodeDetailsV1, NodeExpansionCostV1,
+    NodeResultV1, NodeSurfaceRequestV1, SignatureResultV1, SymbolSelectorSurfaceRequestV1,
+    SymbolSignatureV1,
 };
 use tracedecay_domain::errors::Result;
 use tracedecay_graph_query::VerifiedGraphQuery;
@@ -16,76 +16,10 @@ use crate::decode_primitive_request;
 use super::node_unresolved::node_unresolved_calls;
 use super::primitive_surface::symbol_location;
 use super::{
-    GRAPH_RELATION_READ_LIMIT, cost_to_expand_verified, graph_occurrence_id, graph_symbol_corrupt,
-    graph_symbol_end_line, graph_symbol_paths, graph_tool_completion, node_not_found_result,
-    nodes_addressed_by_selector, require_positive_depth, required_graph_file_path,
-    required_graph_metadata, user_line,
+    cost_to_expand_verified, graph_occurrence_id, graph_symbol_corrupt, graph_symbol_end_line,
+    graph_symbol_paths, graph_tool_completion, node_not_found_result, nodes_addressed_by_selector,
+    required_graph_file_path, required_graph_metadata, user_line,
 };
-
-#[tracing::instrument(name = "mcp.graph.impact.total", level = "trace", skip_all)]
-pub async fn compute_impact(
-    graph: &VerifiedGraphQuery,
-    args: Value,
-) -> Result<GraphToolCompletionV1> {
-    let request: NodeDepthSurfaceRequestV1 = decode_primitive_request(&args, "tracedecay_impact")?;
-    let max_depth = request.max_depth.map_or(3, |value| value.min(10));
-    require_positive_depth(max_depth)?;
-
-    let occurrence = graph_occurrence_id(&request.node_id)?;
-    if graph.symbol_summary(&occurrence)?.is_none() {
-        return Ok(graph_tool_completion(
-            GraphToolResultV1::Impact(ImpactResultV1::NotFound(node_not_found_result(
-                graph,
-                &request.node_id,
-                &occurrence,
-            )?)),
-            Vec::new(),
-        ));
-    }
-    let impact = {
-        let _span = tracing::trace_span!("mcp.graph.impact.graph").entered();
-        graph.impact(
-            std::slice::from_ref(&occurrence),
-            &[],
-            max_depth,
-            50_000,
-            GRAPH_RELATION_READ_LIMIT,
-        )?
-    };
-    let summaries = impact
-        .impacted
-        .iter()
-        .map(|item| item.summary.clone())
-        .collect::<Vec<_>>();
-    let touched_files = graph_symbol_paths(&summaries)?;
-    let nodes = impact
-        .impacted
-        .iter()
-        .map(|item| {
-            let metadata = required_graph_metadata(&item.summary)?;
-            Ok(ImpactNodeV1 {
-                id: item.summary.occurrence.as_str().to_owned(),
-                name: metadata.simple_name.clone(),
-                kind: metadata.kind.clone(),
-                file: required_graph_file_path(&item.summary)?.to_owned(),
-                line: user_line(metadata.start_line),
-                depth: item.depth,
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
-
-    let result = ImpactRadiusV1 {
-        node_count: nodes.len(),
-        complete: impact.complete,
-        unavailable_fields: vec!["edge_count".to_owned()],
-        nodes,
-        freshness: None,
-    };
-    Ok(graph_tool_completion(
-        GraphToolResultV1::Impact(ImpactResultV1::Found(result)),
-        touched_files,
-    ))
-}
 
 #[tracing::instrument(name = "mcp.graph.node.total", level = "trace", skip_all)]
 pub async fn compute_node(

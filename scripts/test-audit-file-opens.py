@@ -573,15 +573,25 @@ class OpenAuditTests(unittest.TestCase):
             ):
                 self.assertEqual(run.edited_symbol_in_generation(symbol, generation), expected)
 
-    def handle_client(self, run, wrong_body=False, missing_handle=False, wrong_page=False):
+    def handle_client(self, run, wrong_body=False, missing_handle=False, wrong_page=False,
+                      wrong_node=False, missing_line=False, wrong_tail=False, truncated=False):
         symbol, edit = AUDIT.response_fixture_source(Path("src/lib.rs"))
         run.generation = "generation.fixture"
         run.response_fixture = {"symbol": symbol, "file": "src/lib.rs", "body": edit.strip("\n"),
                                 "extension_bytes": len(edit.encode())}
-        payload = {"node_id": "node.fixture", "file": "src/lib.rs",
-                   "body": "wrong" if wrong_body else edit.strip("\n")}
-        value = {"outcome": {"outcome": "evidence", "value": {
-            "execution": {"termination": "completed"}, "payload": payload}}}
+        lines = edit.strip("\n").splitlines()
+        self.assertTrue(all(len(line.encode()) < 4096 for line in lines))
+        hits = [{"node_id": "node.fixture", "file": "src/lib.rs", "line": i + 7, "text": text,
+                 "after": lines[i + 1:i + 3]} for i, text in enumerate(lines) if symbol in text]
+        if wrong_body:
+            hits[2]["text"] = "wrong"
+        if wrong_node:
+            hits[-1]["node_id"] = "unrelated"
+        if missing_line:
+            del hits[3]
+        if wrong_tail:
+            hits[-1]["after"] = ["    8u64", "}"]
+        value = {"results": hits, "truncated": truncated}
         original = json.dumps(value, separators=(",", ":"))
         preview = {"truncated": True, "handle": "handle.fixture",
                    "preview": original[:12000], "original_chars": len(original)}
@@ -589,7 +599,12 @@ class OpenAuditTests(unittest.TestCase):
             del preview["handle"]
 
         def tool(name, arguments):
-            if name == "tracedecay_source_body":
+            if name == "tracedecay_grep":
+                self.assertEqual(arguments, {
+                    "pattern": symbol, "fixed_strings": True, "case_sensitive": True,
+                    "path_glob": "src/lib.rs", "max_results": AUDIT.PADDING_LINES + 1,
+                    "context_lines": 2, "format": "json",
+                })
                 return SimpleNamespace(ok=True, stderr=b"", stdout=json.dumps({
                     "structuredContent": value,
                     "content": [{"text": json.dumps(preview)}],
@@ -616,7 +631,8 @@ class OpenAuditTests(unittest.TestCase):
 
     def test_response_handle_rejects_wrong_body_absent_handle_and_wrong_page(self):
         run = self.make_run()
-        for keyword in ["wrong_body", "missing_handle", "wrong_page"]:
+        for keyword in ["wrong_body", "wrong_node", "missing_line", "wrong_tail", "truncated",
+                        "missing_handle", "wrong_page"]:
             tool = self.handle_client(run, **{keyword: True})
             with (self.subTest(corruption=keyword),
                   mock.patch.object(run, "lookup_node", return_value="node.fixture"),

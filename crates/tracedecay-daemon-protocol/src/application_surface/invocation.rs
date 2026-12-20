@@ -861,19 +861,16 @@ pub fn application_surface_feedback_operation(
         | ApplicationSurfaceOperation::CallChain
         | ApplicationSurfaceOperation::FileDependents
         | ApplicationSurfaceOperation::SourceLines
-        | ApplicationSurfaceOperation::SourceBody
         | ApplicationSurfaceOperation::SourceOutline
         | ApplicationSurfaceOperation::ModuleApi
         | ApplicationSurfaceOperation::Context
         | ApplicationSurfaceOperation::Node
-        | ApplicationSurfaceOperation::Impact
         | ApplicationSurfaceOperation::Similar
         | ApplicationSurfaceOperation::Redundancy
         | ApplicationSurfaceOperation::RenamePreview
         | ApplicationSurfaceOperation::PortStatus
         | ApplicationSurfaceOperation::PortOrder
         | ApplicationSurfaceOperation::Todos
-        | ApplicationSurfaceOperation::TestMap
         | ApplicationSurfaceOperation::TestRisk
         | ApplicationSurfaceOperation::Gini
         | ApplicationSurfaceOperation::DependencyDepth
@@ -896,7 +893,6 @@ pub fn application_surface_feedback_operation(
         | ApplicationSurfaceOperation::UnsafePatterns
         | ApplicationSurfaceOperation::Constructors
         | ApplicationSurfaceOperation::FieldSites
-        | ApplicationSurfaceOperation::FindExactSymbol
         | ApplicationSurfaceOperation::ByQualifiedName
         | ApplicationSurfaceOperation::Signature
         | ApplicationSurfaceOperation::Derives
@@ -1017,7 +1013,6 @@ pub fn application_surface_feedback_is_observable(operation: ApplicationSurfaceO
             | ApplicationSurfaceOperation::CallChain
             | ApplicationSurfaceOperation::FileDependents
             | ApplicationSurfaceOperation::SourceLines
-            | ApplicationSurfaceOperation::SourceBody
             | ApplicationSurfaceOperation::SourceOutline
             | ApplicationSurfaceOperation::ModuleApi
             | ApplicationSurfaceOperation::HealthRead

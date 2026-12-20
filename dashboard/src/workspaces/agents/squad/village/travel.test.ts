@@ -74,8 +74,9 @@ describe('observed repository travel', () => {
     expect(derive(actor([], [...tools].reverse()))).toEqual(result);
   });
 
+  const { fileAccess: _access, ...nonFileTool } = tool([], 1);
   it.each([
-    ['non-file tool', tool([], 1, 'read', { fileAccess: undefined })],
+    ['non-file tool', nonFileTool],
     ['failed read', tool('b/x.ts', 1, 'read', { status: 'failed' })],
     ['nonzero exit', tool('b/x.ts', 1, 'read', { exitCode: 1 })],
     ['missing checkout', tool('b/x.ts', 1, 'read', { checkoutId: null })],
@@ -117,7 +118,8 @@ describe('observed repository travel', () => {
   });
 
   it('requires known project/checkout ownership and reports missing history as unknown', () => {
-    for (const member of [actor(), actor([file('a/x.ts', 0)], [], { checkout: undefined }),
+    const { checkout: _checkout, ...unowned } = actor([file('a/x.ts', 0)]);
+    for (const member of [actor(), unowned,
       actor([file('a/x.ts', 0)], [], { checkout: { id: 'other', name: 'Other', branch: null } })]) {
       expect(derive(member).coverage).toBe('unknown');
       expect(derive(member).routes).toEqual([]);
@@ -168,7 +170,8 @@ describe('observed repository travel', () => {
     expect(result.routes).toEqual([{ from: 'b', to: 'c', count: 1, actions: { edit: 0, read: 1, search: 0 } }]);
     expect(result.coverage).toBe('partial');
     // An unflagged repeated copy cannot erase the retained coverage gap.
-    expect(observedTravel([{ actor: missing }, { actor: { ...missing, historyIncomplete: undefined } }], plots, context).routes)
+    const { historyIncomplete: _flag, ...unflagged } = missing;
+    expect(observedTravel([{ actor: missing }, { actor: unflagged }], plots, context).routes)
       .toEqual([]);
   });
 });

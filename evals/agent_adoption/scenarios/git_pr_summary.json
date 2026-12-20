@@ -15,9 +15,9 @@
     ],
     "acceptable": [
       "tracedecay_source_lines",
-      "tracedecay_source_body",
+      "tracedecay_code_source",
       "tracedecay_callers",
-      "tracedecay_test_map"
+      "tracedecay_project_code"
     ]
   },
   "outcome": {

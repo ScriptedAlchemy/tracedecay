@@ -16,8 +16,7 @@ const QUERY_HINT: &str = "tracedecay_repeated_query:";
 const QUERY_HINT_SETTING: &str =
     tracedecay_domain::configuration::USER_REPEATED_QUERY_HINTS_SETTING_KEY;
 
-/// One function whose body alone is well over the pointer threshold, beside
-/// enough small functions that the file outline is too.
+/// Enough indexed symbols to put the file outline above the pointer threshold.
 fn source(marker: &str) -> String {
     let body = (0..60)
         .map(|index| format!("    let value_{index} = {index};\n"))
@@ -105,11 +104,11 @@ fn wait_ready(client: &mut ServeSession, id: i64) {
     );
 }
 
-fn exact_symbol(client: &mut ServeSession, id: i64, name: &str) -> Value {
+fn lookup_qualified_symbol(client: &mut ServeSession, id: i64, name: &str) -> Value {
     json_body(&client.request(call(
         id,
-        "tracedecay_find_exact_symbol",
-        &json!({ "name": name, "format": "json" }),
+        "tracedecay_by_qualified_name",
+        &json!({ "qualified_name": format!("src/lib.rs::{name}"), "format": "json" }),
     )))
 }
 
@@ -118,11 +117,8 @@ fn exact_symbol(client: &mut ServeSession, id: i64, name: &str) -> Value {
 fn wait_until_indexed(client: &mut ServeSession, name: &str) {
     let deadline = Instant::now() + Duration::from_secs(90);
     for id in 1_000.. {
-        let found = exact_symbol(client, id, name);
-        if found["matches"]
-            .as_array()
-            .is_some_and(|matches| !matches.is_empty())
-        {
+        let found = lookup_qualified_symbol(client, id, name);
+        if found.as_array().is_some_and(|matches| !matches.is_empty()) {
             return;
         }
         assert!(
@@ -137,7 +133,7 @@ fn provenance(response: &Value) -> String {
     text(response)
         .lines()
         .find(|line| line.contains("Provenance:"))
-        .unwrap_or_else(|| panic!("source_body must render provenance: {response}"))
+        .unwrap_or_else(|| panic!("source_outline must render provenance: {response}"))
         .to_owned()
 }
 
@@ -250,12 +246,12 @@ fn hinted_client(
     let mut client = start_client(home, project, env);
     start(&mut client);
     wait_ready(&mut client, 2);
-    // Exact-symbol calls are not repeatable reads, so they observe the hint
+    // Qualified-name lookups are not repeatable reads, so they observe the hint
     // setting reaching serve without seeding the pointer ledger.
     let deadline = Instant::now() + Duration::from_secs(15);
-    let probe = json!({ "name": marker, "format": "json" });
+    let probe = json!({ "qualified_name": format!("src/lib.rs::{marker}"), "format": "json" });
     for id in 3.. {
-        let response = client.request(call(id, "tracedecay_find_exact_symbol", &probe));
+        let response = client.request(call(id, "tracedecay_by_qualified_name", &probe));
         if text(&response).contains(QUERY_HINT) {
             break;
         }
@@ -324,31 +320,21 @@ async fn serve_points_repeat_reads_at_the_earlier_result_until_content_changes()
     start(&mut client);
     wait_ready(&mut client, 2);
 
-    let lookup = exact_symbol(&mut client, 3, "repeat_read_marker");
-    let node_id = lookup["matches"][0]["id"]
-        .as_str()
-        .unwrap_or_else(|| panic!("exact lookup must return a node id: {lookup}"))
-        .to_owned();
-    let body = json!({ "node_id": node_id });
-
-    let first = client.request(call(10, "tracedecay_source_body", &body));
+    let outline = json!({ "file": "src/lib.rs" });
+    let first = client.request(call(10, "tracedecay_source_outline", &outline));
     assert!(
-        !is_pointer(&first) && text(&first).contains("let value_59 = 59;"),
-        "the first read is the full body: {first}"
+        !is_pointer(&first) && text(&first).contains("repeat_read_marker"),
+        "the first read is the full outline: {first}"
     );
-    let second = client.request(call(11, "tracedecay_source_body", &body));
+    let second = client.request(call(11, "tracedecay_source_outline", &outline));
     assert!(
-        is_pointer(&second),
-        "an identical unchanged read must answer with a pointer: {second}"
+        is_pointer(&second) && text(&second).contains("tracedecay_source_outline"),
+        "an identical read must point to the earlier outline: {second}"
     );
+    let third = client.request(call(12, "tracedecay_source_outline", &outline));
     assert!(
-        text(&second).contains("tracedecay_source_body"),
-        "the pointer names the tool: {second}"
-    );
-    let third = client.request(call(12, "tracedecay_source_body", &body));
-    assert!(
-        !is_pointer(&third) && text(&third).contains("let value_59 = 59;"),
-        "the call after a pointer must serve the full body again: {third}"
+        !is_pointer(&third) && text(&third).contains("repeat_read_marker"),
+        "the call after a pointer must serve the full outline again: {third}"
     );
     assert_ne!(
         provenance(&first),
@@ -357,12 +343,6 @@ async fn serve_points_repeat_reads_at_the_earlier_result_until_content_changes()
          depend on rendered text"
     );
 
-    let outline = json!({ "file": "src/lib.rs" });
-    let before_edit = client.request(call(20, "tracedecay_source_outline", &outline));
-    assert!(
-        !is_pointer(&before_edit) && text(&before_edit).contains("repeat_read_marker"),
-        "{before_edit}"
-    );
     std::fs::write(
         project.path().join("src/lib.rs"),
         source("repeat_read_edited"),

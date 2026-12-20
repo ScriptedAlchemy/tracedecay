@@ -93,8 +93,8 @@ never a doubled `tracedecay`.
 Use `tracedecay_grep` for literal strings, regexes, and config keys inside
 indexed code. Use `tracedecay_search` for symbol names, `tracedecay_context`
 for concepts, `tracedecay_files` for path discovery, and
-`tracedecay_source_outline` or `tracedecay_source_body` for bounded reads after
-a file or symbol is known.
+`tracedecay_source_outline` for bounded reads after a file is known. Read one
+symbol's current source with the standalone CLI's `--source` request.
 
 Every MCP tool also has a CLI transport:
 

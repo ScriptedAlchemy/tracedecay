@@ -31,7 +31,6 @@
     "lexical-phrase",
     "graph-callers",
     "graph-callees",
-    "graph-impact",
     "session-message-search",
     "session-lcm-grep",
     "session-expand-query",

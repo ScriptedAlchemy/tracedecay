@@ -280,11 +280,17 @@ WORKLOADS = (
     _workload(
         "exact-symbol-cold",
         "exact-symbol",
-        "tracedecay_find_exact_symbol",
+        "tracedecay_search",
         Surface.CLI,
         RuntimeState.COLD,
         _EXACT_LANES,
-        {"name": "stable_symbol", "limit": 20, "format": "json"},
+        {
+            "query": "stable_symbol",
+            "lexical_anchors": ["stable_symbol"],
+            "prefer_symbol": True,
+            "limit": 20,
+            "format": "json",
+        },
         timeout_phase=TimeoutPhase.PROCESS_START,
     ),
     _workload(
@@ -344,16 +350,6 @@ WORKLOADS = (
         RuntimeState.REPEAT,
         _QUERY_LANES,
         {"node_id": "node-stable", "max_depth": 2, "format": "json"},
-    ),
-    _workload(
-        "graph-impact-persistent",
-        "graph-impact",
-        "tracedecay_impact",
-        Surface.MCP,
-        RuntimeState.PERSISTENT,
-        _QUERY_LANES,
-        {"node_id": "node-stable", "max_depth": 2, "format": "json"},
-        digest=ResultDigestPolicy.UNORDERED_JSON,
     ),
     _workload(
         "project-discovery-cold",

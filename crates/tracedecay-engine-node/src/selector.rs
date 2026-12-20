@@ -19,6 +19,14 @@ use crate::{Control, native_error};
 
 const MAX_TEST_OCCURRENCE_PAIRS: u64 = 256 * 1024;
 const VISIT_LIMIT: usize = 2000;
+const MEMBER_CALL_LIMIT: usize = 200;
+
+pub(crate) fn is_declaration_kind(kind: &str) -> bool {
+    !matches!(
+        kind,
+        "file" | "use" | "annotation_usage" | "include" | "decorator" | "export"
+    )
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Operation {
@@ -57,8 +65,15 @@ pub struct Selection {
     pub files: Vec<File>,
     pub relations: Vec<Relation>,
     pub unresolved: Vec<Reference>,
-    pub guessed_references: u32,
-    pub has_guesses: bool,
+    pub member_calls: Option<MemberCalls>,
+    pub truncated: bool,
+}
+
+#[napi(object, object_from_js = false)]
+pub struct MemberCalls {
+    pub sources: Vec<Symbol>,
+    pub same_name_count: u32,
+    pub incomplete_sources: Vec<String>,
     pub truncated: bool,
 }
 
@@ -375,8 +390,7 @@ impl GenerationIndex {
             files: Vec::new(),
             relations: Vec::new(),
             unresolved: Vec::new(),
-            guessed_references: 0,
-            has_guesses: false,
+            member_calls: None,
             truncated: false,
         };
         if query.operation == Operation::Status {
@@ -404,10 +418,8 @@ impl GenerationIndex {
             let Some(anchor) = self.selectable(index) else {
                 continue;
             };
-            if matches!(
-                row.kind.as_str(),
-                "file" | "use" | "annotation_usage" | "include" | "decorator" | "export"
-            ) || focus.is_some_and(|file| file != anchor.file)
+            if !is_declaration_kind(&row.kind)
+                || focus.is_some_and(|file| file != anchor.file)
                 || query
                     .name
                     .as_ref()
@@ -504,16 +516,21 @@ impl Render<'_> {
             self.result.truncated = true;
             return Ok(false);
         }
+        let symbol = self.symbol(index, anchor);
+        self.ids.insert(index);
+        self.result.symbols.push(symbol);
+        self.add_file(anchor.file)?;
+        Ok(true)
+    }
+
+    fn symbol(&self, index: usize, anchor: &AnchoredSymbol) -> Symbol {
         let path = &self.index.sealed.snapshot().files[anchor.file].logical_path;
         let row = &self.index.sealed.symbols().symbols[index];
         let mut symbol = facts::symbol(row, path, anchor.span, false);
         symbol.signature = symbol
             .signature
             .filter(|value| value.encode_utf16().count() <= 2048);
-        self.ids.insert(index);
-        self.result.symbols.push(symbol);
-        self.add_file(anchor.file)?;
-        Ok(true)
+        symbol
     }
 
     fn connect(&mut self, source: usize, target: usize) -> Result<bool> {
@@ -593,162 +610,107 @@ impl Render<'_> {
         self.references(id, control)
     }
 
-    fn rust(&self, index: usize) -> bool {
-        self.index.selectable(index).is_some_and(|anchor| {
-            self.index.sealed.snapshot().files[anchor.file]
-                .language
-                .as_ref()
-                .is_some_and(|lang| lang.as_str() == "rust")
-        })
+    fn member_calls(
+        &mut self,
+        id: usize,
+        control: &Control,
+    ) -> Result<(HashSet<usize>, HashSet<usize>)> {
+        let index = self.index;
+        let symbols = &index.sealed.symbols().symbols;
+        let selected = &symbols[id];
+        let mut sources = HashSet::new();
+        let mut sites = HashSet::new();
+        if selected.kind != "method" {
+            return Ok((sources, sites));
+        }
+        let mut calls = MemberCalls {
+            sources: Vec::new(),
+            same_name_count: 0,
+            incomplete_sources: Vec::new(),
+            truncated: false,
+        };
+        for (ordinal, row) in symbols.iter().enumerate() {
+            control.checkpoint()?;
+            if row.kind == selected.kind
+                && row.simple_name == selected.simple_name
+                && index.selectable(ordinal).is_some()
+            {
+                calls.same_name_count += 1;
+            }
+        }
+        for (ordinal, row) in index.unbound(control).enumerate() {
+            let row = row?;
+            if row.kind != RelationEdgeKindV1::Calls
+                || !row
+                    .reference_name
+                    .rsplit_once('.')
+                    .is_some_and(|(_, name)| name == selected.simple_name)
+                || row.reference_name.encode_utf16().count() > 512
+            {
+                continue;
+            }
+            if let Some(source) = index.ordinal(&row.from_occurrence)
+                && let Some(anchor) = index.selectable(source)
+                && anchor.has_site(row.evidence_span)
+            {
+                if sites.len() == MEMBER_CALL_LIMIT {
+                    calls.truncated = true;
+                    break;
+                }
+                sites.insert(ordinal);
+                if !self.ids.contains(&source) && sources.insert(source) {
+                    calls.sources.push(self.symbol(source, anchor));
+                    self.add_file(anchor.file)?;
+                }
+            }
+        }
+        self.result.member_calls = Some(calls);
+        Ok((sources, sites))
     }
 
     fn references(&mut self, id: usize, control: &Control) -> Result<()> {
+        let (sources, sites) = self.member_calls(id, control)?;
         let index = self.index;
-        let sealed = &index.sealed;
-        let symbols = &sealed.symbols().symbols;
-        let method = &symbols[id];
-        let mut owner = None;
-        if method.kind == "method" && self.rust(id) {
-            let mut unique = true;
-            for (i, row) in symbols.iter().enumerate() {
-                control.checkpoint()?;
-                if i != id
-                    && index.selectable(i).is_some()
-                    && row.kind == "method"
-                    && row.simple_name == method.simple_name
-                {
-                    unique = false;
-                    break;
-                }
-            }
-            if unique {
-                owner = method
-                    .qualified_name
-                    .rsplit("::")
-                    .nth(1)
-                    .and_then(receiver_name);
-            }
-        }
-        let mut guesses = Vec::new();
-        // The qualifier is only a name-based hint. Guessed calls never enter
-        // the incoming edge list, even at depths greater than one.
-        let method_suffix = format!(".{}", method.simple_name);
-        let owner_suffix = owner.as_ref().map(|owner| format!("_{owner}"));
-        let possible = |reference: &CodeIndexUnresolvedReferenceV1| {
-            owner
-                .as_ref()
-                .zip(owner_suffix.as_ref())
-                .is_some_and(|(owner, suffix)| {
-                    reference.kind == RelationEdgeKindV1::Calls
-                        && reference.reference_name.encode_utf16().count() <= 512
-                        && reference
-                            .reference_name
-                            .strip_suffix(&method_suffix)
-                            .is_some_and(|receiver| receiver == owner || receiver.ends_with(suffix))
-                })
-        };
-        let is_guess = |row: &CodeIndexUnresolvedReferenceV1, source: usize, this: &Render<'_>| {
-            possible(row)
-                && this.rust(source)
-                && this
-                    .index
-                    .selectable(source)
-                    .is_some_and(|anchor| anchor.has_site(row.evidence_span))
-        };
-        if owner.is_some() {
-            for row in index.unbound(control) {
-                let row = row?;
-                if let Some(source) = index.ordinal(&row.from_occurrence)
-                    && is_guess(row, source, self)
-                {
-                    self.result.has_guesses = true;
-                    if self.connect(source, id)? {
-                        self.result.relations.push(Relation {
-                            source: row.from_occurrence.to_string(),
-                            target: method.occurrence.to_string(),
-                            kind: row.kind.as_str().to_owned(),
-                            authority: "heuristic_candidate".to_owned(),
-                            start_byte: row.evidence_span.start_byte as u32,
-                            end_byte: row.evidence_span.end_byte as u32,
-                            name: Some(row.reference_name.clone()),
-                        });
-                    } else {
-                        break;
-                    }
-                }
-            }
-        }
-        let mut others = Vec::new();
-        let mut other_count = 0;
-        for row in index.unbound(control) {
+        let mut related = 0;
+        let mut supplemental = 0;
+        let mut incomplete = HashSet::new();
+        for (ordinal, row) in index.unbound(control).enumerate() {
             let row = row?;
-            let Some(source) = index
-                .ordinal(&row.from_occurrence)
-                .filter(|source| self.ids.contains(source))
-            else {
+            if sites.contains(&ordinal) {
+                self.result.unresolved.push(facts::reference(row));
+                continue;
+            }
+            let Some(source) = index.ordinal(&row.from_occurrence) else {
                 continue;
             };
-            if is_guess(row, source, self) {
-                if guesses.len() == self.limit {
-                    self.result.truncated = true;
-                    break;
-                }
-                guesses.push(facts::reference(row));
+            let related_source = self.ids.contains(&source);
+            let count = if related_source {
+                &mut related
+            } else if sources.contains(&source) {
+                &mut supplemental
             } else {
-                // The previous renderer checks the limit before rejecting
-                // rows with no usable token site.
-                other_count += 1;
-                if others.len() < self.limit {
-                    let usable = row.reference_name.encode_utf16().count() <= 512
-                        && index
-                            .selectable(source)
-                            .is_some_and(|anchor| anchor.has_site(row.evidence_span));
-                    if usable {
-                        others.push((other_count, row));
-                    }
-                }
+                continue;
+            };
+            if row.reference_name.encode_utf16().count() > 512
+                || !index
+                    .selectable(source)
+                    .is_some_and(|anchor| anchor.has_site(row.evidence_span))
+            {
+                continue;
+            }
+            if *count < self.limit {
+                *count += 1;
+                self.result.unresolved.push(facts::reference(row));
+            } else if related_source {
+                self.result.truncated = true;
+            } else if incomplete.insert(source)
+                && let Some(calls) = &mut self.result.member_calls
+            {
+                calls
+                    .incomplete_sources
+                    .push(row.from_occurrence.to_string());
             }
         }
-        let remaining = self.limit - guesses.len();
-        let used = others.len().min(remaining);
-        if used == remaining
-            && other_count
-                > others
-                    .iter()
-                    .take(used)
-                    .next_back()
-                    .map_or(0, |entry| entry.0)
-        {
-            self.result.truncated = true;
-        }
-        self.result.guessed_references = guesses.len() as u32;
-        guesses.extend(
-            others
-                .into_iter()
-                .take(remaining)
-                .map(|(_, row)| facts::reference(row)),
-        );
-        self.result.unresolved = guesses;
         Ok(())
     }
-}
-
-fn receiver_name(value: &str) -> Option<String> {
-    let mut name = String::new();
-    let mut previous: Option<char> = None;
-    for ch in value.chars() {
-        if ch.is_ascii_uppercase()
-            && previous.is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-        {
-            name.push('_');
-        }
-        name.push(ch);
-        previous = Some(ch);
-    }
-    let name = name.to_lowercase();
-    (name.starts_with(|c: char| c.is_ascii_lowercase())
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'))
-    .then_some(name)
 }

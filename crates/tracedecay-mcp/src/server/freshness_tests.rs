@@ -47,7 +47,7 @@ fn project_route_error_messages_keep_retry_authority_when_clients_hide_error_dat
         typed_detail: None,
     };
 
-    let response = tool_error_response(serde_json::json!(9), "tracedecay_test_map", &error);
+    let response = tool_error_response(serde_json::json!(9), "tracedecay_test_risk", &error);
     let rpc_error = response.error.expect("JSON-RPC error");
 
     assert_eq!(

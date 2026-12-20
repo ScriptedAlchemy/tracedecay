@@ -1,6 +1,6 @@
-# Reading the `test_risk` / `test_map` coverage signal
+# Reading the `test_risk` coverage signal
 
-> **Audience:** maintainers reading `tracedecay_test_risk` and `tracedecay_test_map` output.
+> **Audience:** maintainers reading `tracedecay_test_risk` output.
 > **One-line summary:** the headline `coverage_pct` is a **static attribution
 > lower bound**, not line/branch coverage from a profiler. Treat it as a floor,
 > weight it by *how* a function was attributed, and expect it to read low on
@@ -73,12 +73,10 @@ The aggregate `summary.attribution` block breaks the numerator out by method:
 }
 ```
 
-`test_map` finds test callers via the same depth-3 walk, but its output lists
-each matching test without a per-test `depth`/`attribution_method` tag. So in
-the zoom-in `test_map` view you cannot currently tell a direct test edge from a
-depth-3 transitive one by the field alone, use `test_risk`'s
-`attribution_method`/`attribution_depth` when you need that distinction. (Adding
-the tag to `test_map` output is tracked as design §4.3, not yet shipped.)
+The standalone `--project-code` operation `tests` finds test callers through
+static call chains of up to three hops, but lists each reaching test without a
+per-test depth. Use `test_risk`'s `attribution_method`/`attribution_depth` when
+you need to tell a direct test edge from a transitive one.
 
 ---
 
@@ -88,8 +86,7 @@ These are the cases where a function **is** tested but reports no static
 attribution. They are why `coverage_pct` is a *lower bound*.
 
 1. **Beyond the depth-3 cap.** A function reached from a test only through 4+
-   call hops is reported unattributed. The cap exists so `test_risk` and
-   `test_map` agree and the walk stays cheap; it is a deliberate ceiling, not a
+   call hops is reported unattributed. The cap keeps the walk cheap; it is a deliberate ceiling, not a
    measurement of "how far tests reach."
 2. **Dynamic dispatch (trait objects, function pointers).** A `Calls` edge lands
    on the *trait method* node, not its concrete `impl` methods, so the concrete
@@ -152,12 +149,10 @@ Read the report top-down:
    (`== top_risk_untested` today) names the single highest-risk function with no
    attribution at all, usually the best place to start.
 
-4. **Cross-check with `test_map`.** `test_map(file=...)` gives the zoom-in:
-   which tests (file + name) reach a file's functions, and which functions have
-   no test caller up to depth 3. Remember a listed test may be a direct caller
-   *or* a depth-2/3 transitive caller, the per-test depth is not currently
-   exposed, so when it matters, confirm with `test_risk(node/...)`'s
-   `attribution_method`.
+4. **Cross-check one symbol.** The standalone `--project-code` operation
+   `tests` lists the tests that can reach one symbol through static call chains.
+   A listed test may be a direct caller *or* a transitive one, so when it
+   matters, confirm with `test_risk(node/...)`'s `attribution_method`.
 
 5. **Do not round the signal up to "tested."** The whole point of the
    `direct_unit` / `closure` / `confidence` split is to keep "statically

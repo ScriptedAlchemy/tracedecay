@@ -4,7 +4,6 @@ import { pluginPreparedDashboardAssets } from './prepare-assets.ts';
 
 export default defineConfig({
   plugins: [pluginReact(), pluginPreparedDashboardAssets()],
-  // A stylesheet can be requested from the standalone root or below Hermes.
   // Resolve fonts and instrument finishes relative to the emitted CSS file.
   tools: {
     cssExtract: { loaderOptions: { publicPath: 'auto' } },

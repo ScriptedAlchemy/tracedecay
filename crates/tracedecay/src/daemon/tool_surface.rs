@@ -352,7 +352,7 @@ mod tests {
                 {"name": "tracedecay_grep", "description": "Search text.",
                  "inputSchema": {"type": "object", "properties": {"pattern": {"type": "string"}}},
                  "_meta": {ALWAYS_LOAD_META: true}},
-                {"name": "tracedecay_impact", "description": "Blast radius of a change. More.",
+                {"name": "tracedecay_signature", "description": "Read a symbol signature. More.",
                  "inputSchema": {"type": "object", "properties": {"node_id": {"type": "string"}}},
                  "annotations": {"readOnlyHint": true}},
             ]}})
@@ -387,12 +387,12 @@ mod tests {
         let tools = served(&mut ToolSurface::new(false, None).expect("surface"));
         assert_eq!(tools[0]["name"], "tracedecay_grep");
         assert!(has_full_schema(&tools[0]), "{tools:?}");
-        assert_eq!(tools[1]["name"], "tracedecay_impact");
+        assert_eq!(tools[1]["name"], "tracedecay_signature");
         assert!(!has_full_schema(&tools[1]), "{tools:?}");
         assert_eq!(tools[1]["annotations"]["readOnlyHint"], json!(true));
         assert_eq!(
             tools[1]["description"],
-            json!(format!("Blast radius of a change. {STUB_NOTE}"))
+            json!(format!("Read a symbol signature. {STUB_NOTE}"))
         );
     }
 
@@ -405,7 +405,7 @@ mod tests {
             1,
             "an always-loaded tool is never a stub"
         );
-        let frames = hydrate(&mut surface, "tracedecay_impact", false);
+        let frames = hydrate(&mut surface, "tracedecay_signature", false);
         assert_eq!(frames.len(), 2, "{frames:?}");
         assert_eq!(frames[1]["method"], TOOL_LIST_CHANGED);
         assert_eq!(
@@ -414,7 +414,7 @@ mod tests {
             "a successful call carries no schema: {frames:?}"
         );
         assert_eq!(
-            hydrate(&mut surface, "tracedecay_impact", false).len(),
+            hydrate(&mut surface, "tracedecay_signature", false).len(),
             1,
             "a loaded tool must not be announced twice"
         );
@@ -432,18 +432,21 @@ mod tests {
         };
         let mut surface = ToolSurface::new(false, None).expect("surface");
         served(&mut surface);
-        assert_eq!(hydrate(&mut surface, "tracedecay_impact", false).len(), 2);
-        let frames = hydrate(&mut surface, "tracedecay_impact", true);
+        assert_eq!(
+            hydrate(&mut surface, "tracedecay_signature", false).len(),
+            2
+        );
+        let frames = hydrate(&mut surface, "tracedecay_signature", true);
         assert_eq!(frames.len(), 1, "announced once: {frames:?}");
         let schema = appended(&frames).expect("appended schema text");
         assert!(
-            schema.starts_with("Full input schema for tracedecay_impact: ")
+            schema.starts_with("Full input schema for tracedecay_signature: ")
                 && schema.contains(r#""node_id""#),
             "{schema}"
         );
         served(&mut surface);
         assert_eq!(
-            appended(&hydrate(&mut surface, "tracedecay_impact", true)),
+            appended(&hydrate(&mut surface, "tracedecay_signature", true)),
             None,
             "a re-listed tool already carries its schema"
         );
@@ -463,18 +466,18 @@ mod tests {
         let mut surface = ToolSurface::new(false, None).expect("surface");
         served(&mut surface);
         let mut responses = refusal();
-        surface.hydrate_called_stub(Some(&call("tracedecay_impact")), &mut responses);
+        surface.hydrate_called_stub(Some(&call("tracedecay_signature")), &mut responses);
         assert_eq!(responses.len(), 2, "{responses:?}");
         let refused: Value = serde_json::from_str(&responses[0]).expect("json");
         let message = refused["error"]["message"].as_str().expect("message");
         assert!(
-            message.contains("Full input schema for tracedecay_impact: ")
+            message.contains("Full input schema for tracedecay_signature: ")
                 && message.contains(r#""node_id""#),
             "{message}"
         );
         served(&mut surface);
         let mut responses = refusal();
-        surface.hydrate_called_stub(Some(&call("tracedecay_impact")), &mut responses);
+        surface.hydrate_called_stub(Some(&call("tracedecay_signature")), &mut responses);
         assert_eq!(responses.len(), 1, "announced once: {responses:?}");
         let refused: Value = serde_json::from_str(&responses[0]).expect("json");
         assert_eq!(
@@ -502,14 +505,14 @@ mod tests {
         let served: Value = serde_json::from_str(&responses[0]).expect("json");
         let daemon: Value = serde_json::from_str(&listing()[0]).expect("json");
         assert_eq!(served, daemon);
-        assert_eq!(hydrate(&mut surface, "tracedecay_impact", true).len(), 1);
+        assert_eq!(hydrate(&mut surface, "tracedecay_signature", true).len(), 1);
     }
 
     fn withholding_impact(full_tool_list: bool) -> ToolSurface {
         ToolSurface::with_withheld(
             full_tool_list,
             "compact".to_owned(),
-            BTreeSet::from(["tracedecay_impact".to_owned()]),
+            BTreeSet::from(["tracedecay_signature".to_owned()]),
         )
     }
 
@@ -525,7 +528,7 @@ mod tests {
         for full_tool_list in [false, true] {
             let mut surface = withholding_impact(full_tool_list);
             assert_eq!(names(&served(&mut surface)), ["tracedecay_grep"]);
-            let frames = hydrate(&mut surface, "tracedecay_impact", true);
+            let frames = hydrate(&mut surface, "tracedecay_signature", true);
             assert_eq!(frames.len(), 2, "{frames:?}");
             assert_eq!(frames[1]["method"], TOOL_LIST_CHANGED);
             assert!(
@@ -535,13 +538,13 @@ mod tests {
                 "a rejected call carries the schema: {frames:?}"
             );
             let tools = served(&mut surface);
-            assert_eq!(names(&tools), ["tracedecay_grep", "tracedecay_impact"]);
+            assert_eq!(names(&tools), ["tracedecay_grep", "tracedecay_signature"]);
             let daemon: Value = serde_json::from_str(&listing()[0]).expect("json");
             assert_eq!(
                 tools[1], daemon["result"]["tools"][1],
                 "a called withheld tool is served as the daemon defines it"
             );
-            assert_eq!(hydrate(&mut surface, "tracedecay_impact", true).len(), 1);
+            assert_eq!(hydrate(&mut surface, "tracedecay_signature", true).len(), 1);
         }
     }
 
@@ -581,7 +584,7 @@ mod tests {
     fn stub_description_is_the_bounded_first_sentence() {
         let long = "é".repeat(STUB_DESCRIPTION_CHARS + 50);
         let (_, stubbed) =
-            stub(&json!({"name": "tracedecay_impact", "description": long})).expect("stub");
+            stub(&json!({"name": "tracedecay_signature", "description": long})).expect("stub");
         let description = stubbed["description"].as_str().expect("description");
         assert!(description.starts_with(&"é".repeat(STUB_DESCRIPTION_CHARS)));
         assert!(!description.starts_with(&"é".repeat(STUB_DESCRIPTION_CHARS + 1)));

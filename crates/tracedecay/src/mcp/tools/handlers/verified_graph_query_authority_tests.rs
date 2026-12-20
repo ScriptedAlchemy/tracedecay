@@ -18,13 +18,11 @@ fn graph_handlers_that_await_query() -> &'static [&'static str] {
     &[
         // Callers, callees, implementations, type hierarchy, and signature
         // search are application-surface reads served by the daemon.
-        "tracedecay_impact",
         "tracedecay_node",
         // `tracedecay_similar` / `tracedecay_redundancy` bind clone-family
         // executors, never `verified_graph_query_port`. Behavioral coverage is
         // `clone_family_tools_refuse_absent_executors_without_awaiting_graph_query`.
         "tracedecay_rename_preview",
-        "tracedecay_find_exact_symbol",
         "tracedecay_by_qualified_name",
         "tracedecay_signature",
         "tracedecay_derives",
@@ -58,7 +56,6 @@ fn graph_handlers_that_await_query() -> &'static [&'static str] {
         // `tracedecay_commit_context` reads exact sources from Git and never
         // awaits the query future either.
         "tracedecay_health",
-        "tracedecay_test_map",
         "tracedecay_test_risk",
         "tracedecay_dsm",
         "tracedecay_gini",

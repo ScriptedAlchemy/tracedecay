@@ -3,38 +3,16 @@ import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
+import { isDeepStrictEqual } from 'node:util';
 import * as Effect from 'effect/Effect';
-import * as Layer from 'effect/Layer';
 import { decisionResultKey } from '../src/backgroundConsumerSearch.ts';
 import { identity as expectedIdentity } from '../src/schema.ts';
-import { serverImports } from './fixtureHost.mjs';
+import { serverImports, workspaceFiles } from './fixtureHost.mjs';
 import { installedHostCode, symbol } from './hostCodeFixture.mjs';
 import { openPanel } from './openPanel.mjs';
+import { navigationHost } from './projectNavigationHost.mjs';
 
-async function configureHost({ web, require }) {
-  const { pluginReact } = await import(require.resolve('@rsbuild/plugin-react'));
-  const { pluginQueryImports } = await import(join(web, 'rsbuild/assets.ts'));
-  const fixture = join(import.meta.dirname, 'projectNavigationWeb.mjs');
-  const services = new Set([
-    '~/connection/runtime', '~/state/entities', '~/state/server', '~/state/threads', '~/state/session',
-    '@t3tools/client-runtime/state/runtime',
-  ]);
-  return {
-    plugins: [pluginReact(), pluginQueryImports()],
-    resolve: { alias: { '~': join(web, 'src') }, dedupe: ['react', 'react-dom'] },
-    source: { preEntry: [fixture] },
-    performance: { printFileSize: false },
-    tools: {
-      rspack(config, { rspack }) {
-        config.resolve.modules = ['node_modules', join(web, 'node_modules')];
-        config.plugins.push(new rspack.NormalModuleReplacementPlugin(/^(~|@t3tools)\//, resource => {
-          if (resource.context === join(web, 'src/components/plugins') && services.has(resource.request))
-            resource.request = fixture;
-        }));
-      },
-    },
-  };
-}
+const configureHost = navigationHost();
 
 // The installed remote and T3 services share one store. Project travel uses the
 // real host hook/router; source/request callbacks bridge the existing host fixture.
@@ -108,16 +86,8 @@ test('the installed world travels between projects and preserves owning approval
   const page = await openPanel(t, { remote, configureHost });
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
-  const { load } = serverImports();
-  const [files, paths, workspaces, entries, config, projects] = await Promise.all([
-    load('workspace/WorkspaceFileSystem'), load('workspace/WorkspacePaths'),
-    load('workspace/KnownWorkspaces'), load('workspace/WorkspaceEntries'), load('config'), load('orchestration-v2/ProjectStore'),
-  ]);
-  const fileSystem = files.layer.pipe(Layer.provide(Layer.mergeAll(
-    paths.layer, Layer.mock(entries.WorkspaceEntries)({}),
-    Layer.mock(workspaces.KnownWorkspaces)({ assertContains: cwd => Effect.sync(() => assert.equal(cwd, checkout)) }),
-    config.ServerConfig.layerTest(base, join(dirname(base), 'source-home')),
-  )));
+  const projects = await serverImports().load('orchestration-v2/ProjectStore');
+  const files = await workspaceFiles();
 
   await host.run(Effect.gen(function* () {
     const runtime = yield* host.Runtime.FeatureRuntime;
@@ -125,6 +95,10 @@ test('the installed world travels between projects and preserves owning approval
     const projectStore = yield* projects.ProjectStoreV2;
     const commands = yield* host.Domain.DomainCommit;
     const fs = yield* files.WorkspaceFileSystem;
+    // The worktree is authorized. Its parent is not, even when it addresses the same file.
+    const denied = yield* fs.readFile({ cwd: scratch, relativePath: 'child/' + path,
+      includeSourceIdentity: true }).pipe(Effect.flip);
+    assert.equal(denied._tag, 'WorkspacePathOutsideRootError');
     const initial = yield* fs.readFile({ cwd: checkout, relativePath: path, includeSourceIdentity: true });
     assert.ok(initial.sourceIdentity, 'The selected T3 host must return source identity for the child checkout.');
     const [active] = runtime.catalog;
@@ -150,10 +124,12 @@ test('the installed world travels between projects and preserves owning approval
     const opened = [];
     const reads = [];
     yield* Effect.promise(async () => {
-      await page.exposeFunction('invokeWorld', (plugin, scope, op, version, input, deadlineMs) => {
+      await page.exposeFunction('invokeWorld', async (plugin, scope, op, version, input, deadlineMs) => {
         assert.deepEqual(plugin, identity);
-        reads.push({ scope, op });
-        return invoke(scope, op, version, input, deadlineMs);
+        const read = { scope, op, input };
+        reads.push(read);
+        read.result = await invoke(scope, op, version, input, deadlineMs);
+        return read.result;
       });
       await page.exposeFunction('openExactApproval', (owner, currentRoute) => execute(Effect.gen(function* () {
         assert.deepEqual(currentRoute, { environmentId: host.environmentId, projectId });
@@ -171,6 +147,7 @@ test('the installed world travels between projects and preserves owning approval
         assert.equal(location.projectId, projectId);
         assert.equal(location.environmentId, child.environmentId);
         const owner = yield* projection.getThread(child.threadId);
+        assert.equal(owner.worktreePath, checkout);
         const file = yield* fs.readFile({ cwd: owner.worktreePath, relativePath: location.path, includeSourceIdentity: true });
         assert.deepEqual(file.sourceIdentity, initial.sourceIdentity);
         assert.equal(file.sourceIdentity.checkoutDigest, location.checkoutDigest);
@@ -190,7 +167,10 @@ test('the installed world travels between projects and preserves owning approval
       }, { projectScope, child, release, catalog: runtime.catalog, destinations, grants: host.principal.scopes });
       const button = name => page.getByRole('button', { name, exact: true });
       const travel = page.getByRole('combobox', { name: 'Project', exact: true });
-      await travel.waitFor();
+      await travel.waitFor().catch(async error => {
+        t.diagnostic(JSON.stringify({ errors, body: (await page.locator('body').innerText()).slice(0, 900) }));
+        throw error;
+      });
       await travel.getByRole('option', { name: `Fixture · ${otherProject}`, exact: true }).waitFor({ state: 'attached' });
       await page.locator('.td-project-world > .td-squad').waitFor();
       for (const viewport of [{ width: 1280, height: 840 }, { width: 390, height: 844 }]) {
@@ -212,20 +192,40 @@ test('the installed world travels between projects and preserves owning approval
           });
         }
       }
-      await travel.selectOption(otherProject);
-      await button('Visit project').click();
-      await page.waitForFunction(id => document.querySelector('.td-project-navigation-controls select')?.value === id, otherProject);
-      await page.locator('.td-project-world > .td-squad').waitFor();
+      const visit = async id => {
+        await travel.selectOption(id);
+        await button('Visit project').click();
+        // Selecting an option alone changes the picker before the host has committed its route.
+        await page.waitForFunction(id => window.projectRoute().projectId === id &&
+          document.querySelector('.td-project-navigation-controls select')?.value === id, id);
+        await page.locator('.td-project-world > .td-squad').waitFor();
+      };
+      const beforeVisit = reads.length;
+      await visit(otherProject);
       const destination = await page.evaluate(() => window.projectRoute());
       assert.deepEqual(destination, { environmentId: host.environmentId, projectId: otherProject });
       assert.doesNotMatch(await page.locator('body').innerText(), /World Child|precise-approval|decoy-approval/);
-      assert.ok(reads.some(read => read.op === 'squad' && read.scope.projectId === otherProject && read.scope.type === 'project'));
-      // The same path and symbol exist in both projects and in the child worktree.
       const scope = { type: 'project', ...destination };
+      // The page reads the destination with the scope T3's router gave it. A read the origin
+      // started before the route changed can still finish, so count from the first destination read.
+      const arrival = reads.findIndex((read, index) => index >= beforeVisit && read.scope.projectId === otherProject);
+      assert.ok(arrival >= beforeVisit, 'the page read the destination after the visit');
+      const pageRead = op => reads.slice(arrival).find(read => read.op === op && read.result?.ok &&
+        (op !== 'project-map' || (read.input.directory === '' && read.input.offset === 0 && !read.input.repository)));
+      await t.waitFor(() => {
+        assert.ok(pageRead('squad'), 'the destination page read its roster');
+        assert.ok(pageRead('project-map'), 'the destination page surveyed its own root');
+      }, { timeout: 20_000 });
+      for (const op of ['squad', 'project-map']) assert.deepEqual(pageRead(op).scope, scope);
+      const surveyed = pageRead('project-map').result.value;
+      // The same path and symbol exist in both projects and in the child worktree.
       const map = await invoke(scope, 'project-map', '1', { directory: 'src', offset: 0, branches: false }, 20_000);
       assert.equal(map.ok, true);
       assert.ok(map.value.entries.some(entry => entry.path === path));
       const { checkoutId, head } = map.value;
+      assert.deepEqual([checkoutId, head], [surveyed.checkoutId, surveyed.head],
+        'the destination checkout is the one the page surveyed through the host route');
+      assert.notEqual(head, null, 'the destination is surveyed from its Git checkout');
       const search = await invoke(scope, 'project-places', '2', { checkoutId, head, search: symbol.name }, 20_000);
       assert.equal(search.ok, true);
       assert.equal(search.value.state, 'search');
@@ -234,10 +234,10 @@ test('the installed world travels between projects and preserves owning approval
       assert.notEqual(hit.digest, initial.sourceIdentity.sha256);
       assert.equal(typeof hit.id, 'string');
       assert.equal(typeof hit.owner, 'string');
-      await travel.selectOption(projectId);
-      await button('Visit project').click();
-      await page.waitForFunction(id => document.querySelector('.td-project-navigation-controls select')?.value === id, projectId);
-      await page.locator('.td-project-world > .td-squad').waitFor();
+      // Every read the page made after arriving names the destination, never the origin or its child thread.
+      assert.deepEqual(reads.slice(arrival).filter(read => !isDeepStrictEqual(read.scope, scope))
+        .map(read => [read.op, read.scope]), [], 'no read for another scope while the destination is shown');
+      await visit(projectId);
       assert.deepEqual(await page.evaluate(() => window.projectRoute()), projectScope);
       assert.deepEqual(approvals, []);
       assert.deepEqual(opened, []);
@@ -309,5 +309,5 @@ test('the installed world travels between projects and preserves owning approval
     for (const id of ['precise-approval', 'decoy-approval']) {
       assert.equal((yield* projection.getRuntimeRequest(child.threadId, id))?.status, 'pending');
     }
-  }).pipe(Effect.provide(fileSystem)));
+  }).pipe(Effect.provide(files.layer)));
 });

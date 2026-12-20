@@ -13,7 +13,7 @@ use tracedecay_application::code_index::CodeIndexIgnoredDependencyAdmissionPortV
 use tracedecay_contracts::GitSourceReadReceiptV1;
 use tracedecay_contracts::graph_tool::{GraphToolCompletionV1, GraphToolResultV1};
 use tracedecay_contracts::retrieval::{
-    AdminCliSurfaceRequestV1, DerivesResultV1, ImpactResultV1, NodeResultV1, PrContextResultV1,
+    AdminCliSurfaceRequestV1, DerivesResultV1, NodeResultV1, PrContextResultV1,
     PrContextSurfaceRequestV1, PrContextViewV1, PrimitiveSearchFreshnessV1,
     RenamePreviewPrimitiveOutcomeV1, RetrieveResultV1, StatusResultV1,
 };
@@ -32,15 +32,14 @@ use crate::handlers::git::{
     git_tool_failure_message, render_pr_context_brief,
 };
 use crate::handlers::graph::{
-    compute_by_qualified_name, compute_context, compute_derives, compute_find_exact_symbol,
-    compute_impact, compute_node, compute_redundancy, compute_rename_preview, compute_search,
-    compute_signature, compute_similar, freshness_lines, not_found_tool_result, render_context,
-    render_node_md, render_search,
+    compute_by_qualified_name, compute_context, compute_derives, compute_node, compute_redundancy,
+    compute_rename_preview, compute_search, compute_signature, compute_similar, freshness_lines,
+    not_found_tool_result, render_context, render_node_md, render_search,
 };
 use crate::handlers::grep::{compute_grep, render_grep};
 use crate::handlers::health::{
-    compute_dependency_depth, compute_dsm, compute_gini, compute_health, compute_test_map,
-    compute_test_risk, render_dsm_md, test_map_reads_one_node,
+    compute_dependency_depth, compute_dsm, compute_gini, compute_health, compute_test_risk,
+    render_dsm_md,
 };
 use crate::handlers::hook_runtime::decode_hook_runtime_request;
 use crate::handlers::info::{
@@ -112,9 +111,6 @@ pub async fn compute_graph_tool(
             let operation = read("context")?;
             compute_context(ctx, || open(operation.clone()), args, scope_prefix).await
         }
-        ApplicationSurfaceOperation::Impact => {
-            compute_impact(&open(read("impact")?.engine_only()).await?, args).await
-        }
         ApplicationSurfaceOperation::Node => {
             let graph = open(read("node")?.engine_only()).await?;
             with_read_cost(&graph, compute_node(&graph, args).await)
@@ -136,8 +132,7 @@ pub async fn compute_graph_tool(
             let graph = open(read("todos")?).await?;
             with_read_cost(&graph, compute_todos(&graph, args, scope_prefix).await)
         }
-        ApplicationSurfaceOperation::TestMap
-        | ApplicationSurfaceOperation::TestRisk
+        ApplicationSurfaceOperation::TestRisk
         | ApplicationSurfaceOperation::Gini
         | ApplicationSurfaceOperation::DependencyDepth
         | ApplicationSurfaceOperation::Health
@@ -161,16 +156,6 @@ pub async fn compute_graph_tool(
         | ApplicationSurfaceOperation::Constructors
         | ApplicationSurfaceOperation::FieldSites => {
             compute_analysis_report(ctx, open, operation, args, scope_prefix).await
-        }
-        ApplicationSurfaceOperation::FindExactSymbol => {
-            compute_find_exact_symbol(
-                ctx,
-                &open(read("qualified_name")?).await?,
-                args,
-                scope_prefix,
-                ignored_dependency_admission,
-            )
-            .await
         }
         ApplicationSurfaceOperation::ByQualifiedName => {
             compute_by_qualified_name(&open(read("qualified_name")?).await?, args).await
@@ -296,16 +281,8 @@ async fn compute_health_report(
     } else {
         "health_read"
     };
-    let read = read(graph_operation)?;
-    let read =
-        if operation == ApplicationSurfaceOperation::TestMap && test_map_reads_one_node(&args) {
-            read.engine_only()
-        } else {
-            read
-        };
-    let graph = open(read).await?;
+    let graph = open(read(graph_operation)?).await?;
     let completion = match operation {
-        ApplicationSurfaceOperation::TestMap => compute_test_map(&graph, args).await,
         ApplicationSurfaceOperation::TestRisk => {
             compute_test_risk(&graph, args, scope_prefix).await
         }
@@ -426,8 +403,7 @@ pub fn render_graph_tool(
                 render_node_md(node, &value)
             })
         }
-        GraphToolResultV1::Impact(ImpactResultV1::NotFound(not_found))
-        | GraphToolResultV1::RenamePreview(RenamePreviewPrimitiveOutcomeV1::NotFound(not_found)) => {
+        GraphToolResultV1::RenamePreview(RenamePreviewPrimitiveOutcomeV1::NotFound(not_found)) => {
             not_found_tool_result(not_found)?
         }
         GraphToolResultV1::Dsm(_) => {

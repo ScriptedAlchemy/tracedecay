@@ -333,7 +333,7 @@ fn code_query_description(kind: CallableCodeOperationKind) -> Option<&'static st
             "Report the latest sealed code-index generation as one row with its generation ID, seal time, and file and symbol counts under an optional `scope.path_prefix`. It is not a history of generations; use code_facets for counts by kind, language, or path.",
         ),
         CallableCodeOperationKind::Declaration => Some(
-            "Return the symbol record (name, kind, file, lines, signature) for a known symbol node ID, or nothing when it falls outside `scope.path_prefix`; it does not resolve a use site to its declaration. Use qualified_name or find_exact_symbol when you have a name rather than a node ID.",
+            "Return the symbol record (name, kind, file, lines, signature) for a known symbol node ID, or nothing when it falls outside `scope.path_prefix`; it does not resolve a use site to its declaration. Use qualified_name or code_symbol_search when you have a name rather than a node ID.",
         ),
         CallableCodeOperationKind::TypeDefinition => Some(
             "For a symbol node ID, return the node itself when its kind names a type (struct, enum, class, interface, trait, type), otherwise the types its outgoing TypeOf edges point to. Use type_hierarchy to walk the implementors and extenders of a type.",

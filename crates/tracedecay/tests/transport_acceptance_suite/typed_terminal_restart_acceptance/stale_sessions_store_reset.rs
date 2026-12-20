@@ -305,16 +305,16 @@ fn probe_symbol_id(home: &Path, project: &Path) -> String {
         let found = super::typed_envelope(&super::tool_call(
             home,
             project,
-            "tracedecay_find_exact_symbol",
-            &json!({ "name": "probe", "format": "json" }),
+            "tracedecay_by_qualified_name",
+            &json!({ "qualified_name": "src/lib.rs::probe", "format": "json" }),
         ));
-        if let Some(id) = found["matches"][0]["id"].as_str() {
+        if let Some(id) = found[0]["node_id"].as_str() {
             return id.to_owned();
         }
         let retryable = found["problem"]["retryable"].as_bool() == Some(true);
         assert!(
             retryable,
-            "find_exact_symbol did not resolve `probe`: {found}"
+            "by_qualified_name did not resolve `probe`: {found}"
         );
         assert!(
             started.elapsed() < Duration::from_secs(120),
