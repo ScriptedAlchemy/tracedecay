@@ -19,12 +19,15 @@ const decisionRevision = revision.check(Schema.isGreaterThan(0));
 const maxScan = 1024;
 const maxContext = 4;
 
-export const decisionRequest = Schema.Union([
+export const decisionReadRequest = Schema.Union([
   Schema.Struct({
     operation: Schema.Literal('recall'), query: DecisionQuery, path: Schema.optionalKey(path),
     limit: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 16 }))),
   }),
   Schema.Struct({ operation: Schema.Literal('context'), path }),
+]);
+export const decisionRequest = Schema.Union([
+  ...decisionReadRequest.members,
   Schema.Struct({
     operation: Schema.Literal('feedback'), path, revision: decisionRevision, verdict: Schema.NullOr(FeedbackVerdict),
     feedbackRevision: revision.check(Schema.isLessThan(Number.MAX_SAFE_INTEGER)),
@@ -186,7 +189,7 @@ export const decisionHistory = Effect.fn('TraceDecay.decisionHistory')(function*
   if (input.operation === 'feedback' || input.operation === 'retract') {
     const store = yield* openHistoryFile(file, { create: false, write: true });
     yield* database(() => store.db.exec('BEGIN IMMEDIATE'));
-    yield* requireStandaloneHistory(store.db, file);
+    yield* requireStandaloneHistory(store.db);
     result = yield* write(store.db, scope, input);
     yield* fence(checkout, scope, store.verifyIdentity);
     yield* database(() => store.db.exec('COMMIT'));
@@ -194,7 +197,7 @@ export const decisionHistory = Effect.fn('TraceDecay.decisionHistory')(function*
     const store = yield* readDecisionHistoryFile(file);
     if (store) {
       yield* database(() => store.db.exec('BEGIN'));
-      yield* requireStandaloneHistory(store.db, file);
+      yield* requireStandaloneHistory(store.db);
     }
     result = yield* read(store?.db, scope, input);
     yield* fence(checkout, scope, store?.verifyIdentity ?? Effect.void);

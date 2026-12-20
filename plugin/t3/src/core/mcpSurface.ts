@@ -14,6 +14,7 @@ import * as McpServer from 'effect/ai/McpServer';
 import * as Tool from 'effect/ai/Tool';
 import * as Toolkit from 'effect/ai/Toolkit';
 import { conversationReadRequest } from '../lcm/standaloneConversation.ts';
+import { decisionReadRequest } from '../standaloneDecisions.ts';
 import { resolveCheckout } from './checkoutRoot.ts';
 import { SourceLookupQuery } from './codeSource.ts';
 import { deadlineState } from './deadline.ts';
@@ -37,6 +38,10 @@ const toolkit = Toolkit.make(
     description: 'Read a file’s symbols, direct callers and reaching tests, optionally for one symbol. ' +
       'Includes decisions when history is enabled. This is not node-depth impact. Use tracedecay_project_code with operation impact for that walk.',
     parameters: ImpactQuery,
+  }),
+  Tool.make('tracedecay_decisions', {
+    description: 'Recall saved project decisions or read context for a checkout path, with current citation status.',
+    parameters: decisionReadRequest,
   }),
   Tool.make('tracedecay_history', {
     description: 'Recall messages or summaries, expand a cited exchange at its current revision, or read a session handoff.',
@@ -70,6 +75,7 @@ type Queries = {
   fileImpact: Query<typeof ImpactQuery.Type>;
   survey: Query<typeof surveyInput.Type>;
   history?: Query<typeof conversationReadRequest.Type>;
+  decisions?: Query<typeof decisionReadRequest.Type>;
 };
 
 const record = (value: unknown): Record<string, unknown> | undefined =>
@@ -164,6 +170,7 @@ export function makeMcpSurface({ checkoutPath, queries }: { checkoutPath: string
     [toolkit.tools.tracedecay_survey.name, handler(surveyInput, queries.survey)],
   ]);
   if (queries.history) handlers.set(toolkit.tools.tracedecay_history.name, handler(conversationReadRequest, queries.history));
+  if (queries.decisions) handlers.set(toolkit.tools.tracedecay_decisions.name, handler(decisionReadRequest, queries.decisions));
   return {
     tools: tools.filter(tool => handlers.has(tool.name)),
     call: (name: string, input: unknown) => handlers.get(name)?.(input) ??

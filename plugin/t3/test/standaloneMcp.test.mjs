@@ -148,11 +148,18 @@ test('MCP reads a saved decision and reports a changed citation after an edit', 
   const read = payload(await mcp.reply(2));
   assert.deepEqual(read.decisions, saved.decisions);
   assert.equal(read.decisions[0].source, 'matching');
+  const tool = 'tracedecay_decisions';
+  mcp.send(call(4, tool, { operation: 'recall', query: 'return value stable' }),
+    call(5, tool, { operation: 'retract', path: target.path, revision: 1 }));
+  assert.equal(payload(await mcp.reply(4)).decisions[0].note, note);
+  assert.equal(payload(await mcp.reply(5)).reason, 'invalid-input');
   await writeFile(join(root, target.path), declaration.replace('1', '2'));
   mcp.send(call(3, 'tracedecay_file_impact', target));
   const changed = payload(await mcp.reply(3));
   assert.deepEqual(changed.decisions, [{ ...saved.decisions[0], source: 'changed' }]);
   assert.equal(changed.projectRevision, saved.projectRevision);
+  mcp.send(call(6, tool, { operation: 'context', path: target.path }));
+  assert.equal(payload(await mcp.reply(6)).decisions[0].source, 'changed');
   mcp.child.stdin.end();
   assert.deepEqual(await mcp.exited, [0, null]);
 });

@@ -544,6 +544,7 @@ async function main() {
         fileImpact: input => withQueries('file-impact', queries =>
           impact({ root, history, path: input.path, symbol: input.symbol, analysis: queries.analysis })),
         ...(history !== undefined && {
+          decisions: request => withQueries('decisions', () => decisions({ root, history, request })),
           history: input => withQueries('history', queries =>
             conversationHistory(history, input, Effect.succeed(queries.checkoutId))),
         }),
