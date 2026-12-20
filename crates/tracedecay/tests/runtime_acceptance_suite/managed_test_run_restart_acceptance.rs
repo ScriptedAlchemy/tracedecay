@@ -5,7 +5,7 @@
 use crate::common;
 use crate::private_route_restart_acceptance::await_published_code_index;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
@@ -68,15 +68,9 @@ fn write_codex_session(home: &Path, project: &Path) {
 /// none of the suite's own target directory or the shared cargo home's
 /// compiler wrapper (an empty `RUSTC_WRAPPER` overrides a configured one).
 fn spawn_daemon(environment: &common::IsolatedHome) -> common::DaemonProcess {
-    let cargo = PathBuf::from(std::env::var_os("CARGO").expect("cargo test sets CARGO"));
-    let toolchain_bin = cargo
-        .parent()
-        .expect("cargo binary directory")
-        .to_path_buf();
     common::spawn_tracedecay_daemon_with(environment.home(), |command| {
         environment.apply_toolchain_env(command);
         command
-            .env("PATH", common::hermetic_path(&[toolchain_bin]))
             .env("RUSTC_WRAPPER", "")
             .env_remove("CARGO_BUILD_RUSTC_WRAPPER")
             .env_remove("CARGO_TARGET_DIR")

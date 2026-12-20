@@ -287,26 +287,19 @@ impl IsolatedHome {
         TraceDecayOpenOptions::for_profile(&self.profile)
     }
 
-    /// Keeps the declared compiler and analyzer available inside an isolated
-    /// child home. Cargo and rustup state stay in the launcher's scratch tree.
     pub fn apply_toolchain_env(&self, command: &mut Command) {
+        let toolchain_bins = ["RUSTC", "CARGO", "RUSTDOC", "RUST_ANALYZER"].map(|variable| {
+            let binary = std::env::var_os(variable)
+                .unwrap_or_else(|| panic!("Bazel must provide {variable}"));
+            Path::new(&binary)
+                .parent()
+                .expect("Rust tool directory")
+                .to_owned()
+        });
+        command.env("PATH", hermetic_path(&toolchain_bins));
         for (key, value) in &self.toolchain_environment {
             match value {
                 Some(value) => {
-                    if *key == "CARGO_HOME" {
-                        let compiler = std::env::var_os("RUSTC")
-                            .map(PathBuf::from)
-                            .expect("Bazel must provide the fixture compiler");
-                        let compiler_bin = compiler.parent().expect("compiler directory");
-                        let analyzer = std::env::var_os("RUST_ANALYZER")
-                            .map(PathBuf::from)
-                            .expect("Bazel must provide the declared analyzer");
-                        let analyzer_bin = analyzer.parent().expect("analyzer directory");
-                        command.env(
-                            "PATH",
-                            hermetic_path(&[compiler_bin.to_owned(), analyzer_bin.to_owned()]),
-                        );
-                    }
                     command.env(key, value);
                 }
                 None => {
