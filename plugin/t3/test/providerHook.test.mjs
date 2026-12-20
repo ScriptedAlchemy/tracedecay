@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmod, mkdtemp, readFile, realpath, rm, symlink } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { delimiter, join, resolve } from 'node:path';
+import { delimiter, join, resolve, sep } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { installStandalone, runCli } from './standaloneFixture.mjs';
@@ -43,7 +43,10 @@ test('standalone host launches and capture receipts survive fresh processes', as
   };
 
   await t.test('Codex Stop consumes one grant cursor and cites only the delivered assistant field', async () => {
-    const event = { ...await capture('codex', 'stop'), cwd: root };
+    const event = {
+      ...await capture('codex', 'stop'), cwd: root,
+      last_assistant_message: '  Café 🪴\r\nCafe\u0301\rDone.\n',
+    };
     const session = { provider: 'codex', sessionId: event.session_id };
     const grant = conversation(session, 'capture-grant');
     assert.deepEqual(runCli(installed, scratch, 'other', [other, '--history', history, '--hook', 'codex'],
@@ -78,6 +81,29 @@ test('standalone host launches and capture receipts survive fresh processes', as
     conversation(session, 'capture-revoke');
     assert.deepEqual(observe('codex', { ...event, turn_id: 'later' }, 1), { state: 'denied' });
     assert.deepEqual(conversation(session, 'capture-status'), { state: 'disabled', cursor: 3 });
+  });
+
+  await t.test('hook cwd must resolve to the granted checkout root', async () => {
+    const event = { ...await capture('codex', 'stop'), session_id: 'checkout-scope' };
+    const session = { provider: 'codex', sessionId: event.session_id };
+    const grant = conversation(session, 'capture-grant');
+    const child = join(root, 'subdirectory');
+    const file = join(root, 'document.txt');
+    const alias = join(scratch, 'current-project');
+    await mkdir(child);
+    await writeFile(file, 'synthetic fixture');
+    for (const cwd of [other, child, file, join(scratch, 'missing')])
+      assert.deepEqual(observe('codex', { ...event, cwd }, 1), { state: 'denied' });
+    assert.deepEqual(observe('codex', { ...event, cwd: 'relative' }, 1), { state: 'invalid-input' });
+    assert.deepEqual(conversation(session, 'capture-status'), grant);
+
+    const windows = process.platform === 'win32';
+    await symlink(windows ? root : child, alias, windows ? 'junction' : 'dir');
+    const cwd = windows ? alias : alias + sep + '..';
+    const saved = observe('codex', { ...event, cwd });
+    assert.equal(saved.cursor, grant.cursor + 1);
+    assert.deepEqual(observe('codex', { ...event, cwd: root }, 1), { state: 'stale' });
+    assert.deepEqual(conversation(session, 'capture-status'), { ...grant, cursor: saved.cursor });
   });
 
   await t.test('host command respects consent without emitting context or exposing a receipt', async () => {
