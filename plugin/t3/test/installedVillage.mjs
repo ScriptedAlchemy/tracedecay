@@ -108,7 +108,21 @@ async function openThreadPanel(t, host, readSource, readOperation) {
       throw error;
     }
   });
-  await page.evaluate(options => window.startVillage(options), {
+  await page.evaluate(options => {
+    const graphics = window.villageGraphics = { renderer: null, events: [] };
+    for (const type of ['webglcontextcreationerror', 'webglcontextlost', 'webglcontextrestored']) {
+      document.addEventListener(type, event => {
+        const canvas = event.target;
+        if (!(canvas instanceof HTMLCanvasElement) || !canvas.matches('.td-town-viewport canvas')) return;
+        const walk = canvas.closest('.td-town')?.querySelector('.td-walk');
+        graphics.events.push({
+          type, status: event.statusMessage, view: canvas.dataset.view, scene: canvas.dataset.scene,
+          zone: walk?.dataset.zone, road: walk?.dataset.road,
+        });
+      }, { capture: true, passive: true });
+    }
+    return window.startVillage(options);
+  }, {
     scope, workspaceRoot, permissions, projection: await host.readProjection(),
     entry,
   });
@@ -321,9 +335,9 @@ villageTest('installed village enters a file and method, verifies source and res
       await Promise.all(reads);
       assert.deepEqual(errors, []);
     } catch (error) {
-      if (!page.isClosed()) console.error(await page.evaluate(() => ({ body: document.body.innerText.slice(0, 1500),
+      if (!page.isClosed()) console.error('%o', await page.evaluate(() => ({ body: document.body.innerText.slice(0, 1500),
         focus: document.activeElement?.outerHTML.slice(0, 150),
-        sources: window.sources, destinations: window.destinations })));
+        sources: window.sources, destinations: window.destinations, graphics: window.villageGraphics })));
       throw error;
     }
   });
