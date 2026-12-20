@@ -133,8 +133,8 @@ jobs:
         run: |
           pnpm run typecheck
           pnpm run build
-          pack="$(npm pack --json --offline --ignore-scripts --pack-destination "$RUNNER_TEMP")"
-          filename="$(printf '%s' "$pack" | python3 ../../scripts/extract-npm-pack-filename.py)"
+          filename="$(npm pack --silent --offline --ignore-scripts --pack-destination "$RUNNER_TEMP")"
+          [[ $filename =~ ^tracedecay-sdk-[0-9][0-9A-Za-z.+-]*\.tgz$ ]]
           test -s "$RUNNER_TEMP/$filename"
           echo "path=$RUNNER_TEMP/$filename" >> "$GITHUB_OUTPUT"
 
