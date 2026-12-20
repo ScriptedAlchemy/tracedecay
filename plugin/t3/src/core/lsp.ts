@@ -16,7 +16,7 @@ import type { CheckoutPaths, DocumentView, OpenDocument, WithQueries } from './l
 import { maxSourceBytes } from './path.ts';
 import { maxReadBytes } from './readPolicy.ts';
 import { standaloneServerInfo } from './standaloneServerInfo.ts';
-import { readFrames, replyFor, writeFrames } from './stdioFrames.ts';
+import { decodeFrame, FrameReadError, replyFor, writeFrames } from './stdioFrames.ts';
 import type { Frame, JsonRpcId, Outcome, Reply } from './stdioFrames.ts';
 
 // A Language Server Protocol server on standard input and output for one
@@ -39,17 +39,6 @@ export class LspHeaderError extends Data.TaggedError('LspHeaderError')<{ detail:
 
 const lf = 0x0a;
 const cr = 0x0d;
-const space = new Uint8Array([0x20]);
-const newline = new Uint8Array([lf]);
-
-// Raw CR and LF bytes can occur in JSON only as whitespace, and never inside a
-// multi-byte UTF-8 sequence, so a body with them replaced by spaces is the same
-// message on a single line.
-function singleLine(bytes: Uint8Array) {
-  const copy = new Uint8Array(bytes);
-  for (let index = 0; index < copy.length; index += 1) if (copy[index] === lf || copy[index] === cr) copy[index] = 0x20;
-  return copy;
-}
 
 function contentLength(header: string) {
   let length: number | undefined;
@@ -70,59 +59,67 @@ function contentLength(header: string) {
   return length;
 }
 
-// Converts Content-Length frames to one line per message for readFrames. Bodies
-// stream through without buffering, so readFrames applies the size limit. A
-// return forwards to the source at once, even while a read is pending.
-export function contentLengthLines(input: AsyncIterable<Uint8Array>): AsyncIterable<Uint8Array> {
-  return {
+// Each pull stops at the end of one body. A bad header later in the same
+// read cannot invalidate it. Forward return() even during a pending read.
+export function readLspFrames(input: AsyncIterable<Uint8Array>): Stream.Stream<Frame, FrameReadError> {
+  return Stream.fromAsyncIterable<Frame, FrameReadError>({
     [Symbol.asyncIterator]() {
       const source = input[Symbol.asyncIterator]();
-      const ready: Uint8Array[] = [];
-      let header: number[] = [];
-      let remaining = -1;
-      const accept = (chunk: Uint8Array) => {
-        let offset = 0;
-        while (offset < chunk.length) {
-          if (remaining < 0) {
-            header.push(chunk[offset++]!);
-            const size = header.length;
-            if (size > maxHeaderBytes) throw new LspHeaderError({ detail: 'too-large' });
-            if (size < 4 || header[size - 4] !== cr || header[size - 3] !== lf || header[size - 2] !== cr || header[size - 1] !== lf) continue;
-            remaining = contentLength(Buffer.from(header.slice(0, -4)).toString('latin1'));
-            header = [];
-            // An empty body is still a message, and not valid JSON.
-            if (remaining === 0) {
-              ready.push(space, newline);
-              remaining = -1;
-            }
-            continue;
-          }
-          const take = Math.min(remaining, chunk.length - offset);
-          ready.push(singleLine(chunk.subarray(offset, offset + take)));
-          offset += take;
-          remaining -= take;
-          if (remaining === 0) {
-            ready.push(newline);
-            remaining = -1;
-          }
-        }
-      };
+      let chunk: Uint8Array = new Uint8Array();
+      let offset = 0;
+      let skip = 0;
+      let ended = false;
       return {
-        async next(): Promise<IteratorResult<Uint8Array>> {
-          while (ready.length === 0) {
-            const step = await source.next();
-            if (step.done) return { done: true, value: undefined };
-            accept(step.value);
+        async next(): Promise<IteratorResult<Frame>> {
+          const header: number[] = [];
+          let body: Uint8Array | undefined;
+          let used = 0;
+          while (!ended) {
+            if (offset === chunk.length) {
+              const step = await source.next();
+              if (step.done) {
+                ended = true;
+                if (body) return { done: false, value: { kind: 'invalid', reason: 'parse', id: null } };
+                break;
+              }
+              chunk = step.value;
+              offset = 0;
+              if (!chunk.length) continue;
+            }
+            if (skip > 0) {
+              const take = Math.min(skip, chunk.length - offset);
+              offset += take;
+              skip -= take;
+              continue;
+            }
+            if (!body) {
+              header.push(chunk[offset++]!);
+              const size = header.length;
+              if (size > maxHeaderBytes) throw new LspHeaderError({ detail: 'too-large' });
+              if (size < 4 || header[size - 4] !== cr || header[size - 3] !== lf || header[size - 2] !== cr || header[size - 1] !== lf) continue;
+              const length = contentLength(Buffer.from(header.slice(0, -4)).toString('latin1'));
+              if (length > maxLspFrameBytes) {
+                skip = length;
+                return { done: false, value: { kind: 'invalid', reason: 'too-large', id: null } };
+              }
+              body = new Uint8Array(length);
+            }
+            const take = Math.min(body.length - used, chunk.length - offset);
+            body.set(chunk.subarray(offset, offset + take), used);
+            offset += take;
+            used += take;
+            if (used === body.length) return { done: false, value: decodeFrame(body) };
           }
-          return { done: false, value: ready.shift()! };
+          return { done: true, value: undefined };
         },
-        async return(): Promise<IteratorResult<Uint8Array>> {
+        async return(): Promise<IteratorResult<Frame>> {
+          ended = true;
           await source.return?.();
           return { done: true, value: undefined };
         },
       };
     },
-  };
+  }, cause => new FrameReadError({ cause }));
 }
 
 type Output = Parameters<typeof writeFrames>[0];
@@ -349,7 +346,7 @@ export const serveLspStdio = Effect.fn('TraceDecay.serveLspStdio')(function* (
       }
     };
 
-    const reading = readFrames(contentLengthLines(input), { maxFrameBytes: maxLspFrameBytes }).pipe(
+    const reading = readLspFrames(input).pipe(
       Stream.runForEach(dispatch),
       Effect.matchEffect({
         onSuccess: () => Deferred.succeed(finished, shutdownRequested ? 0 : 1),

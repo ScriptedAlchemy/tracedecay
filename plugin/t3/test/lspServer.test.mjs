@@ -4,15 +4,17 @@ import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { PassThrough } from 'node:stream';
+import { PassThrough, Readable } from 'node:stream';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import * as Effect from 'effect/Effect';
+import * as Stream from 'effect/Stream';
 import { InvocationDeadline, layerInvocationDeadline } from '../src/core/deadline.ts';
-import { contentLengthLines, LspHeaderError, maxLspFrameBytes, serveLspStdio } from '../src/core/lsp.ts';
+import { LspHeaderError, maxLspFrameBytes, readLspFrames, serveLspStdio } from '../src/core/lsp.ts';
 import { documentPath, wordAt } from '../src/core/lspFeatures.ts';
 import { openEditorSources } from '../src/core/lspSource.ts';
 import { checkoutIdentity } from '../src/core/standaloneIdentity.ts';
+import { FrameReadError } from '../src/core/stdioFrames.ts';
 import { frame, lspClient } from './lspClient.mjs';
 
 // The LSP protocol layer with controlled queries: framing, lifecycle,
@@ -45,34 +47,96 @@ function serve(t, root, withQueries = () => Effect.die(new Error('no request sho
 const initialize = root => ({ rootUri: pathToFileURL(root).href, capabilities: {} });
 const position = (uri, line = 0, character = 13) => ({ textDocument: { uri }, position: { line, character } });
 
+async function repliesBeforeInitialize(chunks) {
+  const input = Readable.from(chunks);
+  const output = new PassThrough();
+  const { frames } = lspClient(input, output);
+  const code = await Effect.runPromise(serveLspStdio(
+    { checkoutPath: '/', withQueries: () => Effect.die(new Error('unexpected query')) },
+    { input, output },
+  ));
+  assert.equal(code, 1);
+  return frames.map(({ id, error }) => [id, error.code, error.data]);
+}
+
+test('a malformed header cannot discard a complete request in the same read', async () => {
+  const request = frame({ jsonrpc: '2.0', id: 1, method: 'x' });
+  const badHeader = Buffer.from('Content-Length: nope\r\n\r\n');
+  for (const chunks of [[request, badHeader], [Buffer.concat([request, badHeader])]]) {
+    assert.deepEqual(await repliesBeforeInitialize(chunks), [
+      [1, -32002, undefined], [null, -32700, { reason: 'header', detail: 'content-length' }],
+    ]);
+  }
+});
+
+test('raw CR and LF inside JSON strings give a parse error and leave the next frame intact', async () => {
+  for (const control of ['\n', '\r']) {
+    const invalid = frame(`{"jsonrpc":"2.0","id":1,"method":"a${control}b"}`);
+    const escaped = frame({ jsonrpc: '2.0', id: 2, method: `a${control}b` });
+    for (const chunks of [[invalid.subarray(0, -4), invalid.subarray(-4), escaped], [Buffer.concat([invalid, escaped])]]) {
+      assert.deepEqual(await repliesBeforeInitialize(chunks), [
+        [null, -32700, { reason: 'parse' }], [2, -32002, undefined],
+      ]);
+    }
+  }
+});
+
+const read = chunks => Effect.runPromise(Stream.runCollect(readLspFrames(Readable.from(chunks))));
+
 test('Content-Length frames reach the JSON-RPC reader whole, whatever the chunking', async () => {
-  const messages = [{ jsonrpc: '2.0', id: 1, method: 'x', params: { text: 'é😀\nline' } },
-    { jsonrpc: '2.0', method: 'n' }];
   // Header names are case-insensitive, a UTF-8 charset is accepted, and the
   // body may hold raw newlines as JSON whitespace.
   const bytes = Buffer.concat([
     Buffer.from('content-length: ' + Buffer.byteLength('{\n "jsonrpc":"2.0",\r\n"id":1,"method":"x","params":{"text":"é😀\\nline"}}') +
       '\r\nContent-Type: application/vscode-jsonrpc; charset=utf-8\r\n\r\n'),
     Buffer.from('{\n "jsonrpc":"2.0",\r\n"id":1,"method":"x","params":{"text":"é😀\\nline"}}'),
-    frame(messages[1]),
+    frame({ jsonrpc: '2.0', method: 'n' }),
   ]);
   for (const size of [1, 2, 3, 7, bytes.length]) {
     const chunks = [];
     for (let offset = 0; offset < bytes.length; offset += size) chunks.push(bytes.subarray(offset, offset + size));
-    const lines = [];
-    for await (const chunk of contentLengthLines((async function* () { yield* chunks; })())) lines.push(chunk);
-    const text = Buffer.concat(lines).toString('utf8');
-    assert.deepEqual(text.split('\n').filter(Boolean).map(line => JSON.parse(line)), messages, `chunk size ${size}`);
+    assert.deepEqual(await read(chunks), [
+      { kind: 'request', id: 1, method: 'x', params: { text: 'é😀\nline' } },
+      { kind: 'notification', method: 'n', params: undefined },
+    ], `chunk size ${size}`);
   }
 });
 
 test('a malformed header stops framing with a typed error', async () => {
   for (const header of ['Content-Length: 1x\r\n\r\n', 'X: 1\r\n\r\n', 'Content-Length: 2\r\nContent-Length: 2\r\n\r\n',
     'Content-Length: 2\r\nContent-Type: a; charset=latin1\r\n\r\n', 'no colon\r\n\r\n']) {
-    await assert.rejects(async () => {
-      for await (const _ of contentLengthLines((async function* () { yield Buffer.from(header + '{}'); })()));
-    }, error => error instanceof LspHeaderError, header);
+    await assert.rejects(read([Buffer.from(header + '{}')]),
+      error => error instanceof FrameReadError && error.cause instanceof LspHeaderError, header);
   }
+});
+
+test('a truncated body and invalid UTF-8 are each reported once', async () => {
+  const invalid = { kind: 'invalid', reason: 'parse', id: null };
+  assert.deepEqual(await read([
+    Buffer.from('Content-Length: 3\r\n\r\n"'), Buffer.from([0xff, 0x22]),
+    Buffer.from('Content-Length: 10\r\n\r\n{}'),
+  ]), [invalid, invalid]);
+});
+
+test('interrupting a pending frame read immediately releases its input', async () => {
+  const started = Promise.withResolvers();
+  const pending = Promise.withResolvers();
+  const controller = new AbortController();
+  let returned = false;
+  const input = {
+    [Symbol.asyncIterator]() { return this; },
+    next() { started.resolve(); return pending.promise; },
+    async return() {
+      returned = true;
+      pending.resolve({ done: true });
+      return { done: true };
+    },
+  };
+  const done = Effect.runPromiseExit(Stream.runDrain(readLspFrames(input)), { signal: controller.signal });
+  await started.promise;
+  controller.abort();
+  await done;
+  assert.equal(returned, true);
 });
 
 test('lifecycle: no answers before initialize, silent notifications, shutdown then exit 0', async t => {
