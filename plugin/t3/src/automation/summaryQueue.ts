@@ -286,8 +286,8 @@ export const makeSummaryQueue = Effect.fn('TraceDecay.summaryQueue')(function* (
       const advanced = current.revision !== claim.revision && outcome.state !== 'uncertain';
       const floor = yield* sql(() => db.prepare('SELECT invalidatedFromSourceId AS floor FROM summary_queue WHERE provider=? AND sessionId=?')
         .get(claim.provider, claim.sessionId)!.floor as number | null);
-      // The attempt read source erased during it; that part never counts as covered.
-      const attempted = floor === null ? claim.newestSourceId : Math.min(claim.newestSourceId, floor - 1);
+      const coverage = 'source' in outcome && outcome.source === 'unread' ? current.attemptedSourceId : claim.newestSourceId;
+      const attempted = floor === null ? coverage : Math.min(coverage, floor - 1);
       const state = advanced ? 'pending' : outcome.state;
       const billing = outcome.state === 'uncertain' ? 'uncertain' : outcome.billing;
       const code = advanced || outcome.state === 'current' ? null : outcome.code;

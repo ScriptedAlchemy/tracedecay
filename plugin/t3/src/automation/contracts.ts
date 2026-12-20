@@ -141,10 +141,11 @@ export type SummaryClaim = Pick<SummaryEntry, 'provider' | 'sessionId' | 'revisi
   readonly claimId: string;
 };
 
+export type SummarySource = 'read' | 'unread';
 export type SummaryOutcome =
   | { readonly state: 'current'; readonly billing: Billing }
-  | { readonly state: 'retryable'; readonly billing: Billing; readonly code: string; readonly nextAttemptAtMs: number }
-  | { readonly state: 'unavailable' | 'permanent'; readonly billing: Billing; readonly code: string }
+  | { readonly state: 'retryable'; readonly source: SummarySource; readonly billing: Billing; readonly code: string; readonly nextAttemptAtMs: number }
+  | { readonly state: 'unavailable' | 'permanent'; readonly source: SummarySource; readonly billing: Billing; readonly code: string }
   | { readonly state: 'uncertain'; readonly code: string };
 
 /** A bounded answer awaiting publication. The receipt binds it to exact consent and evidence. */

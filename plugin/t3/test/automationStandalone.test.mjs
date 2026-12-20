@@ -171,6 +171,7 @@ test('the configuration is read again before every dispatch', async t => {
   assert.equal(current.entry.state, 'current');
   const b = await s.call({ operation: 'summary', provider: 'codex', sessionId: 'b' });
   assert.deepEqual([b.entry.state, b.entry.failureCode, b.entry.billing], ['unavailable', 'consent-withdrawn', 'none']);
+  assert.equal(b.entry.attemptedSourceId, 0);
 
   // Turning paid generation off between passes refuses the next explicit run before anything is reserved.
   s.configure({ settings: { enabled: true, backend: 'codex', paidGeneration: 'refused' } });
@@ -182,6 +183,26 @@ test('the configuration is read again before every dispatch', async t => {
   assert.equal((await s.refusal({ operation: 'status' })).reason, 'invalid-record');
   writeFileSync(s.paths.config, '{"version":1');
   assert.equal((await s.refusal({ operation: 'tick' })).reason, 'invalid-record');
+});
+
+test('summary coverage distinguishes a missing backend from refusal after the source was read', async t => {
+  const s = scratch(t);
+  const { history, add } = historyFixture(s);
+  const { key, target } = await add('a');
+  s.configure({ jobs: [], summaryConsent: [key], summaryTargets: [target] });
+  await s.call({ operation: 'tick' }, { history });
+  const { entry } = await s.call({ ...key, operation: 'summary' });
+  assert.partialDeepStrictEqual(entry, { failureCode: 'generation-unavailable', attemptedSourceId: 0 });
+
+  await s.call({ ...key, operation: 'retry-summary', expectedGeneration: entry.generation });
+  const generators = { codex: { summary: async ({ sourceIds }) => {
+    assert.deepEqual(sourceIds, ['question-a', 'answer-a']);
+    throw new GenerationFailure({ code: 'generation-unavailable', sent: 'no', retryable: false });
+  } } };
+  await s.call({ operation: 'tick' }, { history, generators });
+  const result = await s.call({ ...key, operation: 'summary' });
+  assert.partialDeepStrictEqual(result.entry, { failureCode: 'generation-unavailable', attemptedSourceId: target.sourceId });
+  assert.deepEqual((await s.call({ ...key, operation: 'summary-receipts' })).receipts, []);
 });
 
 test('the transport fence refuses a rewritten source after discovery without a paid send', async t => {

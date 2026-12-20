@@ -4,22 +4,22 @@ import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
 import {
   AutomationConfig, AutomationError, dispatchStatus, GenerationFailure, SummaryAnswer, SummaryGenerator,
-  type SummaryClaim, type SummaryOutcome,
+  type SummaryClaim, type SummaryOutcome, type SummarySource,
 } from './contracts.ts';
 import { consentWithdrawn, SummaryQueue } from './summaryQueue.ts';
 
 export const retryDelayMs = (failures: number) =>
   Math.min(3_600_000, 30_000 * 2 ** Math.max(0, failures - 1));
 
-function failedGeneration(failure: GenerationFailure, failureCount: number, nowMs: number): SummaryOutcome {
+function failedGeneration(failure: GenerationFailure, source: SummarySource, failureCount: number, nowMs: number): SummaryOutcome {
   const { code, retryable } = failure;
   const sent = dispatchStatus(failure);
   if (sent === 'unknown') return { state: 'uncertain', code };
   const billing = sent === 'yes' ? 'charged' : 'none';
   if (sent === 'no' && ['generation-unavailable', 'sources-changed', consentWithdrawn, 'automation-disabled'].includes(code))
-    return { state: 'unavailable', code, billing: 'none' };
-  if (!retryable) return { state: 'permanent', code, billing };
-  return { state: 'retryable', code, billing, nextAttemptAtMs: nowMs + retryDelayMs(failureCount + 1) };
+    return { state: 'unavailable', code, source, billing: 'none' };
+  if (!retryable) return { state: 'permanent', code, source, billing };
+  return { state: 'retryable', code, source, billing, nextAttemptAtMs: nowMs + retryDelayMs(failureCount + 1) };
 }
 
 const isStale = (error: AutomationError) => error.reason === 'stale';
@@ -54,7 +54,7 @@ export const convergeOnce = Effect.fn('TraceDecay.convergeSummaries')(function* 
       const saved = yield* queue.readAnswer(claim);
 
       if (claim.newestSourceId === 0) {
-        return yield* settle(claim, { state: 'unavailable', code: 'source-erased', billing: 'none' });
+        return yield* settle(claim, { state: 'unavailable', code: 'source-erased', source: 'unread', billing: 'none' });
       }
 
       // An opt-out or billing change during the pass applies to the next paid request, not the next pass.
@@ -68,7 +68,9 @@ export const convergeOnce = Effect.fn('TraceDecay.convergeSummaries')(function* 
       const key = { provider: claim.provider, sessionId: claim.sessionId };
       const consent = yield* restore(Effect.suspend(() => config.summaryConsent(key)));
       if (!consent) {
-        return yield* settle(claim, { state: 'unavailable', code: consentWithdrawn, billing: saved?.answer.billing ?? 'none' });
+        return yield* settle(claim, {
+          state: 'unavailable', code: consentWithdrawn, source: saved ? 'read' : 'unread', billing: saved?.answer.billing ?? 'none',
+        });
       }
 
       if ('prepare' in generator) {
@@ -79,14 +81,13 @@ export const convergeOnce = Effect.fn('TraceDecay.convergeSummaries')(function* 
             yield* queue.deferPublication(claim, input.nowMs + retryDelayMs(1));
             return 'retryable' as const;
           }
-          const failure = failedGeneration(beforeDispatch(preparation.failure), entry.failureCount, input.nowMs);
           return yield* settle(claim, saved
-            ? { state: 'unavailable', code: preparation.failure.code, billing: saved.answer.billing }
-            : failure);
+            ? { state: 'unavailable', code: preparation.failure.code, source: 'read', billing: saved.answer.billing }
+            : failedGeneration(beforeDispatch(preparation.failure), 'unread', entry.failureCount, input.nowMs));
         }
         const prepared = preparation.success;
         if (saved && saved.binding !== prepared.binding)
-          return yield* settle(claim, { state: 'unavailable', code: 'sources-changed', billing: saved.answer.billing });
+          return yield* settle(claim, { state: 'unavailable', code: 'sources-changed', source: 'read', billing: saved.answer.billing });
 
         const current = Effect.gen(function* () {
           const settingsNow = yield* Effect.suspend(() => config.settings);
@@ -113,13 +114,13 @@ export const convergeOnce = Effect.fn('TraceDecay.convergeSummaries')(function* 
             beforeDispatch: admit, reportUsage: usage => queue.reportUsage(claim, usage),
           }))));
           if (Result.isFailure(generated) && dispatchStatus(generated.failure) === 'no' && !dispatched)
-            return yield* settle(claim, failedGeneration(generated.failure, entry.failureCount, input.nowMs));
+            return yield* settle(claim, failedGeneration(generated.failure, 'read', entry.failureCount, input.nowMs));
           if (!dispatched) return yield* settle(yield* mark, { state: 'uncertain', code: 'missing-dispatch-fence' });
           const active = dispatched;
-          if (Result.isFailure(generated)) return yield* settle(active, failedGeneration(generated.failure, entry.failureCount, input.nowMs));
+          if (Result.isFailure(generated)) return yield* settle(active, failedGeneration(generated.failure, 'read', entry.failureCount, input.nowMs));
           answer = generated.success;
           if (!isAnswer(answer) || !answer.text.trim())
-            return yield* settle(active, { state: 'permanent', code: 'invalid-generation-result', billing: 'uncertain' });
+            return yield* settle(active, { state: 'permanent', code: 'invalid-generation-result', source: 'read', billing: 'uncertain' });
           // Persist a known response before any interruptible publication work.
           yield* queue.saveAnswer(active, answer);
           dispatched = undefined;
@@ -134,7 +135,7 @@ export const convergeOnce = Effect.fn('TraceDecay.convergeSummaries')(function* 
           return 'retryable' as const;
         }
         const code = failure._tag === 'GenerationFailure' ? failure.code : 'sources-changed';
-        return yield* settle(claim, { state: 'unavailable', code, billing: answer.billing });
+        return yield* settle(claim, { state: 'unavailable', code, source: 'read', billing: answer.billing });
       }
 
       // Check for cancellation before dispatch, then preserve its result through cleanup.
@@ -145,7 +146,7 @@ export const convergeOnce = Effect.fn('TraceDecay.convergeSummaries')(function* 
       })));
       const outcome = yield* restore(Effect.suspend(() => generator.generate(active)).pipe(Effect.match({
         onSuccess: ({ billing }): SummaryOutcome => ({ state: 'current', billing }),
-        onFailure: failure => failedGeneration(failure, entry.failureCount, input.nowMs),
+        onFailure: failure => failedGeneration(failure, 'read', entry.failureCount, input.nowMs),
       })));
       return yield* settle(active, outcome);
     });

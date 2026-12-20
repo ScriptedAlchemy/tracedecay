@@ -111,7 +111,9 @@ test('redacting a summarized run reopens coverage without resending the approved
 
   await standaloneAutomation({ ...s.paths, root: s.root, history: s.history, generators: s.generators, request: tick });
   assert.equal(s.sends.length, 1);
-  assert.partialDeepStrictEqual(s.entry(), { state: 'unavailable', failureCode: 'sources-changed', revision: summarized.revision + 1 });
+  assert.partialDeepStrictEqual(s.entry(), {
+    state: 'unavailable', failureCode: 'sources-changed', attemptedSourceId: 0, revision: summarized.revision + 1,
+  });
   assert.deepEqual(s.receipts().map(row => row.disposition), ['published']);
 });
 

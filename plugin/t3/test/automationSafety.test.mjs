@@ -76,6 +76,22 @@ test('withdrawn consent parks queued summaries durably until consent is restored
   assert.equal((await h.read()).state, 'current');
 });
 
+test('withdrawal between the sweep and claim preserves prior summary coverage across restart', async t => {
+  const h = host(t);
+  await h.run(observeSummarySource(key, 2));
+  await h.tick(100);
+  await h.run(observeSummarySource(key, 4));
+
+  let checks = 0;
+  h.adapter.summaryConsent = () => Effect.sync(() => ++checks === 1);
+  await h.tick(200);
+  assert.equal(checks, 2);
+  assert.deepEqual(h.state.summaries, [['s1', 2]]);
+  assert.partialDeepStrictEqual(await h.read(), {
+    state: 'unavailable', failureCode: 'consent-withdrawn', newestSourceId: 4, attemptedSourceId: 2,
+  });
+});
+
 test('erasure and source regression reopen covered summaries instead of being skipped', async t => {
   let release;
   const h = host(t, {
