@@ -44,7 +44,7 @@ async function fixture(t) {
       '--automation-store', paths.store, '--automation-config', paths.config, '--automation-output', paths.output,
     ], { status },
   );
-  const leased = work => Effect.runPromise(withAutomationLease({ owner: 'test-holder', leaseTtlMs: 60_000 }, work).pipe(
+  const leased = (work, options = {}) => Effect.runPromise(withAutomationLease({ owner: 'test-holder', leaseTtlMs: 60_000, ...options }, work).pipe(
     Effect.provide(Layer.mergeAll(
       automationStoreLayer({ file: paths.store, outputRoot: paths.output }),
       automationHostLayer(standaloneAutomationAdapter(paths)),
@@ -221,6 +221,17 @@ test('a foreign checkout cannot recover an abandoned summary claim before it is 
 
   const after = s.automation(summary).entry;
   assert.deepEqual(after, before);
+});
+
+test('a binding acquired after preflight fences takeover before abandoned claims are recovered', async t => {
+  const s = await fixture(t);
+  const historyOwner = 'other-checkout';
+  assert.equal(await s.leased(SummaryQueue.use(queue => queue.verifyOwner(historyOwner))), null);
+  await seedSummary(s);
+  const [claim] = await s.leased(SummaryQueue.use(queue => queue.claimDue(Date.now(), 1)));
+  await assert.rejects(s.leased(Effect.void, { historyOwner }), { reason: 'denied' });
+  assert.equal(s.automation(summary).entry.claimId, claim.claimId);
+  assert.equal(s.automation(observe).entry.state, 'pending');
 });
 
 test('a missing history path cannot bypass a bound store on reading', async t => {

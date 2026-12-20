@@ -171,7 +171,7 @@ const verifyHistory = (history: HistoryBinding) => Effect.scoped(Effect.gen(func
       cursor = yield* queue.drain({ owner, checkoutId }, cursor, signals);
     }
   }));
-  return { history: { file, checkout }, syncHistory };
+  return { history: { file, checkout }, historyOwner: owner, syncHistory };
 }));
 
 const usable = (path: unknown): path is string => typeof path === 'string' && path !== '' && path !== ':memory:' && !path.includes('\0');
@@ -202,7 +202,7 @@ export const standaloneAutomationProgram = (options: StandaloneAutomationOptions
       leaseTtlMs: options.leaseTtlMs ?? defaultAutomationLeaseTtlMs,
       summaryLimit: options.summaryLimit ?? 8,
       jobs: adapterJobs(adapter),
-      syncHistory: binding?.syncHistory ?? Effect.void,
+      ...(binding && { historyOwner: binding.historyOwner, syncHistory: binding.syncHistory }),
     };
     const work = tickEveryMs === undefined ? executeAutomationRequest(decoded, control)
       : runAutomation({ ...control, tickEveryMs });
