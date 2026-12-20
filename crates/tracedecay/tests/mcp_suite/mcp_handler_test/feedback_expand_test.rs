@@ -132,7 +132,7 @@ async fn feedback_expand_returns_the_published_diagnostic_and_denies_other_handl
         expanded["contract"]["schema_id"],
         "schema.application.feedback.expand.result"
     );
-    assert_eq!(expanded["contract"]["schema_revision"], 1);
+    assert_eq!(expanded["contract"]["schema_revision"], 2);
     assert_eq!(expanded["outcome"]["outcome"], "evidence");
     assert_eq!(
         expanded["outcome"]["value"]["execution"]["termination"],
@@ -161,8 +161,6 @@ async fn feedback_expand_returns_the_published_diagnostic_and_denies_other_handl
         json!([anchor])
     );
 
-    // Issue #5155: every read an agent makes names the diagnosed file by its
-    // repository path and line, not only by its opaque occurrence and span.
     let probe_location = json!({ "path": "src/lib.rs", "start_line": 2, "end_line": 2 });
     assert_eq!(expanded_finding["location"], probe_location, "{expanded}");
     let get_handle = expanded_finding["get_handle"]
@@ -201,7 +199,6 @@ async fn feedback_expand_returns_the_published_diagnostic_and_denies_other_handl
         .expect("list carries the probe finding")
         .clone();
     assert_eq!(listed_finding["location"], probe_location, "{listed}");
-    // The markdown rendering names the file the same way.
     let markdown = call_tool(
         &server,
         "tracedecay_feedback_list",
@@ -214,6 +211,89 @@ async fn feedback_expand_returns_the_published_diagnostic_and_denies_other_handl
     assert!(
         markdown_text.contains(&format!("src/lib.rs:2 {PUBLISHED_DIAGNOSTIC}")),
         "the markdown list names the file by path and line: {markdown}"
+    );
+
+    fs::write(
+        fixture.project_root.join("src/unrelated.rs"),
+        "pub fn unrelated_edit() {}\n",
+    )
+    .expect("unrelated source edit");
+    let after_unrelated_edit = tool_json(
+        &call_tool(
+            &server,
+            "tracedecay_feedback_get",
+            json!({ "request_handle": get_handle }),
+        )
+        .await,
+    );
+    assert_eq!(
+        after_unrelated_edit["outcome"]["value"]["payload"]["finding"]["location"], probe_location,
+        "an unrelated worktree edit must not hide an unchanged diagnosed file: {after_unrelated_edit}"
+    );
+
+    let configured = Command::new("git")
+        .current_dir(&fixture.project_root)
+        .args(["config", "core.autocrlf", "true"])
+        .output()
+        .expect("configure checkout line endings");
+    assert!(configured.status.success(), "{configured:?}");
+    fs::write(&document, PROBE_SOURCE.replace('\n', "\r\n")).expect("CRLF checkout source");
+    let filtered = tool_json(
+        &call_tool(
+            &server,
+            "tracedecay_feedback_get",
+            json!({ "request_handle": get_handle }),
+        )
+        .await,
+    );
+    assert_eq!(
+        filtered["outcome"]["value"]["payload"]["finding"]["location"], probe_location,
+        "Git-filtered checkout bytes must retain the sealed diagnostic position: {filtered}"
+    );
+
+    #[cfg(unix)]
+    {
+        let outside = tempfile::NamedTempFile::new().expect("outside source");
+        fs::write(outside.path(), PROBE_SOURCE).expect("matching outside bytes");
+        fs::remove_file(&document).expect("remove diagnosed source");
+        std::os::unix::fs::symlink(outside.path(), &document).expect("substitute symlink");
+        let substituted = tool_json(
+            &call_tool(
+                &server,
+                "tracedecay_feedback_get",
+                json!({ "request_handle": get_handle }),
+            )
+            .await,
+        );
+        let substituted_finding = &substituted["outcome"]["value"]["payload"]["finding"];
+        assert_eq!(
+            substituted_finding["finding"]["finding_id"], finding_id,
+            "{substituted}"
+        );
+        assert!(
+            substituted_finding.get("location").is_none(),
+            "matching bytes outside the repository must not resolve a location: {substituted}"
+        );
+        fs::remove_file(&document).expect("remove substituted symlink");
+    }
+
+    fs::write(&document, "pub fn replaced() {}\n").expect("replace diagnosed source");
+    let stale = tool_json(
+        &call_tool(
+            &server,
+            "tracedecay_feedback_get",
+            json!({ "request_handle": get_handle }),
+        )
+        .await,
+    );
+    let stale_finding = &stale["outcome"]["value"]["payload"]["finding"];
+    assert_eq!(
+        stale_finding["finding"]["finding_id"], finding_id,
+        "{stale}"
+    );
+    assert!(
+        stale_finding.get("location").is_none(),
+        "a replaced file must not receive a misleading location: {stale}"
     );
 
     let wrong_operation = call_tool(
@@ -230,6 +310,8 @@ async fn feedback_expand_returns_the_published_diagnostic_and_denies_other_handl
 fn write_probe_sources(project: &Path) {
     fs::create_dir_all(project.join("src")).expect("probe source directory");
     fs::write(project.join("src/lib.rs"), PROBE_SOURCE).expect("probe source");
+    fs::write(project.join("src/unrelated.rs"), "pub fn unrelated() {}\n")
+        .expect("unrelated tracked source");
 }
 
 fn compile_probe_warning(project: &Path) -> String {

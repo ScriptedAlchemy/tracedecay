@@ -4,11 +4,9 @@
 //! or externally visible sink. Only [`ObservationSanitizationOutcomeV1::Durable`]
 //! carries payload bytes.
 //!
-//! This crate is the single owner of credential detection, record and payload
-//! sanitization, and protected structural identifiers. It sits directly above
-//! `tracedecay-domain` and `tracedecay-capture` so every store, session, and
-//! host layer can sanitize through it without a dependency on the runtime
-//! kernel.
+//! This crate decodes bounded records and owns credential detection, payload
+//! sanitization and protected structural identifiers. Hosts that supply source
+//! files can sanitize them without linking provider adapters or a tokenizer.
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used))]
 #![cfg_attr(not(test), deny(clippy::expect_used))]
@@ -16,6 +14,7 @@
 mod assessment;
 mod detect;
 pub mod detector_kernel;
+mod parse;
 mod privacy_remediation;
 mod rules;
 mod sanitize;
@@ -33,6 +32,12 @@ pub use detect::{
     PrivacyDetectorV1, SanitizationActionV1, SanitizationEvidenceAnchorV1, SanitizationFindingV1,
     SanitizedPayloadVerificationError, sanitize_memory_fact_payload,
     verify_memory_fact_sanitization, verify_sanitized_json_payload,
+};
+use parse::{ParseLimits, ParsedPolicyLimitViolation};
+pub use parse::{
+    ParsedObservationRecordV1, PreparedObservationRecordV1,
+    normalize_prepared_observation_record_v1, parse_normalized_observation_record_v1,
+    parse_observation_record_v1, prepare_observation_record_v1,
 };
 pub use privacy_remediation::{
     AdmittedPrivacyProjectV1, PrivacyLcmRemediationOutcomeV1, PrivacyMemoryRemediationOutcomeV1,
@@ -56,13 +61,8 @@ pub use structured_text::{
     quarantine_lcm_payload_text, sanitize_code_source_bytes, sanitize_lcm_payload_text,
     sanitize_provider_metadata_text,
 };
-pub use tracedecay_capture::{
-    MAX_OBSERVATION_RECORD_BYTES, ObservationRecordParseErrorV1, ParsedObservationRecordV1,
-    PreparedObservationRecordV1, normalize_prepared_observation_record_v1,
-    parse_normalized_observation_record_v1, parse_observation_record_v1,
-    prepare_observation_record_v1,
-};
-pub use tracedecay_capture::{ParseLimits, ParsedPolicyLimitViolation};
+pub use tracedecay_domain::MAX_OBSERVATION_RECORD_BYTES;
+pub use tracedecay_domain::observation::ObservationRecordParseErrorV1;
 
 #[cfg(test)]
 mod structured_tests;

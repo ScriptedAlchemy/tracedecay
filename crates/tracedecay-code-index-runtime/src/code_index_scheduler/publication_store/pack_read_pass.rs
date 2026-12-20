@@ -250,6 +250,14 @@ impl GenerationPackReadPassV1 {
         })
     }
 
+    #[cfg(unix)]
+    pub(super) fn file_for_verification(&mut self, path: &Path) -> Option<&mut std::fs::File> {
+        self.packs
+            .iter_mut()
+            .find(|pack| pack.path == path)
+            .map(|pack| &mut pack.segment.file)
+    }
+
     pub(super) fn is_invalidated(&self) -> bool {
         self.failed
     }
