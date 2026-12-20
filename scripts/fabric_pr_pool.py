@@ -69,6 +69,12 @@ def setup(check):
     return BOOT + (LINUX_TEST if check == "linux-test" else "")
 
 
+def reported(text, *fields):
+    """Read the `name=value` lines a guest wrote about itself, keeping the fields asked for."""
+    found = dict(line.split("=", 1) for line in text.split() if line.count("=") == 1)
+    return {f: int(found[f]) for f in fields if found.get(f, "").isdigit()}
+
+
 def host_of(machine):
     return machine.get("host") or machine["id"]
 
@@ -470,7 +476,8 @@ class Pool:
         result = dict(state="failed", pool=group.folder.name, kind=group.kind, job=group.job(), slot=slot,
                       provider=member.machine["name"], arch=member.machine["architecture"], request=group.request,
                       warm=member.ran[slot] > 1, seconds=round(time.monotonic() - started, 1),
-                      observed={f: member.seen.get(f) for f in ("boot", "cpus", "memtotal_kib", "disk_bytes")})
+                      observed={f: member.seen.get(f) for f in ("boot", "cpus", "memtotal_kib", "disk_bytes")}
+                      | reported(event.get("guest", ""), "least_available_kib"))
         if phase == "check" and type(code) is int:
             result["exit"] = code
             if code == 0:

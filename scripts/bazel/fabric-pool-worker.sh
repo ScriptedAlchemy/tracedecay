@@ -38,6 +38,7 @@ report() {
     local code=$?
     [[ -n $rc ]] || rc=$code
     if [[ -n $log ]]; then cp "$log" "$out/$key.log" || true; fi
+    if [[ -s ${least:-} ]]; then printf 'least_available_kib=%s\n' "$(cat "$least")" >> "$out/$key.guest"; fi
     printf '%s %s\n' "$rc" "$phase" > "$out/$key.exit"
 }
 trap report EXIT
@@ -57,10 +58,16 @@ boot=$(cat /proc/sys/kernel/random/boot_id)
 echo "Guest $boot slot $slot for $key"
 printf 'boot=%s\ncpus=%s\nmemtotal_kib=%s\n' "$boot" "$(env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc)" \
     "$(awk '$1 == "MemTotal:" && $3 == "kB" {print $2}' /proc/meminfo)" > "$out/$key.guest"
+# The guest's smallest MemAvailable while this check ran. Every check on the guest shares it, so it
+# bounds what they used together, which is what decides how many a guest of this size can take.
+least=$out/$key.least
 (
     while sleep 30; do
         tail -c 4096 "$log" | tr '\r' '\n' | awk 'NF {line = $0} END {print line}' > "$out/$key.now.new" &&
             mv -f "$out/$key.now.new" "$out/$key.now"
+        awk -v seen="$(cat "$least" 2>/dev/null)" '$1 == "MemAvailable:" && $3 == "kB" {
+            print (seen == "" || $2 < seen) ? $2 : seen }' /proc/meminfo > "$least.new" &&
+            mv -f "$least.new" "$least"
     done
 ) &
 
