@@ -92,7 +92,7 @@ testInstalled('a retracted decision stays erased across delivery, reopen and exa
   ...options, phases: 3, timeout: options.timeout / 3,
 }, async (t, { root, phase, previous }) => {
   const host = await setupContext(t, undefined, { root, phase });
-  const { run, scope, save, request, checkout, ContextCoordinator, Domain, Sink, Runtime, principal } = host;
+  const { run, scope, save, request, checkout, ContextCoordinator, ContextDeliveryStore, Domain, Sink, Runtime, principal } = host;
   const disabled = Domain.layer.pipe(Layer.provideMerge(host.disabled));
   const author = { ...scope, threadId: 'author' };
   const foreign = { ...scope, projectId: 'other-project', threadId: 'other-thread' };
@@ -132,7 +132,7 @@ testInstalled('a retracted decision stays erased across delivery, reopen and exa
     coordinator => coordinator.deliver(input, send, () => 'uncertain'));
 
   if (phase === 0) {
-    const savedGeneration = await run(Effect.gen(function* () {
+    const observations = await run(Effect.gen(function* () {
       const generation = yield* activeGeneration;
       yield* host.createProjectAt(foreign.projectId, checkout);
       yield* (yield* Sink.EventSinkV2).write({ events: [host.threadCreated(foreign)] });
@@ -149,12 +149,14 @@ testInstalled('a retracted decision stays erased across delivery, reopen and exa
       assert.deepEqual((yield* host.inspectImpact(scope, { path })).decisions, before.decisions);
       const other = yield* execute(wire(generation, foreign, 'other-save', remember, saveInput(foreignNote, 0)));
       assert.deepEqual(other.value, { decisionRevision: 1 });
-      const delivered = yield* deliver(yield* request('before'));
+      const accepted = yield* request('before');
+      const delivered = yield* deliver(accepted);
       for (const note of [modernNote, historicalNote, inFlightNote, keptNote]) assert.ok(delivered.includes(note));
       assert.ok((yield* deliver(yield* request('other-before', prompt, {}, 'start', foreign))).includes(foreignNote));
-      return generation;
+      return { savedGeneration: generation, acceptedTurn: accepted.turn };
     }));
 
+    const { savedGeneration } = observations;
     write('INSERT OR IGNORE INTO plugin_domain_namespaces (plugin_id, domain_id) VALUES (?, ?)', identity.pluginId, 'decision-review');
     const review = (target, decisionRevision, explanation) => {
       const state = {
@@ -177,10 +179,10 @@ testInstalled('a retracted decision stays erased across delivery, reopen and exa
       fingerprint: canonicalJson({ pluginId, domainId, scope: commandScope, commandName, commandVersion, input }),
       value: JSON.parse(value_json),
     }));
-    return { savedGeneration };
+    return observations;
   }
 
-  const { savedGeneration } = previous;
+  const { savedGeneration, acceptedTurn } = previous;
   const historical = historicalCommand(savedGeneration);
 
   if (phase === 1) {
@@ -195,12 +197,18 @@ testInstalled('a retracted decision stays erased across delivery, reopen and exa
       assert.equal(receipt.value.note, historicalNote, 'the historical receipt returns its note before retraction');
     });
     await run(replay, disabled);
-    const firstRetraction = await run(Effect.gen(function* () {
+    const observations = await run(Effect.gen(function* () {
       yield* replay;
 
       const generation = yield* activeGeneration;
       const first = wire(generation, scope, 'retract-1', retract, { path, revision: 1, projectRevision: 4 });
-      assert.deepEqual((yield* execute(first)).value, { projectRevision: 5 });
+      const prepared = yield* request('retract-before-send');
+      const isCurrent = yield* Effect.cached(Effect.gen(function* () {
+        assert.deepEqual((yield* execute(first)).value, { projectRevision: 5 });
+        return true;
+      }));
+      const sentBeforeRetraction = yield* deliver({ ...prepared, isCurrent });
+      assert.equal(sentBeforeRetraction, '', 'provider must receive no context from the withdrawn plan');
       assert.deepEqual(reviewSnapshot(author).state, { state: 'empty' });
       assert.equal(reviewSnapshot(author).revision, 2);
       assert.equal(reviewSnapshot(scope).state.explanation, historicalNote);
@@ -215,7 +223,18 @@ testInstalled('a retracted decision stays erased across delivery, reopen and exa
         return text;
       }));
       assert.ok(sent.includes(keptNote));
-      return first;
+      const deliveries = yield* ContextDeliveryStore;
+      for (const [turn, revision, status] of [
+        [acceptedTurn, 1, 'accepted'], [prepared.turn, 1, 'unsent'], [inFlight.turn, 3, 'accepted'],
+      ]) {
+        const sourceId = 'decisions/' + revision;
+        const { items } = yield* deliveries.query(scope, identity.pluginId, { messageId: turn.messageId, source: { sourceId } });
+        assert.equal(items.length, 1);
+        assert.equal(items[0].contentErased, true);
+        assert.equal(items[0].receipt.status, status);
+        assert.ok(items[0].receipt.sources.some(source => source.sourceId === sourceId));
+      }
+      return { firstRetraction: first, inFlightTurn: inFlight.turn };
     }));
 
     assert.deepEqual(notes('decisions'), [keptNote]);
@@ -227,10 +246,10 @@ testInstalled('a retracted decision stays erased across delivery, reopen and exa
     assert.ok(stored.includes(keptNote) && stored.includes(foreignNote));
 
     await rm(host.cacheRoot, { recursive: true, force: true });
-    return { savedGeneration, firstRetraction };
+    return { savedGeneration, acceptedTurn, ...observations };
   }
 
-  const { firstRetraction } = previous;
+  const { firstRetraction, inFlightTurn } = previous;
   const modern = wire(savedGeneration, author, 'decision-0', remember, saveInput(modernNote, 0));
   const before = counts();
   const retry = Effect.gen(function* () {
@@ -242,6 +261,11 @@ testInstalled('a retracted decision stays erased across delivery, reopen and exa
     assert.equal(yield* errorCode(execute(changed)), 'command-conflict');
     const again = yield* execute({ ...firstRetraction, requestId: 'retract-retry' });
     assert.deepEqual([again.replayed, again.value], [true, { projectRevision: 5 }]);
+    const coordinator = yield* ContextCoordinator;
+    for (const turn of [acceptedTurn, inFlightTurn]) {
+      const refused = yield* coordinator.checkReplay(turn).pipe(Effect.flip);
+      assert.equal(refused.reason, 'already-delivered');
+    }
   });
   await run(retry, disabled);
   await run(Effect.gen(function* () {
@@ -253,12 +277,26 @@ testInstalled('a retracted decision stays erased across delivery, reopen and exa
     assert.equal(yield* errorCode(execute(repeated)), 'conflict');
     const impact = yield* host.inspectImpact(scope, { path });
     assert.deepEqual(impact.decisions.map(item => item.note), [keptNote]);
+    const runtime = yield* Runtime.FeatureRuntime;
+    const result = yield* runtime.invoke({
+      ...identity, generation, scope, requestId: 'search-after-rebuild',
+      operationId: readDecisions.localId, operationVersion: readDecisions.version, input: { path, query: 'synthetic note' },
+    }, principal);
+    assert.equal(result.value.state, 'ready');
+    assert.deepEqual(result.value.decisions.map(item => item.note), [keptNote]);
     const fresh = yield* deliver(yield* request('after'));
     assert.ok(fresh.includes(keptNote));
     for (const note of retractedNotes) assert.ok(!fresh.includes(note));
     const other = yield* deliver(yield* request('other-after', prompt, {}, 'start', foreign));
     assert.ok(other.includes(foreignNote));
   }));
+  await run(Effect.gen(function* () {
+    const attempt = yield* request('disabled-after-retraction');
+    assert.equal(yield* deliver(attempt), '');
+    const deliveries = yield* ContextDeliveryStore;
+    const page = yield* deliveries.query(scope, identity.pluginId, { messageId: attempt.turn.messageId });
+    assert.deepEqual(page.items, []);
+  }), disabled);
   const after = dump();
   for (const note of retractedNotes) assert.ok(!after.includes(note), note + ' must not resurface');
 });
