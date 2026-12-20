@@ -1,18 +1,7 @@
-//! What the standalone history pass reads and writes when T3 Code runs the
-//! same providers on this machine.
-//!
-//! T3 launches Claude with `CLAUDE_CODE_ENTRYPOINT=t3-code` and Codex with the
-//! `T3 Code` originator, and records every turn those processes run in its own
-//! thread history. The hosted plugin reads only those T3 records, so the only
-//! component that can read a provider home twice is this standalone pass. The
-//! fixture writes T3 and standalone sessions, plus a T3 session continued in
-//! the Claude CLI, into disposable homes. It counts the files the pass walks,
-//! the bytes it reads, the records it offers, its durable writes and the
-//! retained records per session, with T3 sharing the daemon's home and with
-//! T3 configured for its own provider home.
-
 #![cfg(target_os = "linux")]
 
+#[path = "support/admission_counts.rs"]
+mod admission_counts;
 #[path = "support/session_store_read_cost.rs"]
 pub mod support;
 
@@ -21,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
+use admission_counts::{AdmissionCounts, AdmissionSubscriber};
 use serde_json::{Value, json};
 use support::{DrainFixture, process_read_bytes, session_store_path};
 use tracedecay_contracts::ProfileIdentityReadPort;
@@ -45,8 +35,6 @@ const RESUMED_CLAUDE: &str = "0b8a7f8e-0000-4000-8000-000000000003";
 const T3_CODEX: &str = "019a0000-0000-7000-8000-000000000001";
 const CLI_CODEX: &str = "019a0000-0000-7000-8000-000000000002";
 const T3_LINES: usize = 64;
-/// A separate T3 home holds more text than the whole pass otherwise reads,
-/// so reading any of it would show in the process's read bytes.
 const SEPARATE_T3_LINES: usize = 4_096;
 const T3_LINE_BYTES: usize = 16 * 1024;
 const CLI_LINES: usize = 3;
@@ -152,10 +140,7 @@ fn files_under(root: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
     let mut pending = vec![root.to_path_buf()];
     while let Some(dir) = pending.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries {
+        for entry in std::fs::read_dir(&dir).unwrap() {
             let path = entry.unwrap().path();
             if path.is_dir() {
                 pending.push(path);
@@ -195,12 +180,9 @@ fn settle(home: &Path) {
 
 #[derive(Debug, Default)]
 struct Measurement {
-    /// Transcript files under the daemon's home: what discovery walks.
-    files_walked: usize,
     passes: usize,
     read_bytes: u64,
-    /// Provider runs projected into the store.
-    records_offered: u64,
+    records_offered: BTreeMap<String, u64>,
     durable_transactions: u64,
     /// Retained observations per provider session.
     retained: BTreeMap<String, i64>,
@@ -224,9 +206,6 @@ impl ProfileIdentityReadPort for FixtureIdentity {
     }
 }
 
-/// The daemon's project history ingestor over `daemon_home`, with the
-/// process-wide resources it mounts at bootstrap. Each call is a fresh
-/// daemon process over the same store.
 fn daemon(fixture: &DrainFixture, daemon_home: &Path) -> ProjectSessionHistoricalIngestor {
     let database = fixture
         .runtime
@@ -259,17 +238,18 @@ fn daemon(fixture: &DrainFixture, daemon_home: &Path) -> ProjectSessionHistorica
     )
 }
 
-/// Runs a fresh daemon's history passes until history completes.
-async fn standalone(fixture: &DrainFixture, daemon_home: &Path) -> Measurement {
+async fn standalone(
+    fixture: &DrainFixture,
+    daemon_home: &Path,
+    counts: &AdmissionCounts,
+) -> Measurement {
     let database = fixture
         .runtime
         .registered_database_lease(HostAdmissionScope::Project)
         .unwrap();
     let ingestor = daemon(fixture, daemon_home);
-    let mut measurement = Measurement {
-        files_walked: files_under(daemon_home).len(),
-        ..Measurement::default()
-    };
+    let mut measurement = Measurement::default();
+    counts.records.lock().unwrap().clear();
     let read_before = process_read_bytes();
     let writes_before = writer_telemetry(&database)
         .transactions
@@ -281,11 +261,6 @@ async fn standalone(fixture: &DrainFixture, daemon_home: &Path) -> Measurement {
             "history never completed: {measurement:?}"
         );
         let pass = ingestor.run_pass().await;
-        measurement.records_offered += pass
-            .provider_units
-            .values()
-            .map(|units| units.units_projected)
-            .sum::<u64>();
         match pass.outcome {
             SessionHistoricalIngestOutcome::Complete => break,
             SessionHistoricalIngestOutcome::Pending { .. }
@@ -299,27 +274,24 @@ async fn standalone(fixture: &DrainFixture, daemon_home: &Path) -> Measurement {
         .transactions
         .committed_transactions
         - writes_before;
+    measurement.records_offered = counts.records.lock().unwrap().clone();
     measurement.retained = retained_by_session(fixture);
     measurement
 }
 
 fn retained_by_session(fixture: &DrainFixture) -> BTreeMap<String, i64> {
-    let Ok(connection) = rusqlite::Connection::open_with_flags(
+    let connection = rusqlite::Connection::open_with_flags(
         session_store_path(fixture),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    ) else {
-        return BTreeMap::new();
-    };
+    )
+    .unwrap();
     connection
         .prepare(
             "SELECT json_extract(observation_json, '$.identity.source.session_id'), COUNT(*)
              FROM observations GROUP BY 1",
         )
         .unwrap()
-        .query_map([], |row| {
-            let session: Option<String> = row.get(0)?;
-            Ok((session.unwrap_or_default(), row.get(1)?))
-        })
+        .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get(1)?)))
         .unwrap()
         .collect::<rusqlite::Result<_>>()
         .unwrap()
@@ -337,14 +309,16 @@ const CODEX_RECORDS: usize = 3;
 const T3_TRANSCRIPT_BYTES: u64 = (T3_LINES * T3_LINE_BYTES) as u64;
 const SEPARATE_T3_TRANSCRIPT_BYTES: u64 = (SEPARATE_T3_LINES * T3_LINE_BYTES) as u64;
 
-/// T3 and the daemon share `~/.claude` and `~/.codex`. The pass reads T3's
-/// transcripts, so the walk and its I/O overlap T3's own records, but it
-/// retains each provider record exactly once in the daemon's session store.
-/// A restart writes nothing, and the turns continued outside T3 are retained.
-/// The hosted plugin keeps its records in T3's storage and never opens this
-/// store, so this test does not claim anything about hosted writes.
+// The admission subscriber and /proc/self/io both cover the entire test process.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_shared_home_retains_each_t3_and_standalone_record_once() {
+async fn standalone_capture_with_separate_and_shared_provider_homes() {
+    let counts = Arc::new(AdmissionCounts::default());
+    tracing::subscriber::set_global_default(AdmissionSubscriber(Arc::clone(&counts))).unwrap();
+    separate_home(&counts).await;
+    shared_home(&counts).await;
+}
+
+async fn shared_home(counts: &AdmissionCounts) {
     let fixture = DrainFixture::open().await;
     let home = fixture._tmp.path().join("home");
     write_t3_sessions(&home, &fixture.project, T3_LINES);
@@ -352,8 +326,8 @@ async fn a_shared_home_retains_each_t3_and_standalone_record_once() {
     write_resumed_session(&home, &fixture.project);
     settle(&home);
 
-    let both = standalone(&fixture, &home).await;
-    let restart = standalone(&fixture, &home).await;
+    let both = standalone(&fixture, &home, counts).await;
+    let restart = standalone(&fixture, &home, counts).await;
     eprintln!("shared provider home: both={both:?} restart={restart:?}");
 
     let records = expected(&[
@@ -367,19 +341,32 @@ async fn a_shared_home_retains_each_t3_and_standalone_record_once() {
         both.retained, records,
         "each record is retained exactly once"
     );
-    assert_eq!(restart.retained, records, "a restart retains no duplicate");
-    assert_eq!(restart.durable_transactions, 0, "a restart writes nothing");
+    assert_eq!(
+        both.records_offered,
+        BTreeMap::from([
+            (
+                "claude".to_owned(),
+                (T3_LINES + CLI_LINES + RESUMED_T3_LINES + RESUMED_CLI_LINES) as u64
+            ),
+            ("codex".to_owned(), (2 * CODEX_RECORDS) as u64),
+        ])
+    );
+    assert_eq!(
+        restart.retained, records,
+        "a fresh ingestor retains no duplicate"
+    );
+    assert!(restart.records_offered.is_empty(), "{restart:?}");
+    assert_eq!(
+        restart.durable_transactions, 0,
+        "a fresh ingestor writes nothing"
+    );
     assert!(
         both.read_bytes >= T3_TRANSCRIPT_BYTES,
         "a shared home makes the pass read at least T3's transcript: {both:?}"
     );
 }
 
-/// T3 runs its provider instances with their own `CLAUDE_CONFIG_DIR` and
-/// `CODEX_HOME`. The pass never walks that home, so it reads and writes
-/// nothing T3 wrote, and standalone sessions are captured as before.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_separate_t3_home_is_never_walked() {
+async fn separate_home(counts: &AdmissionCounts) {
     let fixture = DrainFixture::open().await;
     let daemon_home = fixture._tmp.path().join("home");
     let t3_home = fixture._tmp.path().join("t3-provider-home");
@@ -388,16 +375,22 @@ async fn a_separate_t3_home_is_never_walked() {
     settle(&daemon_home);
     settle(&t3_home);
 
-    let standalone_only = standalone(&fixture, &daemon_home).await;
+    let standalone_only = standalone(&fixture, &daemon_home, counts).await;
     eprintln!("separate provider homes: standalone={standalone_only:?}");
 
     assert_eq!(
         standalone_only.retained,
         expected(&[(CLI_CLAUDE, CLI_LINES), (CLI_CODEX, CODEX_RECORDS)]),
     );
-    assert_eq!(standalone_only.files_walked, 2);
+    assert_eq!(
+        standalone_only.records_offered,
+        BTreeMap::from([
+            ("claude".to_owned(), CLI_LINES as u64),
+            ("codex".to_owned(), CODEX_RECORDS as u64),
+        ])
+    );
     assert!(
         standalone_only.read_bytes < SEPARATE_T3_TRANSCRIPT_BYTES,
-        "the pass must not read T3's separate home: {standalone_only:?}"
+        "the pass read at least as many bytes as the separate transcript: {standalone_only:?}"
     );
 }

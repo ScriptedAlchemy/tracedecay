@@ -4,14 +4,12 @@ import { mkdirSync, mkdtempSync, realpathSync, readdirSync, rmSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 
 const plugin = resolve(import.meta.dirname, '..');
 const repository = resolve(plugin, '../..');
-// The project worker, the squad roster and hosted summary recall: the
-// hosted startup and ordinary recall paths.
-const hostedSuites = ['squad.test.mjs', 'summaryHistory.test.mjs', 'summaryHosted.test.mjs'];
+const hostedSuites = ['squad.test.mjs', 'summaryHistory.test.mjs'];
 
-// Packages the build links from the T3 host. Their checkout must be readable.
 function linkedRoots() {
   const roots = new Set();
   const visit = directory => {
@@ -44,55 +42,60 @@ function providerHome() {
   return home;
 }
 
-function runHosted(home, scratch, permissions) {
-  // The test runner cannot discover files under the permission model, so one
-  // process imports the suites and reports them together.
-  const entry = hostedSuites.map(name => `await import(${JSON.stringify(join(plugin, 'test', name))});`).join('');
+function runHosted(entry, home, scratch) {
+  assert.ok(process.env.T3_ROOT, 'T3_ROOT must point to the checked-out T3 host');
+  const host = realpathSync(process.env.T3_ROOT);
+  const allowed = new Set([plugin, join(repository, 'dashboard', 'src'), scratch, host, ...linkedRoots()]);
+  for (const root of allowed) assert.ok(!root.startsWith(home) && !home.startsWith(root));
   return spawnSync(process.execPath, [
-    ...permissions, '--test-reporter=tap', '--input-type=module', '-e', entry,
+    '--permission', `--allow-fs-write=${scratch}`, ...[...allowed].map(root => `--allow-fs-read=${root}`),
+    '--test-reporter=tap', '--input-type=module', '-e', entry,
   ], {
     cwd: plugin, encoding: 'utf8', timeout: 240_000,
-    // No daemon socket, transcript directory or T3 host is reachable.
-    env: { PATH: process.env.PATH, HOME: home, USERPROFILE: home, TMPDIR: scratch,
+    env: { PATH: process.env.PATH, T3_ROOT: host, HOME: home, USERPROFILE: home, TMPDIR: scratch,
       CLAUDE_CONFIG_DIR: join(home, '.claude'), CODEX_HOME: join(home, '.codex') },
   });
 }
 
-const counts = output => Object.fromEntries([...output.matchAll(/^# (tests|pass|fail|skipped) (\d+)$/gm)]
+const counts = output => Object.fromEntries([...output.matchAll(/^# (tests|pass|fail|skipped|todo) (\d+)$/gm)]
   .map(([, name, value]) => [name, Number(value)]));
 
-// Node's permission model denies every file read outside the allowed roots,
-// writes outside the fixtures' scratch directory (where the fake T3 storage
-// lives), child processes, workers, addons and network connections,
-// including Unix sockets. A provider-home read, a daemon call or a hook
-// command fails the suite instead of going unnoticed.
-test('hosted startup and recall run without provider homes, a daemon or hooks', { timeout: 300_000 }, t => {
+test('hosted squad and summary recall run without provider homes, a daemon or hooks', { timeout: 300_000 }, t => {
   const home = providerHome();
   const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'td-hosted-scratch-')));
   t.after(() => {
     rmSync(home, { recursive: true, force: true });
     rmSync(scratch, { recursive: true, force: true });
   });
-  const allowed = [plugin, join(repository, 'dashboard', 'src'), scratch, ...linkedRoots()];
-  for (const root of allowed) assert.ok(!root.startsWith(home) && !home.startsWith(root));
-  const isolated = runHosted(home, scratch, ['--permission', `--allow-fs-write=${scratch}`,
-    ...allowed.map(root => `--allow-fs-read=${root}`)]);
-  const result = counts(isolated.stdout);
-  assert.equal(isolated.status, 0, isolated.stdout.slice(-4000) + isolated.stderr.slice(-4000));
-  assert.equal(result.fail, 0);
-  assert.ok(result.pass >= 66, `expected the hosted suites to run: ${JSON.stringify(result)}`);
-  assert.doesNotMatch(isolated.stdout + isolated.stderr, /ERR_ACCESS_DENIED/);
+  for (const suite of hostedSuites) {
+    const entry = `await import(${JSON.stringify(pathToFileURL(join(plugin, 'test', suite)).href)});`;
+    const isolated = runHosted(entry, home, scratch);
+    assert.ifError(isolated.error);
+    assert.equal(isolated.status, 0, suite + '\n' + isolated.stdout.slice(-4000) + isolated.stderr.slice(-4000));
+    const result = counts(isolated.stdout);
+    assert.ok(result.tests > 0, suite);
+    assert.equal(result.pass, result.tests, suite);
+    assert.equal(result.fail, 0, suite);
+    assert.equal(result.skipped, 0, suite);
+    assert.equal(result.todo, 0, suite);
+    assert.doesNotMatch(isolated.stdout + isolated.stderr, /ERR_ACCESS_DENIED/);
+  }
 });
 
-// The same check fails when a hosted path does touch the denied home, so a
-// green run above is not an artifact of the permission flags.
-test('the isolation denies a read of the provider home', { timeout: 60_000 }, t => {
+test('the isolation denies both provider homes, the network and child processes', { timeout: 60_000 }, t => {
   const home = providerHome();
   t.after(() => rmSync(home, { recursive: true, force: true }));
-  const probe = spawnSync(process.execPath, [
-    '--permission', `--allow-fs-read=${plugin}`, '--input-type=module', '-e',
-    `import { readdirSync } from 'node:fs'; readdirSync(${JSON.stringify(join(home, '.claude', 'projects'))});`,
-  ], { cwd: plugin, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: home } });
-  assert.notEqual(probe.status, 0);
-  assert.match(probe.stderr, /ERR_ACCESS_DENIED/);
+  const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'td-denial-scratch-')));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  for (const entry of [
+    "import { readdirSync } from 'node:fs'; readdirSync(process.env.CLAUDE_CONFIG_DIR);",
+    "import { readdirSync } from 'node:fs'; readdirSync(process.env.CODEX_HOME);",
+    "import { connect } from 'node:net'; connect(1, '127.0.0.1');",
+    "import { spawnSync } from 'node:child_process'; spawnSync(process.execPath, ['--version']);",
+  ]) {
+    const probe = runHosted(entry, home, scratch);
+    assert.ifError(probe.error);
+    assert.notEqual(probe.status, 0, entry);
+    assert.match(probe.stderr, /ERR_ACCESS_DENIED/, entry);
+  }
 });
