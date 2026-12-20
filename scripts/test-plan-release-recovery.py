@@ -34,7 +34,6 @@ def invoke(
     profile: str,
     *,
     with_execution_manifest: bool = True,
-    dashboard_package: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     (root / "assets").write_text("\n".join(assets), encoding="utf-8")
     for output in ("github-output", "retained"):
@@ -55,8 +54,6 @@ def invoke(
             "v1.2.3",
             "--profile",
             profile,
-            "--dashboard-package",
-            str(dashboard_package).lower(),
             "--asset-names",
             str(root / "assets"),
             "--retained-output",
@@ -112,7 +109,7 @@ def dashboard_recovery_cases(root: Path, profile: str, native_assets: tuple[str,
     ):
         # A dashboard addition to a release with finalized native assets does
         # not require another native build.
-        completed = invoke(root, (*native_assets, *dashboard_assets), profile, dashboard_package=True)
+        completed = invoke(root, (*native_assets, *dashboard_assets), profile)
         assert completed.returncode == 0, completed.stderr
         outputs = dict(
             line.split("=", 1)
@@ -125,17 +122,17 @@ def dashboard_recovery_cases(root: Path, profile: str, native_assets: tuple[str,
         assert (root / "retained").read_text(encoding="utf-8").splitlines() == sorted(
             set(native_assets + dashboard_assets) - {"SHA256SUMS", "install.sh"}
         )
-    completed = invoke(root, (*native_assets, tarball, "other.tgz"), profile, dashboard_package=True)
+    completed = invoke(root, (*native_assets, tarball, "other.tgz"), profile)
     assert completed.returncode == 1
     assert completed.stderr == "unexpected existing release assets: other.tgz\n"
 
-    completed = invoke(root, (tarball, "SHA256SUMS"), profile, dashboard_package=True)
+    completed = invoke(root, (tarball, "SHA256SUMS"), profile)
     assert completed.returncode == 1
     assert completed.stderr == premature_metadata("SHA256SUMS") + "\n"
 
-    refuses(root, (*native_assets, tarball), f"unexpected existing release assets: {tarball}", profile)
+    # Native assets alone still owe the release its dashboard package.
     run(root, native_assets, profile)
-    assert "dashboard_build_required=false\n" in (root / "github-output").read_text(encoding="utf-8")
+    assert "dashboard_build_required=true\n" in (root / "github-output").read_text(encoding="utf-8")
 
 
 def runner_authority_cases(root: Path) -> None:
@@ -185,11 +182,6 @@ def runner_authority_cases(root: Path) -> None:
         assert build_required == "true"
         assert matrix == {"include": [{**current[0], "inventory_only": True}]}
         assert retained == sorted(published_packages)
-        outputs = dict(
-            line.split("=", 1)
-            for line in (root / "github-output").read_text(encoding="utf-8").splitlines()
-        )
-        assert json.loads(outputs["release_matrix"]) == {"include": current}
         assert "package_build_required=false\n" in (
             root / "github-output"
         ).read_text(encoding="utf-8")
@@ -201,11 +193,6 @@ def runner_authority_cases(root: Path) -> None:
         assert build_required == "false"
         assert matrix == {"include": []}
         assert retained == sorted(published)
-        outputs = dict(
-            line.split("=", 1)
-            for line in (root / "github-output").read_text(encoding="utf-8").splitlines()
-        )
-        assert json.loads(outputs["release_matrix"]) == {"include": current[1:]}
         write_manifests(current_rows=[{**current[0], "target": "x86_64-apple-darwin"}, *current[1:]])
         build_required, matrix, retained = run(root, published, profile)
         assert build_required == "false"

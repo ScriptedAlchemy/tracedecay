@@ -1,16 +1,15 @@
 #!/usr/bin/env bash
 # Join new outputs with attested retained assets without replacing published bytes.
-# Usage: assemble-release-artifacts.sh TAG SOURCE_SHA REPO PROFILE SIGNER_WORKFLOW BUILD_REQUIRED DASHBOARD_PACKAGE
+# Usage: assemble-release-artifacts.sh TAG SOURCE_SHA REPO PROFILE SIGNER_WORKFLOW BUILD_REQUIRED
 set -euo pipefail
-[[ $# == 7 ]] || { echo "expected tag, source SHA, repository, profile, signer workflow, build-required and dashboard-package" >&2; exit 2; }
-tag=$1 source_sha=$2 repo=$3 profile=$4 signer_workflow=$5 build_required=$6 dashboard_package=$7
+[[ $# == 6 ]] || { echo "expected tag, source SHA, repository, profile, signer workflow and build-required" >&2; exit 2; }
+tag=$1 source_sha=$2 repo=$3 profile=$4 signer_workflow=$5 build_required=$6
 case "$profile" in
   stable) prefix=tracedecay ;;
   beta) prefix=tracedecay-beta ;;
   *) echo "unknown release profile: $profile" >&2; exit 2 ;;
 esac
 [[ "$build_required" == true || "$build_required" == false ]]
-[[ "$dashboard_package" == true || "$dashboard_package" == false ]]
 test "$(git rev-parse HEAD)" = "$source_sha"
 retained_dir="$(mktemp -d)"
 trap 'rm -rf -- "$retained_dir"' EXIT
@@ -20,7 +19,6 @@ gh api "repos/${repo}/releases/tags/${tag}" --jq '.assets[].name' > "$retained_d
 python3 .release-automation/scripts/plan-release-recovery.py \
   --manifest .github/release-targets.json --tag "$tag" --profile "$profile" \
   --execution-manifest .release-automation/.github/release-targets.json \
-  --dashboard-package "$dashboard_package" \
   --asset-names "$retained_dir/remote-names" \
   --retained-output "$retained_dir/names" --github-output "$retained_dir/planner-output"
 mkdir "$retained_dir/assets"
@@ -72,40 +70,36 @@ if [[ "$build_required" == true ]]; then
     cp "new-inventories/$inventory" "inventories/$inventory"
   done
 fi
-dashboard_args=()
-if [[ "$dashboard_package" == true ]]; then
-  archive=tracedecay-dashboard.tgz
-  if [[ -f "$retained_dir/assets/$archive" ]]; then
-    cp "$retained_dir/assets/$archive" release-dashboard/
-  else
-    cp "dashboard-build/$archive" release-dashboard/
-  fi
-  # Use the tag's generator and lockfile so an older inventory is stable on rerun.
-  python3 scripts/generate-release-inventory.py dashboard \
-    --archive "release-dashboard/$archive" --tag "$tag" --source-sha "$source_sha" \
-    --source-epoch "$(git show -s --format=%ct "$source_sha")" \
-    --output release-dashboard/tracedecay-dashboard.spdx.json
-  (cd release-dashboard && sha256sum -- "$archive" > "$archive.sha256")
-  if [[ -d dashboard-build ]]; then
-    diff -qr release-dashboard dashboard-build
-  fi
-  for artifact in release-dashboard/*; do
-    name="$(basename "$artifact")"
-    if [[ -f "$retained_dir/assets/$name" ]]; then
-      cmp "$artifact" "$retained_dir/assets/$name"
-    else
-      cp "$artifact" new-dashboard/
-    fi
-  done
-  dashboard_args=(--dashboard release-dashboard)
+archive=tracedecay-dashboard.tgz
+if [[ -f "$retained_dir/assets/$archive" ]]; then
+  cp "$retained_dir/assets/$archive" release-dashboard/
+else
+  cp "dashboard-build/$archive" release-dashboard/
 fi
+# Use the tag's generator and lockfile so an older inventory is stable on rerun.
+python3 scripts/generate-release-inventory.py dashboard \
+  --archive "release-dashboard/$archive" --tag "$tag" --source-sha "$source_sha" \
+  --source-epoch "$(git show -s --format=%ct "$source_sha")" \
+  --output release-dashboard/tracedecay-dashboard.spdx.json
+(cd release-dashboard && sha256sum -- "$archive" > "$archive.sha256")
+if [[ -d dashboard-build ]]; then
+  diff -qr release-dashboard dashboard-build
+fi
+for artifact in release-dashboard/*; do
+  name="$(basename "$artifact")"
+  if [[ -f "$retained_dir/assets/$name" ]]; then
+    cmp "$artifact" "$retained_dir/assets/$name"
+  else
+    cp "$artifact" new-dashboard/
+  fi
+done
 python3 .release-automation/scripts/check-release-artifacts.py \
   --manifest .github/release-targets.json --tag "$tag" --profile "$profile" \
-  --binaries binaries --mcpbs mcpbs --inventories inventories "${dashboard_args[@]}"
+  --binaries binaries --mcpbs mcpbs --inventories inventories --dashboard release-dashboard
 for bundle in mcpbs/*.mcpb; do
   platform="${bundle#mcpbs/"${prefix}-${tag}-"}"
   platform="${platform%.mcpb}"
-  python3 scripts/build-mcpb.py verify \
+  python3 .release-automation/scripts/build-mcpb.py verify \
     --bundle "$bundle" --version "${tag#v}" --platform "$platform"
 done
 for inventory in inventories/*.spdx.json; do
@@ -122,9 +116,7 @@ done
 (cd binaries && sha256sum -- "$prefix"-*) > SHA256SUMS
 (cd mcpbs && sha256sum -- *.mcpb) >> SHA256SUMS
 (cd inventories && sha256sum -- *.spdx.json) >> SHA256SUMS
-if [[ "$dashboard_package" == true ]]; then
-  (cd release-dashboard && sha256sum -- *) >> SHA256SUMS
-fi
+(cd release-dashboard && sha256sum -- *) >> SHA256SUMS
 # Check before uploading any assets, including recovery of a deleted dashboard file.
 if grep -Fxq SHA256SUMS "$retained_dir/remote-names"; then
   gh release download "$tag" --repo "$repo" --pattern SHA256SUMS --dir "$retained_dir/assets"

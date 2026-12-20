@@ -1,114 +1,88 @@
 #!/usr/bin/env python3
-"""Behavioral tests for deterministic release archives."""
+"""Behavioral tests for deterministic release archives built from the standalone package."""
 
 from __future__ import annotations
 
-import os
-import stat
 import subprocess
+import sys
 import tarfile
 import tempfile
 import time
 import zipfile
 from pathlib import Path
 
+import release_package
+import release_package_testing as fixtures
 
-ROOT = Path(__file__).resolve().parent.parent
-PACKAGER = ROOT / "scripts" / "package-release-archive.py"
+PACKAGER = Path(__file__).with_name("package-release-archive.py")
 EPOCH = 1_700_000_001
-PAYLOAD = b"tracedecay release binary\n"
 
 
-def package(binary: Path, output: Path, archive_format: str, entry_name: str,
-            addon: Path | None = None) -> None:
-    subprocess.run(
+def package(source: Path, output: Path, archive_format: str, version: str = "1.2.3") -> subprocess.CompletedProcess:
+    return subprocess.run(
         [
-            "python3",
-            str(PACKAGER),
-            "--binary",
-            str(binary),
-            "--output",
-            str(output),
-            "--format",
-            archive_format,
-            "--entry-name",
-            entry_name,
-            "--epoch",
-            str(EPOCH),
-            *(["--addon", str(addon)] if addon is not None else []),
+            sys.executable, str(PACKAGER),
+            "--package", str(source), "--version", version, "--output", str(output),
+            "--format", archive_format, "--epoch", str(EPOCH),
         ],
-        check=True,
+        capture_output=True,
+        text=True,
+        check=False,
     )
-
-
-def test_tar_gz(temp: Path, binary: Path) -> None:
-    first = temp / "first.tar.gz"
-    second = temp / "second.tar.gz"
-    package(binary, first, "tar.gz", "tracedecay")
-    os.utime(binary, (EPOCH + 100, EPOCH + 100))
-    package(binary, second, "tar.gz", "tracedecay")
-    assert first.read_bytes() == second.read_bytes()
-
-    with tarfile.open(first, "r:gz") as archive:
-        entries = archive.getmembers()
-        assert len(entries) == 1
-        entry = entries[0]
-        assert entry.name == "tracedecay"
-        assert entry.mode == 0o755
-        assert entry.uid == 0 and entry.gid == 0
-        assert entry.uname == "" and entry.gname == ""
-        assert entry.mtime == EPOCH
-        extracted = archive.extractfile(entry)
-        assert extracted is not None and extracted.read() == PAYLOAD
-
-
-def test_zip(temp: Path, binary: Path) -> None:
-    first = temp / "first.zip"
-    second = temp / "second.zip"
-    package(binary, first, "zip", "tracedecay.exe")
-    os.utime(binary, (EPOCH + 200, EPOCH + 200))
-    package(binary, second, "zip", "tracedecay.exe")
-    assert first.read_bytes() == second.read_bytes()
-
-    with zipfile.ZipFile(first) as archive:
-        entries = archive.infolist()
-        assert len(entries) == 1
-        entry = entries[0]
-        expected_time = list(time.gmtime(EPOCH)[:6])
-        expected_time[5] -= expected_time[5] % 2
-        assert entry.filename == "tracedecay.exe"
-        assert entry.date_time == tuple(expected_time)
-        assert entry.compress_type == zipfile.ZIP_STORED
-        assert stat.S_IMODE(entry.external_attr >> 16) == 0o755
-        assert archive.read(entry) == PAYLOAD
 
 
 def main() -> None:
     with tempfile.TemporaryDirectory() as temp_name:
         temp = Path(temp_name)
-        binary = temp / "binary"
-        binary.write_bytes(PAYLOAD)
-        binary.chmod(0o755)
-        test_tar_gz(temp, binary)
-        test_zip(temp, binary)
-        addon = temp / "tracedecay_sdk_node.node"
-        addon.write_bytes(b"native SDK binding\n")
-        for archive_format, entry_name in (("tar.gz", "tracedecay"), ("zip", "tracedecay.exe")):
-            archive = temp / f"with-addon.{archive_format}"
-            package(binary, archive, archive_format, entry_name, addon)
+        source = fixtures.write_package(temp / "standalone.tgz", "1.2.3")
+        members = release_package.package_members(source)
+        for archive_format in ("tar.gz", "zip"):
+            first = temp / f"first.{archive_format}"
+            second = temp / f"second.{archive_format}"
+            assert package(source, first, archive_format).returncode == 0
+            # A repack of the same package yields the same bytes.
+            fixtures.write_package(temp / "repacked.tgz", "1.2.3")
+            assert package(temp / "repacked.tgz", second, archive_format).returncode == 0
+            assert first.read_bytes() == second.read_bytes()
+            assert release_package.archive_members(first) == members
+
             if archive_format == "tar.gz":
-                with tarfile.open(archive, "r:gz") as packaged:
-                    assert set(packaged.getnames()) == {entry_name, addon.name}
-                    assert packaged.extractfile(addon.name).read() == addon.read_bytes()
-                    assert packaged.getmember(addon.name).mode == 0o644
+                with tarfile.open(first, "r:gz") as archive:
+                    for entry in archive.getmembers():
+                        assert entry.name.startswith("package/")
+                        assert entry.uid == 0 and entry.gid == 0
+                        assert entry.uname == "" and entry.gname == ""
+                        assert entry.mtime == EPOCH
+                    assert archive.getmember(f"package/{release_package.ENTRY}").mode == 0o755
             else:
-                with zipfile.ZipFile(archive) as packaged:
-                    assert set(packaged.namelist()) == {entry_name, addon.name}
-                    assert packaged.read(addon.name) == addon.read_bytes()
-            first_bytes = archive.read_bytes()
-            os.utime(addon, (EPOCH + 300, EPOCH + 300))
-            package(binary, archive, archive_format, entry_name, addon)
-            assert archive.read_bytes() == first_bytes
+                expected_time = list(time.gmtime(EPOCH)[:6])
+                expected_time[5] -= expected_time[5] % 2
+                with zipfile.ZipFile(first) as archive:
+                    for entry in archive.infolist():
+                        assert entry.filename.startswith("package/")
+                        assert entry.date_time == tuple(expected_time)
+                    entry = archive.getinfo(f"package/{release_package.ENTRY}")
+                    assert entry.external_attr >> 16 & 0o777 == 0o755
+
+        # A package for another version is not repacked under this release.
+        wrong = package(source, temp / "wrong.tar.gz", "tar.gz", "1.2.4")
+        assert wrong.returncode != 0 and "expected @tracedecay/standalone@1.2.4" in wrong.stderr
+        assert not (temp / "wrong.tar.gz").exists()
+
+        # A package whose addon no longer matches its recorded digest is refused.
+        files = fixtures.package_files("1.2.3")
+        files[release_package.ADDON] = (b"swapped", 0o644)
+        fixtures.write_package(temp / "swapped.tgz", "1.2.3", files)
+        swapped = package(temp / "swapped.tgz", temp / "swapped.tar.gz", "tar.gz")
+        assert swapped.returncode != 0 and "engine addon differs" in swapped.stderr
+
+        # Members outside the npm package root cannot reach the release archive.
+        with tarfile.open(temp / "escaping.tgz", "w:gz") as archive:
+            entry = tarfile.TarInfo("package/../escape")
+            entry.size = 0
+            archive.addfile(entry)
+        escaping = package(temp / "escaping.tgz", temp / "escaping.tar.gz", "tar.gz")
+        assert escaping.returncode != 0 and "unexpected member" in escaping.stderr
     print("release archive packaging tests passed")
 
 

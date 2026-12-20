@@ -1,18 +1,23 @@
 #!/usr/bin/env python3
+"""Build, verify and exercise the MCPB that runs the standalone MCP server."""
+
 import argparse
 import json
 import stat
+import tempfile
 import zipfile
 from pathlib import Path
 
+import release_package
 
 PLATFORMS = {
-    "aarch64-macos": ("darwin", "tracedecay"),
-    "x86_64-linux": ("linux", "tracedecay"),
-    "aarch64-linux": ("linux", "tracedecay"),
-    "x86_64-windows": ("win32", "tracedecay.exe"),
+    "aarch64-macos": "darwin",
+    "x86_64-linux": "linux",
+    "aarch64-linux": "linux",
+    "x86_64-windows": "win32",
 }
 ZIP_TIMESTAMP = (2025, 1, 1, 0, 0, 0)
+ENTRY_POINT = f"{release_package.MCPB_ROOT}/{release_package.ENTRY}"
 
 
 def fail(message: str) -> None:
@@ -21,17 +26,16 @@ def fail(message: str) -> None:
 
 def manifest(version: str, platform: str) -> dict[str, object]:
     try:
-        compatibility, binary_name = PLATFORMS[platform]
+        compatibility = PLATFORMS[platform]
     except KeyError:
         fail(f"unsupported release platform {platform!r}")
-    entry_point = f"server/{binary_name}"
     return {
         "manifest_version": "0.3",
         "name": "tracedecay",
         "version": version,
         "description": (
-            "Local semantic code intelligence, project memory, and workflow context "
-            "for AI coding agents."
+            "Read-only TraceDecay source, impact, test and survey tools "
+            "for one Git checkout."
         ),
         "author": {
             "name": "ScriptedAlchemy",
@@ -42,15 +46,30 @@ def manifest(version: str, platform: str) -> dict[str, object]:
         "license": "MIT",
         "tools_generated": True,
         "server": {
-            "type": "binary",
-            "entry_point": entry_point,
+            "type": "node",
+            "entry_point": ENTRY_POINT,
             "mcp_config": {
-                "command": f"${{__dirname}}/{entry_point}",
-                "args": ["serve"],
+                "command": "node",
+                "args": [
+                    f"${{__dirname}}/{ENTRY_POINT}",
+                    "${user_config.checkout}",
+                    "--mcp",
+                ],
                 "env": {},
             },
         },
-        "compatibility": {"platforms": [compatibility]},
+        "user_config": {
+            "checkout": {
+                "type": "directory",
+                "title": "Git checkout",
+                "description": "The Git checkout this server reads.",
+                "required": True,
+            }
+        },
+        "compatibility": {
+            "platforms": [compatibility],
+            "runtimes": {"node": ">=26.0.0"},
+        },
     }
 
 
@@ -62,69 +81,68 @@ def archive_entry(name: str, *, executable: bool = False) -> zipfile.ZipInfo:
     return entry
 
 
-def build_bundle(binary: Path, output: Path, version: str, platform: str) -> None:
-    if not binary.is_file() or binary.stat().st_size == 0:
-        fail(f"release binary is missing or empty: {binary}")
-    try:
-        _, binary_name = PLATFORMS[platform]
-    except KeyError:
-        fail(f"unsupported release platform {platform!r}")
-    if binary.name != binary_name:
-        fail(f"{platform} bundle requires binary named {binary_name!r}")
-    output.parent.mkdir(parents=True, exist_ok=True)
+def build_bundle(package: Path, output: Path, version: str, platform: str) -> None:
+    members = release_package.package_members(package)
+    release_package.describe(members, version)
     rendered_manifest = (
         json.dumps(manifest(version, platform), indent=2, sort_keys=True) + "\n"
     ).encode()
+    output.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(output, "w") as archive:
         archive.writestr(archive_entry("manifest.json"), rendered_manifest)
-        archive.writestr(
-            archive_entry(f"server/{binary_name}", executable=True),
-            binary.read_bytes(),
-        )
+        for member in members:
+            archive.writestr(
+                archive_entry(
+                    f"{release_package.MCPB_ROOT}/{member.path}",
+                    executable=member.mode == 0o755,
+                ),
+                member.data,
+            )
     verify_bundle(output, version, platform)
 
 
-def verify_bundle(bundle: Path, version: str, platform: str) -> None:
+def verify_bundle(bundle: Path, version: str, platform: str) -> list[release_package.Member]:
     if not bundle.is_file() or bundle.stat().st_size == 0:
         fail(f"bundle is missing or empty: {bundle}")
-    try:
-        _, binary_name = PLATFORMS[platform]
-    except KeyError:
-        fail(f"unsupported release platform {platform!r}")
-    with zipfile.ZipFile(bundle) as archive:
-        expected = {"manifest.json", f"server/{binary_name}"}
-        if set(archive.namelist()) != expected:
-            fail(f"{bundle} inventory is not exactly {sorted(expected)}")
-        packaged_binary = archive.read(f"server/{binary_name}")
-        if not packaged_binary:
-            fail(f"{bundle} contains an empty server binary")
-        packaged_manifest = json.loads(archive.read("manifest.json"))
-    if packaged_manifest != manifest(version, platform):
+    packaged_manifest, members = release_package.mcpb_contents(bundle)
+    if json.loads(packaged_manifest) != manifest(version, platform):
         fail(f"{bundle} manifest does not match canonical release metadata")
+    release_package.describe(members, version)
+    return members
+
+
+def exercise_bundle(bundle: Path, version: str, platform: str) -> None:
+    """Run the bundle's own MCP command the way a host launches it."""
+    members = verify_bundle(bundle, version, platform)
+    config = manifest(version, platform)["server"]["mcp_config"]
+    with tempfile.TemporaryDirectory(prefix="td-mcpb-") as scratch:
+        root = Path(scratch)
+        release_package.extract(members, root / release_package.MCPB_ROOT)
+        command = [config["command"], *(
+            argument.replace("${__dirname}", root.as_posix()) for argument in config["args"]
+        )]
+        release_package.mcp_handshake(command, version)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
     subcommands = parser.add_subparsers(dest="action", required=True)
     build = subcommands.add_parser("build")
-    build.add_argument("--binary", required=True, type=Path)
+    build.add_argument("--package", required=True, type=Path)
     build.add_argument("--output", required=True, type=Path)
-    build.add_argument("--version", required=True)
-    build.add_argument("--platform", required=True, choices=sorted(PLATFORMS))
-    verify = subcommands.add_parser("verify")
-    verify.add_argument("--bundle", required=True, type=Path)
-    verify.add_argument("--version", required=True)
-    verify.add_argument("--platform", required=True, choices=sorted(PLATFORMS))
+    for name in ("verify", "exercise"):
+        command = subcommands.add_parser(name)
+        command.add_argument("--bundle", required=True, type=Path)
+    for command in subcommands.choices.values():
+        command.add_argument("--version", required=True)
+        command.add_argument("--platform", required=True, choices=sorted(PLATFORMS))
     arguments = parser.parse_args()
     if arguments.action == "build":
-        build_bundle(
-            arguments.binary,
-            arguments.output,
-            arguments.version,
-            arguments.platform,
-        )
-    else:
+        build_bundle(arguments.package, arguments.output, arguments.version, arguments.platform)
+    elif arguments.action == "verify":
         verify_bundle(arguments.bundle, arguments.version, arguments.platform)
+    else:
+        exercise_bundle(arguments.bundle, arguments.version, arguments.platform)
 
 
 if __name__ == "__main__":

@@ -33,7 +33,6 @@ jobs:
       contents: read
       attestations: read
     outputs:
-      dashboard_package: ${{ steps.release.outputs.dashboard_package }}
       dashboard_build_required: ${{ steps.release.outputs.dashboard_build_required }}
       source_sha: ${{ steps.release.outputs.source_sha }}
       source_epoch: ${{ steps.release.outputs.source_epoch }}
@@ -41,8 +40,6 @@ jobs:
       version: ${{ steps.release.outputs.version }}
       prerelease: ${{ steps.release.outputs.prerelease }}
       matrix: ${{ steps.release.outputs.matrix }}
-      release_matrix: ${{ steps.release.outputs.release_matrix }}
-      native_sdk: ${{ steps.release.outputs.native_sdk }}
       build_required: ${{ steps.release.outputs.build_required }}
       package_build_required: ${{ steps.release.outputs.package_build_required }}
     steps:
@@ -80,7 +77,7 @@ jobs:
           set -euo pipefail
           source_sha="$(git rev-parse HEAD)"
           source_epoch="$(git show -s --format=%ct "$source_sha")"
-          version="$(cargo metadata --no-deps --locked --format-version 1 | jq -r '.packages[] | select(.name == "tracedecay") | .version')"
+          version="$(jq -r '."."' .release-please-manifest.json)"
           test -n "$version"
           test "$version" != "null"
           [[ "$version" != *-* ]]
@@ -94,23 +91,20 @@ jobs:
             exit 1
           fi
           git merge-base --is-ancestor "$source_sha" "$GITHUB_SHA"
+          # This workflow packages and verifies the standalone application. A
+          # tag built as the Rust CLI keeps its published assets; recover it
+          # with the workflow revision that built it.
+          if [[ ! -f plugin/t3/package-standalone.mjs ]]; then
+            echo "::error::${tag} predates the standalone package; dispatch the release workflow from the revision that built it"
+            exit 1
+          fi
           {
             echo "source_sha=${source_sha}"
             echo "source_epoch=${source_epoch}"
             echo "tag=${tag}"
             echo "version=${version}"
             echo "prerelease=false"
-            if [[ -f crates/tracedecay-sdk-node/Cargo.toml ]]; then
-              echo "native_sdk=true"
-            else
-              echo "native_sdk=false"
-            fi
           } >> "$GITHUB_OUTPUT"
-          dashboard_package=false
-          if [[ -f scripts/package-dashboard.py ]]; then
-            dashboard_package=true
-          fi
-          echo "dashboard_package=${dashboard_package}" >> "$GITHUB_OUTPUT"
           gh api "repos/${{ github.repository }}/releases/tags/${tag}" \
             --jq '.assets[].name' > remote-asset-names
           # Keep the tag's artifact roster; use this workflow's current runners.
@@ -119,7 +113,6 @@ jobs:
             --execution-manifest .release-automation/.github/release-targets.json \
             --tag "$tag" \
             --profile stable \
-            --dashboard-package "$dashboard_package" \
             --asset-names remote-asset-names \
             --retained-output retained-asset-names \
             --github-output "$GITHUB_OUTPUT"
@@ -133,48 +126,6 @@ jobs:
             --signer-ref "refs/heads/master" \
             --asset-names retained-asset-names \
             --download-dir retained-assets
-
-  build-native-sdk:
-    name: Build Node SDK ${{ matrix.name }}
-    needs: validate-release
-    if: github.repository == 'ScriptedAlchemy/tracedecay' && needs.validate-release.outputs.native_sdk == 'true'
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    permissions:
-      contents: read
-    env:
-      BAZEL_LINKOPTS: ${{ matrix.name == 'aarch64-linux' && '-fuse-ld=bfd' || '' }}
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.validate-release.outputs.release_matrix) }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.validate-release.outputs.source_sha }}
-          persist-credentials: false
-
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "26.15.1"
-
-      - uses: ./.github/actions/setup-bazel
-        if: hashFiles('crates/tracedecay-sdk-node/Cargo.toml') != ''
-        with:
-          cache-key: sdk-native-${{ matrix.target }}
-
-      - uses: ./.github/actions/build-sdk-addon
-        if: hashFiles('crates/tracedecay-sdk-node/Cargo.toml') != ''
-        id: addon
-        with:
-          dest: native-artifact
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: hashFiles('crates/tracedecay-sdk-node/Cargo.toml') != ''
-        with:
-          name: sdk-native-${{ matrix.name }}
-          path: native-artifact/*
-          if-no-files-found: error
-          retention-days: 7
 
   build-dashboard:
     name: Package standalone dashboard
@@ -203,17 +154,12 @@ jobs:
       contents: read
       id-token: write
     name: Build ${{ matrix.name }}
-    # Gold crashes in its Cortex-A53 erratum fixup during the ARM CLI link.
-    # The workflow setting also recovers immutable release sources.
+    # Gold crashes in its Cortex-A53 erratum fixup during the ARM addon link.
     env:
       BAZEL_LINKOPTS: ${{ matrix.name == 'aarch64-linux' && '-fuse-ld=bfd' || '' }}
-    needs: [validate-release, build-native-sdk]
-    if: >-
-      always() && needs.validate-release.result == 'success' &&
-      (needs.build-native-sdk.result == 'success' || needs.build-native-sdk.result == 'skipped') &&
-      needs.validate-release.outputs.build_required == 'true'
+    needs: validate-release
+    if: needs.validate-release.outputs.build_required == 'true'
     runs-on: ${{ matrix.runner }}
-    # Same matrix as release-beta. Windows 81 min, macOS 54 min. 180 is ~2x Windows.
     timeout-minutes: 180
     strategy:
       fail-fast: false
@@ -238,14 +184,12 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             .github/actions/package-release
-            .github/actions/build-cli
             .github/actions/setup-bazel
-            .github/actions/recover-embedded-dashboard-inventory
+            scripts/build-mcpb.py
             scripts/generate-release-inventory.py
+            scripts/package-release-archive.py
+            scripts/release_package.py
           sparse-checkout-cone-mode: false
-
-      - uses: ./.release-automation/.github/actions/recover-embedded-dashboard-inventory
-        if: needs.validate-release.outputs.dashboard_package == 'false'
 
       - name: Set up Bazel for release builds
         id: bazel
@@ -260,35 +204,19 @@ jobs:
                     || (github.actor_id == '158243242' && vars.TS_BAZEL_BOT_CLIENT_ID)) || '' }}
           cache-save: ${{ matrix.inventory_only != true }}
 
-      - name: Build release binary for packaging
+      # The release source builds and tests its own package.
+      - name: Build and test the standalone package
         if: matrix.inventory_only != true
-        id: cli
-        uses: ./.release-automation/.github/actions/build-cli
+        id: standalone
+        uses: ./.github/actions/build-standalone
         with:
-          config: dist
-          dest: target/${{ matrix.target }}/release
-          cache-key: release-${{ matrix.target }}
-          prepared-build: 'true'
+          platform: ${{ matrix.name }}
 
-      - name: Download the matching native SDK addon
-        if: matrix.inventory_only != true && hashFiles('crates/tracedecay-sdk-node/Cargo.toml') != ''
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: sdk-native-${{ matrix.name }}
-          path: native-sdk
-          digest-mismatch: error
-
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: matrix.inventory_only != true && needs.validate-release.outputs.native_sdk == 'true'
-        with:
-          node-version: "26.15.1"
-
-      - name: Package and verify native archive and MCPB
+      - name: Package and verify the archive and MCPB
         if: matrix.inventory_only != true
         uses: ./.release-automation/.github/actions/package-release
         with:
-          binary: ${{ steps.cli.outputs.path }}
-          addon: native-sdk/tracedecay_sdk_node.node
+          package: ${{ steps.standalone.outputs.path }}
           tag: ${{ needs.validate-release.outputs.tag }}
           asset-prefix: tracedecay-${{ needs.validate-release.outputs.tag }}
           platform: ${{ matrix.name }}
@@ -300,20 +228,10 @@ jobs:
         env:
           PLATFORM: ${{ matrix.name }}
           SOURCE_SHA: ${{ needs.validate-release.outputs.source_sha }}
-          DASHBOARD_PACKAGE: ${{ needs.validate-release.outputs.dashboard_package }}
         run: |
-          set -euo pipefail
-          scope_args=(
-            --source-root .
-            --platform "$PLATFORM"
-            --source-sha "$SOURCE_SHA"
+          python3 .release-automation/scripts/generate-release-inventory.py scope \
+            --source-root . --platform "$PLATFORM" --source-sha "$SOURCE_SHA" \
             --output "inventory-scope-${PLATFORM}.json"
-          )
-          if [[ "$DASHBOARD_PACKAGE" == false ]]; then
-            bazel build --config=dist --config=ci //dashboard:app_dist
-            scope_args+=(--dashboard-dist "$(bazel info --config=dist --config=ci bazel-bin)/dashboard/app-dist")
-          fi
-          python3 .release-automation/scripts/generate-release-inventory.py scope "${scope_args[@]}"
 
       - name: Upload component scope
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -336,23 +254,6 @@ jobs:
         with:
           name: binary-${{ matrix.name }}
           path: tracedecay-${{ needs.validate-release.outputs.tag }}-${{ matrix.name }}.${{ matrix.archive }}
-          if-no-files-found: error
-
-      - name: Build and test standalone release candidate
-        if: matrix.inventory_only != true && hashFiles('.github/actions/build-standalone/action.yml') != ''
-        id: standalone
-        uses: ./.github/actions/build-standalone
-        with:
-          platform: ${{ matrix.name }}
-
-      - name: Upload verified standalone release candidate
-        if: steps.standalone.outputs.path != ''
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: standalone-candidate-${{ matrix.name }}
-          path: |
-            ${{ steps.standalone.outputs.path }}
-            ${{ steps.standalone.outputs.checksums }}
           if-no-files-found: error
 
       - name: Save compiled Bazel actions
@@ -397,8 +298,6 @@ jobs:
           fetch-depth: 0
           ref: ${{ needs.validate-release.outputs.source_sha }}
           persist-credentials: false
-
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
       - name: Revalidate release tag target
         env:
@@ -490,19 +389,16 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             .github/release-targets.json
-            .github/actions/recover-embedded-dashboard-inventory
             scripts/assemble-release-artifacts.sh
+            scripts/build-mcpb.py
             scripts/check-release-artifacts.py
             scripts/generate-release-inventory.py
             scripts/plan-release-recovery.py
+            scripts/release_package.py
             scripts/update-release-checksums.py
             scripts/verify-retained-release-assets.sh
 
-      - uses: ./.release-automation/.github/actions/recover-embedded-dashboard-inventory
-        if: needs.validate-release.outputs.dashboard_package == 'false' && needs.validate-release.outputs.build_required == 'true'
-
       - name: Read the locked npm component graph
-        if: needs.validate-release.outputs.dashboard_package == 'true'
         run: python3 -m pip install pyyaml==6.0.3
 
       - name: Assemble exact retained and newly built artifacts
@@ -511,13 +407,12 @@ jobs:
           SOURCE_SHA: ${{ needs.validate-release.outputs.source_sha }}
           TAG: ${{ needs.validate-release.outputs.tag }}
           BUILD_REQUIRED: ${{ needs.validate-release.outputs.build_required }}
-          DASHBOARD_PACKAGE: ${{ needs.validate-release.outputs.dashboard_package }}
         shell: bash
         run: |
           set -euo pipefail
           bash .release-automation/scripts/assemble-release-artifacts.sh \
             "$TAG" "$SOURCE_SHA" "${{ github.repository }}" stable \
-            "${{ github.repository }}/.github/workflows/release.yml" "$BUILD_REQUIRED" "$DASHBOARD_PACKAGE"
+            "${{ github.repository }}/.github/workflows/release.yml" "$BUILD_REQUIRED"
 
       - name: Count newly built artifacts
         id: built
@@ -759,27 +654,22 @@ jobs:
 
   # --- TypeScript SDK npm publication ---
   #
-  # Owner decision 2026-08-07: GitHub Releases stay the binary authority, the
-  # TypeScript SDK publishes to npm on this same stable release trigger, and
-  # crates.io publication waits until the crate structure is settled.
+  # GitHub Releases stay the application authority, and the TypeScript SDK
+  # publishes to npm on this same stable release trigger.
   #
   # The build job never holds registry credentials or publish authority. It
   # regenerates the client from the canonical SDK executable-binding registry
   # and verifies byte-for-byte codegen parity, then runs typecheck, unit
-  # tests, a package dry-run, and real-daemon installed-package conformance
-  # against the exact tarball whose digest it records. It also stages and
+  # tests, a package dry-run, and installed-package conformance against the
+  # standalone application and the exact tarball whose digest it records. It also stages and
   # digest-verifies the reviewed npm CLI. Only the publish job gets the
   # protected environment and the OIDC identity that npm trusted publishing
   # exchanges for a short-lived publish credential; it verifies those exact
   # bytes without installing executable code and holds no registry token.
   build-typescript:
     name: Build & test @tracedecay/sdk (unprivileged)
-    needs: [validate-release, build-native-sdk]
-    if: >-
-      always() && github.repository == 'ScriptedAlchemy/tracedecay' &&
-      needs.validate-release.result == 'success' &&
-      ((needs.validate-release.outputs.native_sdk == 'true' && needs.build-native-sdk.result == 'success') ||
-       (needs.validate-release.outputs.native_sdk == 'false' && needs.build-native-sdk.result == 'skipped'))
+    needs: validate-release
+    if: github.repository == 'ScriptedAlchemy/tracedecay'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -792,18 +682,11 @@ jobs:
           ref: ${{ needs.validate-release.outputs.source_sha }}
           persist-credentials: false
 
-      # rust-toolchain.toml is the only compiler. A floating stable channel
-      # would rebuild the SDK conformance daemon on a different rustc than
-      # the release binaries.
-      - name: Resolve pinned toolchain
-        id: rust-toolchain
-        shell: bash
-        run: |
-          python3 -c 'import pathlib, tomllib; print("toolchain=" + tomllib.loads(pathlib.Path("rust-toolchain.toml").read_text(encoding="utf-8"))["toolchain"]["channel"])' >> "$GITHUB_OUTPUT"
-
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: ./.github/actions/setup-bazel
         with:
-          toolchain: ${{ steps.rust-toolchain.outputs.toolchain }}
+          release-download-token: ${{ github.token }}
+          remote-download-outputs: toplevel
+          cache-key: sdk-conformance
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -852,19 +735,27 @@ jobs:
           echo "6666b48816b39b86c3febac7b51a4ee4de6c5ca589c382ad8004b6b113f86677  npm-12.2.0.tgz" \
             | sha256sum -c -
 
-      - name: Build and stage the real production daemon for conformance
-        id: conformance-daemon
-        uses: ./.github/actions/build-cli
+      # The SDK conformance runs against the same standalone application and
+      # dashboard package that the release ships.
+      - name: Build and test the standalone package
+        id: standalone
+        uses: ./.github/actions/build-standalone
         with:
-          config: ci
-          dest: target/debug
-          cache-key: sdk-conformance
+          platform: x86_64-linux
 
-      - name: Real-daemon conformance against the exact packed tarball
+      - name: Build the dashboard npm package
+        id: dashboard
+        run: |
+          set -euo pipefail
+          bazel build --config=ci //dashboard:npm_package
+          echo "path=$(bazel info --config=ci bazel-bin)/dashboard/tracedecay-dashboard.tgz" >> "$GITHUB_OUTPUT"
+
+      - name: Standalone conformance against the exact packed tarball
         working-directory: sdks/typescript
         run: pnpm run test:installed
         env:
-          TRACEDECAY_TEST_BIN: ${{ steps.conformance-daemon.outputs.path }}
+          TD_STANDALONE_TARBALL: ${{ steps.standalone.outputs.path }}
+          TD_DASHBOARD_TARBALL: ${{ steps.dashboard.outputs.path }}
           TRACEDECAY_SDK_TARBALL: ${{ github.workspace }}/sdks/typescript/${{ steps.pack.outputs.filename }}
 
       - name: Record artifact digests

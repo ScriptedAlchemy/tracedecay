@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate a deterministic SPDX inventory for a native release target or dashboard npm tarball."""
+"""Generate a deterministic SPDX inventory for a standalone release target or dashboard npm tarball."""
 
 from __future__ import annotations
 
@@ -12,10 +12,11 @@ import re
 import subprocess
 import tarfile
 import tomllib
-import zipfile
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote
+
+import release_package
 
 # Dashboard inventory is the only command that reads the npm lockfile.
 try:
@@ -24,9 +25,8 @@ except ImportError:
     yaml = None
 
 
-TARGET = "//crates/tracedecay-cli:tracedecay"
-SDK_TARGET = "//crates/tracedecay-sdk-node:tracedecay-sdk-node"
-SDK_ADDON = "tracedecay_sdk_node.node"
+TARGET = "//crates/tracedecay-engine-node:tracedecay-engine-node"
+SCOPE_FORMAT = "tracedecay-release-component-scope-v3"
 DASHBOARD_TARGET = "//dashboard:npm_package"
 DASHBOARD_PACKAGE = "@tracedecay/dashboard"
 FONT_LICENSES = {
@@ -250,7 +250,7 @@ def parse_graph(graph: str, kinds: str, target: str = TARGET) -> list[dict[str, 
         pending.extend(adjacency.get(current, ()))
 
     if not included:
-        raise ValueError("Bazel query did not expose the configured CLI Rust dependency graph")
+        raise ValueError("Bazel query did not expose the engine addon Rust dependency graph")
     return [{"label": label, "kind": "rust_library"} for label in sorted(included)]
 
 
@@ -540,14 +540,6 @@ def scope_inventory(
         )
         is not None
     }
-    sdk_components = {}
-    if (source_root / "crates/tracedecay-sdk-node/Cargo.toml").is_file():
-        sdk_graph, sdk_kinds = cquery(source_root, SDK_TARGET)
-        sdk_components = {
-            str(record["purl"]): record
-            for item in parse_graph(sdk_graph, sdk_kinds, SDK_TARGET)
-            if (record := cargo_package(source_root, output_base, item["label"], cargo_lock)) is not None
-        }
     adapted_sources = []
     module_file = source_root / "MODULE.bazel"
     if module_file.is_file():
@@ -570,12 +562,11 @@ def scope_inventory(
                     }
                 )
     scope = {
-        "format": "tracedecay-release-component-scope-v2",
+        "format": SCOPE_FORMAT,
         "platform": platform,
         "bazel_target": TARGET,
         "source_sha": source_sha,
         "rust_components": [rust_components[key] for key in sorted(rust_components)],
-        "sdk_rust_components": [sdk_components[key] for key in sorted(sdk_components)],
         "embedded_sources": embedded_source_components(
             source_root, list(rust_components.values())
         ),
@@ -585,29 +576,69 @@ def scope_inventory(
     output.write_bytes(canonical_json(scope))
 
 
-def artifact_member(archive: Path, member: str) -> bytes:
-    if archive.name.endswith(".zip"):
-        with zipfile.ZipFile(archive) as packaged:
-            return packaged.read(member)
-    with tarfile.open(archive, "r:gz") as packaged:
-        content = packaged.extractfile(member)
-        if content is None:
-            raise ValueError(f"archive does not contain {member}")
-        return content.read()
+def members_digest(members: list[release_package.Member]) -> str:
+    digest = hashlib.sha256()
+    for member in members:
+        path = member.path.encode()
+        digest.update(len(path).to_bytes(8, "big"))
+        digest.update(path)
+        digest.update(hashlib.sha256(member.data).digest())
+    return digest.hexdigest()
 
 
-def artifact_binary(archive: Path, platform: str) -> bytes:
-    member = "tracedecay.exe" if platform == "x86_64-windows" else "tracedecay"
-    return artifact_member(archive, member)
+def verification_code(members: list[release_package.Member]) -> str:
+    """SPDX 2.3 package verification code over the package's files."""
+    hashes = sorted(hashlib.sha1(member.data).hexdigest() for member in members)
+    return hashlib.sha1("".join(hashes).encode()).hexdigest()
 
 
-def mcpb_contents(bundle: Path, platform: str) -> tuple[bytes, bytes]:
-    member = "tracedecay.exe" if platform == "x86_64-windows" else "tracedecay"
-    with zipfile.ZipFile(bundle) as packaged:
-        expected = {"manifest.json", f"server/{member}"}
-        if set(packaged.namelist()) != expected:
-            raise ValueError(f"MCPB does not contain the expected entries: {bundle.name}")
-        return packaged.read("manifest.json"), packaged.read(f"server/{member}")
+def standalone_components(members: list[release_package.Member], manifest: dict[str, object]) -> list[dict[str, object]]:
+    """npm packages the standalone package ships: bundled modules and inlined code."""
+    components = []
+    bundled: dict[str, list[release_package.Member]] = {}
+    for member in members:
+        parts = member.path.split("/")
+        if parts[0] == "node_modules" and len(parts) > 2:
+            name = "/".join(parts[1:3]) if parts[1].startswith("@") else parts[1]
+            bundled.setdefault(name, []).append(member)
+    for name in manifest.get("bundleDependencies", []):
+        files = bundled.pop(name, None)
+        if not files:
+            raise ValueError(f"standalone package does not contain its bundled dependency {name}")
+        root = f"node_modules/{name}/"
+        metadata = json.loads(next(item.data for item in files if item.path == root + "package.json"))
+        version = str(metadata.get("version") or "NOASSERTION")
+        components.append({
+            "name": name,
+            "version": version,
+            "source": "NOASSERTION",
+            "downloadLocation": "NOASSERTION",
+            "sourceInfo": f"Bundled npm dependency at {root}; member digest over its {len(files)} packaged files",
+            "license": metadata.get("license") or "NOASSERTION",
+            "checksum": {"algorithm": "SHA256", "checksumValue": members_digest(files)},
+            "purl": f"pkg:npm/{quote(name, safe='/')}@{quote(version, safe='')}",
+        })
+    if bundled:
+        raise ValueError("standalone package ships undeclared node_modules: " + ", ".join(sorted(bundled)))
+    for item in manifest["tracedecayStandalone"]["bundledPackages"]:
+        name, version = str(item["name"]), str(item["version"])
+        components.append({
+            "name": name,
+            "version": version,
+            "source": "NOASSERTION",
+            "downloadLocation": "NOASSERTION",
+            "sourceInfo": f"Inlined into {release_package.ENTRY} or plugin/t3/engine.mjs by the standalone packer",
+            "license": item.get("license") or "NOASSERTION",
+            "checksum": None,
+            "purl": f"pkg:npm/{quote(name, safe='/')}@{quote(version, safe='')}",
+        })
+    return components
+
+
+def release_members(archive: Path, mcpb: Path) -> list[release_package.Member]:
+    members = release_package.archive_members(archive)
+    release_package.same_members(members, release_package.mcpb_contents(mcpb)[1], "archive and MCPB members")
+    return members
 
 
 def spdx_package(record: dict[str, object]) -> dict[str, object]:
@@ -665,37 +696,23 @@ def release_inventory(
 ) -> None:
     scope = json.loads(scope_path.read_text(encoding="utf-8"))
     platform = str(scope["platform"])
-    if scope.get("format") != "tracedecay-release-component-scope-v2":
+    if scope.get("format") != SCOPE_FORMAT:
         raise ValueError("component scope has an unsupported format")
     if scope.get("source_sha") != source_sha:
         raise ValueError("component scope does not match the immutable release source")
     if not archive.is_file() or not mcpb.is_file():
         raise FileNotFoundError("final archive and MCPB are required to generate an inventory")
-    binary_bytes = artifact_binary(archive, platform)
-    manifest_bytes, bundled_binary = mcpb_contents(mcpb, platform)
-    if binary_bytes != bundled_binary:
-        raise ValueError("native archive and MCPB do not contain identical CLI binaries")
-    components = [*scope["rust_components"], *scope.get("embedded_sources", [])]
-    sdk_components = scope.get("sdk_rust_components", [])
-    sdk_addon = None
-    if (source_root / "crates/tracedecay-sdk-node/Cargo.toml").is_file():
-        if not sdk_components:
-            raise ValueError("native SDK release is missing its configured dependency scope")
-        sdk_addon = artifact_member(archive, SDK_ADDON)
-        if not sdk_addon:
-            raise ValueError("native SDK release addon is empty")
-    cli_packages = [spdx_package(item) for item in components]
-    sdk_packages = [spdx_package(item) for item in sdk_components]
-    package_map = {str(package["SPDXID"]): package for package in [*cli_packages, *sdk_packages]}
+    members = release_members(archive, mcpb)
+    manifest = release_package.describe(members, tag.removeprefix("v"))
+    manifest_bytes = release_package.mcpb_contents(mcpb)[0]
+    rust_packages = [spdx_package(item) for item in [*scope["rust_components"], *scope.get("embedded_sources", [])]]
+    npm_packages = [spdx_package(item) for item in standalone_components(members, manifest)]
+    package_map = {str(package["SPDXID"]): package for package in [*rust_packages, *npm_packages]}
     packages = list(package_map.values())
-    package_ids = {str(package["SPDXID"]) for package in cli_packages}
-    sdk_package_ids = {str(package["SPDXID"]) for package in sdk_packages}
     archive_package_id = "SPDXRef-Archive"
     mcpb_package_id = "SPDXRef-MCPB"
-    binary_id = "SPDXRef-CLI-Binary"
-    sdk_id = "SPDXRef-SDK-Addon"
-    with (source_root / "crates/tracedecay-cli/Cargo.toml").open("rb") as source_file:
-        product_manifest = tomllib.load(source_file).get("package", {})
+    package_id = "SPDXRef-Standalone-Package"
+    license_value = str(manifest.get("license") or "NOASSERTION")
     asset_package = lambda name, path, identifier: {
         "name": name,
         "SPDXID": identifier,
@@ -703,7 +720,7 @@ def release_inventory(
         "downloadLocation": f"https://github.com/{repository}/releases/download/{quote(tag, safe='')}/{quote(path.name, safe='.-_')}",
         "filesAnalyzed": False,
         "licenseConcluded": "NOASSERTION",
-        "licenseDeclared": product_manifest.get("license") or "NOASSERTION",
+        "licenseDeclared": license_value,
         "copyrightText": "NOASSERTION",
         "sourceInfo": (
             f"Root LICENSE SHA256 {sha256(source_root / 'LICENSE')}; "
@@ -719,37 +736,42 @@ def release_inventory(
             asset_package(archive.name, archive, archive_package_id),
             asset_package(mcpb.name, mcpb, mcpb_package_id),
             {
-                "name": "tracedecay CLI binary",
-                "SPDXID": binary_id,
+                "name": release_package.PACKAGE_NAME,
+                "SPDXID": package_id,
                 "versionInfo": tag.removeprefix("v"),
                 "downloadLocation": f"https://github.com/{repository}",
-                "filesAnalyzed": False,
+                "filesAnalyzed": True,
+                "packageVerificationCode": {"packageVerificationCodeValue": verification_code(members)},
                 "licenseConcluded": "NOASSERTION",
-                "licenseDeclared": product_manifest.get("license") or "NOASSERTION",
+                "licenseInfoFromFiles": ["NOASSERTION"],
+                "licenseDeclared": license_value,
                 "copyrightText": "NOASSERTION",
-                "checksums": [
-                    {
-                        "algorithm": "SHA256",
-                        "checksumValue": hashlib.sha256(binary_bytes).hexdigest(),
-                    }
-                ],
+                "sourceInfo": f"Standalone npm package members; addon SHA256 {manifest['tracedecayStandalone']['addonSha256']}",
+                "externalRefs": [{
+                    "referenceCategory": "PACKAGE-MANAGER",
+                    "referenceType": "purl",
+                    "referenceLocator": f"pkg:npm/%40tracedecay/standalone@{quote(tag.removeprefix('v'), safe='')}",
+                }],
             },
         ]
     )
-    manifest_file_id = "SPDXRef-MCPB-Manifest"
-    manifest_entry = {
-        "fileName": "mcpb/manifest.json",
-        "SPDXID": manifest_file_id,
+    file_entry = lambda name, identifier, data: {
+        "fileName": name,
+        "SPDXID": identifier,
         "checksums": [
-            {
-                "algorithm": "SHA256",
-                "checksumValue": hashlib.sha256(manifest_bytes).hexdigest(),
-            }
+            {"algorithm": "SHA1", "checksumValue": hashlib.sha1(data).hexdigest()},
+            {"algorithm": "SHA256", "checksumValue": hashlib.sha256(data).hexdigest()},
         ],
         "licenseConcluded": "NOASSERTION",
         "licenseInfoInFiles": ["NOASSERTION"],
         "copyrightText": "NOASSERTION",
     }
+    member_ids = {
+        member.path: "SPDXRef-Member-" + hashlib.sha256(member.path.encode()).hexdigest()[:20]
+        for member in members
+    }
+    member_files = [file_entry(member.path, member_ids[member.path], member.data) for member in members]
+    manifest_file_id = "SPDXRef-MCPB-Manifest"
     patch_file_entries = [
         {
             "fileName": str(item["path"]),
@@ -761,43 +783,29 @@ def release_inventory(
         }
         for item in scope.get("adapted_sources", [])
     ]
-    file_entries = [manifest_entry, *patch_file_entries]
+    file_entries = [file_entry("mcpb/manifest.json", manifest_file_id, manifest_bytes), *member_files, *patch_file_entries]
+    addon_id = member_ids[release_package.ADDON]
     relationships = [
-        {"spdxElementId": archive_package_id, "relationshipType": "CONTAINS", "relatedSpdxElement": binary_id},
-        {"spdxElementId": mcpb_package_id, "relationshipType": "CONTAINS", "relatedSpdxElement": binary_id},
+        {"spdxElementId": archive_package_id, "relationshipType": "CONTAINS", "relatedSpdxElement": package_id},
+        {"spdxElementId": mcpb_package_id, "relationshipType": "CONTAINS", "relatedSpdxElement": package_id},
+        {"spdxElementId": mcpb_package_id, "relationshipType": "CONTAINS", "relatedSpdxElement": manifest_file_id},
+        *(
+            {"spdxElementId": package_id, "relationshipType": "CONTAINS", "relatedSpdxElement": identifier}
+            for identifier in member_ids.values()
+        ),
+        *(
+            {"spdxElementId": package_id, "relationshipType": "DEPENDS_ON", "relatedSpdxElement": package["SPDXID"]}
+            for package in npm_packages
+        ),
+        *(
+            {"spdxElementId": addon_id, "relationshipType": "GENERATED_FROM", "relatedSpdxElement": package["SPDXID"]}
+            for package in rust_packages
+        ),
+        *(
+            {"spdxElementId": addon_id, "relationshipType": "GENERATED_FROM", "relatedSpdxElement": item["SPDXID"]}
+            for item in patch_file_entries
+        ),
     ]
-    if sdk_addon is not None:
-        packages.append({
-            "name": SDK_ADDON,
-            "SPDXID": sdk_id,
-            "downloadLocation": f"https://github.com/{repository}",
-            "filesAnalyzed": False,
-            "licenseConcluded": "NOASSERTION",
-            "licenseDeclared": product_manifest.get("license") or "NOASSERTION",
-            "copyrightText": "NOASSERTION",
-            "checksums": [{"algorithm": "SHA256", "checksumValue": hashlib.sha256(sdk_addon).hexdigest()}],
-        })
-        relationships.append({"spdxElementId": archive_package_id, "relationshipType": "CONTAINS", "relatedSpdxElement": sdk_id})
-        for identifier in sorted(sdk_package_ids):
-            relationships.extend([
-                {"spdxElementId": sdk_id, "relationshipType": "DEPENDS_ON", "relatedSpdxElement": identifier},
-                {"spdxElementId": archive_package_id, "relationshipType": "CONTAINS", "relatedSpdxElement": identifier},
-            ])
-    for identifier in sorted(package_ids):
-        relationships.extend(
-            [
-                {"spdxElementId": binary_id, "relationshipType": "DEPENDS_ON", "relatedSpdxElement": identifier},
-                {"spdxElementId": archive_package_id, "relationshipType": "CONTAINS", "relatedSpdxElement": identifier},
-                {"spdxElementId": mcpb_package_id, "relationshipType": "CONTAINS", "relatedSpdxElement": identifier},
-            ]
-        )
-    relationships.append(
-        {"spdxElementId": mcpb_package_id, "relationshipType": "CONTAINS", "relatedSpdxElement": manifest_file_id}
-    )
-    relationships.extend(
-        {"spdxElementId": binary_id, "relationshipType": "GENERATED_FROM", "relatedSpdxElement": item["SPDXID"]}
-        for item in patch_file_entries
-    )
     write_inventory(
         output, f"TraceDecay {tag} {platform} component inventory", source_sha,
         source_epoch, str(scope["bazel_target"]), [sha256(archive), sha256(mcpb)],
@@ -822,11 +830,14 @@ def write_inventory(
         for package in packages
         if package.get("licenseDeclared") == "NOASSERTION"
         or package.get("downloadLocation") == "NOASSERTION"
+        or package.get("licenseInfoFromFiles") == ["NOASSERTION"]
     )
+    # A package's member files share its one review item.
     review_items.extend(
         str(item["fileName"])
         for item in file_entries
         if "NOASSERTION" in item.get("licenseInfoInFiles", [])
+        and not str(item["SPDXID"]).startswith("SPDXRef-Member-")
     )
     review_items.sort()
     annotations = [
@@ -995,17 +1006,18 @@ def verify_inventory(inventory: Path, archive: Path, mcpb: Path) -> None:
         }
         if checksums.get("SHA256") != sha256(path):
             raise ValueError(f"inventory digest does not match the final artifact: {path.name}")
-    platform = "x86_64-windows" if archive.name.endswith(".zip") else "x86_64-linux"
-    if artifact_binary(archive, platform) != mcpb_contents(mcpb, platform)[1]:
-        raise ValueError("native archive and MCPB do not contain identical CLI binaries")
-    sdk_package = by_id.get("SPDXRef-SDK-Addon")
-    if sdk_package is not None:
-        checksums = {
-            checksum.get("algorithm"): checksum.get("checksumValue")
-            for checksum in sdk_package.get("checksums", [])
-        }
-        if checksums.get("SHA256") != hashlib.sha256(artifact_member(archive, SDK_ADDON)).hexdigest():
-            raise ValueError("inventory digest does not match the native SDK addon")
+    members = release_members(archive, mcpb)
+    package = by_id.get("SPDXRef-Standalone-Package", {})
+    if package.get("packageVerificationCode", {}).get("packageVerificationCodeValue") != verification_code(members):
+        raise ValueError("inventory does not describe the packaged standalone members")
+    recorded = {
+        item["fileName"]: {checksum["algorithm"]: checksum["checksumValue"] for checksum in item["checksums"]}.get("SHA256")
+        for item in document.get("files", [])
+        if item["SPDXID"].startswith("SPDXRef-Member-")
+    }
+    actual = {member.path: hashlib.sha256(member.data).hexdigest() for member in members}
+    if recorded != actual:
+        raise ValueError("inventory member digests do not match the packaged standalone members")
 
 
 def main() -> None:
