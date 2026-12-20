@@ -16,7 +16,7 @@
       "tracedecay_context"
     ],
     "acceptable": [
-      "tracedecay_source_body",
+      "tracedecay_code_source",
       "tracedecay_search",
       "Read"
     ],

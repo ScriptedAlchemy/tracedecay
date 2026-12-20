@@ -40,12 +40,21 @@ export const Decision = Schema.Struct({
 });
 export type Decision = typeof Decision.Type;
 export const RememberInput = Schema.Struct({ ...citation, projectRevision: revision });
+export const FeedbackVerdict = Schema.Literals(['helpful', 'unhelpful', 'irrelevant']);
+export const CitationSource = Schema.Literals(['matching', 'changed', 'other-worktree', 'unavailable']);
+
+// A saved decision cites one checkout's bytes. It matches only that checkout's current file.
+export function citationSource(
+  item: Pick<Decision, 'worktree' | 'digest'>, current: { readonly worktree: string; readonly digest: string } | null,
+): typeof CitationSource.Type {
+  if (!current) return 'unavailable';
+  if (item.worktree !== current.worktree) return 'other-worktree';
+  return item.digest === current.digest ? 'matching' : 'changed';
+}
 
 export const ImpactResult = Schema.Struct({
   analysis: Analysis, projectRevision: revision, more: Schema.Boolean,
-  decisions: Schema.Array(Schema.Struct({
-    ...Decision.fields, source: Schema.Literals(['matching', 'changed', 'other-worktree', 'unavailable']),
-  })),
+  decisions: Schema.Array(Schema.Struct({ ...Decision.fields, source: CitationSource })),
 });
 
 export function makeImpact<E>(mode: 'hosted' | 'standalone', invalidRecord: () => E) {
@@ -65,14 +74,10 @@ export function makeImpact<E>(mode: 'hosted' | 'standalone', invalidRecord: () =
     const page = yield* (yield* DecisionHistory).read(input.path);
     if (page.items.some(item => item.path !== input.path || item.revision < 1 || item.revision > page.revision))
       return yield* Effect.fail(invalidRecord());
-    function source(item: Decision) {
-      if (analysis.state !== 'ready') return 'unavailable';
-      if (item.worktree !== analysis.worktree) return 'other-worktree';
-      return item.digest === analysis.digest ? 'matching' : 'changed';
-    }
+    const current = analysis.state === 'ready' ? analysis : null;
     return {
       analysis, projectRevision: page.revision, more: page.more,
-      decisions: page.items.map(item => ({ ...item, source: source(item) })),
+      decisions: page.items.map(item => ({ ...item, source: citationSource(item, current) })),
     } satisfies typeof ImpactResult.Type;
   });
 

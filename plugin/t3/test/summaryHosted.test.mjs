@@ -9,18 +9,14 @@ import { FeatureEvidence, FeatureEvidenceError } from '@t3tools/plugin-api/featu
 import { FeatureGeneration } from '@t3tools/plugin-api/feature-generation';
 import { FeatureProjectStorage, FeatureProjectStorageError, FeatureProjectStorageWriter } from '@t3tools/plugin-api/feature-project-storage';
 import { FeatureInvocation } from '@t3tools/plugin-api/feature-server';
-import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
 import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
 import * as Fiber from 'effect/Fiber';
-import * as Layer from 'effect/Layer';
-import { MinimumLogLevel } from 'effect/References';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
-import * as SecureRandom from 'effect/crypto/SecureRandom';
+import { generationStorage } from './generationFixture.mjs';
 import { hostedSummary, hostedSummaryReader, hostedSummarySource, hostedSummaryStorage } from '../src/lcm/hosted.ts';
 import { hostedSummaryDomain, hostedSummaryFinalization, hostedSummaryCollection, maxSummarySources, SummaryOutput } from '../src/lcm/hostedDefinition.ts';
-import { serverImports } from './fixtureHost.mjs';
 
 const scope = { environmentId: 'env', projectId: 'project', threadId: 'thread' };
 const enabledAt = '2026-12-12T00:00:00.000Z';
@@ -137,6 +133,7 @@ function fixture(t, generate) {
     }),
   };
   const generator = {
+    withDispatchAdmission: (check, work) => check.pipe(Effect.andThen(work)),
     capabilities: selection => Effect.sync(() => {
       capabilities++;
       assert.deepEqual(selection, modelSelection);
@@ -380,6 +377,25 @@ test('refuses a latest attempt whose ordinal disagrees with the saved run', asyn
 });
 
 
+test('a replay over a policy 1 reservation with saved output neither publishes nor generates', async t => {
+  const app = fixture(t);
+  app.configure(true);
+  await Effect.runPromise(app.execute());
+  app.alterRecords(record => {
+    const { coverage: _coverage, revision: _revision, statements, ...lineage } = record;
+    for (const key of Object.keys(record)) delete record[key];
+    Object.assign(record, { ...lineage, policyVersion: 1, status: 'reserved', outcome: 'completed', output: { statements } });
+  });
+  app.restoreUntrackedOptIn();
+  const retired = app.records();
+  assert.deepEqual(await app.read(), { state: 'empty', modelSelection });
+  assert.equal(await Effect.runPromise(app.execute('task-one', 2)), true);
+  assert.equal(await Effect.runPromise(app.execute('fresh-claim')), true);
+  assert.deepEqual(await app.read(), { state: 'empty', modelSelection });
+  assert.deepEqual(app.records(), retired);
+  assert.deepEqual(app.requests(), { calls: 1, capabilities: 1 });
+});
+
 test('the model receives the same citation format and array bounds that publication requires', () => {
   const { schema } = Schema.toJsonSchemaDocument(Schema.toEncoded(SummaryOutput), { onExcessProperty: 'error' });
   const statements = schema.properties.statements;
@@ -434,7 +450,7 @@ test('explicit tool opt-in cites current public output without sending private r
   assert.equal((await app.read()).state, 'stale');
 });
 
-test('the real host preserves v1 summaries and refuses old readers after a v2 workflow write',
+test('the real host keeps policy 1 rows as stored and refuses old readers after a v2 workflow write',
   { skip: !process.env.T3_ROOT, timeout: 60_000 }, async t => {
     const app = fixture(t);
     app.configure(true);
@@ -452,43 +468,11 @@ test('the real host preserves v1 summaries and refuses old readers after a v2 wo
     const legacy = {
       declaration: { localId: hostedSummaryCollection.localId, schemaVersion: 1, minimumReaderVersion: 1, migrations: [] },
       schema: hostedSummaryStorage.schema.check(Schema.makeFilter(value =>
-        value.status === 'summary-step' || (value.status !== 'latest-attempt' &&
-          (value.policyVersion !== 1 || value.coverage !== undefined || value.workflow !== undefined ||
-            value.sources.some(source => source.role === 'tool')))
-          ? 'The v1 reader only accepts message summaries.' : undefined)),
+        value.status === 'summary-step' || (value.status !== 'latest-attempt' && value.policyVersion !== 1)
+          ? 'The v1 reader only accepts policy 1 summaries.' : undefined)),
       migrations: [],
     };
-    const directory = mkdtempSync(join(tmpdir(), 'summary-reader-floor-'));
-    const file = join(directory, 'host.sqlite');
-    t.after(() => rmSync(directory, { recursive: true, force: true }));
-    const { load, require } = serverImports();
-    const [Sqlite, Projects, Projection, Storage, NodeServices, NodeCrypto] = await Promise.all([
-      load('persistence/Sqlite'), load('orchestration-v2/ProjectStore'), load('orchestration-v2/ProjectionStore'),
-      load('plugins/FeatureProjectStorageStore'), import(require.resolve('@effect/platform-node/NodeServices')),
-      import(require.resolve('@effect/platform-node/NodeCrypto')),
-    ]);
-    const stores = Layer.merge(Projects.layer, Projection.layer).pipe(
-      Layer.provideMerge(Sqlite.layerFromPath(file)),
-    );
-    const services = Storage.layer.pipe(Layer.provideMerge(stores));
-    const runHost = program => Effect.runPromise(program.pipe(
-      Effect.provideService(FeatureServiceInvocation, {
-        pluginId, consumerPluginId: pluginId,
-        scope: { type: 'project', environmentId: scope.environmentId, projectId: scope.projectId },
-        principal: { taskId: 'summary-storage-test', commandId: 'summary-storage-test' },
-      }),
-      Effect.provideService(Storage.ProjectStorageTask, {
-        taskId: 'summary-storage-test', commandId: 'summary-storage-test', projectId: scope.projectId,
-        isCurrent: Effect.succeed(true),
-      }),
-      Effect.provide(Layer.fresh(services)),
-      Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layerDigest, SecureRandom.layerWebCrypto)),
-      Effect.provideService(MinimumLogLevel, 'None'),
-      Effect.scoped,
-    ));
-    const bind = (store, collection) => store.bind({
-      pluginId, environmentId: scope.environmentId, isCurrent: () => true, collections: [collection],
-    });
+    const { file, bind, runHost, Storage } = await generationStorage(t, pluginId, scope, enabledAt);
     const readRetained = binding => Effect.gen(function* () {
       for (const { key, value } of retained) {
         const row = yield* binding.reader.read(hostedSummaryCollection.localId, key);
@@ -503,12 +487,6 @@ test('the real host preserves v1 summaries and refuses old readers after a v2 wo
       } finally { db.close(); }
     };
     await runHost(Effect.gen(function* () {
-      yield* (yield* Projects.ProjectStoreV2).apply({
-        sequence: 1, eventId: 'summary-project-created', aggregateKind: 'project', aggregateId: scope.projectId,
-        occurredAt: enabledAt, commandId: null, causationEventId: null, correlationId: null, metadata: {},
-        type: 'project.created', payload: { projectId: scope.projectId, title: 'Summary fixture', workspaceRoot: directory,
-          defaultModelSelection: null, scripts: [], createdAt: enabledAt, updatedAt: enabledAt },
-      });
       const old = bind(yield* Storage.FeatureProjectStorageStore, legacy);
       yield* old.writer.commit(hostedSummaryCollection.localId, {
         mutationId: 'seed-v1', expectedRevision: 0,

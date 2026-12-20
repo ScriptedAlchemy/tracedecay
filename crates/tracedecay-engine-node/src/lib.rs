@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
-use napi::bindgen_prelude::{Array, AsyncTask};
+use napi::bindgen_prelude::{Array, AsyncTask, JsObjectValue, Object};
 use napi::{Env, Error, JsString, Result, Status, Task};
 use napi_derive::napi;
 use tracedecay_code_index::parallelism::CodeIndexWorkerRuntimeV1;
@@ -125,6 +125,7 @@ struct EngineState {
     scope: Scope,
     runtime: Option<CodeIndexWorkerRuntimeV1>,
     generation: Option<Generation>,
+    retained: Option<Generation>,
 }
 
 impl EngineState {
@@ -216,6 +217,7 @@ impl CodeEngine {
             },
             runtime: None,
             generation: None,
+            retained: None,
         };
         Ok(Self {
             lifecycle: Mutex::new(Lifecycle {
@@ -279,7 +281,7 @@ impl CodeEngine {
         depth: u32,
         path: Option<JsString<'_>>,
         name: Option<JsString<'_>>,
-        line: Option<u32>,
+        filter: Option<Object<'_>>,
     ) -> Result<AsyncTask<SelectJob>> {
         let operation = match owned_string(operation, 16)?.as_str() {
             "status" => Operation::Status,
@@ -294,7 +296,23 @@ impl CodeEngine {
             validate_path(path)?;
         }
         let name = name.map(|value| owned_string(value, 1536)).transpose()?;
+        let (line, member) = if let Some(filter) = filter {
+            let line = filter.get_named_property::<Option<u32>>("line")?;
+            let member = filter
+                .get_named_property::<Option<Object<'_>>>("member")?
+                .map(|pattern| -> Result<_> {
+                    Ok((
+                        owned_string(pattern.get_named_property("exact")?, 1536)?,
+                        owned_string(pattern.get_named_property("suffix")?, 1536)?,
+                    ))
+                })
+                .transpose()?;
+            (line, member)
+        } else {
+            (None, None)
+        };
         if !(1..=200).contains(&limit)
+            || member.is_some() && operation != Operation::Callers
             || !(1..=4).contains(&depth)
             || name
                 .as_ref()
@@ -314,10 +332,34 @@ impl CodeEngine {
                 path,
                 name,
                 line,
+                member,
                 limit: limit as usize,
                 depth,
             },
         }))
+    }
+
+    #[napi]
+    pub fn begin_sample(&self) -> Result<()> {
+        self.with_idle_engine(|engine| {
+            if engine.retained.is_some() || engine.generation.is_none() {
+                return Err(native_error("expected a retained generation"));
+            }
+            engine.retained = engine.generation.take();
+            Ok(())
+        })
+    }
+
+    #[napi]
+    pub fn end_sample(&self) -> Result<()> {
+        self.with_idle_engine(|engine| {
+            let retained = engine
+                .retained
+                .take()
+                .ok_or_else(|| native_error("no active sample"))?;
+            engine.generation = Some(retained);
+            Ok(())
+        })
     }
 
     #[napi]
@@ -337,6 +379,19 @@ impl CodeEngine {
 }
 
 impl CodeEngine {
+    fn with_idle_engine(&self, update: impl FnOnce(&mut EngineState) -> Result<()>) -> Result<()> {
+        let lifecycle = self.lifecycle.lock().map_err(native_error)?;
+        if lifecycle.active.upgrade().is_some() {
+            return Err(native_error("code engine already has an in-flight job"));
+        }
+        let engine = lifecycle
+            .engine
+            .as_ref()
+            .ok_or_else(|| Error::new(Status::Closing, "code engine is closed"))?;
+        let mut state = engine.try_lock().map_err(native_error)?;
+        update(&mut state)
+    }
+
     fn start_index(
         &self,
         files: Array<'_>,

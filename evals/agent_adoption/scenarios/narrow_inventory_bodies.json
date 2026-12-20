@@ -12,7 +12,7 @@
   "expected_tools": {
     "required_first": [
       "tracedecay_source_outline",
-      "tracedecay_source_body",
+      "tracedecay_code_source",
       "tracedecay_search",
       "tracedecay_context"
     ],

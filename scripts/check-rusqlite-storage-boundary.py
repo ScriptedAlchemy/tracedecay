@@ -10,15 +10,12 @@ import subprocess
 
 
 STORAGE_OWNERS = {
-    "tracedecay-query",
     "tracedecay-runtime-core",
     "tracedecay-rusqlite-runtime",
-    "tracedecay-sessions",
 }
 
 SHIPPED_ROOTS = {
-    "tracedecay": {"production"},
-    "tracedecay-cli": {"production"},
+    "tracedecay-engine-node": {"default"},
 }
 
 

@@ -249,56 +249,6 @@ pub struct DsmResultV1 {
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct TestMapSurfaceRequestV1 {
-    /// Source file path to find test coverage for.
-    pub file: Option<String>,
-    /// Specific node ID to find test coverage for (alternative to file).
-    pub node_id: Option<String>,
-}
-
-#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct TestMapTestV1 {
-    pub test_name: String,
-    pub test_file: String,
-    pub test_line: u32,
-    pub attribution_depth: u32,
-}
-
-#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct TestMapSourceCoverageV1 {
-    pub source_name: String,
-    pub source_id: String,
-    pub source_file: String,
-    pub source_line: u32,
-    pub tests: Vec<TestMapTestV1>,
-}
-
-#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct TestMapUncoveredV1 {
-    pub id: String,
-    pub name: String,
-    pub file: String,
-    pub line: u32,
-}
-
-#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct TestMapResultV1 {
-    pub covered_symbols: u64,
-    pub uncovered_symbols: u64,
-    pub test_files: Vec<String>,
-    pub coverage: Vec<TestMapSourceCoverageV1>,
-    pub uncovered: Vec<TestMapUncoveredV1>,
-    /// The worktree verdict a served graph read opens with.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub freshness: Option<PrimitiveSearchFreshnessV1>,
-}
-
-#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct TestRiskSurfaceRequestV1 {
     /// Maximum number of results to return (default: 20, at most 200).
     pub limit: Option<u32>,

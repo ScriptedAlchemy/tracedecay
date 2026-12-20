@@ -22,8 +22,9 @@ const upper: PullRequest = {
   snapshot: { ...lower.snapshot!, headBranch: 'beacon' },
 };
 const issue: Issue = { kind: 'issue', id: 'repair', key: '#7', title: 'Repairs', scope: 'crew/yard' };
+function withoutStack({ stack: _stack, ...pull }: PullRequest) { return pull; }
 const mirror: PullRequest = {
-  ...lower, id: 'mirror', stack: undefined, linkKey: { ...lower.linkKey!, host: 'gitlab.com' },
+  ...withoutStack(lower), id: 'mirror', linkKey: { ...lower.linkKey!, host: 'gitlab.com' },
 };
 
 function view(work: LinkedWork[], stale = false, readChecks = vi.fn(), other?: LinkedWork[]) {
@@ -168,7 +169,7 @@ it('restores focus to the current layer when a refresh removes the original rout
   await user.selectOptions(screen.getByLabelText('Visit issue or pull request'), lower.id);
   await user.click(screen.getByRole('button', { name: '3 · PR #9' }));
   const changed = { ...lower, stack: { ...stack, layers: [{ id: lower.id, position: 1 }] } };
-  rerender(view([changed, { ...upper, stack: undefined }]));
+  rerender(view([changed, withoutStack(upper)]));
   await user.click(screen.getByRole('button', { name: /Back to PR #7/ }));
   expect(document.activeElement).toBe(screen.getByRole('button', { name: '1 · PR #7' }));
   expect(screen.queryByRole('button', { name: '3 · PR #9' })).toBeNull();
@@ -176,7 +177,7 @@ it('restores focus to the current layer when a refresh removes the original rout
 
 it('keeps the native stack on equally fresh thread links until a newer snapshot supersedes it', async () => {
   const user = userEvent.setup();
-  const plain = { ...lower, stack: undefined };
+  const plain = withoutStack(lower);
   const { rerender } = render(view([lower, upper], false, undefined, [plain]));
   await user.click(screen.getByText('Explore'));
   await user.selectOptions(screen.getByLabelText('Visit issue or pull request'), lower.id);

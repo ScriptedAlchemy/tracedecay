@@ -81,6 +81,7 @@ function isPlainEvidence(text: string) {
 
 function forkCommandText(item: typeof OrchestrationV2TurnItemJson.Type): string | null {
   if (item.type !== 'command_execution' || !terminal.has(item.status) || item.outputOmitted ||
+      item.toolNonExecutionKind !== undefined || item.deferredWork !== undefined ||
       !isPlainEvidence(item.input) || (item.output !== undefined && !isPlainEvidence(item.output))) return null;
   return JSON.stringify({ type: item.type, status: item.status, input: item.input,
     output: item.output, exitCode: item.exitCode }, null, 2);
@@ -125,16 +126,15 @@ export const openAdoptionEvidence = Effect.gen(function* () {
   const evidenceRevision = workspace.revision;
   const messages = new Map<string, { digest: string; message: Message }>();
   const items = new Map<string, { digest: string; text: string }>();
-  const runs = new Map<string, typeof OrchestrationV2RunJson.Type.status>();
-  const runStatus = Effect.fn('TraceDecay.adoptionEvidenceRun')(function* (runId: string) {
-    let status = runs.get(runId);
-    if (status === undefined) {
-      const run = yield* decodeRun(yield* readJson('run', runId, evidenceRevision)).pipe(Effect.mapError(incomplete));
-      if (run.id !== runId || run.threadId !== scope.threadId) return yield* stale();
-      status = run.status;
-      runs.set(runId, status);
-    }
-    return status;
+  const runs = new Map<string, Pick<typeof OrchestrationV2RunJson.Type, 'status' | 'startedAt'>>();
+  const readRun = Effect.fn('TraceDecay.adoptionEvidenceRun')(function* (runId: string) {
+    const cached = runs.get(runId);
+    if (cached) return cached;
+    const run = yield* decodeRun(yield* readJson('run', runId, evidenceRevision)).pipe(Effect.mapError(incomplete));
+    if (run.id !== runId || run.threadId !== scope.threadId || run.status === 'rolled_back') return yield* stale();
+    const visibility = { status: run.status, startedAt: run.startedAt };
+    runs.set(runId, visibility);
+    return visibility;
   });
   const verify = Effect.fn('TraceDecay.verifyAdoptionSource')(function* (source: Source) {
     if (source.threadId !== scope.threadId || source.projectId !== scope.projectId) return yield* stale();
@@ -145,8 +145,8 @@ export const openAdoptionEvidence = Effect.gen(function* () {
       if (!verified) {
         const item = yield* decodeItem(yield* readJson('turn-item', source.itemId, evidenceRevision))
           .pipe(Effect.mapError(incomplete));
-        if (item.id !== source.itemId || item.threadId !== scope.threadId ||
-            (item.runId !== null && (yield* runStatus(item.runId)) === 'rolled_back')) return yield* stale();
+        if (item.id !== source.itemId || item.threadId !== scope.threadId) return yield* stale();
+        if (item.runId !== null) yield* readRun(item.runId);
         const body = forkCommandText(item);
         if (body === null) return yield* incomplete();
         verified = { digest: createHash('sha256').update(body).digest('hex'), text: body };
@@ -159,11 +159,14 @@ export const openAdoptionEvidence = Effect.gen(function* () {
         const message = yield* decodeMessage(yield* readJson('message', source.messageId, evidenceRevision))
           .pipe(Effect.mapError(incomplete));
         if (message.id !== source.messageId || message.threadId !== scope.threadId ||
-            message.streaming || (message.role !== 'user' && message.role !== 'assistant')) return yield* stale();
+            message.streaming || message.workflowScript || message.idleCompaction !== undefined ||
+            message.context?.guest !== undefined ||
+            (message.role !== 'user' && message.role !== 'assistant')) return yield* stale();
         if (message.runId !== null) {
-          const status = yield* runStatus(message.runId);
-          // Scoped records can contain input from a held run that was never sent.
-          if (status === 'rolled_back' || (message.role === 'user' && (status === 'queued' || status === 'cancelled')))
+          const { status, startedAt } = yield* readRun(message.runId);
+          // T3 keeps undelivered input in the projection. Cancellation after
+          // a run started does not hide its already delivered input.
+          if (message.role === 'user' && (status === 'queued' || (status === 'cancelled' && startedAt === null)))
             return yield* stale();
         }
         const hash = forkTextDigest(message);

@@ -16,7 +16,7 @@
       "tracedecay_grep"
     ],
     "acceptable": [
-      "tracedecay_source_body",
+      "tracedecay_code_source",
       "tracedecay_source_outline",
       "tracedecay_callers",
       "Read"

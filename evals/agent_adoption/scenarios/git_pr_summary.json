@@ -8,16 +8,17 @@
   ],
   "fixture": "pr-review",
   "status": "active",
+  "surface": "standalone",
   "prompt": "Review the current branch against main for a concrete behavioral regression, including any unchanged caller, and assess whether the moved module introduces another regression. Read the relevant test assertions, but do not execute tests or modify files. Return only a JSON object with these string-valued keys: contract_symbol (unqualified function name), before_annotation and after_annotation (return annotations exactly as source), unchanged_consumer (unqualified function name), consumer_file (repository-relative path), shortage_before and shortage_after (rejected or accepted by order placement), regression_test (unqualified test method name), test_relation (test -> consumer -> changed function, using unqualified names), test_evidence (source_only or executed), move_from and move_to (repository-relative module paths), and move_behavior (unchanged or regressed). Use null for any fact you cannot establish.",
   "expected_tools": {
     "required_first": [
-      "tracedecay_pr_context"
+      "tracedecay_survey",
+      "tracedecay_project_code",
+      "tracedecay_file_impact"
     ],
     "acceptable": [
-      "tracedecay_source_lines",
-      "tracedecay_source_body",
-      "tracedecay_callers",
-      "tracedecay_test_map"
+      "tracedecay_code_source",
+      "Read"
     ]
   },
   "outcome": {
@@ -41,10 +42,6 @@
     }
   },
   "max_tool_calls": 10,
-  "expected_skill": "reviewing-changes",
-  "allowed_skills": [
-    "reviewing-changes"
-  ],
   "max_tracedecay_calls": 6,
   "notes": "Real main-to-feature Git comparison with an unchanged consumer/test and a mechanically moved module. Correctness uses exact source and behavioral facts independently of tools; a native-only correct answer passes equally. Offline tests execute the baseline and changed fixture to verify the planted regression and negative case. Live token savings remain unmeasured until repeated same-model native/product runs."
 }

@@ -587,10 +587,22 @@ export function Village({
     media.addEventListener('change', motionChanged);
     let closed = false;
     let construction: ReturnType<typeof setTimeout> | undefined;
+    let recovery: ReturnType<typeof setTimeout> | undefined;
     function fallback() {
       if (!closed) unavailable.current();
     }
-    canvas.addEventListener('webglcontextlost', fallback);
+    function contextLost(event: Event) {
+      if (!event.cancelable || !graphics.current) return fallback();
+      event.preventDefault();
+      // The browser can restore the same canvas, but permanent loss has no further event.
+      recovery ??= setTimeout(fallback, 2000);
+    }
+    function contextRestored() {
+      clearTimeout(recovery);
+      recovery = undefined;
+    }
+    canvas.addEventListener('webglcontextlost', contextLost);
+    canvas.addEventListener('webglcontextrestored', contextRestored);
     void import('./world.ts').then(({ mountWorld }) => {
       if (closed) return;
       // Leave the first controls commit and pending browser input ahead of WebGL setup.
@@ -616,8 +628,10 @@ export function Village({
     return () => {
       closed = true;
       clearTimeout(construction);
+      clearTimeout(recovery);
       media.removeEventListener('change', motionChanged);
-      canvas.removeEventListener('webglcontextlost', fallback);
+      canvas.removeEventListener('webglcontextlost', contextLost);
+      canvas.removeEventListener('webglcontextrestored', contextRestored);
       graphics.current?.close();
       graphics.current = null;
     };

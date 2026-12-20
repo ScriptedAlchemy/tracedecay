@@ -360,21 +360,6 @@ impl SymbolSearchPrimitiveRequest {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct ExactSymbolRequest {
-    pub name: String,
-    pub scope: SymbolGraphScope,
-    pub lazy_index_ignored_dependencies: bool,
-    pub meta: RetrievalRequestMeta,
-}
-
-impl ExactSymbolRequest {
-    pub fn validate(&self) -> Result<(), ApplicationContractError> {
-        <Self as ValidatedPrimitiveRequest>::validate(self)
-    }
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct SignatureSearchRequest {
@@ -465,14 +450,6 @@ trait ValidatedPrimitiveRequest {
 impl ValidatedPrimitiveRequest for SymbolSearchPrimitiveRequest {
     fn validate(&self) -> Result<(), ApplicationContractError> {
         validate_query(self.query.as_str(), "symbol search query")?;
-        self.scope.validate()?;
-        validate_meta(&self.meta)
-    }
-}
-
-impl ValidatedPrimitiveRequest for ExactSymbolRequest {
-    fn validate(&self) -> Result<(), ApplicationContractError> {
-        validate_query(&self.name, "exact symbol name")?;
         self.scope.validate()?;
         validate_meta(&self.meta)
     }
@@ -615,12 +592,6 @@ pub trait SymbolGraphPrimitivePort {
         &'a self,
         context: SymbolGraphPortContext<'a>,
         request: &'a SymbolSearchPrimitiveRequest,
-    ) -> SymbolGraphPortFuture<'a, SymbolPrimitiveRecord>;
-
-    fn exact_symbol<'a>(
-        &'a self,
-        context: SymbolGraphPortContext<'a>,
-        request: &'a ExactSymbolRequest,
     ) -> SymbolGraphPortFuture<'a, SymbolPrimitiveRecord>;
 
     fn signature_search<'a>(

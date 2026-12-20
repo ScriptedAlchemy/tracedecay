@@ -9,7 +9,7 @@ async function interruptDelivery(root) {
   const unknown = new Error('The provider received the prompt but its acknowledgement was lost.');
   await host.run(Effect.gen(function* () {
     yield* host.seed;
-    yield* host.write([host.message(lost.turn), host.message(crash.turn)]);
+    yield* host.start(lost.turn);
     const coordinator = yield* host.ContextCoordinator;
     const recordLost = recordPrompt(root, lost.turn);
     const failure = yield* coordinator.deliver(lost, context =>
@@ -17,6 +17,7 @@ async function interruptDelivery(root) {
     () => 'uncertain').pipe(Effect.flip);
     assert.equal(failure, unknown);
 
+    yield* host.start(crash.turn);
     const recordCrash = recordPrompt(root, crash.turn);
     yield* coordinator.deliver(crash, context => recordCrash(context).pipe(
       Effect.andThen(Effect.callback(() => {

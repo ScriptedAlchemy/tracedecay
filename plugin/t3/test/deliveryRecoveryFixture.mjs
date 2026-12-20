@@ -11,7 +11,8 @@ import { decisionKey } from '../src/impactHost.ts';
 import { traceDecayRelease } from '../src/release.ts';
 import { identity } from '../src/schema.ts';
 import { path, prompt, sha256 } from './contextFixture.mjs';
-import { fixtureHost, serverImports } from './fixtureHost.mjs';
+import { retryTurn, writeTurn } from './contextTurn.mjs';
+import { currentFixtureHost } from './fixtureHost.mjs';
 
 const projectId = 'decisions';
 export const note = 'Keep the recovery API stable.';
@@ -35,25 +36,17 @@ export async function recoveryHost(t, root) {
   const release = { ...identity, format, hostApiVersion, effectVersion, reactVersion, artifacts: { node: artifacts.node }, evidence,
     contexts: [decisionContext.declaration], projectStorage: [decisions],
     contributions: [], operations: [] };
-  const host = await fixtureHost(t, projectId, root ? undefined : {
-    ...release, projectWorkers: [{ resources: [] }],
-  }, root);
-  const { ArtifactStore } = await serverImports().load('plugins/ArtifactStore');
-  const artifactEntry = Layer.mock(ArtifactStore)({ nodeEntry: () => Effect.succeed(artifacts.node.entry) });
-  const select = (contributor = decisionContext) => host.Runtime.layerFromSelectionWithDomains(
+  const host = await currentFixtureHost(t, projectId, root);
+  const select = (contributor = decisionContext) => host.Runtime.layerFromSelection(
     { format: 1, plugins: [{ enabled: true, release }] },
     async () => ({ featurePlugin: { ...identity, target: 'node', projectStorage: [collection],
       contexts: [contributor], activate: Effect.succeed([]) } }),
-  ).pipe(Layer.provideMerge(host.infrastructure), Layer.provide(artifactEntry));
+  ).pipe(Layer.provideMerge(host.infrastructure));
   const scope = { environmentId: host.environmentId, projectId, threadId: 'reader' };
   const reader = host.threadCreated(scope);
   const write = events => Effect.flatMap(host.Sink.EventSinkV2, sink => sink.write({ events }));
-  const message = (turn, fields = {}) => ({
-    id: 'event-' + turn.messageId, threadId: turn.threadId, type: 'message.updated', occurredAt: reader.occurredAt,
-    payload: { id: turn.messageId, threadId: turn.threadId, runId: turn.runId, nodeId: null,
-      text: turn.text, role: 'user', createdBy: 'user', creationSource: 'web', streaming: false,
-      attachments: [], createdAt: reader.occurredAt, updatedAt: reader.occurredAt, ...fields },
-  });
+  const start = turn => writeTurn(host, turn, reader.occurredAt);
+  const retry = turn => retryTurn(host, turn, reader.occurredAt);
   const git = (...args) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', ...args], {
     cwd: host.workspaceRoot,
     env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
@@ -88,7 +81,8 @@ export async function recoveryHost(t, root) {
   const run = (program, services = root ? host.selected : select()) => host.run(Effect.gen(function* () {
     const runtime = yield* host.Runtime.FeatureRuntime;
     assert.equal(runtime.catalog.length, 1);
+    assert.equal(runtime.catalog[0].available, services !== host.disabled);
     return yield* program;
   }), services);
-  return { ...host, run, scope, reader, seed, select, write, message, linked };
+  return { ...host, run, scope, reader, seed, select, write, start, retry, linked };
 }

@@ -1,14 +1,19 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, realpath, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import * as Effect from 'effect/Effect';
+import * as Exit from 'effect/Exit';
 import * as Schema from 'effect/Schema';
+import * as Scope from 'effect/Scope';
 import { createReader } from '../engine.mjs';
 import { ProjectCodeQuery, ProjectCodeQueryResult } from '../src/core/projectCode.ts';
 import { Survey } from '../src/core/survey.ts';
+import { checkoutIdentity } from '../src/core/standaloneIdentity.ts';
+import { openStandaloneQuerySession } from '../src/core/standaloneQuerySession.ts';
 import { openStandaloneQueries } from '../standalone.mjs';
 import { checkoutAddon } from './engineResources.mjs';
 
@@ -24,7 +29,7 @@ const invalid = { _tag: 'FeatureProjectStorageError', reason: 'invalid-input' };
 const unavailable = { _tag: 'FeatureProjectStorageError', reason: 'unavailable' };
 
 async function fixture(t) {
-  const scratch = await realpath(await mkdtemp('/tmp/td-standalone-queries-'));
+  const scratch = await realpath(await mkdtemp(join(tmpdir(), 'td-standalone-queries-')));
   t.after(() => rm(scratch, { recursive: true, force: true }));
   const root = join(scratch, 'main');
   const linked = join(scratch, 'linked checkout');
@@ -66,7 +71,9 @@ const names = result => result.nodes.map(node => node.name);
 
 test('standalone CLI and scoped service return native symbol, caller, and repository map evidence', async t => {
   const { root, linked, home, caller, read } = await fixture(t);
-  const native = createReader({ workspaceRoot: root, projectId: createHash('sha256').update(root).digest('hex') }, checkoutAddon());
+  // The standalone reader scopes native symbols by the physical checkout identity.
+  const { checkoutId } = await Effect.runPromise(checkoutIdentity(root));
+  const native = createReader({ workspaceRoot: root, projectId: checkoutId }, checkoutAddon());
   t.after(() => native.close());
   const code = request => native.query(null, { projectCode: decodeQuery(request) }).then(decodeCode);
   const survey = () => native.query(null, { survey: { ...street, environmentId: 'standalone' } }).then(decodeSurvey);
@@ -162,24 +169,42 @@ test('standalone queries refuse malformed input, path escape, and options that w
     for (const input of [{ ...street, directory: '../linked checkout' }, { ...street, filesOnly: 'true' }]) {
       yield* Effect.promise(() => assert.rejects(Effect.runPromise(service.survey(input)), invalid));
     }
-    assert.deepEqual((yield* service.survey({ ...street, directory: directoryAlias })).entries, []);
-    const internal = yield* openStandaloneQueries({ root: join(root, 'src') });
-    yield* Effect.promise(() => assert.rejects(Effect.runPromise(internal.survey(street)), unavailable));
+    for (const directory of [directoryAlias, 'no-such-folder', symbol.filePath]) {
+      yield* Effect.promise(() => assert.rejects(Effect.runPromise(service.survey({ ...street, directory })), unavailable));
+    }
+    yield* Effect.promise(() => mkdir(join(root, 'empty-folder')));
+    assert.deepEqual((yield* service.survey({ ...street, directory: 'empty-folder' })).entries, []);
+    // A directory inside the checkout is refused when the reader opens, naming the Git root.
+    const inside = join(root, 'src');
+    yield* Effect.promise(() => assert.rejects(Effect.runPromise(Effect.scoped(openStandaloneQueries({ root: inside }))), {
+      ...invalid, diagnostic: { searched: inside, problem: 'inside-checkout', root,
+        recovery: `Run standalone.mjs "${root}" with the same arguments; "${inside}" is inside that checkout.` },
+    }));
   })));
 
   const streetJson = JSON.stringify(street);
+  for (const [args, state] of [
+    [['--project-code', '{'], 'invalid-input'],
+    [['--survey', JSON.stringify({ ...street, search: 'x'.repeat(361) })], 'invalid-input'],
+    [['--project-code', ' '.repeat(65536) + '{"operation":"status"}'], 'invalid-input'],
+    [['--project-code', JSON.stringify({ ...symbols, filePath: alias })], 'unavailable'],
+  ]) {
+    const result = run(root, ...args);
+    assert.ifError(result.error);
+    assert.equal(result.status, 1, result.stderr);
+    const { diagnostic, ...rest } = JSON.parse(result.stdout);
+    assert.deepEqual(rest, { state });
+    if (state === 'unavailable') assert.equal(diagnostic.checkoutPath, root);
+    else assert.equal(diagnostic, undefined);
+  }
   for (const [args, reason] of [
-    [['--project-code', '{'], /invalid-input/],
-    [['--survey', JSON.stringify({ ...street, search: 'x'.repeat(361) })], /invalid-input/],
-    [['--project-code', ' '.repeat(65536) + '{"operation":"status"}'], /invalid-input/],
-    [['--project-code', JSON.stringify({ ...symbols, filePath: alias })], /unavailable/],
     [['--survey', streetJson, '--history', join(scratch, 'decisions.sqlite')], /Usage:/],
     [['--survey', streetJson, '--project-code', JSON.stringify(callers)], /Usage:/],
     [['--survey', streetJson, '--survey', streetJson], /Usage:/],
   ]) {
     const result = run(root, ...args);
     assert.ifError(result.error);
-    assert.equal(result.status, 1);
+    assert.equal(result.status, 2);
     assert.equal(result.stdout, '');
     assert.match(result.stderr, reason);
   }
@@ -260,4 +285,163 @@ test('the original CLI still reads, remembers, and adopts decision history', asy
   assert.equal(saved.decisions[0].source, 'matching');
   assert.equal(read(root, symbol.filePath, '--history', history).decisions[0].source, 'other-worktree');
   assert.deepEqual(read(linked, '--history', history, '--adopt-history'), { moved: 0, projectRevision: 1 });
+});
+
+async function session(t, root) {
+  const scope = await Effect.runPromise(Scope.make());
+  const close = () => Effect.runPromise(Scope.close(scope, Exit.void));
+  t.after(close);
+  const use = await Effect.runPromise(Scope.provide(openStandaloneQuerySession({ root, open: openStandaloneQueries }), scope));
+  const run = (read, signal) => Effect.runPromise(use(read), { signal });
+  return { close, run, code: (input, signal) => run(reader => reader.projectCode(input), signal) };
+}
+
+const { CodeEngine } = createRequire(import.meta.url)(checkoutAddon());
+
+test('a server retains one native generation across requests and reindexes only the saved file', async t => {
+  const { root, caller } = await fixture(t);
+  const index = t.mock.method(CodeEngine.prototype, 'index');
+  const retained = t.mock.method(CodeEngine.prototype, 'indexRetained');
+  const close = t.mock.method(CodeEngine.prototype, 'close');
+  const server = await session(t, root);
+  assert.equal((await server.code({ operation: 'freshness' })).index.state, 'unindexed');
+  assert.equal(index.mock.callCount(), 0);
+  const first = await server.code(callers);
+  assert.deepEqual(names(first), ['greet', 'invoke']);
+  await assert.rejects(server.code({ ...callers, worktreePath: root }), invalid);
+  const [again, source, analysis] = await Promise.all([
+    server.code(callers), server.run(q => q.source({ symbol })),
+    server.run(q => q.analysis({ path: symbol.filePath, symbol: symbol.name })),
+  ]);
+  assert.deepEqual(again, first);
+  assert.equal(source.index.generation, first.index.generation);
+  assert.equal(analysis.reused, true);
+  assert.equal(index.mock.callCount(), 1);
+  assert.equal(retained.mock.callCount(), 0);
+  assert.equal(close.mock.callCount(), 0);
+
+  const file = join(root, caller);
+  const before = await stat(file);
+  await writeFile(file, 'import { greet } from "./nested/defs";\nexport function second() { return greet(); }\n');
+  await utimes(file, before.atime, before.mtime);
+  assert.equal((await stat(file)).size, before.size);
+  const stale = await server.code({ operation: 'freshness' });
+  assert.equal(stale.index.state, 'stale');
+  assert.equal(stale.index.generation, first.index.generation);
+  assert.deepEqual(stale.index.changedPaths, [caller]);
+  const next = await server.code(callers);
+  assert.deepEqual(names(next), ['greet', 'second']);
+  assert.equal(next.index.generation, first.index.generation + 1);
+  assert.equal(next.index.headCommit, first.index.headCommit);
+  assert.deepEqual(await server.code(callers), next);
+  assert.equal(index.mock.callCount(), 1);
+  assert.equal(retained.mock.callCount(), 1);
+  const [changed, unchanged] = retained.mock.calls[0].arguments;
+  assert.deepEqual(changed.map(row => row.path), [caller]);
+  assert.deepEqual(unchanged.map(row => row.path), [symbol.filePath]);
+  await server.close();
+  assert.equal(close.mock.callCount(), 1);
+  await assert.rejects(server.code(callers), /interrupt/i);
+  assert.equal(index.mock.callCount(), 1);
+});
+
+test('cancelling a waiter preserves the active reader and closing a server drains its requests', async t => {
+  const { root, linked } = await fixture(t);
+  const close = t.mock.method(CodeEngine.prototype, 'close');
+  const main = await session(t, root);
+  const other = await session(t, linked);
+  const first = await main.code(callers);
+  const started = Promise.withResolvers();
+  const pending = main.run(q => q.projectCode(callers).pipe(
+    Effect.tap(() => Effect.sync(started.resolve)),
+    Effect.andThen(Effect.never),
+  ));
+  await Promise.race([started.promise, pending]);
+  const abort = new AbortController();
+  const waiting = main.code(callers, abort.signal);
+  const topic = await other.code(callers);
+  abort.abort();
+  await assert.rejects(waiting, /interrupt/i);
+  assert.equal(close.mock.callCount(), 0);
+  assert.deepEqual(names(topic), ['greet', 'topicCaller']);
+  assert.notEqual(topic.checkoutPath, first.checkoutPath);
+  const queued = main.code(callers);
+  const interrupted = Promise.all([assert.rejects(pending, /interrupt/i), assert.rejects(queued, /interrupt/i)]);
+  await main.close();
+  await interrupted;
+  assert.equal(close.mock.callCount(), 1);
+  assert.deepEqual(await other.code(callers), topic);
+});
+
+test('active cancellation drains the native job and recovers only in the original checkout', { timeout: 15000 }, async t => {
+  const { root, git, scratch } = await fixture(t);
+  const server = await session(t, root);
+  const started = Promise.withResolvers();
+  const original = CodeEngine.prototype.index;
+  let settled = false;
+  const index = t.mock.method(CodeEngine.prototype, 'index', function (...args) {
+    const job = original.apply(this, args);
+    started.resolve();
+    return job.finally(() => { settled = true; });
+  });
+  const cancel = t.mock.method(CodeEngine.prototype, 'cancel');
+  const close = t.mock.method(CodeEngine.prototype, 'close');
+  const abort = new AbortController();
+  const pending = server.code(callers, abort.signal);
+  await Promise.race([started.promise, pending]);
+  abort.abort();
+  await assert.rejects(pending, /interrupt/i);
+  assert.equal(settled, true);
+  assert.equal(cancel.mock.callCount(), 1);
+  assert.equal(close.mock.callCount(), 1);
+  assert.deepEqual(names(await server.code(callers)), ['greet', 'invoke']);
+  assert.equal(index.mock.callCount(), 2);
+
+  const second = new AbortController();
+  const ready = Promise.withResolvers();
+  const running = server.run(() => Effect.sync(ready.resolve).pipe(Effect.andThen(Effect.never)), second.signal);
+  await Promise.race([ready.promise, running]);
+  second.abort();
+  await assert.rejects(running, /interrupt/i);
+  assert.equal(close.mock.callCount(), 2);
+  await rename(root, join(scratch, 'previous'));
+  git('init', '-q', root);
+  await mkdir(join(root, 'src/nested'), { recursive: true });
+  await writeFile(join(root, symbol.filePath), 'export function foreign() {}\n');
+  await assert.rejects(server.code(symbols), unavailable);
+  assert.equal(index.mock.callCount(), 2);
+  const replacement = await session(t, root);
+  assert.deepEqual(names(await replacement.code(symbols)), ['foreign']);
+});
+
+test('a session refuses a retargeted alias before dispatch and before publishing source ranges', async t => {
+  const { root, linked, scratch, caller } = await fixture(t);
+  const alias = join(scratch, 'checkout');
+  await symlink(root, alias, 'dir');
+  const server = await session(t, alias);
+  const range = q => q.sourceRange({ path: caller, startLine: 1, endLine: 2 });
+  assert.match((await server.run(range)).text, /invoke/);
+  await assert.rejects(server.run(q => range(q).pipe(
+    Effect.tap(() => Effect.promise(async () => {
+      await rm(alias);
+      await symlink(linked, alias, 'dir');
+    })),
+  )), unavailable);
+  await assert.rejects(server.run(() => { assert.fail('entered a different checkout'); }), unavailable);
+});
+
+test('a warm session follows HEAD but refuses a replacement Git directory before a file read', async t => {
+  const { root, scratch, git } = await fixture(t);
+  const server = await session(t, root);
+  const first = await server.code(symbols);
+  git('-C', root, '-c', 'user.name=test', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-qm', 'new HEAD');
+  const stale = await server.code({ operation: 'freshness' });
+  assert.equal(stale.index.state, 'stale');
+  assert.notEqual(stale.index.headCommit, first.index.headCommit);
+  const current = await server.code(symbols);
+  assert.equal(current.index.indexedCommit, stale.index.headCommit);
+  assert.equal(current.index.generation, first.index.generation + 1);
+  await rename(join(root, '.git'), join(scratch, 'old-git'));
+  git('init', '-q', root);
+  await assert.rejects(server.run(() => { assert.fail('dispatched to a different project'); }), unavailable);
 });

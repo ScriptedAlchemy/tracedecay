@@ -1,15 +1,22 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import {
+  OrchestrationV2ExecutionNodeJson, OrchestrationV2RunJson, OrchestrationV2TurnItemJson,
+} from '@t3tools/contracts';
 import { test } from 'node:test';
 import { FeatureContextInvocation } from '@t3tools/plugin-api/feature-context';
 import { FeatureEvidence, FeatureEvidenceError } from '@t3tools/plugin-api/feature-evidence';
 import { FeatureProjectStorage, FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
 import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
 import * as Cause from 'effect/Cause';
+import * as DateTime from 'effect/DateTime';
 import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
 import * as Fiber from 'effect/Fiber';
+import * as Schema from 'effect/Schema';
 import { decisionContext } from '../src/context.ts';
+import { findScoutEdit } from '../src/scout.ts';
+import { adoptionHost, hostOptions, scope as hostScope, sibling } from './adoptionHost.mjs';
 
 const scope = { environmentId: 'environment', projectId: 'project', threadId: 'reader' };
 const request = {
@@ -91,11 +98,16 @@ function fixture({ age = 5_000, phase = 'start', legacyEvidence = false } = {}) 
     readChanges: ({ throughSequence }) => state.failChanges
       ? Effect.fail(new FeatureEvidenceError({ reason: state.failChanges }))
       : Effect.succeed({ completeness: state.coverage, throughSequence, items: changes }),
-    query: ({ kind, runId, turnItemFilter, revision }) => state.failPage
+    query: ({ kind, runId, turnItemFilter, revision, limit, activeOnly }) => state.failPage
       ? Effect.fail(new FeatureEvidenceError({ reason: state.failPage }))
       : Effect.sync(() => {
-      assert.equal(kind, 'turn-item');
       assert.equal(runId, run.id);
+      if (kind === 'subagent') {
+        assert.equal(activeOnly, undefined);
+        assert.equal(limit, 1);
+        return { completeness: 'complete', revision, nextCursor: null, items: [], ...state.children };
+      }
+      assert.equal(kind, 'turn-item');
       assert.equal(turnItemFilter, 'file-changes');
       return {
         completeness: state.page, revision, nextCursor: state.page === 'complete' ? null : 'more',
@@ -260,6 +272,17 @@ test('Scout withholds evidence for invalid ownership, state, scope and coverage'
     'no qualifying edit': s => { s.file.status = 'cancelled'; },
     'edit outside the checkout': s => { s.file.changes[0].path = '/another-checkout/src/lib.rs'; },
     'recent delegated edit': s => { s.tool.parentNodeId = 'delegate'; },
+    'delegated run': s => { s.run.delegatedTaskId = 'subagent'; },
+    'coordinator before delivery': s => { s.run.delegatedCompletion = { disposition: 'open', nextGeneration: 1, delivery: null }; },
+    'settled child after delivery': s => { s.children = { items: [{ id: 'task', runId: s.run.id, characters: 50 }] }; },
+    'partial child history': s => { s.children = { completeness: 'more', nextCursor: 'more' }; },
+    'stale child history': s => { s.children = { revision: 'r0' }; },
+    'folded change': s => { s.file.deferredWork = { cursor: 'next', itemCount: 2, lastOrdinal: 3 }; },
+    'non-executed change': s => { s.file.toolNonExecutionKind = 'declined'; },
+    'file from another provider': s => { s.file.providerThreadId = 'other'; },
+    'file from another turn': s => { s.file.providerTurnId = 'other'; },
+    'deleted file without changes array': s => { delete s.file.changes; s.file.operation = 'delete'; },
+    'coordinator delegated execution': s => { s.run.routingCoordinator = { childThreadId: 'child' }; },
     'different provider session': s => { s.root.providerThreadId = 'foreign'; },
     'edit was rolled back': s => { s.run.status = 'rolled_back'; },
     'edit record was changed after the request': s => { s.file.updatedAt = after(s.message.createdAt, 500); },
@@ -379,4 +402,32 @@ test('revalidate withholds when the delivery journal is expired', async () => {
   const items = await state.collect();
   state.pages = [{ coverage: 'expired', nextCursor: null, items: [] }];
   assert.equal(await state.revalidate(items), false);
+});
+
+test('Scout excludes a coordinator with a settled child in the canonical T3 projection', hostOptions, async t => {
+  const host = await adoptionHost(t, []);
+  const { input, run, file, root, tool, message } = fixture();
+  const { threadId } = hostScope;
+  const row = (schema, payload) => Schema.decodeUnknownSync(schema)({ ...payload, threadId });
+  const node = payload => ({ threadId, type: 'node.updated', payload: row(OrchestrationV2ExecutionNodeJson, payload) });
+  await host.write([
+    { threadId, type: 'run.created', payload: row(OrchestrationV2RunJson, run) },
+    node(root), node(tool),
+    { threadId, type: 'turn-item.updated', payload: row(OrchestrationV2TurnItemJson, file) },
+  ]);
+  const scout = () => host.withEvidence(evidence => Effect.gen(function* () {
+    const workspace = yield* evidence.readWorkspace;
+    const checkout = { evidenceRevision: workspace.revision, worktree: digest(workspace.cwd) };
+    return yield* findScoutEdit({ ...input, scope: hostScope }, evidence, workspace, checkout,
+      DateTime.makeUnsafe(message.createdAt));
+  }));
+  assert.equal((await scout())?.path, path);
+  const child = { threadId, runId: run.id, id: 'settled-child', parentNodeId: root.id,
+    origin: 'app_owned', createdBy: 'agent', driver: 'codex', providerInstanceId: run.providerInstanceId,
+    providerThreadId: run.providerThreadId, childThreadId: sibling.threadId, nativeTaskRef: null,
+    prompt: 'private assignment', title: null, model: null, status: 'completed', result: null,
+    startedAt: DateTime.makeUnsafe(run.startedAt), completedAt: DateTime.makeUnsafe(run.completedAt),
+    updatedAt: DateTime.makeUnsafe(run.completedAt) };
+  await host.write([{ threadId, type: 'subagent.updated', payload: child }]);
+  assert.equal(await scout(), undefined);
 });

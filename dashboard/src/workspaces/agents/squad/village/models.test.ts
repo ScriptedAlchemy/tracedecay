@@ -67,3 +67,35 @@ it('culls the far side of a district without dropping or moving any instances', 
   expect(visible).toBe(points.length / 2);
   dispose(district);
 });
+
+it('replaces batched parts after their unbatched siblings without reordering them', () => {
+  const root = new T.Group();
+  const row = group(root);
+  const glass = box(row, new T.MeshStandardMaterial({ transparent: true }), 0, 0, 0, 1, 1, 1);
+  const first = box(row, '#f80', 0, 0, 0, 1, 1, 1);
+  const marker = group(row);
+  const second = box(row, '#036', 1, 0, 0, 1, 1, 1);
+  const nested = box(first, 'peru', 0, 1, 0, 1, 1, 1);
+  const lamp = box(root, '#fff', 0, 2, 0, 1, 1, 1);
+  const tail = group(root);
+  const removed = vi.fn(), departed: T.Object3D[] = [];
+  const childRemoved = (event: { child: T.Object3D | null }) => departed.push(event.child!);
+  for (const part of [first, second, nested, lamp]) part.addEventListener('removed', removed);
+  for (const parent of [row, first, root]) parent.addEventListener('childremoved', childRemoved);
+  batch(root);
+  expect(row.children).toEqual([glass, marker]);
+  expect(first.children).toEqual([]);
+  expect(root.children.slice(0, 2)).toEqual([row, tail]);
+  for (const part of [first, second, nested, lamp]) expect(part.parent).toBeNull();
+  expect(removed).toHaveBeenCalledTimes(4);
+  expect(new Set(departed)).toEqual(new Set([first, second, nested, lamp]));
+  expect(departed).toHaveLength(4);
+  const tints = root.children.slice(2).flatMap(draw => {
+    const instanced = draw as T.InstancedMesh, color = new T.Color();
+    return Array.from({ length: instanced.count }, (_, i) => {
+      instanced.getColorAt(i, color);
+      return color.getHexString();
+    });
+  });
+  expect(tints.sort()).toEqual(['003366', 'cd853f', 'ff8800', 'ffffff'].sort());
+});

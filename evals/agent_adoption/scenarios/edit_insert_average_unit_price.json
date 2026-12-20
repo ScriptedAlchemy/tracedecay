@@ -16,7 +16,7 @@
       "tracedecay_str_replace"
     ],
     "acceptable": [
-      "tracedecay_source_body",
+      "tracedecay_code_source",
       "tracedecay_context",
       "Read",
       "Edit"

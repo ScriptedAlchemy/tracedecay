@@ -222,13 +222,6 @@ pub struct PrimitiveSearchFreshnessV1 {
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct NodeDepthSurfaceRequestV1 {
-    pub node_id: String,
-    pub max_depth: Option<u32>,
-}
-
-#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct NodeSurfaceRequestV1 {
     pub node_id: String,
 }
@@ -666,36 +659,6 @@ impl ContextResultV1 {
     pub fn memory_graph_coverage(&self) -> Option<FactSearchGraphCoverageV1> {
         self.memory_graph_coverage
     }
-}
-
-#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct ImpactNodeV1 {
-    pub id: String,
-    pub name: String,
-    pub kind: String,
-    pub file: String,
-    pub line: u32,
-    pub depth: u32,
-}
-
-#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct ImpactRadiusV1 {
-    pub node_count: usize,
-    pub complete: bool,
-    pub unavailable_fields: Vec<String>,
-    pub nodes: Vec<ImpactNodeV1>,
-    /// The worktree verdict a served graph read opens with.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub freshness: Option<PrimitiveSearchFreshnessV1>,
-}
-
-#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
-#[serde(untagged)]
-pub enum ImpactResultV1 {
-    Found(ImpactRadiusV1),
-    NotFound(PrimitiveNotFoundV1),
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]

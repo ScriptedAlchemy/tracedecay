@@ -113,7 +113,7 @@ async function stageEngine() {
     // The child releases the DLL before Windows removes the staged copy.
     await execute(process.execPath, ["--input-type=module", "-e", `
 import { createRequire } from "node:module";
-import { verifyEngineAddon } from ${JSON.stringify(new URL("./engine.mjs", import.meta.url).href)};
+import { verifyEngineAddon } from ${JSON.stringify(new URL("./src/core/verifyEngineAddon.mjs", import.meta.url).href)};
 verifyEngineAddon(createRequire(import.meta.url)(process.argv[1]));
 `, staged], { timeout: 30_000 });
   } finally {

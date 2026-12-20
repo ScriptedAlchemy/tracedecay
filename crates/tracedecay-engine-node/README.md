@@ -41,6 +41,14 @@ Updates build privately over the active sealed generation after the canonical co
 
 The active store holds one manifest and its bounded physical pack roster. A candidate shares immutable parent payloads, then drops superseded store history before it can replace the active generation. Decoded query state and the sealed store become visible together only after the job's final cancellation check. Failed or cancelled candidates leave the incumbent intact, and closing the engine releases its retained generation and packs.
 
+## Shared checkout reads
+
+The standalone reader and hosted worker use the same Effect scope for discovery, sampling, admission, verification and cancellation. A scope retains up to two physical checkouts. Aliases share the engine and generation counter. A temporary map, place or lineage read borrows the checkout's idle engine. `beginSample()` sets aside its navigation generation and `endSample()` restores it. Interrupted reads discard the affected engine. A temporary read outside the retained set closes its engine after use.
+
+Rust parses changed bytes and joins edges against the sealed generation. In the 64-file, 498-node workload in `plugin/t3/test/nativeSelector.test.mjs`, a direct caller query transferred two files, two symbols and one relation. An outline transferred one file and one symbol. Cold status returned a census with zero graph rows. After an equal-length edit, the next index received one source body and 63 retained digests.
+
+The worker decides when an unresolved Rust receiver is worth showing. If the member page overflows, it asks the native selector to narrow the original sites before truncation. A name match remains a heuristic candidate. Only resolved calls participate in traversal and reaching-test attribution.
+
 ## Project memory
 
 The addon also exports `rankBatch(query, tokens, candidates, now, signal?)`. This stateless function takes a query string and its search tokens, prepares one MAP-C query vector, and returns a promise for evidence in candidate order. It shares the encoder and scoring primitives with project-memory fact search. The caller supplies the lexical scores, candidate data and clock. Ranking opens no store.
@@ -48,3 +56,5 @@ The addon also exports `rankBatch(query, tokens, candidates, now, signal?)`. Thi
 Each candidate has `content: string`, `entities: string[]` and numeric `fts`, `jaccard`, `trust`, `updatedAt` and `retrievalCount` fields. Both `updatedAt` and `now` use milliseconds. All numbers must be finite and retrieval counts must be nonnegative safe integers. Each result contains `rawCosine`, `holographic`, `decay`, `reinforcement`, `score` and `scoreMillionths`.
 
 A batch admits 32 candidates, 64 tokens or entities per text, 16 KiB of UTF-8 per text including its tokens or entities, and 128 KiB total including the query. Invalid inputs and a third outstanding batch throw synchronously. A batch runs on the Node worker pool with the same cooperative 30-second budget as indexing. Pass an optional `AbortSignal` to cancel pending work.
+
+In `tests/conformance.cjs`, a callback queued in the same event-loop phase completed before the 32-candidate ranking batch. The suite also checks cancellation, reuse of the released capacity and the MAP-C score components.

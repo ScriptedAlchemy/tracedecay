@@ -10,6 +10,7 @@ import {
 import * as DateTime from 'effect/DateTime';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
+import { sanitizeMessage } from '../core/messageText.ts';
 import type { SummaryCitation } from './hostedDefinition.ts';
 import { workLedger } from './hostedWork.ts';
 
@@ -181,13 +182,6 @@ function isProgress(item: MessageItem, { message }: Row) {
     item.status === 'completed' && !item.streaming && item.parentItemId === null && item.deferredWork === undefined &&
     !item.attachments?.length && message?.role === 'assistant' && message.createdBy === 'agent' &&
     message.creationSource === 'provider' && message.senderThreadId === undefined && message.linkedSender === undefined;
-}
-
-function sanitizeMessage(text: string) {
-  if (text.length > 24_000 || !text.trim() ||
-      /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\ud800-\udfff\ufffd]/u.test(text) ||
-      /\bdata:[^\s,]*,|[A-Za-z0-9+/_=-]{1024}|\[(?:(?:binary )?payload omitted|redacted|omitted)\]/iu.test(text)) return null;
-  return text.replace(/\r\n?/g, '\n');
 }
 
 export const readSummaryRun = Effect.fn('TraceDecay.summaryRun')(function* (

@@ -80,7 +80,7 @@ export const hostedSummaryHistory = implementFeatureOperation(hostedSummaryHisto
       revalidations++;
       const result = yield* validateCandidate(read, value);
       if (result.state !== 'ready') continue;
-      const match = { ...pointer, statements: value.statements, ...(value.coverage && { coverage: value.coverage }) };
+      const match = { ...pointer, statements: value.statements, coverage: value.coverage };
       remainingBytes -= wireBytes(match) + 1;
       if (remainingBytes < 0) {
         partial = true;

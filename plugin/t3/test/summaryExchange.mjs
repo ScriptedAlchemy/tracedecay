@@ -44,3 +44,18 @@ export function exchange(threadId, ordinal, startedAt, {
   const edited = event('edited', 'message.updated', { ...messages[0].payload, text: 'Changed after publication' });
   return { started, terminal: [...messages, ...other, completed], duplicate: { ...completed, id: runId + '-repeated' }, edited };
 }
+
+// The coordinator verifies the attempt against the owning projected run
+// before the plugin can inspect a handoff request.
+export function startAttempt(started, { attemptId, providerThreadId, messageId }) {
+  const { threadId, runId, occurredAt } = started;
+  const rootNodeId = runId + '-root';
+  return [
+    { ...started, payload: { ...started.payload, userMessageId: messageId,
+      activeAttemptId: attemptId, providerThreadId, rootNodeId } },
+    { type: 'run-attempt.created', id: 'started-' + attemptId, threadId, runId, occurredAt,
+      payload: { id: attemptId, runId, attemptOrdinal: 1, rootNodeId,
+        providerInstanceId: started.payload.providerInstanceId, providerThreadId,
+        providerTurnId: null, reason: 'initial', status: 'running', startedAt: occurredAt, completedAt: null } },
+  ];
+}

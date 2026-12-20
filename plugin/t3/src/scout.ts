@@ -1,13 +1,12 @@
-import { OrchestrationV2ExecutionNodeJson, OrchestrationV2RunJson } from '@t3tools/contracts';
+import { OrchestrationV2ExecutionNodeJson, OrchestrationV2RunJson, OrchestrationV2TurnItemJson } from '@t3tools/contracts';
 import type { FeatureContextRequest } from '@t3tools/plugin-api/feature-context';
 import {
   FeatureEvidenceError, type FeatureEvidence, type FeatureEvidenceKind, type FeatureEvidenceWorkspace,
 } from '@t3tools/plugin-api/feature-evidence';
 import * as DateTime from 'effect/DateTime';
 import * as Effect from 'effect/Effect';
-import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
-import { decodeFileItem, fileObservations, type FileItem } from './fileEvidence.ts';
+import { fileObservations } from './fileEvidence.ts';
 import { Decision } from './impact.ts';
 import type { ContextCheckout, ScoutEdit } from './recall/context.ts';
 import { latestScoutItem } from './recall/scout.ts';
@@ -17,7 +16,9 @@ const sequenceWindow = 512;
 const maxFileItems = 16;
 const recordLimit = 8192;
 const validPath = Schema.is(Decision.fields.path);
-const decodeRun = Schema.decodeEffect(Schema.fromJsonString(OrchestrationV2RunJson));
+// Reject unknown run metadata instead of discarding a possible routing marker.
+const decodeRun = Schema.decodeEffect(Schema.fromJsonString(OrchestrationV2RunJson), { onExcessProperty: 'error' });
+const decodeItem = Schema.decodeEffect(Schema.fromJsonString(OrchestrationV2TurnItemJson));
 const decodeNode = Schema.decodeEffect(Schema.fromJsonString(OrchestrationV2ExecutionNodeJson));
 
 export const findScoutEdit = Effect.fn('TraceDecay.findScoutEdit')(function* (
@@ -54,26 +55,34 @@ export const findScoutEdit = Effect.fn('TraceDecay.findScoutEdit')(function* (
   if (runJson === undefined) return;
   const run = yield* decodeRun(runJson);
   if (run.id !== created.entityId || run.threadId !== request.scope.threadId || run.rootNodeId === null ||
-    run.startedAt === null || run.providerThreadId !== request.providerThreadId || run.delegatedTaskId ||
-    run.routingCoordinator || (request.phase === 'start' ? run.status !== 'completed' || run.completedAt === null
+    run.startedAt === null || run.providerThreadId !== request.providerThreadId || run.delegatedTaskId !== undefined ||
+    run.delegatedCompletion !== undefined || (request.phase === 'start' ? run.status !== 'completed' || run.completedAt === null
       : run.activeAttemptId !== request.attemptId || (run.status !== 'running' && run.status !== 'waiting'))) return;
+
+  // A coordinator's completion cohort can be cleared after delivery. Settled
+  // subagents still establish delegation even if the edit hangs off the root.
+  const children = yield* evidence.query({ kind: 'subagent', runId: run.id, revision, limit: 1 });
+  if (children.revision !== revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
+  if (children.completeness !== 'complete' || children.nextCursor !== null || children.items.length) return;
 
   const page = yield* evidence.query({ kind: 'turn-item', runId: run.id, turnItemFilter: 'file-changes',
     revision, limit: maxFileItems });
   if (page.revision !== revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
   if (page.completeness !== 'complete' || page.nextCursor !== null) return;
-  const edits: Extract<FileItem, { type: 'file_change' }>[] = [];
+  const edits: Extract<typeof OrchestrationV2TurnItemJson.Type, { type: 'file_change' }>[] = [];
   for (const entry of page.items) {
     if (entry.runId !== run.id || entry.characters > recordLimit) return;
     const json = yield* read('turn-item', entry.id);
     if (json === undefined) return;
-    const item = decodeFileItem(json);
-    if (Result.isFailure(item) || item.success.id !== entry.id || item.success.runId !== run.id ||
-      item.success.threadId !== run.threadId) return;
-    if (item.success.type === 'file_change') edits.push(item.success);
+    const item = yield* decodeItem(json);
+    if (item.id !== entry.id || item.runId !== run.id || item.threadId !== run.threadId) return;
+    if (item.type === 'file_change') edits.push(item);
+    else if (item.type !== 'checkpoint') return;
   }
   const latest = latestScoutItem(edits);
   if (!latest || latest.status !== 'completed' || latest.completedAt === null || latest.nodeId === null ||
+    latest.providerThreadId !== request.providerThreadId || latest.toolNonExecutionKind !== undefined ||
+    latest.deferredWork !== undefined || latest.operation === 'delete' || latest.operation === 'move' ||
     !changes.items.some(change => change.subject === 'thread' && change.eventType === 'turn-item.updated' &&
       change.entityId === latest.id && change.sequence > created.sequence)) return;
   if (DateTime.isLessThan(latest.completedAt, run.startedAt) ||
@@ -87,6 +96,7 @@ export const findScoutEdit = Effect.fn('TraceDecay.findScoutEdit')(function* (
   const node = yield* decodeNode(nodeJson);
   const root = yield* decodeNode(rootJson);
   if (node.id !== latest.nodeId || node.kind !== 'tool_call' || node.status !== 'completed' ||
+    node.providerTurnId !== latest.providerTurnId || (root.providerTurnId !== null && root.providerTurnId !== latest.providerTurnId) ||
     node.parentNodeId !== run.rootNodeId || root.id !== run.rootNodeId || root.kind !== 'root_turn' ||
     root.parentNodeId !== null || (request.phase === 'start' ? root.status !== 'completed' :
       root.status !== 'running' && root.status !== 'waiting') ||

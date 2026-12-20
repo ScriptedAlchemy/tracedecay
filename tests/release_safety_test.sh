@@ -11,7 +11,7 @@ import json
 import tomllib
 from pathlib import Path
 
-PRODUCT_PACKAGE = "tracedecay"
+PRODUCT_PACKAGE = "tracedecay-engine-node"
 
 with Path("Cargo.toml").open("rb") as handle:
     root = tomllib.load(handle)

@@ -2,7 +2,7 @@
   "name": "tracedecay",
   "displayName": "TraceDecay",
   "version": "0.0.0",
-  "description": "Cursor integration for TraceDecay semantic code intelligence: MCP server plus a `tracedecay tool` CLI fallback exposing the same tools when MCP is unavailable.",
+  "description": "TraceDecay code intelligence and opt-in observations for Cursor.",
   "author": {
     "name": "ScriptedAlchemy"
   },
@@ -18,8 +18,8 @@
     "code-health"
   ],
   "category": "Developer Tools",
-  "mcpServers": "mcp.json",
-  "hooks": "hooks/hooks.json",
+  "mcpServers": "mcp-cursor.json",
+  "hooks": "hooks/hooks-cursor.json",
   "rules": [
     "rules/tracedecay.mdc"
   ],

@@ -22,7 +22,7 @@ use tracedecay_process_resources::resident_memory::{
 
 use crate::capture::{Capture, PreparedFile, SourceFile, SourceWindow, capture};
 use crate::facts::{self, Facts};
-use crate::selector::GenerationIndex;
+use crate::selector::{GenerationIndex, is_declaration_kind};
 use crate::{Control, Scope, native_error, production_error};
 
 const RESULT_LIMIT: usize = 256;
@@ -333,6 +333,7 @@ impl Generation {
             control.checkpoint()?;
             if let Some(row) = entry(ordinal)
                 && path == row.0
+                && is_declaration_kind(&symbol.kind)
                 && name
                     .is_none_or(|name| name == symbol.simple_name || name == symbol.qualified_name)
             {

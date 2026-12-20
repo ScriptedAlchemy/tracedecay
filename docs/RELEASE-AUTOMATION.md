@@ -18,15 +18,16 @@ authority:
      SDK) and opens a `chore(release): release X.Y.Z` PR; merging it publishes
      a full release, then dispatches `Release` on the `master` run ref.
 2. `Release` runs when `Release Please` dispatches it for the stable tag.
-   - Builds platform binaries and the Node SDK addon for each release target.
+   - Builds one standalone package for each release target and repacks it as
+     the platform archive and MCPB.
    - Uploads release assets, checksums, and `install.sh`.
    - Updates the in-repository `server.json` MCP registry manifest.
    - Builds, conformance-tests, and publishes the TypeScript SDK
-     (`@tracedecay/sdk` and its platform packages) to npm, gated on the release
+     (`@tracedecay/sdk`) to npm, gated on the release
      verification job.
 
-Release packaging decision (owner, 2026-08-07): binaries ship through GitHub
-Release assets; the TypeScript SDK ships through npm on the same release
+Release packaging decision (owner, 2026-08-07): the application ships through
+GitHub Release assets; the TypeScript SDK ships through npm on the same release
 trigger; crates.io publication waits until crate naming and structure are
 settled. Neither workflow runs `cargo publish`, and no crates.io publish step
 may be added before that decision.
@@ -64,17 +65,7 @@ to the publish job: a configured token shadows the OIDC exchange.
 npm's trusted publisher is configured in the settings of an existing package,
 so each brand-new package needs a one-time manual seed publish (an interactive
 `npm publish` by a maintainer with 2FA) before its trusted publisher can be
-added. Configure `@tracedecay/sdk` and every platform package in the release
-roster:
-
-- `@tracedecay/sdk-darwin-arm64`
-- `@tracedecay/sdk-linux-x64-gnu`
-- `@tracedecay/sdk-linux-arm64-gnu`
-- `@tracedecay/sdk-win32-x64-msvc`
-
-The authoritative roster is `.github/release-targets.json`; adding a target
-also requires configuring its npm package. Use the reviewed platform tarballs
-from the release build when seeding packages. On npmjs.com under
+added. Use the reviewed SDK tarball from the release build. On npmjs.com under
 Package → Settings → Trusted publishing, add a GitHub Actions publisher with
 exactly:
 
@@ -103,19 +94,38 @@ files that are also ignored remain forbidden.
 
 ## Release artifact acceptance
 
-The ship path (`release-beta.yml`, `release.yml`) stamps GitHub-release
-assets. It builds the production binary, smokes `--version`/`--help`, and
-packages the MCPB and archive from that same file. A source-tree inventory
-or a release-PR path policy is not acceptance.
+The ship path (`release-beta.yml`, `release.yml`) publishes the standalone
+application. Each target job runs `.github/actions/build-standalone` on the
+release source. It builds the native engine addon with Bazel and packs
+`@tracedecay/standalone` with `plugin/t3/package-standalone.mjs`. The package
+carries Node entry points, a bundled Effect runtime and the engine addon,
+whose SHA-256 is pinned at pack time and recorded in `package.json`. The job
+refuses a package built from a modified checkout. It then installs that exact
+tarball offline with npm in an empty home and exercises the CLI, history, MCP
+and LSP from the installed copy.
+
+`.github/actions/package-release` repacks the members of that one tarball,
+byte for byte and in a fixed order, as
+`<prefix>-<tag>-<platform>.tar.gz|zip` (members under `package/`) and as the
+MCPB (members under `server/`). Either repack refuses a package whose name,
+version, entry point or addon digest differs from the release. The MCPB runs
+`node server/plugin/t3/standalone.mjs <checkout> --mcp` against the directory
+the user picks. The action launches that command from the built bundle,
+initializes MCP and lists the four read-only tools.
+
+Each target's SPDX inventory names the archive, the MCPB and the package
+inside them. It lists every package member with SHA-1 and SHA-256, the SPDX
+verification code, the Rust closure of `//crates/tracedecay-engine-node`, the
+bundled `node_modules` and the npm packages inlined into the two entry
+points. Generation and verification refuse an archive and MCPB with different
+members, and `node_modules` the manifest does not declare. A source-tree
+inventory or a release-PR path policy is not acceptance.
 
 Rust workspace crates remain unpublished. There is no packaged-crate
 reconstruction or downstream Cargo consumer acceptance path. Bazel builds
 and tests the supported feature graph directly; source-package publication
 requires a separate product decision with a real consumer.
 
-The `shipped-cli` CI job also exercises MCP stdio and the LSP initialize
-handshake against its production binary in isolated temporary profiles. It
-runs on master pushes and the release PR, not on ordinary PRs.
 Archive and MCPB verification stays attached to the exact release assets;
 SDK conformance stays attached to the npm tarball.
 
@@ -126,29 +136,16 @@ not block a beta or stable asset upload.
 ## SDK release boundary
 
 The TypeScript SDK (`@tracedecay/sdk`) is a release artifact: `release.yml`
-publishes it to npm on the stable release trigger. The Rust SDK and every
-other Cargo workspace package remain private (`publish = false`) until the
-crate-naming decision lands. The native addon is built through Bazel and
-loaded on every target runner. Each native daemon archive carries that addon
-beside the executable for offline plugin installations; MCPB bundles continue
-to launch the CLI directly. The archive inventory records the addon digest
-and its own Rust dependency closure separately from the CLI's dependencies.
+publishes it to npm on the stable release trigger. Every Cargo workspace
+package remains private (`publish = false`).
 
-The npm publication keeps build authority separate from its protected publish
-job. Unprivileged platform jobs stage one addon package per target from the
-same release roster. The TypeScript build verifies their names, versions,
-platform constraints, complete coverage, and exact addon bytes before linking
-them as optional dependencies at the SDK version. It regenerates the client
-exclusively from the canonical SDK executable-binding registry and verifies
-codegen parity before running typecheck, tests, a package dry-run, and
-real-daemon conformance against the exact facade and platform tarballs whose
-digests it records. The clean consumer resolves its installed platform
-package without a workspace addon override.
-The publish job depends on both that build and the release verification job,
-digest-verifies the artifact bytes, and publishes every platform package
-before the facade through tokenless npm
-trusted publishing (OIDC, provenance attached automatically) using the
-digest-pinned reviewed npm CLI.
+The TypeScript SDK bundles the Effect HTTP transport. The unprivileged build
+verifies code generation, typechecks the SDK, runs its loopback tests, and
+tests the exact SDK tarball against the standalone package and dashboard
+package built from the release source. The protected publish
+job depends on that build and on release verification. It verifies the artifact
+digest and publishes through tokenless npm trusted publishing (OIDC and
+provenance) with the digest-pinned npm CLI.
 Missing schemas or mounted routes remain explicit unavailable entries in the
 binding registry; they are not compared against a separate manually
 maintained HTTP operation set.
@@ -171,19 +168,13 @@ gate (run by SDK conformance CI) enforces this job isolation.
 4. `Release Please` tags `vX.Y.Z-beta.N` and publishes a GitHub prerelease
    (never marked `latest`).
 5. `Release Please` dispatches `release-beta.yml` on `master` for that
-   immutable tag; it builds, attests, and uploads `tracedecay-beta-<tag>-<platform>` archives plus `SHA256SUMS`,
-   exactly the names the CLI beta upgrade channel (`src/cloud.rs::asset_name`)
-   resolves. Where that single build job spends its time, and which cuts do
-   not add jobs, is in
-   [Release build job speed](release-beta-single-job-speed.md).
+   immutable tag; it builds, attests, and uploads `tracedecay-beta-<tag>-<platform>` archives plus `SHA256SUMS`.
 
-Manual install of a published beta (macOS arm64):
+Install a published beta with `install.sh`, which resolves the newest
+complete release, prereleases included:
 
 ```sh
-gh release download <tag> -p "tracedecay-beta-<tag>-aarch64-macos.tar.gz"
-tar xzf "tracedecay-beta-<tag>-aarch64-macos.tar.gz"
-install -m 755 tracedecay ~/.cargo/bin/tracedecay
-install -m 644 tracedecay_sdk_node.node ~/.cargo/bin/tracedecay_sdk_node.node
+curl -fsSL https://raw.githubusercontent.com/ScriptedAlchemy/tracedecay/master/install.sh | TRACEDECAY_VERSION=<tag> bash
 ```
 
 ## Stable release (manual)
@@ -215,5 +206,11 @@ gh workflow run release.yml --ref master -f release_tag=vX.Y.Z
 ```
 Recovery verifies every retained archive or MCPB against its GitHub attestation,
 exact tag SHA, and signer workflow, then builds only targets with missing
-assets. It never rebuilds an uploaded binary to compare bytes from a later
+assets. It never rebuilds an uploaded artifact to compare bytes from a later
 runner or linker.
+
+These workflows recover only tags whose source contains
+`plugin/t3/package-standalone.mjs`. An earlier tag shipped the Rust CLI; its
+published assets stay as they are, and the run stops before building
+anything. Recover such a tag by dispatching the workflow from the revision
+that built it.

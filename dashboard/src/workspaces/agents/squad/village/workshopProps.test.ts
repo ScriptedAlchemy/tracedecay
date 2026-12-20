@@ -136,7 +136,7 @@ const tool = (
   kind: ToolObservation['kind'],
   status: ToolObservation['status'],
   exitCode?: number,
-): ToolObservation => ({ id, at: at(second), kind, status, checkoutId: null, exitCode });
+): ToolObservation => ({ id, at: at(second), kind, status, checkoutId: null, ...(exitCode !== undefined && { exitCode }) });
 function resident(id: string, evidence: Pick<Resident['actor'], 'files' | 'tools'>): Resident {
   return {
     actor: {

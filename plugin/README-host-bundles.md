@@ -1,117 +1,82 @@
-# TraceDecay host bundles
+# Standalone host connections
 
-TraceDecay host packaging has two independent layers:
+Launch the standalone `tracedecay` executable in the intended Git checkout.
+The checked-in manifests use `.` where the host starts commands at the checkout root.
+If the host uses a different working directory, replace `.` with the absolute checkout path.
+Keep paths with spaces in one argument.
 
-- The MCP-free **core** contains host metadata, skills, hooks, and CLI/daemon
-  bindings. It includes native feedback only for hosts with a checked-in
-  registration API and adapter.
-- Optional **Context MCP** and **Operator MCP** companions register the same
-  TraceDecay binary and daemon authority. Removing a companion does not remove
-  core hooks, skills, receipts, or another companion.
+| Connection | Command | Behavior |
+| --- | --- | --- |
+| MCP | `tracedecay <checkout> --mcp` | Serves `tracedecay_project_code`, `tracedecay_code_source`, `tracedecay_file_impact`, and `tracedecay_survey` over stdio. |
+| LSP | `tracedecay <checkout> --lsp` | Provides definitions, references, hover, and document and workspace symbols. |
+| Native observation | `tracedecay <checkout> --hook <provider>` | Reads one JSON event on stdin. Requires a private history file and an active grant for the exact checkout, provider, and session. |
 
-Compiled `HostBundleManifestV1` values are the first-party installation
-catalog. A dry run verifies schema, compatibility, and content identity and
-reports owned paths and competing-extension claims without opening a writer.
-Apply, update, repair, and uninstall use atomic single-file publication and
-ownership receipts. A failure leaves completed changes in place. The next
-install or repair reads the existing state and applies the remaining changes.
-TraceDecay keeps no previous file contents or undo records. The host adapter
-uses its JSON or TOML library to preserve unrelated host configuration.
+These commands do not run the old daemon, install plugins, edit host profiles, or migrate stored data.
+The standalone CLI has no host registration manager. Use your host's own registration process.
+Keep old profiles intact. Do not point a hook at an old profile or run both writers on one store.
 
-## Host routes
+## Enable observations for one session
 
-- **Claude Code:** one root `.lsp.json` registers the configured-language
-  `tracedecay lsp bridge`; hooks, MCP, and CLI remain independent fallbacks.
-- **Cursor desktop:** the receipt-backed Agent component deploys the unpacked
-  `tracedecay.cursor-native` VS Code extension under `.cursor/extensions/`.
-  It starts the TraceDecay bridge through `vscode-languageclient`, forwards
-  bounded diagnostics for one admitted workspace, and does not start or claim
-  a second language analyzer. Hooks, MCP, CLI, and authorized feedback reads
-  remain separate routes. The extension commits
-  `plugin/cursor-native-extension/embedded/extension.js` so the Rust host
-  bundle can embed it at compile time without Node; `pnpm run check:embedded`
-  guards drift. That is an intentional offline-packaging exception, opposite
-  the dashboard's gitignored `app-dist/` rebuilt by `build.rs`. See
-  `plugin/cursor-native-extension/README.md`.
-- **ChatGPT (desktop/local plugin loading):** the receipt-backed Core
-  component renders the portable `plugin/plugin.json` + `plugin/mcp.json`
-  pair (with the resolved `tracedecay` binary path), the icon
-  `assets/chatgpt.svg`, and `README-chatgpt.md` into the
-  staged plugin source under
-  `~/.tracedecay/host-bundle-stage/chatgpt/tracedecay`. ChatGPT requires
-  interactive plugin registration. Install and `update-plugin` commit the
-  staged bytes and report host registration as unverifiable (informational,
-  exit 0). The README explains how to activate the plugin.
-  `uninstall` removes the receipt-owned staged tree. The staged `mcp.json`
-  declares only the `graph` stdio server.
-- **Cursor cloud, Codex, and Kiro:** only their evidenced hook, MCP,
-  and CLI routes are declared. Missing LSP/native-diagnostics APIs stay typed
-  unavailable.
-- **Cline:** the lifecycle owns only `mcpServers.tracedecay` in the user MCP
-  registry `~/.cline/mcp.json`; it never writes the VS Code extension's
-  `globalStorage`, which is read only for transcript ingest. Roo Code and
-  Kilo are not inferred compatible from Cline branding or
-  transcript shape; native edit/stop delivery remains typed unavailable until
-  checked-in host fixtures exist.
-- **Kimi Code:** the managed plugin manifest keeps skills, commands, and
-  native `PostToolUse`/`Stop` hooks together; MCP is registered in Kimi
-  session/user `mcp.json` so the host launches from the workspace. Hook
-  commands submit bounded native events to the daemon. Capture, sync, and
-  session work happen after daemon admission, never in the host adapter.
-- **Factory Droid:** `droid mcp add|remove` owns `mcpServers.tracedecay` in
-  `~/.factory/mcp.json`, so the ContextMcp component drives that CLI and
-  never writes the file; without a `droid` binary the lifecycle refuses. The
-  Core component merges `SessionStart` and `Stop` groups calling
-  `tracedecay hook-droid-event` into `~/.factory/hooks.json` through the
-  shared in-place JSON editor, and uninstall removes only those groups.
-  Prompt, tool, and edit events stay typed unavailable until a fixture
-  captures them.
-- **OpenCode (2.x):** a typed `@opencode/plugin` V2 definition under
-  `~/.config/opencode/plugins/` (or `.opencode/plugins/` locally) registers
-  an `execute.after` tool hook and subscribes to the server event stream for
-  the `session.execution.{succeeded,failed,interrupted}` events. The plugin
-  starts a child process in its own location to submit a bounded admission
-  request to the daemon, then returns without waiting. V2 server plugins have
-  no client UI channel. TraceDecay adds the daemon's guidance as system
-  context on the same session's next model request. The installer merges the
-  MCP entry into `mcp.servers` in the existing JSON config. It registers no
-  LSP because OpenCode 2 does not run one.
+Only grant capture for a session whose delivered prompts and final responses you want to store.
+They can contain private text. Anyone who can read the file can read the captured text.
 
-The optional **Agent** component owns OpenCode command templates and the
-prompt files agents reference. It records receipts for the command templates.
-`AGENTS.md` remains Core instruction and rules content. The prompt-rule
-reconciler manages it. The registry does not install it separately.
+1. Choose an absolute path outside the checkout in a private directory. Set
+   `TRACEDECAY_HOOK_HISTORY` in the host's launch environment to that file.
+2. Get the provider's session ID. For Cursor use `conversation_id`. For OpenCode use `sessionID`.
+3. In the checkout root, grant capture for that provider and session. Replace the example session ID.
 
-## Capability matrix
+```sh
+printf '%s\n' '{"operation":"capture-grant","provider":"codex","sessionId":"your-session-id"}' |
+  tracedecay . --history "$TRACEDECAY_HOOK_HISTORY" --conversation
+```
 
-The first-party plugin hosts share one product skill tree and an MCP
-`serve` route where the host admits MCP. Commands, agents, hooks, LSP, and
-rules are host-specific. Gaps below are the current shipped state, not missed
-file sync. Do not treat Codex commands/agents or Kimi LSP/agents as omitted
-copies. Pi is the MCP-free host: its extension registers the catalog tools over
-`tracedecay tool` and forwards its lifecycle events from inside the Pi process.
+4. Submit a turn. Use `capture-status` with the same provider and session to check the cursor.
+   Use `recall` with `target: "messages"` to find the source IDs, then `expand` to read the cited text.
+   Use `handoff` to see evidence gaps alongside published summaries.
+5. Use `capture-revoke` to stop recording. Revocation leaves earlier records in place.
+   See [conversation history](t3/STANDALONE.md) for redaction and erasure.
 
-| Capability | Claude | Cursor | Codex | Kimi | OpenCode | Pi |
-|---|---|---|---|---|---|---|
-| **Skills** (`plugin/skills/`) | yes | yes (same set; the `skills/tracedecay-*` filter is a no-op guard) | yes | yes | yes (Agent component) | `pi/skill/SKILL.md` routing skill (Agent component) |
-| **Skill mandate** (`hooks/session-start-context.md`) | `SessionStart` context in a registered project | always-applied `rules/tracedecay.mdc` (`sessionStart` context is best-effort) | `SessionStart` context in a registered project | project `AGENTS.md` rules block | `AGENTS.md` rules block | **no** (one routing skill, see below) |
-| **Commands** | yes (`plugin/commands/`) | overlay twins (`overlays/cursor/commands/`), independently authored | **no** (intentional: plugin deploy is manifest + skills + hooks + MCP) | yes (verbatim Claude command Markdown) | yes (Agent; shared command templates) | `/tracedecay{, -sync, -version}` registered by the extension |
-| **Agents** (`plugin/agents/`) | yes (verbatim) | yes (derived Markdown) | generated TOML exists for automation export, **not** in the plugin deploy set (intentional) | **no** (intentional) | yes (schema-adapted, Agent) | **no** (intentional) |
-| **Hooks** | `SessionStart`, `Stop`, `PostToolUse`, `PostCompact`, `SubagentStart` | `sessionStart`, `sessionEnd`, `stop`, `postToolUse`, `preCompact`, `afterFileEdit`, `afterShellExecution`, `workspaceOpen` | install-time table (`hooks-codex.json` seed is empty on purpose): `SessionStart`, `UserPromptSubmit`, `SubagentStart`, `PostToolUse`, `PostCompact`, `Stop` | inline `PostToolUse` + `Stop` in `.kimi-plugin/plugin.json` | `execute.after` tool hook; `session.execution.succeeded` / `failed` / `interrupted` stream events | extension events: `session_start` and `agent_end` forwarded to `hook-pi-event`; `tool_result` runs a debounced `sync` |
-| **MCP** | `.mcp.json` key `graph` | `mcp-cursor.json` key `tracedecay` | same `graph` key | session/user `mcp.json` key `tracedecay` (not in plugin manifest) | key `tracedecay` via `tracedecay-mcp.ts` + `opencode.registration.json` | **no** (typed unavailable; the extension bridges `tracedecay tool` over the daemon socket) |
-| **LSP** | `.lsp.json` | native VS Code extension (not `.lsp.json`) | **no** (typed unavailable; intentional) | **no** (intentional) | **no** (OpenCode 2 runs no LSP) | **no** (intentional) |
-| **Rules** | **no** (intentional) | yes (`rules/tracedecay.mdc`) | **no** (intentional) | **no** (intentional) | `AGENTS.md` is Core instruction content, not a rules product | routing skill is Core instruction content |
+For a direct delivery with a JSON receipt, use
+`tracedecay <checkout> --history <absolute-file> --hook <provider> < event.json`.
+Host delivery omits `--history` and suppresses receipts so the host cannot treat them as model instructions.
+Kiro receives an empty JSON object on success. Failures return a nonzero exit code
+and a typed state on stderr in host mode, or stdout in receipt mode.
 
-## First-party catalog
+## Event coverage
 
-Every registry artifact declares a class and owning component. Command prompt
-templates, agent definitions, and agent-referenced prompts must belong to the
-Agent component; MCP files belong to an MCP companion; plugin/hooks/LSP/skills
-and instruction rules belong to Core. Apply rejects cross-component ownership.
-Each entry also binds the exact TraceDecay release, host contract revision,
-protocol range, and required capabilities before dry-run or mutation.
+| Host | Provider and registration | Evidence |
+| --- | --- | --- |
+| [Claude Code](README-claude.md) | `claude`, [hooks](hooks/hooks-claude.json) | `Stop.last_assistant_message` with the prompt ID when present. |
+| [Codex](README-codex.md) | `codex`, [hooks](hooks/hooks-codex.json) | `UserPromptSubmit.prompt` and `Stop.last_assistant_message` as separate observations. |
+| [Cursor desktop](README-cursor.md) | `cursor`, [hooks](hooks/hooks-cursor.json) | Requires one workspace root. A file edit or shell callback supplies no conversation text. |
+| Kiro | `kiro`, [agent hook section](hooks/hooks-kiro.json) | `userPromptSubmit.prompt`. No stop callback is registered. |
+| [Kimi Code](README-kimi.md) | `kimi_code`, [plugin](.kimi-plugin/plugin.json) | `PostToolUse` and `Stop` supply no conversation text. |
+| Factory Droid | `droid`, [hook groups](hooks/hooks-droid.json) | `SessionStart` and `Stop` supply no conversation text. |
+| [OpenCode 2](README-opencode.md) | `opencode`, [V2 plugin](opencode/tracedecay.ts) | Tool callbacks and execution boundaries. The owning plugin supplies the directory for events without a location. |
+| Pi | `pi`, [extension](pi/index.ts) | `session_start` and `agent_end` use the extension event ID. Pi discovers read-only commands with `--list-operations` and uses no MCP server. |
 
-The catalog is compiled into the same TraceDecay executable as the installer
-and host adapters. It accepts no external or third-party component path.
-Content digests detect corruption and drive idempotency.
-Future remote plugin distribution must define its own trust model.
+An event with no usable text records `source-unavailable`. Text beyond the
+conversation record budget records `source-truncated` without saving a fragment.
+The adapter does not open transcripts, read provider homes, or convert tool results,
+patches, or compaction metadata into messages. Invalid UTF-8, malformed events, and
+frames over 262,144 bytes fail before recording.
+
+Each event creates one run. The run ID includes the event name and its native identifier when available.
+For a message without an identifier, a digest of the scoped message prevents an exact replay.
+This also collapses identical prompts without IDs in one session. Gaps without native identifiers use the ledger cursor.
+That cursor orders accepted observations. It cannot establish delivery of events that never reached the hook.
+An existing run or concurrent cursor change returns `stale`. A revoked grant or mismatched checkout returns `denied`.
+The hook never grants itself consent or retries a failed write.
+
+## Other hosts
+
+[ChatGPT](README-chatgpt.md) declares only the `graph` MCP server.
+Cline, Roo Code, Kilo, Gemini, Copilot, Devin, Zed, Antigravity, and Vibe can use the
+stdio command above where their host settings allow it. This bundle has no verified
+native event adapter for those hosts. The Cline family label does not identify a provider.
+Cursor cloud registration depends on the host and has no desktop extension.
+No host receives the retired daemon guidance, transcript imports, or native diagnostics.
+
+The [isolated CLI test](t3/test/providerHook.test.mjs) replays
+[packaged host captures](../tests/fixtures/packaged_host_events) and negotiates stdio with the standalone executable.
+That test does not establish live registration in any host.

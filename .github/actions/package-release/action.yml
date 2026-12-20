@@ -1,13 +1,10 @@
 name: Package and verify release artifacts
-description: Package the Bazel-built CLI and native SDK into release artifacts.
+description: Repack one verified standalone package as the platform archive and MCPB, then run the MCPB.
 
 inputs:
-  binary:
-    description: Exact staged CLI from the build-cli action.
+  package:
+    description: Verified npm package from the build-standalone action.
     required: true
-  addon:
-    description: Node SDK addon built from the same release source and target.
-    default: ''
   tag:
     description: Validated release tag, including v.
     required: true
@@ -18,7 +15,7 @@ inputs:
     description: Release target name.
     required: true
   archive:
-    description: Native archive format (tar.gz or zip).
+    description: Archive format (tar.gz or zip).
     required: true
   epoch:
     description: Immutable source commit timestamp.
@@ -27,11 +24,10 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Package the exact built binary
+    - name: Package, verify and exercise the standalone release
       shell: bash
       env:
-        BINARY: ${{ inputs.binary }}
-        ADDON: ${{ inputs.addon }}
+        PACKAGE: ${{ inputs.package }}
         TAG: ${{ inputs.tag }}
         ASSET_PREFIX: ${{ inputs.asset-prefix }}
         PLATFORM: ${{ inputs.platform }}
@@ -39,86 +35,15 @@ runs:
         SOURCE_EPOCH: ${{ inputs.epoch }}
       run: |
         set -euo pipefail
-        # The tag's checkout is the release source; a `.dirty` or foreign
-        # stamp means the binary cannot be traced back to that tag.
-        expected="tracedecay ${TAG#v}+$(git rev-parse HEAD)"
-        actual="$("$BINARY" --version)"
-        if [[ "$actual" != "$expected" ]]; then
-          printf '::error::release binary reports "%s", expected "%s"\n' "$actual" "$expected"
-          git status --porcelain --untracked-files=normal
-          exit 1
-        fi
-        "$BINARY" --help >/dev/null
+        scripts="$GITHUB_ACTION_PATH/../../../scripts"
         bundle="${ASSET_PREFIX}-${PLATFORM}.mcpb"
-        python3 scripts/build-mcpb.py build \
-          --binary "$BINARY" --output "$bundle" \
-          --version "${TAG#v}" --platform "$PLATFORM"
-        python3 scripts/build-mcpb.py verify \
-          --bundle "$bundle" --version "${TAG#v}" --platform "$PLATFORM"
-        entry_name=tracedecay
-        if [[ "$RUNNER_OS" == "Windows" ]]; then
-          entry_name=tracedecay.exe
-        fi
-        addon_args=()
-        if [[ -f crates/tracedecay-sdk-node/Cargo.toml ]]; then
-          test -s "$ADDON"
-          addon_args=(--addon "$ADDON")
-        fi
-        python3 scripts/package-release-archive.py \
-          --binary "$BINARY" \
-          "${addon_args[@]}" \
+        python3 "$scripts/package-release-archive.py" \
+          --package "$PACKAGE" --version "${TAG#v}" \
           --output "${ASSET_PREFIX}-${PLATFORM}.${ARCHIVE_FORMAT}" \
-          --format "$ARCHIVE_FORMAT" --entry-name "$entry_name" --epoch "$SOURCE_EPOCH"
-
-    - name: Verify extracted executable modes and runtime (Unix)
-      if: runner.os != 'Windows'
-      shell: bash
-      env:
-        ASSET_PREFIX: ${{ inputs.asset-prefix }}
-        PLATFORM: ${{ inputs.platform }}
-        ADDON: ${{ inputs.addon }}
-      run: |
-        set -euo pipefail
-        verify_dir="$(mktemp -d)"
-        trap 'rm -rf -- "$verify_dir"' EXIT
-        # unzip restores the executable mode stored in the MCPB, as hosts do.
-        unzip -q "${ASSET_PREFIX}-${PLATFORM}.mcpb" -d "$verify_dir/mcpb"
-        mkdir "$verify_dir/binary"
-        tar xzf "${ASSET_PREFIX}-${PLATFORM}.tar.gz" -C "$verify_dir/binary"
-        for binary in "$verify_dir/mcpb/server/tracedecay" "$verify_dir/binary/tracedecay"; do
-          test -x "$binary"
-          "$binary" --version
-          "$binary" --help >/dev/null
-        done
-        if [[ -f crates/tracedecay-sdk-node/Cargo.toml ]]; then
-          cmp -- "$ADDON" "$verify_dir/binary/tracedecay_sdk_node.node"
-          node -e 'const binding = require(process.argv[1]); if (typeof binding.NativeClient !== "function") throw new Error("packaged native SDK client export is missing")' \
-            "$verify_dir/binary/tracedecay_sdk_node.node"
-        fi
-
-    - name: Verify extracted binary runtime (Windows)
-      if: runner.os == 'Windows'
-      shell: pwsh
-      env:
-        ASSET_PREFIX: ${{ inputs.asset-prefix }}
-        PLATFORM: ${{ inputs.platform }}
-        ADDON: ${{ inputs.addon }}
-      run: |
-        $verifyDir = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString())
-        try {
-          Expand-Archive -Path "${env:ASSET_PREFIX}-${env:PLATFORM}.zip" -DestinationPath $verifyDir
-          & "$verifyDir/tracedecay.exe" --version
-          if ($LASTEXITCODE -ne 0) { throw "Packaged binary failed --version" }
-          & "$verifyDir/tracedecay.exe" --help | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw "Packaged binary failed --help" }
-          if (Test-Path crates/tracedecay-sdk-node/Cargo.toml) {
-            $addon = Join-Path $verifyDir 'tracedecay_sdk_node.node'
-            if ((Get-FileHash $env:ADDON).Hash -ne (Get-FileHash $addon).Hash) {
-              throw "Packaged addon differs from the built native SDK"
-            }
-            node -e 'const binding = require(process.argv[1]); if (typeof binding.NativeClient !== "function") throw new Error("packaged native SDK client export is missing")' $addon
-            if ($LASTEXITCODE -ne 0) { throw "Packaged native SDK failed to load" }
-          }
-        } finally {
-          Remove-Item $verifyDir -Recurse -Force -ErrorAction SilentlyContinue
-        }
+          --format "$ARCHIVE_FORMAT" --epoch "$SOURCE_EPOCH"
+        python3 "$scripts/build-mcpb.py" build \
+          --package "$PACKAGE" --output "$bundle" \
+          --version "${TAG#v}" --platform "$PLATFORM"
+        # Launch the bundle's own MCP command the way a host does.
+        python3 "$scripts/build-mcpb.py" exercise \
+          --bundle "$bundle" --version "${TAG#v}" --platform "$PLATFORM"

@@ -51,19 +51,24 @@ const readDirectUserMessage = Effect.fn('TraceDecay.readDirectUserMessage')(func
     message.role !== 'user' || message.createdBy !== 'user' || message.text !== request.text ||
     (message.creationSource !== 'web' && message.creationSource !== 'mobile') ||
     message.scheduledTaskId || message.senderThreadId || message.linkedSender || message.notification ||
-    message.delegatedCompletion || message.workflowScript || message.streaming) return undefined;
+    message.delegatedCompletion || message.workflowScript || message.streaming || message.context?.guest) return undefined;
   return { evidence, workspace, message };
 });
 
 const selectContext = Effect.fn('TraceDecay.selectContext')(function* (request: FeatureContextRequest) {
   const scout = request.text === scoutCommand;
-  const adopted = adoptedRecallId(request.text);
+  const cited = request.text.endsWith(' --cited');
+  const adopted = adoptedRecallId(cited ? request.text.slice(0, -' --cited'.length) : request.text);
   const recallPath = request.text.startsWith(command) ? request.text.slice(command.length) : '';
   if (!scout && adopted === undefined && (!validPath(recallPath) || recallPath.trim() !== recallPath)) return [];
   const direct = yield* readDirectUserMessage(request);
   if (direct === undefined) return [];
   const { evidence, workspace, message } = direct;
-  if (adopted !== undefined) return yield* adoptedFactContext(request, adopted, workspace.revision);
+  if (adopted !== undefined) {
+    if (message.attachments.length || (cited ? message.creationSource !== 'web' || !message.context : message.context))
+      return [];
+    return yield* adoptedFactContext(request, adopted, workspace.revision, message.context);
+  }
   const readCheckoutIdentity = evidence.readCheckoutIdentity;
   if (!readCheckoutIdentity) return [];
   const { revision } = workspace;

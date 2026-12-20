@@ -796,7 +796,7 @@ fn seal_builds_compact_store_while_second_generation_stages_and_seals() {
 }
 
 /// Publication page apply holds the staging snapshot gate exclusively. A
-/// sealed point read (the `source_body` path) must not wait on that gate.
+/// sealed point read must not wait on that gate.
 #[test]
 fn sealed_point_read_completes_while_staging_snapshot_gate_is_held() {
     let temp = TempDir::new().unwrap();

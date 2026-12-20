@@ -233,7 +233,7 @@ pub enum SearchLaneStateV1 {
 pub struct SearchResultRowV1 {
     pub candidate: FusedCandidate,
     pub final_ordinal: u32,
-    /// The graph symbol to read with `tracedecay_source_body`.
+    /// The enclosing graph symbol occurrence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

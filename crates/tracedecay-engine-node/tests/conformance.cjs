@@ -14,6 +14,19 @@ const { CodeEngine, rankBatch } = require(resolve(addon));
 
 const digest = source => 'sha256:' + createHash('sha256').update(source).digest('hex');
 
+test('impact and project symbols exclude attributes while keeping same-named declarations', async t => {
+  const engine = new CodeEngine('fixture.attributes', 'fixture.worktree');
+  t.after(() => engine.close());
+  const path = 'src/lib.rs';
+  await engine.index([{ path, source: '#[cfg(test)]\n#[test]\nfn check() {}\nfn test() {}\n' }]);
+  const file = await engine.impact(path);
+  const outline = await engine.selectProjectCodeV1('symbols', 10, 1, path);
+  assert.deepEqual(file.symbols.map(row => row.name).sort(), ['check', 'test']);
+  assert.deepEqual(outline.symbols.map(row => row.name).sort(), ['check', 'test']);
+  assert.equal((await engine.impact(path, 'cfg')).selection, 'symbol_not_found');
+  assert.equal((await engine.impact(path, 'test')).selection, 'symbol');
+});
+
 test('sealed impact follows a saved worktree edit while HEAD stays fixed', async t => {
   const root = mkdtempSync(join(tmpdir(), 'tracedecay-engine-node-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -203,6 +216,46 @@ test('bounded callers follow source order across project identities', async t =>
     const sites = result.relations.map(edge => edge.startByte);
     assert.ok(sites[0] < sites[1] && sites[1] < sites[2]);
   }
+});
+
+test('a scoped sample on the same engine restores its sealed generation even after a failed index', async t => {
+  const engine = new CodeEngine('project', 'checkout');
+  t.after(() => engine.close());
+  const path = 'lib.rs';
+  const original = await engine.index([{ path, source: 'pub fn original() {}' }]);
+  engine.beginSample();
+  assert.throws(() => engine.beginSample());
+  await assert.rejects(engine.facts(), /no indexed generation/);
+  await engine.index([{ path, source: 'pub fn sampled() {}' }]);
+  assert.equal((await engine.impact(path)).symbols[0].name, 'sampled');
+  engine.endSample();
+  assert.equal((await engine.impact(path)).generation, original.generation);
+  engine.beginSample();
+  await assert.rejects(engine.index([]), /no admissible files/);
+  engine.endSample();
+  assert.equal((await engine.impact(path)).symbols[0].name, 'original');
+  assert.throws(() => engine.endSample());
+});
+
+test('bounded native caller reads return unresolved member sites without classifying them', async t => {
+  const engine = new CodeEngine('fixture.project', 'fixture.worktree');
+  t.after(() => engine.close());
+  await engine.index([
+    { path: 'chunk.rs', source: 'pub struct Chunk;\nimpl Chunk { pub fn update(&mut self) {} }' },
+    { path: 'link.rs', source: 'pub fn caller(new_chunk: &mut Chunk) {\n' +
+      '  new_chunk.update();\n'.repeat(201) + '}' },
+  ]);
+  const result = await engine.selectProjectCodeV1('callers', 1, 2, 'chunk.rs', 'update');
+  assert.equal(result.state, 'matched');
+  assert.deepEqual(result.symbols.map(row => row.name), ['update']);
+  assert.deepEqual(result.relations, []);
+  assert.deepEqual(result.memberCalls.sources.map(row => row.name), ['caller']);
+  assert.equal(result.memberCalls.sameNameCount, 1);
+  assert.equal(result.memberCalls.truncated, true);
+  const calls = result.unresolved.filter(row => row.name === 'new_chunk.update');
+  assert.equal(calls.length, 200);
+  assert.ok(calls.every(row => row.kind === 'calls' && row.source === result.memberCalls.sources[0].id));
+  assert.ok(result.unresolved.length <= 201);
 });
 
 test('impact caps displayed symbols without dropping their callers or counting duplicate sites', async t => {

@@ -1,7 +1,7 @@
 import * as T from 'three';
 import { coastalMap } from './coastalMap.ts';
 import { streetKit } from './streetKit.ts';
-import { closeGraphics } from './worldGraphics.ts';
+import { closeGraphics, drawResources } from './worldGraphics.ts';
 import type { Journey } from './threadTravel.ts';
 import type { PublicCoast } from './coastalScene.ts';
 
@@ -27,7 +27,13 @@ export function mountWorld(
 ) {
   const doc = canvas.ownerDocument;
   const transfer = bridge?.take(canvas);
-  const renderer = transfer?.renderer ?? new T.WebGLRenderer({ canvas, antialias: true, powerPreference: 'low-power' });
+  const options = { antialias: true, powerPreference: 'low-power' } as const;
+  // The browser can withhold the adapter name. Three reuses a successful
+  // context on this canvas, or creates one allowing software fallback.
+  const accelerated = !transfer && canvas.getContext('webgl2', {
+    ...options, alpha: true, failIfMajorPerformanceCaveat: true,
+  });
+  const renderer = transfer?.renderer ?? new T.WebGLRenderer({ canvas, ...options });
   // Only a cleared frame can cross owners. A new street may be replaced
   // during layout before its first draw, especially under React StrictMode.
   let neutral = !!transfer;
@@ -35,104 +41,171 @@ export function mountWorld(
   let departure = coast?.origin;
   renderer.toneMapping = T.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.12;
-  const gl = renderer.getContext() as WebGL2RenderingContext;
-  // On software WebGL, the shadow and reflection passes can block input for
-  // seconds. Keep the same geometry and camera, and draw the town once.
-  const info = gl.getExtension('WEBGL_debug_renderer_info');
-  const singlePass = !!info && /swiftshader|llvmpipe|softpipe|software rasterizer/i.test(
-    gl.getParameter(info.UNMASKED_RENDERER_WEBGL),
-  );
-  renderer.shadowMap.enabled = !singlePass;
+  let graphics = drawResources(renderer);
+  const { gl } = graphics;
+  function needsSoftwareProfile() {
+    const info = gl.getExtension('WEBGL_debug_renderer_info');
+    if (!info) return false;
+    const name = gl.getParameter(info.UNMASKED_RENDERER_WEBGL);
+    const softwareRasterizer = /swiftshader|llvmpipe|softpipe|software rasterizer/i.test(name);
+    return softwareRasterizer || /apple paravirtual device/i.test(name);
+  }
+  const software = transfer ? !renderer.shadowMap.enabled : !accelerated || needsSoftwareProfile();
+  renderer.shadowMap.enabled = !software;
   renderer.shadowMap.type = T.PCFSoftShadowMap;
   renderer.shadowMap.autoUpdate = false;
   const kit = transfer?.kit ?? streetKit();
-  let w = 0, h = 0, frame = 0, last = 0, yieldUntil = 0;
-  let visible = true, closed = false, changed = true;
-  let fence: WebGLSync | null = null;
+  let w = 0, h = 0, ratio = 1, last = 0, yieldUntil = 0;
+  let frame: number | undefined;
+  let visible = false, closed = false, changed = true, lost = false, suspended = false, displayed = false;
   const overviewInterval = 1000 / 14;
   const map = coastalMap(canvas, show, select, visitWork, walk, wake);
   function wake() {
+    if (closed) return;
     changed = true;
     schedule();
   }
   let streetView: (() => void) | undefined;
+  let prepare: (() => void) | undefined;
   let paintReady: (() => boolean) | undefined;
-  // Let the controls mount and paint before submitting a software frame.
-  // Give the controls two paint opportunities before the first expensive overview draw.
+  // Paint controls first. Queue links on the second paint, then leave a
+  // paint boundary before first use even on drivers without parallel status.
   // The overview starts the full coastal scene even before the user opens the map.
   const initialPaints = 2;
   let warmup = initialPaints;
   function yieldForInput(now: number, elapsedMs: number) {
-    // On software renderers a draw can occupy several seconds. Reserve a
-    // quarter of that time for input, bounded so the view still advances.
-    // The frame timestamp predates layout and asset work in this same paint.
-    yieldUntil = singlePass
+    yieldUntil = software
       ? performance.now() + T.MathUtils.clamp(elapsedMs / 4, overviewInterval, 600)
       : now + overviewInterval;
   }
+  function suspend() {
+    if (frame !== undefined) cancelAnimationFrame(frame);
+    frame = undefined;
+    graphics.discardStaged();
+    suspended = true;
+    yieldUntil = 0;
+  }
   function schedule() {
-    if (!closed && !frame && w && h && visible && !doc.hidden) frame = requestAnimationFrame(draw);
+    if (closed || lost || !streetView || !w || !h || !visible || doc.hidden) return suspend();
+    if (frame === undefined) frame = requestAnimationFrame(draw);
   }
   function draw(now: number) {
-    frame = 0;
-    // React detaches the canvas before passive cleanup. A queued overview
-    // frame must not overwrite the cleared crossing with the old roster.
-    if (neutral && !canvas.isConnected) return;
-    if (!visible || doc.hidden || closed || !w || !h) return;
+    frame = undefined;
+    if (closed) return;
+    if ((neutral || software) && !canvas.isConnected) return suspend();
+    if (!visible || doc.hidden || lost || !w || !h || (software && gl.isContextLost())) return suspend();
     const elapsedMs = now - last;
-    if (fence) {
-      if (gl.clientWaitSync(fence, 0, 0) === WebGL2RenderingContext.TIMEOUT_EXPIRED) {
+    if (graphics.framePending) {
+      if (!graphics.frameComplete()) {
         schedule();
         return;
       }
-      gl.deleteSync(fence);
-      fence = null;
       // An overloaded GPU can consume every paint with back-to-back draws.
       // Keep the controls responsive while walking as well as on the map.
-      if (elapsedMs > 2 * overviewInterval) yieldForInput(now, elapsedMs);
+      // Time parked offscreen is not GPU work.
+      if (!suspended && last && elapsedMs > 2 * overviewInterval) yieldForInput(now, elapsedMs);
+      if (graphics.present()) {
+        neutral = false;
+        displayed = true;
+        canvas.style.removeProperty('visibility');
+        if (changed) schedule();
+        return;
+      }
     }
     if (!streetView || !changed) return;
+    if (software) resizeBuffer();
+    if (software && (!canvas.width || !canvas.height)) return;
     if (warmup) {
-      warmup--;
-      yieldForInput(now, elapsedMs);
+      if (--warmup === 0) prepare?.();
+      // Before submission the frame timestamp measures page age, not work.
+      yieldForInput(now, 0);
     }
-    if (now < yieldUntil) {
+    if (now < yieldUntil || !graphics.linked()) {
       schedule();
       return;
     }
     // Reserve the control paints while the textures are being prepared.
     if (paintReady && !paintReady()) return;
     paintReady = undefined;
-    neutral = false;
+    if (!software) {
+      neutral = false;
+      displayed = true;
+    }
+    suspended = false;
     last = now;
     changed = false;
     streetView();
-    fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
     // Check completion promptly so time spent idle isn't counted as GPU work.
-    if (fence) schedule();
+    if (graphics.trackSubmission(software)) schedule();
+  }
+  function bufferChanged() {
+    return canvas.width !== Math.floor(w * ratio) || canvas.height !== Math.floor(h * ratio) ||
+      renderer.getPixelRatio() !== ratio;
+  }
+  function hideFrame() {
+    canvas.style.visibility = 'hidden';
+    displayed = false;
+    clearFrameIdentity();
+  }
+  function resizeBuffer() {
+    if (!bufferChanged()) return;
+    if (software) hideFrame();
+    renderer.setDrawingBufferSize(w, h, ratio);
   }
   const resize = new ResizeObserver(() => {
+    if (closed) return;
+    const previousWidth = w, previousHeight = h;
     w = canvas.clientWidth;
     h = canvas.clientHeight;
-    if (!w || !h) return;
-    const ratio = singlePass
+    if (!w || !h) return suspend();
+    ratio = software
       ? Math.min(window.devicePixelRatio, 1, 720 / Math.max(w, h))
       : Math.min(window.devicePixelRatio, 2, 1650 / Math.max(w, h));
     // Even assigning the same canvas dimensions discards the last WebGL frame.
-    if (!transfer || canvas.width !== Math.floor(w * ratio) || canvas.height !== Math.floor(h * ratio) ||
-        renderer.getPixelRatio() !== ratio) {
-      renderer.setPixelRatio(ratio);
-      renderer.setSize(w, h, false);
-    }
+    if (w === previousWidth && h === previousHeight && !bufferChanged()) return;
+    if (software) graphics.discardStaged();
+    else resizeBuffer();
     wake();
   });
   resize.observe(canvas);
-  const visibility = new IntersectionObserver(([entry]) => {
-    visible = !!entry?.isIntersecting;
+  const visibility = new IntersectionObserver(entries => {
+    const next = !!entries.at(-1)?.isIntersecting;
+    if (closed || visible === next) return;
+    visible = next;
     wake();
   });
   visibility.observe(canvas);
+  function clearFrameIdentity() {
+    delete canvas.dataset.scene;
+    delete canvas.dataset.gate;
+    delete canvas.dataset.building;
+    delete canvas.dataset.operator;
+  }
+  function contextLost() {
+    lost = true;
+    displayed = false;
+    suspend();
+    graphics.contextLost();
+    clearFrameIdentity();
+  }
+  function contextRestored() {
+    lost = false;
+    graphics = drawResources(renderer);
+    last = yieldUntil = 0;
+    warmup = initialPaints;
+    renderer.shadowMap.needsUpdate = true;
+    wake();
+  }
+  canvas.addEventListener('webglcontextlost', contextLost);
+  canvas.addEventListener('webglcontextrestored', contextRestored);
   doc.addEventListener('visibilitychange', wake);
+  function clearSoftwareFrame() {
+    graphics.discardStaged();
+    if (!software || !displayed || lost || gl.isContextLost()) return;
+    hideFrame();
+    renderer.clear();
+    graphics.trackSubmission(true);
+  }
   return {
     update: map.update,
     presence: map.presence,
@@ -144,39 +217,58 @@ export function mountWorld(
     get departure() { return departure; },
     // One render loop owns every camera position, including the trip between views.
     streets(redraw: () => void) {
+      graphics.discardStaged();
       departure = undefined;
       const resume = coast;
       coast = undefined;
       streetView = redraw;
       warmup = initialPaints;
-      renderer.shadowMap.enabled = !singlePass;
+      renderer.shadowMap.enabled = !software;
+      wake();
       return {
-        renderer, seed, wake, kit, singlePass, map, coast: resume,
-        get neutralFrame() { return neutral; },
+        renderer, seed, wake, kit, software, map, coast: resume,
+        prepare(scene: T.Scene, camera: T.Camera) {
+          if (!software) prepare = () => graphics.prepare(scene, camera);
+        },
+        submit(scene: T.Scene, camera: T.Camera, presented: () => void) {
+          if (software) {
+            const firstFrame = graphics.stage(scene, camera, presented);
+            if (firstFrame) changed = true;
+          } else {
+            graphics.draw(scene, camera);
+            presented();
+          }
+        },
+        clearSoftwareFrame,
+        get neutralFrame() { return neutral || !displayed || lost; },
         waitForPaint(ready: () => boolean) { paintReady = ready; },
         release(outdoors = false, retained?: PublicCoast) {
           coast = retained;
+          clearSoftwareFrame();
+          if (!software && outdoors && !neutral && last && !lost) graphics.trackSubmission();
           neutral = outdoors;
           streetView = undefined;
+          prepare = undefined;
           paintReady = undefined;
           warmup = 0;
-          yieldUntil = 0;
-          renderer.shadowMap.enabled = !singlePass;
+          renderer.shadowMap.enabled = !software;
           renderer.shadowMap.needsUpdate = true;
-          wake();
+          suspend();
         },
       };
     },
     close() {
       if (closed) return;
       closed = true;
-      cancelAnimationFrame(frame);
+      clearSoftwareFrame();
+      suspend();
       resize.disconnect();
       visibility.disconnect();
+      canvas.removeEventListener('webglcontextlost', contextLost);
+      canvas.removeEventListener('webglcontextrestored', contextRestored);
       doc.removeEventListener('visibilitychange', wake);
       map.close();
-      if (fence) gl.deleteSync(fence);
-      if (bridge && neutral && !gl.isContextLost()) bridge.park(renderer, kit, coast);
+      if (bridge && neutral && !lost && !gl.isContextLost()) bridge.park(renderer, kit, coast);
       else closeGraphics({ renderer, kit, coast });
     },
   };

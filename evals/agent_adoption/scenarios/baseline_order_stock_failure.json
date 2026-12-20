@@ -6,6 +6,7 @@
   ],
   "fixture": "main",
   "status": "baseline",
+  "surface": "standalone",
   "prompt": "If an order requests more units than a warehouse has, how does order placement fail, and which checks are involved?",
   "outcome": {
     "kind": "answer",

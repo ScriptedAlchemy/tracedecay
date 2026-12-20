@@ -7,18 +7,14 @@
   ],
   "fixture": "main",
   "status": "active",
+  "surface": "standalone",
   "prompt": "What functions does place_order call?",
   "expected_tools": {
     "required_first": [
-      "tracedecay_callees",
-      "tracedecay_call_chain",
-      "tracedecay_context",
-      "tracedecay_search",
-      "tracedecay_find_exact_symbol",
-      "tracedecay_source_body"
+      "tracedecay_project_code",
+      "tracedecay_code_source"
     ],
     "acceptable": [
-      "tracedecay_grep",
       "Read"
     ],
     "forbidden_first": [
@@ -51,6 +47,5 @@
       ]
     }
   },
-  "max_tool_calls": 5,
-  "notes": "Callees of place_order."
+  "max_tool_calls": 5
 }

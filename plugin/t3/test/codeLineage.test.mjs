@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { AuthFilesystemReadScope, PluginOperationJson } from '@t3tools/contracts';
 import { FeatureEvidence, FeatureEvidenceError } from '@t3tools/plugin-api/feature-evidence';
+import { featureResourceDirectory } from '@t3tools/plugin-api/feature-resources';
 import { FeatureDomainReadError, FeatureInvocation } from '@t3tools/plugin-api/feature-server';
 import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
@@ -20,7 +21,7 @@ import { patchHunks } from '../src/lineage/patch.ts';
 import { traceDecayRelease } from '../src/release.ts';
 import { identity } from '../src/schema.ts';
 import { featurePlugin } from '../src/server.ts';
-import { fixtureHost, serverImports } from './fixtureHost.mjs';
+import { currentFixtureHost, fixtureHost } from './fixtureHost.mjs';
 import { nativeAddon } from './engineResources.mjs';
 
 const gitInit = root => execFileSync('git', ['init', '-q', '--template=', root], {
@@ -207,6 +208,17 @@ test('the lineage operation joins canonical T3 edits to an exact native range in
   }), host.infrastructure);
 });
 
+test('lineage refuses a missing checkout grant before reading any workspace or edit history', async () => {
+  const scope = { environmentId: 'here', projectId: 'project', threadId: 'thread' };
+  const forbidden = Effect.die('Lineage must not inspect evidence without checkout access');
+  for (const input of [{ filePath }, { filePath, repository: 'other' }]) {
+    await assert.rejects(Effect.runPromise(codeLineage.handle(input).pipe(
+      Effect.provideService(FeatureInvocation, { scope }),
+      Effect.provideService(FeatureEvidence, { readWorkspace: forbidden, readWorkspaceWithRepositories: forbidden }),
+    )), error => error instanceof FeatureEvidenceError && error.reason === 'unavailable');
+  }
+});
+
 test('patch coordinates exclude context and preserve CRLF, Unicode and unterminated lines', () => {
   const patch = '@@ -7,3 +9,3 @@\n same\r\n-old🧪\n+new🧪\r\n tail\n\\ No newline at end of file\n';
   const hunks = patchHunks(patch, '/project', filePath, filePath, true);
@@ -252,12 +264,15 @@ test('native proof distinguishes duplicated, shifted and absent saved lines', as
 });
 
 
-test('T3 FeatureRuntime invokes the released operation through its actual worker and checkout grant', t3Options, async t => {
-  const projectId = 'host-code-lineage';
+async function lineageHost(t, projectId) {
+  if (process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE) return currentFixtureHost(t, projectId);
+
+  // Source-only runs stage the worker built from this checkout through T3's resource verifier.
   const root = await realpath(await mkdtemp(join(tmpdir(), 'tracedecay-host-lineage-')));
   t.after(() => rm(root, { recursive: true, force: true }));
   const resourceRoot = join(root, 'resources');
-  await mkdir(resourceRoot);
+  const directory = join(resourceRoot, featureResourceDirectory(identity.pluginId, identity.releaseId));
+  await mkdir(directory, { recursive: true });
   const [engine, native] = await Promise.all([bundleWorker(), readFile(nativeAddon)]);
   const compressed = gzipSync(native, { level: 1 });
   const resources = [];
@@ -265,22 +280,25 @@ test('T3 FeatureRuntime invokes the released operation through its actual worker
     ['engine', 'node-worker', 'engine.mjs', engine, { protocol: 'query-v1' }],
     ['addon', 'data', 'engine.node.gz', compressed, { gzip: { size: native.length, sha256: digest(native) } }],
   ]) {
-    await writeFile(join(resourceRoot, path), contents, { mode: 0o400 });
+    await writeFile(join(directory, path), contents, { mode: 0o400 });
     resources.push({ localId, kind, path, size: contents.length, sha256: digest(contents),
       platforms: [process.platform], architectures: [process.arch], maxInputBytes: 65536, maxFrameBytes: 65536, ...options });
   }
   const release = traceDecayRelease('https://fixture.invalid/mf-manifest.json', '/fixture/mf-manifest.json', resources);
   const host = await fixtureHost(t, projectId, release, root);
-  const { ArtifactStore } = await serverImports().load('plugins/ArtifactStore');
-  const artifacts = Layer.succeed(ArtifactStore, {
-    selection: {}, nodeEntry: () => Effect.succeed(release.artifacts.node.entry),
-    resourceRoot: () => Effect.succeed(resourceRoot),
-  });
-  const selected = host.Runtime.layerFromSelectionWithDomains({ format: 1, plugins: [{ enabled: true, release }] },
+  const selected = host.Runtime.layerFromSelection({ format: 1, plugins: [{ enabled: true, release }] },
     async () => ({ featurePlugin: { ...featurePlugin,
       projectWorkers: [{ ...featurePlugin.projectWorkers[0], declaration: release.projectWorkers[0] }],
-    } })).pipe(Layer.provideMerge(host.infrastructure));
-  const services = host.Domain.layer.pipe(Layer.provideMerge(selected), Layer.provideMerge(artifacts));
+    } })).pipe(
+      Layer.provide(Layer.succeed(host.Runtime.FeatureResourceRoots, new Map([[release.pluginId, resourceRoot]]))),
+      Layer.provideMerge(host.infrastructure),
+    );
+  return { ...host, selected };
+}
+
+test('T3 FeatureRuntime invokes the released operation through its actual worker and checkout grant', t3Options, async t => {
+  const projectId = 'host-code-lineage';
+  const host = await lineageHost(t, projectId);
   const saved = 'export function first(label = "stay") { return label; } export function second() { return first("saved"); }\n';
   const old = saved.replace('"saved"', '"prior"');
   const patch = '@@ -1 +1 @@\n-' + old + '+' + saved;
@@ -298,14 +316,24 @@ test('T3 FeatureRuntime invokes the released operation through its actual worker
       { id: 'edit', body: patch }, { id: 'create', body: addPatch, changes: [{ operation: 'add', path: addPath }] },
     ]) });
     const runtime = yield* host.Runtime.FeatureRuntime;
+    const [plugin] = runtime.catalog;
+    assert.equal(plugin.available, true);
+    assert.equal(plugin.releaseId, identity.releaseId);
+    const lineage = runtime.tools.find(binding => binding.declaration.localId === readCodeLineage.localId);
+    const forwarded = yield* runtime.invokeTool({
+      ...scope, name: lineage.name, peer: { mode: 'incoming' }, requestId: 'peer-lineage', input: { filePath },
+    }, host.principal).pipe(Effect.flip);
+    assert.equal(forwarded.code, 'forbidden');
     let request = 0;
     const invoke = (input, principal = host.principal) => runtime.invoke({ ...identity,
-      generation: runtime.catalog[0].generation, requestId: 'lineage-' + ++request, operationId: 'code-lineage',
+      generation: plugin.generation, requestId: 'lineage-' + ++request, operationId: 'code-lineage',
       operationVersion: '1', scope, input, deadlineMs: 30_000,
     }, principal);
     const wrong = decodeResult((yield* invoke({ filePath, symbol: 'first' })).value);
     assert.deepEqual(wrong.edits, []);
     const result = decodeResult((yield* invoke({ filePath, symbol: 'second' })).value);
+    assert.equal(result.coverage.checkout, 'verified');
+    assert.equal(result.sourceDigest, digest(saved));
     assert.equal(result.edits[0].itemId, 'work-edit');
     assert.equal(result.edits[0].hunks[0].state, 'matched');
     assert.deepEqual(result.edits[0].hunks[0].symbolChanges[0].symbolIds, [result.symbols[0].id]);
@@ -318,5 +346,6 @@ test('T3 FeatureRuntime invokes the released operation through its actual worker
       scopes: host.principal.scopes.filter(scope => scope !== AuthFilesystemReadScope),
     }).pipe(Effect.flip);
     assert.equal(denied.code, 'unavailable');
-  }), services);
+    assert.equal(denied.pluginError, undefined);
+  }), host.selected);
 });

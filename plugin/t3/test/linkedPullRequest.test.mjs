@@ -12,7 +12,7 @@ import { impact, inspectBoat } from '../src/impactHost.ts';
 const linkKey = { host: 'github.com', repository: 'example/repo', number: 7 };
 const scope = { environmentId: 'env', projectId: 'project', threadId: 'thread' };
 const workspace = { scope, workspaceRoot: '/project', worktreePath: null, revision: 'core:2:7',
-  linkedPullRequestRevision: 'linked-pr:2:7' };
+  linkedPullRequestRevision: 'core:7' };
 const head = 'a'.repeat(40);
 const otherHead = 'f'.repeat(40);
 const digest = 'c'.repeat(64);
@@ -66,8 +66,15 @@ const checksValue = (overrides = {}) => ({
   ...overrides,
 });
 const decodePart = Schema.decodeUnknownSync(FeatureLinkedPullRequest);
-const part = (name, value, extra = {}) =>
-  decodePart({ revision: workspace.linkedPullRequestRevision, linkKey, part: name, value, ...extra });
+const unknown = { _tag: 'unknown' };
+const reported = sha => ({ _tag: 'reported', sha });
+const part = (name, value, extra = {}) => decodePart({
+  revision: workspace.linkedPullRequestRevision, linkKey, part: name, value,
+  observedAt: new Date(value?.observedAt ?? 122).toISOString(),
+  ...(name === 'detail' && { head: value.headSha ? reported(value.headSha) : unknown, base: unknown }),
+  ...(name === 'checks' && { head: unknown, base: unknown, currentHead: unknown, headCurrency: 'unknown' }),
+  ...extra,
+});
 const fullParts = () => ({
   detail: part('detail', detailValue()),
   activity: part('activity', activityValue()),
@@ -100,9 +107,9 @@ const serve = (parts, seen) => ({ part: name }) => {
 
 test('impact preserves the independent observation time of cached activity', async () => {
   const parts = fullParts();
-  parts.activity = part('activity', activityValue({ activityObservedAt: 122 }));
+  parts.activity = part('activity', activityValue(), { observedAt: new Date(121).toISOString() });
   const { linkedChecks } = await runImpact(serve(parts, []));
-  assert.equal(linkedChecks.parts.find(row => row.part === 'activity').observedAt, 122);
+  assert.equal(linkedChecks.parts.find(row => row.part === 'activity').observedAt, 121);
   assert.equal(linkedChecks.detailObservedAt, 123);
   assert.equal(linkedChecks.observedAt, 124);
 });
@@ -126,7 +133,7 @@ test('impact joins detail, activity and checks from one link and revision withou
   assert.equal(linked.observedAt, 124);
   assert.deepEqual(linked.parts, [
     { part: 'detail', state: 'observed', observedAt: 123 },
-    { part: 'activity', state: 'observed', observedAt: null },
+    { part: 'activity', state: 'observed', observedAt: 122 },
     { part: 'checks', state: 'observed', observedAt: 124 },
   ]);
   assert.deepEqual(linked.activity, {
@@ -140,11 +147,11 @@ test('impact joins detail, activity and checks from one link and revision withou
   assert.equal(linked.incomplete, true);
 });
 
-test('uncontracted check revisions are stripped by the public decoder and never supply the head', async () => {
+test('an unconfirmed check value never supplies a reported revision', async () => {
   const parts = fullParts();
   parts.detail = part('detail', detailValue({ headSha: undefined }));
   parts.checks = part('checks', checksValue({ headSha: head, baseSha: otherHead }));
-  assert.equal(parts.checks.value.headSha, undefined);
+  assert.equal(parts.checks.head._tag, 'unknown');
   const value = await runImpact(serve(parts));
   assert.equal(value.linkedChecks.headSha, null);
   assert.equal(value.linkedChecks.comparedToLocalCommit, 'unknown');
@@ -177,7 +184,7 @@ test('null checks stay visible beside observed detail and activity, and native a
 });
 
 test('activity survives missing detail and checks without supplying a PR head or check target', async () => {
-  const activity = part('activity', activityValue({ activityObservedAt: 122 }));
+  const activity = part('activity', activityValue());
   const { analysis, linkedChecks } = await runImpact(serve({
     detail: fail('unavailable'), activity, checks: part('checks', null),
   }));
@@ -240,7 +247,7 @@ test('absent review-thread coverage is reported as unknown, not as complete', as
 
 test('parts from different revisions or links are withheld as stale', async () => {
   const mismatchedRevision = fullParts();
-  mismatchedRevision.activity = part('activity', activityValue(), { revision: 'linked-pr:2:8' });
+  mismatchedRevision.activity = part('activity', activityValue(), { revision: 'core:8' });
   assert.deepEqual((await runImpact(serve(mismatchedRevision))).linkedChecks, { state: 'stale' });
 
   const mismatchedLink = fullParts();
@@ -294,8 +301,23 @@ test('boat checks expose the same observation without a local commit comparison'
 
 const base = 'b'.repeat(40);
 const movedBase = 'e'.repeat(40);
-const attributed = (targetSha, baseSha = base, overrides = {}) =>
-  part('checks', checksValue({ revisions: { targetSha, baseSha }, ...overrides }));
+const attributed = (targetSha, baseSha = base, overrides = {}, currentHead = targetSha) =>
+  part('checks', checksValue({ headSha: targetSha, ...overrides }), {
+    head: reported(targetSha), base: reported(baseSha),
+    currentHead: currentHead ? reported(currentHead) : unknown,
+    headCurrency: !currentHead ? 'unknown' : currentHead === targetSha ? 'current' : 'superseded',
+  });
+
+test('a cached detail cannot turn superseded checks or unknown currency into a current result', async () => {
+  for (const [current, expected] of [[otherHead, 'different'], [null, 'unknown']]) {
+    const parts = fullParts();
+    parts.checks = attributed(head, base, {checks: []}, current);
+    const linked = (await runImpact(serve(parts))).linkedChecks;
+    assert.equal(linked.checksCommit, head);
+    assert.equal(linked.checksMatchHead, expected);
+    assert.equal(linked.incomplete, true);
+  }
+});
 
 test('checks are attributed to the commit and base their own reply names', async () => {
   const parts = fullParts();
@@ -390,7 +412,7 @@ test('boat checks report the checks commit without a local comparison', async ()
 
 test('an attributed checks part from another revision is still withheld as stale', async () => {
   const parts = fullParts();
-  parts.checks = part('checks', checksValue({ revisions: { targetSha: head, baseSha: base } }), { revision: 'linked-pr:2:8' });
+  parts.checks = { ...attributed(head), revision: 'core:8' };
   assert.deepEqual((await runImpact(serve(parts))).linkedChecks, { state: 'stale' });
 });
 
@@ -425,7 +447,7 @@ for (const operation of ['boat', 'impact']) {
     };
     const message = { ...workspace, revision: 'core:2:9' };
     assert.equal((await read(message)).state, 'observed');
-    await assert.rejects(read({ ...message, linkedPullRequestRevision: 'linked-pr:2:8' }), { reason: 'stale' });
+    await assert.rejects(read({ ...message, linkedPullRequestRevision: 'core:8' }), { reason: 'stale' });
     for (const current of [workspace, message]) {
       const { linkedPullRequestRevision, ...missing } = current;
       await assert.rejects(read(missing), { reason: 'stale' });

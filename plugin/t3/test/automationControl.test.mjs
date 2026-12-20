@@ -1,0 +1,334 @@
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import * as Effect from 'effect/Effect';
+import * as Exit from 'effect/Exit';
+import * as Fiber from 'effect/Fiber';
+import * as Layer from 'effect/Layer';
+import * as Scope from 'effect/Scope';
+import * as TestClock from 'effect/testing/TestClock';
+import { AutomationConfig, ContentGenerator, GenerationFailure, SummaryGenerator } from '../src/automation/contracts.ts';
+import { decodeAutomationRequest, executeAutomationRequest, makeAutomationControl } from '../src/automation/control.ts';
+import { deliveryReceipt } from '../src/automation/receipt.ts';
+import { RunLedger } from '../src/automation/runLedger.ts';
+import { automationStoreLayer } from '../src/automation/runtime.ts';
+
+const hour = 3_600_000;
+const job = (id, patch = {}) => ({ id, enabled: true, schedule: { kind: 'interval', everyMs: hour }, output: id + '.md', paid: true, ...patch });
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+function scratch(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'td-automation-control-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+// One "process": its own SQLite connections over the shared store file.
+function world(dir, state, hooks = {}) {
+  const layer = Layer.mergeAll(
+    automationStoreLayer({ file: join(dir, 'automation.sqlite'), outputRoot: join(dir, 'out') }),
+    Layer.succeed(AutomationConfig, {
+      settings: Effect.sync(() => state.settings),
+      job: id => Effect.sync(() => state.jobs.find(item => item.id === id) ?? null),
+      summaryConsent: key => Effect.sync(() => state.consent.has(key.sessionId)),
+    }),
+    Layer.succeed(ContentGenerator, { generate: (item, runId) => Effect.suspend(() => {
+      state.content.push(item.id);
+      return hooks.content?.(item, runId) ?? Effect.succeed({ text: 'report ' + item.id, billing: 'charged' });
+    }) }),
+    Layer.succeed(SummaryGenerator, { generate: claim => Effect.suspend(() => {
+      state.summaries.push(claim.sessionId);
+      return hooks.summary?.(claim) ?? Effect.succeed({ billing: 'charged' });
+    }) }),
+  );
+  const options = (patch = {}) => ({
+    owner: hooks.owner ?? 'holder', leaseTtlMs: 60_000, summaryLimit: 8, jobs: Effect.sync(() => hooks.listed?.() ?? state.jobs), ...patch,
+  });
+  return { layer, options, run: effect => Effect.runPromise(effect.pipe(Effect.provide(layer))) };
+}
+
+const newState = (jobs = []) => ({
+  settings: { enabled: true, backend: 'codex', paidGeneration: 'allowed' }, jobs, consent: new Set(), content: [], summaries: [],
+});
+
+const records = id => RunLedger.use(ledger => ledger.records('user_job:' + id));
+
+async function waitFor(check, label) {
+  for (let i = 0; i < 400; i++) {
+    if (await check()) return;
+    await sleep(10);
+  }
+  assert.fail(label);
+}
+
+test('a second holder is refused busy and writes nothing while reads still answer', async t => {
+  const dir = scratch(t);
+  const state = newState([job('nightly')]);
+  const a = world(dir, state, { owner: 'a' });
+  const b = world(dir, state, { owner: 'b' });
+  await a.run(Effect.gen(function* () {
+    const scope = yield* Scope.make();
+    yield* Scope.provide(scope)(makeAutomationControl(a.options()));
+    const refused = yield* Effect.flip(Effect.promise(() => b.run(Effect.exit(
+      executeAutomationRequest({ operation: 'run-job', jobId: 'nightly', expectedRunId: null }, b.options()),
+    ))).pipe(Effect.flatMap(exit => exit)));
+    assert.equal(refused.reason, 'busy');
+    assert.deepEqual(yield* records('nightly'), []);
+    assert.deepEqual(state.content, []);
+    const status = yield* Effect.promise(() => b.run(executeAutomationRequest({ operation: 'status' }, b.options())));
+    assert.deepEqual(status.jobs.map(item => [item.job.id, item.latest, item.next]), [['nightly', null, { action: 'run' }]]);
+    yield* Scope.close(scope, Exit.void);
+  }));
+  // Released on close: the other process may now take the store.
+  const ran = await b.run(executeAutomationRequest({ operation: 'run-job', jobId: 'nightly', expectedRunId: null }, b.options()));
+  assert.equal(ran.record.status, 'succeeded');
+});
+
+test('explicit commands and scheduler passes in one holder take turns', async t => {
+  const dir = scratch(t);
+  let active = 0;
+  let peak = 0;
+  const state = newState([job('first'), job('second', { schedule: { kind: 'manual' } })]);
+  const h = world(dir, state, {
+    content: item => Effect.promise(async () => {
+      peak = Math.max(peak, ++active);
+      await sleep(40);
+      active--;
+      return { text: item.id, billing: 'charged' };
+    }),
+  });
+  await h.run(Effect.scoped(Effect.gen(function* () {
+    const control = yield* makeAutomationControl(h.options());
+    const [tick, explicit] = yield* Effect.all([
+      control.execute({ operation: 'tick' }),
+      control.execute({ operation: 'run-job', jobId: 'second', expectedRunId: null }),
+    ], { concurrency: 'unbounded' });
+    assert.equal(tick.ran, 1);
+    assert.equal(explicit.record.status, 'succeeded');
+  })));
+  assert.equal(peak, 1);
+  assert.deepEqual(state.content.toSorted(), ['first', 'second']);
+});
+
+test('losing the lease interrupts the running command, settles it, and refuses later commands stale', async t => {
+  const dir = scratch(t);
+  const state = newState([job('nightly')]);
+  const h = world(dir, state, { content: () => Effect.never });
+  const thief = world(dir, state, { owner: 'thief' });
+  await h.run(Effect.scoped(Effect.gen(function* () {
+    const control = yield* makeAutomationControl(h.options({ leaseTtlMs: 300 }));
+    const running = yield* Effect.forkChild(control.execute({ operation: 'run-job', jobId: 'nightly', expectedRunId: null }));
+    yield* Effect.promise(() => waitFor(() => state.content.length === 1, 'generation did not start'));
+    // Another process finds the lease lapsed (its clock is past expiry) and takes it.
+    yield* Effect.promise(() => thief.run(RunLedger.use(ledger => ledger.acquireLease('thief', Date.now() + hour, hour))));
+    const lost = yield* Effect.flip(Fiber.join(running));
+    assert.equal(lost.reason, 'stale');
+    const [record] = yield* records('nightly');
+    assert.deepEqual([record.status, record.billing, record.failure.code], ['indeterminate', 'uncertain', 'interrupted']);
+    assert.equal((yield* Effect.flip(control.execute({ operation: 'tick' }))).reason, 'stale');
+    assert.equal(state.content.length, 1);
+  })));
+  // The thief still holds the lease; the stopped holder's release did not take it back.
+  const busy = await h.run(Effect.flip(RunLedger.use(ledger => ledger.acquireLease('holder', Date.now(), 1_000))));
+  assert.equal(busy.reason, 'busy');
+});
+
+test('closing the holder settles the running command before the lease is released', async t => {
+  const dir = scratch(t);
+  const state = newState([job('nightly')]);
+  let aborted = false;
+  const h = world(dir, state, {
+    content: () => Effect.callback(() => Effect.sync(() => { aborted = true; })),
+  });
+  const other = world(dir, state, { owner: 'other' });
+  await h.run(Effect.gen(function* () {
+    const scope = yield* Scope.make();
+    const control = yield* Scope.provide(scope)(makeAutomationControl(h.options()));
+    const running = yield* Effect.forkChild(control.execute({ operation: 'run-job', jobId: 'nightly', expectedRunId: null }));
+    yield* Effect.promise(() => waitFor(() => state.content.length === 1, 'generation did not start'));
+    yield* Scope.close(scope, Exit.void);
+    assert.equal(aborted, true);
+    // Settled before release, so no other process ever recovers a run that was still settling.
+    const [record] = yield* records('nightly');
+    assert.deepEqual([record.status, record.failure.code], ['indeterminate', 'interrupted']);
+    assert.equal((yield* Effect.flip(Fiber.join(running))).reason, 'stale');
+  }));
+  assert.deepEqual(await other.run(RunLedger.use(ledger => ledger.acquireLease('other', Date.now(), 1_000))), { takeover: true });
+});
+
+test('status and tick keep the scheduled or recovered interval beyond the run history page', async t => {
+  for (const recovery of [false, true]) {
+    const dir = scratch(t);
+    const state = newState([job('nightly', { schedule: { kind: 'interval', everyMs: 60_000 } })]);
+    const anchor = recovery ? 63_000 : 1_000;
+    await world(dir, state).run(Effect.gen(function* () {
+      const ledger = yield* RunLedger;
+      const taskKey = 'user_job:nightly';
+      const complete = (runId, trigger, nowMs, failure) => Effect.gen(function* () {
+        yield* ledger.reserve({ runId, taskKey, trigger, backend: state.settings.backend, paid: true, nowMs });
+        const receipt = deliveryReceipt({ runId, taskKey, disposition: 'file-delivered', targetDigest: 't', contentDigest: 'c' });
+        yield* ledger.settle(runId, failure ? { status: 'failed', billing: 'charged', failure }
+          : { status: 'succeeded', billing: 'charged', receipt }, nowMs);
+      });
+      yield* complete('scheduled', 'scheduler', 1_000);
+      if (recovery) {
+        yield* complete('failed', 'explicit', 62_000, { code: 'write-failed', retryable: false });
+        yield* complete('recovery', 'explicit', anchor);
+      }
+      for (let i = 1; i <= 64; i++) yield* complete('manual-' + i, 'explicit', anchor + 900 * i);
+    }));
+    const h = world(dir, state);
+    await h.run(Effect.scoped(Effect.gen(function* () {
+      const page = yield* records('nightly');
+      assert.equal(page.length, 64);
+      assert.equal(page.at(-1).runId, 'manual-1');
+      yield* TestClock.setTime(anchor + 59_999);
+      const control = yield* makeAutomationControl(h.options());
+      const status = executeAutomationRequest({ operation: 'status' }, h.options());
+      assert.deepEqual((yield* status).jobs[0].next, { action: 'skip', reason: 'interval' });
+      assert.deepEqual((yield* control.execute({ operation: 'tick' })).skipped, { interval: 1 });
+      yield* TestClock.setTime(anchor + 60_000);
+      const [due] = (yield* status).jobs;
+      assert.equal(due.latest.runId, 'manual-64');
+      assert.deepEqual(due.next, { action: 'run' });
+      assert.equal((yield* control.execute({ operation: 'tick' })).ran, 1);
+      assert.deepEqual(state.content, ['nightly']);
+    })).pipe(Effect.provide(TestClock.layer())));
+  }
+});
+
+test('a charge outside the history page still blocks ticks and cannot be acknowledged by naming a newer run', async t => {
+  const state = newState([job('nightly')]);
+  const h = world(scratch(t), state);
+  await h.run(Effect.scoped(Effect.gen(function* () {
+    const ledger = yield* RunLedger;
+    const taskKey = 'user_job:nightly';
+    const reserve = (runId, nowMs) => ledger.reserve({ taskKey, runId, trigger: 'explicit', backend: 'codex', paid: true, nowMs });
+    yield* reserve('unknown', 1);
+    yield* ledger.settle('unknown', {
+      status: 'indeterminate', receipt: null, billing: 'uncertain', failure: { code: 'interrupted', retryable: false },
+    }, 1);
+    for (let i = 1; i <= 64; i++) {
+      const runId = 'manual-' + i;
+      yield* reserve(runId, i + 1);
+      const receipt = deliveryReceipt({ runId, taskKey, disposition: 'file-delivered', targetDigest: 't', contentDigest: 'c' });
+      yield* ledger.settle(runId, { status: 'succeeded', billing: 'charged', receipt }, i + 1);
+    }
+    const control = yield* makeAutomationControl(h.options());
+    assert.deepEqual((yield* control.execute({ operation: 'tick' })).skipped, { 'indeterminate-unacknowledged': 1 });
+    const refused = yield* Effect.flip(control.execute({
+      operation: 'run-job', jobId: 'nightly', expectedRunId: 'manual-64', acknowledgeUncertainBilling: true,
+    }));
+    assert.equal(refused.refusal, 'uncertain-unacknowledged');
+    assert.equal((yield* ledger.read('unknown')).acknowledgedAtMs, null);
+    assert.deepEqual(state.content, []);
+  })));
+});
+
+test('missed occurrences coalesce into one run and an edited destination refuses the admitted run', async t => {
+  const dir = scratch(t);
+  const state = newState([job('nightly', { paid: false })]);
+  const h = world(dir, state);
+  const base = 100 * hour;
+  await h.run(Effect.scoped(Effect.gen(function* () {
+    yield* TestClock.setTime(base);
+    // A day-long lease keeps the jump below from replaying hundreds of renewals.
+    const control = yield* makeAutomationControl(h.options({ leaseTtlMs: 24 * hour }));
+    assert.equal((yield* control.execute({ operation: 'tick' })).ran, 1);
+    // Five hours offline: one run on return, not five.
+    yield* TestClock.setTime(base + 5 * hour);
+    assert.equal((yield* control.execute({ operation: 'tick' })).ran, 1);
+    assert.deepEqual((yield* control.execute({ operation: 'tick' })).skipped, { interval: 1 });
+    assert.equal(state.content.length, 2);
+  })).pipe(Effect.provide(TestClock.layer())));
+
+  // The scheduler admits the listed definition; the destination changes before its paid step.
+  const edited = scratch(t);
+  const admitted = job('nightly');
+  const later = newState([admitted]);
+  const e = world(edited, later, { listed: () => {
+    const listed = [admitted];
+    later.jobs = [{ ...admitted, output: 'elsewhere.md' }];
+    return listed;
+  } });
+  const report = await e.run(executeAutomationRequest({ operation: 'tick' }, e.options()));
+  assert.deepEqual([report.ran, report.failed, report.skipped], [0, 0, { 'admission-changed': 1 }]);
+  const [record] = await e.run(records('nightly'));
+  assert.deepEqual([record.status, record.billing, record.failure.code], ['skipped', 'none', 'destination-changed']);
+  assert.deepEqual(later.content, []);
+  assert.equal(existsSync(join(edited, 'out')), false);
+});
+
+test('consent is checked at each dispatch and an erased session settles without one', async t => {
+  const dir = scratch(t);
+  const state = newState();
+  state.consent = new Set(['a', 'b', 'c']);
+  const h = world(dir, state, {
+    summary: claim => Effect.sync(() => {
+      if (claim.sessionId === 'a') state.consent.delete('b');
+      return { billing: 'charged' };
+    }),
+  });
+  const key = sessionId => ({ provider: 'codex', sessionId });
+  await h.run(Effect.scoped(Effect.gen(function* () {
+    const control = yield* makeAutomationControl(h.options());
+    for (const sessionId of ['a', 'b', 'c']) yield* control.execute({ operation: 'observe-source', ...key(sessionId), newestSourceId: 3 });
+    // The whole of session c is deleted before the pass.
+    const erased = yield* control.execute({ operation: 'erase-source', ...key('c'), newestSourceId: 0, erasedFromSourceId: 1 });
+    assert.equal(erased.entry.newestSourceId, 0);
+    yield* control.execute({ operation: 'tick' });
+  })));
+  assert.deepEqual(state.summaries, ['a']);
+  const read = sessionId => h.run(executeAutomationRequest({ operation: 'summary', ...key(sessionId) }, h.options()));
+  const [a, b, c] = [await read('a'), await read('b'), await read('c')];
+  assert.deepEqual([a.entry.state, a.entry.billing], ['current', 'charged']);
+  assert.deepEqual([b.entry.state, b.entry.failureCode, b.entry.billing], ['unavailable', 'consent-withdrawn', 'none']);
+  assert.deepEqual([c.entry.state, c.entry.failureCode, c.entry.billing], ['unavailable', 'source-erased', 'none']);
+});
+
+test('an explicit run records its delivery receipt and a stale request is refused without writing', async t => {
+  const dir = scratch(t);
+  const state = newState([job('nightly')]);
+  const h = world(dir, state);
+  const request = { operation: 'run-job', jobId: 'nightly', expectedRunId: null };
+  const ran = await h.run(executeAutomationRequest(request, h.options()));
+  const { record } = ran;
+  assert.equal(readFileSync(join(dir, 'out/nightly.md'), 'utf8'), 'report nightly');
+  assert.deepEqual(record.receipt, deliveryReceipt({
+    runId: record.runId, taskKey: 'user_job:nightly', disposition: 'file-delivered',
+    targetDigest: record.receipt.targetDigest, contentDigest: record.receipt.contentDigest,
+  }));
+  const refused = await h.run(Effect.flip(executeAutomationRequest(request, h.options())));
+  assert.deepEqual([refused._tag, refused.reason, refused.refusal], ['AutomationRefused', 'refused', 'stale']);
+  assert.equal((await h.run(records('nightly'))).length, 1);
+  assert.deepEqual(state.content, ['nightly']);
+});
+
+test('requests are decoded strictly', async t => {
+  const reason = async input => (await Effect.runPromise(Effect.flip(decodeAutomationRequest(input)))).reason;
+  // A misspelled acknowledgement must not read as its absence.
+  assert.equal(await reason({ operation: 'run-job', jobId: 'nightly', expectedRunId: null, acknowledgeUncertainCharge: true }), 'invalid-input');
+  assert.equal(await reason({ operation: 'tick', now: 1 }), 'invalid-input');
+  assert.equal(await reason({ operation: 'run-job', jobId: '../x', expectedRunId: null }), 'invalid-input');
+  assert.equal(await reason({ operation: 'retry-summary', provider: 'codex', sessionId: 's', expectedGeneration: 0 }), 'invalid-input');
+  const decoded = await Effect.runPromise(decodeAutomationRequest({ operation: 'erase-source', provider: 'codex', sessionId: 's', newestSourceId: 0, erasedFromSourceId: 1 }));
+  assert.equal(decoded.operation, 'erase-source');
+
+  const state = newState();
+  const h = world(scratch(t), state);
+  const bad = await h.run(Effect.flip(executeAutomationRequest(
+    { operation: 'erase-source', provider: 'codex', sessionId: 's', newestSourceId: 4, erasedFromSourceId: 2 }, h.options())));
+  assert.equal(bad.reason, 'invalid-input');
+});
+
+test('a generator failure with explicit dispatch evidence is not treated as a possible charge', async t => {
+  const dir = scratch(t);
+  const state = newState([job('nightly')]);
+  const h = world(dir, state, {
+    content: () => Effect.fail(new GenerationFailure({ code: 'rate-limited', sent: 'no', retryable: true })),
+  });
+  const ran = await h.run(executeAutomationRequest({ operation: 'run-job', jobId: 'nightly', expectedRunId: null }, h.options()));
+  assert.deepEqual([ran.record.status, ran.record.billing, ran.record.failure], ['failed', 'none', { code: 'rate-limited', retryable: true }]);
+});

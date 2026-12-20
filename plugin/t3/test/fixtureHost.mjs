@@ -5,7 +5,7 @@ import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { after } from 'node:test';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { AuthFilesystemReadScope, AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from '@t3tools/contracts';
@@ -45,7 +45,23 @@ export function serverImports() {
   const app = resolve(process.env.T3_ROOT, 'apps/server');
   const load = name => import(pathToFileURL(join(app, 'src', name + '.ts')));
   const require = createRequire(join(app, 'package.json'));
-  return { load, require };
+  const testkit = name => import(pathToFileURL(join(app, 'testkit', name + '.ts')));
+  return { load, testkit, require };
+}
+
+// Provide this inside host.run so reads use the same projects and worktrees as the plugin.
+export async function workspaceFiles() {
+  const { load } = serverImports();
+  const [files, paths, workspaces, entries, settings, gitDriver] = await Promise.all([
+    load('workspace/WorkspaceFileSystem'), load('workspace/WorkspacePaths'),
+    load('workspace/KnownWorkspaces'), load('workspace/WorkspaceEntries'), load('serverSettings'),
+    load('vcs/GitVcsDriver'),
+  ]);
+  const layer = files.layer.pipe(Layer.provide(Layer.merge(
+    entries.layer.pipe(Layer.provideMerge(paths.layer)),
+    workspaces.layer.pipe(Layer.provide(Layer.merge(settings.layerTest(), gitDriver.layer))),
+  )));
+  return { WorkspaceFileSystem: files.WorkspaceFileSystem, layer };
 }
 
 export async function currentFixtureHost(t, projectId, retainedRoot) {
@@ -64,19 +80,17 @@ export async function fixtureHost(t, projectId, packaged, retainedRoot, configur
   const platform = name => import(pathToFileURL(require.resolve('@effect/platform-node/' + name)));
   const NodeServices = await platform('NodeServices');
   const NodeCrypto = await platform('NodeCrypto');
-  const { featureNodeShares } = await load('plugins/featureShares');
-  const { loadNodePluginArtifact } = await load('plugins/nodeArtifact');
+  const Config = await load('config');
+  const Host = await load('plugins/FeatureHostLayers');
   const { ServerEnvironmentIdentity } = await load('environment/ServerEnvironment');
   const Sqlite = await load('persistence/Sqlite');
   const Projection = await load('orchestration-v2/ProjectionStore');
   const Sink = await load('orchestration-v2/EventSink');
   const { ContextCoordinator, layer: coordinator } = await load('plugins/ContextCoordinator');
-  const { ContextDeliveryStore, layer: deliveries } = await load('plugins/ContextDeliveryStore');
-  const { layer: registry } = await load('plugins/ContextRegistry');
+  const { ContextDeliveryStore } = await load('plugins/ContextDeliveryStore');
   const Domain = await load('plugins/DomainCommit');
   const Runtime = await load('plugins/FeatureRuntime');
-  const Resources = await load('plugins/FeatureWorkerResources');
-  const Processes = await load('processRunner');
+  const VcsProcess = await load('vcs/VcsProcess');
   const Workers = await load('plugins/FeatureProjectWorkers');
   const Evidence = await load('plugins/FeatureEvidenceHost');
   const { PullRequestService } = await load('pullRequest/PullRequestService');
@@ -91,7 +105,7 @@ export async function fixtureHost(t, projectId, packaged, retainedRoot, configur
   const environmentId = 'fixture-environment';
   const principal = { sessionId: 'fixture', scopes: [AuthOrchestrationReadScope, AuthOrchestrationOperateScope, AuthFilesystemReadScope] };
   const stores = Layer.mergeAll(...await Promise.all([
-    'plugins/DomainStore', 'plugins/FeatureStateStore', 'orchestration-v2/EffectOutbox',
+    'plugins/FeatureStateStore', 'orchestration-v2/EffectOutbox',
     'orchestration-v2/CommandReceiptStore', 'orchestration-v2/EventStore',
     'orchestration-v2/ProjectStore', 'orchestration-v2/ThreadViewers', 'workspace/TaskFolderStore',
     'orchestration-v2/TurnItemPositionStore', 'persistence/OrchestrationEventStore',
@@ -149,39 +163,57 @@ export async function fixtureHost(t, projectId, packaged, retainedRoot, configur
         errors: [], nextCursors: { orchard: 'private' }, trackers: [{ configured: true }] };
     }),
   });
-  const services = Layer.mergeAll(deliveries, registry, provider, issues, Layer.succeed(ServerEnvironmentIdentity, {
+  const services = Layer.mergeAll(provider, issues, Layer.succeed(ServerEnvironmentIdentity, {
     getEnvironmentId: Effect.succeed(environmentId),
   })).pipe(Layer.provideMerge(stores));
-  const base = (await load('plugins/FinalizationContributions')).layer.pipe(Layer.provideMerge(services));
-  const cacheRoot = join(root, 'cache');
-  const infrastructure = configureInfrastructure(Layer.mergeAll(
+  const base = Host.layerEvents.pipe(Layer.provideMerge(services));
+  const home = join(await realpath(root), 'test-home');
+  const cacheRoot = join(home, 'userdata', 'plugin-project-cache');
+  const servicesForDomains = Layer.mergeAll(
     (await load('plugins/DomainRegistry')).layer, (await load('plugins/TaskRegistry')).layer,
-    Storage.layer, Sink.layerFromStoresWithFeatures, Evidence.layer, coordinator,
-    Workers.layerFromCacheRoot(cacheRoot).pipe(
-      Layer.provide(Resources.layerFromRoot(packaged ? join(root, 'no-development-resources') : join(dist, 'resources')).pipe(Layer.provide(Processes.streamLayer)))),
-  ).pipe(Layer.provideMerge(base)), Workers);
-  const runtime = enabled => Runtime.layerFromSelectionWithDomains({ format: 1, plugins: [{ enabled, release }] },
-    selected => loadNodePluginArtifact({ pluginId: selected.pluginId, releaseId: selected.releaseId,
-      artifact: selected.artifacts.node }, featureNodeShares)).pipe(Layer.provideMerge(infrastructure));
-  let platformServices = Layer.mergeAll(NodeServices.layer, NodeCrypto.layerDigest, SecureRandom.layerWebCrypto);
+    Host.layerProjects, Sink.layerFromStoresWithDomains, coordinator,
+  ).pipe(Layer.provideMerge(base));
+  const infrastructure = configureInfrastructure(Domain.layer.pipe(Layer.provideMerge(servicesForDomains)), Workers);
+  const platformServices = Layer.merge(Config.layerTest(workspaceRoot, home), VcsProcess.layer).pipe(
+    Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layerDigest, SecureRandom.layerWebCrypto)),
+  );
+  const runtime = enabled => Runtime.layerFromSelection({ format: 1, plugins: [{ enabled, release }] }).pipe(
+    Layer.provide(Layer.succeed(Runtime.FeatureResourceRoots, new Map([[release.pluginId, join(dist, 'resources')]]))),
+    Layer.provideMerge(infrastructure),
+  );
+  let selected;
   if (packaged) {
-    const ArtifactStore = await load('plugins/ArtifactStore');
-    const Config = await load('config');
-    platformServices = ArtifactStore.layer.pipe(
-      Layer.provide(Config.layerTest(workspaceRoot, join(root, 'test-home'))),
-      Layer.provideMerge(platformServices),
-    );
-  }
-  let selected = runtime(true);
-  if (packaged) {
+    const Installer = await load('plugins/FeaturePluginInstaller');
+    const { readFeaturePin } = await import('@t3tools/plugin-api/installation');
     const { ProviderDriverCatalog } = await load('provider/ProviderDriverCatalog');
-    selected = Runtime.layerWithDomains.pipe(
+    const installed = Layer.unwrap(Effect.gen(function* () {
+      const store = process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE;
+      const pin = process.env.TD_QUALIFY_SHA256;
+      assert.ok(store && pin, 'The installed host needs the packaged artifact store and its TD_QUALIFY_SHA256 companion pin.');
+      assert.equal(process.env.T3CODE_FEATURE_PLUGINS, undefined, 'A configured plugin would bypass the installation.');
+      const { stateDir } = yield* Config.ServerConfig;
+      // A restart must verify the existing installation without repairing it from the source.
+      const current = yield* readFeaturePin(stateDir);
+      if (current === 'none' || current.lockSha256 !== pin) {
+        const installer = yield* Installer.FeaturePluginInstaller.pipe(Effect.provide(Installer.layer(stateDir)));
+        const active = yield* installer.enable(dirname(store), pin);
+        assert.equal(active.lockSha256, pin);
+        assert.deepEqual(active.plugins.map(({ enabled, release }) => [enabled, release.pluginId, release.releaseId,
+          release.artifacts.web.entry]), [[true, packaged.pluginId, packaged.releaseId, packaged.artifacts.web.entry]]);
+      } else {
+        assert.equal(current.enabled, true);
+      }
+      return Runtime.layerInstalled;
+    }));
+    selected = Runtime.layer.pipe(
       Layer.provide(Layer.mock(ProviderDriverCatalog)({ providerPlugins: [] })),
+      Layer.provideMerge(installed),
       Layer.provideMerge(infrastructure),
     );
+  } else {
+    selected = runtime(true);
   }
-  const host = Domain.layer.pipe(Layer.provideMerge(selected));
-  const run = (program, services = host) => Effect.runPromise(program.pipe(
+  const run = (program, services = selected) => Effect.runPromise(program.pipe(
     Effect.provide(Layer.fresh(services)), Effect.provide(platformServices), Effect.scoped));
   const now = DateTime.makeUnsafe('2026-12-01T00:00:00Z');
   const iso = DateTime.formatIso(now);
