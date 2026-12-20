@@ -112,13 +112,13 @@ function sourceFor(threadId, records = {}, archived = false, oversizedThread = f
   const watermark = changes.length;
   return {
     readWorkspace: Effect.succeed(Schema.decodeUnknownSync(FeatureEvidenceWorkspace)({
-      scope, revision: 'opaque', watermark, projectTitle: 'Trace', threadTitle: thread?.title ?? threadId,
+      scope, revision: 'core:2:1', watermark, projectTitle: 'Trace', threadTitle: thread?.title ?? threadId,
       workspaceRoot, cwd: thread?.worktreePath ?? workspaceRoot,
       worktreePath: thread?.worktreePath ?? null, branch: thread?.branch ?? null,
       projectArchived: false, projectDeleted: false, threadDeleted: false, threadArchived: archived,
     })),
     query({ kind, revision, activeOnly, turnItemFilter, messageMetadata, cursor, limit }) {
-      assert.equal(revision, 'opaque');
+      assert.equal(revision, 'core:2:1');
       options.queries?.push({ kind, turnItemFilter, messageMetadata, cursor, limit });
       if (kind === 'thread') {
         const items = oversizedThread ? [{ id: threadId, characters: 150000 }]
@@ -177,7 +177,7 @@ function sourceFor(threadId, records = {}, archived = false, oversizedThread = f
       return Effect.succeed(options.checkoutPage?.(page) ?? page);
     },
     readRecord({ kind, id, revision, offset, limit }) {
-      assert.equal(revision, 'opaque');
+      assert.equal(revision, 'core:2:1');
       assert.notEqual(kind, 'message', 'Squad reads metadata without hydrating message bodies');
       options.reads?.push({ kind, id, offset, limit });
       const record = recordsOf(kind).find((item) => item.id === id);
@@ -209,7 +209,7 @@ test('attests the same checkout before and after its first file change', async (
     return squadForProject('project', [summary], false).actors[0];
   };
   const attest = revision => {
-    assert.equal(revision, 'opaque');
+    assert.equal(revision, 'core:2:1');
     return Effect.succeed({ digest, binding: 'b'.repeat(64) });
   };
 
@@ -1115,7 +1115,7 @@ test('a host that omits or rejects message provenance still provides the same li
 
 test('a message metadata page from a different revision invalidates the entire thread read', async () => {
   const records = { thread: [appThread('lead')], message: Array.from({ length: 51 }, (_, i) => messageReceipt('receipt-' + i)) };
-  for (const options of [{ messageRevision: cursor => cursor && 'moved' }, { messageMetadata: 'stale' }]) {
+  for (const options of [{ messageRevision: cursor => cursor && 'core:2:2' }, { messageMetadata: 'stale' }]) {
     await assert.rejects(Effect.runPromise(readThread(sourceFor('lead', records, false, false, options), 'lead')), {
       reason: 'stale',
     });
@@ -1219,7 +1219,7 @@ test('rebuilds pre-attestation rosters with one checkout read per admitted threa
           ? source.readWorkspace.pipe(Effect.map(workspace => ({ ...workspace, cwd: '' })))
           : source.readWorkspace,
         readCheckoutIdentity: (revision) => Effect.sync(() => {
-          assert.equal(revision, 'opaque');
+          assert.equal(revision, 'core:2:1');
           attestations.push(id);
           return { digest, binding: 'b'.repeat(64) };
         }),
@@ -1466,23 +1466,23 @@ test('delegate records are read again for a new revision', async () => {
   const subagent = Array.from({ length: 201 }, (_, i) =>
     subagentRecord(i, i === 0 ? 'running' : 'completed', null));
   const fixture = sourceFor('lead', { thread: [appThread('lead')], subagent }, false, false, { reads });
-  let revision = 'first';
+  let revision = 'core:2:2';
   const source = {
     ...fixture,
     readWorkspace: Effect.map(fixture.readWorkspace, workspace => ({ ...workspace, revision })),
     query: request => {
       assert.equal(request.revision, revision);
-      return Effect.map(fixture.query({ ...request, revision: 'opaque' }), page => ({ ...page, revision }));
+      return Effect.map(fixture.query({ ...request, revision: 'core:2:1' }), page => ({ ...page, revision }));
     },
     readRecord: request => {
       assert.equal(request.revision, revision);
-      return Effect.map(fixture.readRecord({ ...request, revision: 'opaque' }), record => ({ ...record, revision }));
+      return Effect.map(fixture.readRecord({ ...request, revision: 'core:2:1' }), record => ({ ...record, revision }));
     },
   };
   const first = await Effect.runPromise(readThread(source, 'lead'));
   assert.equal(first.actors.find(actor => actor.name === subagent[0].title)?.status, 'running');
   subagent[0] = { ...subagent[0], title: 'Updated delegate' };
-  revision = 'second';
+  revision = 'core:2:3';
   const second = await Effect.runPromise(readThread(source, 'lead'));
   assert.equal(second.actors.find(actor => actor.name === 'Updated delegate')?.status, 'running');
   assert.equal(reads.filter(read => read.kind === 'subagent' && read.id === 'child-0').length, 2);
@@ -1991,8 +1991,8 @@ test('a changed terminal history page or record revision fails the thread snapsh
   const records = { node: [executionNode('root', 'root_turn', null)], 'turn-item': [
     fileItem('test', 'root', { type: 'command_execution', input: 'pnpm test', output: 'x'.repeat(16000) }),
   ] };
-  for (const options of [{ finishedRevision: 'changed' }, {
-    recordRevision: (kind, id, offset) => kind === 'turn-item' && id === 'test' && offset > 0 ? 'changed' : 'opaque',
+  for (const options of [{ finishedRevision: 'core:2:2' }, {
+    recordRevision: (kind, id, offset) => kind === 'turn-item' && id === 'test' && offset > 0 ? 'core:2:2' : 'core:2:1',
   }]) {
     await assert.rejects(Effect.runPromise(readThread(sourceFor('lead', records, false, false, options), 'lead')),
       { reason: 'stale' });

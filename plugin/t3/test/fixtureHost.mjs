@@ -45,7 +45,8 @@ export function serverImports() {
   const app = resolve(process.env.T3_ROOT, 'apps/server');
   const load = name => import(pathToFileURL(join(app, 'src', name + '.ts')));
   const require = createRequire(join(app, 'package.json'));
-  return { load, require };
+  const testkit = name => import(pathToFileURL(join(app, 'testkit', name + '.ts')));
+  return { load, testkit, require };
 }
 
 // Provide this inside host.run so reads use the same projects and worktrees as the plugin.
