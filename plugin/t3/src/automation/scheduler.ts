@@ -57,7 +57,8 @@ export const schedulerTick = Effect.fn('TraceDecay.automationTick')(function* <R
   yield* checkAutomationWriter;
   const converged = yield* input.converge(input.nowMs).pipe(
     Effect.as(true),
-    Effect.catch(error => Effect.as(Effect.logWarning('summary convergence failed', error.reason), false)),
+    Effect.catchIf(error => error.reason !== 'busy' && error.reason !== 'stale',
+      error => Effect.as(Effect.logWarning('summary convergence failed', error.reason), false)),
   );
   return { ran, failed, skipped, converged } satisfies TickReport;
 });
