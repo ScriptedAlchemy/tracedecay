@@ -614,6 +614,25 @@ fn partial_effect_survives_http_mcp_and_both_sdks_across_restart() {
     let identity = admitted_project_id(&home_path, &project_path);
     let mount = http_mount(&home_path);
 
+    let await_fact_store_search = |mount: &HttpMount| {
+        let (status, body) = post_application_once_admitted(
+            mount,
+            &identity,
+            "/application/retained/fact_store_search",
+            &json!({ "query": MARKER_QUERY }),
+        );
+        assert_eq!(status, 200, "the fact search must succeed: {body}");
+        body.to_string()
+    };
+    let markers = [HTTP_MARKER, MCP_MARKER, SDK_MARKER, TS_MARKER];
+    let initial = await_fact_store_search(&mount);
+    for marker in markers {
+        assert!(
+            !initial.contains(marker),
+            "unexpected existing fact {marker}: {initial}"
+        );
+    }
+
     // HTTP: the daemon's own bound application mount, over real TCP, with the
     // caller's deadline in the header the middleware reads.
     let http_mount_for_request = HttpMount {
@@ -737,21 +756,11 @@ fn partial_effect_survives_http_mcp_and_both_sdks_across_restart() {
     // Every committed part of every partial effect is still durably present:
     // the committed half of each committed_receipt outlived the process that
     // reported it.
-    let (search_status, search_body) = post_application_once_admitted(
-        &mount,
-        &identity,
-        "/application/retained/fact_store_search",
-        &json!({ "query": MARKER_QUERY }),
-    );
-    assert_eq!(
-        search_status, 200,
-        "the post-restart fact search must itself succeed: {search_body}"
-    );
-    let rendered = search_body.to_string();
-    for marker in [HTTP_MARKER, MCP_MARKER, SDK_MARKER, TS_MARKER] {
+    let rendered = await_fact_store_search(&mount);
+    for marker in markers {
         assert!(
             rendered.contains(marker),
-            "the fact committed by the {marker} partial effect must survive the physical restart: {search_body}"
+            "the fact committed by the {marker} partial effect must survive the physical restart: {rendered}"
         );
     }
 
