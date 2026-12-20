@@ -541,9 +541,13 @@ export function coastalScene(
       const address = gate;
       const mounted = address && (civicBuilding(address) ? scene.getObjectByName('landmark-' + address)?.parent : streets.building(address));
       const operator = outdoors && !interior ? map.operator?.state : undefined;
+      // Software rendering can present this frame after the next camera change.
+      const cameraView = outdoors && !interior ? map.view : undefined;
       surface.submit(scene, camera, () => {
         if (software) presentedCamera.copy(stagedCamera);
         drawn = room;
+        if (cameraView) canvas.dataset.view = cameraView;
+        else delete canvas.dataset.view;
         if (address && mounted) {
           canvas.dataset.gate = address;
           canvas.dataset.building = mounted.uuid;
@@ -566,6 +570,7 @@ export function coastalScene(
       waiting = undefined;
       reduced.removeEventListener('change', wake);
       delete renderer.domElement.dataset.scene;
+      delete renderer.domElement.dataset.view;
       delete renderer.domElement.dataset.gate;
       delete renderer.domElement.dataset.building;
       delete renderer.domElement.dataset.operator;

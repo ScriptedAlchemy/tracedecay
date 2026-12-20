@@ -296,7 +296,6 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
       canvas.dataset.level = level;
       canvas.dataset.detail = String(nearby.length);
     }
-    canvas.dataset.view = transition ? 'moving' : active ? 'map' : 'walk';
     return active ? { center: target, radius } : undefined;
   }
 
@@ -430,6 +429,7 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
       wake();
     },
     get operator() { return here; },
+    get view() { return transition ? 'moving' : active ? 'map' : 'walk'; },
     get frozen() { return paused || stale; },
     get replay() { return !!recording; },
     viewpoint() { return { x: target.x, y: target.y, z: target.z, width }; },

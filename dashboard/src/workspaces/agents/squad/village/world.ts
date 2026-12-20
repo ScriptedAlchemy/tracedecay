@@ -177,6 +177,7 @@ export function mountWorld(
   visibility.observe(canvas);
   function clearFrameIdentity() {
     delete canvas.dataset.scene;
+    delete canvas.dataset.view;
     delete canvas.dataset.gate;
     delete canvas.dataset.building;
     delete canvas.dataset.operator;
