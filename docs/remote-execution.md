@@ -152,9 +152,9 @@ guests so each can stream its log without a long-lived shared mount. With
 `--span` and no size flags, each guest takes all the CPU and RAM its machine
 offers, sized separately: the free cores up to the per-guest core limit, and
 the smallest of free RAM, the guest RAM budget and the per-guest RAM limit.
-When free RAM is the limit, it is rounded down to a whole GiB so a small
-change in host memory between the status read and admission does not leave
-the guest waiting. A machine must still have 8 CPUs and 32 GiB for a build,
+`fabric span --max-resources` reads each offer itself and does not round. The
+whole-GiB rounding below applies only to the fixed sizes this script computes
+when the CLI lacks that option. A machine must still have 8 CPUs and 32 GiB for a build,
 4 CPUs and 16 GiB for gates or the dashboard run alone, and 1 CPU and 1 GiB
 for the Python harness. Each Span member gets its own machine's maximum
 through `fabric span --max-resources`. With a Fabric CLI whose
