@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import ts from 'typescript-compiler';
 import { directoryFor, programSchema } from '../../src/workspaces/agents/squad/village/program.ts';
 import { parseRecording } from '../../src/workspaces/agents/squad/village/recording.ts';
 import { createRecorder } from '../bramblewick-record/recorder.ts';
@@ -438,7 +439,7 @@ test('runs the CLI on tracked worktree source and reports skipped files and synt
   assert.ok(result.limitations.some(reason => /untracked/i.test(reason)));
   findDefinition(findFile(result, 'src/build/compile.ts'), 'compile');
   findDefinition(findFile(result, 'out/format.ts'), 'format');
-  assert.match(result.analyzer, /TypeScript 5\.9\.3/);
+  assert.equal(result.analyzer.split(' · ').at(-1), `TypeScript ${ts.version}`);
   assert.match(result.configuration, /plugins are excluded/);
   const plugin = findDefinition(findFile(result, 'plugin.mjs'), '<module>');
   const writeCall = findOperation(plugin, 'call', `writeFileSync(${JSON.stringify(marker)}, 'ran')`);
