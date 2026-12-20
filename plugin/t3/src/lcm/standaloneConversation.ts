@@ -1,3 +1,4 @@
+import { maxMessageCharacters } from '../core/messageText.ts';
 import { createHash } from 'node:crypto';
 import { toUSVString } from 'node:util';
 import * as Data from 'effect/Data';
@@ -10,39 +11,43 @@ export class ConversationError extends Data.TaggedError('ConversationError')<{
   readonly reason: 'invalid-input' | 'invalid-record' | 'denied' | 'stale' | 'unavailable' | 'conflict';
 }> {}
 
-const id = Schema.String.check(Schema.isTrimmed(), Schema.isNonEmpty(), Schema.isMaxLength(256),
+export const conversationId = Schema.String.check(Schema.isTrimmed(), Schema.isNonEmpty(), Schema.isMaxLength(256),
   Schema.isPattern(/^[^\x00-\x1f]+$/u), Schema.makeFilter(value => toUSVString(value) === value));
 const text = (max: number) => Schema.String.check(Schema.isMaxLength(max),
   Schema.makeFilter(value => value.trim().length > 0 && toUSVString(value) === value));
-const digest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u));
+export const conversationDigest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u));
 const maxLeafBytes = 32_000;
 const messages = Schema.Array(Schema.Struct({
-  id, role: Schema.Literals(['user', 'assistant']),
-  text: text(24_000).check(Schema.makeFilter(value => summarySourceByteLength(value) <= maxLeafBytes)),
+  id: conversationId, role: Schema.Literals(['user', 'assistant']),
+  text: text(maxMessageCharacters).check(Schema.makeFilter(value => summarySourceByteLength(value) <= maxLeafBytes)),
 })).check(Schema.isMinLength(1), Schema.isMaxLength(24),
   Schema.makeFilter(rows => new Set(rows.map(row => row.id)).size === rows.length),
   Schema.makeFilter(rows => Buffer.byteLength(JSON.stringify(rows)) <= 65_536));
 const summary = text(4_800);
-const session = { provider: id, sessionId: id };
-const run = { ...session, runId: id };
-const cited = { ...run, revision: digest };
+export const conversationSession = { provider: conversationId, sessionId: conversationId };
+const run = { ...conversationSession, runId: conversationId };
+const cited = { ...run, revision: conversationDigest };
+export const captureCursor = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }));
 const offset = Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)));
 const limit = Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 5 })));
-const request = Schema.Union([
-  Schema.Struct({ ...run, operation: Schema.Literal('record'), revision: Schema.NullOr(digest), messages }),
+export const conversationReadRequest = Schema.Union([
+  Schema.Struct({ ...cited, operation: Schema.Literal('expand'), offset, textOffset: offset,
+    budget: Schema.Int.check(Schema.isBetween({ minimum: 2, maximum: 8000 })) }),
+  Schema.Struct({ ...conversationSession, operation: Schema.Literal('recall'), query: text(256), limit,
+    target: Schema.optionalKey(Schema.Literals(['messages', 'summaries'])) }),
+  Schema.Struct({ ...conversationSession, operation: Schema.Literal('handoff'), limit }),
+]);
+export const exchangeRequest = Schema.Union([
+  Schema.Struct({ ...run, operation: Schema.Literal('record'), revision: Schema.NullOr(conversationDigest),
+    consentRevision: conversationDigest, cursor: captureCursor, messages }),
   Schema.Struct({ ...run, operation: Schema.Literal('plan') }),
   Schema.Struct({ ...cited, operation: Schema.Literal('publish'), summary }),
   Schema.Struct({ ...cited, operation: Schema.Literal('redact') }),
-  Schema.Struct({ ...cited, operation: Schema.Literal('expand'), offset, textOffset: offset,
-    budget: Schema.Int.check(Schema.isBetween({ minimum: 2, maximum: 8000 })) }),
-  Schema.Struct({ ...session, operation: Schema.Literal('recall'), query: text(256), limit,
-    target: Schema.optionalKey(Schema.Literals(['messages', 'summaries'])) }),
-  Schema.Struct({ ...session, operation: Schema.Literal('handoff'), limit }),
+  ...conversationReadRequest.members,
 ]);
-export type ConversationRequest = typeof request.Type;
-export const decodeRequest = Schema.decodeUnknownEffect(request, { onExcessProperty: 'error' });
+export type ConversationRequest = typeof exchangeRequest.Type;
 
-const body = Schema.Struct({ previous: Schema.NullOr(digest), messages, summary: Schema.NullOr(summary) });
+const body = Schema.Struct({ previous: Schema.NullOr(conversationDigest), messages, summary: Schema.NullOr(summary) });
 export type ConversationBody = typeof body.Type;
 export const decodeBody = Schema.decodeUnknownEffect(Schema.fromJsonString(body), { onExcessProperty: 'error' });
 export const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');

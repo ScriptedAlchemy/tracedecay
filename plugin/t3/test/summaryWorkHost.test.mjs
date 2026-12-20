@@ -8,7 +8,8 @@ import { configureHostedSummary, readHostedSummary } from '../src/lcm/hostedDefi
 import { traceDecayRelease } from '../src/release.ts';
 import { identity } from '../src/schema.ts';
 import { featurePlugin } from '../src/server.ts';
-import { fixtureHost } from './fixtureHost.mjs';
+import { currentFixtureHost } from './fixtureHost.mjs';
+import { startAttempt } from './summaryExchange.mjs';
 import { generationWorker } from './generationFixture.mjs';
 
 const modelSelection = { instanceId: 'fixture', model: 'simulated' };
@@ -32,7 +33,7 @@ const settledWork = [
 ];
 
 // T3's own event sink, projection, evidence reader and coordinator handle these records.
-function codingRun(threadId, ordinal, startedAt, work) {
+function codingRun(threadId, ordinal, startedAt, work, userText = question) {
   const runId = 'coding-' + ordinal;
   const completedAt = DateTime.add(startedAt, { seconds: 1 });
   const event = (id, type, payload, occurredAt = completedAt) =>
@@ -63,7 +64,7 @@ function codingRun(threadId, ordinal, startedAt, work) {
     runId, completedAt,
     started: event('started', 'run.created', run, startedAt),
     terminal: [
-      ...message('user', 'user', question, { type: 'user_message', createdBy: 'user', creationSource: 'web', attachments: [], inputIntent: 'turn_start' }),
+      ...message('user', 'user', userText, { type: 'user_message', createdBy: 'user', creationSource: 'web', attachments: [], inputIntent: 'turn_start' }),
       ...message('progress', 'assistant', privateText.progress, { type: 'assistant_message', streaming: false, phase: 'commentary' }),
       ...work.map((body, index) => item('work-' + index, body)),
       ...message('answer', 'assistant', answer, { type: 'assistant_message', streaming: false, phase: 'final_answer' }),
@@ -81,12 +82,13 @@ function codingRun(threadId, ordinal, startedAt, work) {
 test('T3 hands off a coding run with counts of its settled work and keeps the session for unsettled work',
   { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
     const projectId = 'coding-handoff';
-    const host = await fixtureHost(t, projectId);
-    // Register this checkout's source so the test never depends on a rebuilt remote.
+    const host = await currentFixtureHost(t, projectId);
+    // Use the verified installation when provided. Local runs can register the source without a remote.
     const { projectWorkers: _declaredWorkers, ...release } = traceDecayRelease(
       'http://127.0.0.1/mf-manifest.json', '/federation/tracedecay/mf-manifest.json');
     const { projectWorkers: _registeredWorkers, ...source } = featurePlugin;
-    const services = host.Domain.layer.pipe(Layer.provideMerge(host.Runtime.layerFromSelectionWithDomains(
+    const installed = process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE && process.env.TRACEDECAY_SUMMARY_SOURCE !== '1';
+    const services = installed ? host.selected : host.Domain.layer.pipe(Layer.provideMerge(host.Runtime.layerFromSelection(
       { format: 1, plugins: [{ enabled: true, release }] }, async () => ({ featurePlugin: source }),
     ).pipe(Layer.provideMerge(host.infrastructure))));
     const scope = { environmentId: host.environmentId, projectId, threadId: 'coding' };
@@ -113,15 +115,14 @@ test('T3 hands off a coding run with counts of its settled work and keeps the se
       yield* (yield* host.Domain.DomainCommit).execute({ ...identity, generation: runtime.catalog[0].generation, scope,
         commandId: 'enable', requestId: 'enable', domainId: 'summary', commandName: configureHostedSummary.localId,
         commandVersion: configureHostedSummary.version, input: { enabled: true, modelSelection } }, host.principal);
-      const settle = function* (ordinal, work) {
-        const run = codingRun(scope.threadId, ordinal, yield* DateTime.now, work);
-        yield* sink.write({ events: [run.started] });
-        yield* sink.write({ events: run.terminal });
+      const settle = function* (run, started = false) {
+        if (!started) yield* sink.write({ events: [run.started] });
+        yield* sink.write({ events: started ? run.terminal.slice(1) : run.terminal });
         assert.equal(yield* drain, 1);
         return run;
       };
 
-      const first = yield* settle(1, settledWork);
+      const first = yield* settle(codingRun(scope.threadId, 1, yield* DateTime.now, settledWork));
       const published = yield* read;
       assert.equal(published.state, 'ready');
       const coverage = { omittedMessages: 0, clippedMessages: 0, excludedMessages: 1, otherItems: settledWork.length };
@@ -137,23 +138,23 @@ test('T3 hands off a coding run with counts of its settled work and keeps the se
 
       const coordinator = yield* host.ContextCoordinator;
       const text = 'tracedecay handoff';
-      const request = function* (name, throughRunOrdinal, at) {
-        const runId = 'handoff-' + name;
-        const messageId = runId + '-user';
-        yield* sink.write({ events: [{
-          id: runId + '-message', type: 'message.updated', threadId: scope.threadId, runId, occurredAt: at,
-          payload: { id: messageId, threadId: scope.threadId, runId, nodeId: null, role: 'user', createdBy: 'user',
-            creationSource: 'web', text, attachments: [], streaming: false, createdAt: at, updatedAt: at },
-        }] });
+      const request = function* ({ runId, started, terminal }, throughRunOrdinal) {
+        const message = terminal[0];
+        const messageId = message.payload.id;
+        assert.equal(message.payload.text, text);
+        const turn = { threadId: scope.threadId, projectId, messageId, runId, attemptId: runId + '-attempt',
+          providerThreadId: 'existing-provider', nativeThreadId: 'native', phase: 'start', text };
+        yield* sink.write({ events: [...startAttempt(started, turn), message] });
         return yield* coordinator.prepareSessionTransition({
-          turn: { threadId: scope.threadId, projectId, messageId, runId, attemptId: runId + '-attempt',
-            providerThreadId: 'existing-provider', nativeThreadId: 'native', phase: 'start', text },
+          turn,
           coverage: Effect.succeed({ fromRunOrdinal: 1, throughRunOrdinal }),
-          budgetBytes: 65_536, isCurrent: Effect.succeed(true), isGenerationCurrent: () => true,
+          budgetBytes: 65_536,
         });
       };
-      const handoff = Option.getOrThrow(yield* request('first', 1, first.completedAt));
-      assert.equal(yield* handoff.isCurrent, true);
+      const pending = codingRun(scope.threadId, 2, first.completedAt,
+        [command, { ...command, status: 'running', completedAt: null }], text);
+      const handoff = Option.getOrThrow(yield* request(pending, 1));
+      assert.equal(yield* handoff.isCurrent(), true);
       const [preamble, json] = handoff.summary.split('\n');
       assert.match(preamble, /work field counts tool activity/);
       const [run] = JSON.parse(json);
@@ -168,11 +169,11 @@ test('T3 hands off a coding run with counts of its settled work and keeps the se
         for (const secret of Object.values(privateText)) assert.ok(!shown.includes(secret), secret);
 
       // A command that has not settled is work whose outcome nobody can state yet.
-      const second = yield* settle(2, [command, { ...command, status: 'running', completedAt: null }]);
+      const second = yield* settle(pending, true);
       const latest = yield* read;
       assert.equal(latest.state, 'ready');
       assert.equal(latest.summary.runId, second.runId);
-      assert.ok(Option.isNone(yield* request('second', 2, second.completedAt)));
+      assert.ok(Option.isNone(yield* request(codingRun(scope.threadId, 3, second.completedAt, [], text), 2)));
       assert.equal(prompts.length, 2);
     }), services);
   });

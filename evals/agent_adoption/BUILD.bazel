@@ -11,7 +11,7 @@ py_test(
         "selftest.py",
         "stock_check.py",
     ],
-    data = ["claude_tools.sh"] + glob([
+    data = glob([
         "fixture_pr_review/**",
         "learned_skills/**",
         "scenarios/*.json",

@@ -35,7 +35,7 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
     };
   }, [places, currentId, firstRow, scope, canRead]);
   const active = useRef<AbortController | undefined>(undefined);
-  const pending = useRef(new Set<AbortController>());
+  const pending = useRef(new Map<Street, AbortController>());
   const [world, setWorld] = useState<{
     scopeKey: string; registry: string; readGraph: typeof readGraph; regionPlaces: typeof regionPlaces; streets: Street[];
   }>({ scopeKey, registry, readGraph, regionPlaces, streets: [] });
@@ -64,7 +64,7 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
   }
   useLayoutEffect(() => () => {
     active.current?.abort();
-    for (const request of pending.current) request.abort();
+    for (const request of pending.current.values()) request.abort();
     pending.current.clear();
   }, [scopeKey, registry, readGraph, regionPlaces]);
 
@@ -78,12 +78,18 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
     cancel();
     walk({ to, ...(arrival && { arrival }) });
   }
+  function retireGraph(street: Street) {
+    pending.current.get(street)?.abort();
+    pending.current.delete(street);
+  }
   async function enter(destination: TravelPlace, directory = '', offset = 0) {
     const slot = projects.get(destination.id);
     if (!readRegion || !slot) return;
     const { project, row } = slot;
     cancel();
+    const prior = streets.filter(street => street.project.id === project.id);
     function invalidate(message: string) {
+      for (const street of prior) retireGraph(street);
       setWorld(previous => ({ ...previous, streets: previous.streets.filter(street => street.project.id !== project.id) }));
       tell(message);
     }
@@ -94,7 +100,6 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
       const survey = await readRegion(project.id, { directory, offset, branches: false }, controller.signal);
       if (controller.signal.aborted) return;
       if (survey.source === 'indexed' && survey.projectId !== project.id) throw new Error('Wrong project');
-      const prior = streets.filter(street => street.project.id === project.id);
       if (prior.some(street => !sameCheckout(street.survey, survey))) {
         invalidate('Checkout changed. Re-enter the project to refresh its streets.');
         return;
@@ -126,13 +131,14 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
       // neither stall the walk nor reuse the previous visit's evidence.
       const fresh: Street = { project, directory, offset, survey, occupied, sites: next,
         read: survey.source === 'workspace' ? undefined : regionPlaces?.(project.id) };
+      if (known) retireGraph(known);
       setWorld(previous => ({ ...previous, streets: known
         ? previous.streets.map(row => row.sites[0]?.key === next[0]!.key ? fresh : row)
         : [...previous.streets, fresh] }));
       go(next[0]!.key);
       if (!readGraph || survey.source === 'workspace') return;
       const request = new AbortController();
-      pending.current.add(request);
+      pending.current.set(fresh, request);
       try {
         const graph = await readGraph(project.id, {
           checkoutId: survey.checkoutId, head: survey.head, paths: survey.entries.map(entry => entry.path),
@@ -150,7 +156,7 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
       } catch {
         if (!request.signal.aborted) tell('Project structure unavailable. You can still explore.');
       } finally {
-        pending.current.delete(request);
+        pending.current.delete(fresh);
       }
     } catch {
       if (!controller.signal.aborted) invalidate('Project streets unavailable. Try again.');

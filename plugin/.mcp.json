@@ -4,8 +4,8 @@
       "type": "stdio",
       "command": "tracedecay",
       "args": [
-        "serve",
-        "--full-tool-list"
+        ".",
+        "--mcp"
       ]
     }
   }

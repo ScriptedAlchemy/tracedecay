@@ -354,6 +354,7 @@ test('saved summary lookup checks the run on demand and hides withdrawn excerpts
           window.lookups.push({ id: operation.localId, input, scope: options.scope });
           return { ok: true, value: window.withdrawn ? { state: 'stale' } : {
             state: 'ready', summary: { runId: input.runId, sources: [{ role: 'user', key: 'key' }],
+              coverage: { omittedMessages: 0, clippedMessages: 0, excludedMessages: 0, otherItems: 0 },
               statements: [{ text: 'Earlier decision.', sourceKeys: ['key'] }] },
             excerpts: [{ key: 'key', text: 'Earlier question 🌱' }], truncated: true,
           } };

@@ -29,3 +29,14 @@ if [[ "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]; then
   stage_asset hermeticbuild/hermetic-launcher 674976726 finalize-stub-x86_64-linux
   stage_asset hermeticbuild/hermetic-launcher 674976728 runfiles-stub-x86_64-linux
 fi
+
+# The ARM64 GNU cargo-bazel in rules_rust 0.76.0 needs glibc 2.39. Ubuntu 22.04 has 2.35.
+if [[ "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == ARM64 ]] &&
+    grep -Fqx 'bazel_dep(name = "rules_rust", version = "0.76.0")' MODULE.bazel; then
+  generator=cargo-bazel-aarch64-unknown-linux-musl
+  stage_asset bazelbuild/rules_rust 903536429 "$generator"
+  {
+    echo "CARGO_BAZEL_GENERATOR_URL=https://github.com/bazelbuild/rules_rust/releases/download/0.76.0/$generator"
+    echo 'CARGO_BAZEL_GENERATOR_SHA256=c851944199e9e8c5095dd121fff61874235a00f4080d409e139076cbbb21a46b'
+  } >> "$GITHUB_ENV"
+fi

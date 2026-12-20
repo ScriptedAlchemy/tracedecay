@@ -13,12 +13,11 @@ on:
       - "crates/tracedecay-process-resources/**"
       - "crates/tracedecay-code-index/**"
       - "crates/tracedecay-code-extraction/**"
-      - "crates/tracedecay/tests/native_engine_journey/**"
+      - "crates/tracedecay-privacy/**"
       - "dashboard/src/workspaces/agents/**"
       - "dashboard/scripts/bramblewick-*/**"
       - "dashboard/package.json"
       - "plugin/t3/**"
-      - "plugin/BUILD.bazel"
       - "MODULE.bazel*"
       - "Cargo.*"
       - ".bazel*"
@@ -31,7 +30,7 @@ permissions:
   contents: read
 
 env:
-  T3_PIN_SHA: 86ffc4cdd46fd5f9f54f6ed9e2f7d5c1775f35e2
+  T3_PIN_SHA: 46cf26180aac1a63419341f028165d9ac915c343
 
 concurrency:
   group: td-remote-t3-${{ github.event.pull_request.number || github.ref }}
@@ -148,14 +147,22 @@ jobs:
           test -s "$TRACEDECAY_ENGINE_ADDON"
           bash .github/tools/remote-canary/node-test.sh \
             plugin/t3/test/standalone.test.mjs plugin/t3/test/standaloneQueries.test.mjs \
-            plugin/t3/test/standalonePortable.test.mjs plugin/t3/test/codegraph.test.mjs
+            plugin/t3/test/standalonePortable.test.mjs plugin/t3/test/hostedStartup.test.mjs \
+            plugin/t3/test/standalone{Conversation,Decisions,HistoryCommands}.test.mjs \
+            plugin/t3/test/providerHook.test.mjs plugin/t3/test/automation*.test.mjs \
+            plugin/t3/test/codegraph.test.mjs
+
+      - name: Exercise editor snapshots, MCP, cancellation and worker teardown
+        run: |
+          bash .github/tools/remote-canary/node-test.sh \
+            plugin/t3/test/standalone{Deadline,Exit,Mcp}.test.mjs \
+            plugin/t3/test/lsp*.test.mjs plugin/t3/test/worker*.test.mjs
 
       - name: Test native reads, packaging, and offline activation
         run: |
           bash .github/tools/remote-canary/node-test.sh \
             plugin/t3/test/nativeSelector.test.mjs plugin/t3/test/nativeStaging.test.mjs plugin/t3/test/projectCode.test.mjs \
-            plugin/t3/test/distribution.test.mjs \
-            plugin/t3/test/peerActivity.test.mjs plugin/t3/test/portableParity.test.mjs
+            plugin/t3/test/distribution.test.mjs plugin/t3/test/portableParity.test.mjs
           # Two upgrade cases require a previous distribution and its pin.
           node --test plugin/t3/test/package.test.mjs
 

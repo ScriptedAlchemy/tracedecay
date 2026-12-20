@@ -139,7 +139,7 @@ export function walkCharacters(
       if (!visible) continue;
       const inferred = button.querySelector<HTMLElement>('[data-inferred]');
       if (inferred) inferred.style.display = walking ? 'block' : 'none';
-      button.style.left = (point.x + 1) * 50 + '%';
+      button.style.setProperty('--character-x', (point.x + 1) * 50 + 'cqi');
       button.style.top = (1 - point.y) * 50 + '%';
     }
   }

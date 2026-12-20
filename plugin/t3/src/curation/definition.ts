@@ -2,13 +2,12 @@ import { defineFeatureOperation } from '@t3tools/plugin-api/feature';
 import { defineFeatureCommand } from '@t3tools/plugin-api/feature-domain';
 import { FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
 import * as Schema from 'effect/Schema';
-import { Decision, ImpactResult } from '../core/impact.ts';
+import { Decision, FeedbackVerdict, ImpactResult } from '../core/impact.ts';
 
 const { path, worktree, digest, revision } = Decision.fields;
 const binding = { path, worktree, digest };
 const decisionRevision = revision.check(Schema.isGreaterThan(0));
-const verdict = Schema.Literals(['helpful', 'unhelpful', 'irrelevant']);
-const feedback = { decisionRevision, verdict: Schema.NullOr(verdict) };
+const feedback = { decisionRevision, verdict: Schema.NullOr(FeedbackVerdict) };
 const receipt = Schema.Struct({ ...feedback, feedbackRevision: decisionRevision });
 const command = Schema.Struct({
   ...binding, ...feedback, feedbackRevision: revision.check(Schema.isLessThan(Number.MAX_SAFE_INTEGER)),

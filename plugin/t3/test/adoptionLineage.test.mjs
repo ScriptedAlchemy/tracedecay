@@ -176,7 +176,7 @@ async function host(t) {
   const put = value => invoke(applyAdoption(value.json, value.review.digest));
   return { invoke, put, update: payload => run(commit('message.updated', payload)),
     updateItem: payload => run(commit('turn-item.updated', payload)),
-    updateRun: status => run(commit('run.updated', { ...completedRun, status })),
+    updateRun: (status, startedAt = now) => run(commit('run.updated', { ...completedRun, status, startedAt })),
     revoke: () => { current = false; } };
 }
 
@@ -239,6 +239,29 @@ test('rejects changed text or provenance, foreign or missing records, and revoke
   }) }), { reason: 'stale' });
 });
 
+test('adopted lineage follows T3 input visibility across cancellation and excludes workflow scripts',
+  hostOptions, async t => {
+    const db = await host(t);
+    await db.put(await Effect.runPromise(forkSnapshot()));
+    const input = { ...linked, runId: ordinary.runId };
+    await db.update(input);
+    const check = () => db.invoke(verify(sender.summary_id));
+    for (const status of ['queued', 'cancelled']) {
+      await db.updateRun(status, null);
+      await assert.rejects(check(), { reason: 'stale' });
+    }
+    await db.updateRun('cancelled', now);
+    assert.deepEqual((await check()).sources, [{ messageId: linked.id, digest: linkedDigest }]);
+    // The old digest cannot attest to the server's extra guest attribution.
+    await db.update({ ...input, context: { version: 1, records: [],
+      guest: { guestMessageId: 'guest-message', name: 'Guest', text: input.text } } });
+    await assert.rejects(check(), { reason: 'stale' });
+    await db.update({ ...input, workflowScript: true });
+    await assert.rejects(check(), { reason: 'stale' });
+    await db.update({ ...input, idleCompaction: 'beforeCacheExpires' });
+    await assert.rejects(check(), { reason: 'stale' });
+  });
+
 test('verifies a mixed leaf with a canonical command citation and refuses changed, withheld, and rolled back tools',
   hostOptions, async t => {
     const db = await host(t);
@@ -258,6 +281,10 @@ test('verifies a mixed leaf with a canonical command citation and refuses change
     await db.updateItem({ ...command, output: '[redacted]' });
     await assert.rejects(check(), { reason: 'invalid-input' });
     await db.updateItem({ ...command, outputOmitted: true });
+    await assert.rejects(check(), { reason: 'invalid-input' });
+    await db.updateItem({ ...command, toolNonExecutionKind: 'declined' });
+    await assert.rejects(check(), { reason: 'invalid-input' });
+    await db.updateItem({ ...command, deferredWork: { cursor: 'next', itemCount: 2, lastOrdinal: 1 } });
     await assert.rejects(check(), { reason: 'invalid-input' });
     await db.updateItem(command);
     await db.updateRun('rolled_back');

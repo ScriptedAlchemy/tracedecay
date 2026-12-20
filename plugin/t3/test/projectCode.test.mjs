@@ -604,18 +604,43 @@ test('name-only Rust receiver evidence stays heuristic, direct and separate from
   const { run, root } = await fixture(t);
   await writeFile(join(root, 'chunk.rs'), 'pub struct Chunk;\nimpl Chunk {\n  pub fn set_prevent_integration(&mut self, value: bool) {}\n}\n');
   await writeFile(join(root, 'link.rs'), 'pub fn connect(new_chunk: &mut Chunk) { new_chunk.set_prevent_integration(true); }\n' +
-    'pub fn unrelated(component: &mut Widget) { component.set_prevent_integration(true); }\n');
+    'pub fn unrelated(component: &mut Widget) { component.set_prevent_integration(true); }\n' +
+    '#[test]\nfn reaches_connect() { connect(&mut Chunk); }\n');
   const symbol = { filePath: 'chunk.rs', name: 'set_prevent_integration' };
-  const answer = await run({ operation: 'callers', symbol });
+  const { CodeEngine } = createRequire(import.meta.url)(nativeAddon);
+  const facts = t.mock.method(CodeEngine.prototype, 'facts');
+  const answer = await run({ operation: 'callers', symbol, depth: 2 });
+  assert.equal(facts.mock.callCount(), 0);
   assert.deepEqual(names(answer), [symbol.name, 'connect']);
   assert.equal(answer.edges[0].evidenceGrade, 'heuristic-candidate');
+  assert.equal(answer.edges[0].resolvedBy, 'heuristic_candidate');
   assert.equal(answer.edges[0].referenceName, 'new_chunk.set_prevent_integration');
   assert.equal(answer.edges[0].line, 1);
   assert.equal(answer.edges[0].column, 'pub fn connect(new_chunk: &mut Chunk) { new_chunk.'.length);
   assert.deepEqual(answer.unresolvedReferences[0].candidates, [answer.nodes[0].id]);
+  const refs = await run({ operation: 'references', symbol });
+  assert.deepEqual(refs.edges.filter(edge => edge.resolvedBy === 'heuristic_candidate'), answer.edges);
+  assert.deepEqual(refs.unresolvedReferences.filter(row => row.candidates.length),
+    answer.unresolvedReferences.filter(row => row.candidates.length));
   assert.equal((await run({ operation: 'path', from: {name:'connect'}, to:symbol })).pathSearch.found, false);
+  assert.deepEqual(groupNames(await run({ operation: 'tests', symbol: { name: 'connect' } }), 'tests'), ['reaches_connect']);
+  assert.deepEqual(groupNames(await run({ operation: 'tests', symbol }), 'tests'), []);
+
+  const limited = await run({ operation: 'callers', symbol, limit: 1 });
+  assert.deepEqual(names(limited), [symbol.name]);
+  assert.deepEqual(limited.edges, []);
+  assert.ok(limited.unresolvedReferences.every(row => row.from === limited.nodes[0].id && !row.candidates.length));
+  assert.equal(limited.coverage.resultLimitReached, true);
+  const limitedReferences = await run({ operation: 'callers', symbol, limit: 2 });
+  assert.deepEqual(limitedReferences.edges, answer.edges);
+  assert.equal(limitedReferences.unresolvedReferences.length, 2);
+  assert.deepEqual(limitedReferences.unresolvedReferences[0], answer.unresolvedReferences[0]);
+  assert.equal(limitedReferences.coverage.resultLimitReached, true);
+
   await writeFile(join(root, 'elsewhere.rs'), 'pub struct Other;\nimpl Other {\n  pub fn set_prevent_integration(&mut self, value: bool) {}\n}\n');
   assert.deepEqual(names(await run({ operation: 'callers', symbol })), [symbol.name]);
+  const ambiguousRefs = await run({ operation: 'references', symbol });
+  assert.ok(ambiguousRefs.edges.every(edge => edge.resolvedBy !== 'heuristic_candidate'));
 });
 
 test('imported-by resolves nearby relative modules before unrelated same-name paths fill the sample', async t => {

@@ -186,6 +186,10 @@ function typeAnn(ts: string): string {
   return `z.ZodType<${ts}, unknown>`;
 }
 
+export function schemaType(schema: JsonSchema): string {
+  return resolveType(schema, { envelopePayloads: new Map() }).ts;
+}
+
 function resolveType(schema: JsonSchema, ctx: ResolveCtx): Resolved {
   if (schema["x-generic-ref"]) {
     const ts = ctx.genericParam ?? schema["x-generic-ref"];

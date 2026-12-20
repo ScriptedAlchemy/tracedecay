@@ -88,9 +88,12 @@ const readChecks = Effect.fn('TraceDecay.readChecks')(function* (
   if (sawNotFound || !sameLink(first.linkKey, linkKey) ||
     rest.some(part => !sameLink(part.linkKey, first.linkKey) || part.revision !== first.revision))
     return { state: 'stale' } as const;
-  const detail = observed.find(row => row.part === 'detail')?.value;
-  const activityValue = observed.find(row => row.part === 'activity')?.value;
-  const checksValue = observed.find(row => row.part === 'checks')?.value;
+  const detailPart = observed.find(row => row.part === 'detail');
+  const activityPart = observed.find(row => row.part === 'activity');
+  const checksPart = observed.find(row => row.part === 'checks');
+  const detail = detailPart?.value;
+  const activityValue = activityPart?.value;
+  const checksValue = checksPart?.value;
   if (!detail && !activityValue && !checksValue) return unavailable;
   const pullRequestState = checksValue?.state ?? detail?.state ?? null;
   const attention: { name: string; status: PullRequestCheckStatus }[] = [];
@@ -109,30 +112,34 @@ const readChecks = Effect.fn('TraceDecay.readChecks')(function* (
     commitCount: activityValue.commits.length,
     commits: activityValue.commits.slice(0, 8).map(commit => commit.oid),
   } : null;
-  const values = { detail, activity: activityValue, checks: checksValue };
+  const values = { detail: detailPart, activity: activityPart, checks: checksPart };
+  const observedAt = (part?: FeatureLinkedPullRequest) => part?.value ? Date.parse(part.observedAt) : null;
   const parts = partNames.map(part => ({
     part,
-    state: values[part] ? 'observed' : 'unavailable',
-    observedAt: part === 'detail' ? detail?.observedAt ?? null
-      : part === 'checks' ? checksValue?.observedAt ?? null : activityValue?.activityObservedAt ?? null,
+    state: values[part]?.value ? 'observed' : 'unavailable',
+    observedAt: observedAt(values[part]),
   } as const));
-  const headSha = detail?.headSha ?? null;
-  const checksCommit = checksValue?.revisions?.targetSha ?? null;
+  const headSha = detailPart?.head._tag === 'reported' ? detailPart.head.sha : null;
+  const checksCommit = checksValue && checksPart?.head._tag === 'reported' ? checksPart.head.sha : null;
+  const checksBase = checksValue && checksPart?.base._tag === 'reported' ? checksPart.base.sha : null;
   const compare = (left: string | null, right: string | null) =>
     !left || !right ? 'unknown' as const : left === right ? 'same' as const : 'different' as const;
-  const checksMatchHead = compare(checksCommit, headSha);
+  const match = compare(checksCommit, headSha);
+  // A newer head observed while reading checks supersedes even a matching cached detail.
+  const checksMatchHead = checksPart?.headCurrency === 'superseded' ? 'different' as const
+    : match === 'same' && checksPart?.headCurrency !== 'current' ? 'unknown' as const : match;
   return {
     state: 'observed', linkKey: first.linkKey, revision: first.revision,
     pullRequestState, headSha, headRef: detail?.headBranch ?? null, baseRef: detail?.baseBranch ?? null,
-    observedAt: checksValue?.observedAt ?? null, detailObservedAt: detail?.observedAt ?? null, parts,
+    observedAt: observedAt(checksPart), detailObservedAt: observedAt(detailPart), parts,
     comparedToLocalCommit: !localCommit || !headSha ? 'unknown' : localCommit === headSha ? 'same' : 'different',
-    checksCommit, checksBase: checksValue?.revisions?.baseSha ?? null,
+    checksCommit, checksBase,
     checksTargetCommit: compare(localCommit, checksCommit), checksMatchHead,
     counts: [...counts].map(([status, count]) => ({ status, count })),
     attention: attention.slice(0, 8),
     approvals: checksValue?.workflowApprovalsRequired ?? detail?.workflowApprovalsRequired ?? null,
     activity,
-    incomplete: attention.length > 8 || checksMatchHead === 'different' ||
+    incomplete: attention.length > 8 || checksMatchHead !== 'same' ||
       (checksValue?.checks.some(check => check.placeholder) ?? false) ||
       parts.some(part => part.state === 'unavailable') ||
       activity?.commentsTruncated === true || activity?.reviewThreadsTruncated === true ||

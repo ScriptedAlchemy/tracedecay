@@ -138,7 +138,7 @@ pub struct PrContextEntryPointV1 {
     pub location: PrContextLocationV1,
     pub revision: String,
     pub symbol: String,
-    /// Exact-head graph occurrence accepted by source_body and impact.
+    /// Graph occurrence at the exact head revision.
     /// Absent when graph provenance or declaration matching is unavailable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node_id: Option<String>,
@@ -184,7 +184,7 @@ pub struct PrContextAreaV1 {
 pub struct PrContextImpactV1 {
     pub changed_symbol: String,
     pub consumer: String,
-    /// Exact-head consumer occurrence accepted by source_body and impact.
+    /// Consumer graph occurrence at the exact head revision.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node_id: Option<String>,
     pub location: PrContextLocationV1,

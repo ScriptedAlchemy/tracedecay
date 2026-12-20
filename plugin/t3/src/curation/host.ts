@@ -10,7 +10,7 @@ import * as Schema from 'effect/Schema';
 import { codeAnalysis, validateCitation } from '../citation.ts';
 import { Decision, decisions, CodeAnalysis, DecisionHistory, inspect } from '../impact.ts';
 import { decisionKey, prefix, projectDecisionHistory } from '../impactHost.ts';
-import { planMemory } from '../recall/memory.ts';
+import { reviewVerdicts } from '../recall/memory.ts';
 import {
   DecisionFeedback, decisionCurationDomain, decisionFeedbackCollection, maxFeedbackRows,
   readDecisionCuration, recordDecisionFeedback,
@@ -117,17 +117,8 @@ export const decisionCurationReader = implementFeatureOperation(readDecisionCura
     const feedback = matches.map(item => ({
       decisionRevision: item.revision, verdict: verdicts.get(item.revision) ?? null,
     }));
-    const order = planMemory({ operation: 'curation', candidates: feedback.map(({ verdict }) => ({
-      protected: false, verifiedSources: 1, citedSources: 1,
-      helpful: Number(verdict === 'helpful'), unhelpful: Number(verdict === 'unhelpful'),
-      irrelevant: Number(verdict === 'irrelevant'),
-    })) });
-    const review = order.flatMap(({ index, eligible }) => {
-      const item = feedback[index];
-      return eligible && item?.verdict === 'unhelpful'
-        ? [{ decisionRevision: item.decisionRevision, verdict: item.verdict }]
-        : [];
-    });
+    const review = reviewVerdicts(feedback.map(item => item.verdict))
+      .map(index => ({ decisionRevision: feedback[index]!.decisionRevision, verdict: 'unhelpful' as const }));
     return { state: 'ready', feedbackRevision: currentFeedbackRevision, more: result.more, feedback, review,
       ...(input.projectRevision !== undefined && { matches }) } as const;
   }),

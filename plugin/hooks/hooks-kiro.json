@@ -1,0 +1,9 @@
+{
+  "hooks": {
+    "userPromptSubmit": [
+      {
+        "command": "tracedecay . --hook kiro"
+      }
+    ]
+  }
+}

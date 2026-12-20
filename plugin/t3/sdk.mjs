@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -9,11 +10,15 @@ export async function featureSdk(root) {
   const descriptor = await readFile(join(directory, 'feature-sdk.json'), 'utf8').catch(error => {
     if (error.code !== 'ENOENT') throw error;
   });
-  if (descriptor === undefined) return {
-    modules: join(directory, 'packages/plugin-thread-context/node_modules'),
-    staging: pathToFileURL(join(directory, 'scripts/lib/plugin-artifact-staging.ts')),
-    artifacts: pathToFileURL(join(directory, 'apps/server/src/plugins/artifactFiles.ts')),
-  };
+  if (descriptor === undefined) {
+    const parent = existsSync(join(directory, 'examples/plugin-thread-context/package.json'))
+      ? 'examples' : 'packages';
+    return {
+      modules: join(directory, parent, 'plugin-thread-context/node_modules'),
+      staging: pathToFileURL(join(directory, 'scripts/lib/plugin-artifact-staging.ts')),
+      artifacts: pathToFileURL(join(directory, 'apps/server/src/plugins/artifactFiles.ts')),
+    };
+  }
   const sdk = JSON.parse(descriptor);
   if (sdk?.format !== 1 || sdk.hostApiVersion !== '1' || sdk.platform !== process.platform || sdk.arch !== process.arch)
     throw new Error('Incompatible T3 feature SDK format, host API or build platform.');

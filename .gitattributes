@@ -20,25 +20,13 @@ evals/agent_adoption/fixture/** text eol=lf
 plugin/** text eol=lf
 # Claude-observation benchmark evidence attests the embedded harness and manifest byte-for-byte.
 # Keep those bytes identical when Git checks the repository out on Windows.
-crates/tracedecay/src/sessions/claude_observation_benchmark.rs text eol=lf
-crates/tracedecay/src/sessions/claude_observation_benchmark/** text eol=lf
 benchmark_data/claude-observation/** text eol=lf
 # Vendored tree-sitter grammar sources retain their upstream bytes;
 # provenance and the import revision are documented beside the sources.
 # Collapse them out of PR diffs and language stats.
 crates/tracedecay-code-extraction/vendor/** linguist-generated=true
-# Generated wire-contract and embedded-extension artifacts: the authoritative
-# sources are Rust schemars output (contracts) and the extension TS sources;
-# CI verifies the committed copies byte-for-byte (`contracts:check`, the
-# extension staleness check). Collapse them out of PR diffs and stats.
+# Generated wire contracts and the embedded Cursor extension.
 dashboard/src/contracts/generated.ts linguist-generated=true
 dashboard/src/contracts/index.ts linguist-generated=true
-dashboard/codegen/schemas/dashboard-contracts.schema.json linguist-generated=true
 plugin/cursor-native-extension/embedded/extension.js linguist-generated=true
-# Generated TypeScript SDK sources: `//sdks/codegen:generate` writes these
-# files from the canonical registry and `contracts:check` verifies the committed
-# copies byte-for-byte. The authored client,
-# request controls, automation terminal, tests, and generator stay reviewable.
-sdks/typescript/src/operations.ts linguist-generated=true
-sdks/typescript/src/types.ts linguist-generated=true
-sdks/typescript/src/index.ts linguist-generated=true
+sdks/typescript/src/standalone.d.ts linguist-generated=true

@@ -33,7 +33,7 @@ const first = { key: 'first-task', payload: {
   resultText: '', resultTruncated: false, resultOmitted: true,
 } };
 
-function fixture(t, { toolCount = 8, textRepeats = 500, generate } = {}) {
+function fixture(t, { toolCount = 8, textRepeats = 500, prepare, generate } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'summary-workflow-'));
   const file = join(directory, 'project.sqlite');
   let db = new DatabaseSync(file);
@@ -146,6 +146,7 @@ function fixture(t, { toolCount = 8, textRepeats = 500, generate } = {}) {
       }),
       Effect.provideService(FeatureProjectStorageWriter, { commit: (_collection, input) => commit(input) }),
       Effect.provideService(FeatureGeneration, {
+        withDispatchAdmission: (check, work) => Effect.sync(() => prepare?.()).pipe(Effect.andThen(check), Effect.andThen(work)),
         capabilities: () => Effect.succeed({ tools: ['none'], history: ['isolated'], workspace: ['none'], userInstructions: ['none'],
           maxPromptBytes: 65_536, maxOutputTokens: 4096, maxTimeoutMs: 30_000 }),
         generate: request => Effect.suspend(() => {
@@ -202,6 +203,8 @@ function fixture(t, { toolCount = 8, textRepeats = 500, generate } = {}) {
     handoff: () => Effect.runPromise(provide(summaryHandoff({
       coverage: { revision: evidenceRevision, fromRunOrdinal: 1, throughRunOrdinal: 1 }, maxSummaryBytes: 65_536,
     }, evidenceRevision)).pipe(Effect.provideService(FeatureContextInvocation, { scope, readDomainSnapshot: () => Effect.sync(snapshot) }))),
+    // Keep the same workspace token to require an actual reread of later leaves.
+    rewriteLastAnswer: () => { messages[1].text = items.find(row => row.id === 'answer-item').text = 'changed'; },
     advanceCore: () => { evidenceRevision += 'x'; },
     redact: () => { items.find(row => row.type === 'command_execution').output = '[redacted]'; evidenceRevision += 'x'; },
     beforeSettlement: callback => { beforeSettlement = callback; },
@@ -421,4 +424,17 @@ test('a final publication conflict recovers the saved result and preserves expan
   assert.equal(app.records().filter(row => row.status === 'summary-step').length, calls);
   await app.execute(current, 3);
   assert.equal(app.requests.length, calls);
+});
+
+test('the first leaf rechecks the complete interval after transport setup', async t => {
+  let app;
+  app = fixture(t, { prepare: () => app.rewriteLastAnswer() });
+  app.configure(true);
+  await app.execute();
+  assert.equal(app.requests.length, 0);
+  assert.deepEqual(app.records().filter(row => row.status === 'summary-step'), []);
+  assert.equal((await app.read()).latestRun.reason, 'sources-changed');
+  app.restart();
+  assert.deepEqual((await app.execute(first, 2)).jobs, []);
+  assert.equal(app.requests.length, 0);
 });

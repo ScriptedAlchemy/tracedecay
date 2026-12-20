@@ -15,7 +15,8 @@ import { hostedSummary } from '../src/lcm/hosted.ts';
 import { hostedSummaryCollection, hostedSummaryDomain, SummaryWork } from '../src/lcm/hostedDefinition.ts';
 import { recall, traceDecayRelease } from '../src/release.ts';
 import { featurePlugin } from '../src/server.ts';
-import { fixtureHost } from './fixtureHost.mjs';
+import { currentFixtureHost } from './fixtureHost.mjs';
+import { exchange, startAttempt } from './summaryExchange.mjs';
 
 const scope = { environmentId: 'env', projectId: 'project', threadId: 'thread' };
 const enabledAt = '2026-12-12T00:00:00.000Z';
@@ -138,6 +139,7 @@ function fixture() {
       Effect.provideService(FeatureProjectStorage, storage),
       Effect.provideService(FeatureProjectStorageWriter, { commit: (_collection, input) => commit(input) }),
       Effect.provideService(FeatureGeneration, {
+        withDispatchAdmission: (check, work) => check.pipe(Effect.andThen(work)),
         capabilities: () => Effect.succeed({
           tools: ['none'], history: ['isolated'], workspace: ['none'], userInstructions: ['none'],
           maxPromptBytes: 65_536, maxOutputTokens: 4096, maxTimeoutMs: 30_000,
@@ -383,7 +385,7 @@ test('work that is unsettled, interactive, nested, declined or of an unknown kin
 const hostOptions = { skip: !process.env.T3_ROOT, timeout: 60000 };
 
 test('the host coordinator validates the contributor and keeps the session without a verified history', hostOptions, async t => {
-  const host = await fixtureHost(t, 'transition');
+  const host = await currentFixtureHost(t, 'transition');
   const { run, infrastructure, Runtime, Domain, Sink, ContextCoordinator, threadCreated, environmentId, workspaceRoot } = host;
   const threadScope = { environmentId, projectId: 'transition', threadId: 'reader' };
   const { projectWorkers: _declaredWorkers, ...release } = traceDecayRelease(
@@ -396,7 +398,7 @@ test('the host coordinator validates the contributor and keeps the session witho
     contexts: [{ ...decisionContext, transition: request => decisionContext.transition(request).pipe(
       Effect.exit, Effect.tap(exit => Effect.sync(() => outcomes.push(exit))), Effect.flatten) }],
   };
-  const services = Domain.layer.pipe(Layer.provideMerge(Runtime.layerFromSelectionWithDomains(
+  const services = Domain.layer.pipe(Layer.provideMerge(Runtime.layerFromSelection(
     { format: 1, plugins: [{ enabled: true, release }] }, async () => ({ featurePlugin: source }),
   ).pipe(Layer.provideMerge(infrastructure))));
   const now = threadCreated(threadScope).occurredAt;
@@ -406,13 +408,18 @@ test('the host coordinator validates the contributor and keeps the session witho
     yield* sink.write({ events: [threadCreated(threadScope)] });
     const coordinator = yield* ContextCoordinator;
     assert.equal(yield* coordinator.hasSessionTransitions, true);
+    // The coordinator verifies the covered conversation and the active attempt
+    // before invoking a contributor. The completed run has no published summary.
+    const prior = exchange(threadScope.threadId, 1, now);
+    yield* sink.write({ events: [prior.started, ...prior.terminal] });
     const results = [];
     for (const [id, message] of [['direct', {}], ['provider', { createdBy: 'agent', creationSource: 'provider', role: 'assistant' }]]) {
       const turn = {
         threadId: threadScope.threadId, projectId: threadScope.projectId, messageId: 'message-' + id, runId: 'run-' + id,
         attemptId: 'attempt-' + id, providerThreadId: 'provider-reader', nativeThreadId: 'native', phase: 'start', text: command,
       };
-      yield* sink.write({ events: [{
+      const { started } = exchange(turn.threadId, 2 + results.length, now, { runId: turn.runId });
+      yield* sink.write({ events: [...startAttempt(started, turn), {
         type: 'message.updated', id: 'event-' + id, threadId: turn.threadId, occurredAt: now,
         payload: {
           id: turn.messageId, threadId: turn.threadId, runId: turn.runId, nodeId: null, createdBy: 'user',
@@ -422,7 +429,6 @@ test('the host coordinator validates the contributor and keeps the session witho
       }] });
       results.push(yield* coordinator.prepareSessionTransition({
         turn, coverage: Effect.succeed({ fromRunOrdinal: 1, throughRunOrdinal: 1 }), budgetBytes: 65_536,
-        isCurrent: Effect.succeed(true), isGenerationCurrent: () => true,
       }));
     }
     return results;

@@ -1,116 +1,72 @@
 #!/usr/bin/env bash
+# Behavior of install.sh against staged release fixtures. curl, gh, uname and
+# node are stubs, so the test needs no network and no particular Node.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 INSTALLER="$ROOT/install.sh"
+ENTRY=plugin/t3/standalone.mjs
+ADDON=bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node
 
 bash -n "$INSTALLER"
-case "$(uname -s)" in
-  Darwin) mode_args=(-f '%Lp') ;;
-  *) mode_args=(-c '%a') ;;
-esac
 
 tmpdir="$(mktemp -d)"
 trap 'rm -rf "$tmpdir"' EXIT
-mkdir -p "$tmpdir/archive" "$tmpdir/bin" "$tmpdir/install"
+mkdir -p "$tmpdir/bin" "$tmpdir/home"
+install_dir=$tmpdir/home/.local/bin
+package_root=$tmpdir/home/.local/lib/tracedecay
 
-# Default install path resolves the newest *complete* release via the
-# releases API, including prereleases. Fixture tag uses the beta prefix
-# release-beta.yml publishes.
 BETA_TAG=v9.8.7-beta.1
 BETA_ASSET="tracedecay-beta-${BETA_TAG}-x86_64-linux.tar.gz"
 STABLE_TAG=v9.8.7
 STABLE_ASSET="tracedecay-${STABLE_TAG}-x86_64-linux.tar.gz"
-HISTORICAL_TAG=v9.8.6-beta.1
-HISTORICAL_ASSET="tracedecay-beta-${HISTORICAL_TAG}-x86_64-linux.tar.gz"
+# A Rust CLI release: a flat archive without the standalone package.
+RUST_TAG=v9.8.6-beta.1
+RUST_ASSET="tracedecay-beta-${RUST_TAG}-x86_64-linux.tar.gz"
 # Newer prerelease that Release Please published before assets uploaded.
 INCOMPLETE_TAG=v9.8.8-beta.1
 
-stage_release_archive() {
-  local version=$1
-  local asset=$2
-  local sums=$3
-  cat >"$tmpdir/archive/tracedecay" <<SH
-#!/usr/bin/env bash
-printf 'tracedecay ${version}\n'
-SH
-  chmod +x "$tmpdir/archive/tracedecay"
-  printf 'sdk binding %s\n' "$version" >"$tmpdir/archive/tracedecay_sdk_node.node"
-  tar -czf "$tmpdir/${asset}" -C "$tmpdir/archive" tracedecay tracedecay_sdk_node.node
-  (
-    cd "$tmpdir"
-    sha256sum "$asset" >"$sums"
-  )
+# stage_release VERSION ASSET SUMS [ADDON]: a release archive in the layout the
+# release workflows repack from the npm package.
+stage_release() {
+  local version=$1 asset=$2 sums=$3 addon_bytes=${4:-loadable}
+  local source="$tmpdir/source-$version"
+  rm -rf "$source"
+  mkdir -p "$source/package/$(dirname "$ENTRY")" "$source/package/$(dirname "$ADDON")"
+  printf '{"name":"@tracedecay/standalone","version":"%s"}\n' "$version" >"$source/package/package.json"
+  printf '#!/usr/bin/env node\n// tracedecay %s\n' "$version" >"$source/package/$ENTRY"
+  chmod 0755 "$source/package/$ENTRY"
+  printf '%s\n' "$addon_bytes" >"$source/package/$ADDON"
+  tar -czf "$tmpdir/$asset" -C "$source" package
+  (cd "$(dirname "$tmpdir/$asset")" && sha256sum "$(basename "$asset")" >"$tmpdir/$sums")
 }
 
-stage_release_archive "9.8.7-beta.1" "$BETA_ASSET" SHA256SUMS
-stage_release_archive "9.8.7" "$STABLE_ASSET" STABLE_SHA256SUMS
-mkdir "$tmpdir/historical"
-printf '#!/usr/bin/env bash\nprintf "tracedecay 9.8.6-beta.1\\n"\n' \
-  >"$tmpdir/historical/tracedecay"
-chmod +x "$tmpdir/historical/tracedecay"
-tar -czf "$tmpdir/$HISTORICAL_ASSET" -C "$tmpdir/historical" tracedecay
-(
-  cd "$tmpdir"
-  sha256sum "$HISTORICAL_ASSET" >HISTORICAL_SHA256SUMS
-)
+# Runs the installed command with the stub node, as an agent host would.
+installed_command() {
+  PATH="$tmpdir/bin:$PATH" "$install_dir/tracedecay"
+}
 
-# Incomplete first, complete beta second: default latest must skip the empty
-# prerelease and install the beta that already lists archive + SHA256SUMS.
-cat >"$tmpdir/releases.json" <<JSON
-[
-  {
-    "tag_name": "${INCOMPLETE_TAG}",
-    "prerelease": true,
-    "assets": []
-  },
-  {
-    "tag_name": "${BETA_TAG}",
-    "prerelease": true,
-    "assets": [
-      {
-        "name": "${BETA_ASSET}",
-        "browser_download_url": "https://github.com/ScriptedAlchemy/tracedecay/releases/download/${BETA_TAG}/${BETA_ASSET}"
-      },
-      {
-        "name": "SHA256SUMS",
-        "browser_download_url": "https://github.com/ScriptedAlchemy/tracedecay/releases/download/${BETA_TAG}/SHA256SUMS"
-      }
-    ]
-  },
-  {
-    "tag_name": "${STABLE_TAG}",
-    "prerelease": false,
-    "assets": [
-      {
-        "name": "${STABLE_ASSET}",
-        "browser_download_url": "https://github.com/ScriptedAlchemy/tracedecay/releases/download/${STABLE_TAG}/${STABLE_ASSET}"
-      },
-      {
-        "name": "SHA256SUMS",
-        "browser_download_url": "https://github.com/ScriptedAlchemy/tracedecay/releases/download/${STABLE_TAG}/SHA256SUMS"
-      }
-    ]
-  }
-]
-JSON
-cat >"$tmpdir/historical-releases.json" <<JSON
-[
-  {
-    "tag_name": "${HISTORICAL_TAG}",
-    "prerelease": true,
-    "assets": [
-      {"browser_download_url": "https://github.com/ScriptedAlchemy/tracedecay/releases/download/${HISTORICAL_TAG}/${HISTORICAL_ASSET}"},
-      {"browser_download_url": "https://github.com/ScriptedAlchemy/tracedecay/releases/download/${HISTORICAL_TAG}/SHA256SUMS"}
-    ]
-  }
-]
-JSON
+stage_release 9.8.7-beta.1 "$BETA_ASSET" SHA256SUMS
+stage_release 9.8.7 "$STABLE_ASSET" STABLE_SHA256SUMS
+mkdir "$tmpdir/rust"
+printf '#!/usr/bin/env bash\nprintf "tracedecay 9.8.6-beta.1\\n"\n' >"$tmpdir/rust/tracedecay"
+chmod +x "$tmpdir/rust/tracedecay"
+tar -czf "$tmpdir/$RUST_ASSET" -C "$tmpdir/rust" tracedecay
+(cd "$tmpdir" && sha256sum "$RUST_ASSET" >RUST_SHA256SUMS)
+
+release_json() {
+  local tag=$1 asset=$2
+  printf '{"tag_name":"%s","prerelease":true,"assets":[' "$tag"
+  printf '{"browser_download_url":"https://github.com/ScriptedAlchemy/tracedecay/releases/download/%s/%s"},' "$tag" "$asset"
+  printf '{"browser_download_url":"https://github.com/ScriptedAlchemy/tracedecay/releases/download/%s/SHA256SUMS"}]}' "$tag"
+}
+printf '[{"tag_name":"%s","prerelease":true,"assets":[]},%s,%s]\n' \
+  "$INCOMPLETE_TAG" "$(release_json "$BETA_TAG" "$BETA_ASSET")" \
+  "$(release_json "$STABLE_TAG" "$STABLE_ASSET")" >"$tmpdir/releases.json"
 
 cat >"$tmpdir/bin/uname" <<'SH'
 #!/usr/bin/env bash
 case "${1:-}" in
-  -s) printf 'Linux\n' ;;
   -m) printf 'x86_64\n' ;;
   *) printf 'Linux\n' ;;
 esac
@@ -119,93 +75,56 @@ SH
 cat >"$tmpdir/bin/curl" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
-
-output=
-url=
-write_out=
+output= url= write_out=
 while (($#)); do
   case "$1" in
-    -o)
-      output=$2
-      shift 2
-      ;;
-    -w)
-      write_out=$2
-      shift 2
-      ;;
-    http*)
-      url=$1
-      shift
-      ;;
-    *)
-      shift
-      ;;
+    -o) output=$2; shift 2 ;;
+    -w) write_out=$2; shift 2 ;;
+    http*) url=$1; shift ;;
+    *) shift ;;
   esac
 done
-
 case "$url" in
-  */api.github.com/repos/*/commits/tags/v9.8.7-beta.1)
-    printf '%s\n' "${TEST_SOURCE_SHA:-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb}"
-    ;;
-  */api.github.com/repos/*/commits/tags/v9.8.7)
-    printf '%s\n' cccccccccccccccccccccccccccccccccccccccc
-    ;;
-  */api.github.com/repos/*/commits/tags/v9.8.6-beta.1)
-    printf '%s\n' aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-    ;;
-  */raw.githubusercontent.com/*/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/crates/tracedecay-sdk-node/Cargo.toml)
-    printf '%s' "${TEST_CONTRACT_STATUS:-404}"
-    ;;
-  */raw.githubusercontent.com/*/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/crates/tracedecay-sdk-node/Cargo.toml | \
-  */raw.githubusercontent.com/*/cccccccccccccccccccccccccccccccccccccccc/crates/tracedecay-sdk-node/Cargo.toml | \
-  */raw.githubusercontent.com/*/dddddddddddddddddddddddddddddddddddddddd/crates/tracedecay-sdk-node/Cargo.toml)
-    printf '[package]\nname = "tracedecay-sdk-node"\n' >"$output"
-    printf '%s' "${TEST_CONTRACT_STATUS:-200}"
-    ;;
-  */api.github.com/repos/*/releases*)
-    cat "$TEST_RELEASES_JSON"
-    ;;
+  */commits/tags/v9.8.7-beta.1) printf '%s\n' "${TEST_SOURCE_SHA:-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb}" ;;
+  */commits/tags/v9.8.7) printf '%s\n' cccccccccccccccccccccccccccccccccccccccc ;;
+  */commits/tags/v9.8.6-beta.1) printf '%s\n' aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;
+  */api.github.com/repos/*/releases*) cat "$TEST_RELEASES_JSON" ;;
   */releases/latest)
-    if [[ -n $write_out ]]; then
-      printf '%s' 'https://github.com/ScriptedAlchemy/tracedecay/releases/tag/v9.8.7'
-    else
-      printf '%s\n' 'https://github.com/ScriptedAlchemy/tracedecay/releases/tag/v9.8.7'
-    fi
+    [[ -n $write_out ]] || exit 2
+    printf '%s' 'https://github.com/ScriptedAlchemy/tracedecay/releases/tag/v9.8.7'
     ;;
-  */download/v9.8.7-beta.1/SHA256SUMS)
-    cp "$TEST_CHECKSUMS" "$output"
-    ;;
-  */download/v9.8.7/SHA256SUMS)
-    cp "$TEST_STABLE_CHECKSUMS" "$output"
-    ;;
-  */download/v9.8.6-beta.1/SHA256SUMS)
-    cp "$TEST_HISTORICAL_CHECKSUMS" "$output"
-    ;;
-  */download/v9.8.7-beta.1/*.tar.gz)
-    cp "$TEST_ARCHIVE" "$output"
-    ;;
-  */download/v9.8.7/*.tar.gz)
-    cp "$TEST_STABLE_ARCHIVE" "$output"
-    ;;
-  */download/v9.8.6-beta.1/*.tar.gz)
-    cp "$TEST_HISTORICAL_ARCHIVE" "$output"
+  */download/v9.8.7-beta.1/SHA256SUMS) cp "$TEST_CHECKSUMS" "$output" ;;
+  */download/v9.8.7/SHA256SUMS) cp "$TEST_ROOT/STABLE_SHA256SUMS" "$output" ;;
+  */download/v9.8.6-beta.1/SHA256SUMS) cp "$TEST_ROOT/RUST_SHA256SUMS" "$output" ;;
+  */download/v9.8.7-beta.1/*.tar.gz) cp "$TEST_ARCHIVE" "$output" ;;
+  */download/*/*.tar.gz) cp "$TEST_ROOT/${url##*/}" "$output" ;;
+  *) exit 2 ;;
+esac
+SH
+
+# Stands in for Node 26. It loads an addon whose bytes are `loadable`, and
+# runs a fixture entry by printing its version comment.
+cat >"$tmpdir/bin/node" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+case "${1:-}" in
+  --version) printf '%s\n' "${TEST_NODE_VERSION:-v26.15.1}" ;;
+  --input-type=module)
+    [[ $(cat "$4") == loadable ]] || { printf 'invalid ELF header\n' >&2; exit 1; }
     ;;
   *)
-    exit 2
+    script=$1
+    shift
+    if [[ ${1:-} == --help ]]; then
+      printf 'Usage: tracedecay <checkout> <operation>\n'
+    else
+      sed -n 's,^// ,,p' "$script"
+    fi
     ;;
 esac
 SH
-chmod +x "$tmpdir/bin/uname" "$tmpdir/bin/curl"
 
-# The installer runs on a PATH of these tools and the stubs alone, so a gh on
-# the host PATH can neither verify nor refuse the fixture archives.
-mkdir -p "$tmpdir/tools" "$tmpdir/gh-bin" "$tmpdir/no-gh"
-for tool in bash env cat cp install tar gzip grep cut mktemp rm awk tr sha256sum shasum mkdir mv od sed head; do
-  if tool_path=$(command -v "$tool"); then
-    ln -s "$tool_path" "$tmpdir/tools/$tool"
-  fi
-done
-
+mkdir -p "$tmpdir/gh-bin" "$tmpdir/no-gh"
 # Stands in for `gh attestation verify`: records each invocation and accepts
 # only a certificate identity listed in GH_ACCEPTED_IDENTITIES.
 cat >"$tmpdir/gh-bin/gh" <<'SH'
@@ -213,31 +132,20 @@ cat >"$tmpdir/gh-bin/gh" <<'SH'
 set -euo pipefail
 printf '%s\n' "$*" >>"${GH_LOG:?}"
 if [[ ${1:-} == api ]]; then
-  case ${2:-} in
-    repos/ScriptedAlchemy/tracedecay/compare/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa...dddddddddddddddddddddddddddddddddddddddd)
-      printf 'ahead\n'
-      ;;
-    *) printf 'diverged\n' ;;
-  esac
+  printf 'diverged\n'
   exit 0
 fi
 case ${3:-} in
   *tracedecay-beta-v9.8.7-beta.1-*) digest=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb ;;
   *tracedecay-v9.8.7-*) digest=cccccccccccccccccccccccccccccccccccccccc ;;
-  # Recovery ran on a newer master whose source includes the native crate.
-  *tracedecay-beta-v9.8.6-beta.1-*) digest=dddddddddddddddddddddddddddddddddddddddd ;;
+  *tracedecay-beta-v9.8.6-beta.1-*) digest=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;
   *) exit 2 ;;
 esac
 identity=
 while (($#)); do
   case "$1" in
-    --cert-identity)
-      identity=$2
-      shift 2
-      ;;
-    *)
-      shift
-      ;;
+    --cert-identity) identity=$2; shift 2 ;;
+    *) shift ;;
   esac
 done
 while IFS= read -r accepted; do
@@ -249,220 +157,183 @@ done <<<"${GH_ACCEPTED_IDENTITIES:-}"
 printf 'Error: verifying with issuer "sigstore.dev"\n' >&2
 exit 1
 SH
-chmod +x "$tmpdir/gh-bin/gh"
+chmod +x "$tmpdir/bin/"* "$tmpdir/gh-bin/gh"
+
+# The installer runs on a PATH of these stubs and the system tools it needs,
+# so a gh or node on the host PATH cannot decide the outcome.
+mkdir -p "$tmpdir/tools"
+for tool in bash env cat cp install tar gzip grep cut mktemp rm awk tr sha256sum shasum \
+  mkdir rmdir mv sed head readlink ln dirname git; do
+  if tool_path=$(command -v "$tool"); then
+    ln -s "$tool_path" "$tmpdir/tools/$tool"
+  fi
+done
+
 gh_log=$tmpdir/gh.log
 BETA_SIGNER=https://github.com/ScriptedAlchemy/tracedecay/.github/workflows/release-beta.yml
 STABLE_SIGNER=https://github.com/ScriptedAlchemy/tracedecay/.github/workflows/release.yml
 
 run_installer() {
+  HOME="$tmpdir/home" \
   PATH="$tmpdir/bin:${INSTALLER_GH_DIR:-$tmpdir/gh-bin}:$tmpdir/tools" \
   GH_LOG="$gh_log" \
   GH_ATTESTED_SOURCE="${INSTALLER_ATTESTED_SOURCE:-}" \
   GH_ACCEPTED_IDENTITIES="${INSTALLER_ACCEPTED_IDENTITIES-${BETA_SIGNER}@refs/heads/master
-${STABLE_SIGNER}@refs/tags/${STABLE_TAG}}" \
-  TRACEDECAY_INSTALL_DIR="$tmpdir/install" \
+${STABLE_SIGNER}@refs/tags/${STABLE_TAG}
+${BETA_SIGNER}@refs/tags/${RUST_TAG}}" \
+  TEST_ROOT="$tmpdir" \
   TEST_RELEASES_JSON="${INSTALLER_RELEASES_JSON:-$tmpdir/releases.json}" \
   TEST_ARCHIVE="${INSTALLER_ARCHIVE:-$tmpdir/${BETA_ASSET}}" \
   TEST_CHECKSUMS="${INSTALLER_CHECKSUMS:-$tmpdir/SHA256SUMS}" \
-  TEST_STABLE_ARCHIVE="$tmpdir/${STABLE_ASSET}" \
-  TEST_STABLE_CHECKSUMS="$tmpdir/STABLE_SHA256SUMS" \
-  TEST_HISTORICAL_ARCHIVE="$tmpdir/$HISTORICAL_ASSET" \
-  TEST_HISTORICAL_CHECKSUMS="$tmpdir/HISTORICAL_SHA256SUMS" \
   TEST_SOURCE_SHA="${INSTALLER_SOURCE_SHA:-}" \
-  TEST_CONTRACT_STATUS="${INSTALLER_CONTRACT_STATUS:-}" \
+  TEST_NODE_VERSION="${INSTALLER_NODE_VERSION:-}" \
     "$@"
 }
 
+expect_failure() {
+  local message=$1 log="$tmpdir/failure.log"
+  shift
+  if run_installer "$@" >"$log" 2>&1; then
+    echo "installer unexpectedly succeeded; expected: $message" >&2
+    exit 1
+  fi
+  if ! grep -Fq -- "$message" "$log"; then
+    echo "installer failed without: $message" >&2
+    cat "$log" >&2
+    exit 1
+  fi
+}
+
+# Every package directory under the package root, one per line.
+installed_packages() {
+  (cd "$package_root" && ls -A)
+}
+
+reset_install() {
+  rm -rf "$tmpdir/home/.local"
+  : >"$gh_log"
+}
+
 verify_args() {
-  local signer=$1
-  printf -- '--repo ScriptedAlchemy/tracedecay --cert-identity %s --cert-oidc-issuer https://token.actions.githubusercontent.com' \
-    "$signer"
+  printf -- '--repo ScriptedAlchemy/tracedecay --cert-identity %s --cert-oidc-issuer https://token.actions.githubusercontent.com' "$1"
   printf ' --format json --jq .[].verificationResult.signature.certificate.sourceRepositoryDigest'
 }
 
-rm -rf "$tmpdir/install"
-mkdir -p "$tmpdir/install"
-: >"$gh_log"
+# The newest complete release installs as a command that runs the package.
+reset_install
 run_installer "$INSTALLER" >"$tmpdir/beta-install.log"
-[[ "$("$tmpdir/install/tracedecay")" == "tracedecay 9.8.7-beta.1" ]]
-[[ -f "$tmpdir/install/tracedecay_sdk_node.node" ]]
-[[ "$(stat "${mode_args[@]}" "$tmpdir/install/tracedecay")" == 755 ]]
-[[ "$(stat "${mode_args[@]}" "$tmpdir/install/tracedecay_sdk_node.node")" == 644 ]]
-[[ "$(ls -A "$tmpdir/install")" == $'tracedecay\ntracedecay_sdk_node.node' ]]
+[[ "$(installed_command)" == "tracedecay 9.8.7-beta.1" ]]
+[[ "$(readlink "$install_dir/tracedecay")" == "$package_root/${BETA_TAG}."*"/$ENTRY" ]]
+[[ "$(installed_packages)" == "${BETA_TAG}."* ]]
 [[ $(wc -l <"$gh_log") -eq 1 ]]
 [[ $(cat "$gh_log") == "attestation verify "*"/${BETA_ASSET} $(verify_args "${BETA_SIGNER}@refs/heads/master")" ]]
-grep -Fqx "Verified build provenance: ${BETA_SIGNER}@refs/heads/master" \
-  "$tmpdir/beta-install.log"
+grep -Fqx "Verified build provenance: ${BETA_SIGNER}@refs/heads/master" "$tmpdir/beta-install.log"
+grep -Fqx "Installed tracedecay 9.8.7-beta.1 to $install_dir/tracedecay" "$tmpdir/beta-install.log"
+beta_package=$(installed_packages)
 
-# The latest available release and an explicit historical tag both use their
-# own binary-only source contract, not the newer recovery workflow's source.
-for selection in latest "$HISTORICAL_TAG"; do
-  rm -rf "$tmpdir/install"
-  INSTALLER_RELEASES_JSON="$tmpdir/historical-releases.json" \
-    run_installer env TRACEDECAY_VERSION="$selection" "$INSTALLER" \
-    >"$tmpdir/historical-install.log"
-  [[ "$("$tmpdir/install/tracedecay")" == "tracedecay 9.8.6-beta.1" ]]
-  [[ "$(stat "${mode_args[@]}" "$tmpdir/install/tracedecay")" == 755 ]]
-  [[ "$(ls -A "$tmpdir/install")" == tracedecay ]]
-done
-# The explicitly accepted checksum-only path uses the same source contract.
-rm -rf "$tmpdir/install"
-INSTALLER_GH_DIR="$tmpdir/no-gh" \
-  run_installer env TRACEDECAY_VERSION="$HISTORICAL_TAG" TRACEDECAY_INSTALL_UNATTESTED=1 \
-  "$INSTALLER" >"$tmpdir/historical-unattested.log" 2>&1
-[[ "$("$tmpdir/install/tracedecay")" == "tracedecay 9.8.6-beta.1" ]]
-[[ "$(ls -A "$tmpdir/install")" == tracedecay ]]
+# A second installer must not replace the command or remove a staged package.
+mkdir "$install_dir/.tracedecay.install" "$package_root/v9.8.7.active"
+expect_failure 'another installer' env TRACEDECAY_VERSION=stable "$INSTALLER"
+[[ "$(installed_command)" == "tracedecay 9.8.7-beta.1" ]]
+rmdir "$install_dir/.tracedecay.install"
 
-# A stable release run on its tag is accepted after the master identity.
-rm -rf "$tmpdir/install"
-mkdir -p "$tmpdir/install"
+# Switching to the stable channel replaces the command and removes the
+# earlier package directory; no old copy is kept.
 : >"$gh_log"
 run_installer env TRACEDECAY_VERSION=stable "$INSTALLER" >"$tmpdir/stable-install.log"
-[[ "$("$tmpdir/install/tracedecay")" == "tracedecay 9.8.7" ]]
-[[ "$(cat "$tmpdir/install/tracedecay_sdk_node.node")" == "sdk binding 9.8.7" ]]
+[[ "$(installed_command)" == "tracedecay 9.8.7" ]]
+rmdir "$package_root/v9.8.7.active"
+[[ "$(installed_packages)" == "${STABLE_TAG}."* ]]
+[[ ! -e "$package_root/$beta_package" ]]
 [[ $(sed -n 1p "$gh_log") == "attestation verify "*"/${STABLE_ASSET} $(verify_args "${STABLE_SIGNER}@refs/heads/master")" ]]
 [[ $(sed -n 2p "$gh_log") == "attestation verify "*"/${STABLE_ASSET} $(verify_args "${STABLE_SIGNER}@refs/tags/${STABLE_TAG}")" ]]
-grep -Fqx "Verified build provenance: ${STABLE_SIGNER}@refs/tags/${STABLE_TAG}" \
-  "$tmpdir/stable-install.log"
+grep -Fqx "Verified build provenance: ${STABLE_SIGNER}@refs/tags/${STABLE_TAG}" "$tmpdir/stable-install.log"
+stable_package=$(installed_packages)
 
-# An unavailable source contract must not make a native release binary-only,
-# and a verified workflow for an unrelated source cannot authorize the tag.
-if INSTALLER_CONTRACT_STATUS=503 run_installer "$INSTALLER" \
-  >"$tmpdir/contract-unavailable.log" 2>&1; then
-  echo "installer accepted an unavailable release member contract" >&2
-  exit 1
-fi
-grep -Fq 'cannot read the member contract of release v9.8.7-beta.1: HTTP 503' \
-  "$tmpdir/contract-unavailable.log"
-if INSTALLER_SOURCE_SHA=invalid run_installer "$INSTALLER" \
-  >"$tmpdir/source-invalid.log" 2>&1; then
-  echo "installer accepted an invalid release source identity" >&2
-  exit 1
-fi
-grep -Fq 'GitHub did not return a valid source commit' "$tmpdir/source-invalid.log"
-if INSTALLER_ATTESTED_SOURCE=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee \
-  run_installer "$INSTALLER" >"$tmpdir/source-mismatch.log" 2>&1; then
-  echo "installer accepted an attestation for an unrelated release source" >&2
-  exit 1
-fi
-grep -Fq 'Attested source does not match release' "$tmpdir/source-mismatch.log"
-[[ "$("$tmpdir/install/tracedecay")" == "tracedecay 9.8.7" ]]
-[[ "$(cat "$tmpdir/install/tracedecay_sdk_node.node")" == "sdk binding 9.8.7" ]]
+# Reinstalling the same release also leaves exactly one package directory.
+run_installer env TRACEDECAY_VERSION=stable "$INSTALLER" >/dev/null
+[[ "$(installed_packages)" == "${STABLE_TAG}."* && "$(installed_packages)" != "$stable_package" ]]
+[[ "$(installed_command)" == "tracedecay 9.8.7" ]]
+stable_package=$(installed_packages)
 
-# A verified archive without its binding must leave the installed pair alone.
-mkdir -p "$tmpdir/missing-addon"
-tar -czf "$tmpdir/missing-addon/${BETA_ASSET}" -C "$tmpdir/archive" tracedecay
-(
-  cd "$tmpdir/missing-addon"
-  sha256sum "$BETA_ASSET" >SHA256SUMS
-)
-if INSTALLER_ARCHIVE="$tmpdir/missing-addon/${BETA_ASSET}" \
-  INSTALLER_CHECKSUMS="$tmpdir/missing-addon/SHA256SUMS" \
-  run_installer "$INSTALLER" >"$tmpdir/missing-addon.log" 2>&1; then
-  echo "installer accepted a release without its native SDK binding" >&2
-  exit 1
-fi
-grep -Fq 'archive does not contain the native SDK binding' "$tmpdir/missing-addon.log"
-[[ "$("$tmpdir/install/tracedecay")" == "tracedecay 9.8.7" ]]
-[[ "$(cat "$tmpdir/install/tracedecay_sdk_node.node")" == "sdk binding 9.8.7" ]]
+# Each refusal below leaves the working install exactly as it was.
+assert_stable_install_intact() {
+  [[ "$(installed_command)" == "tracedecay 9.8.7" ]]
+  [[ "$(installed_packages)" == "$stable_package" ]]
+  [[ "$(ls -A "$install_dir")" == tracedecay ]]
+}
 
-# Failure to stage the addon must remove the already staged executable and
-# preserve both installed members.
-cat >"$tmpdir/bin/mktemp" <<'SH'
-#!/usr/bin/env bash
-set -euo pipefail
-case "${1:-}" in
-  */.tracedecay-sdk.install.XXXXXX)
-    printf 'addon staging unavailable\n' >&2
-    exit 1
-    ;;
-esac
-exec "${TEST_REAL_MKTEMP:?}" "$@"
-SH
-chmod +x "$tmpdir/bin/mktemp"
-if run_installer env TEST_REAL_MKTEMP="$tmpdir/tools/mktemp" "$INSTALLER" \
-  >"$tmpdir/staging-failure.log" 2>&1; then
-  echo "installer accepted failed addon staging" >&2
-  exit 1
-fi
-rm "$tmpdir/bin/mktemp"
-grep -Fq 'addon staging unavailable' "$tmpdir/staging-failure.log"
-[[ "$("$tmpdir/install/tracedecay")" == "tracedecay 9.8.7" ]]
-[[ "$(cat "$tmpdir/install/tracedecay_sdk_node.node")" == "sdk binding 9.8.7" ]]
-[[ "$(ls -A "$tmpdir/install")" == $'tracedecay\ntracedecay_sdk_node.node' ]]
+# A Rust CLI release has no standalone package.
+expect_failure "${RUST_ASSET} does not contain the standalone package" \
+  env TRACEDECAY_VERSION="$RUST_TAG" "$INSTALLER"
+assert_stable_install_intact
 
-# mv treats a directory destination as a container, including a symlink to
-# one. Refuse either occupied member before replacing the other member.
-for member in tracedecay tracedecay_sdk_node.node; do
-  for kind in directory symlink; do
-    rm -rf "$tmpdir/install"
-    run_installer env TRACEDECAY_VERSION=stable "$INSTALLER" >/dev/null
-    destination="$tmpdir/install/$member"
-    rm "$destination"
-    if [[ $kind == directory ]]; then
-      mkdir "$destination"
-    else
-      occupied="$tmpdir/occupied-${member}"
-      mkdir "$occupied"
-      ln -s "$occupied" "$destination"
-    fi
-    printf 'keep\n' >"$destination/marker"
-    if run_installer "$INSTALLER" >"$tmpdir/directory-destination.log" 2>&1; then
-      echo "installer accepted $kind destination for $member" >&2
-      exit 1
-    fi
-    grep -Fq "cannot replace ${destination}: destination is a directory" \
-      "$tmpdir/directory-destination.log"
-    [[ "$(ls -A "$destination")" == marker ]]
-    [[ "$(cat "$destination/marker")" == keep ]]
-    if [[ $kind == symlink ]]; then
-      [[ -L $destination ]]
-    fi
-    if [[ $member == tracedecay ]]; then
-      [[ "$(cat "$tmpdir/install/tracedecay_sdk_node.node")" == "sdk binding 9.8.7" ]]
-    else
-      [[ "$("$tmpdir/install/tracedecay")" == "tracedecay 9.8.7" ]]
-    fi
-    [[ "$(ls -A "$tmpdir/install")" == $'tracedecay\ntracedecay_sdk_node.node' ]]
-  done
-done
+# An engine Node cannot load (wrong libc or architecture) is caught before
+# the command moves.
+mkdir "$tmpdir/unloadable"
+stage_release 9.8.7-beta.1 "unloadable/$BETA_ASSET" unloadable/SHA256SUMS broken
+INSTALLER_ARCHIVE="$tmpdir/unloadable/$BETA_ASSET" INSTALLER_CHECKSUMS="$tmpdir/unloadable/SHA256SUMS" \
+  expect_failure "cannot load the x86_64-linux engine of ${BETA_TAG}: invalid ELF header" "$INSTALLER"
+assert_stable_install_intact
 
-# An archive whose attestation names no accepted release identity (another
-# workflow or repository, or none at all) is refused with nothing installed,
-# even though SHA256SUMS matches it.
-rm -rf "$tmpdir/install"
-mkdir -p "$tmpdir/install"
-if INSTALLER_ACCEPTED_IDENTITIES="" run_installer "$INSTALLER" >"$tmpdir/unattested.log" 2>&1; then
-  echo "installer accepted an archive without a release-workflow attestation" >&2
-  exit 1
-fi
-grep -Fq "tracedecay installer: the build-provenance attestation of ${BETA_ASSET} did not verify as ${BETA_SIGNER}:" \
-  "$tmpdir/unattested.log"
-grep -Fq 'Error: verifying with issuer "sigstore.dev"' "$tmpdir/unattested.log"
-[[ -z "$(ls -A "$tmpdir/install")" ]]
+INSTALLER_NODE_VERSION=v24.4.0 expect_failure "Node 26 or newer is required; found v24.4.0" "$INSTALLER"
+assert_stable_install_intact
 
-# Without gh the installer refuses unless the operator explicitly accepts a
-# checksum-only install, and then it says so.
-if INSTALLER_GH_DIR="$tmpdir/no-gh" run_installer "$INSTALLER" >"$tmpdir/no-gh.log" 2>&1; then
-  echo "installer installed without verifying build provenance" >&2
-  exit 1
-fi
-grep -Fq "tracedecay installer: gh (GitHub CLI) is required to verify the build-provenance attestation of ${BETA_ASSET}." \
-  "$tmpdir/no-gh.log"
-[[ -z "$(ls -A "$tmpdir/install")" ]]
+# An unrelated source cannot authorize the tag, and neither can a missing one.
+INSTALLER_ATTESTED_SOURCE=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee \
+  expect_failure 'Attested source does not match release' "$INSTALLER"
+INSTALLER_SOURCE_SHA=invalid expect_failure 'GitHub did not return a valid source commit' "$INSTALLER"
+INSTALLER_ACCEPTED_IDENTITIES="" expect_failure \
+  "the build-provenance attestation of ${BETA_ASSET} did not verify as ${BETA_SIGNER}:" "$INSTALLER"
+grep -Fq 'Error: verifying with issuer "sigstore.dev"' "$tmpdir/failure.log"
+INSTALLER_GH_DIR="$tmpdir/no-gh" expect_failure \
+  "gh (GitHub CLI) is required to verify the build-provenance attestation of ${BETA_ASSET}." "$INSTALLER"
+assert_stable_install_intact
+
+printf '%064d  %s\n' 0 "$BETA_ASSET" >"$tmpdir/mismatched-SHA256SUMS"
+INSTALLER_CHECKSUMS="$tmpdir/mismatched-SHA256SUMS" expect_failure "checksum mismatch for ${BETA_ASSET}" "$INSTALLER"
+cat "$tmpdir/SHA256SUMS" "$tmpdir/SHA256SUMS" >"$tmpdir/duplicate-SHA256SUMS"
+INSTALLER_CHECKSUMS="$tmpdir/duplicate-SHA256SUMS" \
+  expect_failure "SHA256SUMS must contain exactly one entry for ${BETA_ASSET}" "$INSTALLER"
+printf 'not-a-digest  %s\n' "$BETA_ASSET" >"$tmpdir/invalid-SHA256SUMS"
+INSTALLER_CHECKSUMS="$tmpdir/invalid-SHA256SUMS" \
+  expect_failure "SHA256SUMS has an invalid digest for ${BETA_ASSET}" "$INSTALLER"
+assert_stable_install_intact
+
+# The explicit checksum-only path says what it skipped.
 INSTALLER_GH_DIR="$tmpdir/no-gh" run_installer env TRACEDECAY_INSTALL_UNATTESTED=1 "$INSTALLER" \
   >/dev/null 2>"$tmpdir/unattested-optin.log"
-[[ "$("$tmpdir/install/tracedecay")" == "tracedecay 9.8.7-beta.1" ]]
-[[ -f "$tmpdir/install/tracedecay_sdk_node.node" ]]
-grep -Fq "tracedecay installer: WARNING: gh is not installed, so the build-provenance attestation of ${BETA_ASSET} was NOT verified" \
+[[ "$(installed_command)" == "tracedecay 9.8.7-beta.1" ]]
+grep -Fq "WARNING: gh is not installed, so the build-provenance attestation of ${BETA_ASSET} was NOT verified" \
   "$tmpdir/unattested-optin.log"
+
+# A command the installer does not own is never replaced. The Rust CLI and
+# its binding stay byte for byte, with instructions to retire them first.
+for kind in rust directory foreign-link; do
+  reset_install
+  mkdir -p "$install_dir"
+  case $kind in
+    rust)
+      cp "$tmpdir/rust/tracedecay" "$install_dir/tracedecay"
+      printf 'sdk binding\n' >"$install_dir/tracedecay_sdk_node.node"
+      ;;
+    directory) mkdir "$install_dir/tracedecay" ;;
+    foreign-link) ln -s "$tmpdir/rust/tracedecay" "$install_dir/tracedecay" ;;
+  esac
+  before=$(cd "$install_dir" && ls -lA)
+  expect_failure "$install_dir/tracedecay is not a standalone TraceDecay install." "$INSTALLER"
+  grep -Fq 'tracedecay daemon uninstall-service' "$tmpdir/failure.log"
+  grep -Fq 'Data under ~/.tracedecay stays in place' "$tmpdir/failure.log"
+  [[ "$(cd "$install_dir" && ls -lA)" == "$before" ]]
+  [[ ! -e $package_root ]]
+  [[ ! -s $gh_log ]]
+done
 
 # The live releases payload is hundreds of KB of pretty-printed lines. With the
 # asset URLs near the front and many lines after them, an early-exiting matcher
 # fed by a pipe leaves the writer to die of SIGPIPE under pipefail.
 write_large_releases() {
-  local path=$1
-  local assets=$2
+  local path=$1 assets=$2
   {
     printf '[\n  {\n    "tag_name": "%s",\n    "prerelease": true,\n' "$BETA_TAG"
     printf '    "assets": [%s],\n    "padding": [\n' "$assets"
@@ -471,146 +342,42 @@ write_large_releases() {
   } >"$path"
   (($(wc -c <"$path") > 1048576))
 }
-
 write_large_releases "$tmpdir/large-releases.json" "$(
   printf '{"browser_download_url": "https://github.com/ScriptedAlchemy/tracedecay/releases/download/%s/%s"},' \
     "$BETA_TAG" "$BETA_ASSET"
   printf '{"browser_download_url": "https://github.com/ScriptedAlchemy/tracedecay/releases/download/%s/SHA256SUMS"}' \
     "$BETA_TAG"
 )"
-rm -rf "$tmpdir/install"
-mkdir -p "$tmpdir/install"
-INSTALLER_RELEASES_JSON="$tmpdir/large-releases.json" run_installer "$INSTALLER"
-[[ "$("$tmpdir/install/tracedecay")" == "tracedecay 9.8.7-beta.1" ]]
-[[ -f "$tmpdir/install/tracedecay_sdk_node.node" ]]
-
+reset_install
+INSTALLER_RELEASES_JSON="$tmpdir/large-releases.json" run_installer "$INSTALLER" >/dev/null
+[[ "$(installed_command)" == "tracedecay 9.8.7-beta.1" ]]
 write_large_releases "$tmpdir/large-releases-without-assets.json" ""
-rm -rf "$tmpdir/install"
-mkdir -p "$tmpdir/install"
-if INSTALLER_RELEASES_JSON="$tmpdir/large-releases-without-assets.json" \
-  run_installer "$INSTALLER" >"$tmpdir/no-assets.log" 2>&1; then
-  echo "installer accepted a release without install assets" >&2
-  exit 1
-fi
-grep -Fq "no published release has install assets for x86_64-linux" \
-  "$tmpdir/no-assets.log"
-[[ -z "$(ls -A "$tmpdir/install")" ]]
+reset_install
+INSTALLER_RELEASES_JSON="$tmpdir/large-releases-without-assets.json" \
+  expect_failure "no published release has install assets for x86_64-linux" "$INSTALLER"
+[[ ! -e $install_dir/tracedecay ]]
 
-expect_installer_failure() {
-  local checksums=$1
-  local expected_message=$2
-  local output="$tmpdir/installer-failure.log"
-  if INSTALLER_CHECKSUMS="$checksums" run_installer "$INSTALLER" >"$output" 2>&1
-  then
-    echo "installer unexpectedly accepted invalid release inputs" >&2
-    exit 1
-  fi
-  grep -Fq "$expected_message" "$output"
-}
-
-printf '%064d  %s\n' 0 "$BETA_ASSET" \
-  >"$tmpdir/mismatched-SHA256SUMS"
-expect_installer_failure \
-  "$tmpdir/mismatched-SHA256SUMS" \
-  "checksum mismatch for ${BETA_ASSET}"
-
-{
-  cat "$tmpdir/SHA256SUMS"
-  cat "$tmpdir/SHA256SUMS"
-} >"$tmpdir/duplicate-SHA256SUMS"
-expect_installer_failure \
-  "$tmpdir/duplicate-SHA256SUMS" \
-  "SHA256SUMS must contain exactly one entry for ${BETA_ASSET}"
-
-printf 'not-a-digest  %s\n' "$BETA_ASSET" \
-  >"$tmpdir/invalid-SHA256SUMS"
-expect_installer_failure \
-  "$tmpdir/invalid-SHA256SUMS" \
-  "SHA256SUMS has an invalid digest for ${BETA_ASSET}"
-
-# Replacing a live install must never expose a partial or non-executable
-# binary: hooks and MCP hosts exec the installed path while the installer runs.
-{
-  printf '#!/usr/bin/env bash\nprintf '"'"'tracedecay 9.8.7-beta.1\\n'"'"'\nexit 0\n'
-  head -c 67108864 /dev/zero | tr '\0' '#'
-} >"$tmpdir/archive/tracedecay"
-chmod +x "$tmpdir/archive/tracedecay"
-new_size=$(wc -c <"$tmpdir/archive/tracedecay" | tr -d ' ')
-tar -czf "$tmpdir/${BETA_ASSET}" -C "$tmpdir/archive" tracedecay tracedecay_sdk_node.node
-(
-  cd "$tmpdir"
-  sha256sum "$BETA_ASSET" >SHA256SUMS
-)
-rm -rf "$tmpdir/install"
-mkdir -p "$tmpdir/install"
-printf '#!/usr/bin/env bash\nprintf "tracedecay old\\n"\n' >"$tmpdir/install/tracedecay"
-chmod 0755 "$tmpdir/install/tracedecay"
-old_size=$(wc -c <"$tmpdir/install/tracedecay" | tr -d ' ')
-case "$(uname -s)" in
-  Darwin) stat_args=(-f '%Lp %z') ;;
-  *) stat_args=(-c '%a %s') ;;
-esac
+# Hosts exec the command while it is replaced. Every sample must resolve to
+# a complete package: the old one or the new one, never a missing entry.
+reset_install
+run_installer env TRACEDECAY_VERSION=stable "$INSTALLER" >/dev/null
 (
   while [[ ! -e $tmpdir/stop-sampling ]]; do
-    stat "${stat_args[@]}" "$tmpdir/install/tracedecay" 2>/dev/null || echo missing
+    "$tmpdir/bin/node" "$install_dir/tracedecay" 2>/dev/null || echo missing
   done
 ) >"$tmpdir/replace-samples" &
 sampler=$!
 until [[ -s $tmpdir/replace-samples ]]; do sleep 0.01; done
 run_installer "$INSTALLER" >/dev/null
+sleep 0.2
 touch "$tmpdir/stop-sampling"
 wait "$sampler"
-[[ "$("$tmpdir/install/tracedecay")" == "tracedecay 9.8.7-beta.1" ]]
-[[ -f "$tmpdir/install/tracedecay_sdk_node.node" ]]
-[[ "$(ls -A "$tmpdir/install")" == $'tracedecay\ntracedecay_sdk_node.node' ]]
-grep -qx "755 $old_size" "$tmpdir/replace-samples"
-grep -qx "755 $new_size" "$tmpdir/replace-samples"
-grep -vx -e "755 $old_size" -e "755 $new_size" "$tmpdir/replace-samples" \
-  | sort | uniq -c >"$tmpdir/replace-torn" || true
-if [[ -s $tmpdir/replace-torn ]]; then
-  echo "installer exposed a torn binary while replacing it:" >&2
-  cat "$tmpdir/replace-torn" >&2
+[[ "$(installed_command)" == "tracedecay 9.8.7-beta.1" ]]
+grep -qx 'tracedecay 9.8.7' "$tmpdir/replace-samples"
+grep -qx 'tracedecay 9.8.7-beta.1' "$tmpdir/replace-samples"
+if grep -vx -e 'tracedecay 9.8.7' -e 'tracedecay 9.8.7-beta.1' "$tmpdir/replace-samples" | sort | uniq -c | grep .; then
+  echo "installer exposed an incomplete command while replacing it" >&2
   exit 1
 fi
-
-# The published binary has already been through release strip: its ad-hoc
-# identifier is the deps filename (`tracedecay-<hash>`), not the installed
-# name. install.sh signs the installed file.
-deps_hash=3d1e6be7cae777a9
-printf '\xcf\xfa\xed\xfe' >"$tmpdir/archive/tracedecay"
-printf 'rest' >>"$tmpdir/archive/tracedecay"
-chmod +x "$tmpdir/archive/tracedecay"
-cat >"$tmpdir/bin/codesign" <<'SH'
-#!/usr/bin/env bash
-set -euo pipefail
-if [[ ${1:-} == -d || ${1:-} == -dv || ${1:-} == --display ]]; then
-  printf '%s\n' "${CODESIGN_REPORT:-}"
-  exit 0
-fi
-printf '%s\n' "$*" >>"${CODESIGN_LOG:?}"
-SH
-chmod +x "$tmpdir/bin/codesign"
-codesign_log=$tmpdir/codesign.log
-: >"$codesign_log"
-PATH="$tmpdir/bin:$PATH" \
-  CODESIGN_LOG="$codesign_log" \
-  codesign --force --sign - --identifier "tracedecay-${deps_hash}" \
-  "$tmpdir/archive/tracedecay"
-tar -czf "$tmpdir/${BETA_ASSET}" -C "$tmpdir/archive" tracedecay tracedecay_sdk_node.node
-(
-  cd "$tmpdir"
-  sha256sum "$BETA_ASSET" >SHA256SUMS
-)
-rm -rf "$tmpdir/install"
-mkdir -p "$tmpdir/install"
-CODESIGN_LOG="$codesign_log" \
-  CODESIGN_REPORT=$'Identifier=tracedecay-'"${deps_hash}"$'\nSignature=adhoc\nTeamIdentifier=not set\n' \
-  run_installer env TRACEDECAY_ASSUME_DARWIN=1 "$INSTALLER" \
-  >"$tmpdir/macho-install.log"
-strip_line=$(head -n 1 "$codesign_log")
-stable_line=$(tail -n 1 "$codesign_log")
-[[ $strip_line == "--force --sign - --identifier tracedecay-${deps_hash} ${tmpdir}/archive/tracedecay" ]]
-[[ $stable_line == "--force --sign - --identifier dev.tracedecay.cli -r=designated => identifier \"dev.tracedecay.cli\" ${tmpdir}/install/.tracedecay.install."* ]]
-[[ "$(ls -A "$tmpdir/install")" == $'tracedecay\ntracedecay_sdk_node.node' ]]
-[[ $strip_line != "$stable_line" ]]
-grep -Fq "Installed tracedecay ${BETA_TAG#v}" "$tmpdir/macho-install.log"
+[[ "$(ls -A "$install_dir")" == tracedecay ]]
+echo "install script tests passed"

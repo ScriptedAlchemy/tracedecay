@@ -37,6 +37,8 @@ TD_CANARY_ARCHIVE="$out/$name" TD_CANDIDATE_SHA256="$pin" T3_ROOT="$T3_ROOT" \
 installed="$stage/consumer/node_modules/@tracedecay/t3-darwin-arm64/store"
 node plugin/t3/distribution.mjs install "$T3_ROOT" "$stage/verified" "$pin" "$installed"
 cmp "$stage/verified/plugin-artifacts/lock.json" "$installed/plugin-artifacts/lock.json"
+cmp "$stage/verified/federation-artifacts.json" "$installed/federation-artifacts.json"
+export TD_QUALIFY_SHA256="$pin"
 store="$stage/verified/plugin-artifacts"
 TD_INSTALLED_TEST_STATE="$stage/state" T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE="$store" \
   bash .github/tools/remote-canary/node-test.sh plugin/t3/test/installedHost.mjs \
@@ -44,6 +46,7 @@ TD_INSTALLED_TEST_STATE="$stage/state" T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE="$s
     plugin/t3/test/durability.test.mjs plugin/t3/test/retraction.test.mjs \
     plugin/t3/test/readerIdentity.test.mjs plugin/t3/test/standalonePortable.test.mjs \
     plugin/t3/test/installedWorkerRecovery.test.mjs plugin/t3/test/portableParity.test.mjs \
+    plugin/t3/test/peerActivity.test.mjs \
     plugin/t3/test/modelReviewHost.test.mjs plugin/t3/test/finalization.test.mjs
 # Mount the installed web tree, not dist/web, so a missing manifest or chunk fails here.
 web=$(node -e 'const s = require(process.argv[1]); const [{ release }] = JSON.parse(s.environment.T3CODE_FEATURE_PLUGINS).plugins

@@ -10,7 +10,7 @@ import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { installDistribution } from '../distribution.mjs';
 import { packageRelease } from '../package.mjs';
-import { fixtureHost } from './fixtureHost.mjs';
+import { fixtureHost, workspaceFiles } from './fixtureHost.mjs';
 
 const path = 'src/library.ts';
 const library = `export class Writer {
@@ -110,8 +110,16 @@ export async function withVillageHost(t, visit) {
   await rm(directory, { recursive: true });
   console.log('Installed native distribution with verified companion', companion.sha256);
   const store = join(destination, 'plugin-artifacts');
-  process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE = store;
-  t.after(() => { delete process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE; });
+  for (const [key, value] of Object.entries({
+    T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE: store, TD_QUALIFY_SHA256: companion.sha256,
+  })) {
+    const previous = process.env[key];
+    process.env[key] = value;
+    t.after(() => {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    });
+  }
   const { environment } = JSON.parse(await readFile(join(store, 'selection.json'), 'utf8'));
   const { plugins } = JSON.parse(environment.T3CODE_FEATURE_PLUGINS);
   const { release } = plugins.find(row => row.enabled && row.release.pluginId === 'tracedecay/workspace');
@@ -123,6 +131,7 @@ export async function withVillageHost(t, visit) {
   const projectId = 'library';
   const threadId = 'lead';
   const host = await fixtureHost(t, projectId, release);
+  const files = await workspaceFiles();
   const { environmentId, workspaceRoot } = host;
   const otherRoot = join(workspaceRoot, '..', 'other');
   const scope = { environmentId, projectId, threadId };
@@ -153,6 +162,7 @@ export async function withVillageHost(t, visit) {
   };
 
   return host.run(Effect.gen(function* () {
+    const source = yield* files.WorkspaceFileSystem;
     const sink = yield* host.Sink.EventSinkV2;
     yield* host.createProject;
     yield* host.createProjectAt('other', otherRoot);
@@ -233,8 +243,9 @@ export async function withVillageHost(t, visit) {
       return visit({
         scope, workspaceRoot, otherRoot, destination, release, entry: active, read, advance, expire,
         target, request, requestStatus, readProjection, moveToLinkedWorktree, permissions: host.principal.scopes,
+        readFileAt: input => execute(source.readFile(input)),
         membership: ids => execute(projection.getThreadLinkMetadata(ids)),
       });
     });
-  }));
+  }).pipe(Effect.provide(files.layer)));
 }

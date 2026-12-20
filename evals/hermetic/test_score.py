@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from score import evaluate_scenario, score_run
+from score import count_codex_tools, evaluate_scenario, score_run
 
 class NegativeExpectationTests(unittest.TestCase):
     def grade(self, calls, status=0):
@@ -150,6 +150,50 @@ class ExactRunEvidenceTests(unittest.TestCase):
         result = self.grade(agent="codex")
         self.assertTrue(result["pass"], result)
         self.assertEqual(result["tracedecay_tool_uses"], 1)
+
+
+class HermeticScoreTest(unittest.TestCase):
+    def test_missing_expected_mcp_tool_fails(self):
+        scenario = {
+            "id": "mcp-first",
+            "expected_tools": ["tracedecay_diff_context"],
+        }
+
+        result = evaluate_scenario(
+            scenario,
+            session_id="s1",
+            transcript=None,
+            td_tools=["tracedecay_search"],
+            native_tools=[],
+            commands=[],
+        )
+
+        self.assertFalse(result["pass"], result)
+        self.assertEqual(result["expected_tools_missing"], ["tracedecay_diff_context"])
+
+    def test_codex_jsonl_collects_tool_names_and_commands(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "codex.jsonl"
+            path.write_text(
+                json.dumps(
+                    {
+                        "type": "function_call",
+                        "name": "exec_command",
+                        "arguments": {
+                            "cmd": "tracedecay tool diff_context --args -"
+                        },
+                    }
+                )
+                + "\n"
+                + json.dumps({"tool_name": "tracedecay_search"})
+                + "\n"
+            )
+
+            td_tools, native_tools, commands = count_codex_tools(path)
+
+        self.assertEqual(td_tools, ["tracedecay_search"])
+        self.assertIn("exec_command", native_tools)
+        self.assertEqual(commands, ["tracedecay tool diff_context --args -"])
 
 
 if __name__ == "__main__":

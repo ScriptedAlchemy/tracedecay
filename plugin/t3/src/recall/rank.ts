@@ -1,3 +1,4 @@
+import * as Schema from 'effect/Schema';
 import type { Decision } from '../core/impact.ts';
 import { scoreMatches } from '../lcm/read.ts';
 
@@ -8,6 +9,12 @@ function terms(text: string) {
 export function queryTokens(query: string) {
   return [...new Set(terms(query))].sort();
 }
+
+const encoder = new TextEncoder();
+export const DecisionQuery = Schema.String.check(Schema.isMaxLength(4096), Schema.makeFilter(value => {
+  const count = queryTokens(value).length;
+  return count > 0 && count <= 64 && encoder.encode(value).length <= 4096;
+}));
 
 export function decisionCandidates<Item extends Decision>(tokens: readonly string[], decisions: readonly Item[]) {
   const documents = decisions.map(({ note, path }) => {

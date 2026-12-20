@@ -25,7 +25,7 @@ export function CivicDoor({ door, children, ...props }: Props & { door: boolean;
   if (open) return <CivicInterior {...props} close={() => setOpen(false)} />;
   return <>
     {children}
-    <button type="button" className="td-symbol-open td-civic-open" data-building-door={door || undefined}
+    <button type="button" className="td-symbol-open" data-building-door={door || undefined}
       aria-keyshortcuts={door ? 'Enter' : undefined} onClick={() => setOpen(true)}>
       {door ? 'Enter building' : 'Look inside'}
     </button>

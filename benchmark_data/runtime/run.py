@@ -495,17 +495,15 @@ def _run_capture(
         result = response_document.get("structuredContent")
         if not isinstance(result, dict):
             fail("exact-symbol capture returned no structured result")
-        matches = result.get("matches")
+        # The anchored symbol-name route ranks the exact definition first.
+        results = result.get("results")
+        top = results[0] if isinstance(results, list) and results else None
+        display = top.get("display") if isinstance(top, dict) else None
         if (
-            result.get("name") != expected_symbol
-            or result.get("count") != 1
-            or not isinstance(matches, list)
-            or len(matches) != 1
-            or not isinstance(matches[0], dict)
-            or matches[0].get("name") != expected_symbol
-            or matches[0].get("line") != 15
-            or not isinstance(matches[0].get("file"), str)
-            or Path(matches[0]["file"]).parts[-2:] != ("src", "catalog.py")
+            not isinstance(display, dict)
+            or display.get("name") != expected_symbol
+            or not isinstance(display.get("path"), str)
+            or Path(display["path"]).parts[-2:] != ("src", "catalog.py")
         ):
             fail("exact-symbol capture did not return the fixture definition")
         daemon_survived = daemon.is_alive

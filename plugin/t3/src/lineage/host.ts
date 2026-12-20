@@ -49,6 +49,8 @@ export const queryCodeLineage = Effect.fn('TraceDecay.queryCodeLineage')(functio
   scope: PluginOperationScope,
   queryProjectWorker?: QueryWorker,
 ) {
+  // T3 withholds this capability when the caller lacks checkout access. Edit history is scoped too.
+  if (!queryProjectWorker) return yield* unavailable();
   if (Result.isFailure(decodeInput(input))) return yield* new FeatureEvidenceError({ reason: 'invalid-input' });
   const readWorkspace = input.repository === undefined ? source.readWorkspace :
     source.readWorkspaceWithRepositories ?? source.readWorkspace;
@@ -87,27 +89,25 @@ export const queryCodeLineage = Effect.fn('TraceDecay.queryCodeLineage')(functio
   }
   const { filePath, symbol, repository } = input;
   let verified: typeof WorkerResult.Type | undefined;
-  if (queryProjectWorker) {
-    // An invocation failure can mean that the checkout grant was revoked in flight.
-    const raw = yield* queryProjectWorker('project', 'engine', {
-      codeLineage: { filePath, ...(symbol === undefined ? {} : { symbol }), postimages },
-    }, repository).pipe(Effect.mapError(unavailable));
-    const decoded = decodeWorker(raw);
-    if (Result.isSuccess(decoded)) {
-      const result = decoded.success;
-      if (result.checkoutPath !== resolve(root) || result.filePath !== filePath) return yield* unavailable();
-      if (result.state === 'verified') {
-        if (result.digest === null || result.postimages.length !== postimages.length ||
-            new Set(result.symbols.map(row => row.id)).size !== result.symbols.length ||
-            (symbol !== undefined && result.symbols.some(row => row.name !== symbol && row.qualifiedName !== symbol)))
-          return yield* unavailable();
-      } else if (result.digest !== null || result.symbolsComplete || result.symbols.length || result.postimages.length) {
+  // An invocation failure can mean that the checkout grant was revoked in flight.
+  const raw = yield* queryProjectWorker('project', 'engine', {
+    codeLineage: { filePath, ...(symbol === undefined ? {} : { symbol }), postimages },
+  }, repository).pipe(Effect.mapError(unavailable));
+  const decoded = decodeWorker(raw);
+  if (Result.isSuccess(decoded)) {
+    const result = decoded.success;
+    if (result.checkoutPath !== resolve(root) || result.filePath !== filePath) return yield* unavailable();
+    if (result.state === 'verified') {
+      if (result.digest === null || result.postimages.length !== postimages.length ||
+          new Set(result.symbols.map(row => row.id)).size !== result.symbols.length ||
+          (symbol !== undefined && result.symbols.some(row => row.name !== symbol && row.qualifiedName !== symbol)))
         return yield* unavailable();
-      }
-      verified = result;
-    } else if (raw === null || typeof raw !== 'object' || !('state' in raw) || raw.state !== 'unavailable' || Object.keys(raw).length !== 1) {
+    } else if (result.digest !== null || result.symbolsComplete || result.symbols.length || result.postimages.length) {
       return yield* unavailable();
     }
+    verified = result;
+  } else if (raw === null || typeof raw !== 'object' || !('state' in raw) || raw.state !== 'unavailable' || Object.keys(raw).length !== 1) {
+    return yield* unavailable();
   }
   const after = yield* readWorkspace;
   if (!active(after, scope) || after.revision !== before.revision || after.workspaceRoot !== before.workspaceRoot ||

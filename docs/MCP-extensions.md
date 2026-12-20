@@ -340,9 +340,11 @@ last call within a session, rather than a new top-level tool.
 pattern was `grep -A 20 "pub fn resolve_provider_api_key"`, reading a function or constant body
 by name without knowing which file it lives in.
 
-**Status:** Shipped as two calls. `tracedecay_find_exact_symbol` (or `tracedecay_search`
-for partial names) returns the node ID. `tracedecay_source_body` with that node ID returns
-the exact body and its 1-based line range.
+**Status:** Moved to the Effect standalone entry point as one call.
+`standalone.mjs <checkout> --source` (MCP tool `tracedecay_code_source`) resolves a name,
+optionally narrowed by file and line, and returns the declaration text and its 1-based
+line range only while the file still matches the indexed digest. The two Rust routes that
+served this were retired.
 
 ---
 
@@ -384,7 +386,7 @@ scan, where measurable.
 
 | Tool | Status | Evidence | Complexity | Impact |
 |---|---|---|---|---|
-| `tracedecay_source_body` | shipped | 1571 targeted Reads + 52 sed -n | Low | **High** |
+| `tracedecay_code_source` (standalone) | shipped | 1571 targeted Reads + 52 sed -n | Low | **High** |
 | `tracedecay_todos` | shipped | scattered across projects | Low | Medium |
 | `tracedecay_diagnostics` | proposed | 777 cargo invocations | High (compiler integration) | **Very high** |
 | `tracedecay_source_outline` | shipped | 618 symbol-skeleton greps | Low | **High** |

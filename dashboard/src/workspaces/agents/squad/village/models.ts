@@ -131,30 +131,47 @@ export function lathe(p: T.Object3D, c: Paint, profile: number[][]) {
 export function batch(root: T.Object3D, cellSize?: number) {
   root.updateWorldMatrix(true, true);
   const inverse = root.matrixWorld.clone().invert();
-  const sets = new Map<string, T.Mesh<T.BufferGeometry, T.Material>[]>();
+  type Part = T.Mesh<T.BufferGeometry, T.Material>;
+  const sets: Part[][] = [];
+  const byGeometry = new Map<T.BufferGeometry, Map<T.Material, Part[][]>>();
   root.traverse((m) => {
     if (!(m instanceof T.Mesh) || m instanceof T.InstancedMesh || m.material.transparent) return;
-    const key = m.geometry.uuid + m.material.uuid + m.layers.mask;
-    const set = sets.get(key) ?? [];
+    let materials = byGeometry.get(m.geometry);
+    if (!materials) byGeometry.set(m.geometry, (materials = new Map()));
+    let layers = materials.get(m.material);
+    if (!layers) materials.set(m.material, (layers = []));
+    let set = layers.find(([first]) => first!.layers.mask === m.layers.mask);
+    if (!set) {
+      layers.push((set = []));
+      sets.push(set);
+    }
     set.push(m);
-    sets.set(key, set);
   });
   const color = new T.Color(),
-    matrix = new T.Matrix4();
-  function emit(chunks: T.Mesh<T.BufferGeometry, T.Material>[]) {
+    matrix = new T.Matrix4(),
+    tints = new Map<unknown, T.Color>(),
+    batched = new Set<T.Object3D>();
+  function tint(value: unknown) {
+    const known = tints.get(value);
+    if (known) return color.copy(known);
+    color.set(value as T.ColorRepresentation);
+    if (typeof value === 'string' && /^#(?:[\da-f]{3}){1,2}$/i.test(value)) tints.set(value, color.clone());
+    return color;
+  }
+  function emit(chunks: Part[]) {
     const { geometry, material } = chunks[0]!;
     const draw = new T.InstancedMesh(geometry, material, chunks.length);
     draw.layers.mask = chunks[0]!.layers.mask;
     draw.castShadow = draw.receiveShadow = !(material instanceof T.MeshBasicMaterial);
     chunks.forEach((o, i) => {
       draw.setMatrixAt(i, matrix.multiplyMatrices(inverse, o.matrixWorld));
-      draw.setColorAt(i, color.set(o.userData.tint ?? '#ffffff'));
-      o.removeFromParent();
+      draw.setColorAt(i, tint(o.userData.tint ?? '#ffffff'));
+      batched.add(o);
     });
     indexedRaycast(draw);
     root.add(draw);
   }
-  for (const chunks of sets.values()) {
+  for (const chunks of sets) {
     // Leave small batches intact to limit extra draw calls.
     if (!cellSize || chunks.length < 512) {
       emit(chunks);
@@ -170,6 +187,25 @@ export function batch(root: T.Object3D, cellSize?: number) {
       else cells.set(key, [mesh]);
     }
     for (const cell of cells.values()) emit(cell);
+  }
+  detach(batched);
+}
+
+function detach(parts: Set<T.Object3D>) {
+  const parents = new Set<T.Object3D>();
+  for (const part of parts) if (part.parent) parents.add(part.parent);
+  for (const parent of parents) {
+    const { children } = parent;
+    let kept = 0;
+    for (const child of children) if (!parts.has(child)) children[kept++] = child;
+    children.length = kept;
+  }
+  for (const part of parts) {
+    const parent = part.parent;
+    if (!parent) continue;
+    part.parent = null;
+    part.dispatchEvent({ type: 'removed' });
+    parent.dispatchEvent({ type: 'childremoved', child: part });
   }
 }
 

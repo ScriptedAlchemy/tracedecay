@@ -125,10 +125,23 @@ fn application_contribution_set_uses_registered_feedback_handlers() {
 fn verified_graph_mcp_reads_have_application_primitive_admission_identity() {
     let contribution = primitive_read_contribution().unwrap();
 
+    for retired in ["find_exact_symbol", "impact", "source_body", "test_map"] {
+        assert!(
+            primitive_read_operation(retired).unwrap().is_none(),
+            "{retired}"
+        );
+        assert!(
+            !contribution
+                .bindings()
+                .iter()
+                .any(|binding| binding.operation().as_str() == retired)
+        );
+    }
+
     for operation_name in [
         "context",
         "node",
-        "impact",
+        "by_qualified_name",
         "similar",
         "rename_preview",
         "port_status",

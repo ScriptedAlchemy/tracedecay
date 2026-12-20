@@ -18,9 +18,10 @@ import * as Schema from 'effect/Schema';
 import {
   configureHostedSummary, hostedSummaryCollection, hostedSummaryDomain, hostedSummarySourceDefinition, hostedSummaryTask,
   HostedSummaryLatestAttempt, HostedSummaryRecord, HostedSummaryState, HostedSummaryStep, HostedSummaryWorkflow, initialHostedSummaryState, maxHistoryPrevious, maxSourceExcerpt,
-  readHostedSummary,
+  readHostedSummary, RetiredSummaryRecord,
   maxSummarySteps, SummaryOutput, summaryPolicyVersion,
 } from './hostedDefinition.ts';
+import { runHostedAutomationGeneration } from '../automation/hostedGeneration.ts';
 import { configuredModel, sameGenerationConsent, storeModel } from '../generationModel.ts';
 import { checkoutKey, digest, readRunSources, readSummaryRun, sameWorkspace, scopeKey, workspaceFor } from './hostedEvidence.ts';
 import { promptRow, revalidateSummarySources, selectSummarySources, selectWorkflowSources, summaryExcerpt } from './hostedSelection.ts';
@@ -62,10 +63,7 @@ const optInKey = ({ enabledSince, optInRevision, configuration }: State) => [
   ...(configuration.enabled && configuration.multiStep ? ['multi-step'] : []),
 ] as const;
 const intervalKey = (scope: PluginOperationScope, checkout: string, { sources, coverage, policyVersion }: Pick<RecordValue, 'sources' | 'coverage' | 'policyVersion'>,
-  optIn?: ReturnType<typeof optInKey>) => digest([
-  policyVersion, scopeKey(scope), checkout, sources.map(source => source.key), ...(optIn ?? []),
-  ...(coverage === undefined ? [] : [coverage]),
-]);
+  optIn: ReturnType<typeof optInKey>) => digest([policyVersion, scopeKey(scope), checkout, sources.map(source => source.key), ...optIn, coverage]);
 const publicationRevision = ({ interval, modelSelection, statements, workflow }: Omit<Published, 'revision'>) =>
   digest([interval, ...(modelSelection.source ? [modelSelection.source] : []), modelSelection.instanceId, modelSelection.model,
     ...(modelSelection.revision === undefined ? [] : [modelSelection.revision]), ...(workflow ? [workflow.nodes] : []), statements.map(({ text, sourceKeys }) => [text, sourceKeys])]);
@@ -87,7 +85,13 @@ function rowReader<S extends Schema.ConstraintDecoder<unknown>>(schema: S) {
     return { revision, value };
   });
 }
-const loadRecord = rowReader(HostedSummaryRecord);
+const loadStored = rowReader(Schema.Union([HostedSummaryRecord, RetiredSummaryRecord]));
+const loadRecord = Effect.fn('TraceDecay.summaryRun')(function* (key: string) {
+  const { revision, value } = yield* loadStored(key);
+  if (value?.policyVersion !== 1) return { revision, value };
+  const { scope, runId, ordinal } = value;
+  return { revision, value: { status: 'retired', scope, runId, ordinal } as const };
+});
 const loadLatest = rowReader(HostedSummaryLatestAttempt);
 const loadStepRecord = rowReader(HostedSummaryStep);
 
@@ -147,8 +151,10 @@ const summarizeCompletedRun = defineFeatureTask({
     const stepIndex = payload.step ?? 0;
     if (stepIndex !== (recovered?.workflow?.current ?? 0)) return unchanged;
     const step = recovered?.workflow === undefined ? undefined : (yield* loadStep(recovered.interval, stepIndex)).value;
-    const savedOutput = recovered?.workflow === undefined ? recovered?.output : step?.output;
-    if (recovered && savedOutput === undefined && (recovered.workflow === undefined || step !== null)) return unchanged;
+    const previousDispatch = recovered?.workflow === undefined ? recovered : step;
+    const savedOutput = previousDispatch?.outcome === 'completed' ? previousDispatch.output : undefined;
+    // A marker without a validated answer cannot authorize another send, even on a new claim.
+    if (previousDispatch && savedOutput === undefined) return unchanged;
     const workspace = yield* workspaceFor(scope);
     const run = yield* readSummaryRun(workspace, payload.runId);
     if (run.completedAt === null || run.status !== payload.status ||
@@ -214,9 +220,8 @@ const summarizeCompletedRun = defineFeatureTask({
     const citations = [head.citation, ...tail.map(({ citation }) => citation)] as const;
     const checkout = checkoutKey(workspace);
     const optIn = optInKey(state);
-    // Older and interrupted single calls keep their exact citation range and identity.
-    const coverage = recovered?.coverage ?? ('coverage' in selected ? selected.coverage : undefined);
-    const lineage = { sources: citations, ...(coverage && { coverage }), policyVersion: summaryPolicyVersion } as const;
+    const { coverage } = selected;
+    const lineage = { sources: citations, coverage, policyVersion: summaryPolicyVersion } as const;
     const interval = intervalKey(scope, checkout, lineage, optIn);
     if (recovered && (recovered.interval !== interval || !sameGenerationConsent(modelSelection, recovered.modelSelection))) return unchanged;
     const rows = selected.sources.map(promptRow);
@@ -229,7 +234,7 @@ const summarizeCompletedRun = defineFeatureTask({
     const workflow = recovered?.workflow ??
       (configuration.multiStep ? { current: 0, nodes: plannedNodes, promptLimit } : undefined);
     const node = nodes[stepIndex];
-    if (!node || coverage === undefined) return yield* storageReadError();
+    if (!node) return yield* storageReadError();
     const reservation = {
       status: 'reserved', scope, checkout, interval, policyVersion: summaryPolicyVersion,
       sources: citations, coverage, runId: run.id, ordinal: run.ordinal, modelSelection,
@@ -237,37 +242,6 @@ const summarizeCompletedRun = defineFeatureTask({
     } as const satisfies RecordValue;
     if (!recordIs(reservation) || !storageValueIs(reservation)) return skipped('evidence-limit');
     const latestKey = latestAttemptKey(scope);
-    // Nothing has been sent yet, so a conflict leaves this run free to reserve again. Each
-    // attempt checks the generator consent, the scope and the evidence revision again. It
-    // then expects the revision of its first collection read, which fences the later ones.
-    let reserved: { readonly revision: number } | undefined = recovered ? before : undefined;
-    for (let attempt = 0; attempt < maxCommitAttempts && reserved === undefined; attempt++) {
-      if (attempt > 0) {
-        const current = yield* consentedLimits;
-        if (current === null || current.promptLimit !== limits.promptLimit || current.timeoutMs !== timeoutMs ||
-            current.outputLimit !== outputLimit) return generatorUnavailable;
-      }
-      if (!sameWorkspace(workspace, yield* workspaceFor(scope))) return skipped('sources-changed');
-      const current = yield* loadRecord(key);
-      if (current.value !== null) return unchanged;
-      const { value: previous } = yield* loadLatest(latestKey);
-      // A persisted pointer can name its run without repeating the ordinal.
-      const latestOrdinal = previous === null ? 0 : previous.ordinal ?? (yield* loadAttemptRun(scope, previous))?.ordinal;
-      if (latestOrdinal === undefined) return yield* storageReadError();
-      const committed = yield* commitUnlessConflict({
-        mutationId: 'reserve-' + interval, expectedRevision: current.revision,
-        changes: [
-          { type: 'put', key, value: reservation },
-          ...(run.ordinal > latestOrdinal ? [{ type: 'put' as const, key: latestKey,
-            value: { status: 'latest-attempt', ...runPointer } }] : []),
-        ],
-      });
-      if (committed === null) continue;
-      if (committed.replayed) return unchanged;
-      reserved = committed;
-    }
-    if (reserved === undefined) return yield* new FeatureProjectStorageError({ reason: 'conflict' });
-
     let prompt = leafPromptPrefix + '[' + rows.slice(node.start, node.end).join(',') + ']';
     let allowedCitations = citations.slice(node.start, node.end);
     const outputBytes = workflow === undefined ? Infinity : workflowOutputBytes(promptLimit);
@@ -291,87 +265,144 @@ const summarizeCompletedRun = defineFeatureTask({
       validCitations(output, allowedCitations) && Buffer.byteLength(JSON.stringify(output)) <= outputBytes;
     const dispatchKey = workflow === undefined ? key : stepKey(interval, stepIndex);
     const dispatch = workflow === undefined ? reservation : { status: 'summary-step', interval, index: stepIndex } as const;
-    if (workflow !== undefined && savedOutput === undefined) {
-      let claimed = false;
+    // The first step and its run share one reservation. A continuation must
+    // still name the exact unclaimed step in the current run.
+    let reservedRevision = before.revision;
+    let ownsDispatch = false;
+    let refused = unchanged;
+    const reserve = Effect.gen(function* () {
       for (let attempt = 0; attempt < maxCommitAttempts; attempt++) {
+        if (attempt > 0) {
+          const current = yield* consentedLimits;
+          if (current === null || current.promptLimit !== limits.promptLimit || current.timeoutMs !== timeoutMs ||
+              current.outputLimit !== outputLimit) {
+            refused = generatorUnavailable;
+            return false;
+          }
+        }
+        if (!sameWorkspace(workspace, yield* workspaceFor(scope))) {
+          refused = skipped('sources-changed');
+          return false;
+        }
         const current = yield* loadRecord(key);
-        const previous = yield* loadStep(interval, stepIndex);
-        if (current.revision !== previous.revision) continue;
-        if (previous.value !== null || current.value?.status !== 'reserved' || current.value.interval !== interval ||
-            current.value.workflow?.current !== stepIndex || !sameWorkspace(workspace, yield* workspaceFor(scope))) return unchanged;
+        if (recovered) {
+          if (current.value?.status !== 'reserved' || current.value.interval !== interval ||
+              current.value.workflow?.current !== stepIndex ||
+              !sameGenerationConsent(modelSelection, current.value.modelSelection)) return false;
+        } else if (current.value !== null) return false;
+        if (workflow) {
+          const previous = yield* loadStep(interval, stepIndex);
+          if (current.revision !== previous.revision) continue;
+          if (previous.value !== null) return false;
+        }
+        const changes: FeatureProjectStorageCommit['changes'][number][] = [];
+        if (!recovered) {
+          const { value: previous } = yield* loadLatest(latestKey);
+          const latestOrdinal = previous === null ? 0 : previous.ordinal ?? (yield* loadAttemptRun(scope, previous))?.ordinal;
+          if (latestOrdinal === undefined) return yield* storageReadError();
+          if (run.ordinal > latestOrdinal) changes.push({ type: 'put', key: latestKey,
+            value: { status: 'latest-attempt', ...runPointer } });
+          if (workflow) changes.push({ type: 'put', key, value: reservation });
+        }
         const committed = yield* commitUnlessConflict({
-          mutationId: `reserve-step-${interval}-${stepIndex}`, expectedRevision: previous.revision,
-          changes: [{ type: 'put', key: dispatchKey, value: dispatch }],
+          mutationId: workflow ? `reserve-step-${interval}-${stepIndex}` : 'reserve-' + interval,
+          expectedRevision: current.revision,
+          changes: [{ type: 'put', key: dispatchKey, value: dispatch }, ...changes],
         });
         if (committed === null) continue;
-        if (committed.replayed) return unchanged;
-        claimed = true;
-        break;
+        if (committed.replayed) return false;
+        reservedRevision = committed.revision;
+        ownsDispatch = true;
+        return true;
       }
-      if (!claimed) return yield* new FeatureProjectStorageError({ reason: 'conflict' });
-    }
-    const request = {
-      modelSelection: selection, purpose: 'tracedecay.thread-summary', timeoutMs,
-      prompt, output: SummaryOutput,
-    };
-    const outcome = savedOutput !== undefined ? Result.succeed(savedOutput) : yield* Effect.gen(function* () {
-      if (!sameWorkspace(workspace, yield* workspaceFor(scope))) return null;
-      return yield* (provider && providerGeneration
-        ? providerGeneration.generate({ ...request, modelSelection: provider })
-        : generation.generate({ ...request, policy, maxOutputTokens: outputLimit })).pipe(Effect.result);
+      return yield* new FeatureProjectStorageError({ reason: 'conflict' });
     });
-    const completion = outcome === null || (Result.isFailure(outcome) &&
-      ['invalid-input', 'unsupported'].includes(outcome.failure.code)) ? 'not-dispatched' :
-      Result.isSuccess(outcome) || outcome.failure.code === 'invalid-output' ? 'completed' : undefined;
-    if (completion !== undefined && savedOutput === undefined) {
-      const output = outcome !== null && Result.isSuccess(outcome) && validOutput(outcome.success) ? outcome.success : undefined;
-      let recorded = false;
+
+    type Output = typeof SummaryOutput.Type;
+    const complete = (completion: 'completed' | 'not-dispatched', output?: Output) => Effect.gen(function* () {
       for (let attempt = 0; attempt < maxCommitAttempts; attempt++) {
         const latest = workflow === undefined ? yield* loadRecord(key) : yield* loadStep(interval, stepIndex);
-        if (latest.value?.status !== dispatch.status || latest.value.interval !== interval) return unchanged;
+        if (latest.value?.status !== dispatch.status || latest.value.interval !== interval ||
+            latest.value.outcome !== undefined) return yield* new FeatureProjectStorageError({ reason: 'stale' });
         const committed = yield* commitUnlessConflict({
           mutationId: completion + '-' + interval + (workflow ? '-' + stepIndex : ''), expectedRevision: latest.revision,
           changes: [{ type: 'put', key: dispatchKey, value: { ...dispatch, outcome: completion,
             ...(output === undefined ? {} : { output }),
           } }],
         });
-        if (committed === null) continue;
-        recorded = true;
-        break;
+        if (committed !== null) return;
       }
       // A single-step result can still publish atomically against its run record.
-      // A continuation needs its completed child saved before it can enqueue.
-      if (!recorded && (workflow || output === undefined))
-        return yield* new FeatureProjectStorageError({ reason: 'conflict' });
-    }
-    if (outcome === null) return skipped('sources-changed');
-    if (completion === 'not-dispatched') return generatorUnavailable;
-    if (completion === undefined) return failedGeneration('interrupted');
-    if (Result.isFailure(outcome) || !validOutput(outcome.success))
-      return failedGeneration('no-publication');
-    const generated = outcome.success;
+      if (workflow || output === undefined) return yield* new FeatureProjectStorageError({ reason: 'conflict' });
+    });
 
-    let refreshed = yield* workspaceFor(scope);
-    if (!sameWorkspace(workspace, refreshed)) {
-      // A refreshed task cannot enqueue work. Retry the claim from its saved output.
-      if (workflow && stepIndex < nodes.length - 1 && checkoutKey(refreshed) === checkout)
-        return yield* new FeatureEvidenceError({ reason: 'stale' });
-      // A new turn can start while the generator is running. T3 must pin a new
-      // revision before we read the entire source interval again.
-      if (checkoutKey(refreshed) !== checkout || !beginThreadRevalidation || !(yield* beginThreadRevalidation))
-        return unchanged;
-      refreshed = yield* workspaceFor(scope);
-      if (checkoutKey(refreshed) !== checkout) return unchanged;
+    let refreshed = workspace;
+    let publishing = savedOutput !== undefined;
+    let retryContinuation = false;
+    const binding = digest([snapshot.revision, interval, modelSelection, stepIndex, prompt]);
+    // T3 fences this task's original domain revision (including the selected
+    // account and opt-in) at transport and settlement. Rehydrate the entire
+    // interval here, including sources outside the current leaf.
+    const readBinding = Effect.gen(function* () {
+      const current = yield* workspaceFor(scope);
+      if (!sameWorkspace(workspace, current)) {
+        if (!publishing || checkoutKey(current) !== checkout) return null;
+        if (workflow && stepIndex < nodes.length - 1) {
+          // A refreshed task cannot enqueue work. Replay from the saved answer.
+          retryContinuation = true;
+          return null;
+        }
+        if (!beginThreadRevalidation || !(yield* beginThreadRevalidation)) return null;
+        refreshed = yield* workspaceFor(scope);
+        if (checkoutKey(refreshed) !== checkout) return null;
+      }
+      const freshRun = yield* readSummaryRun(refreshed, run.id);
+      if (freshRun.ordinal !== run.ordinal || freshRun.completedAt === null ||
+          DateTime.toEpochMillis(freshRun.completedAt) !== completedAt ||
+          DateTime.toEpochMillis(freshRun.requestedAt) !== DateTime.toEpochMillis(run.requestedAt)) return null;
+      const fresh = yield* readRunSources(refreshed, freshRun, configuration.includeTools);
+      if (!fresh || !revalidateSummarySources(fresh, citations, coverage)) return null;
+      if (node.kind === 'rollup') {
+        const children = [];
+        for (const index of node.children) {
+          const child = (yield* loadStep(interval, index)).value;
+          if (child?.outcome !== 'completed' || !child.output) return null;
+          children.push(child.output);
+        }
+        if (rollupPromptPrefix + JSON.stringify(children) !== prompt) return null;
+      }
+      if (ownsDispatch && !publishing) {
+        const marker = workflow ? (yield* loadStep(interval, stepIndex)).value : (yield* loadRecord(key)).value;
+        if (marker?.status !== dispatch.status || marker.interval !== interval || marker.outcome !== undefined) return null;
+      }
+      return sameWorkspace(refreshed, yield* workspaceFor(scope)) ? binding : null;
+    }).pipe(Effect.mapError(() => new FeatureGenerationError({ code: 'stale', retryable: false })));
+    const request = { purpose: 'tracedecay.thread-summary', timeoutMs, prompt, output: SummaryOutput };
+    if (source === 'provider' && !provider && !savedOutput) return generatorUnavailable;
+    const outcome = yield* runHostedAutomationGeneration({
+      ...(provider ? { route: 'provider' as const, request: { ...request, modelSelection: provider } }
+        : { route: 'configured' as const, request: { ...request, modelSelection: selection, policy, maxOutputTokens: outputLimit } }),
+      binding, readBinding, reserve, accepts: validOutput,
+      receipt: savedOutput ? { state: 'completed', output: savedOutput } : { state: 'ready' },
+      checkpoint: (output: Output) => complete('completed', output).pipe(Effect.tap(Effect.sync(() => { publishing = true; }))),
+    });
+    if (outcome.state === 'uncertain') return ownsDispatch ? failedGeneration('interrupted') : refused;
+    if (outcome.state === 'unavailable' || (outcome.state === 'stale' && !outcome.dispatched)) {
+      if (ownsDispatch) yield* complete('not-dispatched');
+      return outcome.state === 'unavailable' ? generatorUnavailable : skipped('sources-changed');
     }
-    const freshRun = yield* readSummaryRun(refreshed, run.id);
-    if (freshRun.ordinal !== run.ordinal || freshRun.completedAt === null ||
-        DateTime.toEpochMillis(freshRun.completedAt) !== completedAt ||
-        DateTime.toEpochMillis(freshRun.requestedAt) !== DateTime.toEpochMillis(run.requestedAt)) return skipped('sources-changed', 'no-publication');
-    const fresh = yield* readRunSources(refreshed, freshRun, configuration.includeTools);
-    if (fresh === null || revalidateSummarySources(fresh, citations, coverage) === null) return skipped('sources-changed', 'no-publication');
+    if (outcome.state === 'stale') {
+      if (retryContinuation) return yield* new FeatureEvidenceError({ reason: 'stale' });
+      return skipped('sources-changed', 'no-publication');
+    }
+    if (outcome.state !== 'ready') {
+      if (ownsDispatch) yield* complete('completed');
+      return failedGeneration('no-publication');
+    }
+    const generated = outcome.output;
     const latest = yield* loadRecord(key);
     if (latest.value?.status !== 'reserved' || latest.value.interval !== interval ||
-        latest.revision < reserved.revision || !sameWorkspace(refreshed, yield* workspaceFor(scope))) return unchanged;
+        latest.revision < reservedRevision || !sameWorkspace(refreshed, yield* workspaceFor(scope))) return unchanged;
     if (workflow && latest.value.workflow?.current !== stepIndex) return unchanged;
     const expectedRecord = 'expectedRecord' in FeatureProjectStorageWrite.fields
       ? { expectedRecord: { key, schemaVersion: hostedSummaryCollection.schemaVersion, value: latest.value } }
@@ -448,7 +479,8 @@ export const hostedSummary = {
 } satisfies FeatureDomainImplementation;
 
 export const hostedSummaryStorage = {
-  declaration: hostedSummaryCollection, schema: Schema.Union([HostedSummaryRecord, HostedSummaryStep, HostedSummaryLatestAttempt]),
+  declaration: hostedSummaryCollection,
+  schema: Schema.Union([HostedSummaryRecord, HostedSummaryStep, HostedSummaryLatestAttempt, RetiredSummaryRecord]),
   migrations: [{ ...hostedSummaryCollection.migrations[0], migrate: value => Result.succeed(value) }],
 } satisfies FeatureProjectCollectionImplementation;
 
@@ -491,8 +523,7 @@ const readLatestResult = Effect.fn('TraceDecay.summaryLatestResult')(function* (
   if (value?.status !== 'reserved' || value.checkout !== checkout ||
       value.ordinal <= Math.max(domain.publication?.ordinal ?? 0, domain.latestRun?.ordinal ?? 0) ||
       !sameGenerationConsent(modelSelection, value.modelSelection)) return recorded;
-  if (intervalKey(scope, checkout, value, optInKey(domain)) !== value.interval &&
-      (domain.optInRevision !== undefined || intervalKey(scope, checkout, value) !== value.interval)) return recorded;
+  if (intervalKey(scope, checkout, value, optInKey(domain)) !== value.interval) return recorded;
   const step = value.workflow === undefined ? value : (yield* loadStep(value.interval, value.workflow.current)).value;
   // A saved output can still be waiting on a retried task settlement.
   if (step === null || (value.workflow && step.output !== undefined)) return recorded;
@@ -514,12 +545,9 @@ export const loadHostedPublication = Effect.fn('TraceDecay.loadHostedPublication
       scopeKey(value.scope) !== scopeKey(scope) || value.checkout !== checkoutKey(workspace) ||
       !sameGenerationConsent(modelSelection, value.modelSelection) || !validCitations(value, value.sources) ||
       publicationRevision(value) !== value.revision) return null;
-  const validInterval = intervalKey(scope, value.checkout, value, optInKey(domain)) === value.interval;
-  if (domain.optInRevision !== undefined) return validInterval ? value : null;
-  // An unbound interval can also match a withdrawn opt-in. Require a live pointer even
-  // when a later writer included enabledSince in the digest.
-  return pointer !== undefined &&
-    (validInterval || intervalKey(scope, value.checkout, value) === value.interval) ? value : null;
+  if (intervalKey(scope, value.checkout, value, optInKey(domain)) !== value.interval) return null;
+  // Without an opt-in revision, enabledSince alone can also match a withdrawn opt-in.
+  return domain.optInRevision !== undefined || pointer !== undefined ? value : null;
 });
 
 export const readHostedStep = Effect.fn('TraceDecay.readHostedStep')(function* (publication: Published, index: number) {

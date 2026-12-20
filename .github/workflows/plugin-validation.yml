@@ -1,8 +1,5 @@
 # Schema/lint layer for the shipped agent plugin bundles. Mirrors:
 # https://github.com/cursor/plugins/blob/main/.github/workflows/validate-plugins.yml
-#
-# Rust contract tests already run in ci.yml. Keep this workflow to schema checks
-# and the SDK-backed MCP smoke, which needs a built binary plus npx.
 name: Plugin Validation
 
 on:
@@ -12,16 +9,12 @@ on:
       - "plugin/**"
       - "plugin/cursor-native-extension/**"
       - "tests/fixtures/cursor-schemas/**"
-      - "crates/tracedecay/tests/agent_suite/*plugin*"
-      - "crates/tracedecay/tests/agent_suite/*skill*"
       - ".github/workflows/plugin-validation.yml"
   pull_request:
     paths:
       - "plugin/**"
       - "plugin/cursor-native-extension/**"
       - "tests/fixtures/cursor-schemas/**"
-      - "crates/tracedecay/tests/agent_suite/*plugin*"
-      - "crates/tracedecay/tests/agent_suite/*skill*"
       - ".github/workflows/plugin-validation.yml"
   workflow_dispatch:
 

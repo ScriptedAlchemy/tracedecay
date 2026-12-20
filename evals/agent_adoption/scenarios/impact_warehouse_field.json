@@ -11,13 +11,13 @@
   "expected_tools": {
     "required_first": [
       "tracedecay_field_sites",
-      "tracedecay_impact",
+      "tracedecay_project_code",
       "tracedecay_affected",
       "tracedecay_context",
       "tracedecay_search"
     ],
     "acceptable": [
-      "tracedecay_source_body",
+      "tracedecay_code_source",
       "tracedecay_grep",
       "Read"
     ],

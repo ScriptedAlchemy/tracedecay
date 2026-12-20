@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { checkoutAddon, engineResourceDirectory, nativeAddon, stageFixtureAddon } from './engineResources.mjs';
+import { stageEffectRuntime } from '../stageEffectRuntime.mjs';
 
 const source = resolve(import.meta.dirname, '..');
 const require = createRequire(import.meta.url);
@@ -54,13 +55,15 @@ export async function installStandalone(scratch, { withAddon = true } = {}) {
   await Promise.all([
     copyFile(join(source, 'standalone.mjs'), cli),
     !resources && cp(join(source, '../..', planner), join(root, planner)),
-    copyFile(join(source, 'src/standaloneHistory.ts'), join(plugin, 'src/standaloneHistory.ts')),
+    cp(join(source, 'src/automation'), join(plugin, 'src/automation'), { recursive: true, dereference: true }),
+    cp(join(source, 'src/recall'), join(plugin, 'src/recall'), { recursive: true, dereference: true }),
+    ...['standaloneAutomation.ts', 'standaloneDecisions.ts', 'standaloneHistory.ts', 'historyArchive.ts', 'historyCapture.ts', 'historyExport.ts', 'historyFile.ts', 'historyImport.ts'].map(name =>
+      copyFile(join(source, 'src', name), join(plugin, 'src', name))),
     ...['plan.ts', 'read.ts', 'standalone.ts', 'standaloneConversation.ts'].map(name =>
       copyFile(join(source, 'src/lcm', name), join(plugin, 'src/lcm', name))),
     copyFile(join(resources || source, 'engine.mjs'), join(plugin, 'engine.mjs')),
     cp(join(source, 'src/core'), join(plugin, 'src/core'), { recursive: true, dereference: true }),
-    cp(dirname(require.resolve('effect/package.json')), join(modules, 'effect'),
-      { recursive: true, dereference: true }),
+    stageEffectRuntime(require.resolve('effect/package.json'), join(modules, 'effect')),
     withAddon && (resources
       ? stageFixtureAddon(resources, addon)
       : copyFile(nativeAddon, addon)),

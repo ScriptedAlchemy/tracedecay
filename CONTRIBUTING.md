@@ -4,34 +4,32 @@ This guide covers local setup, tests, and contribution requirements.
 
 ## Getting started
 
-```bash
-git clone https://github.com/ScriptedAlchemy/tracedecay.git
-cd tracedecay
-pnpm install
-bazel build //...
-bazel test //... --test_output=errors
+Use Git, Node.js 26 or newer, and the pnpm version specified by
+`packageManager` in `package.json`. Run commands at the repository root.
+Use the [Fabric setup](docs/remote-execution.md) and [workspace
+instructions](AGENTS.md) for local verification.
+
+```sh
+fabric status
+scripts/dev bazel build //crates/tracedecay-engine-node:addon
+scripts/dev bazel test //crates/tracedecay-code-index:unit_test --test_output=errors
 ```
 
 Bazel manages the Rust toolchain and dependencies from `rust-toolchain.toml`,
 the workspace manifests, and `Cargo.lock`. It is the workspace build, test,
 check, run, benchmark, and code-generation authority locally and in CI.
 
-Use **Node.js 22+ and pnpm** for JavaScript packages. The pnpm version is pinned
-by `packageManager` in `package.json`. Run `pnpm install` at the repository
-root after cloning and after `pnpm-lock.yaml` changes. Commands below run
-from the repository root unless noted.
-
 To add, remove, or bump a Rust dependency, edit the manifests and refresh the
 lockfile and generated Bazel targets:
 
 ```bash
-CARGO_BAZEL_REPIN=workspace bazel fetch --repo=@c
-bazel run //scripts:gen_builds
+scripts/dev bazel fetch --repo_env=CARGO_BAZEL_REPIN=workspace --repo=@c
+scripts/dev bazel run //scripts:gen_builds
 ```
 
 For a targeted dependency update, use `CARGO_BAZEL_REPIN=<crate>` instead.
 Review and commit `Cargo.lock` and any generated target changes together.
-Use `bazel run //scripts:gen_builds -- --check` to compare generated targets
+Use `scripts/dev bazel run //scripts:gen_builds -- --check` to compare generated targets
 without writing. The generator uses Bazel-declared Cargo and rustc matching
 `rust-toolchain.toml`. Git and network credentials remain host prerequisites.
 
@@ -44,132 +42,23 @@ the checkout's `.cargo/config.toml` normally. Ordinary validation leaves
 `CARGO_BAZEL_REPIN` and `REPIN` unset. Investigate unexpected lockfile changes
 before repinning.
 
-Dashboard `contracts:generate` and `contracts:check` run the
-`//sdks/codegen:generate` and `//sdks/codegen:dashboard_schema` Bazel targets.
+## Owners and checks
 
-Use your current checkout; no particular absolute path or historical PR branch
-is required. See [AGENTS.md](AGENTS.md) for checkout safety and shared-work rules.
+The standalone CLI and T3 remote share Effect services in `plugin/t3/src`.
+Keep host transport, storage and generation bindings at their entry points.
+Use [the caller matrix](plugin/t3/CALLER-MATRIX.md) to choose tests. Isolate
+checkout, home directory, history and sessions in disposable fixtures.
 
-Build the standalone dashboard with `bazel build //dashboard:workspace_package`.
-This produces an unpacked package in `bazel-bin/dashboard/workspace-package`.
-Tests use that directory directly. To try the dashboard locally, install a
-copy into the serving profile. Use `--install-links` so npm copies the local
-package instead of creating a symlink that the daemon will reject.
+The Node-API engine in `crates/tracedecay-engine-node` selects the shipped
+grammar features from `tracedecay-code-index` and `tracedecay-code-extraction`.
+Use the [grammar guide](docs/GRAMMAR-PROFILE-QUALIFICATION.md) when changing
+a parser. Verify Rust changes with the owning test target and the workspace
+format and Clippy checks.
 
 ```sh
-npm install --offline --ignore-scripts --install-links \
-  --prefix "${TRACEDECAY_DATA_DIR:-$HOME/.tracedecay}/dashboard" \
-  "$PWD/bazel-bin/dashboard/workspace-package"
+scripts/dev bazel build //:rustfmt_check
+scripts/dev bazel build --config=clippy //crates/tracedecay-engine-node/...
 ```
-
-The CLI builds independently. Only distribution checks and releases need
-`//dashboard:npm_package`. See the [dashboard guide](docs/dashboard.md).
-
-Do not assume a green baseline for the full suite: run it and read the
-failures; treat new failures in code you touched as yours.
-
-## Final V2 storage
-
-Read [the V2 operating-model summary](docs/V2-OPERATING-MODEL.md) before
-changing storage, retrieval, or host ingestion, then follow the linked
-authoritative roadmap plans. `tracedecay-graph-db` is the sole final Grafeo
-boundary; SQLite is relational only. V2 persisted data is reset or recreated
-when incompatible, do not add a prior-store reader, conversion, backfill,
-shadow path, or dual write.
-
-Tests and local validation must use isolated temporary home, profile, project,
-and socket paths. Never start, install, or test a V2 daemon against an
-installed `master` profile.
-
-## Source tree reference
-
-This tree map is for source orientation only. The
-[V2 roadmap](docs/plans/tracedecay-v2/00-plan-set-index.md) owns product
-precedence and acceptance.
-
-```
-crates/tracedecay/     Composition-root library and its integration suites
-crates/tracedecay-cli/ Shipped tracedecay binary and CLI integration suites
-crates/               Workspace members (code-extraction, graph-db, domain, hosts, …)
-dashboard/            Standalone React dashboard and shared host UI
-plugin/               Host bundles (Claude, Codex, Cursor, Kimi, OpenCode)
-tests/                Shared fixtures, distribution suites, and cross-crate gates
-docs/                 Design docs and the V2 roadmap
-```
-
-## Feature flags
-
-tracedecay supports more than 50 languages. The root `Cargo.toml` is a virtual
-workspace, not a package. `crates/tracedecay-cli/Cargo.toml` and
-`crates/tracedecay/Cargo.toml` expose the language tiers;
-`crates/tracedecay-code-extraction/Cargo.toml` owns grammar feature membership:
-
-| Feature | Coverage |
-|---------|----------|
-| `lite` | Core extractors such as Rust, Go, Java, TypeScript/JS, Python, C/C++, Kotlin, C#, and Swift |
-| `medium` | `lite` plus Dart, Pascal, PHP, Ruby, Bash, Protobuf, PowerShell, Nix, and VB.NET |
-| `full` (default) | `medium` plus the remaining grammars selected by the extractor crate's `full` feature |
-
-Build and test the generated Bazel targets during development:
-
-```bash
-bazel build //crates/tracedecay-cli:tracedecay
-bazel test //crates/tracedecay-code-extraction:main --test_output=errors
-```
-
-Use Cargo for a feature combination only when `scripts/bazel/gen_builds.py`
-does not generate an equivalent Bazel target.
-
-## Making changes
-
-1. **Use the task's branch**, or branch from `master` for a new contribution. Confirm the target before working on a release-channel branch.
-2. **Write tests in the owning crate.** Extraction changes belong with `crates/tracedecay-code-extraction/`; follow nearby inline tests or crate-local integration suites and assert on extracted nodes/edges.
-3. **Run the owning Bazel test target**, then broaden for unresolved risk. Documentation-only edits do not require application builds.
-   ```bash
-   bazel test //path/to/package:target --test_output=errors
-   ```
-   The `rust_test` wrapper sets `TRACEDECAY_DATA_DIR` under Bazel's
-   `TEST_TMPDIR` and disables the global database. Tests that need a private
-   profile should still override it per test with
-   `common::TraceDecayStorageEnvGuard` or `common::apply_tracedecay_home_env`.
-4. **Format Rust code**, then build the workspace:
-   ```bash
-   cargo fmt
-   bazel build //...
-   ```
-
-### Public wire compatibility changes
-
-For a public name or wire protocol, retain compatibility only with evidence
-that the external contract shipped. Persisted V2 storage has no compatibility
-conversion. Keep compatibility work out of storage; document the retained
-external boundary alongside its behavior.
-
-### Clippy policy
-
-The CI `Clippy` job runs the rules_rust Clippy aspect over every Bazel target
-with `-D warnings`:
-
-```bash
-bazel build --config=clippy //...
-```
-
-The check is blocking: the workflow fails on any Clippy warning.
-The composition-root lint policy in
-`crates/tracedecay/src/lib.rs` currently denies `clippy::all`, `clippy::unwrap_used`, and
-`clippy::expect_used`; new violations of those lints must be fixed or justified
-with the narrowest practical `#[allow(...)]` at the affected item. Do not add a
-broad allow or weaken the crate policy just to get CI green.
-
-`clippy::pedantic` remains advisory. Pedantic diagnostics are emitted as
-warnings and should be addressed when they point to a real maintainability issue,
-but they do not block CI unless a future policy change promotes a specific lint
-to `deny`.
-
-There is no separate Clippy baseline file today. If a policy change intentionally
-promotes additional advisory lints to blocking, update the owning crate's lint
-policy, fix or narrowly allow the existing violations in the same change, and update this
-section so the contributor command and blocking/advisory split still match CI.
 
 ## Adding a new language extractor
 
@@ -184,65 +73,16 @@ node handling, and direct-child versus descendant semantics. Compare against
 `crates/tracedecay-code-extraction/src/traversal.rs` and keep language-specific
 behavior local; cover the consuming extractor before and after consolidation.
 
-## Validating plugins and skills
+## SDK and dashboard
 
-Changes under `plugin/` or `crates/tracedecay-agent-hosts/` are covered
-by a layered validation system: vendored JSON-schema checks, per-host skill
-frontmatter contracts, cross-bundle sync/parity tests, and a CI
-schema-validation workflow. `plugin/skills/` is the shared source of truth for
-bundled skills, do not fork host-specific copies. Before submitting, run:
+Change the shared schema first. Regenerate the consumer types and check them
+before testing the installed packages together.
 
-```bash
-bazel test //crates/tracedecay:agent_suite --test_output=errors
-```
-
-See [`docs/PLUGIN-VALIDATION.md`](docs/PLUGIN-VALIDATION.md) for the full
-layer breakdown, schema refresh procedure, and how to add a skill or a new
-ecosystem bundle correctly.
-
-## Changing the Rust-to-dashboard wire contract
-
-`dashboard/src/contracts/types.ts`, `dashboard/src/contracts/decoders.ts`,
-`dashboard/src/contracts/generated.ts`, and
-`dashboard/codegen/schemas/dashboard-contracts.schema.json` are generated, not
-hand-written. The Rust `schemars` output is authoritative: the codegen CLI
-exports the schema through `//sdks/codegen:dashboard_schema`, which calls
-the `tracedecay-dashboard-api` library's canonical renderer. In
-`contracts:check` mode, it generates all four dashboard files and the
-TypeScript SDK sources, then compares every generated output byte-for-byte
-with the committed files.
-
-After changing any Rust type that crosses the dashboard API boundary:
-
-```bash
-cd dashboard
-pnpm run contracts:generate   # rewrite the generated files
-pnpm run contracts:check      # what CI runs; exits 1 on any drift
-```
-
-`contracts:check` is a blocking CI step in the `dashboard` job of `ci.yml`, not
-an advisory one. Do not hand-edit the generated files. The check will fail and
-the fix is to regenerate and commit.
-
-The generated contract files (and the embedded Cursor extension bundle) are
-marked `linguist-generated` in `.gitattributes`, so GitHub collapses them in
-PR diffs and excludes them from language stats; review the Rust source of the
-contract change instead.
-
-## Running specific tests
-
-Run the generated Bazel test target that owns the behavior:
-
-```bash
-bazel test //crates/tracedecay-code-extraction:main --test_output=errors
-bazel test //crates/tracedecay:agent_suite --test_output=errors
-```
-
-To pass a libtest filter to one target, add it after `--test_arg`, for example:
-
-```bash
-bazel test //crates/tracedecay-code-extraction:main \
-  --test_arg=test_rust_file_node_is_root --test_output=errors
+```sh
+scripts/dev pnpm --dir dashboard run contracts:generate
+scripts/dev pnpm --dir dashboard run contracts:check
+scripts/dev pnpm --dir sdks/typescript run build
+scripts/dev bazel build //dashboard:npm_package
 ```
 
 ## Commit messages
@@ -283,34 +123,11 @@ behavior.
 - Do not hand-edit `CHANGELOG.md`; release automation generates it from
   conventional commit messages.
 
-### What CI spends on a pull request
-
-CI runs on GitHub's free hosted runners: 20 concurrent jobs for the whole
-account, 5 of them macOS. Pull requests and the
-integration branch share that capacity. CI selects jobs by run state:
-
-| State | Runs |
-|---|---|
-| Draft pull request | Repository gates and benchmark-harness self-tests. |
-| Ready pull request, push to `master`, or `CI` dispatch | Repository gates, benchmark-harness self-tests, Linux and Windows Bazel build and test, Clippy, feature gates, the shipped CLI, and the dashboard. |
-| `CI` with `run_os=true` | Adds the macOS Bazel build and test lane. |
-| `CI` with `run_hosts=true` | Adds stock host integrations. |
-
-Use `gh workflow run ci.yml --ref <branch>` to request an additional run; add
-`-f run_os=true` or `-f run_hosts=true` for the optional lanes. A newer PR
-head replaces its prior run. Master finishes its current snapshot and retains
-only the newest pending tip, so merges faster than the long pole still produce
-a complete green/red signal. Explicit `run_os` / `run_hosts` dispatches keep
-separate concurrency groups so a default push cannot cancel them while they
-are queued or running. Closing or merging a PR cancels its remaining runs and
-drops its Actions caches. Nothing runs on a timer: the packaged-crate
-distribution tests and the Hawk lint are `workflow_dispatch` only.
-
 ## Reporting issues
 
 Open an issue at https://github.com/ScriptedAlchemy/tracedecay/issues with:
 
-- tracedecay version (`tracedecay --version`)
+- installed package version
 - OS and architecture
 - Steps to reproduce
 - Expected vs. actual behavior

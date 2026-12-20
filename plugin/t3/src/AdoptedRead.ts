@@ -115,6 +115,8 @@ export async function verifyAdoptedSummary(read: AdoptedReaders['summaries'], su
   if (signal.aborted) return { state: 'cancelled' };
   const result = await read({ summaryId }, signal);
   if (signal.aborted) return { state: 'cancelled' };
+  // An expired release or generation can no longer authorize the listed snapshot.
+  if (!result.ok && (result.code === 'incompatible' || result.code === 'unavailable')) return { state: 'unavailable' };
   if (!result.ok) return failure(result, signal);
   const value = result.value;
   if (value.state === 'verified')

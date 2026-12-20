@@ -5,7 +5,9 @@ agent benchmark token-savior uses to publish its 97.9% score) to drive
 tracedecay instead of token-savior, then reports the result.
 
 Headline: **184 / 192 (95.8%)** on the first untuned run. Full breakdown in
-[`SUMMARY.md`](SUMMARY.md). See also
+[`SUMMARY.md`](SUMMARY.md). That run used the retired Rust symbol, source and
+impact routes; the current patch maps those tasks to the Effect standalone
+tools and has not been re-scored. See also
 [`docs/TRACEDECAY-VS-TOKENSAVIOR.md`](../../docs/TRACEDECAY-VS-TOKENSAVIOR.md) §4.
 
 ## Reproduce
@@ -39,10 +41,12 @@ PY
 ## What the patch changes (vs. upstream `bench.py`)
 
 - **MCP config**, launches `tracedecay serve -p <root> --timings` instead of
-  `token_savior.server` over Python stdio.
+  `token_savior.server` over Python stdio, plus the Effect standalone CLI's
+  `<root> --mcp` server (set `TRACEDECAY_STANDALONE` to its executable) for
+  source reads, impact and reaching tests.
 - **System prompt**, rewrites `SYSTEM_PROMPT_TS` to map each token-savior
-  tool to its tracedecay equivalent (`find_symbol` →
-  `tracedecay_find_exact_symbol`, `get_function_source` → `tracedecay_source_body`,
+  tool to its tracedecay equivalent (`find_symbol` → anchored
+  `tracedecay_search`, `get_function_source` → `tracedecay_code_source`,
   `get_full_context` → `tracedecay_context`, etc.). Where no tracedecay
   equivalent exists (`add_field_to_model`, `move_symbol`,
   `analyze_config`, `analyze_docker`), the prompt explicitly allows

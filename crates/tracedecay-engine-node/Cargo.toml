@@ -1,6 +1,6 @@
 [package]
 name = "tracedecay-engine-node"
-version = "0.1.0"
+version.workspace = true
 publish = false
 edition.workspace = true
 license = "MIT"

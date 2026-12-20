@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Observation-only hot-path benchmark for a prebuilt tracedecay binary.
 
-Drives the shipped binary through its production boundaries against a private
+Drives a pinned historical binary through its production boundaries against a private
 daemon and a disposable clone of a target repository, then writes every raw
 sample as JSONL next to a summary. It never builds, never asserts a wall-clock
 budget, and never touches the operator's real profile: HOME, XDG, and every
@@ -28,8 +28,6 @@ sampled peak RSS are also supported on macOS via the existing process-memory
 reader's `ps` fallback; unsupported readings stay unavailable, never zero.
 
 Usage:
-  bazel build --config=release //crates/tracedecay-cli:tracedecay
-  scripts/bench-hot-paths.py --bin bazel-bin/crates/tracedecay-cli/tracedecay
   scripts/bench-hot-paths.py --bin ./tracedecay --samples 40 --out target/bench-hot-paths/run1
 
 Exit status: 0 when the run completed (whatever the numbers), 2 on a harness

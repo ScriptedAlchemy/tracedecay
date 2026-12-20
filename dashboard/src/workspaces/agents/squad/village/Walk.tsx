@@ -1,5 +1,5 @@
 import { type ReactNode, useLayoutEffect, useRef, useState } from 'react';
-import type { TravelPlace } from '../model.ts';
+import type { FileGate, TravelPlace } from '../model.ts';
 import type { WorldMap } from './worldmap.ts';
 import { working, type Resident } from './residents.ts';
 import { warningLabel, type Review } from './CandidateReview.tsx';
@@ -48,7 +48,7 @@ type GuidedProps = {
     projects: boolean;
     requests?: ReactNode;
     journey?: Journey | undefined;
-    rememberGate?: ((path: string, pose: WalkPose, route: RoadBounds) => void) | undefined;
+    rememberGate?: ((gate: Pick<FileGate, 'path' | 'pose' | 'route' | 'look'>) => void) | undefined;
     region?: ReturnType<typeof useRegionWalk>;
     enterRegion?: (key: string) => { project: TravelPlace; directory: string } | undefined;
     follow?: ReturnType<typeof useThreadTravel>;
@@ -71,6 +71,8 @@ const arrows = [
   ['ArrowDown', '↓', 'Walk back'],
   ['ArrowRight', '→', 'Next road or step right'],
 ] as const;
+
+const editing = 'input, textarea, select, [contenteditable]';
 
 export function GuidedWalk({
   start, village, plots, graphics, bookmark, exit, visit, inspectable, hasRooms, review, overview = false,
@@ -112,6 +114,7 @@ export function GuidedWalk({
   const visible = useRef(true);
 
   const suspendWalk = useRef<() => void>(() => {});
+  const syncTravel = useRef<(() => void) | undefined>(undefined);
   const compass = useRef<HTMLDivElement>(null);
 
   const [paused, pause] = useState(false);
@@ -211,8 +214,8 @@ export function GuidedWalk({
         compass.current.style.transform = 'translateX(' + (-angle * 200 / Math.PI) + '%)';
       const zone = walkZone(road, pose.distance);
       const entry = road.site?.entry;
-      if (!overview && zone === 'Gate' && entry && !entry.folder && bookmark.route)
-        rememberGate.current?.(entry.path, pose, bookmark.route);
+      if (!overview && !motion.current && zone === 'Gate' && entry && !entry.folder && bookmark.route)
+        rememberGate.current?.({ path: entry.path, pose, route: bookmark.route, ...(bookmark.look && { look: bookmark.look }) });
       const camera = bookmark.look?.view;
       const key = (express ? 'express' : camera ?? 'street') + ':' + zone + ':' + pose.path;
       if (shown !== key) {
@@ -262,17 +265,20 @@ export function GuidedWalk({
       win.clearTimeout(hold);
       hold = undefined;
     }
-    function continueThroughGate() {
+    function continueThroughGate(steps = 13) {
+      cancelHold();
       if (!passage.current?.(road.path)) return;
       hold = win.setTimeout(() => {
         hold = undefined;
+        // A slow draw holds back the release as well as this timer. It may use up one step only.
+        if (steps > 1) return continueThroughGate(steps - 1);
         if (pressed.size !== 1 || !pressed.has('ArrowUp') || doc.hidden ||
             !visible.current || !target.contains(doc.activeElement)) return;
         const door = passage.current?.(road.path);
         if (!door || !walking.current) return;
         stop();
         void walking.current.enter(door.project, door.directory);
-      }, 650);
+      }, 50);
     }
     function cancelFrame() {
       cancelHold();
@@ -287,6 +293,7 @@ export function GuidedWalk({
     }
     function suspend() {
       drag.current = undefined;
+      if (motion.current) return;
       stop();
       pause(true);
     }
@@ -440,37 +447,53 @@ export function GuidedWalk({
       const trip = motion.current;
       const reduced = win.matchMedia('(prefers-reduced-motion: reduce)');
       let previousTime = 0;
-      function travel(now: number) {
-        if (!trip || motion.current !== trip || tracking.current?.course !== trip.course) return;
+      function sync() {
         if (!visible.current || doc.hidden) {
+          cancelTravel();
           previousTime = 0;
-        } else {
-          if (previousTime) trip.elapsed += Math.max(0, Math.min(100, now - previousTime));
-          previousTime = now;
-          const step = trip.sample(reduced.matches ? Infinity : trip.elapsed);
-          const next = roads.find(r => r.path === step.pose.path);
-          if (!next) return tracking.current.finish(false);
-          road = next;
-          remember(next);
-          phase = step.done || step.lift > 1 ? 0 : step.at * 135;
-          pose = step.pose;
-          paint(step.lift, step.express);
-          if (step.done) {
-            motion.current = undefined;
-            tracking.current.finish(true);
-            return;
-          }
+        } else if (travelFrame === undefined && trip && motion.current === trip) {
+          travelFrame = win.requestAnimationFrame(travel);
         }
-        travelFrame = win.requestAnimationFrame(travel);
+      }
+      function travel(now: number) {
+        if (travelFrame === undefined || !trip || motion.current !== trip || tracking.current?.course !== trip.course) return;
+        travelFrame = undefined;
+        if (!visible.current || doc.hidden) return sync();
+        if (previousTime) trip.elapsed += Math.max(0, Math.min(100, now - previousTime));
+        previousTime = now;
+        const step = trip.sample(reduced.matches ? Infinity : trip.elapsed);
+        const next = roads.find(r => r.path === step.pose.path);
+        if (!next) {
+          motion.current = undefined;
+          return tracking.current.finish(false);
+        }
+        road = next;
+        remember(next);
+        phase = step.done || step.lift > 1 ? 0 : step.at * 135;
+        pose = step.pose;
+        if (step.done) {
+          motion.current = undefined;
+          const arrival = trip.course.arrival;
+          if (arrival && arrival !== 'square' && arrival.look) bookmark.look = arrival.look;
+        }
+        paint(step.lift, step.express);
+        if (step.done) tracking.current.finish(true);
+        else sync();
       }
       delete bookmark.look;
       if (!trip) tracking.current?.finish(false);
-      else travelFrame = win.requestAnimationFrame(travel);
+      else {
+        syncTravel.current = sync;
+        sync();
+      }
       // A roster or road refresh can restart this effect without changing
       // the trip. Keep its lens aloft until the next animation frame.
       const current = trip && trip.elapsed > 0 && !reduced.matches ? trip.sample(trip.elapsed) : undefined;
       paint(current?.lift, current?.express);
-    } else paint();
+    } else {
+      motion.current = undefined;
+      paint();
+    }
     if (pressed.size) {
       last = win.performance.now();
       frame = win.requestAnimationFrame(tick);
@@ -483,6 +506,7 @@ export function GuidedWalk({
     return () => {
       cancelFrame();
       cancelTravel();
+      syncTravel.current = undefined;
       target.removeEventListener('pointerdown', grab);
       target.removeEventListener('pointermove', turn);
       target.removeEventListener('pointercancel', release);
@@ -496,23 +520,28 @@ export function GuidedWalk({
     const doc = target.ownerDocument;
     const win = doc.defaultView!;
     const suspend = () => suspendWalk.current();
+    const visibility = () => {
+      if (syncTravel.current) syncTravel.current();
+      else if (!visible.current || doc.hidden) suspend();
+    };
     const leaveWalk = (event: FocusEvent) => {
       if (!target.contains(event.relatedTarget as Node | null)) suspend();
     };
     win.addEventListener('blur', suspend);
-    doc.addEventListener('visibilitychange', suspend);
+    doc.addEventListener('visibilitychange', visibility);
     target.addEventListener('focusout', leaveWalk);
     const observer =
       typeof IntersectionObserver === 'function'
-        ? new IntersectionObserver(([entry]) => {
-            visible.current = !!entry?.isIntersecting;
-            if (!visible.current) suspend();
+        ? new IntersectionObserver(entries => {
+            visible.current = !!entries.at(-1)?.isIntersecting;
+            visibility();
           })
         : null;
     observer?.observe(target);
+    syncTravel.current?.();
     return () => {
       win.removeEventListener('blur', suspend);
-      doc.removeEventListener('visibilitychange', suspend);
+      doc.removeEventListener('visibilitychange', visibility);
       target.removeEventListener('focusout', leaveWalk);
       observer?.disconnect();
     };
@@ -533,15 +562,15 @@ export function GuidedWalk({
       data-follow={region?.course ? 'walking' : follow?.phase}
       data-road={view.path}
       onClickCapture={e => {
-        if (follow && (e.target as Element).closest('.td-symbol-open, .td-walk-enter, [data-character]'))
+        if ((e.target as Element).closest('.td-symbol-open, .td-walk-enter, [data-character]'))
           interrupt.current();
       }}
       onFocus={e => {
-        if (e.target.closest('.td-symbols') && keys.current.size) suspendWalk.current();
+        if (keys.current.size && e.target.closest('.td-symbols, ' + editing)) suspendWalk.current();
         pause(false);
       }}
       onKeyDown={(event) => {
-        if (event.target instanceof HTMLSelectElement || root.current?.querySelector('.td-symbols')) return;
+        if ((event.target as Element).closest(editing) || root.current?.querySelector('.td-symbols')) return;
         if (event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing) return;
         if (arrows.some(([key]) => key === event.key)) {
           event.preventDefault();

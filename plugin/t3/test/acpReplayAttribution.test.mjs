@@ -12,15 +12,15 @@ const t3 = process.env.T3_ROOT;
 const pkg = name => import(pathToFileURL(resolve(t3, 'packages', name)));
 
 async function replayLaunchedCommand() {
-  const { load } = serverImports();
-  const { findReplayFixture, readReplayFixtureTranscript } = await load('orchestration-v2/testkit/ProviderReplayFixtures');
-  const { runOrchestratorV2ProviderReplayScenario } = await load('orchestration-v2/testkit/ProviderReplayHarness');
-  const { materializeReplayTranscriptRuntimeInstructions } = await load('orchestration-v2/testkit/ReplayRuntimeInstructions');
-  const { materializeFixtureInput } = await load('orchestration-v2/testkit/fixtures/shared');
-  const { provideDeterministicTestRuntime } = await load('orchestration-v2/testkit/DeterministicRuntime');
+  const { load, testkit } = serverImports();
+  const { findReplayFixture, readReplayFixtureTranscript } = await testkit('ProviderReplayFixtures');
+  const { runOrchestratorV2ProviderReplayScenario } = await testkit('ProviderReplayHarness');
+  const { materializeReplayTranscriptRuntimeInstructions } = await testkit('ReplayRuntimeInstructions');
+  const { materializeFixtureInput } = await testkit('fixtures/shared');
+  const { provideDeterministicTestRuntime } = await testkit('DeterministicRuntime');
   const { checkpointWorkspace } = await pkg('provider-testing/src/replayWorkspace.ts');
   const IdAllocator = await pkg('provider-core/src/server/IdAllocator.ts');
-  const kit = await load('orchestration-v2/Adapters/AcpRegistryAdapterV2.testkit');
+  const kit = await load('orchestration-v2/Adapters/AcpRegistryAdapter.testkit');
   const harness = kit.AcpRegistryOrchestratorReplayHarness;
   const fixture = findReplayFixture('simple');
   const driver = fixture.providers.find(item => item.driver === 'acpRegistry');

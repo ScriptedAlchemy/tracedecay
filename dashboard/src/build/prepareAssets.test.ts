@@ -52,6 +52,15 @@ test('the producer inventories selected gzip payloads and repeated preparation p
   expect(await readFile(path.join(secondRoot, 'static/app.js.gz'))).toEqual(compressed);
 });
 
+test('the package includes public dashboard files copied outside the compilation', async () => {
+  const root = await fixture();
+  await writeFile(path.join(root, 'standalone.js'), javascript);
+  await prepareDashboardAssets(root, ['standalone.js']);
+  const prepared = await manifest(root);
+  expect(prepared.allFiles).toContain('standalone.js');
+  expect(prepared.gzip['standalone.js']).toBe('standalone.js.gz');
+});
+
 test.each([true, false])('an independent gzip path is not overwritten (inventoried: %s)', async (inventoried) => {
   const independent = Buffer.from('independent compressed download');
   const root = await fixture(inventoried ? { 'static/app.js.gz': independent } : {});

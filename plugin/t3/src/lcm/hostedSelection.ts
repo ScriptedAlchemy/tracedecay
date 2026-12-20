@@ -78,7 +78,7 @@ function coverageFor(current: RunEvidence, selected: readonly Source[]) {
 }
 
 export function revalidateSummarySources(
-  current: RunEvidence, citations: readonly Citation[], coverage: ReturnType<typeof coverageFor> | undefined,
+  current: RunEvidence, citations: readonly Citation[], coverage: ReturnType<typeof coverageFor>,
 ) {
   const byItem = new Map(current.sources.map(source => [source.citation.itemId, source]));
   const sources: Source[] = [];
@@ -92,12 +92,10 @@ export function revalidateSummarySources(
   if (sources[0]?.citation.messageId !== current.sources[0]?.citation.messageId ||
       sources.at(-1)?.citation.messageId !== current.sources.at(-1)?.citation.messageId) return null;
   const liveCoverage = coverageFor(current, sources);
-  if (coverage === undefined ? liveCoverage.omittedMessages || liveCoverage.clippedMessages || liveCoverage.excludedMessages :
-      digest(liveCoverage) !== digest(coverage)) return null;
+  if (digest(liveCoverage) !== digest(coverage)) return null;
   // A handoff needs every verified message, whole and from this thread's own user. The items
-  // no summary can cite must all be work that `current.work` counts. A publication from before
-  // coverage was recorded keeps the rule it was written under: no such item at all.
+  // no summary can cite must all be work that `current.work` counts.
   const complete = !liveCoverage.omittedMessages && !liveCoverage.clippedMessages &&
-    (coverage !== undefined || !liveCoverage.otherItems) && sources.every(source => source.citation.role !== 'agent' && source.citation.role !== 'tool');
-  return { sources, handoff: complete ? current.work : null };
+    sources.every(source => source.citation.role !== 'agent' && source.citation.role !== 'tool');
+  return { sources, coverage: liveCoverage, handoff: complete ? current.work : null };
 }

@@ -1,20 +1,38 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
+import { promisify } from 'node:util';
 import { AuthOrchestrationReadScope, ORCHESTRATION_V2_WS_METHODS, WS_METHODS } from '@t3tools/contracts';
-import * as Effect from 'effect/Effect';
-import * as Layer from 'effect/Layer';
-import { serverImports } from './fixtureHost.mjs';
 import { withVillageHost } from './installedVillageHost.mjs';
-import { openPanel } from './openPanel.mjs';
+import { hostFixture, openPanel } from './openPanel.mjs';
 import { villageControls, walkVillage } from './walkVillage.mjs';
 
-async function configureHost({ web, require }) {
+// Each installation serves a new artifact URL. T3 pins the compiled container
+// name to one URL for the lifetime of its Node process.
+function villageTest(name, run) {
+  test(name, async t => {
+    if (process.env.TD_VILLAGE_CASE) {
+      assert.equal(process.env.TD_VILLAGE_CASE, name);
+      return run(t);
+    }
+    const { NODE_TEST_CONTEXT: _runner, ...env } = process.env;
+    const { stdout } = await promisify(execFile)(process.execPath, [
+      '--test', '--test-concurrency=1', '--test-reporter=tap',
+      '--test-name-pattern=^' + RegExp.escape(name) + '$', import.meta.filename,
+    ], { env: { ...env, TD_VILLAGE_CASE: name }, signal: t.signal })
+      .catch(error => assert.fail(`${error.stdout}\n${error.stderr}`));
+    assert.match(stdout, /^# pass 1$/m);
+    t.diagnostic(stdout);
+  });
+}
+
+async function configureHost({ web, require, root }) {
   const { pluginReact } = await import(require.resolve('@rsbuild/plugin-react'));
   const { pluginQueryImports } = await import(join(web, 'rsbuild/assets.ts'));
-  const fixture = join(import.meta.dirname, 'installedVillageWeb.mjs');
+  const fixture = await hostFixture(root, 'installedVillageWeb.mjs');
   const services = new Set([
     '~/connection/runtime', '~/state/entities', '~/state/server', '~/state/threads', '~/state/session',
     '~/threadPopoutStore', '@t3tools/client-runtime/state/runtime',
@@ -37,27 +55,19 @@ async function configureHost({ web, require }) {
   };
 }
 
-async function workspaceReader(root) {
-  const { load, require } = serverImports();
-  const fileSystem = await load('workspace/WorkspaceFileSystem');
-  const paths = await load('workspace/WorkspacePaths');
-  const config = await load('config');
-  const services = await import(require.resolve('@effect/platform-node/NodeServices'));
-  const layer = Layer.mergeAll(
-    paths.layer, config.layerTest(root, join(root, '..', 'test-home')),
-    Layer.mock((await load('workspace/KnownWorkspaces')).KnownWorkspaces)({}),
-    Layer.mock((await load('workspace/WorkspaceEntries')).WorkspaceEntries)({}),
-  ).pipe(Layer.provideMerge(services.layer));
-  return input => Effect.runPromise(Effect.gen(function* () {
-    return yield* (yield* fileSystem.make).readFile(input);
-  }).pipe(Effect.provide(layer), Effect.scoped));
-}
-
 function styleSourceDialog(page) {
   return page.addStyleTag({ content: `
     [role="dialog"][data-operator-activity="file"] { position: fixed; inset: 10%; display: flex; flex-direction: column; z-index: 100; background: white }
     .file-preview-virtualizer { flex: 1; overflow: auto; min-height: 0 } .contents { display: contents }
   ` });
+}
+
+// T3 confirms focus on the following frame. Leaving before that confirmation
+// cancels the navigation even though the row already matches :focus.
+async function confirmRequest(page, before) {
+  await page.waitForFunction(index => window.requestResults.length > index, before);
+  assert.deepEqual(await page.evaluate(index => window.requestResults.slice(index), before),
+    [{ status: 'completed' }]);
 }
 
 async function openThreadPanel(t, host, readSource, readOperation) {
@@ -98,20 +108,33 @@ async function openThreadPanel(t, host, readSource, readOperation) {
       throw error;
     }
   });
-  await page.evaluate(options => window.startVillage(options), {
+  await page.evaluate(options => {
+    const graphics = window.villageGraphics = { renderer: null, events: [] };
+    for (const type of ['webglcontextcreationerror', 'webglcontextlost', 'webglcontextrestored']) {
+      document.addEventListener(type, event => {
+        const canvas = event.target;
+        if (!(canvas instanceof HTMLCanvasElement) || !canvas.matches('.td-town-viewport canvas')) return;
+        const walk = canvas.closest('.td-town')?.querySelector('.td-walk');
+        graphics.events.push({
+          type, status: event.statusMessage, view: canvas.dataset.view, scene: canvas.dataset.scene,
+          zone: walk?.dataset.zone, road: walk?.dataset.road,
+        });
+      }, { capture: true, passive: true });
+    }
+    return window.startVillage(options);
+  }, {
     scope, workspaceRoot, permissions, projection: await host.readProjection(),
     entry,
   });
   return { page, touch, errors, reads };
 }
 
-test('installed village enters a file and method, verifies source and restores request focus in the fixture host', async t => {
+villageTest('installed village enters a file and method, verifies source and restores request focus in the fixture host', async t => {
   for (const name of ['T3CODE_FEATURE_PLUGINS', 'T3CODE_PLUGIN_ARTIFACT_STORE', 'T3CODE_PLUGIN_ARTIFACT_LOCK',
     'T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE'])
     assert.equal(process.env[name], undefined);
   await withVillageHost(t, async host => {
     const { target, request, scope, workspaceRoot, permissions } = host;
-    const readFileAt = await workspaceReader(workspaceRoot);
     let checkout = workspaceRoot;
     let linkedSource;
     const rosters = [];
@@ -119,7 +142,7 @@ test('installed village enters a file and method, verifies source and restores r
     let refreshed = false;
     const { page, touch, errors, reads } = await openThreadPanel(t, host, async input => {
       assert.equal(input.cwd, checkout);
-      const file = await readFileAt(input);
+      const file = await host.readFileAt(input);
       if (input.cwd === host.otherRoot) linkedSource = file.sourceIdentity;
       return file;
     }, async (id, input, panel) => {
@@ -227,22 +250,28 @@ test('installed village enters a file and method, verifies source and restores r
       checkout = host.otherRoot;
       await page.evaluate(root => { window.project = { workspaceRoot: root }; }, checkout);
       await choose(definition);
-      await page.getByText('T3 could not verify the inspected checkout.').waitFor();
+      await page.getByText(/The source changed since inspection/).waitFor();
       assert.ok(linkedSource, 'The host must read the matching file in the linked checkout');
       assert.equal(linkedSource.sha256, target.sha256);
       assert.equal(linkedSource.checkoutDigest, createHash('sha256').update(host.otherRoot).digest('hex'));
       assert.notEqual(linkedSource.checkoutDigest, target.checkoutDigest);
       assert.equal(await dialog.count(), 0);
+      // Dropping a stale line never drops the checkout binding.
+      const current = page.getByRole('button', { name: 'Open current file without a line', exact: true });
+      await choose(current);
+      await page.waitForFunction(() => window.sources.length === 4);
+      assert.equal(await dialog.count(), 0);
       checkout = workspaceRoot;
       await page.evaluate(root => { window.project = { workspaceRoot: root }; }, checkout);
+      await choose(page.getByRole('button', { name: 'Inspect', exact: true }));
+      await definition.waitFor();
       await writeFile(file, '// changed after inspection\n' + source);
       await choose(definition);
-      const current = page.getByRole('button', { name: 'Open current file' });
       await current.waitFor();
       assert.equal(await dialog.count(), 0);
       await choose(current);
       await dialog.locator('diffs-container').getByText('// changed after inspection').waitFor();
-      await page.waitForFunction(() => window.sources.length === 5);
+      await page.waitForFunction(() => window.sources.length === 6);
       assert.equal(await highlight.count(), 0);
       await close();
       await page.evaluate(() => window.replaceSession());
@@ -252,7 +281,8 @@ test('installed village enters a file and method, verifies source and restores r
       const actions = await page.evaluate(() => window.sources.slice(1));
       assert.deepEqual(actions, [
         { location: expected, result: { status: 'refused', reason: 'permission-denied' } },
-        { location: expected, result: { status: 'refused', reason: 'scope-mismatch' } },
+        { location: expected, result: { status: 'refused', reason: 'source-changed' } },
+        { location: { kind: 'workspace', ...scope, path, checkoutDigest }, result: { status: 'refused', reason: 'source-changed' } },
         { location: expected, result: { status: 'refused', reason: 'source-changed' } },
         { location: { kind: 'workspace', ...scope, path, checkoutDigest }, result: { status: 'completed' } },
         { location: { kind: 'workspace', ...scope, path, checkoutDigest }, result: { status: 'refused', reason: 'inactive' } },
@@ -277,6 +307,7 @@ test('installed village enters a file and method, verifies source and restores r
       assert.equal(await row.getAttribute('data-runtime-request-id'), request.requestId);
       assert.equal(await host.requestStatus(), 'pending');
       assert.deepEqual(await page.evaluate(() => window.destinations), [request]);
+      await confirmRequest(page, 0);
       console.log('Walk and pending request', JSON.stringify({ request }));
       await backToPanel();
       const card = page.locator('li.td-squad-request').filter({ has: page.getByText(request.requestId, { exact: true }) });
@@ -288,6 +319,7 @@ test('installed village enters a file and method, verifies source and restores r
       else await page.keyboard.press('Enter');
       await row.waitFor();
       assert.equal(await row.getAttribute('data-runtime-request-id'), request.requestId);
+      await confirmRequest(page, 1);
       await host.expire();
       await page.evaluate(owner => window.updateOwner(owner), await host.readProjection());
       await page.getByText('Check the library changes').waitFor({ state: 'detached' });
@@ -303,26 +335,25 @@ test('installed village enters a file and method, verifies source and restores r
       await Promise.all(reads);
       assert.deepEqual(errors, []);
     } catch (error) {
-      if (!page.isClosed()) console.error(await page.evaluate(() => ({ body: document.body.innerText.slice(0, 1500),
+      if (!page.isClosed()) console.error('%o', await page.evaluate(() => ({ body: document.body.innerText.slice(0, 1500),
         focus: document.activeElement?.outerHTML.slice(0, 150),
-        sources: window.sources, destinations: window.destinations })));
+        sources: window.sources, destinations: window.destinations, graphics: window.villageGraphics })));
       throw error;
     }
   });
 });
 
-test('Map refuses a late method read and opens a fresh inspection in the moved thread', async t => {
+villageTest('Map refuses a late method read and opens a fresh inspection in the moved thread', async t => {
   await withVillageHost(t, async host => {
     const { scope, target, workspaceRoot, otherRoot } = host;
     const { path, sha256, checkoutDigest } = target;
     const linked = createHash('sha256').update(otherRoot).digest('hex');
     assert.notEqual(linked, checkoutDigest);
-    const read = await workspaceReader(workspaceRoot);
     const checkouts = [];
     let surveyed = false;
     const { page, touch, errors, reads } = await openThreadPanel(t, host, async (input, panel) => {
       assert.equal(input.cwd, checkouts.length ? otherRoot : workspaceRoot);
-      const file = await read(input);
+      const file = await host.readFileAt(input);
       checkouts.push(input.cwd);
       assert.equal(file.sourceIdentity.sha256, sha256);
       if (checkouts.length === 1) {
@@ -372,8 +403,12 @@ test('Map refuses a late method read and opens a fresh inspection in the moved t
       assert.equal(await dialog.count(), 0);
       await choose(writer);
       await page.waitForFunction(() => window.sources.length === 2);
-      await mismatch.waitFor();
-      assert.deepEqual(await page.evaluate(() => window.sources), [stale, stale]);
+      // The first inspection lost its owner during the read. On retry the new
+      // owner is stable, but the source identity still names the old checkout.
+      await page.getByText(/The source changed since inspection/).waitFor();
+      assert.deepEqual(await page.evaluate(() => window.sources), [
+        stale, { location, result: { status: 'refused', reason: 'source-changed' } },
+      ]);
       assert.equal(await dialog.count(), 0);
       assert.deepEqual(checkouts, [workspaceRoot, otherRoot]);
       await inspect();
@@ -407,21 +442,23 @@ async function withProjectPage(t, run) {
     } });
     const errors = [];
     const lookups = [];
-    const readFileAt = await workspaceReader(workspaceRoot);
-    let moved = false;
+    let moveDuringRead = false;
     page.on('pageerror', error => { errors.push(error.message); console.error(error); });
     await page.exposeFunction('villageRpc', async (tag, input) => {
       if (tag === WS_METHODS.projectsReadFile) {
         assert.equal(input.cwd, workspaceRoot);
         assert.equal(input.relativePath, host.target.path);
         assert.equal(input.includeSourceIdentity, true);
-        return readFileAt(input);
+        const file = await host.readFileAt(input);
+        if (moveDuringRead) {
+          moveDuringRead = false;
+          await host.moveToLinkedWorktree();
+        }
+        return file;
       }
       if (tag === ORCHESTRATION_V2_WS_METHODS.getThreadProjection) {
         assert.equal(input.threadId, threadId);
-        const owner = await host.readProjection();
-        if (moved && !input.fields) owner.thread.worktreePath = host.otherRoot;
-        return owner;
+        return host.readProjection();
       }
       assert.equal(tag, ORCHESTRATION_V2_WS_METHODS.getThreadLinkMetadata);
       assert.deepEqual(input.threadIds, [threadId]);
@@ -446,10 +483,10 @@ async function withProjectPage(t, run) {
       const origin = page.url();
       const search = new URLSearchParams(new URL(origin).hash.split('?')[1]);
       assert.deepEqual(Object.fromEntries(search), { environmentId, projectId });
-      await run({ page, host, activate, button, origin, start, lookups, moveOwner: () => { moved = true; } });
+      await run({ page, host, activate, button, origin, start, lookups, moveOwner: () => { moveDuringRead = true; } });
       assert.deepEqual(errors, []);
     } catch (error) {
-      console.error(await page.evaluate(() => ({ url: location.href, body: document.body.innerText.slice(0, 1400),
+      console.error(await page.evaluate(() => ({ results: window.requestResults, url: location.href, body: document.body.innerText.slice(0, 1400),
         focus: document.activeElement?.outerHTML.slice(0, 170) })), lookups);
       throw error;
     } finally {
@@ -458,7 +495,7 @@ async function withProjectPage(t, run) {
   });
 }
 
-test('the installed project page restores the resident and zoom when the source owner moves', async t => {
+villageTest('the installed project page restores the resident and zoom when the source owner moves', async t => {
   await withProjectPage(t, async ({ page, host, activate, button, origin, moveOwner }) => {
     const lead = page.locator('.td-town-label').filter({ hasText: 'Lead' });
     const map = page.locator('.td-town canvas[data-view="map"][data-span]');
@@ -498,25 +535,32 @@ test('the installed project page restores the resident and zoom when the source 
     const dialog = page.getByRole('dialog');
     await dialog.locator('diffs-container').getByText('export class Reader {', { exact: true }).waitFor();
     assert.equal(await dialog.getAttribute('data-operator-path'), host.target.path);
-    await page.goBack();
-    await page.waitForURL(origin);
+    // T3 mounts a project-owned dialog over the current route. Closing it must
+    // restore focus without visiting the thread or replacing the page.
+    assert.equal(page.url(), origin);
+    await activate(dialog.getByRole('button', { name: 'Close', exact: true }));
+    await dialog.waitFor({ state: 'detached' });
+    assert.equal(page.url(), origin);
     await inspect.and(page.locator(':focus')).waitFor();
     await zoomed();
     moveOwner();
     await activate(inspect);
-    await page.waitForURL(url => url.hash.endsWith('/' + host.scope.threadId));
-    await page.waitForURL(origin);
+    await page.getByText('T3 could not open this file (scope-mismatch).', { exact: true }).waitFor();
+    assert.equal((await host.readProjection()).thread.worktreePath, host.otherRoot);
+    assert.equal(page.url(), origin);
     await inspect.and(page.locator(':focus')).waitFor();
     await zoomed();
-    await page.getByText(/could not open this file .*unavailable/).waitFor();
     assert.equal(await page.getByRole('dialog').count(), 0);
-    await activate(button('Replay'));
+    // The thread moves before the project roster catches up. Stale observations disable Replay.
+    await page.locator('.td-town-caption').getByText('other · main', { exact: true }).waitFor();
+    assert.equal(await inspect.count(), 0, 'the old file is no longer bound to the selected checkout');
+    await activate(button('Replay').and(page.locator(':enabled')));
     await button('Back to live').waitFor();
     console.log('A renamed file stayed unavailable. An owner move returned to the same zoom, resident and file button.');
   });
 });
 
-test('the installed project page returns from a lead-owned request to its nested worker only once', async t => {
+villageTest('the installed project page returns from a lead-owned request to its nested worker only once', async t => {
   await withProjectPage(t, async ({ page, host, activate, button, origin, start, lookups }) => {
     const { scope: { environmentId, projectId, threadId }, request } = host;
     const card = page.locator('li.td-squad-request').filter({ has: page.getByText(request.requestId, { exact: true }) });
@@ -529,12 +573,14 @@ test('the installed project page returns from a lead-owned request to its nested
       await selected.waitFor();
     };
     const visit = async () => {
+      const before = await page.evaluate(() => window.requestResults.length);
       await activate(open);
       await row.waitFor();
       assert.equal(await row.getAttribute('data-runtime-request-id'), request.requestId);
       await row.getByText('Check the library changes').waitFor();
       assert.equal(await page.locator('[data-runtime-request-id]').count(), 2);
       assert.ok(page.url().endsWith('/' + environmentId + '/' + threadId));
+      await confirmRequest(page, before);
       assert.equal(await host.requestStatus(), 'pending');
     };
     const back = async () => {

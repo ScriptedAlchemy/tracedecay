@@ -1,0 +1,120 @@
+import { createHash, randomBytes } from 'node:crypto';
+import { once } from 'node:events';
+import { readFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
+import { deadlineState } from './deadline.ts';
+import { queryFrameBytes } from './queryFrame.ts';
+import { standaloneServerInfo } from './standaloneServerInfo.ts';
+
+export class DashboardPackageError extends Error {
+  constructor(reason) {
+    super(reason);
+    this.reason = reason;
+  }
+}
+
+// Match scripts/check-dashboard-bundle.py on the bytes we will serve.
+async function readDashboard() {
+  const file = createRequire(import.meta.url).resolve('@tracedecay/dashboard/package.json');
+  const { version, tracedecayDashboard: bundle } = JSON.parse(await readFile(file, 'utf8'));
+  if (bundle?.formatVersion !== 1 || (standaloneServerInfo.version !== 'development' && version !== standaloneServerInfo.version))
+    throw new DashboardPackageError('incompatible');
+  const directory = join(dirname(file), 'app-dist');
+  const { allFiles, gzip } = JSON.parse(await readFile(join(directory, 'asset-manifest.json'), 'utf8'));
+  const sources = ['index.html', 'standalone.css', 'standalone.js'];
+  const pairs = sources.filter(name => Object.hasOwn(gzip, name)).map(name => [name, name + '.gz']);
+  const files = [...sources, ...pairs.map(([, encoded]) => encoded)].sort();
+  if (!isDeepStrictEqual(gzip, Object.fromEntries(pairs)) || !isDeepStrictEqual(allFiles, files))
+    throw new DashboardPackageError('invalid-record');
+  const digest = createHash('sha256').update('tracedecay-dashboard-bundle-v1\0');
+  const size = n => {
+    const encoded = Buffer.alloc(8);
+    encoded.writeBigUInt64LE(BigInt(n));
+    digest.update(encoded);
+  };
+  const entry = (name, bytes) => {
+    digest.update(name + '\0');
+    size(bytes.length);
+    digest.update(bytes);
+  };
+  const contents = new Map();
+  for (const name of files) {
+    const bytes = await readFile(join(directory, name));
+    entry(name, bytes);
+    if (sources.includes(name)) contents.set(name, bytes.toString('utf8'));
+  }
+  if (pairs.length) {
+    digest.update('\0tracedecay-dashboard-gzip-v1\0');
+    size(pairs.length);
+    for (const [name, encoded] of pairs) entry(name, Buffer.from(encoded));
+  }
+  if (digest.digest('hex') !== bundle.bundleSha256) throw new DashboardPackageError('invalid-record');
+  return contents;
+}
+
+export async function startDashboard(client, history) {
+  const contents = await readDashboard();
+  const assets = new Map([
+    ['/', ['text/html', contents.get('index.html').replace('data-history="disabled"',
+      history ? 'data-history="enabled"' : 'data-history="disabled"')]],
+    ['/standalone.js', ['text/javascript', contents.get('standalone.js')]],
+    ['/standalone.css', ['text/css', contents.get('standalone.css')]],
+  ]);
+  const token = randomBytes(32).toString('base64url');
+  const server = createServer(async (request, response) => {
+    response.setHeader('Cache-Control', 'no-store');
+    response.setHeader('Content-Security-Policy',
+      "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+    response.setHeader('Referrer-Policy', 'no-referrer');
+    response.setHeader('X-Content-Type-Options', 'nosniff');
+    const reply = (code, value) => response.writeHead(code, { 'Content-Type': 'application/json' }).end(JSON.stringify(value));
+    const { method, url, headers } = request;
+    if (headers.host !== host) return reply(403, { state: 'denied' });
+    if (method === 'GET' && assets.has(url)) {
+      const [type, body] = assets.get(url);
+      return response.writeHead(200, { 'Content-Type': type + '; charset=utf-8' }).end(body);
+    }
+    const name = url.slice('/api/'.length);
+    if (method !== 'POST' || !url.startsWith('/api/') || !Object.hasOwn(client, name))
+      return reply(404, { state: 'unsupported' });
+    if (headers.origin !== origin || headers.authorization !== 'Bearer ' + token ||
+        headers['content-type'] !== 'application/json') return reply(403, { state: 'denied' });
+    const length = Number(headers['content-length']);
+    if (!Number.isSafeInteger(length) || length < 1 || length > queryFrameBytes)
+      return reply(400, { state: 'invalid-input' });
+    const controller = new AbortController();
+    response.once('close', () => controller.abort());
+    let input;
+    try {
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      input = JSON.parse(Buffer.concat(chunks).toString());
+    } catch {
+      return reply(400, { state: 'invalid-input' });
+    }
+    try {
+      reply(200, await client[name](input, controller.signal));
+    } catch (error) {
+      const deadline = deadlineState(error);
+      if (deadline) return reply(408, deadline);
+      if (error.reason) return reply(error.reason === 'invalid-input' ? 400 : 409, { state: error.reason });
+      reply(500, { state: 'internal-error' });
+    }
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const host = '127.0.0.1:' + server.address().port;
+  const origin = 'http://' + host;
+  return {
+    url: origin + '/#' + token,
+    close() {
+      const closed = once(server, 'close');
+      server.close();
+      server.closeAllConnections();
+      return closed;
+    },
+  };
+}

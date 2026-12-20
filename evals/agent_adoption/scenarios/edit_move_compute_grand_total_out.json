@@ -16,7 +16,7 @@
     "acceptable": [
       "tracedecay_context",
       "tracedecay_search",
-      "tracedecay_source_body"
+      "tracedecay_code_source"
     ],
     "forbidden_first": [
       "Grep",

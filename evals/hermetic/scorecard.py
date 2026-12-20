@@ -2,7 +2,7 @@
 """Adoption scorecard: turn a hermetic run's ``results.jsonl`` into a
 fact-store adoption metric.
 
-The hermetic harness (``evals/hermetic/run.sh`` + ``score.py``) emits one scored
+The retired hermetic harness emitted one scored
 JSON object per scenario into ``results.jsonl``. Each row carries at least:
 
     id, category, rep, pass (bool), expected_tools_missing, verify_pass, ...

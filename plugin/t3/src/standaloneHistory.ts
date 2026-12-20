@@ -1,33 +1,52 @@
-import { closeSync, openSync, statSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
 import * as Effect from 'effect/Effect';
+import * as Schema from 'effect/Schema';
+import { captureGapRequest, conversationFrameBytes, decodeHistoryBody, type EvidenceGapBody } from './historyArchive.ts';
+import { advanceCapture, captureRequest, checkCapture, ensureCaptureSchema, handleCaptureRequest, requireCaptureLedger } from './historyCapture.ts';
+import { exportHistory, exportRequest } from './historyExport.ts';
 import {
-  citations, ConversationError, decodeBody, decodeRequest, hash, readExchange, readConversationWindow,
+  exchangeTable, historySql as database, openHistoryFile, recentIndex, requireStandaloneHistory, signalInvalidation,
+} from './historyFile.ts';
+import { handleHistoryImport, importRequest } from './historyImport.ts';
+import {
+  citations, ConversationError, exchangeRequest, hash, readExchange, readConversationWindow,
   type ConversationBody, type CurrentRun,
 } from './lcm/standaloneConversation.ts';
 
 const stale = () => new ConversationError({ reason: 'stale' });
 const invalidRecord = () => new ConversationError({ reason: 'invalid-record' });
+const invalidInput = () => new ConversationError({ reason: 'invalid-input' });
+export { conversationFrameBytes };
+export const standaloneHistoryRequest = Schema.Union([
+  exchangeRequest, captureRequest, captureGapRequest, importRequest, exportRequest,
+]);
+export type StandaloneHistoryRequest = typeof standaloneHistoryRequest.Type;
+const decodeRequest = Schema.decodeUnknownEffect(standaloneHistoryRequest, { onExcessProperty: 'error' });
 
-export function historyBusy(error: unknown) {
-  // SQLite extended result codes retain the primary code in the low byte.
-  const code = (error as { errcode?: number } | null)?.errcode;
-  const primary = typeof code === 'number' ? code & 0xff : undefined;
-  return primary === 5 || primary === 6; // SQLITE_BUSY or SQLITE_LOCKED
-}
+export const decodeHistoryFrame = Effect.fn('TraceDecay.decodeHistoryFrame')(function* (frame: Uint8Array) {
+  if (frame.byteLength > conversationFrameBytes) return yield* invalidInput();
+  const json: unknown = yield* Effect.try({
+    try: () => JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(frame)),
+    catch: invalidInput,
+  });
+  return yield* decodeRequest(json).pipe(Effect.mapError(invalidInput));
+});
 
-const database = <A>(work: () => A) => Effect.try({
-  try: work,
-  catch: error => new ConversationError({ reason: historyBusy(error) ? 'conflict' : 'unavailable' }),
+type GapRun = Omit<CurrentRun, 'body'> & { readonly body: EvidenceGapBody };
+type HistoryRun = Omit<CurrentRun, 'body'> & { readonly body: ConversationBody | EvidenceGapBody };
+const isExchange = (run: HistoryRun): run is CurrentRun => 'messages' in run.body;
+const isGap = (run: HistoryRun): run is GapRun => 'gap' in run.body;
+const evidenceGap = (run: GapRun) => ({
+  runId: run.runId, revision: run.revision, gap: run.body.gap,
 });
 
 const loadRun = Effect.fn('TraceDecay.loadConversationRun')(function* (
   scope: string, row: Record<string, unknown>,
-) {
+): Effect.fn.Return<HistoryRun, ConversationError> {
   const { runId, revision, record } = row;
   if (typeof runId !== 'string' || typeof revision !== 'string') return yield* invalidRecord();
   if (record === null) return yield* stale();
-  const body = yield* decodeBody(record).pipe(Effect.mapError(invalidRecord));
+  if (typeof record !== 'string') return yield* invalidRecord();
+  const body = yield* decodeHistoryBody(record).pipe(Effect.mapError(invalidRecord));
   if (hash([scope, runId, body]) !== revision) return yield* invalidRecord();
   return { runId, revision, body };
 });
@@ -35,71 +54,119 @@ const loadRun = Effect.fn('TraceDecay.loadConversationRun')(function* (
 export const conversationHistory = Effect.fn('TraceDecay.conversationHistory')(function* <E>(
   file: string, request: unknown, checkout: Effect.Effect<string, E>,
 ) {
-  const input = yield* decodeRequest(request).pipe(Effect.mapError(() => new ConversationError({ reason: 'invalid-input' })));
+  const input = yield* decodeRequest(request).pipe(Effect.mapError(invalidInput));
   const project = yield* checkout;
   const scope = hash([project, input.provider, input.sessionId]);
-  const create = input.operation === 'record' && input.revision === null;
-  const write = input.operation === 'record' || input.operation === 'publish' || input.operation === 'redact';
-  // Only explicit creation may initialize a file. Existing decisions and other
-  // sessions in a shared history keep their permissions.
-  const fileIdentity = () => {
-    const stat = statSync(file, { bigint: true });
-    return [stat.dev, stat.ino].join(':');
-  };
-  const opened = yield* database(() => {
-    if (create) closeSync(openSync(file, 'a', 0o600));
-    return fileIdentity();
-  });
-  const db = yield* Effect.acquireRelease(
-    database(() => new DatabaseSync(file, { readOnly: !write })), db => Effect.sync(() => db.close()),
-  );
+  if (input.operation === 'import') {
+    if (Buffer.byteLength(JSON.stringify(input)) > conversationFrameBytes)
+      return yield* invalidInput();
+    if (input.archive.scope !== scope) return yield* new ConversationError({ reason: 'denied' });
+  }
+  const create = input.operation === 'capture-grant' || input.operation === 'import';
+  const capturing = input.operation === 'record' || input.operation === 'capture-gap';
+  const write = create || input.operation === 'capture-revoke' || capturing ||
+    input.operation === 'publish' || input.operation === 'redact' || input.operation === 'erase';
+  const { db, identity, verifyIdentity } = yield* openHistoryFile(file, { create, write });
   // Closing the connection rolls back any pending write, including interruption
   // during the final Git check. Reads don't hold a writer lock across that check.
-  const dataVersion = () => db.prepare('PRAGMA data_version').get()!.data_version;
-  const initial = yield* database(() => {
-    if (write) db.exec('BEGIN IMMEDIATE');
-    if (create) db.exec(`CREATE TABLE IF NOT EXISTS tracedecay_exchanges (
-      sequence INTEGER PRIMARY KEY, scope TEXT NOT NULL, runId TEXT NOT NULL,
-      revision TEXT NOT NULL, record TEXT, UNIQUE(scope, runId)
-    ) STRICT;
-    CREATE INDEX IF NOT EXISTS tracedecay_recent ON tracedecay_exchanges(scope, sequence)`);
-    return dataVersion();
-  });
+  const dataVersion = () => {
+    const version = db.prepare('PRAGMA data_version').get()?.data_version;
+    if (typeof version !== 'number') throw invalidRecord();
+    return version;
+  };
+  if (write) {
+    // Before the first commit SQLite may spill evidence pages while page one
+    // is still empty. A restarted reader cannot distinguish that file from an
+    // unsupported store. Keep this bounded initialization in the pager cache.
+    if (create && (yield* database(() => db.prepare('PRAGMA page_count').get()?.page_count)) === 0)
+      yield* database(() => db.exec('PRAGMA cache_spill = OFF'));
+    yield* database(() => db.exec('BEGIN IMMEDIATE'));
+    yield* requireStandaloneHistory(db);
+  }
+  const initial = yield* database(dataVersion);
+  if ((create || input.operation === 'erase') && !(yield* database(() =>
+    db.prepare("SELECT 1 FROM sqlite_schema WHERE name='tracedecay_exchanges'").get()))) {
+    yield* ensureCaptureSchema(db);
+    yield* database(() => db.exec(`${exchangeTable}; ${recentIndex}`));
+  }
 
   const result = yield* Effect.gen(function* () {
+    switch (input.operation) {
+      case 'capture-status':
+      case 'capture-grant':
+      case 'capture-revoke': {
+        yield* requireCaptureLedger(db);
+        const state = yield* handleCaptureRequest(db, scope, input);
+        return state.state === 'enabled'
+          ? { state: state.state, consentRevision: state.revision, cursor: state.cursor }
+          : state;
+      }
+      case 'export':
+        return yield* exportHistory(db, scope, input);
+      case 'import':
+        yield* requireCaptureLedger(db);
+        return yield* handleHistoryImport(db, scope, input);
+      case 'erase':
+        yield* handleCaptureRequest(db, scope, { ...input, operation: 'capture-revoke' });
+        return yield* handleHistoryImport(db, scope, input);
+      case 'record':
+      case 'capture-gap':
+        yield* requireCaptureLedger(db);
+        yield* checkCapture(db, scope, input.consentRevision, input.cursor);
+    }
     if (input.operation === 'recall' || input.operation === 'handoff') {
       const rows = yield* database(() => db.prepare(`SELECT runId, revision, record FROM tracedecay_exchanges
         WHERE scope=? AND record IS NOT NULL ORDER BY sequence DESC LIMIT 25`).all(scope));
       if (!rows.length) return yield* new ConversationError({ reason: 'unavailable' });
       const recent = yield* Effect.forEach(rows.slice(0, 24), row => loadRun(scope, row));
-      return yield* readConversationWindow(input, recent, rows.length > 24);
+      const gaps = recent.filter(isGap).map(evidenceGap);
+      const window = yield* readConversationWindow(input, recent.filter(isExchange), rows.length > 24);
+      return gaps.length ? { ...window, gaps } : window;
     }
 
     const { runId } = input;
+    const insert = capturing && input.revision === null;
     const row = yield* database(() => db.prepare(`SELECT runId, revision, record FROM tracedecay_exchanges
       WHERE scope=? AND runId=?`).get(scope, runId));
-    if (!row && !create) return yield* new ConversationError({ reason: 'denied' });
+    if (!row && !insert) return yield* new ConversationError({ reason: 'denied' });
     const current = row ? yield* loadRun(scope, row) : null;
     if (input.operation !== 'plan' && input.revision !== (current?.revision ?? null)) return yield* stale();
-    if (input.operation === 'plan' || input.operation === 'expand') return yield* readExchange(input, current!);
+    if (input.operation === 'plan' || input.operation === 'expand') {
+      if (!current) return yield* new ConversationError({ reason: 'denied' });
+      const { body } = current;
+      if ('gap' in body) return { state: 'evidence-gap', ...evidenceGap({ ...current, body }) };
+      return yield* readExchange(input, { ...current, body });
+    }
 
     const previous = input.revision;
-    const body: ConversationBody | null = input.operation === 'record'
-      ? { previous, messages: input.messages, summary: null }
-      : input.operation === 'publish' ? { previous, messages: current!.body.messages, summary: input.summary } : null;
+    let body: ConversationBody | EvidenceGapBody | null = null;
+    if (input.operation === 'record') body = { previous, messages: input.messages, summary: null };
+    if (input.operation === 'capture-gap') body = { previous, gap: input.gap };
+    if (input.operation === 'publish') {
+      if (!current || !isExchange(current)) return yield* new ConversationError({ reason: 'denied' });
+      body = { previous, messages: current.body.messages, summary: input.summary };
+    }
     const revision = hash([scope, runId, body ?? { previous }]);
     const record = body && JSON.stringify(body);
-    const result = yield* database(() => create
+    const result = yield* database(() => insert
       ? db.prepare('INSERT INTO tracedecay_exchanges(scope, runId, revision, record) VALUES (?,?,?,?)')
         .run(scope, runId, revision, record)
       : db.prepare('UPDATE tracedecay_exchanges SET revision=?, record=? WHERE scope=? AND runId=? AND revision=?')
         .run(revision, record, scope, runId, previous));
     if (result.changes !== 1) return yield* stale();
-    if (!body) return { runId, revision, redacted: true };
-    const saved: CurrentRun = { runId, revision, body };
-    return { runId, revision, sources: citations(saved), published: body.summary !== null };
+    if (!body) {
+      yield* signalInvalidation(db, scope, 'redact');
+      return { runId, revision, redacted: true };
+    }
+    if (capturing) {
+      const cursor = yield* advanceCapture(db, scope, input.consentRevision, input.cursor);
+      return 'gap' in body ? { state: 'evidence-gap', ...evidenceGap({ runId, revision, body }), cursor }
+        : { runId, revision, sources: citations({ runId, revision, body }), published: false, cursor };
+    }
+    if ('gap' in body) return yield* invalidRecord();
+    return { runId, revision, sources: citations({ runId, revision, body }), published: true };
   });
-  if ((yield* checkout) !== project || (yield* database(fileIdentity)) !== opened ||
+  if ((yield* checkout) !== project || (yield* verifyIdentity) !== identity ||
       (yield* database(dataVersion)) !== initial) return yield* stale();
   if (write) yield* database(() => db.exec('COMMIT'));
   return result;

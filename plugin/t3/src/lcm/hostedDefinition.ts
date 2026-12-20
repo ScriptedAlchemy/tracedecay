@@ -121,9 +121,9 @@ const lineage = {
   ordinal: Position,
   modelSelection: Model,
   sources: Schema.NonEmptyArray(SummaryCitation).check(Schema.isMaxLength(maxSummarySources)),
+  policyVersion: Schema.Literal(summaryPolicyVersion),
+  coverage: SummaryCoverage,
 };
-const legacyLineage = { ...lineage, policyVersion: Schema.Literal(1), coverage: Schema.optionalKey(Schema.Never) };
-const currentLineage = { ...lineage, policyVersion: Schema.Literal(summaryPolicyVersion), coverage: SummaryCoverage };
 const published = {
   ...SummaryOutput.fields,
   status: Schema.Literal('published'),
@@ -134,15 +134,13 @@ const reserved = {
   status: Schema.Literal('reserved'), outcome: Schema.optionalKey(Schema.Literals(['completed', 'not-dispatched'])),
   output: Schema.optionalKey(SummaryOutput), workflow: Schema.optionalKey(HostedSummaryWorkflow),
 };
-const Published = Schema.Union([
-  Schema.Struct({ ...legacyLineage, ...published }),
-  Schema.Struct({ ...currentLineage, ...published }),
-]);
-export const HostedSummaryRecord = Schema.Union([
-  Schema.Struct({ ...legacyLineage, ...reserved }),
-  Schema.Struct({ ...currentLineage, ...reserved }),
-  Published,
-]);
+const Published = Schema.Struct({ ...lineage, ...published });
+export const HostedSummaryRecord = Schema.Union([Schema.Struct({ ...lineage, ...reserved }), Published]);
+// Policy 1 rows predate recorded coverage. They stay stored as written and no reader serves them.
+export const RetiredSummaryRecord = Schema.Struct({
+  status: Schema.Literals(['reserved', 'published']), policyVersion: Schema.Literal(1),
+  scope: PluginOperationScope, runId: RunId, ordinal: Position,
+});
 
 export const HostedSummaryLatestAttempt = Schema.Struct({
   status: Schema.Literal('latest-attempt'), runId: RunId, ordinal: Schema.optionalKey(Position),
@@ -217,8 +215,7 @@ export const hostedSummaryHistoryDefinition = defineFeatureOperation({
     Schema.Struct({ state: Schema.Literals(['disabled', 'stale', 'unavailable']) }),
     Schema.Struct({
       state: Schema.Literal('matches'), partial: Schema.Boolean,
-      summaries: Schema.Array(Schema.Struct({ ...Publication.fields, ...SummaryOutput.fields,
-        coverage: Schema.optionalKey(SummaryCoverage) }))
+      summaries: Schema.Array(Schema.Struct({ ...Publication.fields, ...SummaryOutput.fields, coverage: SummaryCoverage }))
         .check(Schema.isMaxLength(maxHistoryMatches)),
     }),
     Schema.Struct({

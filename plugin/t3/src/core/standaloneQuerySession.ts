@@ -1,0 +1,85 @@
+import * as Duration from 'effect/Duration';
+import * as Effect from 'effect/Effect';
+import * as Fiber from 'effect/Fiber';
+import * as RcRef from 'effect/RcRef';
+import type * as Scope from 'effect/Scope';
+import * as Semaphore from 'effect/Semaphore';
+import { CheckoutIdentityError, verifyQueryCheckout } from './standaloneIdentity.ts';
+
+type ReaderLifetime = {
+  readonly ready: Promise<void>;
+  close(): void;
+};
+
+export const acquireReader = <R extends ReaderLifetime, E>(open: Effect.Effect<R, E>) =>
+  Effect.acquireRelease(open, reader => Effect.promise(() => {
+    reader.close();
+    return reader.ready;
+  }));
+
+type NativeReader = ReaderLifetime & {
+  read(worktree: null, input: unknown): Effect.Effect<unknown, unknown>;
+};
+
+export const acquireQueryReader = Effect.fn('TraceDecay.acquireQueryReader')(function*<E>(
+  create: () => NativeReader, unavailable: () => E,
+) {
+  const reader = yield* acquireReader(Effect.try({ try: create, catch: unavailable }));
+  yield* Effect.tryPromise({ try: () => reader.ready, catch: unavailable });
+  return (input: unknown) => reader.read(null, input).pipe(
+    Effect.mapError(unavailable),
+    Effect.onInterrupt(() => Effect.sync(() => reader.close())),
+  );
+});
+
+type QuerySessionOptions<Q, E> = {
+  readonly root: string;
+  readonly open: (options: { root: string }) => Effect.Effect<Q, E, Scope.Scope>;
+};
+
+// One owner per stdio server. Acquire lazily, inside the first request's
+// deadline. Only the reader is retained: each query still samples, checks
+// saved bytes and publishes its own evidence through the engine.
+export const openStandaloneQuerySession = Effect.fn('TraceDecay.openStandaloneQuerySession')(function*<
+  Q extends { readonly checkoutId: string }, E,
+>({ root, open }: QuerySessionOptions<Q, E>) {
+  const owner = yield* Effect.scope;
+  const access = yield* Semaphore.make(1);
+  let checkoutId: string | undefined;
+  const replaced = () => new CheckoutIdentityError({
+    reason: 'unavailable',
+    diagnostic: { checkoutPath: root, recovery: 'The checkout changed. Restart the server in the intended checkout.' },
+  });
+  const reader = yield* RcRef.make({
+    idleTimeToLive: Duration.infinity,
+    acquire: Effect.gen(function* () {
+      const queries = yield* open({ root });
+      checkoutId ??= queries.checkoutId;
+      if (queries.checkoutId !== checkoutId) return yield* replaced();
+      return queries;
+    }),
+  });
+
+  return <A, F>(use: (queries: Q) => Effect.Effect<A, F>) => {
+    // A cancelled waiter never acquired the permit and must not invalidate
+    // the active user's reader. Release its lease before yielding the permit.
+    const request = access.withPermit(Effect.scoped(Effect.gen(function* () {
+      const queries = yield* RcRef.get(reader);
+      // Source ranges can be read without consulting the engine. Check
+      // ownership before dispatch and again before releasing data or errors.
+      const verify = verifyQueryCheckout(root, queries.checkoutId).pipe(
+        Effect.mapError(replaced),
+        Effect.tapError(() => RcRef.invalidate(reader)),
+      );
+      yield* verify;
+      const result = yield* use(queries).pipe(
+        Effect.onInterrupt(() => RcRef.invalidate(reader)),
+        Effect.result,
+      );
+      yield* verify;
+      return yield* Effect.fromResult(result);
+    })));
+    // The caller's deadline and the server scope can each stop this request.
+    return Effect.acquireUseRelease(Effect.forkIn(request, owner), Fiber.join, Fiber.interrupt);
+  };
+});

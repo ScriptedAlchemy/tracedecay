@@ -8,6 +8,8 @@ export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 // The three small worlds of the installed project tour. Paths without source are planted empty.
 // Each destination is a nonempty file with a known definition, and each graph entry names the
 // state its street must show, so a tour proves the bytes it inspects and the roads it draws.
+// `links` (module imports) and `calls` list every cross-file relation of that kind, each from
+// its source file to its target file. A world that omits one leaves that kind unchecked.
 export const builtInTour = {
   projects: [
     { id: 'orchard', label: 'Orchard', resident: 'Gardener', paths: [
@@ -17,18 +19,19 @@ export const builtInTour = {
       'src/app/main.ts': "import { route } from './routes';\n\nexport function plantRow(name: string) {\n  return route(name);\n}\n",
       'src/app/routes.ts': "export function route(name: string) {\n  return '/orchard/' + name;\n}\n",
     }, destination: { path: 'src/app/main.ts', definition: 'plantRow' },
-    graphs: { 'src/app': 'partial' }, links: [['src/app/main.ts', 'src/app/routes.ts']] },
+    graphs: { 'src/app': 'partial' },
+    links: [['src/app/main.ts', 'src/app/routes.ts']], calls: [['src/app/main.ts', 'src/app/routes.ts']] },
     // The first folder holds a folder of documents and a row of stylesheets: a street with no source.
     { id: 'harbor', label: 'Harbor', resident: 'Keeper', paths: [
       'Cargo.toml', 'charts/docs/guide.md', 'charts/quay.css', 'charts/tide.css',
       'crates/keel/src/lib.rs', 'crates/sail/Cargo.toml', 'crates/sail/src/lib.rs', 'xtask/main.rs',
-    ], graphs: { '': 'partial', charts: 'unavailable' } },
+    ], graphs: { '': 'partial', charts: 'unavailable' }, links: [], calls: [] },
     { id: 'quarry', label: 'Quarry', paths: [
       ...Array.from({ length: 13 }, (_, i) => 'src/app/file-' + i + '.ts'),
       'go.mod', 'src/app/main.ts', 'cmd/quarry/main.go', 'internal/stone/cut.go', 'internal/stone/cut_test.go',
     ], sources: {
       'src/app/main.ts': 'export function cutStone(depth: number) {\n  return depth * 2;\n}\n',
-    }, destination: { path: 'src/app/main.ts', definition: 'cutStone' } },
+    }, destination: { path: 'src/app/main.ts', definition: 'cutStone' }, links: [], calls: [] },
   ],
   // Listed to the remote from an older snapshot. The host no longer has this project and refuses the visit.
   listedOnly: [{ id: 'harbor-retired', label: 'Harbor' }],
@@ -86,6 +89,19 @@ export function workshopFolders({ projects, listedOnly }) {
   return routes;
 }
 
+/**
+ * The workshops of an installed tour. The tour proves the file-gate return in the first and third
+ * projects, so a world that leaves either without a destination fails instead of skipping that proof.
+ */
+export function tourWorkshops(world) {
+  const routes = workshopFolders(world);
+  const [origin, , third] = world.projects;
+  for (const [project, place] of [[origin, 'first'], [third, 'third']])
+    assert.ok(project && routes.has(project), (project?.id ?? 'The ' + place + ' project') +
+      ' needs a destination: the tour returns to the ' + place + ' project’s file gate and checks its source');
+  return routes;
+}
+
 /** Populates a new Git index with the supplied sources and empty files for the remaining paths. */
 export function plant(git, root, project) {
   const sources = project.sources ?? {};
@@ -106,6 +122,70 @@ const sourceSuffixes = new Set('rs ts tsx js jsx cjs mjs cts mts py go java kt c
 export function hasSource(paths, street) {
   return street.some(entry => paths.some(path => (path === entry || path.startsWith(entry + '/')) &&
     sourceSuffixes.has(extname(path).slice(1).toLowerCase())));
+}
+
+const within = (addresses, path) => addresses.some(address => path === address || path.startsWith(address + '/'));
+const relations = [['links', 'imports', 'module_resolved'], ['calls', 'calls']];
+
+/** A graph's relations of one kind between two different files, as [source path, target path]. */
+function crossings(value, kind, authority) {
+  const paths = new Map(value.nodes.map(node => [node.id, node.path]));
+  return value.edges.filter(edge => edge.kind === kind && (!authority || edge.authority === authority))
+    .map(edge => [paths.get(edge.source), paths.get(edge.target)]).filter(([from, to]) => from !== to);
+}
+
+/**
+ * Checks every graph read of one checkout against what was planted there. `checkout` names its
+ * planted `paths` and `head`, which is null for a folder without Git, and optionally the exact
+ * cross-file `links` and `calls`. Each read is `{ input, result }` as the runtime answered it.
+ *
+ * A folder without Git has no graph. Elsewhere a street with source at or under its addresses has
+ * indexed evidence and one without has none. Nodes stay on planted files at the requested addresses.
+ * A declared relation appears from its source to its target in some read that covers both files and
+ * in every complete one. No read shows an undeclared relation of a declared kind, including one reversed.
+ */
+export function checkGraphReads(checkout, reads) {
+  const { id, paths, head } = checkout;
+  assert.ok(reads.length, id + ' read no graph');
+  for (const { input, result } of reads) {
+    const where = id + ' ' + JSON.stringify(input.paths);
+    assert.ok(result.ok, where + ' ' + result.code);
+    const { value } = result;
+    assert.equal(value.checkoutId, input.checkoutId, where);
+    assert.equal(input.head, head, where + ' asks for the planted commit');
+    assert.equal(value.head, head, where + ' names the planted commit');
+    if (head !== null && hasSource(paths, input.paths)) {
+      assert.equal(value.state, 'partial', where);
+      assert.ok(value.coverage.filesIndexed > 0, where);
+    } else {
+      assert.equal(value.state, 'unavailable', where);
+      assert.equal(value.generation, null, where);
+      assert.equal(value.coverage.filesIndexed, 0, where);
+      assert.deepEqual([value.nodes, value.edges], [[], []], where);
+    }
+    for (const node of value.nodes) assert.ok(paths.includes(node.path) && within(input.paths, node.path),
+      where + ' shows ' + node.path + ', which is not a planted file at its addresses');
+  }
+  for (const [key, kind, authority] of relations) {
+    if (!checkout[key]) continue;
+    const declared = new Set(checkout[key].map(pair => JSON.stringify(pair)));
+    for (const { input, result: { value } } of reads) {
+      for (const pair of crossings(value, kind, authority)) assert.ok(declared.has(JSON.stringify(pair)),
+        id + ' ' + JSON.stringify(input.paths) + ' shows ' + pair.join(' ' + kind + ' ') + ', which was not planted');
+    }
+    for (const [from, to] of checkout[key]) {
+      const relation = from + ' ' + kind + ' ' + to;
+      const shown = value => crossings(value, kind, authority).some(pair => pair[0] === from && pair[1] === to);
+      const covering = reads.filter(({ input, result: { value } }) =>
+        value.state === 'partial' && within(input.paths, from) && within(input.paths, to));
+      assert.ok(covering.length, id + ' read no graph covering ' + relation);
+      assert.ok(covering.some(({ result: { value } }) => shown(value)), id + ': ' + relation);
+      for (const { input, result: { value } } of covering) {
+        if (!value.coverage.truncated) assert.ok(shown(value), id + ' ' + JSON.stringify(input.paths) +
+          ' is complete but omits ' + relation);
+      }
+    }
+  }
 }
 
 /** Rebuilds a places program from its pages, checking order and digest as the walker does. */

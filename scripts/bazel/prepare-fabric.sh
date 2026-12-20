@@ -23,7 +23,7 @@ tar -xJf /tmp/node.tar.xz --strip-components=1 -C /usr/local
 npm install -g --ignore-scripts --no-audit --no-fund "$pnpm_version"
 bazel --batch --nohome_rc --output_user_root=/tmp/bazel fetch --repository_cache=/opt/bazel-repo-cache \
     //scripts:fabric_check_test //scripts:rust_test_environment_probe \
-    //crates/tracedecay-framing:unit_test //crates/tracedecay-cli:tracedecay "$@"
+    //crates/tracedecay-engine-node:addon //scripts:gen_builds "$@"
 cp MODULE.bazel.lock /opt/MODULE.bazel.lock
 pnpm fetch --frozen-lockfile --store-dir=/opt/pnpm-store
 pnpm install --offline --frozen-lockfile --store-dir=/opt/pnpm-store

@@ -1,60 +1,21 @@
 [workspace]
 members = [
-    "crates/tracedecay",
-    "crates/tracedecay-agent-hosts",
-    "crates/tracedecay-api",
     "crates/tracedecay-contracts",
-    "crates/tracedecay-automation",
-    "crates/tracedecay-automation-runtime",
-    "crates/tracedecay-capture",
-    "crates/tracedecay-cli",
     "crates/tracedecay-code-extraction",
     "crates/tracedecay-code-index",
-    "crates/tracedecay-code-index-retention",
-    "crates/tracedecay-code-index-runtime",
-    "crates/tracedecay-configuration",
-    "crates/tracedecay-daemon-control",
-    "crates/tracedecay-daemon-identity",
-    "crates/tracedecay-daemon-protocol",
-    "crates/tracedecay-daemon-service",
-    "crates/tracedecay-dashboard-api",
     "crates/tracedecay-domain",
     "crates/tracedecay-engine-node",
-    "crates/tracedecay-framing",
-    "crates/tracedecay-global-db",
     "crates/tracedecay-graph-db",
-    "crates/tracedecay-graph-query",
-    "crates/tracedecay-host-admission",
-    "crates/tracedecay-host-integration",
-    "crates/tracedecay-hooks",
-    "crates/tracedecay-lcm",
-    "crates/tracedecay-lsp",
-    "crates/tracedecay-maintenance",
-    "crates/tracedecay-mcp",
-    "crates/tracedecay-mcp-catalog",
     "crates/tracedecay-memory-ranking",
     "crates/tracedecay-policy",
     "crates/tracedecay-privacy",
     "crates/tracedecay-private-fs",
     "crates/tracedecay-process-resources",
-    "crates/tracedecay-project",
-    "crates/tracedecay-query",
     "crates/tracedecay-runtime-core",
-    "crates/tracedecay-sdk",
-    "crates/tracedecay-sdk-node",
-    "crates/tracedecay-search-eval",
-    "crates/tracedecay-session-memory",
-    "crates/tracedecay-session-runtime",
-    "crates/tracedecay-sessions",
-    "crates/tracedecay-session-temporal-store",
-    "crates/tracedecay-source-edit",
     "crates/tracedecay-temporal-query",
     "crates/tracedecay-rusqlite-runtime",
     "crates/tracedecay-store",
-    "crates/tracedecay-store-runtime",
     "crates/tracedecay-tool-catalog",
-    "crates/tracedecay-tokenizer",
-    "crates/tracedecay-application",
 ]
 exclude = [
     ".worktrees",
@@ -68,7 +29,7 @@ resolver = "3"
 # inheritance table is the sanctioned single source of truth.
 [workspace.package]
 edition = "2024"
-version = "1.0.0-beta.140"
+version = "1.0.0-beta.141"
 
 [workspace.dependencies]
 # grafeo 0.5.43 from our fork (ScriptedAlchemy/grafeo, main). The
@@ -91,61 +52,38 @@ grafeo-common = { git = "https://github.com/ScriptedAlchemy/grafeo.git", branch 
 grafeo-core = { git = "https://github.com/ScriptedAlchemy/grafeo.git", branch = "main", default-features = false, features = ["lpg"] }
 grafeo-engine = { git = "https://github.com/ScriptedAlchemy/grafeo.git", branch = "main", default-features = false, features = ["lpg", "gql", "algos", "wal", "grafeo-file"] }
 grafeo-storage = { git = "https://github.com/ScriptedAlchemy/grafeo.git", branch = "main", default-features = false, features = ["wal"] }
-# Pinned once: the MCP git handlers and the root's edit/lifecycle readers must
-# resolve the same object database and status implementation, so a feature
-# added for one is never missing for the other.
 gix = { version = "=0.89.0", default-features = false, features = ["revision", "blob-diff", "parallel", "sha1", "sha256", "status"] }
 schemars = "1.2.1"
 async-channel = "2.5.0"
-axum = "0.8"
 base64 = "0.23"
 cap-fs-ext = "4.0.2"
 cap-std = "4.0.2"
-clap = "4.6"
-constant_time_eq = "0.6"
 criterion = "0.8"
-filetime = "0.2"
 flate2 = "1"
 miniz_oxide = "0.9.1"
 futures-util = "0.3.33"
 getrandom = "0.4"
-glob = "0.3"
 globset = "0.4"
 hex = "0.4"
 hmac = "0.13.0"
 jsonc-parser = "0.34.0"
 libc = "0.2"
-notify = "8"
 rayon = "1"
-reqwest = { version = "0.13", default-features = false }
-rmcp = { version = "3.5.1", default-features = false }
 rusqlite = { version = "0.40.1", default-features = false }
-rustls = { version = "0.23", default-features = false }
-same-file = "1"
-semver = "1"
 serde = "1"
 serde_json = "1"
 sha2 = "0.11"
 shell-words = "1.1"
-socket2 = "0.6"
-static_assertions = "1.1.0"
 sysinfo = { version = "0.39", default-features = false, features = ["system"] }
 tempfile = "3"
 thiserror = "2"
 tokio = "1"
-tokio-stream = "0.1"
-tokio-util = { version = "0.7", default-features = false, features = ["rt"] }
 toml = "1"
-tower = "0.5"
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", default-features = false }
 tree-sitter = "0.27"
 tree-sitter-rust = "0.24"
-ureq = "3"
 url = "2"
-walkdir = "2"
 windows-sys = "0.61"
-xattr = "1"
 zeroize = "1.9.0"
 
 [profile.bench]
@@ -179,14 +117,6 @@ debug = "line-tables-only"
 incremental = true
 opt-level = 0
 
-# Focused root unit tests retain assertions with a bounded codegen working set.
-[profile.bounded-test]
-inherits = "test"
-debug = 0
-incremental = false
-opt-level = 0
-codegen-units = 1
-
 [profile.dev.package."*"]
 debug = 0
 
@@ -198,23 +128,8 @@ opt-level = 1
 debug-assertions = true
 overflow-checks = true
 
-# The composition root and DTO glue spend their compile time in LLVM without
-# making tests faster; unoptimized, the root's largest action compiles about
-# 3x faster. Compiling every crate at opt-level 0 instead made daemon
-# journeys miss their time budgets on CI, so only these stay unoptimized.
-[profile.perf.package.tracedecay]
-opt-level = 0
-
-[profile.perf.package.tracedecay-daemon-protocol]
-opt-level = 0
-
 [profile.perf.package.tracedecay-contracts]
 opt-level = 0
-
-# A cold tokenizer loads its embedded vocabulary and compiles BPE regexes.
-# At opt-level 0 that startup alone exceeds the proposal journey's budget.
-[profile.perf.package.tiktoken-rs]
-opt-level = 2
 
 [profile.perf.package.regex]
 opt-level = 2
@@ -224,9 +139,6 @@ opt-level = 2
 opt-level = 2
 
 [profile.perf.package.tracedecay-code-index]
-opt-level = 2
-
-[profile.perf.package.tracedecay-code-index-runtime]
 opt-level = 2
 
 [profile.perf.package.tracedecay-domain]

@@ -78,12 +78,14 @@ def make_fake_binary(path: Path, *, tool_exit: int = 0, tool_error: bool = False
                     raise SystemExit(0)
                 print(json.dumps({{
                     "structuredContent": {{
-                        "name": "fixture_catalog",
-                        "count": 1,
-                        "matches": [{{
-                            "name": "fixture_catalog",
-                            "file": "src/catalog.py",
-                            "line": 15,
+                        "results": [{{
+                            "final_ordinal": 0,
+                            "display": {{
+                                "name": "fixture_catalog",
+                                "qualified_name": "catalog.fixture_catalog",
+                                "kind": "function",
+                                "path": "src/catalog.py",
+                            }},
                         }}]
                     }},
                     "_meta": {{"duration_us": 123}}
@@ -254,7 +256,10 @@ class CaptureDispatchTest(unittest.TestCase):
                 if command[:1] == ["tool"] and command[1] != "tracedecay_status"
             )
             payload = json.loads(tool_command[tool_command.index("--args") + 1])
-            self.assertEqual(payload["name"], "fixture_catalog")
+            self.assertEqual(tool_command[1], "tracedecay_search")
+            self.assertEqual(payload["query"], "fixture_catalog")
+            self.assertEqual(payload["lexical_anchors"], ["fixture_catalog"])
+            self.assertIs(payload["prefer_symbol"], True)
 
     def test_capture_rejects_binary_that_does_not_match_prepared_fixture(self) -> None:
         with tempfile.TemporaryDirectory(prefix="runtime-capture-test-") as directory:

@@ -1,62 +1,52 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, fork } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { once } from 'node:events';
+import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { featureResourceDirectory } from '@t3tools/plugin-api/feature-resources';
 import * as Effect from 'effect/Effect';
-import * as Layer from 'effect/Layer';
-import { Decision, decisions, remember } from '../src/impact.ts';
-import { decisionKey } from '../src/impactHost.ts';
-import { traceDecayRelease } from '../src/release.ts';
+import { remember } from '../src/impact.ts';
 import { identity } from '../src/schema.ts';
-import { featurePlugin } from '../src/server.ts';
-import { fixtureHost, serverImports } from './fixtureHost.mjs';
+import { verifyReopenedCitation } from './citationReopen.mjs';
+import { currentFixtureHost } from './fixtureHost.mjs';
 
-const dist = resolve(import.meta.dirname, '../dist');
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const citationOf = ({ path, digest, worktree }) => ({ path, digest, worktree });
+
+function installedReopen(t, root, projectId) {
+  // Each installed manifest is bound to its host's loopback origin. Load the second process
+  // now, then let it open the database only after the first runtime has closed.
+  const child = fork(new URL('./citationReopen.mjs', import.meta.url), [root, projectId], {
+    stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
+  });
+  const exited = once(child, 'exit');
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await exited;
+  });
+  let revision;
+  child.once('message', result => { revision = result.projectRevision; });
+  return async state => {
+    child.send(state);
+    assert.deepEqual(await exited, [0, null]);
+    assert.equal(revision, 3);
+  };
+}
 
 test('hosted remember checks the current checkout citation before writing history', {
   skip: !process.env.T3_ROOT, timeout: 60_000,
 }, async t => {
-  const packaged = JSON.parse(await readFile(join(dist, 'release.json'), 'utf8'));
-  const resources = packaged.projectWorkers[0].resources;
-  if (!resources.length) return t.skip('Worktree analysis requires the native engine resource.');
-  const engine = resources.find(resource => resource.localId === 'engine');
-  const addon = resources.find(resource => resource.localId === 'addon');
-  assert.ok(engine && addon, 'Expected both worker resource declarations');
-
   const root = await realpath(await mkdtemp(join(tmpdir(), 'tracedecay-citation-host-')));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const resourceRoot = join(root, 'resources');
-  await mkdir(resourceRoot);
-  const directory = featureResourceDirectory(packaged.pluginId, packaged.releaseId);
-  for (const resource of [engine, addon]) {
-    const staged = join(dist, 'resources', directory, resource.path);
-    assert.equal(sha256(await readFile(staged)), resource.sha256);
-    await copyFile(staged, join(resourceRoot, resource.path));
-  }
-  const release = traceDecayRelease('https://fixture.invalid/mf-manifest.json', '/fixture/mf-manifest.json', resources);
-
   const projectId = 'citation-project';
-  const host = await fixtureHost(t, projectId, release, root);
-  const { ArtifactStore } = await serverImports().load('plugins/ArtifactStore');
-  const artifacts = Layer.succeed(ArtifactStore, {
-    selection: {},
-    nodeEntry: () => Effect.succeed(release.artifacts.node.entry),
-    resourceRoot: () => Effect.succeed(resourceRoot),
-  });
-  const selected = host.Runtime.layerFromSelectionWithDomains({ format: 1, plugins: [{ enabled: true, release }] },
-    async () => ({
-      featurePlugin: {
-        ...featurePlugin,
-        projectWorkers: [{ ...featurePlugin.projectWorkers[0], declaration: release.projectWorkers[0] }],
-      },
-    })).pipe(Layer.provideMerge(host.infrastructure));
-  const services = host.Domain.layer.pipe(Layer.provideMerge(selected), Layer.provideMerge(artifacts));
+  const reopen = process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE && installedReopen(t, root, projectId);
+  const host = await currentFixtureHost(t, projectId, root);
+  const engine = host.resources.find(resource => resource.localId === 'engine');
+  const addon = host.resources.find(resource => resource.localId === 'addon');
+  assert.ok(engine && addon, 'Expected both worker resource declarations');
 
   const main = { environmentId: host.environmentId, projectId, threadId: 'main-thread' };
   const linked = { ...main, threadId: 'linked-thread' };
@@ -90,6 +80,16 @@ test('hosted remember checks the current checkout citation before writing histor
   const { originalCommand, saved, first } = await host.run(Effect.gen(function* () {
     const runtime = yield* host.Runtime.FeatureRuntime;
     const commits = yield* host.Domain.DomainCommit;
+    const installed = yield* host.Runtime.InstalledFeatures;
+    const resources = installed
+      ? installed.resourceRoots.get(identity.pluginId)
+      : join(process.env.TD_BUILD_DIST ?? resolve(import.meta.dirname, '../dist'), 'resources');
+    assert.ok(resources);
+    const directory = featureResourceDirectory(identity.pluginId, identity.releaseId);
+    for (const resource of [engine, addon]) {
+      const bytes = yield* Effect.promise(() => readFile(join(resources, directory, resource.path)));
+      assert.equal(sha256(bytes), resource.sha256);
+    }
     const before = yield* inspect(main);
     const foreign = yield* inspect(linked);
     assert.equal(before.analysis.state, 'ready');
@@ -144,49 +144,9 @@ test('hosted remember checks the current checkout citation before writing histor
     assert.equal(afterEdit.analysis.digest, sha256(edited));
     assert.equal(afterEdit.analysis.worktree, citation.worktree);
     return { originalCommand, saved, first };
-  }), services);
+  }));
 
-  await host.run(Effect.gen(function* () {
-    const runtime = yield* host.Runtime.FeatureRuntime;
-    const commits = yield* host.Domain.DomainCommit;
-    const requestId = 'retry-verified-citation';
-    const replay = yield* commits.execute({ ...originalCommand, requestId }, host.principal);
-    assert.deepEqual(replay, { ...saved, requestId, replayed: true });
-    const changedScope = yield* commits.execute({ ...originalCommand, scope: linked }, host.principal).pipe(Effect.flip);
-    assert.equal(changedScope.code, 'command-conflict');
-    const changedNote = yield* commits.execute({ ...originalCommand, requestId,
-      input: { ...originalCommand.input, note: 'Different note' },
-    }, host.principal).pipe(Effect.flip);
-    assert.equal(changedNote.code, 'command-conflict');
-    const reopened = yield* inspect(main);
-    assert.equal(reopened.projectRevision, 1);
-    assert.deepEqual(reopened.decisions, [{ ...first, source: 'changed' }]);
-
-    const freshCommand = command(runtime.catalog[0].generation, 'updated-citation',
-      citationOf(reopened.analysis), reopened.projectRevision);
-    const updated = yield* commits.execute(freshCommand, host.principal);
-    assert.deepEqual(updated.value, { decisionRevision: 2 });
-    const latest = yield* inspect(main);
-    assert.equal(latest.projectRevision, 2);
-    const [second] = latest.decisions;
-    assert.equal(second.revision, updated.value.decisionRevision);
-    assert.equal(second.note, freshCommand.input.note);
-    assert.equal(second.source, 'matching');
-    assert.deepEqual(latest.decisions, [second, { ...first, source: 'changed' }]);
-
-    const storage = (yield* host.Storage.FeatureProjectStorageStore).bind({
-      pluginId: identity.pluginId, environmentId: host.environmentId, isCurrent: () => true,
-      collections: [{ declaration: decisions, schema: Decision, migrations: [] }],
-    });
-    yield* storage.compileWrites([{
-      collectionId: decisions.localId, mutationId: 'remove-fixture-decision', expectedRevision: latest.projectRevision,
-      changes: [{ type: 'delete', key: decisionKey(path, first.revision) }],
-    }], { scope: main, commandId: 'remove-fixture-decision', isCurrent: () => true,
-      source: { type: 'command', domainId: 'knowledge', sessionId: host.principal.sessionId } });
-    const afterRemoval = yield* commits.execute({ ...originalCommand, requestId: 'retry-after-removal' }, host.principal);
-    assert.deepEqual(afterRemoval, { ...saved, requestId: 'retry-after-removal', replayed: true });
-    const remaining = yield* inspect(main);
-    assert.equal(remaining.projectRevision, 3);
-    assert.deepEqual(remaining.decisions, [second]);
-  }), services);
+  const state = { originalCommand, saved, first, linked };
+  if (reopen) await reopen(state);
+  else await verifyReopenedCitation(host, state);
 });
