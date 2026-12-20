@@ -233,24 +233,12 @@ fn refused(detail: &str) -> String {
 async fn symbol_id(fixture: &ProductionCompositionFixture, name: &str, file: &str) -> String {
     let result = call_tool(
         fixture,
-        "tracedecay_search",
-        json!({"query": name, "prefer_symbol": true, "limit": 5, "format": "json"}),
+        "tracedecay_code_symbol_search",
+        crate::support::symbol_search_args(name),
     )
     .await;
-    let payload = parse_tool_json("tracedecay_search", &result);
-    payload["results"]
-        .as_array()
-        .and_then(|matches| {
-            matches.iter().find(|item| {
-                item["display"]["name"] == name
-                    && item["display"]["qualified_name"]
-                        .as_str()
-                        .is_some_and(|qualified| qualified.starts_with(file))
-            })
-        })
-        .and_then(|item| item["node_id"].as_str())
-        .unwrap_or_else(|| panic!("{file} symbol `{name}` missing from exact lookup: {payload}"))
-        .to_owned()
+    let payload = parse_tool_json("tracedecay_code_symbol_search", &result);
+    crate::support::searched_symbol_id(&payload, name, |row| row["file"] == file)
 }
 
 fn assert_rejection(output: &Value, operation: &str, message: &str) {

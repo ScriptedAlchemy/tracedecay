@@ -42,23 +42,12 @@ async fn resolve_node_id_over_mcp(fixture: &ProductionCompositionFixture, name: 
     wait_for_current_graph(&server).await;
     let result = call_tool(
         fixture,
-        "tracedecay_search",
-        json!({"query": name, "prefer_symbol": true, "limit": 5, "format": "json"}),
+        "tracedecay_code_symbol_search",
+        crate::support::symbol_search_args(name),
     )
     .await;
     let payload = extract_json(&result.value);
-    payload["results"]
-        .as_array()
-        .and_then(|matches| {
-            matches
-                .iter()
-                .find(|result| result["display"]["name"] == name)
-        })
-        .and_then(|result| result["node_id"].as_str())
-        .map(str::to_owned)
-        .unwrap_or_else(|| {
-            panic!("node '{name}' missing from production symbol search response: {payload}")
-        })
+    crate::support::searched_symbol_id(&payload, name, |_| true)
 }
 
 #[tokio::test]

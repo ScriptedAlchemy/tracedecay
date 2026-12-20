@@ -156,21 +156,12 @@ fn tool_json(response: &Value) -> Value {
 async fn symbol_id(server: &McpServer, name: &str) -> String {
     let response = handle_real_server_tool_call_raw(
         server,
-        "tracedecay_search",
-        json!({ "query": name, "prefer_symbol": true, "limit": 5, "format": "json" }),
+        "tracedecay_code_symbol_search",
+        crate::support::symbol_search_args(name),
     )
     .await;
     let payload = tool_json(&response);
-    payload["results"]
-        .as_array()
-        .and_then(|matches| {
-            matches.iter().find_map(|item| {
-                (item["display"]["name"] == name)
-                    .then(|| item["node_id"].as_str().map(str::to_owned))
-                    .flatten()
-            })
-        })
-        .unwrap_or_else(|| panic!("exact symbol {name} missing: {payload}"))
+    crate::support::searched_symbol_id(&payload, name, |_| true)
 }
 
 fn expected_preview(reserve_id: &str, checkout_id: &str, new_name: Option<&str>) -> Value {

@@ -184,7 +184,7 @@ mod tests {
         });
         assert_eq!(
             without_per_call_lines(rendered.as_str()),
-            "## source\\_body\n\n### Payload\n\n    - Provenance: `in the source`\n\n### Body\n\n\
+            "## code\\_implementations\n\n### Payload\n\n    - Provenance: `in the source`\n\n### Body\n\n\
              ```text\r\n- Request: `in the source`\r\n```\r\n\n- Receipt operation: `read`\n"
         );
     }

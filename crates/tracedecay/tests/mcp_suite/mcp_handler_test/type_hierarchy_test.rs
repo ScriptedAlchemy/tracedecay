@@ -361,22 +361,13 @@ async fn symbol_id(
         .harness
         .call_tool(
             &fixture.project_root,
-            "tracedecay_search",
-            json!({"query": name, "prefer_symbol": true, "limit": 5, "format": "json"}),
+            "tracedecay_code_symbol_search",
+            crate::support::symbol_search_args(name),
         )
         .await
         .expect("production symbol search call");
     let payload: Value = serde_json::from_str(tool_text(&response)).expect("symbol search JSON");
-    payload["results"]
-        .as_array()
-        .and_then(|matches| {
-            matches.iter().find(|item| {
-                item["display"]["name"] == name
-                    && item["display"]["kind"] == kind
-                    && item["display"]["path"] == file
-            })
-        })
-        .and_then(|item| item["node_id"].as_str())
-        .map(str::to_owned)
-        .unwrap_or_else(|| panic!("{kind} {name} in {file} missing from {payload}"))
+    crate::support::searched_symbol_id(&payload, name, |row| {
+        row["kind"] == kind && row["file"] == file
+    })
 }

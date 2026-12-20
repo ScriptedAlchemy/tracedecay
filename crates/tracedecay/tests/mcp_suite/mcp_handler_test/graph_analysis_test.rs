@@ -3210,24 +3210,19 @@ function helper() { return unrelated; }
 
     let exact = handle_tool_call(
         &cg,
-        "tracedecay_search",
-        json!({"query": "Base", "prefer_symbol": true, "limit": 5, "format": "json"}),
+        "tracedecay_code_symbol_search",
+        crate::support::symbol_search_args("Base"),
         None,
     )
     .await
     .unwrap();
     let exact: Value = serde_json::from_str(extract_text(&exact.value)).unwrap();
-    let matches = exact["results"].as_array().unwrap();
     let namespace_id = |namespace: &str| {
-        matches
-            .iter()
-            .find(|item| {
-                item["display"]["qualified_name"]
-                    .as_str()
-                    .is_some_and(|name| name.ends_with(&format!("::{namespace}::Base")))
-            })
-            .and_then(|item| item["node_id"].as_str())
-            .unwrap_or_else(|| panic!("{namespace}.Base missing from exact symbols: {exact}"))
+        crate::support::searched_symbol_id(&exact, "Base", |row| {
+            row["qualified_name"]
+                .as_str()
+                .is_some_and(|name| name.ends_with(&format!("::{namespace}::Base")))
+        })
     };
     for (namespace, contains_child) in [("left", false), ("right", true)] {
         let hierarchy = handle_tool_call(
@@ -4492,24 +4487,15 @@ async fn find_node_id(host: &impl AnalysisToolHost, name: &str) -> String {
     wait_for_current_graph(host).await;
     let result = handle_tool_call(
         host,
-        "tracedecay_search",
-        json!({"query": name, "prefer_symbol": true, "limit": 5, "format": "json"}),
+        "tracedecay_code_symbol_search",
+        crate::support::symbol_search_args(name),
         None,
     )
     .await
     .unwrap_or_else(|error| panic!("production symbol search read failed: {error}"));
     let payload: Value =
         serde_json::from_str(extract_text(&result.value)).expect("symbol search JSON");
-    payload["results"]
-        .as_array()
-        .and_then(|matches| {
-            matches
-                .iter()
-                .find(|result| result["display"]["name"].as_str() == Some(name))
-        })
-        .and_then(|result| result["node_id"].as_str())
-        .unwrap_or_else(|| panic!("node '{name}' not found in production generation: {payload}"))
-        .to_owned()
+    crate::support::searched_symbol_id(&payload, name, |_| true)
 }
 
 /// `tracedecay_diff_context` and `tracedecay_pr_context` warn when a change

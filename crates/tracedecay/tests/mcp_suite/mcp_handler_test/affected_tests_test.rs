@@ -5,7 +5,7 @@
 //! unavailable, and the domain refuses to record that termination, so no
 //! handle exists. The reachable tool answers are the refusals. The cycle
 //! impact is the test list a later publication would project; symbol ids come
-//! from `tracedecay_search`, not from the cycle.
+//! from `tracedecay_code_symbol_search`, independently of the cycle.
 
 use std::time::{Duration, Instant};
 
@@ -253,27 +253,19 @@ async fn symbol_id(
 ) -> String {
     let response = call(
         fixture,
-        "tracedecay_search",
-        json!({"query": name, "prefer_symbol": true, "limit": 5, "format": "json"}),
+        "tracedecay_code_symbol_search",
+        crate::support::symbol_search_args(name),
     )
     .await;
     assert!(response.error.is_none(), "{:?}", response.error);
     let result = response.result.expect("symbol search result");
     assert_ne!(result["isError"], true, "{result}");
     let payload = tool_json(fixture, &result).await;
-    payload["results"]
-        .as_array()
-        .and_then(|matches| {
-            matches.iter().find(|item| {
-                item["display"]["name"] == name
-                    && item["display"]["qualified_name"]
-                        .as_str()
-                        .is_some_and(|qualified| qualified.ends_with(qualified_suffix))
-            })
-        })
-        .and_then(|item| item["node_id"].as_str())
-        .unwrap_or_else(|| panic!("indexed symbol {name} ({qualified_suffix}) missing: {payload}"))
-        .to_owned()
+    crate::support::searched_symbol_id(&payload, name, |row| {
+        row["qualified_name"]
+            .as_str()
+            .is_some_and(|qualified| qualified.ends_with(qualified_suffix))
+    })
 }
 
 async fn call(

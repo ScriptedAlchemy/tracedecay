@@ -96,13 +96,17 @@ fn hub_node_id(home: &Path, project: &Path) -> String {
 }
 
 fn node_id(home: &Path, project: &Path, name: &str) -> String {
+    qualified_node_id(home, project, &format!("src/lib.rs::{name}"))
+}
+
+fn qualified_node_id(home: &Path, project: &Path, qualified_name: &str) -> String {
     let started = Instant::now();
     loop {
         let run = run_tool(
             home,
             project,
             "by_qualified_name",
-            &json!({"qualified_name": format!("src/lib.rs::{name}"), "format": "json"}),
+            &json!({"qualified_name": qualified_name, "format": "json"}),
         );
         // Until the first graph publishes, the lookup refuses with an empty stdout.
         if run.success
@@ -112,7 +116,7 @@ fn node_id(home: &Path, project: &Path, name: &str) -> String {
         }
         assert!(
             started.elapsed() < INDEX_READY_TIMEOUT,
-            "{name} never indexed:\n{}\n{}",
+            "{qualified_name} never indexed:\n{}\n{}",
             run.stdout,
             run.stderr
         );
@@ -494,7 +498,7 @@ fn a_search_cursor_replayed_with_another_query_or_malformed_is_refused() {
     }
     committed_git_project(&project, "pub fn unrelated() {}\n");
     initialize_tracedecay_cli_project(&home, &project);
-    node_id(&home, &project, "ledger_open");
+    qualified_node_id(&home, &project, "src/ledger_open.rs::ledger_open");
 
     let started = Instant::now();
     let (first, cursor) = loop {

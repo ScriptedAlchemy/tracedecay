@@ -217,6 +217,9 @@ fn primitive_lsp_methods(operation: &str) -> &'static [&'static str] {
             "callHierarchy/incomingCalls",
         ],
         "qualified_name" => &["textDocument/declaration"],
+        // The analyzer serves hover at a source position. Its admission belongs
+        // to the bounded source read, independent of whole-symbol body lookup.
+        "source_lines" => &["textDocument/hover"],
         "source_outline" => &["textDocument/documentSymbol"],
         "diagnostics_read" => &["textDocument/diagnostic"],
         _ => &[],

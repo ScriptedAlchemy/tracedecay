@@ -402,10 +402,6 @@ mod tests {
                     "available",
                 ),
                 ("capability.application.primitive.files", "available"),
-                (
-                    "capability.application.primitive.find-exact-symbol",
-                    "available",
-                ),
                 ("capability.application.primitive.gini", "available"),
                 ("capability.application.primitive.god-class", "available"),
                 ("capability.application.primitive.grep", "available"),
@@ -414,7 +410,6 @@ mod tests {
                 ("capability.application.primitive.health-read", "available"),
                 ("capability.application.primitive.hook-runtime", "available"),
                 ("capability.application.primitive.hotspots", "available"),
-                ("capability.application.primitive.impact", "available"),
                 (
                     "capability.application.primitive.inheritance-depth",
                     "available",
@@ -464,7 +459,6 @@ mod tests {
                 ("capability.application.primitive.similar", "available"),
                 ("capability.application.primitive.skill-list", "available"),
                 ("capability.application.primitive.skill-view", "available"),
-                ("capability.application.primitive.source-body", "available"),
                 ("capability.application.primitive.source-lines", "available"),
                 (
                     "capability.application.primitive.source-outline",
@@ -475,7 +469,6 @@ mod tests {
                     "capability.application.primitive.storage-status",
                     "available",
                 ),
-                ("capability.application.primitive.test-map", "available"),
                 ("capability.application.primitive.test-risk", "available"),
                 ("capability.application.primitive.todos", "available"),
                 (

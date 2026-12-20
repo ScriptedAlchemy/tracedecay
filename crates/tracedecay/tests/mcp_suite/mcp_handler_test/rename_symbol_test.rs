@@ -408,8 +408,8 @@ async fn preview_node(fixture: &ProductionSourceEditFixture, symbol: &str) -> Va
     let search = loop {
         match tools_call(
             fixture,
-            "tracedecay_search",
-            json!({ "query": symbol, "prefer_symbol": true, "limit": 5, "format": "json" }),
+            "tracedecay_code_symbol_search",
+            crate::support::symbol_search_args(symbol),
         )
         .await
         {
@@ -428,18 +428,7 @@ async fn preview_node(fixture: &ProductionSourceEditFixture, symbol: &str) -> Va
             Err(error) => panic!("exact symbol lookup failed: {error}"),
         }
     };
-    let node_id = search["results"]
-        .as_array()
-        .and_then(|matches| {
-            matches.iter().find_map(|result| {
-                (result["display"]["name"].as_str() == Some(symbol))
-                    .then(|| result["node_id"].as_str())
-                    .flatten()
-            })
-        })
-        .unwrap_or_else(|| {
-            panic!("symbol {symbol:?} missing from production code graph: {search}")
-        });
+    let node_id = crate::support::searched_symbol_id(&search, symbol, |_| true);
     let payload = call_json(
         fixture,
         "tracedecay_rename_preview",

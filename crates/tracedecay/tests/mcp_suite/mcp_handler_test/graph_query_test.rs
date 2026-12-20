@@ -154,8 +154,8 @@ async fn call_production_tool(
 async fn graph_node_id(fixture: &GraphQueryFixture, name: &str) -> String {
     let result = call_production_tool(
         fixture,
-        "tracedecay_search",
-        json!({"query": name, "prefer_symbol": true, "limit": 5, "format": "json"}),
+        "tracedecay_code_symbol_search",
+        crate::support::symbol_search_args(name),
         None,
         None,
     )
@@ -163,12 +163,7 @@ async fn graph_node_id(fixture: &GraphQueryFixture, name: &str) -> String {
     .expect("symbol search MCP lookup");
     let payload: Value =
         serde_json::from_str(extract_text(&result.value)).expect("symbol search response JSON");
-    payload["results"]
-        .as_array()
-        .and_then(|matches| matches.iter().find(|item| item["display"]["name"] == name))
-        .and_then(|item| item["node_id"].as_str())
-        .unwrap_or_else(|| panic!("symbol search response did not contain {name}: {payload}"))
-        .to_owned()
+    crate::support::searched_symbol_id(&payload, name, |_| true)
 }
 
 #[tokio::test(flavor = "multi_thread")]

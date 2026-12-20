@@ -62,18 +62,13 @@ async fn grep(server: &tracedecay::mcp::McpServer, arguments: Value) -> Value {
 async fn symbol_node_id(server: &tracedecay::mcp::McpServer, name: &str) -> String {
     let response = handle_real_server_tool_call(
         server,
-        "tracedecay_search",
-        json!({"query": name, "prefer_symbol": true, "limit": 5, "format": "json"}),
+        "tracedecay_code_symbol_search",
+        crate::support::symbol_search_args(name),
     )
     .await;
     let payload: Value = serde_json::from_str(extract_real_server_text(&response))
         .unwrap_or_else(|error| panic!("symbol search JSON for {name}: {error}; {response}"));
-    payload["results"]
-        .as_array()
-        .and_then(|matches| matches.iter().find(|item| item["display"]["name"] == name))
-        .and_then(|item| item["node_id"].as_str())
-        .unwrap_or_else(|| panic!("symbol search response did not contain {name}: {payload}"))
-        .to_owned()
+    crate::support::searched_symbol_id(&payload, name, |_| true)
 }
 
 fn source_coverage(eligible: Option<u64>, returned: u64, partial: bool) -> Value {

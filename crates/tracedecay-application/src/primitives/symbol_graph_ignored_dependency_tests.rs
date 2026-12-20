@@ -275,7 +275,7 @@ async fn symbol_search_never_schedules_without_opt_in_or_after_a_positive_match(
             &search_request("Widget", true, Some("src/client")),
         )
         .await;
-    assert_completed_names(positive, &["Widget"]);
+    assert_completed_names(positive, &["Widget", "WidgetFactory"]);
     assert!(scheduler.calls().is_empty());
 }
 
@@ -429,7 +429,7 @@ fn assert_completed_names(
     expected: &[&str],
 ) {
     let SymbolGraphPortOutcome::Completed { page, .. } = outcome else {
-        panic!("ordinary exact lookup must remain complete")
+        panic!("ordinary symbol search must remain complete")
     };
     assert!(page.support_gaps.is_empty());
     assert_eq!(

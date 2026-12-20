@@ -94,6 +94,36 @@ impl McpTransport for CaptureTransport {
     }
 }
 
+/// Resolve graph fixture IDs through the symbol page. Ranked code search
+/// includes evidence for every lane and may return a response handle instead.
+#[cfg(feature = "test-transport")]
+pub(crate) fn symbol_search_args(name: &str) -> Value {
+    json!({
+        "query": name,
+        "scope": {"path_prefix": null},
+        "lazy_index_ignored_dependencies": false,
+        "meta": {"projection": "evidence", "order": "relevance"},
+        "format": "json"
+    })
+}
+
+#[cfg(feature = "test-transport")]
+pub(crate) fn searched_symbol_id(
+    payload: &Value,
+    name: &str,
+    accepts: impl Fn(&Value) -> bool,
+) -> String {
+    let rows = payload
+        .pointer("/outcome/value/payload/items")
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| panic!("expected a symbol page for {name}: {payload}"));
+    rows.iter()
+        .find(|row| row["name"] == name && accepts(row))
+        .and_then(|row| row["node_id"].as_str())
+        .unwrap_or_else(|| panic!("missing symbol {name}: {rows:?}"))
+        .to_owned()
+}
+
 #[cfg(feature = "test-transport")]
 pub(crate) async fn handle_real_server_tool_call(
     server: &McpServer,
