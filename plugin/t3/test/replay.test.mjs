@@ -8,11 +8,11 @@ import { squadForProject, threadKey } from '../src/projection.ts';
 import { fixtureHost, serverImports } from './fixtureHost.mjs';
 
 async function replay(adapter, driver, fixtureName) {
-  const { load } = serverImports();
-  const { findReplayFixture, runReplayFixture } = await load('orchestration-v2/testkit/ProviderReplayFixtures');
+  const { load, testkit } = serverImports();
+  const { findReplayFixture, runReplayFixture } = await testkit('ProviderReplayFixtures');
   const { materializeReplayTranscriptWorkspace } =
     await import(pathToFileURL(resolve(process.env.T3_ROOT, 'packages/provider-testing/src/replayTranscript.ts')));
-  const kit = await load('orchestration-v2/Adapters/' + adapter + 'AdapterV2.testkit');
+  const kit = await load('orchestration-v2/Adapters/' + adapter + 'Adapter.testkit');
   const fixture = findReplayFixture(fixtureName);
   return Effect.runPromise(runReplayFixture({
     fixtureName, buildInput: fixture.buildInput, driver: fixture.providers.find(item => item.driver === driver),
@@ -43,18 +43,25 @@ for (const [adapter, driver, fixture] of [
       const { run, infrastructure, Sink, createProject, readRoster, environmentId } = await fixtureHost(t, projectId);
       const commit = events => Effect.flatMap(Sink.EventSinkV2, sink => sink.write({ events }));
       await run(Effect.andThen(createProject, commit(domainEvents.slice(0, split + 1))), infrastructure);
-      const observe = Effect.gen(function* () {
+      const observe = after => Effect.gen(function* () {
         let { outcome } = yield* readRoster();
         const deadline = performance.now() + 10000;
-        while (outcome.status === 'busy' && performance.now() < deadline) {
+        while (performance.now() < deadline && (outcome.status === 'busy' ||
+          (outcome.status === 'complete' && outcome.revision <= after))) {
           yield* Effect.sleep('35 millis');
           outcome = (yield* readRoster()).outcome;
         }
         assert.equal(outcome.status, 'complete');
         assert.equal(outcome.truncated, false);
-        return squadForProject(projectId, outcome.threads, false);
+        assert.ok(outcome.revision > after);
+        return { revision: outcome.revision, squad: squadForProject(projectId, outcome.threads, false) };
       });
-      const active = await run(observe);
+      const [active, settled] = await run(Effect.gen(function* () {
+        const pending = yield* observe(0);
+        yield* commit(domainEvents.slice(split + 1));
+        const resolved = yield* observe(pending.revision);
+        return [pending.squad, resolved.squad];
+      }));
       if (adapter === 'Codex') {
         assert.equal(active.actors.length, 3);
         assert.equal(active.requests.length, 1);
@@ -74,8 +81,6 @@ for (const [adapter, driver, fixture] of [
         if (adapter === 'Claude')
           assert.notEqual(active.actors.find(actor => actor.id === threadKey(event.threadId)).status, 'running');
       }
-      await run(commit(domainEvents.slice(split + 1)), infrastructure);
-      const settled = await run(observe);
       assert.deepEqual(settled.requests, []);
       assert.deepEqual(settled.operations, []);
       assert.deepEqual(settled.actors.map(row => row.id).sort(), active.actors.map(row => row.id).sort());

@@ -1,11 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFileSync, fork } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import * as Context from 'effect/Context';
 import * as Deferred from 'effect/Deferred';
@@ -14,7 +12,9 @@ import * as Fiber from 'effect/Fiber';
 import * as Layer from 'effect/Layer';
 import { openPanel } from './openPanel.mjs';
 import { fixtureHost, serverImports } from './fixtureHost.mjs';
+import { installedTest } from './installedRestart.mjs';
 
+const test = installedTest(import.meta.filename);
 const store = process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE;
 const pluginId = 'tracedecay/workspace';
 const [a, b, c] = ['project-a', 'project-b', 'project-c'];
@@ -176,7 +176,7 @@ async function child(root, mode) {
   }));
 }
 
-async function openRecoveryPanel(t, host, release) {
+async function checkRecoveryPanel(t, host, release, interval) {
   const remote = dirname(join(store, '..', 'public', release.artifacts.web.entry));
   const page = await openPanel(t, { remote });
   const errors = [];
@@ -184,47 +184,45 @@ async function openRecoveryPanel(t, host, release) {
   let request = 0;
   let readRosterPage;
   await page.exposeFunction('readRosterPage', (input, scope) => readRosterPage(input, scope));
-  return async interval => {
-    // Reopen the same profile. Only the installed worker supplies the roster and coverage.
-    await host.run(Effect.gen(function* () {
-      const runtime = yield* host.Runtime.FeatureRuntime;
-      const execute = Effect.runPromiseWith(yield* Effect.context());
-      yield* Effect.promise(async () => {
-        readRosterPage = (input, scope) => {
-          assert.deepEqual(scope, { type: 'project', environmentId: host.environmentId, projectId: b });
-          return execute(runtime.invoke({
-            pluginId, releaseId: release.releaseId, hostApiVersion: release.hostApiVersion,
-            generation: runtime.catalog[0].generation, scope, operationId: 'squad', operationVersion: '1',
-            requestId: 'recovery-panel-' + ++request, input, deadlineMs: 30_000,
-          }, host.principal).pipe(Effect.map(result => ({ ok: true, value: result.value }))));
-        };
-        try {
-          await page.evaluate(scope => window.mount({
-            commandAvailability: () => ({ available: false }),
-            invoke: (_identity, operation, input, options) => operation.localId === 'squad'
-              ? window.readRosterPage(input, options.scope)
-              : { ok: false, code: 'unavailable', retryable: false },
-          }, { scope, actions: {} }), scope(host, b, adoptee));
-          const observations = page.locator('.td-squad-coverage');
-          await observations.locator('summary').click();
-          await observations.getByRole('definition').first().waitFor();
-          const notice = observations.getByText(/without replaying events/);
-          if (interval) {
-            await notice.waitFor({ state: 'visible' });
-            assert.equal(await notice.innerText(),
-              `The last recovery rebuilt current state without replaying events ${interval}. Some earlier activity may be missing.`);
-          } else {
-            assert.equal(await notice.count(), 0);
-          }
-          assert.deepEqual(errors, []);
-          t.diagnostic(interval ? 'Installed panel reports missing events ' + interval : 'Clean panel has no replay gap');
-        } finally {
-          await page.reload();
-          readRosterPage = undefined;
+  // Reopen the same profile. Only the installed worker supplies the roster and coverage.
+  await host.run(Effect.gen(function* () {
+    const runtime = yield* host.Runtime.FeatureRuntime;
+    const execute = Effect.runPromiseWith(yield* Effect.context());
+    yield* Effect.promise(async () => {
+      readRosterPage = (input, scope) => {
+        assert.deepEqual(scope, { type: 'project', environmentId: host.environmentId, projectId: b });
+        return execute(runtime.invoke({
+          pluginId, releaseId: release.releaseId, hostApiVersion: release.hostApiVersion,
+          generation: runtime.catalog[0].generation, scope, operationId: 'squad', operationVersion: '1',
+          requestId: 'recovery-panel-' + ++request, input, deadlineMs: 30_000,
+        }, host.principal).pipe(Effect.map(result => ({ ok: true, value: result.value }))));
+      };
+      try {
+        await page.evaluate(scope => window.mount({
+          commandAvailability: () => ({ available: false }),
+          invoke: (_identity, operation, input, options) => operation.localId === 'squad'
+            ? window.readRosterPage(input, options.scope)
+            : { ok: false, code: 'unavailable', retryable: false },
+        }, { scope, actions: {} }), scope(host, b, adoptee));
+        const observations = page.locator('.td-squad-coverage');
+        await observations.locator('summary').click();
+        await observations.getByRole('definition').first().waitFor();
+        const notice = observations.getByText(/without replaying events/);
+        if (interval) {
+          await notice.waitFor({ state: 'visible' });
+          assert.equal(await notice.innerText(),
+            `The last recovery rebuilt current state without replaying events ${interval}. Some earlier activity may be missing.`);
+        } else {
+          assert.equal(await notice.count(), 0);
         }
-      });
-    }));
-  };
+        assert.deepEqual(errors, []);
+        t.diagnostic(interval ? 'Installed panel reports missing events ' + interval : 'Clean panel has no replay gap');
+      } finally {
+        await page.reload();
+        readRosterPage = undefined;
+      }
+    });
+  }));
 }
 
 async function runChild(root, mode, signal, onInterrupt) {
@@ -257,9 +255,7 @@ if (process.send) {
   test('installed workers catch a write between reading and waiting, then unload idle peers', {
     skip: (!store || !process.env.T3_ROOT) && 'Requires an installed TraceDecay distribution and T3_ROOT.',
     timeout: 45_000,
-  }, async t => {
-    const root = await mkdtemp(join(tmpdir(), 'td-installed-worker-wake-'));
-    t.after(() => rm(root, { recursive: true, force: true }));
+  }, async (t, { root }) => {
     const [peerWaiting, beforeWait, resume, caughtUp] = await Effect.runPromise(
       Effect.all([Deferred.make(), Deferred.make(), Deferred.make(), Deferred.make()]),
     );
@@ -284,6 +280,8 @@ if (process.send) {
       }),
     });
     const host = await fixtureHost(t, b, await installedRelease(), root, monitor);
+    const { TemporaryDirectory, workerStagingRootName } = await serverImports().load('plugins/FeatureWorkerStaging');
+    const stage = join(root, workerStagingRootName);
     await host.run(Effect.gen(function* () {
       for (const projectId of [a, b]) yield* host.createProjectAt(projectId, host.workspaceRoot);
     }), host.infrastructure);
@@ -301,7 +299,8 @@ if (process.send) {
       assert.ok(records['thread/arrived-before-wait']);
       assert.equal(readRecords(root, a).checkpoint.cursor, peer);
       assert.deepEqual(settled, []);
-    }));
+      assert.equal((yield* Effect.promise(() => readdir(stage))).length, 1);
+    }), Layer.provide(host.selected, Layer.succeed(TemporaryDirectory, root)));
     assert.deepEqual(waits.sort(), [a, b, b]);
     // Closing the binding races scope interruption. Both paths must settle
     // the outstanding read, and neither may report another change.
@@ -316,17 +315,13 @@ if (process.send) {
         assert.equal(reason.error.reason, 'stale');
       }
     }
-    const { plugins } = JSON.parse(await readFile(join(store, 'lock.json'), 'utf8'));
-    const inventory = plugins.find(entry => entry.pluginId === pluginId).inventorySha256;
-    assert.deepEqual(await readdir(join(root, 'test-home/userdata/plugin-artifacts/leases', inventory)), []);
+    assert.deepEqual(await readdir(stage), []);
   });
 
   test('a background worker follows a provider switch and keeps message bodies out of receipts', {
     skip: (!store || !process.env.T3_ROOT) && 'Requires an installed TraceDecay distribution and T3_ROOT.',
     timeout: 45_000,
-  }, async t => {
-    const root = await mkdtemp(join(tmpdir(), 'td-installed-receipts-'));
-    t.after(() => rm(root, { recursive: true, force: true }));
+  }, async (t, { root }) => {
     const [started, updated] = await Effect.runPromise(Effect.all([Deferred.make(), Deferred.make()]));
     const monitor = monitorWorker({
       awaitChange: (projectId, cursor, wait) => Effect.gen(function* () {
@@ -394,11 +389,8 @@ if (process.send) {
 
   test('installed worker recovers from process loss after a partial evidence publication', {
     skip: (!store || !process.env.T3_ROOT) && 'Requires an installed TraceDecay distribution and T3_ROOT.',
-    timeout: 90_000,
-  }, async t => {
-    const root = await mkdtemp(join(tmpdir(), 'td-installed-worker-recovery-'));
-    t.after(() => rm(root, { recursive: true, force: true }));
-    await mkdir(join(root, 'worker-temp'));
+    phases: 2, timeout: 45_000,
+  }, async (t, { root, previous }) => {
     const release = await installedRelease();
     const host = await fixtureHost(t, b, release, root);
     const { load } = serverImports();
@@ -408,10 +400,16 @@ if (process.send) {
     const stage = join(root, 'worker-temp', workerStagingRootName);
     const { plugins } = JSON.parse(await readFile(join(store, 'lock.json'), 'utf8'));
     const inventory = plugins.find(entry => entry.pluginId === pluginId).inventorySha256;
-    const leases = join(root, 'test-home/userdata/plugin-artifacts/leases', inventory);
     const writer = program => host.run(program, host.infrastructure);
     const write = events => Effect.flatMap(host.Sink.EventSinkV2, sink => sink.write({ events }));
     const thread = (project, id, metadata) => host.threadCreated(scope(host, project, id), metadata);
+    const prune = () => writer(Effect.gen(function* () {
+      const service = yield* maintenance.ProjectionMaintenanceV2;
+      yield* service.pruneEventStore();
+      return yield* (yield* events.OrchestrationEventStore).prunedThroughSequence;
+    }).pipe(Effect.provide(maintenance.layerFromEventStore)));
+    if (previous) return verifyRebuild(previous);
+    await mkdir(join(root, 'worker-temp'));
     const move = (id, project, eventId, metadata) => ({
       ...thread(project, id, metadata), id: eventId, type: 'thread.metadata-updated',
     });
@@ -474,14 +472,8 @@ if (process.send) {
     assert.deepEqual(background(saved[oldOwner]), [command]);
     assert.deepEqual(background(saved[newOwner]), []);
     assert.deepEqual(saved[oldOwner].requests.map(req => req.owner.requestId), ['offline-request']);
-    assert.deepEqual(await readdir(leases), []);
     assert.deepEqual(await readdir(stage), []);
     const boundary = JSON.parse(seed.cursor).afterSequence;
-    const prune = () => writer(Effect.gen(function* () {
-      const service = yield* maintenance.ProjectionMaintenanceV2;
-      yield* service.pruneEventStore();
-      return yield* (yield* events.OrchestrationEventStore).prunedThroughSequence;
-    }).pipe(Effect.provide(maintenance.layerFromEventStore)));
     await prune();
     fixtureMetadata(root, "UPDATE orchestration_v2_projection_metadata SET updated_at = '2000-01-01T00:00:00Z' WHERE projection_name = ?", events.EVENT_LOG_PRUNE_MARK);
     assert.equal(await prune(), boundary);
@@ -508,9 +500,8 @@ if (process.send) {
       assert.equal(partial['thread/' + moved], undefined);
     });
 
-    assert.equal((await readdir(stage)).length, 1);
-    const crashLeases = await readdir(leases);
-    assert.equal(crashLeases.length, 1);
+    const abandoned = await readdir(stage);
+    assert.equal(abandoned.length, 1);
     const watermark = JSON.parse(interrupted.cursor).afterSequence;
     fixtureMetadata(root, `INSERT OR REPLACE INTO orchestration_v2_projection_metadata
       (projection_name, schema_version, last_sequence, updated_at)
@@ -522,9 +513,8 @@ if (process.send) {
     assert.equal(recovered.checkout, linked);
     assert.equal(JSON.parse(recovered.cursor).coveredAfter, watermark);
     assert.deepEqual(recovered.lastReplayGap, { afterSequence: boundary, throughSequence: watermark });
-    assert.deepEqual(await readdir(stage), []);
-    const recoveredLeases = await readdir(leases);
-    assert.deepEqual(recoveredLeases, []);
+    const remaining = await readdir(stage);
+    assert.deepEqual(remaining, []);
     assert.equal(recovered.pages.find(page => page.projectId === b)?.completeness, 'resync-required');
     const roster = projectIds.map(projectId => {
       const { checkpoint, ...rows } = readRecords(root, projectId);
@@ -535,69 +525,75 @@ if (process.send) {
     assert.equal(roster[1]['thread/' + moved], undefined);
     assert.ok(roster[2]['thread/' + moved]);
     t.diagnostic(JSON.stringify({ release: release.releaseId, inventory, boundary, watermark,
-      seed, interrupted, recovered, crashLeases: crashLeases.length, recoveredLeases: recoveredLeases.length }));
+      seed, interrupted, recovered, abandonedStages: abandoned.length, remainingStages: remaining.length }));
 
     assert.deepEqual(background(roster[1][oldOwner]), []);
     assert.deepEqual(background(roster[1][newOwner]), [command]);
     assert.deepEqual(roster[1][oldOwner].requests, []);
     assert.notEqual(roster[1][edited].revision, saved[edited].revision);
 
-    const checkNotice = await openRecoveryPanel(t, host, release);
-    await checkNotice(`${boundary + 1}–${watermark}`);
+    await checkRecoveryPanel(t, host, release, `${boundary + 1}–${watermark}`);
 
-    // Rebuild only the derived execution records. Leaving old rows here could
-    // hide a missed update or removal when comparing the two projections.
-    fixtureMetadata(root, "DELETE FROM plugin_project_records WHERE plugin_id = ? AND collection_id = 'execution'", pluginId);
-    for (const projectId of projectIds) assert.deepEqual(readRecords(root, projectId), {});
-    const clean = await runChild(root, 'clean', t.signal);
-    assert.equal(clean.lastReplayGap, undefined);
-    assert.deepEqual(clean.symbols, recovered.symbols);
-    for (const [index, projectId] of projectIds.entries()) {
-      const { checkpoint, ...rows } = readRecords(root, projectId);
-      assert.ok(checkpoint.cursor);
-      assert.deepEqual(rows, roster[index]);
+    return {
+      boundary, watermark, roster, symbols: recovered.symbols, movedRow: saved['thread/' + moved],
+      checkpoint: saved.checkpoint, cursor: seed.cursor,
+      removal: interrupted.pages.find(page => page.projectId === b && page.removal !== null).removal,
+    };
+
+    async function verifyRebuild({ boundary, watermark, roster, symbols, movedRow, checkpoint, cursor, removal }) {
+      // Rebuild only the derived execution records. Leaving old rows here could
+      // hide a missed update or removal when comparing the two projections.
+      fixtureMetadata(root, "DELETE FROM plugin_project_records WHERE plugin_id = ? AND collection_id = 'execution'", pluginId);
+      for (const projectId of projectIds) assert.deepEqual(readRecords(root, projectId), {});
+      const clean = await runChild(root, 'clean', t.signal);
+      assert.equal(clean.lastReplayGap, undefined);
+      assert.deepEqual(clean.symbols, symbols);
+      for (const [index, projectId] of projectIds.entries()) {
+        const { checkpoint, ...rows } = readRecords(root, projectId);
+        assert.ok(checkpoint.cursor);
+        assert.deepEqual(rows, roster[index]);
+      }
+
+      await checkRecoveryPanel(t, host, release, null);
+
+      // Persist the row and advanced cursor that the legacy pruner and reader could leave behind.
+      const legacy = { ...checkpoint, cursor: JSON.stringify({
+        ...JSON.parse(cursor), metadataVersion: '2', coveredAfter: boundary, prunedThrough: undefined,
+        afterSequence: removal,
+      }) };
+      fixtureMetadata(root, "DELETE FROM orchestration_events WHERE event_id = 'moved-into-b'");
+      fixtureMetadata(root, "UPDATE orchestration_v2_projection_metadata SET last_sequence = ? WHERE projection_name = 'execution-evidence-covered-after'", boundary);
+      fixtureMetadata(root, `INSERT INTO plugin_project_records
+        (plugin_id, collection_id, project_id, record_key, schema_version, value_json)
+        VALUES (?, 'execution', ?, ?, 1, ?),
+               (?, 'execution', ?, 'checkpoint', 1, ?)
+        ON CONFLICT (plugin_id, collection_id, project_id, record_key) DO UPDATE SET value_json = excluded.value_json`,
+        pluginId, b, 'thread/' + moved, JSON.stringify(movedRow), pluginId, b, JSON.stringify(legacy));
+      assert.ok(readRecords(root, b)['thread/' + moved]);
+      const repaired = await runChild(root, 'legacy', t.signal);
+      assert.equal(repaired.pages.find(page => page.projectId === b)?.completeness, 'resync-required');
+      const { checkpoint: repairedCheckpoint, ...repairedRows } = readRecords(root, b);
+      assert.equal(repairedCheckpoint.cursor, repaired.cursor);
+      const withoutRevision = rows => Object.fromEntries(Object.entries(rows)
+        .map(([key, { revision, ...record }]) => [key, record]));
+      assert.deepEqual(withoutRevision(repairedRows), withoutRevision(roster[1]));
+      t.diagnostic(JSON.stringify({ legacy: JSON.parse(legacy.cursor), repaired }));
+
+      const agePruneMark = () => fixtureMetadata(root,
+        "UPDATE orchestration_v2_projection_metadata SET updated_at = '2000-01-01T00:00:00Z' WHERE projection_name = ?",
+        events.EVENT_LOG_PRUNE_MARK);
+      agePruneMark();
+      assert.equal(await prune(), boundary);
+      agePruneMark();
+      assert.equal(await prune(), watermark);
+      const tombstone = thread(c, moved);
+      await writer(write([{
+        ...tombstone, id: 'deleted-in-c', type: 'thread.deleted',
+        payload: { ...tombstone.payload, deletedAt: tombstone.occurredAt },
+      }]));
+      const deleted = await runChild(root, 'deleted', t.signal);
+      assert.ok(deleted.pages.some(page => page.projectId === c && page.removal !== null));
+      for (const project of projectIds) assert.equal(readRecords(root, project)['thread/' + moved], undefined);
     }
-
-    await checkNotice(null);
-
-    // Persist the row and advanced cursor that the legacy pruner and reader could leave behind.
-    const legacy = { ...saved.checkpoint, cursor: JSON.stringify({
-      ...JSON.parse(seed.cursor), metadataVersion: '2', coveredAfter: boundary, prunedThrough: undefined,
-      afterSequence: interrupted.pages.find(page => page.projectId === b && page.removal !== null).removal,
-    }) };
-    fixtureMetadata(root, "DELETE FROM orchestration_events WHERE event_id = 'moved-into-b'");
-    fixtureMetadata(root, "UPDATE orchestration_v2_projection_metadata SET last_sequence = ? WHERE projection_name = 'execution-evidence-covered-after'", boundary);
-    fixtureMetadata(root, `INSERT INTO plugin_project_records
-      (plugin_id, collection_id, project_id, record_key, schema_version, value_json)
-      VALUES (?, 'execution', ?, ?, 1, ?),
-             (?, 'execution', ?, 'checkpoint', 1, ?)
-      ON CONFLICT (plugin_id, collection_id, project_id, record_key) DO UPDATE SET value_json = excluded.value_json`,
-      pluginId, b, 'thread/' + moved, JSON.stringify(saved['thread/' + moved]), pluginId, b, JSON.stringify(legacy));
-    assert.ok(readRecords(root, b)['thread/' + moved]);
-    const repaired = await runChild(root, 'legacy', t.signal);
-    assert.equal(repaired.pages.find(page => page.projectId === b)?.completeness, 'resync-required');
-    const { checkpoint: repairedCheckpoint, ...repairedRows } = readRecords(root, b);
-    assert.equal(repairedCheckpoint.cursor, repaired.cursor);
-    const withoutRevision = rows => Object.fromEntries(Object.entries(rows)
-      .map(([key, { revision, ...record }]) => [key, record]));
-    assert.deepEqual(withoutRevision(repairedRows), withoutRevision(roster[1]));
-    t.diagnostic(JSON.stringify({ legacy: JSON.parse(legacy.cursor), repaired }));
-
-    const agePruneMark = () => fixtureMetadata(root,
-      "UPDATE orchestration_v2_projection_metadata SET updated_at = '2000-01-01T00:00:00Z' WHERE projection_name = ?",
-      events.EVENT_LOG_PRUNE_MARK);
-    agePruneMark();
-    assert.equal(await prune(), boundary);
-    agePruneMark();
-    assert.equal(await prune(), watermark);
-    const tombstone = thread(c, moved);
-    await writer(write([{
-      ...tombstone, id: 'deleted-in-c', type: 'thread.deleted',
-      payload: { ...tombstone.payload, deletedAt: tombstone.occurredAt },
-    }]));
-    const deleted = await runChild(root, 'deleted', t.signal);
-    assert.ok(deleted.pages.some(page => page.projectId === c && page.removal !== null));
-    for (const project of projectIds) assert.equal(readRecords(root, project)['thread/' + moved], undefined);
-
   });
 }

@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { watch } from 'node:fs';
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { test } from 'node:test';
 import * as Effect from 'effect/Effect';
 import * as Fiber from 'effect/Fiber';
 import { fixtureHost, serverImports } from './fixtureHost.mjs';
+import { installedTest } from './installedRestart.mjs';
 
+const test = installedTest(import.meta.filename);
 const store = process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE;
 const pluginId = 'tracedecay/workspace';
 const projectId = 'installed-lifecycle';
@@ -36,8 +36,8 @@ function waitForStart(file, signal) {
 }
 
 // This preload observes the real native methods without modifying either verified artifact.
-function observeNative(file, leases) {
-  const { appendFileSync, readdirSync } = require('node:fs');
+function observeNative(file) {
+  const { appendFileSync, existsSync } = require('node:fs');
   const Module = require('node:module');
   const original = Module._extensions['.node'];
   const log = (kind, fields) => appendFileSync(file, JSON.stringify({
@@ -55,7 +55,7 @@ function observeNative(file, leases) {
       observed.add(this);
       let overlapRejected = false;
       try { this.facts(); } catch (error) { overlapRejected = /in-flight job/.test(error.message); }
-      log('index-start', { overlapRejected });
+      log('index-start', { overlapRejected, filename });
       return work.then(result => { log('index-completed'); return result; }, error => {
         log(/cancel/i.test(error.message) ? 'index-canceled' : 'index-failed', { error: error.message });
         throw error;
@@ -63,7 +63,7 @@ function observeNative(file, leases) {
     };
     methods.cancel = function () {
       const canceled = cancel.call(this);
-      if (observed.has(this)) log('cancel', { canceled, leases: readdirSync(leases).length });
+      if (observed.has(this)) log('cancel', { canceled, addonPresent: existsSync(filename) });
       return canceled;
     };
     methods.close = function () {
@@ -75,37 +75,68 @@ function observeNative(file, leases) {
 
 test('disable and reload during installed native indexing preserves durable knowledge', {
   skip: (!store || !process.env.T3_ROOT) && 'Requires an installed TraceDecay distribution and T3_ROOT.',
-  timeout: 90_000,
-}, async t => {
-  const root = await mkdtemp(join(tmpdir(), 'td-installed-lifecycle-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  phases: 2, timeout: 45_000,
+}, async (t, { root, previous: saved }) => {
   const { environment } = JSON.parse(await readFile(join(store, 'selection.json'), 'utf8'));
   const { release } = JSON.parse(environment.T3CODE_FEATURE_PLUGINS).plugins.find(row => row.release.pluginId === pluginId);
   const lock = JSON.parse(await readFile(join(store, 'lock.json'), 'utf8')).plugins.find(row => row.pluginId === pluginId);
   const host = await fixtureHost(t, projectId, release, root);
   const scope = { environmentId: host.environmentId, projectId, threadId: 'lifecycle' };
   const stageParent = join(root, 'staging');
-  const file = join(root, 'native.ndjson');
-  const preload = join(root, 'observe.cjs');
-  const leases = join(root, 'test-home/userdata/plugin-artifacts/leases', lock.inventorySha256);
-  await mkdir(stageParent);
-  await writeFile(file, '');
-  await writeFile(preload, '(' + observeNative.toString() + ')(' + [file, leases].map(JSON.stringify).join(',') + ');');
-  const executable = process.execPath;
-  const wrapper = join(root, 'node');
-  const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
-  await writeFile(wrapper, '#!/bin/sh\nexec ' + quote(executable) + ' --require ' + quote(preload) + ' "$@"\n', { mode: 0o700 });
   const { workerStagingRootName } = await serverImports().load('plugins/FeatureWorkerStaging');
   const stageRoot = join(stageParent, workerStagingRootName);
   const originalTmp = process.env.TMPDIR;
   process.env.TMPDIR = stageParent;
-  process.execPath = wrapper;
   t.after(() => {
-    process.execPath = executable;
     if (originalTmp === undefined) delete process.env.TMPDIR;
     else process.env.TMPDIR = originalTmp;
   });
 
+  let sequence = 0;
+  const invoke = (runtime, operationId, input, generation = runtime.catalog[0].generation) =>
+    runtime.invoke({ pluginId, releaseId: release.releaseId, hostApiVersion: release.hostApiVersion,
+      generation, operationId, operationVersion: '1', requestId: 'lifecycle-' + ++sequence,
+      scope, input, deadlineMs: 30_000,
+    }, host.principal).pipe(Effect.map(result => result.value));
+  const query = { operation: 'symbols', filePath: path };
+  const note = 'Retain the captured decision when the worker is disabled';
+  const edited = 'export function run() { return false; }\n';
+  if (saved) {
+    await writeFile(join(host.workspaceRoot, path), edited);
+    await host.run(Effect.gen(function* () {
+      const reloaded = yield* host.Runtime.FeatureRuntime;
+      const workers = yield* host.Workers.FeatureProjectWorkers;
+      assert.equal(reloaded.catalog[0].available, true);
+      assert.notEqual(reloaded.catalog[0].generation, saved.activation);
+      assert.equal((yield* invoke(reloaded, 'code-query', query, saved.activation).pipe(Effect.flip)).code, 'incompatible');
+      const report = yield* invoke(reloaded, 'impact', { path });
+      assert.equal(report.analysis.state, 'ready');
+      assert.notEqual(report.analysis.digest, saved.digest);
+      assert.equal(report.projectRevision, 1);
+      assert.equal(report.decisions[0].note, note);
+      assert.equal(report.decisions[0].source, 'changed');
+      assert.equal((yield* invoke(reloaded, 'code-query', query)).nodes[0].name, 'run');
+      const [entry] = workers.statuses();
+      assert.equal(workers.statuses().length, 1);
+      assert.notEqual(entry.generation, saved.worker);
+      assert.equal((yield* Effect.promise(() => readdir(stageRoot))).length, 1);
+    }));
+    assert.deepEqual(await readdir(stageRoot), []);
+    console.log('disable and reload verified', release.releaseId, lock.inventorySha256);
+    return;
+  }
+
+  const file = join(root, 'native.ndjson');
+  const preload = join(root, 'observe.cjs');
+  await mkdir(stageParent);
+  await writeFile(file, '');
+  await writeFile(preload, '(' + observeNative.toString() + ')(' + JSON.stringify(file) + ');');
+  const executable = process.execPath;
+  const wrapper = join(root, 'node');
+  const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
+  await writeFile(wrapper, '#!/bin/sh\nexec ' + quote(executable) + ' --require ' + quote(preload) + ' "$@"\n', { mode: 0o700 });
+  process.execPath = wrapper;
+  t.after(() => { process.execPath = executable; });
   const git = (...args) => execFileSync('git', args, { cwd: host.workspaceRoot,
     env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
   git('init', '-qb', 'main', '--template=');
@@ -117,15 +148,6 @@ test('disable and reload during installed native indexing preserves durable know
     yield* (yield* host.Sink.EventSinkV2).write({ events: [host.threadCreated(scope)] });
   }), host.infrastructure);
 
-  let sequence = 0;
-  const invoke = (runtime, operationId, input, generation = runtime.catalog[0].generation) =>
-    runtime.invoke({ pluginId, releaseId: release.releaseId, hostApiVersion: release.hostApiVersion,
-      generation, operationId, operationVersion: '1', requestId: 'lifecycle-' + ++sequence,
-      scope, input, deadlineMs: 30_000,
-    }, host.principal).pipe(Effect.map(result => result.value));
-  const query = { operation: 'symbols', filePath: path };
-  const note = 'Retain the captured decision when the worker is disabled';
-  const edited = 'export function run() { return false; }\n';
   const large = edited + 'export function nativeLifecycleProbe() {}\n' +
     Array.from({ length: 5800 }, (_, i) => 'export function fn' + i + '(value: number) { return value + ' + i + '; }\n').join('');
 
@@ -139,7 +161,7 @@ test('disable and reload during installed native indexing preserves durable know
     const [entry] = workers.statuses();
     assert.equal(workers.statuses().length, 1);
     assert.equal(entry.status, 'running');
-    assert.equal((yield* Effect.promise(() => readdir(leases))).length, 1);
+    assert.equal((yield* Effect.promise(() => readdir(stageRoot))).length, 1);
     const remember = release.domains.find(domain => domain.localId === 'knowledge').commands.find(command => command.localId === 'remember');
     yield* (yield* host.Domain.DomainCommit).execute({
       pluginId, releaseId: release.releaseId, hostApiVersion: release.hostApiVersion, scope,
@@ -159,13 +181,13 @@ test('disable and reload during installed native indexing preserves durable know
   const hostFinalizationMs = performance.now() - finalizingAt;
 
   assert.equal(started.overlapRejected, true);
-  assert.deepEqual(await readdir(leases), []);
   assert.deepEqual(await readdir(stageRoot), []);
   assert.throws(() => process.kill(started.pid, 0), { code: 'ESRCH' });
   const original = (await records(file)).filter(row => row.pid === started.pid);
   assert.deepEqual(original.map(row => row.kind), ['index-start', 'cancel', 'close', 'index-canceled']);
   assert.equal(original[1].canceled, true);
-  assert.equal(original[1].leases, 1);
+  assert.equal(original[1].addonPresent, true);
+  await assert.rejects(readFile(started.filename), { code: 'ENOENT' });
   const result = await Effect.runPromise(Fiber.join(pending));
   assert.equal(result._tag, 'Failure');
   assert.ok(result.cause.reasons.some(reason => reason.error?.code === 'unavailable'), String(result.cause));
@@ -187,26 +209,5 @@ test('disable and reload during installed native indexing preserves durable know
     assert.equal((yield* invoke(disabled, 'code-query', query, previous.catalog[0].generation).pipe(Effect.flip)).code, 'unavailable');
   }), host.disabled);
 
-  await writeFile(join(host.workspaceRoot, path), edited);
-  await host.run(Effect.gen(function* () {
-    const reloaded = yield* host.Runtime.FeatureRuntime;
-    const workers = yield* host.Workers.FeatureProjectWorkers;
-    assert.equal(reloaded.catalog[0].available, true);
-    assert.notEqual(reloaded.catalog[0].generation, previous.catalog[0].generation);
-    assert.equal((yield* invoke(reloaded, 'code-query', query, previous.catalog[0].generation).pipe(Effect.flip)).code, 'incompatible');
-    const report = yield* invoke(reloaded, 'impact', { path });
-    assert.equal(report.analysis.state, 'ready');
-    assert.notEqual(report.analysis.digest, before.digest);
-    assert.equal(report.projectRevision, 1);
-    assert.equal(report.decisions[0].note, note);
-    assert.equal(report.decisions[0].source, 'changed');
-    assert.equal((yield* invoke(reloaded, 'code-query', query)).nodes[0].name, 'run');
-    const [entry] = workers.statuses();
-    assert.equal(workers.statuses().length, 1);
-    assert.notEqual(entry.generation, generation);
-    assert.equal((yield* Effect.promise(() => readdir(leases))).length, 1);
-  }));
-  assert.deepEqual(await readdir(leases), []);
-  assert.deepEqual(await readdir(stageRoot), []);
-  console.log('disable and reload verified', release.releaseId, lock.inventorySha256);
+  return { activation: previous.catalog[0].generation, worker: generation, digest: before.digest };
 });
