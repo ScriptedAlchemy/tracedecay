@@ -265,17 +265,20 @@ export function GuidedWalk({
       win.clearTimeout(hold);
       hold = undefined;
     }
-    function continueThroughGate() {
+    function continueThroughGate(steps = 13) {
+      cancelHold();
       if (!passage.current?.(road.path)) return;
       hold = win.setTimeout(() => {
         hold = undefined;
+        // A slow draw holds back the release as well as this timer. It may use up one step only.
+        if (steps > 1) return continueThroughGate(steps - 1);
         if (pressed.size !== 1 || !pressed.has('ArrowUp') || doc.hidden ||
             !visible.current || !target.contains(doc.activeElement)) return;
         const door = passage.current?.(road.path);
         if (!door || !walking.current) return;
         stop();
         void walking.current.enter(door.project, door.directory);
-      }, 650);
+      }, 50);
     }
     function cancelFrame() {
       cancelHold();
@@ -559,7 +562,7 @@ export function GuidedWalk({
       data-follow={region?.course ? 'walking' : follow?.phase}
       data-road={view.path}
       onClickCapture={e => {
-        if (follow && (e.target as Element).closest('.td-symbol-open, .td-walk-enter, [data-character]'))
+        if ((e.target as Element).closest('.td-symbol-open, .td-walk-enter, [data-character]'))
           interrupt.current();
       }}
       onFocus={e => {
