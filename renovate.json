@@ -52,6 +52,12 @@
       "allowedVersions": "5.x"
     },
     {
+      "description": "The typescript-compiler alias keeps the classic compiler API (createProgram, createSourceFile) that the bramblewick-index scripts use; typescript@7 no longer exports it",
+      "matchFileNames": ["dashboard/package.json"],
+      "matchDepNames": ["typescript-compiler"],
+      "allowedVersions": "<7"
+    },
+    {
       "description": "One PR moves every Rust toolchain pin",
       "matchDepNames": ["rust"],
       "matchDatasources": ["rust-version"],

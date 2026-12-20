@@ -7,6 +7,7 @@ import { SquadView } from '../SquadView.tsx';
 import { addresses, coastalRoute } from './coastalRoutes.ts';
 import { Village } from './Village.tsx';
 import { mountWorld } from './world.ts';
+import './CoastalWalk.tsx';
 
 const scene = vi.hoisted(() => ({
   streets: vi.fn(() => ({ seed: 12, renderer: {}, wake() {}, release() {} })),

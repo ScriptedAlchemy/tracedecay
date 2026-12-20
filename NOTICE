@@ -8,3 +8,9 @@ Licensed under the Apache License, Version 2.0
 (http://www.apache.org/licenses/LICENSE-2.0).
 The negation / state-change cue list and the write-time diff combination rule
 in src/memory/diff.rs are adapted from mnemon's internal/search/diff.go.
+
+MgOpen Optimer Bold (via three.js examples/fonts, three@0.180.0)
+Copyright (c) 2004 by MAGENTA Ltd. Distributed under the MgOpen font license
+in dashboard/src/workspaces/agents/squad/village/fonts/LICENSE.
+dashboard/src/workspaces/agents/squad/village/fonts/optimer_bold.typeface.json
+is the unmodified typeface.js conversion three.js shipped before 0.187.
