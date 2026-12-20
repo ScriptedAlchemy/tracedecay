@@ -136,6 +136,27 @@ test('the MCP server lists four tools, answers calls and never answers notificat
   assert.equal(code, 0);
 });
 
+test('MCP reads a saved decision and reports a changed citation after an edit', async t => {
+  const { directory, root, env } = await scratch(t);
+  const history = join(directory, 'history.sqlite');
+  const target = { path: 'src/defs.ts', symbol: 'greet' };
+  const note = 'Keep the return value stable.';
+  const saved = JSON.parse(execFileSync(process.execPath,
+    [cli, root, target.path, target.symbol, '--history', history, '--remember', note], { env, encoding: 'utf8' }));
+  const mcp = serve(t, root, env, '--history', history);
+  mcp.send(initialize, notification('notifications/initialized'), call(2, 'tracedecay_file_impact', target));
+  const read = payload(await mcp.reply(2));
+  assert.deepEqual(read.decisions, saved.decisions);
+  assert.equal(read.decisions[0].source, 'matching');
+  await writeFile(join(root, target.path), declaration.replace('1', '2'));
+  mcp.send(call(3, 'tracedecay_file_impact', target));
+  const changed = payload(await mcp.reply(3));
+  assert.deepEqual(changed.decisions, [{ ...saved.decisions[0], source: 'changed' }]);
+  assert.equal(changed.projectRevision, saved.projectRevision);
+  mcp.child.stdin.end();
+  assert.deepEqual(await mcp.exited, [0, null]);
+});
+
 test('MCP reuses the native reader, observes a saved edit and refuses a replacement checkout', { timeout: 60_000 }, async t => {
   const { root, env, directory } = await scratch(t);
   const mcp = serve(t, root, env);

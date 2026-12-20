@@ -13,7 +13,7 @@ on:
       - "crates/tracedecay-process-resources/**"
       - "crates/tracedecay-code-index/**"
       - "crates/tracedecay-code-extraction/**"
-      - "crates/tracedecay/tests/native_engine_journey/**"
+      - "crates/tracedecay-privacy/**"
       - "dashboard/src/workspaces/agents/**"
       - "dashboard/scripts/bramblewick-*/**"
       - "dashboard/package.json"
@@ -148,7 +148,8 @@ jobs:
           test -s "$TRACEDECAY_ENGINE_ADDON"
           bash .github/tools/remote-canary/node-test.sh \
             plugin/t3/test/standalone.test.mjs plugin/t3/test/standaloneQueries.test.mjs \
-            plugin/t3/test/standalonePortable.test.mjs plugin/t3/test/codegraph.test.mjs
+            plugin/t3/test/standalonePortable.test.mjs plugin/t3/test/hostedStartup.test.mjs \
+            plugin/t3/test/codegraph.test.mjs
 
       - name: Test native reads, packaging, and offline activation
         run: |
