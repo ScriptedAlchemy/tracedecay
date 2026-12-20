@@ -1,0 +1,22 @@
+--- a/sqlite3/sqlite3.c
++++ b/sqlite3/sqlite3.c
+@@ -46909,7 +46909,16 @@
+     ** in that case we do not want to attempt the chown().
+     */
+-    if( openMode && (flags & (SQLITE_OPEN_WAL|SQLITE_OPEN_MAIN_JOURNAL))!=0 ){
+-      robustFchown(fd, uid, gid);
+-    }
++#if defined(HAVE_FCHOWN)
++    if( openMode && (flags & (SQLITE_OPEN_WAL|SQLITE_OPEN_MAIN_JOURNAL))!=0
++     && osGeteuid()==0 ){
++      struct stat walStat;
++      /* Even a no-op fchown advances WAL ctime on Linux. A privileged
++      ** reader would invalidate the change witness on every open. */
++      if( (flags & SQLITE_OPEN_WAL)==0 || osFstat(fd, &walStat)!=0
++       || walStat.st_uid!=uid || walStat.st_gid!=gid ){
++        robustFchown(fd, uid, gid);
++      }
++    }
++#endif
+   }
+   assert( fd>=0 );

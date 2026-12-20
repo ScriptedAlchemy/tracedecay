@@ -153,6 +153,8 @@ crate.annotation(
         "LIBSQLITE3_FLAGS": "-DSQLITE_MAX_WORKER_THREADS=15 -DSQLITE_DEFAULT_MEMSTATUS=0",
     },
     crate = "libsqlite3-sys",
+    patch_args = ["-p1"],
+    patches = ["//scripts:bazel/patches/sqlite-wal-ownership.patch"],
     version = "0.38.2",
 )
 
