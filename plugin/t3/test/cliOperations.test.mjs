@@ -5,6 +5,7 @@ import { deadlineMs } from '../src/core/deadline.ts';
 import { ImpactQuery } from '../src/core/impact.ts';
 import { ProjectCodeQuery } from '../src/core/projectCode.ts';
 import { surveyInput } from '../src/core/survey.ts';
+import { decisionRequest } from '../src/standaloneDecisions.ts';
 import { standaloneHistoryRequest } from '../src/standaloneHistory.ts';
 import { AutomationRequest } from '../src/automation/control.ts';
 
@@ -13,7 +14,7 @@ const byName = Object.fromEntries(operations.map(operation => [operation.name, o
 
 test('the registry names every standalone operation once with its input', () => {
   assert.deepEqual(operations.map(({ name }) => name),
-    ['file-impact', 'project-code', 'source', 'source-range', 'survey', 'conversation', 'hook', 'adopt-history', 'automation', 'mcp', 'dashboard', 'lsp']);
+    ['file-impact', 'project-code', 'source', 'source-range', 'survey', 'decisions', 'conversation', 'hook', 'adopt-history', 'automation', 'mcp', 'dashboard', 'lsp']);
   assert.equal(byName.automation.input, AutomationRequest);
   for (const flag of ['automation-store', 'automation-output', 'automation-config'])
     assert.deepEqual(options.find(option => option.name === flag).appliesTo, ['automation']);
@@ -25,9 +26,11 @@ test('the registry names every standalone operation once with its input', () => 
   assert.notEqual(byName.source.input, null);
   assert.equal(byName.conversation.inputFrom, 'stdin');
   assert.equal(byName.conversation.input, standaloneHistoryRequest);
+  assert.equal(byName.decisions.inputFrom, 'argument');
+  assert.equal(byName.decisions.input, decisionRequest);
   for (const name of ['adopt-history', 'mcp', 'dashboard', 'lsp']) assert.equal(byName[name].input, null);
   assert.deepEqual(options.find(option => option.name === 'history').appliesTo,
-    ['file-impact', 'conversation', 'hook', 'adopt-history', 'automation', 'mcp', 'dashboard']);
+    ['file-impact', 'decisions', 'conversation', 'hook', 'adopt-history', 'automation', 'mcp', 'dashboard']);
   for (const operation of operations.filter(({ flag }) => flag !== null))
     assert.equal(operation.flag, `--${operation.name}`);
 

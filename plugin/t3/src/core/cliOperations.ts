@@ -2,6 +2,7 @@ import * as Schema from 'effect/Schema';
 import { AutomationRequest } from '../automation/control.ts';
 import { LlamaCppBinding } from '../automation/llamaCpp.ts';
 import { automationIntervalMs } from '../standaloneAutomation.ts';
+import { decisionRequest } from '../standaloneDecisions.ts';
 import { standaloneHistoryRequest } from '../standaloneHistory.ts';
 import { deadlineMs, defaultDeadlineMs } from './deadline.ts';
 import { clientMethods } from './standaloneClient.ts';
@@ -60,6 +61,14 @@ export const operations: readonly Operation[] = [
   {
     name: 'survey', flag: '--survey', usage: '<checkout> --survey <json>', input: surveyInput, inputFrom: 'argument',
     summary: 'List one directory of the checkout with file counts and changed files, or search and locate paths.',
+    replaces: [],
+  },
+  {
+    name: 'decisions', flag: '--decisions', usage: '<checkout> --history <file> --decisions <json>',
+    input: decisionRequest, inputFrom: 'argument',
+    summary: 'Recall saved decisions by query, select this checkout\'s decisions for a file as context, record ' +
+      'helpful, unhelpful or irrelevant feedback on a decision whose cited file is unchanged, or retract a decision. ' +
+      'Every worktree of the repository shares the decisions; each reports whether its citation matches this checkout.',
     replaces: [],
   },
   {
@@ -137,7 +146,7 @@ export const options: readonly Option[] = [
     summary: 'Directory for generated job files.',
   },
   {
-    name: 'history', flag: '--history', appliesTo: ['file-impact', 'conversation', 'hook', 'adopt-history', 'automation', 'mcp', 'dashboard'],
+    name: 'history', flag: '--history', appliesTo: ['file-impact', 'decisions', 'conversation', 'hook', 'adopt-history', 'automation', 'mcp', 'dashboard'],
     value: Schema.String.check(Schema.isNonEmpty()),
     summary: 'SQLite file, outside the checkout, that holds saved decisions and conversations.',
   },

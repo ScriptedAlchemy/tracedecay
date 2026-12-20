@@ -34,6 +34,7 @@ import { standaloneCommand } from './src/core/standaloneServerInfo.ts';
 import { checkEvidence, readFileBytes } from './src/core/evidenceFreshness.ts';
 import { historySql, openHistoryFile, readDecisionHistoryFile, requireStandaloneHistory } from './src/historyFile.ts';
 import { conversationHistory, conversationFrameBytes, decodeHistoryFrame } from './src/standaloneHistory.ts';
+import { decisionHistory, retracted } from './src/standaloneDecisions.ts';
 import { Survey, surveyInput } from './src/core/survey.ts';
 
 class StandaloneError extends Schema.TaggedError()('FeatureProjectStorageError', {
@@ -263,14 +264,14 @@ const prepareImpact = Effect.fn('TraceDecay.prepareImpact')(function* ({ root, h
     // The collection revision and the path's records must come from the same SQLite snapshot.
     return db.prepare(`SELECT latest.revision AS projectRevision, recent.revision, recent.record
       FROM (SELECT coalesce(max(revision), 0) AS revision FROM tracedecay_decisions WHERE project=?) latest
-      LEFT JOIN (SELECT revision, record FROM tracedecay_decisions WHERE project=? AND path=?
+      LEFT JOIN (SELECT revision, record FROM tracedecay_decisions WHERE project=? AND path=? AND record<>?
         ORDER BY revision DESC LIMIT 5) recent ON true
       ORDER BY recent.revision DESC`);
   });
   const decisions = {
     read: path => Effect.gen(function* () {
       if (!list) return { revision: 0, more: false, items: [] };
-      const rows = yield* historyOperation(() => list.all(projectId, projectId, path));
+      const rows = yield* historyOperation(() => list.all(projectId, projectId, path, retracted));
       const items = [];
       for (const row of rows.slice(0, 4)) {
         if (row.record === null) break;
@@ -383,6 +384,18 @@ const conversation = Effect.fn('TraceDecay.standaloneConversation')(function* ({
 
 export const standaloneConversation = asPromise(conversation);
 
+// Saved decisions are shared by every worktree of the repository. Each one
+// cites the bytes of the checkout that saved it.
+const decisions = Effect.fn('TraceDecay.standaloneDecisions')(function* ({ root, history, request }) {
+  if (typeof history !== 'string' || !history || history === ':memory:' || history.includes('\0'))
+    return yield* invalidInput();
+  return yield* decisionHistory(history, request, Effect.map(historyCheckout(root),
+    ({ root, projectId, checkoutId }) => ({ root, projectId, checkoutId, worktree: identity(root) })))
+    .pipe(Effect.mapError(decisionHistoryError));
+});
+
+export const standaloneDecisions = asPromise(decisions);
+
 // Resolve the physical checkout again at each consent and publication check.
 const automationOptions = ({ root, history, store, config, output, generators }) => ({
   store, config, output, generators,
@@ -475,6 +488,15 @@ async function main() {
     const status = await runCli(Effect.asVoid(program), { ...streams, stdout: streams.stderr });
     if (status === 0 && values.hook === 'kiro') streams.stdout.write('{}\n');
     return status;
+  }
+  if (operation.name === 'decisions') {
+    if (!history) return usage('tracedecay ' + operation.usage);
+    const program = Effect.gen(function* () {
+      if (Buffer.byteLength(values.decisions) > queryFrameBytes) return yield* invalidInput();
+      const request = yield* Effect.try({ try: () => JSON.parse(values.decisions), catch: invalidInput });
+      return yield* decisions({ root, history, request });
+    });
+    return runCli(Effect.scoped(program), streams);
   }
   if (operation.name === 'conversation' || operation.name === 'adopt-history') {
     if (!history) return usage('tracedecay ' + operation.usage);

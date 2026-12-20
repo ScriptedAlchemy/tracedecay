@@ -109,6 +109,52 @@ Adoption opens only the history. A save commits after the second read and
 identity checks. If cancellation interrupts those checks, the transaction rolls
 back. After an interrupted call, read the history before retrying.
 
+### Recall, context, feedback and retraction
+
+`--decisions` reads or changes saved decisions in the same `--history` file.
+Pass one JSON request as the argument. The JS API is
+`standaloneDecisions({ root, history, request, signal })`.
+
+```sh
+decisions() {
+  node plugin/t3/standalone.mjs "$CHECKOUT" --history "$HISTORY" --decisions "$1"
+}
+decisions '{"operation":"recall","query":"public function","limit":8}'
+decisions '{"operation":"context","path":"src/lib.rs"}'
+decisions '{"operation":"feedback","path":"src/lib.rs","revision":1,"verdict":"unhelpful","feedbackRevision":0}'
+decisions '{"operation":"retract","path":"src/lib.rs","revision":1}'
+```
+
+`recall` ranks the repository's decisions by the words of `query`, optionally
+for one `path`, and returns up to `limit` (1 to 16, default 8). It scans the
+1,024 newest decisions and reports `coverage` as `partial` when older ones
+exist. `context` selects the four newest decisions that this checkout saved for
+`path`, the same selection the T3 host makes for `tracedecay recall <path>`, and
+sets `more` when others exist. Both return `projectRevision` and decisions with:
+
+- `source`: `matching` when this checkout's file still has the cited bytes,
+  `changed` when it does not, `other-worktree` for a decision another checkout
+  saved, or `unavailable` when the file cannot be read.
+- `verdict` and `feedbackRevision`: the current feedback, or `null` and 0.
+- `review`: whether curation recommends reviewing the decision. Only an
+  `unhelpful` verdict on a matching decision can set it.
+
+`feedback` records `helpful`, `unhelpful`, `irrelevant` or `null` for one
+decision. Pass the `feedbackRevision` the last read returned. A different value
+returns `conflict`. Feedback applies only to a `matching` decision. A changed
+file or a decision from another checkout returns `stale`. The result carries
+the new `feedbackRevision`.
+
+`retract` replaces the decision with a tombstone and deletes its feedback in
+one transaction. SQLite overwrites the erased bytes. The revision stays
+reserved, so later decisions never reuse it. Retracting again returns the same
+receipt. Impact, recall and context omit retracted decisions, and feedback on
+them returns `conflict`. A path or revision that does not name a decision of
+this repository returns `conflict`.
+
+Feedback and retraction need an existing history. Recall and context on a
+missing history return no decisions and create no file.
+
 ## Local conversations and cited summaries
 
 Use `--conversation` with a private `--history` file outside the checkout. Send one
@@ -463,7 +509,7 @@ and `reason` across both compositions. Standalone defines its own error class.
 | `binary` | A source range file is binary or not UTF-8 |
 | `invalid-record` | A stored decision that fails validation or belongs to another path or revision |
 | `incompatible` | Checkout-local history that has not been adopted |
-| `conflict` | Another writer holds the history lock or advanced the project revision during a save |
+| `conflict` | Another writer holds the history lock, a save or feedback used an old revision, or no such decision exists |
 
-The CLI rejects `--remember` without `--history` as a usage error. A malformed
+The CLI rejects `--remember` or `--decisions` without `--history` as a usage error. A malformed
 impact path returns `invalid-input`.
