@@ -1046,7 +1046,7 @@ export function createWorker(project, api, editorDocuments) {
     repositories.set(root, entry);
     return entry.reader.query(null, input, signal);
   }
-  const read = frame => owner.engines.schedule(async signal => {
+  const read = frame => owner.engines.withExclusiveRead(async signal => {
     owner.signal.throwIfAborted();
     return dispatch(frame, AbortSignal.any([signal, owner.signal]));
   }, () => validWorldGraph(frame.input?.worldGraph) ? unavailableGraph(frame.input.worldGraph) : unavailable);
@@ -1691,8 +1691,7 @@ function memberPattern(method, language, sameNameCount) {
   if (exact.length <= 512) return { exact, suffix: '_' + exact };
 }
 
-// Only display guesses after traversal. No suggestion can become an input to reachability.
-function appendReferences({ result, target, members, unresolved, ids, limit, symbol, language, site, connect }) {
+function appendDisplayReferences({ result, target, members, unresolved, ids, limit, symbol, language, site, connect }) {
   const member = memberPattern(target, target?.language, members?.sameNameCount);
   const guesses = member ? unresolved.filter(row => row.kind === 'calls' && row.name.length <= 512 &&
     (row.name === member.exact || row.name.endsWith(member.suffix)) && language(row.source) === 'rust' && site(row)) : [];
@@ -1752,7 +1751,7 @@ function renderSelection(selection, report, snapshot, sourceWindows, limit) {
   result.edges = selection.relations.map(edge => displayRelation(edge, site(edge)));
   const ids = new Set(nodes.map(node => node.id));
   const paths = memberCalls ? new Set(nodes.map(node => node.path)) : indexed.keys();
-  appendReferences({
+  appendDisplayReferences({
     result, target: nodes[0], members: memberCalls, unresolved: selection.unresolved, ids, limit, site,
     symbol: id => symbols.get(id).node, language: id => symbols.get(id)?.file.language,
     connect(edge) {
@@ -2068,7 +2067,7 @@ function projectQuery(query, report, facts, snapshot, sourceWindows, unused) {
         const members = operation === 'references' && symbols.get(id).kind === 'method' ? {
           sameNameCount: declarations.filter(row => row.kind === 'method' && row.name === symbols.get(id).name).length,
         } : undefined;
-        appendReferences({ result, target: symbol(id), members, unresolved: facts.unresolved, ids, limit,
+        appendDisplayReferences({ result, target: symbol(id), members, unresolved: facts.unresolved, ids, limit,
           symbol, language: source => indexed.get(symbols.get(source)?.path)?.language, site, connect });
         if (operation === 'references' && ids.has(id)) {
           const { path } = symbols.get(id);

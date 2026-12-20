@@ -25,13 +25,14 @@ export type { AutomationLeaseOptions } from './lease.ts';
 export type AutomationStoreOptions = {
   /** One SQLite file holds the run ledger, the scheduling lease and the summary queue. */
   readonly file: string;
+  readonly readOnly?: boolean;
   /** Job output directory; every job writes beneath it. */
   readonly outputRoot: string;
 };
 
 /** Durable automation services for one store. Callers provide AutomationConfig and the generators. */
 export const automationStoreLayer = (options: AutomationStoreOptions) => Layer.mergeAll(
-  runLedgerLayer(options.file), summaryQueueLayer(options.file), fileSinkLayer(options.outputRoot),
+  runLedgerLayer(options.file, options.readOnly), summaryQueueLayer(options.file, options.readOnly), fileSinkLayer(options.outputRoot),
 );
 
 /**
@@ -63,14 +64,17 @@ export const automationTick = <R>(input: {
   ),
 });
 
+export type SummarySync = { readonly syncHistory?: Effect.Effect<void, AutomationError, SummaryQueue> };
+
 /** Long-running scheduler: lease, recovery, then ticks until interrupted. */
-export const runAutomation = <R>(input: AutomationLeaseOptions & {
+export const runAutomation = <R>(input: AutomationLeaseOptions & SummarySync & {
   readonly tickEveryMs: number;
   readonly summaryLimit: number;
   readonly jobs: Effect.Effect<readonly FileJob[], AutomationError, R>;
 }) => withAutomationLease(input, runScheduler({
   tickEveryMs: input.tickEveryMs,
-  tick: nowMs => automationTick({ nowMs, jobs: input.jobs, summaryLimit: input.summaryLimit }),
+  tick: nowMs => Effect.andThen(input.syncHistory ?? Effect.void,
+    automationTick({ nowMs, jobs: input.jobs, summaryLimit: input.summaryLimit })),
 }));
 
 /**

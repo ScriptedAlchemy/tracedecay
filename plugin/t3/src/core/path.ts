@@ -1,5 +1,7 @@
 import * as Schema from 'effect/Schema';
 
+export const maxSourceBytes = 1024 * 1024;
+
 export const relativePath = Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(360),
   Schema.makeFilter(value => !/[\\:\x00-\x1f]/.test(value) && value.split('/').every(
     part => part !== '' && part !== '.' && part !== '..' && part.toLowerCase() !== '.git') ||

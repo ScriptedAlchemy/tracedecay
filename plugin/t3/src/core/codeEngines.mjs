@@ -15,8 +15,6 @@ export function roster(snapshot) {
 }
 
 export function rankedSources(files) {
-  // Use the same path collation for bounded native selection as for the
-  // other query modes. Paths that collate equally sort by declaration span.
   const sorted = [...files].sort((a, b) => a.path.localeCompare(b.path));
   let rank = 0;
   return sorted.map((file, index) => {
@@ -51,9 +49,7 @@ export const makeCodeEngines = ({ open, capacity = retainedCheckouts }) => Effec
   const access = yield* Semaphore.make(1);
   let generation = 0;
 
-  // The permit covers checkout selection through the last publication check.
-  // An interrupted owner must drain its I/O before a new read can evict a slot.
-  const schedule = (read, absent) => drain(read).pipe(
+  const withExclusiveRead = (read, absent) => drain(read).pipe(
     access.withPermitsIfAvailable(1),
     Effect.map(Option.getOrElse(absent)),
   );
@@ -93,7 +89,7 @@ export const makeCodeEngines = ({ open, capacity = retainedCheckouts }) => Effec
   ));
 
   return {
-    schedule, index, temporary, peek, release, retain,
+    withExclusiveRead, index, temporary, peek, release, retain,
     releaseWhere: predicate => Effect.flatMap(ScopedCache.entries(slots), entries =>
       Effect.forEach(entries.filter(([, slot]) => predicate(slot)), ([root]) => release(root), { discard: true })),
   };

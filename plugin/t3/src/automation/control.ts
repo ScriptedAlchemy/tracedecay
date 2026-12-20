@@ -10,7 +10,7 @@ import { acquireAutomationLease, type AutomationLeaseOptions } from './lease.ts'
 import { RunLedger } from './runLedger.ts';
 import {
   automationTick, invalidateSummarySource, observeSummarySource, restoreSummaryConsent, retrySummaryExplicitly,
-  runJobExplicitly, withdrawSummaryConsent,
+  runJobExplicitly, withdrawSummaryConsent, type SummarySync,
 } from './runtime.ts';
 import { decideJob, type JobDecision } from './schedule.ts';
 import { runScheduler, type TickReport } from './scheduler.ts';
@@ -166,7 +166,7 @@ const runCommand = Effect.fn('TraceDecay.automationCommand')(function* <R>(
   }
 });
 
-export type AutomationControlOptions = AutomationLeaseOptions & {
+export type AutomationControlOptions = AutomationLeaseOptions & SummarySync & {
   readonly jobs: Effect.Effect<readonly FileJob[], AutomationError>;
   /** Summary claims per pass, at most 64. */
   readonly summaryLimit: number;
@@ -190,11 +190,13 @@ export interface AutomationControl {
 export const makeAutomationControl = Effect.fn('TraceDecay.automationControl')(function* (options: AutomationControlOptions) {
   const context = yield* Effect.context<AutomationServices>();
   const lease = yield* acquireAutomationLease(options);
-  const execute = (command: AutomationCommand) => lease.guard(runCommand(command, options)).pipe(Effect.provideContext(context));
+  const guarded = <A, E>(work: Effect.Effect<A, E, AutomationServices>) =>
+    lease.guard(Effect.andThen(options.syncHistory ?? Effect.void, work)).pipe(Effect.provideContext(context));
+  const execute = (command: AutomationCommand) => guarded(runCommand(command, options));
   if (options.tickEveryMs !== undefined) {
     const scheduler = runScheduler({
       tickEveryMs: options.tickEveryMs,
-      tick: nowMs => lease.guard(automationTick({ nowMs, jobs: options.jobs, summaryLimit: options.summaryLimit })),
+      tick: nowMs => guarded(automationTick({ nowMs, jobs: options.jobs, summaryLimit: options.summaryLimit })),
     });
     yield* Effect.raceFirst(scheduler, lease.lost).pipe(Effect.provideContext(context), Effect.ignore, Effect.forkScoped);
   }

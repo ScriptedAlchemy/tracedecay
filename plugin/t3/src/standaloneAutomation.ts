@@ -10,7 +10,6 @@ import {
 import {
   AutomationRefused, decodeAutomationRequest, executeAutomationRequest, isAutomationRead, type AutomationResponse,
 } from './automation/control.ts';
-import { acquireAutomationLease } from './automation/lease.ts';
 import { llamaCppGenerator, LlamaCppBinding } from './automation/llamaCpp.ts';
 import { adapterJobs, automationHostLayer, automationStoreLayer, runAutomation, type AutomationHostAdapter } from './automation/runtime.ts';
 import { standaloneSummaryGeneration, SummaryTarget, type StandaloneSummaryPort } from './automation/standaloneSummary.ts';
@@ -138,45 +137,42 @@ export function standaloneAutomationAdapter(options: StandaloneAutomationOptions
 
 type HistoryBinding = NonNullable<StandaloneAutomationOptions['history']>;
 
-const historyFailure = (error: ConversationError | HistoryProfileError) => error._tag === 'HistoryProfileError' ? error
-  : new AutomationError({ reason: error.reason === 'conflict' ? 'busy' : error.reason === 'denied' || error.reason === 'stale' ||
+const historyFailure = (error: ConversationError) => new AutomationError({ reason: error.reason === 'conflict' ? 'busy' : error.reason === 'denied' || error.reason === 'stale' ||
     error.reason === 'invalid-record' ? error.reason : 'unavailable' });
 
-/**
- * Binds the store's summaries to this checkout and history file. Once bound,
- * a request naming another checkout or history file, or a missing history
- * file, is `denied`. An operator request without history claims no checkout
- * and is not bound. A read only verifies the binding. A command, holding
- * the lease as the store's one writer, records it and applies the history's
- * erasure, redaction and withdrawal signals before anything reads or
- * dispatches. Every later history access by the summary path requires the same
- * file, so a replaced history is never read.
- */
-const bindHistory = (history: HistoryBinding, mode: 'verify' | 'bind') => Effect.scoped(Effect.gen(function* () {
+const verifyHistory = (history: HistoryBinding) => Effect.scoped(Effect.gen(function* () {
   const queue = yield* SummaryQueue;
   const checkoutId = yield* history.checkout;
-  const opened = yield* readDecisionHistoryFile(history.file).pipe(Effect.mapError(historyFailure));
-  if (opened === null) {
-    yield* queue.bindOwner(null, 'verify');
-    return null;
-  }
-  const owner = { owner: hash([checkoutId, opened.identity]), checkoutId };
-  let cursor = yield* queue.bindOwner(owner.owner, mode);
-  while (mode === 'bind' && cursor !== null) {
-    const signals = yield* readInvalidations(opened.db, cursor, 64).pipe(Effect.mapError(historyFailure));
-    if (signals.length === 0) break;
-    cursor = yield* queue.drain(owner, cursor, signals);
-  }
-  return opened.identity;
-})).pipe(Effect.withSpan('TraceDecay.bindStandaloneSummaryHistory'));
-
-const boundHistory = (history: HistoryBinding, identity: string | null): HistoryBinding => {
-  const sameFile = historyFileIdentity(history.file).pipe(
-    Effect.filterOrFail(current => current === identity, () => new AutomationError({ reason: 'unavailable' })),
-    Effect.mapError(() => new AutomationError({ reason: 'unavailable' })),
+  const file = history.file;
+  const opened = yield* readDecisionHistoryFile(file).pipe(
+    Effect.mapError(error => error._tag === 'HistoryProfileError' ? error : historyFailure(error)),
   );
-  return { file: history.file, checkout: Effect.tap(history.checkout, () => sameFile) };
-};
+  const identity = opened?.identity ?? null;
+  const owner = identity === null ? null : hash([checkoutId, identity]);
+  yield* queue.verifyOwner(owner);
+
+  const stale = () => new AutomationError({ reason: 'stale' });
+  const checkout = history.checkout.pipe(
+    Effect.filterOrFail(current => current === checkoutId, stale),
+    Effect.tap(() => historyFileIdentity(file).pipe(
+      Effect.mapError(() => new AutomationError({ reason: 'unavailable' })),
+      Effect.filterOrFail(current => current === identity, stale),
+    )),
+  );
+  const syncHistory = Effect.scoped(Effect.gen(function* () {
+    const current = yield* readDecisionHistoryFile(file).pipe(Effect.mapError(error =>
+      error._tag === 'HistoryProfileError' ? new AutomationError({ reason: 'denied' }) : historyFailure(error)));
+    if ((current?.identity ?? null) !== identity || (yield* history.checkout) !== checkoutId) return yield* stale();
+    if (!current || !owner) return yield* Effect.asVoid(queue.verifyOwner(null));
+    let cursor = yield* queue.bindOwner(owner);
+    for (;;) {
+      const signals = yield* readInvalidations(current.db, cursor, 64).pipe(Effect.mapError(historyFailure));
+      if (signals.length === 0) return;
+      cursor = yield* queue.drain({ owner, checkoutId }, cursor, signals);
+    }
+  }));
+  return { history: { file, checkout }, syncHistory };
+}));
 
 const usable = (path: unknown): path is string => typeof path === 'string' && path !== '' && path !== ':memory:' && !path.includes('\0');
 
@@ -197,32 +193,22 @@ export const standaloneAutomationProgram = (options: StandaloneAutomationOptions
     return yield* new UsageError({ message: 'Usage: use a separate file for conversation history' });
   if (tickEveryMs !== undefined && (decoded.operation !== 'tick' || !Schema.is(automationIntervalMs)(tickEveryMs)))
     return yield* new UsageError({ message: 'Usage: --automation-every-ms requires a tick and an interval from 1000 to 60000' });
-  const { history, ...unbound } = options;
-  const bind = (mode: 'verify' | 'bind') => history === undefined ? Effect.succeed(options)
-    : Effect.map(bindHistory(history, mode), identity => ({ ...options, history: boundHistory(history, identity) }));
-  const control = {
-    owner: options.owner ?? `standalone:${process.pid}:${randomUUID()}`,
-    leaseTtlMs: options.leaseTtlMs ?? defaultAutomationLeaseTtlMs,
-    summaryLimit: options.summaryLimit ?? 8,
-  };
-  const run = (bound: StandaloneAutomationOptions) => {
-    const adapter = standaloneAutomationAdapter(bound);
-    const settings = { ...control, jobs: adapterJobs(adapter) };
-    const program = tickEveryMs === undefined ? executeAutomationRequest(decoded, settings)
-      : runAutomation({ ...settings, tickEveryMs });
-    return program.pipe(Effect.provide(automationHostLayer(adapter)));
-  };
-  // A command verifies the binding before the lease, so a refused caller
-  // never runs recovery. The command's own lease uses the same owner, so it
-  // re-enters the lease this scope already holds and no other writer runs
-  // between the drain and the command. Recovery never reads history.
-  const program = isAutomationRead(decoded) ? Effect.flatMap(bind('verify'), run) : Effect.andThen(bind('verify'), Effect.scoped(
-    acquireAutomationLease(control).pipe(
-      Effect.flatMap(lease => lease.guard(bind('bind'))),
-      Effect.provide(automationHostLayer(standaloneAutomationAdapter(unbound))),
-      Effect.flatMap(run),
-    )));
-  return yield* program.pipe(Effect.provide(automationStoreLayer({ file: store, outputRoot: resolve(options.output) })));
+  const program = Effect.gen(function* () {
+    const { history } = options;
+    const binding = history && (yield* verifyHistory(history));
+    const adapter = standaloneAutomationAdapter(binding ? { ...options, history: binding.history } : options);
+    const control = {
+      owner: options.owner ?? `standalone:${process.pid}:${randomUUID()}`,
+      leaseTtlMs: options.leaseTtlMs ?? defaultAutomationLeaseTtlMs,
+      summaryLimit: options.summaryLimit ?? 8,
+      jobs: adapterJobs(adapter),
+      syncHistory: binding?.syncHistory ?? Effect.void,
+    };
+    const work = tickEveryMs === undefined ? executeAutomationRequest(decoded, control)
+      : runAutomation({ ...control, tickEveryMs });
+    return yield* work.pipe(Effect.provide(automationHostLayer(adapter)));
+  });
+  return yield* program.pipe(Effect.provide(automationStoreLayer({ file: store, outputRoot: resolve(options.output), readOnly: isAutomationRead(decoded) })));
 });
 
 /**

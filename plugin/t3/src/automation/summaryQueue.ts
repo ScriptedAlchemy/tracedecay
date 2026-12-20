@@ -63,20 +63,8 @@ export interface SummaryQueueShape {
     readonly { readonly queueId: number; readonly entry: SummaryEntry }[], AutomationError>;
   /** Parks queued or claimed but undispatched work as `unavailable` with `code` when its generation still matches. */
   readonly park: (key: SummaryKey, expectedGeneration: number, code: string) => Effect.Effect<SummaryEntry, AutomationError>;
-  /**
-   * Binds the summaries in this store to one checkout and history file and
-   * returns the drain cursor. `verify` never writes and returns `null` for an
-   * unbound store; `bind` records the owner on first use. Another owner, or no
-   * owner (`null`) once the store is bound, is `denied`.
-   */
-  readonly bindOwner: (owner: string | null, mode: 'verify' | 'bind') => Effect.Effect<number | null, AutomationError>;
-  /**
-   * Applies the owner's history invalidation signals that follow `after`, then
-   * advances the cursor, all in one transaction. `erase` removes all coverage,
-   * `redact` makes a summary converge again over what remains and `revoke`
-   * parks the session as withdrawn. Each discards an answer awaiting
-   * publication. A cursor other than `after` is `stale`.
-   */
+  readonly verifyOwner: (owner: string | null) => Effect.Effect<number | null, AutomationError>;
+  readonly bindOwner: (owner: string) => Effect.Effect<number, AutomationError>;
   readonly drain: (owner: SummaryOwner, after: number, signals: readonly HistoryInvalidation[]) =>
     Effect.Effect<number, AutomationError>;
 }
@@ -139,8 +127,8 @@ const claimOf = (value: SummaryEntry): SummaryClaim => ({
 });
 
 /** Opens the durable summary convergence queue. */
-export const makeSummaryQueue = Effect.fn('TraceDecay.summaryQueue')(function* (file: string) {
-  const db = yield* openAutomationStore(file);
+export const makeSummaryQueue = Effect.fn('TraceDecay.summaryQueue')(function* (file: string, readOnly = false) {
+  const db = yield* openAutomationStore(file, readOnly);
 
   const readKey = (key: SummaryKey) => sql(() => db.prepare(`SELECT ${columns} FROM summary_queue WHERE provider=? AND sessionId=?`)
     .get(key.provider, key.sessionId)).pipe(Effect.flatMap(row => row === undefined ? Effect.succeed(null) : entry(row)));
@@ -202,6 +190,11 @@ export const makeSummaryQueue = Effect.fn('TraceDecay.summaryQueue')(function* (
       .run(code, saved?.answer.billing ?? current.billing, key.provider, key.sessionId));
     return yield* required(key);
   });
+
+  const verifyOwner = (owner: string | null) => sql(() =>
+    db.prepare("SELECT owner, drained FROM summary_owner WHERE name='history'").get(),
+  ).pipe(Effect.flatMap(row => row === undefined ? Effect.succeed(null) : row.owner !== owner ? fail('denied')
+    : Number.isSafeInteger(row.drained) ? Effect.succeed(row.drained as number) : fail('invalid-record')));
 
   const queue: SummaryQueueShape = {
     observe: (key, newestSourceId) => transaction(Effect.gen(function* () {
@@ -359,13 +352,9 @@ export const makeSummaryQueue = Effect.fn('TraceDecay.summaryQueue')(function* (
       .pipe(Effect.flatMap(rows => Effect.forEach(rows, ({ queueId, ...row }) =>
         entry(row).pipe(Effect.map(value => ({ queueId: queueId as number, entry: value })))))),
     park: (key, expectedGeneration, code) => transaction(parkIn(key, expectedGeneration, code)),
-    bindOwner: (owner, mode) => {
-      const bound = sql(() => db.prepare("SELECT owner, drained FROM summary_owner WHERE name='history'").get()).pipe(
-        Effect.flatMap(row => row === undefined ? Effect.succeed(null) : row.owner !== owner ? fail('denied')
-          : Number.isSafeInteger(row.drained) ? Effect.succeed(row.drained as number) : fail('invalid-record')));
-      return mode === 'verify' || owner === null ? bound : transaction(bound.pipe(Effect.flatMap(drained => drained !== null ? Effect.succeed(drained)
-        : sql(() => db.prepare("INSERT INTO summary_owner(name, owner) VALUES ('history', ?)").run(owner)).pipe(Effect.as(0)))));
-    },
+    verifyOwner,
+    bindOwner: owner => transaction(verifyOwner(owner).pipe(Effect.flatMap(drained => drained !== null ? Effect.succeed(drained)
+      : sql(() => db.prepare("INSERT INTO summary_owner(name, owner) VALUES ('history', ?)").run(owner)).pipe(Effect.as(0))))),
     drain: ({ owner, checkoutId }, after, signals) => transaction(Effect.gen(function* () {
       const row = yield* sql(() => db.prepare("SELECT owner, drained FROM summary_owner WHERE name='history'").get());
       if (row?.owner !== owner) return yield* fail('denied');
@@ -395,4 +384,4 @@ export const makeSummaryQueue = Effect.fn('TraceDecay.summaryQueue')(function* (
   return queue;
 });
 
-export const summaryQueueLayer = (file: string) => Layer.effect(SummaryQueue, makeSummaryQueue(file));
+export const summaryQueueLayer = (file: string, readOnly = false) => Layer.effect(SummaryQueue, makeSummaryQueue(file, readOnly));

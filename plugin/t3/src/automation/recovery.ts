@@ -19,7 +19,6 @@ export const recoverAutomation = Effect.fn('TraceDecay.recoverAutomation')(funct
   const queue = yield* SummaryQueue;
   let runs = 0;
   for (const record of yield* ledger.inFlight()) {
-    // Edits to a job after dispatch cannot change the billing risk of the lost attempt.
     const { billing } = record;
     yield* ignoreStale(ledger.settle(record.runId, {
       status: 'indeterminate', billing, failure: { code: 'interrupted', retryable: false }, receipt: null,

@@ -271,12 +271,20 @@ test('the packed standalone CLI queries real code and reopens history in a clean
   assert.deepEqual(reopened.decisions, saved.decisions);
   assert.deepEqual(read('adopt', '--history', history, flag('adopt-history')), { moved: 0, projectRevision: 1 });
 
+  const catalog = JSON.parse(await readFile(new URL('../../../tests/fixtures/packaged_host_events/codex.json', import.meta.url), 'utf8'));
+  const stop = catalog.events.find(event => event.identity === 'stop' && event.support === 'native').request;
   const capture = operation => runCli({ cli, env, root: consumer }, scratch, operation,
     [repository, '--history', join(scratch, 'capture.sqlite'), flag('conversation')],
-    { input: JSON.stringify({ operation, provider: 'synthetic', sessionId: 'package' }) });
+    { input: JSON.stringify({ operation, provider: 'codex', sessionId: stop.session_id }) });
   const grant = capture('capture-grant');
   assert.equal(grant.state, 'enabled');
   assert.deepEqual(capture('capture-status'), grant);
+  const observed = runCli({ cli, env, root: consumer }, scratch, 'observe',
+    [repository, '--history', join(scratch, 'capture.sqlite'), flag('hook'), 'codex'],
+    { input: JSON.stringify({ ...stop, cwd: repository }) });
+  assert.equal(observed.runId, 'Stop:id:' + stop.turn_id);
+  assert.equal(observed.sources[0].role, 'assistant');
+  assert.equal(capture('capture-status').cursor, 1);
 
   const changed = source + '#[test]\nfn reaches_target() { caller(); }\n';
   await writeFile(join(repository, 'lib.rs'), changed);

@@ -6,8 +6,6 @@ import type { EditorQueryScope } from './lspFeatures.ts';
 import { makeReadPolicy } from './readPolicy.ts';
 import { verifyQueryCheckout } from './standaloneIdentity.ts';
 
-// Use one admitted revision for indexing, source reads and digest verification.
-// A refused buffer shadows the disk copy as well.
 export const openEditorSources = Effect.fn('TraceDecay.openEditorSources')(function* (
   root: string, checkoutPath: string, editor: EditorQueryScope,
 ) {

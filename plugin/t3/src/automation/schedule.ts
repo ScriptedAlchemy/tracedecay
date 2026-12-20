@@ -42,13 +42,12 @@ export function decideJob(
     !(record.status === 'failed' && record.backend !== settings.backend));
   const latest = relevant[0];
   const scheduled = relevant.find(record => record.trigger === 'scheduler');
-  // A manual recovery clears a failed schedule and starts the next interval at delivery.
-  const last = latest?.status === 'succeeded' && scheduled?.status === 'succeeded' ? scheduled : latest;
-  if (!last) return { action: 'run' };
-  const elapsed = nowMs - last.completedAtMs!;
+  const intervalAnchor = latest?.status === 'succeeded' && scheduled?.status === 'succeeded' ? scheduled : latest;
+  if (!intervalAnchor) return { action: 'run' };
+  const elapsed = nowMs - intervalAnchor.completedAtMs!;
   if (elapsed < 0) return skip('clock-skew');
-  if (last.status === 'failed') {
-    if (!last.failure!.retryable) return skip('non-retryable-failure');
+  if (intervalAnchor.status === 'failed') {
+    if (!intervalAnchor.failure!.retryable) return skip('non-retryable-failure');
     return elapsed < (job.cooldownMs ?? defaultJobCooldownMs) ? skip('cooldown') : { action: 'run' };
   }
   return elapsed < job.schedule.everyMs ? skip('interval') : { action: 'run' };

@@ -1,9 +1,9 @@
-import type { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync } from 'node:sqlite';
 import * as Data from 'effect/Data';
 import * as Effect from 'effect/Effect';
 import * as Schedule from 'effect/Schedule';
 import * as Semaphore from 'effect/Semaphore';
-import { isHistoryBusy, openPrivateSqlite } from '../historyFile.ts';
+import { isHistoryBusy, openPrivateSqlite, privateFileIdentity } from '../historyFile.ts';
 import { AutomationError } from './contracts.ts';
 
 export const sql = <A>(work: () => A) => Effect.try({
@@ -107,10 +107,6 @@ const summaryReceiptsSchema = `CREATE TABLE IF NOT EXISTS summary_receipts (
 ) STRICT;
 CREATE INDEX IF NOT EXISTS summary_receipts_session ON summary_receipts(provider, sessionId, sequence)`;
 
-/**
- * The one checkout and history file whose sessions this store summarizes, and
- * the last history invalidation signal applied to the queue.
- */
 const summaryOwnerSchema = `CREATE TABLE IF NOT EXISTS summary_owner (
   name TEXT PRIMARY KEY CHECK(name = 'history'),
   owner TEXT NOT NULL,
@@ -122,12 +118,16 @@ const schema = [runLedgerSchema, summaryQueueSchema, summaryReceiptsSchema, summ
 // Only this store's exact declarations are eligible for initialization or repair.
 const owned = new Set(schema.split(';').map(statement => statement.trim().replace('IF NOT EXISTS ', '')));
 
-export const openAutomationStore = Effect.fn('TraceDecay.openAutomationStore')(function* (file: string) {
-  const { db } = yield* openPrivateSqlite(file, { create: true, write: true }).pipe(
-    Effect.mapError(error => new AutomationError({
-      reason: error.reason === 'conflict' ? 'busy' : error.reason === 'unavailable' ? 'unavailable' : 'denied',
-    })),
-  );
+export const openAutomationStore = Effect.fn('TraceDecay.openAutomationStore')(function* (file: string, readOnly = false) {
+  const failure = (error: { readonly reason: string }) => new AutomationError({
+    reason: error.reason === 'conflict' ? 'busy' : error.reason === 'unavailable' ? 'unavailable' : 'denied',
+  });
+  if (readOnly && (yield* privateFileIdentity(file).pipe(Effect.mapError(failure))) === null) {
+    const empty = yield* Effect.acquireRelease(sql(() => new DatabaseSync(':memory:')), db => Effect.sync(() => db.close()));
+    yield* sql(() => empty.exec(schema + '; PRAGMA query_only = ON'));
+    return empty;
+  }
+  const { db } = yield* openPrivateSqlite(file, { create: !readOnly, write: !readOnly }).pipe(Effect.mapError(failure));
   const inspect = sql(() => {
     if (db.prepare('PRAGMA journal_mode').get()?.journal_mode !== 'delete') return undefined;
     const entries = db.prepare('SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL').all();
@@ -137,6 +137,10 @@ export const openAutomationStore = Effect.fn('TraceDecay.openAutomationStore')(f
   // A read of an initialized store never takes a writer lock. Recheck under
   // the write lock before adding tables to a new or interrupted installation.
   const count = yield* inspect;
+  if (readOnly) {
+    if (count !== owned.size) return yield* new AutomationError({ reason: 'invalid-record' });
+    return db;
+  }
   if (count !== owned.size) {
     yield* transactions(db)(inspect.pipe(Effect.andThen(sql(() => db.exec(schema)))));
   }

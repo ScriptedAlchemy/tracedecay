@@ -97,9 +97,7 @@ test('an initialized unbound store stays byte-identical on summary and receipt r
   assert.deepEqual(await readFile(s.history), historyBefore);
 });
 
-test('a summary read against a fresh store does not create database files', {
-  todo: 'pre-existing at 022fb01772: opening the automation store creates it',
-}, async t => {
+test('a summary read against a fresh store does not create database files', async t => {
   const s = await fixture(t);
   s.conversation({ ...key, operation: 'capture-grant' });
   assert.deepEqual(await s.filesFor(s.paths.store), []);

@@ -114,7 +114,6 @@ export const convergeOnce = Effect.fn('TraceDecay.convergeSummaries')(function* 
           }))));
           if (Result.isFailure(generated) && dispatchStatus(generated.failure) === 'no' && !dispatched)
             return yield* settle(claim, failedGeneration(generated.failure, entry.failureCount, input.nowMs));
-          // A port that skipped admission cannot prove it never sent the request.
           if (!dispatched) return yield* settle(yield* mark, { state: 'uncertain', code: 'missing-dispatch-fence' });
           const active = dispatched;
           if (Result.isFailure(generated)) return yield* settle(active, failedGeneration(generated.failure, entry.failureCount, input.nowMs));

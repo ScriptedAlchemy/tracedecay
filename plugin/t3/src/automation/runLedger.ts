@@ -51,8 +51,8 @@ const decodeRecord = Schema.decodeUnknownEffect(RunRecord);
 const fail = (reason: AutomationError['reason']) => Effect.fail(new AutomationError({ reason }));
 
 /** Opens the durable run ledger. The file is created on first use with owner-only access. */
-export const makeRunLedger = Effect.fn('TraceDecay.automationRunLedger')(function* (file: string) {
-  const db = yield* openAutomationStore(file);
+export const makeRunLedger = Effect.fn('TraceDecay.automationRunLedger')(function* (file: string, readOnly = false) {
+  const db = yield* openAutomationStore(file, readOnly);
 
   const row = (value: unknown) => {
     const text = (value as { record?: unknown } | undefined)?.record;
@@ -138,4 +138,4 @@ export const makeRunLedger = Effect.fn('TraceDecay.automationRunLedger')(functio
   return ledger;
 });
 
-export const runLedgerLayer = (file: string) => Layer.effect(RunLedger, makeRunLedger(file));
+export const runLedgerLayer = (file: string, readOnly = false) => Layer.effect(RunLedger, makeRunLedger(file, readOnly));

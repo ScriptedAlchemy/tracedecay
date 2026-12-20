@@ -101,7 +101,8 @@ test('the transport fence refuses an erase committed after the tick drained hist
   });
   assert.deepEqual(erased, { erased: 1 });
   assert.equal(sends, 0);
-  assert.deepEqual(f.receipts().map(({ disposition, billing }) => [disposition, billing]), [['unavailable', 'none']]);
+  assert.deepEqual(f.receipts(), []);
+  assert.partialDeepStrictEqual(f.entry(), { state: 'unavailable', dispatchedAtMs: null, billing: 'none' });
   f.automation(tick);
   assert.partialDeepStrictEqual(f.entry(), { state: 'unavailable', newestSourceId: 0, attemptedSourceId: 0 });
   await f.assertIdle();
@@ -207,10 +208,10 @@ test('an erased archive prefix committed inside the tick fences dispatch before 
     return answer(sourceIds);
   });
   const published = f.conversation({ ...run, operation: 'plan' }).published;
-  const dispositions = f.receipts().map(({ disposition }) => disposition);
+  const receipts = f.receipts();
   assert.equal(imported?.inserted, 256);
   assert.equal(f.conversation({ operation: 'import', archive: tail.archive }).tombstoned, 1);
   f.automation(tick);
   assert.partialDeepStrictEqual(f.entry(), { newestSourceId: 0, attemptedSourceId: 0 });
-  assert.deepEqual({ sends, published, dispositions }, { sends: 0, published: false, dispositions: ['unavailable'] });
+  assert.deepEqual({ sends, published, receipts }, { sends: 0, published: false, receipts: [] });
 });

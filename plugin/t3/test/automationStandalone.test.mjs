@@ -74,7 +74,7 @@ test('automation rejects foreign history, a conflicting schema and triggers with
     'CREATE TRIGGER unexpected AFTER INSERT ON automation_runs BEGIN DELETE FROM automation_runs; END',
   ]) {
     rmSync(s.paths.store, { force: true });
-    if (ddl.startsWith('CREATE TRIGGER')) await s.call({ operation: 'status' });
+    if (ddl.startsWith('CREATE TRIGGER')) await s.call({ operation: 'tick' });
     else writeFileSync(s.paths.store, '', { mode: 0o600 });
     const db = new DatabaseSync(s.paths.store);
     db.exec(ddl);

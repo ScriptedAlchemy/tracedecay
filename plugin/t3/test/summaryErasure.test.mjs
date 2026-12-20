@@ -4,6 +4,7 @@ import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import * as Effect from 'effect/Effect';
 import * as TestClock from 'effect/testing/TestClock';
@@ -123,6 +124,31 @@ test('withdrawing capture consent parks queued summary work before any dispatch'
   assert.deepEqual(s.receipts(), []);
 });
 
+test('a running scheduler drains erasure on its next pass without sending again', async t => {
+  const s = await fixture(t);
+  const controller = new AbortController();
+  const running = Effect.runPromiseExit(standaloneAutomationProgram({
+    ...s.paths, history: { file: s.history, checkout: s.checkout }, generators: s.generators,
+  }, tick, 1000), { signal: controller.signal });
+  const waitUntil = async predicate => {
+    for (let i = 0; i < 30; i++) {
+      if (predicate(s.entry())) return;
+      await delay(100);
+    }
+    assert.fail('scheduler did not converge');
+  };
+  try {
+    await waitUntil(entry => entry.state === 'current');
+    s.conversation({ ...key, operation: 'erase' });
+    await waitUntil(entry => entry.newestSourceId === 0);
+    assert.equal(s.sends.length, 1);
+  } finally {
+    controller.abort();
+    await running;
+  }
+  assert.equal(s.automation(tick).converged, true);
+});
+
 test('a summary store refuses a sibling checkout and another history file without changing either', async t => {
   const s = await fixture(t);
   const before = s.entry();
@@ -152,8 +178,8 @@ test('the history drain applies each signal once, ignores another checkout and r
   const outcome = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
     const queue = yield* makeSummaryQueue(join(dir, 'store.sqlite'));
     yield* queue.observe(key, 3);
-    const unbound = yield* queue.bindOwner(owner.owner, 'verify');
-    const cursor = yield* queue.bindOwner(owner.owner, 'bind');
+    const unbound = yield* queue.verifyOwner(owner.owner);
+    const cursor = yield* queue.bindOwner(owner.owner);
     const signals = [
       { sequence: 4, scope: hash(['other-checkout', key.provider, key.sessionId]), kind: 'erase' },
       { sequence: 9, scope: hash([owner.checkoutId, key.provider, key.sessionId]), kind: 'redact' },
@@ -161,7 +187,7 @@ test('the history drain applies each signal once, ignores another checkout and r
     const drained = yield* queue.drain(owner, cursor, signals);
     const after = yield* queue.read(key);
     const replay = yield* Effect.flip(queue.drain(owner, cursor, signals));
-    const foreign = yield* Effect.flip(queue.bindOwner('b'.repeat(64), 'verify'));
+    const foreign = yield* Effect.flip(queue.verifyOwner('b'.repeat(64)));
     return { unbound, cursor, drained, after, replay: replay.reason, foreign: foreign.reason, final: yield* queue.read(key) };
   })));
   assert.deepEqual([outcome.unbound, outcome.cursor, outcome.drained, outcome.replay, outcome.foreign], [null, 0, 9, 'stale', 'denied']);

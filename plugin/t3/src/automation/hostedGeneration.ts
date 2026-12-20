@@ -43,7 +43,6 @@ export const runHostedAutomationGeneration = Effect.fn('TraceDecay.runHostedAuto
     readonly binding: string;
     readonly readBinding: Effect.Effect<string | null, FeatureGenerationError, R>;
     readonly receipt: HostedGenerationReceipt<A>;
-    /** Durably marks the exact workflow step at the T3 transport boundary. */
     readonly reserve: Effect.Effect<boolean, E, R>;
     /** Validate the answer's citations and bounds against the original input. */
     readonly accepts: (answer: A) => boolean;

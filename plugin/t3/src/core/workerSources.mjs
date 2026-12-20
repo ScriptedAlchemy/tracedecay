@@ -5,16 +5,13 @@ import { basename, dirname, extname, join, posix } from 'node:path';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { git, runGit } from './git.mjs';
-import { codePath } from './path.ts';
+import { codePath, maxSourceBytes } from './path.ts';
 
 export const digest = bytes => createHash('sha256').update(bytes).digest('hex');
-const maxFile = 1024 * 1024;
 export const placeSuffix = path => (posix.extname(path).slice(1) || posix.basename(path)).toLowerCase();
-// Nearby context shares the roster with query matches. Only matches can
-// spend the larger budget.
 export const sample = Object.freeze({
   context: { files: 64, bytes: 512 * 1024 },
-  relevant: { files: 256, bytes: 1024 * 1024 },
+  relevant: { files: 256, bytes: maxSourceBytes },
   opens: 512,
   concurrency: 4,
   discoveryFiles: 4096,
@@ -34,8 +31,7 @@ async function stillSource(file, stamp) {
   return await realpath(file) === file && sourceStamp(await lstat(file, { bigint: true })) === stamp;
 }
 
-// A file larger than `budget` is declined after fstat, before its bytes are read.
-export function readSource(root, path, { budget = maxFile, cached, raw = false } = {}) {
+export function readSource(root, path, { budget = maxSourceBytes, cached, raw = false } = {}) {
   const file = join(root, path);
   const acquire = Effect.tryPromise({ try: async () => {
     if (await realpath(file) !== file) throw new Error('Noncanonical source');
@@ -43,11 +39,10 @@ export function readSource(root, path, { budget = maxFile, cached, raw = false }
   }, catch: error => error });
   return Effect.acquireUseRelease(acquire, handle => Effect.tryPromise({ try: async signal => {
     const stat = await handle.stat({ bigint: true });
-    if (!stat.isFile() || stat.size > maxFile) throw new Error('Unsupported source');
+    if (!stat.isFile() || stat.size > maxSourceBytes) throw new Error('Unsupported source');
     if (stat.size > budget) return null;
     const size = Number(stat.size);
     const stamp = sourceStamp(stat);
-    // The stamp only skips the first read. Publication still checks the bytes.
     if (cached?.stamp === stamp) return cached;
     const bytes = Buffer.alloc(size + 1);
     let read = 0;
@@ -64,11 +59,7 @@ export function readSource(root, path, { budget = maxFile, cached, raw = false }
   }, catch: error => error }), handle => Effect.promise(() => handle.close()));
 }
 
-// Selection hint for a candidate whose stamp a verified read already retained.
-// One lstat answers it: a symlink, replaced or touched file has a different
-// stamp and takes the full readSource path. The hint opens nothing and decides
-// no evidence. verified() still reads, canonicalizes and hashes every admitted file.
-async function unchangedSource(root, path, budget, cached) {
+async function retainedSourceHint(root, path, budget, cached) {
   const stat = await lstat(join(root, path), { bigint: true }).catch(() => null);
   if (!stat?.isFile() || sourceStamp(stat) !== cached.stamp) return undefined;
   return cached.size > budget ? null : cached;
@@ -86,7 +77,6 @@ function literalPaths(names) {
   return paths;
 }
 
-// Git only steers extraction. The verified sample supplies all symbol evidence.
 function matchingPaths(root, scope, terms, identifiers) {
   if (!terms?.length) return Effect.succeed(new Set());
   const patterns = identifiers
@@ -183,8 +173,6 @@ const sampleSources = Effect.fn('TraceDecay.sampleSources')(function* (
   }
   let prefix = '';
   if (path) {
-    // On large checkouts the untracked walk alone can exhaust the Git deadline.
-    // Narrow it and grep together, keeping both explicitly requested endpoints.
     let nearby = [...listed].filter(include);
     for (const segment of path.split('/').slice(0, -1)) {
       if (nearby.length <= sample.discoveryFiles || /[?*\[]/.test(segment)) break;
@@ -208,13 +196,10 @@ const sampleSources = Effect.fn('TraceDecay.sampleSources')(function* (
   const paths = new Set([...listed].filter(name => logicalPath(name) && include(name)));
   if (!compare && ((path && !paths.has(path)) || (other && !paths.has(other)))) return null;
   if (terms?.suffixes || terms?.search) terms = { ...terms, suffixes: new Set(Array.from(paths, placeSuffix)) };
-  // Name-only Go queries also need module prefixes to bind package calls.
   const goQuery = path ? path.endsWith('.go') || other?.endsWith('.go') : paths.values().some(name => name.endsWith('.go'));
   if (!placeExtensions && goQuery) {
     for (const name of listed) if ((name === 'go.mod' || name.endsWith('/go.mod')) && logicalPath(name)) paths.add(name);
   }
-  // Prioritize the closest manifest for explicit endpoints. Its bytes obey
-  // the same sampling and freshness checks as any other resolution input.
   const manifests = new Set();
   for (const endpoint of placeExtensions ? [] : [path, other]) {
     const filename = endpoint?.endsWith('.rs') ? 'Cargo.toml' : endpoint?.endsWith('.go') ? 'go.mod' : null;
@@ -241,7 +226,6 @@ const sampleSources = Effect.fn('TraceDecay.sampleSources')(function* (
     if (manifests.has(name)) return -1;
     if (!path) {
       if (!searchName || (hints.mentions && !hints.mentions.has(name))) return 0;
-      // Large mentions can spend the byte budget before the declaration is read.
       const stem = basename(name).split('.', 1)[0].toLowerCase();
       return (stem === searchName ? 0 : 2) + Number(testPath(name));
     }
@@ -251,15 +235,11 @@ const sampleSources = Effect.fn('TraceDecay.sampleSources')(function* (
     const distance = directory.length + parts.length - 2 * common;
     return distance * 4 + (extname(name) === language ? 0 : 2) + (/(?:test|spec)/i.test(name) ? 0 : 1);
   };
-  // Nearby matches for a common basename (e.g. ./history) would otherwise
-  // lose every slot to alphabetically earlier but unrelated packages.
   let candidates = [...paths].map(name => ({
     name, priority: name === path || name === other || manifests.has(name) ? 0 : hints.declarations?.has(name) ? 1 : hints.mentions?.has(name) ? 2 : 3,
     rank: rank(name),
   })).sort((a, b) => a.priority - b.priority || a.rank - b.rank || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   if (visiblePaths) {
-    // Each visible plot gets a turn in the same bounded native snapshot.
-    // A large first folder must not consume every slot before its neighbors.
     const groups = [...new Set(visiblePaths)].sort().map(path => candidates.filter(({ name }) =>
       name === path || name.startsWith(path + '/')));
     const ordered = [], seen = new Set();
@@ -285,9 +265,9 @@ const sampleSources = Effect.fn('TraceDecay.sampleSources')(function* (
       continue;
     }
     opens++;
-    const budget = visiblePaths || files.length ? limit.bytes - size : maxFile;
+    const budget = visiblePaths || files.length ? limit.bytes - size : maxSourceBytes;
     const cached = compare ? undefined : retained?.sourceStamps?.get(name);
-    let file = cached && (yield* Effect.promise(() => unchangedSource(root, name, budget, cached)));
+    let file = cached && (yield* Effect.promise(() => retainedSourceHint(root, name, budget, cached)));
     if (file === undefined) {
       file = yield* readSource(root, name, { budget, cached, raw: !!placeExtensions }).pipe(
         Effect.orElseSucceed(() => { failed++; return null; }),

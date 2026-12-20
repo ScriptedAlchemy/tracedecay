@@ -73,7 +73,6 @@ export const RunFailure = Schema.Struct({
   retryable: Schema.Boolean,
 });
 
-/** Standalone reports only usage actually supplied by the provider. */
 export const SummaryUsage = Schema.Struct({
   status: Schema.Literals(['partial', 'complete']),
   inputTokens: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),

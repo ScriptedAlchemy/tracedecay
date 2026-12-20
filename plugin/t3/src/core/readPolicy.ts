@@ -6,12 +6,6 @@ import * as Schema from 'effect/Schema';
 import { git } from './git.mjs';
 import { codePath } from './path.ts';
 
-// Which files under a checkout a standalone operation may read. Git decides
-// tracked, untracked and ignored, using only the repository's own ignore rules
-// (`.gitignore` files and `info/exclude`): git gives Git no system config,
-// no global config and no home directory, so a user's global excludes file is
-// not consulted. Tracked and untracked files are readable. Everything else is
-// refused with a typed error that names the class.
 
 export const maxReadBytes = 8 * 1024 * 1024;
 const maxPathBytes = 4096;

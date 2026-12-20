@@ -96,7 +96,6 @@ export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries
   const editorSources = editor && (yield* openEditorSources(options.root, workspaceRoot, editor));
   const readFile = options?.readSource ?? readFileBytes;
   const evidence = checkEvidence({ checkoutPath: workspaceRoot, readFile: editorSources?.evidence(readFile) ?? readFile });
-  // History and source ranges need checkout identity even when the native engine is absent.
   const owner = yield* Effect.scope;
   const reader = yield* Effect.cached(Scope.provide(
     acquireQueryReader(() => createReader({ workspaceRoot, projectId: checkoutId }, addon, editorSources?.documents), unavailable)
@@ -330,7 +329,6 @@ const bounded = (budget, stage, effect) => Effect.gen(function* () {
 }).pipe(Effect.provide(layerInvocationDeadline(budget)));
 
 const finishImpact = Effect.fn('TraceDecay.finishImpact')(function* ({ result, transaction }) {
-  // A deadline may discard the result of a slow read, never an already committed decision.
   if (transaction) yield* historyOperation(() => transaction.exec('COMMIT'));
   return result;
 });

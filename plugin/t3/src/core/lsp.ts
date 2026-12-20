@@ -13,6 +13,7 @@ import * as Stream from 'effect/Stream';
 import { checkoutIdentity } from './standaloneIdentity.ts';
 import { capabilities, documentPath, LspErrorCode, lspRecovery, makeLspFeatures, responseError } from './lspFeatures.ts';
 import type { CheckoutPaths, DocumentView, OpenDocument, WithQueries } from './lspFeatures.ts';
+import { maxSourceBytes } from './path.ts';
 import { maxReadBytes } from './readPolicy.ts';
 import { standaloneServerInfo } from './standaloneServerInfo.ts';
 import { readFrames, replyFor, writeFrames } from './stdioFrames.ts';
@@ -27,15 +28,12 @@ import type { Frame, JsonRpcId, Outcome, Reply } from './stdioFrames.ts';
 export type { WithQueries } from './lspFeatures.ts';
 export type LspServerOptions = { readonly checkoutPath: string; readonly withQueries: WithQueries };
 
-// Room for JSON framing of an open document.
 export const maxLspFrameBytes = 2 * maxReadBytes;
 const maxHeaderBytes = 4096;
 const maxPendingRequests = 32;
 const requestConcurrency = 2;
 const maxDocuments = 128;
-const maxDocumentBytes = 1024 * 1024; // Native engine source limit.
-// Leave the native roster's remaining MiB for the bounded disk sample.
-const maxDocumentBytesPerConnection = 7 * 1024 * 1024;
+const maxDocumentBytesPerConnection = maxReadBytes - maxSourceBytes;
 
 export class LspHeaderError extends Data.TaggedError('LspHeaderError')<{ detail: string }> {}
 
@@ -190,7 +188,7 @@ export const serveLspStdio = Effect.fn('TraceDecay.serveLspStdio')(function* (
       const previous = documents.get(path);
       if (previous?.state === 'current') retainedBytes -= previous.size;
       const size = text === undefined ? 0 : Buffer.byteLength(text);
-      if (text === undefined || size > maxDocumentBytes || retainedBytes + size > maxDocumentBytesPerConnection ||
+      if (text === undefined || size > maxSourceBytes || retainedBytes + size > maxDocumentBytesPerConnection ||
           /[\0\uD800-\uDFFF]/u.test(text)) {
         documents.set(path, { uri, version, state: 'unsynchronized' });
       } else {

@@ -18,7 +18,6 @@ on:
       - "dashboard/scripts/bramblewick-*/**"
       - "dashboard/package.json"
       - "plugin/t3/**"
-      - "plugin/BUILD.bazel"
       - "MODULE.bazel*"
       - "Cargo.*"
       - ".bazel*"

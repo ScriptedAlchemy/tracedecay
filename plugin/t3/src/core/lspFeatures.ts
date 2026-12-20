@@ -13,8 +13,6 @@ import { maxRangeBytes } from './sourceRange.ts';
 import type { SourceRange } from './sourceRange.ts';
 import { standaloneCommand } from './standaloneServerInfo.ts';
 
-// Editor requests use the standalone queries with UTF-16 positions and one
-// immutable editor snapshot for both native evidence and source text.
 
 export const LspErrorCode = {
   ParseError: -32700,
@@ -47,7 +45,6 @@ export type LspQueries = {
   readonly sourceRange: (input: unknown) => Effect.Effect<SourceRange, unknown>;
 };
 
-// Borrows the reader for this editor snapshot inside the request's deadline.
 export type WithQueries = <A, E>(
   stage: string,
   use: (queries: LspQueries) => Effect.Effect<A, E>,
@@ -262,9 +259,7 @@ export function makeLspFeatures({ checkout, withQueries }: { checkout: LspChecko
     };
   };
 
-  // The identifier under the cursor in the requested revision. Null when the position
-  // holds no identifier or lies past the end of the file.
-  const cursor = (queries: LspQueries, view: DocumentView, params: typeof PositionParams.Type) => Effect.gen(function* () {
+  const identifierAtCursor = (queries: LspQueries, view: DocumentView, params: typeof PositionParams.Type) => Effect.gen(function* () {
     const path = yield* requirePath(params.textDocument.uri);
     const line = params.position.line + 1;
     const read = yield* Effect.result(queries.sourceRange({ path, startLine: line, endLine: line, maxBytes: maxRangeBytes }));
@@ -292,7 +287,7 @@ export function makeLspFeatures({ checkout, withQueries }: { checkout: LspChecko
     return { start: { line, character: column }, end: { line, character: column + symbol.name.length } };
   });
 
-  type Cursor = NonNullable<Effect.Success<ReturnType<typeof cursor>>>;
+  type Cursor = NonNullable<Effect.Success<ReturnType<typeof identifierAtCursor>>>;
   type Target = { symbol: CodeSymbol; references?: Answer };
 
   const referencesOf = (queries: LspQueries, symbol: CodeSymbol) => projectCode(queries, {
@@ -333,7 +328,7 @@ export function makeLspFeatures({ checkout, withQueries }: { checkout: LspChecko
   const definition = (params: unknown, view: DocumentView) => Effect.gen(function* () {
     const input = yield* decodeParams(PositionParams, params);
     return yield* query('lsp-definition', view, queries => Effect.gen(function* () {
-      const at = yield* cursor(queries, view, input);
+      const at = yield* identifierAtCursor(queries, view, input);
       if (!at) return null;
       const resolved = yield* targets(queries, at);
       if (resolved.targets.length === 0) return null;
@@ -346,7 +341,7 @@ export function makeLspFeatures({ checkout, withQueries }: { checkout: LspChecko
   const references = (params: unknown, view: DocumentView) => Effect.gen(function* () {
     const input = yield* decodeParams(ReferenceParams, params);
     return yield* query('lsp-references', view, queries => Effect.gen(function* () {
-      const at = yield* cursor(queries, view, input);
+      const at = yield* identifierAtCursor(queries, view, input);
       if (!at) return null;
       const resolved = yield* targets(queries, at);
       if (resolved.targets.length === 0) return null;
@@ -379,7 +374,7 @@ export function makeLspFeatures({ checkout, withQueries }: { checkout: LspChecko
   const hover = (params: unknown, view: DocumentView) => Effect.gen(function* () {
     const input = yield* decodeParams(PositionParams, params);
     return yield* query('lsp-hover', view, queries => Effect.gen(function* () {
-      const at = yield* cursor(queries, view, input);
+      const at = yield* identifierAtCursor(queries, view, input);
       if (!at) return null;
       const resolved = yield* targets(queries, at);
       if (resolved.targets.length !== 1) return null;
