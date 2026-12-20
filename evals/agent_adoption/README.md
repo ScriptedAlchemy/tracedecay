@@ -18,6 +18,8 @@ evals/agent_adoption/
   run.sh               # runner: build+index fixtures, seed facts, drive agents, grade
   grade.py             # deterministic grader + normalizer + neutrality lint + channels + hint-drift guard
   selftest.py          # offline grader self-tests (no agents, no tokens)
+  discovery_replay.py  # first-call coverage and size of each advertised tool list
+  discovery_capture.sh # captures those lists from `tracedecay serve` on the fixture
   learned_skills/<workflow>/  # generation sessions, manual skill, generated skill (see below)
   generate_learned_skill.sh   # runs the production skill writer on a workflow's sessions
   README.md
@@ -95,6 +97,31 @@ paths, so do **not** commit run artifacts.
 | `EVAL_OUT` | unset | dir to copy scoreboard + report into |
 | `LEARNED_SKILL_WORKFLOW` | unset | run only that workflow's held-out scenarios, once per variant, on `full` |
 | `LEARNED_SKILL_VARIANTS` | `none generated manual` | learned-skill variants to compare |
+
+## First-call discovery replay
+
+`discovery_replay.py` checks, without a model, whether each active scenario's
+first call stays reachable under every advertised tool list. It reports list
+bytes and exact `o200k_base` tokens (when `tiktoken` is installed), coverage for
+hosts that allow or reject unlisted names, and the required arguments a stub
+leaves out. Capture runs `tracedecay serve` against a fresh copy of the main
+fixture under an isolated daemon. On macOS, set `TMPDIR=/tmp` so the daemon
+socket path fits the platform limit.
+
+```sh
+evals/agent_adoption/discovery_capture.sh "$TRACEDECAY_BIN" target/discovery
+evals/agent_adoption/discovery_replay.py replay --listings target/discovery
+```
+
+The variants are `full` (`--full-tool-list`), `stubbed` (default `serve`),
+`deferred` (a host that keeps only always-loaded schemas), `refreshed` and
+`frozen` (stubbed, with and without a re-list after `list_changed`) and
+`filtered:<profile>`. Capture also calls each stubbed first route by name with
+no arguments. It checks that a refusal carries the full schema, that
+`list_changed` is announced once, that the next list carries the schema, and
+that the fixture worktree is unchanged. Replay does not measure the model's
+choice, retries, task quality or billed input. Use the live runs above for
+those.
 
 ## PR comparison journey
 

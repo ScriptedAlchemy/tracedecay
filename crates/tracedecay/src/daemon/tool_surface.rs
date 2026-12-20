@@ -4,8 +4,9 @@
 //! The serve proxy keeps every eligible name in the default list. Tools
 //! marked `_meta["anthropic/alwaysLoad"]` keep their full definitions.
 //! A stub carries the name, the description's first sentence, an open input
-//! schema, and a recovery hint. Calling a stub forwards the call unchanged,
-//! puts the tool's full schema on this session's list, and announces
+//! schema, the approval hints, and a recovery note. Its display title is left
+//! out. Calling a stub forwards the call unchanged, puts the tool's full
+//! schema on this session's list, and announces
 //! `notifications/tools/list_changed`. Until the host re-lists, every error
 //! result from that tool carries its full input schema, so a guessed call can
 //! be corrected on a host that ignores `list_changed`. `tools/call` is never
@@ -60,6 +61,8 @@ pub(super) fn parse_env_switch(
 const TOOL_LIST_CHANGED: &str = "notifications/tools/list_changed";
 /// Characters of the description's first sentence a stub keeps.
 const STUB_DESCRIPTION_CHARS: usize = 200;
+/// Kept on every stub because some hosts never show `initialize` instructions
+/// to the model; the longer guidance lives in [`STUB_INSTRUCTIONS_NOTE`].
 const STUB_NOTE: &str = "[Stub. Errors include full input schema.]";
 const STUB_INSTRUCTIONS_NOTE: &str = "\n\nCall a stub by name with known arguments. Refresh \
      tools/list for its full schema. Errors include that schema until then. Inspect arguments \
@@ -288,10 +291,11 @@ fn roster_sha256(tools: &[Value]) -> String {
     format!("sha256:{}", sha256_hex(names.join("\n").as_bytes()))
 }
 
-/// The name, the description's bounded first sentence, and an accept-anything
-/// schema, so the host registers the tool and the model can still call it. A
-/// definition without a string name and description is served as the daemon
-/// sent it.
+/// The name, the description's bounded first sentence and recovery note, the
+/// approval hints and an accept-anything schema, so the host registers the
+/// tool, applies the same approval policy and the model can still call it.
+/// A definition without a
+/// string name and description is served as the daemon sent it.
 fn stub(tool: &Value) -> Option<(String, Value)> {
     let name = tool.get("name")?.as_str()?;
     let description = tool.get("description")?.as_str()?;
@@ -308,8 +312,12 @@ fn stub(tool: &Value) -> Option<(String, Value)> {
         "description": format!("{head}. {STUB_NOTE}"),
         "inputSchema": { "type": "object" },
     });
-    if let Some(annotations) = tool.get("annotations") {
-        stubbed["annotations"] = annotations.clone();
+    if let Some(Value::Object(annotations)) = tool.get("annotations") {
+        let mut hints = annotations.clone();
+        hints.remove("title");
+        if !hints.is_empty() {
+            stubbed["annotations"] = Value::Object(hints);
+        }
     }
     Some((name.to_owned(), stubbed))
 }
@@ -354,7 +362,7 @@ mod tests {
                  "_meta": {ALWAYS_LOAD_META: true}},
                 {"name": "tracedecay_signature", "description": "Read a symbol signature. More.",
                  "inputSchema": {"type": "object", "properties": {"node_id": {"type": "string"}}},
-                 "annotations": {"readOnlyHint": true}},
+                 "annotations": {"readOnlyHint": true, "title": "Signature"}},
             ]}})
         )]
     }
@@ -389,7 +397,11 @@ mod tests {
         assert!(has_full_schema(&tools[0]), "{tools:?}");
         assert_eq!(tools[1]["name"], "tracedecay_signature");
         assert!(!has_full_schema(&tools[1]), "{tools:?}");
-        assert_eq!(tools[1]["annotations"]["readOnlyHint"], json!(true));
+        assert_eq!(
+            tools[1]["annotations"],
+            json!({"readOnlyHint": true}),
+            "a stub keeps approval hints and drops the display title"
+        );
         assert_eq!(
             tools[1]["description"],
             json!(format!("Read a symbol signature. {STUB_NOTE}"))

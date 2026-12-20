@@ -109,6 +109,7 @@ TEST_DATA = {
     ("tracedecay-project", "claude_observation_benchmark"): ["//benchmark_data:claude-observation"],
     ("tracedecay", "mcp_suite"): [
         "crates/tracedecay-code-extraction/fixtures/sample.astro",
+        "evals/agent_adoption/scenarios/explore_reserve_stock.json",
         "plugin/agents/code-explorer.md",
     ],
     ("tracedecay", "memory_suite"): ["//evals/memory:scenarios"],

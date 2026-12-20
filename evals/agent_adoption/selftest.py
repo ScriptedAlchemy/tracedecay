@@ -26,6 +26,7 @@ from unittest.mock import patch
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import carry_claude_profile  # noqa: E402
+import discovery_replay  # noqa: E402
 import grade  # noqa: E402
 import pr_review_fixture  # noqa: E402
 
@@ -1376,7 +1377,58 @@ def test_pr_review_journey():
           and grade.lint_outcomes({scenario["id"]: scenario}) == [])
 
 
+def test_discovery_replay():
+    """First-call replay: listed, stubbed, deferred and filtered lists, both host policies."""
+    signature_schema = {"type": "object", "properties": {"node_id": {"type": "string"}},
+                        "required": ["node_id"]}
+    grep_schema = {"type": "object", "properties": {"pattern": {"type": "string"}},
+                   "required": ["pattern"]}
+    grep = {"name": "tracedecay_grep", "description": "Search text.", "inputSchema": grep_schema,
+            "_meta": {discovery_replay.ALWAYS_LOAD_META: True}}
+    full = [grep, {"name": "tracedecay_signature", "description": "Read a signature.",
+                   "inputSchema": signature_schema}]
+    stub = {"name": "tracedecay_signature", "description": "Read a signature.",
+            "inputSchema": {"type": "object"}}
+    listings = {"full": full, "stubbed": [grep, stub], "filtered:compact": [grep]}
+    scenarios = [
+        {"id": "text", "expected_tools": {"required_first": ["tracedecay_grep", "Grep"]}},
+        {"id": "signature", "expected_tools": {"required_first": ["tracedecay_signature"]}},
+        {"id": "native-only", "expected_tools": {"required_first": ["Read"]}},
+        {"id": "retired", "expected_tools": {"required_first": ["tracedecay_retired"]}},
+    ]
+    result = discovery_replay.replay(scenarios, listings, [])
+    stubbed, deferred = result["stubbed"], result["deferred"]
+    compact = result["filtered:compact"]
+    check("discovery replay: stubs keep every first route listed for strict hosts",
+          stubbed["reject-unlisted"]["uncovered"] == ["native-only", "retired"]
+          and stubbed["reject-unlisted"]["covered"] == 2)
+    check("discovery replay: a stub's missing required argument is reported",
+          stubbed["allow-unlisted"]["missing_required_arguments"] == {"signature": ["node_id"]}
+          and stubbed["allow-unlisted"]["complete_schema_at_first_call"] == 1)
+    check("discovery replay: the full list carries every schema",
+          result["full"]["allow-unlisted"]["complete_schema_at_first_call"] == 2)
+    check("discovery replay: deferred hosts keep the name but not the schema",
+          deferred["reject-unlisted"]["covered"] == 2
+          and deferred["allow-unlisted"]["missing_required_arguments"] == {"signature": ["node_id"]})
+    check("discovery replay: a filtered list loses unlisted routes only on strict hosts",
+          compact["allow-unlisted"]["covered"] == 2
+          and compact["reject-unlisted"]["uncovered"] == ["signature", "native-only", "retired"])
+    check("discovery replay: a smaller list costs fewer bytes",
+          compact["bytes"] < stubbed["bytes"] < result["full"]["bytes"])
+    routed, zero_call = discovery_replay.load_scenarios()
+    check("discovery replay: active fixtures split into routed and zero-call",
+          len(routed) > 0 and len(zero_call) > 0
+          and all(scenario.get("max_tracedecay_calls") == 0 for scenario in zero_call))
+    check("discovery replay: probes classify refusals that carry the schema",
+          discovery_replay.call_outcome({"result": {"isError": True, "content": [
+              {"type": "text", "text": "Full input schema for tracedecay_signature: {}"}]}},
+              "tracedecay_signature") == "refused-with-schema"
+          and discovery_replay.call_outcome({"error": {"message": "bad"}}, "x") == "refused"
+          and discovery_replay.call_outcome({"result": {"content": []}}, "x") == "succeeded")
+
+
 def main() -> int:
+    test_discovery_replay()
     test_pr_review_journey()
     test_outcome_vs_adoption()
     test_carry_claude_profile()

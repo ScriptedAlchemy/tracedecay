@@ -91,6 +91,54 @@ fn always_loaded(tool: &Value) -> bool {
     tool["_meta"][ALWAYS_LOAD] == json!(true)
 }
 
+/// A definition's annotations without the display title, which stubs omit.
+fn approval_hints(tool: &Value) -> Value {
+    let mut hints = tool["annotations"].clone();
+    if let Some(map) = hints.as_object_mut() {
+        map.remove("title");
+        if map.is_empty() {
+            return Value::Null;
+        }
+    }
+    hints
+}
+
+/// Each active agent-adoption scenario's acceptable TraceDecay first routes.
+/// Read relative to the crate directory, like [`plugin_agent_pins`].
+fn adoption_first_routes() -> Vec<(String, Vec<String>)> {
+    let scenarios = Path::new("../../evals/agent_adoption/scenarios");
+    let mut routed = Vec::new();
+    for entry in std::fs::read_dir(scenarios)
+        .unwrap_or_else(|error| panic!("read {}: {error}", scenarios.display()))
+    {
+        let path = entry.expect("scenario entry").path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+            continue;
+        }
+        let scenario: Value = serde_json::from_str(
+            &std::fs::read_to_string(&path)
+                .unwrap_or_else(|error| panic!("read {}: {error}", path.display())),
+        )
+        .unwrap_or_else(|error| panic!("parse {}: {error}", path.display()));
+        if scenario["status"] != json!("active") {
+            continue;
+        }
+        let routes: Vec<String> = scenario["expected_tools"]["required_first"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|name| name.starts_with("tracedecay_"))
+            .map(str::to_owned)
+            .collect();
+        if !routes.is_empty() {
+            routed.push((scenario["id"].as_str().expect("id").to_owned(), routes));
+        }
+    }
+    routed.sort();
+    routed
+}
+
 /// One `tools/list` result: its tools and the `o200k_base` token count of its
 /// compact JSON, counted with the shipped tokenizer.
 struct ServedList {
@@ -208,10 +256,6 @@ async fn default_serve_stubs_deferred_tools_and_keeps_every_name() {
             full_tool["_meta"]["tracedecay/dispatch"].is_object(),
             "--full-tool-list must carry the dispatch contract for {name}"
         );
-        assert_eq!(
-            tool["annotations"], full_tool["annotations"],
-            "stubbing must preserve approval hints for {name}"
-        );
         if always_loaded(full_tool) {
             assert_eq!(
                 tool, full_tool,
@@ -221,6 +265,11 @@ async fn default_serve_stubs_deferred_tools_and_keeps_every_name() {
             assert!(
                 !has_full_schema(tool),
                 "{name} is not always-loaded and must be a stub: {tool}"
+            );
+            assert_eq!(
+                tool["annotations"],
+                approval_hints(full_tool),
+                "stubbing must preserve approval hints for {name}"
             );
         }
     }
@@ -236,13 +285,34 @@ async fn default_serve_stubs_deferred_tools_and_keeps_every_name() {
         missing.is_empty(),
         "plugin agent pins must resolve: {missing:?}"
     );
+    // Hosts that reject unlisted names can still make every fixture's first
+    // call: at least one acceptable route of each active scenario is listed.
+    let routed = adoption_first_routes();
+    assert!(
+        !routed.is_empty(),
+        "the adoption fixtures must declare first routes"
+    );
+    let uncovered: Vec<&str> = routed
+        .iter()
+        .filter(|(_, routes)| {
+            !routes
+                .iter()
+                .any(|route| stubbed_list.names().contains(route))
+        })
+        .map(|(id, _)| id.as_str())
+        .collect();
+    assert!(
+        uncovered.is_empty(),
+        "the default list must name a first route for every active fixture: {uncovered:?}"
+    );
     assert!(
         stubbed_list.tokens < full_list.tokens,
         "the stubbed handshake must cost less than the full list"
     );
     eprintln!(
-        "tools/list handshake: default {} tools ({} full schemas) / {} bytes / {} o200k; \
-         --full-tool-list {} tools / {} bytes / {} o200k",
+        "tools/list handshake: {} fixtures covered; default {} tools ({} full schemas) / {} \
+         bytes / {} o200k; --full-tool-list {} tools / {} bytes / {} o200k",
+        routed.len(),
         stubbed_list.tools.len(),
         always.len(),
         stubbed_list.bytes,
