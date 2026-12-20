@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmod, copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 import { parseArgs, promisify } from 'node:util';
 import { bundleWorker } from './bundleWorker.mjs';
 import { stageEffectRuntime } from './stageEffectRuntime.mjs';
@@ -16,7 +16,7 @@ const worker = 'plugin/t3/engine.mjs';
 const addonPath = 'bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node';
 const run = promisify(execFile);
 
-async function buildEntry(directory, version) {
+async function buildEntry(directory, version, resources) {
   const { rspack } = dashboard('@rsbuild/core');
   await new Promise((done, fail) => {
     rspack.rspack({
@@ -45,9 +45,33 @@ async function buildEntry(directory, version) {
     }, (error, stats) => {
       if (error) fail(error);
       else if (stats.hasErrors()) fail(new Error(stats.toString({ all: false, errors: true })));
-      else done();
+      else {
+        resources.push(...stats.toJson({ all: false, modules: true }).modules
+          .map(module => module.nameForCondition).filter(Boolean));
+        done();
+      }
     });
   });
+}
+
+// Names every npm package whose modules a bundle inlined, read from the
+// package's own manifest. Release inventories are derived from this record.
+async function bundledPackages(resources) {
+  const roots = new Set();
+  for (const resource of resources) {
+    const parts = resource.split(/[\\/]/);
+    const index = parts.lastIndexOf('node_modules');
+    if (index < 0) continue;
+    roots.add(parts.slice(0, index + (parts[index + 1].startsWith('@') ? 3 : 2)).join(sep));
+  }
+  const packages = await Promise.all([...roots].map(async root => {
+    const { name, version, license } = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
+    if (!name || !version || typeof license !== 'string')
+      throw new Error(`Bundled package at ${root} lacks a name, version or license.`);
+    return { name, version, license };
+  }));
+  const unique = new Map(packages.map(item => [`${item.name}@${item.version}`, item]));
+  return [...unique.values()].sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version));
 }
 
 const { positionals, values } = parseArgs({ allowPositionals: true, options: {
@@ -61,7 +85,8 @@ if (positionals.length !== 1 || (values.addon === undefined) !== (pin === undefi
 
 const output = resolve(positionals[0]);
 const binary = await readFile(values.addon ?? join(checkout, addonPath));
-if (pin !== undefined && createHash('sha256').update(binary).digest('hex') !== pin)
+const addonSha256 = createHash('sha256').update(binary).digest('hex');
+if (pin !== undefined && addonSha256 !== pin)
   throw new Error('The prebuilt addon differs from the trusted SHA-256 pin.');
 const version = JSON.parse(await readFile(join(checkout, '.release-please-manifest.json'), 'utf8'))['.'];
 const workspaceManifest = join(checkout, 'package.json');
@@ -89,14 +114,15 @@ try {
   await mkdir(dirname(addon), { recursive: true });
   await writeFile(addon, binary, { mode: 0o644 });
   await mkdir(dirname(workerFile), { recursive: true });
-  await writeFile(workerFile, await bundleWorker({ externalEffect: true }));
+  const resources = [];
+  await writeFile(workerFile, await bundleWorker({ externalEffect: true, resources }));
   const verify = [
     "import { createRequire } from 'node:module';",
     'import { verifyEngineAddon } from ' + JSON.stringify(new URL('./src/core/verifyEngineAddon.mjs', import.meta.url).href) + ';',
     'verifyEngineAddon(createRequire(import.meta.url)(process.argv[1]));',
   ].join('\n');
   await run(process.execPath, ['--input-type=module', '-e', verify, addon], { timeout: 30_000 });
-  await buildEntry(dirname(join(output, bin)), version);
+  await buildEntry(dirname(join(output, bin)), version, resources);
   await chmod(join(output, bin), 0o755);
   await copyFile(join(checkout, 'LICENSE'), join(output, 'LICENSE'));
   await copyFile(join(checkout, 'NOTICE'), join(output, 'NOTICE'));
@@ -118,6 +144,7 @@ try {
     ...(process.platform === 'linux' ? { libc: linuxLibc() } : {}),
     dependencies: { effect: effectVersion },
     bundleDependencies: ['effect'],
+    tracedecayStandalone: { addonSha256, bundledPackages: await bundledPackages(resources) },
     files: [bin, worker, addonPath, 'NOTICE', 'LICENSE-APACHE-2.0', 'TypeScript-ThirdPartyNotices.txt'],
   }, null, 2) + '\n');
 } catch (error) {

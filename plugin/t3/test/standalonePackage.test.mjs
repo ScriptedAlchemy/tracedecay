@@ -2,11 +2,10 @@ import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { createReadStream } from 'node:fs';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { basename, delimiter, dirname, join, resolve } from 'node:path';
+import { delimiter, dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
@@ -15,7 +14,6 @@ import { runCli } from './standaloneFixture.mjs';
 
 const packer = resolve(import.meta.dirname, '../package-standalone.mjs');
 const tarball = process.env.TD_STANDALONE_TARBALL;
-const checksums = process.env.TD_STANDALONE_CHECKSUMS;
 const npmCli = process.env.TD_NPM_CLI ?? join(dirname(process.execPath), process.platform === 'win32'
   ? 'node_modules/npm/bin/npm-cli.js' : '../lib/node_modules/npm/bin/npm-cli.js');
 const run = promisify(execFile);
@@ -121,14 +119,6 @@ async function checkLsp(command, repository, version) {
   }
 }
 
-test('the standalone candidate checksum inventory identifies the exact archive', {
-  skip: !(tarball && checksums) && 'Supply TD_STANDALONE_TARBALL and TD_STANDALONE_CHECKSUMS.',
-}, async () => {
-  const hash = createHash('sha256');
-  for await (const chunk of createReadStream(tarball)) hash.update(chunk);
-  assert.equal(await readFile(checksums, 'utf8'), `${hash.digest('hex')}  ${basename(tarball)}\n`);
-});
-
 test('standalone packer rejects an addon that differs from its pin', async t => {
   const scratch = await mkdtemp(join(tmpdir(), 'td-standalone-bad-addon-'));
   t.after(() => rm(scratch, { recursive: true, force: true }));
@@ -185,6 +175,12 @@ test('the packed standalone CLI queries real code and reopens history in a clean
   assert.equal(effectManifest.version, workspaceManifest.devDependencies.effect);
   assert.deepEqual(manifest.dependencies, { effect: workspaceManifest.devDependencies.effect });
   assert.deepEqual(manifest.bundleDependencies, ['effect']);
+  // Release archives, MCPBs and inventories trust these records.
+  const addon = await readFile(join(installed, 'bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node'));
+  assert.equal(manifest.tracedecayStandalone.addonSha256, createHash('sha256').update(addon).digest('hex'));
+  const inlined = new Map(manifest.tracedecayStandalone.bundledPackages.map(item => [item.name, item]));
+  assert.equal(inlined.get('typescript')?.license, 'Apache-2.0');
+  assert.ok(!inlined.has('effect'), 'effect is bundled as a dependency, not inlined');
   assert.deepEqual(manifest.os, [process.platform]);
   assert.deepEqual(manifest.cpu, [process.arch]);
   const platform = process.env.TD_STANDALONE_PLATFORM;

@@ -3,7 +3,8 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-export async function bundleWorker({ externalEffect = false } = {}) {
+// `resources` receives the absolute path of every bundled module.
+export async function bundleWorker({ externalEffect = false, resources } = {}) {
   const packageRoot = import.meta.dirname;
   const dashboard = path.resolve(packageRoot, "../../dashboard");
   const { rspack } = createRequire(path.join(dashboard, "package.json"))("@rsbuild/core");
@@ -30,7 +31,11 @@ export async function bundleWorker({ externalEffect = false } = {}) {
       }, (error, stats) => {
         if (error) fail(error);
         else if (stats.hasErrors()) fail(new Error(stats.toString({ all: false, errors: true })));
-        else done();
+        else {
+          resources?.push(...stats.toJson({ all: false, modules: true }).modules
+            .map(module => module.nameForCondition).filter(Boolean));
+          done();
+        }
       });
     });
     return await readFile(path.join(output, "engine.mjs"));
