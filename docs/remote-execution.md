@@ -7,7 +7,7 @@ repository root, run:
 fabric status
 scripts/dev --dry-run bazel test //scripts:fabric_check_test
 scripts/dev bazel test //scripts:fabric_check_test
-scripts/dev bazel build //crates/tracedecay-cli:tracedecay
+scripts/dev bazel build //crates/tracedecay-engine-node:addon
 scripts/dev pnpm --dir dashboard test
 scripts/dev --stdin python3 -c 'import sys; print(sys.stdin.read())'
 ```
