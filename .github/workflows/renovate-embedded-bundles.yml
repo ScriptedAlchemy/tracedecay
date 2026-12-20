@@ -131,7 +131,8 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: embedded-host-bundles
-          path: plugin/
+          # The archive contains paths relative to the uploaded directory.
+          path: plugin/cursor-native-extension/embedded/
 
       # Pushing the built SHA to the branch fails if Renovate moved it in the
       # meantime; the newer push starts its own run. The generated commit may

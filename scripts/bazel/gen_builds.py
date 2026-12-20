@@ -83,10 +83,6 @@ BUILD_SCRIPT_DATA = {
 # repository file whose directory becomes a filegroup. A trailing slash
 # includes only the named directory tree.
 TEST_DATA = {
-    ("tracedecay-capture", "capture_suite"): [
-        "benchmark_data/runtime/fixtures/providers/home/.codex/sessions/2026/07/fixture-session.jsonl",
-        "benchmark_data/runtime/fixtures/providers/home/.cursor/projects/fixture-runtime-project/agent-transcripts/fixture-session.jsonl",
-    ],
     ("tracedecay-code-index", "code_index_suite"): [
         "crates/tracedecay-code-extraction/fixtures/sample.astro",
     ],

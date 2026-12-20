@@ -1,7 +1,6 @@
 [workspace]
 members = [
     "crates/tracedecay-contracts",
-    "crates/tracedecay-capture",
     "crates/tracedecay-code-extraction",
     "crates/tracedecay-code-index",
     "crates/tracedecay-domain",
@@ -17,7 +16,6 @@ members = [
     "crates/tracedecay-rusqlite-runtime",
     "crates/tracedecay-store",
     "crates/tracedecay-tool-catalog",
-    "crates/tracedecay-tokenizer",
 ]
 exclude = [
     ".worktrees",
@@ -132,11 +130,6 @@ overflow-checks = true
 
 [profile.perf.package.tracedecay-contracts]
 opt-level = 0
-
-# A cold tokenizer loads its embedded vocabulary and compiles BPE regexes.
-# At opt-level 0 that startup alone exceeds the proposal journey's budget.
-[profile.perf.package.tiktoken-rs]
-opt-level = 2
 
 [profile.perf.package.regex]
 opt-level = 2

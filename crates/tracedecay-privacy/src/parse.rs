@@ -1,47 +1,23 @@
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
-use thiserror::Error;
-pub use tracedecay_domain::MAX_OBSERVATION_RECORD_BYTES;
+use tracedecay_domain::MAX_OBSERVATION_RECORD_BYTES;
+use tracedecay_domain::observation::ObservationRecordParseErrorV1;
 use tracedecay_domain::{
     CanonicalObservationEnvelopeV1, MAX_OBSERVATION_STRUCTURE_DEPTH,
     MAX_OBSERVATION_STRUCTURE_VALUES, ObservationOrderingDomainV1, ObservationSourceRangeV1,
     ProviderId,
 };
 
-#[derive(Clone, Copy, Debug, Error, PartialEq, Eq)]
-pub enum ObservationRecordParseErrorV1 {
-    #[error("Claude record is empty")]
-    Empty,
-    #[error("Claude record exceeds the byte limit")]
-    TooLarge,
-    #[error("Claude record byte range does not match its encoded length")]
-    RangeLengthMismatch,
-    #[error("Claude record is malformed JSON")]
-    Malformed,
-    #[error("Claude record must be a JSON object")]
-    NonObject,
-    #[error("Claude record exceeds the nesting limit")]
-    TooDeep,
-    #[error("Claude record exceeds the value-count limit")]
-    TooManyValues,
-    #[error("provider record could not be normalized")]
-    NormalizationFailed,
-    #[error("canonical observation envelope is invalid")]
-    InvalidCanonicalEnvelope,
-    #[error("canonical observation envelope exceeds the byte limit")]
-    CanonicalEnvelopeTooLarge,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ParsedPolicyLimitViolation {
+pub(crate) enum ParsedPolicyLimitViolation {
     RecordSize,
     NestingDepth,
     ValueCount,
 }
 
 #[derive(Clone, Copy, Debug)]
-pub struct ParseLimits {
+pub(crate) struct ParseLimits {
     pub record_bytes: usize,
     pub depth: usize,
     pub values: usize,
@@ -57,9 +33,9 @@ impl ParseLimits {
     }
 }
 
-/// Parsed and structurally bounded evidence for one complete Claude JSONL record.
+/// Structurally bounded evidence for a native record or a normalized envelope.
 ///
-/// Construction is intentionally restricted to [`parse_observation_record_v1`].
+/// The record decoder validates the size, depth and value count before returning.
 /// Callers may inspect the parsed object to resolve scope, then move the token
 /// into the sanitizer without serializing or parsing it again.
 pub struct ParsedObservationRecordV1 {
@@ -86,23 +62,27 @@ impl ParsedObservationRecordV1 {
         self.ordering_domain
     }
 
-    pub fn encoded_len(&self) -> usize {
+    #[cfg(test)]
+    pub(crate) fn encoded_len(&self) -> usize {
         self.encoded_len
     }
 
-    pub fn into_value(self) -> Value {
+    pub(crate) fn into_value(self) -> Value {
         self.value
     }
 
-    pub fn raw_digest(&self) -> &[u8; 32] {
+    pub(crate) fn raw_digest(&self) -> &[u8; 32] {
         &self.raw_digest
     }
 
-    pub fn canonical_provider(&self) -> Option<&ProviderId> {
+    pub(crate) fn canonical_provider(&self) -> Option<&ProviderId> {
         self.canonical_provider.as_ref()
     }
 
-    pub fn verify_limits(&self, limits: ParseLimits) -> Result<(), ParsedPolicyLimitViolation> {
+    pub(crate) fn verify_limits(
+        &self,
+        limits: ParseLimits,
+    ) -> Result<(), ParsedPolicyLimitViolation> {
         if self.encoded_len > limits.record_bytes {
             return Err(ParsedPolicyLimitViolation::RecordSize);
         }
@@ -338,22 +318,6 @@ fn parse_observation_record(
 fn record_digest(record: &[u8]) -> [u8; 32] {
     let _span = tracing::trace_span!("capture.parse.record_digest").entered();
     Sha256::digest(record).into()
-}
-
-pub(crate) fn canonical_u64_i64(value: Option<&Value>) -> Option<u64> {
-    value.and_then(|value| {
-        value
-            .as_u64()
-            .or_else(|| value.as_i64().and_then(|value| u64::try_from(value).ok()))
-    })
-}
-
-pub(crate) fn canonical_u64_string(value: Option<&Value>) -> Option<u64> {
-    value.and_then(|value| {
-        value
-            .as_u64()
-            .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
-    })
 }
 
 fn validate_record_frame(
