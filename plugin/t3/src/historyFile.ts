@@ -19,7 +19,8 @@ const profileRefusal = (format: HistoryProfileError['diagnostic']['format']) => 
   diagnostic: { format, recovery: 'This profile cannot be adopted as standalone history. Keep it intact and choose a separate private SQLite file.' },
 });
 const nativeStores = new Set([
-  'global.db', 'memory.db', 'profile.db', 'sessions.db', 'user-sessions.db', 'tracedecay.db', 'facts.db', 'configuration.db',
+  'global.db', 'memory.db', 'profile.db', 'sessions.db', 'user-sessions.db', 'user-memory.db',
+  'tracedecay.db', 'facts.db', 'configuration.db', 'remote.db',
 ]);
 export const exchangeTable = `CREATE TABLE tracedecay_exchanges (
   sequence INTEGER PRIMARY KEY, scope TEXT NOT NULL, runId TEXT NOT NULL,
@@ -36,11 +37,11 @@ const normalizeSql = (sql: string) => sql.replace(/\s+/gu, ' ');
 const isNativePath = (file: string) => nativeStores.has(basename(file).toLowerCase());
 
 export const requireStandaloneHistory = Effect.fn('TraceDecay.requireStandaloneHistory')(function* (
-  db: DatabaseSync, file: string,
+  db: DatabaseSync,
 ) {
   // Rollback journals are removed by SQLite at commit. WAL can retain old
   // content after a successful secure_delete and belongs to a different writer.
-  const foreign = () => profileRefusal(isNativePath(file) ? 'native-profile' : 'foreign-schema');
+  const foreign = () => profileRefusal('foreign-schema');
   const entries = yield* Effect.try({
     try: () => {
       if (db.prepare('PRAGMA journal_mode').get()?.journal_mode !== 'delete')
@@ -54,11 +55,10 @@ export const requireStandaloneHistory = Effect.fn('TraceDecay.requireStandaloneH
       const code = (error as { errcode?: number })?.errcode;
       // SQLite reports malformed profiles as SQLITE_CORRUPT or SQLITE_NOTADB.
       if (typeof code === 'number' && [11, 26].includes(code & 0xff))
-        return profileRefusal(isNativePath(file) ? 'native-profile' : 'unreadable-store');
+        return profileRefusal('unreadable-store');
       return failure(error);
     },
   });
-  if (!entries.length && isNativePath(file)) return yield* foreign();
   const hasExchanges = entries.some(row => row.name === 'tracedecay_exchanges');
   for (const { type, name, tbl_name, sql } of entries) {
     if (type === 'table' && typeof sql === 'string') {
@@ -141,6 +141,7 @@ export const openPrivateSqlite = Effect.fn('TraceDecay.openPrivateSqlite')(funct
   const { create, write } = options;
   if (!historyPath(file) || (create && !write))
     return yield* new ConversationError({ reason: 'invalid-input' });
+  if (isNativePath(file)) return yield* profileRefusal('native-profile');
   // Detect active WAL before SQLite has a chance to create or recover sidecars.
   const wal = yield* historySql(() => ['-wal', '-shm'].some(suffix =>
     lstatSync(file + suffix, { throwIfNoEntry: false }) !== undefined));
@@ -148,7 +149,6 @@ export const openPrivateSqlite = Effect.fn('TraceDecay.openPrivateSqlite')(funct
   let identity = yield* leaf(file);
   if (identity === null && (yield* historySql(() => lstatSync(file + '-journal', { throwIfNoEntry: false }))))
     return yield* profileRefusal('unsupported-journal');
-  if (identity === null && isNativePath(file)) return yield* profileRefusal('native-profile');
   if (identity === null && create) {
     yield* createPrivate(file);
     identity = yield* leaf(file);
@@ -197,14 +197,14 @@ const checkJournal = Effect.fn('TraceDecay.checkHistoryJournal')(function* (file
     db => Effect.sync(() => db.close()),
   );
   yield* reader.verifyIdentity;
-  yield* requireStandaloneHistory(snapshot, file);
+  yield* requireStandaloneHistory(snapshot);
   if (!(yield* historySql(() => snapshot.prepare('SELECT 1 FROM sqlite_schema LIMIT 1').get())))
     return yield* profileRefusal('unsupported-journal');
   // Recover only an admitted history, even if the interrupted caller restarts
   // with a read. The actual operation still opens with its requested mode.
   const recovery = yield* openPrivateSqlite(file, { create: false, write: true });
   if (recovery.identity !== reader.identity) return yield* new ConversationError({ reason: 'stale' });
-  yield* requireStandaloneHistory(recovery.db, file);
+  yield* requireStandaloneHistory(recovery.db);
 });
 
 export const openHistoryFile = Effect.fn('TraceDecay.openHistoryFile')(function* (
@@ -217,7 +217,7 @@ export const openHistoryFile = Effect.fn('TraceDecay.openHistoryFile')(function*
   }
   const store = yield* openPrivateSqlite(file, options);
   const { db } = store;
-  yield* requireStandaloneHistory(db, file);
+  yield* requireStandaloneHistory(db);
   if (options.write) yield* historySql(() => db.exec('PRAGMA secure_delete = ON; PRAGMA synchronous = EXTRA'));
   return store;
 });

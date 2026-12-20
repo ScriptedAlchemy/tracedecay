@@ -79,7 +79,7 @@ export const conversationHistory = Effect.fn('TraceDecay.conversationHistory')(f
     if (create && (yield* database(() => db.prepare('PRAGMA page_count').get()?.page_count)) === 0)
       yield* database(() => db.exec('PRAGMA cache_spill = OFF'));
     yield* database(() => db.exec('BEGIN IMMEDIATE'));
-    yield* requireStandaloneHistory(db, file);
+    yield* requireStandaloneHistory(db);
   }
   const initial = yield* database(dataVersion);
   if ((create || input.operation === 'erase') && !(yield* database(() =>

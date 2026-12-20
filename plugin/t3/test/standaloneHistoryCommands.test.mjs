@@ -189,10 +189,16 @@ test("malformed requests fail before creating history and foreign SQLite profile
   ])
     await assert.rejects(execute({}, { frame }), { reason: "invalid-input" });
   assert.deepEqual(await readdir(root), []);
-  await assert.rejects(
-    execute({ operation: "capture-grant" }, { file: join(root, "user-sessions.db") }),
-    { reason: "incompatible" },
-  );
+  for (const name of ["user-sessions.db", "user-memory.db", "remote.db"]) {
+    const file = join(root, name);
+    const grant = () => execute({ operation: "capture-grant" }, { file });
+    await assert.rejects(grant(), { reason: "incompatible" });
+    assert.deepEqual(await readdir(root), []);
+    await writeFile(file, "", { mode: 0o600 });
+    await assert.rejects(grant(), { reason: "incompatible" });
+    assert.equal((await readFile(file)).length, 0);
+    await rm(file);
+  }
   assert.deepEqual(await readdir(root), []);
 
   const file = join(root, "renamed-profile.sqlite");

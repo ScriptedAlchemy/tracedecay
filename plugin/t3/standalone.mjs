@@ -60,8 +60,8 @@ const historyOperation = work => historySql(work, error => error instanceof Stan
 const decisionFile = (file, options) => (options
   ? openHistoryFile(file, options) : readDecisionHistoryFile(file)).pipe(Effect.mapError(decisionHistoryError));
 
-const beginDecisionWrite = (db, file) => historyOperation(() => db.exec('BEGIN IMMEDIATE')).pipe(
-  Effect.andThen(requireStandaloneHistory(db, file)),
+const beginDecisionWrite = db => historyOperation(() => db.exec('BEGIN IMMEDIATE')).pipe(
+  Effect.andThen(requireStandaloneHistory(db)),
 );
 
 const decodeCodeQuery = Schema.decodeUnknownEffect(ProjectCodeQuery, strict);
@@ -190,7 +190,7 @@ const adopt = Effect.fn('TraceDecay.adoptHistory')(function* ({ root, history, s
   const checkout = identity(workspaceRoot);
   const shared = primary === workspaceRoot;
   const { db, verifyIdentity } = yield* decisionFile(history, { create: false, write: true });
-  yield* beginDecisionWrite(db, history);
+  yield* beginDecisionWrite(db);
   signal?.throwIfAborted();
   const result = yield* historyOperation(() => {
     const { latest } = db.prepare(`SELECT coalesce(max(revision), 0) AS latest
@@ -245,7 +245,7 @@ const prepareImpact = Effect.fn('TraceDecay.prepareImpact')(function* ({ root, h
   const write = history !== undefined && note !== undefined;
   const opened = history === undefined ? null : yield* decisionFile(history, write ? { create: true, write: true } : undefined);
   const db = opened?.db;
-  if (write) yield* beginDecisionWrite(db, history);
+  if (write) yield* beginDecisionWrite(db);
   const list = yield* historyOperation(() => {
     if (!db) return null;
     if (write) db.exec(`CREATE TABLE IF NOT EXISTS tracedecay_decisions (
