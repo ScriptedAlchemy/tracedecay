@@ -5923,10 +5923,15 @@ fn staged_segment_content_and_extent_are_authenticated_at_commit() {
             bytes[0] ^= 1;
         }
         std::fs::write(&path, bytes).expect("corrupt staging");
-        assert!(matches!(
-            target.publication.commit(&mut preparation, &publication),
-            Err(CodeIndexPublicationStoreErrorV1::CorruptionResetRequired(_))
-        ));
+        let result = target.publication.commit(&mut preparation, &publication);
+        assert!(
+            matches!(
+                result,
+                Err(CodeIndexPublicationStoreErrorV1::CorruptionResetRequired(_))
+            ),
+            "truncate={truncate} commit outcome {:?}",
+            result.as_ref().map(|_| "published")
+        );
         preparation.abort().expect("remove corrupt staging");
         assert!(
             target

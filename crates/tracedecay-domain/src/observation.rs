@@ -39,6 +39,31 @@ pub const MAX_OBSERVATION_STRUCTURE_DEPTH: usize = 96;
 pub const MAX_OBSERVATION_STRUCTURE_VALUES: usize = 50_000;
 pub const MAX_CANONICAL_OBSERVATION_FACTS_V1: usize = MAX_OBSERVATION_STRUCTURE_VALUES;
 
+/// Failures shared by provider adapters and the bounded record decoder.
+#[derive(Clone, Copy, Debug, Error, PartialEq, Eq)]
+pub enum ObservationRecordParseErrorV1 {
+    #[error("Claude record is empty")]
+    Empty,
+    #[error("Claude record exceeds the byte limit")]
+    TooLarge,
+    #[error("Claude record byte range does not match its encoded length")]
+    RangeLengthMismatch,
+    #[error("Claude record is malformed JSON")]
+    Malformed,
+    #[error("Claude record must be a JSON object")]
+    NonObject,
+    #[error("Claude record exceeds the nesting limit")]
+    TooDeep,
+    #[error("Claude record exceeds the value-count limit")]
+    TooManyValues,
+    #[error("provider record could not be normalized")]
+    NormalizationFailed,
+    #[error("canonical observation envelope is invalid")]
+    InvalidCanonicalEnvelope,
+    #[error("canonical observation envelope exceeds the byte limit")]
+    CanonicalEnvelopeTooLarge,
+}
+
 /// Pure validation failures at the observation contract boundary.
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
 pub enum ObservationContractError {

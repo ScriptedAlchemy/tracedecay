@@ -302,8 +302,17 @@ pub async fn read_current_indexed_file<'a>(
     Ok((logical_path, bytes))
 }
 
+/// One digest-verified file read from the code index.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IndexedFileSourceV1 {
+    pub logical_path: String,
+    pub bytes: Vec<u8>,
+}
+
 pub type CodeIndexPublicationIdentityFuture<'a> =
     Pin<Box<dyn Future<Output = Option<CodeIndexPublicationIdentityV1>> + Send + 'a>>;
+pub type IndexedFileSourceFuture<'a> =
+    Pin<Box<dyn Future<Output = Option<IndexedFileSourceV1>> + Send + 'a>>;
 
 /// Type-erased access to the code-index generation authority.
 ///
@@ -325,6 +334,26 @@ pub trait CodeIndexPublicationIdentityPortV1: Send + Sync {
                 && identity.worktree() == Some(&scope.worktree_id)
                 && identity.reference() == scope.reference.as_ref())
             .then_some(identity)
+        })
+    }
+
+    fn read_current_file_for_scope(
+        &self,
+        project_root: PathBuf,
+        scope: ResolvedScope,
+        file: FileOccurrenceId,
+    ) -> IndexedFileSourceFuture<'_> {
+        Box::pin(async move {
+            let identity = self
+                .resolve_current_for_scope(project_root.clone(), scope)
+                .await?;
+            let (logical_path, bytes) = read_current_indexed_file(&project_root, &identity, &file)
+                .await
+                .ok()?;
+            Some(IndexedFileSourceV1 {
+                logical_path: logical_path.to_owned(),
+                bytes,
+            })
         })
     }
 }
