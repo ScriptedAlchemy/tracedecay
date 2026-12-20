@@ -45,7 +45,7 @@ TD_INSTALLED_TEST_STATE="$stage/state" T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE="$s
     plugin/t3/test/installedCheckouts.test.mjs plugin/t3/test/installedLifecycle.test.mjs \
     plugin/t3/test/durability.test.mjs plugin/t3/test/retraction.test.mjs \
     plugin/t3/test/readerIdentity.test.mjs plugin/t3/test/standalonePortable.test.mjs \
-    plugin/t3/test/installedWorkerRecovery.test.mjs plugin/t3/test/portableParity.test.mjs \
+    plugin/t3/test/installedWorkerRecovery.test.mjs plugin/t3/test/hostedEvidenceReads.test.mjs plugin/t3/test/portableParity.test.mjs \
     plugin/t3/test/peerActivity.test.mjs \
     plugin/t3/test/modelReviewHost.test.mjs plugin/t3/test/finalization.test.mjs
 # Mount the installed web tree, not dist/web, so a missing manifest or chunk fails here.

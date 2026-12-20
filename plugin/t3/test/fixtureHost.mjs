@@ -64,15 +64,15 @@ export async function workspaceFiles() {
   return { WorkspaceFileSystem: files.WorkspaceFileSystem, layer };
 }
 
-export async function currentFixtureHost(t, projectId, retainedRoot) {
+export async function currentFixtureHost(t, projectId, retainedRoot, configureInfrastructure) {
   const store = process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE;
-  if (!store) return fixtureHost(t, projectId, undefined, retainedRoot);
+  if (!store) return fixtureHost(t, projectId, undefined, retainedRoot, configureInfrastructure);
   const { environment } = JSON.parse(await readFile(join(store, 'selection.json'), 'utf8'));
   const { plugins } = JSON.parse(environment.T3CODE_FEATURE_PLUGINS);
   const selected = plugins.find(({ release }) => release.pluginId === identity.pluginId);
   assert.equal(selected?.enabled, true);
   assert.equal(selected.release.releaseId, identity.releaseId);
-  return fixtureHost(t, projectId, selected.release, retainedRoot);
+  return fixtureHost(t, projectId, selected.release, retainedRoot, configureInfrastructure);
 }
 
 export async function fixtureHost(t, projectId, packaged, retainedRoot, configureInfrastructure = layer => layer) {
