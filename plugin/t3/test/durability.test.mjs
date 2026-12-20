@@ -13,7 +13,7 @@ const options = { skip: !process.env.T3_ROOT, timeout: 60000 };
 const path = 'lib.rs';
 
 test('project decisions survive a disabled plugin, thread and branch removal, and a cold rebuild', {
-  ...options, phases: 2,
+  ...options, phases: 2, timeout: options.timeout / 2,
 }, async (t, { root, phase, previous }) => {
   const projectId = 'main-project';
   const { run, infrastructure, disabled, createProject, createProjectAt, threadCreated, inspectImpact,

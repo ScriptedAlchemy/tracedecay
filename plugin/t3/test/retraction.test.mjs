@@ -89,7 +89,7 @@ test('ordinary decision search fences a real retraction committed while native r
 });
 
 testInstalled('a retracted decision stays erased across delivery, reopen and exact retries', {
-  ...options, phases: 3,
+  ...options, phases: 3, timeout: options.timeout / 3,
 }, async (t, { root, phase, previous }) => {
   const host = await setupContext(t, undefined, { root, phase });
   const { run, scope, save, request, checkout, ContextCoordinator, Domain, Sink, Runtime, principal } = host;
@@ -184,6 +184,8 @@ testInstalled('a retracted decision stays erased across delivery, reopen and exa
   const historical = historicalCommand(savedGeneration);
 
   if (phase === 1) {
+    const original = dump();
+    for (const note of retractedNotes) assert.ok(original.includes(note), note + ' must be observable before retraction');
     const reviewSnapshot = target => JSON.parse(rows(
       "SELECT snapshot_json FROM plugin_domain_aggregates WHERE domain_id = 'decision-review' AND thread_id = ?",
       target.threadId)[0].snapshot_json);
