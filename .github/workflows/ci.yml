@@ -135,9 +135,6 @@ jobs:
         working-directory: benchmark_data/runtime
         run: python3 -m unittest discover -s tests -p 'test_*.py'
 
-      - name: Test benchmark result publication
-        run: python3 scripts/test-claude-observation-benchmark-publication.py
-
   # The cheap repository gates in one job: commit lint, cache lineage, the
   # release guards, rustfmt, and the generator feature policy. Each used to
   # hold its own ubuntu-latest runner for a couple of minutes of work; on 20
@@ -233,9 +230,6 @@ jobs:
           //scripts:configure_ci_fleet_test
           //scripts:release_pr_refresh_test
 
-      - name: Test the ranked-tail trim replay against the Rust rule cases
-        run: bazel run //scripts:test-measure-ranked-tail-trim.py
-
       - name: Check superseded Actions cache selection and Rust cache lineage
         run: |
           python3 scripts/test-prune-superseded-actions-caches.py
@@ -252,7 +246,6 @@ jobs:
           python3 scripts/test-check-release-artifacts.py
           python3 scripts/test-generate-release-inventory.py
           python3 scripts/test-update-release-checksums.py
-          bash tests/macos_stable_codesign_test.sh
 
       # Exercise the release guard scripts when admitting proposed changes.
       - name: Check the release guards

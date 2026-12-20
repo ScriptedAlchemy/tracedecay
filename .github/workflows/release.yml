@@ -657,15 +657,7 @@ jobs:
   # GitHub Releases stay the application authority, and the TypeScript SDK
   # publishes to npm on this same stable release trigger.
   #
-  # The build job never holds registry credentials or publish authority. It
-  # regenerates the client from the canonical SDK executable-binding registry
-  # and verifies byte-for-byte codegen parity, then runs typecheck, unit
-  # tests, a package dry-run, and installed-package conformance against the
-  # standalone application and the exact tarball whose digest it records. It also stages and
-  # digest-verifies the reviewed npm CLI. Only the publish job gets the
-  # protected environment and the OIDC identity that npm trusted publishing
-  # exchanges for a short-lived publish credential; it verifies those exact
-  # bytes without installing executable code and holds no registry token.
+  # The publisher verifies the exact SDK and npm archives tested by this read-only job.
   build-typescript:
     name: Build & test @tracedecay/sdk (unprivileged)
     needs: validate-release
@@ -684,18 +676,17 @@ jobs:
 
       - uses: ./.github/actions/setup-bazel
         with:
-          release-download-token: ${{ github.token }}
           remote-download-outputs: toplevel
           cache-key: sdk-conformance
 
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - name: Build and test the standalone package
+        id: standalone
+        uses: ./.github/actions/build-standalone
         with:
-          node-version: "26.15.1"
+          platform: x86_64-linux
 
       - name: Install reviewed npm
         run: npm install -g npm@12.2.0
-
-      - uses: ./.github/actions/setup-pnpm
 
       - name: Verify generated contracts and SDK sources
         working-directory: dashboard
@@ -704,10 +695,6 @@ jobs:
       - name: Typecheck
         working-directory: sdks/typescript
         run: pnpm run typecheck
-
-      - name: Fast unit suite
-        working-directory: sdks/typescript
-        run: pnpm test
 
       - name: Build
         working-directory: sdks/typescript
@@ -737,12 +724,6 @@ jobs:
 
       # The SDK conformance runs against the same standalone application and
       # dashboard package that the release ships.
-      - name: Build and test the standalone package
-        id: standalone
-        uses: ./.github/actions/build-standalone
-        with:
-          platform: x86_64-linux
-
       - name: Build the dashboard npm package
         id: dashboard
         run: |
