@@ -27,7 +27,7 @@ class DrawResources {
   private fence: WebGLSync | null = null;
   private staging?: { target: T.WebGLRenderTarget; output: OutputPass };
   private staged: (() => void) | undefined;
-  private firstFrameMaterials?: Map<T.Material, T.MeshLambertMaterial>;
+  private firstFrameMaterials: Map<T.Material, T.MeshLambertMaterial> | undefined;
   private readonly renderer: T.WebGLRenderer;
   readonly gl: WebGL2RenderingContext;
   readonly info: T.WebGLRenderer['info'];
