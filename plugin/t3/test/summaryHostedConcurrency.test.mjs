@@ -204,17 +204,17 @@ test('another thread that commits while a request ends does not cost the summary
     assert.equal((await thread.read()).state, 'ready');
     assert.equal(thread.requests().calls, 1);
   });
-  await t.test('after the generator refused the request', async () => {
+  await t.test('the generator refuses preflight before a reservation', async () => {
     const project = hostedProject();
     const thread = project.thread('a', {
       preflight: Effect.fail(new FeatureGenerationError({ code: 'unsupported', retryable: false })),
       generate: () => Effect.die('The refused generator must never dispatch'),
     });
     thread.configure(true);
-    once(project, isMark, () => { project.foreignCommit(); });
     assert.equal(await attempt(thread.execute()), 'settled');
-    assert.deepEqual(outcomes(project.commits(isMark)), ['conflict', 'committed']);
-    assert.equal(thread.stored().outcome, 'not-dispatched');
+    assert.deepEqual(project.commits(isReserve), []);
+    assert.deepEqual(project.commits(isMark), []);
+    assert.equal(thread.stored(), undefined);
     assert.equal(thread.requests().calls, 0);
     assert.deepEqual(await thread.read(),
       { state: 'empty', modelSelection, generationIssue: 'generator-unavailable', latestRun: thread.failed });

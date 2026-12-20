@@ -9,11 +9,10 @@ const selection = { instanceId: 'fake', model: 'fake', revision: 'consented-revi
 const request = { modelSelection: selection, prompt: 'synthetic cited source', output: Schema.String };
 const unavailable = () => new FeatureGenerationError({ code: 'unavailable', retryable: true });
 
-function hostedTask() {
+function hostedTask({ reserved = false } = {}) {
   let binding = 'current';
   let passAdmission = Effect.void;
   let sends = 0;
-  let reserved = false;
   let saved;
   const adapter = (prepare = () => {}, respond = () => 'valid') => FeatureGeneration.of({
     provider: {
@@ -52,6 +51,9 @@ test('host transport rechecks the exact consent and citation binding after prepa
   assert.deepEqual(await h.run(h.adapter(h.stale)), { state: 'stale', dispatched: false });
   assert.equal(h.sends(), 0);
   assert.equal(h.saved(), undefined);
+  h.restore();
+  assert.deepEqual(await h.run(h.adapter()), { state: 'ready', output: 'valid' });
+  assert.equal(h.sends(), 1);
 });
 
 test('hosted recovery uses a checkpointed answer and rejects publication on stale evidence', async () => {
@@ -69,8 +71,11 @@ test('an unavailable host is distinguishable from a duplicate or potentially sen
   const h = hostedTask();
   const { withDispatchAdmission: _, ...unsupported } = h.adapter();
   assert.deepEqual(await h.run(unsupported), { state: 'unavailable' });
+  const duplicate = hostedTask({ reserved: true });
+  assert.deepEqual(await duplicate.run(duplicate.adapter()), { state: 'uncertain' });
+  assert.equal(duplicate.sends(), 0);
   const rejected = h.adapter();
-  rejected.provider.generate = () => Effect.fail(new FeatureGenerationError({ code: 'dispatch-already-claimed', retryable: false }));
+  rejected.provider.generate = () => Effect.fail(new FeatureGenerationError({ code: 'provider', retryable: false }));
   assert.deepEqual(await h.run(rejected), { state: 'uncertain' });
   assert.equal(h.sends(), 0);
 });

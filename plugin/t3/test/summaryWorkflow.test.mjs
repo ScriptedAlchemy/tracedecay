@@ -432,9 +432,7 @@ test('the first leaf rechecks the complete interval after transport setup', asyn
   app.configure(true);
   await app.execute();
   assert.equal(app.requests.length, 0);
-  const step = app.records().find(row => row.status === 'summary-step');
-  assert.equal(step.outcome, 'not-dispatched');
-  assert.equal(step.output, undefined);
+  assert.deepEqual(app.records().filter(row => row.status === 'summary-step'), []);
   assert.equal((await app.read()).latestRun.reason, 'sources-changed');
   app.restart();
   assert.deepEqual((await app.execute(first, 2)).jobs, []);
