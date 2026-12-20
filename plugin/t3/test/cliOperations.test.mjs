@@ -34,7 +34,7 @@ test('the registry names every standalone operation once with its input', () => 
   const deadline = options.find(({ name }) => name === 'deadline-ms');
   assert.equal(deadline.flag, '--deadline-ms');
   assert.equal(deadline.value, deadlineMs);
-  assert.deepEqual(deadline.appliesTo, ['project-code', 'source', 'source-range', 'survey', 'automation', 'mcp', 'lsp']);
+  assert.deepEqual(deadline.appliesTo, ['file-impact', 'project-code', 'source', 'source-range', 'survey', 'automation', 'mcp', 'lsp']);
   for (const option of options.filter(({ appliesTo }) => appliesTo !== 'all'))
     for (const name of option.appliesTo) assert.ok(byName[name], `${option.flag} applies to unknown ${name}`);
 });

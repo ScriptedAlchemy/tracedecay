@@ -211,7 +211,7 @@ const adopt = Effect.fn('TraceDecay.adoptHistory')(function* ({ root, history, s
 
 export const adoptHistory = asPromise(adopt);
 
-const impact = Effect.fn('TraceDecay.standaloneImpact')(function* ({ root, history, path, symbol, note, signal, analysis }) {
+const prepareImpact = Effect.fn('TraceDecay.prepareImpact')(function* ({ root, history, path, symbol, note, signal, analysis }) {
   const request = yield* Schema.decodeUnknownEffect(ImpactQuery)({
     path, ...(symbol !== undefined && { symbol }),
   }).pipe(Effect.mapError(invalidInput));
@@ -260,12 +260,12 @@ const impact = Effect.fn('TraceDecay.standaloneImpact')(function* ({ root, histo
     }),
   };
   if (analysis === undefined) {
-    const reader = yield* Effect.acquireRelease(
-      Effect.try(() => createReader({ workspaceRoot, projectId }, addon)).pipe(Effect.orElseSucceed(() => null)),
-      reader => Effect.sync(() => reader?.close()),
+    analysis = yield* acquireQueryReader(() => createReader({ workspaceRoot, projectId }, addon), unavailable).pipe(
+      Effect.match({
+        onFailure: () => () => Effect.succeed({ state: 'unavailable' }),
+        onSuccess: readAnalysis,
+      }),
     );
-    analysis = reader ? readAnalysis(input => Effect.tryPromise(() => reader.query(null, input)))
-      : () => Effect.succeed({ state: 'unavailable' });
   }
   const read = inspect(request).pipe(
     Effect.provideService(DecisionHistory, decisions),
@@ -279,7 +279,7 @@ const impact = Effect.fn('TraceDecay.standaloneImpact')(function* ({ root, histo
     return result;
   });
   const result = yield* checkedRead;
-  if (note === undefined) return result;
+  if (note === undefined) return { result };
   if (!db || result.analysis.state !== 'ready') return yield* unavailable();
   const { digest, worktree } = result.analysis;
   const input = Schema.decodeUnknownSync(RememberInput)({
@@ -292,12 +292,22 @@ const impact = Effect.fn('TraceDecay.standaloneImpact')(function* ({ root, histo
     SELECT ?,?,?,? WHERE (SELECT coalesce(max(revision), 0) FROM tracedecay_decisions WHERE project=?)=?`)
     .run(projectId, record.revision, path, JSON.stringify(record), projectId, result.projectRevision));
   if (!saved.changes) return yield* conflict();
-  const recorded = yield* checkedRead;
-  yield* historyOperation(() => db.exec('COMMIT'));
-  return recorded;
+  return { result: yield* checkedRead, transaction: db };
 });
 
-// Writes always use the native reader. Only the read-only stdio adapter borrows one.
+const bounded = (budget, stage, effect) => Effect.gen(function* () {
+  const deadline = yield* InvocationDeadline;
+  return yield* deadline.within(stage, effect);
+}).pipe(Effect.provide(layerInvocationDeadline(budget)));
+
+const impact = Effect.fn('TraceDecay.standaloneImpact')(function* (input, budget) {
+  const read = prepareImpact(input);
+  // A deadline may discard the result of a slow read, never an already committed decision.
+  const { result, transaction } = yield* budget === undefined ? read : bounded(budget, 'file-impact', read);
+  if (transaction) yield* historyOperation(() => transaction.exec('COMMIT'));
+  return result;
+});
+
 export const standalone = asPromise(({ root, history, path, symbol, note, signal }) =>
   impact({ root, history, path, symbol, note, signal }));
 
@@ -372,8 +382,6 @@ async function main() {
     return usage('--deadline-ms takes an integer from 1 to 600000');
   for (const option of options) {
     if (values[option.name] === undefined || option.appliesTo === 'all' || option.appliesTo.includes(operation.name)) continue;
-    if (option.name === 'deadline-ms')
-      return usage('--deadline-ms applies to ' + option.appliesTo.map(name => '--' + name).join(', '));
     return usage('tracedecay ' + operation.usage);
   }
   if (operation.name === 'automation') {
@@ -389,7 +397,7 @@ async function main() {
   if (operation.name === 'file-impact') {
     if (positionals.length < 2 || positionals.length > 3 || (note !== undefined && !history))
       return usage('tracedecay <checkout> <file> [symbol] [--history file [--remember text]]');
-    return runCli(Effect.scoped(impact({ root, history, path, symbol, note })), streams);
+    return runCli(Effect.scoped(impact({ root, history, path, symbol, note }, budget)), streams);
   }
   if (positionals.length !== 1) return usage('tracedecay ' + operation.usage);
   if (operation.name === 'conversation' || operation.name === 'adopt-history') {
@@ -401,16 +409,12 @@ async function main() {
     });
     return runCli(Effect.scoped(program), streams);
   }
-  const bounded = (stage, effect) => Effect.gen(function* () {
-    const deadline = yield* InvocationDeadline;
-    return yield* deadline.within(stage, effect);
-  }).pipe(Effect.provide(layerInvocationDeadline(budget)));
   if (operation.name === 'mcp' || operation.name === 'lsp') {
     const stdio = { input: process.stdin, output: process.stdout };
     const checkoutPath = resolve(root);
     const serve = Effect.scoped(Effect.gen(function* () {
       const useQueries = yield* openStandaloneQuerySession({ root, open: openStandaloneQueries });
-      const withQueries = (stage, use) => bounded(stage, useQueries(use));
+      const withQueries = (stage, use) => bounded(budget, stage, useQueries(use));
       if (operation.name === 'lsp') return yield* serveLspStdio({ checkoutPath, withQueries }, stdio);
       const read = (stage, method) => input => withQueries(stage, queries => queries[method](input));
       const surface = makeMcpSurface({ checkoutPath, queries: {
@@ -444,7 +448,7 @@ async function main() {
     }
     return answer;
   });
-  return runCli(bounded(operation.name, Effect.scoped(read)), streams);
+  return runCli(bounded(budget, operation.name, Effect.scoped(read)), streams);
 }
 
 if (import.meta.main) {

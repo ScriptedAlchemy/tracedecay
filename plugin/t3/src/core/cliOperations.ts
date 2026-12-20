@@ -98,7 +98,7 @@ export const operations: readonly Operation[] = [
 
 export const options: readonly Option[] = [
   {
-    name: 'deadline-ms', flag: '--deadline-ms', appliesTo: ['project-code', 'source', 'source-range', 'survey', 'automation', 'mcp', 'lsp'], value: deadlineMs,
+    name: 'deadline-ms', flag: '--deadline-ms', appliesTo: ['file-impact', 'project-code', 'source', 'source-range', 'survey', 'automation', 'mcp', 'lsp'], value: deadlineMs,
     summary: 'Cancel the command or individual server query, including opening and indexing, after this many milliseconds ' +
       `(1 to 600000, default ${defaultDeadlineMs}).`,
   },

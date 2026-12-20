@@ -61,7 +61,9 @@ node plugin/t3/standalone.mjs "$CHECKOUT" src/lib.rs --history "$HISTORY"
 The first command reads the file's symbols, callers and reaching tests with an
 in-memory history. `--history` names the SQLite file where `--remember`
 saves decisions. A decision is saved only when the source is indexed, and
-the result is read again after the write. Every worktree of one repository shares
+the result is read again before commit. `--deadline-ms` bounds both reads.
+If either read times out, the command leaves the decision sequence unchanged.
+Every worktree of one repository shares
 one decision sequence. The history key includes the canonical shared Git directory
 and its filesystem identity. Commits and branch changes preserve that key. A new
 repository at the same path starts a separate sequence. Moving the Git directory
