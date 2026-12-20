@@ -398,7 +398,13 @@ fn cli_mcp_and_http_resolve_every_operation_through_the_current_catalog_gate() {
                 format!("binding.{surface_name}.{}.v1", operation.as_str())
             );
             assert_eq!(binding.request_schema.revision(), 1);
-            assert_eq!(binding.result_schema.revision(), 1);
+            let result_revision = match operation {
+                ApplicationSurfaceOperation::FeedbackGet
+                | ApplicationSurfaceOperation::FeedbackExpand
+                | ApplicationSurfaceOperation::FeedbackList => 2,
+                _ => 1,
+            };
+            assert_eq!(binding.result_schema.revision(), result_revision);
         }
     }
 }
@@ -925,7 +931,7 @@ async fn feedback_get_accepts_the_daemon_returned_evidence_envelope() {
     let envelope = serde_json::from_value::<ApplicationEnvelope<Value>>(json!({
         "contract": {
             "schema_id": "schema.application.feedback.get.result",
-            "schema_revision": 1
+            "schema_revision": 2
         },
         "request_id": request_id,
         "scope": {
