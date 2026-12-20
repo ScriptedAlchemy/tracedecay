@@ -152,7 +152,21 @@ test('emitted workspace panel retries an uncertain decision with its original co
     assert.equal(await button('Requests').getAttribute('aria-expanded'), 'false');
     const town = page.locator('.td-town[data-ready=true]');
     await town.waitFor();
-    await town.locator('canvas[data-scene="street"]').waitFor();
+    await town.locator('canvas[data-scene="street"]').waitFor().catch(async error => {
+      const frame = await page.evaluate(() => {
+        const canvas = document.querySelector('.td-town canvas');
+        if (!canvas) return { mounted: false };
+        const gl = canvas.getContext('webgl2');
+        const info = gl?.getExtension('WEBGL_debug_renderer_info');
+        return {
+          renderer: info && gl.getParameter(info.UNMASKED_RENDERER_WEBGL),
+          lost: gl?.isContextLost(), visibility: getComputedStyle(canvas).visibility,
+          size: [canvas.width, canvas.height], ...canvas.dataset,
+        };
+      });
+      t.diagnostic(JSON.stringify({ frame, errors }));
+      throw error;
+    });
     await button('Requests').click();
     const compaction = page.getByText(/Provider compaction interrupted/);
     assert.equal(await compaction.isVisible(), false, 'provider details stay inside Tools');

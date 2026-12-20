@@ -27,7 +27,13 @@ export function mountWorld(
 ) {
   const doc = canvas.ownerDocument;
   const transfer = bridge?.take(canvas);
-  const renderer = transfer?.renderer ?? new T.WebGLRenderer({ canvas, antialias: true, powerPreference: 'low-power' });
+  const options = { antialias: true, powerPreference: 'low-power' } as const;
+  // The browser can withhold the adapter name. Three reuses a successful
+  // context on this canvas, or creates one allowing software fallback.
+  const accelerated = !transfer && canvas.getContext('webgl2', {
+    ...options, alpha: true, failIfMajorPerformanceCaveat: true,
+  });
+  const renderer = transfer?.renderer ?? new T.WebGLRenderer({ canvas, ...options });
   // Only a cleared frame can cross owners. A new street may be replaced
   // during layout before its first draw, especially under React StrictMode.
   let neutral = !!transfer;
@@ -43,7 +49,7 @@ export function mountWorld(
       gl.getParameter(info.UNMASKED_RENDERER_WEBGL),
     );
   }
-  const software = transfer ? !renderer.shadowMap.enabled : softwareRenderer();
+  const software = transfer ? !renderer.shadowMap.enabled : !accelerated || softwareRenderer();
   renderer.shadowMap.enabled = !software;
   renderer.shadowMap.type = T.PCFSoftShadowMap;
   renderer.shadowMap.autoUpdate = false;
