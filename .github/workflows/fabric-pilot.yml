@@ -1,0 +1,28 @@
+name: Fabric Linux harness
+
+"on":
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark-harness:
+    if: github.repository == 'ScriptedAlchemy/tracedecay' && github.ref == 'refs/heads/master'
+    runs-on: fabric-linux
+    timeout-minutes: 10
+    steps:
+      - name: Check the disposable Linux workspace
+        run: |
+          uname -m
+          test "$(id -u)" != 0
+          test -z "$(ls -A "$GITHUB_WORKSPACE")"
+          test ! -e /var/run/docker.sock
+          test ! -e "$HOME/.credentials"
+          test ! -e "$HOME/.credentials_rsaparams"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - working-directory: benchmark_data/runtime
+        run: python3 -m unittest discover -s tests -p 'test_*.py'
+      - run: python3 scripts/test-claude-observation-benchmark-publication.py
