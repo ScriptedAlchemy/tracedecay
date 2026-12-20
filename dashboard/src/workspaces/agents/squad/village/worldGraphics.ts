@@ -24,10 +24,12 @@ class DrawResources {
   private preparedScene: number | undefined;
   private linking: (() => boolean) | undefined;
   private fence: WebGLSync | null = null;
+  private readonly renderer: T.WebGLRenderer;
   readonly gl: WebGL2RenderingContext;
   readonly info: T.WebGLRenderer['info'];
 
-  constructor(private readonly renderer: T.WebGLRenderer) {
+  constructor(renderer: T.WebGLRenderer) {
+    this.renderer = renderer;
     this.gl = renderer.getContext() as WebGL2RenderingContext;
     this.info = renderer.info;
   }
