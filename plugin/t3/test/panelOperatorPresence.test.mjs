@@ -171,9 +171,13 @@ test('two projects with the same thread ID keep inspection and zoom independent 
     .getByRole('button', { name: /^Orchard resident 0,/ }).click();
   const selected = orchard.locator('.td-town-label[aria-pressed=true]');
   await selected.waitFor();
+  const map = orchard.locator('canvas[data-view="map"][data-span]');
+  const initialSpan = await map.getAttribute('data-span');
   const position = () => selected.evaluate(node => node.getBoundingClientRect().y);
   const initial = await position();
   await orchard.getByRole('button', { name: 'Zoom in' }).press('Enter');
+  const zoomedSpan = await map.and(page.locator(`canvas:not([data-span="${initialSpan}"])`)).getAttribute('data-span');
+  assert.ok(Number(zoomedSpan) > 0 && Number(zoomedSpan) < Number(initialSpan));
   await t.waitFor(async () => assert.ok(Math.abs(await position() - initial) > 5));
   const zoomed = await position();
   for (const [scope, panel, name] of [
@@ -187,6 +191,7 @@ test('two projects with the same thread ID keep inspection and zoom independent 
     assert.equal(await page.locator('.td-town-operator').count(), 1);
     assert.equal(await editor.evaluate(node => node === document.activeElement), true);
     assert.match(await selected.innerText(), /Orchard resident 0/);
+    assert.equal(await map.getAttribute('data-span'), zoomedSpan);
     assert.ok(Math.abs(await position() - zoomed) < 1);
   }
   await page.evaluate(() => window.presenceEvidence('missing'));
