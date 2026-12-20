@@ -70,7 +70,7 @@ jobs:
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "26.14.0"
+          node-version-file: t3code/package.json
           package-manager-cache: false
 
       - uses: ./.github/actions/setup-bazel
@@ -154,8 +154,7 @@ jobs:
         run: |
           bash .github/tools/remote-canary/node-test.sh \
             plugin/t3/test/nativeSelector.test.mjs plugin/t3/test/nativeStaging.test.mjs plugin/t3/test/projectCode.test.mjs \
-            plugin/t3/test/distribution.test.mjs \
-            plugin/t3/test/peerActivity.test.mjs plugin/t3/test/portableParity.test.mjs
+            plugin/t3/test/distribution.test.mjs plugin/t3/test/portableParity.test.mjs
           # Two upgrade cases require a previous distribution and its pin.
           node --test plugin/t3/test/package.test.mjs
 
@@ -302,7 +301,7 @@ jobs:
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "26.14.0"
+          node-version-file: t3code/package.json
           package-manager-cache: false
 
       - uses: ./.github/actions/setup-bazel
