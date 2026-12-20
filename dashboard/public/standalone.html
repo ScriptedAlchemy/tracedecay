@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Source and impact · TraceDecay</title>
+  <link rel="stylesheet" href="/standalone.css">
+  <script defer src="/standalone.js"></script>
+</head>
+<body data-history="disabled">
+  <main>
+    <header>TraceDecay <span>Local checkout</span></header>
+    <h1>Source and impact</h1>
+    <form id="lookup">
+      <label>File in checkout<input name="path" placeholder="src/main.ts" required></label>
+      <label>Symbol<input name="symbol" required></label>
+      <button>Inspect</button>
+    </form>
+    <p role="status" id="status"></p>
+    <article hidden>
+      <h2 id="location"></h2>
+      <pre id="source"></pre>
+      <small id="digest"></small>
+      <section><div><h2>Direct callers</h2><ul id="callers"></ul></div>
+        <div><h2>Reaching tests</h2><ul id="tests"></ul></div></section>
+      <h2>File decisions</h2>
+      <p id="history"></p>
+      <ol id="decisions"></ol>
+      <form id="save" hidden>
+        <label>Decision for this file<textarea name="note" required maxlength="768"></textarea></label>
+        <button>Save decision</button>
+      </form>
+    </article>
+  </main>
+</body>
+</html>

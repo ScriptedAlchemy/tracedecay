@@ -1,76 +1,20 @@
-/**
- * Generate/check every checked-in contract output from fresh Rust output: the
- * dashboard contracts (schemars) and the TypeScript SDK sources (the canonical
- * operation registry).
- */
 import {
   readFileSync,
-  readdirSync,
   writeFileSync,
   mkdirSync,
   mkdtempSync,
   rmSync,
   existsSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { standaloneDeclarations } from "./standalone.mjs";
 import { checkContractTypes } from "./typecheck.ts";
 import { generateContracts, OUTPUT_FILES, type JsonSchema } from "./generate.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DASHBOARD_ROOT = resolve(HERE, "..", "..");
 const REPOSITORY_ROOT = resolve(DASHBOARD_ROOT, "..");
-const RUST_SCHEMA_FILE = "codegen/schemas/dashboard-contracts.schema.json";
-const SDK_SOURCE_DIR = "sdks/typescript/src";
-const SDK_RUST_OPERATIONS_FILE = "crates/tracedecay-sdk/src/operations.rs";
-const DASHBOARD_APPLICATION_FILE = "dashboard/src/contracts/application.ts";
-
-function bazelRun(target: string, args: string[]): void {
-  const command = ["run", target, "--", ...args];
-  const result = spawnSync("bazel", command, { cwd: REPOSITORY_ROOT, stdio: "inherit" });
-  if (result.error) throw result.error;
-  if (result.status !== 0) {
-    throw new Error(`bazel ${command.join(" ")} failed with status ${result.status ?? "unknown"}`);
-  }
-}
-
-function exportRustBundle(): { bundle: JsonSchema; source: string } {
-  const temporaryDirectory = mkdtempSync(join(tmpdir(), "tracedecay-dashboard-contracts-"));
-  const output = join(temporaryDirectory, "dashboard.schema.json");
-  try {
-    bazelRun("//sdks/codegen:dashboard_schema", [output]);
-    const source = readFileSync(output, "utf8");
-    return { bundle: JSON.parse(source) as JsonSchema, source };
-  } finally {
-    rmSync(temporaryDirectory, { recursive: true, force: true });
-  }
-}
-
-/** Runs the SDK generator against a scratch root and returns what it wrote. */
-function exportSdkSources(): Record<string, string> {
-  const temporaryRoot = mkdtempSync(join(tmpdir(), "tracedecay-sdk-contracts-"));
-  try {
-    bazelRun("//sdks/codegen:generate", [temporaryRoot]);
-    return {
-      ...Object.fromEntries(
-        readdirSync(join(temporaryRoot, SDK_SOURCE_DIR)).map((name) => [
-          `${SDK_SOURCE_DIR}/${name}`,
-          readFileSync(join(temporaryRoot, SDK_SOURCE_DIR, name), "utf8"),
-        ]),
-      ),
-      ...Object.fromEntries(
-        [SDK_RUST_OPERATIONS_FILE, DASHBOARD_APPLICATION_FILE].map((file) => [
-          file,
-          readFileSync(join(temporaryRoot, file), "utf8"),
-        ]),
-      ),
-    };
-  } finally {
-    rmSync(temporaryRoot, { recursive: true, force: true });
-  }
-}
 
 /** Validate decoder implementations once at generation, outside dashboard checks. */
 function checkDecoderTypes(files: Record<string, string>): void {
@@ -90,13 +34,12 @@ function checkDecoderTypes(files: Record<string, string>): void {
 
 /** Every generated output, keyed by its repository-relative path. */
 function generatedOutputs(): Record<string, string> {
-  const exported = exportRustBundle();
-  const { files } = generateContracts([exported.bundle]);
+  const schema = join(DASHBOARD_ROOT, "codegen/schemas/dashboard-contracts.schema.json");
+  const { files } = generateContracts([JSON.parse(readFileSync(schema, "utf8")) as JsonSchema]);
   checkDecoderTypes(files);
-  files[RUST_SCHEMA_FILE] = exported.source;
-  const outputs: Record<string, string> = {};
+  const outputs: Record<string, string> = { "sdks/typescript/src/standalone.d.ts": standaloneDeclarations() };
   for (const [rel, content] of Object.entries(files)) outputs[`dashboard/${rel}`] = content;
-  return { ...outputs, ...exportSdkSources() };
+  return outputs;
 }
 
 function run(): number {

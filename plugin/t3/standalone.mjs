@@ -14,6 +14,8 @@ import { createReader } from './engine.mjs';
 import { runGit } from './src/core/git.mjs';
 import { Analysis, Decision, ImpactQuery, makeImpact, RememberInput } from './src/core/impact.ts';
 import { ProjectCodeQuery, ProjectCodeQueryResult, queryFrameBytes } from './src/core/projectCode.ts';
+import { clientMethods, ClientOptions } from './src/core/standaloneClient.ts';
+import { startDashboard } from './src/core/dashboard.mjs';
 import { checkoutIdentity, verifyQueryCheckout } from './src/core/standaloneIdentity.ts';
 import { acquireQueryReader, openStandaloneQuerySession } from './src/core/standaloneQuerySession.ts';
 import { deadlineMs, defaultDeadlineMs, InvocationDeadline, layerInvocationDeadline } from './src/core/deadline.ts';
@@ -170,7 +172,7 @@ const historyCheckoutId = root => Effect.map(historyCheckout(root), checkout => 
 // Embedders supply their own signal. CLI and MCP run these same effects inside
 // their invocation scope so interruption waits for open stores and readers.
 const asPromise = program => async options => {
-  const { signal } = options;
+  const signal = options?.signal;
   signal?.throwIfAborted();
   const exit = await Effect.runPromiseExit(Effect.scoped(program(options)), { signal });
   if (Exit.isSuccess(exit)) return exit.value;
@@ -232,7 +234,7 @@ const adopt = Effect.fn('TraceDecay.adoptHistory')(function* ({ root, history, s
 
 export const adoptHistory = asPromise(adopt);
 
-const prepareImpact = Effect.fn('TraceDecay.prepareImpact')(function* ({ root, history, path, symbol, note, signal, analysis }) {
+const prepareImpact = Effect.fn('TraceDecay.prepareImpact')(function* ({ root, history, path, symbol, note, signal, analysis, expected }) {
   const request = yield* Schema.decodeUnknownEffect(ImpactQuery)({
     path, ...(symbol !== undefined && { symbol }),
   }).pipe(Effect.mapError(invalidInput));
@@ -303,6 +305,9 @@ const prepareImpact = Effect.fn('TraceDecay.prepareImpact')(function* ({ root, h
   if (note === undefined) return { result };
   if (!db || result.analysis.state !== 'ready') return yield* unavailable();
   const { digest, worktree } = result.analysis;
+  if (expected && (expected.digest !== digest || expected.worktree !== worktree))
+    return yield* new StandaloneError({ reason: 'stale' });
+  if (expected && expected.projectRevision !== result.projectRevision) return yield* conflict();
   const input = Schema.decodeUnknownSync(RememberInput)({
     path, digest, worktree, note, projectRevision: result.projectRevision,
   });
@@ -313,7 +318,10 @@ const prepareImpact = Effect.fn('TraceDecay.prepareImpact')(function* ({ root, h
     SELECT ?,?,?,? WHERE (SELECT coalesce(max(revision), 0) FROM tracedecay_decisions WHERE project=?)=?`)
     .run(projectId, record.revision, path, JSON.stringify(record), projectId, result.projectRevision));
   if (!saved.changes) return yield* conflict();
-  return { result: yield* checkedRead, transaction: db };
+  const recorded = yield* checkedRead;
+  if (expected && recorded.decisions[0]?.source !== 'matching')
+    return yield* new StandaloneError({ reason: 'stale' });
+  return { result: recorded, transaction: db };
 });
 
 const bounded = (budget, stage, effect) => Effect.gen(function* () {
@@ -321,16 +329,53 @@ const bounded = (budget, stage, effect) => Effect.gen(function* () {
   return yield* deadline.within(stage, effect);
 }).pipe(Effect.provide(layerInvocationDeadline(budget)));
 
-const impact = Effect.fn('TraceDecay.standaloneImpact')(function* (input, budget) {
-  const read = prepareImpact(input);
+const finishImpact = Effect.fn('TraceDecay.finishImpact')(function* ({ result, transaction }) {
   // A deadline may discard the result of a slow read, never an already committed decision.
-  const { result, transaction } = yield* budget === undefined ? read : bounded(budget, 'file-impact', read);
   if (transaction) yield* historyOperation(() => transaction.exec('COMMIT'));
   return result;
 });
 
+const impact = (input, budget) => {
+  const read = prepareImpact(input);
+  return Effect.flatMap(budget === undefined ? read : bounded(budget, 'file-impact', read), finishImpact);
+};
+
 export const standalone = asPromise(({ root, history, path, symbol, note, signal }) =>
   impact({ root, history, path, symbol, note, signal }));
+
+const openClient = Effect.fn('TraceDecay.openClient')(function* (options, session) {
+  const { root, history, deadlineMs = defaultDeadlineMs } = yield* Schema.decodeUnknownEffect(ClientOptions, strict)(options)
+    .pipe(Effect.mapError(invalidInput));
+  const checkout = yield* bounded(deadlineMs, 'checkout', checkoutIdentity(root));
+  if (history === ':memory:' || history?.includes('\0')) return yield* invalidInput();
+  const store = history === undefined ? undefined : resolve(history);
+  const invoke = asPromise(({ method, input, signal }) => Effect.gen(function* () {
+    const request = yield* Schema.decodeUnknownEffect(clientMethods[method].input, strict)(input)
+      .pipe(Effect.mapError(invalidInput));
+    if (method === 'remember' && history === undefined) return yield* invalidInput();
+    const useQueries = session ?? (yield* openStandaloneQuerySession({ root: checkout.root, open: openStandaloneQueries }));
+    if (method === 'fileImpact' || method === 'remember') {
+      const owner = yield* Effect.scope;
+      const read = useQueries(reader => {
+        if (reader.checkoutId !== checkout.checkoutId) return Effect.fail(unavailable());
+        return Scope.provide(prepareImpact({
+          root: checkout.root, history: store, path: request.path, symbol: request.symbol,
+          note: request.note, expected: method === 'remember' ? request : undefined, analysis: reader.analysis, signal,
+        }), owner);
+      });
+      return yield* finishImpact(yield* bounded(deadlineMs, method, read));
+    }
+    const answer = yield* bounded(deadlineMs, method, useQueries(reader =>
+      reader.checkoutId === checkout.checkoutId ? reader[method](request) : Effect.fail(unavailable())));
+    if (method === 'projectCode' && answer.state === 'stale')
+      return yield* Effect.fail({ ...answer, reason: 'stale' });
+    return answer;
+  }));
+  return Object.fromEntries(Object.keys(clientMethods).map(method =>
+    [method, (input, signal) => invoke({ method, input, signal })]));
+});
+
+export const createClient = asPromise(openClient);
 
 const conversation = Effect.fn('TraceDecay.standaloneConversation')(function* ({ root, history, request }) {
   if (typeof history !== 'string' || !history || history === ':memory:' || history.includes('\0'))
@@ -441,6 +486,19 @@ async function main() {
       return yield* conversation({ root, history, request });
     });
     return runCli(Effect.scoped(program), streams);
+  }
+  if (operation.name === 'dashboard') {
+    const serve = Effect.gen(function* () {
+      const session = yield* openStandaloneQuerySession({ root, open: openStandaloneQueries });
+      const client = yield* openClient({ root, ...(history !== undefined && { history }), deadlineMs: budget }, session);
+      const dashboard = yield* Effect.acquireRelease(
+        Effect.tryPromise({ try: () => startDashboard(client, history !== undefined), catch: unavailable }),
+        server => Effect.promise(() => server.close()),
+      );
+      streams.stdout.write(JSON.stringify({ url: dashboard.url }) + '\n');
+      return yield* Effect.never;
+    });
+    return runCli(Effect.scoped(serve), streams);
   }
   if (operation.name === 'mcp' || operation.name === 'lsp') {
     const stdio = { input: process.stdin, output: process.stdout };

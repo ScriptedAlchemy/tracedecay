@@ -291,6 +291,8 @@ test('the packed standalone CLI queries real code and reopens history in a clean
   ], { status: 1 });
   assert.equal(foreign.state, 'invalid-input');
 
+  await assert.rejects(run(...launch(repository, flag('dashboard'))),
+    error => error.code === 1 && JSON.parse(error.stdout).state === 'unavailable');
   const server = name => launch(repository, flag(name), '--deadline-ms', '30000');
   await t.test('MCP lists the shared schemas and reads only the selected checkout', () =>
     checkMcp(server('mcp'), repository, manifest.version, operations, digest));

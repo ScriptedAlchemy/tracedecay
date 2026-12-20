@@ -1,4 +1,4 @@
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile, readdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { constants, gunzipSync, gzipSync } from 'node:zlib';
 import type { RsbuildPlugin } from '@rsbuild/core';
@@ -25,13 +25,16 @@ function relativePath(value: unknown): string {
  * allFiles remains the complete digest/copy inventory; gzip selects an encoded
  * payload for an original route. The Rust consumer only validates and stages it.
  */
-export async function prepareDashboardAssets(distPath: string): Promise<void> {
+export async function prepareDashboardAssets(distPath: string, publicFiles: string[] = []): Promise<void> {
   const manifestPath = path.join(distPath, MANIFEST);
   const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
   if (manifest === null || typeof manifest !== 'object' || !Array.isArray(manifest.allFiles)) {
     throw new Error('dashboard asset manifest must contain an allFiles array');
   }
-  const files: string[] = manifest.allFiles.map(relativePath).sort();
+  // Rsbuild copies public files outside the compilation asset manifest.
+  const files: string[] = manifest.allFiles.map(relativePath);
+  for (const file of publicFiles.map(relativePath)) if (!files.includes(file)) files.push(file);
+  files.sort();
   const inventory = new Set(files);
   if (inventory.size !== files.length || !inventory.has('index.html')) {
     throw new Error('dashboard asset manifest must contain unique files and index.html');
@@ -93,7 +96,8 @@ export function pluginPreparedDashboardAssets(): RsbuildPlugin {
       api.onAfterBuild(async ({ environments, stats }) => {
         if (stats?.hasErrors()) return;
         const roots = new Set(Object.values(environments).map((environment) => environment.distPath));
-        for (const root of roots) await prepareDashboardAssets(root);
+        const publicFiles = await readdir(new URL('./public/', import.meta.url));
+        for (const root of roots) await prepareDashboardAssets(root, publicFiles);
       });
     },
   };

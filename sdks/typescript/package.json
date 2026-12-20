@@ -2,7 +2,7 @@
   "name": "@tracedecay/sdk",
   "version": "0.17.0",
   "type": "module",
-  "description": "Generated TraceDecay API contracts with a strict lifecycle client.",
+  "description": "Typed client for the installed TraceDecay standalone application.",
   "author": "ScriptedAlchemy",
   "license": "MIT",
   "homepage": "https://github.com/ScriptedAlchemy/tracedecay/tree/master/sdks/typescript#readme",
@@ -18,43 +18,37 @@
     "directory": "sdks/typescript"
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=26"
   },
   "publishConfig": {
     "access": "public",
     "provenance": true
   },
   "sideEffects": false,
-  "main": "./dist/index.js",
-  "types": "./dist/index.d.ts",
+  "main": "./index.mjs",
+  "types": "./src/standalone.d.ts",
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
-    },
-    "./client": {
-      "types": "./dist/client.d.ts",
-      "import": "./dist/client.js"
+      "types": "./src/standalone.d.ts",
+      "import": "./index.mjs"
     }
   },
   "files": [
-    "dist"
+    "index.mjs",
+    "src/standalone.d.ts"
   ],
   "scripts": {
-    "build": "rslib build",
+    "build": "pnpm --dir ../../dashboard run contracts:check",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run --exclude test/installed-package.test.ts",
-    "test:installed": "vitest run test/installed-package.test.ts",
+    "test": "pnpm run test:installed",
+    "test:installed": "node --test test/installed-package.test.mjs",
     "prepack": "pnpm run build",
-    "prepublishOnly": "pnpm run typecheck && pnpm test && pnpm run test:installed",
+    "prepublishOnly": "pnpm run typecheck && pnpm test",
     "pack": "npm pack --dry-run --ignore-scripts",
-    "test:package": "node scripts/check-package.mjs"
+    "test:package": "node test/installed-package.test.mjs --preview"
   },
   "devDependencies": {
-    "@rslib/core": "^1.0.0",
     "@types/node": "^26.1.2",
-    "effect": "4.2.0",
-    "typescript": "^7.0.0",
-    "vitest": "^5.0.0"
+    "typescript": "^7.0.0"
   }
 }

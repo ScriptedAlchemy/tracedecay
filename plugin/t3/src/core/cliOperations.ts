@@ -4,9 +4,7 @@ import { LlamaCppBinding } from '../automation/llamaCpp.ts';
 import { automationIntervalMs } from '../standaloneAutomation.ts';
 import { standaloneHistoryRequest } from '../standaloneHistory.ts';
 import { deadlineMs, defaultDeadlineMs } from './deadline.ts';
-import { ImpactQuery } from './impact.ts';
-import { ProjectCodeQuery } from './projectCode.ts';
-import { SourceLookupQuery } from './codeSource.ts';
+import { clientMethods } from './standaloneClient.ts';
 import { SourceRangeQuery } from './sourceRange.ts';
 import { hookProvider } from './providerHook.ts';
 import { surveyInput } from './survey.ts';
@@ -33,21 +31,21 @@ export interface Option {
 
 export const operations: readonly Operation[] = [
   {
-    name: 'file-impact', flag: null, usage: '<checkout> <file> [symbol]', input: ImpactQuery, inputFrom: 'positional',
+    name: 'file-impact', flag: null, usage: '<checkout> <file> [symbol]', input: clientMethods.fileImpact.input, inputFrom: 'positional',
     summary: 'Read one file: its symbols, their direct callers, the tests that reach them and the saved decisions ' +
       'for the path. This is not node-depth impact; use --project-code with operation "impact" to walk callers ' +
       'of one symbol to a depth.',
     replaces: [],
   },
   {
-    name: 'project-code', flag: '--project-code', usage: '<checkout> --project-code <json>', input: ProjectCodeQuery,
+    name: 'project-code', flag: '--project-code', usage: '<checkout> --project-code <json>', input: clientMethods.projectCode.input,
     inputFrom: 'argument',
     summary: 'Query the checkout\'s code graph through the native engine. Operation "impact" walks the callers of ' +
       'one symbol to a depth; operation "tests" lists the tests that reach one symbol.',
     replaces: ['tracedecay_impact', 'tracedecay_test_map'],
   },
   {
-    name: 'source', flag: '--source', usage: '<checkout> --source <json>', input: SourceLookupQuery, inputFrom: 'argument',
+    name: 'source', flag: '--source', usage: '<checkout> --source <json>', input: clientMethods.source.input, inputFrom: 'argument',
     summary: 'Resolve one symbol by name, optionally narrowed by file and line, and return its current source text ' +
       'up to maxBytes. A file changed since indexing is reported stale without text.',
     replaces: ['tracedecay_find_exact_symbol', 'tracedecay_source_body'],
@@ -99,6 +97,12 @@ export const operations: readonly Operation[] = [
     replaces: [],
   },
   {
+    name: 'dashboard', flag: '--dashboard', usage: '<checkout> --dashboard [--history <file>]', input: null, inputFrom: 'none',
+    summary: 'Open the optional @tracedecay/dashboard package on loopback for this checkout. ' +
+      'Print its private URL. Supply --history to read and save decisions.',
+    replaces: [],
+  },
+  {
     name: 'lsp', flag: '--lsp', usage: '<checkout> --lsp', input: null, inputFrom: 'none',
     summary: 'Serve definitions, references, hover and document and workspace symbols over LSP on standard input ' +
       'and output. Positions use UTF-16. Save changes before querying.',
@@ -108,7 +112,7 @@ export const operations: readonly Operation[] = [
 
 export const options: readonly Option[] = [
   {
-    name: 'deadline-ms', flag: '--deadline-ms', appliesTo: ['file-impact', 'project-code', 'source', 'source-range', 'survey', 'automation', 'mcp', 'lsp'], value: deadlineMs,
+    name: 'deadline-ms', flag: '--deadline-ms', appliesTo: ['file-impact', 'project-code', 'source', 'source-range', 'survey', 'automation', 'mcp', 'dashboard', 'lsp'], value: deadlineMs,
     summary: 'Cancel the command or individual server query, including opening and indexing, after this many milliseconds ' +
       `(1 to 600000, default ${defaultDeadlineMs}).`,
   },
@@ -133,7 +137,7 @@ export const options: readonly Option[] = [
     summary: 'Directory for generated job files.',
   },
   {
-    name: 'history', flag: '--history', appliesTo: ['file-impact', 'conversation', 'hook', 'adopt-history', 'automation', 'mcp'],
+    name: 'history', flag: '--history', appliesTo: ['file-impact', 'conversation', 'hook', 'adopt-history', 'automation', 'mcp', 'dashboard'],
     value: Schema.String.check(Schema.isNonEmpty()),
     summary: 'SQLite file, outside the checkout, that holds saved decisions and conversations.',
   },
