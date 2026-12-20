@@ -318,12 +318,19 @@ checkout path, the request and a recovery step.
 Each command accepts one JSON request of up to 65,536 bytes and prints one JSON
 line. Use a checkout-relative path in a code query. In a map request, set
 `directory` to `""` for the root. With `filesOnly: true`, a directory page includes
-files in nested directories. Use `offset` to read the next page. Each request
-lists the checkout again. Adds, deletes, and renames can shift pages at the same
-HEAD. Ordinary directory pages return `directoryRevision` so you can detect a
-change in the directory listing and restart at offset 0. File-only, search, and
-branch pages omit that field. Survey entries count changed files. The `changes`
+files in nested directories. Survey entries count changed files. The `changes`
 list tracks recent renames and deletions.
+
+Start a survey at offset 0. When the response includes a `next` object, copy both
+`next.offset` and `next.continuation` into the top level of the same request as
+`offset` and `continuation`. Omit `locate` on subsequent pages. Stop when `next`
+is null. If the reader returns `stale`, discard the earlier pages and restart at
+offset 0 without a continuation.
+
+Each request lists the checkout again. Adding, deleting or renaming files can
+shift pages at the same HEAD. For surveys that page by offset alone, compare
+`directoryRevision` across ordinary directory pages and restart if it changes.
+File-only, search and branch pages omit that field.
 
 - `--project-code` operation `impact` walks incoming dependencies of one symbol,
   including imports, to `depth` 1–4 (default 3). Operation `tests` lists tests
