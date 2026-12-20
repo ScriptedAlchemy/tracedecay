@@ -551,7 +551,10 @@ villageTest('the installed project page restores the resident and zoom when the 
     await inspect.and(page.locator(':focus')).waitFor();
     await zoomed();
     assert.equal(await page.getByRole('dialog').count(), 0);
-    await activate(button('Replay'));
+    // The thread moves before the project roster catches up. Stale observations disable Replay.
+    await page.locator('.td-town-caption').getByText('other · main', { exact: true }).waitFor();
+    assert.equal(await inspect.count(), 0, 'the old file is no longer bound to the selected checkout');
+    await activate(button('Replay').and(page.locator(':enabled')));
     await button('Back to live').waitFor();
     console.log('A renamed file stayed unavailable. An owner move returned to the same zoom, resident and file button.');
   });
