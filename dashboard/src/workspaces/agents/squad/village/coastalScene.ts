@@ -543,6 +543,9 @@ export function coastalScene(
         delete canvas.dataset.gate;
         delete canvas.dataset.building;
       }
+      const operator = outdoors && !interior ? map.operator?.state : undefined;
+      if (operator) canvas.dataset.operator = operator;
+      else delete canvas.dataset.operator;
       // Decoding the model can precede the first draw by several frames.
       const view = interior ? ('file' in interior.view ? 'file' : 'civic' in interior.view ? 'civic' : 'function') : 'street';
       if (canvas.dataset.scene !== view) canvas.dataset.scene = view;
@@ -556,6 +559,7 @@ export function coastalScene(
       delete renderer.domElement.dataset.scene;
       delete renderer.domElement.dataset.gate;
       delete renderer.domElement.dataset.building;
+      delete renderer.domElement.dataset.operator;
       furnish();
       buildings.close();
       streets.release();

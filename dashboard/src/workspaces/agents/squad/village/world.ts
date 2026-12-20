@@ -154,6 +154,7 @@ export function mountWorld(
     delete canvas.dataset.scene;
     delete canvas.dataset.gate;
     delete canvas.dataset.building;
+    delete canvas.dataset.operator;
   }
   function contextRestored() {
     lost = false;
