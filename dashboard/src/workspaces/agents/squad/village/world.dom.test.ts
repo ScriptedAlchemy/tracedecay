@@ -815,6 +815,38 @@ it('submits the latest pose once cold street shaders finish linking', () => {
   expect(actor.position).toEqual(coastalRoute('hall').position(next).at);
 });
 
+it('names the operator on the canvas only after a frame draws that presence', () => {
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+  const { scene: world, canvas } = mount();
+  const surface = world.streets(() => coast.render());
+  const coast = coastalScene(surface, { workshop: 'Tools', hall: 'Local', growth: 1 }, surface.wake, vi.fn());
+  coast.position({ path: 'hall', distance: 0, side: 0, facing: 1 }, 0);
+  firstFrame();
+  expect(canvas.dataset.scene).toBe('street');
+  expect(canvas.dataset.operator).toBeUndefined();
+  world.presence({ actorId: 'lead', state: 'focused' });
+  expect(canvas.dataset.operator).toBeUndefined();
+  step();
+  expect(canvas.dataset.operator).toBe('focused');
+  world.presence({ actorId: 'lead', state: 'composing' });
+  expect(canvas.dataset.operator).toBe('focused');
+  step();
+  expect(canvas.dataset.operator).toBe('composing');
+  world.presence();
+  step();
+  expect(canvas.dataset.operator).toBeUndefined();
+  world.presence({ actorId: 'lead', state: 'focused' });
+  step();
+  expect(canvas.dataset.operator).toBe('focused');
+  canvas.dispatchEvent(new Event('webglcontextlost'));
+  expect(canvas.dataset.operator).toBeUndefined();
+  canvas.dispatchEvent(new Event('webglcontextrestored'));
+  firstFrame();
+  expect(canvas.dataset.operator).toBe('focused');
+  coast.close();
+  expect(canvas.dataset.operator).toBeUndefined();
+});
+
 it('can leave before the first draw without forcing shader links in teardown', () => {
   parallel = true;
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);

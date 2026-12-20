@@ -59,6 +59,8 @@ test('the 32-resident consumer renders scoped presence through remount and rapid
   assert.equal(await composer.evaluate(element => element === document.activeElement), true,
     'the presence marker does not take focus from the active composer');
 
+  // The marker commits ahead of the WebGL frame. Capture the frame that drew the operator.
+  await canvas.and(page.locator('[data-operator="focused"]')).waitFor();
   const focused = await canvas.screenshot(canvasStyle);
   const focusChanges = await changedPixels(absent, focused);
   assert.ok(focusChanges > 40, 'focus must draw the operator traveller in the district canvas');
@@ -66,6 +68,7 @@ test('the 32-resident consumer renders scoped presence through remount and rapid
 
   await composer.pressSequentially('abcdef', { delay: 8 });
   await page.getByText('You’re composing · Orchard resident 31', { exact: false }).waitFor();
+  await canvas.and(page.locator('[data-operator="composing"]')).waitFor();
   const composing = await canvas.screenshot(canvasStyle);
   const composingChanges = await changedPixels(focused, composing);
   assert.ok(composingChanges > 15, 'composing must change the canvas traveller');
