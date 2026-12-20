@@ -170,10 +170,11 @@ guests between same-repository branches. Each machine boots one native guest
 sized from its free CPUs and RAM, or several past 64 CPUs, which is the most an
 AMD64 guest brought online. The guests stay up and take check after check from
 one queue, on either architecture. Shipping still needs AMD64. A guest runs
-one build, test, Clippy, gates or dashboard check at a time, plus up to two
-Python harnesses. Each slot keeps its checkout and Bazel outputs on the
-guest's work disk, so the next PR rebuilds only what its changes reach. Fork
-PRs keep their own isolated guests.
+as many checks at once as it holds: one build, test or Clippy slot per 8 CPUs,
+28 GiB and 24 GiB of work disk, then up to two gates or dashboard slots per
+4 CPUs and 14 GiB left over, plus two Python harnesses. Each slot keeps its
+checkout and Bazel outputs on the guest's work disk, so the next PR rebuilds
+only what its changes reach. Fork PRs keep their own isolated guests.
 
 A guest takes the full tests, Clippy, grammar and shipping checks only with
 8 CPUs, 28 GiB, a 48 GiB work disk and enough of its provider's job limit left

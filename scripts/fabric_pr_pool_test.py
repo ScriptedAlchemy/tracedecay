@@ -108,8 +108,9 @@ class PoolTest(unittest.TestCase):
 
     def test_one_guest_per_machine_takes_every_check_on_either_architecture(self):
         machines = [machine("acer"), machine("gx10"), machine("ubuntu", "amd64", cores=48, free=48, memory=131072)]
-        results = self.run_pool(machines, [("linux-test", "clippy", "gates", "benchmark-harness", "shipped-cli"),
-                                           ("linux-test", "clippy", "gates", "benchmark-harness")])
+        with patch.dict(os.environ, {"FAKE_CPUS": "8"}):
+            results = self.run_pool(machines, [("linux-test", "clippy", "gates", "benchmark-harness", "shipped-cli"),
+                                               ("linux-test", "clippy", "gates", "benchmark-harness")])
 
         self.assertEqual({r["state"] for r in results.values()}, {"succeeded"})
         self.assertEqual(len(results), 9)
@@ -122,14 +123,31 @@ class PoolTest(unittest.TestCase):
         self.assertEqual({r["arch"] for r in results.values()}, {"arm64", "amd64"})
         ran = self.ran()
         self.assertEqual({line[2] for line in ran}, {"origin", "gx10"})
-        self.assertEqual({line[1] for line in ran if line[0].endswith("benchmark-harness")} - {"main", "side1", "side2"}, set())
         self.assertEqual({line[1] for line in ran if line[0].endswith(("linux-test", "clippy", "shipped-cli"))}, {"main"})
         self.assertTrue(any(r["warm"] for r in results.values()))
         self.assertEqual((self.directory / "1-clippy" / "log").read_text(), "passed\n")
-        self.assertEqual(results["1-clippy"]["observed"]["cpus"], 20)
+        self.assertEqual(results["1-clippy"]["observed"]["cpus"], 8)
         for call in calls:
             folder = next(self.directory.glob(f"pool-{call[0]}-*"))
             self.assertEqual(json.loads((folder / "group.json").read_text())["exit"], 0)
+
+    def test_a_guest_runs_as_many_checks_at_once_as_its_cpus_ram_and_disk_hold(self):
+        gib = 1 << 20
+        self.assertEqual(pool.slots_for(20, 78 * gib, 64 << 30), ["main", "main2", "mid1", "side1", "side2"])
+        self.assertEqual(pool.slots_for(56, 51 * gib, 64 << 30), ["main", "mid1", "side1", "side2"])
+        self.assertEqual(pool.slots_for(20, 22 * gib, 8 << 30), ["main", "side1", "side2"])
+        self.assertEqual(pool.slots_for(64, 120 * gib, 64 << 30), ["main", "main2", "mid1", "mid2", "side1", "side2"])
+        hold = self.fake / "hold"
+        # Each build passes only while the other one is running.
+        together = "touch {mine}; for i in $(seq 100); do [[ -e {other} ]] && exit 0; sleep 0.1; done; exit 9\n"
+        results = self.run_pool([machine("acer")], [("linux-test",), ("clippy",), ("gates",)],
+                                {"1-linux-test": together.format(mine=f"{hold}.a", other=f"{hold}.b"),
+                                 "2-clippy": together.format(mine=f"{hold}.b", other=f"{hold}.a")})
+
+        self.assertEqual({r["state"] for r in results.values()}, {"succeeded"})
+        self.assertEqual({line[0]: line[1] for line in self.ran()},
+                         {"1-linux-test": "main", "2-clippy": "main2", "3-gates": "mid1"})
+        self.assertEqual(len(self.calls()), 1)
 
     def test_a_failed_check_is_reported_once_and_setup_trouble_moves_elsewhere(self):
         marker = self.fake / "first"
@@ -178,8 +196,9 @@ class PoolTest(unittest.TestCase):
         self.assertNotIn(busy["id"], [flag for call in self.calls() for flag in call])
 
     def test_a_machine_past_the_guest_cpu_limit_boots_several_guests(self):
-        results = self.run_pool([machine("ubuntu", "amd64", cores=112, free=108, memory=104745)],
-                                [("linux-test",), ("linux-test",)])
+        with patch.dict(os.environ, {"FAKE_CPUS": "8"}):
+            results = self.run_pool([machine("ubuntu", "amd64", cores=112, free=108, memory=104745)],
+                                    [("linux-test",), ("linux-test",)])
 
         self.assertEqual({r["state"] for r in results.values()}, {"succeeded"})
         sizes = [(call[call.index("--cpus") + 1], call[call.index("--memory-mib") + 1]) for call in self.calls()]

@@ -33,6 +33,9 @@ HEAVY = {"linux-test", "clippy", "grammar-profiles", "shipped-cli"}
 EXPECTED_MINUTES = {"linux-test": 100, "clippy": 30, "grammar-profiles": 75, "shipped-cli": 60,
                     "gates": 20, "dashboard": 12, "benchmark-harness": 8}
 SIDE_SLOTS = 2
+MID_SLOTS = 2
+# One build slot's checkout and Bazel outputs after the full tests and Clippy, with room to grow.
+SLOT_DISK = 24 << 30
 ATTEMPTS = 2
 # A check can also lose its guest to a Span that fails as a whole. Those losses are not attempts.
 LOSSES = 3
@@ -75,6 +78,16 @@ def needs(check):
     return (8, 28 << 10) if check in HEAVY else (1, 1 << 10) if check == SIDE else (4, 14 << 10)
 
 
+def slots_for(cpus, memtotal_kib, disk_bytes):
+    """Name the checks a guest of this size runs at once: any check on main*, gates or the dashboard on mid*."""
+    build, light = needs("linux-test"), needs("gates")
+    memory = memtotal_kib >> 10
+    mains = max(1, min(cpus // build[0], memory // build[1], disk_bytes // SLOT_DISK))
+    mids = min((cpus - mains * build[0]) // light[0], (memory - mains * build[1]) // light[1], MID_SLOTS)
+    return (["main"] + [f"main{i}" for i in range(2, mains + 1)] + [f"mid{i}" for i in range(1, mids + 1)]
+            + [f"side{i}" for i in range(1, SIDE_SLOTS + 1)])
+
+
 def builds(cpus, memory):
     least = needs("linux-test")
     return cpus >= least[0] and memory >= least[1]
@@ -84,9 +97,9 @@ def builds(cpus, memory):
 class Member:
     machine: dict
     target: str
-    slots: dict = field(default_factory=lambda: {"main": None, **{f"side{i + 1}": None for i in range(SIDE_SLOTS)}})
+    slots: dict = field(default_factory=lambda: dict.fromkeys(slots_for(0, 0, 0)))
     seen: dict | None = None
-    last: str | None = None
+    last: dict = field(default_factory=dict)
     ran: Counter = field(default_factory=Counter)
 
     @property
@@ -246,7 +259,8 @@ class Pool:
 
     def fits(self, task, member, slot, remaining, cooling=True):
         check = task[1]
-        if (slot != "main" and check != SIDE) or not member.can(check):
+        kind = slot.rstrip("0123456789")
+        if (kind == "side" and check != SIDE) or (kind == "mid" and check in HEAVY) or not member.can(check):
             return False
         host, until = self.cooldown.get(task, (None, 0))
         if cooling and host == member.host and time.monotonic() < until:
@@ -265,16 +279,18 @@ class Pool:
 
     def choose(self, member, slot, remaining):
         options = [task for task in self.pending if self.fits(task, member, slot, remaining)]
-        if not options or slot != "main":
-            return options[0] if options else None
-        mains = [m.last for group in self.groups for m in group.members if m is not member]
+        if not options or not slot.startswith("main"):
+            # A mid slot leaves the harness to the side slots while gates or a dashboard wait.
+            return min(options, key=lambda task: task[1] == SIDE) if options else None
+        mains = [check for group in self.groups for m in group.members for name, check in m.last.items()
+                 if (m, name) != (member, slot)]
 
         def rank(task):
             check = task[1]
             waiting = sum(EXPECTED_MINUTES[c] for _, c in self.pending if c == check)
             # Builds first. Stay on the check this slot's Bazel outputs are warm for, else take the
             # kind with the most work waiting per machine already on it.
-            return check == SIDE, check not in HEAVY, check != member.last, -waiting / (1 + mains.count(check))
+            return check == SIDE, check not in HEAVY, check != member.last.get(slot), -waiting / (1 + mains.count(check))
         return min(options, key=rank)
 
     def assign(self):
@@ -299,8 +315,8 @@ class Pool:
         folder.mkdir(exist_ok=True)
         (folder / "check.sh").write_text(script)
         member.slots[slot] = key
-        if slot == "main":
-            member.last = check
+        if slot.startswith("main"):
+            member.last[slot] = check
         self.running[key] = (group, member, slot, now, budget)
         group.keys.add(key)
         warm = member.ran[slot]
@@ -430,6 +446,7 @@ class Pool:
                 group.ready_at = time.monotonic()
                 for m in group.members:
                     self.disks[m.host] = m.seen["disk_bytes"]
+                    m.slots = dict.fromkeys(slots_for(m.seen["cpus"], m.seen["memtotal_kib"], m.seen["disk_bytes"]))
                     print(f"{m.machine['name']} joined with {m.seen['cpus']} CPUs, {m.seen['memtotal_kib'] >> 20} GiB "
                           f"RAM and a {m.seen['disk_bytes'] >> 30} GiB work disk", flush=True)
         elif kind == "note":
