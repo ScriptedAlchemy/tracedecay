@@ -34,12 +34,13 @@ EXPECTED_MINUTES = {"linux-test": 100, "clippy": 30, "grammar-profiles": 75, "sh
                     "gates": 20, "dashboard": 12, "benchmark-harness": 8}
 SIDE_SLOTS = 2
 MID_SLOTS = 2
-# One build slot's checkout and Bazel outputs after the full tests and Clippy, with room to grow.
-SLOT_DISK = 24 << 30
+SLOT_DISK = 16 << 30
 ATTEMPTS = 2
 # A check can also lose its guest to a Span that fails as a whole. Those losses are not attempts.
 LOSSES = 3
-HEAVY_DISK = 48 << 30
+# Measured on 20 build checks: 12 to 14 GiB for one build slot and 23 GiB for two, including the
+# shared Git history. A slot is what each build adds; the floor is what a guest needs to take one.
+HEAVY_DISK = 28 << 30
 # A 112-CPU request booted an AMD64 guest that saw 64 CPUs, so a larger machine boots several guests.
 GUEST_CPUS = 64
 MACHINE = {"amd64": "x86_64", "arm64": "aarch64"}

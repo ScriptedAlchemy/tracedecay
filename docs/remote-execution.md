@@ -177,8 +177,9 @@ checkout and Bazel outputs on the guest's work disk, so the next PR rebuilds
 only what its changes reach. Fork PRs keep their own isolated guests.
 
 A guest takes the full tests, Clippy, grammar and shipping checks only with
-8 CPUs, 28 GiB, a 48 GiB work disk and enough of its provider's job limit left
-for the check. A smaller guest takes gates, the dashboard and the harness. A
+8 CPUs, 28 GiB, a 28 GiB work disk and enough of its provider's job limit left
+for the check. Those checks were measured using 12 to 14 GiB of disk alone and
+23 GiB with two running on one guest. A smaller guest takes gates, the dashboard and the harness. A
 provider with the default 8 GiB work disk and one-hour job limit therefore
 never runs a build.
 

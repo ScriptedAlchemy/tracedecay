@@ -136,7 +136,10 @@ class PoolTest(unittest.TestCase):
         self.assertEqual(pool.slots_for(20, 78 * gib, 64 << 30), ["main", "main2", "mid1", "side1", "side2"])
         self.assertEqual(pool.slots_for(56, 51 * gib, 64 << 30), ["main", "mid1", "side1", "side2"])
         self.assertEqual(pool.slots_for(20, 22 * gib, 8 << 30), ["main", "side1", "side2"])
-        self.assertEqual(pool.slots_for(64, 120 * gib, 64 << 30), ["main", "main2", "mid1", "mid2", "side1", "side2"])
+        # Two builds were measured sharing 23 GiB, so a 32 GiB disk still holds two.
+        self.assertEqual(pool.slots_for(20, 78 * gib, 32 << 30), ["main", "main2", "mid1", "side1", "side2"])
+        self.assertEqual(pool.slots_for(64, 120 * gib, 64 << 30),
+                         ["main", "main2", "main3", "main4", "side1", "side2"])
         hold = self.fake / "hold"
         # Each build passes only while the other one is running.
         together = "touch {mine}; for i in $(seq 100); do [[ -e {other} ]] && exit 0; sleep 0.1; done; exit 9\n"
