@@ -21,7 +21,7 @@ hosts that reject them.
 Capture mode starts `tracedecay serve` against an indexed fixture (run it under
 `scripts/with-isolated-tracedecay-daemon.sh`), saves every listing to
 `--out`, and probes each stubbed first route by exact name: a call with no
-arguments must be refused before any effect, the refusal must carry the full
+arguments may succeed only for a read-only tool. Refusals must carry the full
 schema until the host re-lists, the first call must announce `list_changed`,
 and the next list must carry the schema. The fixture worktree must be
 unchanged afterwards. Replay mode reads saved listings, so token counts can be
@@ -38,11 +38,12 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import selectors
+import queue
 import shlex
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any, Iterable, Optional
@@ -193,6 +194,16 @@ class McpSession:
                                         stdout=subprocess.PIPE, stderr=self.stderr,
                                         text=True, encoding="utf-8")
         self.next_id = 0
+        self.lines: queue.Queue[Optional[str]] = queue.Queue()
+        self.reader = threading.Thread(target=self._read_lines, daemon=True)
+        self.reader.start()
+
+    def _read_lines(self) -> None:
+        try:
+            for line in self.process.stdout:
+                self.lines.put(line)
+        finally:
+            self.lines.put(None)
 
     def request(self, method: str, params: Optional[dict] = None,
                 timeout: float = 120.0) -> tuple[dict, list[dict], float]:
@@ -205,33 +216,21 @@ class McpSession:
         self._send(message)
         notifications = []
         while True:
-            if time.monotonic() - started > timeout:
+            remaining = timeout - (time.monotonic() - started)
+            if remaining <= 0:
                 raise TimeoutError(f"{method} did not answer within {timeout}s")
-            line = self.process.stdout.readline()
-            if not line:
+            try:
+                line = self.lines.get(timeout=remaining)
+            except queue.Empty:
+                raise TimeoutError(f"{method} did not answer within {timeout}s") from None
+            if line is None:
                 self.stderr.seek(0)
                 raise RuntimeError(f"server exited during {method}: {self.stderr.read()[-2000:]}")
             frame = json.loads(line)
             if frame.get("id") == self.next_id and "method" not in frame:
-                # A list_changed announced with the reply may follow it.
-                notifications.extend(self._drain())
                 return frame, notifications, (time.monotonic() - started) * 1000
             if "method" in frame and "id" not in frame:
                 notifications.append(frame)
-
-    def _drain(self) -> list[dict]:
-        frames = []
-        selector = selectors.DefaultSelector()
-        selector.register(self.process.stdout, selectors.EVENT_READ)
-        while selector.select(timeout=0.3):
-            line = self.process.stdout.readline()
-            if not line:
-                break
-            frame = json.loads(line)
-            if "method" in frame and "id" not in frame:
-                frames.append(frame)
-        selector.close()
-        return frames
 
     def _send(self, message: dict) -> None:
         self.process.stdin.write(json.dumps(message) + "\n")
@@ -263,40 +262,59 @@ class McpSession:
         except subprocess.TimeoutExpired:
             self.process.kill()
             self.process.wait()
+        self.reader.join()
+        self.process.stdout.close()
+        self.stderr.close()
 
 
-def probe_stubs(session: McpSession, routes: Iterable[str]) -> dict[str, dict]:
+def probe_call(session: McpSession, route: str, tool: dict) -> tuple[str, float, int]:
+    response, notes, elapsed = session.request("tools/call", {"name": route, "arguments": {}})
+    outcome = call_outcome(response, route, tool["inputSchema"])
+    if outcome == "succeeded" and (tool.get("annotations") or {}).get("readOnlyHint") is not True:
+        raise RuntimeError(f"{route} accepted an empty call without a read-only declaration")
+    _, trailing, _ = session.request("ping")
+    changes = sum(note.get("method") == LIST_CHANGED for note in notes + trailing)
+    return outcome, round(elapsed, 1), changes
+
+
+def probe_stubs(session: McpSession, routes: Iterable[str], full: dict[str, dict]) -> dict[str, dict]:
     """Call each stubbed route by exact name with no arguments, twice, then re-list."""
     probes = {}
     for route in routes:
-        first, notes, elapsed = session.request("tools/call", {"name": route, "arguments": {}})
-        second, notes_again, _ = session.request("tools/call", {"name": route, "arguments": {}})
+        first, elapsed, changes = probe_call(session, route, full[route])
+        second, retry_ms, retry_changes = probe_call(session, route, full[route])
         probes[route] = {
-            "first": call_outcome(first, route),
-            "elapsed_ms": round(elapsed, 1),
-            # A notification can trail its reply, so count across both calls.
-            "list_changed_count": sum(n.get("method") == LIST_CHANGED
-                                      for n in notes + notes_again),
-            "frozen_retry": call_outcome(second, route),
+            "first": first,
+            "elapsed_ms": elapsed,
+            "list_changed_count": changes,
+            "frozen_retry": second,
+            "frozen_retry_ms": retry_ms,
+            "frozen_retry_changes": retry_changes,
         }
     relisted = {tool["name"]: tool for tool in session.tools()}
     for route, probe in probes.items():
-        probe["relisted_with_schema"] = bool(declared_arguments(relisted.get(route)))
-        after, _, _ = session.request("tools/call", {"name": route, "arguments": {}})
-        probe["after_relist"] = call_outcome(after, route)
+        probe["relisted_with_schema"] = schema_visible(relisted.get(route), full)
+        after, elapsed, changes = probe_call(session, route, full[route])
+        probe["after_relist"] = after
+        probe["after_relist_ms"] = elapsed
+        probe["after_relist_changes"] = changes
     return probes
 
 
-def call_outcome(frame: dict, route: str) -> str:
+def call_outcome(frame: dict, route: str, schema: dict) -> str:
     marker = f"Full input schema for {route}:"
     if "error" in frame:
-        return "refused-with-schema" if marker in frame["error"].get("message", "") \
-            else "refused"
-    result = frame.get("result") or {}
-    texts = [block.get("text", "") for block in result.get("content") or []]
-    if result.get("isError"):
-        return "refused-with-schema" if any(marker in text for text in texts) else "refused"
-    return "succeeded"
+        texts = [frame["error"]["message"]]
+    else:
+        result = frame["result"]
+        if not result.get("isError"):
+            return "succeeded"
+        texts = [block.get("text", "") for block in result["content"]]
+    for text in texts:
+        _, found, payload = text.rpartition(marker)
+        if found and json.loads(payload) == schema:
+            return "refused-with-schema"
+    return "refused"
 
 
 def git_status(checkout: Path) -> str:
@@ -336,14 +354,15 @@ def capture(args: argparse.Namespace) -> int:
 
     routed, _ = load_scenarios()
     stubbed = {tool["name"]: tool for tool in listings["stubbed"]}
+    full = {tool["name"]: tool for tool in listings["full"]}
     routes = sorted({route for scenario in routed for route in first_routes(scenario)
-                     if route in stubbed and not declared_arguments(stubbed[route])})
+                     if route in stubbed and not schema_visible(stubbed[route], full)})
     before = git_status(checkout)
     session = McpSession(sessions["stubbed"], checkout, env)
     try:
         session.initialize()
         session.tools()
-        probes = probe_stubs(session, routes)
+        probes = probe_stubs(session, routes, full)
     finally:
         session.close()
     after = git_status(checkout)
@@ -358,7 +377,17 @@ def capture(args: argparse.Namespace) -> int:
         "worktree_unchanged": before == after,
     }, indent=1, ensure_ascii=False), encoding="utf-8")
     print(f"captured {len(listings)} listings and {len(probes)} stub probes to {out}")
-    return 0 if before == after else 1
+    failures = [route for route, probe in probes.items()
+                if not announced_once(probe) or not probe["relisted_with_schema"]
+                or "refused" in (probe["first"], probe["frozen_retry"])]
+    if failures:
+        print(f"failed discovery probes: {failures}", file=sys.stderr)
+    return 0 if before == after and not failures else 1
+
+
+def announced_once(probe: dict) -> bool:
+    return (probe["list_changed_count"] == 1 and probe["frozen_retry_changes"] == 0
+            and probe["after_relist_changes"] == 0)
 
 
 # --------------------------------------------------------------------------- #
@@ -403,7 +432,7 @@ def render(summary: dict[str, Any]) -> str:
         relisted = sum(1 for p in probes.values() if p["relisted_with_schema"])
         writes = sorted(route for route, p in probes.items() if p["first"] == "succeeded"
                         and not summary["read_only"].get(route))
-        announced = sum(1 for p in probes.values() if p["list_changed_count"] == 1)
+        announced = sum(1 for p in probes.values() if announced_once(p))
         lines += ["",
                   f"stub probes: {len(probes)} routes; refused empty call {refused}, "
                   f"refusal carried schema {with_schema}, announced list_changed once "

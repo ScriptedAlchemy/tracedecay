@@ -1419,12 +1419,48 @@ def test_discovery_replay():
     check("discovery replay: active fixtures split into routed and zero-call",
           len(routed) > 0 and len(zero_call) > 0
           and all(scenario.get("max_tracedecay_calls") == 0 for scenario in zero_call))
-    check("discovery replay: probes classify refusals that carry the schema",
-          discovery_replay.call_outcome({"result": {"isError": True, "content": [
-              {"type": "text", "text": "Full input schema for tracedecay_signature: {}"}]}},
-              "tracedecay_signature") == "refused-with-schema"
-          and discovery_replay.call_outcome({"error": {"message": "bad"}}, "x") == "refused"
-          and discovery_replay.call_outcome({"result": {"content": []}}, "x") == "succeeded")
+    name = stub["name"]
+    text = f"Full input schema for {name}: {json.dumps(signature_schema)}"
+    refusal = {"result": {"isError": True, "content": [{"type": "text", "text": text}]}}
+    error = {"error": {"message": "bad arguments\n\n" + text}}
+    check("discovery replay: both refusal formats must carry the exact schema",
+          discovery_replay.call_outcome(refusal, name, signature_schema) == "refused-with-schema"
+          and discovery_replay.call_outcome(error, name, signature_schema) == "refused-with-schema"
+          and discovery_replay.call_outcome(error, name, grep_schema) == "refused"
+          and discovery_replay.call_outcome({"error": {"message": "bad"}}, name, {}) == "refused"
+          and discovery_replay.call_outcome({"result": {"content": []}}, name, {}) == "succeeded")
+    frames = """
+import json, sys
+calls = 0
+for line in sys.stdin:
+    request = json.loads(line)
+    if request["method"] == "partial":
+        print("{", end="", flush=True)
+        continue
+    replies = [dict(id=request["id"], result={})]
+    if request["method"] == "tools/call":
+        calls += 1
+    if request["method"] == "tools/call" and calls == 2:
+        replies.append(dict(method="notifications/tools/list_changed"))
+    print("\\n".join(map(json.dumps, replies)), flush=True)
+"""
+    session = discovery_replay.McpSession([sys.executable, "-c", frames], Path(HERE), dict(os.environ))
+    try:
+        tool = {**grep, "annotations": {"readOnlyHint": True}}
+        counts = [discovery_replay.probe_call(session, grep["name"], tool)[2] for _ in range(3)]
+        check("discovery replay: a notification after the retry cannot credit the first call",
+              counts == [0, 1, 0] and not discovery_replay.announced_once({
+                  "list_changed_count": counts[0], "frozen_retry_changes": counts[1],
+                  "after_relist_changes": counts[2]}))
+        try:
+            session.request("partial", timeout=0.1)
+        except TimeoutError:
+            timed_out = True
+        else:
+            timed_out = False
+        check("discovery replay: an incomplete frame cannot stall a request", timed_out)
+    finally:
+        session.close()
 
 
 def main() -> int:
