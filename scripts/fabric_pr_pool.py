@@ -316,10 +316,16 @@ class Pool:
     def scan(self):
         taken = {m.host for group in self.groups for m in group.members}
         fresh, waiting = {}, {}
-        self.machines_seen = self.machines()
+        try:
+            self.machines_seen = self.machines()
+        except (OSError, subprocess.CalledProcessError, json.JSONDecodeError) as error:
+            # The guests already running do not depend on this read, so the next scan tries again.
+            print(f"Could not read the fleet's status: {error}", flush=True)
+            return
         for m in self.machines_seen:
             host = host_of(m)
-            cpus, memory = span.room(m)
+            # A machine that is not ready reports no offer.
+            cpus, memory = span.room(m) if m["state"] == "ready" else (0, 0)
             reason = None
             if host in taken:
                 continue
@@ -359,7 +365,7 @@ class Pool:
             if m["id"] not in joined:
                 for size in [self.size] if self.size else guest_sizes(m):
                     self.open("run", [m], size)
-        self.offers = {host_of(m): span.room(m) for m in self.machines_seen}
+        self.offers = {host_of(m): span.room(m) for m in self.machines_seen if m["state"] == "ready"}
         self.offers_at = time.monotonic()
         described = tuple(sorted(waiting.items()))
         if described != self.waiting:

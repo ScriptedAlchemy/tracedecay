@@ -188,6 +188,13 @@ class PoolTest(unittest.TestCase):
         self.assertEqual(pool.guest_sizes(machine("gx10")), [(20, 81920)])
         self.assertEqual(pool.guest_sizes(machine("wide", cores=96, free=70, memory=40000)), [(64, 40000)])
 
+    def test_a_machine_that_stops_answering_stays_out_without_ending_the_sweep(self):
+        away = dict(id="SHA256:" + "a" * 64, name="away", state="unreachable")
+        results = self.run_pool([away, machine("acer")], [("gates",)], pool_span=False)
+
+        self.assertEqual(results["1-gates"]["state"], "succeeded")
+        self.assertEqual(results["1-gates"]["provider"], "acer")
+
     def test_span_members_take_their_own_maximum_when_fabric_offers_it(self):
         with patch.dict(os.environ, {"FAKE_MAX": "1"}):
             results = self.run_pool([machine("a", memory=40000), machine("b")], [("gates",), ("gates",)])
