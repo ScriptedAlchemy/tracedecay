@@ -122,9 +122,11 @@ pedestrian routes, recorded execution and agent activity distinct.
   the submitter. This dispatcher runs the four suites across ready Fabric
   guests. Do not nest a Fabric dispatcher inside a guest. Verify counts and
   receipts. A skipped suite or mismatched provider leaves the check incomplete.
-- pnpm (pinned by `packageManager`) manages JavaScript packages only. Run
-  `scripts/prepare-fabric` after `pnpm-lock.yaml` changes. The guest mounts
-  its Linux packages on each pnpm invocation. Bazel
+- pnpm (pinned by `packageManager`) manages JavaScript packages only. In a
+  guest, pnpm installs the checkout's lockfile into guest-private
+  `node_modules` before `run` and `exec`, reusing the root's package store.
+  When it reports that the store predates `pnpm-lock.yaml`, run
+  `scripts/prepare-fabric` to make installs fast again. Bazel
   resolves Rust dependencies from the workspace manifests and `Cargo.lock`.
 - By default and with `--on`, `scripts/dev` discards checkout writes at guest exit.
   Pass `--live` to write to the checkout from one guest. Pass `--output PATH`

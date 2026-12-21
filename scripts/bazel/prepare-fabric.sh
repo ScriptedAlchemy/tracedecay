@@ -25,32 +25,39 @@ bazel --batch --nohome_rc --output_user_root=/tmp/bazel fetch --repository_cache
     //scripts:fabric_check_test //scripts:rust_test_environment_probe \
     //crates/tracedecay-engine-node:addon //scripts:gen_builds "$@"
 cp MODULE.bazel.lock /opt/MODULE.bazel.lock
-pnpm fetch --frozen-lockfile --store-dir=/opt/pnpm-store
-pnpm install --offline --frozen-lockfile --store-dir=/opt/pnpm-store
-
-# Mount the Linux packages over each workspace's node_modules only inside the guest.
-mkdir -p /opt/tracedecay
-find . -name node_modules -type d -prune -print | while read -r modules; do
-    mkdir -p "/opt/tracedecay/$(dirname "$modules")"
-    mv "$modules" "/opt/tracedecay/$modules"
-done
-sha256sum pnpm-lock.yaml pnpm-workspace.yaml > /opt/tracedecay/pnpm.sha256
+# The root keeps a warm store and metadata cache, not node_modules. Each guest
+# installs the workspace's own lockfile against them, as CI does.
+export pnpm_config_store_dir=/opt/pnpm-store pnpm_config_cache_dir=/opt/pnpm-cache
+pnpm fetch --frozen-lockfile
+pnpm install --offline --frozen-lockfile
+sha256sum pnpm-lock.yaml > /opt/pnpm-store/lockfile.sha256
 mv /usr/local/bin/pnpm /usr/local/bin/pnpm-real
 cat > /usr/local/bin/pnpm <<'PNPM'
 #!/bin/bash
 set -euo pipefail
-if [[ -f /workspace/pnpm-lock.yaml ]]; then
-    (cd /workspace && sha256sum --quiet -c /opt/tracedecay/pnpm.sha256) || {
-        echo "The pnpm inputs changed. Run pnpm install in this guest or refresh with scripts/prepare-fabric." >&2
-    }
-    while IFS= read -r modules; do
-        dest=/workspace/${modules#/opt/tracedecay/}
-        [[ $(realpath -m "$dest") == "$dest" ]] || { echo "Refusing linked $dest" >&2; exit 1; }
-        mkdir -p "$dest"
-        mountpoint -q "$dest" || mount --bind "$modules" "$dest"
-    done < <(find /opt/tracedecay -name node_modules -type d -prune -print)
+export pnpm_config_store_dir=/opt/pnpm-store pnpm_config_cache_dir=/opt/pnpm-cache
+# Install before run and exec whenever node_modules does not match the lockfile.
+export pnpm_config_verify_deps_before_run=install
+offline=
+if ! awk '$2 == "00000000" {found=1} END {exit !found}' /proc/net/route; then
+    export pnpm_config_offline=true
+    offline=" This guest has no network, so the install fails on a package missing from the store."
 fi
-export pnpm_config_store_dir=/opt/pnpm-store
+# The first call in a guest prepares the workspace.
+if [[ -f /workspace/pnpm-lock.yaml ]] && mkdir /opt/tracedecay 2>/dev/null; then
+    # Guest-private node_modules keep Linux packages off a live checkout. pnpm
+    # copies into them, which on the root's overlay beats hard links by minutes.
+    while IFS= read -r importer; do
+        dest=/workspace/$importer/node_modules
+        dest=${dest/\/.\//\/}
+        [[ $(realpath -m "$dest") == "$dest" ]] || { echo "Refusing linked $dest" >&2; exit 1; }
+        mkdir -p "$dest" "/opt/tracedecay$dest"
+        mount --bind "/opt/tracedecay$dest" "$dest"
+    done < <(awk '/^importers:/{f=1;next} f&&/^[^ ]/{f=0} f&&/^  [^ ]/{sub(/^  /,"");sub(/:$/,"");print}' \
+        /workspace/pnpm-lock.yaml | sort -u)
+    (cd /workspace && sha256sum --status -c /opt/pnpm-store/lockfile.sha256 2>/dev/null) ||
+        echo "fabric: this root's pnpm store predates pnpm-lock.yaml; run scripts/prepare-fabric to refresh it.$offline" >&2
+fi
 exec /usr/local/bin/pnpm-real "$@"
 PNPM
 mv /usr/local/bin/bazel /usr/local/bin/bazel-real
