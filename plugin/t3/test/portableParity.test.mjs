@@ -218,9 +218,12 @@ test('isolated standalone and selected host agree on bounded graph, changes and 
     assert.notEqual(localMap.checkoutId, hostedMap.checkoutId);
     assert.equal(localMap.checkoutId, hash(JSON.stringify(['standalone', checkout])));
     assert.equal(hostedMap.checkoutId, hash(JSON.stringify([scope.environmentId, checkout])));
-    const { next, ...localEvidence } = localMap;
+    const { generation: localGeneration, next, ...localEvidence } = localMap;
+    assert.match(localGeneration, /^[0-9a-f]{64}$/);
     assert.equal(next, null);
     assert.deepEqual(mapEvidence(localEvidence), mapEvidence(hostedMap));
+    const differentEntries = localEvidence.entries.map(entry => ({ ...entry, changed: entry.changed + 1 }));
+    assert.notDeepEqual(mapEvidence({ ...localEvidence, entries: differentEntries }), mapEvidence(hostedMap));
     assert.deepEqual(localMap.entries.map(({ path, changed }) => [path, changed]), [[path, 1]]);
     assertHistory(inspect(main, 'history-after'), yield* currentImpact(), 'changed', checkout, revised);
     for (const [i, owner] of linked.entries()) {
