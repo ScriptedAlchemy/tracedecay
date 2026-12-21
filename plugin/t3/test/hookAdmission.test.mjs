@@ -155,6 +155,28 @@ test('a delivery follows successive writers through an exclusive lock and a rese
   assert.deepEqual(recalled(conversation, session, 'after both writers'), [saved.runId]);
 });
 
+test('a pending hook can follow several short writers past the first two waits', async t => {
+  const { history, conversation, deliver, base } = await fixture(t);
+  const session = { provider: 'codex', sessionId: 'busy-session' };
+  const grant = conversation(session, 'capture-grant');
+  const writer = new DatabaseSync(history);
+  t.after(() => writer.close());
+  writer.exec('BEGIN EXCLUSIVE; UPDATE tracedecay_capture SET cursor=cursor+1');
+  const { turn_id, ...event } = base;
+  const pending = deliver({ ...event, session_id: session.sessionId, last_assistant_message: 'after all handoffs' });
+  const timers = [1_250, 2_500, 3_750, 5_000].map(ms => setTimeout(() =>
+    writer.exec('COMMIT; BEGIN IMMEDIATE; UPDATE tracedecay_capture SET cursor=cursor+1'), ms));
+  timers.push(setTimeout(() => writer.exec('COMMIT'), 6_250));
+  t.after(() => timers.forEach(clearTimeout));
+
+  const result = await pending;
+  assert.equal(result.status, 0, JSON.stringify(result));
+  assert.equal(result.receipt.runId, 'Stop:cursor:' + (grant.cursor + 5));
+  assert.equal(result.receipt.cursor, grant.cursor + 6);
+  assert.equal(conversation(session, 'capture-status').cursor, result.receipt.cursor);
+  assert.deepEqual(recalled(conversation, session, 'after all handoffs'), [result.receipt.runId]);
+});
+
 for (const [phase, lock] of [['initial', 'EXCLUSIVE'], ['extended', 'EXCLUSIVE'], ['extended', 'IMMEDIATE']]) {
   test(`a hook refuses a separately granted history during the ${phase} wait behind BEGIN ${lock}`, async t => {
     const { root, history, scratch } = await fixture(t);
