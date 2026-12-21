@@ -92,7 +92,7 @@ export function GuidedWalk({
   const chooseRoad = useRef<(path: string) => void>(() => {});
   const jump = useRef<(gate: boolean, path?: string) => void>(() => {});
   const [guide, setGuide] = useState<{ from: string; to: string; generation: string | null }>();
-  const destination = guide && guide.generation === village.graph.generation &&
+  const destination = guide && !village.region?.course && guide.generation === village.graph.generation &&
     village.graph.routes.some(r => (r.from === guide.from && r.to === guide.to) || (r.to === guide.from && r.from === guide.to))
     ? village.guide(guide.from, guide.to) : undefined;
   const turnAt = useRef<typeof destination>(undefined);

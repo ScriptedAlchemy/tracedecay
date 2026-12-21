@@ -781,6 +781,17 @@ it.each(['current', 'stale', 'guessed'])('guides a walker only along a current a
   expect(within(walk).getByRole('status').textContent).toContain('tests');
   walkTo(walk, 'ArrowUp');
   expect(within(walk).getByRole('status').textContent).toContain('tests');
+  fireEvent.click(await within(walk).findByText('docs · Code link'));
+  fireEvent.click(within(walk).getByRole('button', { name: 'Guide me to docs' }));
+  expect(within(walk).getByText('↓ Turn toward docs')).toBeTruthy();
+  fireEvent.keyDown(walk, { key: 'm' });
+  act(() => project({ level: 'home', detailed: 0, residents: 0, tags: [{ key: 'gate:library', x: 200, y: 130 }] }));
+  fireEvent.click(screen.getByRole('button', { name: 'Walk to Library · West lane' }));
+  runFrames(3);
+  expect(walk.dataset.road).toBe('library');
+  expect(within(walk).queryByText('↓ Turn toward docs')).toBeNull();
+  walkTo(walk, 'ArrowDown');
+  expect(walk.dataset.road).toBe('library');
 });
 
 const sampleFolders = Array.from({ length: 18 }, (_, i) => entry('area-' + String(i).padStart(2, '0'), true));
@@ -1615,6 +1626,32 @@ it.each(['removed', 'moved', 'revision', 'denied', 'manual'])('does not take ove
   expect(walk.dataset.zone).toBe(reason === 'manual' ? 'Market square' : 'Gate');
   expect(!!ui.queryByText('The previous folder gate could not be verified.')).toBe(reason !== 'manual');
   expect(document.activeElement).toBe(walk);
+});
+
+it.each(['before', 'after'])('honors a Map gate selected %s a delayed parent survey resolves', async when => {
+  let finish!: (page: RepositorySurvey) => void;
+  const pending = new Promise<RepositorySurvey>(resolve => { finish = resolve; });
+  const readMap = vi.fn<NonNullable<ProjectWork['readMap']>>()
+    .mockResolvedValueOnce(gardenParcel)
+    .mockResolvedValueOnce(roseParcel)
+    .mockReturnValueOnce(pending)
+    .mockResolvedValue(gardenParcel);
+  const { walk } = await enterParcelFolder(readMap);
+  await waitFor(() => expect(walk.dataset.follow).toBe('walking'));
+  runFrames(3);
+  returnFromHall(walk);
+  await waitFor(() => expect(readMap).toHaveBeenCalledTimes(3));
+  fireEvent.keyDown(walk, { key: 'm' });
+  if (when === 'after') await act(async () => finish(gardenParcel));
+  act(() => project({ level: 'home', detailed: 0, residents: 0, tags: [{ key: 'gate:library', x: 200, y: 130 }] }));
+  fireEvent.click(screen.getByRole('button', { name: 'Walk to Library · West lane' }));
+  if (when === 'before') await act(async () => finish(gardenParcel));
+  runFrames(3);
+  expect(walk.dataset.road).toBe('library');
+  expect(walk.dataset.zone).toBe('Gate');
+  expect(walk.dataset.follow).toBeUndefined();
+  expect(document.activeElement).toBe(walk);
+  expect(within(walk).queryByText('The previous folder gate could not be verified.')).toBeNull();
 });
 
 it('reports a stalled parcel folder read at the gate and retries there by keyboard', async () => {

@@ -917,6 +917,9 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
       return <button type="button" className="td-town-work td-town-gate" key={tag.key}
         style={{ left: tag.x, top: tag.y }} aria-label={rejoin ?? 'Walk to ' + plot.label} title={rejoin ?? plot.label}
         onClick={() => {
+          location.bookmark.manual = true;
+          crossing.current = undefined;
+          setMissedFolder(false);
           follow?.cancel();
           region.go(plot.key);
           resume();

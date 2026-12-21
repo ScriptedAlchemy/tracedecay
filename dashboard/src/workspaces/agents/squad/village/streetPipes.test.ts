@@ -1,6 +1,8 @@
 import * as T from 'three';
 import { expect, it, onTestFinished, vi } from 'vitest';
-import { districtPlaces, districtRoute, surveySize, type DistrictSite } from './coastalDistrict.ts';
+import { districtPlan } from '../../../../../scripts/bramblewick-index/districts.mjs';
+import { streetWalking } from './streetWalking.ts';
+import { districtPlaces, districtRoute, laneBend, laneFloor, laneLift, surveySize, type DistrictSite } from './coastalDistrict.ts';
 import { avenueHeight } from './avenue.ts';
 import { avenueX } from './streetDistance.ts';
 import { coastalStreets } from './coastalStreets.ts';
@@ -241,4 +243,50 @@ it('lets a selected pipe go idle off road and replaces or withdraws it while roa
   expect(street.focus(at, '')).toBe(true);
   expect(inspection()).toBeUndefined();
   expect(street.trace(6200, false)).toBe(false);
+});
+
+it('walks a selected cross-lane pipe up and down the actual nested street ramp', async () => {
+  const { scene, street } = await mount();
+  const paths = ['main.ts', 'src/pkg/index.ts'];
+  const plan = districtPlan(paths);
+  const entries = paths.map(path => ({
+    path, parcel: plan.get(path)!, folder: false, changed: 0, extension: '.ts', files: 1,
+  }));
+  const identity = { checkoutId: 'nested', head: 'rev' };
+  const sites = districtPlaces([], { ...identity, entries, total: 2, largest: [] });
+  const [low, high] = sites as [DistrictSite, DistrictSite];
+  const { routes } = worldMap(entries, identity, {
+    ...identity, state: 'partial', generation: 'current', observedAt: 1,
+    nodes: paths.map(path => ({ path, id: path, kind: 'file' })),
+    edges: [{ source: low.label, target: high.label, id: 'import', kind: 'imports', authority: 'module_resolved' }],
+    coverage: { filesIndexed: 2, filesListed: 2, unresolved: 0, truncated: false, limitations: [] },
+  });
+  expect(routes).toHaveLength(1);
+  const lift = laneLift(high);
+  expect(lift).toBeCloseTo(.6);
+  const lip = avenueX(high.lane);
+  const point = (distance: number) => v(lip - distance, laneFloor(lip - distance, high.lane, lift), high.lane);
+  street.update(sites, [{ ...routes[0]!, traceFrom: low.label }]);
+  street.focus(point(2), '');
+  scene.updateMatrixWorld(true);
+  const pipes = scene.getObjectByName('pipe-inspection')!.parent!;
+  const walking = streetWalking(scene);
+  for (const direction of [1, -1]) {
+    const start = direction > 0 ? .24 : 4.8;
+    let pose = walking.start(point(start), -direction * Math.PI / 2)!;
+    expect(pose, 'ramp approach').toBeDefined();
+    for (let i = 1; i <= 19; ++i) {
+      const expected = point(start + direction * i * .24);
+      pose = walking.step(pose, 1, 0, .1)!;
+      expect(pose.x).toBeCloseTo(expected.x, 3);
+      expect(pose.y).toBeCloseTo(expected.y, 2);
+    }
+  }
+  for (const distance of [.4, .8, 1.2, 2.4, 3.5, 4.3]) {
+    const start = point(distance);
+    start.y += .16;
+    start.z += laneBend(start.x, high.lane);
+    const ray = new T.Raycaster(start, v(0, -1, 0), 0, .18);
+    expect(ray.intersectObject(pipes).length, String(distance)).toBeGreaterThan(0);
+  }
 });
