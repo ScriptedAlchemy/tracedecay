@@ -1,6 +1,8 @@
 import * as T from 'three';
 import { distantFoliage } from './craftedProps.ts';
 
+export const staticInstances = new WeakMap<T.InstancedMesh, T.InstancedBufferAttribute>();
+
 // Three culls whole batches. A single visible flower can otherwise submit
 // the entire hillside to a software renderer. Only use on fixed scenery,
 // never on moving characters, selectable interiors or shadow passes.
@@ -15,6 +17,7 @@ export function staticDetails(root: T.Group) {
     mesh.computeBoundingSphere();
     const colors = mesh.instanceColor.clone();
     const matrices = mesh.instanceMatrix.clone();
+    staticInstances.set(mesh, matrices);
     const spheres = Array.from({ length: mesh.count }, (_, i) => {
       mesh.getMatrixAt(i, transform);
       return mesh.geometry.boundingSphere!.clone().applyMatrix4(transform.premultiply(mesh.matrixWorld));

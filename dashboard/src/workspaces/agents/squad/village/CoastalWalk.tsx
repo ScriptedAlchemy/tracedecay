@@ -74,7 +74,7 @@ function streetGraphics(ready: (available: boolean) => void, continuous: boolean
   let feedback: ((value: Loading) => void) | undefined;
   let ripple: ReturnType<typeof setTimeout> | undefined;
   let dock: (() => void) | undefined;
-  let last: [WalkPose, number, Look | undefined, boolean] | undefined;
+  let last: Parameters<Scene['position']> | undefined;
   let occupants: Parameters<Scene['cast']>[0] = [];
   let vessels: readonly Vessel[] = [];
   let district: Parameters<Scene['updateDistrict']> | undefined;
@@ -134,8 +134,11 @@ function streetGraphics(ready: (available: boolean) => void, continuous: boolean
       surface?.wake();
       return true;
     },
-    step(pose: WalkPose, phase: number, look: Look | undefined, overview: boolean) {
-      last = [pose, phase, look, overview];
+    explore(...args: Parameters<Scene['explore']>) {
+      return scene?.explore(...args);
+    },
+    step(pose: WalkPose, phase: number, look: Look | undefined, overview: boolean, free?: WalkBookmark['free']) {
+      last = [pose, phase, look, overview, false, free];
       return position();
     },
     cast(people: readonly WalkCharacter[], boats: readonly Vessel[] = []) {

@@ -1,4 +1,4 @@
-import { Box3, Mesh, Triangle, Vector3, type BufferGeometry, type Object3D } from 'three';
+import { Box3, Mesh, Triangle, Vector3, type BufferGeometry, type Matrix4, type Object3D } from 'three';
 import { OBB } from 'three/examples/jsm/math/OBB.js';
 
 export type GroundPoint = { x: number; y: number; z: number };
@@ -39,7 +39,8 @@ export function walkStep(pose: WalkPose, controls: ReadonlySet<WalkControl>, sec
 
 // The cap triangles and bridge sections come from the same geometry as the scene.
 // Water and cliff faces are deliberately absent from this traversable surface.
-export function walkSurface(faces: readonly GroundFace[], obstacles: readonly WalkObstacle[], unit: number) {
+export function walkSurface(faces: readonly GroundFace[], obstacles: readonly WalkObstacle[], unit: number,
+  waterLevel?: (x: number, z: number) => number) {
   const radius = unit * 0.16;
   const step = unit * 0.3;
   const start = new Vector3(), delta = new Vector3(), point = new Vector3(), closest = new Vector3();
@@ -104,7 +105,7 @@ export function walkSurface(faces: readonly GroundFace[], obstacles: readonly Wa
       const y = a.y * u + b.y * v + c.y * (1 - u - v);
       top = top === undefined ? y : Math.max(top, y);
     }
-    return top;
+    return top !== undefined && waterLevel && top <= waterLevel(x, z) ? undefined : top;
   }
   // Find the outward normal at a missing rim sample. Projecting onto the
   // nearest supported triangle also works on diagonal and curved decks.
@@ -203,14 +204,43 @@ export function walkSurface(faces: readonly GroundFace[], obstacles: readonly Wa
   return { height, grounded, move, unit };
 }
 
+export function obstacleBox(box: Box3, matrix: Matrix4): WalkObstacle {
+  const a = new Vector3(), b = new Vector3(), c = new Vector3();
+  const u = new Vector3(), v = new Vector3(), w = new Vector3();
+  const extent = (axis: Vector3) => Math.abs(axis.dot(a)) + Math.abs(axis.dot(b)) + Math.abs(axis.dot(c));
+  const bounds = box.clone().applyMatrix4(matrix);
+  const shape = new OBB().fromBox3(box).applyMatrix4(matrix);
+  // OBB.applyMatrix4 only translates its centre. An offset geometry must
+  // follow the full transform, just like the broad-phase bounds.
+  bounds.getCenter(shape.center);
+  // Three stores a reflection in the sign of the first extent.
+  shape.halfSize.x = Math.abs(shape.halfSize.x);
+  shape.rotation.extractBasis(a, b, c);
+  if (Math.max(Math.abs(a.dot(b)), Math.abs(a.dot(c)), Math.abs(b.dot(c))) > 1e-7) {
+    // Nonuniform parent scales can shear a rotated child. Fit a
+    // conservative orthogonal box to the three transformed half-edges.
+    u.copy(a);
+    w.crossVectors(a, b).normalize();
+    v.crossVectors(w, u);
+    a.multiplyScalar(shape.halfSize.x);
+    b.multiplyScalar(shape.halfSize.y);
+    c.multiplyScalar(shape.halfSize.z);
+    shape.rotation.set(u.x, v.x, w.x, u.y, v.y, w.y, u.z, v.z, w.z);
+    shape.halfSize.set(extent(u), extent(v), extent(w));
+    bounds.setFromCenterAndSize(shape.center, a.set(
+      Math.abs(u.x) * shape.halfSize.x + Math.abs(v.x) * shape.halfSize.y + Math.abs(w.x) * shape.halfSize.z,
+      Math.abs(u.y) * shape.halfSize.x + Math.abs(v.y) * shape.halfSize.y + Math.abs(w.y) * shape.halfSize.z,
+      Math.abs(u.z) * shape.halfSize.x + Math.abs(v.z) * shape.halfSize.y + Math.abs(w.z) * shape.halfSize.z,
+    ).multiplyScalar(2));
+  }
+  return { bounds, shape };
+}
+
 // Collect before instancing so a distant building cannot turn a whole batch's
 // bounding box into an invisible wall. The world transform includes rotation and scale.
 export function walkingObstacles(root: Object3D, ground?: GroundFace[]) {
   root.updateWorldMatrix(true, true);
   const boxes: WalkObstacle[] = [];
-  const a = new Vector3(), b = new Vector3(), c = new Vector3();
-  const u = new Vector3(), v = new Vector3(), w = new Vector3();
-  const extent = (axis: Vector3) => Math.abs(axis.dot(a)) + Math.abs(axis.dot(b)) + Math.abs(axis.dot(c));
   const measured = new Set<BufferGeometry>();
   function visit(part: Object3D) {
     if (floorDetails.has(part)) return;
@@ -227,32 +257,7 @@ export function walkingObstacles(root: Object3D, ground?: GroundFace[]) {
         measured.add(part.geometry);
       }
       if (part.geometry.boundingBox) {
-        const bounds = part.geometry.boundingBox.clone().applyMatrix4(part.matrixWorld);
-        const shape = new OBB().fromBox3(part.geometry.boundingBox).applyMatrix4(part.matrixWorld);
-        // OBB.applyMatrix4 only translates its centre. An offset geometry must
-        // follow the full transform, just like the broad-phase bounds.
-        bounds.getCenter(shape.center);
-        // Three stores a reflection in the sign of the first extent.
-        shape.halfSize.x = Math.abs(shape.halfSize.x);
-        shape.rotation.extractBasis(a, b, c);
-        if (Math.max(Math.abs(a.dot(b)), Math.abs(a.dot(c)), Math.abs(b.dot(c))) > 1e-7) {
-          // Nonuniform parent scales can shear a rotated child. Fit a
-          // conservative orthogonal box to the three transformed half-edges.
-          u.copy(a);
-          w.crossVectors(a, b).normalize();
-          v.crossVectors(w, u);
-          a.multiplyScalar(shape.halfSize.x);
-          b.multiplyScalar(shape.halfSize.y);
-          c.multiplyScalar(shape.halfSize.z);
-          shape.rotation.set(u.x, v.x, w.x, u.y, v.y, w.y, u.z, v.z, w.z);
-          shape.halfSize.set(extent(u), extent(v), extent(w));
-          bounds.setFromCenterAndSize(shape.center, a.set(
-            Math.abs(u.x) * shape.halfSize.x + Math.abs(v.x) * shape.halfSize.y + Math.abs(w.x) * shape.halfSize.z,
-            Math.abs(u.y) * shape.halfSize.x + Math.abs(v.y) * shape.halfSize.y + Math.abs(w.y) * shape.halfSize.z,
-            Math.abs(u.z) * shape.halfSize.x + Math.abs(v.z) * shape.halfSize.y + Math.abs(w.z) * shape.halfSize.z,
-          ).multiplyScalar(2));
-        }
-        boxes.push({ bounds, shape });
+        boxes.push(obstacleBox(part.geometry.boundingBox, part.matrixWorld));
       }
     }
     for (const child of part.children) visit(child);

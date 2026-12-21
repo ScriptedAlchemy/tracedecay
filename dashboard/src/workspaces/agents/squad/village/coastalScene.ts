@@ -1,4 +1,6 @@
 import * as T from 'three';
+import { frameOnFoot, streetWalking } from './streetWalking.ts';
+import type { WalkPose as FootPosition } from './walking.ts';
 import { walkCharacters } from './walkCharacters.ts';
 import { buildHome } from './architecture.ts';
 import { coastalHarbor } from './coastalHarbor.ts';
@@ -173,7 +175,8 @@ export function coastalScene(
   let details = software ? staticDetails(frontage) : undefined;
   const residents = group(town);
   map.attach(residents, scene);
-  let outdoors: { at: T.Vector3; path: string; retreat: number } | undefined;
+  const foot = streetWalking(scene);
+  let outdoors: { at: T.Vector3; path: string; retreat: number; firstPerson: boolean } | undefined;
   function redraw() {
     renderer.shadowMap.needsUpdate = true;
     wake();
@@ -181,6 +184,7 @@ export function coastalScene(
   let waiting: (() => void) | undefined;
   let missing = false;
   const streets = coastalStreets(scene, seed, paving, available => {
+    foot.invalidate();
     missing = !available;
     streetReady(available);
     redraw();
@@ -296,6 +300,7 @@ export function coastalScene(
       districtSites = sites;
       connections = links;
       addressesByResident = doors;
+      foot.invalidate();
       streets.update(sites, links);
       const local = sites.map(districtRoute);
       roads = [...civic, ...local];
@@ -387,11 +392,32 @@ export function coastalScene(
       return changed;
     },
     cast: actors.update,
-    position(pose: WalkPose, phase: number, look?: Look, overview = false, departing = false) {
+    explore(pose: WalkPose, from?: FootPosition, forward = 0, turn = 0, seconds = 0) {
+      if (map.replay || interior) return;
+      if (!from) {
+        const road = roads.find(road => road.path === pose.path);
+        if (!road) return;
+        const { at, yaw } = road.position(pose);
+        const point = foot.start(at, yaw + (pose.facing < 0 ? Math.PI : 0));
+        return point && { point };
+      }
+      const point = foot.step(from, forward, turn, seconds);
+      if (!point) return;
+      if (forward) {
+        for (const road of roads) {
+          if (road.path === 'departure') continue;
+          const door = { path: road.path, distance: road.length, side: 0, facing: 1 as const };
+          const { at } = road.position(door);
+          if (at.distanceToSquared(point) <= .09 && at.distanceToSquared(from) > .09) return { point, door };
+        }
+      }
+      return { point };
+    },
+    position(pose: WalkPose, phase: number, look?: Look, overview = false, departing = false, free?: FootPosition) {
       const canvas = renderer.domElement;
       camera.aspect = canvasAspect();
       const road = roads.find(r => r.path === pose.path);
-      gate = !departing && road && walkZone(road, pose.distance) === 'Gate' ? road.path : undefined;
+      gate = !departing && !free && road && walkZone(road, pose.distance) === 'Gate' ? road.path : undefined;
       if (!road) return;
       if (interior) {
         const { view, group: root } = interior;
@@ -424,14 +450,14 @@ export function coastalScene(
         furnish();
       }
       if (camera.view?.enabled) camera.clearViewOffset();
-      const { at, facing, angle } = frameRoute(camera, road, pose, look);
+      const { at, facing, angle } = free ? frameOnFoot(camera, free) : frameRoute(camera, road, pose, look);
       if (departing) {
         streets.focus(at, 'departure');
         outdoors = undefined;
       } else map.position(camera, at, overview);
       // Move the shadow frustum in street-sized steps, keeping the sun direction
       // fixed and the waterfront lit whenever Harbor is selected.
-      const inland = 'site' in road && at.z > 6 && look?.view !== 'harbor';
+      const inland = (free || 'site' in road) && at.z > 6 && look?.view !== 'harbor';
       const x = inland ? Math.round(at.x / 10) * 10 : 2;
       const z = inland ? Math.round(at.z / 10) * 10 : -7;
       if (light.target.position.x !== x || light.target.position.z !== z) {
@@ -444,12 +470,12 @@ export function coastalScene(
       // Keep the upper terraces as legible as they are from the square.
       const lift = look?.lift ?? 0;
       const retreat = look?.view === 'overlook' ? 19 : 16 * lift;
-      if (!departing) outdoors = { at, path: road.path, retreat };
+      if (!departing) outdoors = { at, path: free ? '' : road.path, retreat, firstPerson: !!free && !overview };
       haze.near = 19 + retreat;
       haze.far = 67 + retreat;
       player.actor.position.copy(at);
       player.actor.rotation.y = facing + (pose.facing < 0 ? Math.PI : 0);
-      player.step(reduced.matches ? 0 : phase, road.floor);
+      player.step(reduced.matches ? 0 : phase, free ? () => at.y : road.floor);
       const resident = actors.gate;
       if (resident && !resident.userData.visit) {
         const spot = 'site' in road
@@ -512,6 +538,7 @@ export function coastalScene(
       if (outdoors && !interior) {
         const { at, path, retreat } = outdoors;
         actors.showLive(!map.replay);
+        if (outdoors.firstPerson) player.actor.visible = false;
         if (actors.gate && !actors.gate.userData.visit) actors.gate.visible = gateVisible && !map.replay;
         if (!map.replay) travelling = actors.advance(fileStreets, now, reduced.matches || map.frozen);
         const action = map.operator?.state ?? 'focused';
@@ -522,7 +549,10 @@ export function coastalScene(
         presence.material.color.setHex(action === 'composing' ? 0x8cf6ff : 0xffe28d);
         const overview = map.frame(camera, path, now, reduced.matches, actors.positions, port.positions);
         presence.scale.setScalar(overview ? Math.max(1, overview.radius / 18) : 1);
-        if (streets.focus(at, path, overview)) renderer.shadowMap.needsUpdate = true;
+        if (streets.focus(at, path, overview)) {
+          foot.invalidate();
+          renderer.shadowMap.needsUpdate = true;
+        }
         travelling = streets.trace(now, reduced.matches || map.frozen) || travelling;
         const distance = camera.position.distanceTo(at);
         haze.near = overview ? camera.position.y + overview.radius * .55 : Math.max(19 + retreat, distance);
