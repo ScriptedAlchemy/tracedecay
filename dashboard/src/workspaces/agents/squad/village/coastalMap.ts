@@ -170,6 +170,7 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
   }
   function project(camera: T.Camera, path: string, detailed: number) {
     const w = canvas.clientWidth, h = canvas.clientHeight;
+    const compact = w <= 760;
     const tags: Tag[] = [];
     picks.length = 0;
     const rects: { x: number; y: number; half: number }[] = [];
@@ -180,15 +181,15 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
       if (Math.abs(p.z) >= 1) return;
       const x = Math.round((1 + p.x) * w / 2), y = Math.round((1 - p.y) * h / 2);
       const request = key.startsWith('request:');
+      const attention = request || waiting.has(key);
       if (!key.startsWith('gate:') && !request) picks.push({ key, x, y });
       if (x < half + 3 || x > w - half - 3) return;
       // On a compact panel the title sits below the host header and the
-      // dock can wrap. Keep the entire request target between those controls.
-      const compact = w <= 760;
-      const lower = request ? compact ? 200 : 100 : 52;
-      const upper = h - (request && compact ? 132 : 85);
-      if (request && (y < 52 || y > h - 85)) return;
-      const anchor = request ? T.MathUtils.clamp(y, lower, upper) : y;
+      // dock can wrap. Keep the request and its resident label clear of both.
+      const lower = attention ? compact ? 200 : 100 : 52;
+      const upper = h - (attention && compact ? 132 : 85);
+      if (attention && (y < 52 || y > h - 85)) return;
+      const anchor = attention ? T.MathUtils.clamp(y, lower, upper) : y;
       for (const offset of offsets) {
         const top = anchor + offset;
         if (top < lower || top > upper ||
@@ -210,7 +211,10 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
         for (const row of people) {
           const id = row.actor.id;
           const at = resident(id);
-          if (at && (!chosen || chosen === id)) tag(id, at, Math.min(w * .109, 72), 1.6, [0, -44, 44]);
+          if (at && (!chosen || chosen === id)) {
+            const offsets = waiting.has(id) ? [0, 44, -62, 88] : [0, -44, 44];
+            tag(id, at, Math.min(w * .109, 72), 1.6, offsets);
+          }
         }
       } else {
         const requests = (page: typeof pages[number]) => level === 'district' ? page.area.requests : page.requests;
