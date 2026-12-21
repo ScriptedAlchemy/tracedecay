@@ -110,161 +110,91 @@ on the submitter. Repeat `--on NAME` to select specific workers.
 
 ## Run Linux checks for open PRs
 
-From a trusted TraceDecay checkout, use an enrolled Fabric CLI, Git with
-`merge-tree --write-tree`, `uv` and a signed-in `gh`. The submitter reads
-GitHub and fetches from this checkout's `origin`. It never posts checks,
-changes branches or starts GitHub Actions.
+Run the speedrun locally from a trusted checkout. It reads public GitHub
+metadata and Git refs, runs Linux checks on enrolled Fabric machines, and
+writes local evidence. It never dispatches GitHub Actions or posts a result.
 
 ```sh
-scripts/fabric_pr_ci.py --dry-run
-scripts/fabric_pr_ci.py
-scripts/fabric_pr_ci.py --pool
-scripts/fabric_pr_ci.py --pool --solo --provider gx10 --provider ubuntu-main
-scripts/fabric_pr_ci.py --pool --wait-minutes 240
-scripts/fabric_pr_ci.py --pr 123 --check linux-test
+pnpm run pr-speedrun --dry-run
+pnpm run pr-speedrun --check benchmark-harness
+pnpm run pr-speedrun --pr 123 --pr 456 --check gates
+pnpm run pr-speedrun
+pnpm run pr-speedrun --resume "$sweep_id" --retry 123-gates
 ```
 
-For first use on a new submitter, run `scripts/fabric_pr_ci.py --prepare origin/master`
-with a trusted revision and Docker Buildx configured for both Linux architectures.
-This builds `~/.local/share/tracedecay/ci/{arm64,amd64}.tar` with Bazel and pnpm
-download caches. Refresh them after toolchain changes. You can point `--roots`
-at a directory with one or both images.
+### Prepare the submitter
 
-The script merges each PR against the tip of its target branch in a temporary
-Git database. This includes PRs stacked on other open branches. Conflicts
-block only the affected PR. Each merged workflow supplies the commands for the
-benchmark harness and gates. Drafts always get the dashboard, full Bazel
-Linux build and tests (`//...`), and Clippy. Other PRs follow the target's
-change filters when the local policy matches. Grammar qualification and the
-release PR's shipped CLI check run when applicable. The runner adapts known
-setup and packaging steps. Hosted setup, uploads and reporting stay on GitHub.
-
-For the full Linux suite, configure the provider with `--work-disk-mib 65536`
-and use an image with the SQLite CLI. A 32 GiB disk filled up during CLI tests.
-The test job drops the root capabilities that bypass file permissions and
-makes the guest's `/dev` directory read-only so tests cannot create lock
-files there. Device I/O and `/dev/shm` remain available. It keeps Bazel's
-project fixtures outside the process temp directory, where
-TraceDecay ignores project markers. Both directories use the disposable
-ext4 work disk. Grammar and shipped CLI checks also use that disk because
-TraceDecay refuses database files on overlay mounts.
-
-By default, each check gets a native ARM64 or AMD64 Linux guest with 4 CPUs
-and 16 GiB. The Python harness needs only 1 CPU and 1 GiB. Shipping needs
-AMD64. Repeat `--provider NAME` to limit the run to specific machines.
-Guests receive the fetched history, separate from the submitter's
-checkout and credentials. Same-repository PRs have direct network access,
-including to provider networks. Forks always run alone with networking
-disabled and can fail if a dependency is missing.
-
-If a provider's network requires an extra certificate authority, verify the
-public root against that host's trusted certificate store. Put each such PEM
-certificate on the submitter in `~/.local/share/tracedecay/ci/provider-ca/`,
-one certificate per `.pem` file. A check does not know which machine it will
-run on, so every same-repository check adds all of them to its disposable
-Linux trust bundle. An intercepting proxy trusted this way can read HTTPS
-traffic from a guest on any machine. Leave private keys out of this directory.
-
-Set `--cpus` and `--memory-mib` to fix the size of every guest.
-`--wait-minutes` limits how long an idle queue waits for capacity (default
-15). It does not limit a running build.
-
-Use `--pool` to run a whole sweep as fast as the fleet allows. It shares
-guests between same-repository branches, so use it only when you trust those
-branches. Each machine boots one native guest sized from its free CPUs and
-RAM, or several past 64 CPUs, which is the most an AMD64 guest brought online.
-The guests stay up and take check after check from one queue, on either
-architecture. Shipping still needs AMD64. Fork PRs keep their own isolated
-guests.
-
-ARM64 machines with the same job limit that can run the same checks share one
-Span. Each member takes its own machine's maximum through
-`fabric span --max-resources`. The queue sends each check into the Span as a
-declared heavy job, `FABRIC_SPAN_COST=cpu:10m`, and names no machine. Span
-places the check on the member with the fewest declared jobs for its CPUs, and
-the whole check runs there. `--solo` gives every machine its own guest
-instead. AMD64 machines always get their own guests, because native Span
-members are ARM64.
-
-A guest holds as many checks at once as it has slots: one build, test or
-Clippy slot per 8 CPUs, 28 GiB and 16 GiB of work disk, then up to two gates
-or dashboard slots per 4 CPUs and 14 GiB left over, plus two Python harnesses.
-The worker names those slots from the guest it lands in and claims a free one,
-preferring a slot that ran the same check before. Each slot keeps its
-checkout, home and Bazel outputs on that guest's ext4 work disk, so the next
-PR rebuilds only what its changes reach. The queue sends a Span no more checks
-than its members' slots hold. Span balances by count and does not see slots,
-so a check can land on a guest whose slots for it are taken while another
-guest has room. It waits there for a minute, then returns to the queue.
-
-A guest takes the full tests, Clippy, grammar and shipping checks only with
-8 CPUs, 28 GiB, a 28 GiB work disk and enough of its provider's job limit left
-for the check. Those checks were measured using 12 to 14 GiB of disk alone and
-23 GiB with two running on one guest. A smaller guest takes gates, the
-dashboard and the harness. A provider with the default 8 GiB work disk and
-one-hour job limit therefore never runs a build. A work disk's size is known
-only once a check lands on it. When Span sends a build to a member that turns
-out too small, the check returns to the queue and the Span is released, so
-its machines regroup by what each can hold.
-
-A guest booted while its machine was busy keeps that size. Once the machine
-has room for one more build slot and a build is waiting, the queue stops
-sending that machine's guests checks, lets the running ones finish and boots
-larger guests. The new guests start with cold slots. With `--cpus` and
-`--memory-mib`, the queue boots a guest only on a machine with that much free.
-
-Only the history archive crosses a Span's shared `/tmp`, which the submitter's
-provider serves. Each member reads it once. Check scripts travel in the
-worker's arguments, and logs and verdicts come back on its output streams. A
-member that cannot read the archive ends the Span once its running checks
-finish, and its machines continue as separate guests.
-
-A check that fails runs once more, because a check sharing a guest with a
-build can lose enough CPU to fail on time alone. Separate guests send the
-second run to another machine when one fits. A Span places the second run
-itself. The check is reported `failed` only after both runs fail, and
-`result.json` names where each ran. A check that passes the second time
-records the first failure in `recovered`. A check whose own setup fails twice,
-or whose guest disk fills twice, is reported `unknown`. A check that was
-running when the submitter stopped has no verdict and runs again on
-`--resume`.
-
-Each pool check's `result.json` records the provider and boot ID of the guest
-it ran in, its slot, whether the slot had run that check before and how long
-it waited for a slot. A Span's `pool-span-*` folder keeps Fabric's receipt in
-`report`, one line per placed process in `processes` and each member's
-placement tally in `log`.
-
-The capacity line totals the offered free CPUs and RAM on physical machines
-that can start at least one waiting check. A machine with several enrollments
-counts once. The queue uses one enrollment per machine while its guests run.
-If no waiting check fits, the runner shows the reasons it is waiting, such as
-no free slots, the provider's job limit, a missing root, a work disk refusal,
-architecture, CPU, or RAM.
-
-A pool check's private `/tmp` lives on its slot of the guest's ext4 work disk.
-The worker mounts the image's Bazel and pnpm caches with copy-on-write
-overlays. Cache writes go to that same disk and disappear at teardown. Slots
-provide no security boundary.
-
-A failing check's log ends with the log of each Bazel test target that failed,
-up to twenty of them. The guest and its Bazel output base are gone once the
-check ends, so without that a failure reports only a count.
-
-The printed results directory contains `plan.json`, per-check logs and Fabric
-records, and a final `summary.json`. A moved head or target makes a result
-stale. Failed, stale, blocked or incomplete runs exit nonzero.
+Use Node 26, the workspace pnpm version, and a Fabric SDK with
+`session({ resources: "available" })`, local release directories and
+`span.import()`. The installed SDK and the contract must resolve the same
+Fabric application package. With a managed Fabric installation, link its
+SDK into the development checkout once after installing dependencies.
 
 ```sh
-scripts/fabric_pr_ci.py --pool --resume "$recent" --resume "$earlier"
-scripts/fabric_pr_ci.py --pool --resume "$recent" --retry 123-dashboard
+pnpm install --frozen-lockfile
+ln -s "$HOME/.local/lib/fabric-cli/app/node_modules/@fabric" node_modules/@fabric
 ```
 
-Use existing results directories in priority order. The first matching
-check for an identical merge is linked into the new run. Keep the referenced
-directories. Inspect the job with `fabric inspect JOB --json` before using
-`--retry PR-CHECK` for a confirmed failure or admission refusal. Lost jobs
-stay incomplete.
+Build the prepared ARM64 image from trusted files with Docker Buildx.
+Keep large image archives and Fabric work disks on a volume with room for
+the toolchain and build caches. Set the Docker storage location before
+building. The current native Span needs ARM64. A shipped x86_64 CLI stays
+incomplete on this platform.
+
+```sh
+git archive HEAD | docker buildx build --platform linux/arm64 --load \
+  -t tracedecay-speedrun -f scripts/bazel/fabric-ci.Dockerfile -
+image=$(docker image inspect tracedecay-speedrun --format '{{.Id}}')
+scripts/dev --output sweep-release.tar ci/pr-sweep/prepare.sh "$image"
+```
+
+The last command installs the isolated application dependencies in a
+disposable guest, builds the Node federation remote, and seals its manifest.
+Install the artifact from the directory printed by Fabric.
+
+```sh
+tar -xf "$artifact_directory/files/sweep-release.tar" -C ci/pr-sweep
+```
+
+A submitter using an exported root filesystem can set
+`TRACEDECAY_CI_ROOT` to its absolute path and supply
+`image=sha256:$(shasum -a 256 "$TRACEDECAY_CI_ROOT" | cut -d' ' -f1)`
+to the preparation command instead. The launcher checks the archive digest.
+Set `TRACEDECAY_CI_ROOT` in the ignored `ci/pr-sweep/.env` to keep that choice.
+Rebuild the release when the image, sweep code, or trusted scope policy
+changes. Only install releases you built or verified.
+
+### Execution and results
+
+One session owns the writable workspace, resident application, bare Git
+repository, pnpm store and Bazel caches. The application pins branch tips
+from Git, verifies the fetched heads and targets, and plans from deterministic
+test merges. A conflict blocks only that PR. The local runner includes
+drafts. It plans fork changes conservatively and refuses to execute them in
+the shared, networked workspace. Only run trusted same-repository code.
+Separate worktrees isolate edits between checks but provide no security
+boundary against malicious code.
+
+Each attempt gets a fresh checkout, home, temporary directory and Bazel
+output root. The disk cache reuses action outputs across worktrees. Closing
+the session discards the working files and warm caches. The host collects
+the plan, summary, per-check result records and logs under
+`~/.local/share/tracedecay/ci/results/<sweep-id>` before closing.
+A disconnect before collection can lose guest evidence.
+
+A confirmed nonzero exit gets one fresh confirmation. An interrupted or
+unknown attempt stays inconclusive. Resume retains prior outcomes only for
+matching merge, recipe, runner, image, Node and platform identities. Keep
+the source sweep for retained logs. Explicit retries require a matching
+confirmed failure. GitHub and Git are checked again at completion. A changed
+head, target, draft or trust status invalidates the verdict. A filtered run
+with no applicable checks cannot report a pass.
+
+Run the local adapter, Git, cancellation and evidence tests in the prepared
+Linux guest with `scripts/dev node --test 'ci/pr-sweep/*.test.ts'`. The
+guest needs Git, Node 26, Python and PyYAML. To exercise the sealed module
+independently of SDK admission, run `node ci/pr-sweep/verify-release.ts
+--check benchmark-harness` in the same disposable guest as preparation.
 
 ## Existing private Bazel execution
 
