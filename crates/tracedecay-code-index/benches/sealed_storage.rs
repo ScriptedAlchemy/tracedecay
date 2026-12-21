@@ -271,15 +271,17 @@ fn main() -> Result<(), Box<dyn Error>> {
         clean: generation_report(
             &store
                 .inner
-                .decode(clean.manifest_bytes(), &clean_operation)?,
+                .decode(clean.manifest_bytes(), &clean_operation, &ActiveControl)?,
             &clean_sealed,
             clean_seal_ms,
             clean_restore_ms,
         )?,
         successor: generation_report(
-            &store
-                .inner
-                .decode(successor.manifest_bytes(), &successor_operation)?,
+            &store.inner.decode(
+                successor.manifest_bytes(),
+                &successor_operation,
+                &ActiveControl,
+            )?,
             &successor_sealed,
             successor_seal_ms,
             successor_restore_ms,
