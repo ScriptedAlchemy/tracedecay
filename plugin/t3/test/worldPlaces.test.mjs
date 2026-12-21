@@ -120,7 +120,7 @@ test('places use offline definitions, captured bindings and resolved nearby call
 });
 
 test('source spans verify file bytes, scope and path before returning verbatim lines', async t => {
-  const bytes = 'const one = 1;\r\nconst two = "世界";\r\n';
+  const bytes = 'const one = 1;\r\nconst two = "世界";\r\n' + '// line\r\n'.repeat(99);
   const path = 'src/shared.ts';
   const { root, query, write, identity } = await fixture(t, { [path]: bytes, 'other/shared.ts': 'const other = 0;' });
   const range = { path, digest: hash(bytes), source: true, startLine: 2, endLine: 2 };
@@ -129,7 +129,11 @@ test('source spans verify file bytes, scope and path before returning verbatim l
     startLine: 2, endLine: 2, nextLine: null, truncated: false, text: 'const two = "世界";\r\n' });
   assert.equal((await query({ ...range, checkoutId: hash('foreign') })).state, 'unavailable');
   assert.equal((await query({ ...range, path: 'other/shared.ts' })).state, 'stale');
-  assert.equal((await query({ ...range, startLine: 3, endLine: 2 })).state, 'unavailable');
+  const full = await query({ ...range, startLine: 1, endLine: 100 });
+  assert.equal(full.state, 'source');
+  assert.equal(full.text.split('\r\n').filter(Boolean).length, 100);
+  assert.deepEqual(await query({ ...range, startLine: 1, endLine: 101 }), { state: 'unavailable' });
+  assert.deepEqual(await query({ ...range, startLine: 3, endLine: 2 }), { state: 'unavailable' });
   await write(path, bytes.replace('世界', 'changed'));
   assert.equal((await query(range)).state, 'stale');
   await rm(join(root, path));
@@ -405,6 +409,11 @@ test('installed operation handlers bind place requests and reject malformed or c
     ]) {
       assert.equal(accepts({ ...address, ...request }), false, JSON.stringify(request));
     }
+    const sourceSpan = { ...address, path, digest: generation, source: true, startLine: 2, endLine: 101,
+      repository: type === 'project' ? generation + '.' + generation : 'linked' };
+    assert.ok(accepts(sourceSpan));
+    assert.equal(accepts({ ...sourceSpan, endLine: 102 }), false);
+    assert.equal(accepts({ ...sourceSpan, endLine: 1 }), false);
     assert.ok(release.operations.some(row => row.localId === id && row.scope === type && row.version === '2'));
     const invoke = (reply, scopeType = type) => Effect.runPromise(handler.handle(input).pipe(Effect.provideService(service, {
       scope: { type: scopeType, environmentId, projectId: 'project', ...(type === 'thread' && { threadId: 'thread' }) },

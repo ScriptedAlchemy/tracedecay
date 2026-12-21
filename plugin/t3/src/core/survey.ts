@@ -1,5 +1,4 @@
 import * as Schema from 'effect/Schema';
-import * as Tuple from 'effect/Tuple';
 import { gitHead as head, sha256Hex as checkoutId } from './hex.ts';
 import { codePath } from './path.ts';
 import { queryResultSize } from './queryFrame.ts';
@@ -124,19 +123,23 @@ export const placeSliceBytes = 42_000;
 export const maxProgramBytes = 8 * 1024 * 1024;
 const absent = Schema.optionalKey(Schema.Never);
 const search = Schema.NonEmptyString.check(Schema.isMaxLength(128), Schema.isTrimmed(), Schema.isPattern(/^[^\0\r\n]+$/));
-const page = { ...address, path: codePath, digest: Schema.optionalKey(checkoutId), search: absent, source: absent };
 const { startLine, endLine } = SourceRangeQuery.fields;
 const sourceSpan = { ...address, path: codePath, startLine, endLine, digest: checkoutId };
 const continuation = Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThan(maxProgramBytes),
   Schema.isMultipleOf(placeSliceBytes));
 const pageOffset = Schema.Union([Schema.Literal(0), continuation]);
-export const placesInput = Schema.Union([
-  Schema.Struct({ ...page, generation: absent, offset: Schema.optionalKey(Schema.Literal(0)) }),
-  Schema.Struct({ ...page, generation: checkoutId, offset: continuation }),
-  Schema.Struct({ ...address, search, offset, path: absent, generation: absent, digest: absent, source: absent }),
-  Schema.Struct({ ...sourceSpan, source: Schema.Literal(true), search: absent, generation: absent, offset: absent })
-    .check(Schema.makeFilter(({ startLine, endLine }) => endLine >= startLine && endLine - startLine < 100)),
-]);
+export function placesInputFor<const Scope extends Schema.Struct.Fields>(scope: Scope) {
+  const scoped = { ...scope, ...address };
+  const page = { ...scoped, path: codePath, digest: Schema.optionalKey(checkoutId), search: absent, source: absent };
+  return Schema.Union([
+    Schema.Struct({ ...page, generation: absent, offset: Schema.optionalKey(Schema.Literal(0)) }),
+    Schema.Struct({ ...page, generation: checkoutId, offset: continuation }),
+    Schema.Struct({ ...scoped, search, offset, path: absent, generation: absent, digest: absent, source: absent }),
+    Schema.Struct({ ...scope, ...sourceSpan, source: Schema.Literal(true), search: absent, generation: absent, offset: absent })
+      .check(Schema.makeFilter(({ startLine, endLine }) => endLine >= startLine && endLine - startLine < 100)),
+  ]);
+}
+export const placesInput = placesInputFor({});
 
 export const workerSurveyInput = surveyFields
   .mapFields(fields => ({
@@ -145,9 +148,9 @@ export const workerSurveyInput = surveyFields
     standalone: Schema.optionalKey(Schema.Struct({ continuation: Schema.NullOr(checkoutId) })),
   }))
   .check(locateMode);
-const withEnvironment = Schema.fieldsAssign({ environmentId: Schema.NonEmptyString.check(Schema.isMaxLength(2048)) });
-export const workerGraphInput = withEnvironment(graphInput);
-export const workerPlacesInput = placesInput.mapMembers(Tuple.map(withEnvironment));
+const environment = { environmentId: Schema.NonEmptyString.check(Schema.isMaxLength(2048)) };
+export const workerGraphInput = Schema.fieldsAssign(environment)(graphInput);
+export const workerPlacesInput = placesInputFor(environment);
 
 export const PlaceSearchHit = Schema.Struct({
   path: codePath, digest: checkoutId, id: identifier, owner: Schema.String.check(Schema.isMaxLength(2048)),
