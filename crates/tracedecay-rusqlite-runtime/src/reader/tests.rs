@@ -494,7 +494,7 @@ fn table_census_reuses_the_leased_reader_until_memory_release_or_replacement() {
         pool
     };
     let census = |pool: &ReaderPool<MeteredReader>, writer: &Connection| {
-        let expected: u64 = writer
+        let expected: i64 = writer
             .query_row(
                 "SELECT sum(payload) FROM dbstat WHERE name='payload'",
                 [],
@@ -514,7 +514,7 @@ fn table_census_reuses_the_leased_reader_until_memory_release_or_replacement() {
                 },
                 TableSizeTelemetrySample {
                     table_name: "payload".into(),
-                    bytes: expected
+                    bytes: u64::try_from(expected).unwrap()
                 },
             ]
         );
