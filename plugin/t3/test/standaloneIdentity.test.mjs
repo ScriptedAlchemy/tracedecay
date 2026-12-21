@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import childProcess, { execFileSync, spawnSync } from 'node:child_process';
 import { constants } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { lstat, mkdir, mkdtemp, open, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, open, readFile, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -10,7 +11,7 @@ import { setTimeout } from 'node:timers/promises';
 import * as Effect from 'effect/Effect';
 import * as Exit from 'effect/Exit';
 import { repositoryIdentity } from '../engine.mjs';
-import { checkoutIdentity } from '../src/core/standaloneIdentity.ts';
+import { checkoutIdentity, verifyQueryCheckout } from '../src/core/standaloneIdentity.ts';
 
 const gitEnv = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, env: gitEnv, encoding: 'utf8' });
@@ -31,37 +32,60 @@ async function repository(t) {
   return root;
 }
 
-// The HEAD lookup is the last Git call and the only one that loads packed
-// references. As a FIFO, that file blocks Git's open until a writer opens it,
-// holding the read inside Git. While the lookup is visible as a child process,
-// the test changes the checkout, then opens the writer to let Git finish.
-function headLookup() {
+// An identity read runs one Git process. Git validates HEAD before it
+// answers, so a FIFO in its place holds Git inside the read until served.
+function topologyQuery() {
   const children = spawnSync('pgrep', ['-P', String(process.pid)], { encoding: 'utf8' }).stdout.trim().split('\n').filter(Boolean);
   return children.length > 0 && spawnSync('ps', ['-ww', '-o', 'args=', '-p', children.join(',')], { encoding: 'utf8' })
-    .stdout.includes('HEAD^{commit}');
+    .stdout.includes('--git-common-dir');
 }
 
-async function holdHeadLookup(root) {
-  execFileSync('mkfifo', [join(root, '.git', 'packed-refs')]);
+async function holdTopology(root) {
+  const head = join(root, '.git', 'HEAD');
+  const content = await readFile(head);
+  await unlink(head);
+  execFileSync('mkfifo', [head]);
   return {
     reached: async () => {
-      while (!headLookup()) await setTimeout(5);
+      while (!topologyQuery()) await setTimeout(5);
     },
-    // Git opens the FIFO more than once and reads nothing from it, since its
-    // size is zero, so the writer stays open until the read settles. Git may
-    // also finish against a replacement without opening it; a reader of our
-    // own then frees the blocked writer.
+    // Serve each open of the FIFO until the read settles. A non-blocking
+    // writer opens only while Git is reading, so nothing is written to a
+    // FIFO that no process will read.
     release: async (fifo, pending) => {
-      const writer = open(fifo, constants.O_WRONLY);
-      const settled = pending.then(() => {}, () => {});
-      const paired = await Promise.race([writer.then(() => true), settled.then(() => false)]);
-      const reader = paired ? null : await open(fifo, constants.O_RDONLY | constants.O_NONBLOCK);
-      await settled;
-      await (await writer).close();
-      await reader?.close();
+      let settled = false;
+      pending.then(() => { settled = true; }, () => { settled = true; });
+      while (!settled) {
+        try {
+          const writer = await open(fifo, constants.O_WRONLY | constants.O_NONBLOCK);
+          await writer.write(content);
+          await writer.close();
+        } catch (error) {
+          if (error.code !== 'ENXIO') throw error;
+        }
+        await setTimeout(5);
+      }
     },
   };
 }
+
+// Records the Git processes started through the shared process helper.
+function recordGit(t, fail = false) {
+  const calls = [];
+  const original = childProcess.execFile;
+  childProcess.execFile = (file, args, options, callback) => {
+    calls.push(args.filter(arg => !['--no-optional-locks', '-c', 'core.fsmonitor=false'].includes(arg)));
+    return original(fail ? join(tmpdir(), 'missing-git-' + process.pid) : file, args, options, callback);
+  };
+  syncBuiltinESMExports();
+  t.after(() => {
+    childProcess.execFile = original;
+    syncBuiltinESMExports();
+  });
+  return calls;
+}
+
+const topologyArgs = ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'];
 
 test('identity names the physical project and checkout of a Git top level', async t => {
   const root = await repository(t);
@@ -118,10 +142,10 @@ test('paths that are not a checkout top level are refused as invalid input', asy
 
 test('a checkout read without interference through the held lookup succeeds', async t => {
   const root = await repository(t);
-  const held = await holdHeadLookup(root);
+  const held = await holdTopology(root);
   const pending = read(root);
   await held.reached();
-  await held.release(join(root, '.git', 'packed-refs'), pending);
+  await held.release(join(root, '.git', 'HEAD'), pending);
   assert.equal((await pending).root, root);
 });
 
@@ -130,12 +154,12 @@ test('a checkout replaced while Git reads it is refused as unavailable', async t
   const replacement = join(await scratch(t), 'replacement');
   await mkdir(replacement);
   git(replacement, 'init', '-q');
-  const held = await holdHeadLookup(root);
+  const held = await holdTopology(root);
   const pending = refusal(root);
   await held.reached();
   await rename(root, root + '.old');
   await rename(replacement, root);
-  await held.release(join(root + '.old', '.git', 'packed-refs'), pending);
+  await held.release(join(root + '.old', '.git', 'HEAD'), pending);
   const error = await pending;
   assert.equal(error._tag, 'FeatureProjectStorageError');
   assert.equal(error.reason, 'unavailable');
@@ -144,12 +168,12 @@ test('a checkout replaced while Git reads it is refused as unavailable', async t
 
 test('a checkout moved away and replaced by a file during Git is refused', async t => {
   const root = await repository(t);
-  const held = await holdHeadLookup(root);
+  const held = await holdTopology(root);
   const pending = refusal(root);
   await held.reached();
   await rename(root, root + '.old');
   await writeFile(root, 'not a checkout');
-  await held.release(join(root + '.old', '.git', 'packed-refs'), pending);
+  await held.release(join(root + '.old', '.git', 'HEAD'), pending);
   assert.equal((await pending).reason, 'unavailable');
 });
 
@@ -160,12 +184,12 @@ test('an alias retargeted while Git reads it is refused', async t => {
   git(other, 'init', '-q');
   const alias = join(await scratch(t), 'alias');
   await symlink(root, alias);
-  const held = await holdHeadLookup(root);
+  const held = await holdTopology(root);
   const pending = refusal(alias);
   await held.reached();
   await unlink(alias);
   await symlink(other, alias);
-  await held.release(join(root, '.git', 'packed-refs'), pending);
+  await held.release(join(root, '.git', 'HEAD'), pending);
   const error = await pending;
   assert.equal(error.reason, 'unavailable');
   assert.equal(error.diagnostic.checkoutPath, root);
@@ -173,13 +197,13 @@ test('an alias retargeted while Git reads it is refused', async t => {
 
 test('aborting the signal interrupts a read and stops a running Git', async t => {
   const root = await repository(t);
-  const held = await holdHeadLookup(root);
+  const held = await holdTopology(root);
   const controller = new AbortController();
   const pending = Effect.runPromiseExit(checkoutIdentity(root, controller.signal));
   await held.reached();
   controller.abort();
   assert.ok(Exit.hasInterrupts(await pending), 'the read ends as an interruption, not an error or success');
-  assert.equal(headLookup(), false, 'interruption returns after Git exits');
+  assert.equal(topologyQuery(), false, 'interruption returns after Git exits');
 
   const aborted = new AbortController();
   aborted.abort();
@@ -188,11 +212,70 @@ test('aborting the signal interrupts a read and stops a running Git', async t =>
 
 test('interrupting the running fiber stops a running Git', async t => {
   const root = await repository(t);
-  const held = await holdHeadLookup(root);
+  const held = await holdTopology(root);
   const controller = new AbortController();
   const pending = Effect.runPromiseExit(checkoutIdentity(root), { signal: controller.signal });
   await held.reached();
   controller.abort();
   assert.ok(Exit.hasInterrupts(await pending));
-  assert.equal(headLookup(), false);
+  assert.equal(topologyQuery(), false);
+});
+
+test('an identity read starts one Git process and needs no HEAD commit', async t => {
+  const root = await repository(t);
+  const calls = recordGit(t);
+  const unborn = await read(root);
+  assert.deepEqual(calls, [topologyArgs], 'an unborn checkout reads its topology once');
+  git(root, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'one');
+  calls.length = 0;
+  assert.deepEqual(await read(root), unborn);
+  await Effect.runPromise(verifyQueryCheckout(root, unborn.checkoutId));
+  assert.deepEqual(calls, [topologyArgs, topologyArgs], 'admission and its recheck each start one Git process');
+});
+
+test('replacing the Git directory behind the same root changes ownership and fails the recheck', async t => {
+  const root = await repository(t);
+  const first = await read(root);
+  await rm(join(root, '.git'), { recursive: true });
+  git(root, 'init', '-q');
+  const second = await read(root);
+  assert.equal(second.root, first.root, 'the root directory itself is unchanged');
+  assert.notEqual(second.projectId, first.projectId);
+  assert.notEqual(second.checkoutId, first.checkoutId);
+  const stale = await Effect.runPromise(Effect.flip(verifyQueryCheckout(root, first.checkoutId)));
+  assert.equal(stale.reason, 'unavailable');
+});
+
+test('linked and nested checkouts keep their own ownership', async t => {
+  const root = await repository(t);
+  git(root, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'one');
+  const linked = join(await scratch(t), 'linked');
+  git(root, 'worktree', 'add', '-q', linked);
+  const nested = join(root, 'nested');
+  await mkdir(nested);
+  git(nested, 'init', '-q');
+  const [main, worktree, inner] = await Promise.all([read(root), read(linked), read(nested)]);
+  assert.equal(worktree.projectId, main.projectId, 'a linked worktree shares its project');
+  assert.notEqual(worktree.checkoutId, main.checkoutId);
+  assert.equal(worktree.commonDirectory, main.commonDirectory);
+  assert.notEqual(inner.projectId, main.projectId, 'a nested repository is its own project');
+  assert.equal(inner.root, nested);
+
+  // Retarget the linked checkout to the nested repository without touching its directory.
+  git(nested, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'one');
+  const other = join(await scratch(t), 'other');
+  git(nested, 'worktree', 'add', '-q', other);
+  await writeFile(join(linked, '.git'), await readFile(join(other, '.git')));
+  const retargeted = await read(linked);
+  assert.equal(retargeted.projectId, inner.projectId);
+  assert.notEqual(retargeted.checkoutId, worktree.checkoutId);
+});
+
+test('ownership is unknown, never inferred, when Git cannot answer', async t => {
+  const root = await repository(t);
+  const calls = recordGit(t, true);
+  const error = await refusal(root);
+  assert.equal(error.reason, 'unavailable');
+  assert.equal(error.diagnostic.problem, 'git-unavailable');
+  assert.deepEqual(calls[0], topologyArgs);
 });
