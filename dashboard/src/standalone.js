@@ -91,11 +91,13 @@ lookup.onsubmit = save.onsubmit = submit;
 lookup.oninput = () => { article.hidden = true; selection = undefined; };
 
 const checkout = element('checkout');
+const explore = element('explore');
+const gates = new Map();
 const browse = element('browse');
 const routeReading = element('route-reading');
 const fileReading = element('file-reading');
 let registry = [];
-let selectedCheckout, pending;
+let selectedCheckout, pending, displayedFile;
 let directory = '';
 
 function startRead() {
@@ -118,6 +120,8 @@ function buttons(id, rows, label, open) {
 
 function clearReadings() {
   article.hidden = routeReading.hidden = fileReading.hidden = true;
+  displayedFile = undefined;
+  element('walk-file').onclick = element('next-source').onclick = null;
   selection = undefined;
   lookup.reset();
   save.reset();
@@ -135,11 +139,15 @@ async function readProject(method, input, update) {
     if (result.projectId !== projectId || result.checkoutId !== checkoutId) throw new Error('denied');
     update(result);
     statusLine.textContent = '';
+    return true;
   } catch (error) {
     if (signal.aborted) return;
     clearReadings();
     if (error.message === 'denied') return refresh(false);
-    if (error.message === 'stale') browse.hidden = true;
+    if (error.message === 'stale') {
+      gates.delete(checkoutId);
+      browse.hidden = true;
+    }
     statusLine.textContent = error.message === 'stale' ? 'The checkout changed. Refresh to read current evidence.' : error.message;
   }
 }
@@ -189,6 +197,7 @@ function openRoutes(head, paths) {
 
 function openFile(path, head, route, startLine = 1, digest) {
   fileReading.hidden = true;
+  displayedFile = undefined;
   return readProject('file', { path, head, startLine, endLine: startLine + 199, route, digest }, file => {
     const isSource = file.state === 'source';
     element('file-location').textContent = path + (isSource ? ' · lines ' + file.startLine + '–' + file.endLine : '');
@@ -196,6 +205,9 @@ function openFile(path, head, route, startLine = 1, digest) {
     element('file-source').textContent = isSource ? file.text : '';
     element('file-digest').textContent = isSource
       ? 'SHA-256 ' + file.digest + (file.truncated ? ' · source excerpt truncated' : '') : file.reason;
+    element('walk-file').hidden = !isSource;
+    displayedFile = isSource ? { path, head, digest: file.digest, route, startLine: file.startLine } : undefined;
+    element('walk-file').onclick = () => enterWorld(displayedFile);
     element('symbol-coverage').textContent = !isSource || file.coverage.state !== 'indexed'
       ? 'Symbol analysis unavailable.' : file.coverage.limited ? 'Partial symbol directory.' : '';
     list('symbols', file.symbols ?? [], row => row.qualifiedName + ' · ' + row.kind + ' · lines ' +
@@ -208,26 +220,84 @@ function openFile(path, head, route, startLine = 1, digest) {
   });
 }
 
-async function refresh(reopen) {
+function labelProjects(projects) {
+  return projects.map(row => {
+    const matches = projects.filter(other => other.label === row.label);
+    if (matches.length === 1) return row;
+    let length = 8;
+    while (matches.some(other => other !== row && other.checkoutId.slice(0, length) === row.checkoutId.slice(0, length))) length++;
+    return { ...row, label: row.label + ' · ' + row.checkoutId.slice(0, length) };
+  });
+}
+
+async function enterWorld(file) {
+  if (!selectedCheckout) return;
+  const { projectId, checkoutId } = selectedCheckout;
   const signal = startRead();
-  const previous = selectedCheckout?.checkoutId;
+  statusLine.textContent = 'Opening Bramblewick…';
+  try {
+    const [{ openWorld }, projects] = await Promise.all([import('./bramblewick.tsx'), query('projects', {}, signal)]);
+    signal.throwIfAborted();
+    if (!projects.some(row => row.projectId === projectId && row.checkoutId === checkoutId)) return refresh(false);
+    if (file) {
+      const current = await query('file', { ...file, projectId, checkoutId, endLine: file.startLine }, signal);
+      signal.throwIfAborted();
+      if (current.state !== 'source' || current.digest !== file.digest || current.checkoutId !== checkoutId ||
+          current.projectId !== projectId || current.head !== file.head) throw new Error('stale');
+    }
+    const origin = displayedFile;
+    statusLine.textContent = '';
+    clearReadings();
+    openWorld(element('bramblewick'), {
+      query, projects: labelProjects(projects), current: checkoutId, gates,
+      source: file && { projectId, checkoutId, path: file.path, head: file.head },
+      close(id, withdrawn) {
+        if (withdrawn) gates.clear();
+        return refresh(!withdrawn && id === checkoutId, id, origin);
+      },
+    });
+  } catch (error) {
+    if (signal.aborted) return;
+    if (error.message === 'denied') return refresh(false);
+    if (error.message === 'stale') {
+      gates.delete(checkoutId);
+      clearReadings();
+    }
+    statusLine.textContent = error.message === 'stale' ? 'The file changed. Read it again before walking.' :
+      'Could not open Bramblewick. You can still browse the checkout here.';
+  }
+}
+
+async function refresh(reopen, previous = selectedCheckout?.checkoutId, origin) {
+  const signal = startRead();
+  registry = [];
   selectedCheckout = undefined;
+  explore.disabled = true;
+  checkout.replaceChildren();
   clearReadings();
   lookup.hidden = browse.hidden = true;
   element('entries').replaceChildren();
   try {
     const projects = await query('projects', {}, signal);
     signal.throwIfAborted();
-    registry = projects;
+    registry = labelProjects(projects);
+    for (const id of gates.keys()) if (!registry.some(row => row.checkoutId === id)) gates.delete(id);
     checkout.replaceChildren(...registry.map(row => new Option(row.label, row.checkoutId)));
     const same = registry.find(row => row.checkoutId === previous);
     selectedCheckout = same ?? registry[0];
     if (!selectedCheckout) throw new Error('No authorized checkout.');
+    explore.disabled = false;
     checkout.value = selectedCheckout.checkoutId;
     lookup.hidden = !selectedCheckout.primary;
-    await openDirectory(same && reopen ? directory : '');
+    const ready = await openDirectory(same && reopen ? directory : '');
+    if (ready && same && reopen && origin && selectedCheckout === same) {
+      await openFile(origin.path, origin.head, origin.route, origin.startLine, origin.digest);
+    }
   } catch (error) {
-    if (!signal.aborted) statusLine.textContent = error.message;
+    if (!signal.aborted) {
+      gates.clear();
+      statusLine.textContent = error.message;
+    }
   }
 }
 
@@ -238,4 +308,5 @@ checkout.onchange = () => {
   return openDirectory('');
 };
 element('refresh').onclick = () => refresh(true);
+explore.onclick = () => enterWorld();
 void refresh(false);

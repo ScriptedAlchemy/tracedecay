@@ -512,7 +512,17 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
     if (key === 'hall' && (projectTravel || value || directory)) return (
       <section className="td-coast-card" aria-label={projectTravel ? 'Project travel' : 'Current directory'}>
         <strong>{projectTravel?.title ?? (value ? directory || 'Project root' : 'Guild hall')}</strong>
-        {projectTravel?.picker}
+        {projectTravel?.walkPicker?.(place => {
+          follow?.cancel();
+          setRequest(null);
+          if (place.id !== projectTravel.currentId) return void region.enter(place);
+          const gate = value && projectWork?.returnGate?.(value.checkoutId);
+          if (gate && value && gate.checkoutId === value.checkoutId && gate.head === value.head &&
+              gate.branch === value.branch && gate.route.path === gate.pose.path &&
+              sites.some(site => site.entry?.path === gate.path && site.key === gate.pose.path)) {
+            region.go(gate.pose.path, gate);
+          } else region.go(JSON.stringify(['project', place.id]));
+        }) ?? projectTravel?.picker}
         {projectTravel && directory && <small>{directory}</small>}
         {directory && <div><button type="button" onClick={() => {
           const parent = trail.current.pop();

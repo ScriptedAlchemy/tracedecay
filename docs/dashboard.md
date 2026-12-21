@@ -56,4 +56,19 @@ In the launch checkout, enter a checkout-relative path and symbol and choose
 **Inspect** to review direct callers, reaching tests and saved decisions.
 If the file or decision revision changes, inspect again before saving.
 
-Use the [T3 remote](../plugin/t3/README.md) for host activity and the Squad view.
+## Walk through a checkout
+
+Choose **Explore Bramblewick** to start on foot. To start at a particular
+file, open its source and choose **Walk to file**. At the gate, choose
+**Enter building** to inspect declarations and available operations.
+Choose **Street** to return to the gate.
+
+Choose **Projects** and use **Walk to checkout** to visit another authorized
+checkout. Return through the same picker. **Back to source** checks the
+original file, line range, and checkout again before displaying the source.
+If WebGL is unavailable, use the directory and static routes in the source browser.
+
+Choose **Open Codex recording** to read a session JSONL file in your
+browser. Select **Replay** to inspect recorded outcomes. **Return to
+checkout** restores the walk. The recording does not supply live activity.
+Use the [T3 remote](../plugin/t3/README.md) for live residents and requests.

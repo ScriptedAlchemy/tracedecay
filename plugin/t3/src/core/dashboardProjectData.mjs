@@ -8,7 +8,8 @@ import { gitHead, sha256Hex } from './hex.ts';
 import { codePath } from './path.ts';
 import { makeReadPolicy } from './readPolicy.ts';
 import { readSourceRange, SourceRangeQuery } from './sourceRange.ts';
-import { graphInput, standaloneSurveyInput } from './survey.ts';
+import { graphInput, placesInputFor, standaloneSurveyInput } from './survey.ts';
+import { surveyCursor } from './surveyCursor.mjs';
 
 const address = { projectId: sha256Hex, checkoutId: sha256Hex };
 const addressed = schema => schema.mapFields(fields => ({ ...fields, ...address }), { unsafePreserveChecks: true });
@@ -38,7 +39,7 @@ function candidateGraph(reader, query) {
 
 export function dashboardProjectMethods(projects, useReader, run, invalidInput) {
   const read = (schema, operation) => run((input) => Effect.gen(function* () {
-    const { projectId, checkoutId, ...query } = yield* Schema.decodeUnknownEffect(addressed(schema),
+    const { projectId, checkoutId, ...query } = yield* Schema.decodeUnknownEffect(schema,
       { onExcessProperty: 'error' })(input).pipe(Effect.mapError(invalidInput));
     const selection = { projectId, checkoutId };
     const { root } = yield* projects.authorize(selection);
@@ -51,13 +52,27 @@ export function dashboardProjectMethods(projects, useReader, run, invalidInput) 
   return {
     projects: run(input => Object.keys(input ?? {}).length === 0 && input !== null && typeof input === 'object' && !Array.isArray(input)
       ? projects.list() : Effect.fail(invalidInput())),
-    directory: read(standaloneSurveyInput, (reader, input) => Effect.map(reader.survey(input), page => {
-      const { head, generation, branch, count, total, entries, next, partial, observedAt } = page;
-      return { directory: input.directory, head, generation, branch, entries, next, observedAt,
-        coverage: { files: count, entries: total, partial } };
+    directory: read(addressed(standaloneSurveyInput), (reader, input) => Effect.map(reader.survey(input), page => {
+      const located = page.entries.findIndex(entry => entry.path === input.locate);
+      const offset = located < 0 ? input.offset : page.entries[located].ordinal - located;
+      return {
+        ...page, directory: input.directory,
+        current: offset > 0 ? surveyCursor(page.generation, offset) : null,
+        previous: offset > 12 ? surveyCursor(page.generation, offset - 12) : null,
+        tips: page.tips.map(tip => ({ ...tip, checkoutId: tip.current ? reader.checkoutId : null, worktree: null })),
+        coverage: { files: page.count, entries: page.total, partial: page.partial },
+      };
     })),
-    routes: read(route, (reader, query) => candidateGraph(reader, query)),
-    file: read(source, (reader, query, root) => Effect.gen(function* () {
+    routes: read(addressed(route), (reader, query) => candidateGraph(reader, query)),
+    places: read(placesInputFor({ projectId: sha256Hex }), (reader, query, root) => Effect.gen(function* () {
+      if (query.path) {
+        const policy = yield* makeReadPolicy(root);
+        const entry = yield* policy.inspect(query.path);
+        if (entry.class !== 'tracked' && entry.class !== 'untracked') return { state: 'unavailable' };
+      }
+      return yield* reader.worldPlaces(query);
+    })),
+    file: read(addressed(source), (reader, query, root) => Effect.gen(function* () {
       const { head, digest, route: via, ...range } = query;
       if (head !== (yield* headOf(root)) || (via && via.head !== head)) return yield* stale();
       const policy = yield* makeReadPolicy(root);

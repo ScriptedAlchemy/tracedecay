@@ -127,7 +127,15 @@ test(dashboard ? "installed SDK and dashboard share cited decisions" :
   assert.match(page.generation, /^[a-f0-9]{64}$/);
   assert.equal(page.entries.length, 12);
   assert.equal(page.coverage.files, 16);
+  assert.equal(page.count, page.coverage.files);
+  assert.equal(page.total, page.coverage.entries);
+  assert.ok(page.tips.every(tip => tip.worktree === null && tip.checkoutId === (tip.current ? other.checkoutId : null)));
   const nextPage = await answer("directory", directory(other, page.next));
+  const locate = { ...directory(other), locate: nextPage.entries[1].path };
+  const located = await answer("directory", locate);
+  assert.equal(located.entries[1].ordinal, 13);
+  assert.deepEqual(located.current, page.next);
+  assert.deepEqual((await answer("directory", directory(other, located.current))).entries, nextPage.entries);
   assert.equal(nextPage.generation, page.generation);
   assert.equal(nextPage.entries.length, 4);
   assert.equal(nextPage.next, null);
@@ -139,6 +147,18 @@ test(dashboard ? "installed SDK and dashboard share cited decisions" :
   assert.deepEqual(await answer("routes", { ...routeQuery, paths: Array(13).fill("lib.rs") }, 400), { state: "invalid-input" });
   const route = await answer("routes", routeQuery);
   const sourceInput = { ...address(other), head: page.head, path: "lib.rs", startLine: 1, endLine: 2 };
+  const room = { ...address(other), head: page.head, path: "alpha.ts" };
+  const symbols = await answer("places", room);
+  assert.equal(symbols.state, "page");
+  assert.deepEqual(address(symbols), address(other));
+  const alpha = await answer("file", { ...sourceInput, path: room.path });
+  const excerpt = { ...room, source: true, digest: alpha.digest, startLine: 2, endLine: 2 };
+  assert.equal((await answer("places", excerpt)).text, "export function alpha() { beta(); }\n");
+  assert.equal((await answer("places", { ...excerpt, digest: "0".repeat(64) })).state, "stale");
+  assert.equal((await answer("places", { ...room, head: mainHead })).state, "stale");
+  assert.equal((await answer("places", { ...room, path: "foreign.rs" })).state, "unavailable");
+  assert.equal((await answer("places", { ...room, projectId: main.projectId }, 403)).state, "denied");
+  assert.equal((await answer("places", { ...room, environmentId: "foreign" }, 400)).state, "invalid-input");
   const opened = await answer("file", sourceInput);
   const primaryFile = await answer("file", { ...sourceInput, ...address(main), head: mainHead });
   assert.equal(primaryFile.text, declaration + "pub fn caller() { target(); }\n");
@@ -234,6 +254,10 @@ test(dashboard ? "installed SDK and dashboard share cited decisions" :
   assert.ok(destination, element("route-coverage").textContent);
   await destination.onclick();
   assert.equal(element("file-source").textContent, moduleSource);
+  if (process.env.TD_STANDALONE_BROWSER === "1") {
+    const { walkDashboard } = await import("./installed-world.mjs");
+    await walkDashboard(require("@playwright/test").chromium, url.href, other.checkoutId, registry, grant);
+  }
   await writeFile(join(quiet, "lib.rs"), "pub fn quiet_target() {}\npub fn quiet_caller() { }\n");
   assert.deepEqual(await answer("routes", { ...routeQuery, generation: route.generation }, 409), { state: "stale" });
   assert.deepEqual(await answer("file", { ...sourceInput, digest: opened.digest }, 409), { state: "stale" });
@@ -250,6 +274,7 @@ test(dashboard ? "installed SDK and dashboard share cited decisions" :
   await writeFile(registry, JSON.stringify([{ ...grant, state: "archived" }]));
   assert.deepEqual(await answer("routes", routeQuery, 403), { state: "denied" });
   assert.deepEqual(await answer("file", sourceInput, 403), { state: "denied" });
+  assert.deepEqual(await answer("places", excerpt, 403), { state: "denied" });
   await door("lib.rs").onclick();
   assert.equal(element("checkout").value, main.checkoutId);
   assert.equal(element("file-reading").hidden, true);

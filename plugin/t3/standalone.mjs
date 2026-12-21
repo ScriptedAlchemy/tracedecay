@@ -105,6 +105,7 @@ export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries
     owner,
   ));
   const query = input => Effect.flatMap(reader, execute => execute(input));
+  const worldAddress = { environmentId: 'standalone', checkoutId: identity(JSON.stringify(['standalone', workspaceRoot])) };
   // The reader searches only this checkout. Name it and the failed request so
   // the caller can rerun in the checkout that holds the path or symbol.
   const unanswered = request => new StandaloneError({ reason: 'unavailable', diagnostic: {
@@ -146,9 +147,8 @@ export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries
       const { operation, changed, unverified } = checked;
       return { state: 'stale', checkoutPath: workspaceRoot, operation, changed, unverified };
     }),
-    worldGraph: ({ head, paths }) => query({ worldGraph: {
-      paths, head, environmentId: 'standalone', checkoutId: identity(JSON.stringify(['standalone', workspaceRoot])),
-    } }),
+    worldGraph: ({ head, paths }) => query({ worldGraph: { paths, head, ...worldAddress } }),
+    worldPlaces: input => query({ worldPlaces: { ...input, ...worldAddress } }),
     survey: input => Effect.gen(function* () {
       const survey = yield* decodeSurveyInput(input).pipe(Effect.mapError(invalidInput));
       const { continuation, ...request } = survey;

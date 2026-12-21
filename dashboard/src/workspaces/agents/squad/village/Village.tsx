@@ -164,7 +164,7 @@ export function Village({
     gate?: ProjectWork['returnGate'];
   }) | null>(() =>
     live && !stale && projectWork?.startOnFoot && !drawerOpen && (!selectedId || projectWork.journey?.switched) && !projectWork.sourceReturn
-      ? { owner: projectWork.currentActorId, gate: projectWork.returnGate } : null);
+      ? { owner: projectWork.currentActorId, gate: projectWork.returnGate, file: projectWork.startFile } : null);
   const [overview, setOverview] = useState(!outing);
   const [exploring, setExploring] = useState(false);
   function closeExplore() {

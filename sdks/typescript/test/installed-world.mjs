@@ -1,0 +1,136 @@
+import assert from "node:assert/strict";
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+
+function simultaneousRecording() {
+  const item = payload => ({ type: "response_item", payload });
+  const result = id => item({ type: "function_call_output", call_id: id,
+    output: "Chunk ID: c2be8c\nWall time: 0.1 seconds\nProcess exited with code 7\nOriginal token count: 0\nOutput:\nprivate-output" });
+  const run = id => item({ type: "function_call", call_id: id, name: "exec_command",
+    arguments: JSON.stringify({ cmd: "npm test -- private-test" }) });
+  const rows = [
+    { type: "session_meta", payload: { id: "private-session", cwd: "/recording" } },
+    run("test"), run("retry"),
+    item({ type: "custom_tool_call", name: "apply_patch", call_id: "edit",
+      input: "*** Begin Patch\n*** Update File: src/example.ts\n@@\n-private-old\n+private-new\n*** End Patch\n" }),
+    result("test"), result("retry"), result("test"),
+    item({ type: "custom_tool_call_output", call_id: "edit",
+      output: "Exit code: 0\nWall time: 0.2 seconds\nOutput:\nSuccess. Updated the following files:\nM src/example.ts\n" }),
+  ];
+  return Buffer.from(rows.map((row, index) => JSON.stringify({
+    ...row, timestamp: new Date(Date.UTC(2026, 0, 1, 0, 0, Math.min(4, index))).toISOString(),
+  })).join("\n"));
+}
+
+export async function walkDashboard(chromium, url, checkoutId, registry, grant) {
+  const browser = await chromium.launch({ args: ["--enable-unsafe-swiftshader"] });
+  const page = await browser.newPage({ hasTouch: true, reducedMotion: "reduce", viewport: { width: 1280, height: 820 } });
+  const errors = [];
+  const file = join(grant.root, "alpha.ts");
+  const initial = await readFile(file, "utf8");
+  const permissions = await readFile(registry);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog", { name: "Bramblewick" });
+  const gate = page.locator('.td-walk[data-zone="Gate"]');
+  const road = page.getByRole("combobox", { name: "Village footpath" });
+  const address = JSON.stringify(["path", checkoutId, "alpha.ts"]);
+  const select = async () => {
+    await page.locator("#checkout").selectOption(checkoutId);
+    await button("alpha.ts").click();
+    await button("Walk to file").waitFor();
+  };
+  const enter = async () => {
+    await button("Walk to file").press("Enter");
+    await gate.waitFor();
+    assert.equal(await road.inputValue(), address);
+  };
+  page.on("pageerror", error => errors.push(error.message));
+  try {
+    await page.goto(url);
+    await select();
+    await enter();
+    await button("Enter building").click();
+    await page.getByRole("region", { name: "Indexed symbols" }).getByRole("button", { name: /^alpha / }).click();
+    await button("Open operation source").click();
+    assert.match(await page.locator(".td-source-excerpt").innerText(), /beta\(\)/);
+    await button("Back").click();
+    await button("Street").click();
+    await gate.waitFor();
+    assert.equal(await road.inputValue(), address);
+    await button("Map overview").click();
+    await page.locator('canvas[data-view="map"]').waitFor();
+    await button("Walk Bramblewick").click();
+    await gate.waitFor();
+    assert.equal(await road.inputValue(), address);
+    await button("Back to source").click();
+    await button("Walk to file").waitFor();
+    assert.equal(await page.locator("#file-source").textContent(), initial);
+    await button("Explore Bramblewick").click();
+    await gate.waitFor();
+    assert.equal(await road.inputValue(), address);
+    const originalWalk = await gate.elementHandle();
+    const second = JSON.stringify(["path", checkoutId, "beta.ts"]);
+    const primary = await page.locator("#checkout option").first().getAttribute("value");
+    await page.getByLabel("Walk to another door").selectOption(second);
+    await page.locator('.td-walk[data-zone="Gate"]').filter({ hasText: "beta.ts" }).waitFor();
+    await button("Projects").click();
+    await page.getByLabel("Walk to checkout").selectOption(primary);
+    await page.getByRole("region", { name: "Project street" }).waitFor();
+    assert.equal(await road.inputValue(), JSON.stringify(["region", primary, primary, "lib.rs"]));
+    await button("Projects").click();
+    await page.getByLabel("Walk to checkout").selectOption(checkoutId);
+    await button("Enter building").waitFor();
+    assert.equal(await road.inputValue(), second);
+    assert.equal(await originalWalk.evaluate(node => node.isConnected), true);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByLabel("Codex JSONL recording").setInputFiles({
+      name: "activity.jsonl", mimeType: "application/jsonl", buffer: simultaneousRecording(),
+    });
+    await button("Replay").tap();
+    const records = dialog.locator(".td-town-playback li");
+    await records.nth(2).waitFor();
+    const text = await records.allTextContents();
+    assert.equal(text.length, 3);
+    assert.ok(text.some(value => value.includes("completed") && value.includes("src/example.ts")));
+    assert.equal(text.filter(value => value.includes("failed") && value.includes("Exit code 7")).length, 2);
+    assert.doesNotMatch(text.join(" "), /private-/);
+    for (const record of await records.all()) {
+      const focus = record.getByRole("button");
+      await focus.tap();
+      assert.equal(await focus.getAttribute("aria-pressed"), "true");
+      const box = await focus.boundingBox();
+      assert.ok(box.x >= 0 && box.x + box.width <= 390 && box.height >= 44, JSON.stringify(box));
+    }
+    await button("Exit replay").tap();
+    await button("Return to checkout").tap();
+    await gate.waitFor();
+    assert.equal(await road.inputValue(), second);
+    await writeFile(file, initial + "// changed\n");
+    await button("Back to source").tap();
+    await page.getByText(/The checkout changed/).waitFor();
+    assert.equal(await page.locator("#file-source").textContent(), "");
+    await writeFile(file, initial);
+    await button("Refresh checkout").click();
+    for (const withdrawn of [JSON.stringify([{ ...grant, state: "archived" }]), "{"]) {
+      await select();
+      await enter();
+      await writeFile(registry, withdrawn);
+      await button("Back to source").tap();
+      await page.locator("#checkout option").first().waitFor({ state: "attached" });
+      assert.equal(await page.locator("#checkout option").count(), 1);
+      assert.notEqual(await page.locator("#checkout").inputValue(), checkoutId);
+      assert.equal(await page.locator("#file-source").textContent(), "");
+      await writeFile(registry, permissions);
+      await button("Refresh checkout").click();
+    }
+    assert.deepEqual(errors, []);
+    console.log("Installed Bramblewick source, gate, map, touch replay and withdrawal passed");
+  } catch (error) {
+    console.error(errors, (await page.locator("body").innerText()).slice(-1500));
+    throw error;
+  } finally {
+    await writeFile(file, initial);
+    await writeFile(registry, permissions);
+    await browser.close();
+  }
+}
