@@ -324,7 +324,7 @@ test "$(findmnt -n -o FSTYPE -T "$root")" = ext4
             self.assertEqual(inspect.call_count, 2)
             self.assertFalse((directory / "4-gates").exists())
             for check in ("dashboard", "clippy", "linux-test"):
-                self.assertEqual((directory / f"4-{check}").resolve(), first / f"4-{check}")
+                self.assertEqual((directory / f"4-{check}").resolve(), (first / f"4-{check}").resolve())
 
     def test_resume_reruns_pool_checks_that_never_reported(self):
         with tempfile.TemporaryDirectory() as tmp:
