@@ -167,7 +167,7 @@ const verifyHistory = (history: HistoryBinding) => Effect.scoped(Effect.gen(func
       error._tag === 'HistoryProfileError' ? new AutomationError({ reason: 'denied' }) : historyFailure(error)));
     if ((current?.identity ?? null) !== identity || (yield* history.checkout) !== checkoutId) return yield* stale();
     if (!current || !owner) return yield* Effect.asVoid(queue.verifyOwner(null));
-    let cursor = yield* queue.bindOwner(owner);
+    let cursor = yield* queue.bindOwner(owner, checkoutId);
     // A live writer can append faster than we drain. Dispatch still checks live consent and evidence.
     const through = yield* invalidationHead(current.db).pipe(Effect.mapError(historyFailure));
     while (cursor < through) {

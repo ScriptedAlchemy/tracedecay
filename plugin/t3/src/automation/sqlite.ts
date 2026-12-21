@@ -118,6 +118,10 @@ const scheduleSchema = `CREATE TABLE IF NOT EXISTS summary_turns (
   provider TEXT NOT NULL UNIQUE,
   lastQueueId INTEGER NOT NULL
 ) STRICT;
+CREATE TABLE IF NOT EXISTS summary_scopes (
+  queueId INTEGER PRIMARY KEY REFERENCES summary_queue(queueId),
+  scope TEXT NOT NULL UNIQUE
+) STRICT;
 CREATE INDEX IF NOT EXISTS automation_runs_status
   ON automation_runs(taskKey, json_extract(record,'$.status'), sequence);
 CREATE INDEX IF NOT EXISTS automation_runs_scheduled

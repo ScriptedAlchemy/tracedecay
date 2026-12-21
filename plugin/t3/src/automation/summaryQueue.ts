@@ -64,7 +64,7 @@ export interface SummaryQueueShape {
   /** Parks queued or claimed but undispatched work as `unavailable` with `code` when its generation still matches. */
   readonly park: (key: SummaryKey, expectedGeneration: number, code: string) => Effect.Effect<SummaryEntry, AutomationError>;
   readonly verifyOwner: (owner: string | null) => Effect.Effect<number | null, AutomationError>;
-  readonly bindOwner: (owner: string) => Effect.Effect<number, AutomationError>;
+  readonly bindOwner: (owner: string, checkoutId?: string) => Effect.Effect<number, AutomationError>;
   readonly drain: (owner: SummaryOwner, after: number, signals: readonly HistoryInvalidation[]) =>
     Effect.Effect<number, AutomationError>;
 }
@@ -195,6 +195,57 @@ export const makeSummaryQueue = Effect.fn('TraceDecay.summaryQueue')(function* (
     db.prepare("SELECT owner, drained FROM summary_owner WHERE name='history'").get(),
   ).pipe(Effect.flatMap(row => row === undefined ? Effect.succeed(null) : row.owner !== owner ? fail('denied')
     : Number.isSafeInteger(row.drained) ? Effect.succeed(row.drained as number) : fail('invalid-record')));
+
+  const indexScopePage = (checkoutId: string) => Effect.gen(function* () {
+    const last = yield* sql(() => db.prepare(`SELECT s.queueId, scope, provider, sessionId FROM summary_scopes s
+      LEFT JOIN summary_queue USING(queueId) ORDER BY s.queueId DESC LIMIT 1`).get());
+    if (last && last.scope !== hash([checkoutId, last.provider, last.sessionId])) return yield* fail('denied');
+    return yield* sql(() => {
+      const rows = db.prepare(`SELECT queueId, provider, sessionId FROM summary_queue
+        WHERE queueId > ? ORDER BY queueId LIMIT 64`).all(last?.queueId ?? 0);
+      if (rows.length === 0) return true;
+      const insert = db.prepare('INSERT INTO summary_scopes(queueId, scope) VALUES (?, ?)');
+      for (const row of rows) insert.run(row.queueId!, hash([checkoutId, row.provider, row.sessionId]));
+      return rows.length < 64;
+    });
+  });
+
+  const drainPage = ({ owner, checkoutId }: SummaryOwner, after: number, signals: readonly HistoryInvalidation[]) =>
+    Effect.gen(function* () {
+      const drained = yield* verifyOwner(owner);
+      if (drained === null) return yield* fail('denied');
+      if (drained !== after) return yield* fail('stale');
+      if (signals.length === 0) return after;
+      if (!(yield* indexScopePage(checkoutId))) return null;
+      const sessions = yield* sql(() => {
+        const lookup = db.prepare(`SELECT provider, sessionId FROM summary_scopes
+          JOIN summary_queue USING(queueId) WHERE scope=?`);
+        const matches = new Map<string, SummaryKey>();
+        for (const scope of new Set(signals.map(signal => signal.scope))) {
+          const key = lookup.get(scope) as SummaryKey | undefined;
+          if (key === undefined) continue;
+          if (hash([checkoutId, key.provider, key.sessionId]) !== scope) return null;
+          matches.set(scope, key);
+        }
+        return matches;
+      });
+      if (sessions === null) return yield* fail('invalid-record');
+      let cursor = after;
+      for (const signal of signals) {
+        if (!Number.isSafeInteger(signal.sequence) || signal.sequence <= cursor) return yield* fail('invalid-input');
+        cursor = signal.sequence;
+        const key = sessions.get(signal.scope);
+        if (key === undefined) continue;
+        const current = yield* required(key);
+        if (signal.kind !== 'revoke') yield* invalidateIn(key, {
+          newestSourceId: signal.kind === 'erase' ? 0 : current.newestSourceId, erasedFromSourceId: 1,
+        });
+        else if (current.state === 'pending' || current.state === 'retryable' || current.state === 'claimed')
+          yield* parkIn(key, current.generation, consentWithdrawn);
+      }
+      yield* sql(() => db.prepare("UPDATE summary_owner SET drained=? WHERE name='history'").run(cursor));
+      return cursor;
+    });
 
   const queue: SummaryQueueShape = {
     observe: (key, newestSourceId) => transaction(Effect.gen(function* () {
@@ -366,42 +417,20 @@ export const makeSummaryQueue = Effect.fn('TraceDecay.summaryQueue')(function* (
         entry(row).pipe(Effect.map(value => ({ queueId: queueId as number, entry: value })))))),
     park: (key, expectedGeneration, code) => transaction(parkIn(key, expectedGeneration, code)),
     verifyOwner,
-    bindOwner: owner => transaction(verifyOwner(owner).pipe(Effect.flatMap(drained => drained !== null ? Effect.succeed(drained)
-      : sql(() => db.prepare("INSERT INTO summary_owner(name, owner) VALUES ('history', ?)").run(owner)).pipe(Effect.as(0))))),
-    drain: ({ owner, checkoutId }, after, signals) => transaction(Effect.gen(function* () {
-      const row = yield* sql(() => db.prepare("SELECT owner, drained FROM summary_owner WHERE name='history'").get());
-      if (row?.owner !== owner) return yield* fail('denied');
-      if (row.drained !== after) return yield* fail('stale');
-      // History scopes digest the checkout with the session, so another checkout's scope never matches.
-      // Keep at most the current page of matching sessions in memory.
-      const sessions = yield* sql(() => {
-        const wanted = new Set(signals.map(signal => signal.scope));
-        const matches = new Map<string, SummaryKey>();
-        if (!wanted.size) return matches;
-        for (const row of db.prepare('SELECT provider, sessionId FROM summary_queue').iterate()) {
-          const { provider, sessionId } = row as SummaryKey;
-          const scope = hash([checkoutId, provider, sessionId]);
-          if (wanted.delete(scope)) matches.set(scope, { provider, sessionId });
-          if (!wanted.size) break;
-        }
-        return matches;
-      });
-      let cursor = after;
-      for (const signal of signals) {
-        if (!Number.isSafeInteger(signal.sequence) || signal.sequence <= cursor) return yield* fail('invalid-input');
-        cursor = signal.sequence;
-        const key = sessions.get(signal.scope);
-        if (key === undefined) continue;
-        const current = yield* required(key);
-        if (signal.kind !== 'revoke') yield* invalidateIn(key, {
-          newestSourceId: signal.kind === 'erase' ? 0 : current.newestSourceId, erasedFromSourceId: 1,
-        });
-        else if (current.state === 'pending' || current.state === 'retryable' || current.state === 'claimed')
-          yield* parkIn(key, current.generation, consentWithdrawn);
-      }
-      yield* sql(() => db.prepare("UPDATE summary_owner SET drained=? WHERE name='history'").run(cursor));
-      return cursor;
+    bindOwner: (owner, checkoutId) => transaction(Effect.gen(function* () {
+      const cursor = yield* verifyOwner(owner);
+      if (cursor === null) yield* sql(() => db.prepare("INSERT INTO summary_owner(name, owner) VALUES ('history', ?)").run(owner));
+      if (checkoutId !== undefined) yield* indexScopePage(checkoutId);
+      return cursor ?? 0;
     })),
+    drain: (owner, after, signals) => Effect.gen(function* () {
+      const page = transaction(drainPage(owner, after, signals));
+      while (true) {
+        const cursor = yield* page;
+        if (cursor !== null) return cursor;
+        yield* Effect.yieldNow;
+      }
+    }),
   };
   return queue;
 });

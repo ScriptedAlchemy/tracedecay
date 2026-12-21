@@ -1,7 +1,7 @@
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
-import { conversationDigest, conversationId, hash } from '../lcm/standaloneConversation.ts';
-import { conversationHistory } from '../standaloneHistory.ts';
+import { conversationDigest, ConversationError, conversationId, hash } from '../lcm/standaloneConversation.ts';
+import { conversationHistory, RedactedRun } from '../standaloneHistory.ts';
 import {
   AutomationError, GenerationFailure, SummaryAnswer, SummaryKey, type AutomationSettings,
   type SummaryClaim, type SummaryGeneration, type SummaryUsage,
@@ -52,6 +52,8 @@ const changed = () => noDispatch('sources-changed');
 const unavailable = () => noDispatch('generation-unavailable');
 const unavailableRead = () => noDispatch('admission-unavailable', true);
 const sameSession = (a: SummaryKey, b: SummaryKey) => a.provider === b.provider && a.sessionId === b.sessionId;
+const staleRead = (error: unknown) =>
+  error instanceof ConversationError && error.reason === 'stale' && !(error instanceof RedactedRun);
 const publicationStale = () => new AutomationError({ reason: 'stale' });
 const isPortAnswer = Schema.is(PortAnswer);
 
@@ -88,19 +90,19 @@ export function standaloneSummaryGeneration(input: Inputs): SummaryGeneration {
     // An unrelated history commit also changes SQLite's data_version. Repeat
     // only reads, on a fresh connection with the same checkout and revision.
     const read = (request: unknown) => Effect.scoped(conversationHistory(history.file, request, checkout)).pipe(
-      Effect.retry({ times: 1, while: error => error.reason === 'stale' }),
+      Effect.retry({ times: 1, while: staleRead }),
+      Effect.mapError(error => error.reason === 'denied' || (error.reason === 'stale' && !staleRead(error))
+        ? changed() : unavailableRead()),
     );
     const assertConsent = Effect.gen(function* () {
       yield* assertGenerationBinding(binding, selected(claim).pipe(Effect.map(bind)), changed);
-      const capture = yield* read({ ...key, operation: 'capture-status' }).pipe(Effect.mapError(error =>
-        error.reason === 'stale' || error.reason === 'denied' ? changed() : unavailableRead()));
+      const capture = yield* read({ ...key, operation: 'capture-status' });
       if (!('consentRevision' in capture) || capture.consentRevision !== target.captureRevision ||
           !('cursor' in capture) || typeof capture.cursor !== 'number' || capture.cursor < target.sourceId)
         return yield* noDispatch('consent-withdrawn');
       yield* assertGenerationBinding(binding, selected(claim).pipe(Effect.map(bind)), changed);
     });
-    const plan = read({ ...run, operation: 'plan' }).pipe(Effect.mapError(error =>
-      error.reason === 'stale' || error.reason === 'denied' ? changed() : unavailableRead()));
+    const plan = read({ ...run, operation: 'plan' });
     const revision = Effect.gen(function* () {
       yield* assertConsent;
       const current = yield* plan;
@@ -121,7 +123,7 @@ export function standaloneSummaryGeneration(input: Inputs): SummaryGeneration {
       for (let pageNumber = 0; pageNumber < 64; pageNumber++) {
         const page = yield* read({
           ...run, operation: 'expand', revision: expectedRevision, budget: pageBudget, offset, textOffset,
-        }).pipe(Effect.mapError(error => error.reason === 'stale' || error.reason === 'denied' ? changed() : unavailableRead()));
+        });
         if (!('nextOffset' in page) || !('sources' in page) || !Array.isArray(page.sources)) return yield* changed();
         for (const { ref, text } of page.sources) {
           if (!('runId' in ref) || ref.runId !== run.runId || ref.revision !== expectedRevision || typeof text !== 'string' ||

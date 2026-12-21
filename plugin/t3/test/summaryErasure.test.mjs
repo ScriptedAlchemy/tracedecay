@@ -229,3 +229,82 @@ test('a history pass drains its original pages and leaves concurrent invalidatio
     assert.equal((yield* queue.read(key)).newestSourceId, 0);
   })));
 });
+
+test('late and missing scopes stay bounded after interrupted indexing, reopen and competing drains', async t => {
+  const { makeSummaryQueue } = await import('../src/automation/summaryQueue.ts');
+  const { hash } = await import('../src/lcm/standaloneConversation.ts');
+  const dir = await mkdtemp(join(tmpdir(), 'td-scope-index-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, 'store.sqlite');
+  const owner = { owner: 'd'.repeat(64), checkoutId: 'Private CHECKOUT' };
+  const target = { provider: 'z', sessionId: 'MixedCase' };
+  const scope = hash([owner.checkoutId, target.provider, target.sessionId]);
+  const open = (work, signal) => Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    return yield* work(yield* makeSummaryQueue(file));
+  })), { signal });
+  await open(function* (queue) {
+    yield* queue.observe(target, 3);
+    yield* queue.observe({ ...target, sessionId: 'mixedcase' }, 4);
+    yield* queue.bindOwner(owner.owner);
+  });
+  const db = new DatabaseSync(file);
+  t.after(() => db.close());
+  db.exec('DROP TABLE IF EXISTS summary_scopes');
+  const grow = db.prepare(`WITH RECURSIVE rows(i) AS (VALUES(?) UNION ALL SELECT i+1 FROM rows WHERE i<?)
+    INSERT INTO summary_queue(provider,sessionId,state,newestSourceId,attemptedSourceId)
+    SELECT 'a','done-'||i,'current',1,1 FROM rows`);
+  grow.run(1, 512);
+  const signal = sequence => ({ sequence, scope, kind: 'redact' });
+  const cursor = () => db.prepare('SELECT drained FROM summary_owner').get().drained;
+  const abort = new AbortController();
+  const exec = DatabaseSync.prototype.exec;
+  await open(q => q.verifyOwner(owner.owner));
+  const commits = t.mock.method(DatabaseSync.prototype, 'exec', function (sql) {
+    const result = exec.call(this, sql);
+    if (sql === 'COMMIT' && this.location() === file) abort.abort();
+    return result;
+  });
+  await assert.rejects(open(q => q.drain(owner, 0, [signal(1)]), abort.signal));
+  commits.mock.restore();
+  assert.equal(abort.signal.aborted, true);
+  assert.equal(cursor(), 0);
+  const indexed = db.prepare('SELECT count(*) AS n FROM summary_scopes').get().n;
+  assert.ok(indexed > 0 && indexed < 512);
+  const compete = () => open(q => Effect.result(q.drain(owner, 0, [signal(1)])));
+  const results = await Promise.all([compete(), compete()]);
+  assert.deepEqual(results.map(r => r.success ?? r.failure.reason).sort(), [1, 'stale']);
+  const prepare = t.mock.method(DatabaseSync.prototype, 'prepare');
+  const measure = () => open(function* (q) {
+    const after = cursor();
+    prepare.mock.resetCalls();
+    const end = yield* q.drain(owner, after, [signal(after + 1),
+      { ...signal(after + 2), scope: scope.toUpperCase(), kind: 'erase' }]);
+    const steps = prepare.mock.calls.reduce((n, { result }) => n + result.stat('vmStep'), 0);
+    assert.equal(end, after + 2);
+    assert.equal((yield* q.read(target)).newestSourceId, 3);
+    assert.equal((yield* q.read({ ...target, sessionId: 'mixedcase' })).revision, 1);
+    return steps;
+  });
+  const small = await measure();
+  grow.run(513, 4096);
+  await open(function* (queue) {
+    const next = { provider: 'codex', sessionId: 'new' };
+    yield* queue.observe(next, 1);
+    yield* queue.drain(owner, 3, [{ sequence: 4, scope: hash([owner.checkoutId, next.provider, next.sessionId]), kind: 'erase' }]);
+    assert.equal((yield* queue.read(next)).newestSourceId, 0);
+  });
+  const large = await measure();
+  assert.ok(small > 0 && large < 2 * small, `SQLite VM steps grew from ${small} to ${large}`);
+  await open(function* (queue) {
+    const before = yield* queue.read(target);
+    assert.equal(before.revision, 4);
+    for (const sequence of [7, Number.MAX_SAFE_INTEGER + 1]) {
+      assert.equal((yield* Effect.flip(queue.drain(owner, 6, [signal(7), signal(sequence)]))).reason, 'invalid-input');
+    }
+    assert.equal((yield* Effect.flip(queue.drain({ ...owner, owner: 'other' }, 6, [signal(7)]))).reason, 'denied');
+    assert.equal((yield* Effect.flip(queue.drain({ ...owner, checkoutId: 'other' }, 6, [signal(7)]))).reason, 'denied');
+    assert.equal(cursor(), 6);
+    assert.deepEqual(yield* queue.read(target), before);
+  });
+  assert.equal((await readFile(file)).includes(owner.checkoutId), false);
+});

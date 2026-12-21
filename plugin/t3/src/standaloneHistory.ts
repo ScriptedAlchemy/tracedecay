@@ -39,12 +39,14 @@ const evidenceGap = (run: GapRun) => ({
   runId: run.runId, revision: run.revision, gap: run.body.gap,
 });
 
+export class RedactedRun extends ConversationError {}
+
 const loadRun = Effect.fn('TraceDecay.loadConversationRun')(function* (
   scope: string, row: Record<string, unknown>,
 ): Effect.fn.Return<HistoryRun, ConversationError> {
   const { runId, revision, record } = row;
   if (typeof runId !== 'string' || typeof revision !== 'string') return yield* invalidRecord();
-  if (record === null) return yield* stale();
+  if (record === null) return yield* new RedactedRun({ reason: 'stale' });
   if (typeof record !== 'string') return yield* invalidRecord();
   const body = yield* decodeHistoryBody(record).pipe(Effect.mapError(invalidRecord));
   if (hash([scope, runId, body]) !== revision) return yield* invalidRecord();

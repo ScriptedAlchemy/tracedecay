@@ -700,3 +700,44 @@ test('a retried generation preserves both usage receipts and publishes once acro
   assert.deepEqual(receipts.map(r => [r.disposition, r.usage.inputTokens]), [['failed', 3], ['published', 4]]);
   assert.equal((await call({ ...run, operation: 'plan' })).published, true);
 });
+
+for (const phase of ['admission', 'publication']) test(`two concurrent commits during ${phase} defer the work without losing approval or resending`, async t => {
+  const s = scratch(t);
+  const { history, add, call } = historyFixture(s, 'claude');
+  const { key, target, run } = await add('unchanged');
+  s.configure({ jobs: [], summaryConsent: [key], summaryTargets: [target] });
+  let racing = false;
+  let checks = 0;
+  let sends = 0;
+  const checkout = history.checkout.pipe(Effect.tap(() => Effect.gen(function* () {
+    if (racing && [2, 4].includes(++checks)) {
+      yield* Effect.promise(() => call({ ...key, sessionId: 'live-' + checks, operation: 'capture-grant' }));
+    }
+  })));
+  const generators = { codex: { summary: async ({ sourceIds }, { beforeDispatch }) => {
+    racing = phase === 'admission';
+    await beforeDispatch();
+    sends++;
+    racing = phase === 'publication';
+    return { sourceIds, text: 'Verified', billing: 'charged' };
+  } } };
+  const tick = time => Effect.runPromise(TestClock.setTime(time).pipe(
+    Effect.andThen(standaloneAutomationProgram({ ...s.paths, history: { ...history, checkout }, generators }, { operation: 'tick' })),
+    Effect.provide(TestClock.layer()),
+  ));
+  const receipts = async () => (await s.call({ ...key, operation: 'summary-receipts' })).receipts.map(r => r.disposition);
+  await tick(10_000);
+  assert.equal(checks, 4);
+  racing = false;
+  const { entry } = await s.call({ ...key, operation: 'summary' });
+  assert.equal(entry.nextAttemptAtMs, 40_000);
+  assert.equal(entry.state, phase === 'admission' ? 'retryable' : 'claimed');
+  assert.equal((await call({ ...run, operation: 'plan' })).revision, target.revision);
+  await tick(39_999);
+  assert.equal(sends, phase === 'admission' ? 0 : 1);
+  assert.deepEqual(await receipts(), phase === 'admission' ? [] : ['completed']);
+  await tick(40_000);
+  assert.equal(sends, 1);
+  assert.deepEqual(await receipts(), ['published']);
+  assert.equal((await call({ ...run, operation: 'plan' })).published, true);
+});
