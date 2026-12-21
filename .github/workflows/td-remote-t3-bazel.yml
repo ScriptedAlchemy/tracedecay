@@ -141,7 +141,7 @@ jobs:
           bash .github/tools/remote-canary/node-test.sh \
             dashboard/scripts/bramblewick-index/index.test.mjs plugin/t3/test/worldPlaces.test.mjs \
             plugin/t3/test/projectTravelWorld.test.mjs plugin/t3/test/worldGraph.test.mjs plugin/t3/test/readerRetention.test.mjs \
-            plugin/t3/test/squad.test.mjs plugin/t3/test/impactSource.test.mjs
+            plugin/t3/test/squad.test.mjs plugin/t3/test/impactSource.test.mjs plugin/t3/test/hostedProviderHome.test.mjs
 
       - name: Exercise standalone history, portable installation and CodeGraph behavior
         run: |
