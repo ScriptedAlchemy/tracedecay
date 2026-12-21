@@ -2412,3 +2412,131 @@ it('stays at the square when paging from the guild hall', async () => {
   expect(walk.dataset.zone).toBe('Market square');
   expect(walk.dataset.road).toBe('hall');
 });
+
+it('walks to local and linked tips without rebinding files or guessing residents by branch', async () => {
+  const current = { name: 'main', worktree: 'app', checkoutId: 'project', current: true, primary: true,
+    prunable: false, at: null, ahead: 0, behind: 0 };
+  const linked = { ...current, current: false, primary: false, checkoutId: 'linked', worktree: 'lib', name: 'work/topic' };
+  const local = { ...linked, checkoutId: null, worktree: null, name: 'local/topic' };
+  const directory = { ...projectMap([entry('one.ts'), entry('two.ts')]), tips: [current, linked] };
+  const readMap = vi.fn(async ({ branches }: MapQuery) => branches
+    ? { ...directory, entries: [], total: 3, tips: [current, linked, local] } : directory);
+  const readGraph = vi.fn<NonNullable<ProjectWork['readGraph']>>(async ({ checkoutId, head }) => ({
+    checkoutId, head, generation: 'sample', state: 'partial', observedAt: 10, nodes: [], edges: [],
+    coverage: { filesIndexed: 2, filesListed: 2, truncated: false, unresolved: 0, limitations: [] },
+  }));
+  const person = (id: string, checkoutId: string, branch: string) => ({
+    ...active, id, name: id, threadId: id, checkout: { id: checkoutId, name: 'lib', branch },
+  });
+  render(squad({ currentActorId: active.id, readMap, readGraph }, { ...live, actors: [
+    active, person('Bee', 'linked', linked.name), person('Ivy', 'another', linked.name), person('Oak', 'linked', 'old'),
+    { ...person('Former', 'linked', linked.name), retained: true },
+  ] }));
+  const walk = await openWalk();
+  const ui = within(walk);
+  await ui.findByRole('option', { name: 'Current checkout · main · app' });
+  const address = chooseFootpath(walk, 'one.ts');
+  await waitFor(() => expect(readGraph).toHaveBeenCalledOnce());
+  const branches = ui.getByRole('button', { name: 'Local branches' });
+  branches.focus();
+  await userEvent.setup().keyboard('{Enter}');
+  await ui.findByRole('option', { name: 'Local branch · local/topic' });
+  expect(readMap.mock.calls.at(-1)![0]).toEqual({ branches: true, directory: '', offset: 0 });
+  expect(chooseFootpath(walk, 'one.ts')).toBe(address);
+  chooseFootpath(walk, 'Linked worktree · work/topic · lib');
+  walkTo(walk, 'ArrowUp');
+  const card = within(ui.getByRole('region', { name: 'Checkout landing' }));
+  expect(card.getByRole('button', { name: /Visit resident · Bee/ })).toBeTruthy();
+  expect(card.getAllByRole('button')).toHaveLength(1);
+  expect(card.getByText(/walking access only/)).toBeTruthy();
+  walkTo(walk, 'ArrowDown');
+  chooseFootpath(walk, 'Local branch · local/topic');
+  walkTo(walk, 'ArrowUp');
+  expect(within(ui.getByRole('region', { name: 'Checkout landing' })).queryByRole('button')).toBeNull();
+  walkTo(walk, 'ArrowDown');
+  chooseFootpath(walk, 'one.ts');
+  walkTo(walk, 'ArrowUp');
+  expect(ui.getByText('No verified link in this view')).toBeTruthy();
+  expect(readGraph).toHaveBeenCalledOnce();
+});
+
+it('rejects a branch page from another revision without withdrawing the directory', async () => {
+  const readMap = async ({ branches }: MapQuery): Promise<RepositorySurvey> => branches
+    ? { ...projectMap([]), head: 'stale', tips: [{ name: 'retired', checkoutId: null, worktree: null, current: false,
+      primary: false, prunable: false, at: null, ahead: null, behind: null }] }
+    : projectMap([entry('still-here.ts')]);
+  render(squad({ readMap }));
+  const walk = await openWalk();
+  const ui = within(walk);
+  fireEvent.click(await ui.findByRole('button', { name: 'Local branches' }));
+  await ui.findByText(/Branch list unavailable/);
+  expect(ui.queryByRole('option', { name: /retired/ })).toBeNull();
+  chooseFootpath(walk, 'still-here.ts');
+  walkTo(walk, 'ArrowUp');
+});
+
+it('pages past a full lane of tips and cancels a pending read without losing the active checkout', async () => {
+  const current = { name: 'main', worktree: 'repo', checkoutId: 'project', current: true, primary: true,
+    prunable: false, at: null, ahead: 0, behind: 0 };
+  const directory = { ...projectMap([entry('here.ts')]), tips: [current] };
+  const tips = [current, ...Array.from({ length: 12 }, (_, n) => ({
+    ...current, current: false, primary: false, checkoutId: null, worktree: null, name: 'topic/' + n,
+  }))];
+  let finish!: (page: RepositorySurvey) => void;
+  const pending = new Promise<RepositorySurvey>(resolve => { finish = resolve; });
+  const readMap = vi.fn(async ({ branches, offset }: MapQuery, _signal: AbortSignal) => {
+    if (!branches) return directory;
+    if (offset) return pending;
+    return { ...directory, entries: [], total: tips.length, tips: tips.slice(0, 12) };
+  });
+  render(squad({ readMap }));
+  const walk = await openWalk();
+  const ui = within(walk);
+  const button = await ui.findByRole('button', { name: 'Local branches' });
+  const root = chooseFootpath(walk, 'Current checkout · main · repo');
+  fireEvent.click(button);
+  fireEvent.click(await ui.findByRole('button', { name: 'Next branches' }));
+  const [query, signal] = readMap.mock.calls.at(-1)!;
+  expect(query.offset).toBe(12);
+  chooseFootpath(walk, 'Current checkout · main · repo', root);
+  fireEvent.click(button);
+  expect(signal.aborted).toBe(true);
+  await act(async () => finish({ ...directory, entries: [], total: tips.length, tips: tips.slice(12) }));
+  expect(ui.queryByRole('option', { name: 'Local branch · topic/11' })).toBeNull();
+  fireEvent.click(button);
+  fireEvent.click(await ui.findByRole('button', { name: 'Next branches' }));
+  await ui.findByRole('option', { name: 'Local branch · topic/11' });
+  chooseFootpath(walk, 'Current checkout · main · repo', root);
+  fireEvent.click(ui.getByRole('button', { name: 'Previous branches' }));
+  await ui.findByRole('option', { name: 'Local branch · topic/0' });
+  chooseFootpath(walk, 'here.ts');
+});
+
+it('keeps reciprocal static calls on a single selectable route independent of pedestrian traffic', async () => {
+  const readMap = async () => projectMap([entry('utils.spec.ts'), entry('utils.ts')]);
+  const edge = { source: 'spec', target: 'impl', kind: 'calls', authority: 'name_resolved' };
+  const readGraph: ProjectWork['readGraph'] = async ({ checkoutId, head }) => ({
+    checkoutId, head, generation: 'static', state: 'partial', observedAt: 10,
+    nodes: [{ id: 'spec', path: 'utils.spec.ts', kind: 'symbol' }, { id: 'impl', path: 'utils.ts', kind: 'symbol' }],
+    edges: [...Array.from({ length: 157 }, (_, i) => ({ ...edge, id: 'call-' + i })),
+      { ...edge, id: 'return', source: 'impl', target: 'spec' }],
+    coverage: { filesIndexed: 2, filesListed: 2, truncated: false, unresolved: 0, limitations: [] },
+  });
+  render(squad({ readMap, readGraph }));
+  const walk = await openWalk();
+  const ui = within(walk);
+  await ui.findByRole('option', { name: 'utils.spec.ts' });
+  chooseFootpath(walk, 'utils.spec.ts');
+  walkTo(walk, 'ArrowUp');
+  fireEvent.click(await ui.findByText('utils.ts · Code link'));
+  expect(ui.getByText('calls · name_resolved · 157 edges')).toBeTruthy();
+  expect(ui.getByText('0 agent journeys · 0 inferred crossings')).toBeTruthy();
+  const forward = ui.getByRole('button', { name: 'Trace outgoing pipe utils.spec.ts → utils.ts' });
+  const reverse = ui.getByRole('button', { name: 'Trace incoming pipe utils.ts → utils.spec.ts' });
+  fireEvent.click(forward);
+  expect(forward.getAttribute('aria-pressed')).toBe('true');
+  fireEvent.click(reverse);
+  expect(forward.getAttribute('aria-pressed')).toBe('false');
+  expect(reverse.getAttribute('aria-pressed')).toBe('true');
+  expect(ui.getByText(/Direction only, no execution implied/)).toBeTruthy();
+});

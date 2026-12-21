@@ -1,6 +1,9 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { actorLabel, type Checkout, type ProjectWork, type RepositoryEntry, type SquadViewProps } from '../model.ts';
 import { locateStreet, roadPosition } from './threadTravel.ts';
+import { landingResidents, tipKind } from './checkoutLandings.ts';
+import { useCheckoutLandings } from './useCheckoutLandings.tsx';
+import { tipLabel } from './wear.ts';
 import { useRegionWalk } from './RegionWalk.tsx';
 import { useThreadTravel } from './useThreadTravel.ts';
 import { CandidateReview, ReviewToggle } from './CandidateReview.tsx';
@@ -209,18 +212,19 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
   const projects = projectTravel?.visit && projectTravel.places;
   const housing = useMemo(() => homeGates(people, journey && owner ? [owner, ...neighbors] : people, discriminators),
     [journey, owner, people, neighbors, discriminators]);
+  const landings = useCheckoutLandings(rechecking || survey?.error ? undefined : value, projectWork?.readMap, housing.homes);
   const sites = useMemo(() => {
     const linked = new Map<string, number>();
     for (const route of map.routes) {
       for (const path of [route.from, route.to]) linked.set(path, (linked.get(path) ?? 0) + 1);
     }
-    return districtPlaces(projects ?? [], value, offset, housing.homes, region.table).map(site => {
+    return districtPlaces(projects ?? [], value, offset, [...housing.homes, ...landings.gates], region.table).map(site => {
       if (!site.entry) return site;
       const path = site.entry.path;
       const profile = map.profiles.get(path);
       return { ...site, ...(profile && { profile }), warning: review.plots.has(path), linkedPlots: linked.get(path) ?? 0 };
     }).concat(region.sites);
-  }, [projects, value, offset, housing, review.plots, map.routes, map.profiles, region.sites, region.table]);
+  }, [projects, value, offset, housing, landings.gates, review.plots, map.routes, map.profiles, region.sites, region.table]);
   // File searches and following a thread are mutually exclusive. Leaving the
   // street for a camera overview keeps the current instruction and position.
   type Request = NonNullable<typeof outing> & {
@@ -452,7 +456,7 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
   const evidence = actorsAvailable && !replay && !rechecking && !survey?.error ? value : undefined;
   const posts = useMemo(() => residentPosts(people, sites, evidence, scope), [people, sites, evidence, scope]);
   function residents({ key, entry }: Plot) {
-    if (!actorsAvailable || replay) return [];
+    if (!actorsAvailable || replay || landings.tips.has(key)) return [];
     if (entry && !entry.folder) {
       const present = posts.filter(post => post.visit.key === key).map(post => post.row);
       if (follow?.target && follow.destination === key && present.includes(follow.target)) return [follow.target];
@@ -475,6 +479,19 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
     if (key === 'pier' || key === 'dock') return harbor;
     const site = sites.find(site => site.key === key);
     if (site?.region) return region.gate(site);
+    const tip = landings.tips.get(key);
+    if (tip && landings.shown) {
+      const observed = actorsAvailable && !replay ? landingResidents(tip, people) : [];
+      return <section className="td-coast-card" aria-label="Checkout landing">
+        <strong>{tipKind(tip)} · {tip.name ?? 'Detached'}</strong>
+        {tip.checkoutId && <small>{tip.worktree} · {tip.checkoutId}</small>}
+        <small>{tipLabel(tip, landings.shown.observedAt, landings.shown.baseline)}</small>
+        <small>Footpaths show walking access only. Git history, imports and execution need separate evidence.</small>
+        {observed.map(({ actor }) => <button key={actor.id} type="button" onClick={() => visit(actor.id)}>
+          Visit resident · {actorLabel(actor, discriminators)}
+        </button>)}
+      </section>;
+    }
     const project = site?.project;
     if (project && projectTravel?.visit) return (
       <section className="td-coast-card" aria-label="Project gate">
@@ -647,6 +664,7 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
       {missedGate && <small role="status">The previous file gate could not be verified.</small>}
       {search}
       <ReviewToggle review={review} />
+      {landings.navigation}
       {offset > 0 && <button type="button" onClick={() => travel({ directory,
         offset: Math.max(0, Math.min(offset - surveySize, lastStreetOffset)) })}>Previous street</button>}
       {offset + surveySize < value.total && <button type="button" onClick={() => travel({ directory, offset: offset + surveySize })}>Next street</button>}
@@ -815,7 +833,8 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
       if (!tag.key.startsWith('gate:')) return null;
       const plot = stops.find(p => p.key === tag.key.slice(5));
       if (!plot) return null;
-      const label = sites.find(site => site.key === plot.key)?.project ? plot.label : plot.label.split('/').at(-1);
+      const site = sites.find(site => site.key === plot.key);
+      const label = site?.project || site?.landing ? plot.label : plot.label.split('/').at(-1);
       return <button type="button" className="td-town-work td-town-gate" key={tag.key}
         style={{ left: tag.x, top: tag.y }} aria-label={'Walk to ' + plot.label} title={plot.label}
         onClick={() => {

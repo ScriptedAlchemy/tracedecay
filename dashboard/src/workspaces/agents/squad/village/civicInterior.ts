@@ -1,6 +1,7 @@
 import { actorLabel, type FileObservation, type RepositoryEntry, type RepositorySurvey, type ToolObservation,
   type TravelPlace } from '../model.ts';
 import { buildingDescription, type BuildingProfile } from './buildingProfile.ts';
+import { tipKind } from './checkoutLandings.ts';
 import { doorstepFile } from './coast.ts';
 import type { HomeGate } from './coastalDistrict.ts';
 import type { Address } from './coastalRoutes.ts';
@@ -320,7 +321,7 @@ export function civicPlan(source: CivicSource, abilities: CivicAbilities = {}): 
             const name = tip.name ?? 'Detached head';
             extra.push({ id: 'branch:' + (tip.checkoutId ?? '') + ':' + name, kind: 'branch', title: name,
               current: tip.current, ahead: tip.ahead, behind: tip.behind, actions: [],
-              detail: [tip.current ? 'Current checkout' : tip.primary ? 'Primary checkout' : 'Worktree',
+              detail: [tipKind(tip), tip.worktree, tip.primary ? 'Base branch' : '',
                 tip.ahead !== null ? tip.ahead + ' ahead' : '', tip.behind !== null ? tip.behind + ' behind' : '',
                 tip.prunable ? 'Prunable' : ''].filter(Boolean).join(' · ') });
           }

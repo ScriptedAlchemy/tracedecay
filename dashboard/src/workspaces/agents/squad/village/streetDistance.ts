@@ -1,4 +1,5 @@
 import { MathUtils } from 'three';
+import { maximumLift, nestingRise, rampRun, terraceLift } from './worldPlan.ts';
 import { avenueHeight, avenueOffset, avenuePeriod, firstLane, laneSpacing } from './avenue.ts';
 
 export const avenue = -.4;
@@ -55,10 +56,18 @@ export function avenuePosition(distance: number) {
 
 export const parcelSpacing = 5.9;
 export const firstParcel = -6.4;
+// Local +Z at the fitted study's stone step, with paving tucked beneath it.
+export const doorstep = { threshold: 1.5516, landing: .4884, underlap: .2, halfWidth: 1.11 };
 export function laneBend(x: number, lane: number) {
   const run = Math.max(0, avenueX(lane) - x - 2.5);
   return 1.48 * Math.sin(run * Math.PI / 13) * MathUtils.smoothstep(run, 0, 4);
 }
 
-// Each terrace shares a contour in local coordinates, including its fork.
-export const terrace = measure(6 * parcelSpacing + 1, .1, t => laneBend(avenueX(firstLane) - t, firstLane));
+export const rampLip = .8;
+export const rampHeight = (run: number, lift: number) => lift * MathUtils.clamp((run - rampLip) / rampRun, 0, 1);
+
+const contours = Array.from({ length: 1 + Math.ceil(maximumLift / nestingRise) }, (_, depth) =>
+  measure(6 * parcelSpacing + 1, .1, t => laneBend(avenueX(firstLane) - t, firstLane),
+    t => rampHeight(t, terraceLift(depth))));
+
+export const terrace = (lift: number) => contours[Math.round(Math.min(maximumLift, lift) / nestingRise)]!;
