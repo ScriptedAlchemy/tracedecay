@@ -17,7 +17,9 @@ Object.assign(gitEnv, { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null"
 
 interface GitOptions { cwd?: string; env?: NodeJS.ProcessEnv; signal?: AbortSignal }
 async function git(args: string[], { cwd, env, signal }: GitOptions = {}) {
-  const { stdout } = await exec("git", args, { cwd, env: { ...gitEnv, ...env }, signal, maxBuffer: 32 << 20 });
+  // A Span workspace can be owned by the submitter's UID. Trust only the directory we created.
+  const argv = cwd ? ["-c", "safe.directory=" + cwd, ...args] : args;
+  const { stdout } = await exec("git", argv, { cwd, env: { ...gitEnv, ...env }, signal, maxBuffer: 32 << 20 });
   return stdout.replace(/\n$/, "");
 }
 

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, chown, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -262,4 +262,19 @@ test("worktree runs in the verified merge and always removes its checkout", asyn
   // A commit whose parents are not [target, head] is not the verified test merge.
   await assert.rejects(db.worktree(work, p, head, async () => assert.fail("must not run")), /Test merge or parents changed/);
   assert.deepEqual(await readdir(work), []);
+});
+
+test("Git can operate in a session-owned object database", async t => {
+  const o = await origin(t);
+  const head = await o.commit("feature", o.master, { "file.txt": "feature" });
+  o.push(head, "refs/pull/7/head");
+  const p = o.pull(7, head, "master", o.master);
+  const db = repository(o.directory, signal, o.remote);
+  await mkdir(o.directory);
+  if (process.getuid?.() === 0) await chown(o.directory, 501, 501);
+  await db.fetch([p]);
+  const merge = await db.merge(p);
+  await db.worktree(join(o.root, "check"), p, merge, async cwd => {
+    assert.equal(await readFile(join(cwd, "file.txt"), "utf8"), "feature");
+  });
 });

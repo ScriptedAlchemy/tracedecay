@@ -96,6 +96,7 @@ export async function runCheck(db: Repository, p: Pull, merge: string, recipe: R
     await mkdir(tmp);
     const exit = await db.worktree(work, p, merge, async cwd => {
       const env: NodeJS.ProcessEnv = {
+        GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "safe.directory", GIT_CONFIG_VALUE_0: cwd,
         PATH: join(home, "bin") + ":" + process.env.PATH, HOME: home, TMPDIR: tmp, CI: "true",
         RUNNER_TEMP: tmp, RUNNER_OS: "Linux", GITHUB_WORKSPACE: cwd, GITHUB_OUTPUT: join(tmp, "outputs"),
         GITHUB_STEP_SUMMARY: join(tmp, "summary"), BASE_SHA: p.target, HEAD_SHA: p.head,
@@ -132,7 +133,7 @@ export async function runCheck(db: Repository, p: Pull, merge: string, recipe: R
         }
         if (step.prepare === "package") {
           env.SOURCE_EPOCH = await output("epoch");
-          if (env.SOURCE_EPOCH !== execFileSync("git", ["show", "-s", "--format=%ct", merge], { cwd, encoding: "utf8" }).trim()
+          if (env.SOURCE_EPOCH !== execFileSync("git", ["show", "-s", "--format=%ct", merge], { cwd, env, encoding: "utf8" }).trim()
             || !artifact || artifact !== await digest(env.TD_STANDALONE_TARBALL!)) throw Error("Release input changed after offline test");
           Object.assign(env, { PACKAGE: env.TD_STANDALONE_TARBALL, PLATFORM: env.TD_STANDALONE_PLATFORM,
             ASSET_PREFIX: "tracedecay-" + env.TAG, ARCHIVE_FORMAT: "tar.gz", GITHUB_ACTION_PATH: join(cwd, ".github/actions/package-release") });
