@@ -522,7 +522,7 @@ export function coastalScene(
         presence.material.color.setHex(action === 'composing' ? 0x8cf6ff : 0xffe28d);
         const overview = map.frame(camera, path, now, reduced.matches, actors.positions, port.positions);
         presence.scale.setScalar(overview ? Math.max(1, overview.radius / 18) : 1);
-        if (streets.focus(at, path, overview)) renderer.shadowMap.needsUpdate = true;
+        if (streets.focus(at, path, overview, camera.position)) renderer.shadowMap.needsUpdate = true;
         travelling = streets.trace(now, reduced.matches || map.frozen) || travelling;
         const distance = camera.position.distanceTo(at);
         haze.near = overview ? camera.position.y + overview.radius * .55 : Math.max(19 + retreat, distance);

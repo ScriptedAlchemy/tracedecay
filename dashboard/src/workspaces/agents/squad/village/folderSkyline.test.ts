@@ -75,13 +75,43 @@ it('keeps doors and signs accessible on both banks while changing size on the li
       const house = street.building(first.key)!;
       const portal = street.civic(first.key)!;
       const address = house.matrixWorld.clone();
-      street.update([{ ...first, entry: folder(entries[0]!.path, 4161) }, ...sites.slice(1)], []);
-      street.focus(v(first.x, first.y, first.z), first.key);
+      const grown = { ...first, entry: folder(entries[0]!.path, 4161) };
+      street.update([grown, ...sites.slice(1)], []);
+      const gate = v(first.x, first.y, first.z);
+      street.focus(gate, first.key);
       scene.updateMatrixWorld(true);
       expect(street.civic(first.key)).toBe(portal);
       expect(street.building(first.key)).toBe(house);
       expect(house.matrixWorld).toEqual(address);
       expect(new T.Box3().setFromObject(house).max.y - first.y).toBeCloseTo(previous);
+
+      const windows = house.getObjectByName('folder-windows')!;
+      const sign = house.getObjectByName('directory-sign-' + first.key)!;
+      const rendered = () => {
+        let instances = 0;
+        house.traverseVisible(part => { if (part instanceof T.InstancedMesh) instances += part.count; });
+        return instances;
+      };
+      const near = rendered();
+      const before = new T.Box3().setFromObject(house);
+      expect(windows.visible).toBe(true);
+      street.focus(gate, first.key, overview, overview.center.clone().add(v(0, 40, 0)));
+      expect(windows.visible).toBe(false);
+      expect(rendered()).toBeLessThan(near);
+      expect(house.getObjectByName(sign.name)).toBe(sign);
+      expect(new T.Box3().setFromObject(house)).toEqual(before);
+      street.focus(gate, first.key);
+      expect(windows.visible).toBe(true);
+      expect(rendered()).toBe(near);
+
+      street.update([{ ...grown, entry: { ...grown.entry, changed: 12 } }, ...sites.slice(1)], []);
+      street.focus(gate, first.key);
+      scene.updateMatrixWorld(true);
+      expect(street.civic(first.key)).toBe(portal);
+      expect(street.building(first.key)).toBe(house);
+      expect(streetStyle(grown)).toBe(streetStyle(first));
+      expect(house.matrixWorld).toEqual(address);
+      expect(new T.Box3().setFromObject(house).max.y).toBeCloseTo(before.max.y);
     } finally {
       street.release();
     }

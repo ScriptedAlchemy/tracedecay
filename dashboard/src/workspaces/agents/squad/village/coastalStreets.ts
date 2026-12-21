@@ -193,6 +193,7 @@ function parcel(parent: T.Object3D, site: DistrictSite, seed: number, title?: st
     }
   }
   batch(house);
+  let folderDetails: T.Group | undefined;
   // Survey refreshes can briefly withdraw the graph and then return it.
   // Keep the foundation and its occupied rooms while the trim and roof change.
   function decorate() {
@@ -200,9 +201,19 @@ function parcel(parent: T.Object3D, site: DistrictSite, seed: number, title?: st
     if (title !== undefined) parcelSign(trim, key, title, !!site.warning);
     frontage(trim, site);
     const entry = site.entry ?? site.region?.entry;
-    if (entry?.folder) folderCharacter(trim, entry);
-    else buildingCharacter(trim, site.profile, stamp, entry?.bytes);
+    folderDetails = undefined;
+    if (entry?.folder) {
+      const details = new T.Group();
+      folderCharacter(trim, entry, details);
+      if (details.children.length) folderDetails = details;
+    } else buildingCharacter(trim, site.profile, stamp, entry?.bytes);
     batch(trim);
+    if (folderDetails) {
+      batch(folderDetails);
+      folderDetails.name = 'folder-windows';
+      folderDetails.visible = false;
+      trim.add(folderDetails);
+    }
     if (site.entry?.changed) batch(flag(trim, site.entry.changed, { x: 1.24, z: 2.26, scale: 0.78 }));
     return trim;
   }
@@ -215,6 +226,14 @@ function parcel(parent: T.Object3D, site: DistrictSite, seed: number, title?: st
     get site() { return site; },
     get rail() { return trim.getObjectByName('code-lanterns'); },
     fittings,
+    detail(camera: T.Vector3) {
+      if (!folderDetails) return false;
+      const reach = folderDetails.visible ? 22 : 18;
+      const nearby = (camera.x - x) ** 2 + (camera.y - y - 4) ** 2 + (camera.z - z) ** 2 < reach ** 2;
+      if (folderDetails.visible === nearby) return false;
+      folderDetails.visible = nearby;
+      return true;
+    },
     refresh(next: DistrictSite, facades: Facades | undefined, label?: string) {
       if (next.x !== x || next.y !== y || next.z !== z || next.lane !== site.lane || next.side !== side ||
           next.entry?.path !== site.entry?.path || next.entry?.folder !== site.entry?.folder ||
@@ -339,7 +358,7 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
       // Request another frame until the stopped neighborhood is fully planted.
       return !!advance || ground.settling;
     },
-    focus(at: T.Vector3, path: string, overview?: MapBounds) {
+    focus(at: T.Vector3, path: string, overview?: MapBounds, camera = at) {
       let changed = ground.focus(at.z, overview);
       const cell = [Math.round(at.x / 2), Math.round(at.z / 2),
         overview?.center.x, overview?.center.z, overview?.radius].join(',');
@@ -388,6 +407,9 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
         pipes = links.length ? group(scene) : undefined;
         advance = pipes && conduits(pipes, plots.values(), links, homes);
         changed = true;
+      }
+      for (const home of homes.values()) {
+        if (home.detail(camera)) changed = true;
       }
       return changed;
     },
