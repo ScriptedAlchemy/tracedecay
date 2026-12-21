@@ -208,8 +208,10 @@ out too small, the check returns to the queue and the Span is released, so
 its machines regroup by what each can hold.
 
 A guest booted while its machine was busy keeps that size. Once the machine
-offers enough for one more build slot, the queue stops sending that guest
-checks, lets the running ones finish and boots a larger one.
+has room for one more build slot and a build is waiting, the queue stops
+sending that machine's guests checks, lets the running ones finish and boots
+larger guests. The new guests start with cold slots. With `--cpus` and
+`--memory-mib`, the queue boots a guest only on a machine with that much free.
 
 Only the history archive crosses a Span's shared `/tmp`, which the submitter's
 provider serves. Each member reads it once. Check scripts travel in the
