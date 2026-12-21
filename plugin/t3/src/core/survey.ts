@@ -3,6 +3,7 @@ import * as Tuple from 'effect/Tuple';
 import { gitHead as head, sha256Hex as checkoutId } from './hex.ts';
 import { codePath } from './path.ts';
 import { queryResultSize } from './queryFrame.ts';
+import { SourceRangeQuery } from './sourceRange.ts';
 
 const nullable = Schema.NullOr(Schema.String);
 const nonnegative = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
@@ -123,14 +124,18 @@ export const placeSliceBytes = 42_000;
 export const maxProgramBytes = 8 * 1024 * 1024;
 const absent = Schema.optionalKey(Schema.Never);
 const search = Schema.NonEmptyString.check(Schema.isMaxLength(128), Schema.isTrimmed(), Schema.isPattern(/^[^\0\r\n]+$/));
-const page = { ...address, path: codePath, digest: Schema.optionalKey(checkoutId), search: absent };
+const page = { ...address, path: codePath, digest: Schema.optionalKey(checkoutId), search: absent, source: absent };
+const { startLine, endLine } = SourceRangeQuery.fields;
+const sourceSpan = { ...address, path: codePath, startLine, endLine, digest: checkoutId };
 const continuation = Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThan(maxProgramBytes),
   Schema.isMultipleOf(placeSliceBytes));
 const pageOffset = Schema.Union([Schema.Literal(0), continuation]);
 export const placesInput = Schema.Union([
   Schema.Struct({ ...page, generation: absent, offset: Schema.optionalKey(Schema.Literal(0)) }),
   Schema.Struct({ ...page, generation: checkoutId, offset: continuation }),
-  Schema.Struct({ ...address, search, offset, path: absent, generation: absent, digest: absent }),
+  Schema.Struct({ ...address, search, offset, path: absent, generation: absent, digest: absent, source: absent }),
+  Schema.Struct({ ...sourceSpan, source: Schema.Literal(true), search: absent, generation: absent, offset: absent })
+    .check(Schema.makeFilter(({ startLine, endLine }) => endLine >= startLine && endLine - startLine < 100)),
 ]);
 
 export const workerSurveyInput = surveyFields
@@ -152,6 +157,8 @@ export const PlaceSearchHit = Schema.Struct({
 
 export const Places = Schema.Union([
   Schema.Struct({ state: Schema.Literals(['stale', 'unavailable']) }),
+  Schema.Struct({ ...sourceSpan, state: Schema.Literal('source'), text: Schema.String, truncated: Schema.Boolean,
+    nextLine: Schema.NullOr(sourceSpan.startLine) }),
   Schema.Struct({ ...address, state: Schema.Literal('page'), generation: checkoutId, gzip: Schema.Boolean,
     offset: pageOffset, next: Schema.NullOr(continuation),
     data: Schema.NonEmptyString.check(Schema.isMaxLength(placeSliceBytes * 4 / 3), Schema.isBase64())

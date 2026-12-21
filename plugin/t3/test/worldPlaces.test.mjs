@@ -119,6 +119,23 @@ test('places use offline definitions, captured bindings and resolved nearby call
   assert.deepEqual((await query({ search: 'fromLinked' })).hits, []);
 });
 
+test('source spans verify file bytes, scope and path before returning verbatim lines', async t => {
+  const bytes = 'const one = 1;\r\nconst two = "世界";\r\n';
+  const path = 'src/shared.ts';
+  const { root, query, write, identity } = await fixture(t, { [path]: bytes, 'other/shared.ts': 'const other = 0;' });
+  const range = { path, digest: hash(bytes), source: true, startLine: 2, endLine: 2 };
+  const { environmentId: _, ...address } = identity;
+  assert.deepEqual(await query(range), { ...address, state: 'source', path, digest: hash(bytes),
+    startLine: 2, endLine: 2, nextLine: null, truncated: false, text: 'const two = "世界";\r\n' });
+  assert.equal((await query({ ...range, checkoutId: hash('foreign') })).state, 'unavailable');
+  assert.equal((await query({ ...range, path: 'other/shared.ts' })).state, 'stale');
+  assert.equal((await query({ ...range, startLine: 3, endLine: 2 })).state, 'unavailable');
+  await write(path, bytes.replace('世界', 'changed'));
+  assert.equal((await query(range)).state, 'stale');
+  await rm(join(root, path));
+  assert.notEqual((await query(range)).state, 'source');
+});
+
 test('search hits carry the declaration ID and owner of same-line methods', async t => {
   const contents = {
     'src/twins.ts': 'export class Reader { run() {} } export class Writer { run() {} }\n',
@@ -214,6 +231,14 @@ test('unsupported files, sanitized sources and unadmitted paths never provide fa
   assert.deepEqual(clean.files.map(row => row.path), ['clean.ts']);
   assert.ok(!JSON.stringify([clean, unknown]).includes(secret));
   assert.deepEqual((await query({ search: 'hidden' })).hits, []);
+  for (const [path, text] of [
+    ['ignored.ts', 'export function hidden() {}'],
+    ['alias.ts', 'export function safe() {}'],
+    ['filtered.ts', hidden],
+    ['unknown.blah', hidden],
+  ]) {
+    assert.notEqual((await query({ path, source: true, digest: hash(text), startLine: 1, endLine: 1 })).state, 'source');
+  }
   for (const path of ['ignored.ts', 'filtered.ts', 'alias.ts', 'outside/main/clean.ts', '../escape', '.git/config']) {
     assert.deepEqual(await query({ path }), { state: 'unavailable' });
   }

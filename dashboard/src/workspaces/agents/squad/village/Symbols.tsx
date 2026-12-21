@@ -3,7 +3,7 @@ import { directoryFor, readPlace, readProgram, type Definition, type InteriorVie
 import type { Journey, RoomAddress } from './threadTravel.ts';
 import type { pickWorkshop } from './functionRoom.ts';
 import type { Loading } from './interiors.ts';
-import type { FileObservation, PlaceHit, PlaceResult, ProjectWork } from '../model.ts';
+import type { FileObservation, PlaceHit, PlaceResult, PlaceSourceSpan, ProjectWork } from '../model.ts';
 import { indexRecording } from './recording.ts';
 import { bays, FileFront, FileAddress, RoomFloors, type PickDeclaration } from './FileFront.tsx';
 import './Symbols.css';
@@ -63,6 +63,9 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
   const [trace, record] = useState<ReturnType<typeof indexRecording>>();
   const recording = trace?.recording;
   const [source, selectSource] = useState<string>();
+  const [excerpt, setExcerpt] = useState<{
+    span: PlaceSourceSpan; page?: Extract<PlaceResult, { state: 'source' }> | undefined;
+  }>();
   const [results, found] = useState<Extract<PlaceResult, { state: 'search' }>>();
   const [term, setTerm] = useState('');
   const [searched, submitted] = useState('');
@@ -110,6 +113,7 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
     return seen;
   }, [recording, frame, event, definition]);
   const controls = useRef<HTMLElement>(null);
+  const excerptOrigin = useRef<{ focus: HTMLElement | null; scrollTop: number } | undefined>(undefined);
   const fileHere = filePath ? directory?.files.get(filePath) : undefined;
   const matches = useMemo(() => {
     const needle = query.toLowerCase().trim();
@@ -214,6 +218,7 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
     load(undefined);
     record(undefined);
     selectSource(undefined);
+    setExcerpt(undefined);
   }
   async function openFile(name: string, hit?: PlaceHit, address?: RoomAddress | SymbolTrip) {
     if (!readPlaces || !checkoutId || revision === undefined) return;
@@ -308,6 +313,20 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
     }
     return () => pending.current?.abort();
   }, [open, path, checkoutId, revision, readPlaces, connected, offline]);
+  const readingExcerpt = !!excerpt;
+  useLayoutEffect(() => {
+    const panel = controls.current;
+    if (!panel) return;
+    if (readingExcerpt) {
+      panel.focus({ preventScroll: true });
+      panel.scrollTop = 0;
+    } else if (excerptOrigin.current) {
+      const { focus, scrollTop } = excerptOrigin.current;
+      excerptOrigin.current = undefined;
+      (focus?.isConnected ? focus : panel).focus({ preventScroll: true });
+      panel.scrollTop = scrollTop;
+    }
+  }, [readingExcerpt]);
   function close() {
     const panel = controls.current;
     if (panel?.contains(panel.ownerDocument.activeElement))
@@ -347,6 +366,40 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
         page.offset === 0 && page.generation === directory.generation;
     } catch {
       return false;
+    }
+  }
+  async function readExcerpt(span: PlaceSourceSpan, startLine = span.startLine) {
+    if (!readPlaces || !checkoutId || revision === undefined) return;
+    const controller = startRequest();
+    const { signal } = controller;
+    const endLine = Math.min(startLine + 99, span.endLine);
+    const panel = controls.current;
+    if (!excerpt && panel) {
+      const active = panel.ownerDocument.activeElement;
+      excerptOrigin.current = { focus: active instanceof HTMLElement && panel.contains(active) ? active : null,
+        scrollTop: panel.scrollTop };
+    }
+    setExcerpt({ span });
+    try {
+      const result = await readPlaces({ checkoutId, head: revision, path: span.path, digest: span.digest,
+        source: true, startLine, endLine }, signal);
+      signal.throwIfAborted();
+      if (result.state === 'stale') {
+        clearDirectory();
+        journey?.place(undefined);
+        fail('Source changed. Reopen the file before inspecting this span.');
+      } else if (result.state === 'source' && result.checkoutId === checkoutId && result.head === revision &&
+          result.path === span.path && result.digest === span.digest && result.startLine === startLine &&
+          result.endLine >= startLine && result.endLine <= endLine &&
+          (result.nextLine === null || result.nextLine === result.endLine + 1 && result.nextLine <= endLine)) {
+        setExcerpt({ span, page: result });
+      } else {
+        fail('Could not verify this source span.');
+      }
+    } catch {
+      if (!signal.aborted) fail('Could not verify this source span.');
+    } finally {
+      finishRequest(controller);
     }
   }
   async function readRecording(change: ChangeEvent<HTMLInputElement>) {
@@ -403,10 +456,26 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
     controls.current?.focus({ preventScroll: true });
     controls.current?.querySelector<HTMLElement>('.td-operation-text')?.scrollIntoView?.({ block: 'nearest' });
   }
-  function seek(index: number) {
+  async function seek(index: number) {
     const entry = recording?.events[index];
     const target = entry && directory?.definitions.get(entry.definition);
     if (!target || !entry) return;
+    if (live) {
+      const controller = startRequest();
+      const { signal } = controller;
+      try {
+        const valid = await recheckDirectory(signal);
+        if (signal.aborted) return;
+        if (!valid) {
+          clearDirectory();
+          journey?.place(undefined);
+          fail('Could not recheck this checkout. Reopen the file before replaying the recording.');
+          return;
+        }
+      } finally {
+        finishRequest(controller);
+      }
+    }
     const block = target.definition.blocks.findIndex(b => b.operations.some(op => op.id === entry.operation));
     const operation = target.definition.blocks[block]!.operations.findIndex(op => op.id === entry.operation);
     const address = { id: entry.definition, block, operation, frame: index };
@@ -418,6 +487,11 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
     travel(trip);
   }
   function back() {
+    cancelRequest();
+    if (excerpt) {
+      setExcerpt(undefined);
+      return;
+    }
     returning.current = undefined;
     if (!current) return close();
     const caller = route.at(-1);
@@ -449,15 +523,24 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
   const links = file?.nativeCalls?.filter(link => link.source === definition?.id || link.target === definition?.id);
   const addressFile = current ? file : local && !results ? fileHere : undefined;
   const sameHead = !!revision && program?.revision === revision;
+  function diagnostic(file: SourceFile, evidence: SourceFile['diagnostics'][number]) {
+    const { source, line, message } = evidence;
+    return <small>{source} · L{line} · {message}{live && <button type="button"
+      onClick={() => void readExcerpt({ path: file.path, digest: file.digest, startLine: line, endLine: line })}>
+      Open diagnostic source
+    </button>}</small>;
+  }
+  const nextSourceLine = excerpt?.page && (excerpt.page.nextLine ?? (excerpt.page.endLine < excerpt.span.endLine
+    && excerpt.page.endLine === excerpt.page.startLine + 99 ? excerpt.page.endLine + 1 : null));
   const playback = recording && <div className="td-symbol-playback">
     <small title={recording.id}>Local recording · {recording.events.length} {recording.events.length === 1 ? 'event' : 'events'} ·
       {' '}{recording.probes.length} manual {recording.probes.length === 1 ? 'probe' : 'probes'}</small>
     {recording.events.length === 0
       ? <p>No events were recorded. The paths shown here may still be reachable.</p>
       : <>
-          <button type="button" disabled={!frame} onClick={() => seek(frame! - 1)}>Previous event</button>
-          <button type="button" disabled={(frame ?? -1) + 1 >= recording.events.length}
-            onClick={() => seek((frame ?? -1) + 1)}>Next event</button>
+          <button type="button" disabled={busy || !frame} onClick={() => void seek(frame! - 1)}>Previous event</button>
+          <button type="button" disabled={busy || (frame ?? -1) + 1 >= recording.events.length}
+            onClick={() => void seek((frame ?? -1) + 1)}>Next event</button>
         </>}
     {event && current && <>
       <button type="button" onClick={() => enter(current.id, current.block, current.operation, true)}>Structure</button>
@@ -482,10 +565,10 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
       remember([]);
       toggle(true);
     }}>{door ? 'Enter building' : 'Symbols'}</button>
-    {house && (!current || (!!links?.length && file === fileHere)) && model === 'ready' &&
+    {!excerpt && house && (!current || (!!links?.length && file === fileHere)) && model === 'ready' &&
       <FileFront house={house} pickDefinition={pickDefinition}
         choose={(id, body, op) => { if (id !== current?.id) enter(id, body, op); }} />}
-    {open && block && pickStation && model === 'ready' && frame === undefined &&
+    {open && !excerpt && block && pickStation && model === 'ready' && frame === undefined &&
       <div className="td-file-front td-workshop-floor" aria-hidden="true"
         onClick={event => chooseStation(event.clientX, event.clientY)} />}
     {open && <section className="td-symbols" aria-label="Symbol directory" tabIndex={-1} ref={controls}
@@ -499,12 +582,28 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
           if (!e.repeat) back();
           return;
         }
-        if (!current || e.target instanceof HTMLSelectElement || e.target instanceof HTMLInputElement) return;
+        if (excerpt || !current || e.target instanceof HTMLSelectElement || e.target instanceof HTMLInputElement) return;
         if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
           e.preventDefault();
           step(distance + (e.key === 'ArrowUp' ? 0.25 : -0.25));
         }
       }}>
+      {excerpt && <>
+        <header>
+          <strong>Source</strong>
+          <button type="button" onClick={back}>Back</button>
+          <FileAddress path={excerpt.span.path} revision={revision ?? null} />
+        </header>
+        {busy && <p role="status">Verifying source…</p>}
+        {error && <p role="alert">{error}</p>}
+        {excerpt.page && <>
+          <small>Verified lines {excerpt.page.startLine}–{excerpt.page.endLine}{excerpt.page.truncated && ' · Byte limit reached'}</small>
+          <code className="td-source-excerpt">{excerpt.page.text}</code>
+          {nextSourceLine != null && <button type="button"
+            onClick={() => void readExcerpt(excerpt.span, nextSourceLine)}>Next lines</button>}
+        </>}
+      </>}
+      <div hidden={!!excerpt}>
       <header>
         <strong>{definition?.name ?? 'Symbol directory'}</strong>
         {current && <button type="button" onClick={back}>Back</button>}
@@ -559,8 +658,8 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
             {(['unsupported', 'partial', 'failed'] as const).map(status => {
               const omitted = program.files.filter(file => file.status === status);
               return <details key={status}><summary>{omitted.length} {status}</summary>
-                {omitted.slice(0, limit).map(file => <p key={file.path}>{file.path} · {file.limitations.join(' ')}
-                  {file.diagnostics.map((d, i) => <small key={i}>{d.source} · L{d.line} · {d.message}</small>)}</p>)}
+                {omitted.slice(0, limit).map(file => <div key={file.path}>{file.path} · {file.limitations.join(' ')}
+                  {file.diagnostics.map((d, i) => <div key={i}>{diagnostic(file, d)}</div>)}</div>)}
                 {omitted.length > limit && <button type="button" onClick={() => more(limit + 30)}>Show more files</button>}
               </details>;
             })}
@@ -630,7 +729,7 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
         </>}
         {!!file.diagnostics.length && <details>
           <summary>{file.diagnostics.length} analysis {file.diagnostics.length === 1 ? 'diagnostic' : 'diagnostics'}</summary>
-          {file.diagnostics.map((d, i) => <p key={i}>{d.source} · L{d.line} · {d.message}</p>)}
+          {file.diagnostics.map((d, i) => <div key={i}>{diagnostic(file, d)}</div>)}
         </details>}
         {definition.limitations.map((reason, i) => <small key={i}>{reason}</small>)}
         {!block && <p>Declaration only · No operation interior is available.</p>}
@@ -657,6 +756,9 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
           {pickStation && model === 'ready' && frame === undefined &&
             <small>Select a workbench to inspect its operation or a marked door to follow a path.</small>}
           {operation && <code className="td-operation-text" aria-live="polite">{operation.text}</code>}
+          {operation && live && <button type="button" onClick={() => void readExcerpt({
+            path: file.path, digest: file.digest, startLine: operation.line, endLine: operation.endLine,
+          })}>Open operation source</button>}
           <ol>{block.operations.map((op, i) => <li key={op.id}>
             <button type="button" aria-pressed={current.operation === i}
               onClick={() => enter(current.id, current.block, i, true)}>{op.kind} · L{op.line}{event && (observed?.has(op.id)
@@ -699,6 +801,7 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
         </label>}
         {!event && playback}
       </>}
+      </div>
     </section>}
   </>;
 }
