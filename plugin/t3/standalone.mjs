@@ -103,13 +103,18 @@ export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries
     owner,
   ));
   const query = input => Effect.flatMap(reader, execute => execute(input));
-  const unanswered = request => new StandaloneError({ reason: 'unavailable', diagnostic: {
+  // A Git or discovery timeout is not evidence about the selector, so it never
+  // gets path or symbol advice.
+  const unanswered = (request, timedOut = false) => new StandaloneError({ reason: 'unavailable', diagnostic: {
     checkoutPath: workspaceRoot, query: request,
-    recovery: request.operation === 'freshness' || request.operation === 'status'
-      ? `Retry the ${request.operation} query in ${JSON.stringify(workspaceRoot)}. ` +
-        'If it fails again, verify that Git can read the checkout.'
-      : `Check that the requested path or symbol exists in ${JSON.stringify(workspaceRoot)}, ` +
-        `or run ${standaloneCommand} with the checkout that contains it.`,
+    recovery: timedOut
+      ? `Git did not finish reading ${JSON.stringify(workspaceRoot)} in time, so the request was not checked. ` +
+        'Retry the query once other Git work in the checkout has finished.'
+      : request.operation === 'freshness' || request.operation === 'status'
+        ? `Retry the ${request.operation} query in ${JSON.stringify(workspaceRoot)}. ` +
+          'If it fails again, verify that Git can read the checkout.'
+        : `Check that the requested path or symbol exists in ${JSON.stringify(workspaceRoot)}, ` +
+          `or run ${standaloneCommand} with the checkout that contains it.`,
   } });
   // The native answer before its citations are checked. Source lookup checks
   // its own file against the same generation.
@@ -117,8 +122,9 @@ export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries
     const projectCode = yield* decodeCodeQuery(input).pipe(Effect.mapError(invalidInput));
     const refusal = editorSources?.refusal(projectCode.filePath ?? projectCode.symbol?.filePath);
     if (refusal) return yield* refusal;
-    const result = yield* decodeCodeResult(yield* query({ projectCode }).pipe(Effect.mapError(() => unanswered(projectCode))))
-      .pipe(Effect.mapError(() => unanswered(projectCode)));
+    const value = yield* query({ projectCode }).pipe(Effect.mapError(() => unanswered(projectCode)));
+    if (value?.state === 'unavailable' && value.cause === 'timeout') return yield* unanswered(projectCode, true);
+    const result = yield* decodeCodeResult(value).pipe(Effect.mapError(() => unanswered(projectCode)));
     if (result.operation !== projectCode.operation || result.checkoutPath !== workspaceRoot)
       return yield* unanswered(projectCode);
     return result;
