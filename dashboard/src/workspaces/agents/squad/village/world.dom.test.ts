@@ -331,12 +331,14 @@ it.each(['SwiftShader', appleParavirtualAdapter])('waits for the current street 
   const surface = world.streets(() => coast.render());
   const coast = coastalScene(surface, { workshop: 'Tools', hall: 'Local', growth: 1 }, surface.wake, vi.fn());
   mounted.push({ close() { coast.close(); } });
+  coast.position({ path: 'hall', distance: 0, side: 0, facing: 1 }, 0, undefined, true);
   const gl = surface.renderer.getContext() as WebGL2RenderingContext;
   const wait = vi.spyOn(gl, 'clientWaitSync').mockReturnValue(gl.TIMEOUT_EXPIRED);
   firstFrame();
   expect(canvas.width).toBe(720);
   expect(canvas.height).toBe(540);
   expect(canvas.dataset.scene).toBeUndefined();
+  expect(canvas.dataset.view).toBeUndefined();
   expect(rendered.has(canvas)).toBe(false);
 
   size.width = 600;
@@ -356,6 +358,7 @@ it.each(['SwiftShader', appleParavirtualAdapter])('waits for the current street 
   wait.mockReturnValueOnce(gl.ALREADY_SIGNALED);
   step();
   expect(canvas.dataset.scene).toBe('street');
+  expect(canvas.dataset.view).toBe('map');
   expect(presentations.get(canvas)?.size).toEqual([600, 500]);
 
   rendered.clear();
@@ -363,13 +366,16 @@ it.each(['SwiftShader', appleParavirtualAdapter])('waits for the current street 
   step();
   canvas.dispatchEvent(new Event('webglcontextlost'));
   expect(canvas.dataset.scene).toBeUndefined();
+  expect(canvas.dataset.view).toBeUndefined();
   step();
   wait.mockReturnValue(gl.ALREADY_SIGNALED);
   canvas.dispatchEvent(new Event('webglcontextrestored'));
   firstFrame();
   expect(rendered.has(canvas)).toBe(false);
+  expect(canvas.dataset.view).toBeUndefined();
   step();
   expect(canvas.dataset.scene).toBe('street');
+  expect(canvas.dataset.view).toBe('map');
 });
 
 it.each(['SwiftShader', appleParavirtualAdapter, undefined])('clears the staged street across owners on %s', name => {
