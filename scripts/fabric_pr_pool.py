@@ -8,6 +8,7 @@ protocol in bazel/fabric-pool.py over the guest's stdin and stdout.
 """
 from __future__ import annotations
 
+import base64
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 import json
@@ -15,16 +16,12 @@ from pathlib import Path
 import queue
 import re
 import shutil
+import ssl
 import subprocess
 import tarfile
 import tempfile
 import threading
 import time
-
-if __package__:
-    from . import fabric_pr_span as span
-else:
-    import fabric_pr_span as span
 
 SCRIPTS = Path(__file__).with_name("bazel")
 DISPATCHER = SCRIPTS / "fabric-pool.py"
@@ -71,6 +68,54 @@ def setup(check):
     return BOOT + (LINUX_TEST if check == "linux-test" else "")
 
 
+def provider_setup(directory=None):
+    """Return the script that adds every provider CA on file to a guest's trust store.
+
+    A check does not know which machine it will run on, so each guest trusts all of them.
+    """
+    directory = Path.home() / ".local/share/tracedecay/ci/provider-ca" if directory is None else Path(directory)
+    roots = []
+    for path in sorted(directory.glob("*.pem")):
+        try:
+            envelope = re.fullmatch(
+                r"-----BEGIN CERTIFICATE-----\n((?:[A-Za-z0-9+/=]+\n)+)-----END CERTIFICATE-----\n?",
+                path.read_text(encoding="ascii"),
+            )
+            if not envelope:
+                raise ValueError("expected one PEM certificate")
+            der = base64.b64decode(envelope[1].replace("\n", ""), validate=True)
+            pem = ssl.DER_cert_to_PEM_cert(der)
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            context.load_verify_locations(cadata=pem)
+            if context.get_ca_certs(binary_form=True) != [der]:
+                raise ValueError("expected one public CA certificate")
+        except (ValueError, ssl.SSLError) as exc:
+            raise ValueError(f"Invalid provider CA {path}: {exc}") from exc
+        roots.append(pem)
+    if not roots:
+        return ""
+    return (
+        "set -e\n"
+        'cat /etc/ssl/certs/ca-certificates.crt - > "$HOME/provider-ca.crt" <<\'FABRIC_PROVIDER_CA\'\n'
+        f"{''.join(roots)}FABRIC_PROVIDER_CA\n"
+        'mount --bind "$HOME/provider-ca.crt" /etc/ssl/certs/ca-certificates.crt\n'
+    )
+
+
+def room(machine):
+    """Return the CPUs and MiB that one guest can still reserve on a machine."""
+    return (min(machine["freeCores"], machine["cores"]),
+            min(machine["freeMemoryMiB"], machine["freeGuestBudgetMiB"], machine["maxGuestMemoryMiB"]))
+
+
+def offer(machine):
+    """Return the largest request, rounding live free RAM below the budget down to whole GiB."""
+    cpus, memory = room(machine)
+    if machine["freeMemoryMiB"] < min(machine["freeGuestBudgetMiB"], machine["maxGuestMemoryMiB"]):
+        memory -= memory % 1024
+    return cpus, memory
+
+
 def reported(text):
     """Read the `name=value` lines a worker wrote about its guest and its verdict."""
     found = dict(re.findall(r"^([a-z_]+)=(\S*)$", text, re.M))
@@ -96,9 +141,11 @@ def kinds(check):
 SIZING = " ".join(map(str, (*needs("linux-test"), *needs("gates"), SLOT_DISK, HEAVY_DISK)))
 
 
-def builds(cpus, memory):
-    least = needs("linux-test")
-    return cpus >= least[0] and memory >= least[1]
+def holds(check, machine, cpus, memory, disk=HEAVY_DISK):
+    """Whether a guest with these CPUs, MiB and work disk bytes on this machine can take a check."""
+    least = needs(check)
+    return (cpus >= least[0] and memory >= least[1] and (check not in HEAVY or disk >= HEAVY_DISK)
+            and (check != "shipped-cli" or machine["architecture"] == "amd64"))
 
 
 @dataclass
@@ -113,14 +160,10 @@ class Member:
         return host_of(self.machine)
 
     def can(self, check, disks):
-        if check == "shipped-cli" and self.machine["architecture"] != "amd64":
-            return False
         if self.seen:
             return any(name.rstrip("0123456789") in kinds(check) for name in self.seen["slots"])
         # Before its first check lands, a guest is judged by the offer it booted from.
-        cpus, memory = needs(check)
-        return (self.expected[0] >= cpus and self.expected[1] >= memory
-                and (check not in HEAVY or disks.get(self.host, HEAVY_DISK) >= HEAVY_DISK))
+        return holds(check, self.machine, *self.expected, disks.get(self.host, HEAVY_DISK))
 
 
 class Group:
@@ -128,7 +171,7 @@ class Group:
 
     def __init__(self, kind, machines, request, command, folder, directory, events):
         self.kind, self.request, self.folder, self.directory, self.events = kind, request, folder, directory, events
-        self.members = [Member(m, span.offer(m) if request == "max-resources" else (request["cpus"], request["memory_mib"]))
+        self.members = [Member(m, offer(m) if request == "max-resources" else (request["cpus"], request["memory_mib"]))
                         for m in machines]
         self.ready = self.stopping = False
         self.keys = set()
@@ -169,17 +212,18 @@ class Group:
         names = {found: name for name, found in BOOTED.findall((self.folder / "log").read_text(errors="replace"))}
         return next((m for m in self.members if m.machine["name"] == names.get(boot)), None)
 
-    def room(self, checks):
-        """Count the slots left once these checks have theirs. A guest that has not reported takes one check."""
+    def holds(self, checks):
+        """Whether these checks all get a slot at once. A guest that has not reported takes one check."""
         free = Counter(name.rstrip("0123456789") for m in self.members for name in (m.seen or {}).get("slots", ()))
         spare = sum(not m.seen for m in self.members)
+        # A check with one kind of slot takes its slot before a check that can use two.
         for check in sorted(checks, key=lambda c: len(kinds(c))):
             kind = next((k for k in kinds(check) if free[k] > 0), None)
             if kind:
                 free[kind] -= 1
             else:
                 spare -= 1
-        return free, spare
+        return spare >= 0
 
     def _write(self):
         pipe = self.proc.stdin
@@ -227,9 +271,9 @@ class Group:
 
 def guest_sizes(machine):
     """Return one (cpus, MiB) request per guest for a machine's offer, splitting past the guest CPU limit."""
-    cpus, memory = span.offer(machine)
+    cpus, memory = offer(machine)
     count = -(-cpus // GUEST_CPUS)
-    while count > 1 and not builds(cpus // count, memory // count):
+    while count > 1 and not holds("linux-test", machine, cpus // count, memory // count):
         count -= 1
     if count == 1:
         return [(min(cpus, GUEST_CPUS), memory)]
@@ -248,21 +292,11 @@ def group_command(kind, machines, root, size, folder):
             command += ["--provider", m["id"]]
         return request, command
     m, = machines
-    cpus, memory = size or span.offer(m)
+    cpus, memory = size or offer(m)
     return dict(cpus=cpus, memory_mib=memory), [
         "fabric", "run", "--no-project", "--stdin", "--on", m["id"], "--network", "direct", "--root", str(root),
         "--platform", "linux/" + m["architecture"], "--cpus", str(cpus), "--memory-mib", str(memory),
         "--timeout", f"{m['maxSeconds']}s"]
-
-
-def placed(report):
-    """Return the processes Fabric's receipt counts on each member of a finished Span."""
-    try:
-        receipt = next(json.loads(line.removeprefix("fabric: receipt ")) for line in report.read_text().splitlines()
-                       if line.startswith("fabric: receipt "))
-        return {m["provider"]["name"]: m.get("processes") for m in receipt.get("members", [])}
-    except (OSError, ValueError, StopIteration, KeyError, TypeError, AttributeError):
-        return None
 
 
 class Pool:
@@ -309,13 +343,9 @@ class Pool:
 
     def could_run(self, task, machine):
         """Whether a guest booted from this offer could take the check. The work disk is known after one boot."""
-        check = task[1]
-        cpus, memory = span.room(machine) if self.size is None else self.size
-        least = needs(check)
-        return (cpus >= least[0] and memory >= least[1]
-                and machine["maxSeconds"] - 300 >= EXPECTED_MINUTES[check] * 60
-                and (check != "shipped-cli" or machine["architecture"] == "amd64")
-                and (check not in HEAVY or self.disks.get(host_of(machine), HEAVY_DISK) >= HEAVY_DISK))
+        size = room(machine) if self.size is None else self.size
+        return (holds(task[1], machine, *size, self.disks.get(host_of(machine), HEAVY_DISK))
+                and machine["maxSeconds"] - 300 >= EXPECTED_MINUTES[task[1]] * 60)
 
     def assign(self):
         """Send waiting checks into every guest group with room. Nothing here picks a machine."""
@@ -323,19 +353,12 @@ class Pool:
         for group in self.groups:
             if not group.ready or group.stopping or self.outgrown(group):
                 continue
-            free, spare = group.room([key.split("-", 1)[1] for key, run in self.running.items() if run["group"] is group])
+            here = [key.split("-", 1)[1] for key, run in self.running.items() if run["group"] is group]
             # Builds first, then gates and dashboards, so a main slot goes to a build while one waits.
             for task in sorted(self.pending, key=lambda task: (task[1] == SIDE, task[1] not in HEAVY)):
-                if not self.fits(task, group, group.expires - now):
-                    continue
-                kind = next((k for k in kinds(task[1]) if free[k] > 0), None)
-                if kind:
-                    free[kind] -= 1
-                elif spare > 0:
-                    spare -= 1
-                else:
-                    continue
-                self.dispatch(group, task, now)
+                if self.fits(task, group, group.expires - now) and group.holds(here + [task[1]]):
+                    here.append(task[1])
+                    self.dispatch(group, task, now)
 
     def dispatch(self, group, task, now):
         n, check = task
@@ -352,7 +375,7 @@ class Pool:
         print(f"send {key} to {group.name}", flush=True)
         group.send(dict(op="run", key=key, minutes=budget, kinds=" ".join(kinds(check)), sizing=SIZING,
                         args=[pr["base_sha"], pr["head"], pr["commit"], MACHINE[group.members[0].machine["architecture"]]]),
-                   (span.provider_setup() + script).encode())
+                   (provider_setup() + script).encode())
 
     def landed(self, key, facts):
         """Record the guest a check landed in, which says how many checks that guest holds."""
@@ -384,7 +407,7 @@ class Pool:
         for m in self.machines_seen:
             host = host_of(m)
             # A machine that is not ready reports no offer.
-            cpus, memory = span.room(m) if m["state"] == "ready" else (0, 0)
+            cpus, memory = room(m) if m["state"] == "ready" else (0, 0)
             reason = None
             if host in taken:
                 continue
@@ -400,13 +423,13 @@ class Pool:
                 reason = f"missing {m['architecture']} root"
             elif not m["freeSlots"]:
                 reason = "no free slots"
-            elif self.size is None and cpus < m["cores"] // 2 and not builds(cpus, memory):
+            elif self.size is None and cpus < m["cores"] // 2 and not holds("linux-test", m, cpus, memory):
                 reason = f"{cpus} of {m['cores']} CPUs free"
             elif not any(self.could_run(task, m) for task in self.pending):
                 reason = "no waiting check fits"
             if reason:
                 waiting.setdefault(m["name"], reason)
-            elif host not in fresh or span.room(m) > span.room(fresh[host]):
+            elif host not in fresh or room(m) > room(fresh[host]):
                 fresh[host] = m
         for m in fresh.values():
             waiting.pop(m["name"], None)
@@ -426,7 +449,7 @@ class Pool:
             if m["id"] not in joined:
                 for size in [self.size] if self.size else guest_sizes(m):
                     self.open("run", [m], size)
-        self.offers = {host_of(m): span.room(m) for m in self.machines_seen if m["state"] == "ready"}
+        self.offers = {host_of(m): room(m) for m in self.machines_seen if m["state"] == "ready"}
         self.offers_at = time.monotonic()
         described = tuple(sorted(waiting.items()))
         if described != self.waiting:
@@ -592,7 +615,7 @@ class Pool:
                     self.failures[member.host] += 1
         (group.folder / "group.json").write_text(json.dumps(dict(
             kind=group.kind, job=group.job(), exit=code, problem=group.problem, request=group.request,
-            seconds=round(time.monotonic() - group.opened, 1), placed=placed(group.folder / "report"),
+            seconds=round(time.monotonic() - group.opened, 1),
             members=[dict(name=m.machine["name"], id=m.machine["id"], observed=m.seen, checks=m.checks)
                      for m in group.members]), indent=2) + "\n")
         print(f"{group.name} closed" + (f" early, exit {code}: {group.problem or 'see ' + str(group.folder / 'log')}"

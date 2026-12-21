@@ -120,7 +120,7 @@ scripts/fabric_pr_ci.py --dry-run
 scripts/fabric_pr_ci.py
 scripts/fabric_pr_ci.py --pool
 scripts/fabric_pr_ci.py --pool --solo --provider gx10 --provider ubuntu-main
-scripts/fabric_pr_ci.py --span --wait-minutes 240
+scripts/fabric_pr_ci.py --pool --wait-minutes 240
 scripts/fabric_pr_ci.py --pr 123 --check linux-test
 ```
 
@@ -158,70 +158,80 @@ including to provider networks. Forks always run alone with networking
 disabled and can fail if a dependency is missing.
 
 If a provider's network requires an extra certificate authority, verify the
-public root against that host's trusted certificate store. Put that single
-PEM certificate on the submitter in
-`~/.local/share/tracedecay/ci/provider-ca/<id>.pem`. Use the 64 lowercase
-hex digits after `SHA256:` in the provider ID from `fabric status --json`.
-Only same-repository checks assigned to that ID add the root to their
-disposable Linux trust bundle. An intercepting proxy trusted this way can
-read the guest's HTTPS traffic. Leave private keys out of this directory.
+public root against that host's trusted certificate store. Put each such PEM
+certificate on the submitter in `~/.local/share/tracedecay/ci/provider-ca/`,
+one certificate per `.pem` file. A check does not know which machine it will
+run on, so every same-repository check adds all of them to its disposable
+Linux trust bundle. An intercepting proxy trusted this way can read HTTPS
+traffic from a guest on any machine. Leave private keys out of this directory.
 
-Use `--span` only when you trust the same-repository branches to share guests.
-Each Span uses at least two ARM64 machines. Each member can run one set
-of gates or dashboard checks alongside up to two Python harnesses. Checks on a member share its CPU
-and memory. Fabric reserves those resources per machine until the batch ends.
-Spare machines can form a second Span or take individual checks. AMD64
-guests can take other checks concurrently, including shipping.
+Set `--cpus` and `--memory-mib` to fix the size of every guest.
+`--wait-minutes` limits how long an idle queue waits for capacity (default
+15). It does not limit a running build.
 
-Full Linux tests, Clippy, grammar and release builds run in separate native
-guests so each can stream its log without a long-lived shared mount. With
-`--span` and no size flags, each guest takes all the CPU and RAM its machine
-offers, sized separately: the free cores up to the per-guest core limit, and
-the smallest of free RAM, the guest RAM budget and the per-guest RAM limit.
-`fabric span --max-resources` reads each offer itself and does not round. The
-whole-GiB rounding below applies only to the fixed sizes this script computes
-when the CLI lacks that option. A machine must still have 8 CPUs and 32 GiB for a build,
-4 CPUs and 16 GiB for gates or the dashboard run alone, and 1 CPU and 1 GiB
-for the Python harness. Each Span member gets its own machine's maximum
-through `fabric span --max-resources`. With a Fabric CLI whose
-`fabric span --help` does not list that option, every member requests the
-smallest CPU count and, separately, the smallest RAM among the members. Each
-check's `result.json` records the request: `max-resources` or the CPUs and
-MiB sent. Set `--cpus` and `--memory-mib` to fix the size. Without `--span`,
-guests keep the default sizes above. `--wait-minutes` limits how long an idle
-queue waits for capacity (default 15). It does not limit a running build.
+Use `--pool` to run a whole sweep as fast as the fleet allows. It shares
+guests between same-repository branches, so use it only when you trust those
+branches. Each machine boots one native guest sized from its free CPUs and
+RAM, or several past 64 CPUs, which is the most an AMD64 guest brought online.
+The guests stay up and take check after check from one queue, on either
+architecture. Shipping still needs AMD64. Fork PRs keep their own isolated
+guests.
 
-Use `--pool` to run a whole sweep as fast as the fleet allows. It also shares
-guests between same-repository branches. Each machine boots one native guest
-sized from its free CPUs and RAM, or several past 64 CPUs, which is the most an
-AMD64 guest brought online. The guests stay up and take check after check from
-one queue, on either architecture. Shipping still needs AMD64. A guest runs
-as many checks at once as it holds: one build, test or Clippy slot per 8 CPUs,
-28 GiB and 24 GiB of work disk, then up to two gates or dashboard slots per
-4 CPUs and 14 GiB left over, plus two Python harnesses. Each slot keeps its
-checkout and Bazel outputs on the guest's work disk, so the next PR rebuilds
-only what its changes reach. Fork PRs keep their own isolated guests.
+ARM64 machines with the same job limit that can run the same checks share one
+Span. Each member takes its own machine's maximum through
+`fabric span --max-resources`. The queue sends each check into the Span as a
+declared heavy job, `FABRIC_SPAN_COST=cpu:10m`, and names no machine. Span
+places the check on the member with the fewest declared jobs for its CPUs, and
+the whole check runs there. `--solo` gives every machine its own guest
+instead. AMD64 machines always get their own guests, because native Span
+members are ARM64.
+
+A guest holds as many checks at once as it has slots: one build, test or
+Clippy slot per 8 CPUs, 28 GiB and 16 GiB of work disk, then up to two gates
+or dashboard slots per 4 CPUs and 14 GiB left over, plus two Python harnesses.
+The worker names those slots from the guest it lands in and claims a free one,
+preferring a slot that ran the same check before. Each slot keeps its
+checkout, home and Bazel outputs on that guest's ext4 work disk, so the next
+PR rebuilds only what its changes reach. The queue sends a Span no more checks
+than its members' slots hold. Span balances by count and does not see slots,
+so a check can land on a guest whose slots for it are taken while another
+guest has room. It waits there for a minute, then returns to the queue.
 
 A guest takes the full tests, Clippy, grammar and shipping checks only with
 8 CPUs, 28 GiB, a 28 GiB work disk and enough of its provider's job limit left
 for the check. Those checks were measured using 12 to 14 GiB of disk alone and
-23 GiB with two running on one guest. A smaller guest takes gates, the dashboard and the harness. A
-provider with the default 8 GiB work disk and one-hour job limit therefore
-never runs a build.
+23 GiB with two running on one guest. A smaller guest takes gates, the
+dashboard and the harness. A provider with the default 8 GiB work disk and
+one-hour job limit therefore never runs a build. A work disk's size is known
+only once a check lands on it. When Span sends a build to a member that turns
+out too small, the check returns to the queue and the Span is released, so
+its machines regroup by what each can hold.
 
-ARM64 machines with the same job limit share one Span, and `--solo` gives
-every machine its own guest instead. Each check runs whole on one member
-either way. A Span's members exchange scripts and verdicts through its shared
-`/tmp`, which the submitter's provider serves. When a member loses that
-storage the Span ends, its running checks return to the queue without using an
-attempt, and its machines continue as separate guests. A check that fails runs once more, preferring another machine,
-because a check sharing a guest with a build can lose enough CPU to fail on
-time alone. It is reported `failed` only after both machines saw it fail, and
-`result.json` names them. A check that passes the second time records the
-first failure in `recovered`. A check whose own setup fails twice, or whose
-guest disk fills twice, is reported `unknown`. A check
-that was running when the submitter stopped has no verdict and runs again on
+A guest booted while its machine was busy keeps that size. Once the machine
+offers enough for one more build slot, the queue stops sending that guest
+checks, lets the running ones finish and boots a larger one.
+
+Only the history archive crosses a Span's shared `/tmp`, which the submitter's
+provider serves. Each member reads it once. Check scripts travel in the
+worker's arguments, and logs and verdicts come back on its output streams. A
+member that cannot read the archive ends the Span once its running checks
+finish, and its machines continue as separate guests.
+
+A check that fails runs once more, because a check sharing a guest with a
+build can lose enough CPU to fail on time alone. Separate guests send the
+second run to another machine when one fits. A Span places the second run
+itself. The check is reported `failed` only after both runs fail, and
+`result.json` names where each ran. A check that passes the second time
+records the first failure in `recovered`. A check whose own setup fails twice,
+or whose guest disk fills twice, is reported `unknown`. A check that was
+running when the submitter stopped has no verdict and runs again on
 `--resume`.
+
+Each pool check's `result.json` records the provider and boot ID of the guest
+it ran in, its slot, whether the slot had run that check before and how long
+it waited for a slot. A Span's `pool-span-*` folder keeps Fabric's receipt in
+`report`, one line per placed process in `processes` and each member's
+placement tally in `log`.
 
 The capacity line totals the offered free CPUs and RAM on physical machines
 that can start at least one waiting check. A machine with several enrollments
@@ -230,12 +240,10 @@ If no waiting check fits, the runner shows the reasons it is waiting, such as
 no free slots, the provider's job limit, a missing root, a work disk refusal,
 architecture, CPU, or RAM.
 
-Each Span check uses a separate folder under `/span-local` for its checkout
-and home. Its private `/tmp` lives on the guest's ext4 work disk. The worker
-mounts the image's Bazel and pnpm caches with copy-on-write overlays. Cache
-writes go to that same disk and disappear at teardown. Workers exchange
-the archive, scripts and reports through shared storage. Directories provide
-no security boundary.
+A pool check's private `/tmp` lives on its slot of the guest's ext4 work disk.
+The worker mounts the image's Bazel and pnpm caches with copy-on-write
+overlays. Cache writes go to that same disk and disappear at teardown. Slots
+provide no security boundary.
 
 A failing check's log ends with the log of each Bazel test target that failed,
 up to twenty of them. The guest and its Bazel output base are gone once the
@@ -246,16 +254,15 @@ records, and a final `summary.json`. A moved head or target makes a result
 stale. Failed, stale, blocked or incomplete runs exit nonzero.
 
 ```sh
-scripts/fabric_pr_ci.py --span --resume "$recent" --resume "$earlier"
-scripts/fabric_pr_ci.py --span --resume "$recent" --retry 123-dashboard
+scripts/fabric_pr_ci.py --pool --resume "$recent" --resume "$earlier"
+scripts/fabric_pr_ci.py --pool --resume "$recent" --retry 123-dashboard
 ```
 
 Use existing results directories in priority order. The first matching
 check for an identical merge is linked into the new run. Keep the referenced
 directories. Inspect the job with `fabric inspect JOB --json` before using
-`--retry PR-CHECK` for a confirmed failure or admission refusal. If the Span
-could not return its reports, a retry requires a finished failed Span and a
-matching nonzero guest exit in the receipt. Lost jobs stay incomplete.
+`--retry PR-CHECK` for a confirmed failure or admission refusal. Lost jobs
+stay incomplete.
 
 ## Existing private Bazel execution
 
