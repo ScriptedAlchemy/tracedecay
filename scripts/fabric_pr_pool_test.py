@@ -195,7 +195,7 @@ class PoolTest(unittest.TestCase):
             self.assertEqual(results[line[0]]["provider"], line[2])
             self.assertEqual(results[line[0]]["slot"], line[1])
             self.assertEqual(results[line[0]]["observed"]["boot"].split(".")[0], line[2])
-        self.assertEqual({line[1].rstrip("12") for line in ran if line[0].endswith(("linux-test", "clippy", "shipped-cli"))}, {"main"})
+        self.assertEqual({line[1].rstrip("0123456789") for line in ran if line[0].endswith(("linux-test", "clippy", "shipped-cli"))}, {"main"})
         self.assertEqual((self.directory / "1-clippy" / "log").read_text(), "passed\n")
         self.assertEqual(results["1-clippy"]["observed"]["cpus"], 20)
         for call in calls:
