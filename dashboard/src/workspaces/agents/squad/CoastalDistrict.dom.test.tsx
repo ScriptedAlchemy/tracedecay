@@ -1528,6 +1528,27 @@ it('retains the sailing hull and its neighbors until withdrawal and frees the pi
   expect(controls.getByRole('combobox')).toHaveProperty('disabled', false);
 });
 
+it('changes the moored overflow PR with arrow, Home and End keys without opening a popup', async () => {
+  const user = userEvent.setup();
+  const work = [1, 2, 3, 4].map(n => harborPullRequest(n));
+  const { harbor } = harborFixture(work);
+  const controls = await openHarbor();
+  const picker = controls.getByRole('combobox', { name: 'Bring pull request to berth' });
+  picker.focus();
+  await user.keyboard('{ArrowDown}');
+  expect(picker).toHaveProperty('value', work[1]!.id);
+  await user.keyboard('{End}');
+  expect(picker).toHaveProperty('value', work[3]!.id);
+  expect(controls.getByRole('button', { name: 'PR #4' })).toBeTruthy();
+  await user.keyboard('{End}');
+  expect(picker).toHaveProperty('value', work[3]!.id);
+  await user.keyboard('{ArrowUp}');
+  expect(picker).toHaveProperty('value', work[2]!.id);
+  await user.keyboard('{Home}');
+  expect(picker).toHaveProperty('value', work[0]!.id);
+  expect(harbor.positions.has(work[0]!.id)).toBe(true);
+});
+
 it('restores focus to the overflow PR when returning to the harbor from the map', async () => {
   const user = userEvent.setup();
   const work = [1, 2, 3, 4].map(n => harborPullRequest(n));

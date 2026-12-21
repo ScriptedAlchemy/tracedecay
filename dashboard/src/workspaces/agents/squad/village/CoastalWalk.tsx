@@ -643,7 +643,19 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
       <strong>{checkout?.name} · Harbor</strong>
       {manifest.length > capacity && <select aria-label="Bring pull request to berth"
         disabled={!!underway} value={selectedBoat?.id ?? boats[0]?.id}
-        onChange={event => chooseBerth({ id: event.currentTarget.value, restoreFocus: false })}>
+        onChange={event => chooseBerth({ id: event.currentTarget.value, restoreFocus: false })}
+        onKeyDown={event => {
+          if (event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing) return;
+          const current = manifest.findIndex(boat => boat.id === event.currentTarget.value);
+          if (current < 0) return;
+          const last = manifest.length - 1;
+          const target = event.key === 'Home' ? 0 : event.key === 'End' ? last
+            : event.key === 'ArrowDown' ? current + 1 : event.key === 'ArrowUp' ? current - 1 : undefined;
+          if (target === undefined) return;
+          event.preventDefault();
+          const next = Math.max(0, Math.min(target, last));
+          if (next !== current) chooseBerth({ id: manifest[next]!.id, restoreFocus: false });
+        }}>
         {manifest.map(boat => <option key={boat.id} value={boat.id}>{boat.label}</option>)}
       </select>}
       {boats.map(boat => (
