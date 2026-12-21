@@ -423,7 +423,7 @@ jobs:
     name: Assemble the qualified T3 release candidate
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && github.repository == 'ScriptedAlchemy/tracedecay'
     needs: [integration, native-search]
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     env:
       T3_ROOT: ${{ github.workspace }}/t3code
