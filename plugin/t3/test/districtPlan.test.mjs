@@ -87,6 +87,9 @@ test('Git streets use one census across locate, paging, nested folders and edits
     git('commit', '-qam', 'content ' + i);
   }
   assert.deepEqual(await verify(), moved);
+  reader.close();
+  reader = createReader({ workspaceRoot: root }, adapter);
+  assert.deepEqual(await verify(), moved);
   await writeFile(join(root, 'a', '00-latest'), 'another arrival');
   const later = await verify();
   for (const [path, parcel] of moved) assert.equal(later.get(path), parcel, path);

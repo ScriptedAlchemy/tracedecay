@@ -1,6 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ProjectTravel, ProjectWork, RepositorySurvey, TravelPlace } from '../model.ts';
 import { placeTable, regionStreet, surveySize, type DistrictSite } from './coastalDistrict.ts';
+import { rememberRegions, savedRegions } from './regionReservations.ts';
 import { FolderScale } from './FolderScale.tsx';
 import { buildingDescription } from './buildingProfile.ts';
 import { worldMap } from './worldmap.ts';
@@ -29,7 +30,8 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined) 
     const current = places?.find(place => place.id === currentId);
     const ordered = (places ?? []).filter(place => place.id !== currentId)
       .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-    const table = placeTable(places ?? [], currentId, priorTable.current?.scope === scope ? priorTable.current.table : undefined);
+    const previous = priorTable.current?.scope === scope ? priorTable.current.table : places?.length ? savedRegions(scope) : undefined;
+    const table = placeTable(places ?? [], currentId, previous);
     return {
       projects: new Map(ordered.map(project => [project.id, project])),
       registry: JSON.stringify([[...table.slots].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0), ordered]),
@@ -37,7 +39,11 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined) 
       table,
     };
   }, [places, currentId, scope, canRead]);
-  useLayoutEffect(() => { priorTable.current = { scope, table }; }, [scope, table]);
+  useLayoutEffect(() => {
+    if (!table.slots.size) return;
+    priorTable.current = { scope, table };
+    rememberRegions(scope, table);
+  }, [scope, table]);
   const active = useRef<AbortController | undefined>(undefined);
   const pending = useRef(new Map<Street, AbortController>());
   const [world, setWorld] = useState<{

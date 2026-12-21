@@ -288,3 +288,61 @@ it('walks into a nested folder of one project, travels to another with the same 
   await act(() => result.current.enter(away, 'src/app'));
   expect(result.current.sites.find(site => site.key === door.key)).toEqual(kept);
 });
+
+it('restores staggered band collisions on remount without restoring discarded streets or labels', async () => {
+  const scope = 'cold-registry';
+  const places = ['project-0', 'project-5', 'project-6', 'project-9'].map(id =>
+    ({ id, label: 'Original ' + id, group: 'Projects', generation: 'one' }));
+  const last = places[3]!;
+  const readRegion = vi.fn<NonNullable<ProjectTravel['readRegion']>>(async () =>
+    survey(['src/nested/now.ts']));
+  const registry = (initialProps: typeof places, owner = scope) => renderHook(entries =>
+    useRegionWalk(owner, { title: 'Projects', places: entries, picker: null, readRegion }), { initialProps });
+  const first = registry([last]);
+  const slot = first.result.current.table.slots.get(last.id);
+  await act(() => first.result.current.enter(last));
+  const { key, x, y, z, lane } = first.result.current.sites[0]!;
+  first.rerender(places);
+  const before = first.result.current.table.slots;
+  expect(before.get(last.id)).toBe(slot);
+  expect(new Set(before.values()).size).toBe(places.length);
+  first.unmount();
+
+  const changed = [...places].reverse().map(p => ({ ...p, label: 'Renamed ' + p.id, generation: 'two' }));
+  const second = registry([]);
+  second.rerender(changed.slice(1));
+  expect(second.result.current.table.slots.has(last.id)).toBe(false);
+  expect(second.result.current.directories.size).toBe(0);
+  second.rerender(changed);
+  expect(second.result.current.table.slots).toEqual(before);
+  expect(second.result.current.sites).toHaveLength(0);
+  expect(readRegion).toHaveBeenCalledTimes(1);
+  await act(() => second.result.current.enter(changed[0]!));
+  expect(second.result.current.sites[0]).toMatchObject({ key, x, y, z, lane, label: 'Renamed project-9 · src/nested/now.ts' });
+  expect(readRegion).toHaveBeenCalledTimes(2);
+  second.unmount();
+
+  const independent = registry(places, 'different-registry');
+  expect(independent.result.current.table.slots.get(last.id)).not.toBe(slot);
+  independent.unmount();
+});
+
+it('refuses corrupt band reservations and keeps mounted addresses if persistence is denied', () => {
+  const scope = 'registry-denied';
+  const key = 'tracedecay.bramblewick.regions';
+  localStorage.setItem(key, JSON.stringify([[scope, [[away.id, 0], [other.id, 0]]]]));
+  const writes = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('Quota'); });
+  try {
+    const { result, rerender } = renderHook(places =>
+      useRegionWalk(scope, { title: 'Projects', places, picker: null }), { initialProps: [away, other] });
+    const slots = result.current.table.slots;
+    expect(new Set(slots.values()).size).toBe(2);
+    expect([...slots.values()].every(value => value > 0)).toBe(true);
+    rerender([other, away, { ...away, id: 'another' }]);
+    expect(result.current.table.slots.get(away.id)).toBe(slots.get(away.id));
+    expect(writes).toHaveBeenCalled();
+  } finally {
+    writes.mockRestore();
+    localStorage.removeItem(key);
+  }
+});
