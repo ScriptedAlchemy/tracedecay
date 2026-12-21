@@ -456,9 +456,9 @@ export function coastalScene(
       }
       if (camera.view?.enabled) camera.clearViewOffset();
       const { at, facing, angle } = frameRoute(camera, road, pose, look);
-      if (!overview && !departing && 'site' in road && (road.site.entry ?? road.site.region?.entry)?.folder &&
-          (!look || look.view === 'overlook' && !look.yaw && !look.pitch && !look.lift)) {
-        const amount = look?.view ? Number(!!gate) : 1 - T.MathUtils.smoothstep(road.length - pose.distance, 0, .14);
+      const defaultLook = !look || !!gate && !look.yaw && !look.pitch && look.view !== 'harbor';
+      if (!overview && !departing && defaultLook && 'site' in road && (road.site.entry ?? road.site.region?.entry)?.folder) {
+        const amount = gate ? 1 : 1 - T.MathUtils.smoothstep(road.length - pose.distance, 0, .14);
         if (amount) {
           const bounds = streets.folderBounds(road.path);
           folderFrame = { path: road.path, bounds };
