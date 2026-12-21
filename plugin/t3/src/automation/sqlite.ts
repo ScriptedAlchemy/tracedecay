@@ -122,7 +122,11 @@ CREATE INDEX IF NOT EXISTS automation_runs_failed
   ON automation_runs(taskKey, json_extract(record,'$.backend'), sequence) WHERE json_extract(record,'$.status')='failed';
 CREATE INDEX IF NOT EXISTS automation_runs_unacknowledged
   ON automation_runs(taskKey, json_extract(record,'$.status'), json_extract(record,'$.acknowledgedAtMs'), sequence)
-  WHERE json_extract(record,'$.status')='indeterminate' AND json_extract(record,'$.acknowledgedAtMs') IS NULL`;
+  WHERE json_extract(record,'$.status')='indeterminate' AND json_extract(record,'$.acknowledgedAtMs') IS NULL;
+CREATE INDEX IF NOT EXISTS summary_queue_consent
+  ON summary_queue(queueId) WHERE state IN ('pending','retryable');
+CREATE INDEX IF NOT EXISTS summary_queue_resume
+  ON summary_queue(state, nextAttemptAtMs) WHERE state='claimed' OR state='retryable'`;
 
 const required = [runLedgerSchema, summaryQueueSchema, summaryReceiptsSchema, summaryOwnerSchema].join(';\n');
 const schema = [required, scheduleIndexes].join(';\n');
