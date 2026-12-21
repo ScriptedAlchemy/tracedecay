@@ -33,14 +33,15 @@ export function operatorVisit(
   presence?: unknown,
 ): OperatorVisit | undefined {
   if (!owner.threadId || owner.threadId !== threadId) return;
-  if (presence === 'composing') return { actorId: owner.id, state: presence };
   if (!signal || typeof signal !== 'object' || !('kind' in signal) || !isAction(signal.kind) ||
       signal.kind === 'focused' || signal.kind === 'composing') {
-    if (presence === 'focused') return { actorId: owner.id, state: presence };
+    if (presence === 'focused' || presence === 'composing') return { actorId: owner.id, state: presence };
     return;
   }
 
   const state = signal.kind;
+  if (presence === 'composing' && state !== 'sent' && state !== 'approved')
+    return { actorId: owner.id, state: presence };
   const visit = { actorId: owner.id, state };
   if (state === 'file' && 'path' in signal && typeof signal.path === 'string' &&
       signal.path.length <= 360 && validPath(signal.path))
