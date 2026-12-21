@@ -28,30 +28,48 @@ each reader's coverage.
 
 ### Measure the readers side by side
 
-[surfaceOverhead.test.mjs](test/surfaceOverhead.test.mjs) runs the same
-requests through T3's retained `code-query`, one retained standalone MCP
-session and a fresh standalone CLI process per request. It uses one clone and
-two linked worktrees of the same repository. Set `T3_ROOT` and
-`TD_SURFACE_REPORT` to a file path. Install the release with
-`T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE` and `TD_QUALIFY_SHA256`, and set
-`TD_STANDALONE_TARBALL` to the packed standalone archive. Each phase appends
-one JSON line. The second phase starts a new host process after a save made
-while no host was running.
+[surfaceOverhead.test.mjs](test/surfaceOverhead.test.mjs) compares the
+installed T3 reader, one standalone MCP session, and a fresh standalone CLI
+process per request. Each CLI process rebuilds its generation. The test uses
+a disposable clone and two linked worktrees. A second host process reads an
+offline edit after restart.
 
-- `TD_SURFACE_REPOSITORY` is a Git checkout to clone. The default is the
-  TypeScript extraction fixture.
-- `TD_SURFACE_TARGET` is `{"path", "symbol", "testPath", "other"}`. `other`
-  names an unchanged file that the run requests to change the hosted sample.
-- `TD_SURFACE_TRIALS` (default 5) sets the repeats, saved edits and checkout
-  rotations. `TD_SURFACE_RECEIPTS` (default 1000) sets the unrelated deliveries
-  in the receipt lookup.
+Set `T3_ROOT`, `T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE`, and
+`TD_QUALIFY_SHA256` for the installed host. Set `TD_STANDALONE_TARBALL` to
+the packed npm archive. The test checks both native binaries against their
+pins and each other. After preparing the host imports, run this command
+from the repository root in the same guest.
 
-Each saved edit appends a new function without committing. The run hashes the
-bytes itself and scores every answer as current, explicitly stale, unknown, or
-an old generation reported as current. It fails if any answer reports the old
-generation as current, cites bytes from another checkout, or never reaches the
-saved bytes. Resource counters come from `/proc`, so they are recorded only on
-Linux. The receipt lookup uses a recording fixture in place of a provider.
+```sh
+TD_SURFACE_REPORT="$PWD/readers.jsonl" node --test plugin/t3/test/surfaceOverhead.test.mjs
+```
+
+- `TD_SURFACE_REPOSITORY` selects a local Git repository. The default is the
+  TypeScript extraction fixture. Set `TD_SURFACE_TARGET` to a JSON object with
+  `path`, `symbol`, `testPath`, and `other`. Choose a function that the test
+  file calls directly. Use another source file for `other`. Set
+  `expectSampleChange` to true when switching files must change the generation.
+- `TD_SURFACE_TRIALS` defaults to five saves, five checkout rotations, ten
+  unchanged reads, and five repeats after the first restart read per reader.
+- `TD_SURFACE_RECEIPTS` defaults to 1,000 unrelated messages. Set it to zero
+  for the short history control. The journal records sends without a provider.
+
+Each phase appends one JSON line. Readers take turns in rotating order after
+each save at unchanged HEAD. Every reader runs the same freshness and symbols
+queries. Their order alternates by trial. `sinceSave` includes the byte check
+and earlier turns. `sinceTurn` starts after `queueMs`. Only a graph that cites
+the verified bytes and contains the new declaration counts as correct.
+Separate source reads follow all turns. Repeated reads check the retained
+generation and answer. A missing stale observation is null. Summaries report
+the median, range, and nearest-rank p95 of observed values.
+
+Use Linux `boundaries` to separate checkout setup, host imports, activation,
+npm installation, and cold queries. The driver hosts T3. Its live process
+tree excludes MCP, but Linux adds reaped children's I/O to their parent.
+Use the deltas around individual hosted calls. Totals across phases include
+Git, npm, other readers, and the driver. A changed process tree can lose CPU
+samples. The shared checkout, queue, and different process lifetimes prevent
+a causal comparison of transport costs.
 
 ## Review unused functions
 

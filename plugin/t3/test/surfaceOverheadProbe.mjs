@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { readdirSync, readFileSync } from 'node:fs';
 import { readFile, rm } from 'node:fs/promises';
+import { availableParallelism, uptime } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 
@@ -74,10 +75,9 @@ function one(pid) {
 
 const counters = ['cpuMs', 'readCalls', 'readChars', 'storageReadBytes', 'writeCalls', 'writeChars', 'storageWriteBytes'];
 
-// A process and its live descendants. `tree` sums descendants including the CPU of their
-// reaped children, but not the root's reaped children: those include the standalone
-// CLI processes the test starts. A descendant that exits inside an interval drops out of
-// the later total, so `pids` is recorded to detect that.
+// Exclusions apply only to live descendants. Linux rolls reaped I/O into the parent,
+// including npm, Git and the CLI. Take deltas around one operation at a time.
+// CPU excludes the root's reaped children. Live workers include their child CPU.
 export function processSnapshot(pid = process.pid, exclude = new Set()) {
   if (!linux) return null;
   const self = one(pid);
@@ -153,8 +153,7 @@ export async function runStandalone(standalone, scratch, label, args, { expectFa
   child.stdout.on('data', chunk => { stdout += chunk; });
   child.stderr.on('data', chunk => { stderr += chunk; });
   const [code, killed] = await once(child, 'close');
-  const ms = performance.now() - started;
-  const usage = await readExitUsage(usageFile);
+  const completedAt = performance.now();
   if (!expectFailure) assert.equal(code, 0, `${label}: ${stderr || stdout}`);
   let value;
   try {
@@ -162,7 +161,8 @@ export async function runStandalone(standalone, scratch, label, args, { expectFa
   } catch {
     value = undefined;
   }
-  return { value, ms, code, signal: killed, stderr: stderr.slice(0, 2000), usage };
+  return { value, completedAt, ms: completedAt - started, code, signal: killed,
+    stderr: stderr.slice(0, 2000), usage: await readExitUsage(usageFile) };
 }
 
 // A retained standalone reader: one MCP process answering every call in its session.
@@ -196,9 +196,9 @@ export async function mcpSession(standalone, scratch, checkout) {
     async call(name, args) {
       const start = performance.now();
       const result = await ask('tools/call', { name, arguments: args });
-      const ms = performance.now() - start;
+      const completedAt = performance.now();
       assert.deepEqual(JSON.parse(result.content[0].text), result.structuredContent);
-      return { value: result.structuredContent, isError: result.isError === true, ms };
+      return { value: result.structuredContent, isError: result.isError === true, completedAt, ms: completedAt - start };
     },
     snapshot: () => processSnapshot(child.pid),
     kill: () => child.exitCode === null && child.signalCode === null && child.kill('SIGKILL'),
@@ -214,13 +214,15 @@ export async function mcpSession(standalone, scratch, checkout) {
 export function distribution(values) {
   const sorted = values.filter(Number.isFinite).toSorted((a, b) => a - b);
   if (!sorted.length) return { n: 0 };
-  const at = q => sorted[Math.min(sorted.length - 1, Math.ceil(q * sorted.length) - 1)];
+  const middle = Math.floor(sorted.length / 2);
+  const median = sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
   const round = value => Math.round(value * 100) / 100;
-  return { n: sorted.length, min: round(sorted[0]), median: round(at(0.5)), p95: round(at(0.95)),
+  return { n: sorted.length, min: round(sorted[0]), median: round(median), p95NearestRank: round(sorted[Math.ceil(0.95 * sorted.length) - 1]),
     max: round(sorted.at(-1)) };
 }
 
 export function machine() {
   if (!linux) return null;
-  return { loadavg: readFileSync('/proc/loadavg', 'utf8').trim(), nproc: Number(execFileSync('nproc', { encoding: 'utf8' })) };
+  return { loadavg: readFileSync('/proc/loadavg', 'utf8').trim(), uptimeSeconds: uptime(),
+    parallelism: availableParallelism() };
 }
