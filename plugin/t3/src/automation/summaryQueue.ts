@@ -247,6 +247,47 @@ export const makeSummaryQueue = Effect.fn('TraceDecay.summaryQueue')(function* (
       return cursor;
     });
 
+  const dueSessions = (nowMs: number, limit: number) => {
+    const active = "state IN ('pending','retryable','claimed')";
+    const nextProvider = db.prepare(`SELECT provider, turn, lastQueueId FROM summary_queue INDEXED BY summary_queue_provider_cursor
+      LEFT JOIN summary_turns USING(provider) WHERE ${active} AND provider > ? ORDER BY provider LIMIT 1`);
+    const eligible = `WHERE provider=? AND ${active} AND nextAttemptAtMs <= ?
+      AND (state != 'claimed' OR EXISTS (SELECT 1 FROM summary_receipts
+        WHERE claimId=summary_queue.claimId AND answer IS NOT NULL))`;
+    const byDeadline = db.prepare(`SELECT queueId FROM summary_queue INDEXED BY summary_queue_provider_deadline
+      ${eligible} ORDER BY nextAttemptAtMs, queueId LIMIT ?`);
+    const byCursor = db.prepare(`SELECT queueId FROM summary_queue INDEXED BY summary_queue_provider_cursor
+      ${eligible} AND queueId > ? AND queueId <= ? ORDER BY queueId LIMIT ?`);
+    const slots: { queueId: number; lap: number; turn: number }[] = [];
+    let provider = '';
+    while (true) {
+      const next = nextProvider.get(provider);
+      if (!next) break;
+      provider = next.provider as string;
+      const cursor = (next.lastQueueId ?? 0) as number;
+      const turn = (next.turn ?? 0) as number;
+      const due = byDeadline.all(provider, nowMs, limit + 1);
+      if (!due.length) continue;
+      let ids: number[];
+      if (due.length > limit) {
+        const rows = byCursor.all(provider, nowMs, cursor, Number.MAX_SAFE_INTEGER, limit);
+        if (rows.length < limit) rows.push(...byCursor.all(provider, nowMs, 0, cursor, limit - rows.length));
+        ids = rows.map(row => row.queueId as number);
+      } else {
+        ids = due.map(row => row.queueId as number);
+        ids.sort((a, b) => Number(a <= cursor) - Number(b <= cursor) || a - b);
+      }
+      ids.forEach((queueId, lap) => slots.push({ queueId, lap, turn }));
+      slots.sort((a, b) => a.lap - b.lap || a.turn - b.turn || a.queueId - b.queueId);
+      if (slots.length > limit) slots.length = limit;
+    }
+    const load = db.prepare(`SELECT queueId, ${columns},
+      (SELECT sourceRevision FROM summary_receipts WHERE claimId=summary_queue.claimId AND answer IS NOT NULL) AS savedRevision,
+      (SELECT newestSourceId FROM summary_receipts WHERE claimId=summary_queue.claimId AND answer IS NOT NULL) AS savedSourceId
+      FROM summary_queue WHERE queueId=?`);
+    return slots.map(({ queueId }) => load.get(queueId)!);
+  };
+
   const queue: SummaryQueueShape = {
     observe: (key, newestSourceId) => transaction(Effect.gen(function* () {
       if (!Number.isSafeInteger(newestSourceId) || newestSourceId < 1) return yield* fail('invalid-input');
@@ -269,22 +310,7 @@ export const makeSummaryQueue = Effect.fn('TraceDecay.summaryQueue')(function* (
     })),
     read: readKey,
     claimDue: (nowMs, limit) => transaction(Effect.gen(function* () {
-      // A deadline gates eligibility. Once due, each provider gets one slot per round,
-      // starting after the last session it claimed, even if it never dispatched.
-      const rows = yield* sql(() => db.prepare(`WITH due AS (
-          SELECT queueId, provider, turn, lastQueueId,
-            (SELECT sourceRevision FROM summary_receipts WHERE claimId=summary_queue.claimId AND answer IS NOT NULL) AS savedRevision,
-            (SELECT newestSourceId FROM summary_receipts WHERE claimId=summary_queue.claimId AND answer IS NOT NULL) AS savedSourceId
-          FROM summary_queue LEFT JOIN summary_turns USING(provider)
-          WHERE nextAttemptAtMs <= ? AND (state IN ('pending','retryable') OR (state='claimed' AND savedRevision IS NOT NULL))
-        ), slots AS (
-          SELECT queueId, savedRevision, savedSourceId, turn,
-            row_number() OVER (PARTITION BY provider ORDER BY queueId <= coalesce(lastQueueId, 0), queueId) AS lap
-          FROM due
-        )
-        SELECT queueId, ${columns}, savedRevision, savedSourceId
-        FROM slots JOIN summary_queue USING(queueId) ORDER BY lap, turn, queueId LIMIT ?`)
-        .all(nowMs, Math.max(1, Math.min(limit, 64))));
+      const rows = yield* sql(() => dueSessions(nowMs, Math.max(1, Math.min(limit, 64))));
       const claims: SummaryClaim[] = [];
       for (const { queueId, savedRevision, savedSourceId, ...value } of rows) {
         const due = yield* entry(value);
@@ -321,7 +347,8 @@ export const makeSummaryQueue = Effect.fn('TraceDecay.summaryQueue')(function* (
         WHERE claimId=? AND binding IS NOT NULL AND disposition='reserved'`)
         .run(answer.billing, JSON.stringify(answer), claim.claimId));
       if (result.changes !== 1) return yield* fail('stale');
-      yield* sql(() => db.prepare('UPDATE summary_queue SET billing=? WHERE claimId=?').run(answer.billing, claim.claimId));
+      yield* sql(() => db.prepare('UPDATE summary_queue SET billing=? WHERE provider=? AND sessionId=? AND claimId=?')
+        .run(answer.billing, claim.provider, claim.sessionId, claim.claimId));
     })),
     reportUsage: (claim, usage) => transaction(Effect.gen(function* () {
       const reported = yield* decodeUsage(usage).pipe(Effect.mapError(() => new AutomationError({ reason: 'invalid-input' })));
@@ -334,8 +361,8 @@ export const makeSummaryQueue = Effect.fn('TraceDecay.summaryQueue')(function* (
     deferPublication: (claim, nextAttemptAtMs) => transaction(Effect.gen(function* () {
       yield* claimed(claim);
       if ((yield* readAnswer(claim)) === null) return yield* fail('stale');
-      yield* sql(() => db.prepare('UPDATE summary_queue SET nextAttemptAtMs=? WHERE claimId=?')
-        .run(nextAttemptAtMs, claim.claimId));
+      yield* sql(() => db.prepare('UPDATE summary_queue SET nextAttemptAtMs=? WHERE provider=? AND sessionId=? AND claimId=?')
+        .run(nextAttemptAtMs, claim.provider, claim.sessionId, claim.claimId));
     })),
     receipts: (key, after) => sql(() => db.prepare(`SELECT sequence, claimId, sourceRevision, newestSourceId, dispatchedAtMs,
       disposition, billing, usage, acknowledgedAtMs

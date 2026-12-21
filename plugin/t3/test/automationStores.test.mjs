@@ -255,3 +255,72 @@ test('an unavailable queue writer rolls back both the claim and provider rotatio
     }
   }));
 });
+
+test('saving and deferring a paid answer touch only the reservation as settled history grows', async t => {
+  const file = scratch(t);
+  const prepare = t.mock.method(DatabaseSync.prototype, 'prepare');
+  const measure = n => run(Effect.gen(function* () {
+    const queue = yield* makeSummaryQueue(file);
+    const db = new DatabaseSync(file);
+    db.prepare(`WITH RECURSIVE rows(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM rows WHERE i<?)
+      INSERT INTO summary_queue(provider,sessionId,state,newestSourceId,attemptedSourceId)
+      SELECT 'codex',?||'-done-'||i,'current',1,1 FROM rows`).run(n, n);
+    db.close();
+    const key = { provider: 'codex', sessionId: 'active-' + n };
+    yield* queue.observe(key, 1);
+    const [claim] = yield* queue.claimDue(0, 1);
+    const sent = yield* queue.dispatch(claim, 1, 'approved');
+    const wrong = { ...sent, claimId: 'different' };
+    const answer = { text: 'Saved once', billing: 'charged' };
+    assert.equal((yield* Effect.flip(queue.saveAnswer(wrong, answer))).reason, 'stale');
+    prepare.mock.resetCalls();
+    yield* queue.saveAnswer(sent, answer);
+    yield* queue.deferPublication(sent, 50);
+    const steps = prepare.mock.calls.reduce((sum, { result }) => sum + result.stat('vmStep'), 0);
+    assert.equal((yield* Effect.flip(queue.deferPublication(wrong, 1))).reason, 'stale');
+    assert.deepEqual(yield* queue.claimDue(49, 8), []);
+    const [resumed] = yield* queue.claimDue(50, 8);
+    assert.equal(resumed.claimId, sent.claimId);
+    assert.deepEqual((yield* queue.readAnswer(resumed)).answer, answer);
+    yield* queue.settle(resumed, { state: 'current', billing: 'charged' });
+    return steps;
+  }));
+  const small = await measure(512);
+  const large = await measure(4096);
+  assert.ok(small > 0 && large < 2 * small, `SQLite VM steps grew from ${small} to ${large}`);
+});
+
+test('short claims seek past future deadlines and rotate a saturated provider across reopen', async t => {
+  const prepare = t.mock.method(DatabaseSync.prototype, 'prepare');
+  const exercise = async n => {
+    const file = scratch(t);
+    const first = await run(Effect.gen(function* () {
+      const queue = yield* makeSummaryQueue(file);
+      const db = new DatabaseSync(file);
+      db.prepare(`WITH RECURSIVE rows(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM rows WHERE i<?)
+        INSERT INTO summary_queue(provider, sessionId, state, newestSourceId, nextAttemptAtMs)
+        SELECT 'claude','later-'||i,'retryable',1,50 FROM rows`).run(n);
+      db.close();
+      yield* queue.observe({ provider: 'claude', sessionId: 'now' }, 1);
+      prepare.mock.resetCalls();
+      const claims = yield* queue.claimDue(49, 4);
+      const steps = prepare.mock.calls.reduce((sum, { result }) => sum + result.stat('vmStep'), 0);
+      assert.deepEqual(claims.map(c => c.sessionId), ['now']);
+      yield* queue.releaseAbandoned(claims[0], claims[0].claimId);
+      return steps;
+    }));
+    const next = await run(Effect.gen(function* () {
+      const queue = yield* makeSummaryQueue(file);
+      yield* queue.observe({ provider: 'codex', sessionId: 'only' }, 1);
+      prepare.mock.resetCalls();
+      const claims = yield* queue.claimDue(50, 4);
+      const steps = prepare.mock.calls.reduce((sum, { result }) => sum + result.stat('vmStep'), 0);
+      assert.deepEqual(claims.map(c => c.sessionId), ['only', 'later-1', 'later-2', 'later-3']);
+      return steps;
+    }));
+    return [first, next];
+  };
+  const small = await exercise(512);
+  const large = await exercise(4096);
+  for (const i of [0, 1]) assert.ok(small[i] > 0 && large[i] < 2 * small[i], `SQLite VM steps grew from ${small} to ${large}`);
+});

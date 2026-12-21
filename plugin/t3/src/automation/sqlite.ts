@@ -122,6 +122,10 @@ CREATE TABLE IF NOT EXISTS summary_scopes (
   queueId INTEGER PRIMARY KEY REFERENCES summary_queue(queueId),
   scope TEXT NOT NULL UNIQUE
 ) STRICT;
+CREATE INDEX IF NOT EXISTS summary_queue_provider_cursor
+  ON summary_queue(provider, queueId) WHERE state IN ('pending','retryable','claimed');
+CREATE INDEX IF NOT EXISTS summary_queue_provider_deadline
+  ON summary_queue(provider, nextAttemptAtMs) WHERE state IN ('pending','retryable','claimed');
 CREATE INDEX IF NOT EXISTS automation_runs_status
   ON automation_runs(taskKey, json_extract(record,'$.status'), sequence);
 CREATE INDEX IF NOT EXISTS automation_runs_scheduled
