@@ -1,3 +1,4 @@
+import { lstatSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import * as Effect from 'effect/Effect';
 import * as Schedule from 'effect/Schedule';
@@ -134,9 +135,10 @@ const applyRequest = Effect.fn('TraceDecay.applyHistoryRequest')(function* (
 });
 
 const backoff = Schedule.spaced(25).pipe(Schedule.jittered);
+const isConflict = (error: unknown) => error instanceof ConversationError && error.reason === 'conflict';
 const waitForLock = <A, E, R>(effect: Effect.Effect<A, E, R>, until?: number) =>
   until === undefined ? effect : effect.pipe(Effect.retry({
-    while: error => error instanceof ConversationError && error.reason === 'conflict' && performance.now() < until,
+    while: error => isConflict(error) && performance.now() < until,
     schedule: backoff,
   }));
 
@@ -212,6 +214,10 @@ export const captureHistory = Effect.fn('TraceDecay.captureHistory')(function* <
   checkout: Effect.Effect<string, E>, admit: CaptureAdmission,
 ) {
   const project = yield* checkout;
+  const stat = database(() => lstatSync(file, { bigint: true, throwIfNoEntry: false }));
+  const before = yield* stat;
+  const deadline = performance.now() + 4_000;
+  let admitted = false;
   const scope = hash([project, session.provider, session.sessionId]);
   const options = { create: false, write: true, waitUntil: performance.now() + 2_000 };
   const attempt = historyTransaction(file, options, project, checkout, db => Effect.gen(function* () {
@@ -220,9 +226,20 @@ export const captureHistory = Effect.fn('TraceDecay.captureHistory')(function* <
     if (state.state !== 'enabled') return yield* new ConversationError({ reason: 'denied' });
     const input = yield* decodeRequest(admit({ cursor: state.cursor, consentRevision: state.revision }))
       .pipe(Effect.mapError(invalidInput));
+    admitted = true;
     if ((input.operation !== 'record' && input.operation !== 'capture-gap') ||
         input.provider !== session.provider || input.sessionId !== session.sessionId) return yield* invalidInput();
     return yield* applyRequest(db, scope, input);
   }));
-  return yield* waitForLock(Effect.scoped(attempt), options.waitUntil);
+  const deliver = () => waitForLock(Effect.scoped(attempt), options.waitUntil);
+  return yield* deliver().pipe(Effect.catchIf(error => !admitted && isConflict(error), error => Effect.gen(function* () {
+    // An exclusive writer can block the first journal probe. A change to
+    // the same file only permits more waiting before admission.
+    const after = yield* stat;
+    if (!before || !after || before.dev !== after.dev || before.ino !== after.ino ||
+        before.birthtimeNs !== after.birthtimeNs) return yield* stale();
+    if (before.mtimeNs === after.mtimeNs || performance.now() >= deadline) return yield* Effect.fail(error);
+    options.waitUntil = deadline;
+    return yield* deliver();
+  })));
 });
