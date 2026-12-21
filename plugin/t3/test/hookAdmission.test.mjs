@@ -195,6 +195,32 @@ test('a pending hook can follow several short writers past the first two waits',
   assert.deepEqual(recalled(conversation, session, 'after all handoffs'), [result.receipt.runId]);
 });
 
+test('a pending hook follows writers that commit between journal checks', async t => {
+  const { root, history, conversation } = await fixture(t);
+  const session = { provider: 'codex', sessionId: 'late-writes' };
+  const checkout = Effect.succeed((await Effect.runPromise(checkoutIdentity(root))).checkoutId);
+  const grant = conversation(session, 'capture-grant');
+  const writer = new DatabaseSync(history);
+  writer.exec('BEGIN IMMEDIATE');
+  const timers = [1_600, 3_200, 4_800].map((ms, index) => setTimeout(() => {
+    writer.exec('UPDATE tracedecay_capture SET cursor=cursor+1; COMMIT');
+    if (index < 2) writer.exec('BEGIN IMMEDIATE');
+  }, ms));
+  t.after(() => { timers.forEach(clearTimeout); writer.close(); });
+
+  const admitted = [];
+  const saved = await Effect.runPromise(Effect.scoped(captureHistory(history, session, checkout,
+    ({ cursor, consentRevision }) => {
+      admitted.push(cursor);
+      return { ...session, operation: 'record', runId: 'Stop:id:pending', revision: null, cursor, consentRevision,
+        messages: [{ id: 'last_assistant_message', role: 'assistant', text: 'after late writes' }] };
+    })));
+  assert.deepEqual(admitted, [grant.cursor + 3]);
+  assert.equal(saved.cursor, grant.cursor + 4);
+  assert.equal(conversation(session, 'capture-status').cursor, saved.cursor);
+  assert.deepEqual(recalled(conversation, session, 'after late writes'), ['Stop:id:pending']);
+});
+
 for (const [phase, lock] of [['initial', 'EXCLUSIVE'], ['extended', 'EXCLUSIVE'], ['extended', 'IMMEDIATE']]) {
   test(`a hook refuses a separately granted history during the ${phase} wait behind BEGIN ${lock}`, async t => {
     const { root, history, scratch } = await fixture(t);
