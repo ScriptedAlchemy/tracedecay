@@ -672,7 +672,9 @@ test('the emitted village follows the local operator without replaying an agent 
   { skip: !process.env.T3_ROOT, timeout: 90000 }, async t => {
     const { page, errors } = await mountSquad(t);
     const signal = kind => page.evaluate(({ scope, kind }) => window.mount(window.client, {
-      ...window.props(scope), ...(kind && { operatorActivity: { kind } }),
+      ...window.props(scope),
+      ...(kind === 'focused' || kind === 'composing' ? { operatorPresence: kind }
+        : kind && { operatorActivity: { kind } }),
     }), { scope, kind });
     await signal('composing');
     const operator = page.locator('.td-town-operator');

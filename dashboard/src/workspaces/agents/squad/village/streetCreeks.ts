@@ -12,6 +12,7 @@ import { bandSpan, laneZ } from './worldPlan.ts';
 // spring pool in the eastern ridge and runs west under the avenue, which
 // crosses it on a level bridge. The coastal band's shore is the sea itself.
 export const creekHalfWidth = 2.8;
+export const seaFloor = river.water - 2;
 const waterDepth = 1.3;
 const bedDepth = 1.65;
 /** A terrace beside a creek stops this far from the creek's centreline. */
@@ -62,12 +63,14 @@ export function creek(parent: T.Group, start: number, zc: number, seed: number, 
   const east = offset + springX;
   const length = offset + springBank - mouth;
   const center = mouth + length / 2;
-  const channel = new T.PlaneGeometry(length, creekHalfWidth * 1.15, Math.ceil(length));
+  // Carry the sheet under the banks and below the sea. Ending it exactly
+  // at sea level leaves both edges exposed as the beach falls away.
+  const channel = new T.PlaneGeometry(length, creekHalfWidth * 2, Math.ceil(length));
   const points = channel.getAttribute('position');
   for (let i = 0; i < points.count; i++) {
     const x = center + points.getX(i);
     points.setY(i, points.getY(i) - terraceBend(x, zc - laneSpacing / 2, laneSpacing / 2));
-    points.setZ(i, (river.water - level) * seaward(x));
+    points.setZ(i, (seaFloor + bedDepth - waterDepth - level) * seaward(x));
   }
   channel.computeVertexNormals();
   const sheet = shape(root, channel, water(), center, level, 0);

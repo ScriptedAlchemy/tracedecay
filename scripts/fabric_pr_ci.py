@@ -142,7 +142,7 @@ def integrate(history, number, pr):
         checks.extend(["dashboard", "linux-test", "clippy"])
     if grammar:
         checks.append("grammar-profiles")
-    if pr["branch"].startswith("release-please--"):
+    if not pr["draft"] and pr["branch"].lower().startswith("release-please--"):
         checks.append("shipped-cli")
     return dict(base_sha=base, commit=commit, tree=tree, checks=checks)
 
@@ -161,6 +161,50 @@ def action_steps(action, read):
             yield shell_step(step["name"], step["run"])
 
 
+def shipped_cli(steps, read, install):
+    build, metadata, release = (
+        step for step in steps if not step.get("continue-on-error")
+        and not step.get("uses", "").startswith("actions/checkout@")
+        and step.get("uses") != "./.github/actions/setup-bazel"
+    )
+    if (build["uses"] != "./.github/actions/build-standalone" or build["id"] != "standalone"
+            or build["with"] != {"platform": "x86_64-linux"} or metadata["id"] != "packaging"
+            or release["uses"] != "./.github/actions/package-release"):
+        raise ValueError("Unsupported shipped-cli steps")
+    if release["with"] != {
+        "package": "${{ steps.standalone.outputs.path }}",
+        "tag": "${{ steps.packaging.outputs.tag }}",
+        "asset-prefix": "tracedecay-${{ steps.packaging.outputs.tag }}",
+        "platform": build["with"]["platform"], "archive": "tar.gz",
+        "epoch": "${{ steps.packaging.outputs.epoch }}",
+    }:
+        raise ValueError("Unsupported shipped-cli inputs")
+    action = read(".github/actions/build-standalone/action.yml")
+    pack, exercise = [step for step in action["runs"]["steps"] if "run" in step]
+    if pack.get("id") != "pack" or action["inputs"]["profile"]["default"] != "dist":
+        raise ValueError("Unsupported standalone build")
+    package, = action_steps("package-release", read)
+    return "\n".join([
+        shell_step("Install workspace", install),
+        'export PROFILE=dist TD_STANDALONE_PLATFORM=x86_64-linux',
+        'GITHUB_OUTPUT=$(mktemp "$RUNNER_TEMP/standalone.XXXXXX")',
+        'export GITHUB_OUTPUT',
+        shell_step(pack["name"], pack["run"]),
+        'TD_STANDALONE_TARBALL=$(sed -n "s/^path=//p" "$GITHUB_OUTPUT")',
+        'test -s "$TD_STANDALONE_TARBALL"',
+        'export TD_STANDALONE_TARBALL',
+        shell_step(exercise["name"], exercise["run"]),
+        shell_step(metadata["name"], metadata["run"]),
+        'TAG=$(sed -n "s/^tag=//p" "$GITHUB_OUTPUT")',
+        'SOURCE_EPOCH=$(sed -n "s/^epoch=//p" "$GITHUB_OUTPUT")',
+        '[[ $TAG == "v$(cat version.txt)" && $SOURCE_EPOCH == "$(git show -s --format=%ct HEAD)" ]]',
+        'export TAG SOURCE_EPOCH PACKAGE="$TD_STANDALONE_TARBALL" PLATFORM="$TD_STANDALONE_PLATFORM"',
+        'export ASSET_PREFIX="tracedecay-$TAG" ARCHIVE_FORMAT=tar.gz',
+        'export GITHUB_ACTION_PATH="$GITHUB_WORKSPACE/.github/actions/package-release"',
+        package,
+    ])
+
+
 def recipe(check, jobs, read=None, pooled=False):
     parts = []
     if check == "linux-test":
@@ -173,16 +217,7 @@ def recipe(check, jobs, read=None, pooled=False):
         binary = '"$HOME/bin/pnpm"' if pooled else "/usr/local/bin/pnpm"
         parts.append("ln -sf /usr/local/lib/node_modules/pnpm/node_modules/@pnpm/exe.linux-*/pnpm " + binary)
     if check == "shipped-cli":
-        parts.extend([shell_step("Install workspace", install),
-                      'export TAG="v$(cat version.txt)" VERIFY_INSTALL=true',
-                      *action_steps("package-dashboard", read),
-                      'export DEST=target/x86_64-unknown-linux-gnu/release CONFIG=release',
-                      'export BUILD_CONFIG=release ADDON_DEST="$DEST"',
-                      *action_steps("build-cli", read), *action_steps("build-sdk-addon", read),
-                      'export BINARY="$PWD/$DEST/tracedecay" ADDON="$PWD/$DEST/tracedecay_sdk_node.node"',
-                      'export ASSET_PREFIX="tracedecay-$TAG" PLATFORM=x86_64-linux ARCHIVE_FORMAT=tar.gz',
-                      'export SOURCE_EPOCH="$(git show -s --format=%ct HEAD)" TRACEDECAY_BIN="$BINARY"',
-                      *action_steps("package-release", read)])
+        return shipped_cli(jobs[check]["steps"], read, install)
     for step in jobs[check]["steps"]:
         uses = step.get("uses", "")
         if uses == "./.github/actions/setup-pnpm":
@@ -234,12 +269,6 @@ def workflow(history, pr, selected, pooled=False):
     jobs = read(".github/workflows/ci.yml")["jobs"]
     if "grammar-profiles" not in jobs and "grammar-profiles" in pr["checks"]:
         pr["checks"].remove("grammar-profiles")
-    packaged = subprocess.run(["git", "cat-file", "-e", f"{pr['commit']}:.github/actions/build-cli/action.yml"],
-                              cwd=history, capture_output=True).returncode == 0
-    if "shipped-cli" in pr["checks"] and not packaged:
-        # Newer trees package the release through build-standalone, which this runner cannot reproduce yet.
-        pr["checks"].remove("shipped-cli")
-        pr["unsupported"] = ["shipped-cli"]
     pr["checks"] = [name for name in pr["checks"] if name in selected]
     scripts = {}
     for check in pr["checks"]:
@@ -671,8 +700,7 @@ def main():
                     pr.pop("checks")
                     pr["problem"] = f"Cannot plan Linux workflow: {error}"
             print(f"#{n}{' draft' if pr['draft'] else ''} {pr['branch']} -> {pr['base']} "
-                  f"{pr.get('commit', '')[:12]} {pr.get('problem') or ' '.join(pr['checks'])}"
-                  + (f" (GitHub only: {' '.join(pr['unsupported'])})" if pr.get("unsupported") else ""), flush=True)
+                  f"{pr.get('commit', '')[:12]} {pr.get('problem') or ' '.join(pr['checks'])}", flush=True)
         if args.dry_run:
             return int(any("problem" in pr for pr in prs.values()))
         if not any(p.get("checks") for p in prs.values()):

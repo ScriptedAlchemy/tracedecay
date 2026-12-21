@@ -12,7 +12,7 @@ import type {
 } from './squad/model.ts';
 import { SourceVerificationError } from './squad/model.ts';
 import { standaloneReview } from './standaloneReview.ts';
-import { districtPlan } from '../../../scripts/bramblewick-index/districts.mjs';
+import { districtSurvey, type DistrictSurvey } from '../../../scripts/bramblewick-index/districts.mjs';
 import { surveySize } from './squad/village/coastalDistrict.ts';
 
 const directoryRoute = '/api/plugins/graph/verified-directory';
@@ -232,7 +232,7 @@ export function makeStandaloneProjectWork(scope: DashboardScope) {
   const { projectId } = scope;
   const review = standaloneReview(scope);
   let current: Catalog | undefined;
-  let plan: { revision: string; parcels: ReadonlyMap<string, number> } | undefined;
+  let plan: { checkout: string; revision: string; survey: DistrictSurvey } | undefined;
   let request = 0;
 
   function match(query: GraphQuery | IndexedAddress) {
@@ -259,11 +259,16 @@ export function makeStandaloneProjectWork(scope: DashboardScope) {
         const { count, matching } = surveyEntries(entries, query);
         const offset = pageOffset(matching, query);
         const revision = JSON.stringify([catalog.identity.worktree_id, catalog.identity.revision, catalog.identity.graph_generation]);
-        if (!query.directory) plan = { revision, parcels: districtPlan(catalog.files.keys()) };
+        if (reading !== request) throw new Error('Directory read superseded.');
+        if (!query.directory) {
+          const checkout = catalog.identity.worktree_id;
+          const previous = plan?.checkout === checkout ? plan.survey : undefined;
+          plan = { checkout, revision, survey: districtSurvey(catalog.files.keys(), { previous }) };
+        }
         // A truncated catalog can still supply deep searches. Never invent
         // global lots from one subtree or mix two generations on a street.
         const parcels = !query.filesOnly && !query.search && plan?.revision === revision &&
-          matching.every(item => plan!.parcels.has(item.path)) ? plan.parcels : undefined;
+          matching.every(item => plan!.survey.parcels.has(item.path)) ? plan.survey.parcels : undefined;
         const survey: IndexedSurvey = {
           source: 'indexed', projectId: scope.projectId, generation: catalog.identity.graph_generation,
           checkoutId: catalog.identity.worktree_id, head: catalog.identity.revision,
@@ -274,7 +279,6 @@ export function makeStandaloneProjectWork(scope: DashboardScope) {
             ...(parcels && { parcel: parcels.get(entry.path) }) })),
           largest: [], tips: [], changes: [],
         };
-        if (reading !== request) throw new Error('Directory read superseded.');
         current = catalog;
         return survey;
       } catch (error) {
