@@ -11,6 +11,7 @@ type Visit = { actor: string; file: string | undefined; at: number | undefined }
 type Guidance = {
   id: string;
   phase: 'walking' | 'arrived' | 'blocked';
+  checkedAt: number | undefined;
   course?: Course;
   room?: RoomAddress;
 };
@@ -19,6 +20,7 @@ type Input = {
   destination?: string | undefined;
   following: string | undefined;
   thread: string | undefined;
+  followDigest: string | undefined;
   people: readonly Resident[];
   suspended: boolean;
   work: ProjectWork | undefined;
@@ -32,7 +34,7 @@ type Input = {
   enter: (page: RepositorySurvey, query: MapQuery, parents: Location[]) => void;
 };
 
-export function useThreadTravel({ destination, following, thread, people, suspended, work, owner, neighbors, survey, value,
+export function useThreadTravel({ destination, following, thread, followDigest, people, suspended, work, owner, neighbors, survey, value,
   travel, names, homes, enter }: Input) {
   const explicit = following !== undefined;
   const reader = survey?.nearby?.reader;
@@ -55,9 +57,7 @@ export function useThreadTravel({ destination, following, thread, people, suspen
   }
   useLayoutEffect(() => {
     if ((destination || explicit) && paused) resume();
-  }, [destination, following, thread]);
-  const enterStreet = useRef(enter);
-  useLayoutEffect(() => { enterStreet.current = enter; });
+  }, [destination, following, thread, followDigest]);
 
   // Keep the last explicit T3 selection when its short-lived focus signal expires.
   const subagent = signal?.targetActorId;
@@ -69,11 +69,15 @@ export function useThreadTravel({ destination, following, thread, people, suspen
   }, [journey, owner?.actor.id, subagent, file]);
 
   // A missing or archived resident must never redirect the player to the host.
-  const target = explicit ? people.find(r => r.actor.id === following && !!thread && residentThread(r) === thread && !r.actor.retained)
+  const target = explicit ? people.find(r => r.actor.id === following && !!thread && residentThread(r) === thread &&
+    r.actor.checkout?.digest === followDigest && !r.actor.retained)
     : !visit || visit.actor === owner?.actor.id ? owner : neighbors.find(r => r.actor.id === visit.actor);
   const actor = target?.actor;
   const observation = target === owner ? lastWork : target && observedDestination(target, value?.head);
   const selected = destination || (!explicit && visit?.at === observation?.at && visit?.file);
+  const observationAt = !selected && observation?.path ? observation.at : undefined;
+  const latest = useRef({ enter, observationAt });
+  useLayoutEffect(() => { latest.current = { enter, observationAt }; });
   const remembered = !explicit && !visit && journey?.room;
   const room = !destination && remembered && remembered.checkoutId === actor?.checkout?.id && remembered.head === value?.head &&
     (!observation || observation.path === remembered.path) ? remembered : undefined;
@@ -88,7 +92,7 @@ export function useThreadTravel({ destination, following, thread, people, suspen
   const deniedLocation = !selected && observation?.path === null ? observation.reason : undefined;
   const problem = explicit && ((withoutMap && !local) || mismatch) ? 'Different checkout or branch' :
     explicit && value?.source ? 'Live checkout unavailable' : deniedLocation ?? 'Route unavailable';
-  const targetId = JSON.stringify([following, actor?.id, actor?.threadId, actor?.checkout?.id, actor?.checkout?.branch,
+  const targetId = JSON.stringify([following, followDigest, actor?.id, actor?.threadId, actor?.checkout?.id, actor?.checkout?.branch,
     path, destination, deniedLocation, path ? undefined : home, withoutMap && local, attempt]);
   const initial = useRef(targetId);
   const automatic = !!(explicit || destination || journey?.switched || visit || initial.current !== targetId || attempt);
@@ -96,7 +100,9 @@ export function useThreadTravel({ destination, following, thread, people, suspen
   // Revalidate an existing course without turning the initial survey into an automatic visit.
   const id = JSON.stringify([targetId, value?.checkoutId, value?.branch, value?.head, value?.source]);
   const present = !path || value?.entries.some(entry => !entry.folder && entry.path === path);
-  const current = guidance?.id === id && (!guidance.course || present) ? guidance : undefined;
+  const freshAfterBlock = guidance?.phase === 'blocked' && observationAt !== undefined &&
+    (guidance.checkedAt === undefined || observationAt > guidance.checkedAt);
+  const current = guidance?.id === id && !freshAfterBlock && (!guidance.course || present) ? guidance : undefined;
   const via = !explicit && journey?.projectChanged && !guidance && !attempt && travel?.currentId &&
     travel.places?.some(p => p.id === travel.currentId) ? JSON.stringify(['project', travel.currentId]) : undefined;
   const error = survey?.error;
@@ -109,8 +115,9 @@ export function useThreadTravel({ destination, following, thread, people, suspen
       return;
     }
     if (!pending) return;
-    const blocked = () => guide({ id, phase: 'blocked' });
-    const go = (to: string) => guide({ id, phase: 'walking', course: { to, ...(via && { via }) }, ...(room && { room }) });
+    const checkedAt = latest.current.observationAt;
+    const blocked = () => guide({ id, checkedAt, phase: 'blocked' });
+    const go = (to: string) => guide({ id, checkedAt, phase: 'walking', course: { to, ...(via && { via }) }, ...(room && { room }) });
     if (error || deniedLocation || (!destination && (!actor || (!explicit && !home)))) return blocked();
     // With no map service an assigned home is all we can offer. Never use
     // that fallback to conceal a denied, stale, or mismatched lookup.
@@ -127,7 +134,7 @@ export function useThreadTravel({ destination, following, thread, people, suspen
     void locateStreet(path, value, reader.read, signal).then(street => {
       if (signal.aborted) return;
       if (!street) return blocked();
-      enterStreet.current(street.page, street.query, street.parents);
+      latest.current.enter(street.page, street.query, street.parents);
       go(fileAddress(value.checkoutId, path));
     }).catch(() => { if (!signal.aborted) blocked(); });
     return () => controller.abort();

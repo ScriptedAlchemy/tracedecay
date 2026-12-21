@@ -728,6 +728,43 @@ describe('SquadView', () => {
     }
   });
 
+  it.each(['stays', 'leaves'])('restores keyboard focus after replay when the roster resident %s', async (presence) => {
+    vi.stubGlobal('IntersectionObserver', class {});
+    vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: true }));
+    try {
+      const user = userEvent.setup();
+      const lead = actor('Lead', { files: [{
+        id: 'edit', kind: 'file_change', status: 'completed', path: 'src/task.ts',
+        at: '2026-12-10T09:00:00Z', checkoutId: null,
+      }] });
+      const worker = actor('worker', { name: 'Worker', threadId: 'worker' });
+      const { container, rerender } = render(<ControlledSquad model={squad({ actors: [lead, worker] })} />);
+      const canvas = container.querySelector('canvas');
+      const roster = openRoster();
+      const origin = roster.getByRole('button', { name: 'Worker, codex, idle' });
+      origin.focus();
+      await user.keyboard('{Enter}');
+      const replay = screen.getByRole<HTMLButtonElement>('button', { name: 'Replay' });
+      await waitFor(() => expect(replay.disabled).toBe(false));
+      await user.click(replay);
+      expect(origin.isConnected).toBe(false);
+      if (presence === 'leaves') rerender(<ControlledSquad model={squad({ actors: [lead] })} />);
+      await user.click(screen.getByRole('button', { name: 'Back to live' }));
+
+      const heading = screen.getByRole('heading', { name: presence === 'stays' ? 'Worker' : 'Selected agent unavailable' });
+      heading.focus();
+      await user.keyboard('{Escape}');
+      const restored = within(screen.getByRole('region', { name: 'Agent roster' }));
+      const expected = presence === 'stays'
+        ? restored.getByRole('button', { name: 'Worker, codex, idle' })
+        : screen.getByRole('button', { name: 'Residents' });
+      expect(document.activeElement).toBe(expected);
+      expect(container.querySelector('canvas')).toBe(canvas);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('retains the visible map slot through insertion, reorder, scope switch, and resume', () => {
     const worker = actor('Worker');
     const root = actor('Lead');

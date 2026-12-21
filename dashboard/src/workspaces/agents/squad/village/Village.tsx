@@ -356,7 +356,7 @@ export function Village({
     setVisiting(null);
     onDismissDrawer?.();
     lastStreetOwner.current = undefined;
-    setOuting({ owner, follow: id, thread });
+    setOuting({ owner, follow: id, thread, followDigest: target?.checkout?.digest });
     setOverview(false);
     town.current?.querySelector<HTMLElement>('.td-walk')?.focus({ preventScroll: true });
   }

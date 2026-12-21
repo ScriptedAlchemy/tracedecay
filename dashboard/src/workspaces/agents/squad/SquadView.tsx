@@ -309,11 +309,12 @@ function useRoster(agents: readonly AgentOnBoard[], discriminators: ReadonlyMap<
   return { search, setSearch, exceptionsOnly, setExceptionsOnly, page, setPage, exceptions, matches, matchIds };
 }
 
-function Roster({ roster, agents, selectedId, onSelect, coverage, omissions, discriminators, hidden, headingRef }: {
+function Roster({ roster, agents, selectedId, onSelect, coverage, omissions, discriminators, hidden, headingRef, rosterRef }: {
   roster: ReturnType<typeof useRoster>;
   agents: readonly AgentOnBoard[];
   selectedId: string | null;
-  onSelect: (id: string, trigger: HTMLButtonElement) => void;
+  onSelect: (id: string) => void;
+  rosterRef: RefObject<HTMLElement | null>;
   hidden: boolean;
   headingRef: RefObject<HTMLHeadingElement | null>;
   coverage: Squad['coverage']['actors'];
@@ -334,7 +335,7 @@ function Roster({ roster, agents, selectedId, onSelect, coverage, omissions, dis
   ].join(' · ');
 
   return (
-    <section className="td-squad-card td-squad-roster" aria-label="Agent roster" hidden={hidden}>
+    <section ref={rosterRef} className="td-squad-card td-squad-roster" aria-label="Agent roster" hidden={hidden}>
       <header>
         <h3 ref={headingRef} tabIndex={-1}>Roster</h3>
         {(exceptions.length > 0 || exceptionsOnly) && (
@@ -366,7 +367,8 @@ function Roster({ roster, agents, selectedId, onSelect, coverage, omissions, dis
               data-tone={actorTone(agent)}
               aria-label={`${actorLabel(agent.actor, discriminators)}, ${agent.actor.provider}, ${actorStatus(agent.actor)}`}
               aria-pressed={agent.actor.id === selectedId}
-              onClick={event => onSelect(agent.actor.id, event.currentTarget)}
+              data-resident-id={agent.actor.id}
+              onClick={() => onSelect(agent.actor.id)}
             >
               <Portrait place={agent.place} />
               <span>
@@ -500,7 +502,8 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
   const drawerControl = useRef<HTMLButtonElement | null>(null);
   const focusAfterClose = useRef<HTMLButtonElement | null>(null);
   const focusAttentionOnOpen = useRef(false);
-  const [rosterOrigin, setRosterOrigin] = useState<HTMLButtonElement | null>(null);
+  const rosterPanel = useRef<HTMLElement>(null);
+  const [rosterOrigin, setRosterOrigin] = useState<string | null>(null);
   const agentsControl = useRef<HTMLButtonElement>(null);
   const requestsControl = useRef<HTMLButtonElement>(null);
   const requestTriggerRef = useCallback((button: HTMLButtonElement | null) => {
@@ -534,11 +537,15 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
   }, [returning]);
   useLayoutEffect(() => {
     if (drawer === 'agents') {
-      if (rosterOrigin) (rosterOrigin.isConnected ? rosterOrigin : drawerControl.current)?.focus();
-      else if (focusRosterOnOpen.current) rosterHeading.current?.focus({ preventScroll: true });
+      if (rosterOrigin !== null) {
+        const rows = rosterPanel.current?.querySelectorAll<HTMLButtonElement>('[data-resident-id]');
+        const row = rows && Array.from(rows).find(button => button.dataset.residentId === rosterOrigin);
+        const trigger = drawerControl.current?.isConnected ? drawerControl.current : agentsControl.current;
+        (row ?? trigger ?? rosterHeading.current)?.focus();
+      } else if (focusRosterOnOpen.current) rosterHeading.current?.focus({ preventScroll: true });
     }
     focusRosterOnOpen.current = false;
-    if (liveDrawer !== 'agent' && rosterOrigin) setRosterOrigin(null);
+    if (liveDrawer !== 'agent' && rosterOrigin !== null) setRosterOrigin(null);
     if (drawer === 'requests' && focusAttentionOnOpen.current) attentionHeading.current?.focus();
     focusAttentionOnOpen.current = false;
     if (drawer === null) focusAfterClose.current?.focus();
@@ -565,7 +572,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
   }
 
   function closeDrawer() {
-    if (drawer === 'agent' && rosterOrigin) {
+    if (drawer === 'agent' && rosterOrigin !== null) {
       setDrawer('agents');
       return;
     }
@@ -655,7 +662,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
     setDrawer('agent');
   }
 
-  const lostResident = drawer === 'agent' && !!rosterOrigin && !selected;
+  const lostResident = drawer === 'agent' && rosterOrigin !== null && !selected;
   useLayoutEffect(() => {
     if (lostResident || (deliveryFocus.current !== null && selectedId === deliveryFocus.current))
       selectedHeading.current?.focus();
@@ -943,14 +950,15 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
               </ul>
             )}
           </section>}
-          {(drawer === 'agents' || rosterOrigin) && <Roster
+          {(drawer === 'agents' || rosterOrigin !== null) && <Roster
             roster={roster}
+            rosterRef={rosterPanel}
             hidden={drawer !== 'agents'}
             headingRef={rosterHeading}
             agents={agents}
             selectedId={selectedId}
-            onSelect={(id, trigger) => {
-              setRosterOrigin(trigger);
+            onSelect={id => {
+              setRosterOrigin(id);
               inspectResident(id);
             }}
             coverage={coverage.actors}
