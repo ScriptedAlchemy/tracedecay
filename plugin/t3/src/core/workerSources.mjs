@@ -4,7 +4,7 @@ import { lstat, open, realpath } from 'node:fs/promises';
 import { basename, dirname, extname, join, posix } from 'node:path';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
-import { git, runGit } from './git.mjs';
+import { git } from './git.mjs';
 import { codePath, maxSourceBytes } from './path.ts';
 
 export const digest = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -127,36 +127,32 @@ export const readHead = root => git(root, ['rev-parse', '--quiet', '--verify', '
   Effect.catchIf(error => error.code === 1, () => Effect.succeed(undefined)),
 );
 
-export const headOf = (root, signal) => Effect.runPromise(readHead(root), { signal });
-
-export async function stillSample(root, head, files, signal) {
-  if (head !== await headOf(root, signal)) return false;
-  const present = await Effect.runPromise(Effect.forEach(files.filter(file => !file.editor), file =>
+export const stillSample = Effect.fn('TraceDecay.stillSample')(function* (root, head, files) {
+  if (head !== (yield* readHead(root))) return false;
+  const present = yield* Effect.forEach(files.filter(file => !file.editor), file =>
     Effect.tryPromise(() => stillSource(join(root, file.path), file.stamp)).pipe(Effect.orElseSucceed(() => false)),
-  { concurrency: sample.concurrency }), { signal });
+  { concurrency: sample.concurrency });
   return present.every(Boolean);
-}
+});
 
-export async function verified(root, snapshot, signal, confirmSample) {
+export const verified = Effect.fn('TraceDecay.verifySample')(function* (root, snapshot, confirmSample) {
   const paths = snapshot.files.filter(file => !file.editor).map(file => file.path);
   if (paths.length) {
-    const names = await runGit(root, ['--literal-pathspecs', 'ls-files', '--cached', '--others',
-      '--exclude-standard', '-z', '--', ...paths], { signal });
+    const names = yield* git(root, ['--literal-pathspecs', 'ls-files', '--cached', '--others',
+      '--exclude-standard', '-z', '--', ...paths]);
     const listed = new Set(names.split('\0'));
     if (paths.some(path => !listed.has(path))) return null;
   }
   const verify = file => file.editor ? Effect.succeed({ ...file, source: Buffer.from(file.source) }) :
     readSource(root, file.path, { raw: true }).pipe(
-    Effect.filterOrFail(value => value?.sha === file.sha, () => new Error('Source changed')),
-  );
-  const files = await Effect.runPromise(Effect.forEach(snapshot.files, verify, { concurrency: sample.concurrency })
-    .pipe(Effect.orElseSucceed(() => null)), { signal });
-  return files && await confirmSample(snapshot.head, files) ? { ...snapshot, files } : null;
-}
+      Effect.filterOrFail(value => value?.sha === file.sha, () => new Error('Source changed')),
+    );
+  const files = yield* Effect.forEach(snapshot.files, verify, { concurrency: sample.concurrency })
+    .pipe(Effect.orElseSucceed(() => null));
+  return files && (yield* confirmSample(snapshot.head, files)) ? { ...snapshot, files } : null;
+});
 
-export const capture = (root, path, signal, options) => Effect.runPromise(sampleSources(root, path, options), { signal });
-
-const sampleSources = Effect.fn('TraceDecay.sampleSources')(function* (
+export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
   root, path, { other, compare = false, terms, retained, visiblePaths, placeExtensions, editorDocuments },
 ) {
   const include = placeExtensions ? name => name === path || placeExtensions.has(placeSuffix(name)) : source;

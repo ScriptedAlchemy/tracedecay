@@ -284,7 +284,13 @@ test('bounded native caller reads return unresolved member sites without classif
     { path: 'link.rs', source: 'pub fn caller(new_chunk: &mut Chunk) {\n' +
       '  new_chunk.update();\n'.repeat(201) + '}' },
   ]);
-  const result = await engine.selectProjectCodeV1('callers', 1, 2, 'chunk.rs', 'update');
+  const metadata = await engine.selectProjectCodeV1('callers', 1, 2, 'chunk.rs', 'update');
+  assert.deepEqual(metadata.memberCalls.sources, []);
+  assert.equal(metadata.memberCalls.sameNameCount, 1);
+  assert.deepEqual(metadata.unresolved, []);
+  const result = await engine.selectProjectCodeV1('callers', 1, 2, 'chunk.rs', 'update', {
+    member: { exact: 'chunk.update', suffix: '_chunk.update' },
+  });
   assert.equal(result.state, 'matched');
   assert.deepEqual(result.symbols.map(row => row.name), ['update']);
   assert.deepEqual(result.relations, []);

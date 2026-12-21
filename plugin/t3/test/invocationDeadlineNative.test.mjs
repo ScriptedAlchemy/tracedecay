@@ -53,7 +53,7 @@ test('a 1 ms deadline cancels and closes the native reader during indexing', opt
 
   const open = Effect.acquireRelease(
     Effect.sync(() => createReader({ workspaceRoot: root, projectId: 'deadline-test' }, nativeAddon)),
-    current => Effect.sync(() => current.close()),
+    current => Effect.promise(() => current.close()),
   );
   const read = Effect.scoped(Effect.gen(function* () {
     const current = yield* open;
