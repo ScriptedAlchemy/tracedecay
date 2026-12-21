@@ -100,8 +100,12 @@ export async function fixtureHost(t, projectId, packaged, retainedRoot, configur
   if (!retainedRoot) t.after(() => rm(root, { recursive: true, force: true }));
   await mkdir(join(root, 'repo', 'src'), { recursive: true });
   const workspaceRoot = await realpath(join(root, 'repo'));
-  const resources = packaged?.projectWorkers[0].resources ?? JSON.parse(await readFile(join(dist, 'resources.json'), 'utf8'));
-  const release = packaged ?? traceDecayRelease(await (manifest ??= serve()), '/federation/tracedecay/mf-manifest.json', resources);
+  // A cached host gets both the release and its resource roots from Runtime.layerInstalled.
+  let resources, release;
+  if (packaged !== 'cached') {
+    resources = packaged?.projectWorkers[0].resources ?? JSON.parse(await readFile(join(dist, 'resources.json'), 'utf8'));
+    release = packaged ?? traceDecayRelease(await (manifest ??= serve()), '/federation/tracedecay/mf-manifest.json', resources);
+  }
   const environmentId = 'fixture-environment';
   const principal = { sessionId: 'fixture', scopes: [AuthOrchestrationReadScope, AuthOrchestrationOperateScope, AuthFilesystemReadScope] };
   const stores = Layer.mergeAll(...await Promise.all([
@@ -189,6 +193,7 @@ export async function fixtureHost(t, projectId, packaged, retainedRoot, configur
     const installed = Layer.unwrap(Effect.gen(function* () {
       const store = process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE;
       const pin = process.env.TD_QUALIFY_SHA256;
+      if (packaged === 'cached') assert.equal(store, undefined);
       assert.ok(pin, 'The installed host needs the TD_QUALIFY_SHA256 companion pin.');
       assert.equal(process.env.T3CODE_FEATURE_PLUGINS, undefined, 'A configured plugin would bypass the installation.');
       const { stateDir } = yield* Config.ServerConfig;
@@ -201,8 +206,9 @@ export async function fixtureHost(t, projectId, packaged, retainedRoot, configur
         assert.deepEqual(active.plugins.map(({ enabled, release }) => [enabled, release.pluginId, release.releaseId,
           release.artifacts.web.entry]), [[true, packaged.pluginId, packaged.releaseId, packaged.artifacts.web.entry]]);
       } else {
-        assert.equal(current?.lockSha256, pin, 'The profile must already select the expected pinned companion.');
-        assert.equal(current.enabled, true);
+        assert.notEqual(current, 'none', 'The profile has no active feature selection.');
+        assert.equal(current.lockSha256, pin, 'The profile selects a different companion pin.');
+        assert.equal(current.enabled, true, 'The selected companion is disabled.');
       }
       return Runtime.layerInstalled;
     }));
@@ -277,7 +283,7 @@ export async function fixtureHost(t, projectId, packaged, retainedRoot, configur
     }));
     return { outcome, first };
   });
-  return { run, infrastructure, selected, disabled: runtime(false), createProject, createProjectAt, threadCreated,
+  return { run, infrastructure, selected, disabled: release && runtime(false), createProject, createProjectAt, threadCreated,
     readRoster, inspectImpact, workspaceRoot, cacheRoot, resources, Storage,
     Sink, Domain, Runtime, Projection, Workers, Evidence, ContextCoordinator, ContextDeliveryStore,
     principal, environmentId, linkKey,

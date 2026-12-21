@@ -27,7 +27,7 @@ async function source(directory, pin) {
 
 // Serve the original pinned files on literal loopback. Only the negative controls
 // replace a response. All acquisition and retry decisions belong to the T3 CLI.
-export async function pinnedUpgrade(t, checkInstalled) {
+async function pinnedInstaller(t, checkInstalled) {
   const { T3_ROOT, TD_PREVIOUS_DISTRIBUTION, TD_PREVIOUS_SHA256, TD_CANDIDATE_DISTRIBUTION,
     TD_CANDIDATE_SHA256 } = process.env;
   const old = await source(TD_PREVIOUS_DISTRIBUTION, TD_PREVIOUS_SHA256);
@@ -40,6 +40,9 @@ export async function pinnedUpgrade(t, checkInstalled) {
   const home = join(state, 'test-home');
   const cache = join(home, 'userdata', 'feature-artifacts');
   const activation = join(cache, 'activation.json');
+  const readActivation = () => readFile(activation).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+  });
   // Only the CLI child trusts this short-lived loopback certificate.
   const key = join(root, 'key.pem');
   const cert = join(root, 'cert.pem');
@@ -57,6 +60,9 @@ export async function pinnedUpgrade(t, checkInstalled) {
     const { paths, source, manifest, fault } = request;
     paths.push(req.url);
     if (fault === 'offline') return res.writeHead(503).end();
+    if (fault === 'redirect' && req.url === '/' + companionName)
+      return res.writeHead(302, { location: '/moved/' + companionName }).end();
+    if (req.url === '/moved/' + companionName) return res.end(manifest);
     if (req.url === '/' + companionName) return res.end(manifest);
     if (!source.paths.includes(req.url)) return res.writeHead(404).end();
     if (fault === 'mixed' && req.url === source.paths[0]) return res.end(old.inventory);
@@ -74,15 +80,20 @@ export async function pinnedUpgrade(t, checkInstalled) {
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  t.after(() => { server.closeAllConnections(); server.close(); });
+  const closePublisher = async () => {
+    if (!server.listening) return;
+    const closed = once(server, 'close');
+    server.close();
+    server.closeAllConnections();
+    await closed;
+  };
+  t.after(closePublisher);
   const url = 'https://127.0.0.1:' + server.address().port + '/' + companionName;
   const acquire = async (source, fault, expectedError) => {
-    const before = await readFile(activation).catch(error => {
-      if (error.code !== 'ENOENT') throw error;
-    });
+    const before = await readActivation();
     let manifest = source.bytes;
     let pin = source.pin;
-    if (fault === 'bad-pin') pin = '0'.repeat(64);
+    if (fault === 'bad-pin') pin = before ? '0'.repeat(64) : old.pin;
     if (['os', 'cpu', 'libc', 'abi'].includes(fault)) {
       const data = JSON.parse(manifest);
       const item = selectVariant(data.variants, hostTarget());
@@ -106,7 +117,7 @@ export async function pinnedUpgrade(t, checkInstalled) {
     }
     request = { source, manifest, fault, paths: [], bytes: 0 };
     const start = performance.now();
-    const action = fault === 'rollback' ? ['rollback']
+    const action = fault === 'rollback' || fault === 'disable' ? [fault]
       : [fault === 'offline' ? 'stage' : 'enable', url, '--manifest-sha256', pin];
     const child = spawn(process.execPath, [join(T3_ROOT, 'apps/server/src/bin.ts'),
       'plugins', 'feature', ...action, '--base-dir', home], {
@@ -132,10 +143,11 @@ export async function pinnedUpgrade(t, checkInstalled) {
         if (fault === 'corrupt') assert.ok(request.paths.some(path => path.endsWith('/engine.node.gz')));
         else assert.deepEqual(request.paths, ['/' + companionName, ...(fault === 'mixed' ? [source.paths[0]] : [])]);
       } else {
-        const offline = fault === 'offline' || fault === 'rollback';
+        const offline = fault === 'offline' || fault === 'rollback' || fault === 'disable';
         assert.deepEqual(request.paths, offline ? [] : ['/' + companionName, ...source.paths]);
         const { active } = JSON.parse(await readFile(activation, 'utf8'));
-        assert.deepEqual(active, { format: 2, enabled: true, lockSha256: pin });
+        assert.deepEqual(active, { format: 2, enabled: fault !== 'disable', lockSha256: pin });
+        if (fault === 'offline') assert.deepEqual(await readActivation(), before);
         const lock = await readFile(join(cache, 'locks', pin + '.json'));
         assert.deepEqual(lock, source.bytes);
         assert.deepEqual(selectVariant(JSON.parse(lock).variants, hostTarget()).release, source.release);
@@ -144,8 +156,9 @@ export async function pinnedUpgrade(t, checkInstalled) {
       }
     }
     if (expectedError || fault === 'interrupt') {
-      assert.deepEqual(await readFile(activation), before);
-      await assert.rejects(readFile(join(cache, 'locks', pin + '.json')), /ENOENT/);
+      assert.deepEqual(await readActivation(), before);
+      for (const digest of new Set([pin, source.pin]))
+        await assert.rejects(readFile(join(cache, 'locks', digest + '.json')), { code: 'ENOENT' });
       await assert.rejects(readdir(join(cache, 'installed', source.inventorySha256)), /ENOENT/);
     }
     t.diagnostic(JSON.stringify({ releaseId: source.release.releaseId, step: fault ?? 'install',
@@ -153,17 +166,46 @@ export async function pinnedUpgrade(t, checkInstalled) {
       elapsedMs: performance.now() - start }));
   };
 
-  const restart = async (source, { reopen = true, damaged = false } = {}) => {
-    const before = await readFile(activation);
-    request = { paths: [], fault: 'offline' };
-    await checkInstalled(root, undefined, state, {
-      TD_INSTALLED_TEST_RELEASE: JSON.stringify(source.release), TD_QUALIFY_SHA256: source.pin,
+  // Pass expectations only. T3 serves the verified Node bundle on its own loopback
+  // socket, so a source-free restart is not a claim about all network traffic.
+  const restart = async (source, { reopen = true, damaged = false, refusal, ...options } = {}) => {
+    const before = await readActivation();
+    const result = checkInstalled(root, undefined, state, {
+      TD_INSTALLED_TEST_EXPECT_RELEASE_ID: source.release.releaseId,
+      TD_INSTALLED_TEST_INVENTORY_SHA256: source.inventorySha256, TD_QUALIFY_SHA256: source.pin,
       ...(reopen && { TD_INSTALLED_TEST_REOPEN: '1', TD_INSTALLED_TEST_WRITER_RELEASE_ID: old.release.releaseId }),
       ...(damaged && { TD_INSTALLED_TEST_DAMAGED: '1' }),
+      ...options,
     });
-    assert.deepEqual(request.paths, []);
-    assert.deepEqual(await readFile(activation), before);
+    if (refusal) {
+      await assert.rejects(result, error => {
+        assert.equal(error.cause?.code, 1, error.message);
+        assert.match(error.message, /^# fail 1$/m);
+        assert.ok(error.message.includes(refusal), error.message);
+        return true;
+      });
+      t.diagnostic(refusal);
+    } else await result;
+    assert.deepEqual(await readActivation(), before);
   };
+  return { old, next, state, cache, acquire, restart, closePublisher };
+}
+
+export async function pinnedRefusals(t, checkInstalled) {
+  const { old, next, acquire, restart } = await pinnedInstaller(t, checkInstalled);
+  await restart(next, { refusal: 'The profile has no active feature selection.' });
+  await acquire(next, 'redirect', /Cannot fetch remote companion file\./);
+  await acquire(next, 'bad-pin', /Companion manifest SHA-256 differs from the trusted pin\./);
+  await acquire(next);
+  await restart(next, { TD_QUALIFY_SHA256: old.pin, refusal: 'The profile selects a different companion pin.' });
+  await restart(next, { T3CODE_FEATURE_PLUGINS: JSON.stringify({ format: 1, plugins: [] }),
+    refusal: 'A configured plugin would bypass the installation.' });
+  await acquire(next, 'disable');
+  await restart(next, { refusal: 'The selected companion is disabled.' });
+}
+
+export async function pinnedUpgrade(t, checkInstalled) {
+  const { old, next, state, cache, acquire, restart, closePublisher } = await pinnedInstaller(t, checkInstalled);
   await acquire(old);
   await restart(old, { reopen: false });
   await writeFile(join(state, 'repo/src/library.ts'), 'export function checkout() { return false; }');
@@ -186,7 +228,7 @@ export async function pinnedUpgrade(t, checkInstalled) {
   await restart(next, { damaged: true });
   await acquire(old, 'rollback');
   await restart(old);
-  assert.deepEqual(request.paths, []);
   await acquire(next);
+  await closePublisher();
   await restart(next);
 }

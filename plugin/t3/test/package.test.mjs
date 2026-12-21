@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
 import { installDistribution } from '../distribution.mjs';
-import { pinnedUpgrade } from './pinnedInstall.mjs';
+import { pinnedRefusals, pinnedUpgrade } from './pinnedInstall.mjs';
 import { packageRelease } from '../package.mjs';
 
 const dist = process.env.TD_BUILD_DIST ?? resolve(import.meta.dirname, '../dist');
@@ -16,15 +16,20 @@ const previous = process.env.TD_PREVIOUS_DISTRIBUTION;
 async function checkInstalled(home, store, state, options = {}) {
   const env = { PATH: process.env.PATH, HOME: home, TMPDIR: home, T3_ROOT: process.env.T3_ROOT,
     ...(store && { T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE: store }), TD_INSTALLED_TEST_STATE: state, ...options };
-  const output = await promisify(execFile)(process.execPath, ['--test', join(import.meta.dirname, 'installedHost.mjs')],
+  const output = await promisify(execFile)(process.execPath, ['--test', '--test-reporter=tap', join(import.meta.dirname, 'installedHost.mjs')],
     { env, timeout: 60000 }).catch(error => { throw new Error(error.stdout + error.stderr, { cause: error }); });
-  assert.match(output.stdout, /T3 selects and activates/);
+  assert.match(output.stdout, /^# pass 1$/m);
   const timings = output.stdout.match(/installed-host (\{[^\n]+\})/);
   if (timings) console.log(timings[1]);
   assert.doesNotMatch(output.stdout + output.stderr, /unexpected execution/);
 }
 
-test('pinned acquisition survives interruption, retries offline and rolls back',
+test('a fresh cache refuses redirects and wrong pins, and restarts require an enabled matching selection',
+  { skip: !process.env.TD_CANDIDATE_DISTRIBUTION, timeout: 120000 }, async t => {
+    await pinnedRefusals(t, checkInstalled);
+  });
+
+test('pinned acquisition survives interruption, restarts from the selected cache and rolls back',
   { skip: !process.env.TD_CANDIDATE_DISTRIBUTION, timeout: 120000 }, async t => {
     await pinnedUpgrade(t, checkInstalled);
   });
