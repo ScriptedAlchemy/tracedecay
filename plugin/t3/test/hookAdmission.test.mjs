@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
+import { renameSync, utimesSync } from 'node:fs';
 import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -153,6 +154,47 @@ test('a delivery follows successive writers through an exclusive lock and a rese
   assert.equal(conversation(session, 'capture-status').cursor, saved.cursor);
   assert.deepEqual(recalled(conversation, session, 'after both writers'), [saved.runId]);
 });
+
+for (const phase of ['initial', 'extended']) {
+  test(`a hook refuses a separately granted history substituted during the ${phase} wait`, async t => {
+    const { root, history, scratch } = await fixture(t);
+    const session = { provider: 'codex', sessionId: 'replaced' };
+    const checkout = Effect.succeed((await Effect.runPromise(checkoutIdentity(root))).checkoutId);
+    const request = (file, operation) => Effect.runPromise(Effect.scoped(
+      conversationHistory(file, { ...session, operation }, checkout)));
+    const original = join(scratch, 'original.sqlite');
+    const replacement = join(scratch, 'replacement.sqlite');
+    const first = await request(history, 'capture-grant');
+    const second = await request(replacement, 'capture-grant');
+    assert.notEqual(first.consentRevision, second.consentRevision);
+
+    const writer = new DatabaseSync(history);
+    t.after(() => writer.isOpen && writer.close());
+    writer.exec('BEGIN EXCLUSIVE');
+    const pending = Effect.runPromise(Effect.scoped(captureHistory(history, session, checkout,
+      ({ cursor, consentRevision }) => ({ ...session, operation: 'record', runId: 'Stop:id:pending',
+        revision: null, cursor, consentRevision,
+        messages: [{ id: 'last_assistant_message', role: 'assistant', text: 'pending event' }] }))));
+    const swap = setTimeout(() => {
+      renameSync(history, original);
+      renameSync(replacement, history);
+    }, phase === 'initial' ? 100 : 2_650);
+    t.after(() => clearTimeout(swap));
+    if (phase === 'extended') setImmediate(() => utimesSync(history, 1, 1));
+
+    await assert.rejects(pending, { reason: 'stale' });
+    writer.close();
+    for (const [file, grant] of [[original, first], [history, second]]) {
+      assert.deepEqual(await request(file, 'capture-status'), grant);
+      const db = new DatabaseSync(file, { readOnly: true });
+      try {
+        assert.deepEqual(db.prepare('SELECT runId FROM tracedecay_exchanges').all(), []);
+      } finally {
+        db.close();
+      }
+    }
+  });
+}
 
 test('cancelling a delivery that is waiting for the lock leaves the cursor unchanged', async t => {
   const { history, conversation, deliver, base } = await fixture(t);
