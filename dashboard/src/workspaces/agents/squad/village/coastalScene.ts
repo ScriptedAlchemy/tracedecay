@@ -203,7 +203,7 @@ export function coastalScene(
   const residents = group(town);
   map.attach(residents, scene);
   let outdoors: { at: T.Vector3; path: string; retreat: number } | undefined;
-  let folderFrame: { path: string; bounds?: T.Box3 } | undefined;
+  let folderFrame: { path: string; bounds: T.Box3 | undefined } | undefined;
   function redraw() {
     renderer.shadowMap.needsUpdate = true;
     wake();
