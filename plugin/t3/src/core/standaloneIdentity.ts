@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { lstat, realpath } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { lstat, readFile, readlink, realpath } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { isCheckoutArgument, resolveCheckout } from './checkoutRoot.ts';
@@ -72,17 +72,45 @@ const abortable = <A, E>(effect: Effect.Effect<A, E>, signal: AbortSignal | unde
 
 const directoryId = (value: Stamp) => `${value.dev}:${value.ino}:${value.birthtimeNs}`;
 
+// Git refuses a gitfile larger than this, so its bytes need not be compared.
+const gitfileBytes = 1024 * 1024;
+
+// The checkout's own `.git` entry decides which repository Git reads. A linked
+// worktree's gitfile can be rewritten in place, as `git worktree repair` does,
+// without changing the root's stamp, so a gitfile or symlink compares its
+// change times and content. A `.git` directory compares only its identity,
+// because ordinary Git activity inside it changes its times.
+const gitEntry = (root: string) => Effect.tryPromise({
+  try: async () => {
+    const path = join(root, '.git');
+    const stat = await lstat(path, { bigint: true }).catch((error: { code?: unknown }) => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (!stat) return 'absent';
+    const id = `${stat.mode}:${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
+    if (stat.isDirectory()) return id;
+    const content = stat.isSymbolicLink() ? Buffer.from(await readlink(path))
+      : stat.isFile() && stat.size <= gitfileBytes ? await readFile(path) : Buffer.alloc(0);
+    return [id, stat.size, stat.mtimeNs, stat.ctimeNs, createHash('sha256').update(content).digest('hex')].join(':');
+  },
+  catch: () => changed(root),
+});
+
 // Ownership depends only on the physical top level and Git common directory,
 // so one Git process reads both. Branch and HEAD changes belong to the
-// engine's freshness check and do not change ownership. The root stamp
-// precedes Git and is taken again after it, so a directory replaced, moved
-// or retargeted while Git runs is refused. `null` means a directory that did
-// not change was not named as a top level, or could not be stamped at all,
-// and only the resolver can explain why.
+// engine's freshness check and do not change ownership. The root stamp and
+// its `.git` entry precede Git and are taken again after it, so a directory
+// replaced, moved or retargeted, or a linked worktree repointed, while Git
+// runs is refused. `null` means a directory that did not change was not named
+// as a top level, or could not be stamped at all, and only the resolver can
+// explain why.
 const topology = Effect.fn('TraceDecay.checkoutTopology')(function* (named: string) {
   const stamped = yield* stamp(named, named).pipe(Effect.option);
   if (stamped._tag === 'None') return null;
   const before = stamped.value;
+  const pointer = yield* gitEntry(before.path).pipe(Effect.option);
+  if (pointer._tag === 'None') return null;
   const refused = Effect.gen(function* () {
     const after = yield* stamp(named, before.path).pipe(Effect.option);
     return after._tag === 'Some' && same(before, after.value) ? null : yield* changed(before.path);
@@ -97,6 +125,7 @@ const topology = Effect.fn('TraceDecay.checkoutTopology')(function* (named: stri
   const directory = yield* stamp(common, before.path);
   const after = yield* stamp(named, before.path);
   if (!same(before, checkout) || !same(before, after)) return yield* changed(before.path);
+  if ((yield* gitEntry(before.path)) !== pointer.value) return yield* changed(before.path);
   return { ...identity(after, directory), rootIdentity: directoryId(after), commonIdentity: directoryId(directory) };
 });
 
