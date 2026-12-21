@@ -472,11 +472,12 @@ if the seed is intact. The package test covers both a cold and a warm install.
 
 After building the new native release, run the following command from the
 TraceDecay root. Choose the previous single-target distribution for the same
-platform and a stock T3 host that supports both releases.
+platform, its independently recorded manifest SHA-256 and a stock T3 host
+that supports both releases.
 
 ```sh
 T3_ROOT=/path/to/t3code TD_PREVIOUS_DISTRIBUTION=/path/to/previous-release \
-  node --test plugin/t3/test/package.test.mjs
+  TD_PREVIOUS_SHA256="$PREVIOUS_PIN" node --test plugin/t3/test/package.test.mjs
 ```
 
 The test refuses a reused release ID. It starts three processes with a shared
@@ -488,14 +489,20 @@ from the fork database requires a separate [adoption check](ADOPTION.md).
 
 ### Rehearse the pinned installer
 
+The macOS integration job packages the existing native build and uses the
+same SDK and addon to build a disposable prior release with a distinct
+`-fixture-prior` ID. It records both manifest pins and requires the whole
+package suite to run. This tests the installer lifecycle with current code.
+Compatibility with a shipped release still requires its original bytes.
+
 For the full acquisition test, supply the two original distributions and
 their independently recorded pins. Use a host compatible with both. Run
 from the same build environment as above.
 
 ```sh
-TD_PREVIOUS_DISTRIBUTION="$PREVIOUS" TD_PREVIOUS_SHA256="$PREVIOUS_PIN" \
+T3_ROOT=/path/to/t3code TD_PREVIOUS_DISTRIBUTION="$PREVIOUS" TD_PREVIOUS_SHA256="$PREVIOUS_PIN" \
 TD_CANDIDATE_DISTRIBUTION="$CANDIDATE" TD_CANDIDATE_SHA256="$CANDIDATE_PIN" \
-  node --test plugin/t3/test/package.test.mjs
+  bash .github/tools/remote-canary/node-test.sh plugin/t3/test/package.test.mjs
 ```
 
 The test uses OpenSSL to generate a temporary loopback certificate trusted
