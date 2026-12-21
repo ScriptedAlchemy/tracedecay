@@ -256,13 +256,8 @@ const prepareImpact = Effect.fn('TraceDecay.prepareImpact')(function* ({ root, h
   const write = history !== undefined && note !== undefined;
   const opened = history === undefined ? null : yield* decisionFile(history, write ? { create: true, write: true } : undefined);
   const db = opened?.db;
-  if (write) yield* beginDecisionWrite(db);
-  const list = yield* historyOperation(() => {
+  const prepareList = historyOperation(() => {
     if (!db) return null;
-    if (write) db.exec(`CREATE TABLE IF NOT EXISTS tracedecay_decisions (
-      project TEXT NOT NULL, revision INTEGER NOT NULL, path TEXT NOT NULL, record TEXT NOT NULL,
-      PRIMARY KEY (project, revision)
-    ) STRICT`);
     if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='tracedecay_decisions' AND type='table'").get()) return null;
     if (history && db.prepare(
       'SELECT 1 FROM tracedecay_decisions WHERE project IN (?, ?) LIMIT 1',
@@ -277,6 +272,7 @@ const prepareImpact = Effect.fn('TraceDecay.prepareImpact')(function* ({ root, h
         ORDER BY revision DESC LIMIT 5) recent ON true
       ORDER BY recent.revision DESC`);
   });
+  let list = yield* prepareList;
   const decisions = {
     read: path => Effect.gen(function* () {
       if (!list) return { revision: 0, more: false, items: [] };
@@ -299,18 +295,17 @@ const prepareImpact = Effect.fn('TraceDecay.prepareImpact')(function* ({ root, h
       }),
     );
   }
-  const read = inspect(request).pipe(
-    Effect.provideService(DecisionHistory, decisions),
-    Effect.provideService(CodeAnalysis, { read: analysis }),
-  );
-  const checkedRead = Effect.gen(function* () {
-    const result = yield* read;
+  const checkedRead = (code = analysis) => Effect.gen(function* () {
+    const result = yield* inspect(request).pipe(
+      Effect.provideService(DecisionHistory, decisions),
+      Effect.provideService(CodeAnalysis, { read: code }),
+    );
     if (checkout && (yield* historyCheckout(workspaceRoot)).checkoutId !== checkout.checkoutId)
       return yield* unavailable();
     if (opened) yield* opened.verifyIdentity.pipe(Effect.mapError(decisionHistoryError));
     return result;
   });
-  const result = yield* checkedRead;
+  const result = yield* checkedRead();
   if (note === undefined) return { result };
   if (!db || result.analysis.state !== 'ready') return yield* unavailable();
   const { digest, worktree } = result.analysis;
@@ -322,15 +317,36 @@ const prepareImpact = Effect.fn('TraceDecay.prepareImpact')(function* ({ root, h
   });
   const record = parseDecision({ ...input, revision: result.projectRevision + 1,
     threadId: null, authoredAt: new Date().toISOString() });
+  // Reading the checkout can index it natively. Do that without the writer
+  // lock, which would refuse every other writer of this history while it is
+  // held. The final read reuses this analysis to check the citation, and the
+  // revision comparison refuses a save when another decision was appended
+  // after the sequence was read above.
+  const current = yield* analysis(request);
   signal?.throwIfAborted();
-  const saved = yield* historyOperation(() => db.prepare(`INSERT INTO tracedecay_decisions (project,revision,path,record)
-    SELECT ?,?,?,? WHERE (SELECT coalesce(max(revision), 0) FROM tracedecay_decisions WHERE project=?)=?`)
-    .run(projectId, record.revision, path, JSON.stringify(record), projectId, result.projectRevision));
-  if (!saved.changes) return yield* conflict();
-  const recorded = yield* checkedRead;
-  if (expected && recorded.decisions[0]?.source !== 'matching')
-    return yield* new StandaloneError({ reason: 'stale' });
-  return { result: recorded, transaction: db };
+  // A refused save releases the lock at once rather than when the scope
+  // closes, which happens only after the native reader is torn down. Closing
+  // the file still rolls back if this statement fails.
+  const rollback = historyOperation(() => db.isTransaction && db.exec('ROLLBACK')).pipe(Effect.ignore);
+  return yield* Effect.gen(function* () {
+    yield* beginDecisionWrite(db);
+    // The file may have been replaced during the unlocked analysis. SQLite
+    // then refuses the write, which would surface as `unavailable`.
+    yield* opened.verifyIdentity.pipe(Effect.mapError(decisionHistoryError));
+    yield* historyOperation(() => db.exec(`CREATE TABLE IF NOT EXISTS tracedecay_decisions (
+      project TEXT NOT NULL, revision INTEGER NOT NULL, path TEXT NOT NULL, record TEXT NOT NULL,
+      PRIMARY KEY (project, revision)
+    ) STRICT`));
+    list = yield* prepareList;
+    const saved = yield* historyOperation(() => db.prepare(`INSERT INTO tracedecay_decisions (project,revision,path,record)
+      SELECT ?,?,?,? WHERE (SELECT coalesce(max(revision), 0) FROM tracedecay_decisions WHERE project=?)=?`)
+      .run(projectId, record.revision, path, JSON.stringify(record), projectId, result.projectRevision));
+    if (!saved.changes) return yield* conflict();
+    const recorded = yield* checkedRead(() => Effect.succeed(current));
+    if (expected && recorded.decisions[0]?.source !== 'matching')
+      return yield* new StandaloneError({ reason: 'stale' });
+    return { result: recorded, transaction: db };
+  }).pipe(Effect.onError(() => rollback));
 });
 
 const bounded = (budget, stage, effect) => Effect.gen(function* () {

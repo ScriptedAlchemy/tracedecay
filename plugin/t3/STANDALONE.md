@@ -73,6 +73,11 @@ in-memory history. `--history` names the SQLite file where `--remember`
 saves decisions. A decision is saved only when the source is indexed, and
 the result is read again before commit. `--deadline-ms` bounds both reads.
 If either read times out, the command leaves the decision sequence unchanged.
+Both reads finish before the save locks the history file, so hooks and other
+commands can write to it while the checkout is indexed. A save appends after
+any decision already in the sequence when it reads the sequence. If another
+process saves a decision for the repository after that read, the command
+returns `conflict` and saves nothing.
 Every worktree of one repository shares
 one decision sequence. The history key includes the canonical shared Git directory
 and its filesystem identity. Commits and branch changes preserve that key. A new
