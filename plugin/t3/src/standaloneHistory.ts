@@ -6,7 +6,7 @@ import { exportHistory, exportRequest } from './historyExport.ts';
 import {
   exchangeTable, historySql as database, openHistoryFile, recentIndex, requireStandaloneHistory, signalInvalidation,
 } from './historyFile.ts';
-import { handleHistoryImport, importRequest } from './historyImport.ts';
+import { handleHistoryImport, importRequest, requireCompleteHistoryImport } from './historyImport.ts';
 import {
   citations, ConversationError, exchangeRequest, hash, readExchange, readConversationWindow,
   type ConversationBody, type CurrentRun,
@@ -39,12 +39,14 @@ const evidenceGap = (run: GapRun) => ({
   runId: run.runId, revision: run.revision, gap: run.body.gap,
 });
 
+export class RedactedRun extends ConversationError {}
+
 const loadRun = Effect.fn('TraceDecay.loadConversationRun')(function* (
   scope: string, row: Record<string, unknown>,
 ): Effect.fn.Return<HistoryRun, ConversationError> {
   const { runId, revision, record } = row;
   if (typeof runId !== 'string' || typeof revision !== 'string') return yield* invalidRecord();
-  if (record === null) return yield* stale();
+  if (record === null) return yield* new RedactedRun({ reason: 'stale' });
   if (typeof record !== 'string') return yield* invalidRecord();
   const body = yield* decodeHistoryBody(record).pipe(Effect.mapError(invalidRecord));
   if (hash([scope, runId, body]) !== revision) return yield* invalidRecord();
@@ -102,6 +104,7 @@ export const conversationHistory = Effect.fn('TraceDecay.conversationHistory')(f
           : state;
       }
       case 'export':
+        yield* requireCompleteHistoryImport(db, scope);
         return yield* exportHistory(db, scope, input);
       case 'import':
         yield* requireCaptureLedger(db);
@@ -114,6 +117,7 @@ export const conversationHistory = Effect.fn('TraceDecay.conversationHistory')(f
         yield* requireCaptureLedger(db);
         yield* checkCapture(db, scope, input.consentRevision, input.cursor);
     }
+    if (input.operation !== 'redact') yield* requireCompleteHistoryImport(db, scope);
     if (input.operation === 'recall' || input.operation === 'handoff') {
       const rows = yield* database(() => db.prepare(`SELECT runId, revision, record FROM tracedecay_exchanges
         WHERE scope=? AND record IS NOT NULL ORDER BY sequence DESC LIMIT 25`).all(scope));

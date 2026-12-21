@@ -2,7 +2,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Condvar, Mutex,
-        atomic::{AtomicU8, Ordering},
+        atomic::{AtomicU8, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -20,6 +20,7 @@ use super::*;
 use crate::checkpoint::CheckpointBlockerSource;
 #[cfg(unix)]
 use crate::connection::OpenedDatabaseFile;
+use crate::exact_sql::MemoryReleaseOutcome;
 
 #[derive(Clone)]
 pub(super) struct CountExecutor;
@@ -441,6 +442,128 @@ fn reserved_health_reader_reports_exact_store_size_pragmas() {
         snapshot.available_health, snapshot.health_workers,
         "every health worker must be back in the lane"
     );
+}
+
+#[derive(Clone, Default)]
+struct MeteredReader(Arc<AtomicUsize>);
+
+impl ReaderQueryExecutor for MeteredReader {
+    fn execute_read(
+        &mut self,
+        snapshot: &Transaction<'_>,
+        request: &RuntimeReadRequestV1,
+    ) -> Result<RuntimeReadOutcomeV1, StorageRuntimeErrorV1> {
+        let steps = Arc::clone(&self.0);
+        snapshot
+            .progress_handler(
+                1,
+                Some(move || {
+                    steps.fetch_add(1, Ordering::Relaxed);
+                    false
+                }),
+            )
+            .unwrap();
+        CountExecutor.execute_read(snapshot, request)
+    }
+}
+
+#[test]
+fn table_census_reuses_the_leased_reader_until_memory_release_or_replacement() {
+    let store = TestStore::new();
+    let writer = Connection::open(&store.path).unwrap();
+    writer
+        .execute_batch(
+            "CREATE TABLE payload(body BLOB);
+             INSERT INTO payload VALUES (zeroblob(1048576)), (zeroblob(24));",
+        )
+        .unwrap();
+    let meter = MeteredReader::default();
+    let open = || {
+        let pool = ReaderPool::start(store.locator(), two_reader_budget(), meter.clone()).unwrap();
+        let read = request(&store.binding, OperationPriorityV1::Foreground);
+        let probe = Probe::for_request(&read);
+        {
+            let mut lease = pool.acquire(&read, &probe, Duration::MAX).unwrap();
+            lease
+                .begin_snapshot()
+                .unwrap()
+                .execute(read, &probe)
+                .unwrap();
+        }
+        pool.wait_until_quiescent();
+        pool
+    };
+    let census = |pool: &ReaderPool<MeteredReader>, writer: &Connection| {
+        let expected: i64 = writer
+            .query_row(
+                "SELECT sum(payload) FROM dbstat WHERE name='payload'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        meter.0.store(0, Ordering::Relaxed);
+        let sizes = pool.read_table_sizes(Duration::MAX, || None).unwrap();
+        pool.wait_until_quiescent();
+        let steps = meter.0.load(Ordering::Relaxed);
+        assert_eq!(
+            sizes,
+            [
+                TableSizeTelemetrySample {
+                    table_name: "markers".into(),
+                    bytes: 0
+                },
+                TableSizeTelemetrySample {
+                    table_name: "payload".into(),
+                    bytes: u64::try_from(expected).unwrap()
+                },
+            ]
+        );
+        steps
+    };
+
+    let pool = open();
+    let cold = census(&pool, &writer);
+    let warm = census(&pool, &writer);
+    assert!(warm > 0 && cold > warm * 10, "cold={cold} warm={warm}");
+    for _ in 0..5 {
+        assert!(census(&pool, &writer) < cold / 10);
+    }
+    let release = || {
+        assert!(matches!(
+            pool.release_connection_memory().unwrap(),
+            MemoryReleaseOutcome::Released { writer: false, .. }
+        ));
+    };
+    release();
+    assert!(census(&pool, &writer) > warm * 10);
+    {
+        let read = request(&store.binding, OperationPriorityV1::Foreground);
+        let mut lease = pool
+            .acquire(&read, &Probe::for_request(&read), Duration::MAX)
+            .unwrap();
+        let _snapshot = lease.begin_snapshot().unwrap();
+        release();
+    }
+    pool.wait_until_quiescent();
+    assert!(census(&pool, &writer) > warm * 10);
+    drop(pool);
+
+    writer
+        .execute("UPDATE payload SET body=zeroblob(48) WHERE rowid=2", [])
+        .unwrap();
+    let replacement = open();
+    assert!(census(&replacement, &writer) > warm * 10);
+    assert!(census(&replacement, &writer) < cold / 10);
+    writer
+        .execute("DELETE FROM payload WHERE rowid=1", [])
+        .unwrap();
+    census(&replacement, &writer);
+    writer.execute_batch("VACUUM").unwrap();
+    census(&replacement, &writer);
+    drop(replacement);
+    drop(writer);
+    let reopened = Connection::open(&store.path).unwrap();
+    census(&open(), &reopened);
 }
 
 /// The table-payload census reads every page of the store, which on a

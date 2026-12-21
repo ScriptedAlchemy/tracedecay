@@ -28,7 +28,7 @@ import { decisionContext } from './context.ts';
 import { decisionReview, decisionReviewReceiptStorage, modelReviewReader } from './curation/assist.ts';
 import { decisionCuration, decisionCurationReader, decisionFeedbackStorage } from './curation/host.ts';
 import { decisionSearch } from './decisionSearch.ts';
-import { readThread } from './evidence.ts';
+import { readThread, type ThreadHistory } from './evidence.ts';
 import { ProviderChoice } from './generationModel.ts';
 import { Decision, decisions } from './impact.ts';
 import { issueWork } from './threadWork.ts';
@@ -51,6 +51,7 @@ const encodeThread = Schema.encodeSync(ThreadSummary);
 const byteLength = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
 const threadDisplayBudget = 48000;
 const maxMembershipReads = 64;
+const maxRetainedHistories = 8;
 const isStorageKey = Schema.is(FeatureProjectStorageRecord.fields.key);
 
 const isEvidenceError = Schema.is(FeatureEvidenceError);
@@ -184,6 +185,7 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
   let watermark = saved?.watermark;
   let lastReplayGap = saved?.lastReplayGap;
   let revision = initial.revision;
+  const histories = new Map<ThreadId, ThreadHistory>();
   const publish = Effect.fn('TraceDecay.publish')(function* (
     checkpoint: Change, updates: Change[], reset: boolean,
   ) {
@@ -224,6 +226,7 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
     );
     const rebuild = page.completeness === 'resync-required';
     if (rebuild) {
+      histories.clear();
       members.clear();
       let batch = yield* context.worktrees({ limit: 64 });
       while (true) {
@@ -241,13 +244,20 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
       for (const [id, membership] of members) {
         const key = PREFIX + id;
         let change: Change = { type: 'delete', key };
+        const history = histories.get(id) ?? {};
+        histories.delete(id);
         if (membership === 'present') {
           const source = yield* evidence.thread(id).pipe(
-            Effect.flatMap((thread) => readThread(thread, id, context.project)),
+            Effect.flatMap((thread) => readThread(thread, id, context.project, history)),
             Effect.result,
           );
           if (Result.isSuccess(source)) {
             change = { type: 'put', key, value: bounded(source.success) };
+            histories.set(id, history);
+            if (histories.size > maxRetainedHistories) {
+              const oldest = histories.keys().next();
+              if (!oldest.done) histories.delete(oldest.value);
+            }
           } else if (source.failure._tag !== 'FeatureEvidenceError' || source.failure.reason !== 'invalid-scope') {
             return yield* source.failure;
           }
@@ -278,6 +288,7 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
     if (Result.isFailure(woke)) {
       if (!rejectedCursor(woke.failure)) return yield* Effect.fail(woke.failure);
       cursor = null;
+      histories.clear();
       progress.state = 'retrying';
       yield* Effect.sleep('100 millis');
     } else {

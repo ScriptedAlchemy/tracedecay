@@ -203,7 +203,7 @@ function terrain(parent: T.Object3D, band: Band, height: (x: number, z: number) 
   geo.setIndex(index);
   geo.computeVertexNormals();
   const mesh = new T.Mesh(geo, land);
-  mesh.name = 'hillside';
+  mesh.name = geo.name = 'hillside';
   parent.add(mesh);
 
   return groundSampler(position, band);

@@ -98,7 +98,7 @@ function activity(threadId, requestId) {
   };
 }
 
-export async function withVillageHost(t, visit) {
+export async function withVillageHost(t, visit, links = {}) {
   const { T3_ROOT, TD_BUILD_DIST } = process.env;
   assert.ok(T3_ROOT && TD_BUILD_DIST, 'Set T3_ROOT and TD_BUILD_DIST to the paired host and native build');
   const root = await mkdtemp(join(tmpdir(), 'td-journey-'));
@@ -166,7 +166,7 @@ export async function withVillageHost(t, visit) {
     const sink = yield* host.Sink.EventSinkV2;
     yield* host.createProject;
     yield* host.createProjectAt('other', otherRoot);
-    yield* sink.write({ events: [host.threadCreated(scope, { title: 'Lead' }), ...events.initial] });
+    yield* sink.write({ events: [host.threadCreated(scope, { title: 'Lead', ...links }), ...events.initial] });
     const runtime = yield* host.Runtime.FeatureRuntime;
     const active = runtime.catalog.find(row => row.pluginId === pluginId);
     assert.equal(active?.available, true);

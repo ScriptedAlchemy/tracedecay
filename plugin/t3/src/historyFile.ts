@@ -124,10 +124,16 @@ export const signalInvalidation = (db: DatabaseSync, scope: string, kind: Histor
 });
 
 const kinds: ReadonlySet<unknown> = new Set(['erase', 'redact', 'revoke']);
-export const readInvalidations = (db: DatabaseSync, after: number, limit: number) => historySql(() => {
-  if (!invalidationsExist(db)) return [];
-  const rows = db.prepare('SELECT sequence, scope, kind FROM tracedecay_invalidations WHERE sequence > ? ORDER BY sequence LIMIT ?')
-    .all(after, limit);
+export const invalidationHead = (db: DatabaseSync) => historySql(() => {
+  if (!invalidationsExist(db)) return 0;
+  const head = db.prepare('SELECT coalesce(max(sequence), 0) AS head FROM tracedecay_invalidations').get()?.head;
+  if (typeof head !== 'number' || !Number.isSafeInteger(head)) throw new ConversationError({ reason: 'invalid-record' });
+  return head;
+});
+
+export const readInvalidations = (db: DatabaseSync, after: number, through: number, limit: number) => historySql(() => {
+  const rows = db.prepare(`SELECT sequence, scope, kind FROM tracedecay_invalidations
+    WHERE sequence > ? AND sequence <= ? ORDER BY sequence LIMIT ?`).all(after, through, limit);
   if (!rows.every(row => Number.isSafeInteger(row.sequence) && typeof row.scope === 'string' && kinds.has(row.kind)))
     throw new ConversationError({ reason: 'invalid-record' });
   return rows as unknown as readonly HistoryInvalidation[];

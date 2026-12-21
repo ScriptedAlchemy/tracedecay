@@ -225,7 +225,7 @@ function visiblePullRequests(links: SavedPullRequest[]) {
       !!branch && !hiddenBranches.has(branch) && Buffer.byteLength(branch) <= 1024;
     return {
       ...work,
-      ...(stack && allowed(stack.base) && { stack }),
+      ...(work.linkKey && stack && allowed(stack.base) && { stack }),
       snapshot: snapshot && work.snapshot && {
         ...work.snapshot,
         ...(allowed(snapshot.headBranch) && { headBranch: snapshot.headBranch }),

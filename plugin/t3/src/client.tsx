@@ -488,7 +488,7 @@ function ProjectPage({ pageInstance, scope: { environmentId, projectId, threadId
     environmentId={environmentId} projectId={projectId} {...(projectNavigation && { navigation: projectNavigation })}>
     {resultKey?.startsWith('decision:') ? threadId
       ? <DecisionSearchResult key={JSON.stringify([environmentId, projectId, threadId, resultKey])}
-        scope={{ environmentId, projectId, threadId }} resultKey={resultKey} />
+        scope={{ environmentId, projectId, threadId }} resultKey={resultKey} actions={actions} />
       : <p role="status">Open this decision from a thread.</p>
       : <ProjectPanel environmentId={environmentId} projectId={projectId} pageActions={actions} pageBridge={bridge} />}
   </ProjectNavigation>;

@@ -58,7 +58,7 @@ test('one owner admits only one read, aliases share its generation and other pro
   await rename(first.workspaceRoot, join(stage, 'moved'));
   await rename((await project('replacement')).workspaceRoot, first.workspaceRoot);
   assert.deepEqual(await a.query({ input }), { state: 'unavailable' });
-  a.close();
+  await a.close();
   assert.deepEqual(await b.query({ input }), other);
 });
 
@@ -76,23 +76,68 @@ test('a temporary sample uses the retained engine and leaves its navigation gene
   assert.equal(index.mock.calls[1].this, index.mock.calls[0].this);
 });
 
+test('checkout replacement during a temporary proof retires its engine and withholds every citation', async t => {
+  const repo = await project('target');
+  const replacement = await project('target');
+  const reader = api.createReader(repo, nativeAddon);
+  t.after(reader.close);
+  assert.equal((await reader.query(null, input)).nodes[0].name, 'target');
+  const { index } = addon.CodeEngine.prototype;
+  const close = t.mock.method(addon.CodeEngine.prototype, 'close');
+  t.mock.method(addon.CodeEngine.prototype, 'index', async function (...args) {
+    const indexed = await index.apply(this, args);
+    await rename(repo.workspaceRoot, repo.workspaceRoot + '-moved');
+    await rename(replacement.workspaceRoot, repo.workspaceRoot);
+    return indexed;
+  }, { times: 1 });
+  const proof = await reader.query(null, { codeLineage: { filePath: 'lib.rs', postimages: [] } });
+  assert.deepEqual(proof, { checkoutPath: repo.workspaceRoot, filePath: 'lib.rs', state: 'unavailable',
+    digest: null, symbolsComplete: false, symbols: [], postimages: [] });
+  assert.equal(close.mock.callCount(), 1);
+  assert.deepEqual(await reader.query(null, input), { state: 'unavailable' });
+  await reader.close();
+  assert.equal(close.mock.callCount(), 1);
+});
+
 test('closing the portable reader drains an active sample before releasing the caller', async t => {
   const repo = await project('target');
   const reader = api.createReader(repo, nativeAddon);
   t.after(reader.close);
   assert.equal((await reader.query(null, input)).nodes[0].name, 'target');
+  const started = Promise.withResolvers();
+  const held = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const events = [];
+  for (const method of ['cancel', 'close']) {
+    const original = addon.CodeEngine.prototype[method];
+    t.mock.method(addon.CodeEngine.prototype, method, function () {
+      events.push(method);
+      return original.call(this);
+    });
+  }
   const { index } = addon.CodeEngine.prototype;
-  let settled = false;
-  const close = t.mock.method(addon.CodeEngine.prototype, 'close');
   t.mock.method(addon.CodeEngine.prototype, 'index', function (...args) {
-    const job = index.apply(this, args).finally(() => { settled = true; });
-    reader.close();
-    return job;
+    const job = index.apply(this, args);
+    started.resolve();
+    return job.finally(async () => {
+      held.resolve();
+      await release.promise;
+      events.push('settled');
+    });
   });
-  await assert.rejects(reader.query(null, { codeLineage: { filePath: 'lib.rs', postimages: [] } }),
-    { name: 'AbortError' });
-  assert.equal(settled, true);
-  assert.equal(close.mock.callCount(), 1);
+  const query = reader.query(null, { codeLineage: { filePath: 'lib.rs', postimages: [] } });
+  const close = () => reader.close().then(() => events.push('returned'));
+  const closing = [];
+  try {
+    await Promise.race([started.promise, query]);
+    closing.push(close(), close());
+    await Promise.race([held.promise, query, ...closing]);
+    assert.deepEqual(events, ['cancel'], 'close must stay pending while the sample is held');
+  } finally {
+    release.resolve();
+    await Promise.all([...closing, assert.rejects(query, { name: 'AbortError' })]);
+  }
+  assert.deepEqual(events, ['cancel', 'settled', 'close', 'returned', 'returned']);
 });
 
 test('closing on the last captured byte releases the file without opening a temporary engine', async t => {

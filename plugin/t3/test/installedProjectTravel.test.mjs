@@ -109,7 +109,7 @@ test('a walk enters a new project at its root and returns to each checkout’s o
   }), host.infrastructure);
   assert.ok(origin.resident, 'The first project needs a resident, because the walk starts in its thread panel.');
 
-  const page = await openPanel(t, { remote, configureHost, pageOptions: { viewport: { width: 460, height: 840 } } });
+  const page = await openPanel(t, { remote, configureHost, pageOptions: { viewport: { width: 460, height: 840 }, hasTouch: true } });
   page.setDefaultTimeout(20_000);
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
@@ -118,6 +118,11 @@ test('a walk enters a new project at its root and returns to each checkout’s o
     if (!evidence) return;
     await page.waitForTimeout(400);
     await page.screenshot({ path: join(evidence, String(++shots).padStart(2, '0') + '-' + name + '.png') });
+  };
+  const squareShot = async name => {
+    if (!evidence) return;
+    await page.waitForFunction(() => window.squareFrame().ready);
+    await shot(name);
   };
   if (evidence) await mkdir(evidence, { recursive: true });
 
@@ -128,6 +133,8 @@ test('a walk enters a new project at its root and returns to each checkout’s o
   const walks = [];
   const covered = [];
   const inspections = [];
+  const gates = [];
+  const freeWalks = [];
 
   await host.run(Effect.gen(function* () {
     const runtime = yield* host.Runtime.FeatureRuntime;
@@ -183,7 +190,10 @@ test('a walk enters a new project at its root and returns to each checkout’s o
       });
       const install = () => page.evaluate(({ identity, pageId }) => {
         const disposed = new Set();
-        let frame, canvas, lens, rendered;
+        let frame, canvas, lens, rendered, presented;
+        // Software rendering stages an offscreen draw. The street publishes
+        // data-view only when that draw reaches the canvas.
+        const presentation = new MutationObserver(() => { presented = rendered; });
         window.__THREE_DEVTOOLS__ = new EventTarget();
         window.__THREE_DEVTOOLS__.addEventListener('observe', ({ detail: scene }) => {
           if (!scene.isScene) return;
@@ -192,7 +202,12 @@ test('a walk enters a new project at its root and returns to each checkout’s o
             after.call(this, renderer, world, camera);
             if (camera.isPerspectiveCamera && renderer.domElement.isConnected) {
               frame = scene;
-              canvas = renderer.domElement;
+              if (canvas !== renderer.domElement) {
+                presentation.disconnect();
+                canvas = renderer.domElement;
+                presented = undefined;
+                presentation.observe(canvas, { attributes: true, attributeFilter: ['data-view'] });
+              }
               lens = camera;
               // A key event can already have moved the actor and lens while
               // the next GPU submission waits. Compare one completed draw.
@@ -223,7 +238,28 @@ test('a walk enters a new project at its root and returns to each checkout’s o
           }
           return rendered;
         };
+        window.squareFrame = () => {
+          const size = canvas && [canvas.clientWidth, canvas.clientHeight, canvas.width, canvas.height];
+          const visible = canvas?.isConnected && canvas.checkVisibility({ visibilityProperty: true });
+          const view = canvas?.dataset.view;
+          const scene = canvas?.dataset.scene;
+          const ready = visible && view === 'walk' && scene === 'street' && size.every(n => n > 0) &&
+            lens.aspect === size[0] / size[1] && presented === rendered && window.renderedWalker(true);
+          return { size, aspect: lens?.aspect, visible, view, scene, rendered, presented, ready: !!ready };
+        };
         window.hasDoor = key => !!frame?.getObjectByName(key);
+        window.mountedDoors = () => {
+          const mounted = [];
+          frame.traverseVisible(node => {
+            if (node.name.startsWith('directory-sign-')) {
+              const key = node.name.slice('directory-sign-'.length);
+              const building = frame.getObjectByName(key);
+              mounted.push({ key, building: building.id, sign: node.id,
+                foundation: building.matrixWorld.toArray().slice(12, 15) });
+            }
+          });
+          return mounted;
+        };
         window.renderedGate = (key, stopped = false) => {
           const building = frame?.getObjectByName(key);
           if (stopped && (!canvas?.isConnected || canvas.dataset.scene !== 'street' ||
@@ -384,6 +420,7 @@ test('a walk enters a new project at its root and returns to each checkout’s o
         await page.keyboard.down('ArrowUp');
         try {
           await page.locator('.td-walk:not([data-zone="Market square"])').waitFor();
+          if (evidence && road.path) await shot('street-approach');
           await zone('Gate').waitFor({ timeout: jumpAfterMs ?? strideMs }).catch(error => {
             if (!jumpAfterMs) throw error;
             jumped = true;
@@ -436,6 +473,8 @@ test('a walk enters a new project at its root and returns to each checkout’s o
         assert.ok(road, folder + ' has an address on this street');
         await walkTo(road.value);
         assert.equal(await street$.locator('.td-walk-enter').textContent(), 'Enter folder');
+        const gate = await renderedGate({ address: road.value });
+        await shot(project.id + '-folder-gate');
         const since = calls.length;
         await street$.focus();
         await page.keyboard.press('Enter');
@@ -443,6 +482,7 @@ test('a walk enters a new project at its root and returns to each checkout’s o
         await button('Return to square', street$).press('Enter');
         await zone('Market square').waitFor();
         assert.equal((await surveyed(project, folder, operationId, since)).checkoutId, checkoutId);
+        return gate;
       }
 
       async function startWalk(project, operationId, since, fromOverview = false) {
@@ -573,7 +613,140 @@ test('a walk enters a new project at its root and returns to each checkout’s o
         }, { before: turnFrom, address, above, back });
         const pose = await handle.jsonValue();
         await handle.dispose();
+        if (evidence) gates.push({ pose, ...await page.evaluate(() => {
+          const walk = document.querySelector('.td-walk');
+          const road = walk.dataset.road;
+          return { road, zone: walk.dataset.zone, selected: walk.querySelector('.td-walk-sign strong')?.textContent,
+            focused: walk === document.activeElement, mounted: window.mountedDoors(),
+            controls: [...walk.querySelectorAll('button')].map(node => node.textContent),
+            viewport: [innerWidth, innerHeight], heap: performance.memory?.usedJSHeapSize };
+        }) });
         return pose;
+      }
+
+      async function exploreSquare(width, touch) {
+        await page.setViewportSize({ width, height: 900 });
+        await turnTo('hall');
+        const record = { width, touch };
+        freeWalks.push(record);
+        const toggle = button('Free walk', street$);
+        await reachable('square', toggle);
+        const before = await page.waitForFunction(() => {
+          const { ready, presented, size } = window.squareFrame();
+          return ready && Math.abs(presented.matrix[14]) < .001 && { ...presented, size };
+        });
+        const start = await before.jsonValue();
+        record.start = start;
+        await before.dispose();
+        if (touch) await toggle.tap();
+        else await toggle.press('Enter');
+        await zone('Free walk').waitFor();
+        assert.ok(await street$.evaluate(node => node === document.activeElement));
+        if (touch) {
+          await button('Turn right', street$).tap();
+          await button('Walk forward', street$).tap();
+        } else {
+          await page.keyboard.press('ArrowRight');
+          await page.keyboard.press('ArrowUp');
+        }
+        const moved = await page.waitForFunction(() => {
+          const { ready, presented: actor, size } = window.squareFrame();
+          return ready && actor.eye[2] < -.01 && Math.abs(actor.eye[2] - actor.matrix[14]) < .001 && { ...actor, size };
+        });
+        const free = await moved.jsonValue();
+        record.free = free;
+        await moved.dispose();
+        assert.equal(free.scene, start.scene);
+        assert.equal(free.actor, start.actor);
+        assert.equal(free.camera, start.camera);
+        assert.ok(Math.abs(free.eye[1] - free.matrix[13] - 1.3) < .001);
+        await shot(touch ? 'free-walk-touch' : 'free-walk-keyboard');
+        // On narrow screens Harbor replaces Back to road under the finger.
+        // Record only the viewpoint controls, including clicks stopped in capture.
+        if (evidence) await street$.evaluate(walk => {
+          const controller = new AbortController();
+          const events = [];
+          const capture = event => {
+            const target = event.target.closest('.td-walk-views button');
+            if (!target || !walk.contains(target) || events.length >= 24) return;
+            const { x, y, width, height } = target.getBoundingClientRect();
+            events.push({ event, type: event.type, at: event.timeStamp, time: performance.now(),
+              trusted: event.isTrusted, detail: event.detail,
+              pointer: event.pointerId, kind: event.pointerType, touch: event.sourceCapabilities?.firesTouchEvents,
+              point: [event.clientX, event.clientY], target: target.textContent, bounds: [x, y, width, height],
+              pressed: target.getAttribute('aria-pressed') });
+          };
+          for (const type of ['pointerdown', 'pointerup', 'pointercancel', 'click'])
+            document.addEventListener(type, capture, { capture: true, signal: controller.signal });
+          window.finishViewTrace = () => {
+            controller.abort();
+            delete window.finishViewTrace;
+            return { events: events.map(({ event, ...row }) => ({ ...row, prevented: event.defaultPrevented })),
+              pressed: walk.querySelector('.td-walk-views [aria-pressed=true]')?.textContent };
+          };
+        });
+        const activate = control => touch ? control.tap() : control.press('Enter');
+        const harbor = button('Harbor', street$);
+        async function roadPose() {
+          await zone('Market square').waitFor();
+          const backAtSquare = await page.waitForFunction(start => {
+            const { ready, presented: actor, size } = window.squareFrame();
+            return ready && actor.scene === start.scene && actor.camera === start.camera &&
+              actor.matrix.every((n, i) => n === start.matrix[i]) && actor.eye.every((n, i) => n === start.eye[i]) &&
+              { ...actor, size };
+          }, start);
+          const restored = await backAtSquare.jsonValue();
+          await backAtSquare.dispose();
+          assert.equal(await harbor.getAttribute('aria-pressed'), 'false');
+          assert.equal(await footpath.inputValue(), 'hall');
+          assert.ok(await street$.evaluate(node => node === document.activeElement));
+          return restored;
+        }
+        try {
+          await activate(button('Back to road', street$));
+          record.restored = await roadPose();
+          assert.deepEqual(record.restored, start);
+
+          // A separate activation must still open Harbor once and return to the exact road pose.
+          await activate(harbor);
+          const view = await page.waitForFunction(start => {
+            const { ready, presented: actor, size } = window.squareFrame();
+            return ready && actor.eye[1] > start.eye[1] && actor.eye[2] > start.eye[2] && { ...actor, size };
+          }, start);
+          record.harbor = await view.jsonValue();
+          await view.dispose();
+          assert.equal(await harbor.getAttribute('aria-pressed'), 'true');
+          assert.ok(await street$.evaluate(node => node === document.activeElement));
+          for (const key of ['scene', 'actor', 'camera', 'matrix', 'size'])
+            assert.deepEqual(record.harbor[key], start[key]);
+          await activate(harbor);
+          record.returned = await roadPose();
+          assert.deepEqual(record.returned, start);
+        } finally {
+          if (evidence) record.trace = await page.evaluate(() => window.finishViewTrace?.()).catch(() => null);
+        }
+        t.diagnostic('free-walk ' + JSON.stringify(record));
+      }
+
+      async function returnFromHall(project, folder, checkoutId, gate, touch) {
+        const key = JSON.stringify(['path', checkoutId, folder]);
+        const hall = touch ? street$.locator('[data-interior="civic"]') : hallGate;
+        if (touch) await button('Enter building', street$).tap();
+        const parent = button('Parent folder', hall);
+        if (touch) await parent.tap();
+        else await parent.press('Enter');
+        await street$.and(page.locator('[data-follow="walking"]')).waitFor();
+        const returned = await renderedGate({ address: key });
+        for (const name of ['scene', 'camera', 'actor', 'matrix', 'foundation', 'eye', 'world', 'projection', 'feet'])
+          assert.deepEqual(returned[name], gate[name], name + ' changed on returning to ' + folder);
+        assert.equal(await sign.textContent(), folder);
+        assert.ok(await street$.evaluate(element => element === document.activeElement));
+        await shot(project.id + '-parent-gate');
+        t.diagnostic('folder-return ' + JSON.stringify({ project: project.id, key, touch, gate, returned }));
+        if (touch) await button('Enter folder', street$).tap();
+        else await page.keyboard.press('Enter');
+        await checkLanding(checkoutId, street(project.paths, folder).first[0]);
+        await button('Return to square', street$).click();
       }
 
       async function leftWorkshop(door) {
@@ -690,10 +863,13 @@ test('a walk enters a new project at its root and returns to each checkout’s o
         assert.deepEqual(await remembered(), [[environmentId, origin.id, originScope.threadId]]);
         const originRoot = await startWalk(origin, 'checkout-map', 0, true);
         const places = await page.evaluate(() => window.tourPlaces());
-        assert.deepEqual((await roads()).filter(road => road.projectId).map(road => road.label).sort(),
-          places.map(projectLabel).sort(), 'every project the host lists has a gate');
+        const projectGates = (await roads()).filter(road => road.projectId);
+        assert.equal(new Set(projectGates.map(road => road.value)).size, places.length);
+        assert.deepEqual(projectGates.map(road => [road.value, road.label]).sort(),
+          places.map(project => [projectRoad(project), projectLabel(project)]).sort(),
+          'every project the host lists has its own correctly labelled gate');
         assert.equal((await roads()).find(road => road.value === 'hall').label, 'Guild hall · Projects');
-        await shot('origin-square');
+        await squareShot('origin-square');
         for (const folder of folders) await enterFolder(origin, folder, 'checkout-map', originRoot.checkoutId);
         await shot('origin-inner-folder');
         const originDoor = await visitWorkshop(origin, originRoot.checkoutId, true);
@@ -775,7 +951,7 @@ test('a walk enters a new project at its root and returns to each checkout’s o
         for (const key of ['eye', 'world', 'projection', 'feet'])
           assert.deepEqual(back[key], across[key], key + ' returns exactly from Overlook');
         t.diagnostic('overlook-return ' + JSON.stringify({ address, across, above, back }));
-        await button('Walk back to gate', street$).click();
+        await button('Walk back to gate', street$).tap();
         await gate.waitFor();
         assert.equal(await street$.getAttribute('data-road'), projectRoad(second));
         assert.equal(visits.length, opened, 'crossing a region never opens a page');
@@ -797,18 +973,18 @@ test('a walk enters a new project at its root and returns to each checkout’s o
         const visit = button('Open workspace · ' + second.label, gate);
         await visit.focus();
         await page.keyboard.press('Enter');
-        await page.setViewportSize({ width: 1180, height: 820 });
+        await page.setViewportSize({ width: 1300, height: 900 });
         await arrived(second, since);
         await leftWorkshop(originDoor);
         assert.deepEqual(visits.at(-1), { from: origin.id, destination: second.id,
           qualifiedPageId: pluginId + '/squad', scope: { environmentId, projectId: second.id } });
-        await shot('second-arrival');
+        await squareShot('second-arrival');
         let settled = calls.length;
         const secondRoot = await startWalk(second, 'project-map', since);
         assert.notEqual(secondRoot.checkoutId, originRoot.checkoutId);
         assert.equal(secondRoot.checkoutId, arrival.checkoutId);
         await atRootHall(second);
-        await shot('second-square');
+        await squareShot('second-square');
         if (second.resident) {
           // A resident chosen here must not follow the walker to the next project either.
           await button('Map overview', street$).click();
@@ -819,25 +995,30 @@ test('a walk enters a new project at its root and returns to each checkout’s o
 
         // ---- Change scope from inside a folder with the hall’s picker. The page stays mounted and gets new props.
         const secondFolder = firstFolder(second.paths);
-        await enterFolder(second, secondFolder, 'project-map', secondRoot.checkoutId);
+        const secondGate = await enterFolder(second, secondFolder, 'project-map', secondRoot.checkoutId);
         await walkTo('hall');
+        await returnFromHall(second, secondFolder, secondRoot.checkoutId, secondGate, false);
+        await button('Projects', street$).click();
         await hallGate.getByText(secondFolder, { exact: true }).waitFor();
         await shot('second-hall-inside-folder');
         onlyReads(settled, second);
         since = calls.length;
         await button('Choose project', hallGate).click();
         await page.getByRole('combobox', { name: 'Project', exact: true }).selectOption(third.id);
-        await button('Visit project').click();
+        await button('Visit project').tap();
+        await page.setViewportSize({ width: 390, height: 900 });
         await arrived(third, since);
         settled = calls.length;
         const thirdRoot = await startWalk(third, 'project-map', since);
         assert.notEqual(thirdRoot.checkoutId, secondRoot.checkoutId);
         await atRootHall(third);
-        await shot('third-square');
+        await squareShot('third-square');
 
         // ---- A refused visit leaves the walker at the gate, inside the folder, in the same project.
         const [thirdFolder, ...deeper] = routes.get(third);
-        await enterFolder(third, thirdFolder, 'project-map', thirdRoot.checkoutId);
+        const thirdGate = await enterFolder(third, thirdFolder, 'project-map', thirdRoot.checkoutId);
+        await button('Projects', street$).tap();
+        await returnFromHall(third, thirdFolder, thirdRoot.checkoutId, thirdGate, true);
         if (refusedPlace) {
           const retired = projectRoad(refusedPlace);
           await walkTo(retired);
@@ -897,7 +1078,7 @@ test('a walk enters a new project at its root and returns to each checkout’s o
           call.operationId === 'squad' && call.scope.projectId === third.id && call.result?.ok)), { timeout: 20_000 });
         const leaving = await renderedGate();
         await page.evaluate(() => { window.crossingFrames = []; });
-        await button('Open workspace · ' + origin.label, gate).click();
+        await button('Open workspace · ' + origin.label, gate).tap();
         await arrived(origin, since, originDoor);
         const frames = await page.evaluate(() => {
           const frames = window.crossingFrames;
@@ -921,7 +1102,7 @@ test('a walk enters a new project at its root and returns to each checkout’s o
         await shot('origin-returned-street');
         since = calls.length;
         await page.getByRole('combobox', { name: 'Project', exact: true }).selectOption(third.id);
-        await button('Visit project').click();
+        await button('Visit project').tap();
         await arrived(third, since, quietDoor);
 
         // ---- A reload keeps nothing of the walk. Each scope gets back only its own selected resident.
@@ -948,7 +1129,9 @@ test('a walk enters a new project at its root and returns to each checkout’s o
         await chosen(origin.resident);
         await startWalk(origin, 'checkout-map', since, true);
         await atRootHall(origin);
-        await shot('origin-panel-after-reload');
+        await squareShot('origin-panel-after-reload');
+        await exploreSquare(1300, false);
+        await exploreSquare(390, true);
         assert.deepEqual(await remembered(), [
           [environmentId, origin.id, originScope.threadId],
           ...(second.resident ? [[environmentId, second.id, null]] : []),
@@ -987,15 +1170,22 @@ test('a walk enters a new project at its root and returns to each checkout’s o
       try {
         await tour();
       } catch (error) {
+        const record = freeWalks.at(-1);
+        if (record && !record.returned) {
+          record.last = await page.evaluate(() => window.squareFrame()).catch(() => null);
+          t.diagnostic('free-walk-failure ' + JSON.stringify(record));
+        }
         await shot('failure').catch(() => {});
         throw error;
       } finally {
         if (evidence) await writeFile(join(evidence, 'reads.json'), JSON.stringify({
-          releaseId, walks, visits, covered, errors, inspections,
+          releaseId, walks, visits, covered, errors, inspections, gates, freeWalks,
           reads: calls.map(({ operationId, operationVersion, scope, input, result, defect }) => ({
             operationId, operationVersion, projectId: scope.projectId, threadId: scope.threadId,
             directory: input?.directory, offset: input?.offset, pending: !result, ok: result?.ok, code: result?.code, reason: result?.reason,
             head: result?.value?.head, total: result?.value?.total, state: result?.value?.state, defect,
+            checkoutId: result?.value?.checkoutId, partial: result?.value?.partial,
+            entries: result?.value?.entries?.map?.(({ path, folder, parcel }) => ({ path, folder, parcel })),
           })),
         }, null, 1));
       }

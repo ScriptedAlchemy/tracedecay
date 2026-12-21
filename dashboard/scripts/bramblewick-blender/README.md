@@ -8,16 +8,35 @@ From `dashboard`, choose a fresh output directory outside the checkout. With das
 
 ```sh
 node scripts/bramblewick-blender/catalog.cjs collection "$BUILD/Bramblewick"
-node scripts/bramblewick-blender/catalog.cjs previews "$BUILD/Bramblewick"
 "${BLENDER_BIN:-blender}" --background --factory-startup --disable-autoexec --python-exit-code 1 \
   --python scripts/bramblewick-blender/asset_library.py -- "$BUILD/Blender" "$BUILD/Bramblewick"
 ```
 
 Add `$BUILD/Blender` under Preferences → File Paths → Asset Libraries. Drag a collection from the Asset Browser, or open a shelf `.blend` to compare models. The shelf scales its display instances to fit; the collections retain their authored units. `streets.glb.gz` contains six overlapping building variants, so each has its own preview and draggable collection under **Building facades**. Roads and paving, pipes, signs and arrows are separate shelves.
 
-The artist collection requires four packed inputs. It includes the street and workshop runtime kits and the intermediate garden and house models. Pass a new directory to `collection`. If generation fails, rerun the command with the same destination.
+Blender renders each asset thumbnail while building the library. The artist collection requires four packed inputs. It includes the street and workshop runtime kits and the intermediate garden and house models. Pass a new directory to `collection`. If generation fails, rerun the command with the same destination.
 
 `collection.json` distinguishes installed models from intermediate exports and example presets. A preset is one pose at the recorded defaults, not evidence of a real file, request or PR. Identical exports share a file; alternate preset IDs are searchable Blender tags. Keep the original source and license with any external collection. Editing a shelf does not update the game.
+
+## Export a model or part
+
+Install the dashboard dependencies with `pnpm --dir dashboard install --frozen-lockfile` from the repository root. Install Chromium with `pnpm --dir dashboard exec playwright install chromium`. On Linux, use `--with-deps` if the Chromium system dependencies are missing. Use Blender 5.2 with glTF and Cycles. Install `scripts/bramblewick-blender/requirements.txt` in a Python 3.13 virtual environment for the typed tools.
+
+From `dashboard`, give each export a fresh job ID.
+
+```sh
+node scripts/bramblewick-blender/catalog.cjs list
+node scripts/bramblewick-blender/catalog.cjs spring-traveller operator-feather 42 feather
+node scripts/bramblewick-blender/catalog.cjs mill mill-lamp 43 proof-lamp --stage 2 --wear 1 --verified
+node scripts/bramblewick-blender/catalog.cjs building-facades cottage-study 42 cottage_studies
+node scripts/bramblewick-blender/catalog.cjs spring-bridge bridge-deck 17 deck
+node scripts/bramblewick-blender/catalog.cjs crossing harbor-source 17
+node scripts/bramblewick-blender/catalog.cjs verify bridge-deck
+```
+
+Set `BRAMBLEWICK_JOBS_DIR` to use a disposable jobs directory. Omit the part to export the whole model. Use the IDs in `source.json` to distinguish parts with repeated names. Isolated exports keep the named ancestor pivots and omit siblings. `three.json` marks ancestors retained only for their transforms with `pivotOnly`. Packed buildings have fixed geometry. Use a seeded procedural building such as the mill to inspect growth and weathering variants.
+
+Run `agent.py` with the virtual environment's Python as a local stdio MCP server. Call `inspect_model` for an editable Blend file, use `find_parts` to resolve a part, and call `edit_model` to create an independent edit job. Run `catalog.cjs verify` on the edit job to reload the GLB in Three.js. Compare part IDs, parent IDs, bounds, transforms and materials. Call `check_crossing` with the crossing job and repeat with a 1.5-unit lift to confirm that the sweep detects a collision.
 
 ## Editable inputs
 

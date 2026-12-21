@@ -11,7 +11,7 @@ import { impact, inspectBoat } from '../src/impactHost.ts';
 
 const linkKey = { host: 'github.com', repository: 'example/repo', number: 7 };
 const scope = { environmentId: 'env', projectId: 'project', threadId: 'thread' };
-const workspace = { scope, workspaceRoot: '/project', worktreePath: null, revision: 'core:2:7',
+const workspace = { scope, cwd: '/project', workspaceRoot: '/project', worktreePath: null, revision: 'core:2:7',
   linkedPullRequestRevision: 'core:7' };
 const head = 'a'.repeat(40);
 const otherHead = 'f'.repeat(40);
@@ -286,6 +286,7 @@ test('link and scope failures keep their distinct outcomes', async () => {
 test('boat checks expose the same observation without a local commit comparison', async () => {
   const seen = [];
   const value = await Effect.runPromise(inspectBoat.handle(linkKey).pipe(
+    Effect.provideService(FeatureInvocation, { scope }),
     Effect.provideService(FeatureEvidence, {
       readWorkspace: Effect.succeed(workspace),
       readLinkedPullRequest: serve(fullParts(), seen),
@@ -402,6 +403,7 @@ test('boat checks report the checks commit without a local comparison', async ()
   const parts = fullParts();
   parts.checks = attributed(head);
   const value = await Effect.runPromise(inspectBoat.handle(linkKey).pipe(
+    Effect.provideService(FeatureInvocation, { scope }),
     Effect.provideService(FeatureEvidence, { readWorkspace: Effect.succeed(workspace), readLinkedPullRequest: serve(parts) }),
   ));
   assert.deepEqual(Schema.decodeUnknownSync(boatChecks.output)(value), value);
@@ -443,10 +445,12 @@ for (const operation of ['boat', 'impact']) {
       return operation === 'impact'
         ? runImpact(readLinkedPullRequest, linkKey, readWorkspace).then(value => value.linkedChecks)
         : Effect.runPromise(inspectBoat.handle(linkKey).pipe(
+          Effect.provideService(FeatureInvocation, { scope }),
           Effect.provideService(FeatureEvidence, { readWorkspace, readLinkedPullRequest })));
     };
     const message = { ...workspace, revision: 'core:2:9' };
     assert.equal((await read(message)).state, 'observed');
+    await assert.rejects(read({ ...message, scope: { ...scope, threadId: 'elsewhere' } }), { reason: 'stale' });
     await assert.rejects(read({ ...message, linkedPullRequestRevision: 'core:8' }), { reason: 'stale' });
     for (const current of [workspace, message]) {
       const { linkedPullRequestRevision, ...missing } = current;

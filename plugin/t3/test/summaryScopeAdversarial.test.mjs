@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmod, lstat, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -278,4 +278,53 @@ test('missing and existing native-profile paths preserve the typed refusal and f
   assert.deepEqual(await readFile(native), before);
   assert.deepEqual(await s.filesFor(native), ['sessions.db']);
   assert.deepEqual(s.ownerRows(), []);
+});
+
+for (const replace of ['checkout', 'common directory']) test(
+  `a replaced ${replace} between preparation and admission prevents dispatch`, async t => {
+    const s = await fixture(t);
+    const source = await seedSummary(s);
+    const original = replace === 'checkout' ? s.root : join(s.root, '.git');
+    const moved = join(s.dir, 'moved');
+    let prepared = false;
+    let sent = false;
+    const generators = { fixture: { summary: async ({ sourceIds }, { beforeDispatch }) => {
+      await rename(original, moved);
+      s.git('init', '-q', '--template=', s.root);
+      prepared = true;
+      try {
+        await beforeDispatch();
+        sent = true;
+        return { sourceIds, text: 'Not authorized', billing: 'none' };
+      } finally {
+        await rename(original, join(s.dir, 'replacement'));
+        await rename(moved, original);
+      }
+    } } };
+    await standaloneAutomation({ ...s.paths, root: s.root, history: s.history, generators, request: tick });
+    assert.equal(prepared, true);
+    assert.equal(sent, false);
+    assert.deepEqual(s.automation(receipts).receipts, []);
+    assert.partialDeepStrictEqual(s.conversation({ ...run, operation: 'plan' }), { revision: source.revision, published: false });
+  },
+);
+
+test('a retargeted checkout alias after dispatch prevents publication in the original checkout', async t => {
+  const s = await fixture(t);
+  const source = await seedSummary(s);
+  const alias = join(s.dir, 'alias');
+  const other = s.repo('other');
+  await symlink(s.root, alias, 'junction');
+  let sends = 0;
+  const generators = { fixture: { summary: async ({ sourceIds }, { beforeDispatch }) => {
+    await beforeDispatch();
+    sends++;
+    await rm(alias);
+    await symlink(other, alias, 'junction');
+    return { sourceIds, text: 'No longer authorized', billing: 'charged' };
+  } } };
+  await standaloneAutomation({ ...s.paths, root: alias, history: s.history, generators, request: tick });
+  assert.equal(sends, 1);
+  assert.partialDeepStrictEqual(s.conversation({ ...run, operation: 'plan' }), { revision: source.revision, published: false });
+  assert.deepEqual(s.automation(receipts).receipts.map(row => row.disposition), ['completed']);
 });

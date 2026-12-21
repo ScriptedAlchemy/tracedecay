@@ -120,7 +120,8 @@ test('emitted T3 workspace serves project evidence and the selected analysis cap
       const tool = runtime.tools.find(tool => tool.declaration.localId === 'impact');
       const projections = yield* Projection.ProjectionStoreV2;
       const mcp = yield* Layer.build(Mcp.layerFeatureToolkit.pipe(
-        Mcp.withFeatureRuntime, Layer.provideMerge(Mcp.layerInProcessMcpServer),
+        Layer.provide(Layer.succeed(Runtime.FeatureRuntime, runtime)),
+        Layer.provideMerge(Mcp.layerInProcessMcpServer),
         Layer.provide(Layer.mock(ThreadManagementService)({
           getThreadShell: id => projections.getThreadShell(id).pipe(Effect.orDie),
         })),
