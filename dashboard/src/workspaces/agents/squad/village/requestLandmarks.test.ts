@@ -118,15 +118,15 @@ it.each([[1, 390, 26], [10, 1300, 26], [50, 390, 54], [200, 1300, 82]])(
       expect(beneathTitle).toBeGreaterThan(52);
       expect(beneathTitle).toBeLessThan(178);
       expect(pin()!.y - 22).toBeGreaterThan(beneathTitle);
-      expect(pin()!.y).toBe(200);
+      expect(pin()!.y - 22).toBe(184);
       const name = views.at(-1)!.tags.find(tag => tag.key === id);
       expect(name).toBeDefined();
       expect(name!.x).toBe(pin()!.x);
-      expect(name!.y - pin()!.y).toBe(44);
+      expect(name!.y - pin()!.y).toBe(26);
 
       map.restore({ x: gate.at.x, y: gate.at.y + 1, z: gate.at.z, width: span });
       draw(pending, id);
-      const marker = pin()!;
+      let marker = pin()!;
       const headHeight = 1.6;
       const floor = new T.Plane(new T.Vector3(0, 1, 0), -gate.at.y - headHeight);
       const ray = new T.Raycaster();
@@ -141,6 +141,20 @@ it.each([[1, 390, 26], [10, 1300, 26], [50, 390, 54], [200, 1300, 82]])(
       expect(movedResident(height - 106) + 48).toBe(height - 110);
       const formerlyOverlapping = movedResident(marker.y - 48);
       expect(formerlyOverlapping).toBeGreaterThan(marker.y + 22);
+
+      map.restore({ x: gate.at.x, y: gate.at.y + 1, z: gate.at.z - 27, width: span });
+      draw(pending, id);
+      marker = pin()!;
+      expect(marker.y + 26 + 48).toBeGreaterThan(height - 110);
+      for (const offset of [0, 6]) expect(movedResident(marker.y + offset) + 48).toBe(marker.y - 26);
+    }
+    if (width === 1300 && span > 68) {
+      map.restore({ x: gate.at.x + 35, y: gate.at.y + 1, z: gate.at.z + 20, width: span });
+      draw(pending);
+      const projected = gate.at.clone().add(new T.Vector3(0, requestLandmarkHeight, 0)).project(camera);
+      expect(pin()!.x).toBeLessThan(200);
+      expect(Math.round((1 - projected.y) * height / 2)).toBeLessThan(122);
+      expect(pin()!.y - 22).toBe(100);
     }
     map.restore({ x: gate.at.x + 1000, y: gate.at.y + 1, z: gate.at.z, width: span });
     draw(pending);

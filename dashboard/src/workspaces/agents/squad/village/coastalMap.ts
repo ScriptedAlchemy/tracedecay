@@ -173,7 +173,9 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
     const compact = w <= 760;
     const tags: Tag[] = [];
     picks.length = 0;
-    const rects: { x: number; y: number; half: number; top: number; bottom: number }[] = [];
+    type LabelBounds = { x: number; y: number; half: number; top: number; bottom: number };
+    const rects: LabelBounds[] = [];
+    const requestPins = new Map<string, LabelBounds>();
     function tag(key: string, at: T.Vector3, half: number, height = 1, offsets = [0]) {
       const p = at.clone();
       p.y += height;
@@ -186,27 +188,35 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
       if (x < half + 3 || x > w - half - 3) return;
       // On a compact panel the title sits below the host header and the
       // dock can wrap. Keep the request and its resident label clear of both.
-      const lower = attention ? compact ? 200 : 100 : 52;
       const above = request ? 22 : 0;
       const below = request ? 22 : attention ? 48 : 0;
+      const lower = attention ? (compact ? 184 : 100) + above : 52;
       const upper = h - (attention ? compact ? 110 : 63 : 85) - below;
       if (attention && (y < 52 || y > h - 85)) return;
       const anchor = attention ? T.MathUtils.clamp(y, lower, upper) : y;
-      for (const offset of offsets) {
-        const pin = anchor + offset;
+      const gap = 4;
+      const marker = requestPins.get(key);
+      const positions = marker && Math.abs(x - marker.x) < marker.half + half + 5
+        ? [anchor, marker.bottom + gap + above, marker.top - gap - below]
+        : offsets.map(offset => anchor + offset);
+      for (const pin of positions) {
         const top = pin - above, bottom = pin + below;
         if (pin < lower || pin > upper ||
           rects.some(r => Math.abs(x - r.x) < r.half + half + 5 &&
-            (Math.abs(pin - r.y) < 44 || top < r.bottom + 4 && r.top < bottom + 4))) continue;
+            ((r !== marker && Math.abs(pin - r.y) < 44) || top < r.bottom + gap && r.top < bottom + gap))) continue;
         tags.push({ key, x, y: pin });
-        rects.push({ x, y: pin, half, top, bottom });
-        return;
+        const bounds = { x, y: pin, half, top, bottom };
+        rects.push(bounds);
+        return bounds;
       }
     }
     const focused = gates.get(path);
     if (focused && !visiting && !recording && focused.at.distanceTo(walker) < 1)
       tag('gate:' + path, focused.at, 62, .1);
-    for (const [id, gate] of waiting) tag('request:' + id, gate.at, 22, requestLandmarkHeight, [0, -52, 80]);
+    for (const [id, gate] of waiting) {
+      const marker = tag('request:' + id, gate.at, 22, requestLandmarkHeight, [0, -52, 80]);
+      if (marker) requestPins.set(id, marker);
+    }
     if (visiting) {
       const at = workAt(visiting);
       if (at) tag('work:' + visiting, at, 39);
@@ -215,10 +225,7 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
         for (const row of people) {
           const id = row.actor.id;
           const at = resident(id);
-          if (at && (!chosen || chosen === id)) {
-            const offsets = waiting.has(id) ? [0, 44, 96, -70] : [0, -44, 44];
-            tag(id, at, Math.min(w * .109, 72), 1.6, offsets);
-          }
+          if (at && (!chosen || chosen === id)) tag(id, at, Math.min(w * .109, 72), 1.6, [0, -44, 44]);
         }
       } else {
         const requests = (page: typeof pages[number]) => level === 'district' ? page.area.requests : page.requests;
