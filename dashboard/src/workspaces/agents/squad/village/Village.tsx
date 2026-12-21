@@ -759,7 +759,7 @@ export function Village({
           {awaitingDeparture ? openingStreet : <Suspense fallback={openingStreet}>
             {onFoot && !ready && <span className="td-town-loading">Opening streets…</span>}
             <CoastalWalk key={scope} world={loaded} unavailable={unavailableGraphics} people={people} actorsAvailable={actorsAvailable && live && !stale && !scrubbing && !replay}
-              ownerId={outing ? outing.owner : streetOwner()?.actor.id}
+              partialRoster={partialRoster} ownerId={outing ? outing.owner : streetOwner()?.actor.id}
               outing={outing} returnGate={outing?.gate} overview={!onFoot}
               mapTags={live && !replay && !stale && !drawerOpen && !exploring ? tags : []}
               resume={enterStreet} visiting={spot?.item.kind === 'pr' ? spot.item.id : undefined} replay={!!replay}

@@ -145,7 +145,7 @@ function streetGraphics(ready: (available: boolean) => void, continuous: boolean
 }
 
 export default function CoastalWalk({ world, outing, returnGate, overview, mapTags, resume, visiting: workId, replay,
-  people, actorsAvailable, ownerId, travellerId, exit, visit, inspect, selectedId, arrive,
+  people, actorsAvailable, partialRoster, ownerId, travellerId, exit, visit, inspect, selectedId, arrive,
   agentsControl, requests, visitBoat, discriminators, survey, projectWork, projectTravel, scope, unavailable }: {
   world: World | null;
   unavailable: () => void;
@@ -159,6 +159,7 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
   returnGate?: ProjectWork['returnGate'];
   people: readonly Resident[];
   actorsAvailable: boolean;
+  partialRoster: boolean;
   ownerId: string | undefined;
   survey?: CoastalSurvey | undefined;
   projectTravel?: SquadViewProps['projectTravel'];
@@ -449,22 +450,23 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
       clearTimeout(construction);
     };
   }, [graphics, world, unavailable]);
-  const [choice, chooseBerth] = useState<{ id: string; visiting: string | undefined }>();
-  const [returnBoat, setReturnBoat] = useState<string>();
-  const priority = choice && choice.visiting === workId ? choice.id : workId ?? returnBoat;
+  const [choice, chooseBerth] = useState<
+    { via: 'picker'; id: string; visiting: string | undefined } | { via: 'visit'; id: string }
+  >();
+  const returnBoat = choice?.via === 'visit' ? choice.id : undefined;
+  const priority = choice?.via === 'picker' && choice.visiting === workId ? choice.id : workId ?? returnBoat;
   const [moored, setMoored] = useState<readonly (Vessel | undefined)[]>();
   const { manifest, berths, boats } = harborFleet(replay ? [] : people, checkout, underway ?? priority, moored);
   const selectedBoat = boats.find(boat => boat.id === priority);
   const boatButton = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
-    if (berths.some((boat, index) => boat?.id !== moored?.[index]?.id)) setMoored(berths);
+    if (!replay && berths.some((boat, index) => boat?.id !== moored?.[index]?.id)) setMoored(berths);
     if (underway && !boats.some(boat => boat.id === underway)) setSailing(undefined);
-    if (!overview && returnBoat) {
-      setReturnBoat(undefined);
-      if (selectedBoat) {
-        chooseBerth({ id: selectedBoat.id, visiting: workId });
-        boatButton.current?.focus();
-      }
+    if (choice && actorsAvailable && !partialRoster && !manifest.some(boat => boat.id === choice.id)) {
+      chooseBerth(undefined);
+    } else if (!overview && returnBoat) {
+      chooseBerth({ via: 'picker', id: selectedBoat?.id ?? returnBoat, visiting: workId });
+      boatButton.current?.focus();
     }
   });
   const evidence = actorsAvailable && !replay && !rechecking && !survey?.error ? value : undefined;
@@ -641,15 +643,14 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
       <strong>{checkout?.name} · Harbor</strong>
       {manifest.length > capacity && <select aria-label="Bring pull request to berth"
         disabled={!!underway} value={selectedBoat?.id ?? boats[0]?.id}
-        onChange={event => chooseBerth({ id: event.currentTarget.value, visiting: workId })}>
+        onChange={event => chooseBerth({ via: 'picker', id: event.currentTarget.value, visiting: workId })}>
         {manifest.map(boat => <option key={boat.id} value={boat.id}>{boat.label}</option>)}
       </select>}
       {boats.map(boat => (
         <div key={boat.id}>
           <button type="button" ref={boat === selectedBoat ? boatButton : undefined}
             onClick={() => {
-              chooseBerth(undefined);
-              setReturnBoat(boat.id);
+              chooseBerth({ via: 'visit', id: boat.id });
               visitBoat(boat.id);
             }}>{boat.label}</button>
           <button type="button" aria-disabled={!!underway} onClick={() => {
