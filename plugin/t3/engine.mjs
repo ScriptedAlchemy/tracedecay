@@ -462,12 +462,12 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
       if (stat.isFile() && Number.isSafeInteger(stat.size)) entry.bytes = stat.size;
     }).pipe(Effect.ignore), { concurrency: sample.concurrency, discard: true });
   }
-  let next;
+  let next, generation;
   if (standalone) {
     const current = yield* (branches ? Effect.all([refsOf, treesOf], { concurrency: sample.concurrency }) : listPaths);
     if (inventory.some((snapshot, index) => snapshot !== current[index])) return staleSurvey;
     // A replacement checkout can have the same path, HEAD and visible entries.
-    const generation = digest(JSON.stringify([
+    generation = digest(JSON.stringify([
       'survey-v1', physicalCheckoutId, head, branch, directory, branches, search, filesOnly, inventory, ordering,
     ]));
     const continuationAt = position => digest(JSON.stringify([generation, position]));
@@ -486,7 +486,7 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
     count,
     total,
     ...(revision !== undefined && { directoryRevision: revision }),
-    ...(next !== undefined && { next }),
+    ...(next !== undefined && { next, generation }),
     changes,
     partial,
     observedAt: yield* Clock.currentTimeMillis,

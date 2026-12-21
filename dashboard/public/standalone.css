@@ -5,9 +5,9 @@ header { display: flex; justify-content: space-between; color: var(--accent); fo
 header span, small, [role=status], #history { font-size: .9rem; font-weight: 400; overflow-wrap: anywhere; }
 h1 { letter-spacing: -.04em; font-size: clamp(1.9rem, 5vw, 2.8rem); }
 h2 { margin-top: 1.8rem; font-size: 1.1rem; }
-section, form:not([hidden]) { display: flex; gap: 1rem; flex-wrap: wrap; }
+section:not([hidden]), form:not([hidden]) { display: flex; gap: 1rem; flex-wrap: wrap; }
 section > div, label { flex: 1 1 15rem; min-width: 0; }
-input, textarea, button, pre { border: 1px solid #839a9277; border-radius: .45rem; padding: .7rem 1rem; font: inherit; }
+input, textarea, select, button, pre { border: 1px solid #839a9277; border-radius: .45rem; padding: .7rem 1rem; font: inherit; }
 input, textarea { display: block; box-sizing: border-box; margin-top: .3rem; width: 100%; }
 button { align-self: end; font-weight: 600; background: var(--accent); color: light-dark(white, #15231f); cursor: pointer; }
 pre { background: #16251f; color: #e3f9ec; overflow: auto; font: .95rem/1.6 monospace; }

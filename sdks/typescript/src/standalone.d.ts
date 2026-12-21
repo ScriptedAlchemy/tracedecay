@@ -290,6 +290,7 @@ export type SurveyResult = {
         parcel?: number | undefined;
         path: string;
     }>;
+    generation: string;
     head: string | null;
     largest: Array<{
         bytes?: number | undefined;
