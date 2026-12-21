@@ -107,6 +107,8 @@ export async function walkVillage(t, page, { target, touch, advance, checkSource
   await capture('00-square');
   await hold('ArrowUp', 'Gate', advance);
   assert.equal(await address(), folder);
+  const folderGate = await sign.getAttribute('title');
+  await capture('00-folder-gate');
   await choose(button('Enter folder', walk));
   await button('Inspect file', walk).waitFor({ timeout: 35000 });
   assert.equal(await address(), importer);
@@ -240,14 +242,19 @@ export async function walkVillage(t, page, { target, touch, advance, checkSource
   assert.equal(await walk.getAttribute('data-zone'), 'Gate');
   assert.ok(await walk.evaluate(node => node === document.activeElement));
 
-  // The hall opens onto the parent square. Find the original gate again.
   await hold('ArrowDown', square);
   await take('hall', folder);
   await hold('ArrowUp', 'Gate');
-  await choose(button('Parent folder', walk));
-  await take(folder, 'Project root');
-  await hold('ArrowUp', 'Gate');
+  if (touch) await button('Enter building', walk).tap();
+  const hall = touch ? walk.locator('[data-interior="civic"]') : walk;
+  await activate(button('Parent folder', hall));
+  await page.waitForFunction(key => {
+    const stopped = document.querySelector('.td-walk[data-zone="Gate"]:not([data-follow="walking"])');
+    return stopped?.dataset.road === key && document.querySelector('.td-town canvas')?.dataset.gate === key;
+  }, folderGate);
   assert.equal(await address(), folder);
+  assert.ok(await walk.evaluate(node => node === document.activeElement));
+  await capture('08-folder-return');
   await choose(button('Map overview', walk));
   await walk.waitFor({ state: 'detached' });
   await start.and(page.locator(':focus')).waitFor();

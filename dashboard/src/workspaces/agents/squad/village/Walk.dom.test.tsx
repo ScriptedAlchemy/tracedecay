@@ -561,6 +561,12 @@ it('sleeps offscreen and resumes a guided gate return with the saved pose and le
     step(200);
     const before = bookmark.pose;
     expect(before!.distance).toBeGreaterThan(0);
+    fireEvent(window, new Event('blur'));
+    expect(frames.size).toBe(0);
+    fireEvent(window, new Event('focus'));
+    expect(frames.size).toBe(1);
+    step(30_000);
+    expect(bookmark.pose).toEqual(before);
     const last = graphics.step.mock.lastCall;
     act(() => notify([{ isIntersecting: true }, { isIntersecting: false }]));
     expect(frames.size).toBe(0);

@@ -112,6 +112,7 @@ export function GuidedWalk({
   const drag = useRef<{ id: number; x: number; y: number } | undefined>(undefined);
   const keys = useRef(new Map<string, Set<string | number>>());
   const visible = useRef(true);
+  const blurred = useRef(false);
 
   const suspendWalk = useRef<() => void>(() => {});
   const syncTravel = useRef<(() => void) | undefined>(undefined);
@@ -448,7 +449,7 @@ export function GuidedWalk({
       const reduced = win.matchMedia('(prefers-reduced-motion: reduce)');
       let previousTime = 0;
       function sync() {
-        if (!visible.current || doc.hidden) {
+        if (!visible.current || blurred.current || doc.hidden) {
           cancelTravel();
           previousTime = 0;
         } else if (travelFrame === undefined && trip && motion.current === trip) {
@@ -458,7 +459,7 @@ export function GuidedWalk({
       function travel(now: number) {
         if (travelFrame === undefined || !trip || motion.current !== trip || tracking.current?.course !== trip.course) return;
         travelFrame = undefined;
-        if (!visible.current || doc.hidden) return sync();
+        if (!visible.current || blurred.current || doc.hidden) return sync();
         if (previousTime) trip.elapsed += Math.max(0, Math.min(100, now - previousTime));
         previousTime = now;
         const step = trip.sample(reduced.matches ? Infinity : trip.elapsed);
@@ -515,6 +516,7 @@ export function GuidedWalk({
   }, [start, graphics, bookmark, course, journey, overview]);
   useLayoutEffect(() => {
     if (overview) return;
+    blurred.current = false;
     visible.current = true;
     const target = root.current!;
     const doc = target.ownerDocument;
@@ -522,12 +524,17 @@ export function GuidedWalk({
     const suspend = () => suspendWalk.current();
     const visibility = () => {
       if (syncTravel.current) syncTravel.current();
-      else if (!visible.current || doc.hidden) suspend();
+      else if (!visible.current || blurred.current || doc.hidden) suspend();
     };
     const leaveWalk = (event: FocusEvent) => {
       if (!target.contains(event.relatedTarget as Node | null)) suspend();
     };
-    win.addEventListener('blur', suspend);
+    const windowFocus = (event: Event) => {
+      blurred.current = event.type === 'blur';
+      visibility();
+    };
+    win.addEventListener('blur', windowFocus);
+    win.addEventListener('focus', windowFocus);
     doc.addEventListener('visibilitychange', visibility);
     target.addEventListener('focusout', leaveWalk);
     const observer =
@@ -540,7 +547,8 @@ export function GuidedWalk({
     observer?.observe(target);
     syncTravel.current?.();
     return () => {
-      win.removeEventListener('blur', suspend);
+      win.removeEventListener('blur', windowFocus);
+      win.removeEventListener('focus', windowFocus);
       doc.removeEventListener('visibilitychange', visibility);
       target.removeEventListener('focusout', leaveWalk);
       observer?.disconnect();
@@ -657,7 +665,7 @@ export function GuidedWalk({
           </label>
         )}
         {view.zone === square && village.navigation}
-        {(view.zone === square || departureGate) && village.directoryStatus}
+        {(view.zone === square || departureGate || (view.zone === 'Gate' && view.path === 'hall')) && village.directoryStatus}
         {view.zone === 'Gate' && !course && !view.camera && selected?.entry && !village.enterRegion?.(view.path) &&
           village.search && <div className="td-coast-pages">{village.search}</div>}
         {view.zone === square && warning && <div className="td-coast-pages">
