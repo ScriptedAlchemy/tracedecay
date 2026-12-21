@@ -90,25 +90,33 @@ export function roadPosition(pose: WalkPose, site?: DistrictSite): Position {
   return { pose: { ...pose, path: lane.key }, lane };
 }
 
-export function observedDestination(resident: Resident) {
+export function observedDestination(resident: Resident, head?: string | null) {
   const actor = resident.actor;
   if (!actor.checkout || actor.historyIncomplete) return;
-  const edits = observations(actor).filter(file => completed(file) && file.checkoutId === actor.checkout!.id)
+  const checkoutId = actor.checkout.id;
+  type Observation = { at: number; reason: string; path: string | null | undefined; revision?: string };
+  const edits: Observation[] = observations(actor).filter(file => completed(file) && file.checkoutId === checkoutId)
     .map(file => ({
       at: Date.parse(file.at), reason: 'Last edit',
       path: file.action === 'delete' ? null : resident.home?.resolved?.has(file)
         ? resident.home.resolved.get(file) : file.path,
+      ...(file.revision !== undefined && { revision: file.revision }),
     }));
-  const reads = (actor.tools ?? []).flatMap(tool => {
-    if (tool.status !== 'completed' || tool.checkoutId !== actor.checkout!.id || tool.fileAccess?.kind !== 'read' ||
+  const reads: Observation[] = (actor.tools ?? []).flatMap(tool => {
+    if (tool.status !== 'completed' || tool.checkoutId !== checkoutId || tool.fileAccess?.kind !== 'read' ||
       (tool.exitCode !== undefined && tool.exitCode !== 0) || !Number.isFinite(Date.parse(tool.at))) return [];
     return [{ at: Date.parse(tool.at), reason: 'Last read',
       path: tool.fileAccess.paths.length === 1 ? tool.fileAccess.paths[0] : null }];
   });
   const events = [...edits, ...reads].sort((a, b) => b.at - a.at);
   const latest = events[0];
-  if (!latest?.path || events.some(e => e.at === latest.at && e.path !== latest.path)) return;
-  return { path: latest.path, reason: latest.reason, at: latest.at };
+  if (!latest) return;
+  const tied = events.filter(event => event.at === latest.at);
+  if (!latest.path || !validPath(latest.path) || tied.some(event => event.path !== latest.path))
+    return { at: latest.at, path: null, reason: 'Work location is missing or ambiguous' };
+  if (head !== undefined && tied.some(event => event.revision !== undefined && event.revision !== head))
+    return { at: latest.at, path: null, reason: 'Work was observed at a different revision' };
+  return { at: latest.at, path: latest.path, reason: latest.reason };
 }
 
 // A path must identify one gate regardless of survey or road order.

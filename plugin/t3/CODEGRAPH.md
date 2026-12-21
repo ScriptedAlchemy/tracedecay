@@ -11,8 +11,11 @@ query after the save separately from any explicit freshness check.
 
 - **T3 and MCP.** After a graph query and a save, send `{"operation":"freshness"}`
   to T3's `code-query` for the same repository or to `tracedecay_project_code`
-  in the same MCP session. This compares HEAD and the sampled files with the
-  retained generation. Record `index.changedPaths` and rerun the graph query
+  in the same MCP session. Freshness compares HEAD and the sampled files with
+  the retained generation. When the last query used Git to find matches,
+  freshness repeats that search so a new caller can enter the sample.
+  `index.changedPaths` includes files that enter or leave the sample, even
+  when their bytes did not change. Record the paths and rerun the graph query
   to read the saved code. If the reader has lost its generation, freshness
   reports `index.state: "unindexed"`.
 - **Standalone CLI and TypeScript SDK.** Rerun the graph query after saving.
@@ -25,6 +28,51 @@ Record the new answer's generation and compare its verified source digests
 with the saved bytes. A timeout or unavailable result leaves the edit
 unverified. When comparing readers, match paths and source spans and record
 each reader's coverage.
+
+### Measure the readers side by side
+
+[surfaceOverhead.test.mjs](test/surfaceOverhead.test.mjs) compares the
+installed T3 reader, one standalone MCP session, and a fresh standalone CLI
+process per request. Each CLI process rebuilds its generation. The test uses
+a disposable clone and two linked worktrees. A second host process reads an
+offline edit after restart.
+
+Set `T3_ROOT`, `T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE`, and
+`TD_QUALIFY_SHA256` for the installed host. Set `TD_STANDALONE_TARBALL` to
+the packed npm archive. The test checks both native binaries against their
+pins and each other. After preparing the host imports, run this command
+from the repository root in the same guest.
+
+```sh
+TD_SURFACE_REPORT="$PWD/readers.jsonl" node --test plugin/t3/test/surfaceOverhead.test.mjs
+```
+
+- `TD_SURFACE_REPOSITORY` selects a local Git repository. The default is the
+  TypeScript extraction fixture. Set `TD_SURFACE_TARGET` to a JSON object with
+  `path`, `symbol`, `testPath`, and `other`. Choose a function that the test
+  file calls directly. Use another source file for `other`. Set
+  `expectSampleChange` to true when switching files must change the generation.
+- `TD_SURFACE_TRIALS` defaults to five saves, five checkout rotations, ten
+  unchanged reads, and five repeats after the first restart read per reader.
+- `TD_SURFACE_RECEIPTS` defaults to 1,000 unrelated messages. Set it to zero
+  for the short history control. The journal records sends without a provider.
+
+Each phase appends one JSON line. Readers take turns in rotating order after
+each save at unchanged HEAD. Every reader runs the same freshness and symbols
+queries. Their order alternates by trial. `sinceSave` includes the byte check
+and earlier turns. `sinceTurn` starts after `queueMs`. Only a graph that cites
+the verified bytes and contains the new declaration counts as correct.
+Separate source reads follow all turns. Repeated reads check the retained
+generation and answer. A missing stale observation is null. Summaries report
+the median, range, and nearest-rank p95 of observed values.
+
+Use Linux `boundaries` to separate checkout setup, host imports, activation,
+npm installation, and cold queries. The driver hosts T3. Its live process
+tree excludes MCP, but Linux adds reaped children's I/O to their parent.
+Use the deltas around individual hosted calls. Totals across phases include
+Git, npm, other readers, and the driver. A changed process tree can lose CPU
+samples. The shared checkout, queue, and different process lifetimes prevent
+a causal comparison of transport costs.
 
 ## Review unused functions
 

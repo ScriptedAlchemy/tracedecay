@@ -13,16 +13,17 @@ use sha2::{Digest, Sha256};
 use tracedecay_domain::{CodeGenerationId, ManifestDigest};
 use tracedecay_process_resources::resident_memory::ResidentMemoryOperationV1;
 
+use super::lexical_page_source::checkpoint;
 use super::resident_bytes::{ARC_HEADER_BYTES, btree_bytes, hash_table_bytes, hash_table_capacity};
 use super::{
-    CodeIndexAtomicPublicationPort, CodeIndexGenerationScopeV1, CodeIndexPreparationPort,
-    CodeIndexProductionErrorV1, CodeIndexPublicationStoreErrorV1, CodeIndexPublishedGenerationV1,
-    CodeIndexSealedGenerationV1, CodeIndexSealedPublicationV1, ConstructionMemoryV1,
-    MAX_SEALED_GENERATION_CONTENT_PACKS_V1, SealedGenerationContentExtentV1,
+    CodeIndexAtomicPublicationPort, CodeIndexExecutionControlV1, CodeIndexGenerationScopeV1,
+    CodeIndexPreparationPort, CodeIndexProductionErrorV1, CodeIndexPublicationStoreErrorV1,
+    CodeIndexPublishedGenerationV1, CodeIndexSealedGenerationV1, CodeIndexSealedPublicationV1,
+    ConstructionMemoryV1, MAX_SEALED_GENERATION_CONTENT_PACKS_V1, SealedGenerationContentExtentV1,
     SealedGenerationContentPackV1, SealedGenerationContentRosterV1, SealedGenerationPackLayoutV1,
     SealedGenerationPackReadFactoryV1, SealedGenerationSegmentIdentityV1,
     SealedGenerationSegmentPublicationV1, SealedGenerationSegmentReadV1, SealedSegmentReaderV1,
-    SharedDecodedContentPoolV1,
+    SharedDecodedContentPoolV1, UninterruptibleCodeIndexControlV1,
 };
 
 type MemoryActivePublicationV1 = (CodeGenerationId, Arc<[u8]>, Arc<MemoryCommittedPayloadsV1>);
@@ -186,25 +187,33 @@ impl MemorySealedPublicationStoreV1 {
         Arc::ptr_eq(&self.state, &other.state)
     }
 
-    /// Decode the generation `manifest` seals whole from this store's
-    /// segments.
+    /// Decode a generation from this store, checking the request control
+    /// before and after each pack read.
     pub fn decode(
         &self,
         manifest: &[u8],
         operation: &ResidentMemoryOperationV1,
+        control: &dyn CodeIndexExecutionControlV1,
     ) -> Result<CodeIndexPublishedGenerationV1, CodeIndexProductionErrorV1> {
+        checkpoint(control)?;
         let mut memory = ConstructionMemoryV1::new(operation.clone())?;
         let read = self.pack_reader();
-        CodeIndexPublishedGenerationV1::decode_partitioned_sealed(
+        let generation = CodeIndexPublishedGenerationV1::decode_partitioned_sealed(
             manifest,
             &SharedDecodedContentPoolV1::default(),
-            |request, buffer| read(request, buffer),
+            |request, buffer| {
+                checkpoint(control)?;
+                read(request, buffer)?;
+                checkpoint(control)
+            },
             &mut |bytes| {
                 let bytes = u64::try_from(bytes)
                     .map_err(|error| CodeIndexProductionErrorV1::Contract(error.to_string()))?;
                 memory.resize(bytes)
             },
-        )
+        )?;
+        checkpoint(control)?;
+        Ok(generation)
     }
 
     /// Decode `scope`'s active generation whole.
@@ -221,7 +230,8 @@ impl MemorySealedPublicationStoreV1 {
         else {
             return Ok(None);
         };
-        self.decode(&manifest, operation).map(Some)
+        self.decode(&manifest, operation, &UninterruptibleCodeIndexControlV1)
+            .map(Some)
     }
 }
 
@@ -1146,10 +1156,7 @@ mod tests {
     use crate::production::worker_tests::{
         decoded_generation, worker_config, worker_request_with_source,
     };
-    use crate::production::{
-        CodeIndexExecutionControlV1, CodeIndexInterruptionV1, CodeIndexProductionOwnerV1,
-        UninterruptibleCodeIndexControlV1,
-    };
+    use crate::production::{CodeIndexInterruptionV1, CodeIndexProductionOwnerV1};
 
     fn decoded_fixture() -> Arc<CodeIndexPublishedGenerationV1> {
         let mut owner = CodeIndexProductionOwnerV1::new(
@@ -1370,13 +1377,77 @@ mod tests {
                 .expect("successor is self-contained")
                 .expect("active successor");
             let cold = cold_store
-                .decode(cold.manifest_bytes(), &cold_operation)
+                .decode(
+                    cold.manifest_bytes(),
+                    &cold_operation,
+                    &UninterruptibleCodeIndexControlV1,
+                )
                 .expect("cold generation decodes");
             assert_eq!(restored.edges(), cold.edges());
             assert_eq!(restored.unresolved_calls, cold.unresolved_calls);
             assert_eq!(restored.imports(), cold.imports());
             assert_eq!(restored.coverage(), cold.coverage());
         }
+    }
+
+    #[test]
+    fn cancelled_decode_stops_after_the_first_pack_read() {
+        struct CancelOnRead<'store> {
+            store: &'store MemorySealedPublicationStoreV1,
+            prior_reads: u64,
+        }
+
+        fn reads(store: &MemorySealedPublicationStoreV1) -> u64 {
+            store.state().reads.values().sum()
+        }
+
+        impl CodeIndexExecutionControlV1 for CancelOnRead<'_> {
+            fn is_cancelled(&self) -> bool {
+                reads(self.store) > self.prior_reads
+            }
+
+            fn is_deadline_exceeded(&self) -> bool {
+                false
+            }
+        }
+
+        let store = MemorySealedPublicationStoreV1::default();
+        let mut owner = CodeIndexProductionOwnerV1::new(worker_config(), store.clone())
+            .expect("production owner");
+        let request = worker_request_with_source("file.decode", 1_100_000, b"pub fn target() {}\n");
+        let memory = Arc::clone(&request.resident_memory);
+        let operation = memory.begin_operation();
+        let published = owner
+            .build_and_publish(request, &UninterruptibleCodeIndexControlV1)
+            .expect("published generation");
+        let manifest = published.manifest_bytes();
+        let prior_reads = reads(&store);
+        let prior_resident = memory.snapshot().used_bytes;
+        let cancelled = store.decode(
+            manifest,
+            &operation,
+            &CancelOnRead {
+                store: &store,
+                prior_reads,
+            },
+        );
+        assert!(matches!(
+            cancelled,
+            Err(CodeIndexProductionErrorV1::Interrupted(
+                CodeIndexInterruptionV1::Cancelled
+            ))
+        ));
+        assert_eq!(reads(&store), prior_reads + 1);
+        assert_eq!(memory.snapshot().used_bytes, prior_resident);
+
+        let retry = store
+            .decode(manifest, &operation, &UninterruptibleCodeIndexControlV1)
+            .expect("generation remains readable");
+        assert_eq!(
+            retry.manifest().generation_id,
+            published.manifest().generation_id,
+        );
+        assert!(reads(&store) > prior_reads + 2);
     }
 
     #[test]

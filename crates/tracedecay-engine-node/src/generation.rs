@@ -172,7 +172,7 @@ pub(crate) fn build_generation(
         .map_err(production_error)?;
     control.checkpoint()?;
     let sealed = store
-        .decode(published.manifest_bytes(), &operation)
+        .decode(published.manifest_bytes(), &operation, control)
         .map_err(production_error)?;
     // The successor is self-contained. Retain exactly its current pack roster
     // and manifest, releasing superseded history before the candidate escapes.

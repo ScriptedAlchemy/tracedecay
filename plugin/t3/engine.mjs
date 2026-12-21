@@ -891,7 +891,7 @@ function boundReader({ workspaceRoot, projectId }, api, { engines, signal: lifet
     const current = reused ? retained : await Effect.runPromise(engines.index(checkout, snapshot), { signal });
     signal.throwIfAborted();
     // Identical samples can have distinct selectors. Refresh follows the most recent one.
-    if (!graph) Object.assign(current, { agent: true, path, other, terms, hints: snapshot.hints,
+    if (!graph) Object.assign(current, { agent: true, path, other, terms,
       listed: snapshot.listed, failed: snapshot.failed, relevant: snapshot.relevant });
     async function verifySnapshot() {
       const checked = await verified(checkout.root, snapshot, signal, confirmSample);
@@ -1227,7 +1227,7 @@ function nativePlaces(file, view, symbols, relations) {
   if (duplicates.size) limitations.push('Ambiguous declaration identities and their calls are omitted.');
   for (const row of symbols) {
     if (duplicates.has(row.id) || row.path !== file.path || !Number.isSafeInteger(row.startByte) ||
-        !Number.isSafeInteger(row.endByte) || row.startByte < 0 || row.endByte > file.size ||
+        !Number.isSafeInteger(row.endByte) || row.startByte < 0 || row.endByte > view.indexedBytes ||
         !view.contains(row)) continue;
     const node = displaySymbol(row, view);
     if (!node) continue;
@@ -1298,20 +1298,27 @@ async function collectPlaces(root, snapshot, engine, signal, { revision, scripts
     const symbols = Map.groupBy(facts.symbols, row => row.path);
     for (const file of inputs) {
       const view = indexed.get(file.path);
-      // Never feed original bytes to the compiler for a sanitized window.
       if (!view) continue;
+      const script = scripts.has(placeSuffix(file.path));
       const window = windows.get(file.path);
       if (window) {
-        if (!request.search && file.path === request.path && scripts.has(placeSuffix(file.path))) {
+        if (request.search || file.path !== request.path) continue;
+        if (script) {
           const text = afterFilteredHeader(file.source, window);
           if (text) {
             filteredHeader = file;
             entries.push({ path: file.path, text });
           }
+        } else {
+          const directory = nativePlaces(file, view, symbols.get(file.path) ?? []);
+          if (directory.definitions.length) {
+            directory.limitations.push('Declarations outside verified lines of filtered source and all call links were omitted. The digest identifies the complete checkout file.');
+            native.push(directory);
+          }
         }
         continue;
       }
-      if (scripts.has(placeSuffix(file.path))) entries.push({ path: file.path, text: file.source.toString('utf8') });
+      if (script) entries.push({ path: file.path, text: file.source.toString('utf8') });
       else native.push(nativePlaces(file, view, symbols.get(file.path) ?? [], request.search ? undefined : facts.relations));
     }
   }
@@ -1487,7 +1494,7 @@ function coordinates(file, window, language) {
     const token = bytes.toString('utf8', start, start + length);
     return token.length <= 512 && /^[$_\p{ID_Start}][$\p{ID_Continue}]*$/u.test(token) ? token : null;
   }
-  return { contains, declaration, callName, language, digest: file.sha,
+  return { contains, declaration, callName, language, digest: file.sha, indexedBytes: window?.sanitizedBytes ?? bytes.length,
     get end() { return position(bytes.length); }, position: offset => position(checkoutByte(offset)) };
 }
 

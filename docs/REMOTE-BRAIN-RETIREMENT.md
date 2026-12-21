@@ -224,7 +224,14 @@ Current evidence on `master`:
 - [`peerActivity.test.mjs`](../plugin/t3/test/peerActivity.test.mjs) runs
   against the installed T3 store in the same workflow. It covers explicit
   destination, admission, cancellation, denial, revocation, a refused second
-  hop and the absence of a local fallback.
+  hop and the absence of a local fallback. Its peer client is a fixture.
+- [`peerActivityPaired.test.mjs`](../plugin/t3/test/peerActivityPaired.test.mjs)
+  runs in the same workflow. It links two TraceDecay runtimes, each with its
+  own store, through T3's real pairing, client authenticator, forwarding and
+  socket transport. It covers revision and lower-bound coverage on each side,
+  refusal before any request leaves, cancellation, revocation of a read in
+  flight, re-pairing and refusal without local fallback after disconnect.
+  Both endpoints run on one machine, so it does not qualify two hosts.
 - [`test-remote-brain-retirement-check.py`](../scripts/test-remote-brain-retirement-check.py)
   covers the readiness verdicts and exit codes.
 

@@ -31,12 +31,10 @@ export function residentPosts(people: readonly Resident[], sites: readonly Distr
   for (const row of people) {
     const { actor } = row;
     if (row.recorded || !actor.threadId || actor.retained || !matchesCheckout(survey, actor.checkout)) continue;
-    const latest = observedDestination(row);
-    if (!latest) continue;
+    const latest = observedDestination(row, survey.head);
+    if (!latest?.path) continue;
     const key = gates.get(latest.path);
-    if (!key || actor.files?.some(f => f.revision && f.checkoutId === survey.checkoutId &&
-      f.status === 'completed' && Date.parse(f.at) === latest.at && f.revision !== survey.head)) continue;
-    posts.push({ row, visit: { ...latest, scope, key } });
+    if (key) posts.push({ row, visit: { ...latest, path: latest.path, scope, key } });
   }
   return posts;
 }

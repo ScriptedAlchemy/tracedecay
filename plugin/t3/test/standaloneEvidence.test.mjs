@@ -101,6 +101,28 @@ test('a node-depth impact answer whose cited file is deleted before delivery is 
   assert.deepEqual(next.sourceDigests.map(row => row.path), ['defs.ts']);
 });
 
+test('failed Git reads suggest retrying freshness and status in the same checkout', async t => {
+  const { repository } = await scratch(t);
+  const root = await repository('a', { 'defs.ts': definition, 'caller.ts': caller });
+  const index = join(root, '.git', 'index');
+  await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const reader = yield* openStandaloneQueries({ root });
+    const before = yield* reader.projectCode(callers);
+    yield* Effect.promise(() => writeFile(index, 'invalid Git index'));
+    for (const operation of ['freshness', 'status']) {
+      const error = yield* Effect.flip(reader.projectCode({ operation }));
+      assert.equal(error.reason, 'unavailable');
+      assert.deepEqual(error.diagnostic, {
+        checkoutPath: root, query: { operation },
+        recovery: `Retry the ${operation} query in ${JSON.stringify(root)}. If it fails again, verify that Git can read the checkout.`,
+      });
+    }
+    yield* Effect.promise(() => unlink(index));
+    assert.deepEqual((yield* reader.projectCode({ operation: 'freshness' })).index, before.index);
+    assert.deepEqual(yield* reader.projectCode(callers), before);
+  })));
+});
+
 test('the CLI binds one repository: another repository\'s file is not found and its subdirectory is refused', async t => {
   const { directory, repository, run } = await scratch(t);
   const a = await repository('a', { 'defs.ts': definition, 'caller.ts': caller });

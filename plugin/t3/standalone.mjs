@@ -103,12 +103,13 @@ export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries
     owner,
   ));
   const query = input => Effect.flatMap(reader, execute => execute(input));
-  // The reader searches only this checkout. Name it and the failed request so
-  // the caller can rerun in the checkout that holds the path or symbol.
   const unanswered = request => new StandaloneError({ reason: 'unavailable', diagnostic: {
     checkoutPath: workspaceRoot, query: request,
-    recovery: `Check that the requested path or symbol exists in ${JSON.stringify(workspaceRoot)}, ` +
-      `or run ${standaloneCommand} with the checkout that contains it.`,
+    recovery: request.operation === 'freshness' || request.operation === 'status'
+      ? `Retry the ${request.operation} query in ${JSON.stringify(workspaceRoot)}. ` +
+        'If it fails again, verify that Git can read the checkout.'
+      : `Check that the requested path or symbol exists in ${JSON.stringify(workspaceRoot)}, ` +
+        `or run ${standaloneCommand} with the checkout that contains it.`,
   } });
   // The native answer before its citations are checked. Source lookup checks
   // its own file against the same generation.
@@ -418,6 +419,23 @@ export const standaloneAutomation = asPromise(options => {
   return standaloneAutomationProgram(automationOptions(options), options.request);
 });
 
+const hookRecovery = {
+  denied: 'Check the checkout root and private history file. Use capture-status for this provider and session to verify consent.',
+  unavailable: 'Check TRACEDECAY_HOOK_HISTORY. For a new private history, use capture-grant only for a session you want to record.',
+  'invalid-input': 'Use an absolute TRACEDECAY_HOOK_HISTORY path and check the native event format.',
+  'invalid-record': 'Keep the damaged history intact. Export readable exchanges and choose a separate private history file.',
+  conflict: 'History is busy. Check capture-status after the other writer finishes.',
+  stale: 'Check capture-status and the existing event before resubmitting. This delivery may be a duplicate.',
+};
+
+function nativeHookError(provider, history, error) {
+  if ((provider !== 'codex' && provider !== 'pi') || error.diagnostic) return error;
+  const recovery = !history && error.reason === 'denied'
+    ? 'To record events, set TRACEDECAY_HOOK_HISTORY to an absolute private file outside the checkout.'
+    : hookRecovery[error.reason];
+  return recovery ? { ...error, diagnostic: { recovery } } : error;
+}
+
 async function conversationInput(signal) {
   const chunks = [];
   let bytes = 0;
@@ -487,13 +505,15 @@ async function main() {
   }
   if (positionals.length !== 1) return usage('tracedecay ' + operation.usage);
   if (operation.name === 'hook') {
+    const file = history ?? process.env.TRACEDECAY_HOOK_HISTORY;
     const program = Effect.scoped(Effect.gen(function* () {
       const frame = yield* Effect.tryPromise({ try: conversationInput, catch: invalidInput });
-      return yield* captureHook(root, history ?? process.env.TRACEDECAY_HOOK_HISTORY, values.hook, frame);
+      return yield* captureHook(root, file, values.hook, frame);
     }));
     if (history !== undefined) return runCli(program, streams);
     // Native hooks must not interpret a receipt as model guidance or a decision.
-    const status = await runCli(Effect.asVoid(program), { ...streams, stdout: streams.stderr });
+    const delivery = program.pipe(Effect.asVoid, Effect.mapError(error => nativeHookError(values.hook, file, error)));
+    const status = await runCli(delivery, { ...streams, stdout: streams.stderr });
     if (status === 0 && values.hook === 'kiro') streams.stdout.write('{}\n');
     return status;
   }
@@ -511,7 +531,13 @@ async function main() {
     const program = operation.name === 'adopt-history' ? adopt({ root, history }) : Effect.gen(function* () {
       const frame = yield* Effect.tryPromise({ try: conversationInput, catch: invalidInput });
       const request = yield* decodeHistoryFrame(frame);
-      return yield* conversation({ root, history, request });
+      const result = yield* conversation({ root, history, request });
+      if (request.provider === 'codex' && result.state === 'enabled' &&
+          (request.operation === 'capture-grant' || request.operation === 'capture-status')) {
+        console.warn('Capture consent is enabled. Codex hook registration and trust are unverified. ' +
+          'Review disabled or modified hooks in /hooks and compare the capture-status cursor before and after a turn.');
+      }
+      return result;
     });
     return runCli(Effect.scoped(program), streams);
   }

@@ -41,6 +41,7 @@ export type CoastalOuting = {
   file?: string | undefined;
   follow?: string | undefined;
   thread?: string;
+  followDigest?: string | undefined;
 };
 type DistrictLocation = { directory: string; offset: number };
 type FolderGate = {
@@ -317,7 +318,8 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
     return () => controller.abort();
   }, [reader, value, location, directory, offset, destination, following, overview]);
   const follow = useThreadTravel({
-    destination, following, thread: request?.thread, suspended: overview, work: projectWork, neighbors, survey, value,
+    destination, following, thread: request?.thread, followDigest: request?.followDigest,
+    suspended: overview, work: projectWork, neighbors, survey, value,
     // Retained rows can still be inspected, but cannot supply a new destination.
     people: actorsAvailable ? people : [], owner: actorsAvailable ? owner : undefined,
     travel: projectTravel, names: discriminators, homes: housing.doors,
@@ -345,7 +347,8 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
       return;
     }
     region.cancel();
-    if (outing.file === destination && outing.follow === following && outing.thread === request?.thread) follow?.resume();
+    if (outing.file === destination && outing.follow === following && outing.thread === request?.thread &&
+      outing.followDigest === request?.followDigest) follow?.resume();
     setRequest(outing);
   }, [outing]);
   const nodePaths = useMemo(() => new Map(graph?.nodes.map(node => [node.id, node.path])), [graph]);
@@ -873,7 +876,10 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
     });
     // Enter keeps travelling where it already did: folders and other projects.
     const travels = source.kind === 'folder' || !!enterRegion(road);
-    return <CivicDoor key={JSON.stringify([scope, road, value?.checkoutId, value?.branch, value?.head])} plan={plan}
+    // A project gate belongs to the registry. Loading the local checkout must not replace its focused door.
+    const identity = source.kind === 'project' ? [scope, road, projectTravel?.currentId]
+      : [scope, road, value?.checkoutId, value?.branch, value?.head];
+    return <CivicDoor key={JSON.stringify(identity)} plan={plan}
       door={!travels} show={graphics.room} pick={graphics.pickCivic} act={act}>{inner}</CivicDoor>;
   }
   function symbolDirectory(path?: string, road?: string, atGate?: boolean) {

@@ -12,8 +12,10 @@ test('emitted PR Lens uses changed lines only for matching TraceDecay workspace 
   timeout: 60000,
 }, async t => {
   const fixture = process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE ? installedHostCode : hostCode;
-  const { host, query, edit, workspaceRoot, head, scope } = await fixture(t);
+  const { host, query, edit, git, workspaceRoot, head, scope } = await fixture(t);
   const text = await readFile(join(workspaceRoot, symbol.filePath), 'utf8');
+  assert.equal(git(workspaceRoot, 'hash-object', '--no-filters', symbol.filePath),
+    git(workspaceRoot, 'rev-parse', head + ':' + symbol.filePath));
   const digest = value => createHash('sha256').update(value).digest('hex');
   const page = await openPanel(t, { remote: process.env.T3_PR_LENS_DIST });
   const calls = [];
@@ -27,27 +29,26 @@ test('emitted PR Lens uses changed lines only for matching TraceDecay workspace 
     const declaration = plugin.operations.find(row => row.localId === 'code-query');
     assert.equal(declaration.access, 'read');
     yield* Effect.promise(async () => {
-      await page.exposeFunction('readWorkspace', async (selected, operation, input, owner) => {
-        assert.deepEqual(selected, identity);
-        assert.deepEqual(owner, scope);
-        assert.equal(operation, declaration.localId);
+      await page.exposeFunction('readWorkspace', async input => {
         if (input.operation === 'affected') {
           assert.equal(input.filePath, symbol.filePath);
           assert.deepEqual(input.lineRanges, [{ start: 2, end: 2 }]);
         }
-        const result = await execute(query(input));
+        const result = await execute(query(input, { scope, generation: plugin.generation }));
         calls.push(result);
         return { ok: true, value: result };
       });
       await page.evaluate(async ({ text, scope, head, path, operation }) => {
-        await window.mount({
-          availability: () => ({ available: true }),
-          invoke: (identity, definition, input, options) =>
-            window.readWorkspace(identity, definition.localId, input, options.scope),
-        }, {
+        const read = async (input, signal) => {
+          const cancelled = { ok: false, code: 'cancelled' };
+          if (signal.aborted) return cancelled;
+          const result = await window.readWorkspace(input);
+          return signal.aborted ? cancelled : result;
+        };
+        await window.mount({}, {
           url: 'https://github.com/example/fixture/pull/7', environmentId: scope.environmentId,
           headOid: head, commitOid: null, headChecks: null, locale: 'en', hasMoreFiles: false,
-          reviewThreadsTruncated: false, featureContext: { scope, operations: [operation] },
+          reviewThreadsTruncated: false, featureContext: { scope, operations: [{ ...operation, read }] },
           files: [{ path, additions: 1, deletions: 0, viewed: null, unresolvedThreads: 0,
             changedRanges: [{ side: 'right', startLine: 2, endLine: 2 }] }],
           readRevisionFile: async file => file === path

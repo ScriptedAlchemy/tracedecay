@@ -1,7 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { squadHash } from '../layout.ts';
 import type { RepositoryEntry } from '../model.ts';
-import { estateSlots } from '../../../../../scripts/bramblewick-blender/streetPreview.ts';
 import { folderLandmark, folderPlan } from './estateLayout.ts';
 
 const folder = (path: string, extension: string, files = 10, changed = 0): RepositoryEntry => ({
@@ -9,28 +7,6 @@ const folder = (path: string, extension: string, files = 10, changed = 0): Repos
 });
 
 describe('repository estate layout', () => {
-  it.each([4, 6])('keeps occupied addresses when a %i-slot map gains, loses, or moves a path', (capacity) => {
-    const paths = ['docs', 'crates', 'dashboard', 'plugin'];
-    const before = estateSlots(paths, capacity);
-    expect(new Set(before.values()).size).toBe(paths.length);
-    expect(estateSlots([...paths].reverse(), capacity)).toEqual(before);
-
-    const retained = ['plugin', 'dashboard', 'crates'];
-    const removed = estateSlots(retained, capacity, before);
-    const target = before.get('crates');
-    const arriving = Array.from({ length: 100 }, (_, index) => 'docs/archive-' + index).find(
-      (path) => (squadHash(path) >>> 8) % capacity === target,
-    )!;
-    expect(arriving).toBeDefined();
-    const replaced = estateSlots([arriving, ...retained], capacity, removed);
-    expect(replaced.has('docs')).toBe(false);
-    expect(new Set(replaced.values()).size).toBe(4);
-    for (const path of retained) {
-      expect(removed.get(path)).toBe(before.get(path));
-      expect(replaced.get(path)).toBe(before.get(path));
-    }
-  });
-
   it('assigns roles from the nearest named ancestor and falls back to the dominant extension', () => {
     const landmarks = [
       folder('packages/api/src', '.ts'),

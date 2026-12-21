@@ -40,9 +40,9 @@ test('list discovers the production model categories and unique IDs', async t =>
     ['operation-await', 'Operation benches'], ['operation-call', 'Operation benches'],
     ['mill', 'Resident buildings'], ['landmark-library', 'District landmarks'], ['folder', 'Directory buildings'],
     ['rabbit', 'Residents'], ['operator-walking', 'Operator actions'], ['stations', 'Work yards'],
-    ['boat-repair', 'Boats'], ['request-lantern', 'Signs'], ['district', 'Town scenes'],
+    ['boat-repair', 'Boats'], ['request-lantern', 'Signs'], ['building-facades', 'Building facades'],
     ['boat-steamer', 'Boats'], ['spring-workshop', 'Landmarks'], ['traveller', 'Operator actions'],
-    ['spring-promenade', 'Roads and paving'], ['street', 'Town scenes'], ['spring-bridge', 'Bridges'],
+    ['spring-promenade', 'Roads and paving'], ['function-workshop', 'Interiors'], ['spring-bridge', 'Bridges'],
     ['hanging-sign', 'Signs'], ['import-both', 'Arrows'], ['standpipe', 'Pipes'], ['conduit', 'Pipes'],
   ]) {
     assert.equal(categories.get(id), category, id);
@@ -144,11 +144,13 @@ test('export and verify editable rabbit parts, including a nested mesh isolated 
   const single = await json(isolated.dir, 'three.json');
   assert.equal(geometry.meshes, 1);
   assert.ok(geometry.triangles > 0 && geometry.triangles < full.triangles);
-  assert.deepEqual(single.parts.map(part => part.id), [tip.id]);
-  assert.deepEqual(single.parts[0].bounds, tip.bounds);
-  assert.deepEqual(single.parts[0].location, tip.location);
-  assert.deepEqual(single.parts[0].quaternion, tip.quaternion);
-  assert.equal(single.parts[0].color, tip.color);
+  assert.deepEqual(single.parts.filter(part => !part.pivotOnly).map(part => part.id), [tip.id]);
+  assert.ok(single.parts.some(part => part.name === 'head' && part.pivotOnly));
+  const isolatedTip = single.parts.find(part => part.id === tip.id);
+  assert.deepEqual(isolatedTip.bounds, tip.bounds);
+  assert.deepEqual(isolatedTip.location, tip.location);
+  assert.deepEqual(isolatedTip.quaternion, tip.quaternion);
+  assert.equal(isolatedTip.color, tip.color);
   assert.ok(single.bounds.every(Number.isFinite));
   await assert.rejects(catalog('rabbit', 'bw-author-ambiguous', '42', 'ear'), /matched 2 objects/);
 });
@@ -162,7 +164,7 @@ test('apply building and repository options to real exported geometry', async t 
   const lamp = await json(mill.dir, 'three.json');
   const proof = lamp.parts.find(part => part.name === 'proof-lamp');
   assert.ok(proof && result.meshes > 0);
-  assert.ok(lamp.parts.every(part => part.id === proof.id || part.id.startsWith(proof.id + '/')));
+  assert.ok(lamp.parts.filter(part => !part.pivotOnly).every(part => part.id === proof.id || part.id.startsWith(proof.id + '/')));
 
   assert.equal(lamp.parts.find(part => part.name === 'proof-light')?.color, 'c1fff0');
 
@@ -173,6 +175,28 @@ test('apply building and repository options to real exported geometry', async t 
   await catalog('folder', 'bw-author-shed', '18', '--path', 'docs/guide', '--files', '1');
   const shed = await catalog('verify', 'bw-author-shed');
   assert.ok(large.triangles > shed.triangles && shed.triangles > 0);
+});
+
+test('isolate the shipped cottage studies and navigable bridge deck with their parent pivots', async t => {
+  const { catalog } = await inScratch(t);
+  for (const [model, selector, parent] of [
+    ['building-facades', 'cottage_studies', 'cottage'],
+    ['spring-bridge', 'deck', 'stone-bridge'],
+  ]) {
+    const whole = await catalog(model, model + '-whole', '17');
+    const isolated = await catalog(model, model + '-part', '17', selector);
+    await catalog('verify', model + '-whole');
+    await catalog('verify', model + '-part');
+    const full = await json(whole.dir, 'three.json');
+    const part = await json(isolated.dir, 'three.json');
+    const selected = part.parts.find(node => node.name === selector);
+    assert.ok(selected, selector);
+    assert.equal(selected.parent, parent);
+    assert.ok(part.parts.find(node => node.id === selected.parentId)?.pivotOnly);
+    assert.deepEqual(selected, full.parts.find(node => node.id === selected.id));
+    assert.ok(part.meshes > 0 && part.meshes < full.meshes, selector);
+    assert.ok(part.triangles > 0 && part.triangles < full.triangles, selector);
+  }
 });
 
 test('export the production crossing and sample both the outbound and return passage', async t => {

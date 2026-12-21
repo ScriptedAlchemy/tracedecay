@@ -15,7 +15,7 @@ from scripts import fabric_pr_pool as pool
 # Stands in for `fabric span` and `fabric run`: one local process plays every guest of the group.
 # Like Fabric, a Span names each member's boot ID on stderr.
 FABRIC = r'''#!/usr/bin/env python3
-import json, os, subprocess, sys, tempfile, uuid
+import json, os, subprocess, sys, tempfile, time, uuid
 argv = sys.argv[1:]
 cut = argv.index("--")
 flags, command = argv[:cut], argv[cut + 1:]
@@ -35,6 +35,16 @@ if "--cpus" in flags:
 if argv[0] == "span":
     for name in members:
         print(f"[{name}] fabric-span: boot-id={name}.{os.path.basename(root)}", file=sys.stderr, flush=True)
+# A test can hold a machine's guest back until another machine has run a check, which fixes the order in
+# which guests become ready. The wait is bounded only so a broken test cannot hang the suite.
+for name in members:
+    gate = os.path.join(home, "boot." + name)
+    for _ in range(600 if os.path.exists(gate) else 0):
+        ran = os.path.join(home, "ran")
+        lines = open(ran).read().splitlines() if os.path.exists(ran) else []
+        if any(line.split()[2:3] == [open(gate).read()] for line in lines):
+            break
+        time.sleep(0.1)
 code = subprocess.run([sys.executable, *command[1:]], env=env).returncode
 os.write(record, (json.dumps(dict(type="settled", id=job, state="succeeded" if code == 0 else "failed",
                                   exitCode=code)) + "\n").encode())
@@ -46,6 +56,11 @@ sys.exit(code)
 WORKER = r'''
 key=$1 minutes=$2 kinds=$3 sizing=$4 script=$5
 shift 5
+# A test can hold a worker back until a file exists, as a guest does that boots or schedules it late.
+# The wait is bounded only so a broken test cannot hang the suite.
+if [[ -e $FAKE_HOME/after.$key ]]; then
+    for _ in $(seq 600); do [[ ! -e $(cat "$FAKE_HOME/after.$key") ]] || break; sleep 0.1; done
+fi
 # Claim a name by creating its file with O_EXCL, so exactly one concurrent worker wins it. Ubuntu 26.04
 # runners use uutils coreutils, whose `mkdir` before 0.12.0 also exits 0 for a caller that loses the race.
 claim() { (set -o noclobber; : > "$1") 2> /dev/null; }
@@ -127,8 +142,9 @@ class PoolTest(unittest.TestCase):
         self.addCleanup(home.stop)
         self.addCleanup(self.temp.cleanup)
 
-    def run_pool(self, machines, checks, scripts=None, **options):
-        """Run PRs 1..n, each with the given checks. `scripts` maps a key to its check script."""
+    def run_pool(self, machines, checks, scripts=None, cooldown=0.2, **options):
+        """Run PRs 1..n, each with the given checks. `scripts` maps a key to its check script.
+        `cooldown` is how long a check that came back avoids the guest group that returned it."""
         prs, recipes = {}, {}
         for n, names in enumerate(checks, 1):
             prs[n] = dict(fork=False, draft=False, checks=list(names), base_sha="b" * 40, head="h" * 40, commit="c" * 40)
@@ -139,7 +155,8 @@ class PoolTest(unittest.TestCase):
         (self.fake / "names").write_text(json.dumps({m["id"]: m["name"] for m in offers()}))
         queue = pool.Pool(self.stage, self.directory, prs, recipes, dict(arm64=Path("arm64.tar"), amd64=Path("amd64.tar")),
                           args, offers, worker=self.worker)
-        queue.scan_seconds = queue.cooldown_seconds = queue.poll_seconds = queue.settle_seconds = 0.2
+        queue.scan_seconds = queue.poll_seconds = queue.settle_seconds = 0.2
+        queue.cooldown_seconds = cooldown
         return queue.run()
 
     def calls(self):
@@ -154,6 +171,9 @@ class PoolTest(unittest.TestCase):
 
     def test_span_places_each_check_and_either_architecture_takes_its_own(self):
         machines = [machine("acer"), machine("gx10"), machine("ubuntu", "amd64", cores=48, free=48, memory=131072)]
+        # The queue sends a check to whichever guest is ready, so a guest that boots first can take them all.
+        # Ubuntu's guest comes up once gx10 has run a check, which keeps the Span in play whatever the boot order.
+        (self.fake / "boot.ubuntu").write_text("gx10")
         results = self.run_pool(machines, [("linux-test", "clippy", "gates", "benchmark-harness", "shipped-cli"),
                                            ("linux-test", "clippy", "gates", "benchmark-harness")])
 
@@ -226,18 +246,31 @@ class PoolTest(unittest.TestCase):
 
     def test_a_guest_runs_as_many_checks_at_once_as_it_holds_and_no_more(self):
         hold = self.fake / "hold"
-        # Each of the first two builds passes only while the other one is running.
-        together = "touch {mine}; for i in $(seq 100); do [[ -e {other} ]] && break; sleep 0.1; done; [[ -e {other} ]]; sleep 1\n"
+        # Each of the first two builds waits for the other and fails if it never arrives, so both pass only
+        # while they hold the two build slots together. Each wait ends on the other's marker. Its count
+        # bounds a broken run and is no assumption about timing. The second build's worker is held back
+        # until the first build is running, as a guest that schedules it late would.
+        (self.fake / "after.2-clippy").write_text(f"{hold}.a")
+        together = ("touch {mine}; for i in $(seq 600); do [[ -e {other} ]] && break; sleep 0.1; done\n"
+                    "[[ -e {other} ]] || exit 1\ntouch {mine}.done\n")
+        # The third build starts only once a build has finished and so freed a build slot.
+        queued = f"[[ -e {hold}.a.done || -e {hold}.b.done ]]\n"
         with patch.dict(os.environ, {"FAKE_DISK": str(48 << 30)}):
             results = self.run_pool([machine("acer")], [("linux-test",), ("clippy",), ("gates",), ("linux-test",)],
                                     {"1-linux-test": together.format(mine=f"{hold}.a", other=f"{hold}.b"),
-                                     "2-clippy": together.format(mine=f"{hold}.b", other=f"{hold}.a")})
+                                     "2-clippy": together.format(mine=f"{hold}.b", other=f"{hold}.a"),
+                                     "4-linux-test": queued})
 
         self.assertEqual({key: r["state"] for key, r in results.items()}, dict.fromkeys(results, "succeeded"))
+        # No check was retried, which would let a failed rendezvous pass on a second try.
+        self.assertEqual(sorted(line[0] for line in self.ran()), sorted(results))
+        self.assertEqual([key for key, r in results.items() if "recovered" in r], [])
         slots = {line[0]: line[1] for line in self.ran()}
         self.assertEqual({slots["1-linux-test"], slots["2-clippy"]}, {"main1", "main2"})
         self.assertEqual(slots["3-gates"], "mid1")
+        self.assertFalse(results["3-gates"]["warm"])
         # The third build finds both build slots taken, so the queue holds it until one is free.
+        self.assertIn(slots["4-linux-test"], {"main1", "main2"})
         self.assertTrue(results["4-linux-test"]["warm"])
         self.assertEqual({r["waited"] for r in results.values()}, {0})
         self.assertEqual(len(self.calls()), 1)
@@ -245,8 +278,14 @@ class PoolTest(unittest.TestCase):
     def test_a_check_that_fails_once_is_retried_before_the_pr_is_called_broken(self):
         marker = self.fake / "once"
         flaky = f"if [[ ! -e {marker} ]]; then touch {marker}; echo starved; exit 1; fi\necho recovered\n"
+        # A check that comes back avoids the guest group that returned it for the cooldown, and takes any
+        # group once that ends. It is a preference, not a ban: a lone group takes it back. This test needs
+        # the other machine, so its guest comes up only after acer's has run a check, and the cooldown
+        # outlasts that. Both checks first run on acer and their second runs wait for gx10.
+        (self.fake / "boot.gx10").write_text("acer")
         results = self.run_pool([machine("acer"), machine("gx10")], [("gates", "dashboard")],
-                                {"1-gates": flaky, "1-dashboard": "echo broken\nexit 3\n"}, pool_span=False)
+                                {"1-gates": flaky, "1-dashboard": "echo broken\nexit 3\n"}, pool_span=False,
+                                cooldown=120)
 
         self.assertEqual(results["1-gates"]["state"], "succeeded")
         self.assertRegex(results["1-gates"]["recovered"], r"^exit 1 on (acer|gx10)$")

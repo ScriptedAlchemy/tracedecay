@@ -42,7 +42,7 @@ export TD_QUALIFY_SHA256="$pin"
 store="$stage/verified/plugin-artifacts"
 TD_INSTALLED_TEST_STATE="$stage/state" T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE="$store" \
   bash .github/tools/remote-canary/node-test.sh plugin/t3/test/installedHost.mjs \
-    plugin/t3/test/installedCheckouts.test.mjs plugin/t3/test/installedLifecycle.test.mjs \
+    plugin/t3/test/installedCheckouts.test.mjs plugin/t3/test/installedLifecycle.test.mjs plugin/t3/test/providerCode.test.mjs \
     plugin/t3/test/durability.test.mjs plugin/t3/test/retraction.test.mjs \
     plugin/t3/test/readerIdentity.test.mjs plugin/t3/test/standalonePortable.test.mjs \
     plugin/t3/test/installedWorkerRecovery.test.mjs plugin/t3/test/hostedEvidenceReads.test.mjs plugin/t3/test/portableParity.test.mjs \
@@ -54,7 +54,7 @@ web=$(node -e 'const s = require(process.argv[1]); const [{ release }] = JSON.pa
 test -s "$stage/verified/public$web/mf-manifest.json"
 T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE="$store" TRACEDECAY_INSTALLED_SELECTION="$store/selection.json" \
   TRACEDECAY_WEB_DIST="$stage/verified/public$web" bash .github/tools/remote-canary/node-test.sh \
-  plugin/t3/test/linkedPullRequest.test.mjs plugin/t3/test/panelChecksProvenance.test.mjs \
+  plugin/t3/test/runtimeImpact.test.mjs plugin/t3/test/linkedPullRequest.test.mjs plugin/t3/test/panelChecksProvenance.test.mjs \
   plugin/t3/test/panel.test.mjs plugin/t3/test/panelOperatorPresence.test.mjs plugin/t3/test/panelSelection.test.mjs plugin/t3/test/panelDecisionResult.test.mjs \
   plugin/t3/test/installedJourney.test.mjs plugin/t3/test/installedWorld.test.mjs \
   plugin/t3/test/installedProjectTravel.test.mjs plugin/t3/test/installedInterior.test.mjs
