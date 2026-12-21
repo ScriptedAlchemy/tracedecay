@@ -43,7 +43,8 @@ test('sampling and publication bound concurrent opens and withhold a changed sou
   const write = (name, content) => writeFile(join(root, name), content);
   await Promise.all(Array.from({ length: 75 }, (_, i) => write('f' + i + '.ts', 'export function f' + i + '() {}')));
   await symlink(join(root, 'f0.ts'), join(root, 'alias.ts'));
-  const snapshot = await capture(root, 'f0.ts', t.signal, { terms: { literals: ['f74'], identifiers: ['f74'] } });
+  const snapshot = await Effect.runPromise(capture(root, 'f0.ts', { terms: { literals: ['f74'], identifiers: ['f74'] } }),
+    { signal: t.signal });
   assert.equal(snapshot.files.length, 64);
   assert.ok(snapshot.files.some(file => file.path === 'f74.ts'));
   assert.ok(!snapshot.files.some(file => file.path === 'alias.ts'));
@@ -54,7 +55,8 @@ test('sampling and publication bound concurrent opens and withhold a changed sou
     peak = Math.max(peak, active.size);
     handle.once('close', () => active.delete(handle));
   });
-  const check = () => verified(root, snapshot, t.signal, (head, files) => stillSample(root, head, files, t.signal));
+  const check = () => Effect.runPromise(
+    verified(root, snapshot, (head, files) => stillSample(root, head, files)), { signal: t.signal });
   assert.equal((await check()).files.length, 64);
   assert.ok(peak > 0 && peak <= sample.concurrency);
   assert.equal(active.size, 0);

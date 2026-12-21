@@ -54,6 +54,17 @@ from the fixture. It records the returned evidence status, refusals, and request
 latency. A scripted retry repairs a missing required argument. The report also
 includes the four zero-call fixtures and the specialist prompts.
 
+Caller checks resolve the selected declaration and follow call edges by ID.
+Source checks use the requested declaration and distinguish code from comments.
+
+For the dead-code prompt, the script supplies the known path `src/pricing.rs`
+to `tracedecay_project_code` with `operation: "affected"`. The response must
+show empty caller and test lists for `compute_grand_total` and identify the
+callers and reaching test for `compute_total`. A missing group or a truncated
+result fails the check. This comparison suggests a candidate for review.
+It cannot prove that the whole repository has no callers or that an agent
+would choose this file.
+
 The installed server publishes full schemas. The replay models clients that
 show stubs, defer schemas, refresh after history is enabled, keep the earlier
 catalog, or filter by name. A listed-only client blocks a hidden tool before

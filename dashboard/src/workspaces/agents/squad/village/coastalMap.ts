@@ -6,6 +6,7 @@ import { neighborhoods, type Resident } from './residents.ts';
 import type { Moment } from './playback.ts';
 import type { Tag, WorldView } from './world.ts';
 import { v, walkableLayer } from './models.ts';
+import { requestLandmarkHeight, requestLandmarks } from './requestLandmarks.ts';
 
 const streetSpan = 68;
 const homeSpan = 40;
@@ -23,6 +24,8 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
   select: (id: string) => void, visitWork: (id: string) => void,
   walk: (index: number, district: boolean) => void, wake: () => void) {
   let residents: ReturnType<typeof coastalResidents> | undefined;
+  let markRequests: ReturnType<typeof requestLandmarks> | undefined;
+  let waiting: ReadonlyMap<string, Gate> = new Map();
   let terrain: T.Scene | undefined;
   let pages: ReturnType<typeof neighborhoods> = [];
   let people: Resident[] = [];
@@ -167,28 +170,53 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
   }
   function project(camera: T.Camera, path: string, detailed: number) {
     const w = canvas.clientWidth, h = canvas.clientHeight;
+    const compact = w <= 760;
     const tags: Tag[] = [];
     picks.length = 0;
-    const rects: { x: number; y: number; half: number }[] = [];
-    function tag(key: string, at: T.Vector3, half: number, height = 1, person = false) {
+    type LabelBounds = { x: number; y: number; half: number; top: number; bottom: number };
+    const rects: LabelBounds[] = [];
+    const requestPins = new Map<string, LabelBounds>();
+    function tag(key: string, at: T.Vector3, half: number, height = 1, offsets = [0]) {
       const p = at.clone();
       p.y += height;
       p.project(camera);
       if (Math.abs(p.z) >= 1) return;
       const x = Math.round((1 + p.x) * w / 2), y = Math.round((1 - p.y) * h / 2);
-      if (!key.startsWith('gate:')) picks.push({ key, x, y });
+      const request = key.startsWith('request:');
+      const attention = request || waiting.has(key);
+      if (!key.startsWith('gate:') && !request) picks.push({ key, x, y });
       if (x < half + 3 || x > w - half - 3) return;
-      for (const top of person ? [y, y - 44, y + 44] : [y]) {
-        if (top < 52 || top > h - 85 ||
-          rects.some(r => Math.abs(x - r.x) < r.half + half + 5 && Math.abs(top - r.y) < 44)) continue;
-        tags.push({ key, x, y: top });
-        rects.push({ x, y: top, half });
-        return;
+      // On a compact panel the title sits below the host header and the
+      // dock can wrap. Keep the request and its resident label clear of both.
+      const above = request ? 22 : attention ? 6 : 0;
+      const below = request ? 22 : attention ? 48 : 0;
+      const lower = attention ? (compact ? 184 : 100) + above : 52;
+      const upper = h - (attention ? compact ? 110 : 63 : 85) - below;
+      if (attention && (y < 52 || y > h - 85)) return;
+      const anchor = attention ? T.MathUtils.clamp(y, lower, upper) : y;
+      const gap = 4;
+      const marker = requestPins.get(key);
+      const positions = marker && Math.abs(x - marker.x) < marker.half + half + 5
+        ? [anchor, marker.bottom + gap + above, marker.top - gap - below]
+        : offsets.map(offset => anchor + offset);
+      for (const pin of positions) {
+        const top = pin - above, bottom = pin + below;
+        if (pin < lower || pin > upper ||
+          rects.some(r => Math.abs(x - r.x) < r.half + half + 5 &&
+            ((r !== marker && Math.abs(pin - r.y) < 44) || top < r.bottom + gap && r.top < bottom + gap))) continue;
+        tags.push({ key, x, y: pin });
+        const bounds = { x, y: pin, half, top, bottom };
+        rects.push(bounds);
+        return bounds;
       }
     }
     const focused = gates.get(path);
     if (focused && !visiting && !recording && focused.at.distanceTo(walker) < 1)
       tag('gate:' + path, focused.at, 62, .1);
+    for (const [id, gate] of waiting) {
+      const marker = tag('request:' + id, gate.at, 22, requestLandmarkHeight, [0, -52, 80]);
+      if (marker) requestPins.set(id, marker);
+    }
     if (visiting) {
       const at = workAt(visiting);
       if (at) tag('work:' + visiting, at, 39);
@@ -197,7 +225,7 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
         for (const row of people) {
           const id = row.actor.id;
           const at = resident(id);
-          if (at && (!chosen || chosen === id)) tag(id, at, Math.min(w * .109, 72), 1.6, true);
+          if (at && (!chosen || chosen === id)) tag(id, at, Math.min(w * .109, 72), 1.6, [0, -44, 44]);
         }
       } else {
         const requests = (page: typeof pages[number]) => level === 'district' ? page.area.requests : page.requests;
@@ -251,6 +279,7 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
         if (at) positions.set(row.actor.id, at);
       }
       if (residents) flowers = residents.plant(places, doors, gates.get('cottage'), visiting);
+      if (markRequests) waiting = markRequests(stale || recording ? [] : people, doors);
       residents?.update(people, positions, chosen, links, paused || stale,
         recording?.moment, recording?.reducedMotion || paused);
       dirty = false;
@@ -421,6 +450,7 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
     update, reset, visit, zoom, plan, position, frame,
     attach(root: T.Group, ground?: T.Scene) {
       residents = coastalResidents(root);
+      markRequests = requestLandmarks(root);
       terrain = ground;
       dirty = true;
     },

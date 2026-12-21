@@ -1,20 +1,19 @@
-import { Group, MeshLambertMaterial } from 'three';
+import { Group, MeshLambertMaterial, RepeatWrapping, SRGBColorSpace } from 'three';
 import { activities, stations, type Activity, type RecordedActivity } from '../../src/workspaces/agents/squad/village/activity.ts';
 import { buildHome, type HomeStyle } from '../../src/workspaces/agents/squad/village/architecture.ts';
 import { boatDesigns, gardenSpirit, riverboat } from '../../src/workspaces/agents/squad/village/crafts.ts';
 import { creature } from '../../src/workspaces/agents/squad/village/creatures.ts';
 import { folderLandmark } from '../../src/workspaces/agents/squad/village/estateLayout.ts';
-import { fileBuilding, flag, folderBuilding } from '../../src/workspaces/agents/squad/village/fileStreet.ts';
+import { flag, folderBuilding } from '../../src/workspaces/agents/squad/village/fileStreet.ts';
 import { operationBench, operationNames } from '../../src/workspaces/agents/squad/village/functionRoom.ts';
-import { lots } from '../../src/workspaces/agents/squad/village/geography.ts';
 import { houseNames } from '../../src/workspaces/agents/squad/village/history.ts';
-import { courier, journeys } from '../../src/workspaces/agents/squad/village/journeys.ts';
-import { landmark, landscape } from '../../src/workspaces/agents/squad/village/landscape.ts';
+import { courier } from '../../src/workspaces/agents/squad/village/journeys.ts';
+import { landmark } from '../../src/workspaces/agents/squad/village/landscape.ts';
 import type { OperatorAction } from '../../src/workspaces/agents/squad/village/operator.ts';
 import { weather } from '../../src/workspaces/agents/squad/village/overgrowth.ts';
 import { parcel } from '../../src/workspaces/agents/squad/village/parcels.ts';
 import { region } from '../../src/workspaces/agents/squad/village/region.ts';
-import { appleTree, districtHouses, distress, requestLantern, traveller } from '../../src/workspaces/agents/squad/village/signals.ts';
+import { appleTree, distress, requestLantern, traveller } from '../../src/workspaces/agents/squad/village/signals.ts';
 import { hangingSign } from '../../src/workspaces/agents/squad/village/springShopDetails.ts';
 import { importPlate, inlay, standpipe } from '../../src/workspaces/agents/squad/village/streetPipes.ts';
 import { finishSurface } from '../../src/workspaces/agents/squad/village/surfaces.ts';
@@ -28,10 +27,11 @@ import { springHall } from '../../src/workspaces/agents/squad/village/springHall
 import { springGlasshouse, springObservatory } from '../../src/workspaces/agents/squad/village/springLandmarks.ts';
 import { glowPost, promenade, springBridge } from '../../src/workspaces/agents/squad/village/springRiver.ts';
 import { springWorkshop } from '../../src/workspaces/agents/squad/village/springWorkshop.ts';
-import { post, roofs } from '../../src/workspaces/agents/squad/village/town.ts';
+import { foliage, post } from '../../src/workspaces/agents/squad/village/town.ts';
 import { yard } from '../../src/workspaces/agents/squad/village/workshops.ts';
-import { house, shingles } from './roundHouse.ts';
-import { fileStreet, treeAt } from './streetPreview.ts';
+import { paintPaving } from '../../src/workspaces/agents/squad/village/coastalTexturePaint.ts';
+import { readBuilding } from '../../src/workspaces/agents/squad/village/interiors.ts';
+import { streetTree } from '../../src/workspaces/agents/squad/village/streetTrees.ts';
 
 export interface Options {
   model: string;
@@ -44,7 +44,7 @@ export interface Options {
   part?: string;
 }
 
-type Builder = (root: Group, options: Options) => void;
+type Builder = (root: Group, options: Options) => unknown;
 export const catalog: { category: string; id: string; title: string; build: Builder }[] = [];
 function add(category: string, id: string, title: string, build: Builder) {
   if (!/^[a-z0-9-]+$/.test(id)) throw new Error('Invalid model ID ' + id);
@@ -65,9 +65,11 @@ for (const style of styles) {
     weather(buildHome(root, style, seed, stage, verified), wear, 'home');
   });
 }
-add('Resident buildings', 'house', 'Round house with dormer', (root, { seed }) => {
-  const roof = new MeshLambertMaterial({ map: shingles(roofs[seed % roofs.length]!) });
-  house(root, roof, 0, 0, 1, 0, '#ffdfa1');
+add('Building facades', 'building-facades', 'Six shipped building façades', async root => {
+  root.add(await readBuilding('streets', new AbortController().signal));
+});
+add('Interiors', 'function-workshop', 'Shipped function workshop', async root => {
+  root.add(await readBuilding('workshop', new AbortController().signal));
 });
 for (const style of styles) {
   const name = style === 'mill' ? 'Windmill' : style === 'cottage' ? 'Round thatched hut' : houseNames[style];
@@ -77,29 +79,20 @@ for (const style of styles) {
   });
 }
 
-function entry(path: string, folder: boolean, files = 1) {
-  return { path, folder, files, changed: 0, extension: path.match(/\.[^./]+$/)?.[0] ?? '' };
+function directoryEntry(path: string, files: number) {
+  return { path, folder: true, files, changed: 0, extension: path.match(/\.[^./]+$/)?.[0] ?? '' };
 }
 
 function folder(root: Group, { path, files, seed }: Options) {
-  const design = folderLandmark(entry(path, true, files));
+  const design = folderLandmark(directoryEntry(path, files));
   root.scale.setScalar(design.scale);
   folderBuilding(root, design, seed);
 }
 
-add('File buildings', 'file', 'File workshop by path', (root, { path, seed }) => {
-  fileBuilding(root, entry(path, false), seed);
-});
 add('Directory buildings', 'folder', 'Folder by path and file count', folder);
 for (const path of ['src', 'tests', 'docs', 'config', 'assets', 'generated']) {
   add('Directory buildings', 'folder-' + path, 'Directory building: ' + path, (root, options) => folder(root, { ...options, path }));
 }
-add('Town scenes', 'street', 'File and directory block with signs and gardens', (root, { seed, files }) => {
-  fileStreet(root, [
-    entry('src', true, files), entry('tests', true, files), entry('lib.rs', false), entry('README.md', false),
-  ], seed, 24, 32);
-});
-
 function resident(index: number | undefined, pose = 'active'): Builder {
   return (root, { seed }) => {
     const actor = creature(index ?? seed % 4, seed);
@@ -202,22 +195,13 @@ for (const [id, title, incoming, outgoing] of [
 
 add('Signs', 'request-lantern', 'Pending request sign with lantern', requestLantern);
 
-add('Town scenes', 'district', 'District houses', (root, { seed }) => districtHouses(root, 24, seed));
 add('Trees and gardens', 'tree', 'Apple tree', root => appleTree(root, 0, 0));
 for (const [tree, id] of ['oak', 'fir', 'willow'].entries()) {
   add('Trees and gardens', id, id + ' street tree', (root, { seed }) => {
-    treeAt(root, { ...region(seed), tree }, 0, 0, seed, 1);
+    const land = region(seed);
+    streetTree(root, tree, seed, foliage[land.crowns[(seed >>> 8) % 4]!]!);
   });
 }
-add('Trees and gardens', 'orchard', 'Orchard grove and path', root => {
-  journeys(root).update(new Map(), null, null, new Map(), lots(2), 0, true);
-});
-add('Bridges', 'bridge', 'Timber river crossing', (root, { seed }) => {
-  const bridge = landscape(lots(2), seed, 'preview').getObjectByName('bridge');
-  if (!bridge) throw new Error('Landscape has no bridge');
-  root.add(bridge);
-});
-add('Landscapes', 'landscape', 'River valley and bridges', (root, { seed }) => root.add(landscape(lots(6), seed, 'preview')));
 const vessels = {
   sloop: 'River sloop', steamer: 'Paddle steamer', junk: 'Red sail junk', schooner: 'Topsail schooner',
   barge: 'Floating market barge', trawler: 'Fishing trawler', houseboat: 'Canal houseboat',
@@ -240,12 +224,18 @@ add('Residents', 'spring-fox', 'Fox apprentice', root => springKeeper(root, 'fox
 add('Residents', 'spring-rabbit', 'Rabbit clerk', root => springKeeper(root, 'rabbit'));
 add('Bridges', 'spring-bridge', 'Arched stone bridge', (root, { seed }) => springBridge(root, seed));
 add('Lamps', 'spring-lantern', 'Quayside lantern post', root => glowPost(root, 0, 0, 0));
-add('Roads and paving', 'spring-promenade', 'Cobbles, banks and stairs', (root, { seed }) => promenade(root, seed));
+add('Roads and paving', 'spring-promenade', 'Cobbles, banks and stairs', (root, { seed }) => {
+  const map = paintPaving(seed);
+  map.colorSpace = SRGBColorSpace;
+  map.wrapS = map.wrapT = RepeatWrapping;
+  map.repeat.set(5, 8);
+  promenade(root, seed, new MeshLambertMaterial({ map }));
+});
 add('Trees and gardens', 'spring-garden', 'Cherry trees, flowers and riverbank', (root, { seed }) => springGarden(root, seed));
 add('Landscapes', 'spring-ridges', 'Coastal ridge ring with a lighthouse', (root, { seed }) => ridges(root, seed));
 
-export default function build(root: Group, options: Options) {
+export default async function build(root: Group, options: Options) {
   const preset = catalog.find(item => item.id === options.model);
   if (!preset) throw new Error('Unknown model "' + options.model + '". Run catalog.cjs list for available models.');
-  preset.build(root, options);
+  await preset.build(root, options);
 }

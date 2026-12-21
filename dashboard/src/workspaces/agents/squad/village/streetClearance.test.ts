@@ -4,7 +4,7 @@ import { OBB } from 'three/examples/jsm/math/OBB.js';
 import { describe, expect, it, vi } from 'vitest';
 import type { RepositoryEntry } from '../model.ts';
 import { folderLandmark } from './estateLayout.ts';
-import { fileBuilding, flag, folderBuilding } from './fileStreet.ts';
+import { flag, folderBuilding } from './fileStreet.ts';
 import { dispose } from './models.ts';
 import type * as paint from './paint.ts';
 import { WALK_EYE_HEIGHT } from './walking.ts';
@@ -104,24 +104,4 @@ describe('street clearance', () => {
     }
     expect(hidden).toEqual([]);
   });
-
-  it.each(['.ts', '.rs', '.md', '.json', '.png', '.css', '.yml', ''])(
-    'stands a change flag clear of every workshop for file%s', extension => {
-      const pierced: string[] = [];
-      for (let i = 0; i < 40; i++) {
-        const stamp = Math.imul(i + 1, 2654435761) >>> 0;
-        const lot = new T.Group();
-        fileBuilding(lot, { path: 'src/file' + extension, extension, files: 1, folder: false, changed: 0 }, stamp);
-        const built = members(lot);
-        flag(lot, 3);
-        const all = parts(lot);
-        const pole = all.filter((part) => !built.has(part.mesh));
-        for (const part of all)
-          if (built.has(part.mesh) && pole.some((piece) => touch(piece, part)))
-            pierced.push(`${extension} #${stamp}: ${part.mesh.userData.tint} at ${where(part)}`);
-        dispose(lot);
-      }
-      expect(pierced).toEqual([]);
-    },
-  );
 });

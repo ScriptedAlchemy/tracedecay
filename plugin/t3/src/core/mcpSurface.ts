@@ -15,11 +15,11 @@ import * as Tool from 'effect/ai/Tool';
 import * as Toolkit from 'effect/ai/Toolkit';
 import { conversationReadRequest } from '../lcm/standaloneConversation.ts';
 import { decisionReadRequest } from '../standaloneDecisions.ts';
-import { resolveCheckout } from './checkoutRoot.ts';
 import { SourceLookupQuery } from './codeSource.ts';
 import { deadlineState } from './deadline.ts';
 import { ImpactQuery } from './impact.ts';
 import { ProjectCodeQuery } from './projectCode.ts';
+import { checkoutIdentity } from './standaloneIdentity.ts';
 import { standaloneCommand, standaloneServerInfo } from './standaloneServerInfo.ts';
 import { FrameReadError, FrameWriteError, readFrames, replyFor, writeFrames } from './stdioFrames.ts';
 import { standaloneSurveyInput } from './survey.ts';
@@ -145,7 +145,7 @@ export function makeMcpSurface({ checkoutPath, queries }: { checkoutPath: string
   const handler = <Input>(schema: Schema.Decoder<Input>, query: Query<Input>, explain?: (input: unknown) => string) => (input: unknown) => Effect.gen(function* () {
     const decoded = yield* Effect.result(Schema.decodeUnknownEffect(schema, strict)(input));
     if (Result.isFailure(decoded)) return errorResult(input, 'invalid-input', { detail: explain?.(input) ?? decoded.failure.message });
-    const checkout = yield* Effect.result(resolveCheckout(checkoutPath));
+    const checkout = yield* Effect.result(checkoutIdentity(checkoutPath));
     if (Result.isFailure(checkout)) return errorResult(input, checkout.failure.reason, {
       diagnostic: checkout.failure.diagnostic,
     });

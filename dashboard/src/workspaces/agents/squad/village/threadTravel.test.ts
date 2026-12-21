@@ -20,9 +20,10 @@ function person(id: string, files: FileObservation[] = [file]): Resident {
 it('uses completed scoped reads and changes, excluding ambiguous, failed or deleted paths', () => {
   const a = person('first');
   expect(observedDestination(a)).toMatchObject({ path: file.path, reason: 'Last edit' });
-  for (const bad of [{ action: 'delete' }, { checkoutId: 'other' }, { status: 'failed' }, { kind: 'checkpoint' as const }])
+  for (const bad of [{ checkoutId: 'other' }, { status: 'failed' }, { kind: 'checkpoint' as const }])
     expect(observedDestination(person('a', [{ ...file, ...bad }]))).toBeUndefined();
-  expect(observedDestination(person('a', [file, { ...file, path: 'pkg/test.ts' }]))).toBeUndefined();
+  expect(observedDestination(person('a', [{ ...file, action: 'delete' }]))?.path).toBeNull();
+  expect(observedDestination(person('a', [file, { ...file, path: 'pkg/test.ts' }]))?.path).toBeNull();
   const tool = { id: 'read', kind: 'command', status: 'completed', at: '2026-12-14T00:00:02Z', checkoutId: 'work',
     fileAccess: { kind: 'read', paths: ['lib/a.ts'] } } as const;
   expect(observedDestination({ ...a, actor: { ...a.actor, tools: [tool] } })).toMatchObject({ path: 'lib/a.ts', reason: 'Last read' });

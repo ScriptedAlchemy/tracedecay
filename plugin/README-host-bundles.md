@@ -42,6 +42,18 @@ Host delivery omits `--history` and suppresses receipts so the host cannot treat
 Kiro receives an empty JSON object on success. Failures return a nonzero exit code
 and a typed state on stderr in host mode, or stdout in receipt mode.
 
+### Check Pi delivery
+
+The Pi extension skips lifecycle delivery when `TRACEDECAY_HOOK_HISTORY` is
+unset. Set it before launching Pi. Use provider `pi` and the Pi session ID
+for both the grant and `capture-status`. The extension gets that ID from the
+session manager. A fresh session needs its own grant.
+
+Check `handoff` for `session_start` and `agent_end` gaps after those events
+occur. The extension sends no transcript or assistant text. A grant made
+after startup covers future events only. A refused delivery returns a
+diagnostic without retrying or granting consent.
+
 ## Event coverage
 
 | Host | Provider and registration | Evidence |

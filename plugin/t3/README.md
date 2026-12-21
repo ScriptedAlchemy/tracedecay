@@ -160,7 +160,9 @@ In a T3 conversation, open **Code impact and decisions** in the Agents panel. Su
 
 T3 owns peer discovery, routing and admission. Both hosts must agree on the plugin, tool, operation and version for a linked read. The destination checks the pairing when it admits the HTTP request. Revocation blocks the next request. An admitted read may still finish. Unlinking at the sender before the response arrives prevents delivery of that result.
 
-A local provider can query the project worker through MCP during its own active turn. T3 verifies the run, credential and checkout before and after the query. External clients and linked callers receive no such checkout grant. The workspace panel can use an explicit filesystem permission. The plugin never opens a network listener.
+T3 grants worker reads to an MCP provider only for its own thread and only with the `project-code` capability. An external client needs explicit filesystem read access. A full-access mode label alone does not grant it. T3 checks the session before dispatch and before returning the result. Linked callers cannot use the local worker. The plugin never opens a network listener.
+
+On a saved decision in project search, choose **Open cited file**. TraceDecay reads that decision revision again. T3 opens the file only when the selected thread's checkout and saved file match the citation. A changed file requires a new inspection before you can save another decision. The panel keeps your draft.
 
 When you open a saved source file in a T3 thread, expand **Callers and tests** and choose a declaration. The view lists direct callers and tests that may reach that declaration through other functions. It uses the saved text, including in an editable preview. Results are hidden if the saved source digest, checkout or index generation changes. The contribution is absent on draft threads, external files, rendered Markdown and incomplete previews. File locations in this view are plain text.
 

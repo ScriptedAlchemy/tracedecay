@@ -722,3 +722,112 @@ villageTest('installed village walks to a linked checkout and a local branch on 
     }
   });
 });
+
+villageTest('installed harbor follows native layers and linked issues back to the same boat', async t => {
+  const linkedAt = '2026-12-11T08:00:00Z';
+  const stack = {
+    kind: 'native', id: 'mill-stack', number: 6, url: 'https://github.com/crew/mill/stacks/6', base: 'trunk',
+    layers: [7, 13, 11, 3].map(number => ({
+      number, headBranch: 'layer-' + number, state: number === 7 ? 'closed' : 'open',
+    })),
+  };
+  const pull = (repository, number, source = 'manual') => ({
+    host: 'github.com', repository, number, source, linkedAt,
+    url: 'https://github.com/' + repository + '/pull/' + number,
+    stack: repository === 'crew/mill' ? stack : null,
+    snapshot: {
+      title: repository + ' change ' + number, state: repository === 'crew/mill' && number === 7 ? 'closed' : 'open',
+      isDraft: false, headBranch: 'layer-' + number, baseBranch: number === 3 ? 'layer-11' : 'trunk',
+      updatedAt: null, syncedAt: linkedAt,
+    },
+  });
+  const links = {
+    pullRequests: [pull('crew/mill', 7), pull('crew/yard', 7), pull('crew/mill', 13, 'stack-dismissed'),
+      pull('crew/yard', 11), pull('crew/mill', 3, 'stack')],
+    issues: ['crew/mill', 'crew/yard'].map(scope => ({
+      tracker: 'github', host: 'github.com', projectId: 'library', scope, key: '9', displayKey: '#9',
+      title: scope + ' repairs', linkedAt, source: 'manual', url: 'https://github.com/' + scope + '/issues/9',
+    })),
+  };
+  await withVillageHost(t, async host => {
+    const calls = [];
+    const { page, touch, errors, reads } = await openThreadPanel(t, host, () => assert.fail('Unexpected source read'),
+      (id, input) => { calls.push(id); return host.read(id, input); });
+    const activate = villageControls(page, touch);
+    const button = name => page.getByRole('button', { name, exact: true });
+    const walk = page.locator('.td-walk');
+    const caption = page.locator('.td-town-destination');
+    const label = 'PR #7 · github.com/crew/mill';
+    const boat = button(label);
+    const picker = walk.getByLabel('Bring pull request to berth');
+    const focus = control => control.and(page.locator(':focus')).waitFor();
+    const capture = async name => {
+      if (process.env.TD_MAP_SHOTS)
+        await page.screenshot({ path: join(process.env.TD_MAP_SHOTS, touch ? 'touch' : 'keyboard', name + '.png') });
+    };
+    try {
+      await walk.or(button('Walk Bramblewick')).first().waitFor();
+      if (!await walk.count()) await activate(button('Walk Bramblewick'));
+      await activate(button('Harbor'));
+      await picker.waitFor();
+      assert.equal(await picker.locator('option').count(), 4);
+      assert.equal(await boat.count(), 0);
+      const option = picker.getByRole('option', { name: label, exact: true });
+      const selected = await option.getAttribute('value');
+      assert.ok(selected);
+      assert.notEqual(await picker.inputValue(), selected);
+      if (touch) await picker.selectOption({ label });
+      else {
+        const steps = await option.evaluate(item => item.index - item.closest('select').selectedIndex);
+        assert.ok(steps > 0);
+        await picker.press('ArrowDown');
+        const opened = await picker.evaluate(select => select.matches(':open'));
+        for (let i = opened ? 0 : 1; i < steps; i++) await page.keyboard.press('ArrowDown');
+        if (opened) await page.keyboard.press('Enter');
+      }
+      assert.equal(await picker.inputValue(), selected);
+      await boat.waitFor();
+      await page.locator('.td-town canvas[data-view="walk"]').waitFor();
+      await capture('harbor');
+      await activate(boat);
+      await page.locator('.td-town canvas[data-view="map"]').waitFor();
+      await focus(caption.getByRole('heading', { name: 'github.com/crew/mill · PR #7' }));
+      assert.match(await caption.textContent(), /PR branch layer-7 → trunk/);
+      assert.match(await caption.textContent(), /Thread branch · main/);
+      assert.equal(await caption.locator('time').first().getAttribute('datetime'), linkedAt);
+      const layers = caption.getByRole('group', { name: 'Stack layers' });
+      assert.deepEqual(await layers.getByRole('button').allTextContents(), ['1 · PR #7', '4 · PR #3']);
+      assert.match(await layers.textContent(), /Layers 2–3 unavailable/);
+      await capture('harbor-stack');
+      const upper = button('4 · PR #3');
+      await activate(upper);
+      assert.match(await caption.textContent(), /PR branch layer-3 → Base unavailable/);
+      assert.doesNotMatch(await caption.textContent(), /layer-13|layer-11/);
+      await activate(caption.locator('summary'));
+      const issue = button('Issue #9 · github.com/crew/yard');
+      await activate(issue);
+      await focus(button('Back to PR #3 · github.com/crew/mill'));
+      assert.match(await caption.textContent(), /crew\/yard repairs/);
+      await capture('harbor-issue');
+      if (touch) await activate(button('Back to PR #3 · github.com/crew/mill'));
+      else await page.keyboard.press('Escape');
+      await focus(issue);
+      await activate(button('Back to PR #7 · github.com/crew/mill'));
+      await focus(upper);
+      if (touch) await activate(button('Walk Bramblewick'));
+      else await page.keyboard.press('m');
+      await focus(boat);
+      assert.equal(await picker.inputValue(), selected);
+      await Promise.all(reads);
+      assert.ok(calls.includes('squad'));
+      assert.equal(calls.some(id => id === 'open-issues' || id === 'boat-checks'), false);
+      assert.deepEqual(errors, []);
+      t.diagnostic(JSON.stringify({ touch, selected, calls }));
+    } catch (error) {
+      if (!page.isClosed()) console.error(await page.evaluate(() => ({
+        body: document.body.innerText.slice(0, 2400), focus: document.activeElement?.outerHTML.slice(0, 200),
+      })));
+      throw error;
+    }
+  }, links);
+});

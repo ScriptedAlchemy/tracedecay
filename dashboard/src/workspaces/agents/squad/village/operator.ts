@@ -63,6 +63,7 @@ function cap(head: Group) {
   const feather = group(pin, 0, 0.006, -0.01);
   feather.name = 'feather';
   feather.rotation.set(0.12, 0.62, 0.57);
+  feather.scale.y = 0.82;
   plume(feather, ['#1eafc4', '#7cf6e2'], 0.68);
   ball(pin, gold, 0, 0, 0, 0.073, 0.08, 0.032);
   ball(pin, teal, 0, 0, 0.023, 0.052, 0.058, 0.025);

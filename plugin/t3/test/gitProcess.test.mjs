@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
 import { getEventListeners } from 'node:events';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
@@ -89,6 +91,34 @@ for (const stream of ['stdout', 'stderr']) {
     assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
   });
 }
+
+test('Git retries one transient spawn failure and never replays a started command', async t => {
+  const cwd = await fixture(t);
+  const { execFile } = childProcess;
+  let failures = 1;
+  let syscall = 'spawn git';
+  const spawn = t.mock.method(childProcess, 'execFile', (...args) => {
+    if (failures-- > 0) throw Object.assign(new Error('Resource unavailable'), { code: 'EAGAIN', syscall });
+    return execFile(...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.match(await runGit(cwd, ['--version']), /^git version /);
+    assert.equal(spawn.mock.callCount(), 2);
+    spawn.mock.resetCalls();
+    failures = 2;
+    await assert.rejects(runGit(cwd, ['--version']), { code: 'EAGAIN', syscall });
+    assert.equal(spawn.mock.callCount(), 2);
+    spawn.mock.resetCalls();
+    failures = 1;
+    syscall = 'read';
+    await assert.rejects(runGit(cwd, ['--version']), { code: 'EAGAIN', syscall });
+    assert.equal(spawn.mock.callCount(), 1);
+  } finally {
+    spawn.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
 
 test('a missing executable reports its launch error', async t => {
   const cwd = await fixture(t);

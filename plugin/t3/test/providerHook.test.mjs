@@ -42,6 +42,71 @@ test('standalone host launches and capture receipts survive fresh processes', as
     return child;
   };
 
+  await t.test('Codex consent leaves approval to the host and delivery failures explain recovery', async () => {
+    const event = { cwd: root, session_id: 'private-session', hook_event_name: 'UserPromptSubmit',
+      turn_id: 'turn-1', prompt: 'private prompt for hook verification' };
+    const session = { provider: 'codex', sessionId: event.session_id };
+    const input = JSON.stringify(event);
+    const deliver = file => host(['.', '--hook', 'codex'], input, { TRACEDECAY_HOOK_HISTORY: file });
+    const failure = (file, state) => {
+      const result = deliver(file);
+      assert.equal(result.status, 1);
+      assert.equal(result.stdout, '');
+      assert.doesNotMatch(result.stderr, /private-session|private prompt/);
+      const denied = JSON.parse(result.stderr);
+      assert.equal(denied.state, state);
+      return denied.diagnostic;
+    };
+    assert.match(failure(undefined, 'denied').recovery, /TRACEDECAY_HOOK_HISTORY/);
+    assert.match(failure(join(scratch, 'absent.db'), 'unavailable').recovery, /capture-grant/);
+    const grant = host(['.', '--history', history, '--conversation'],
+      JSON.stringify({ ...session, operation: 'capture-grant' }));
+    assert.equal(grant.status, 0);
+    assert.equal(JSON.parse(grant.stdout).cursor, 0);
+    assert.match(grant.stderr, /unverified.*\/hooks/);
+    assert.doesNotMatch(grant.stderr, /private-session|private prompt/);
+    const received = deliver(history);
+    assert.equal(received.status, 0, received.stderr);
+    assert.equal(received.stdout, '');
+    const status = host(['.', '--history', history, '--conversation'],
+      JSON.stringify({ ...session, operation: 'capture-status' }));
+    assert.equal(status.status, 0);
+    assert.equal(JSON.parse(status.stdout).cursor, 1);
+    assert.match(status.stderr, /unverified.*\/hooks/);
+    assert.match(failure(history, 'stale').recovery, /capture-status/);
+    conversation(session, 'capture-revoke');
+    assert.match(failure(history, 'denied').recovery, /capture-status/);
+    assert.deepEqual(conversation(session, 'capture-status'), { state: 'disabled', cursor: 1 });
+    const ledger = join(scratch, 'admissions.v2.log');
+    const bytes = Buffer.from([1, 2, 3, 4, 5, 6, 7, 8]);
+    await writeFile(ledger, bytes, { mode: 0o600 });
+    assert.equal(failure(ledger, 'unavailable').format, 'unreadable-store');
+    assert.deepEqual(await readFile(ledger), bytes);
+  });
+
+  await t.test('Pi lifecycle events record only gaps for the granted session', async () => {
+    const session = { provider: 'pi', sessionId: 'pi-session' };
+    const deliver = (event, session_id = session.sessionId) =>
+      host(['.', '--hook', 'pi'], JSON.stringify({ ...event, session_id, cwd: root }),
+        { TRACEDECAY_HOOK_HISTORY: history });
+    const start = { ...await capture('pi', 'session_start'), id: 'start' };
+    const end = { ...await capture('pi', 'stop'), id: 'end' };
+    conversation(session, 'capture-grant');
+    const blocked = deliver(start, 'another-session');
+    assert.equal(blocked.status, 1);
+    assert.match(JSON.parse(blocked.stderr).diagnostic.recovery, /capture-status/);
+    for (const event of [start, end]) {
+      const result = deliver(event);
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stdout, '');
+    }
+    assert.equal(conversation(session, 'capture-status').cursor, 2);
+    const { gaps } = conversation(session, 'handoff');
+    assert.deepEqual(gaps.map(({ runId, gap }) => [runId, gap]), [
+      ['agent_end:id:end', 'source-unavailable'], ['session_start:id:start', 'source-unavailable'],
+    ]);
+  });
+
   await t.test('Codex Stop consumes one grant cursor and cites only the delivered assistant field', async () => {
     const event = {
       ...await capture('codex', 'stop'), cwd: root,

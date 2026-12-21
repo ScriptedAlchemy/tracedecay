@@ -26,8 +26,7 @@ export function residentStatus(row: Resident): ResidentStatus {
 
 // A village belongs to one authorized project. Do not conflate thread IDs
 // across different checkouts or branches within that project.
-export function residentThread(row: Resident) {
-  const { threadId, checkout } = row.actor;
+export function residentThread({ actor: { threadId, checkout } }: Pick<Resident, 'actor'>) {
   return threadId && JSON.stringify([checkout?.id, checkout?.branch, threadId]);
 }
 

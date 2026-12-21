@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -114,6 +115,156 @@ test('a retraction erases the note and its feedback in later processes without r
   assert.deepEqual(decisions('feedback-after-retract', root,
     { operation: 'feedback', path: 'lib.rs', revision: 1, verdict: 'helpful', feedbackRevision: 1 }, 1), { state: 'conflict' });
   assert.equal(remember('after', root, 'A new decision').decisions[0].revision, 3);
+});
+
+// Holds one native call of the save process until the test sends a message,
+// so other processes can use the same history while the save is pending. A
+// save analyzes the checkout twice: once before it reads the decision sequence
+// and once after. The first `index` call belongs to the first analysis and the
+// second `impact` call to the second. Every native call also records whether
+// this history's writer lock was held at that moment.
+function observeSave(history, log, hold) {
+  const { appendFileSync, existsSync } = require('node:fs');
+  const Module = require('node:module');
+  const { DatabaseSync } = require('node:sqlite');
+  const locked = () => {
+    if (!existsSync(history)) return false;
+    const db = new DatabaseSync(history);
+    try {
+      db.exec('BEGIN IMMEDIATE');
+      db.exec('ROLLBACK');
+      return false;
+    } catch (error) {
+      if ((error.errcode & 0xff) === 5) return true;
+      throw error;
+    } finally {
+      db.close();
+    }
+  };
+  const load = Module._extensions['.node'];
+  let seen = 0;
+  Module._extensions['.node'] = function (module, filename) {
+    load(module, filename);
+    const methods = module.exports.CodeEngine?.prototype;
+    if (!methods) return;
+    for (const name of Object.getOwnPropertyNames(methods)) {
+      const native = methods[name];
+      if (name === 'constructor' || typeof native !== 'function') continue;
+      methods[name] = function (...args) {
+        appendFileSync(log, JSON.stringify({ name, locked: locked() }) + '\n');
+        const work = native.apply(this, args);
+        if (name !== hold.name || ++seen !== hold.nth) return work;
+        process.send('paused');
+        return new Promise(resolve => process.once('message', () => {
+          process.channel.unref();
+          resolve(work);
+        }));
+      };
+    }
+  };
+}
+
+async function pendingSave(t, { scratch, installed, history }, root, note, hold) {
+  const preload = join(scratch, 'observe-save.cjs');
+  const log = join(scratch, 'native-calls.ndjson');
+  await writeFile(preload, `(${observeSave})(${JSON.stringify(history)}, ${JSON.stringify(log)}, ${JSON.stringify(hold)});`);
+  await writeFile(log, '');
+  const child = spawn(process.execPath, ['--require', preload, installed.cli, root, 'lib.rs',
+    '--history', history, '--remember', note], { cwd: scratch, env: installed.env, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+  t.after(() => child.kill('SIGKILL'));
+  const exited = once(child, 'exit');
+  let stdout = '', stderr = '';
+  child.stdout.on('data', chunk => { stdout += chunk; });
+  child.stderr.on('data', chunk => { stderr += chunk; });
+  const [event] = await Promise.race([once(child, 'message'), exited]);
+  assert.equal(event, 'paused', stderr);
+  return async status => {
+    child.send('release');
+    assert.deepEqual(await exited, [status, null], stderr);
+    const calls = (await readFile(log, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    assert.ok(calls.some(call => call.name === 'index'), 'the save never indexed the checkout');
+    assert.equal(calls.filter(call => call.name === 'impact').length, 2, 'the save did not analyze the checkout twice');
+    assert.deepEqual(calls.filter(call => call.locked), [], 'a native call ran while the history writer was locked');
+    return JSON.parse(stdout);
+  };
+}
+
+const firstAnalysis = { name: 'index', nth: 1 };
+const secondAnalysis = { name: 'impact', nth: 2 };
+
+const savedDecisions = file => {
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    return db.prepare('SELECT revision, json_extract(record, \'$.note\') AS note FROM tracedecay_decisions ORDER BY revision')
+      .all().map(row => [row.revision, row.note]);
+  } finally {
+    db.close();
+  }
+};
+
+test('a pending save leaves the history writable for captures and feedback, and keeps every record', native, async t => {
+  const context = await fixture(t);
+  const { scratch, installed, history, decisions, remember } = context;
+  const { root } = await repository(scratch, 'main');
+  remember('first', root, 'Keep target public for callers');
+  const session = { provider: 'local', sessionId: 'pending-save' };
+  const conversation = (label, request) => runCli(installed, scratch, label,
+    [root, '--history', history, '--conversation'], { input: JSON.stringify(request) });
+  const consent = conversation('grant', { ...session, operation: 'capture-grant' });
+  const note = 'Rename target only after callers move';
+  const finish = await pendingSave(t, context, root, note, firstAnalysis);
+
+  // While the checkout is indexed, other writers of this history must be
+  // accepted rather than refused with `conflict`.
+  const messages = [{ id: 'request', role: 'user', text: 'Can target be renamed yet?' }];
+  const captured = conversation('record', { ...session, runId: 'during-save', operation: 'record', revision: null,
+    messages, consentRevision: consent.consentRevision, cursor: consent.cursor });
+  assert.deepEqual(decisions('feedback', root,
+    { operation: 'feedback', path: 'lib.rs', revision: 1, verdict: 'helpful', feedbackRevision: 0 }).feedbackRevision, 1);
+
+  const saved = await finish(0);
+  assert.equal(saved.projectRevision, 2);
+  assert.deepEqual(notes(saved), [[note, 'matching'], ['Keep target public for callers', 'matching']]);
+  const current = decisions('context', root, { operation: 'context', path: 'lib.rs' }).decisions;
+  assert.deepEqual(current.map(item => [item.revision, item.verdict ?? null]).sort(), [[1, 'helpful'], [2, null]]);
+  const recalled = conversation('recall', { ...session, operation: 'recall', query: 'renamed', target: 'messages' });
+  assert.equal(recalled.hits[0].revision, captured.revision);
+});
+
+test('a pending save that reads the sequence after another save appends after it', native, async t => {
+  const context = await fixture(t);
+  const { scratch, history, remember } = context;
+  const { root } = await repository(scratch, 'main');
+  remember('first', root, 'Keep target public for callers');
+
+  const finish = await pendingSave(t, context, root, 'Slow decision', firstAnalysis);
+  assert.equal(remember('meanwhile', root, 'Faster decision').projectRevision, 2);
+  const saved = await finish(0);
+  assert.equal(saved.projectRevision, 3);
+  assert.deepEqual(notes(saved), [['Slow decision', 'matching'], ['Faster decision', 'matching'],
+    ['Keep target public for callers', 'matching']]);
+  assert.deepEqual(savedDecisions(history),
+    [[1, 'Keep target public for callers'], [2, 'Faster decision'], [3, 'Slow decision']]);
+});
+
+test('a pending save refuses a decision saved after it read the sequence, and a replaced history, without writing', native, async t => {
+  const context = await fixture(t);
+  const { scratch, history, remember } = context;
+  const { root } = await repository(scratch, 'main');
+  remember('first', root, 'Keep target public for callers');
+
+  const raced = await pendingSave(t, context, root, 'Slow decision', secondAnalysis);
+  assert.equal(remember('meanwhile', root, 'Faster decision').projectRevision, 2);
+  assert.deepEqual(await raced(1), { state: 'conflict' });
+  assert.deepEqual(savedDecisions(history), [[1, 'Keep target public for callers'], [2, 'Faster decision']]);
+
+  const replaced = await pendingSave(t, context, root, 'Decision for the original file', secondAnalysis);
+  const original = join(scratch, 'original.sqlite');
+  await rename(history, original);
+  await copyFile(original, history);
+  assert.deepEqual(await replaced(1), { state: 'stale' });
+  for (const file of [original, history])
+    assert.deepEqual(savedDecisions(file), [[1, 'Keep target public for callers'], [2, 'Faster decision']]);
 });
 
 test('repositories sharing one history file keep separate decisions and revisions', native, async t => {

@@ -162,21 +162,32 @@ covers both setups. Set `TD_HOSTED_EVIDENCE_SIZE` to `short`, `long`, or `paged`
 The test writes synthetic events through T3, then reports evidence responses
 and confirmed cache writes before the worker returns to `awaitChange`.
 Response bytes are the UTF-8 size of the JSON values at the host API boundary.
-Record bytes count the UTF-8 body chunks returned by `readRecord`.
+Record bytes count the UTF-8 body chunks returned by `readRecord`. The test
+records process CPU time and elapsed time through publication and the first
+successful roster read. Set `TD_HOSTED_EVIDENCE_LEGACY=1` to suppress record
+revisions at the same host boundary, or `TD_HOSTED_EVIDENCE_REVISIONS=1` to
+require revision support.
 
 A message append can advance the thread revision while leaving finished
 tools intact. The test also changes tool exit codes without changing their
-record IDs, run IDs, or lengths. T3 returns identical finished-tool headers
-for different bodies. The project change page names the thread and event
+record IDs, run IDs, or lengths. Older hosts return identical finished-tool
+headers for different bodies. The project change page names the thread and event
 type, without identifying the affected record. A coalesced invalidation
 can cover more than one kind of change.
 
-To reuse a finished-tool body, the worker needs an opaque record version
-in the authorized query header. It must change when any visible body field
-changes and be bound to the record identity and access scope. The worker
-would still query membership at the new revision and verify the final
-workspace snapshot. Reusing an entire projection would also require proof
-that its node ancestry, checkout history, and coverage are current.
+A revision-capable T3 host includes an opaque record revision in filtered
+file and tool headers and their body chunks. The worker queries the headers
+at the current thread revision. It reuses decoded history only for the same
+authorized scope, checkout, item, run, and record revision. A changed record
+or a header without a revision requires a fresh body read. The worker still
+applies the same source budgets, recomputes ancestry, checkout attribution
+and coverage, and verifies the workspace snapshot before publication.
+
+At most eight threads retain decoded history per project worker. Every
+retained item passed the same bounded history read needed for a cold start.
+Removal, resync, or the end of a worker follow attempt discards the affected
+memory. The durable collection still contains the derived roster and cursor.
+T3 owns the source records.
 
 ## Keep external data reachable
 

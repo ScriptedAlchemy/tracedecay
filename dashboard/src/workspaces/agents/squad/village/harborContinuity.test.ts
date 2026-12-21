@@ -27,7 +27,7 @@ function moored(root: T.Group) {
 function dock() {
   const root = new T.Group(), moor = harbor(root, berths);
   return { root, show(people: Resident[], visiting?: string) {
-    moor(harborFleet(people, checkout, visiting));
+    moor(harborFleet(people, checkout, visiting).boats);
     return moored(root);
   } };
 }
@@ -61,7 +61,7 @@ it('lists all eligible choices and distinguishes same-number PRs from different 
   expect(harborManifest(people, checkout).map(item => item.label)).toEqual([
     'PR #1 · example/one', 'PR #2', 'PR #3', 'PR #1 · example/two',
   ]);
-  expect(harborFleet(people, checkout, '4').map(item => item.id)).toEqual(['4', '1', '2']);
+  expect(harborFleet(people, checkout, '4').boats.map(item => item.id)).toEqual(['4', '1', '2']);
 });
 
 it('brings a visited overflow PR into only the berth it displaces', () => {
@@ -84,7 +84,7 @@ it('sizes vessels against every open PR the overview compares, including residen
     resident('other', [pr('far', 100)], true, 'feature'),
     resident('observer', [pr('huge', 1000)], false),
   ];
-  const fleet = harborFleet(people, checkout);
+  const fleet = harborFleet(people, checkout).boats;
   expect(fleet.map(v => v.id).sort()).toEqual(['mid', 'small']);
   expect(fleet.find(v => v.id === 'mid')?.scale).toBeCloseTo(0.722);
   expect(fleet.find(v => v.id === 'small')?.scale).toBeCloseTo(0.7);

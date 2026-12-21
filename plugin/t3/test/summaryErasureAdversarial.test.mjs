@@ -86,7 +86,7 @@ async function fixture(t) {
     assert.deepEqual(receipts(), priorReceipts);
     assert.equal(await saved(), false);
   };
-  return { dir, root, grant, source, conversation, automation, configure, runTick, entry, receipts, saved, saveWithoutPublishing, assertIdle };
+  return { dir, root, history, grant, source, conversation, automation, configure, runTick, entry, receipts, saved, saveWithoutPublishing, assertIdle };
 }
 
 test('the transport fence refuses an erase committed after the tick drained history', async t => {
@@ -207,11 +207,17 @@ test('an erased archive prefix committed inside the tick fences dispatch before 
     sends++;
     return answer(sourceIds);
   });
-  const published = f.conversation({ ...run, operation: 'plan' }).published;
+  assert.deepEqual(f.conversation({ ...run, operation: 'plan' }, { status: 1 }), { state: 'stale' });
+  {
+    using history = new DatabaseSync(f.history, { readOnly: true });
+    const retained = history.prepare('SELECT revision, record FROM tracedecay_exchanges WHERE runId=?').get(run.runId);
+    assert.equal(retained.revision, f.source.revision);
+    assert.equal(JSON.parse(retained.record).summary, null);
+  }
   const receipts = f.receipts();
   assert.equal(imported?.inserted, 256);
   assert.equal(f.conversation({ operation: 'import', archive: tail.archive }).tombstoned, 1);
   f.automation(tick);
   assert.partialDeepStrictEqual(f.entry(), { newestSourceId: 0, attemptedSourceId: 0 });
-  assert.deepEqual({ sends, published, receipts }, { sends: 0, published: false, receipts: [] });
+  assert.deepEqual({ sends, receipts }, { sends: 0, receipts: [] });
 });

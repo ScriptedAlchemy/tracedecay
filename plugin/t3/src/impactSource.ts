@@ -2,7 +2,7 @@ import type { WorkspacePanelProps } from '@t3tools/plugin-api/ui';
 import type { Analysis } from './impact.ts';
 
 type Scope = WorkspacePanelProps['scope'];
-type Snapshot = Extract<typeof Analysis.Type, { state: 'ready' }>;
+type Snapshot = Pick<Extract<typeof Analysis.Type, { state: 'ready' }>, 'worktree' | 'path' | 'digest'>;
 type SourceTarget = { path: string; line?: number; sha256?: string; current?: boolean };
 
 type Actions = Pick<WorkspacePanelProps['actions'], 'openSource'>;
