@@ -141,11 +141,16 @@ def kinds(check):
 SIZING = " ".join(map(str, (*needs("linux-test"), *needs("gates"), SLOT_DISK, HEAVY_DISK)))
 
 
+def suits(check, machine):
+    """Whether a machine's architecture can run a check. Shipping builds the AMD64 release."""
+    return check != "shipped-cli" or machine["architecture"] == "amd64"
+
+
 def holds(check, machine, cpus, memory, disk=HEAVY_DISK):
     """Whether a guest with these CPUs, MiB and work disk bytes on this machine can take a check."""
     least = needs(check)
-    return (cpus >= least[0] and memory >= least[1] and (check not in HEAVY or disk >= HEAVY_DISK)
-            and (check != "shipped-cli" or machine["architecture"] == "amd64"))
+    return (suits(check, machine) and cpus >= least[0] and memory >= least[1]
+            and (check not in HEAVY or disk >= HEAVY_DISK))
 
 
 @dataclass
@@ -161,7 +166,7 @@ class Member:
 
     def can(self, check, disks):
         if self.seen:
-            return any(name.rstrip("0123456789") in kinds(check) for name in self.seen["slots"])
+            return suits(check, self.machine) and any(name.rstrip("0123456789") in kinds(check) for name in self.seen["slots"])
         # Before its first check lands, a guest is judged by the offer it booted from.
         return holds(check, self.machine, *self.expected, disks.get(self.host, HEAVY_DISK))
 

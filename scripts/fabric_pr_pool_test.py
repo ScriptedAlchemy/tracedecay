@@ -179,6 +179,20 @@ class PoolTest(unittest.TestCase):
             folder = next(self.directory.glob(f"pool-{call[0]}-*"))
             self.assertEqual(json.loads((folder / "group.json").read_text())["exit"], 0)
 
+    def test_an_arm64_guest_with_build_slots_still_leaves_shipping_to_amd64(self):
+        # The first build lands on the ARM64 guest and reports its build slots before shipping is offered.
+        hold = self.fake / "amd64-up"
+        results = self.run_pool([machine("acer"), machine("ubuntu", "amd64")], [("linux-test", "shipped-cli")],
+                                {"1-shipped-cli": f"touch {hold}\n",
+                                 "1-linux-test": f"while [[ ! -e {hold} ]]; do sleep 0.1; done\n"}, pool_span=False)
+
+        self.assertEqual({r["state"] for r in results.values()}, {"succeeded"})
+        self.assertEqual(results["1-shipped-cli"]["provider"], "ubuntu")
+        warmed = pool.Member(machine("acer"), (20, 81920), seen=dict(slots=["main1", "main2", "side1"]))
+        self.assertTrue(warmed.can("linux-test", {}))
+        self.assertFalse(warmed.can("shipped-cli", {}))
+        self.assertTrue(pool.Member(machine("ubuntu", "amd64"), (20, 81920), seen=warmed.seen).can("shipped-cli", {}))
+
     def test_a_guest_names_the_slots_its_cpus_ram_and_disk_hold(self):
         self.assertEqual(self.slots(20, 78, 64), ["main1", "main2", "mid1", "side1", "side2"])
         self.assertEqual(self.slots(56, 51, 64), ["main1", "mid1", "side1", "side2"])
