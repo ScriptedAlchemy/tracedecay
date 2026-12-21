@@ -15,7 +15,7 @@ const previous = process.env.TD_PREVIOUS_DISTRIBUTION;
 
 async function checkInstalled(home, store, state, options = {}) {
   const env = { PATH: process.env.PATH, HOME: home, TMPDIR: home, T3_ROOT: process.env.T3_ROOT,
-    T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE: store, TD_INSTALLED_TEST_STATE: state, ...options };
+    ...(store && { T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE: store }), TD_INSTALLED_TEST_STATE: state, ...options };
   const output = await promisify(execFile)(process.execPath, ['--test', join(import.meta.dirname, 'installedHost.mjs')],
     { env, timeout: 60000 }).catch(error => { throw new Error(error.stdout + error.stderr, { cause: error }); });
   assert.match(output.stdout, /T3 selects and activates/);

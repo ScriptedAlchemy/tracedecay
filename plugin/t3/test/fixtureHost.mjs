@@ -189,18 +189,19 @@ export async function fixtureHost(t, projectId, packaged, retainedRoot, configur
     const installed = Layer.unwrap(Effect.gen(function* () {
       const store = process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE;
       const pin = process.env.TD_QUALIFY_SHA256;
-      assert.ok(store && pin, 'The installed host needs the packaged artifact store and its TD_QUALIFY_SHA256 companion pin.');
+      assert.ok(pin, 'The installed host needs the TD_QUALIFY_SHA256 companion pin.');
       assert.equal(process.env.T3CODE_FEATURE_PLUGINS, undefined, 'A configured plugin would bypass the installation.');
       const { stateDir } = yield* Config.ServerConfig;
       // A restart must verify the existing installation without repairing it from the source.
       const current = yield* readFeaturePin(stateDir);
-      if (current === 'none' || current.lockSha256 !== pin) {
+      if (store && (current === 'none' || current.lockSha256 !== pin)) {
         const installer = yield* Installer.FeaturePluginInstaller.pipe(Effect.provide(Installer.layer(stateDir)));
         const active = yield* installer.enable(dirname(store), pin);
         assert.equal(active.lockSha256, pin);
         assert.deepEqual(active.plugins.map(({ enabled, release }) => [enabled, release.pluginId, release.releaseId,
           release.artifacts.web.entry]), [[true, packaged.pluginId, packaged.releaseId, packaged.artifacts.web.entry]]);
       } else {
+        assert.equal(current?.lockSha256, pin, 'The profile must already select the expected pinned companion.');
         assert.equal(current.enabled, true);
       }
       return Runtime.layerInstalled;

@@ -31,6 +31,17 @@ const verifyFrozenV1 = Effect.fn('verifyFrozenV1')(function* (projectId, symbols
   assert.deepEqual(repeated.nodes, result.nodes);
 });
 
+async function packagedRelease(store) {
+  const selection = JSON.parse(await readFile(join(store, 'selection.json'), 'utf8'));
+  const { plugins } = JSON.parse(selection.environment.T3CODE_FEATURE_PLUGINS);
+  assert.equal(plugins.length, 1);
+  const [{ enabled, release }] = plugins;
+  assert.equal(enabled, true);
+  const manifest = JSON.parse(await readFile(join(store, '..', 'public', release.artifacts.web.entry), 'utf8'));
+  assert.ok(manifest.exposes.some(entry => entry.path === './ui'));
+  return release;
+}
+
 test('T3 selects and activates packaged Node, web and worker artifacts without a development origin',
   { timeout: 60000 }, async t => {
     const projectId = 'installed-project';
@@ -39,18 +50,12 @@ test('T3 selects and activates packaged Node, web and worker artifacts without a
     assert.equal(process.env.T3CODE_FEATURE_PLUGINS, undefined);
     assert.equal(process.env.T3CODE_PLUGIN_ARTIFACT_STORE, undefined);
     assert.equal(process.env.T3CODE_PLUGIN_ARTIFACT_LOCK, undefined);
-    const selection = JSON.parse(await readFile(join(root, 'selection.json'), 'utf8'));
-    const { plugins } = JSON.parse(selection.environment.T3CODE_FEATURE_PLUGINS);
-    assert.equal(plugins.length, 1);
-    const [{ enabled, release }] = plugins;
-    assert.equal(enabled, true);
+    const release = root ? await packagedRelease(root) : JSON.parse(process.env.TD_INSTALLED_TEST_RELEASE);
     const { pluginId, releaseId, hostApiVersion } = release;
     assert.equal(pluginId, 'tracedecay/workspace');
     if (process.env.TD_INSTALLED_TEST_EXPECT_RELEASE_ID)
       assert.equal(releaseId, process.env.TD_INSTALLED_TEST_EXPECT_RELEASE_ID);
     const selectedIdentity = { pluginId, releaseId, hostApiVersion };
-    const manifest = JSON.parse(await readFile(join(root, '..', 'public', release.artifacts.web.entry), 'utf8'));
-    assert.ok(manifest.exposes.some(entry => entry.path === './ui'));
     const { run, createProject, threadCreated, infrastructure, Sink, Runtime, environmentId,
       workspaceRoot, Domain, Evidence, principal, ContextCoordinator, ContextDeliveryStore } =
       await fixtureHost(t, projectId, release, process.env.TD_INSTALLED_TEST_STATE);
@@ -99,6 +104,11 @@ test('T3 selects and activates packaged Node, web and worker artifacts without a
         return;
       }
       assert.equal(active.available, true);
+      if (!root) {
+        const { webFiles } = yield* Runtime.InstalledFeatures;
+        const manifest = JSON.parse(Buffer.from(webFiles.get(release.artifacts.web.entry)).toString('utf8'));
+        assert.ok(manifest.exposes.some(entry => entry.path === './ui'));
+      }
       const activationMs = performance.now() - start;
       const invoke = (operationId, input, caller = principal) => runtime.invoke({
         ...selectedIdentity, generation: active.generation, operationId, operationVersion: '1',

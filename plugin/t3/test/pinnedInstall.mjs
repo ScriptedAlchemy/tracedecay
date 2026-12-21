@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -20,9 +20,9 @@ async function source(directory, pin) {
   const base = '/plugin-artifacts/installed/' + inventorySha256 + '/';
   const inventory = await readFile(join(directory, base, 'inventory.json'));
   assert.equal(sha256(inventory), inventorySha256);
-  const { files } = JSON.parse(inventory);
+  const { files, targets } = JSON.parse(inventory);
   const paths = [base + 'inventory.json', ...files.map(file => base + 'files/' + file.path)];
-  return { directory, bytes, pin, paths, release, inventorySha256 };
+  return { directory, bytes, pin, paths, release, inventory, inventorySha256, resourceDirectory: targets.resources };
 }
 
 // Serve the original pinned files on literal loopback. Only the negative controls
@@ -56,8 +56,10 @@ export async function pinnedUpgrade(t, checkInstalled) {
   const server = createServer({ key: await readFile(key), cert: await readFile(cert) }, async (req, res) => {
     const { paths, source, manifest, fault } = request;
     paths.push(req.url);
+    if (fault === 'offline') return res.writeHead(503).end();
     if (req.url === '/' + companionName) return res.end(manifest);
     if (!source.paths.includes(req.url)) return res.writeHead(404).end();
+    if (fault === 'mixed' && req.url === source.paths[0]) return res.end(old.inventory);
     const bytes = await readFile(join(source.directory, req.url));
     if (req.url.endsWith('/engine.node.gz')) {
       if (fault === 'interrupt') {
@@ -81,15 +83,24 @@ export async function pinnedUpgrade(t, checkInstalled) {
     let manifest = source.bytes;
     let pin = source.pin;
     if (fault === 'bad-pin') pin = '0'.repeat(64);
-    if (fault === 'unsupported' || fault === 'abi') {
+    if (['os', 'cpu', 'libc', 'abi'].includes(fault)) {
       const data = JSON.parse(manifest);
       const item = selectVariant(data.variants, hostTarget());
       data.variants = [item];
-      if (fault === 'unsupported') {
-        item.architecture = process.arch === 'x64' ? 'arm64' : 'x64';
-        for (const worker of item.release.projectWorkers)
-          for (const resource of worker.resources) resource.architectures = [item.architecture];
-      } else item.minNapi = Number(process.versions.napi) + 1;
+      if (fault === 'os') {
+        item.platform = process.platform === 'linux' ? 'darwin' : 'linux';
+        if (item.platform === 'linux') item.libc = 'glibc';
+        else delete item.libc;
+      }
+      if (fault === 'cpu') item.architecture = process.arch === 'x64' ? 'arm64' : 'x64';
+      if (fault === 'libc') item.libc = item.libc === 'glibc' ? 'musl' : 'glibc';
+      if (fault === 'abi') item.minNapi = Number(process.versions.napi) + 1;
+      for (const worker of item.release.projectWorkers) {
+        for (const resource of worker.resources) {
+          resource.platforms = [item.platform];
+          resource.architectures = [item.architecture];
+        }
+      }
       manifest = Buffer.from(canonicalArtifactJson(data));
       pin = sha256(manifest);
     }
@@ -118,7 +129,8 @@ export async function pinnedUpgrade(t, checkInstalled) {
       assert.ok(!(await readdir(cache)).some(name => name.includes('.selection-lock')));
       if (expectedError) {
         assert.match(stdout + stderr, expectedError);
-        if (fault !== 'corrupt') assert.deepEqual(request.paths, ['/' + companionName]);
+        if (fault === 'corrupt') assert.ok(request.paths.some(path => path.endsWith('/engine.node.gz')));
+        else assert.deepEqual(request.paths, ['/' + companionName, ...(fault === 'mixed' ? [source.paths[0]] : [])]);
       } else {
         const offline = fault === 'offline' || fault === 'rollback';
         assert.deepEqual(request.paths, offline ? [] : ['/' + companionName, ...source.paths]);
@@ -141,23 +153,40 @@ export async function pinnedUpgrade(t, checkInstalled) {
       elapsedMs: performance.now() - start }));
   };
 
-  const activate = (source, reopen = true) => checkInstalled(root, join(source.directory, 'plugin-artifacts'), state, {
-    TD_INSTALLED_TEST_EXPECT_RELEASE_ID: source.release.releaseId, TD_QUALIFY_SHA256: source.pin,
-    ...(reopen && { TD_INSTALLED_TEST_REOPEN: '1', TD_INSTALLED_TEST_WRITER_RELEASE_ID: old.release.releaseId }),
-  });
+  const restart = async (source, { reopen = true, damaged = false } = {}) => {
+    const before = await readFile(activation);
+    request = { paths: [], fault: 'offline' };
+    await checkInstalled(root, undefined, state, {
+      TD_INSTALLED_TEST_RELEASE: JSON.stringify(source.release), TD_QUALIFY_SHA256: source.pin,
+      ...(reopen && { TD_INSTALLED_TEST_REOPEN: '1', TD_INSTALLED_TEST_WRITER_RELEASE_ID: old.release.releaseId }),
+      ...(damaged && { TD_INSTALLED_TEST_DAMAGED: '1' }),
+    });
+    assert.deepEqual(request.paths, []);
+    assert.deepEqual(await readFile(activation), before);
+  };
   await acquire(old);
-  await activate(old, false);
+  await restart(old, { reopen: false });
   await writeFile(join(state, 'repo/src/library.ts'), 'export function checkout() { return false; }');
   await acquire(next, 'interrupt');
   await acquire(next, 'corrupt', /Artifact file size or SHA-256 differs from inventory/);
   await acquire(next, 'bad-pin', /differs from the trusted pin/);
-  await acquire(next, 'unsupported', /No companion variant supports/);
+  await acquire(next, 'mixed', /Inventory SHA-256 differs from the companion manifest/);
+  await acquire(next, 'os', /No companion variant supports/);
+  await acquire(next, 'cpu', /No companion variant supports/);
+  if (process.platform === 'linux') await acquire(next, 'libc', /No companion variant supports/);
   await acquire(next, 'abi', /No companion variant supports/);
-  await activate(old);
+  await restart(old);
   await acquire(next);
   await acquire(next, 'offline');
-  await activate(next);
+  await restart(next);
+  const addon = join(cache, 'installed', next.inventorySha256, 'files', next.resourceDirectory, 'engine.node.gz');
+  const { size } = await stat(addon);
+  await rm(addon);
+  await writeFile(addon, Buffer.alloc(size), { mode: 0o444 });
+  await restart(next, { damaged: true });
   await acquire(old, 'rollback');
-  await activate(old);
+  await restart(old);
   assert.deepEqual(request.paths, []);
+  await acquire(next);
+  await restart(next);
 }
