@@ -9,6 +9,7 @@ import type { mountWorld } from './world.ts';
 import { Doorstep } from './Doorstep.tsx';
 import { homeFor, observations } from './history.ts';
 import { PlaybackBar } from './PlaybackBar.tsx';
+import { RequestLandmark, type ShowRequests } from './RequestLandmark.tsx';
 import {
   pauseReplay, playReplay, reconstruct, replayFrame, retained, timeline, type Replay,
 } from './playback.ts';
@@ -31,7 +32,8 @@ interface VillageProps {
   streets: readonly (readonly Resident[])[];
   selectedId: string | null;
   onSelect: (id: string) => void;
-  onShowRequests?: (trigger: HTMLButtonElement, actorId?: string) => void;
+  onShowRequests?: ShowRequests;
+  pendingRequests?: boolean;
   requestTriggerRef?: RefCallback<HTMLButtonElement>;
   controls?: ReactNode;
   drawerOpen?: boolean;
@@ -133,6 +135,7 @@ export function Village({
   selectedId,
   onSelect,
   onShowRequests,
+  pendingRequests,
   controls,
   drawerOpen,
   onDismissDrawer,
@@ -183,6 +186,7 @@ export function Village({
   const tags = view?.tags ?? [];
   const far = view?.level === 'district';
   const people = useMemo(() => streets.flat(), [streets]);
+  const residentsById = useMemo(() => new Map(people.map(row => [row.actor.id, row])), [people]);
   const [recording, setRecording] = useState<Recording | null>(null);
   const [replayNotice, setReplayNotice] = useState<string | null>(null);
   const actors = useMemo(() => new Map(people.map(({ actor }) => [actor.id, actor])), [people]);
@@ -670,6 +674,15 @@ export function Village({
         data-ready={ready}
         data-world="true"
         onKeyDown={(e) => {
+          const target = e.target as HTMLElement;
+          if (e.key.toLowerCase() === 'r' && onShowRequests && pendingRequests && live && !stale && !replay && !drawerOpen &&
+              !e.altKey && !e.ctrlKey && !e.metaKey && !e.nativeEvent.isComposing &&
+              !target.closest('input, textarea, select, [contenteditable]')) {
+            e.preventDefault();
+            e.stopPropagation();
+            if (!e.repeat) onShowRequests(target);
+            return;
+          }
           if (!onFoot && (e.key === 'm' || e.key === 'M') && !e.altKey && !e.ctrlKey && !e.metaKey &&
               !e.nativeEvent.isComposing && !(e.target as Element).closest('input, textarea, select, [contenteditable]') &&
               live && !stale && !replay && !drawerOpen) {
@@ -833,6 +846,12 @@ export function Village({
               <Icon name={paused ? 'play' : 'pause'} />
             </button>
           </div>
+          {live && !stale && !scrubbing && !replay && !drawerOpen && !exploring && onShowRequests && tags.map(tag => {
+            if (!tag.key.startsWith('request:')) return null;
+            const resident = residentsById.get(tag.key.slice('request:'.length));
+            return resident && <RequestLandmark key={tag.key} resident={resident} names={discriminators}
+              at={pins.get(tag.key)} show={onShowRequests} />;
+          })}
           {visible
             .flat()
             .filter((r) => pins.has(r.actor.id))

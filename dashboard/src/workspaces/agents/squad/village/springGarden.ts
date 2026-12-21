@@ -70,8 +70,8 @@ export interface SpringPlanting {
 
 export function springGarden(parent: T.Group, seed: number, planting?: SpringPlanting) {
   let r = brush(seed);
-  function tree(x: number, y: number, z: number, scale: number, pink = false) {
-    const p = group(parent, x, y, z);
+  function tree(x: number, y: number, z: number, scale: number, pink = false, grove = parent) {
+    const p = group(grove, x, y, z);
     p.name = pink ? 'cherry-tree' : 'oak-tree';
     p.scale.setScalar(scale);
     const wood = pink ? '#714337' : '#674332';
@@ -131,8 +131,8 @@ export function springGarden(parent: T.Group, seed: number, planting?: SpringPla
     finishSurface(p, 'timber', mesh => [wood, '#845036', '#935737', '#4f3029'].includes(mesh.userData.tint));
     finishSurface(foliage, 'foliage');
   }
-  function flowers(x: number, y: number, z: number, size: number, hue: number) {
-    const p = group(parent, x, y, z);
+  function flowers(x: number, y: number, z: number, size: number, hue: number, bed = parent) {
+    const p = group(bed, x, y, z);
     p.name = 'flowers';
     p.scale.setScalar(size);
     const phase = r() * tau;
@@ -247,9 +247,15 @@ export function springGarden(parent: T.Group, seed: number, planting?: SpringPla
       if (j % 4 === 0) flowers(xx, size * 0.52, zz, 0.92, j);
     }
   }
-  for (let j = 0; j < 12; j++) {
-    tree(j % 2 ? 25.8 + r() * 2 : -16.5, 0, 2.2 - Math.floor(j / 2) * 3.8, 1.2 + r() * 0.8, j % 5 === 2);
-  }
+  const groves = group(parent);
+  groves.name = 'quay-groves';
+  // Two recognizably different silhouettes leave an open flank at
+  // the mill lane and a gap across the bridge's east approach.
+  for (const [x, z, scale, blooms] of [
+    [-20.4, -4.5, 1.28, false], [-23.3, -7.4, 1.54, false], [-23.9, -2.4, .94, false],
+    [26.2, -12.2, 1.52, true], [28.3, -15.4, 1.18, true], [28.5, -9.1, .87, false],
+    [25.9, 1.1, 1.2, false], [28.1, -.8, .96, false],
+  ] as const) tree(x, 0, z, scale, blooms, groves);
   for (const [x, z] of [[-3.89, -6.85], [-4.05, -9.47], [13.76, -6.58],
     [15.65, -9.42], [12.45, -11.52], [15.55, -11.52], [4.6, -13.98]] as const) tub(x, z, 0.87, 2);
   for (let j = 0; j < 22; j++) {
@@ -258,12 +264,25 @@ export function springGarden(parent: T.Group, seed: number, planting?: SpringPla
       flowers(a > 9 ? river.right + 0.05 * r() : 10.77 + r() * 0.1, a > 9 ? 0.434 : 0, -a, 0.72 + 0.32 * r(), j);
   }
 
-  for (let i = 0; i < 125; i++) {
-    const z = 3 - r() * 25;
-    const x = i % 2 ? river.right - 0.09 : bank(z) + 0.09;
-    const size = 0.08 + r() * 0.31;
-    shape(parent, cluster, i % 3 ? '#675e62' : '#8e8584', x, -0.59, z, size * 1.2, size, size * 1.47);
-    if (i % 5 === 0) flowers(x, size - 0.54, z, 0.77, 0);
+  const riverbank = group(parent);
+  riverbank.name = 'riverbank-shingle';
+  r = brush(seed ^ 0x51ad);
+  // Exposed shelves alternate with open water. Keep clear of the bridge,
+  // pier and turning basin instead of carrying a border across them.
+  for (const [side, center, length] of [
+    [-1, -2.6, 1.1], [-1, -11.9, 1.4], [-1, -16.6, 1.2],
+    [1, -1.8, .9], [1, -10.8, .85], [1, -14.9, 1.45],
+  ] as const) {
+    for (let i = 0; i < 9; i++) {
+      const z = center + length * (i / 4 - 1);
+      const wetEdge = side < 0 ? bank(z) : river.right;
+      const x = wetEdge - side * (.13 + r() * .25);
+      const size = (.12 + r() * .22) * (.6 + .4 * Math.sin(i / 8 * Math.PI));
+      const slab = shape(riverbank, cluster, i % 3 ? '#675e62' : '#9a8d7f',
+        x, river.water - .01, z, size * 1.26, size * .72, size * 1.62);
+      slab.rotation.y = r() * tau;
+      if (i % 3 === 1) flowers(x, river.water + size * .55, z, .65, i, riverbank);
+    }
   }
   for (const side of [-1, 1]) {
     const limb = group(parent);

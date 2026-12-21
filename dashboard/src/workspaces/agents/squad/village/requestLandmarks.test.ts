@@ -1,0 +1,108 @@
+import * as T from 'three';
+import { expect, it, vi } from 'vitest';
+import { coastalMap } from './coastalMap.ts';
+import { districtPlaces, districtRoute } from './coastalDistrict.ts';
+import { requestLandmarkHeight, requestLandmarks } from './requestLandmarks.ts';
+import type { Resident } from './residents.ts';
+import type { WorldView } from './world.ts';
+
+function resident(i: number, requestIds: string[] = []): Resident {
+  const id = 'resident-' + i;
+  return {
+    actor: { id, name: id, provider: 'codex', parentId: null, link: 'root', status: 'idle',
+      startedAt: null, endedAt: null },
+    active: [], requests: requestIds.length, requestIds, place: i,
+  };
+}
+
+function address() {
+  const [site] = districtPlaces([], { checkoutId: 'survey', total: 1, largest: [],
+    entries: [{ path: 'src/garden.ts', extension: '.ts', files: 1, folder: false, changed: 0 }] });
+  const road = districtRoute(site!);
+  const gate = road.position({ path: road.path, distance: road.length, side: 0, facing: 1 });
+  return { gate, road };
+}
+
+it('batches one sign per address and retires its buffers only when the address changes', () => {
+  const root = new T.Group();
+  const mark = requestLandmarks(root);
+  const { gate } = address();
+  const doors = new Map([['resident-1', gate], ['resident-2', gate]]);
+  const one = resident(1, ['first']);
+  const two = resident(2, ['second']);
+  expect(mark([one, two], doors)).toEqual(doors);
+  const batch = root.children[0]!;
+  root.updateMatrixWorld(true);
+  const bound = new T.Box3().setFromObject(batch);
+  const expected = gate.at.clone().add(new T.Vector3(0, requestLandmarkHeight, 0));
+  expect(bound.getCenter(new T.Vector3()).distanceTo(expected)).toBeLessThan(.05);
+  expect(bound.min.y).toBeGreaterThan(gate.at.y + 2);
+  const disposed = vi.fn();
+  batch.traverse(part => {
+    if (part instanceof T.InstancedMesh) part.addEventListener('dispose', disposed);
+  });
+  const instances = batch.children.filter(part => part instanceof T.InstancedMesh);
+  expect(instances).toHaveLength(2);
+  expect(instances.reduce((count, mesh) => count + mesh.count, 0)).toBe(7);
+  mark([two, resident(1, ['third', 'first'])], doors);
+  expect(root.children[0]).toBe(batch);
+  expect(disposed).not.toHaveBeenCalled();
+  mark([resident(1), resident(2)], doors);
+  expect(root.children).toHaveLength(0);
+  expect(disposed).toHaveBeenCalledTimes(instances.length);
+});
+
+it.each([[1, 390, 26], [10, 1300, 26], [50, 390, 54], [200, 1300, 82]])(
+  'projects new work at the same walked address with %i residents and a %i px viewport',
+  (count, width, span) => {
+    const height = 690;
+    const canvas = {
+      clientWidth: width, clientHeight: height, dataset: {},
+      addEventListener() {}, removeEventListener() {},
+    } as unknown as HTMLCanvasElement;
+    const { gate, road } = address();
+    const scene = new T.Scene();
+    const root = new T.Group();
+    scene.add(root);
+    const views: WorldView[] = [];
+    const map = coastalMap(canvas, view => views.push(view), vi.fn(), vi.fn(), vi.fn(), vi.fn());
+    map.attach(root, scene);
+    const people = Array.from({ length: count }, (_, i) => resident(i));
+    const last = count - 1;
+    const id = people[last]!.actor.id;
+    map.plan(new Map([[road.path, gate]]), new Map([[id, road.path]]));
+    const camera = new T.PerspectiveCamera(50, width / height);
+    map.position(camera, gate.at, true);
+    map.restore({ x: gate.at.x, y: gate.at.y + 1, z: gate.at.z, width: span });
+    const draw = (rows: Resident[], selected: string | null = null, stale = false) => {
+      map.update(rows.map(row => [row]), selected, false, false, stale, new Map(), null);
+      map.frame(camera, 'departure', 0, count % 2 === 0, new Map(), new Map());
+    };
+    const pin = () => views.at(-1)!.tags.find(tag => tag.key === 'request:' + id);
+
+    draw(people);
+    expect(pin()).toBeUndefined();
+    const pending = people.slice();
+    pending[last] = resident(last, ['pending']);
+    draw(pending);
+    const first = pin();
+    expect(first).toBeDefined();
+    const expected = gate.at.clone().add(new T.Vector3(0, requestLandmarkHeight, 0)).project(camera);
+    expect(first!.x).toBe(Math.round((1 + expected.x) * width / 2));
+    expect(first!.y).toBe(Math.round((1 - expected.y) * height / 2));
+
+    draw([resident(last, ['new', 'pending']), ...people.slice(0, last)]);
+    expect(pin()).toEqual(first);
+    if (count > 1) {
+      draw(pending, people[0]!.actor.id);
+      expect(pin()).toEqual(first);
+    }
+    map.restore({ x: gate.at.x + 1000, y: gate.at.y + 1, z: gate.at.z, width: span });
+    draw(pending);
+    expect(pin()).toBeUndefined();
+    expect(root.getObjectByName('request-landmarks')).toBeDefined();
+    draw(people, null, true);
+    expect(root.getObjectByName('request-landmarks')).toBeUndefined();
+    map.close();
+  },
+);

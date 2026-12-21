@@ -6,6 +6,7 @@ import { neighborhoods, type Resident } from './residents.ts';
 import type { Moment } from './playback.ts';
 import type { Tag, WorldView } from './world.ts';
 import { v, walkableLayer } from './models.ts';
+import { requestLandmarkHeight, requestLandmarks } from './requestLandmarks.ts';
 
 const streetSpan = 68;
 const homeSpan = 40;
@@ -23,6 +24,8 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
   select: (id: string) => void, visitWork: (id: string) => void,
   walk: (index: number, district: boolean) => void, wake: () => void) {
   let residents: ReturnType<typeof coastalResidents> | undefined;
+  let markRequests: ReturnType<typeof requestLandmarks> | undefined;
+  let waiting: ReadonlyMap<string, Gate> = new Map();
   let terrain: T.Scene | undefined;
   let pages: ReturnType<typeof neighborhoods> = [];
   let people: Resident[] = [];
@@ -176,7 +179,7 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
       p.project(camera);
       if (Math.abs(p.z) >= 1) return;
       const x = Math.round((1 + p.x) * w / 2), y = Math.round((1 - p.y) * h / 2);
-      if (!key.startsWith('gate:')) picks.push({ key, x, y });
+      if (!key.startsWith('gate:') && !key.startsWith('request:')) picks.push({ key, x, y });
       if (x < half + 3 || x > w - half - 3) return;
       for (const top of person ? [y, y - 44, y + 44] : [y]) {
         if (top < 52 || top > h - 85 ||
@@ -189,6 +192,7 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
     const focused = gates.get(path);
     if (focused && !visiting && !recording && focused.at.distanceTo(walker) < 1)
       tag('gate:' + path, focused.at, 62, .1);
+    for (const [id, gate] of waiting) tag('request:' + id, gate.at, 22, requestLandmarkHeight, true);
     if (visiting) {
       const at = workAt(visiting);
       if (at) tag('work:' + visiting, at, 39);
@@ -251,6 +255,7 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
         if (at) positions.set(row.actor.id, at);
       }
       if (residents) flowers = residents.plant(places, doors, gates.get('cottage'), visiting);
+      if (markRequests) waiting = markRequests(stale || recording ? [] : people, doors);
       residents?.update(people, positions, chosen, links, paused || stale,
         recording?.moment, recording?.reducedMotion || paused);
       dirty = false;
@@ -421,6 +426,7 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
     update, reset, visit, zoom, plan, position, frame,
     attach(root: T.Group, ground?: T.Scene) {
       residents = coastalResidents(root);
+      markRequests = requestLandmarks(root);
       terrain = ground;
       dirty = true;
     },
