@@ -18,9 +18,13 @@ entry point to its tests.
 | Clients | The CLI, MCP, LSP, SDK and local dashboard route requests through the application. | The standalone dashboard opens a private loopback listener only on request. T3 supplies its own UI and transport. |
 
 Rust builds the [Node-API addon](../../crates/tracedecay-engine-node).
-The application controls sampling, cancellation, evidence checks and resource
-lifetime. Each host chooses its own storage and generation bindings. A
-standalone invocation cannot discover or inherit a T3 grant.
+Both hosts use an Effect scope per reader. The scope admits one read at a
+time and retains at most two physical checkout generations. Git has a bounded
+subprocess timeout and retries a failed spawn once on resource exhaustion.
+The reader releases file handles and waits for interrupted native work to
+settle before releasing its engine. Each host chooses its own storage and
+generation bindings. A standalone invocation cannot discover or inherit a
+T3 grant.
 
 ## Retained Rust workloads
 
@@ -35,10 +39,13 @@ reader uses Git and the filesystem to discover and verify saved source. Project
 code search scores symbol names in JavaScript. Other graph queries still send
 facts to JavaScript, which filters verified spans and traverses them for the
 response. The bounded row evidence applies to status, symbols and callers.
-The addon and JavaScript both perform reaching-test traversal for different
-entry points. The current evidence does not justify maintaining two traversal
-implementations or establish an end-to-end performance advantage for native
-ranking or graph joins over an equivalent implementation in JavaScript.
+For bounded caller reads, the addon returns the selected method and its
+same-name count. The shared reader decides whether to request receiver sites
+and supplies the name filter. Callers and references use the same filter to
+display heuristic candidates. Reaching tests traverse verified call edges.
+File impact and project-code queries still traverse those edges separately.
+The operation counts above establish how much data crosses the addon boundary.
+Comparative end-to-end timings for native ranking and graph joins remain open.
 
 Build `//crates/tracedecay-engine-node:addon` with Bazel through `scripts/dev`.
 Set `TRACEDECAY_ENGINE_ADDON` to the built file and run the conformance and
