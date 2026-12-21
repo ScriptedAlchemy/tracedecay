@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { mkdtemp, open, readFile, rm } from "node:fs/promises";
 import { readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it } from "node:test";
 import type { Pull } from "./repository.ts";
+import { execute } from "./run-check.ts";
 import { checks, plan, select } from "./workflow.ts";
 import type { Recipe } from "./workflow.ts";
 
@@ -87,18 +91,18 @@ describe("plan against the workspace workflow", () => {
     const { gates, dashboard } = byName(await plan(pull(), full, source(), checks));
     const names = gates.steps.map(s => s.name);
     assert.equal(names[0], "Install workspace");
-    assert.deepEqual(gates.steps[0], { name: "Install workspace", directory: ".", executable: "pnpm",
-      args: ["install", "--frozen-lockfile", "--store-dir=/opt/pnpm-store"] });
+    assert.deepEqual(gates.steps[0], { name: "Install workspace", directory: ".", executable: "bash",
+      args: ["--noprofile", "--norc", "-eo", "pipefail", "-c", "pnpm install --frozen-lockfile --store-dir=/opt/pnpm-store"] });
     for (const s of jobs(committed).gates.steps.filter((s: any) => s.run && !s["continue-on-error"]))
       assert.ok(names.includes(s.name), "dropped " + s.name);
     assert.ok(!names.includes("Report final build disk usage"));
     assert.ok(!dashboard.steps.some(s => /Upload|Save/.test(s.name)));
   });
 
-  it("runs simple commands directly and scripts with GitHub's bash flags", async () => {
+  it("runs every command with GitHub's bash flags", async () => {
     const { gates, "linux-test": linux, "benchmark-harness": bench } = byName(await plan(pull(), full, source(), checks));
     const lint = gates.steps.find(s => s.name === "Validate commit messages")!;
-    assert.deepEqual([lint.executable, lint.args], ["scripts/lint-ci-commits.sh", []]);
+    assert.deepEqual([lint.executable, lint.args], ["bash", ["-e", "-c", "scripts/lint-ci-commits.sh"]]);
     assert.deepEqual(bench.steps.map(s => [s.directory, s.executable, s.args.slice(0, 2)]),
       [["benchmark_data/runtime", "bash", ["-e", "-c"]]]);
     assert.equal(linux.steps.length, 1);
@@ -109,7 +113,7 @@ describe("plan against the workspace workflow", () => {
   it("puts the hermetic cargo tools on PATH only for the storage boundary check", async () => {
     const { gates } = byName(await plan(pull(), full, source(), checks));
     assert.deepEqual(gates.steps.filter(s => s.prepare).map(s => [s.args.at(-1), s.prepare]),
-      [["scripts/check-rusqlite-storage-boundary.py", "cargo"]]);
+      [["python3 scripts/check-rusqlite-storage-boundary.py", "cargo"]]);
   });
 
   it("reads the dashboard tag from the earlier version step before packaging", async () => {
@@ -134,10 +138,36 @@ describe("plan against the workspace workflow", () => {
     const [, pack, exercise, metadata, packaging] = shipped.steps;
     assert.match(pack.args.at(-1)!, /path=.*>> "\$GITHUB_OUTPUT"/);
     assert.match(pack.args.at(-1)!, /npm pack --ignore-scripts --offline/);
-    assert.deepEqual([exercise.executable, ...exercise.args], ["node", "--test", "plugin/t3/test/standalonePackage.test.mjs"]);
+    assert.deepEqual([exercise.executable, exercise.args.at(-1)], ["bash", "node --test plugin/t3/test/standalonePackage.test.mjs"]);
     assert.match(metadata.args.at(-1)!, /tag=v.*\n.*epoch=/);
     assert.match(packaging.args.at(-1)!, /--package "\$PACKAGE"/);
   });
+});
+
+describe("execute planned commands", () => {
+  const cases: [string, string, string | undefined, number, string][] = [
+    ["applies an inline assignment to the command", "CI=assigned printenv CI", undefined, 0, "assigned\n"],
+    ["finds the program after an inline assignment", "CI=true node --version", undefined, 0, process.version + "\n"],
+    ["runs a shell builtin", "exit 3", undefined, 3, ""],
+    ["stops at the first failing command", "false\necho late", undefined, 1, ""],
+    ["ignores an earlier pipeline failure without an explicit shell", "false | true", undefined, 0, ""],
+    ["fails an earlier pipeline failure under explicit bash", "false | true", "bash", 1, ""],
+  ];
+  for (const [what, run, shell, exit, output] of cases) {
+    it(what, async () => {
+      const read = source(tree => { jobs(tree).clippy.steps = [{ name: "Probe", run, ...(shell && { shell }) }]; });
+      const [{ steps }] = await plan(pull(), full, read, ["clippy"]);
+      const directory = await mkdtemp(join(tmpdir(), "workflow-"));
+      try {
+        const file = join(directory, "log");
+        const log = await open(file, "wx");
+        try {
+          assert.equal(await execute(steps[0], directory, { PATH: process.env.PATH, CI: "inherited" }, new AbortController().signal, log.fd), exit);
+        } finally { await log.close(); }
+        assert.equal(await readFile(file, "utf8"), output);
+      } finally { await rm(directory, { recursive: true, force: true }); }
+    });
+  }
 });
 
 describe("plan conservatively", () => {
@@ -162,6 +192,7 @@ describe("plan conservatively", () => {
     ["an unresolved expression", t => { step(jobs(t).clippy.steps, "Run blocking Clippy policy").run = "bazel build ${{ inputs.x }}"; }, ["clippy"], /Unsupported command/],
     ["a non-bash shell", t => { step(jobs(t).clippy.steps, "Run blocking Clippy policy").shell = "pwsh"; }, ["clippy"], /Unsupported shell/],
     ["an undecidable condition", t => { step(jobs(t).gates.steps, "Reject tracked ignored files").if = "github.ref == 'refs/heads/master'"; }, ["gates"], /Unsupported condition/],
+    ["an unresolved advisory flag", t => { step(jobs(t).clippy.steps, "Run blocking Clippy policy")["continue-on-error"] = "${{ github.event_name == 'push' }}"; }, ["clippy"], /Unsupported continue-on-error/],
     ["an unknown step variable", t => { step(jobs(t).gates.steps, "Reject tracked ignored files").env = { TOKEN: "x" }; }, ["gates"], /environment TOKEN/],
     ["a changed event variable", t => { step(jobs(t).gates.steps, "Validate commit messages").env.HEAD_SHA = "${{ github.sha }}"; }, ["gates"], /environment HEAD_SHA/],
     ["a shard variable outside the matrix job", t => { step(jobs(t).clippy.steps, "Run blocking Clippy policy").env = { SHARD: "${{ matrix.shard }}" }; }, ["clippy"], /environment SHARD/],

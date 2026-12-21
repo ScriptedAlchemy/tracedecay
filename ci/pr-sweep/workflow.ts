@@ -81,15 +81,17 @@ function command(step: Action, allowed: Env): Step {
   const directory = step["working-directory"] ?? ".";
   if (!directory || directory.startsWith("/") || directory.includes("${{") || directory.split("/").includes(".."))
     throw Error("Invalid step directory in " + name);
+  // Bash must interpret every command: even plain words can be assignments or builtins.
   // GitHub runs an unnamed shell as `bash -e` and an explicit bash shell with pipefail.
-  const bash = step.shell === "bash" ? ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c"] : ["bash", "-e", "-c"];
-  const [executable, ...args] = /^[\w./:=@-]+(?: +[\w./:=@-]+)*$/.test(run) ? run.split(/ +/) : [...bash, run];
-  return { name, directory, executable, args,
+  const flags = step.shell === "bash" ? ["--noprofile", "--norc", "-eo", "pipefail", "-c"] : ["-e", "-c"];
+  return { name, directory, executable: "bash", args: [...flags, run],
     ...(run === "python3 scripts/check-rusqlite-storage-boundary.py" && { prepare: "cargo" as const }) };
 }
 
 function required(steps: Action[]) {
   if (!Array.isArray(steps)) throw Error("Missing steps");
+  for (const s of steps)
+    if (!["undefined", "boolean"].includes(typeof s["continue-on-error"])) throw Error("Unsupported continue-on-error in " + (s.name ?? s.id ?? "step"));
   return steps.filter(s => !s["continue-on-error"] && !/^(actions\/(checkout|setup-node|setup-python|upload-artifact|cache\/save)@|\.\/\.github\/actions\/setup-bazel($|\/save$))/.test(s.uses ?? ""))
     .filter(applies);
 }
@@ -115,8 +117,7 @@ async function install(composite: Composite) {
   const [setup, run] = steps;
   if (steps.length !== 2 || !setup.uses?.startsWith("pnpm/action-setup@") || run.run?.trim() !== "pnpm install --frozen-lockfile")
     throw Error("Unsupported pnpm setup");
-  const step = command(run, {});
-  return { ...step, name: "Install workspace", args: [...step.args, "--store-dir=/opt/pnpm-store"] };
+  return command({ ...run, name: "Install workspace", run: "pnpm install --frozen-lockfile --store-dir=/opt/pnpm-store" }, {});
 }
 
 async function dashboard(action: Action, earlier: Action[], composite: Composite): Promise<Step[]> {
