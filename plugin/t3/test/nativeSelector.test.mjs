@@ -209,7 +209,7 @@ test('freshness finds a new caller in a previously skipped file without rebuildi
   const [added, shared] = update.mock.calls[0].arguments;
   assert.deepEqual(added.map(row => row.path), ['zz.ts']);
   assert.equal(shared.length, 63);
-}
+});
 
 test('a changed selector admits a distant file with unchanged HEAD and reuses the shared sample', async t => {
   const zebra = 'export function zebra() { return 2; }\n';
