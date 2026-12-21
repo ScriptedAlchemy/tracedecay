@@ -142,8 +142,9 @@ class PoolTest(unittest.TestCase):
         self.addCleanup(home.stop)
         self.addCleanup(self.temp.cleanup)
 
-    def run_pool(self, machines, checks, scripts=None, **options):
-        """Run PRs 1..n, each with the given checks. `scripts` maps a key to its check script."""
+    def run_pool(self, machines, checks, scripts=None, cooldown=0.2, **options):
+        """Run PRs 1..n, each with the given checks. `scripts` maps a key to its check script.
+        `cooldown` is how long a check that came back avoids the guest group that returned it."""
         prs, recipes = {}, {}
         for n, names in enumerate(checks, 1):
             prs[n] = dict(fork=False, draft=False, checks=list(names), base_sha="b" * 40, head="h" * 40, commit="c" * 40)
@@ -154,7 +155,8 @@ class PoolTest(unittest.TestCase):
         (self.fake / "names").write_text(json.dumps({m["id"]: m["name"] for m in offers()}))
         queue = pool.Pool(self.stage, self.directory, prs, recipes, dict(arm64=Path("arm64.tar"), amd64=Path("amd64.tar")),
                           args, offers, worker=self.worker)
-        queue.scan_seconds = queue.cooldown_seconds = queue.poll_seconds = queue.settle_seconds = 0.2
+        queue.scan_seconds = queue.poll_seconds = queue.settle_seconds = 0.2
+        queue.cooldown_seconds = cooldown
         return queue.run()
 
     def calls(self):
@@ -276,8 +278,14 @@ class PoolTest(unittest.TestCase):
     def test_a_check_that_fails_once_is_retried_before_the_pr_is_called_broken(self):
         marker = self.fake / "once"
         flaky = f"if [[ ! -e {marker} ]]; then touch {marker}; echo starved; exit 1; fi\necho recovered\n"
+        # A check that comes back avoids the guest group that returned it for the cooldown, and takes any
+        # group once that ends. It is a preference, not a ban: a lone group takes it back. This test needs
+        # the other machine, so its guest comes up only after acer's has run a check, and the cooldown
+        # outlasts that. Both checks first run on acer and their second runs wait for gx10.
+        (self.fake / "boot.gx10").write_text("acer")
         results = self.run_pool([machine("acer"), machine("gx10")], [("gates", "dashboard")],
-                                {"1-gates": flaky, "1-dashboard": "echo broken\nexit 3\n"}, pool_span=False)
+                                {"1-gates": flaky, "1-dashboard": "echo broken\nexit 3\n"}, pool_span=False,
+                                cooldown=120)
 
         self.assertEqual(results["1-gates"]["state"], "succeeded")
         self.assertRegex(results["1-gates"]["recovered"], r"^exit 1 on (acer|gx10)$")
