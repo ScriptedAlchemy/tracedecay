@@ -7,7 +7,7 @@ import { captureGapRequest, conversationFrameBytes, decodeHistoryBody, type Evid
 import { advanceCapture, captureRequest, checkCapture, ensureCaptureSchema, handleCaptureRequest, requireCaptureLedger } from './historyCapture.ts';
 import { exportHistory, exportRequest } from './historyExport.ts';
 import {
-  exchangeTable, historySql as database, openHistoryFile, recentIndex, requireStandaloneHistory, signalInvalidation,
+  exchangeTable, historyFileKey, historySql as database, openHistoryFile, recentIndex, requireStandaloneHistory, signalInvalidation,
 } from './historyFile.ts';
 import { handleHistoryImport, importRequest } from './historyImport.ts';
 import {
@@ -151,10 +151,12 @@ const historyTransaction = Effect.fn('TraceDecay.historyTransaction')(function* 
   file: string, options: { readonly create: boolean; readonly write: boolean; readonly waitUntil?: number },
   project: string, checkout: Effect.Effect<string, E>,
   body: (db: DatabaseSync) => Effect.Effect<A, B, R>,
+  expectedIdentity?: string | null,
 ) {
   const { create, write, waitUntil } = options;
   const { db, identity, verifyIdentity } = yield* openHistoryFile(file, {
     create, write, busyTimeoutMs: waitUntil === undefined ? 0 : 250,
+    ...(expectedIdentity !== undefined && { expectedIdentity }),
   });
   const dataVersion = () => {
     const version = db.prepare('PRAGMA data_version').get()?.data_version;
@@ -216,6 +218,9 @@ export const captureHistory = Effect.fn('TraceDecay.captureHistory')(function* <
   const project = yield* checkout;
   const stat = database(() => lstatSync(file, { bigint: true, throwIfNoEntry: false }));
   const before = yield* stat;
+  // A busy journal probe closes its connection. Every retry must still open
+  // the original history, even if the new file grants the same session.
+  const expectedIdentity = before ? historyFileKey(before) : null;
   const deadline = performance.now() + 4_000;
   let admitted = false;
   const scope = hash([project, session.provider, session.sessionId]);
@@ -230,14 +235,13 @@ export const captureHistory = Effect.fn('TraceDecay.captureHistory')(function* <
     if ((input.operation !== 'record' && input.operation !== 'capture-gap') ||
         input.provider !== session.provider || input.sessionId !== session.sessionId) return yield* invalidInput();
     return yield* applyRequest(db, scope, input);
-  }));
+  }), expectedIdentity);
   const deliver = () => waitForLock(Effect.scoped(attempt), options.waitUntil);
   return yield* deliver().pipe(Effect.catchIf(error => !admitted && isConflict(error), error => Effect.gen(function* () {
     // An exclusive writer can block the first journal probe. A change to
     // the same file only permits more waiting before admission.
     const after = yield* stat;
-    if (!before || !after || before.dev !== after.dev || before.ino !== after.ino ||
-        before.birthtimeNs !== after.birthtimeNs) return yield* stale();
+    if (!before || !after || historyFileKey(after) !== expectedIdentity) return yield* stale();
     if (before.mtimeNs === after.mtimeNs || performance.now() >= deadline) return yield* Effect.fail(error);
     options.waitUntil = deadline;
     return yield* deliver();

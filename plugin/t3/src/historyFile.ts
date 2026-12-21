@@ -1,4 +1,4 @@
-import { closeSync, constants, lstatSync, openSync } from 'node:fs';
+import { closeSync, constants, lstatSync, openSync, type BigIntStats } from 'node:fs';
 import { basename, dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
@@ -137,6 +137,8 @@ export const scopeWasErased = (db: DatabaseSync, scope: string) => historySql(()
   Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='tracedecay_erasures'").get() &&
     db.prepare('SELECT 1 FROM tracedecay_erasures WHERE scope=?').get(scope)));
 
+export const historyFileKey = (stat: BigIntStats) => `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
+
 // The identity of a regular leaf, `null` when it is missing, or `false` for a
 // symlink or another file type. Nothing is opened, so no lock is disturbed.
 const leaf = (file: string) => Effect.try({
@@ -145,7 +147,7 @@ const leaf = (file: string) => Effect.try({
     if (stat === undefined) return null;
     if (!stat.isFile() || stat.nlink !== 1n || (process.platform !== 'win32' && ((stat.mode & 0o077n) !== 0n || stat.uid !== BigInt(process.getuid!()))))
       return false;
-    return `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
+    return historyFileKey(stat);
   },
   catch: failure,
 });
@@ -188,7 +190,12 @@ export const privateFileIdentity = Effect.fn('TraceDecay.privateFileIdentity')(f
   return identity;
 });
 
-type OpenOptions = { readonly create: boolean; readonly write: boolean; readonly busyTimeoutMs?: number };
+type OpenOptions = {
+  readonly create: boolean;
+  readonly write: boolean;
+  readonly busyTimeoutMs?: number;
+  readonly expectedIdentity?: string | null;
+};
 
 export const openPrivateSqlite = Effect.fn('TraceDecay.openPrivateSqlite')(function* (
   file: string, options: OpenOptions,
@@ -196,6 +203,8 @@ export const openPrivateSqlite = Effect.fn('TraceDecay.openPrivateSqlite')(funct
   const { create, write } = options;
   if (create && !write) return yield* new ConversationError({ reason: 'invalid-input' });
   let identity = yield* privateFileIdentity(file);
+  if (options.expectedIdentity !== undefined && identity !== options.expectedIdentity)
+    return yield* new ConversationError({ reason: 'stale' });
   if (identity === null && create) {
     yield* createPrivate(file);
     identity = yield* privateFileIdentity(file);
@@ -227,8 +236,8 @@ export const openPrivateSqlite = Effect.fn('TraceDecay.openPrivateSqlite')(funct
 // The first statement on a writable connection can roll back a hot journal
 // before admission. Probe read-only first, then inspect the main file without
 // recovery only if SQLite says recovery is required. Never serve that snapshot.
-const checkJournal = Effect.fn('TraceDecay.checkHistoryJournal')(function* (file: string, busyTimeoutMs = 0) {
-  const reader = yield* openPrivateSqlite(file, { create: false, write: false, busyTimeoutMs });
+const checkJournal = Effect.fn('TraceDecay.checkHistoryJournal')(function* (file: string, options: OpenOptions) {
+  const reader = yield* openPrivateSqlite(file, { ...options, create: false, write: false });
   const hot = yield* historySql(() => {
     try {
       reader.db.prepare('PRAGMA journal_mode').get();
@@ -251,8 +260,9 @@ const checkJournal = Effect.fn('TraceDecay.checkHistoryJournal')(function* (file
     return yield* profileRefusal('unsupported-journal');
   // Recover only an admitted history, even if the interrupted caller restarts
   // with a read. The actual operation still opens with its requested mode.
-  const recovery = yield* openPrivateSqlite(file, { create: false, write: true, busyTimeoutMs });
-  if (recovery.identity !== reader.identity) return yield* new ConversationError({ reason: 'stale' });
+  const recovery = yield* openPrivateSqlite(file, {
+    ...options, create: false, write: true, expectedIdentity: reader.identity,
+  });
   yield* requireStandaloneHistory(recovery.db);
 });
 
@@ -262,7 +272,7 @@ export const openHistoryFile = Effect.fn('TraceDecay.openHistoryFile')(function*
   if (historyPath(file)) {
     const journal = yield* leaf(file + '-journal');
     if (journal === false) return yield* profileRefusal('unsupported-journal');
-    if (journal !== null) yield* Effect.scoped(checkJournal(file, options.busyTimeoutMs));
+    if (journal !== null) yield* Effect.scoped(checkJournal(file, options));
   }
   const store = yield* openPrivateSqlite(file, options);
   const { db } = store;
