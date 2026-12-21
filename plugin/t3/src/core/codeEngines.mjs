@@ -2,6 +2,7 @@ import * as Clock from 'effect/Clock';
 import * as Duration from 'effect/Duration';
 import * as Effect from 'effect/Effect';
 import * as Exit from 'effect/Exit';
+import * as Fiber from 'effect/Fiber';
 import * as Option from 'effect/Option';
 import * as Scope from 'effect/Scope';
 import * as ScopedCache from 'effect/ScopedCache';
@@ -23,25 +24,35 @@ export function rankedSources(files) {
   });
 }
 
-function drain(work, cancel = Effect.void) {
+export function drain(work, cancel = Effect.void) {
   return Effect.callback((resume, signal) => {
-    const settled = work(signal).then(
+    const settled = Promise.resolve().then(() => {
+      signal.throwIfAborted();
+      return work(signal);
+    }).then(
       result => resume(Effect.succeed(result)),
       error => resume(Effect.fail(error)),
     );
-    return Effect.andThen(cancel, Effect.promise(() => settled));
+    return Effect.ensuring(cancel, Effect.promise(() => settled));
   });
 }
 
-const cancelAndClose = engine => Effect.sync(() => {
-  engine.cancel();
-  engine.close();
-});
+function openSlot(open, root) {
+  const engine = open(root);
+  let cancelled = false;
+  const cancel = Effect.sync(() => {
+    if (cancelled) return;
+    cancelled = true;
+    engine.cancel();
+  });
+  return { engine, cancel };
+}
 
 export const makeCodeEngines = ({ open, capacity = retainedCheckouts }) => Effect.gen(function* () {
   const slots = yield* ScopedCache.makeWith({
     capacity,
-    lookup: root => Effect.map(Effect.acquireRelease(Effect.sync(() => open(root)), cancelAndClose), engine => ({ engine })),
+    lookup: root => Effect.acquireRelease(Effect.sync(() => openSlot(open, root)),
+      ({ engine, cancel }) => cancel.pipe(Effect.ensuring(Effect.sync(() => engine.close())))),
     timeToLive: exit => Exit.isSuccess(exit) ? Duration.infinity : Duration.zero,
   });
   const release = root => ScopedCache.invalidate(slots, root);
@@ -49,47 +60,46 @@ export const makeCodeEngines = ({ open, capacity = retainedCheckouts }) => Effec
   const access = yield* Semaphore.make(1);
   let generation = 0;
 
-  const withExclusiveRead = (read, absent) => drain(read).pipe(
+  const withExclusiveRead = (read, absent) => read.pipe(
     access.withPermitsIfAvailable(1),
     Effect.map(Option.getOrElse(absent)),
   );
 
   const retain = root => ScopedCache.get(slots, root);
+  const runNative = (slot, use) => drain(() => use(slot.engine), slot.cancel);
   const index = Effect.fn('TraceDecay.indexSample')(function* (checkout, snapshot) {
     const { root } = checkout;
     const slot = yield* retain(root);
-    const { engine, current } = slot;
+    const { current } = slot;
     const changed = [], unchanged = [];
     for (const { path, source, sha, pathRank } of rankedSources(snapshot.files)) {
       if (current?.roster.get(path) === sha) unchanged.push({ path, digest: 'sha256:' + sha, pathRank });
       else changed.push({ path, source, pathRank });
     }
-    const indexed = yield* drain(async () => unchanged.length
+    const indexed = yield* runNative(slot, engine => unchanged.length
       ? engine.indexRetained(changed, unchanged, snapshot.head)
       : engine.index(changed, snapshot.head)).pipe(
       Effect.onError(() => current ? Effect.void : release(root)),
     );
     const indexedAt = yield* Clock.currentTimeMillis;
-    slot.current = { checkout, engine, indexed, indexedAt, generation: ++generation,
+    slot.current = { checkout, indexed, indexedAt, generation: ++generation,
       fingerprint: snapshot.fingerprint, roster: roster(snapshot) };
-    return slot.current;
+    return slot;
   });
 
   const temporary = (root, use) => Effect.flatMap(peek(root), slot => Effect.acquireUseRelease(
     Effect.sync(() => {
-      if (!slot) return open(root);
+      if (!slot) return openSlot(open, root);
       slot.engine.beginSample();
-      return slot.engine;
+      return slot;
     }),
-    engine => drain(async signal => use(engine, signal),
-      slot ? release(root) : Effect.sync(() => engine.cancel())),
-    engine => slot
-      ? Effect.flatMap(peek(root), current => Effect.sync(() => { if (current === slot) engine.endSample(); }))
-      : Effect.sync(() => engine.close()),
+    sample => use(work => runNative(sample, work)),
+    ({ engine }, exit) => !slot ? Effect.sync(() => engine.close())
+      : Exit.hasInterrupts(exit) ? release(root) : Effect.sync(() => engine.endSample()),
   ));
 
   return {
-    withExclusiveRead, index, temporary, peek, release, retain,
+    withExclusiveRead, runNative, index, temporary, peek, release, retain,
     releaseWhere: predicate => Effect.flatMap(ScopedCache.entries(slots), entries =>
       Effect.forEach(entries.filter(([, slot]) => predicate(slot)), ([root]) => release(root), { discard: true })),
   };
@@ -100,20 +110,28 @@ export function ownCodeEngines(options) {
   const engines = Effect.runSync(Scope.provide(makeCodeEngines(options), scope));
   const stop = new AbortController();
   const { signal } = stop;
+  let closing;
+  const read = (request, absent) => Effect.suspend(() => {
+    if (signal.aborted) return Effect.fail(signal.reason);
+    const admitted = engines.withExclusiveRead(request, absent);
+    return Effect.acquireUseRelease(Effect.forkIn(admitted, scope), Fiber.join, Fiber.interrupt);
+  });
   const run = async effect => {
     signal.throwIfAborted();
     try {
-      return await Effect.runPromise(Effect.timeout(effect, defaultDeadlineMs), { signal });
+      return await Effect.runPromise(Effect.timeout(effect, defaultDeadlineMs));
     } catch (error) {
       signal.throwIfAborted();
       throw error;
     }
   };
   return {
-    engines, run, signal,
+    engines, read, run, signal,
+    start: effect => Effect.runPromiseExit(Effect.forkIn(effect, scope).pipe(Effect.flatMap(Fiber.join)))
+      .then(exit => Exit.isSuccess(exit) ? exit.value : null),
     close() {
       stop.abort();
-      Effect.runSync(Scope.close(scope, Exit.void));
+      return closing ??= Effect.runPromise(Scope.close(scope, Exit.void));
     },
   };
 }
