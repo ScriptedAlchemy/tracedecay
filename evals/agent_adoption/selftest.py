@@ -20,7 +20,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -1403,9 +1403,87 @@ def test_discovery_replay():
           and rows["client_filtered"]["routing_local_edit"] == {"state": "zero-call", "calls": 0})
 
 
+def test_first_call_evidence():
+    graph = "tracedecay_project_code"
+    source = "tracedecay_code_source"
+    catalog = [{"name": graph, "inputSchema": {}}, {"name": source, "inputSchema": {}}]
+
+    def grade_reply(case, payload):
+        mcp = Mock()
+        mcp.call.return_value = False, payload, {}
+        return discovery_replay.capture_calls(mcp, [case], catalog)[case]["state"]
+
+    total = {"id": "t", "name": "compute_total", "path": "src/pricing.rs"}
+    grand = {"id": "g", "name": "compute_grand_total", "path": total["path"]}
+    order = {"id": "o", "name": "place_order", "path": "src/orders.rs"}
+    stock = {"id": "s", "name": "reserve_stock", "path": "src/inventory.rs"}
+    test = {"id": "p", "name": "total_of_two_items", "path": "tests/pricing_test.rs"}
+
+    def callers(target):
+        return {"operation": "callers", "selection": {"state": "matched", "candidates": [target]},
+                "nodes": [order, target], "edges": [{"source": "o", "kind": "calls", "target": target["id"]}]}
+
+    trace = "trace_callers_compute_total"
+    reply = callers(total)
+    check("discovery: a direct call reaches the selected pricing symbol", grade_reply(trace, reply) == "verified")
+    for label, wrong in [
+        ("callers of reserve_stock", callers(stock)),
+        ("an orders outline", {"operation": "symbols", "nodes": [order], "edges": []}),
+        ("disconnected nodes", {**reply, "edges": []}),
+        ("a reversed call", {**reply, "edges": [{"source": "t", "kind": "calls", "target": "o"}]}),
+        ("an import", {**reply, "edges": [{"source": "o", "kind": "imports", "target": "t"}]}),
+        ("a different selection", {**reply, "selection": callers(stock)["selection"]}),
+    ]:
+        check(f"discovery: reject {label} as callers of compute_total", grade_reply(trace, wrong) == "unexpected-evidence")
+
+    def declaration(name, path, text):
+        return {"state": "source", "symbol": {"name": name, "path": path}, "path": path,
+                "text": text, "truncated": False}
+
+    cap = "nav_how_discount_cap_works"
+    discount = declaration("apply_discount", "src/discount.rs",
+                           "pub fn apply_discount(percent: u8) -> u8 { let capped = percent.min(25); capped }")
+    check("discovery: accept the discount cap", grade_reply(cap, discount) == "verified")
+    check("discovery: reject a different cap even if the comment names 25",
+          grade_reply(cap, {**discount, "text": discount["text"].replace("25", "125") + " // min(25)"}) == "unexpected-evidence")
+    check("discovery: reject the right code under the wrong symbol",
+          grade_reply(cap, {**discount, "symbol": stock}) == "unexpected-evidence")
+    audit = "analysis_unsafe_panic_audit"
+    raw = declaration("raw_total_len", "src/audit.rs",
+                      "pub fn raw_total_len(total: u64) -> usize {\n // TODO: remove unsafe\n unsafe { *ptr as usize }\n}")
+    check("discovery: accept the unsafe block", grade_reply(audit, raw) == "verified")
+    comment = {**raw, "text": raw["text"].replace("unsafe { *ptr as usize }", "total as usize")}
+    check("discovery: a comment cannot stand in for unsafe code", grade_reply(audit, comment) == "unexpected-evidence")
+    check("discovery: the TODO comment is still evidence", grade_reply("diag_todo_inventory", comment) == "verified")
+
+    dead = "analysis_dead_code_hunt"
+    rows = discovery_replay.current_replay({dead: {}}, catalog, catalog, {})
+    check("discovery: inspect affected declarations when the pricing path is known",
+          rows[dead].get("arguments") == {"operation": "affected", "filePath": total["path"]})
+    if dead not in discovery_replay.FIRST_CALLS:
+        return
+    unused = {"symbol": "g", "callers": [], "tests": []}
+    used = {"symbol": "t", "callers": ["o", "p"], "tests": ["p"]}
+    affected = {"operation": "affected", "nodes": [test, grand, order, total],
+                "coverage": {"resultLimitReached": False}, "symbolGroups": [used, unused],
+                "edges": [*reply["edges"], {"source": "p", "kind": "calls", "target": "t"}]}
+    check("discovery: compare explicit empty and populated groups", grade_reply(dead, affected) == "verified")
+    for label, changes in [
+        ("missing group", {"symbolGroups": [used]}),
+        ("missing tests", {"symbolGroups": [used, {"symbol": "g", "callers": []}]}),
+        ("absent positive control", {"symbolGroups": [unused, {"symbol": "t", "callers": [], "tests": []}]}),
+        ("wrong test", {"symbolGroups": [unused, {**used, "tests": ["o"]}]}),
+        ("observed caller", {"symbolGroups": [used, {**unused, "callers": ["o"]}]}),
+        ("truncated response", {"coverage": {"resultLimitReached": True}}),
+    ]:
+        check(f"discovery: reject dead-code evidence with {label}",
+              grade_reply(dead, {**affected, **changes}) == "unexpected-evidence")
+
+
 def main() -> int:
     test_pr_review_journey()
     test_discovery_replay()
+    test_first_call_evidence()
     test_outcome_vs_adoption()
     test_carry_claude_profile()
     test_transcript_base_repetitions()
