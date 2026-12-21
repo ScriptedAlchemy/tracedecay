@@ -256,8 +256,12 @@ Use a new grant and a new run ID for fresh recordings.
 
 The first marked page of an erased scope applies this protection during a
 rebuild. Only the exact remaining pages of that transfer can restore the
-retained rows. Older version 1 archives without the scope marker carry only
-per-run tombstones. Keep the marker and use a reader that understands it.
+retained rows. Reads, export, recording and summary publication return `stale`
+while those pages are pending. To resume, import the remaining pages in order.
+You can still `redact` a run by its known revision, or use `erase` to cancel the
+transfer and erase the local scope. Older version 1 archives without the scope
+marker carry only per-run tombstones. Keep the marker and use a reader that
+understands it.
 
 On POSIX systems, a newly created history has owner-only permissions. An
 existing file with group or other permission bits is refused. Native TraceDecay

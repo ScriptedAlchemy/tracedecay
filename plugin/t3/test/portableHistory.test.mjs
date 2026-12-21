@@ -22,6 +22,7 @@ const record = ({ consentRevision, cursor }, runId, sources = messages) => ({
   revision: null,
   messages: sources,
 });
+const revisionOf = ({ runId, revision }) => ({ runId, revision });
 
 async function fixture(t) {
   const scratch = await realpath(await mkdtemp(join(tmpdir(), "td-portable-history-")));
@@ -269,6 +270,79 @@ test("a delayed archive page cannot repopulate a locally erased scope after fres
   assert.equal(cli(rebuilt, restore(deleted)).tombstoned, 4);
   assert.equal(cli(rebuilt, restore(end)).suppressed, end.archive.entries.length);
   assert.deepEqual(cli(rebuilt, { operation: "export" }), deleted);
+});
+
+test("an interrupted erased archive withholds retained evidence until its exact continuation commits", async (t) => {
+  const { cli, crash, source, replica, scratch } = await fixture(t);
+  const localGrant = cli(replica, { operation: "capture-grant" });
+  const local = cli(replica, record(localGrant, "old"));
+  const published = cli(replica, { operation: "publish", ...revisionOf(local), summary });
+  const otherScope = { sessionId: "unaffected" };
+  const siblingGrant = cli(replica, { operation: "capture-grant", ...otherScope });
+  const sibling = cli(replica, { ...record(siblingGrant, "neighbour"), ...otherScope });
+
+  const original = cli(replica, { operation: "export" }).archive;
+  assert.equal(cli(source, { operation: "import", archive: original }).inserted, 1);
+  assert.equal(cli(source, { operation: "erase" }).erased, 1);
+  const grant = cli(source, { operation: "capture-grant" });
+  const large = messages.map((row) => ({ ...row, text: '"'.repeat(15_000) }));
+  const retained = Array.from({ length: 3 }, (_, cursor) =>
+    cli(source, record({ ...grant, cursor }, "retained-" + cursor, large)));
+  const lateSource = cli(source, record({ ...grant, cursor: 3 }, "late"));
+  const lateReplica = cli(replica, record({ ...localGrant, cursor: local.cursor }, lateSource.runId));
+  const laterSummary = "Synthetic summary erased in the final archive page.";
+  const delayed = cli(replica, { operation: "publish", ...revisionOf(lateReplica), summary: laterSummary });
+  assert.equal(cli(source, { operation: "publish", ...revisionOf(lateSource), summary: laterSummary }).revision, delayed.revision);
+  const first = cli(source, { operation: "export" });
+  assert.ok(first.nextAfter);
+  const last = cli(source, { operation: "export", after: first.nextAfter });
+  assert.equal(last.nextAfter, null);
+
+  const tailErase = cli(source, { operation: "redact", ...revisionOf(delayed) });
+  const prefix = cli(source, { operation: "export" });
+  const suffix = cli(source, { operation: "export", after: prefix.nextAfter });
+  assert.deepEqual(suffix.archive.entries.at(-1), { ...revisionOf(tailErase), record: null });
+  const restore = ({ archive }) => ({ operation: "import", archive });
+  assert.equal(cli(replica, { operation: "handoff" }).offers[0].text, laterSummary);
+
+  assert.equal(cli(replica, restore(prefix)).tombstoned, 1);
+  const assertPending = () => {
+    for (const request of [
+      { operation: "plan", runId: delayed.runId },
+      { operation: "expand", ...revisionOf(delayed), budget: 20 },
+      { operation: "publish", ...revisionOf(delayed), summary },
+      { operation: "recall", query: "callers", target: "messages" },
+      { operation: "handoff" },
+      { operation: "export" },
+    ]) {
+      assert.deepEqual(cli(replica, request, 1), { state: "stale" }, request.operation);
+    }
+    assert.equal(cli(replica, { operation: "plan", ...otherScope, runId: sibling.runId }).revision, sibling.revision);
+  };
+  assertPending();
+  assert.deepEqual(cli(replica, restore(last), 1), { state: "stale" });
+  crash(replica, restore(suffix));
+  assertPending();
+  assert.equal(cli(replica, restore(suffix)).tombstoned, 1);
+  assert.deepEqual(cli(replica, { operation: "plan", runId: delayed.runId }, 1), { state: "stale" });
+  assert.deepEqual(cli(replica, { operation: "expand", ...revisionOf(published), budget: 20 }, 1), { state: "stale" });
+  const kept = retained.at(-1);
+  assert.deepEqual(cli(replica, { operation: "plan", runId: kept.runId }).sources, kept.sources);
+  const reopened = cli(replica, { operation: "export" });
+  const reopenedTail = cli(replica, { operation: "export", after: reopened.nextAfter });
+  const byRun = (head, tail) => Object.fromEntries([...head.archive.entries, ...tail.archive.entries]
+    .map((entry) => [entry.runId, entry]));
+  assert.deepEqual(byRun(reopened, reopenedTail), byRun(prefix, suffix));
+
+  const cancelled = join(scratch, "cancelled.sqlite");
+  assert.ok(cli(cancelled, restore(prefix)).inserted > 0);
+  const localRetained = retained[0];
+  assert.equal(cli(cancelled, { operation: "redact", ...revisionOf(localRetained) }).redacted, true);
+  const fresh = cli(cancelled, { operation: "capture-grant" });
+  assert.deepEqual(cli(cancelled, record(fresh, "new"), 1), { state: "stale" });
+  assert.ok(cli(cancelled, { operation: "erase" }).erased > 0);
+  assert.equal(cli(cancelled, restore(suffix)).suppressed, 1);
+  assert.ok(cli(cancelled, { operation: "export" }).archive.entries.every(({ record }) => record === null));
 });
 
 test("portable CLI explains unsupported profiles and leaves their bytes and directory intact", async (t) => {
