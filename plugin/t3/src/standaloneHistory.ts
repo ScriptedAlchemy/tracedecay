@@ -6,7 +6,7 @@ import { exportHistory, exportRequest } from './historyExport.ts';
 import {
   exchangeTable, historySql as database, openHistoryFile, recentIndex, requireStandaloneHistory, signalInvalidation,
 } from './historyFile.ts';
-import { handleHistoryImport, importRequest } from './historyImport.ts';
+import { handleHistoryImport, importRequest, requireCompleteHistoryImport } from './historyImport.ts';
 import {
   citations, ConversationError, exchangeRequest, hash, readExchange, readConversationWindow,
   type ConversationBody, type CurrentRun,
@@ -104,6 +104,7 @@ export const conversationHistory = Effect.fn('TraceDecay.conversationHistory')(f
           : state;
       }
       case 'export':
+        yield* requireCompleteHistoryImport(db, scope);
         return yield* exportHistory(db, scope, input);
       case 'import':
         yield* requireCaptureLedger(db);
@@ -116,6 +117,7 @@ export const conversationHistory = Effect.fn('TraceDecay.conversationHistory')(f
         yield* requireCaptureLedger(db);
         yield* checkCapture(db, scope, input.consentRevision, input.cursor);
     }
+    if (input.operation !== 'redact') yield* requireCompleteHistoryImport(db, scope);
     if (input.operation === 'recall' || input.operation === 'handoff') {
       const rows = yield* database(() => db.prepare(`SELECT runId, revision, record FROM tracedecay_exchanges
         WHERE scope=? AND record IS NOT NULL ORDER BY sequence DESC LIMIT 25`).all(scope));
