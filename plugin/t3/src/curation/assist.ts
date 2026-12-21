@@ -52,6 +52,10 @@ const retryReceiptConflict = Effect.retry({
   times: 3,
   while: Schema.is(Schema.Struct({ _tag: Schema.Literal('FeatureProjectStorageError'), reason: Schema.Literal('conflict') })),
 });
+const isUnacknowledgedWrite = Schema.is(Schema.Struct({
+  _tag: Schema.Literal('FeatureProjectStorageError'), reason: Schema.Literals(['storage', 'unavailable']),
+}));
+const unacknowledgedWrite = (error: unknown): error is FeatureProjectStorageError => isUnacknowledgedWrite(error);
 const evidenceFailure = ({ reason }: FeatureEvidenceError) =>
   reason === 'stale' || reason === 'invalid-scope' || reason === 'not-found' ? conflict : unavailable;
 
@@ -232,7 +236,10 @@ const reviewTask = defineFeatureTask({
         const value: Receipt = outcome === 'not-dispatched' ? previousUncertainty ?? { attempt: key, outcome }
           : { attempt: key, outcome, ...(output && { checkpoint: { binding: fingerprint, output } }) };
         yield* save(outcome, latest.revision, value);
-      }).pipe(retryReceiptConflict);
+        // A write T3 did not acknowledge may still have saved a checkpoint. Let T3
+        // reclaim the task so it can recover the receipt without another dispatch.
+        // Every other failure left the receipt unchanged.
+      }).pipe(retryReceiptConflict, Effect.mapError(error => unacknowledgedWrite(error) ? error : unavailable));
       let publishing = saved !== undefined;
       let staleEvidence = false;
       // T3 checks the original pending domain revision and claim at dispatch.
@@ -287,8 +294,6 @@ const reviewTask = defineFeatureTask({
         { binding: fingerprint, output: result.output });
     }).pipe(
       Effect.ensuring(Effect.sync(() => { if (active) activeAttempts.delete(key); })),
-      // An unacknowledged outcome write can leave a completed checkpoint. Let T3
-      // reclaim the task so it can recover the receipt without another dispatch.
       Effect.catch(reason => typeof reason === 'string'
         ? Effect.succeed(reason === conflict ? plan({ state: 'stale', binding, key }) : unavailablePlan)
         : Effect.fail(reason)),
