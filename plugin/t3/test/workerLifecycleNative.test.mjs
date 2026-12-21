@@ -58,7 +58,7 @@ test('one owner admits only one read, aliases share its generation and other pro
   await rename(first.workspaceRoot, join(stage, 'moved'));
   await rename((await project('replacement')).workspaceRoot, first.workspaceRoot);
   assert.deepEqual(await a.query({ input }), { state: 'unavailable' });
-  a.close();
+  await a.close();
   assert.deepEqual(await b.query({ input }), other);
 });
 
@@ -83,14 +83,20 @@ test('closing the portable reader drains an active sample before releasing the c
   assert.equal((await reader.query(null, input)).nodes[0].name, 'target');
   const { index } = addon.CodeEngine.prototype;
   let settled = false;
-  const close = t.mock.method(addon.CodeEngine.prototype, 'close');
+  let closing;
+  const { close: closeEngine } = addon.CodeEngine.prototype;
+  const close = t.mock.method(addon.CodeEngine.prototype, 'close', function () {
+    assert.equal(settled, true);
+    return closeEngine.call(this);
+  });
   t.mock.method(addon.CodeEngine.prototype, 'index', function (...args) {
     const job = index.apply(this, args).finally(() => { settled = true; });
-    reader.close();
+    closing = reader.close();
     return job;
   });
   await assert.rejects(reader.query(null, { codeLineage: { filePath: 'lib.rs', postimages: [] } }),
     { name: 'AbortError' });
+  await closing;
   assert.equal(settled, true);
   assert.equal(close.mock.callCount(), 1);
 });

@@ -6,19 +6,20 @@ import { lstat, opendir, realpath } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { extname, isAbsolute, join, posix, resolve, basename } from 'node:path';
 import * as Clock from 'effect/Clock';
+import * as Cause from 'effect/Cause';
 import * as Stream from 'effect/Stream';
 import * as Effect from 'effect/Effect';
 import * as Option from 'effect/Option';
 import * as Schema from 'effect/Schema';
 import { districtSurvey } from '../../dashboard/scripts/bramblewick-index/districts.mjs';
 import { districtCache } from './src/core/districtCache.mjs';
-import { ownCodeEngines, rankedSources, retainedCheckouts, roster } from './src/core/codeEngines.mjs';
+import { drain, ownCodeEngines, rankedSources, retainedCheckouts, roster } from './src/core/codeEngines.mjs';
 import { readFrameLines, writeFrames } from './src/core/stdioFrames.ts';
 import { defaultDeadlineMs } from './src/core/deadline.ts';
 import { queryCheckout } from './src/core/standaloneIdentity.ts';
 import { acquireReader } from './src/core/standaloneQuerySession.ts';
-import { git, runGit } from './src/core/git.mjs';
-import { capture, digest, extensions, headOf, logicalPath, placeSuffix, readHead, readSource, sample, source,
+import { git } from './src/core/git.mjs';
+import { capture, digest, extensions, logicalPath, placeSuffix, readHead, readSource, sample, source,
   stillSample, testPath, verified } from './src/core/workerSources.mjs';
 import { ProjectCodeQuery, ProjectCodeQueryResult } from './src/core/projectCode.ts';
 import { queryFrameBytes as frameBytes, queryResultBytes as resultBytes } from './src/core/queryFrame.ts';
@@ -52,14 +53,12 @@ function directoryIdentity(path) {
   return `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
 }
 
-async function repository(path, signal) {
-  signal.throwIfAborted();
-  if (typeof path !== 'string' || !isAbsolute(path)) return null;
-  return Effect.runPromise(queryCheckout(path), { signal });
+function repository(path) {
+  return typeof path === 'string' && isAbsolute(path) ? queryCheckout(path) : Effect.succeed(null);
 }
 
 export async function repositoryIdentity(path, signal = new AbortController().signal) {
-  const checkout = await repository(path, signal);
+  const checkout = await Effect.runPromise(repository(path), { signal });
   if (!checkout) throw new Error('Unavailable checkout');
   return checkout.projectId;
 }
@@ -74,21 +73,18 @@ function sameCheckout(a, b) {
 
 // Only disclose file presence for canonical paths admitted by the same Git
 // inventory as capture. A directory is never a file-impact target.
-async function unavailableImpact(root, path, signal) {
+const unavailableImpact = Effect.fn('TraceDecay.unavailableImpact')(function* (root, path) {
   const file = join(root, path);
-  try {
-    if (await realpath(file) !== file) return { state: 'missing' };
-    const stat = await lstat(file);
-    if (stat.isDirectory()) return { state: 'invalid-path' };
-    if (!stat.isFile()) return unavailable;
-    const names = await runGit(root, ['--literal-pathspecs', 'ls-files', '--cached', '--others',
-      '--exclude-standard', '-z', '--', path], { signal });
-    return { state: names.split('\0').includes(path) ? 'unindexed' : 'missing' };
-  } catch (error) {
-    signal.throwIfAborted();
-    return error.code === 'ENOENT' ? { state: 'missing' } : unavailable;
-  }
-}
+  const stat = yield* Effect.tryPromise({ try: async () =>
+    await realpath(file) === file ? lstat(file) : null, catch: error => error,
+  }).pipe(Effect.catchIf(error => error.code === 'ENOENT', () => Effect.succeed(null)));
+  if (!stat) return { state: 'missing' };
+  if (stat.isDirectory()) return { state: 'invalid-path' };
+  if (!stat.isFile()) return unavailable;
+  const names = yield* git(root, ['--literal-pathspecs', 'ls-files', '--cached', '--others',
+    '--exclude-standard', '-z', '--', path]);
+  return { state: names.split('\0').includes(path) ? 'unindexed' : 'missing' };
+}, Effect.orElseSucceed(() => unavailable));
 
 function qualifyDefinitions(path, entries, facts) {
   const declarations = Map.groupBy(facts.symbols.filter(row => row.path === path), row => row.name);
@@ -539,7 +535,7 @@ function verifyPostimages(bytes, requests) {
   });
 }
 
-async function prioritizeLineage(engine, request, states, selected, signal) {
+const prioritizeLineage = Effect.fn('TraceDecay.prioritizeLineage')(function* (native, request, states, selected) {
   // Take one line per verified hunk before spending more work on larger edits.
   const matched = request.postimages.filter((_, i) => states[i] === 'matched');
   if (!matched.length) return selected.symbols;
@@ -560,8 +556,7 @@ async function prioritizeLineage(engine, request, states, selected, signal) {
     let candidates = selected.symbols;
     // Native rows are ordered by declaration start. A page can split a line.
     if (line >= lastStart && remaining) {
-      signal.throwIfAborted();
-      const focus = await engine.selectProjectCodeV1('symbols', remaining, 1, request.filePath, undefined, { line });
+      const focus = yield* native(engine => engine.selectProjectCodeV1('symbols', remaining, 1, request.filePath, undefined, { line }));
       remaining -= focus.symbols.length;
       if (focus.state !== 'not-required' || focus.truncated || focus.files.length !== 1 ||
           focus.files[0].path !== request.filePath || focus.files[0].digest !== selected.files[0].digest) continue;
@@ -573,42 +568,35 @@ async function prioritizeLineage(engine, request, states, selected, signal) {
   }
   for (const row of selected.symbols) rows.set(row.id, row);
   return [...rows.values()].slice(0, lineageSymbolLimit);
-}
+});
 
 // A file proof needs neither a repository grep nor a project-wide rebuild.
 // Keep its short-lived index independent of the retained navigation generation.
-async function proveLineage(root, checkoutPath, request, engine, signal, confirmSample) {
+const proveLineage = Effect.fn('TraceDecay.proveLineage')(function* (root, checkoutPath, request, native, confirmSample) {
   const { filePath, symbol, postimages } = request;
   const empty = { checkoutPath, filePath, state: 'unavailable', digest: null,
     symbolsComplete: false, symbols: [], postimages: [] };
-  const names = await runGit(root, ['--literal-pathspecs', 'ls-files', '--cached', '--others',
-    '--exclude-standard', '-z', '--', filePath], { signal }).catch(() => null);
-  signal.throwIfAborted();
+  const names = yield* git(root, ['--literal-pathspecs', 'ls-files', '--cached', '--others',
+    '--exclude-standard', '-z', '--', filePath]).pipe(Effect.orElseSucceed(() => null));
   if (names === null) return empty;
   if (!names.split('\0').includes(filePath)) {
-    return lstat(join(root, filePath)).then(() => empty, error =>
-      error.code === 'ENOENT' ? { ...empty, state: 'missing' } : empty);
+    return yield* Effect.promise(() => lstat(join(root, filePath)).then(() => empty, error =>
+      error.code === 'ENOENT' ? { ...empty, state: 'missing' } : empty));
   }
-  const head = await headOf(root, signal);
-  let file;
-  try {
-    file = await Effect.runPromise(readSource(root, filePath, { raw: true }), { signal });
-  } catch (error) {
-    signal.throwIfAborted();
-    return error.code === 'ENOENT' ? { ...empty, state: 'missing' } : empty;
-  }
+  const head = yield* readHead(root);
+  const sourceRead = yield* Effect.result(readSource(root, filePath, { raw: true }));
+  if (sourceRead._tag === 'Failure') return sourceRead.failure.code === 'ENOENT' ? { ...empty, state: 'missing' } : empty;
+  const file = sourceRead.success;
   if (!file) return empty;
   const snapshot = { head, files: [file] };
   const proof = { ...empty, symbols: [], state: 'verified', digest: file.sha, postimages: verifyPostimages(file.source, postimages) };
   // Hunk digests describe bytes. Malformed text cannot supply symbol coordinates.
   if (source(filePath) && isUtf8(file.source)) {
-    signal.throwIfAborted();
     const text = file.source.toString('utf8');
-    const { sourceWindows, coverage } = await engine.index([
+    const { sourceWindows, coverage } = yield* native(engine => engine.index([
       { path: filePath, source: text, pathRank: 0 },
-    ], head);
-    signal.throwIfAborted();
-    const selected = await engine.selectProjectCodeV1('symbols', lineageSymbolLimit, 1, filePath, symbol);
+    ], head));
+    const selected = yield* native(engine => engine.selectProjectCodeV1('symbols', lineageSymbolLimit, 1, filePath, symbol));
     const { indexed, windows } = sourceEvidence(selected.files, snapshot, sourceWindows);
     const view = indexed.get(filePath);
     if (view && selected.state === 'not-required') {
@@ -616,7 +604,7 @@ async function proveLineage(root, checkoutPath, request, engine, signal, confirm
         coverage.filesIndexed === 1 && !coverage.filesPartial && !coverage.filesWithheld && !coverage.filesUnsupported;
       proof.symbolsComplete = extracted && !selected.truncated;
       const rows = extracted && selected.truncated && selected.symbols.length === lineageSymbolLimit && symbol === undefined
-        ? await prioritizeLineage(engine, request, proof.postimages, selected, signal)
+        ? yield* prioritizeLineage(native, request, proof.postimages, selected)
         : selected.symbols;
       for (const row of rows) {
         const node = row.path === filePath && view.contains(row) && displaySymbol(row, view);
@@ -633,8 +621,8 @@ async function proveLineage(root, checkoutPath, request, engine, signal, confirm
       }
     }
   }
-  return await verified(root, snapshot, signal, confirmSample) ? proof : empty;
-}
+  return (yield* verified(root, snapshot, confirmSample)) ? proof : empty;
+});
 
 function folderBinding(root) {
   try {
@@ -691,19 +679,14 @@ export function createReader(project, addon, editorDocuments) {
   };
 }
 
-function boundReader({ workspaceRoot, projectId }, api, { engines, signal: lifetime, cache }, selection, editorDocuments) {
+function boundReader({ workspaceRoot, projectId }, api, owner, selection, editorDocuments) {
+  const { engines, cache } = owner;
   const { catalog, rankBatch } = api;
   let languages, placePage;
   const land = { cache, projectId };
-  const lookup = (path, signal) => repository(path, signal).catch(() => null);
+  const lookup = path => repository(path).pipe(Effect.orElseSucceed(() => null));
   const folder = folderBinding(workspaceRoot);
-  const binding = selection ? Promise.resolve(selection) : lookup(workspaceRoot, lifetime);
-  function clearGeneration(root) {
-    Effect.runSync(engines.release(root));
-  }
-  function clearRepository(registered) {
-    Effect.runSync(engines.releaseWhere(({ current }) => sameCommonDirectory(current.checkout, registered)));
-  }
+  const binding = selection ? Promise.resolve(selection) : owner.start(lookup(workspaceRoot));
   function present({ root, rootIdentity, commonDirectory, commonIdentity }) {
     try {
       return realpathSync.native(root) === root && directoryIdentity(root) === rootIdentity &&
@@ -712,53 +695,45 @@ function boundReader({ workspaceRoot, projectId }, api, { engines, signal: lifet
       return false; // A removed checkout no longer owns a retained generation.
     }
   }
-  function retainedSlot(checkout) {
-    const slot = Effect.runSync(engines.peek(checkout.root));
+  const retainedSlot = Effect.fn('TraceDecay.retainedSlot')(function* (checkout) {
+    const slot = yield* engines.peek(checkout.root);
     if (slot && !sameCheckout(slot.current.checkout, checkout)) {
-      clearGeneration(checkout.root);
+      yield* engines.release(checkout.root);
       return undefined;
     }
     return slot;
-  }
+  });
   function close() {
     land.current = land.pending = undefined;
     placePage = undefined;
   }
-  async function query(worktreePath, input, signal) {
+  const query = Effect.fn('TraceDecay.workerQuery')(function* (worktreePath, input) {
     const graph = input?.worldGraph;
     if (graph !== undefined && !validWorldGraph(graph)) return unavailable;
     const absent = () => graph ? unavailableGraph(graph) : unavailable;
-    try {
-      land.pending = undefined;
-      const result = await read(worktreePath, input, signal);
-      signal.throwIfAborted();
-      if (graph) return validGraph(result) ? result : absent();
-      if (input?.worldPlaces !== undefined) return validPlaces(result) ? result : unavailable;
-      if (input?.projectCode !== undefined) return validProjectCodeResult(result) ? result : unavailable;
-      if (input?.survey !== undefined) {
-        if (input.survey?.standalone && result === staleSurvey) return result;
-        const valid = input.survey?.standalone ? validStandaloneSurvey : validSurvey;
-        if (!valid(result)) return unavailable;
-        const plan = land.pending;
-        if (plan && plan !== land.current) {
-          // Publish only after the final checkout and reply checks. A failed
-          // cache write costs restart continuity, never the current survey.
-          try {
-            await cache.save(plan, signal);
-          } catch {
-            result.partial = true;
-          }
-          signal.throwIfAborted();
-          land.current = plan;
-        }
+    land.pending = undefined;
+    const result = yield* read(worktreePath, input).pipe(Effect.catchCauseIf(
+      cause => !Cause.hasInterrupts(cause) && Boolean(input?.projectCode || input?.codeLineage || graph || input?.worldPlaces),
+      () => Effect.succeed(absent()),
+    ));
+    if (graph) return validGraph(result) ? result : absent();
+    if (input?.worldPlaces !== undefined) return validPlaces(result) ? result : unavailable;
+    if (input?.projectCode !== undefined) return validProjectCodeResult(result) ? result : unavailable;
+    if (input?.survey !== undefined) {
+      if (input.survey?.standalone && result === staleSurvey) return result;
+      const valid = input.survey?.standalone ? validStandaloneSurvey : validSurvey;
+      if (!valid(result)) return unavailable;
+      const plan = land.pending;
+      if (plan && plan !== land.current) {
+        // Publish only after the final checkout and reply checks. A failed
+        // cache write costs restart continuity, never the current survey.
+        yield* drain(signal => cache.save(plan, signal)).pipe(Effect.orElseSucceed(() => { result.partial = true; }));
+        land.current = plan;
       }
-      return result;
-    } catch (error) {
-      if ((!input?.projectCode && !input?.codeLineage && !graph && !input?.worldPlaces) || signal.aborted) throw error;
-      return absent();
     }
-  }
-  async function read(worktreePath, input, signal) {
+    return result;
+  });
+  const read = Effect.fn('TraceDecay.workerRead')(function* (worktreePath, input) {
     const places = input?.worldPlaces;
     if (places !== undefined && (!validWorldPlaces(places) || Object.keys(input).length !== 1)) return unavailable;
     if (input?.survey !== undefined && (!validSurveyInput(input.survey) || Object.keys(input).length !== 1)) return unavailable;
@@ -767,11 +742,9 @@ function boundReader({ workspaceRoot, projectId }, api, { engines, signal: lifet
     if (input?.codeLineage !== undefined && Object.keys(input).length !== 1) return unavailable;
     if (input?.memoryRank !== undefined) {
       const { query, tokens, candidates, now } = input.memoryRank;
-      if (signal.aborted || !projectId || !Array.isArray(candidates) ||
+      if (!projectId || !Array.isArray(candidates) ||
           candidates.length === 0 || candidates.length > 32 || typeof rankBatch !== 'function') return unavailable;
-      const scores = await rankBatch(query, tokens, candidates, now, signal);
-      signal.throwIfAborted();
-      return scores;
+      return yield* drain(signal => rankBatch(query, tokens, candidates, now, signal));
     }
     const code = input?.projectCode;
     if (input?.codeLineage !== undefined) {
@@ -782,73 +755,67 @@ function boundReader({ workspaceRoot, projectId }, api, { engines, signal: lifet
     }
     // T3 keys responses by the registered path. Keep file access, generations
     // and citations bound to the physical checkout, even through a symlink.
-    const registered = await binding;
-    signal.throwIfAborted();
+    const registered = yield* Effect.promise(() => binding);
     if (!registered) {
       if (!folder || !input?.survey || Object.keys(input).length !== 1 ||
           (worktreePath != null && worktreePath !== workspaceRoot)) return unavailable;
-      return workspacePage(workspaceRoot, folder, input.survey, signal).catch(() => unavailable);
+      return yield* drain(signal => workspacePage(workspaceRoot, folder, input.survey, signal))
+        .pipe(Effect.orElseSucceed(() => unavailable));
     }
-    Effect.runSync(engines.releaseWhere(({ current }) => !present(current.checkout)));
+    yield* engines.releaseWhere(({ current }) => !present(current.checkout));
     const checkoutPath = resolve(worktreePath ?? workspaceRoot);
     if (checkoutPath.length > 4096) return unavailable;
-    async function boundCheckout() {
-      const main = await lookup(workspaceRoot, signal);
-      signal.throwIfAborted();
+    const boundCheckout = Effect.fn('TraceDecay.bindCheckout')(function* () {
+      const main = yield* lookup(workspaceRoot);
       if (!sameCheckout(registered, main)) {
-        clearRepository(registered);
+        yield* engines.releaseWhere(({ current }) => sameCommonDirectory(current.checkout, registered));
         return null;
       }
       if (worktreePath == null) return main;
-      const linked = await lookup(worktreePath, signal);
-      signal.throwIfAborted();
+      const linked = yield* lookup(worktreePath);
       if (linked && sameCommonDirectory(registered, linked)) return linked;
       // Release an invalidated physical checkout without disturbing its peers.
       // realpath also handles a registered alias whose target was replaced.
       let root = checkoutPath;
       try { root = realpathSync.native(worktreePath); } catch { /* The path was removed. */ }
-      clearGeneration(root);
+      yield* engines.release(root);
       return null;
-    }
-    const checkout = selection ?? await boundCheckout();
+    });
+    const checkout = selection ?? (yield* boundCheckout());
     if (!checkout || checkout.root.length > 4096) return unavailable;
-    let result;
+    const { root } = checkout;
     let stillBound;
-    // Rebinding invokes Git. Saves can land while it runs, so the HEAD and
-    // sampled file identities must be checked after that last checkout lookup.
-    async function confirmSample(head, files) {
-      stillBound = sameCheckout(checkout, await boundCheckout());
-      return stillBound && stillSample(checkout.root, head, files, signal);
-    }
-    const cancel = () => clearGeneration(checkout.root);
-    signal.addEventListener('abort', cancel, { once: true });
-    try {
-      result = await readCheckout(checkout, checkoutPath, input, confirmSample, registered.root, signal);
-    } finally {
-      signal.removeEventListener('abort', cancel);
-      signal.throwIfAborted();
-      stillBound ??= sameCheckout(checkout, await boundCheckout());
-      if (!stillBound) clearGeneration(checkout.root);
-    }
-    return stillBound ? result : unavailable;
-  }
+    // Check HEAD and sampled file identities after the final Git lookup.
+    const confirmSample = (head, files) => boundCheckout().pipe(Effect.flatMap(current => {
+      stillBound = sameCheckout(checkout, current);
+      return stillBound ? stillSample(root, head, files) : Effect.succeed(false);
+    }));
+    return yield* Effect.gen(function* () {
+      const result = yield* readCheckout(checkout, checkoutPath, input, confirmSample, registered.root).pipe(Effect.result);
+      stillBound ??= sameCheckout(checkout, yield* boundCheckout());
+      if (!stillBound) yield* engines.release(root);
+      return stillBound ? yield* Effect.fromResult(result) : unavailable;
+    }).pipe(Effect.onInterrupt(() => engines.release(root)));
+  });
 
-  async function readCheckout(checkout, checkoutPath, input, confirmSample, registeredRoot, signal) {
+  const readCheckout = Effect.fn('TraceDecay.readCheckout')(function* (checkout, checkoutPath, input, confirmSample, registeredRoot) {
     if (input.survey) {
-      return Effect.runPromise(survey({
+      return yield* survey({
         root: checkout.root, physicalCheckoutId: checkout.checkoutId, checkoutPath, registeredRoot, workspaceRoot, land,
-      }, input.survey), { signal });
+      }, input.survey);
     }
+    const { root } = checkout;
     const code = input.projectCode;
     const graph = input.worldGraph;
     if (graph) {
       if (graph.checkoutId !== digest(JSON.stringify([graph.environmentId, checkoutPath]))) return unavailableGraph(graph);
-      if (graph.head !== ((await headOf(checkout.root, signal)) ?? null)) return unavailableGraph(graph, 'stale');
+      if (graph.head !== ((yield* readHead(root)) ?? null)) return unavailableGraph(graph, 'stale');
     }
-    const retained = retainedSlot(checkout)?.current;
-    if (input.worldPlaces) return readPlaces(checkout, checkoutPath, input.worldPlaces, confirmSample, signal);
-    if (input.codeLineage) return withTemporaryEngine(checkout.root, signal, engine =>
-      proveLineage(checkout.root, checkoutPath, input.codeLineage, engine, signal, confirmSample));
+    const previous = yield* retainedSlot(checkout);
+    const retained = previous?.current;
+    if (input.worldPlaces) return yield* readPlaces(checkout, checkoutPath, input.worldPlaces, confirmSample);
+    if (input.codeLineage) return yield* engines.temporary(root, native =>
+      proveLineage(root, checkoutPath, input.codeLineage, native, confirmSample));
     if (code && !languages) {
       const { revision, languages: descriptors } = catalog();
       languages = { catalogRevision: revision, languages: descriptors
@@ -873,59 +840,47 @@ function boundReader({ workspaceRoot, projectId }, api, { engines, signal: lifet
         .filter(name => name && /^[A-Za-z_$][\w$]*$/.test(name)),
       search: code?.operation === 'search',
     };
-    const snapshot = await capture(checkout.root, path, signal, { other, compare, terms,
+    const snapshot = yield* capture(root, path, { other, compare, terms,
       retained: graph && retained?.agent ? undefined : retained, visiblePaths: graph?.paths, editorDocuments });
-    signal.throwIfAborted();
     if (graph && snapshot && graph.head !== (snapshot.head ?? null)) return unavailableGraph(graph, 'stale');
     // A map may warm the engine before the first code query. Its visible
     // paths are not a project code roster to compare against a wider sample.
-    if (compare) return snapshot && await confirmSample(snapshot.head, snapshot.files)
+    if (compare) return snapshot && (yield* confirmSample(snapshot.head, snapshot.files))
       ? projectReport(checkoutPath, code.operation, languages, snapshot, retained?.agent ? retained : undefined) : unavailable;
     if (!snapshot || !snapshot.files.length || (other && !snapshot.files.some(file => file.path === other))) {
-      return graph ? unavailableGraph(graph, 'unavailable', snapshot?.listed) : code ? unavailable : unavailableImpact(checkout.root, path, signal);
+      return graph ? unavailableGraph(graph, 'unavailable', snapshot?.listed) : code ? unavailable : yield* unavailableImpact(root, path);
     }
     if (graph && retained?.agent && retained.fingerprint !== snapshot.fingerprint) {
-      return readMapSample(checkout, graph, snapshot, retained, confirmSample, signal);
+      return yield* readMapSample(checkout, graph, snapshot, retained, confirmSample);
     }
     const reused = retained?.fingerprint === snapshot.fingerprint;
-    const current = reused ? retained : await Effect.runPromise(engines.index(checkout, snapshot), { signal });
-    signal.throwIfAborted();
+    const slot = reused ? previous : yield* engines.index(checkout, snapshot);
+    const { current } = slot;
+    const native = use => engines.runNative(slot, use);
     // Identical samples can have distinct selectors. Refresh follows the most recent one.
     if (!graph) Object.assign(current, { agent: true, path, other, terms, hints: snapshot.hints,
       listed: snapshot.listed, failed: snapshot.failed, relevant: snapshot.relevant });
-    async function verifySnapshot() {
-      const checked = await verified(checkout.root, snapshot, signal, confirmSample);
-      signal.throwIfAborted();
+    const verifySnapshot = verified(root, snapshot, confirmSample).pipe(Effect.tap(checked => Effect.sync(() => {
       // The retained hint contains no raw source. Render only from checked bytes.
       current.sourceStamps = checked && new Map(checked.files.filter(file => !file.editor).map(({ path, sha, size, stamp }) =>
         [path, { path, sha, size, stamp }]));
-      return checked;
-    }
+    })));
     if (graph) {
-      const facts = await current.engine.facts(true);
-      signal.throwIfAborted();
+      const facts = yield* native(engine => engine.facts(true));
       // Review the full native sample once, before the renderer drops nodes or edges.
-      let unused;
-      if (graph.reviewUnused) {
-        try {
-          unused = await unusedFunctions(checkout.root, snapshot.files.map(file => file.path), facts, current.indexed, signal);
-        } catch {
-          signal.throwIfAborted();
-          // A failed text scan must withhold hints without taking down the roads.
-          unused = { withheld: true };
-        }
-      }
-      const checked = await verifySnapshot();
-      return checked ? repositoryGraph(graph, facts, checked, current.indexed.sourceWindows, unused) : unavailableGraph(graph, 'stale');
+      const unused = graph.reviewUnused ? yield* unusedFunctions(root, snapshot.files.map(file => file.path), facts, current.indexed)
+        .pipe(Effect.orElseSucceed(() => ({ withheld: true }))) : undefined;
+      const checked = yield* verifySnapshot;
+      return checked ? yield* Effect.tryPromise(() => repositoryGraph(graph, facts, checked, current.indexed.sourceWindows, unused)) :
+        unavailableGraph(graph, 'stale');
     }
     if (code) {
       if (code.operation === 'status') {
         // The native selector already owns the census. A first status read
         // needs neither graph rows nor a traversal across the addon boundary.
         const census = current.stats ? undefined : generationCensus(
-          (await current.engine.selectProjectCodeV1('status', 1, 1)).summary, current.indexedAt);
-        signal.throwIfAborted();
-        if (!await verifySnapshot()) return unavailable;
+          (yield* native(engine => engine.selectProjectCodeV1('status', 1, 1))).summary, current.indexedAt);
+        if (!(yield* verifySnapshot)) return unavailable;
         if (census) Object.assign(current, census);
         return projectReport(checkoutPath, code.operation, languages, snapshot, current);
       }
@@ -933,27 +888,24 @@ function boundReader({ workspaceRoot, projectId }, api, { engines, signal: lifet
         const selector = code.operation === 'symbols' ? code : code.symbol;
         const line = selector.line && Math.min(selector.line, 0xffffffff);
         let member;
-        const select = async limit => {
-          signal.throwIfAborted();
-          const page = () => current.engine.selectProjectCodeV1(code.operation, limit, code.depth ?? 1,
-            selector.filePath, selector.name, { line, member });
-          let value = await page();
-          if (!member && value.memberCalls?.truncated) {
+        const select = Effect.fn('TraceDecay.selectProjectCode')(function* (limit) {
+          const page = () => native(engine => engine.selectProjectCodeV1(code.operation, limit, code.depth ?? 1,
+            selector.filePath, selector.name, { line, member }));
+          let value = yield* page();
+          if (!member && value.memberCalls) {
             const [method] = value.symbols;
             const language = value.files.find(file => file.path === method.path)?.language;
             member = memberPattern(method, language, value.memberCalls.sameNameCount);
-            signal.throwIfAborted();
-            if (member) value = await page();
+            if (member) value = yield* page();
           }
-          signal.throwIfAborted();
           return value;
-        };
+        });
         let limit = code.limit ?? 50;
-        let selection = await select(limit);
+        let selection = yield* select(limit);
         const census = generationCensus(selection.summary, current.indexedAt);
         const report = projectReport(checkoutPath, code.operation, languages, snapshot, { ...current, ...census });
         while (limit > 0) {
-          const checked = await verifySnapshot();
+          const checked = yield* verifySnapshot;
           if (!checked) return unavailable;
           const rendered = renderSelection(selection, report, checked, current.indexed.sourceWindows, limit);
           const size = Buffer.byteLength(JSON.stringify(rendered));
@@ -962,17 +914,16 @@ function boundReader({ workspaceRoot, projectId }, api, { engines, signal: lifet
             return rendered;
           }
           limit = Math.floor(limit * resultBytes / size);
-          if (limit) selection = await select(limit);
+          if (limit) selection = yield* select(limit);
         }
         return unavailable;
       }
       if (code.operation === 'tests' && current.indexed.coverage.testAttributionLimited) return unavailable;
-      const facts = await current.engine.facts(importEvidence.has(code.operation));
-      signal.throwIfAborted();
+      const facts = yield* native(engine => engine.facts(importEvidence.has(code.operation)));
       const unused = code.operation === 'dead-code'
-        ? await unusedFunctions(checkout.root, [code.filePath], facts, current.indexed, signal)
+        ? yield* unusedFunctions(root, [code.filePath], facts, current.indexed)
         : undefined;
-      const checked = await verifySnapshot();
+      const checked = yield* verifySnapshot;
       if (!checked) return unavailable;
       current.stats = { nodes: facts.symbols.length, edges: facts.relations.length,
         files: facts.files.length, lastUpdated: current.indexedAt };
@@ -983,13 +934,11 @@ function boundReader({ workspaceRoot, projectId }, api, { engines, signal: lifet
       const report = projectReport(checkoutPath, code.operation, languages, snapshot, current);
       return projectQuery(code, report, facts, checked, current.indexed.sourceWindows, unused);
     }
-    const impact = await current.engine.impact(input.path, input.symbol);
-    signal.throwIfAborted();
+    const impact = yield* native(engine => engine.impact(input.path, input.symbol));
     if (!impact.sourceDigest) return { state: 'unindexed' };
-    const moduleFacts = input.symbol === undefined ? await current.engine.facts?.(true) : undefined;
-    const checked = await verifySnapshot();
+    const moduleFacts = input.symbol === undefined ? yield* native(engine => engine.facts?.(true)) : undefined;
+    const checked = yield* verifySnapshot;
     if (!checked) return { state: 'changed' };
-    signal.throwIfAborted();
     // A caller or test may live in a different file from the inspected symbol.
     // Bind each jump to the original bytes verified above, before applying the frame budget.
     for (const rows of [impact.symbols, impact.callers, impact.tests]) {
@@ -999,51 +948,41 @@ function boundReader({ workspaceRoot, projectId }, api, { engines, signal: lifet
     const importers = moduleFacts && importingModules(input.path, moduleFacts, checked, current.indexed.sourceWindows);
     return bounded({ state: 'ready', ...impact, ...(importers && { importers }), worktree: digest(checkout.root), digest: snapshot.files[0].sha,
       head: snapshot.head ?? null, omitted: snapshot.omitted, reused });
-  }
+  });
 
   // Panning to a different sample must not replace the agent's retained index
   // or change the focus used by its next status or freshness query.
-  async function readMapSample(checkout, graph, snapshot, retained, confirmSample, signal) {
+  const readMapSample = Effect.fn('TraceDecay.readMapSample')(function* (checkout, graph, snapshot, retained, confirmSample) {
     const key = digest(JSON.stringify([graph.checkoutId, [...graph.paths].sort(), snapshot.fingerprint, snapshot.listed,
       snapshot.failed, snapshot.omitted, snapshot.files.map(file => file.path)]));
-    const verify = () => verified(checkout.root, snapshot, signal, confirmSample);
+    const verify = verified(checkout.root, snapshot, confirmSample);
     const stale = () => unavailableGraph(graph, 'stale');
     if (retained.mapSample?.key === key) {
-      if (!await verify()) return stale();
+      if (!(yield* verify)) return stale();
       return { ...structuredClone(retained.mapSample.result), observedAt: Date.now() };
     }
-    return withTemporaryEngine(checkout.root, signal, async engine => {
-      const { sourceWindows } = await engine.index(rankedSources(snapshot.files).map(
-        ({ path, source, pathRank }) => ({ path, source, pathRank })), snapshot.head);
-      signal.throwIfAborted();
-      const facts = await engine.facts(true);
-      signal.throwIfAborted();
-      const checked = await verify();
+    return yield* engines.temporary(checkout.root, native => Effect.gen(function* () {
+      const { sourceWindows } = yield* native(engine => engine.index(rankedSources(snapshot.files).map(
+        ({ path, source, pathRank }) => ({ path, source, pathRank })), snapshot.head));
+      const facts = yield* native(engine => engine.facts(true));
+      const checked = yield* verify;
       if (!checked) return stale();
-      const result = await repositoryGraph(graph, facts, checked, sourceWindows);
+      const result = yield* Effect.tryPromise(() => repositoryGraph(graph, facts, checked, sourceWindows));
       if (result.state === 'partial') retained.mapSample = { key, result: structuredClone(result) };
       return result;
-    });
-  }
+    }));
+  });
 
-  function withTemporaryEngine(root, signal, read) {
-    signal.throwIfAborted();
-    return Effect.runPromise(engines.temporary(root, read), { signal }).catch(error => {
-      signal.throwIfAborted();
-      throw error;
-    });
-  }
-
-  async function readPlaces(checkout, checkoutPath, request, confirmSample, signal) {
+  const readPlaces = Effect.fn('TraceDecay.readPlaces')(function* (checkout, checkoutPath, request, confirmSample) {
     const { root } = checkout;
     const { environmentId, checkoutId, head, path, search, generation, offset = 0 } = request;
     if (checkoutId !== digest(JSON.stringify([environmentId, checkoutPath]))) return unavailable;
-    if (head !== (await headOf(root, signal) ?? null)) return stalePlaces;
+    if (head !== ((yield* readHead(root)) ?? null)) return stalePlaces;
 
     if (request.source) {
       const { startLine, endLine } = request;
       const snapshot = { head: head ?? undefined, files: [{ path, sha: request.digest }] };
-      const checked = await verified(root, snapshot, signal, confirmSample);
+      const checked = yield* verified(root, snapshot, confirmSample);
       if (!checked) return stalePlaces;
       const [file] = checked.files;
       if (!isUtf8(file.source) || file.source.includes(0)) return unavailable;
@@ -1051,24 +990,23 @@ function boundReader({ workspaceRoot, projectId }, api, { engines, signal: lifet
       // The range reader uses LF and CRLF coordinates. The JS/TS analyzer
       // also recognizes standalone CR and Unicode separators.
       if (/\r(?!\n)|[\u2028\u2029]/.test(text)) return unavailable;
-      const admitted = await withTemporaryEngine(root, signal, async engine => {
-        const { sourceWindows } = await engine.index([{ path, source: text, pathRank: 0 }], snapshot.head);
-        signal.throwIfAborted();
-        const facts = await engine.facts(false);
+      const admitted = yield* engines.temporary(root, native => Effect.gen(function* () {
+        const { sourceWindows } = yield* native(engine => engine.index([{ path, source: text, pathRank: 0 }], snapshot.head));
+        const facts = yield* native(engine => engine.facts(false));
         const { indexed, windows } = sourceEvidence(facts.files, checked, sourceWindows);
         return indexed.has(path) && !windows.has(path);
-      });
+      }));
       if (!admitted) return unavailable;
-      if (!await confirmSample(snapshot.head, checked.files)) return stalePlaces;
+      if (!(yield* confirmSample(snapshot.head, checked.files))) return stalePlaces;
       const readLines = (startLine, endLine) => readSourceRange({ path, startLine, endLine, maxBytes: 4096 },
         () => Effect.succeed(file.source));
       // A compiler point after the final newline has no physical source line.
-      const { range, eofLine } = await Effect.runPromise(readLines(startLine, endLine).pipe(
+      const { range, eofLine } = yield* readLines(startLine, endLine).pipe(
         Effect.map(range => ({ range })),
         Effect.catchIf(error => error.reason === 'out-of-range' && error.totalLines > 0
           && startLine === endLine && startLine === error.totalLines + 1 && file.source.at(-1) === 10,
         error => readLines(error.totalLines, error.totalLines).pipe(Effect.map(range => ({ range, eofLine: startLine })))),
-      ), { signal });
+      );
       return { state: 'source', checkoutId, head, path, digest: range.digest,
         startLine: range.startLine, endLine: range.endLine, text: range.text, truncated: range.truncated,
         nextLine: range.endLine < range.totalLines && range.endLine < endLine ? range.endLine + 1 : null,
@@ -1085,17 +1023,16 @@ function boundReader({ workspaceRoot, projectId }, api, { engines, signal: lifet
       const scripts = new Set(languages.find(row => row.name === 'typescript').extensions);
       const related = search ? suffixes : scripts.has(placeSuffix(path)) ? scripts : new Set();
       const terms = search ? { literals: [search], suffixes } : undefined;
-      const snapshot = await capture(root, path, signal, { terms, placeExtensions: related });
+      const snapshot = yield* capture(root, path, { terms, placeExtensions: related });
       if (!snapshot) return generation || request.digest ? stalePlaces : unavailable;
       if (head !== (snapshot.head ?? null) || (request.digest && request.digest !== snapshot.files[0]?.sha)) return stalePlaces;
       if (search || page?.fingerprint !== snapshot.fingerprint || page.failed !== snapshot.failed || page.omitted !== snapshot.omitted) {
-        const result = await withTemporaryEngine(root, signal, engine =>
-          collectPlaces(root, snapshot, engine, signal, { revision, scripts, suffixes }, request));
-        signal.throwIfAborted();
+        const result = yield* engines.temporary(root, native =>
+          collectPlaces(root, snapshot, native, { revision, scripts, suffixes }, request));
         if (!result) return unavailable;
         if (search) {
-          const valid = snapshot.files.length ? await verified(root, snapshot, signal, confirmSample) :
-            await confirmSample(snapshot.head, []);
+          const valid = snapshot.files.length ? yield* verified(root, snapshot, confirmSample) :
+            yield* confirmSample(snapshot.head, []);
           return valid ? result : stalePlaces;
         }
         if (result.length > maxProgramBytes) return unavailable;
@@ -1109,12 +1046,12 @@ function boundReader({ workspaceRoot, projectId }, api, { engines, signal: lifet
     if ((generation && generation !== page.generation) || head !== (page.head ?? null) ||
         (request.digest && request.digest !== page.files[0].sha)) return stalePlaces;
     if (offset >= page.bytes.length) return unavailable;
-    if (!await verified(root, page, signal, confirmSample)) return stalePlaces;
+    if (!(yield* verified(root, page, confirmSample))) return stalePlaces;
     const end = Math.min(offset + placeSliceBytes, page.bytes.length);
     placePage = page;
     return { state: 'page', checkoutId, head, generation: page.generation, offset, gzip: page.gzip,
       next: end < page.bytes.length ? end : null, data: page.bytes.toString('base64', offset, end) };
-  }
+  });
 
   return { query, close, ready: binding.then(() => undefined) };
 }
@@ -1129,15 +1066,14 @@ export function createWorker(project, api, editorDocuments, cache) {
     reader.close();
     for (const entry of repositories.values()) entry.reader.close();
     repositories.clear();
-    owner.close();
+    return owner.close();
   }
-  async function dispatch({ repositoryRoot: root, worktreePath, input }, signal) {
-    if (root === undefined) return reader.query(worktreePath, input, signal);
+  const dispatch = Effect.fn('TraceDecay.dispatchWorkerRead')(function* ({ repositoryRoot: root, worktreePath, input }) {
+    if (root === undefined) return yield* reader.query(worktreePath, input);
 
     // Only the host envelope authorizes a fresh selection. This replaces the
     // reader's initial checkout lookup. Its final check stays pinned.
-    const checkout = await repository(root, signal).catch(() => null);
-    signal.throwIfAborted();
+    const checkout = yield* repository(root).pipe(Effect.orElseSucceed(() => null));
     let entry = repositories.get(root);
     repositories.delete(root);
     if (entry && !sameCheckout(entry.checkout, checkout)) {
@@ -1154,12 +1090,10 @@ export function createWorker(project, api, editorDocuments, cache) {
       entry = { checkout, reader: boundReader({ ...project, workspaceRoot: root }, api, owner, checkout) };
     }
     repositories.set(root, entry);
-    return entry.reader.query(null, input, signal);
-  }
-  const read = frame => owner.engines.withExclusiveRead(async signal => {
-    owner.signal.throwIfAborted();
-    return dispatch(frame, AbortSignal.any([signal, owner.signal]));
-  }, () => validWorldGraph(frame.input?.worldGraph) ? unavailableGraph(frame.input.worldGraph) : unavailable);
+    return yield* entry.reader.query(null, input);
+  });
+  const read = frame => owner.read(dispatch(frame), () =>
+    validWorldGraph(frame.input?.worldGraph) ? unavailableGraph(frame.input.worldGraph) : unavailable);
   const query = frame => {
     const projectRead = frame.repositoryRoot !== undefined || frame.input?.memoryRank !== undefined;
     if (projectRead && owner.signal.aborted) return Promise.resolve(unavailable);
@@ -1203,9 +1137,9 @@ const stalePlaces = Object.freeze({ state: 'stale' });
 
 // Compare only the captured bytes to HEAD. Git status/diff against the working
 // tree could execute a checkout's configured clean filters.
-async function placeDirty(root, head, files, signal) {
+const placeDirty = Effect.fn('TraceDecay.placeDirty')(function* (root, head, files) {
   if (!head) return null;
-  const tree = await runGit(root, ['--literal-pathspecs', 'ls-tree', '-z', head, '--', ...files.map(file => file.path)], { signal });
+  const tree = yield* git(root, ['--literal-pathspecs', 'ls-tree', '-z', head, '--', ...files.map(file => file.path)]);
   const blobs = new Map();
   for (const row of tree.split('\0')) {
     const match = /^100(?:644|755) blob ([a-f0-9]+)\t(.+)$/.exec(row);
@@ -1213,7 +1147,7 @@ async function placeDirty(root, head, files, signal) {
   }
   return files.some(file => blobs.get(file.path) !== createHash(head.length === 64 ? 'sha256' : 'sha1')
     .update(`blob ${file.size}\0`).update(file.source).digest('hex'));
-}
+});
 
 function nativePlaces(file, view, symbols, relations) {
   const limitation = `TraceDecay ${view.language} symbols only. Statements, control flow and export status are unavailable.`;
@@ -1278,7 +1212,7 @@ function afterFilteredHeader(source, window) {
   return '\n'.repeat(lines.length) + source.subarray(newline + 1).toString('utf8');
 }
 
-async function collectPlaces(root, snapshot, engine, signal, { revision, scripts, suffixes }, request) {
+const collectPlaces = Effect.fn('TraceDecay.collectPlaces')(function* (root, snapshot, runNative, { revision, scripts, suffixes }, request) {
   const { files, head } = snapshot;
   const inputs = rankedSources(files).filter(file => suffixes.has(placeSuffix(file.path)) &&
     isUtf8(file.source) && !file.source.includes(0));
@@ -1289,11 +1223,9 @@ async function collectPlaces(root, snapshot, engine, signal, { revision, scripts
     native.push({ path: request.path, digest: files[0].sha, status: 'unsupported', definitions: [], diagnostics: [],
       limitations: ['No supported source analyzer is available for this file type or encoding.'] });
   } else if (inputs.length) {
-    const { sourceWindows } = await engine.index(inputs.map(({ path, source, pathRank }) =>
-      ({ path, source: source.toString('utf8'), pathRank })), head);
-    signal.throwIfAborted();
-    const facts = await engine.facts(false);
-    signal.throwIfAborted();
+    const { sourceWindows } = yield* runNative(engine => engine.index(inputs.map(({ path, source, pathRank }) =>
+      ({ path, source: source.toString('utf8'), pathRank })), head));
+    const facts = yield* runNative(engine => engine.facts(false));
     const { indexed, windows } = sourceEvidence(facts.files, snapshot, sourceWindows);
     const symbols = Map.groupBy(facts.symbols, row => row.path);
     for (const file of inputs) {
@@ -1319,7 +1251,7 @@ async function collectPlaces(root, snapshot, engine, signal, { revision, scripts
     limitations.push('Unreadable, unsupported, sanitized or unverified sources are excluded from analysis.');
   }
   if (request.path && ![...entries, ...native].some(file => file.path === request.path)) return null;
-  const dirty = request.search ? null : await placeDirty(root, head, files, signal);
+  const dirty = request.search ? null : yield* placeDirty(root, head, files);
   if (!request.search) limitations.push('Dirty compares sampled working file bytes with HEAD. Other files and staged-only changes are unchecked.');
   const metadata = { revision: head ?? null, dirty, limitations };
   if (!entries.length) {
@@ -1327,8 +1259,7 @@ async function collectPlaces(root, snapshot, engine, signal, { revision, scripts
     return Buffer.from(JSON.stringify({ format: 'bramblewick.program/1', ...metadata, files: native,
       analyzer: 'TraceDecay ' + revision, configuration: 'Native symbol extraction from verified working files.' }));
   }
-  const { analyze } = await import('../../dashboard/scripts/bramblewick-index/analyze.mjs');
-  signal.throwIfAborted();
+  const { analyze } = yield* Effect.tryPromise(() => import('../../dashboard/scripts/bramblewick-index/analyze.mjs'));
   const entryPath = request.path && snapshot.omitted ? request.path : undefined;
   if (entryPath) limitations.push('Only this file and its relative imports available in the sample are included.');
   function compile(inputs) {
@@ -1348,7 +1279,7 @@ async function collectPlaces(root, snapshot, engine, signal, { revision, scripts
   // Dropping files after analysis would leave apparently resolved calls to absent definitions.
   limitations.push('Nearby files exceeded the program size limit. Only the selected file was analyzed.');
   return Buffer.from(JSON.stringify(compile(entries.filter(file => file.path === request.path))));
-}
+});
 
 function searchPlaces(files, { checkoutId, head, search, offset = 0 }) {
   const term = search.toLowerCase();
@@ -1805,7 +1736,7 @@ function memberPattern(method, language, sameNameCount) {
 }
 
 function appendDisplayReferences({ result, target, members, unresolved, ids, limit, symbol, language, site, connect }) {
-  const member = memberPattern(target, target?.language, members?.sameNameCount);
+  const member = members && memberPattern(target, target?.language, members.sameNameCount);
   const guesses = member ? unresolved.filter(row => row.kind === 'calls' && row.name.length <= 512 &&
     (row.name === member.exact || row.name.endsWith(member.suffix)) && language(row.source) === 'rust' && site(row)) : [];
   if (member && members.truncated) result.coverage.resultLimitReached = true;
@@ -1895,8 +1826,8 @@ function reviewableJavaMethod(row) {
 // query only, veto candidates mentioned anywhere else in Git-visible text.
 // This includes untracked sources outside the sample and deliberately lets
 // comments suppress suggestions. A failed or over-budget scan fails closed.
-async function unusedFunctions(root, paths, facts, { coverage, sourceWindows, partialPaths }, signal) {
-  if (coverage.resultLimitReached) throw new Error('Incomplete extraction');
+const unusedFunctions = Effect.fn('TraceDecay.unusedFunctions')(function* (root, paths, facts, { coverage, sourceWindows, partialPaths }) {
+  if (coverage.resultLimitReached) return yield* Effect.fail(new Error('Incomplete extraction'));
   const eligible = new Set(paths);
   const windows = new Map(sourceWindows?.map(row => [row.path, row]));
   // A test reachability budget limits the transitive join. Native roots
@@ -1922,13 +1853,13 @@ async function unusedFunctions(root, paths, facts, { coverage, sourceWindows, pa
   const batch = candidates.slice(0, 200);
   const counts = new Map(batch.map(row => [row.name, 0]));
   if (counts.size) {
-    const output = await runGit(root, ['grep', '--no-textconv', '--untracked', '--exclude-standard',
-      '--threads=4', '--no-color', '-I', '-h', '-o', '-w', '-F', '-f', '-', '--'], { signal, patterns: [...counts.keys()] });
+    const output = yield* git(root, ['grep', '--no-textconv', '--untracked', '--exclude-standard',
+      '--threads=4', '--no-color', '-I', '-h', '-o', '-w', '-F', '-f', '-', '--'], { patterns: [...counts.keys()] });
     for (const name of output.split('\n')) if (counts.has(name)) counts.set(name, counts.get(name) + 1);
   }
   return { ids: new Set(batch.filter(row => counts.get(row.name) === 1).map(row => row.id)),
     limited: eligible.size < paths.length || candidates.length > batch.length };
-}
+});
 
 function projectQuery(query, report, facts, snapshot, sourceWindows, unused) {
   const { operation } = query;

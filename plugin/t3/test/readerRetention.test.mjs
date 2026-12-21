@@ -102,8 +102,8 @@ test('worktree aliases share an owner and eviction closes the least recently use
   assert.equal((await reader.query(second, input)).reused, false);
   assert.equal(thirdOwner.closed, 1);
   assert.equal(api.owners.filter(owner => !owner.closed).length, 2);
-  reader.close();
-  reader.close();
+  await reader.close();
+  await reader.close();
   assert.ok(api.owners.every(owner => owner.closed === 1 && owner.cancelled === 1));
 });
 

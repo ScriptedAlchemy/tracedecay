@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import * as Effect from 'effect/Effect';
@@ -77,12 +76,12 @@ test('release and predicate release close only the selected checkouts', t => {
   assert.deepEqual(log.slice(4), [['cancel', '/a'], ['close', '/a']]);
 });
 
-test('closing the owner cancels and closes every retained engine exactly once', t => {
+test('closing the owner cancels and closes every retained engine exactly once', async t => {
   const { engines: pool, run, close, log } = engines(t);
   run(pool.retain('/a'));
   run(pool.retain('/b'));
-  close();
-  close();
+  await close();
+  await close();
   assert.deepEqual(log.slice(2).sort(), [['cancel', '/a'], ['cancel', '/b'], ['close', '/a'], ['close', '/b']].sort());
 });
 
@@ -90,13 +89,13 @@ test('a temporary engine leaves retained checkouts warm and closes after its rea
   const { engines: pool, run, log } = engines(t);
   run(pool.retain('/a'));
   run(pool.retain('/b'));
-  const value = await Effect.runPromise(pool.temporary('/c', async engine => {
-    await engine.index([{ path: 'lib.rs', source: 'pub fn sampled() {}' }]);
-    return engine.impact('lib.rs');
-  }));
+  const value = await Effect.runPromise(pool.temporary('/c', native => Effect.gen(function* () {
+    yield* native(engine => engine.index([{ path: 'lib.rs', source: 'pub fn sampled() {}' }]));
+    return yield* native(engine => engine.impact('lib.rs'));
+  })));
   assert.equal(value.symbols[0].name, 'sampled');
   assert.deepEqual(log.slice(2), [['open', '/c'], ['close', '/c']]);
-  await assert.rejects(Effect.runPromise(pool.temporary('/d', async () => { throw new Error('read failed'); })),
+  await assert.rejects(Effect.runPromise(pool.temporary('/d', () => Effect.fail(new Error('read failed')))),
     /read failed/);
   assert.deepEqual(log.slice(4), [['open', '/d'], ['close', '/d']]);
   assert.ok(run(pool.peek('/a')) && run(pool.peek('/b')));
@@ -106,12 +105,12 @@ test('interrupting a temporary read cancels its native work before closing it', 
   const { engines: pool, log } = engines(t);
   let started;
   const running = new Promise(resolve => { started = resolve; });
-  const fiber = Effect.runFork(pool.temporary('/c', (_, signal) => {
-    started();
-    return once(signal, 'abort');
-  }));
-  await running;
-  const exit = await Effect.runPromise(Fiber.interrupt(fiber).pipe(Effect.andThen(Fiber.await(fiber))));
+  const fiber = Effect.runFork(pool.temporary('/c', native => native(() => new Promise(started))));
+  const settle = await running;
+  const interrupted = Effect.runPromise(Fiber.interrupt(fiber).pipe(Effect.andThen(Fiber.await(fiber))));
+  assert.deepEqual(log, [['open', '/c'], ['cancel', '/c']]);
+  settle();
+  const exit = await interrupted;
   assert.ok(Exit.hasInterrupts(exit));
   assert.deepEqual(log, [['open', '/c'], ['cancel', '/c'], ['close', '/c']]);
 });
@@ -119,11 +118,8 @@ test('interrupting a temporary read cancels its native work before closing it', 
 test('an aborted caller signal interrupts a temporary read', async t => {
   const { engines: pool, log } = engines(t);
   const stop = new AbortController();
-  const pending = Effect.runPromise(pool.temporary('/c', (_, signal) => {
-    const interrupted = once(signal, 'abort');
-    stop.abort();
-    return interrupted;
-  }), { signal: stop.signal });
+  const pending = Effect.runPromise(pool.temporary('/c', native => native(async () => stop.abort())),
+    { signal: stop.signal });
   await assert.rejects(pending);
   assert.deepEqual(log, [['open', '/c'], ['cancel', '/c'], ['close', '/c']]);
 });
