@@ -1,11 +1,11 @@
 import { realpath } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { toUSVString } from 'node:util';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { ConversationError, conversationId, exchangeRequest, hash } from '../lcm/standaloneConversation.ts';
 import { conversationHistory } from '../standaloneHistory.ts';
-import { maxMessageCharacters, sanitizeMessage } from './messageText.ts';
+import { isRetainableMessage, maxMessageCharacters } from './messageText.ts';
 import { checkoutIdentity } from './standaloneIdentity.ts';
 
 const id = conversationId;
@@ -112,14 +112,17 @@ export const captureHook = Effect.fn('TraceDecay.captureHook')(function* (
     try: () => JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(frame)), catch: invalid,
   });
   const { cwd, sessionId, event, nativeId, message } = yield* providers[provider](payload);
-  if (resolve(cwd) !== resolve(root)) return yield* denied();
   const directory = yield* Effect.tryPromise({ try: () => realpath(dirname(history)), catch: denied });
   const file = join(directory, basename(history));
-  const checkout = checkoutIdentity(root).pipe(Effect.flatMap(({ root: physical, checkoutId }) => {
+  const checkout = Effect.gen(function* () {
+    const { root: physical, checkoutId } = yield* checkoutIdentity(root);
+    const eventDirectory = yield* Effect.tryPromise({ try: () => realpath(cwd), catch: denied });
+    if (eventDirectory !== physical) return yield* denied();
     const path = relative(physical, directory);
     const outside = isAbsolute(path) || path === '..' || path.startsWith('..' + sep);
-    return outside ? Effect.succeed(checkoutId) : Effect.fail(denied());
-  }));
+    if (!outside) return yield* denied();
+    return checkoutId;
+  });
 
   const session = { provider, sessionId };
   const status = yield* Effect.scoped(conversationHistory(file, { ...session, operation: 'capture-status' }, checkout));
@@ -130,10 +133,9 @@ export const captureHook = Effect.fn('TraceDecay.captureHook')(function* (
   const reference = event + ':' + key;
   const runId = Schema.is(conversationId)(reference) ? reference : event + ':digest:' + hash(key);
   const run = { ...session, runId, revision: null, cursor, consentRevision };
-  const text = message && sanitizeMessage(message.text);
-  const record = text && { ...run, operation: 'record', messages: [{ ...message, text }] };
+  const record = message && isRetainableMessage(message.text) && { ...run, operation: 'record', messages: [message] };
   const gap = !message ? 'source-unavailable' :
-    message.text.length > maxMessageCharacters || text ? 'source-truncated' : 'source-withheld';
+    message.text.length > maxMessageCharacters || record ? 'source-truncated' : 'source-withheld';
   const request = record && validRecord(record) ? record : {
     ...run, operation: 'capture-gap', gap,
   };
