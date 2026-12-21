@@ -343,8 +343,10 @@ class Pool:
 
     def could_run(self, task, machine):
         """Whether a guest booted from this offer could take the check. The work disk is known after one boot."""
-        size = room(machine) if self.size is None else self.size
-        return (holds(task[1], machine, *size, self.disks.get(host_of(machine), HEAVY_DISK))
+        free = room(machine)
+        size = self.size or free
+        return (free[0] >= size[0] and free[1] >= size[1]
+                and holds(task[1], machine, *size, self.disks.get(host_of(machine), HEAVY_DISK))
                 and machine["maxSeconds"] - 300 >= EXPECTED_MINUTES[task[1]] * 60)
 
     def assign(self):
@@ -467,20 +469,24 @@ class Pool:
         group.send(dict(op="bundle"), self.bundle)
 
     def outgrown(self, group):
-        """Whether a guest booted on part of a busy machine could now reboot with room for another build."""
+        """Whether a machine whose guests booted while it was busy could now boot guests with room for another build."""
         if self.size or self.offers_at < group.ready_at + self.scan_seconds:
             return False  # That offer predates this guest or may not count it yet.
+        if not any(check in HEAVY for _, check in self.pending):
+            return False  # Larger guests cost these their warm slots, which only a waiting build repays.
         for member in group.members:
-            if member.seen:
-                # Closing the guest returns what it holds, so the next one gets that and what is free now.
-                free = self.offers.get(member.host, (0, 0))
-                cpus = min(GUEST_CPUS, member.machine["cores"], member.seen["cpus"] + free[0])
-                memory = min(member.machine["maxGuestMemoryMiB"], (member.seen["memtotal_kib"] >> 10) + free[1])
-                least = needs("linux-test")
-                held = sum(name.startswith("main") for name in member.seen["slots"])
-                if (min(cpus // least[0], memory // least[1], member.seen["disk_bytes"] // SLOT_DISK) > held
-                        and member.seen["disk_bytes"] >= HEAVY_DISK):
-                    return True
+            guests = [m for g in self.groups for m in g.members if m.host == member.host]
+            if not all(m.seen for m in guests):
+                continue
+            # A machine reboots once all its guests close, so the next ones share what they hold and what is free.
+            free = self.offers.get(member.host, (0, 0))
+            cpus = min(member.machine["cores"], free[0] + sum(m.seen["cpus"] for m in guests))
+            memory = free[1] + sum(m.seen["memtotal_kib"] >> 10 for m in guests)
+            least, disk = needs("linux-test"), member.seen["disk_bytes"]
+            sizes = guest_sizes(dict(member.machine, freeCores=cpus, freeMemoryMiB=memory, freeGuestBudgetMiB=memory))
+            held = sum(name.startswith("main") for m in guests for name in m.seen["slots"])
+            if disk >= HEAVY_DISK and sum(min(c // least[0], m // least[1], disk // SLOT_DISK) for c, m in sizes) > held:
+                return True
         return False
 
     def retire(self):
@@ -489,7 +495,7 @@ class Pool:
             if not group.ready or group.stopping or any(run["group"] is group for run in self.running.values()):
                 continue
             if self.outgrown(group):
-                print(f"Releasing {group.name}: its machine now offers a larger guest", flush=True)
+                print(f"Releasing {group.name}: its machine now has room for another build", flush=True)
                 group.stop()
                 continue
             # A running check can come back to the queue, so it counts as waiting here.

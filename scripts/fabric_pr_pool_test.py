@@ -281,6 +281,13 @@ class PoolTest(unittest.TestCase):
         self.assertEqual(kinds[0], "span")
         self.assertIn("run", kinds)
 
+    def test_a_fixed_guest_size_waits_for_a_machine_with_that_much_free(self):
+        results = self.run_pool([machine("busy", free=2, memory=4096), machine("acer")], [("gates",)],
+                                autosize=False, pool_span=False)
+
+        self.assertEqual(results["1-gates"]["provider"], "acer")
+        self.assertEqual(len(self.calls()), 1)
+
     def test_machines_that_cannot_take_a_check_stay_out(self):
         busy = machine("busy", free=2)
         brief = machine("mac", seconds=3600)
@@ -317,14 +324,29 @@ class PoolTest(unittest.TestCase):
         self.assertEqual([call[call.index("--cpus") + 1] for call in self.calls()], ["10", "20"])
         self.assertEqual(sorted(r["observed"]["cpus"] for r in results.values()), [10, 20, 20])
 
+    def test_a_machine_split_into_guests_is_replaced_whole_and_only_once(self):
+        def offers():
+            # Live free RAM was low when the two guests booted. The rest of the guest RAM budget shows up afterwards.
+            closed = len(list(self.directory.glob("pool-run-*/group.json")))
+            booted = (self.fake / "calls").exists()
+            free, memory = (112, 122880) if closed >= 2 else (0, 18432) if booted else (108, 104745)
+            return [dict(machine("ubuntu", "amd64", cores=112, free=free, memory=memory), maxGuestMemoryMiB=131072)]
+
+        checks = [("linux-test",)] * 6
+        results = self.run_pool(offers, checks, {f"{n}-linux-test": "sleep 1\n" for n in range(1, 7)})
+
+        self.assertEqual({r["state"] for r in results.values()}, {"succeeded"})
+        self.assertEqual([call[call.index("--memory-mib") + 1] for call in self.calls()], ["52224"] * 2 + ["61440"] * 2)
+
     def test_a_guest_is_kept_when_what_its_machine_offers_adds_no_build(self):
         def offers():
             # Once the guest is up, the machine has a few CPUs and little RAM to spare.
             booted = (self.fake / "calls").exists()
-            return [machine("acer", free=4 if booted else 10, memory=4096 if booted else 20480)]
+            return [dict(machine("acer", free=4 if booted else 10, memory=4096 if booted else 40960),
+                         maxGuestMemoryMiB=81920)]
 
-        results = self.run_pool(offers, [("gates",), ("gates",), ("gates",)],
-                                dict.fromkeys(("1-gates", "2-gates", "3-gates"), "sleep 1\n"))
+        results = self.run_pool(offers, [("linux-test",), ("linux-test",), ("linux-test",)],
+                                dict.fromkeys(("1-linux-test", "2-linux-test", "3-linux-test"), "sleep 1\n"))
 
         self.assertEqual({r["state"] for r in results.values()}, {"succeeded"})
         self.assertEqual(len(self.calls()), 1)
