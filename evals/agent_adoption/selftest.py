@@ -1419,9 +1419,12 @@ def test_first_call_evidence():
     stock = {"id": "s", "name": "reserve_stock", "path": "src/inventory.rs"}
     test = {"id": "p", "name": "total_of_two_items", "path": "tests/pricing_test.rs"}
 
+    def call(source, target):
+        return {"source": source, "kind": "calls", "target": target, "evidenceGrade": "static-candidate"}
+
     def callers(target):
         return {"operation": "callers", "selection": {"state": "matched", "candidates": [target]},
-                "nodes": [order, target], "edges": [{"source": "o", "kind": "calls", "target": target["id"]}]}
+                "nodes": [order, target], "edges": [call("o", target["id"])]}
 
     trace = "trace_callers_compute_total"
     reply = callers(total)
@@ -1430,11 +1433,20 @@ def test_first_call_evidence():
         ("callers of reserve_stock", callers(stock)),
         ("an orders outline", {"operation": "symbols", "nodes": [order], "edges": []}),
         ("disconnected nodes", {**reply, "edges": []}),
-        ("a reversed call", {**reply, "edges": [{"source": "t", "kind": "calls", "target": "o"}]}),
-        ("an import", {**reply, "edges": [{"source": "o", "kind": "imports", "target": "t"}]}),
+        ("a reversed call", {**reply, "edges": [call("t", "o")]}),
+        ("an import", {**reply, "edges": [{**call("o", "t"), "kind": "imports"}]}),
+        ("a heuristic", {**reply, "edges": [{**call("o", "t"), "evidenceGrade": "heuristic-candidate"}]}),
         ("a different selection", {**reply, "selection": callers(stock)["selection"]}),
     ]:
         check(f"discovery: reject {label} as callers of compute_total", grade_reply(trace, wrong) == "unexpected-evidence")
+
+    search = "nav_find_symbol_compute_total"
+    matches = [{"symbol": grand}, {"symbol": {**total, "path": order["path"]}}]
+    check("discovery: a search hit must match name and path together",
+          grade_reply(search, {"operation": "search", "matches": matches}) == "unexpected-evidence")
+    tests = {**callers(total), "operation": "tests", "nodes": [total, test], "edges": [call("p", "t")]}
+    check("discovery: a caller alone does not establish a reaching test",
+          grade_reply("analysis_tests_before_pricing_change", tests) == "unexpected-evidence")
 
     def declaration(name, path, text):
         return {"state": "source", "symbol": {"name": name, "path": path}, "path": path,
@@ -1444,8 +1456,11 @@ def test_first_call_evidence():
     discount = declaration("apply_discount", "src/discount.rs",
                            "pub fn apply_discount(percent: u8) -> u8 { let capped = percent.min(25); capped }")
     check("discovery: accept the discount cap", grade_reply(cap, discount) == "verified")
+    wrong_cap = discount["text"].replace("25", "125")
+    check("discovery: reject min(125) as the 25 percent cap",
+          grade_reply(cap, {**discount, "text": wrong_cap}) == "unexpected-evidence")
     check("discovery: reject a different cap even if the comment names 25",
-          grade_reply(cap, {**discount, "text": discount["text"].replace("25", "125") + " // min(25)"}) == "unexpected-evidence")
+          grade_reply(cap, {**discount, "text": wrong_cap + " // capped = percent.min(25)"}) == "unexpected-evidence")
     check("discovery: reject the right code under the wrong symbol",
           grade_reply(cap, {**discount, "symbol": stock}) == "unexpected-evidence")
     audit = "analysis_unsafe_panic_audit"
@@ -1454,27 +1469,30 @@ def test_first_call_evidence():
     check("discovery: accept the unsafe block", grade_reply(audit, raw) == "verified")
     comment = {**raw, "text": raw["text"].replace("unsafe { *ptr as usize }", "total as usize")}
     check("discovery: a comment cannot stand in for unsafe code", grade_reply(audit, comment) == "unexpected-evidence")
+    check("discovery: a quoted example cannot stand in for unsafe code",
+          grade_reply(audit, {**comment, "text": comment["text"] + '\n"unsafe { *p }"'}) == "unexpected-evidence")
     check("discovery: the TODO comment is still evidence", grade_reply("diag_todo_inventory", comment) == "verified")
 
     dead = "analysis_dead_code_hunt"
     rows = discovery_replay.current_replay({dead: {}}, catalog, catalog, {})
     check("discovery: inspect affected declarations when the pricing path is known",
           rows[dead].get("arguments") == {"operation": "affected", "filePath": total["path"]})
-    if dead not in discovery_replay.FIRST_CALLS:
-        return
     unused = {"symbol": "g", "callers": [], "tests": []}
     used = {"symbol": "t", "callers": ["o", "p"], "tests": ["p"]}
     affected = {"operation": "affected", "nodes": [test, grand, order, total],
-                "coverage": {"resultLimitReached": False}, "symbolGroups": [used, unused],
-                "edges": [*reply["edges"], {"source": "p", "kind": "calls", "target": "t"}]}
+                "coverage": {"state": "partial", "resultLimitReached": False}, "symbolGroups": [used, unused],
+                "edges": [*reply["edges"], call("p", "t")]}
     check("discovery: compare explicit empty and populated groups", grade_reply(dead, affected) == "verified")
     for label, changes in [
         ("missing group", {"symbolGroups": [used]}),
+        ("missing declaration", {"nodes": [order, total, test]}),
         ("missing tests", {"symbolGroups": [used, {"symbol": "g", "callers": []}]}),
         ("absent positive control", {"symbolGroups": [unused, {"symbol": "t", "callers": [], "tests": []}]}),
         ("wrong test", {"symbolGroups": [unused, {**used, "tests": ["o"]}]}),
         ("observed caller", {"symbolGroups": [used, {**unused, "callers": ["o"]}]}),
-        ("truncated response", {"coverage": {"resultLimitReached": True}}),
+        ("unconnected callers", {"edges": []}),
+        ("contradictory call", {"edges": [*affected["edges"], call("o", "g")]}),
+        ("truncated response", {"coverage": {"state": "partial", "resultLimitReached": True}}),
     ]:
         check(f"discovery: reject dead-code evidence with {label}",
               grade_reply(dead, {**affected, **changes}) == "unexpected-evidence")
