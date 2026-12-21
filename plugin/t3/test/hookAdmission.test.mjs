@@ -178,13 +178,15 @@ test('a pending hook can follow several short writers past the first two waits',
   const session = { provider: 'codex', sessionId: 'busy-session' };
   const grant = conversation(session, 'capture-grant');
   const writer = new DatabaseSync(history);
-  t.after(() => writer.close());
-  writer.exec('BEGIN EXCLUSIVE; UPDATE tracedecay_capture SET cursor=cursor+1');
+  t.after(() => writer.isOpen && writer.close());
+  // Keep the file lock between commits. Otherwise the hook can take it during
+  // a handoff, or its shared lock can make the writer's COMMIT busy.
+  writer.exec('PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; UPDATE tracedecay_capture SET cursor=cursor+1');
   const { turn_id, ...event } = base;
   const pending = deliver({ ...event, session_id: session.sessionId, last_assistant_message: 'after all handoffs' });
   const timers = [1_250, 2_500, 3_750, 5_000].map(ms => setTimeout(() =>
     writer.exec('COMMIT; BEGIN IMMEDIATE; UPDATE tracedecay_capture SET cursor=cursor+1'), ms));
-  timers.push(setTimeout(() => writer.exec('COMMIT'), 6_250));
+  timers.push(setTimeout(() => { writer.exec('COMMIT'); writer.close(); }, 6_250));
   t.after(() => timers.forEach(clearTimeout));
 
   const result = await pending;
@@ -202,11 +204,17 @@ test('a pending hook follows writers that commit between journal checks', async 
   const grant = conversation(session, 'capture-grant');
   const writer = new DatabaseSync(history);
   writer.exec('BEGIN IMMEDIATE');
-  const timers = [1_600, 3_200, 4_800].map((ms, index) => setTimeout(() => {
+  // SQLite's busy wait blocks this thread, often for longer than its 250 ms
+  // timeout. Commit whenever the hook yields so every window sees a new commit.
+  const started = performance.now();
+  let commits = 0;
+  const commit = setInterval(() => {
     writer.exec('UPDATE tracedecay_capture SET cursor=cursor+1; COMMIT');
-    if (index < 2) writer.exec('BEGIN IMMEDIATE');
-  }, ms));
-  t.after(() => { timers.forEach(clearTimeout); writer.close(); });
+    commits++;
+    if (performance.now() - started < 4_800) writer.exec('BEGIN IMMEDIATE');
+    else clearInterval(commit);
+  }, 10);
+  t.after(() => { clearInterval(commit); writer.close(); });
 
   const admitted = [];
   const saved = await Effect.runPromise(Effect.scoped(captureHistory(history, session, checkout,
@@ -215,8 +223,8 @@ test('a pending hook follows writers that commit between journal checks', async 
       return { ...session, operation: 'record', runId: 'Stop:id:pending', revision: null, cursor, consentRevision,
         messages: [{ id: 'last_assistant_message', role: 'assistant', text: 'after late writes' }] };
     })));
-  assert.deepEqual(admitted, [grant.cursor + 3]);
-  assert.equal(saved.cursor, grant.cursor + 4);
+  assert.deepEqual(admitted, [grant.cursor + commits]);
+  assert.equal(saved.cursor, grant.cursor + commits + 1);
   assert.equal(conversation(session, 'capture-status').cursor, saved.cursor);
   assert.deepEqual(recalled(conversation, session, 'after late writes'), ['Stop:id:pending']);
 });
@@ -237,15 +245,17 @@ for (const [phase, lock] of [['initial', 'EXCLUSIVE'], ['extended', 'EXCLUSIVE']
     const writer = new DatabaseSync(history);
     t.after(() => writer.isOpen && writer.close());
     writer.exec('BEGIN ' + lock);
+    // The hook's first attempt blocks this thread. Start the timer beforehand
+    // so the swap runs at the first yield after the initial two-second window.
+    const swap = setTimeout(() => {
+      renameSync(history, original);
+      renameSync(replacement, history);
+    }, phase === 'initial' ? 100 : 2_050);
+    t.after(() => clearTimeout(swap));
     const pending = Effect.runPromise(Effect.scoped(captureHistory(history, session, checkout,
       ({ cursor, consentRevision }) => ({ ...session, operation: 'record', runId: 'Stop:id:pending',
         revision: null, cursor, consentRevision,
         messages: [{ id: 'last_assistant_message', role: 'assistant', text: 'pending event' }] }))));
-    const swap = setTimeout(() => {
-      renameSync(history, original);
-      renameSync(replacement, history);
-    }, phase === 'initial' ? 100 : 2_650);
-    t.after(() => clearTimeout(swap));
     if (phase === 'extended') setImmediate(() => {
       // Backdating mtime before creation also changes birthtime on macOS,
       // making this look like a different history before the actual swap.
@@ -308,6 +318,43 @@ test('a busy commit keeps the admitted observation until a short reader finishes
   assert.equal(conversation(session, 'capture-status').cursor, saved.cursor);
   assert.deepEqual(conversation(session, 'expand', { runId: saved.runId, revision: saved.revision, budget: 100 }),
     { state: 'evidence-gap', runId: saved.runId, revision: saved.revision, gap: 'source-unavailable' });
+});
+
+test('a history replaced during the last busy commit is reported as stale', async t => {
+  const { root, history, scratch } = await fixture(t);
+  const session = { provider: 'codex', sessionId: 'replaced-at-commit' };
+  const { checkoutId } = await Effect.runPromise(checkoutIdentity(root));
+  const request = (file, operation) => Effect.runPromise(Effect.scoped(
+    conversationHistory(file, { ...session, operation }, Effect.succeed(checkoutId))));
+  const original = join(scratch, 'original.sqlite');
+  const replacement = join(scratch, 'replacement.sqlite');
+  const first = await request(history, 'capture-grant');
+  const second = await request(replacement, 'capture-grant');
+  const reader = new DatabaseSync(history, { readOnly: true });
+  t.after(() => reader.isOpen && reader.close());
+  reader.exec('BEGIN; SELECT * FROM tracedecay_capture');
+
+  // Pass the retry cutoff before COMMIT so its busy error is the final one.
+  let checks = 0;
+  const checkout = Effect.suspend(() => ++checks === 2
+    ? Effect.sleep(2_050).pipe(Effect.as(checkoutId)) : Effect.succeed(checkoutId));
+  const { exec } = DatabaseSync.prototype;
+  let commits = 0;
+  t.mock.method(DatabaseSync.prototype, 'exec', function (sql) {
+    if (sql === 'COMMIT' && ++commits === 1) {
+      renameSync(history, original);
+      renameSync(replacement, history);
+    }
+    return exec.call(this, sql);
+  });
+  await assert.rejects(Effect.runPromise(Effect.scoped(captureHistory(history, session, checkout,
+    ({ cursor, consentRevision }) => ({ ...session, operation: 'capture-gap', runId: 'PostToolUse:id:tool',
+      revision: null, cursor, consentRevision, gap: 'source-unavailable' })))), { reason: 'stale' });
+  assert.equal(commits, 1);
+  t.mock.restoreAll();
+  reader.close();
+  assert.deepEqual(await request(original, 'capture-status'), first);
+  assert.deepEqual(await request(history, 'capture-status'), second);
 });
 
 test('interrupting an admitted capture before commit rolls back its cursor and record', async t => {
