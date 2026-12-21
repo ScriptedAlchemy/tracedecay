@@ -499,8 +499,8 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
   const returnButton = useRef<HTMLButtonElement>(null);
   const selectedHeading = useRef<HTMLHeadingElement>(null);
   const deliveryFocus = useRef<string | null>(null);
-  const drawerControl = useRef<HTMLButtonElement | null>(null);
-  const focusAfterClose = useRef<HTMLButtonElement | null>(null);
+  const drawerControl = useRef<HTMLElement | null>(null);
+  const focusAfterClose = useRef<HTMLElement | null>(null);
   const focusAttentionOnOpen = useRef(false);
   const rosterPanel = useRef<HTMLElement>(null);
   const [rosterOrigin, setRosterOrigin] = useState<string | null>(null);
@@ -612,7 +612,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
         operations: observed,
         active: observed.filter((operation) => isActive(operation.status)),
         requests: requests.get(actor.id)?.length ?? 0,
-        requestIds: (requests.get(actor.id) ?? []).map(ownerKey),
+        requestIds: coverage.requests === 'unavailable' ? [] : (requests.get(actor.id) ?? []).map(ownerKey),
       };
     }), slots, planned);
     const byId = new Map(neighborhoods.flat().map((agent) => [agent.actor.id, agent]));
@@ -624,7 +624,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
       childrenByParent: groupByActor(model.actors.filter((actor) => actor.link === 'linked'), (actor) => actor.parentId),
       unattributed: model.operations.filter((operation) => operation.actorId === null || !byId.has(operation.actorId)),
     };
-  }, [model, slots, planned, homes, snapshot]);
+  }, [model, slots, planned, homes, snapshot, coverage.requests]);
 
   const roster = useRoster(agents, discriminators);
   const { matchIds } = roster;
@@ -633,6 +633,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
     : agents.length;
   const requestCount = coverage.requests === 'unavailable' ? '—'
     : model.requests.length + (coverage.requests === 'partial' ? '+' : '');
+  const requestDescription = requestsBlocked ? undefined : `${requestCount} pending ${requestCount === '1' ? 'request' : 'requests'}`;
   // Only build the flat sector layout when the 3D surface is unavailable.
   const deployed = useMemo(() => {
     if (villageAvailable) return [];
@@ -716,6 +717,8 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
       {rosterButton(villageAvailable ? 'Residents' : 'Agents')}
       <button type="button" className="td-squad-control" aria-label="Requests" ref={requestsControl}
         aria-expanded={drawer === 'requests'} aria-controls={drawer ? drawerId : undefined}
+        aria-description={requestDescription}
+        aria-keyshortcuts={villageAvailable && !requestsBlocked && model.requests.length ? 'R' : undefined}
         data-attention={coverage.requests !== 'unavailable' && model.requests.length > 0}
         onClick={event => {
           focusAttentionOnOpen.current = drawer !== 'requests' && event.detail === 0;
@@ -751,6 +754,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
         </div>
       </header>
       <div className="td-squad-status">
+        <span className="td-squad-sr-only" role="status">{requestDescription}</span>
         {!villageAvailable && (
           <p id={unavailableId} role="status" className="td-squad-fallback">
             3D is unavailable. You can still inspect agents and requests on the deployment map.
@@ -787,12 +791,17 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
                 selectedId={selectedId}
                 onSelect={id => { onSelect(id); setDrawer(null); }}
                 requestTriggerRef={requestTriggerRef}
-                onShowRequests={(trigger, actorId) => {
+                pendingRequests={!requestsBlocked && model.requests.length > 0}
+                onShowRequests={(trigger, actorId, id) => {
+                  const lead = actorId ?? selectedId;
+                  const target = id
+                    ? model.requests.find(request => ownerKey(request) === id && request.implicated?.actorId === actorId)
+                    : model.requests.find(request => request.implicated?.actorId === lead) ??
+                      (actorId === undefined && model.requests.length === 1 ? model.requests[0] : undefined);
+                  if (id && (!target || requestsBlocked)) return;
                   drawerControl.current = trigger;
                   setRequestActor(actorId);
-                  const lead = actorId ?? selectedId ?? undefined;
-                  const target = model.requests.find(request => request.implicated?.actorId === lead);
-                  if (target) setRequestTarget(requestKey(target.owner));
+                  if (target) setRequestTarget(ownerKey(target));
                   else focusAttentionOnOpen.current = true;
                   setDrawer('requests');
                 }}
@@ -944,7 +953,8 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
                     onSelect={selectActor}
                     restoreFocus={restoreRequestFocus}
                     discriminators={discriminators}
-                    returnButton={requestTarget && requestKey(request.owner) === requestTarget ? returnButton : null}
+                    returnButton={requestTarget && (ownerKey(request) === requestTarget || requestKey(request.owner) === requestTarget)
+                      ? returnButton : null}
                   />
                 ))}
               </ul>
