@@ -60,4 +60,12 @@ T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE="$store" TRACEDECAY_INSTALLED_SELECTION="$
   plugin/t3/test/installedProjectTravel.test.mjs plugin/t3/test/installedInterior.test.mjs
 (cd "$out" && shasum -a 256 "$name" > SHA256SUMS)
 printf '%s\n' "$pin" > "$out/manifest.sha256"
+if [[ $# == 2 ]]; then
+  qualified=$2
+  mkdir -p "$qualified"
+  mv "$installed" "$qualified/companion"
+  cp "$out/"{manifest.sha256,node-receipt.json,electron-receipt.json} "$qualified/"
+  sdk_pin=$(cut -d' ' -f1 "$RUNNER_TEMP/feature-sdk-archive/SHA256SUMS")
+  node plugin/t3/release-candidate.mjs record "$qualified" darwin-arm64 "$sdk_pin"
+fi
 printf 'TraceDecay %s\nT3 %s\nManifest SHA-256 %s\n' "$GITHUB_SHA" "$T3_PIN_SHA" "$pin"

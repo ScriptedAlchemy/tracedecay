@@ -3,6 +3,10 @@ set -euo pipefail
 companion=$1
 pin=$2
 out=$3
+node -e 'const expected = require(process.argv[1]).dependencies.electron
+  const actual = require("./.github/tools/remote-canary/package.json").dependencies.electron
+  if (expected !== actual) throw Error("T3 Desktop requires Electron " + expected + ", qualification is pinned to " + actual)' \
+  "$T3_ROOT/apps/desktop/package.json"
 
 node plugin/t3/qualification.mjs smoke "$companion" "$pin" > "$out/node-receipt.json"
 node plugin/t3/qualification.mjs check "$companion" "$pin" --require node "$out/node-receipt.json"

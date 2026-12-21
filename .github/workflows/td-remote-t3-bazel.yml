@@ -31,6 +31,7 @@ permissions:
 
 env:
   T3_PIN_SHA: f6e499d86e101c2825849855044791de9fd05ada
+  RELEASE_CANDIDATE: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && github.repository == 'ScriptedAlchemy/tracedecay' }}
 
 concurrency:
   group: td-remote-t3-${{ github.event.pull_request.number || github.ref }}
@@ -127,7 +128,9 @@ jobs:
       - name: Use the host's shared modules for integration tests
         # Tests import the running host and compare its singleton identity with the installed remote.
         # This only relinks source imports. It leaves the SDK-built artifacts intact.
-        run: node plugin/t3/build.mjs "$T3_ROOT" --prepare
+        run: |
+          node plugin/t3/build.mjs "$T3_ROOT" --prepare
+          bash .github/tools/remote-canary/node-test.sh plugin/t3/test/release-candidate.test.mjs
 
       - name: Verify the shared village and repository journeys
         working-directory: dashboard
@@ -217,7 +220,11 @@ jobs:
 
       - name: Qualify Node and Electron, then install the canary offline and query it through T3
         run: |
-          bash .github/tools/remote-canary/pack.sh "$RUNNER_TEMP/canary"
+          candidate=()
+          if [[ "$RELEASE_CANDIDATE" == true ]]; then
+            candidate=("$RUNNER_TEMP/qualified")
+          fi
+          bash .github/tools/remote-canary/pack.sh "$RUNNER_TEMP/canary" "${candidate[@]}"
           {
             echo "TraceDecay $GITHUB_SHA with T3 $T3_PIN_SHA"
             echo
@@ -233,6 +240,14 @@ jobs:
           path: ${{ runner.temp }}/canary/
           if-no-files-found: error
           retention-days: 14
+
+      - name: Hand off the installed macOS arm64 companion
+        if: env.RELEASE_CANDIDATE == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: companion-${{ github.run_attempt }}-darwin-arm64
+          path: ${{ runner.temp }}/qualified/
+          if-no-files-found: error
 
       - name: Retain the feature SDK the remotes were built from
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -387,3 +402,85 @@ jobs:
           path: ${{ runner.temp }}/verified/
           if-no-files-found: error
           retention-days: 14
+
+      - name: Install the pinned companion offline and recheck its native worker
+        if: env.RELEASE_CANDIDATE == 'true'
+        run: |
+          node plugin/t3/distribution.mjs install "$T3_ROOT" "$RUNNER_TEMP/offline" \
+            "$COMPANION_SHA256" "$RUNNER_TEMP/verified/companion"
+          node plugin/t3/qualification.mjs smoke "$RUNNER_TEMP/offline" "$COMPANION_SHA256"
+          node plugin/t3/release-candidate.mjs record "$RUNNER_TEMP/verified" "$QUALIFY_TARGET"
+
+      - name: Hand off the installed companion
+        if: env.RELEASE_CANDIDATE == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: companion-${{ github.run_attempt }}-${{ matrix.target }}
+          path: ${{ runner.temp }}/verified/
+          if-no-files-found: error
+
+  companion-candidate:
+    name: Assemble the qualified T3 release candidate
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && github.repository == 'ScriptedAlchemy/tracedecay'
+    needs: [integration, native-search]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    env:
+      T3_ROOT: ${{ github.workspace }}/t3code
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ScriptedAlchemy/t3code
+          ref: ${{ env.T3_PIN_SHA }}
+          path: t3code
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: t3code/package.json
+          package-manager-cache: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+        with:
+          package_json_file: t3code/package.json
+
+      - name: Prepare the pinned T3 artifact tooling
+        working-directory: t3code
+        run: |
+          test "$(git rev-parse HEAD)" = "$T3_PIN_SHA"
+          pnpm install --frozen-lockfile --filter @t3tools/monorepo --filter t3... \
+            --filter @t3tools/web... --filter @t3tools/scripts... --filter @t3tools/plugin-thread-context...
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: companion-${{ github.run_attempt }}-darwin-arm64
+          path: ${{ runner.temp }}/inputs/darwin-arm64
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: companion-${{ github.run_attempt }}-linux-x64-glibc
+          path: ${{ runner.temp }}/inputs/linux-x64-glibc
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: companion-${{ github.run_attempt }}-win32-x64
+          path: ${{ runner.temp }}/inputs/win32-x64
+
+      - name: Verify exact inventories and assemble immutable assets
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          node plugin/t3/build.mjs "$T3_ROOT" --prepare
+          mkdir "$RUNNER_TEMP/candidate"
+          node plugin/t3/release-candidate.mjs assemble "$T3_ROOT" "$RUNNER_TEMP/inputs" "$RUNNER_TEMP/candidate"
+
+      - name: Retain the reviewed release inputs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: tracedecay-companion-candidate-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidate/
+          if-no-files-found: error

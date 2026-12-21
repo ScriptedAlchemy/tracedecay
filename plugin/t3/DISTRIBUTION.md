@@ -154,8 +154,8 @@ will ship, including both worker resources. Rebuild after any change, including
 a change to the release ID. A development build without `--engine` supports
 JS-only knowledge access and cannot produce a native companion.
 
-Save the printed lock, target and **companion** SHA-256 in a trusted release
-channel. Keep each release and pin immutable. Give a changed build a new
+Keep the printed lock, target and **companion** SHA-256 with the build evidence.
+Keep each release and pin immutable. Give a changed build a new
 `identity.releaseId` in `src/schema.ts` before building every target. Per-target
 bundles must agree on the release, worker helper and protocol. The addon,
 platform declarations, inventory and installed web entry can vary.
@@ -185,10 +185,10 @@ selection, and preserves the exact companion bytes and pin.
 node plugin/t3/distribution.mjs install "$T3_ROOT" "$OUT/installed" "$PIN" "$SOURCE"
 ```
 
-For a hosted source, place `plugin-artifacts/installed/` beside
-`federation-artifacts.json`. Give T3 a credential-free HTTPS URL to the
-manifest and the pin obtained separately. Choose the target T3 profile
-with `--base-dir`. Staging verifies the bytes without changing activation.
+For a hosted source, use the [verified release process](#stage-a-verified-hosted-release).
+Give T3 the credential-free HTTPS manifest URL and the separately trusted pin.
+Choose the target T3 profile with `--base-dir`. Staging verifies the bytes without
+changing activation.
 
 ```sh
 node "$T3_ROOT/apps/server/src/bin.ts" plugins feature stage "$URL" --manifest-sha256 "$PIN" --base-dir "$PROFILE"
@@ -293,6 +293,65 @@ a runtime that can execute Node scripts and do not verify a self-contained
 server executable. Run `TD_QUALIFY_DISTRIBUTION="$SOURCE"
 TD_QUALIFY_SHA256="$PIN" node --test plugin/t3/test/qualification.test.mjs`
 to repeat the smoke with corrupted-copy refusals.
+
+## Stage a verified hosted release
+
+Run **TraceDecay T3 remotes** from `master` in `ScriptedAlchemy/tracedecay`.
+The assembly job requires the same attempt's macOS arm64, Linux x64 glibc and
+Windows x64 jobs. Re-run all three producers and assembly together after a
+failed attempt. The producers come from the same TraceDecay commit and T3 SDK
+revision. Node and Electron must match T3's declared versions. Each receipt
+binds its original target manifest to the exact inventory, descriptor and
+native resources. Search and symbols must succeed in two isolated projects.
+The macOS job also runs the installed T3 host and browser journeys, including
+keyboard and touch. Linux and Windows install and smoke-test the selected
+inventory offline. Native checks on those runners cover the worker running
+under Electron. They do not launch or render a signed Desktop app.
+
+Download the candidate from the successful assembly job for that run and
+attempt. Review `provenance.json` against the Actions run and its qualified
+target artifacts. Keep the source revision, SDK revision, runtime receipts,
+and assembled bytes together for recovery. The artifact is a staging input.
+Keep its reviewed companion SHA-256 in the publisher's authenticated release
+record. An Actions run or its provenance file establishes build provenance
+only through the trusted repository and workflow that produced it.
+
+From the same TraceDecay checkout with the compatible T3 tooling prepared,
+stage the downloaded candidate in the release store. The store must already
+exist and be writable only by its release publisher. Use the same store for
+all attempts to stage a given release ID.
+
+```sh
+node plugin/t3/release-candidate.mjs stage "$CANDIDATE" "$RELEASE_STORE" "$REVIEWED_PIN"
+```
+
+Staging compares every byte on retry. A changed companion, inventory, asset
+or provenance file under an existing release ID is refused. Keep the existing
+release and produce a new ID for changed bytes. Serve only the staged
+`assets/` directory at the versioned path on the HTTPS origin. Keep that
+versioned path write-once, with no redirect or mutable alias. GitHub release
+asset URLs cannot serve this directory hierarchy.
+
+```sh
+node plugin/t3/release-candidate.mjs verify-hosted "$STAGED_RELEASE" "$MANIFEST_URL" "$REVIEWED_PIN"
+```
+
+This reads the manifest and every inventory and file from the HTTPS origin
+and verifies the received bytes. Then use the pinned installer rehearsal
+below against the exact staged candidate and the previous approved release.
+On a compatible host, run `distribution.mjs install` on both staged asset
+trees with their independently reviewed pins before passing the resulting
+directories to the rehearsal. The installer recreates the test's selected
+store and preserves the original companion and selected inventory bytes.
+Verify clean acquisition, failure, upgrade, offline restart and rollback in a
+disposable profile. Require the installed browser journeys to pass before
+approving the release. Track coverage separately for each advertised desktop
+and browser environment.
+
+After verification, record the release ID, exact manifest URL and reviewed
+SHA-256 in the maintainer-authenticated release announcement or reviewed host
+pin configuration. Use a channel with authority separate from the HTTPS
+asset origin. Consumers obtain that record before acquiring the manifest.
 
 ## Select a release or roll back
 
