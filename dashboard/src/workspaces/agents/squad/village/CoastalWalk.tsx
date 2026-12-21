@@ -797,7 +797,10 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
     });
     // Enter keeps travelling where it already did: folders and other projects.
     const travels = source.kind === 'folder' || !!enterRegion(road);
-    return <CivicDoor key={JSON.stringify([scope, road, value?.checkoutId, value?.branch, value?.head])} plan={plan}
+    // A project gate belongs to the registry. Loading the local checkout must not replace its focused door.
+    const identity = source.kind === 'project' ? [scope, road, projectTravel?.currentId]
+      : [scope, road, value?.checkoutId, value?.branch, value?.head];
+    return <CivicDoor key={JSON.stringify(identity)} plan={plan}
       door={!travels} show={graphics.room} pick={graphics.pickCivic} act={act}>{inner}</CivicDoor>;
   }
   function symbolDirectory(path?: string, road?: string, atGate?: boolean) {
