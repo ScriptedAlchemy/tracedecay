@@ -648,6 +648,7 @@ it.each(['Overlook', 'Harbor'])('accepts one %s tap after a look drag with or wi
   expect(bookmark.look).toBeUndefined();
   touch('pointerdown', 3);
   touch('pointerup', 3);
+  touch('click', 2);
   touch('click', 3);
   expect(bookmark.look?.view).toBe(name.toLowerCase());
   touch('pointerdown', 4);
@@ -661,6 +662,14 @@ it.each(['Overlook', 'Harbor'])('accepts one %s tap after a look drag with or wi
   touch('pointerdown', 7, 3, region, false);
   touch('pointerup', 6);
   expect(bookmark.look?.view).toBe(name.toLowerCase());
+  touch('pointerdown', 8);
+  touch('pointerup', 8);
+  const compatibility = new MouseEvent('click', { bubbles: true, detail: 1 });
+  Object.defineProperty(compatibility, 'sourceCapabilities', { value: { firesTouchEvents: true } });
+  fireEvent(button, compatibility);
+  expect(bookmark.look).toBeUndefined();
+  touch('pointerdown', 9);
+  touch('pointerup', 9);
   fireEvent.click(button, { detail: 0 });
   expect(bookmark.look).toBeUndefined();
   fireEvent.click(button, { detail: 1 });
@@ -737,4 +746,28 @@ it('clears a lost foothold on exit, recovery or arrival and drops free input whi
   expect(bookmark.pose).toEqual(door);
   expect(frames.size).toBe(0);
   expect(screen.queryByText('Free walk')).toBeNull();
+});
+
+it('keeps a full rotation on the compass and leaves a withdrawn road at the square', () => {
+  const { region, props, rerender, bookmark, step } = mount();
+  const origin = { x: 3, y: 0, z: 1, bearing: 0, tilt: 0 };
+  const graphics = { ...props.graphics,
+    explore: (_pose: unknown, from = origin) => ({ point: { ...from, bearing: from.bearing + Math.PI / 4 } }),
+    step: () => bookmark.free?.bearing,
+  };
+  rerender(<GuidedWalk {...props} graphics={graphics} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Free walk' }));
+  fireEvent.keyDown(region, { key: 'ArrowRight' });
+  const now = performance.now();
+  for (let i = 1; i <= 24; i++) {
+    step(now + i * 100);
+    const strip = region.querySelector<HTMLElement>('.td-walk-compass > div')!;
+    const shift = parseFloat(strip.style.transform.slice('translateX('.length));
+    expect(Math.abs(shift)).toBeLessThanOrEqual(200);
+  }
+  fireEvent.keyUp(region, { key: 'ArrowRight' });
+  expect(bookmark.free!.bearing).toBeGreaterThan(4 * Math.PI);
+  rerender(<GuidedWalk {...props} graphics={graphics} start={() => streets().slice(1)} />);
+  expect(bookmark.free).toBeUndefined();
+  expect(bookmark.pose).toMatchObject({ path: streets()[1]!.path, distance: 0 });
 });

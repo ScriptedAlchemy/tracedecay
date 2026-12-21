@@ -913,8 +913,9 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
       const tip = landings.tips.get(plot.key);
       const label = tip ? <>{tipKind(tip)}<small style={{ maxWidth: '100%' }}>{tip.name ?? tip.worktree ?? 'Detached'}</small></>
         : site?.project ? plot.label : plot.label.split('/').at(-1);
+      const rejoin = location.bookmark.free ? 'Back to road, then walk to ' + plot.label : undefined;
       return <button type="button" className="td-town-work td-town-gate" key={tag.key}
-        style={{ left: tag.x, top: tag.y }} aria-label={'Walk to ' + plot.label} title={plot.label}
+        style={{ left: tag.x, top: tag.y }} aria-label={rejoin ?? 'Walk to ' + plot.label} title={rejoin ?? plot.label}
         onClick={() => {
           follow?.cancel();
           region.go(plot.key);

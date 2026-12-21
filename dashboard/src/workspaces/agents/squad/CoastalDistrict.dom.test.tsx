@@ -17,6 +17,7 @@ import { mountWorld, type WorldView } from './village/world.ts';
 import './village/CoastalWalk.tsx';
 
 const position = vi.hoisted(() => vi.fn());
+const explore = vi.hoisted(() => vi.fn());
 const close = vi.hoisted(() => vi.fn());
 let project: (view: WorldView) => void;
 let departure: ReturnType<typeof roadPosition> | undefined;
@@ -45,7 +46,7 @@ vi.mock('./village/coastalScene.ts', () => ({
       status?.('ready');
     },
     pickDefinition: house.pick,
-    position, cast() {},
+    position, explore, cast() {},
     moor: harborScene?.harbor.moor ?? (() => false),
     sail: harborScene?.harbor.sail,
     close,
@@ -69,6 +70,7 @@ afterEach(() => {
   frames.clear();
   departure = undefined;
   position.mockClear();
+  explore.mockReset();
   close.mockClear();
   vi.mocked(mountWorld).mockClear();
   if (harborScene) {
@@ -196,6 +198,34 @@ it('keeps the surveyed street, sidestep, facing and look through the map and wal
   expect(close).not.toHaveBeenCalled();
   view.unmount();
   expect(close).toHaveBeenCalledOnce();
+});
+
+it('keeps free coordinates through Map and names the road rejoin before starting a selected trip', async () => {
+  const readMap = async () => projectMap([entry('left.ts'), entry('right.ts')]);
+  render(squad({ startOnFoot: true, readMap }));
+  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  const ui = within(walk);
+  await ui.findByRole('option', { name: 'left.ts' });
+  await waitFor(() => expect(position).toHaveBeenCalled());
+  const left = chooseFootpath(walk, 'left.ts');
+  const point = { x: 1, y: 0, z: -1, bearing: 1.23, tilt: -.2 };
+  explore.mockReturnValue({ point });
+  fireEvent.click(ui.getByText('Free walk'));
+  const road = position.mock.lastCall![0];
+  expect(road.path).toBe(left);
+  fireEvent.keyDown(walk, { key: 'm' });
+  expect(position).toHaveBeenLastCalledWith(road, 0, undefined, true, false, point);
+  fireEvent.keyDown(screen.getByRole('button', { name: 'Walk Bramblewick' }), { key: 'm' });
+  expect(position).toHaveBeenLastCalledWith(road, 0, undefined, false, false, point);
+  fireEvent.keyDown(walk, { key: 'm' });
+  const right = JSON.stringify(['path', 'project', 'right.ts']);
+  act(() => project({ level: 'home', detailed: 0, residents: 0, tags: [{ key: 'gate:' + right, x: 200, y: 130 }] }));
+  fireEvent.click(screen.getByRole('button', { name: 'Back to road, then walk to right.ts' }));
+  runFrames(3);
+  expect(walk.dataset.road).toBe(right);
+  expect(walk.dataset.zone).toBe('Gate');
+  expect(position.mock.lastCall![0].path).toBe(right);
+  expect(position.mock.lastCall![5]).toBeUndefined();
 });
 
 it('discards a mapped directory when the survey reader changes and reopens at the new root', async () => {

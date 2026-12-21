@@ -212,3 +212,33 @@ it('maps the visible graph from the square and inspects a single directed link w
   expect(scene.getObjectByName('pipe-inspection')).toBeUndefined();
   expect(keys(scene)).toEqual([]);
 });
+
+it('lets a selected pipe go idle off road and replaces or withdraws it while roaming', async () => {
+  const { scene, street } = await mount();
+  const { places, routes } = survey([0]);
+  const sites = places(0);
+  const [lib, main] = sites as [DistrictSite, DistrictSite];
+  const at = gate(lib);
+  const link = routes.find(r => r.from === 'lib' && r.to === 'main.ts')!;
+  street.update(sites, [{ ...link, traceFrom: main.label }]);
+  street.focus(at, main.key);
+  expect(street.trace(0, false)).toBe(true);
+  street.focus(at, '');
+  const inspection = () => scene.getObjectByName('pipe-inspection');
+  const first = inspection()!;
+  expect(first.visible).toBe(true);
+  expect(street.trace(100, false)).toBe(true);
+  expect(street.focus(at, '')).toBe(false);
+  expect(street.trace(6000, false)).toBe(false);
+  expect(street.focus(at, '')).toBe(false);
+  expect(inspection()).toBe(first);
+  expect(first.visible).toBe(false);
+  street.update(sites, [{ ...link, traceFrom: lib.label }]);
+  expect(street.focus(at, '')).toBe(true);
+  expect(inspection()).not.toBe(first);
+  expect(street.trace(6100, false)).toBe(true);
+  street.update(sites, []);
+  expect(street.focus(at, '')).toBe(true);
+  expect(inspection()).toBeUndefined();
+  expect(street.trace(6200, false)).toBe(false);
+});

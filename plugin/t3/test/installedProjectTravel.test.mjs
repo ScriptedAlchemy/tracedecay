@@ -785,9 +785,10 @@ test('a walk enters a new project at its root and returns to each checkout’s o
         const originRoot = await startWalk(origin, 'checkout-map', 0, true);
         const places = await page.evaluate(() => window.tourPlaces());
         const projectGates = (await roads()).filter(road => road.projectId);
-        assert.deepEqual(projectGates.map(road => road.value).sort(), places.map(projectRoad).sort());
-        assert.deepEqual(projectGates.map(road => road.label).sort(), places.map(projectLabel).sort(),
-          'every project the host lists has a gate');
+        assert.equal(new Set(projectGates.map(road => road.value)).size, places.length);
+        assert.deepEqual(projectGates.map(road => [road.value, road.label]).sort(),
+          places.map(project => [projectRoad(project), projectLabel(project)]).sort(),
+          'every project the host lists has its own correctly labelled gate');
         assert.equal((await roads()).find(road => road.value === 'hall').label, 'Guild hall · Projects');
         await shot('origin-square');
         for (const folder of folders) await enterFolder(origin, folder, 'checkout-map', originRoot.checkoutId);

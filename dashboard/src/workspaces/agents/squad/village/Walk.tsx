@@ -121,7 +121,7 @@ export function GuidedWalk({
   const visible = useRef(true);
   const blurred = useRef(false);
   const buttonTap = useRef<{ id: number; x: number; y: number; button: HTMLButtonElement }>(undefined);
-  const releasedTap = useRef<number>(undefined);
+  const releasedTaps = useRef(new Map<number, HTMLButtonElement>());
 
   const suspendWalk = useRef<() => void>(() => {});
   const syncTravel = useRef<(() => void) | undefined>(undefined);
@@ -209,7 +209,7 @@ export function GuidedWalk({
     remember(road);
     const sameRoute = previous?.path === road.path;
     if (!sameRoute || !target.contains(doc.activeElement) || doc.hidden) pressed.clear();
-    if (!sameRoute || course || unavailable) {
+    if (!sameRoute || previous?.length !== road.length || course || unavailable) {
       if (bookmark.free) pressed.clear();
       delete bookmark.free;
     }
@@ -229,8 +229,10 @@ export function GuidedWalk({
       }
       const angle = bookmark.free ? graphics.step(pose, phase, undefined, overview, bookmark.free)
         : graphics.step(pose, phase, lift ? { yaw: 0, pitch: 0, lift } : bookmark.look, overview);
-      if (compass.current && typeof angle === 'number')
-        compass.current.style.transform = 'translateX(' + (-angle * 200 / Math.PI) + '%)';
+      if (compass.current && typeof angle === 'number') {
+        const bearing = Math.atan2(Math.sin(angle), Math.cos(angle));
+        compass.current.style.transform = 'translateX(' + (-bearing * 200 / Math.PI) + '%)';
+      }
       const zone = bookmark.free ? 'Free walk' : walkZone(road, pose.distance);
       const entry = road.site?.entry;
       if (!overview && !motion.current && zone === 'Gate' && entry && !entry.folder && bookmark.route)
@@ -632,8 +634,10 @@ export function GuidedWalk({
   // release and consume only the matching click if Chromium also sends it.
   const touchButton: DOMAttributes<HTMLButtonElement> = {
     onPointerDown(e) {
-      if (e.pointerType === 'touch' && e.isPrimary && e.button === 0)
-        buttonTap.current = { button: e.currentTarget, id: e.pointerId, x: e.clientX, y: e.clientY };
+      if (e.pointerType !== 'touch' || !e.isPrimary || e.button !== 0) return;
+      // A compatibility mousedown must not take focus back from the walk.
+      e.preventDefault();
+      buttonTap.current = { button: e.currentTarget, id: e.pointerId, x: e.clientX, y: e.clientY };
     },
     onPointerMove(e) {
       const tap = buttonTap.current;
@@ -644,14 +648,23 @@ export function GuidedWalk({
       if (e.pointerType !== 'touch') return;
       const tap = buttonTap.current;
       buttonTap.current = undefined;
-      releasedTap.current = e.pointerId;
+      const recent = releasedTaps.current;
+      if (recent.size >= 8) recent.delete(recent.keys().next().value!);
+      recent.set(e.pointerId, e.currentTarget);
       if (tap?.id === e.pointerId && tap.button === e.currentTarget && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) <= 10)
         tap.button.click();
     },
     onClickCapture(e) {
-      const native = e.nativeEvent as PointerEvent;
-      if (native.pointerType === 'touch' && native.pointerId === releasedTap.current && e.detail > 0)
+      if (!e.detail) return;
+      const native = e.nativeEvent as PointerEvent & { sourceCapabilities?: { firesTouchEvents: boolean } };
+      const recent = releasedTaps.current;
+      const touch = native.pointerType === 'touch';
+      if (!touch && !native.sourceCapabilities?.firesTouchEvents) return;
+      const id = touch ? native.pointerId : [...recent].find(([, button]) => button === e.currentTarget)?.[0];
+      if (id !== undefined && recent.get(id) === e.currentTarget) {
+        recent.delete(id);
         e.stopPropagation();
+      }
     },
   };
   if (overview) return <div hidden ref={root} />;
@@ -665,9 +678,9 @@ export function GuidedWalk({
       data-zone={view.zone}
       data-follow={region?.course ? 'walking' : follow?.phase}
       data-road={view.path}
-      onPointerDownCapture={() => {
+      onPointerDownCapture={e => {
         buttonTap.current = undefined;
-        releasedTap.current = undefined;
+        releasedTaps.current.delete(e.pointerId);
       }}
       onClickCapture={e => {
         if ((e.target as Element).closest('.td-symbol-open, .td-walk-enter, [data-character]'))
@@ -788,8 +801,8 @@ export function GuidedWalk({
         )}
       </div>
       <div className="td-walk-compass" aria-hidden="true">
-        <div ref={compass}>{['S', 'W', 'N', 'E', 'S'].map((name, i) =>
-          <b key={i} style={{ left: (i - 2) * 100 + '%' }}>{name}</b>)}</div>
+        <div ref={compass}>{['E', 'S', 'W', 'N', 'E', 'S', 'W'].map((name, i) =>
+          <b key={i} style={{ left: (i - 3) * 100 + '%' }}>{name}</b>)}</div>
       </div>
       {characters.map(({ role, actorId, name, threadId, requests, action, status, visit }) => (
         <button key={actorId} type="button" data-character={role} data-status={status}
@@ -859,7 +872,7 @@ export function GuidedWalk({
           ))}
         </div>
         <div className="td-walk-hint">
-          {roaming ? '← → Turn · ↑ ↓ Walk' : destination ? '↓ Take the turning · ↑ Continue' : neighbors?.previous || neighbors?.next
+          {roaming ? '← → Turn · ↑ ↓ Walk · Map trips rejoin the road' : destination ? '↓ Take the turning · ↑ Continue' : neighbors?.previous || neighbors?.next
             ? [neighbors.previous && '← Previous door', neighbors.next && '→ Next door', '↓ Back'].filter(Boolean).join(' · ')
             : view.zone === 'Gate' && village.enterRegion?.(view.path)
             ? 'Hold ↑ to enter · ↓ Back to square' : view.zone === square && routeCount > 1 ? '← → Choose road · ↑ Walk' : '↑ Forward · ↓ Back to square'}

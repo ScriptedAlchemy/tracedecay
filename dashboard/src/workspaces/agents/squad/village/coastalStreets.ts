@@ -274,7 +274,8 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
   let advance: ReturnType<typeof conduits>;
   let surveyView = false;
   let routes: readonly WorldRoute[] = [];
-  let layout = '', visible = '', focus = '';
+  let layout = '', visible = '';
+  let focus: string | undefined;
   paving.userData.shared = 'world';
   return {
     release() {
@@ -318,7 +319,7 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
         visible = '';
       }
       routes = links;
-      focus = '';
+      focus = undefined;
     },
     building(key: string) {
       return facades ? homes.get(key)?.fittings.parent : undefined;
@@ -374,7 +375,7 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
           admit(overview.center.z - radius, overview.center.z + radius);
         }
       }
-      if (focus !== path || surveyView !== !!overview || (pipes && (changed || !focus))) {
+      if (focus !== path || surveyView !== !!overview || (pipes && changed)) {
         surveyView = !!overview;
         focus = path;
         if (pipes) dispose(pipes);
