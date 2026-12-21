@@ -219,5 +219,9 @@ export const impact = implementFeatureOperation(readImpact, Effect.fn('TraceDeca
   const after = yield* evidence.readWorkspace;
   if (!activeWorkspace(after, scope, before) || !currentChecks(after, linkedChecks))
     return yield* new FeatureEvidenceError({ reason: 'stale' });
+  const storage = yield* FeatureProjectStorage;
+  const current = yield* storage.list(decisions.localId, { prefix: prefix(query.path), limit: 1 });
+  if (current.revision !== result.projectRevision)
+    return yield* new FeatureProjectStorageError({ reason: 'conflict' });
   return linkedChecks ? { ...result, linkedChecks } : result;
 }));

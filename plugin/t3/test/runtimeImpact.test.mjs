@@ -39,10 +39,12 @@ const record = value => ({
 
 function impactRequest(input, {
   queryProjectWorker, records = [], revision = 0, complete = true, storageError,
+  readPage = () => ({ records, revision, complete }),
   readWorkspace = Effect.succeed(workspace), readLinkedPullRequest, serviceScope = scope,
 } = {}) {
   const request = Schema.decodeUnknownSync(readImpact.input)(input);
   const invocation = { scope: { type: 'thread', ...serviceScope }, principal: { sessionId: 'test' } };
+  let reads = 0;
   return impact.handle(request).pipe(
     Effect.provideService(FeatureInvocation, { scope, queryProjectWorker }),
     Effect.provideService(FeatureEvidence, { readWorkspace, readLinkedPullRequest }),
@@ -50,9 +52,9 @@ function impactRequest(input, {
       list: (id, query) => Effect.gen(function* () {
         assert.equal(yield* FeatureServiceInvocation, invocation);
         assert.equal(id, 'decisions');
-        assert.deepEqual(query, { prefix, limit: 4 });
+        assert.deepEqual(query, { prefix, limit: reads++ === 0 ? 4 : 1 });
         if (storageError) return yield* Effect.fail(storageError);
-        return { records, revision, complete };
+        return readPage();
       }),
     }),
     Effect.provideService(FeatureServiceInvocation, invocation),
@@ -132,6 +134,56 @@ test('hosted impact opens code and cited decisions with optional PR checks', asy
     },
   });
   assert.deepEqual(Schema.decodeUnknownSync(boatChecks.output)(result.linkedChecks), result.linkedChecks);
+});
+
+test('impact withholds a retracted decision while linked checks are pending', { timeout: 10000 }, async () => {
+  const linkedPullRequest = { host: 'github.com', repository: 'example/project', number: 17 };
+  for (const retract of [false, true]) {
+    const started = Promise.withResolvers();
+    const resume = Promise.withResolvers();
+    let page = { records: [record(saved)], revision: 3, complete: true };
+    const options = {
+      queryProjectWorker: () => Effect.succeed(ready),
+      readPage: () => page,
+      readWorkspace: Effect.succeed({ ...workspace, linkedPullRequestRevision: 'checks-1' }),
+      readLinkedPullRequest: ({ part }) => part !== 'checks'
+        ? Effect.fail(new FeatureEvidenceError({ reason: 'unavailable' }))
+        : Effect.promise(async () => {
+          started.resolve();
+          await resume.promise;
+          return { part, linkKey: linkedPullRequest, revision: 'checks-1', observedAt: new Date(123).toISOString(),
+            head: { _tag: 'unknown' }, base: { _tag: 'unknown' }, currentHead: { _tag: 'unknown' },
+            headCurrency: 'unknown', value: { state: 'open', checks: [] } };
+        }),
+    };
+    const pending = runImpact({ path, linkedPullRequest }, options);
+    await started.promise;
+    if (retract) page = { records: [], revision: 4, complete: true };
+    resume.resolve();
+    if (retract) {
+      await assert.rejects(pending, error => error instanceof FeatureProjectStorageError && error.reason === 'conflict');
+      const fresh = await runImpact({ path }, options);
+      assert.equal(fresh.projectRevision, 4);
+      assert.deepEqual(fresh.decisions, []);
+    } else {
+      const result = await pending;
+      assert.equal(result.linkedChecks.state, 'observed');
+      assert.equal(result.projectRevision, 3);
+      assert.deepEqual(result.decisions, [{ ...saved, source: 'matching' }]);
+    }
+  }
+});
+
+test('the final workspace read cannot hide a concurrent decision retraction without a linked PR', async () => {
+  let page = { records: [record(saved)], revision: 3, complete: true };
+  let observations = 0;
+  await assert.rejects(runImpact({ path }, {
+    readPage: () => page,
+    readWorkspace: Effect.sync(() => {
+      if (++observations === 2) page = { records: [], revision: 4, complete: true };
+      return workspace;
+    }),
+  }), error => error instanceof FeatureProjectStorageError && error.reason === 'conflict');
 });
 
 test('unavailable worker evidence leaves a readable citation with unverified freshness', async () => {
