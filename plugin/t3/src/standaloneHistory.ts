@@ -230,7 +230,8 @@ const historyTransaction = Effect.fn('TraceDecay.historyTransaction')(function* 
   yield* waitForLock(Effect.gen(function* () {
     if ((yield* checkout) !== project || (yield* verifyIdentity) !== identity ||
         (yield* database(dataVersion)) !== initial) return yield* stale();
-    if (write) yield* database(() => db.exec('COMMIT'));
+    // The history can be replaced while COMMIT waits for a reader.
+    if (write) yield* database(() => db.exec('COMMIT')).pipe(Effect.tapError(() => verifyIdentity));
   }), options.waitUntil);
   return result;
 });
