@@ -8,7 +8,7 @@ import { WALK_EYE_HEIGHT, obstacleBox, treadFaces, walkStep, walkSurface,
 function localSurface(root: Object3D, center: GroundPoint) {
   const ground: GroundFace[] = [], water: GroundFace[] = [], obstacles: WalkObstacle[] = [];
   const area = new Box3().setFromCenterAndSize(new Vector3().copy(center), new Vector3(12, 16, 12));
-  const bounds = new Box3(), transform = new Matrix4();
+  const bounds = new Box3(), transform = new Matrix4(), identity = new Matrix4();
   const a = new Vector3(), b = new Vector3(), c = new Vector3(), normal = new Vector3();
   function collect(mesh: Mesh, world: Matrix4) {
     const geometry = mesh.geometry;
@@ -16,7 +16,11 @@ function localSurface(root: Object3D, center: GroundPoint) {
     const box = geometry.boundingBox;
     if (!box || !area.intersectsBox(bounds.copy(box).applyMatrix4(world))) return;
     const creek = mesh.name === 'creek-water';
-    if (!creek && !mesh.layers.isEnabled(walkableLayer)) {
+    // Each hillside surrounds the town. Its bounding box fills the hollow
+    // centre, so only nearby facets can obstruct the walk. Batching retains
+    // the geometry but replaces its mesh.
+    const hillside = geometry.name === 'hillside';
+    if (!creek && !hillside && !mesh.layers.isEnabled(walkableLayer)) {
       if (bounds.max.y - bounds.min.y <= .01) return;
       if (geometry instanceof BoxGeometry && geometry.parameters.depthSegments > 1) {
         const rows = new Map<number, Box3>();
@@ -47,6 +51,10 @@ function localSurface(root: Object3D, center: GroundPoint) {
       vertex(b, i + 1);
       vertex(c, i + 2);
       if (!area.intersectsBox(bounds.makeEmpty().expandByPoint(a).expandByPoint(b).expandByPoint(c))) continue;
+      if (hillside) {
+        if (bounds.max.y - bounds.min.y > .01) obstacles.push(obstacleBox(bounds, identity));
+        continue;
+      }
       if (Triangle.getNormal(a, b, c, normal).y < Math.SQRT1_2) continue;
       (creek ? water : ground).push([a.clone(), b.clone(), c.clone()]);
     }

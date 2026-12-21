@@ -8,7 +8,8 @@ import { folderComplex } from './folderComplex.ts';
 import { geometryBytes } from './loadBuilding.testHelper.ts';
 import { staticDetails } from './staticDetails.ts';
 import { streetKit } from './streetKit.ts';
-import { dispose, v } from './models.ts';
+import { batch, dispose, v } from './models.ts';
+import { springHills } from './springLandscape.ts';
 import { promenade, springBridge } from './springRiver.ts';
 import { river } from './springRoutes.ts';
 import { creeksBetween, creekWater } from './streetCreeks.ts';
@@ -83,6 +84,52 @@ it('supports an off-road turn on the promenade and stops at each transformed ins
     expect(walking.start(v(0, 0, 0), 0)).toBeDefined();
     expect(walking.start(v(6, river.water, 0), 0)).toBeUndefined();
   } finally {
+    dispose(scene);
+    paving.dispose();
+  }
+});
+
+it('starts Free walk at the square and a mounted folder inside the batched hillside rings', async () => {
+  const scene = new T.Scene(), town = new T.Group();
+  const paving = new T.MeshBasicMaterial();
+  scene.add(town);
+  promenade(town, 13, paving);
+  springHills(town, 13);
+  batch(town, 12);
+  staticDetails(town);
+  const bytes = await geometryBytes('streets');
+  vi.stubGlobal('fetch', async () => new Response(bytes));
+  const kit = streetKit();
+  try {
+    expect(await kit.load()).toBeDefined();
+    const streets = coastalStreets(scene, 13, paving, undefined, kit);
+    try {
+      const walking = streetWalking(scene);
+      const parcel = districtPlan(['src/library.ts']).get('src')!;
+      const entries = [{ path: 'src', folder: true, files: 1, extension: '', changed: 0, parcel }];
+      const sites = districtPlaces([], { checkoutId: 'home', total: 1, entries, largest: [] });
+      const site = sites[0]!;
+      streets.update(sites, []);
+      const square = v(0, 0, 0);
+      streets.focus(square, 'hall');
+      const start = walking.start(square, 0);
+      expect(start, 'square').toBeDefined();
+      expect(walking.step(start!, 1, 0, .1)?.z).toBeCloseTo(-.24);
+      const gate = v(site.x, site.y, site.z);
+      streets.focus(gate, site.key);
+      walking.invalidate();
+      expect(streets.civic(site.key)).toBeDefined();
+      const door = walking.start(gate, site.side > 0 ? Math.PI : 0);
+      expect(door, 'folder').toBeDefined();
+      const back = walking.step(door!, -1, 0, .1)!;
+      expect(back.z).toBeCloseTo(site.z - site.side * .24);
+      expect(walking.step(back, 1, 0, .1)?.z).toBeCloseTo(site.z);
+    } finally {
+      streets.release();
+    }
+  } finally {
+    vi.unstubAllGlobals();
+    kit.close();
     dispose(scene);
     paving.dispose();
   }
