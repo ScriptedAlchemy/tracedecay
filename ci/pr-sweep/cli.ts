@@ -15,15 +15,24 @@ export function selection(): Omit<Input, "previous"> {
     dryRun: !!values["dry-run"], resume: values.resume ?? null, retry: values.retry ?? [] };
 }
 
-export async function display(ci: Client, input: Input) {
+export async function display(ci: Pick<Client, "startSweep" | "events" | "result" | "cancel">, input: Input) {
   const ref = await ci.startSweep(input);
   console.log("Sweep", ref.id);
   const cancel = () => { void ci.cancel(ref).catch(console.error); };
   process.once("SIGINT", cancel);
   process.once("SIGTERM", cancel);
   try {
+    const started = performance.now();
+    let reported = started;
     for await (const event of ci.events({ ...ref, after: 0 })) {
-      if (!event.heartbeat) console.log(event.sequence, event.message);
+      const now = performance.now();
+      if (event.heartbeat) {
+        if (now - reported < 60_000) continue;
+        console.log(`Sweep ${ref.id} still responding after ${Math.floor((now - started) / 1000)}s, last event ${event.sequence}`);
+      } else {
+        console.log(event.sequence, event.message);
+      }
+      reported = now;
     }
     const result = await ci.result(ref);
     for (const pr of result.summary) console.log("#" + pr.number, pr.state, pr.detail);

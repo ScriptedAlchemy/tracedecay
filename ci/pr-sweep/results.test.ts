@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { display } from "./cli.ts";
 import { controller } from "./results.ts";
 import { attemptCheck, identity, save } from "./sweep.ts";
 import type { Environment, Input, Verdict } from "./sweep.ts";
@@ -109,6 +110,27 @@ test("resume needs the earlier sweep's plan", async t => {
   await finished(ci, "again");
   assert.equal(ci.result({ id: "again" }).state, "passed");
   assert.equal(calls, 1);
+});
+
+test("the local command reports a quiet sweep without printing every heartbeat", async t => {
+  const previous = process.exitCode;
+  t.after(() => { process.exitCode = previous; });
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const messages: unknown[][] = [];
+  t.mock.method(console, "log", (...args: unknown[]) => messages.push(args));
+  const client = {
+    async startSweep() { return { id: "quiet" }; },
+    async *events() {
+      yield { sequence: 1, message: "Fetching", heartbeat: false };
+      for (now of [1000, 60_000, 61_000]) yield { sequence: 1, message: "", heartbeat: true };
+    },
+    async result() { return { state: "passed" as const, summary: [] }; },
+    async cancel() { return null; },
+  };
+  await display(client, { ...input("quiet"), previous: [] });
+  assert.deepEqual(messages, [["Sweep", "quiet"], [1, "Fetching"],
+    ["Sweep quiet still responding after 60s, last event 1"]]);
 });
 
 test("events replay from a cursor, heartbeat while idle and end with the state", async t => {
