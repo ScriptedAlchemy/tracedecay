@@ -175,9 +175,31 @@ const readDeliveries = Effect.fn('TraceDecay.readDeliveries')(function* (
   return retained.reverse();
 });
 
+type HistoryRecord<Item> = {
+  revision: string;
+  characters: number;
+  item: Item;
+};
+
+type HistorySnapshot = {
+  binding: string;
+  files: Map<string, HistoryRecord<FileItem>>;
+  tools: Map<string, HistoryRecord<ToolItem>>;
+};
+
+export type ThreadHistory = { current?: HistorySnapshot };
+
+// Older hosts can return only the public record header. Such a header is
+// insufficient to establish that two bodies are equal.
+function recordRevision(record: object) {
+  return 'recordRevision' in record && typeof record.recordRevision === 'string' && record.recordRevision
+    ? record.recordRevision : undefined;
+}
+
 export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   source: FeatureEvidence['Service'], threadId: ThreadId,
   project?: Pick<FeatureEvidenceWorkspace['scope'], 'environmentId' | 'projectId'>,
+  history?: ThreadHistory,
 ) {
   const workspace = yield* source.readWorkspace;
   const { scope, revision, watermark, threadTitle, threadDeleted, projectDeleted, threadArchived } = workspace;
@@ -185,6 +207,10 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     (project && (scope.environmentId !== project.environmentId || scope.projectId !== project.projectId))) {
     return yield* new FeatureEvidenceError({ reason: 'invalid-scope' });
   }
+  const historyBinding = JSON.stringify([scope.environmentId, scope.projectId, scope.threadId,
+    workspace.workspaceRoot, workspace.worktreePath, workspace.cwd, workspace.branch]);
+  const previousHistory = history?.current?.binding === historyBinding ? history.current : undefined;
+  const nextHistory: HistorySnapshot = { binding: historyBinding, files: new Map(), tools: new Map() };
   const gaps = new Set<string>();
   let incompleteHistory = false;
   const incompleteActors = new Set<string>();
@@ -196,7 +222,7 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   };
   const jsonFor = Effect.fn('TraceDecay.jsonFor')(function* (
     kind: FeatureEvidenceKind, id: string, select?: (prefix: FeatureEvidenceRecord) => boolean,
-    expectedCharacters?: number,
+    expectedCharacters?: number, expectedRecordRevision?: string,
   ) {
     let offset: number | null = 0;
     let json = '';
@@ -206,7 +232,8 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
       const chunk: FeatureEvidenceRecord = yield* source.readRecord({
         kind, id, revision, offset, limit,
       });
-      if (chunk.revision !== revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
+      if (chunk.revision !== revision || (expectedRecordRevision !== undefined &&
+        recordRevision(chunk) !== expectedRecordRevision)) return yield* new FeatureEvidenceError({ reason: 'stale' });
       if (offset === 0 && expectedCharacters !== undefined && chunk.characters !== expectedCharacters) {
         gaps.add(`Some ${kind} records did not match their source identity.`);
         return null;
@@ -292,6 +319,8 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     filter: 'file-changes' | 'finished-tools', label: 'file' | 'tool',
     selects: (type: string | undefined) => boolean,
     decode: (json: string) => Result.Result<Item, unknown>,
+    previousRecords: ReadonlyMap<string, HistoryRecord<Item>> | undefined,
+    nextRecords: Map<string, HistoryRecord<Item>>,
   ) {
     const records = new Map<string, Item>();
     const seen = new Map<string, FeatureEvidencePage['items'][number]>();
@@ -321,8 +350,10 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
       for (const row of page.items) {
         const previous = seen.get(row.id);
         if (previous) {
-          if (previous.runId !== row.runId || previous.characters !== row.characters) {
+          if (previous.runId !== row.runId || previous.characters !== row.characters ||
+              recordRevision(previous) !== recordRevision(row)) {
             records.delete(row.id);
+            nextRecords.delete(row.id);
             historyGap(`Some ${label} history records did not match their source identity.`);
           }
           continue;
@@ -335,6 +366,15 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
         if (characters < itemHeaderCharacters) {
           historyGap(`Some ${label} history exceeded the source read limit.`);
           return [...records.values()];
+        }
+        const token = recordRevision(row);
+        const cached = token === undefined ? undefined : previousRecords?.get(row.id);
+        if (cached && cached.revision === token && cached.item.runId === row.runId &&
+            cached.characters === row.characters && row.characters <= characters) {
+          characters -= row.characters;
+          records.set(row.id, cached.item);
+          nextRecords.set(row.id, cached);
+          continue;
         }
         const body = yield* jsonFor('turn-item', row.id, chunk => {
           const header = Math.min(itemHeaderCharacters, chunk.characters);
@@ -350,7 +390,7 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
           }
           characters -= rest;
           return true;
-        }).pipe(Effect.result);
+        }, undefined, token).pipe(Effect.result);
         if (Result.isFailure(body)) {
           if (body.failure.reason !== 'not-found') return yield* body.failure;
           historyGap(`Some ${label} history records were unavailable.`);
@@ -367,6 +407,7 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
           continue;
         }
         records.set(row.id, item.success);
+        if (token !== undefined) nextRecords.set(row.id, { revision: token, characters: row.characters, item: item.success });
       }
       cursor = page.nextCursor;
       if (cursor !== null) cursors.add(cursor);
@@ -391,7 +432,7 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   const providers = yield* read('provider-thread', OrchestrationV2ProviderThreadJson, true);
   const items = pending.length === 0 ? [] : yield* read('turn-item', itemInfo, false);
   const files = yield* readHistory('file-changes', 'file',
-    type => type === 'file_change' || type === 'checkpoint', decodeFileItem);
+    type => type === 'file_change' || type === 'checkpoint', decodeFileItem, previousHistory?.files, nextHistory.files);
   const root = threadKey(threadId);
   const byNode = new Map(nodes.map((node) => [node.id, node]));
   const byChild = new Map(children.map((child) => [child.id, child]));
@@ -495,7 +536,7 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     return null;
   });
   const activity = yield* toolActivity(source, threadId, revision, nodes, gaps);
-  const tools = yield* readHistory('finished-tools', 'tool', isToolItemType, decodeToolItem);
+  const tools = yield* readHistory('finished-tools', 'tool', isToolItemType, decodeToolItem, previousHistory?.tools, nextHistory.tools);
   const omittedEdits: number[] = [];
   const filesByActor = new Map<string, FileObservation[]>();
   for (const item of files) {
@@ -634,6 +675,7 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     latest.scope.projectId !== scope.projectId || latest.cwd !== workspace.cwd ||
     latest.workspaceRoot !== workspace.workspaceRoot || latest.worktreePath !== workspace.worktreePath)
     return yield* new FeatureEvidenceError({ reason: 'stale' });
+  if (history) history.current = nextHistory;
   return { type: 'thread', threadId, revision, watermark, actors, operations, requests,
     ...(compaction && { compaction }), ...(deliveries.length && { deliveries }), gaps: [...gaps] } satisfies ThreadSummary;
 });
