@@ -519,7 +519,7 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
           survey?.nearby?.adopt(query, page);
           setLocation({ ...location, directory: query.directory, offset: query.offset });
           region.go(gate.pose.path, gate);
-        }, value, offset) ?? projectTravel?.picker}
+        }, value, location) ?? projectTravel?.picker}
         {projectTravel && directory && <small>{directory}</small>}
         {directory && <div><button type="button" onClick={() => {
           const parent = trail.current.pop();

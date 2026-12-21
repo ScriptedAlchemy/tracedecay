@@ -25,20 +25,22 @@ function trip(offset = 12, visible: 'gate' | 'parent' | 'previous' | 'loading' =
   const located = { ...home, entries: [first, { ...entry, ordinal: offset + 1 }] };
   const read = vi.fn().mockResolvedValue(located);
   const walk = vi.fn(), withdraw = vi.fn();
+  const root = visible === 'parent' || visible === 'loading';
   if (visible !== 'gate') {
     gate.street = { ordinal: offset + 1, parcel: entry.parcel, directoryRevision: 'street' };
-    offset = visible === 'parent' ? 0 : offset - 12;
+    offset = root ? 0 : offset - 12;
   }
   const page = visible === 'gate' ? home : {
-    ...home, directoryRevision: visible === 'parent' ? 'root' : 'street',
-    entries: [{ ...entry, path: visible === 'parent' ? 'src' : 'src/earlier.ts', folder: visible === 'parent' }],
+    ...home, directoryRevision: root ? 'root' : 'street',
+    entries: [{ ...entry, path: root ? 'src' : 'src/earlier.ts', folder: root }],
   };
-  if (visible === 'loading') read.mockResolvedValueOnce({ ...home, entries: [], directoryRevision: 'root' });
-  const view = render(<WalkPicker home={visible === 'loading' ? undefined : page}
-    {...{ current, places, gates, query, offset, read, walk, withdraw }} />);
+  if (visible === 'loading') read.mockResolvedValueOnce(page);
+  const location = { directory: root ? '' : 'src', offset };
+  const props = { current, places, gates, query, location, read, walk, withdraw };
+  const view = render(<WalkPicker home={visible === 'loading' ? undefined : page} {...props} />);
   const picker = screen.getByRole('combobox', { name: 'Walk to checkout' });
   const choose = (value: string) => act(async () => { fireEvent.change(picker, { target: { value } }); });
-  return { gate, gates, query, located, read, walk, withdraw, choose, places, picker, view };
+  return { gate, gates, query, located, read, walk, withdraw, choose, places, picker, view, page, props };
 }
 
 it.each([0, 12, 36])('returns to the second door without a prior ordinal at offset %i', async offset => {
@@ -60,6 +62,24 @@ it.each(['parent', 'previous', 'loading'] as const)('restores the verified saved
   });
   expect(withdraw).not.toHaveBeenCalled();
   expect(gates.get('west')).toBe(gate);
+});
+
+it.each(['projects', 'locate'])('keeps a held %s return when the parent survey arrives', async stage => {
+  const { props, gate, choose, view, picker, page, located } = trip(24, 'loading');
+  const { query, read, walk, withdraw, current, places } = props;
+  let release!: () => void;
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  if (stage === 'projects') query.mockReturnValueOnce(hold.then(() => [current]));
+  else read.mockReturnValueOnce(hold.then(() => located));
+  await choose('west');
+  const signal = stage === 'projects' ? query.mock.calls[0]![2] : read.mock.calls[1]![1];
+  view.rerender(<WalkPicker {...props} home={page} />);
+  expect(picker.isConnected).toBe(true);
+  expect(signal.aborted).toBe(false);
+  expect(walk).not.toHaveBeenCalled();
+  await act(async () => release());
+  expect(walk).toHaveBeenCalledWith(places[0], expect.objectContaining({ gate, page: located }));
+  expect(withdraw).not.toHaveBeenCalled();
 });
 
 it('rejects changed evidence on the saved page even after leaving the folder', async () => {
@@ -85,14 +105,17 @@ it.each(['removed', 'replaced', 'unreadable', 'revision', 'missing', 'moved'])('
   expect(walk).not.toHaveBeenCalled();
 });
 
-it.each(['leave', 'redirect'])('ignores a late home lookup after a %s', async action => {
-  const { read, walk, withdraw, choose, located, places, view } = trip();
+it.each(['leave', 'redirect', 'folder', 'page', 'reader'])('ignores a late home lookup after a %s change', async action => {
+  const { read, walk, withdraw, choose, located, places, view, props } = trip();
   let finish!: (value: RepositorySurvey) => void;
   read.mockReturnValue(new Promise(resolve => { finish = resolve; }));
   await choose('west');
   const signal = read.mock.calls[0]![1] as AbortSignal;
   if (action === 'leave') view.unmount();
-  else await choose('east');
+  else if (action === 'redirect') await choose('east');
+  else if (action === 'reader') view.rerender(<WalkPicker {...props} read={vi.fn()} home={undefined} />);
+  else view.rerender(<WalkPicker {...props} home={undefined}
+    location={action === 'folder' ? { directory: 'lib', offset: 12 } : { directory: 'src', offset: 0 }} />);
   expect(signal.aborted).toBe(true);
   await act(async () => finish(located));
   expect(walk.mock.calls).toEqual(action === 'leave' ? [] : [[places[1]]]);

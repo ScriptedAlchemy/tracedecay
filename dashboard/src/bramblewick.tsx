@@ -75,19 +75,19 @@ export function checkoutReaders({ projectId, checkoutId }: Address, query: Query
 
 type DestinationPicker = NonNullable<ProjectTravel['walkPicker']>;
 
-export function WalkPicker({ current, places, query, gates, home, offset, walk, read, withdraw }: {
+export function WalkPicker({ current, places, query, gates, home, location, walk, read, withdraw }: {
   current: Address;
   places: TravelPlace[];
   query: Query;
   gates: Map<string, FileGate>;
   home: RepositorySurvey | undefined;
-  offset: number;
+  location: Parameters<DestinationPicker>[2];
   walk: Parameters<DestinationPicker>[0];
   read: NonNullable<ProjectWork['readMap']>;
   withdraw: () => void;
 }) {
   const pending = useRef<AbortController | undefined>(undefined);
-  useLayoutEffect(() => () => pending.current?.abort(), [home, offset, current, read]);
+  useLayoutEffect(() => () => pending.current?.abort(), [location, current, read, query, gates]);
   async function choose(id: string) {
     pending.current?.abort();
     const place = places.find(row => row.id === id);
@@ -109,7 +109,7 @@ export function WalkPicker({ current, places, query, gates, home, offset, walk, 
         const path = fileAddress(id, gate.path);
         const index = origin.entries.findIndex(entry => entry.path === gate.path && !entry.folder);
         const previous = origin.entries[index];
-        const pageOffset = home ? offset : 0;
+        const pageOffset = home ? location.offset : 0;
         const saved = gate.street ?? (previous && {
           ordinal: pageOffset + index, parcel: previous.parcel, directoryRevision: origin.directoryRevision,
         });
@@ -128,6 +128,8 @@ export function WalkPicker({ current, places, query, gates, home, offset, walk, 
         withdraw();
       }
       return;
+    } finally {
+      if (pending.current?.signal === signal) pending.current = undefined;
     }
     if (!signal.aborted && gates.get(id) === gate) walk(place, destination);
   }
@@ -153,8 +155,8 @@ function CheckoutWorld({ projects, current: id, query, gates, close, source }: O
         onChange={event => close(event.currentTarget.value, false)}>
         {places.map(place => <option key={place.id} value={place.id}>{place.label}</option>)}
       </select>,
-      walkPicker: (walk, home, offset) => <WalkPicker current={selected} places={places} query={query} gates={gates}
-        home={home} offset={offset} walk={walk} read={readers.get(id)!.readMap} withdraw={withdraw} />,
+      walkPicker: (walk, home, location) => <WalkPicker current={selected} places={places} query={query} gates={gates}
+        home={home} location={location} walk={walk} read={readers.get(id)!.readMap} withdraw={withdraw} />,
       readRegion: (key, input, signal) => readers.get(key)!.readMap(input, signal),
       readRegionGraph: (key, input, signal) => readers.get(key)!.readGraph(input, signal),
       regionPlaces: key => readers.get(key)!.readPlaces,

@@ -109,7 +109,12 @@ export async function walkDashboard(chromium, url, checkoutId, registry, grant) 
       await select();
       await enter();
       await writeFile(registry, withdrawn);
-      await button("Back to source").tap();
+      try {
+        await button("Back to source").tap({ timeout: 3000 });
+      } catch (error) {
+        if (error.name !== "TimeoutError" || await dialog.isVisible()) throw error;
+      }
+      await dialog.waitFor({ state: "hidden" });
       await page.locator("#checkout option").first().waitFor({ state: "attached" });
       assert.equal(await page.locator("#checkout option").count(), 1);
       assert.notEqual(await page.locator("#checkout").inputValue(), checkoutId);

@@ -375,7 +375,7 @@ export type TravelPlace = { readonly id: string; readonly label: string; readonl
 type LocatedGate = NonNullable<Awaited<ReturnType<typeof import('./village/threadTravel.ts').locateStreet>>> & { gate: FileGate };
 export interface ProjectTravel {
   readonly walkPicker?: (walk: (place: TravelPlace, destination?: LocatedGate) => void,
-    home: RepositorySurvey | undefined, offset: number) => ReactNode;
+    home: RepositorySurvey | undefined, location: Pick<MapQuery, 'directory' | 'offset'>) => ReactNode;
   readonly regionPlaces?: (id: string) => NonNullable<ProjectWork['readPlaces']>;
   readonly readRegionGraph?: (id: string, query: GraphQuery, signal: AbortSignal) => Promise<RepositoryGraph>;
   readonly readRegion?: (id: string, query: MapQuery, signal: AbortSignal) => Promise<RepositorySurvey>;
