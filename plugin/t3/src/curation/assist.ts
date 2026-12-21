@@ -9,6 +9,7 @@ import { FeatureEvidence, type FeatureEvidenceError } from '@t3tools/plugin-api/
 import { FeatureGeneration, FeatureGenerationError, FeatureProviderSelection } from '@t3tools/plugin-api/feature-generation';
 import {
   FeatureProjectStorage, FeatureProjectStorageError, FeatureProjectStorageWriter, type FeatureProjectCollectionImplementation,
+  type FeatureProjectStorageWrite,
 } from '@t3tools/plugin-api/feature-project-storage';
 import { FeatureInvocation, implementFeatureOperation } from '@t3tools/plugin-api/feature-server';
 import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
@@ -82,6 +83,12 @@ const storedReceipt = Effect.fn('TraceDecay.readReviewReceipt')(function* <R>(
   return { revision: row.revision, receipt };
 });
 const unconfirmedAttempt = (receipt: Receipt | null) => receipt?.outcome === 'dispatched' ? receipt.attempt : undefined;
+// The recommendation is temporary. Replace exactly this stored receipt with its payload-free outcome.
+const clearCheckpoint = (expectedRevision: number, key: string, receipt: Receipt): FeatureProjectStorageWrite => ({
+  collectionId, mutationId: 'settle-review', expectedRevision,
+  expectedRecord: { key, schemaVersion: decisionReviewReceiptCollection.schemaVersion, value: receipt },
+  changes: [{ type: 'put', key, value: { attempt: receipt.attempt, outcome: 'completed' } }],
+});
 
 const readCurrentDecision = Effect.fn('TraceDecay.readCurrentReviewDecision')(function* (
   binding: Binding, read: ReadRecord, queryProjectWorker: Query,
@@ -148,10 +155,20 @@ const checkCurrent = Effect.fn('TraceDecay.checkCurrentReview')(function* (
 
 const reviewTask = defineFeatureTask({
   ...decisionReviewTask, payload: ReviewJob, error: FeatureProjectStorageError,
-  run: Effect.fn('TraceDecay.runModelReview')(function* ({ key }) {
+  run: Effect.fn('TraceDecay.runModelReview')(function* ({ key, receipt: settledReceipt }) {
     const { claim, snapshot, queryProjectWorker, beginThreadRevalidation } = yield* FeatureTaskContext;
     const state = snapshotState(snapshot, claim.scope);
     if (!state) return plan(initial);
+    if (settledReceipt !== undefined) {
+      // Stop cancels the attempt's task before it can settle a saved answer.
+      // This follow-up job never generates. It only removes that answer and keeps the current state.
+      const storage = yield* FeatureProjectStorage;
+      const { revision, receipt } = yield* storedReceipt(
+        (id, record) => storage.read(id, record).pipe(Effect.mapError(() => unavailable)), settledReceipt,
+      ).pipe(Effect.mapError(() => new FeatureProjectStorageError({ reason: 'unavailable' })));
+      return receipt?.attempt === key && receipt.checkpoint
+        ? { ...plan(state), projectWrites: [clearCheckpoint(revision, settledReceipt, receipt)] } : plan(state);
+    }
     if (state.state !== 'pending' || state.key !== key) return plan(state);
     const { binding, expiresAt } = state;
     const unavailablePlan = plan({ state: 'unavailable', binding, key });
@@ -163,8 +180,7 @@ const reviewTask = defineFeatureTask({
       const recordKey = receiptKey(binding);
       const read = () => storedReceipt(
         (id, record) => storage.read(id, record).pipe(Effect.mapError(() => unavailable)), recordKey);
-      // The recommendation is temporary. Replace it with a payload-free receipt
-      // in the same commit as the domain result, including an expired recovery.
+      // Clear the saved answer in the same commit as the domain result, including an expired recovery.
       const settle = (result: FeatureDomainPlan, expected?: { binding: string; output: Recommendation }) => Effect.gen(function* () {
         const { revision, receipt } = yield* read();
         if (receipt?.attempt !== key || !receipt.checkpoint) return expected ? unavailablePlan : result;
@@ -174,11 +190,7 @@ const reviewTask = defineFeatureTask({
             checkpoint.output.explanation !== expected.output.explanation)) return unavailablePlan;
         return {
           ...(expected && (yield* Clock.currentTimeMillis) >= expiresAt ? unavailablePlan : result),
-          projectWrites: [{
-            collectionId, mutationId: 'settle-review', expectedRevision: revision,
-            expectedRecord: { key: recordKey, schemaVersion: decisionReviewReceiptCollection.schemaVersion, value: receipt },
-            changes: [{ type: 'put', key: recordKey, value: { attempt: key, outcome: 'completed' } }],
-          }],
+          projectWrites: [clearCheckpoint(revision, recordKey, receipt)],
         } satisfies FeatureDomainPlan;
       });
       const { receipt } = yield* read();
@@ -343,7 +355,7 @@ export const decisionReview = {
         }],
       });
     }),
-    implementFeatureDomainCommand(cancelReview, ({ command, snapshot }) => {
+    implementFeatureDomainCommand(cancelReview, ({ command, snapshot, allocatedIds: [settlement] }) => {
       const current = validState(snapshot.state) ? snapshot.state : initial;
       const result = { state: 'cancelled' } as const;
       // Expiry can settle a queued request before Stop arrives. Clear the
@@ -355,6 +367,11 @@ export const decisionReview = {
       return Result.succeed({
         ...plan({ ...result, binding: command, ...(current.recordsDispatch && { key: current.key }) }, result),
         intents: [{ type: 'work.cancel', key: current.key }],
+        // T3 never resumes the cancelled task, which may already have saved an answer.
+        jobs: current.recordsDispatch && settlement !== undefined ? [{
+          localId: decisionReviewTask.localId, version: decisionReviewTask.version, key: settlement,
+          serializationKey: 'decision-review', payload: { key: current.key, receipt: receiptKey(current.binding) },
+        }] : [],
       });
     }),
   ],

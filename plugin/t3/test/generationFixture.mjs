@@ -21,7 +21,7 @@ export async function generationWorker(instanceId, generate) {
   return drainGeneration(generators);
 }
 
-export async function drainGeneration(generators) {
+export async function drainGeneration(generators, maxEffects = 4) {
   const { load } = serverImports();
   const Worker = await load('orchestration-v2/EffectWorker');
   const Generation = await load('plugins/GenerationPort');
@@ -42,7 +42,7 @@ export async function drainGeneration(generators) {
     const worker = Layer.unwrap(Effect.map(Generation.GenerationPort, generation =>
       Worker.layerWithTaskCommits({}, commits, { generation, admitFinalization: finalizations.admit })));
     return yield* Worker.OrchestrationEffectWorkerV2.pipe(
-      Effect.flatMap(service => service.drain(4)), Effect.provide(worker.pipe(Layer.provide(services))));
+      Effect.flatMap(service => service.drain(maxEffects)), Effect.provide(worker.pipe(Layer.provide(services))));
   });
 }
 
