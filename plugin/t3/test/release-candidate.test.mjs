@@ -47,7 +47,8 @@ const receiptFor = (variant, kind, versions = runtimes) => ({
   companionSha256: pinOf(variant), descriptorSha256: sha256(canonicalArtifactJson(variant.release)),
   resources: Object.fromEntries(workerResources(variant.release).map(resource => [resource.localId, resource.sha256])),
   runtime: { kind, node: kind === 'node' ? versions.node : '24.0.0', ...(kind === 'electron' && { electron: versions.electron }),
-    platform: variant.platform, architecture: variant.architecture, libc: variant.libc, napi: 10 },
+    platform: variant.platform, architecture: variant.architecture,
+    ...(variant.libc !== undefined && { libc: variant.libc }), napi: 10 },
   checks: [...requiredChecks], query: { ...expectedQuery, ms: 5 },
   isolation: { projects: 2, sharedStage: true, peer: { ...expectedPeer, ms: 5 } },
 });
@@ -166,9 +167,13 @@ test('staged companion and asset bytes are acquired over HTTPS before handing of
     await mkdir(staging);
     await assert.rejects(stageReviewedCandidate(incoming, staging, '0'.repeat(64)), /trusted SHA-256 pin/);
     const { directory } = await stageReviewedCandidate(incoming, staging, pin);
+    const canonicalProvenance = canonicalArtifactJson(provenance);
+    await writeFile(join(incoming, 'provenance.json'), canonicalProvenance + '\n');
     await stageReviewedCandidate(incoming, staging, pin);
     assert.equal(await readFile(join(directory, 'assets', companionName), 'utf8'), payloads[companionName]);
-    assert.deepEqual(JSON.parse(await readFile(join(directory, 'provenance.json'))), provenance);
+    const stagedProvenance = await readFile(join(directory, 'provenance.json'), 'utf8');
+    assert.equal(stagedProvenance, canonicalProvenance);
+    assert.deepEqual(JSON.parse(stagedProvenance), provenance);
     const prefix = '/' + releaseId + '/';
     const paths = [];
     let fault;
@@ -229,12 +234,22 @@ test('staging refuses missing, rewritten or unqualified provenance even under th
   // The workflow environment names are not provenance fields.
   await refused(record => ({ ...record, source: workflow }), sourceError);
   await refused(record => ({ ...record, source: { ...source, extra: 'field' } }), sourceError);
+  for (const [field, value] of Object.entries({ traceDecayRevision: [source.traceDecayRevision],
+    t3Revision: [source.t3Revision], runId: Number(source.runId), attempt: Number(source.attempt) })) {
+    await refused(record => {
+      record.source[field] = value;
+      for (const item of record.targets) item.build[field] = value;
+      return record;
+    }, sourceError);
+  }
   await refused(record => ({ ...record, source: { ...source, traceDecayRevision: 'e'.repeat(40) } }),
     /Build provenance differs for darwin-arm64/);
   await refused(record => ({ ...record, source: { ...source, attempt: '2' } }), /Build provenance differs/);
   await refused(record => ({ ...record, runtimes: { ...runtimes, node: '26.99.0' } }), /Expected node 26.99.0 qualification/);
   await refused(record => ({ ...record, runtimes: { ...runtimes, electron: '45.0.0' } }), /Expected electron 45.0.0/);
   await refused(record => ({ ...record, runtimes: { ...runtimes, browser: '1.0.0' } }), runtimeError);
+  await refused(record => ({ ...record, runtimes: { ...runtimes, node: [runtimes.node] } }), runtimeError);
+  await refused(record => ({ ...record, runtimes: { ...runtimes, electron: [runtimes.electron] } }), runtimeError);
   await refused(record => ({ ...record, companionSha256: '0'.repeat(64) }), /trusted pin or recorded assets/);
   await refused(record => ({ ...record, reviewed: true }), /trusted pin or recorded assets/);
   await refused(record => ({ ...record, targets: [record.targets[1], record.targets[0], record.targets[2]] }),
@@ -254,6 +269,8 @@ test('staging refuses missing, rewritten or unqualified provenance even under th
   await refused(target(1, item => ({ ...item, build: { ...item.build, sdkArchiveSha256 } })), /Build provenance differs/);
   await refused(target(0, item => ({ ...item, build: { ...item.build, sdkArchiveSha256: undefined } })),
     /Build provenance differs/);
+  await refused(target(0, item => ({ ...item, build: { ...item.build, sdkArchiveSha256: [sdkArchiveSha256] } })),
+    /Build provenance differs for darwin-arm64/);
   await refused(target(1, item => ({ ...item, receipts: { node: item.receipts.node } })),
     /Expected exactly the node and electron receipts/);
   await refused(target(1, item => ({ ...item, receipts: { ...item.receipts, browser: item.receipts.node } })),

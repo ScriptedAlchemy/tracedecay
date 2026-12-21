@@ -9,7 +9,10 @@ import { requireQualified } from './qualification.mjs';
 export const advertisedTargets = ['darwin-arm64', 'linux-x64-glibc', 'win32-x64'];
 const shaPattern = /^[a-f0-9]{64}$/;
 const revisionPattern = /^[a-f0-9]{40}$/;
+const positiveIntegerPattern = /^[1-9][0-9]*$/;
+const versionPattern = /^\d+\.\d+\.\d+$/;
 const releasePattern = /^tracedecay-v[1-9][0-9]*$/;
+const matches = (value, pattern) => typeof value === 'string' && pattern.test(value);
 const metadata = async file => JSON.parse(await boundedFile(file, maxMetadataBytes));
 const pinAt = async directory => (await boundedFile(join(directory, 'manifest.sha256'), 65)).toString().trim();
 const same = (a, b) => canonicalArtifactJson(a) === canonicalArtifactJson(b);
@@ -23,8 +26,8 @@ const sourceFields = ['attempt', 'repository', 'runId', 't3Revision', 'traceDeca
 function checkedSource(source) {
   const { traceDecayRevision, t3Revision, runId, attempt, repository } = source ?? {};
   if (!same(Object.keys(source ?? {}).sort(), sourceFields) || repository !== 'ScriptedAlchemy/tracedecay'
-    || !revisionPattern.test(traceDecayRevision ?? '') || !revisionPattern.test(t3Revision ?? '')
-    || !/^[1-9][0-9]*$/.test(runId ?? '') || !/^[1-9][0-9]*$/.test(attempt ?? ''))
+    || !matches(traceDecayRevision, revisionPattern) || !matches(t3Revision, revisionPattern)
+    || !matches(runId, positiveIntegerPattern) || !matches(attempt, positiveIntegerPattern))
     throw new Error('Provide the TraceDecay and T3 commits and the canonical Actions run and attempt.');
   return { traceDecayRevision, t3Revision, runId, attempt, repository };
 }
@@ -35,7 +38,7 @@ const workflowSource = env => checkedSource({ traceDecayRevision: env.GITHUB_SHA
 function checkedRuntimes(runtimes) {
   const { node, electron } = runtimes ?? {};
   if (!same(Object.keys(runtimes ?? {}).sort(), ['electron', 'node'])
-    || ![node, electron].every(version => /^\d+\.\d+\.\d+$/.test(version ?? '')))
+    || !matches(node, versionPattern) || !matches(electron, versionPattern))
     throw new Error('Record the exact Node and Electron versions that T3 declares.');
   return { node, electron };
 }
@@ -57,7 +60,7 @@ function requireQualifiedTarget(variant, record, source, runtimes) {
   if (!same(record, { build, inventorySha256, receipts }) || inventorySha256 !== variant.inventorySha256)
     throw new Error(`The ${target} record differs from the pinned inventory ${variant.inventorySha256}.`);
   if (!same(build, { ...source, target, companionSha256, sdkArchiveSha256 })
-    || (target === 'darwin-arm64' ? !shaPattern.test(sdkArchiveSha256 ?? '') : sdkArchiveSha256 !== undefined))
+    || (target === 'darwin-arm64' ? !matches(sdkArchiveSha256, shaPattern) : sdkArchiveSha256 !== undefined))
     throw new Error(`Build provenance differs for ${target}.`);
   if (!same(Object.keys(receipts ?? {}).sort(), Object.keys(runtimes).sort()))
     throw new Error(`Expected exactly the ${Object.keys(runtimes).join(' and ')} receipts for ${target}.`);
@@ -128,7 +131,7 @@ export async function assembleCandidate(t3, inputs, outputRoot, env = process.en
   const targets = await Promise.all(advertisedTargets.map(target =>
     readTarget(join(inputs, target), target, source, runtimes)));
   const [{ releaseId }] = targets;
-  if (!releasePattern.test(releaseId)) throw new Error('Invalid TraceDecay release ID.');
+  if (!matches(releaseId, releasePattern)) throw new Error('Invalid TraceDecay release ID.');
   const directory = join(outputRoot, releaseId);
   const evidence = await stageImmutableCandidate(directory, async stage => {
     const merged = join(stage, 'merged');
@@ -159,7 +162,7 @@ async function reviewedCandidate(directory, trustedPin) {
   const root = join(directory, 'assets');
   const variants = await pinnedVariants({ directory: root, pin: trustedPin });
   const { releaseId } = variants[0].release;
-  if (evidence.format !== 1 || !releasePattern.test(releaseId) || evidence.releaseId !== releaseId
+  if (evidence.format !== 1 || !matches(releaseId, releasePattern) || evidence.releaseId !== releaseId
     || !same(variants.map(targetKey), advertisedTargets))
     throw new Error('The reviewed candidate has an unexpected release ID or target inventory.');
   const source = checkedSource(evidence.source);

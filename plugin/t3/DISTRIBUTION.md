@@ -342,12 +342,13 @@ all attempts to stage a given release ID.
 node plugin/t3/release-candidate.mjs stage "$CANDIDATE" "$RELEASE_STORE" "$REVIEWED_PIN"
 ```
 
-Staging compares every byte on retry. A changed companion, inventory, asset
-or provenance file under an existing release ID is refused. Provenance names
-the run and attempt. Assembling the same targets again in another run or
-attempt changes `provenance.json`, so staging refuses it for a release ID that
-is already in the store. Keep the existing release and produce a new ID for
-changed bytes. Serve only the staged
+Staging writes `provenance.json` as canonical JSON, so input formatting such
+as a trailing newline is normalized. On retry, staging compares the companion,
+inventories, assets and canonical provenance against the bytes already stored
+under that release ID. Provenance names the run and attempt. Assembling the
+same targets again in another run or attempt changes the canonical provenance
+and is refused for an existing release ID. Keep the existing release and
+produce a new ID for changed bytes. Serve only the staged
 `assets/` directory at the versioned path on the HTTPS origin. Keep that
 versioned path write-once, with no redirect or mutable alias. GitHub release
 asset URLs cannot serve this directory hierarchy.
