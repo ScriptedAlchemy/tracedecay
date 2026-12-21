@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import * as Schema from 'effect/Schema';
+import { checkoutLandings } from '../../../dashboard/src/workspaces/agents/squad/village/checkoutLandings.ts';
 import { currentHomes, neighbors } from '../../../dashboard/src/workspaces/agents/squad/village/history.ts';
 import { createReader } from '../engine.mjs';
 import { Survey } from '../src/schema.ts';
@@ -176,6 +177,28 @@ test('searching a replacement keeps the original address on the earlier rename',
   assert.equal(capped.changes.length, 48);
   assert.ok(!capped.changes.some(change => change.from === 'z'));
   assert.deepEqual((await read({ search: 'new' })).changes, filtered.changes);
+});
+
+test('detached worktree landings keep searchable suffixes without exposing their parent directory', async t => {
+  const { temp, git, read, environmentId } = await surveyFixture(t);
+  git('commit', '--allow-empty', '-qm', 'seed');
+  const parent = join(temp, 'private-neighborhood');
+  await mkdir(parent);
+  const prefix = 'shore-'.repeat(21);
+  const names = [prefix + 'willow', prefix + 'maple'];
+  for (const name of names) git('worktree', 'add', '-q', '--detach', join(parent, name));
+
+  const survey = await read();
+  const { gates } = checkoutLandings(survey, [], new Map());
+  assert.equal(gates.length, 3);
+  for (const name of names) {
+    const checkout = threadCheckout({ cwd: join(parent, name), scope: { environmentId }, branch: null });
+    const gate = gates.find(row => row.id === JSON.stringify(['checkout', checkout.id]));
+    assert.equal(gate?.label, 'Linked worktree · Detached · ' + name);
+    const page = await read({ branches: true, search: name.slice(prefix.length).toUpperCase() });
+    assert.deepEqual(page.tips.map(tip => [tip.checkoutId, tip.name, tip.worktree]), [[checkout.id, null, name]]);
+  }
+  assert.deepEqual((await read({ branches: true, search: 'private-neighborhood' })).tips, []);
 });
 
 test('directory census follows Git renames and linked worktrees without reading foreign paths', async (t) => {

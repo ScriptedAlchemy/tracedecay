@@ -156,7 +156,7 @@ it('withdraws renamed project gates during paging and reads each visited page on
   expect(reads()).toEqual([['', 0], ['', surveySize], ['', surveySize * 2]]);
 });
 
-it('keeps visited doors in place when the registry reorders or grows within its tier, and replans on a new tier', async () => {
+it('keeps visited doors and the current destination across registry reorder, growth and removal', async () => {
   const home = { id: 'home', label: 'Home', group: 'Projects', generation: 'home-1' };
   const visited = { ...away, generation: 'away-1' };
   const places = [home, visited];
@@ -182,12 +182,15 @@ it('keeps visited doors in place when the registry reorders or grows within its 
 
   const crowd = Array.from({ length: 6 }, (_, i) => ({ id: 'crowd-' + i, label: 'Crowd', group: 'Projects', generation: 'c' }));
   rerender({ places: [visited, neighbor, home, ...crowd] });
-  expect(result.current.table.capacity).toBeGreaterThan(4);
+  expect(result.current.table.slots.size).toBe(3 + crowd.length);
+  expect(result.current.sites).toEqual(before);
   expect(result.current.course?.to).toBe(destination);
   const moved = result.current.sites;
   expect(moved.map(site => site.key)).toEqual(before.map(site => site.key));
   expect(new Set(moved.map(site => [site.x, site.z].join())).size).toBe(moved.length);
 
+  rerender({ places: [home, visited] });
+  expect(result.current.sites).toEqual(before);
   rerender({ places: [{ ...home, generation: 'home-2' }, visited] });
   expect(result.current.sites).toHaveLength(0);
   expect(result.current.course).toBeUndefined();
@@ -284,4 +287,72 @@ it('walks into a nested folder of one project, travels to another with the same 
   // Re-reading the first project after its streets were dropped restores the same coordinates.
   await act(() => result.current.enter(away, 'src/app'));
   expect(result.current.sites.find(site => site.key === door.key)).toEqual(kept);
+});
+
+it('restores staggered band collisions on remount without restoring discarded streets or labels', async () => {
+  const scope = 'cold-registry';
+  const places = ['project-0', 'project-5', 'project-6', 'project-9'].map(id =>
+    ({ id, label: 'Original ' + id, group: 'Projects', generation: 'one' }));
+  const last = places[3]!;
+  const readRegion = vi.fn<NonNullable<ProjectTravel['readRegion']>>(async () =>
+    survey(['src/nested/now.ts']));
+  const registry = (initialProps: typeof places, owner = scope) => renderHook(entries =>
+    useRegionWalk(owner, { title: 'Projects', places: entries, picker: null, readRegion }), { initialProps });
+  const first = registry([last]);
+  const slot = first.result.current.table.slots.get(last.id);
+  await act(() => first.result.current.enter(last));
+  const { key, x, y, z, lane } = first.result.current.sites[0]!;
+  first.rerender(places);
+  const before = first.result.current.table.slots;
+  expect(before.get(last.id)).toBe(slot);
+  expect(new Set(before.values()).size).toBe(places.length);
+  first.unmount();
+
+  const changed = [...places].reverse().map(p => ({ ...p, label: 'Renamed ' + p.id, generation: 'two' }));
+  const second = registry([]);
+  second.rerender(changed.slice(1));
+  expect(second.result.current.table.slots.has(last.id)).toBe(false);
+  expect(second.result.current.directories.size).toBe(0);
+  second.rerender(changed);
+  expect(second.result.current.table.slots).toEqual(before);
+  expect(second.result.current.sites).toHaveLength(0);
+  expect(readRegion).toHaveBeenCalledTimes(1);
+  await act(() => second.result.current.enter(changed[0]!));
+  expect(second.result.current.sites[0]).toMatchObject({ key, x, y, z, lane, label: 'Renamed project-9 · src/nested/now.ts' });
+  expect(readRegion).toHaveBeenCalledTimes(2);
+  second.unmount();
+
+  const independent = registry(places, 'different-registry');
+  expect(independent.result.current.table.slots.get(last.id)).not.toBe(slot);
+  independent.unmount();
+});
+
+it('keeps distinct project registries on the same panel local to their own coast', () => {
+  const registry = (ids: string[]) => renderHook(() => useRegionWalk('shared-panel', {
+    title: 'Projects', currentId: ids[0], picker: null, places: ids.map(id => ({ id, label: id, group: 'Projects' })),
+  }));
+  registry(['first', 'second', 'third']).unmount();
+  const { result } = registry(['home', 'away']);
+  expect(result.current.table.reservations.size).toBe(2);
+  expect(result.current.table.slots.get('away')).toBeLessThanOrEqual(3);
+});
+
+it('refuses corrupt band reservations and keeps mounted addresses if persistence is denied', () => {
+  const scope = 'registry-denied';
+  const key = 'tracedecay.bramblewick.regions';
+  localStorage.setItem(key, JSON.stringify([[JSON.stringify([scope, null]), [[away.id, 0], [other.id, 0]]]]));
+  const writes = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('Quota'); });
+  try {
+    const { result, rerender } = renderHook(places =>
+      useRegionWalk(scope, { title: 'Projects', places, picker: null }), { initialProps: [away, other] });
+    const slots = result.current.table.slots;
+    expect(new Set(slots.values()).size).toBe(2);
+    expect([...slots.values()].every(value => value > 0)).toBe(true);
+    rerender([other, away, { ...away, id: 'another' }]);
+    expect(result.current.table.slots.get(away.id)).toBe(slots.get(away.id));
+    expect(writes).toHaveBeenCalled();
+  } finally {
+    writes.mockRestore();
+    localStorage.removeItem(key);
+  }
 });

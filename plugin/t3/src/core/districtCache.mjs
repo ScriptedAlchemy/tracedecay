@@ -1,0 +1,101 @@
+import { randomUUID } from 'node:crypto';
+import { constants } from 'node:fs';
+import { lstat, open, rename, rm } from 'node:fs/promises';
+import { isAbsolute, join } from 'node:path';
+import { digest } from './workerSources.mjs';
+
+// One current allocation per physical checkout. A saved allocation can only
+// answer lookups for names in the new census. It cannot enumerate doors.
+const limit = 16 * 1024 * 1024;
+const checkouts = 8;
+const filename = 'bramblewick-land-v1.json';
+
+function snapshot(checkout, survey) {
+  // A digest alone occupies 64 ASCII bytes. Refuse oversized hints before
+  // encoding them, while leaving the complete live survey intact.
+  if ((survey.parcels.size + survey.streets.size) * 64 > limit) throw new Error('District cache is full');
+  const id = path => digest(checkout + path);
+  const parcels = Array.from(survey.parcels, ([path, parcel]) => [id(path), parcel]);
+  const streets = Array.from(survey.streets, ([prefix, street]) => [id(prefix), street]);
+  const text = JSON.stringify([survey.next, parcels, streets]);
+  return [checkout, digest(checkout + text), text];
+}
+
+function restore([checkout, , text]) {
+  const [next, parcels, streets] = JSON.parse(text);
+  const lookup = rows => {
+    const entries = new Map(rows);
+    return { get: path => entries.get(digest(checkout + path)) };
+  };
+  return { next, parcels: lookup(parcels), streets: lookup(streets) };
+}
+
+async function read(directory) {
+  if (!(await lstat(directory)).isDirectory()) throw new Error('Invalid worker cache directory');
+  const file = await open(join(directory, filename), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    .catch(error => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+  if (!file) return [];
+  try {
+    const info = await file.stat();
+    if (!info.isFile() || info.size > limit) throw new Error('Invalid district cache size');
+    const rows = JSON.parse(await file.readFile('utf8'));
+    if (!Array.isArray(rows) || rows.length > checkouts || !rows.every(([checkout, hash, text]) =>
+      /^[a-f0-9]{64}$/.test(checkout) && typeof text === 'string' && hash === digest(checkout + text))) {
+      throw new Error('Invalid district cache');
+    }
+    return rows;
+  } finally {
+    await file.close();
+  }
+}
+
+async function publish(directory, text, signal) {
+  if (!(await lstat(directory)).isDirectory()) throw new Error('Invalid worker cache directory');
+  const temporary = join(directory, '.' + filename + '.' + randomUUID());
+  const file = await open(temporary, 'wx', 0o600);
+  try {
+    try {
+      await file.writeFile(text, { signal });
+    } finally {
+      await file.close();
+    }
+    signal.throwIfAborted();
+    await rename(temporary, join(directory, filename));
+  } finally {
+    await rm(temporary, { force: true });
+  }
+}
+
+// Only the host's derived worker cache permits disk writes. Readers without
+// that grant share bounded, process-local allocation hints across reopenings.
+const local = { rows: [] };
+
+export function districtCache(cache) {
+  const directory = cache?.retention === 'derived' && typeof cache.directory === 'string' && isAbsolute(cache.directory) ? cache.directory : undefined;
+  const state = directory ? {} : local;
+  return {
+    async previous(checkout) {
+      if (!state.rows) state.rows = await read(directory);
+      const row = state.rows.find(([id]) => id === checkout);
+      return row && restore(row);
+    },
+    async save({ checkout, survey }, signal) {
+      const row = snapshot(checkout, survey);
+      if (state.rows?.[0]?.[1] === row[1]) return;
+      const rows = (state.rows ?? []).filter(([id]) => id !== checkout);
+      rows.unshift(row);
+      rows.length = Math.min(rows.length, checkouts);
+      let text = JSON.stringify(rows);
+      while (text.length > limit && rows.length > 1) {
+        rows.pop();
+        text = JSON.stringify(rows);
+      }
+      if (text.length > limit) throw new Error('District allocation exceeds cache capacity');
+      if (directory) await publish(directory, text, signal);
+      state.rows = rows;
+    },
+  };
+}

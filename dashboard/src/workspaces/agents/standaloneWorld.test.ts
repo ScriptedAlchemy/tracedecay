@@ -136,6 +136,29 @@ describe('verified standalone project survey', () => {
     await expect(readMap({ ...root, directory: 'missing' }, signal())).rejects.toThrow('absent');
   });
 
+  it('retains parcels across a larger catalog only for the same worktree', async () => {
+    const read = work();
+    const files = [...paths];
+    let checkout = identity.worktree_id;
+    const fetch = serve(files, url => {
+      const page = url.searchParams.has('after') ? files.slice(100) : files.slice(0, 100);
+      return directory(page, { worktree_id: checkout, revision: String(files.length) }, {},
+        page.length === 100 ? page.at(-1)! : null);
+    });
+    const lots = async () => new Map((await read.readMap(root, signal())).entries.map(e => [e.path, e.parcel]));
+    const before = await lots();
+    files.push('aaa/early.ts', 'a.ts', ...Array.from({ length: 110 }, (_, i) => 'src/' + i + '.ts'));
+    const grown = await lots();
+    for (const [name, parcel] of before) expect(grown.get(name), name).toBe(parcel);
+    expect(new Set(grown.values()).size).toBe(grown.size);
+    checkout = 'unrelated';
+    const other = await lots();
+    const fresh = await work().readMap(root, signal());
+    expect(other).toEqual(new Map(fresh.entries.map(e => [e.path, e.parcel])));
+    expect(other).not.toEqual(grown);
+    expect(fetch).toHaveBeenCalledTimes(7);
+  });
+
   it('locates the actual page of a nested file using the manual page order', async () => {
     const files = Array.from({ length: surveySize * 3 }, (_, i) => 'src/file-' + String(i).padStart(3, '0'));
     serve([...files, 'src/deeper/file', 'other/file'].reverse());
