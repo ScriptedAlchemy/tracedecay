@@ -159,11 +159,7 @@ test('cold and edited status reads transfer only the native census and still ver
   assert.equal(facts.mock.callCount(), 0);
 });
 
-test('a changed selector admits a distant file with unchanged HEAD and reuses the shared sample', async t => {
-  const zebra = 'export function zebra() { return 2; }\n';
-  const files = { 'aa.ts': definition, 'zz.ts': zebra };
-  for (let i = 0; i < 63; i++) files[`other${i}.ts`] = `export function idle${i}() {}\n`;
-  const { root, run } = await fixture(t, files);
+function commit(root) {
   const git = (...args) => execFileSync('git', ['-C', root, '-c', 'user.name=Fixture',
     '-c', 'user.email=fixture@example.test', ...args], {
     env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
@@ -171,7 +167,56 @@ test('a changed selector admits a distant file with unchanged HEAD and reuses th
   });
   git('add', '-A');
   git('commit', '-qm', 'query selection');
-  const head = git('rev-parse', 'HEAD').trim();
+  return git('rev-parse', 'HEAD').trim();
+}
+
+test('freshness finds a new caller in a previously skipped file without rebuilding', async t => {
+  const files = { 'defs.ts': definition, 'zz.ts': caller.replaceAll('greet', 'other') };
+  for (let i = 0; i < 63; i++) files[`pad${i}.ts`] = `export function idle${i}() {}\n`;
+  const { root, write, run } = await fixture(t, files);
+  const file = join(root, 'zz.ts');
+  await utimes(file, 1700000000, 1700000000);
+  const head = commit(root);
+  const calls = { operation: 'callers', symbol };
+  const freshness = { operation: 'freshness' };
+  const first = await run(calls);
+  assert.deepEqual(names(first), ['greet']);
+  assert.equal(first.index.headCommit, head);
+  assert.equal(first.coverage.filesSkipped, 1);
+  assert.deepEqual((await run(freshness)).index, first.index);
+  assert.deepEqual(await run(calls), first);
+
+  const update = t.mock.method(CodeEngine.prototype, 'indexRetained');
+  const { size, mtime } = await stat(file);
+  await write('zz.ts', caller);
+  await utimes(file, mtime, mtime);
+  assert.equal((await stat(file)).size, size);
+  const stale = await run(freshness);
+  assert.equal(stale.index.headCommit, head);
+  assert.equal(stale.index.state, 'stale');
+  assert.equal(stale.index.generation, first.index.generation);
+  assert.ok(stale.index.changedPaths.includes('zz.ts'));
+  assert.equal(update.mock.callCount(), 0);
+
+  const next = await run(calls);
+  assert.deepEqual(names(next), ['greet', 'caller']);
+  assert.equal(next.index.generation, first.index.generation + 1);
+  assert.deepEqual(next.sourceDigests.find(row => row.path === 'zz.ts'),
+    { path: 'zz.ts', verified: true, digest: digest(caller) });
+  assert.deepEqual((await run(freshness)).index, next.index);
+  assert.deepEqual(await run(calls), next);
+  assert.equal(update.mock.callCount(), 1);
+  const [added, shared] = update.mock.calls[0].arguments;
+  assert.deepEqual(added.map(row => row.path), ['zz.ts']);
+  assert.equal(shared.length, 63);
+});
+
+test('a changed selector admits a distant file with unchanged HEAD and reuses the shared sample', async t => {
+  const zebra = 'export function zebra() { return 2; }\n';
+  const files = { 'aa.ts': definition, 'zz.ts': zebra };
+  for (let i = 0; i < 63; i++) files[`other${i}.ts`] = `export function idle${i}() {}\n`;
+  const { root, run } = await fixture(t, files);
+  const head = commit(root);
   const index = t.mock.method(CodeEngine.prototype, 'index');
   const update = t.mock.method(CodeEngine.prototype, 'indexRetained');
   const facts = t.mock.method(CodeEngine.prototype, 'facts');

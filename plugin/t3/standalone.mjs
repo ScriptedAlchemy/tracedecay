@@ -103,12 +103,13 @@ export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries
     owner,
   ));
   const query = input => Effect.flatMap(reader, execute => execute(input));
-  // The reader searches only this checkout. Name it and the failed request so
-  // the caller can rerun in the checkout that holds the path or symbol.
   const unanswered = request => new StandaloneError({ reason: 'unavailable', diagnostic: {
     checkoutPath: workspaceRoot, query: request,
-    recovery: `Check that the requested path or symbol exists in ${JSON.stringify(workspaceRoot)}, ` +
-      `or run ${standaloneCommand} with the checkout that contains it.`,
+    recovery: request.operation === 'freshness' || request.operation === 'status'
+      ? `Retry the ${request.operation} query in ${JSON.stringify(workspaceRoot)}. ` +
+        'If it fails again, verify that Git can read the checkout.'
+      : `Check that the requested path or symbol exists in ${JSON.stringify(workspaceRoot)}, ` +
+        `or run ${standaloneCommand} with the checkout that contains it.`,
   } });
   // The native answer before its citations are checked. Source lookup checks
   // its own file against the same generation.
