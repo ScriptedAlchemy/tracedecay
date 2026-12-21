@@ -188,6 +188,11 @@ jobs:
       - name: Test the pull request change-scope decision
         run: python3 scripts/test-ci-change-scope.py
 
+      - name: Test the Fabric PR runner and guest pool
+        run: |
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install pyyaml==6.0.3
+          python3 -m unittest scripts.fabric_pr_ci_test scripts.fabric_pr_pool_test
+
       - name: Test Windows checkout preserves generated and embedded bytes
         run: python3 scripts/test-checkout-bytes.py
 

@@ -23,10 +23,8 @@ import yaml
 
 if __package__:
     from . import fabric_pr_pool as pool
-    from . import fabric_pr_span as span
 else:
     import fabric_pr_pool as pool
-    import fabric_pr_span as span
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = "ScriptedAlchemy/tracedecay"
@@ -44,6 +42,7 @@ HOME = Path.home() / ".local/share/tracedecay/ci"
 CHECKS = ("benchmark-harness", "gates", "dashboard", "linux-test", "clippy",
           "grammar-profiles", "shipped-cli")
 IMAGE_SETUP = {"python3 -m pip install pyyaml==6.0.3"}
+WORK_DISK = (Path(__file__).with_name("bazel") / "fabric-work-disk.sh").read_text()
 OOM_REPORT = """trap 'grep "^oom_kill " /proc/vmstat || true; df -h . || true' EXIT"""
 LINUX_TEST_SETUP = """mount --rbind /dev /dev
 mount -o remount,bind,ro /dev
@@ -92,7 +91,8 @@ def snapshot(directory, prs):
     output("git", "init", "--quiet", "--bare", "--template=", history)
     refs = {f"+refs/heads/{p['base']}:refs/heads/{p['base']}" for p in prs.values()}
     refs.update(f"+refs/pull/{n}/head:refs/pr/{n}" for n in prs)
-    output("git", "fetch", "-q", "--no-write-fetch-head", "--no-tags", "--no-recurse-submodules",
+    # Detached maintenance can remove objects/maintenance.lock while we archive the disposable repo.
+    output("git", "fetch", "-q", "--no-auto-maintenance", "--no-write-fetch-head", "--no-tags", "--no-recurse-submodules",
            "--stdin", output("git", "remote", "get-url", "origin"),
            input="\n".join(sorted(refs)) + "\n", cwd=history)
     return history
@@ -161,16 +161,16 @@ def action_steps(action, read):
             yield shell_step(step["name"], step["run"])
 
 
-def recipe(check, jobs, read=None, span=False):
+def recipe(check, jobs, read=None, pooled=False):
     parts = []
     if check == "linux-test":
         parts.append(OOM_REPORT)
-    install = "pnpm install --frozen-lockfile --store-dir=" + ('"$HOME/pnpm-store"' if span else "/opt/pnpm-store")
+    install = "pnpm install --frozen-lockfile --store-dir=" + ('"$HOME/pnpm-store"' if pooled else "/opt/pnpm-store")
     if check == "gates":
         parts.append("unset TRACEDECAY_FABRIC_REVISION")
-        if span:
+        if pooled:
             parts.extend(['mkdir -p "$HOME/bin"', 'export PATH="$HOME/bin:$PATH"'])
-        binary = '"$HOME/bin/pnpm"' if span else "/usr/local/bin/pnpm"
+        binary = '"$HOME/bin/pnpm"' if pooled else "/usr/local/bin/pnpm"
         parts.append("ln -sf /usr/local/lib/node_modules/pnpm/node_modules/@pnpm/exe.linux-*/pnpm " + binary)
     if check == "shipped-cli":
         parts.extend([shell_step("Install workspace", install),
@@ -226,7 +226,7 @@ df -h .
 """
 
 
-def workflow(history, pr, selected, use_span=False, pooled=False):
+def workflow(history, pr, selected, pooled=False):
     def read(path):
         blob = subprocess.check_output(["git", "show", f"{pr['commit']}:{path}"], cwd=history)
         return yaml.safe_load(blob)
@@ -249,41 +249,32 @@ def workflow(history, pr, selected, use_span=False, pooled=False):
         if pooled and not pr.get("fork"):
             scripts[check] = (minutes, pool.setup(check) + recipe(check, jobs, read, True))
             continue
-        shared = use_span and not pr.get("fork") and check in span.SHORT
         if check in ("linux-test", "grammar-profiles", "shipped-cli"):
-            config = span.GUEST_SCRIPTS["work-disk"] + """echo "common --repository_cache=/opt/bazel-repo-cache" > "$HOME/.bazelrc"
+            config = WORK_DISK + """echo "common --repository_cache=/opt/bazel-repo-cache" > "$HOME/.bazelrc"
 """
             if check == "linux-test":
                 config += "sqlite3 --version\n" + LINUX_TEST_SETUP
             else:
                 config += 'echo \'startup --output_user_root=/tmp/bazel\' >> "$HOME/.bazelrc"\n'
-        elif shared:
-            config = ('export RUNNER_TEMP="$TMPDIR" GITHUB_OUTPUT="$TMPDIR/outputs" GITHUB_STEP_SUMMARY="$TMPDIR/summary"\n'
-                      'echo "startup --output_user_root=$HOME/bazel" > "$HOME/.bazelrc"\n'
-                      'echo "common --repository_cache=$HOME/bazel-repo-cache" >> "$HOME/.bazelrc"\n')
         else:
             config = """echo 'common --repository_cache=/opt/bazel-repo-cache' > "$HOME/.bazelrc"\n"""
-        scripts[check] = (minutes, BOOT + config + recipe(check, jobs, read, shared))
+        scripts[check] = (minutes, BOOT + config + recipe(check, jobs, read))
     return scripts
 
 
 def minimum_size(args, check):
-    if check == span.LIGHT:
-        return 1, 1024
-    if args.autosize and check in span.SHORT:
-        return 4, 16384
-    return args.cpus, args.memory_mib
+    return (1, 1024) if check == pool.SIDE else (args.cpus, args.memory_mib)
 
 
 def guest_size(args, check, machine):
     """Return the (cpus, memory_mib) request for one guest, or None when the machine cannot take it."""
     least = minimum_size(args, check)
-    cpus, memory = span.room(machine)
+    cpus, memory = pool.room(machine)
     if least[0] > cpus or least[1] > memory:
         return None
     if not args.autosize:
         return least
-    cpus, memory = span.offer(machine)
+    cpus, memory = pool.offer(machine)
     return cpus, max(least[1], memory)
 
 
@@ -331,7 +322,7 @@ def check_blockers(args, task, machine, prs, recipes):
         reasons.append("direct networking unavailable")
     if recipes[n][check][0] * 60 > machine["maxSeconds"]:
         reasons.append(f"job limit {machine['maxSeconds'] / 60:g}m")
-    cpus, memory = span.room(machine)
+    cpus, memory = pool.room(machine)
     min_cpus, min_memory = minimum_size(args, check)
     if cpus < min_cpus:
         reasons.append("insufficient CPUs")
@@ -402,7 +393,7 @@ def execute(stage, folder, pr, script, provider, root, minutes, cpus, memory):
     folder.mkdir()
     (folder / "check.sh").write_text(script)
     if not pr["fork"]:
-        script = span.provider_setup(provider["id"]) + script
+        script = pool.provider_setup() + script
     start = time.monotonic()
     project = ["--project", str(stage), "--no-profile"]
     input_path = Path(os.devnull)
@@ -435,21 +426,11 @@ def confirmed_retry(result):
     if result.get("pool"):
         # A pool check reports its own exit, and running it again changes nothing outside its guest.
         return result["state"] in ("failed", "unknown")
-    missing_report = result.get("span") and result["state"] == "unknown"
-    if not result.get("job") or (not missing_report and result["state"] not in ("failed", "queued", "refused")):
+    if not result.get("job") or result["state"] not in ("failed", "queued", "refused"):
         return False
     recorded = json.loads(output("fabric", "inspect", result["job"], "--json"))
     if recorded["id"] != result["job"] or not recorded.get("finished"):
         return False
-    if missing_report:
-        receipt = recorded.get("receipt") or {}
-        return (recorded["state"] == "failed" and recorded.get("mode") == "span"
-                and receipt.get("kind") == "span" and (recorded.get("exitCode") or 0) > 0
-                and receipt.get("exit", {}).get("status") == recorded["exitCode"]
-                and any(m["provider"]["name"] == result["provider"] for m in receipt.get("members", [])))
-    if result.get("span"):
-        return (result["state"] == "failed" and result.get("exit", 0) > 0
-                and recorded["state"] == "succeeded" and recorded.get("exitCode") == 0)
     if result["state"] == "failed":
         receipt = recorded.get("receipt") or {}
         return (recorded["state"] == "failed" and recorded.get("mode") == "fleet"
@@ -497,15 +478,11 @@ def schedule(stage, directory, prs, recipes, roots, args):
     pending.sort(key=lambda item: (item[1] != "shipped-cli", not prs[item[0]]["draft"]))
     running = {}
     unavailable = set()
-    grouped = []
     idle_since = None
     last_capacity = None
-    if args and args.span:
-        grouped = [(n, c) for n, c in pending if not prs[n]["fork"] and c in span.SHORT]
-        pending = [task for task in pending if task not in grouped]
     with ThreadPoolExecutor() as executor:
-        while pending or grouped or running:
-            if pending or grouped:
+        while pending or running:
+            if pending:
                 status = json.loads(output("fabric", "status", "--json"))
                 machines = status["machines"]
                 if args.provider:
@@ -515,34 +492,19 @@ def schedule(stage, directory, prs, recipes, roots, args):
                         raise ValueError(f"Unknown Fabric providers: {sorted(unknown)}")
                 active = {host for _, hosts in running.values() for host in hosts}
                 offers, blockers = provider_offers(machines, roots, active, unavailable)
-                capacity, line = fleet_capacity(pending + grouped, offers, blockers, args, prs, recipes,
-                                                status.get("message"))
+                capacity, line = fleet_capacity(pending, offers, blockers, args, prs, recipes, status.get("message"))
                 if capacity != last_capacity:
                     print(line, flush=True)
                     last_capacity = capacity
-                while grouped:
-                    idle = [m for host, aliases in offers.items() if host not in active for m in aliases]
-                    minimum = (4, 16384) if args.autosize else (args.cpus, args.memory_mib)
-                    tasks = span.batch(grouped, idle, recipes, *minimum)
-                    if not tasks:
-                        break
-                    for task in tasks:
-                        grouped.remove(task)
-                    size = None if args.autosize else (args.cpus, args.memory_mib)
-                    future = executor.submit(span.execute, stage, directory, tasks, prs, recipes,
-                                             roots["arm64"], size)
-                    hosts = {host_key(m) for m in tasks.values()}
-                    running[future] = (None, hosts)
-                    active.update(hosts)
                 for host, aliases in offers.items():
                     if host in active:
                         continue
                     left = None
-                    for n, check in pending + grouped:
+                    for n, check in list(pending):
                         task = n, check
                         if left is None:
                             m = max((m for m in aliases if not check_blockers(args, task, m, prs, recipes)),
-                                    key=lambda m: (span.room(m), m["maxSeconds"]), default=None)
+                                    key=lambda m: (pool.room(m), m["maxSeconds"]), default=None)
                             if m is None:
                                 continue
                             left = dict(m)
@@ -551,12 +513,7 @@ def schedule(stage, directory, prs, recipes, roots, args):
                         elif check_blockers(args, task, left, prs, recipes):
                             continue
                         minutes, script = recipes[n][check]
-                        if (n, check) in grouped:
-                            grouped.remove((n, check))
-                            minutes, script = workflow(stage / "history", dict(prs[n]), [check])[check]
-                            recipes[n][check] = minutes, script
-                        else:
-                            pending.remove((n, check))
+                        pending.remove(task)
                         key = f"{n}-{check}"
                         cpus, memory = guest_size(args, check, left)
                         print(f"start {key} on {m['name']} ({m['architecture']}, {cpus} CPUs, {memory} MiB)", flush=True)
@@ -568,7 +525,7 @@ def schedule(stage, directory, prs, recipes, roots, args):
                         left["freeMemoryMiB"] -= memory
                         left["freeGuestBudgetMiB"] -= memory
             if not running:
-                if not args or not (pending or grouped) or not args.wait_minutes:
+                if not args or not pending or not args.wait_minutes:
                     break
                 if idle_since is None:
                     idle_since = time.monotonic()
@@ -578,22 +535,9 @@ def schedule(stage, directory, prs, recipes, roots, args):
                 time.sleep(min(30, remaining))
                 continue
             idle_since = None
-            done, _ = wait(running, timeout=60 if pending or grouped else None, return_when=FIRST_COMPLETED)
+            done, _ = wait(running, timeout=60 if pending else None, return_when=FIRST_COMPLETED)
             for future in done:
                 key, hosts = running.pop(future)
-                if key is None:
-                    try:
-                        batch = future.result()
-                    except (OSError, ValueError, KeyError, tarfile.TarError) as error:
-                        unavailable.update(hosts)
-                        print(f"Missing Span results: {error}", file=sys.stderr, flush=True)
-                        continue
-                    if not batch or any(result["state"] not in ("succeeded", "failed") for result in batch.values()):
-                        unavailable.update(hosts)
-                    results.update(batch)
-                    for name, result in batch.items():
-                        print(f"{result['state']} {name} {result.get('job')}", flush=True)
-                    continue
                 try:
                     result = future.result()
                 except (OSError, ValueError, KeyError) as error:
@@ -603,7 +547,7 @@ def schedule(stage, directory, prs, recipes, roots, args):
                 results[key] = result
                 print(f"{result['state']} {key} {result.get('job', '')} {result.get('seconds', '-')}s",
                       flush=True)
-    for n, check in pending + grouped:
+    for n, check in pending:
         results[f"{n}-{check}"] = {"state": "unavailable"}
     return collect_settled(stage, directory, prs, recipes, results, args)
 
@@ -635,10 +579,10 @@ def collect_settled(stage, directory, prs, recipes, results, args):
             path = folder / "result.json"
             result = json.loads(path.read_text()) if path.is_file() else {"state": "unknown"}
             if result["state"] == "succeeded":
-                shared, pooled = bool(result.get("span")), bool(result.get("pool"))
+                pooled = bool(result.get("pool"))
                 expected = recipes[n][check][1]
-                if (shared, pooled) != (args.span, getattr(args, "pool", False) and not pr["fork"]):
-                    expected = workflow(stage / "history", dict(pr), [check], shared, pooled)[check][1]
+                if pooled != (getattr(args, "pool", False) and not pr["fork"]):
+                    expected = workflow(stage / "history", dict(pr), [check], pooled)[check][1]
                 if not (folder / "check.sh").is_file() or (folder / "check.sh").read_text() != expected:
                     result["state"] = "stale"
             results[key] = result
@@ -678,30 +622,25 @@ def main():
     parser.add_argument("--check", choices=CHECKS, action="append", help="run only this applicable job, repeatable")
     parser.add_argument("--roots", type=Path, default=HOME, help="directory of arm64.tar and/or amd64.tar")
     parser.add_argument("--provider", action="append", help="limit scheduling to this Fabric name or ID, repeatable")
-    parser.add_argument("--span", action="store_true",
-                        help="share ARM64 guests for short jobs and give each guest its machine's full offer")
-    parser.add_argument("--cpus", type=int, help="fixed CPUs per guest (4; --span autosizes from at least 8)")
-    parser.add_argument("--memory-mib", type=int,
-                        help="fixed RAM per guest (16384; with --span, 4096 per CPU when only --cpus is set)")
+    parser.add_argument("--cpus", type=int, help="fixed CPUs per guest (4; --pool sizes each guest from its machine's offer)")
+    parser.add_argument("--memory-mib", type=int, help="fixed RAM per guest (16384)")
     parser.add_argument("--pool", action="store_true",
                         help="boot one guest per machine with its full offer and queue every check on them")
     parser.add_argument("--solo", action="store_true",
-                        help="with --pool, give every machine its own guest instead of sharing a Span")
+                        help="with --pool, give every machine its own guest instead of letting a Span place checks")
     parser.add_argument("--wait-minutes", type=int, default=15, help="wait for free providers when the queue is idle")
     parser.add_argument("--resume", type=Path, action="append", help="keep started checks for unchanged merges, repeatable")
     parser.add_argument("--retry", action="append", default=[], metavar="PR-CHECK",
                         help="replace a confirmed failure or admission refusal on resume")
     args = parser.parse_args()
-    if args.pool and args.span:
-        parser.error("--pool already shares guests. Use it without --span")
     if args.solo and not args.pool:
         parser.error("--solo needs --pool")
     args.pool_span = not args.solo
-    args.autosize = (args.span or args.pool) and args.cpus is None and args.memory_mib is None
+    args.autosize = args.pool and args.cpus is None and args.memory_mib is None
     if args.cpus is None:
-        args.cpus = 8 if args.span else 4
+        args.cpus = 4
     if args.memory_mib is None:
-        args.memory_mib = args.cpus * span.MIB_PER_CPU if args.span else 16384
+        args.memory_mib = 16384
     if args.retry and not args.resume:
         parser.error("--retry needs --resume")
     if min(args.cpus, args.memory_mib) <= 0 or args.wait_minutes < 0:
@@ -727,7 +666,7 @@ def main():
             pr.update(integrate(history, n, pr))
             if "checks" in pr:
                 try:
-                    recipes[n] = workflow(history, pr, args.check or CHECKS, args.span, args.pool)
+                    recipes[n] = workflow(history, pr, args.check or CHECKS, args.pool)
                 except (KeyError, TypeError, ValueError, yaml.YAMLError, subprocess.CalledProcessError) as error:
                     pr.pop("checks")
                     pr["problem"] = f"Cannot plan Linux workflow: {error}"
@@ -742,9 +681,7 @@ def main():
                  if (args.roots / f"{a}.tar").is_file()}
         if not roots:
             parser.error(f"No images in {args.roots}. Run scripts/fabric_pr_ci.py --prepare TRUSTED_REV")
-        if args.span and "arm64" not in roots:
-            parser.error("--span needs an ARM64 guest root")
-        plan = json.dumps(dict(prs=prs, span=args.span, pool=args.pool, autosize=args.autosize,
+        plan = json.dumps(dict(prs=prs, pool=args.pool, autosize=args.autosize,
                                cpus=args.cpus, memory_mib=args.memory_mib),
                           sort_keys=True, indent=2)
         HOME.mkdir(parents=True, exist_ok=True)
@@ -752,7 +689,7 @@ def main():
         (directory / "plan.json").write_text(plan)
         retain_checks(directory, prs, args.resume or [], args.retry)
         print(f"Results: {directory}", flush=True)
-        if "amd64" in roots or args.span or args.pool:
+        if "amd64" in roots or args.pool:
             with tarfile.open(stage.parent / "history.tar", "w") as archive:
                 archive.add(history, arcname="history")
         if args.pool:

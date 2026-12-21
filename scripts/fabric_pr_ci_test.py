@@ -1,9 +1,9 @@
 from contextlib import redirect_stdout
+from functools import partial
 import io
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 from types import SimpleNamespace
@@ -11,6 +11,12 @@ import unittest
 from unittest.mock import patch
 
 from scripts import fabric_pr_ci as ci
+
+
+requires_work_disk = unittest.skipUnless(
+    any(path.read_text().strip() == "fabric-work" for path in Path("/sys/block").glob("vd*/serial")),
+    "needs a native Fabric guest with a work disk",
+)
 
 
 class PullRequestTests(unittest.TestCase):
@@ -45,6 +51,19 @@ class PullRequestTests(unittest.TestCase):
     def resolve(self, **changes):
         pr = dict(head=self.head, base="parent", branch="child", draft=True, fork=False)
         return ci.integrate(self.repo, 42, {**pr, **changes})
+
+    def test_fetch_leaves_no_background_maintenance_racing_the_history_archive(self):
+        self.git("remote", "add", "origin", str(self.repo))
+        self.git("update-ref", "refs/pull/42/head", self.head)
+        trace = self.repo / "events.jsonl"
+        with patch.object(ci, "output", partial(ci.output, cwd=self.repo)), \
+                patch.dict(os.environ, {"GIT_TRACE2_EVENT": str(trace)}):
+            history = ci.snapshot(self.repo / "stage", {42: {"base": "parent"}})
+        self.assertEqual(ci.output("git", "rev-parse", "refs/pr/42", cwd=history), self.head)
+        self.assertEqual(ci.output("git", "rev-parse", "parent", cwd=history), self.base)
+        events = map(json.loads, trace.read_text().splitlines())
+        children = [event["argv"] for event in events if event["event"] == "child_start"]
+        self.assertFalse(any("maintenance" in argv or "gc" in argv for argv in children), children)
 
     def test_draft_tests_latest_parent_with_full_linux_jobs(self):
         resolved = self.resolve()
@@ -86,16 +105,16 @@ jobs:
         self.assertNotIn("checks", result)
         self.assertIn("README.md", result["detail"])
 
-    def test_standalone_and_span_checks_can_plan_this_checkouts_workflow(self):
+    def test_standalone_and_pooled_checks_can_plan_this_checkouts_workflow(self):
         for path in [ci.ROOT / ".github/workflows/ci.yml", *(ci.ROOT / ".github/actions").glob("*/action.yml")]:
             dest = self.repo / path.relative_to(ci.ROOT)
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(path.read_bytes())
         self.git("add", ".github")
         self.git("commit", "-qm", "test: include the workflow and its actions")
-        for use_span in (False, True):
+        for pooled in (False, True):
             pr = dict(commit="HEAD", checks=list(ci.CHECKS))
-            scripts = ci.workflow(self.repo, pr, ci.CHECKS, use_span)
+            scripts = ci.workflow(self.repo, pr, ci.CHECKS, pooled)
             self.assertEqual(list(scripts), pr["checks"])
             self.assertLessEqual({"benchmark-harness", "gates", "dashboard", "linux-test", "clippy"}, set(scripts))
             packaged = (ci.ROOT / ".github/actions/build-cli/action.yml").is_file()
@@ -117,7 +136,7 @@ jobs:
 
 
 class ProviderSetupTests(unittest.TestCase):
-    def test_selects_only_the_provider_ca(self):
+    def test_every_guest_trusts_every_provider_ca_on_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             directory = home / ".local/share/tracedecay/ci/provider-ca"
@@ -138,33 +157,28 @@ class ProviderSetupTests(unittest.TestCase):
                 )
                 return result.stdout
 
-            ca = make_cert("ca")
-            identity = "SHA256:" + "a" * 64
-            path = directory / ("a" * 64 + ".pem")
-            path.write_bytes(ca.rstrip(b"\n").replace(b"\n", b"\r\n"))
             with patch.object(Path, "home", return_value=home):
-                self.assertEqual(ci.span.provider_setup("SHA256:" + "b" * 64), "")
-                prelude = ci.span.provider_setup(identity)
-            self.assertIn(ca.decode("ascii"), prelude)
-            self.assertEqual(prelude.count("-----BEGIN CERTIFICATE-----"), 1)
+                self.assertEqual(ci.pool.provider_setup(), "")
+            first, second = make_cert("ca"), make_cert("ca")
+            path = directory / ("a" * 64 + ".pem")
+            path.write_bytes(first.rstrip(b"\n").replace(b"\n", b"\r\n"))
+            (directory / ("b" * 64 + ".pem")).write_bytes(second)
+            with patch.object(Path, "home", return_value=home):
+                prelude = ci.pool.provider_setup()
+            self.assertIn(first.decode("ascii") + second.decode("ascii"), prelude)
+            self.assertEqual(prelude.count("-----BEGIN CERTIFICATE-----"), 2)
             self.assertIn('mount --bind "$HOME/provider-ca.crt" /etc/ssl/certs/ca-certificates.crt', prelude)
             self.assertTrue(prelude.endswith("\n"))
 
             for invalid in (
                 make_cert("leaf"),
-                ca * 2,
-                ca + b"-----BEGIN PRIVATE KEY-----\nYQ==\n-----END PRIVATE KEY-----\n",
+                first * 2,
+                first + b"-----BEGIN PRIVATE KEY-----\nYQ==\n-----END PRIVATE KEY-----\n",
                 b"-----BEGIN CERTIFICATE-----\nYQ==\n-----END CERTIFICATE-----\n",
             ):
                 path.write_bytes(invalid)
                 with self.assertRaises(ValueError):
-                    ci.span.provider_setup(identity, directory)
-
-    def test_refuses_malformed_provider_ids(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            for identity in ("SHA256:../other", "SHA256:" + "A" * 64, "SHA256:" + "a" * 63):
-                with self.subTest(identity=identity), self.assertRaises(ValueError):
-                    ci.span.provider_setup(identity, tmp)
+                    ci.pool.provider_setup(directory)
 
 
 class JobTests(unittest.TestCase):
@@ -195,32 +209,6 @@ class JobTests(unittest.TestCase):
         self.assertEqual(prs[4]["state"], "skipped")
         self.assertEqual(prs[5]["state"], "blocked")
 
-    def test_span_needs_matching_native_members_and_completed_work_on_each(self):
-        events = [{"type": "registered", "id": "j"},
-                  {"type": "settled", "id": "j", "state": "succeeded", "exitCode": 0}]
-        ids = {"first", "second"}
-        receipt = dict(kind="span", exit=dict(status=0), members=[
-            dict(provider=dict(id=name), processes=1, backend=dict(kind="native-vm")) for name in sorted(ids)])
-        processes = [dict(provider=dict(id=name), exit=dict(status=0)) for name in sorted(ids)]
-
-        def verified():
-            return ci.span.verified("\n".join(map(json.dumps, events)), "fabric: receipt " + json.dumps(receipt),
-                                    "\n".join(map(json.dumps, processes)), ids, 0)
-
-        self.assertEqual(verified(), ("j", True))
-        receipt["members"][1]["processes"] = 0
-        self.assertEqual(verified(), ("j", False))
-        receipt["members"][1]["processes"] = 1
-        processes.append(processes[1])
-        self.assertEqual(verified(), ("j", False))
-        processes.pop()
-        processes[1]["exit"]["status"] = 1
-        self.assertEqual(verified(), ("j", False))
-        processes.pop()
-        self.assertEqual(verified(), ("j", False))
-        events.pop()
-        self.assertEqual(verified(), ("j", False))
-
     def test_a_failing_check_copies_out_the_logs_of_the_tests_that_failed(self):
         """The guest and its Bazel output base are gone once the check ends, so the log must carry them."""
         worker = (ci.ROOT / "scripts/bazel/fabric-pool-worker.sh").read_text()
@@ -243,32 +231,17 @@ class JobTests(unittest.TestCase):
         # A target whose log the guest no longer has is skipped, not an error.
         self.assertNotIn("tracedecay-gone", shown)
 
-    @unittest.skipUnless(shutil.which("unshare"), "needs unshare from util-linux")
-    def test_span_worker_preserves_check_failure_even_when_sibling_succeeds(self):
-        with tempfile.TemporaryDirectory(dir=ci.ROOT) as tmp:
-            root = Path(tmp)
-            shared = root / "shared"
-            (shared / "checks").mkdir(parents=True)
-            for name, contents in ci.span.GUEST_SCRIPTS.items():
-                (shared / name).write_text(contents)
-            (root / "history").mkdir()
-            subprocess.run(["tar", "-cf", shared / "history.tar", "-C", root, "history"], check=True)
-            for n, code in enumerate((3, 0)):
-                key = f"{n}-benchmark-harness"
-                (shared / "checks" / key).write_text(
-                    f"set -e\nmkdir /tmp/pnpm-store-operation-locks-0\n"
-                    f"test -d \"$TMPDIR/pnpm-store-operation-locks-0\"\necho job-{n}; exit {code}\n")
-                subprocess.run(["bash", shared / "worker", key, "1"], check=True, cwd=shared,
-                               env=dict(os.environ, TMPDIR=str(root / "private")))
-                self.assertEqual(int((shared / f"{key}.exit").read_text()), code)
-                self.assertIn(f"job-{n}", (shared / f"{key}.log").read_text())
-
-    @unittest.skipUnless(shutil.which("unshare"), "needs unshare from util-linux")
+    @requires_work_disk
     def test_linux_test_disk_is_private_and_does_not_hide_the_launchers_tmp(self):
         with tempfile.TemporaryDirectory(dir=ci.ROOT) as tmp:
             shared = Path(tmp)
             (shared / "launcher").write_text("shared")
-            script = 'mount --bind "$HOME" /tmp\ntest -f /tmp/launcher\n' + ci.span.GUEST_SCRIPTS["work-disk"] + """
+            # The launcher can mount over a pool slot's existing private /tmp.
+            script = """
+mount --bind /tmp /tmp
+mount --bind "$HOME" /tmp
+test -f /tmp/launcher
+""" + ci.WORK_DISK + """
 test ! -e /tmp/launcher
 echo private > "$TMPDIR/worker"
 test "$(cat /tmp/worker)" = private
@@ -289,10 +262,10 @@ test "$(cat /tmp/worker)" = private
         self.assertEqual(ci.outcome(record.splitlines()[0], report, provider, 0)["state"], "unknown")
         self.assertEqual(ci.outcome(record, report, provider, 1)["state"], "unknown")
 
-    @unittest.skipUnless(shutil.which("unshare"), "needs unshare from util-linux")
+    @requires_work_disk
     def test_bazel_fixtures_use_private_disk_and_tests_cannot_create_device_locks(self):
         with tempfile.TemporaryDirectory(dir=ci.ROOT) as tmp:
-            script = ci.span.GUEST_SCRIPTS["work-disk"] + """
+            script = ci.WORK_DISK + """
 mkdir "$HOME/var"
 mount --bind "$HOME/var" /var
 """ + ci.LINUX_TEST_SETUP + """
@@ -319,15 +292,6 @@ test "$(findmnt -n -o FSTYPE -T "$root")" = ext4
             results = ci.schedule(None, directory, {4: {"checks": ["gates"]}}, {}, {}, None)
             self.assertEqual(results["4-gates"]["state"], "unknown")
 
-    def test_missing_span_report_needs_a_confirmed_nonzero_guest_exit_to_retry(self):
-        check = dict(state="unknown", span="batch", provider="mac", job="job")
-        receipt = dict(kind="span", members=[dict(provider=dict(name="mac"))], exit=dict(status=126))
-        record = dict(id="job", mode="span", state="failed", finished=1, exitCode=126, receipt=receipt)
-        for change in ({}, dict(state="lost"), dict(receipt=None), dict(finished=None),
-                       dict(exitCode=1), dict(receipt=dict(receipt, members=[])), dict(id="other")):
-            with patch.object(ci, "output", return_value=json.dumps({**record, **change})):
-                self.assertEqual(ci.confirmed_retry(check), not change)
-
     def test_native_failure_retry_checks_the_guest_and_exit(self):
         check = dict(state="failed", job="job", provider="linux", provider_job="guest", exit=3)
         receipt = dict(job="guest", provider=dict(name="linux"), backend=dict(kind="native-vm"))
@@ -349,10 +313,11 @@ test "$(findmnt -n -o FSTYPE -T "$root")" = ext4
                     (run / f"4-{check}").mkdir()
             first = previous[0]
             (first / "4-gates/result.json").write_text(json.dumps(
-                dict(span="batch", state="failed", job="span-id", exit=1)))
+                dict(state="failed", job="fleet-id", provider="linux", provider_job="guest", exit=1)))
             (first / "4-dashboard/result.json").write_text(json.dumps(dict(state="lost", job="lost-id")))
             (first / "4-clippy/result.json").write_text(json.dumps(dict(state="queued", job="active-id")))
-            evidence = [dict(id="span-id", state="succeeded", exitCode=0, finished=10),
+            receipt = dict(job="guest", provider=dict(name="linux"), backend=dict(kind="native-vm"))
+            evidence = [dict(id="fleet-id", mode="fleet", state="failed", exitCode=1, finished=10, receipt=receipt),
                         dict(id="active-id", state="queued")]
             with patch.object(ci, "output", side_effect=map(json.dumps, evidence)) as inspect:
                 ci.retain_checks(directory, prs, previous, [f"4-{c}" for c in prs[4]["checks"]])
@@ -377,70 +342,14 @@ test "$(findmnt -n -o FSTYPE -T "$root")" = ext4
             self.assertFalse((directory / "4-dashboard").exists())
             self.assertFalse((directory / "4-clippy").exists())
 
-    def test_active_span_reserves_hosts_across_changing_enrollments(self):
-        args = SimpleNamespace(span=True, provider=None, cpus=8, memory_mib=32768, autosize=True, wait_minutes=0)
-        prs = {n: dict(draft=False, fork=n == 3, checks=["gates"]) for n in range(1, 4)}
-        recipes = {n: {"gates": (30, "true")} for n in prs}
-        offers = [json.dumps(dict(machines=[
-            dict(name=f"{m}-{index}", id=f"{m}-{index}", host=m,
-                 architecture="arm64", backends=["native-vm"], state="ready",
-                 directNetworking=True, maxSeconds=3600, freeSlots=3, cores=16, freeCores=16, maxGuestMemoryMiB=65536,
-                 freeMemoryMiB=ram, freeGuestBudgetMiB=ram) for m in ("first", "second")]))
-            for index, ram in enumerate((65536, 65000, 64000))]
-        batch = {f"{n}-gates": dict(state="succeeded") for n in (1, 2)}
-        real_wait = ci.wait
-        observed = []
-
-        def wait_for_workers(futures, **kwargs):
-            observed.append(len(futures))
-            if len(observed) == 1:
-                return set(), set(futures)
-            return real_wait(futures)
-
-        with tempfile.TemporaryDirectory() as tmp, patch.object(ci, "output", side_effect=offers), \
-                patch.object(ci, "wait", side_effect=wait_for_workers), \
-                patch.object(ci.span, "execute", return_value=batch), \
-                patch.object(ci, "execute", return_value=dict(state="succeeded")):
-            results = ci.schedule(None, Path(tmp), prs, recipes, {"arm64": "root"}, args)
-        self.assertEqual(observed, [1, 1, 1])
-        self.assertEqual({name for name, r in results.items() if r["state"] == "succeeded"},
-                         {"1-gates", "2-gates", "3-gates"})
-
     def test_guest_step_failure_stops_the_check(self):
         script = ci.shell_step("failed", "false | true") + "\n" + ci.shell_step("later", "echo unexpected")
         result = subprocess.run(["bash", "-ec", script], capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("unexpected", result.stdout)
 
-    def test_short_span_and_independent_builds_use_each_providers_capacity(self):
-        args = SimpleNamespace(span=True, provider=None, cpus=8, memory_mib=32768, autosize=True, wait_minutes=0)
-        jobs = {1: "linux-test", 2: "linux-test", 3: "gates", 4: "gates", 5: "clippy"}
-        prs = {n: dict(draft=False, fork=False, checks=[check]) for n, check in jobs.items()}
-        recipes = {n: {c: (30 if c == "gates" else 240 if c == "linux-test" else 120, "true")}
-                   for n, c in jobs.items()}
-        machines = [dict(name=m, id=m, host=m, architecture="arm64", backends=["native-vm"], state="ready",
-                         directNetworking=True, maxSeconds=minutes * 60, freeSlots=3, cores=limit, freeCores=20,
-                         freeMemoryMiB=65536, maxGuestMemoryMiB=65536, freeGuestBudgetMiB=65536)
-                    for m, minutes, limit in (("a", 240, 12), ("b", 240, 16), ("c", 60, 4),
-                                               ("d", 60, 4), ("e", 240, 8))]
-        batches = []
-
-        def run_span(stage, directory, tasks, prs, recipes, root, size):
-            batches.append((sorted(m["name"] for m in tasks.values()), size))
-            return {f"{n}-{c}": dict(state="succeeded") for n, c in tasks}
-
-        with tempfile.TemporaryDirectory() as tmp, patch.object(ci, "output", return_value=json.dumps(dict(machines=machines))) as status, \
-                patch.object(ci.span, "execute", side_effect=run_span), \
-                patch.object(ci, "execute", return_value=dict(state="succeeded")) as single:
-            results = ci.schedule(Path(tmp), Path(tmp), prs, recipes, {"arm64": "root"}, args)
-        self.assertEqual(status.call_count, 1)
-        self.assertEqual(batches, [(["c", "d"], None)])
-        sizes = {call.args[4]["name"]: call.args[-2:] for call in single.call_args_list}
-        self.assertEqual(sizes, {"a": (12, 65536), "b": (16, 65536), "e": (8, 65536)})
-        self.assertEqual(len(results), len(jobs))
-
     def test_autosize_takes_each_machines_full_offer_above_the_check_minimum(self):
-        autosize = SimpleNamespace(autosize=True, cpus=8, memory_mib=32768)
+        autosize = SimpleNamespace(autosize=True, cpus=4, memory_mib=16384)
 
         def machine(cores, free_ram, budget=131072, largest=131072, free_cores=None):
             return dict(cores=cores, freeCores=cores if free_cores is None else free_cores,
@@ -450,7 +359,7 @@ test "$(findmnt -n -o FSTYPE -T "$root")" = ext4
         big = machine(112, 102_700, budget=110_000)
         self.assertEqual(ci.guest_size(autosize, "linux-test", big), (112, 102_400))
         self.assertEqual(ci.guest_size(autosize, "gates", big), (112, 102_400))
-        self.assertEqual(ci.guest_size(autosize, ci.span.LIGHT, big), (112, 102_400))
+        self.assertEqual(ci.guest_size(autosize, ci.pool.SIDE, big), (112, 102_400))
         # Only volatile live RAM is rounded; a budget or per-guest limit is used exactly.
         self.assertEqual(ci.guest_size(autosize, "clippy", machine(16, 200_000, budget=100_001)), (16, 100_001))
         self.assertEqual(ci.guest_size(autosize, "clippy", machine(16, 200_000, largest=70_001)), (16, 70_001))
@@ -459,14 +368,14 @@ test "$(findmnt -n -o FSTYPE -T "$root")" = ext4
         # Rounding never drops a request below a minimum the machine still meets.
         self.assertEqual(ci.guest_size(autosize, "clippy", machine(8, 32_800)), (8, 32_768))
         self.assertEqual(ci.guest_size(autosize, "gates", machine(4, 16_500)), (4, 16_384))
-        # Builds and short fallbacks keep their thresholds; the Python harness still fits a small host.
+        # Builds and short checks keep their threshold; the Python harness still fits a small host.
         small = machine(2, 3000)
         for check in ("linux-test", "gates"):
             self.assertIsNone(ci.guest_size(autosize, check, small))
-        self.assertIsNone(ci.guest_size(autosize, "linux-test", machine(64, 32_000)))
-        self.assertIsNone(ci.guest_size(autosize, "linux-test", machine(7, 65536)))
-        self.assertEqual(ci.guest_size(autosize, ci.span.LIGHT, small), (2, 2048))
-        self.assertEqual(ci.guest_size(autosize, ci.span.LIGHT, machine(1, 1024)), (1, 1024))
+        self.assertIsNone(ci.guest_size(autosize, "linux-test", machine(64, 16_000)))
+        self.assertIsNone(ci.guest_size(autosize, "linux-test", machine(3, 65536)))
+        self.assertEqual(ci.guest_size(autosize, ci.pool.SIDE, small), (2, 2048))
+        self.assertEqual(ci.guest_size(autosize, ci.pool.SIDE, machine(1, 1024)), (1, 1024))
 
     def test_fixed_and_standalone_sizes_ignore_the_offer(self):
         big = dict(cores=112, freeCores=112, freeMemoryMiB=102_700, freeGuestBudgetMiB=110_000,
@@ -477,11 +386,11 @@ test "$(findmnt -n -o FSTYPE -T "$root")" = ext4
             for check in ("linux-test", "gates", "clippy"):
                 self.assertEqual(ci.guest_size(args, check, big), (args.cpus, args.memory_mib))
                 self.assertIsNone(ci.guest_size(args, check, small))
-            self.assertEqual(ci.guest_size(args, ci.span.LIGHT, big), (1, 1024))
-            self.assertEqual(ci.guest_size(args, ci.span.LIGHT, small), (1, 1024))
+            self.assertEqual(ci.guest_size(args, ci.pool.SIDE, big), (1, 1024))
+            self.assertEqual(ci.guest_size(args, ci.pool.SIDE, small), (1, 1024))
 
     def test_scheduler_charges_a_full_offer_before_placing_more_work(self):
-        args = SimpleNamespace(span=True, provider=None, cpus=8, memory_mib=32768, autosize=True, wait_minutes=0)
+        args = SimpleNamespace(provider=None, cpus=8, memory_mib=32768, autosize=True, wait_minutes=0)
         prs = {n: dict(draft=False, fork=True, checks=["clippy"]) for n in (1, 2)}
         recipes = {n: {"clippy": (120, "true")} for n in prs}
         machines = [dict(name="big", id="big", host="big", architecture="arm64", backends=["native-vm"],
@@ -503,34 +412,6 @@ test "$(findmnt -n -o FSTYPE -T "$root")" = ext4
         self.assertEqual([call.args[-2:] for call in single.call_args_list], [(112, 102_400)] * 2)
         self.assertEqual({r["state"] for r in results.values()}, {"succeeded"})
 
-    def test_autosized_span_uses_per_member_maxima_or_separate_common_minima(self):
-        members = {(1, "gates"): dict(cores=112, freeCores=112, freeMemoryMiB=102_700,
-                                      freeGuestBudgetMiB=110_000, maxGuestMemoryMiB=131072),
-                   (2, "gates"): dict(cores=16, freeCores=16, freeMemoryMiB=200_000,
-                                      freeGuestBudgetMiB=131_072, maxGuestMemoryMiB=131072)}
-        with patch.object(ci.span, "max_resources", return_value=True):
-            self.assertEqual(ci.span.sizing(members, None), ("max-resources", ["--max-resources"]))
-            self.assertEqual(ci.span.sizing(members, (8, 32768)),
-                             (dict(cpus=8, memory_mib=32768), ["--cpus", "8", "--memory-mib", "32768"]))
-        with patch.object(ci.span, "max_resources", return_value=False):
-            self.assertEqual(ci.span.sizing(members, None),
-                             (dict(cpus=16, memory_mib=102_400), ["--cpus", "16", "--memory-mib", "102400"]))
-
-    def test_max_resources_probe_reads_help_from_either_stream_once(self):
-        cases = (("", "usage: fabric span [--cpus N] | --max-resources] ...", True),
-                 ("  fabric span [--max-resources] -- COMMAND", "", True),
-                 ("  fabric span [--cpus N] [--memory-mib N] -- COMMAND", "", False),
-                 ("  --max-resources-per-member", "", False))
-        for stdout, stderr, expected in cases:
-            ci.span._max_resources.cache_clear()
-            self.addCleanup(ci.span._max_resources.cache_clear)
-            usage = subprocess.CompletedProcess([], 0, stdout=stdout, stderr=stderr)
-            with self.subTest(stdout=stdout, stderr=stderr), \
-                    patch.object(ci.span.subprocess, "run", return_value=usage) as run:
-                self.assertEqual([ci.span.max_resources() for _ in range(3)], [expected] * 3)
-                run.assert_called_once()
-                self.assertEqual(run.call_args.args[0], ["fabric", "span", "--help"])
-
     def test_real_workflow_selects_the_full_linux_build_before_tests(self):
         jobs = ci.yaml.safe_load((ci.ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
         with tempfile.TemporaryDirectory() as tmp:
@@ -550,7 +431,7 @@ class SchedulerTests(unittest.TestCase):
                          freeMemoryMiB=16384, freeGuestBudgetMiB=16384, maxGuestMemoryMiB=16384), **overrides)
 
     def queue(self, checks, snapshots, *, args=None, roots=None, result=None, fork=True):
-        args = args or SimpleNamespace(span=False, provider=None, autosize=False, cpus=4,
+        args = args or SimpleNamespace(provider=None, autosize=False, cpus=4,
                                        memory_mib=16384, wait_minutes=0)
         roots = roots if roots is not None else {"arm64": "root"}
         prs = {n: dict(draft=False, fork=fork, checks=[check]) for n, check in enumerate(checks, 1)}
@@ -591,20 +472,6 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual(results, {"1-clippy": dict(state="unknown", job="job"), "2-clippy": dict(state="unavailable")})
         self.assertTrue(any("alias (no confirmed guest exit)" in line for line in log))
 
-    def test_uncertain_span_keeps_both_hosts_reserved(self):
-        args = SimpleNamespace(span=True, provider=None, autosize=False, cpus=4,
-                               memory_mib=16384, wait_minutes=0)
-        first, second = self.provider("first"), self.provider("second")
-        aliases = [self.provider(name + "-alias", host=name) for name in ("first", "second")]
-        batch = {"1-gates": dict(state="succeeded"), "2-gates": dict(state="unknown", job="span-job")}
-        with patch.object(ci.span, "execute", return_value=batch):
-            results, launches, log = self.queue(["gates", "gates", "clippy"], [[first, second], aliases],
-                                                 args=args, fork=False)
-        self.assertEqual(launches, [])
-        self.assertEqual(results, {**batch, "3-clippy": dict(state="unavailable")})
-        for alias in aliases:
-            self.assertTrue(any(f"{alias['name']} (no confirmed guest exit)" in line for line in log))
-
     def test_capacity_excludes_offers_that_cannot_run_the_waiting_check(self):
         arm = self.provider("arm", cores=128, freeCores=128, freeMemoryMiB=131072)
         short = self.provider("short", architecture="amd64", maxSeconds=1800, cores=80, freeCores=80)
@@ -621,7 +488,7 @@ class SchedulerTests(unittest.TestCase):
         disk = self.provider("disk", architecture="amd64", nativeAdmissionRefusal="missing disk space")
         memory = self.provider("memory", architecture="amd64", freeMemoryMiB=2048, freeCores=2)
         offers = [[arm, slots, timeout, disk, dict(memory, freeMemoryMiB=ram)] for ram in (2048, 3072, 4096)]
-        args = SimpleNamespace(span=False, provider=None, autosize=False, cpus=4,
+        args = SimpleNamespace(provider=None, autosize=False, cpus=4,
                                memory_mib=16384, wait_minutes=1)
         with patch.object(ci.time, "monotonic", side_effect=(0, 0, 30, 60)), patch.object(ci.time, "sleep"):
             results, launches, log = self.queue(["shipped-cli"], offers, args=args,
@@ -643,7 +510,7 @@ class SchedulerTests(unittest.TestCase):
     def test_an_explicit_enrollment_is_used_even_when_an_alias_has_more_capacity(self):
         first = self.provider("first")
         alias = self.provider("alias", host="first", freeCores=64, freeMemoryMiB=65536)
-        args = SimpleNamespace(span=False, provider=["first"], autosize=False, cpus=4,
+        args = SimpleNamespace(provider=["first"], autosize=False, cpus=4,
                                memory_mib=16384, wait_minutes=0)
         _, launches, log = self.queue(["clippy"], [[first, alias]], args=args)
         self.assertEqual(launches, ["first"])

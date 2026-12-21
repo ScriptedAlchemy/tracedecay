@@ -2,17 +2,20 @@
 """Run queued checks inside one Fabric guest, or across the members of one Span, until told to stop.
 
 The submitter writes JSON lines on stdin. A line with "bytes" is followed by that many bytes.
-  {"op": "bundle", "bytes": N}          a tar of the files every check needs
-  {"op": "probe", "member": NAME, "target": NAME or ""}
-  {"op": "run", "key": K, "target": NAME or "", "slot": S, "minutes": M, "args": [...], "bytes": N}
+  {"op": "bundle", "bytes": N}          a tar of the worker script and the history every check needs
+  {"op": "run", "key": K, "minutes": M, "kinds": SLOTS, "sizing": NUMBERS, "args": [...], "bytes": N}
   {"op": "stop"}                        finish the running checks and exit
 It answers on stdout in the same framing.
   {"event": "ready"}
-  {"event": "member", "member": NAME, "boot": ID, "cpus": N, "memtotal_kib": N, "disk_bytes": N}
-  {"event": "note", "key": K, "bytes": N}                               the check's latest log line
-  {"event": "done", "key": K, "exit": N or null, "phase": P, "bytes": N}    the check's log
-"target" names the Span member that runs the process. An empty target stays in this guest.
+  {"event": "placed", "key": K, "bytes": N}                        the guest the check landed in
+  {"event": "note", "key": K, "bytes": N}                          the check's latest log line
+  {"event": "done", "key": K, "worker": N, "guest": TEXT, "bytes": N}   the check's log
+No request names a machine. In a Span every check is a declared heavy job, which Span places on the
+member with the fewest of them for its CPUs. "guest" holds what the worker wrote about the guest it
+landed in and its verdict.
 """
+import base64
+import itertools
 import json
 import os
 from pathlib import Path
@@ -23,14 +26,23 @@ import tarfile
 import threading
 
 ROOT = Path(os.environ.get("FABRIC_POOL_ROOT", "/tmp/pool"))
-ENV = ["/usr/bin/env", "--default-signal=INT,QUIT"] if sys.platform == "linux" else ["/usr/bin/env"]
+# A Span's /tmp is shared storage that can fail under the whole Span. Each native member has this
+# directory on its own disk, so the logs collected here outlast that storage.
+PRIVATE = Path("/span-local")
+OUT = (PRIVATE if PRIVATE.is_dir() else ROOT) / "pool-out"
+# Span keeps an exec local when its environment names a member's private scratch.
+ENVIRONMENT = {name: value for name, value in os.environ.items()
+               if name != "FABRIC_SPAN" and str(PRIVATE) not in value and "/dev/shm" not in value}
+# Any hint of 15 seconds or more declares a heavy job, and Span accepts at most an hour.
+ENVIRONMENT["FABRIC_SPAN_COST"] = "cpu:10m"
 
 stdin = sys.stdin.buffer
 stdout = sys.stdout.buffer
 writing = threading.Lock()
 workers = set()
 leaving = threading.Event()
-# Span places a process on another member only when its stdin is /dev/null opened for reading alone.
+# Span places a process on another member only when its stdin is /dev/null opened for reading alone
+# and its stdout and stderr are files, so each worker writes to two files here.
 NULL = open(os.devnull, "rb")
 
 
@@ -40,23 +52,6 @@ def emit(event, payload=b""):
     with writing:
         stdout.write(json.dumps(event).encode() + b"\n" + payload)
         stdout.flush()
-
-
-# A shell in this guest sets the target and execs the command, so a Span that refuses the placement
-# says why on the command's stderr instead of failing the exec with a bare error.
-PLACE = 'export FABRIC_SPAN_TARGET=$1; shift; exec "$@"'
-
-
-def placed(target, command):
-    return ["bash", "-c", PLACE, "place", target, *ENV, *command]
-
-
-def local_env():
-    """Span keeps an exec local when its environment names private scratch, so those values stay behind."""
-    env = {name: value for name, value in os.environ.items()
-           if name not in ("TMPDIR", "FABRIC_SPAN_TARGET") and "/span-local" not in value and "/dev/shm" not in value}
-    env["FABRIC_SPAN"] = "local"
-    return env
 
 
 class Exactly:
@@ -77,27 +72,11 @@ class Exactly:
 def unpack(size):
     source = Exactly(size)
     ROOT.mkdir(parents=True, exist_ok=True)
+    OUT.mkdir(parents=True, exist_ok=True)
     with tarfile.open(fileobj=source, mode="r|") as tar:
         tar.extractall(ROOT, filter="data")
     source.read()
-    for name in ("checks", "out"):
-        (ROOT / name).mkdir(exist_ok=True)
-
-
-def probe(op):
-    event = dict(event="member", member=op["member"])
-    try:
-        found = subprocess.run(placed(op["target"], ["bash", str(ROOT / "worker"), "--probe"]), env=local_env(),
-                               cwd=ROOT, stdin=NULL, capture_output=True, text=True, timeout=300)
-    except (OSError, subprocess.TimeoutExpired) as error:
-        emit(dict(event, error=str(error)[:2000]))
-        return
-    try:
-        boot, cpus, memory, disk = found.stdout.split()
-        event.update(boot=boot, cpus=int(cpus), memtotal_kib=int(memory), disk_bytes=int(disk))
-    except ValueError:
-        event["error"] = (found.stderr or found.stdout or f"exit {found.returncode}")[-2000:]
-    emit(event)
+    return (ROOT / "worker").read_text()
 
 
 def end(worker):
@@ -107,72 +86,66 @@ def end(worker):
         pass
 
 
-def take(path):
+def run(op, worker_script, script):
+    key = op["key"]
+    log, guest = OUT / f"{key}.log", OUT / f"{key}.guest"
+    command = ["bash", "-c", worker_script, "worker", key, str(op["minutes"]), op["kinds"], op["sizing"],
+               base64.b64encode(script).decode(), *op["args"]]
     try:
-        data = path.read_bytes()
-        path.unlink()
-        return data
-    except OSError:
-        return b""
-
-
-def run(op):
-    key, out = op["key"], ROOT / "out"
-    command = placed(op["target"], ["bash", str(ROOT / "worker"), key, op["slot"], str(op["minutes"]), *op["args"]])
-    try:
-        worker = subprocess.Popen(command, env=local_env(), cwd=ROOT, stdin=NULL,
-                                  stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, start_new_session=True)
+        with log.open("wb") as out, guest.open("wb") as facts:
+            worker = subprocess.Popen(command, env=ENVIRONMENT, cwd="/", stdin=NULL, stdout=out, stderr=facts,
+                                      start_new_session=True)
     except OSError as error:
-        emit(dict(event="done", key=key, exit=None, phase="setup"), f"Could not start the worker: {error}\n".encode())
+        emit(dict(event="done", key=key, worker=None, guest=""), f"Could not start the worker: {error}\n".encode())
         return
     workers.add(worker)
     if leaving.is_set():
         end(worker)
     shown = b""
-    while True:
+    placed = False
+    for tick in itertools.count(1):
         try:
-            _, errors = worker.communicate(timeout=30)
+            worker.wait(timeout=5)
             break
         except subprocess.TimeoutExpired:
-            try:
-                latest = (out / f"{key}.now").read_bytes().strip()[-400:]
-            except OSError:
-                latest = b""
+            if not placed and b"\nwaited=" in guest.read_bytes():
+                placed = True
+                emit(dict(event="placed", key=key), guest.read_bytes())
+            latest = tail_line(log) if tick % 6 == 0 else b""
             if latest and latest != shown:
                 shown = latest
                 emit(dict(event="note", key=key), latest)
     workers.discard(worker)
-    status = take(out / f"{key}.exit").split()
-    log = take(out / f"{key}.log")
-    event = dict(event="done", key=key, exit=None, phase="setup", worker=worker.returncode,
-                 guest=take(out / f"{key}.guest").decode(errors="replace"))
-    if len(status) == 2 and status[0].isdigit():
-        event.update(exit=int(status[0]), phase=status[1].decode())
-    else:
-        log += b"\nThe worker exited " + str(worker.returncode).encode() + b" without a result.\n"
-    if errors:
-        log += b"\nWorker stderr:\n" + errors[-20000:]
-    take(out / f"{key}.now")
-    emit(event, log)
+    emit(dict(event="done", key=key, worker=worker.returncode, guest=guest.read_text(errors="replace")),
+         log.read_bytes())
+    log.unlink()
+    guest.unlink()
+
+
+def tail_line(path):
+    """The last line with text in a log that may still be growing."""
+    with path.open("rb") as log:
+        log.seek(max(0, path.stat().st_size - 4096))
+        lines = [line.strip() for line in log.read().replace(b"\r", b"\n").split(b"\n")]
+    return next((line[-400:] for line in reversed(lines) if line), b"")
 
 
 def main():
     threads = []
     stopped = False
+    worker_script = None
     for line in iter(stdin.readline, b""):
         op = json.loads(line)
         if op["op"] == "bundle":
-            unpack(op["bytes"])
+            worker_script = unpack(op["bytes"])
             emit(dict(event="ready"))
-            continue
-        if op["op"] == "stop":
+        elif op["op"] == "stop":
             stopped = True
             break
-        if op["op"] == "run":
-            (ROOT / "checks" / op["key"]).write_bytes(Exactly(op["bytes"]).read())
-        thread = threading.Thread(target=run if op["op"] == "run" else probe, args=(op,))
-        thread.start()
-        threads.append(thread)
+        else:
+            thread = threading.Thread(target=run, args=(op, worker_script, Exactly(op["bytes"]).read()))
+            thread.start()
+            threads.append(thread)
     if not stopped:
         # The submitter is gone, so nobody can receive these results.
         leaving.set()
