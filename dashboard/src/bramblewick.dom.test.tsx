@@ -118,6 +118,6 @@ it.each(['leave', 'redirect', 'folder', 'page', 'reader'])('ignores a late home 
     location={action === 'folder' ? { directory: 'lib', offset: 12 } : { directory: 'src', offset: 0 }} />);
   expect(signal.aborted).toBe(true);
   await act(async () => finish(located));
-  expect(walk.mock.calls).toEqual(action === 'leave' ? [] : [[places[1]]]);
+  expect(walk.mock.calls).toEqual(action === 'redirect' ? [[places[1]]] : []);
   expect(withdraw).not.toHaveBeenCalled();
 });
