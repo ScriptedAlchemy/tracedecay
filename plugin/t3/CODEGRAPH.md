@@ -26,6 +26,33 @@ with the saved bytes. A timeout or unavailable result leaves the edit
 unverified. When comparing readers, match paths and source spans and record
 each reader's coverage.
 
+### Measure the readers side by side
+
+[surfaceOverhead.test.mjs](test/surfaceOverhead.test.mjs) runs the same
+requests through T3's retained `code-query`, one retained standalone MCP
+session and a fresh standalone CLI process per request. It uses one clone and
+two linked worktrees of the same repository. Set `T3_ROOT` and
+`TD_SURFACE_REPORT` to a file path. Install the release with
+`T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE` and `TD_QUALIFY_SHA256`, and set
+`TD_STANDALONE_TARBALL` to the packed standalone archive. Each phase appends
+one JSON line. The second phase starts a new host process after a save made
+while no host was running.
+
+- `TD_SURFACE_REPOSITORY` is a Git checkout to clone. The default is the
+  TypeScript extraction fixture.
+- `TD_SURFACE_TARGET` is `{"path", "symbol", "testPath", "other"}`. `other`
+  names an unchanged file that the run requests to change the hosted sample.
+- `TD_SURFACE_TRIALS` (default 5) sets the repeats, saved edits and checkout
+  rotations. `TD_SURFACE_RECEIPTS` (default 1000) sets the unrelated deliveries
+  in the receipt lookup.
+
+Each saved edit appends a new function without committing. The run hashes the
+bytes itself and scores every answer as current, explicitly stale, unknown, or
+an old generation reported as current. It fails if any answer reports the old
+generation as current, cites bytes from another checkout, or never reaches the
+saved bytes. Resource counters come from `/proc`, so they are recorded only on
+Linux. The receipt lookup uses a recording fixture in place of a provider.
+
 ## Review unused functions
 
 Set `CHECKOUT` to the Git worktree root. Run `dead-code` for one
