@@ -563,6 +563,10 @@ export function coastalScene(
         const overview = map.frame(camera, path, now, reduced.matches, actors.positions, port.positions);
         presence.scale.setScalar(overview ? Math.max(1, overview.radius / 18) : 1);
         if (streets.focus(at, path, overview, camera.position)) renderer.shadowMap.needsUpdate = true;
+        if (folderFrame && streets.folderBounds(folderFrame.path) !== folderFrame.bounds) {
+          wake();
+          return true;
+        }
         travelling = streets.trace(now, reduced.matches || map.frozen) || travelling;
         const distance = camera.position.distanceTo(at);
         haze.near = overview ? camera.position.y + overview.radius * .55 : Math.max(19 + retreat, distance);
@@ -602,7 +606,6 @@ export function coastalScene(
         actors.labels(canvas, presentedCamera, !!room);
       });
       if (software) stagedCamera.copy(camera);
-      if (folderFrame && streets.folderBounds(folderFrame.path) !== folderFrame.bounds) wake();
       waiting?.();
       return port.sailing || travelling || !!inspection;
     },
