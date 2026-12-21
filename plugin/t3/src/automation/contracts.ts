@@ -164,7 +164,7 @@ export interface PreparedSummary {
     readonly reportUsage: (usage: SummaryUsage) => Effect.Effect<void, AutomationError>;
   }) => Effect.Effect<SummaryAnswer, GenerationFailure>;
   /** A publication with this identity must be replay-safe if its reply was lost. */
-  readonly publish: (answer: SummaryAnswer) => Effect.Effect<void, AutomationError>;
+  readonly publish: (answer: SummaryAnswer, checkWriter: Effect.Effect<void, AutomationError>) => Effect.Effect<void, AutomationError>;
 }
 
 /**

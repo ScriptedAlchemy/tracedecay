@@ -49,6 +49,7 @@ export const convergeOnce = Effect.fn('TraceDecay.convergeSummaries')(function* 
     report.claimed = claims.length;
     let completed = 0;
     let dispatched: SummaryClaim | undefined;
+    let checkpointFailure: AutomationError | undefined;
 
     const attempt = Effect.fn('TraceDecay.convergeSummaryClaim')(function* (claim: SummaryClaim) {
       const entry = yield* restore(queue.read(claim));
@@ -131,10 +132,18 @@ export const convergeOnce = Effect.fn('TraceDecay.convergeSummaries')(function* 
           dispatched = undefined;
         }
         const publication = yield* restore(Effect.result(current.pipe(
-          Effect.andThen(Effect.suspend(() => prepared.publish(answer))),
+          Effect.andThen(Effect.suspend(() => prepared.publish(answer, checkWriter))),
         )));
-        if (Result.isSuccess(publication)) return yield* settle(claim, { state: 'current', billing: answer.billing });
         yield* checkWriter;
+        if (Result.isSuccess(publication)) {
+          return yield* settle(claim, { state: 'current', billing: answer.billing }).pipe(
+            Effect.catchIf(error => error.reason === 'unavailable', error => Effect.gen(function* () {
+              yield* queue.deferPublication(claim, input.nowMs + retryDelayMs(1));
+              checkpointFailure ??= error;
+              return 'retryable' as const;
+            })),
+          );
+        }
         const failure = publication.failure;
         if (failure._tag === 'GenerationFailure' ? failure.retryable : failure.reason === 'busy' || failure.reason === 'unavailable') {
           yield* queue.deferPublication(claim, input.nowMs + retryDelayMs(1));
@@ -170,6 +179,7 @@ export const convergeOnce = Effect.fn('TraceDecay.convergeSummaries')(function* 
         completed++;
         yield* checkWriter;
       }
+      if (checkpointFailure !== undefined) return yield* checkpointFailure;
       return report;
     }).pipe(Effect.onExitIf(Exit.isFailure, exit => {
       const code = Exit.hasInterrupts(exit) ? 'interrupted' : 'attempt-aborted';

@@ -145,11 +145,16 @@ export function standaloneSummaryGeneration(input: Inputs): SummaryGeneration {
       if (!sourceIds.length || Buffer.byteLength(prompt) > maxPromptBytes) return yield* noDispatch('evidence-limit');
     }
 
-    const publish = Effect.fn('TraceDecay.publishStandaloneAutomationSummary')(function* (answer) {
+    const publish = Effect.fn('TraceDecay.publishStandaloneAutomationSummary')(function* (
+      answer: SummaryAnswer, checkWriter: Effect.Effect<void, AutomationError>,
+    ) {
       // The history writer runs this again before commit, while its write lock
       // excludes changes to capture consent and the source revision.
-      const publicationCheckout = checkout.pipe(Effect.tap(() => assertConsent.pipe(Effect.mapError(error =>
-        error.retryable ? new AutomationError({ reason: 'unavailable' }) : publicationStale()))));
+      const publicationCheckout = checkout.pipe(
+        Effect.tap(() => assertConsent.pipe(Effect.mapError(error =>
+          error.retryable ? new AutomationError({ reason: 'unavailable' }) : publicationStale()))),
+        Effect.tap(() => checkWriter),
+      );
       const current = yield* revision.pipe(Effect.mapError(error =>
         error.retryable ? new AutomationError({ reason: 'unavailable' }) : publicationStale()));
       if (current.revision !== target.revision) {
