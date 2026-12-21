@@ -48,25 +48,29 @@ scripts/dev --network isolated python3 evals/agent_adoption/discovery_replay.py 
   --filter tracedecay_code_source > discovery.json
 ```
 
-The JSON report records wire bytes for each actual MCP response and compact
-tool-array bytes for each replay. It lists the fixture's accepted first names
-that a permissive client can call, the names a strict client can call, the
-visible schemas, the required field alternatives when a schema is hidden,
-and the unavailable names. Fixtures that expect zero TraceDecay calls stay
-outside the coverage denominator, alongside specialist fixtures with no
-first tool expectation.
+The report records actual MCP wire bytes and compact catalog bytes. It keeps
+historical tool-name coverage and checks current first requests against evidence
+from the fixture. It records the returned evidence status, refusals, and request
+latency. A scripted retry repairs a missing required argument. The report also
+includes the four zero-call fixtures and the specialist prompts.
 
-The names-only replay models a client that defers all schemas. Repeat
-`--filter` to model a client that keeps a subset of the default MCP tools.
-These simulations use the same server catalog to determine which tools are
-callable. The installed server provides complete schemas and keeps the
-catalog stable throughout a session. The retired daemon provided stubs,
-promotion, and catalog profiles. The replay uses the exact first names
-declared by each fixture. An unavailable legacy name can have a current
-operation with related behavior, which needs its own route expectation.
+The installed server publishes full schemas. The replay models clients that
+show stubs, defer schemas, refresh after history is enabled, keep the earlier
+catalog, or filter by name. A listed-only client blocks a hidden tool before
+sending it. Repeat `--filter` to include more tools in the filtered catalog.
+The replay uses the same observed result when the variants would send an
+identical request to the same server.
 
-Replay shows catalog coverage and byte size. Use the live comparison for
-first model choice, retries, task correctness, elapsed time, and usage.
+The retired Rust daemon provided catalog profiles and promotion. Its tool
+names do not establish coverage for the Effect standalone. In particular,
+`tracedecay_lcm_grep` was dropped in the Effect cutover. The Hermes host adapter had already
+been retired. The current standalone uses `tracedecay_history` with a provider and session. The replay
+checks explicit message recall, expands a citation, and tests that clients
+cannot override the server's history file or use a history write command.
+
+Passing a scripted first request establishes usable evidence for that step.
+The live comparison measures model choice, retries, task correctness, and
+usage. Keep the existing standalone catalogs until those outcomes are known.
 
 ## Scenario coverage
 
