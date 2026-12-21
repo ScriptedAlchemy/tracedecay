@@ -115,12 +115,22 @@ export function EventsProvider({ children, url }: { children: ReactNode; url?: s
     let stopped = false;
 
     const invalidate = (keys: ReadonlyArray<readonly string[]>): Array<Promise<void>> =>
-      keys.map((queryKey) =>
-        queryClient.invalidateQueries(
-          queryKey.length === 0 ? undefined : { queryKey: [...queryKey] },
-          { throwOnError: true },
-        ),
-      );
+      keys.map((queryKey) => {
+        const filters = queryKey.length === 0 ? undefined : { queryKey: [...queryKey] };
+        // React Query replaces pending refetches only when data is cached.
+        // Replace an uncached read synchronously too, so an older snapshot
+        // cannot satisfy both the canonical refresh and a later stream event.
+        void queryClient.cancelQueries(
+          {
+            ...filters,
+            type: 'active',
+            fetchStatus: 'fetching',
+            predicate: (query) => query.state.data === undefined,
+          },
+          { silent: true },
+        );
+        return queryClient.invalidateQueries(filters, { throwOnError: true });
+      });
 
     function startCanonicalRefresh(keys: ReadonlyArray<ReadonlyArray<string>>): void {
       const token = reducer.beginReseed();
