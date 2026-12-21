@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, rmdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
+import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
 import * as Exit from 'effect/Exit';
 import * as Fiber from 'effect/Fiber';
@@ -137,25 +139,156 @@ test('losing the lease interrupts the running command, settles it, and refuses l
 
 test('closing the holder settles the running command before the lease is released', async t => {
   const dir = scratch(t);
-  const state = newState([job('nightly')]);
+  const state = newState(['a', 'b', 'c'].map(id => job(id)));
   let aborted = false;
   const h = world(dir, state, {
-    content: () => Effect.callback(() => Effect.sync(() => { aborted = true; })),
+    content: item => item.id === 'b' ? Effect.callback(() => Effect.sync(() => { aborted = true; })) : undefined,
   });
   const other = world(dir, state, { owner: 'other' });
   await h.run(Effect.gen(function* () {
     const scope = yield* Scope.make();
     const control = yield* Scope.provide(scope)(makeAutomationControl(h.options()));
-    const running = yield* Effect.forkChild(control.execute({ operation: 'run-job', jobId: 'nightly', expectedRunId: null }));
-    yield* Effect.promise(() => waitFor(() => state.content.length === 1, 'generation did not start'));
+    const running = yield* Effect.forkChild(control.execute({ operation: 'tick' }));
+    yield* Effect.promise(() => waitFor(() => state.content.includes('b'), 'generation did not start'));
     yield* Scope.close(scope, Exit.void);
     assert.equal(aborted, true);
     // Settled before release, so no other process ever recovers a run that was still settling.
-    const [record] = yield* records('nightly');
+    const [record] = yield* records('b');
     assert.deepEqual([record.status, record.failure.code], ['indeterminate', 'interrupted']);
     assert.equal((yield* Effect.flip(Fiber.join(running))).reason, 'stale');
+    assert.deepEqual(state.content, ['a', 'b']);
+    assert.deepEqual(yield* records('c'), []);
   }));
   assert.deepEqual(await other.run(RunLedger.use(ledger => ledger.acquireLease('other', Date.now(), 1_000))), { takeover: true });
+});
+
+test('a rejected reservation leaves its siblings delivered and can recover across a restart', async t => {
+  const dir = scratch(t);
+  const target = join(dir, 'out/b.md');
+  mkdirSync(target, { recursive: true });
+  const state = newState(['a', 'b', 'c'].map(id => job(id, { paid: false, cooldownMs: 1_000 })));
+  const content = item => Effect.succeed({ text: item.id, billing: 'none' });
+  const initial = world(dir, state, { owner: 'initial', content });
+  const tick = { operation: 'tick' };
+  const readRuns = Effect.forEach(['a', 'b', 'c'], records);
+  const original = await initial.run(Effect.scoped(Effect.gen(function* () {
+    yield* TestClock.setTime(hour);
+    const control = yield* makeAutomationControl(initial.options());
+    const db = new DatabaseSync(join(dir, 'automation.sqlite'));
+    try {
+      db.exec(
+        "CREATE TRIGGER reject_b BEFORE INSERT ON automation_runs WHEN NEW.taskKey = 'user_job:b' " +
+        "BEGIN SELECT RAISE(ABORT, 'fixture write refusal'); END",
+      );
+      assert.deepEqual(yield* control.execute(tick), { operation: 'tick', ran: 2, failed: 1, skipped: {}, converged: true });
+      assert.deepEqual(yield* control.execute(tick), {
+        operation: 'tick', ran: 0, failed: 1, skipped: { interval: 2 }, converged: true,
+      });
+      const [a, b, c] = yield* readRuns;
+      assert.deepEqual(state.content, ['a', 'c']);
+      assert.deepEqual(b, []);
+      for (const [id, runs] of [['a', a], ['c', c]]) {
+        assert.equal(runs.length, 1);
+        assert.equal(runs[0].receipt?.disposition, 'file-delivered');
+        assert.equal(readFileSync(join(dir, 'out', id + '.md'), 'utf8'), id);
+      }
+      return [a, c];
+    } finally {
+      db.exec('DROP TRIGGER IF EXISTS reject_b');
+      db.close();
+    }
+  })).pipe(Effect.provide(TestClock.layer())));
+
+  const restarted = world(dir, state, { owner: 'restarted', content });
+  await restarted.run(Effect.scoped(Effect.gen(function* () {
+    yield* TestClock.setTime(hour + 100);
+    const control = yield* makeAutomationControl(restarted.options());
+    assert.deepEqual(yield* control.execute(tick), {
+      operation: 'tick', ran: 0, failed: 1, skipped: { interval: 2 }, converged: true,
+    });
+    const [failed] = yield* records('b');
+    assert.deepEqual([failed.status, failed.failure, failed.receipt], [
+      'failed', { code: 'unsafe-target', retryable: true }, null,
+    ]);
+    rmdirSync(target);
+    yield* TestClock.setTime(failed.completedAtMs + 999);
+    assert.deepEqual((yield* control.execute(tick)).skipped, { interval: 2, cooldown: 1 });
+    yield* TestClock.setTime(failed.completedAtMs + 1_000);
+    assert.deepEqual(yield* control.execute(tick), {
+      operation: 'tick', ran: 1, failed: 0, skipped: { interval: 2 }, converged: true,
+    });
+    assert.deepEqual((yield* control.execute(tick)).skipped, { interval: 3 });
+    const [a, b, c] = yield* readRuns;
+    assert.deepEqual([a, c], original);
+    assert.equal(b.length, 2);
+    assert.deepEqual(b[1], failed);
+    assert.notEqual(b[0].runId, failed.runId);
+    assert.equal(b[0].receipt?.disposition, 'file-delivered');
+    assert.equal(readFileSync(target, 'utf8'), 'b');
+    assert.deepEqual(state.content, ['a', 'c', 'b', 'b']);
+  })).pipe(Effect.provide(TestClock.layer())));
+});
+
+test('an unavailable ledger aborts the tick before admitting a job', async t => {
+  const dir = scratch(t);
+  const state = newState(['a', 'b', 'c'].map(id => job(id)));
+  let lockDuringTick = true;
+  let db;
+  const h = world(dir, state, { listed: () => {
+    if (lockDuringTick) db.exec('BEGIN EXCLUSIVE');
+    return state.jobs;
+  } });
+  await h.run(Effect.scoped(Effect.gen(function* () {
+    const control = yield* makeAutomationControl(h.options());
+    db = new DatabaseSync(join(dir, 'automation.sqlite'));
+    try {
+      const unavailable = yield* Effect.flip(control.execute({ operation: 'tick' }));
+      assert.equal(unavailable.reason, 'busy');
+    } finally {
+      db.close();
+    }
+    lockDuringTick = false;
+    assert.deepEqual(state.content, []);
+    assert.deepEqual(yield* Effect.forEach(['a', 'b', 'c'], records), [[], [], []]);
+    assert.equal((yield* control.execute({ operation: 'tick' })).ran, 3);
+    assert.deepEqual(state.content, ['a', 'b', 'c']);
+  })));
+});
+
+test('a replaced writer cannot reach a later sibling before lease renewal', async t => {
+  const dir = scratch(t);
+  const state = newState(['a', 'b', 'c'].map(id => job(id)));
+  const started = Deferred.makeUnsafe();
+  const resume = Deferred.makeUnsafe();
+  const h = world(dir, state, {
+    content: item => Effect.andThen(item.id === 'b'
+      ? Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(resume))) : Effect.void,
+    Effect.succeed({ text: item.id, billing: 'charged' })),
+  });
+  const next = world(dir, state, { owner: 'next' });
+  await h.run(Effect.scoped(Effect.gen(function* () {
+    yield* TestClock.setTime(hour);
+    const control = yield* makeAutomationControl(h.options());
+    const tick = yield* Effect.forkChild(control.execute({ operation: 'tick' }));
+    yield* Deferred.await(started);
+    yield* Effect.promise(() => next.run(RunLedger.use(ledger => ledger.acquireLease('next', hour + 60_000, hour))));
+    yield* Deferred.succeed(resume, undefined);
+    const lost = yield* Effect.flip(Fiber.join(tick));
+    assert.equal(lost.reason, 'stale');
+    assert.deepEqual(state.content, ['a', 'b']);
+    assert.equal(existsSync(join(dir, 'out/b.md')), false);
+    assert.deepEqual(yield* records('c'), []);
+    const [b] = yield* records('b');
+    assert.deepEqual([b.status, b.billing, b.receipt], ['indeterminate', 'charged', null]);
+  })).pipe(Effect.provide(TestClock.layer())));
+  await next.run(Effect.gen(function* () {
+    yield* TestClock.setTime(hour + 60_000);
+    const report = yield* executeAutomationRequest({ operation: 'tick' }, next.options());
+    assert.deepEqual(report, {
+      operation: 'tick', ran: 1, failed: 0, skipped: { interval: 1, 'indeterminate-unacknowledged': 1 }, converged: true,
+    });
+    assert.deepEqual(state.content, ['a', 'b', 'c']);
+  }).pipe(Effect.provide(TestClock.layer())));
 });
 
 test('status and tick keep the scheduled or recovered interval beyond the run history page', async t => {

@@ -9,6 +9,7 @@ import { test } from 'node:test';
 import * as Effect from 'effect/Effect';
 import * as TestClock from 'effect/testing/TestClock';
 import { GenerationFailure } from '../src/automation/contracts.ts';
+import { makeRunLedger } from '../src/automation/runLedger.ts';
 import { runCli } from '../src/core/exitStatus.ts';
 import { standaloneAutomation, standaloneAutomationCli, standaloneAutomationProgram } from '../src/standaloneAutomation.ts';
 import { conversationHistory } from '../src/standaloneHistory.ts';
@@ -203,6 +204,45 @@ test('summary coverage distinguishes a missing backend from refusal after the so
   const result = await s.call({ ...key, operation: 'summary' });
   assert.partialDeepStrictEqual(result.entry, { failureCode: 'generation-unavailable', attemptedSourceId: target.sourceId });
   assert.deepEqual((await s.call({ ...key, operation: 'summary-receipts' })).receipts, []);
+});
+
+for (const sent of [false, true]) test(sent
+  ? 'a replacement writer publishes a saved summary without a second paid send'
+  : 'a replaced writer cannot send a prepared summary or its sibling', async t => {
+  const s = scratch(t);
+  const { history, add, call } = historyFixture(s);
+  const a = await add('a');
+  const b = await add('b');
+  s.configure({ jobs: [], summaryConsent: [a.key, b.key], summaryTargets: [a.target, b.target] });
+  const sends = [];
+  const replace = () => Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const ledger = yield* makeRunLedger(s.paths.store);
+    yield* ledger.acquireLease('next', Date.now() + hour, hour);
+  })));
+  let replaced = false;
+  const generators = { codex: { summary: async ({ sourceIds }, { beforeDispatch }) => {
+    if (!replaced && !sent) {
+      await replace();
+      replaced = true;
+    }
+    await beforeDispatch();
+    sends.push(sourceIds[0]);
+    if (!replaced) {
+      await replace();
+      replaced = true;
+    }
+    return { text: 'Verified summary', billing: 'charged', sourceIds };
+  } } };
+  const tick = { operation: 'tick' };
+  const result = await s.call(tick, { history, generators }).catch(error => error);
+  assert.deepEqual({ sends, published: (await call({ ...a.run, operation: 'plan' })).published, reason: result.reason },
+    { sends: sent ? ['question-a'] : [], published: false, reason: 'stale' });
+  const receipts = async () => (await s.call({ ...a.key, operation: 'summary-receipts' })).receipts.map(r => r.disposition);
+  assert.deepEqual(await receipts(), sent ? ['completed'] : []);
+  await s.call(tick, { owner: 'next', history, generators });
+  assert.deepEqual(sends, ['question-a', 'question-b']);
+  assert.deepEqual(await receipts(), ['published']);
+  for (const { run } of [a, b]) assert.equal((await call({ ...run, operation: 'plan' })).published, true);
 });
 
 test('the transport fence refuses a rewritten source after discovery without a paid send', async t => {

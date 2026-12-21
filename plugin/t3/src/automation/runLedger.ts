@@ -1,3 +1,4 @@
+import * as Clock from 'effect/Clock';
 import * as Context from 'effect/Context';
 import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
@@ -64,12 +65,22 @@ export interface RunLedgerShape {
    * whether a previous owner's lease lapsed or was released.
    */
   readonly acquireLease: (owner: string, nowMs: number, ttlMs: number) => Effect.Effect<{ readonly takeover: boolean }, AutomationError>;
+  readonly checkLease: (owner: string) => Effect.Effect<void, AutomationError>;
   /** Extends the lease; `stale` once another owner holds it. */
   readonly renewLease: (owner: string, nowMs: number, ttlMs: number) => Effect.Effect<void, AutomationError>;
   readonly releaseLease: (owner: string) => Effect.Effect<void, AutomationError>;
 }
 
 export class RunLedger extends Context.Service<RunLedger, RunLedgerShape>()('tracedecay/automation/RunLedger') {}
+
+export const AutomationLeaseOwner = Context.Reference<string | null>('tracedecay/automation/LeaseOwner', {
+  defaultValue: () => null,
+});
+
+export const checkAutomationWriter = Effect.gen(function* () {
+  const owner = yield* AutomationLeaseOwner;
+  if (owner !== null) yield* RunLedger.use(ledger => ledger.checkLease(owner));
+});
 
 const decodeUsage = Schema.decodeUnknownEffect(SummaryUsage, { onExcessProperty: 'error' });
 const decodeRecord = Schema.decodeUnknownEffect(RunRecord);
@@ -93,9 +104,17 @@ export const makeRunLedger = Effect.fn('TraceDecay.automationRunLedger')(functio
   const write = (record: RunRecord, inFlight: boolean, expectInFlight: boolean) => sql(() =>
     db.prepare('UPDATE automation_runs SET record=?, inFlight=? WHERE runId=? AND inFlight=?')
       .run(JSON.stringify(record), inFlight ? 1 : 0, record.runId, expectInFlight ? 1 : 0).changes);
+  const checkLease = (owner: string) => Effect.gen(function* () {
+    const nowMs = yield* Clock.currentTimeMillis;
+    const live = yield* sql(() => db.prepare("SELECT 1 FROM automation_lease WHERE name='scheduler' AND owner=? AND expiresAtMs>?")
+      .get(owner, nowMs));
+    if (!live) return yield* fail('stale');
+  });
 
   const ledger: RunLedgerShape = {
     reserve: input => transaction(Effect.gen(function* () {
+      const owner = yield* AutomationLeaseOwner;
+      if (owner !== null) yield* checkLease(owner);
       const existing = yield* readOne(input.runId);
       if (existing) {
         if (existing.taskKey !== input.taskKey) return yield* fail('denied');
@@ -153,6 +172,7 @@ export const makeRunLedger = Effect.fn('TraceDecay.automationRunLedger')(functio
         ON CONFLICT(name) DO UPDATE SET owner=excluded.owner, expiresAtMs=excluded.expiresAtMs`).run(owner, nowMs + ttlMs));
       return { takeover: held !== undefined && held.owner !== owner };
     })),
+    checkLease,
     renewLease: (owner, nowMs, ttlMs) => transaction(Effect.gen(function* () {
       const changed = yield* sql(() => db.prepare("UPDATE automation_lease SET expiresAtMs=? WHERE name='scheduler' AND owner=?")
         .run(nowMs + ttlMs, owner).changes);

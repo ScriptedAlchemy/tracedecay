@@ -9,7 +9,7 @@ import {
   type RunOutcome, type RunTrigger,
 } from './contracts.ts';
 import { deliveryReceipt } from './receipt.ts';
-import { RunLedger } from './runLedger.ts';
+import { AutomationLeaseOwner, RunLedger } from './runLedger.ts';
 
 type FileJobInput = {
   readonly job: FileJob;
@@ -49,6 +49,8 @@ export const runFileJob = Effect.fn('TraceDecay.runFileJob')(function* ({ job, r
   const startedAtNanos = yield* Clock.monotonicTimeNanos;
   const ledger = yield* RunLedger;
   const config = yield* AutomationConfig;
+  const owner = yield* AutomationLeaseOwner;
+  const checkWriter = owner === null ? Effect.void : ledger.checkLease(owner);
   const generator = yield* ContentGenerator;
   const sink = yield* FileSink;
   const taskKey = jobTaskKey(job.id);
@@ -65,6 +67,7 @@ export const runFileJob = Effect.fn('TraceDecay.runFileJob')(function* ({ job, r
       return gate(job, current, settings, reservation.record.backend);
     });
     const beforeDispatch = currentGate.pipe(
+      Effect.tap(() => checkWriter),
       Effect.mapError(() => new GenerationFailure({ code: 'admission-unavailable', sent: 'no', retryable: true })),
       Effect.flatMap(decision => decision.action === 'deliver' ? Effect.void :
         Effect.fail(new GenerationFailure({ code: decision.reason, sent: 'no', retryable: false }))),
@@ -72,6 +75,7 @@ export const runFileJob = Effect.fn('TraceDecay.runFileJob')(function* ({ job, r
     const work = Effect.gen(function* (): Effect.fn.Return<RunOutcome, AutomationError> {
       const decision = yield* currentGate;
       if (decision.action === 'skip') return skipped(decision.reason);
+      yield* checkWriter;
 
       const generated = yield* Effect.suspend(() => {
         attempt = { phase: 'generation', billing: job.paid ? 'uncertain' : 'none' };
@@ -88,6 +92,7 @@ export const runFileJob = Effect.fn('TraceDecay.runFileJob')(function* ({ job, r
         onSuccess: decision => decision.action === 'skip' ? decision.reason : null,
       }));
       if (refused !== null) return { status: 'failed', billing, failure: { code: refused, retryable: false } };
+      yield* checkWriter;
       const written = yield* Effect.suspend(() => Effect.result(sink.write(job.output, text)));
       if (Result.isFailure(written)) {
         const { phase, code } = written.failure;

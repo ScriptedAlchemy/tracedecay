@@ -6,6 +6,7 @@ import {
   AutomationConfig, AutomationError, dispatchStatus, GenerationFailure, SummaryAnswer, SummaryGenerator,
   type SummaryClaim, type SummaryOutcome, type SummarySource,
 } from './contracts.ts';
+import { checkAutomationWriter, type RunLedger } from './runLedger.ts';
 import { consentWithdrawn, SummaryQueue } from './summaryQueue.ts';
 
 export const retryDelayMs = (failures: number) =>
@@ -37,6 +38,7 @@ export const convergeOnce = Effect.fn('TraceDecay.convergeSummaries')(function* 
 
   const queue = yield* SummaryQueue;
   const generator = yield* SummaryGenerator;
+  const checkWriter = checkAutomationWriter.pipe(Effect.provideContext(yield* Effect.context<RunLedger>()));
   const settle = (claim: SummaryClaim, outcome: SummaryOutcome) => queue.settle(claim, outcome).pipe(
     Effect.map(entry => entry.state === 'pending' ? 'stale' as const : outcome.state),
   );
@@ -97,6 +99,7 @@ export const convergeOnce = Effect.fn('TraceDecay.convergeSummaries')(function* 
           const row = yield* queue.read(claim);
           if (row?.claimId !== claim.claimId || row.revision !== claim.revision) return yield* refused('sources-changed');
           yield* prepared.assertCurrent;
+          yield* checkWriter;
         }).pipe(Effect.catchTag('AutomationError', () => Effect.fail(new GenerationFailure({
           code: 'admission-unavailable', sent: 'no', retryable: true,
         }))));
@@ -113,8 +116,10 @@ export const convergeOnce = Effect.fn('TraceDecay.convergeSummaries')(function* 
           const generated = yield* restore(Effect.result(Effect.suspend(() => prepared.dispatch({
             beforeDispatch: admit, reportUsage: usage => queue.reportUsage(claim, usage),
           }))));
-          if (Result.isFailure(generated) && dispatchStatus(generated.failure) === 'no' && !dispatched)
+          if (Result.isFailure(generated) && dispatchStatus(generated.failure) === 'no' && !dispatched) {
+            yield* checkWriter;
             return yield* settle(claim, failedGeneration(generated.failure, 'read', entry.failureCount, input.nowMs));
+          }
           if (!dispatched) return yield* settle(yield* mark, { state: 'uncertain', code: 'missing-dispatch-fence' });
           const active = dispatched;
           if (Result.isFailure(generated)) return yield* settle(active, failedGeneration(generated.failure, 'read', entry.failureCount, input.nowMs));
@@ -129,6 +134,7 @@ export const convergeOnce = Effect.fn('TraceDecay.convergeSummaries')(function* 
           Effect.andThen(Effect.suspend(() => prepared.publish(answer))),
         )));
         if (Result.isSuccess(publication)) return yield* settle(claim, { state: 'current', billing: answer.billing });
+        yield* checkWriter;
         const failure = publication.failure;
         if (failure._tag === 'GenerationFailure' ? failure.retryable : failure.reason === 'busy' || failure.reason === 'unavailable') {
           yield* queue.deferPublication(claim, input.nowMs + retryDelayMs(1));
@@ -140,6 +146,7 @@ export const convergeOnce = Effect.fn('TraceDecay.convergeSummaries')(function* 
 
       // Check for cancellation before dispatch, then preserve its result through cleanup.
       const active = yield* restore(Effect.uninterruptible(Effect.gen(function* () {
+        yield* checkWriter;
         const dispatchedClaim = yield* queue.dispatch(claim, input.nowMs);
         dispatched = dispatchedClaim;
         return dispatchedClaim;
@@ -161,6 +168,7 @@ export const convergeOnce = Effect.fn('TraceDecay.convergeSummaries')(function* 
         report[state]++;
         dispatched = undefined;
         completed++;
+        yield* checkWriter;
       }
       return report;
     }).pipe(Effect.onExitIf(Exit.isFailure, exit => {

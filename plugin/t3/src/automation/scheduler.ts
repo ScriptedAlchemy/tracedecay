@@ -2,7 +2,7 @@ import * as Clock from 'effect/Clock';
 import * as Effect from 'effect/Effect';
 import { AutomationConfig, AutomationError, jobTaskKey, type FileJob, type RunRecord } from './contracts.ts';
 import { occurrenceId } from './occurrence.ts';
-import { RunLedger } from './runLedger.ts';
+import { checkAutomationWriter, RunLedger } from './runLedger.ts';
 import { decideJob, type JobSkipReason } from './schedule.ts';
 
 export type TickReport = {
@@ -16,7 +16,8 @@ export type TickReport = {
  * One scheduling pass. Due jobs run one at a time under deterministic
  * occurrence ids, so a pass repeated by a restarted or concurrent process
  * reuses the existing reservation instead of running again. A job's failure
- * is counted and the pass continues; summary convergence runs last.
+ * is counted and the pass continues while the writer can access the store.
+ * Summary convergence runs last.
  */
 export const schedulerTick = Effect.fn('TraceDecay.automationTick')(function* <RJobs, RRun, RConverge>(input: {
   readonly nowMs: number;
@@ -43,14 +44,21 @@ export const schedulerTick = Effect.fn('TraceDecay.automationTick')(function* <R
       if (result.kind === 'duplicate') return 'duplicate' as const;
       if (result.record.status === 'skipped') return 'admission-changed' as const;
       return result.record.status === 'succeeded' ? 'ran' as const : 'failed' as const;
-    }).pipe(Effect.catch(error => Effect.as(Effect.logWarning('automation job failed', job.id, error.reason), 'failed' as const)));
+    }).pipe(Effect.catch(error => Effect.gen(function* () {
+      if (error.reason === 'busy' || error.reason === 'stale') return yield* error;
+      if (error.reason === 'unavailable') yield* checkAutomationWriter;
+      yield* Effect.logWarning('automation job failed', job.id, error.reason);
+      return 'failed' as const;
+    })));
     if (outcome === 'ran') ran++;
     else if (outcome === 'failed') failed++;
     else skipped[outcome] = (skipped[outcome] ?? 0) + 1;
   }
+  yield* checkAutomationWriter;
   const converged = yield* input.converge(input.nowMs).pipe(
     Effect.as(true),
-    Effect.catch(error => Effect.as(Effect.logWarning('summary convergence failed', error.reason), false)),
+    Effect.catchIf(error => error.reason !== 'busy' && error.reason !== 'stale',
+      error => Effect.as(Effect.logWarning('summary convergence failed', error.reason), false)),
   );
   return { ran, failed, skipped, converged } satisfies TickReport;
 });
