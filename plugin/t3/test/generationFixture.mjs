@@ -14,8 +14,9 @@ export async function generationWorker(instanceId, generate) {
   const { load } = serverImports();
   const { TextGenerators } = await load('textGeneration/TextGenerators');
   const generators = Layer.succeed(TextGenerators, {
-    featureRunner: (id, beforeDispatch) => Effect.succeed(id === instanceId
-      ? request => beforeDispatch.pipe(Effect.andThen(Effect.suspend(() => generate(request)))) : undefined),
+    featureRunner: (id, { admit, beforeSend }) => Effect.succeed(id === instanceId
+      ? request => admit.pipe(Effect.andThen(beforeSend ?? Effect.void), Effect.andThen(Effect.suspend(() => generate(request))))
+      : undefined),
   });
   return drainGeneration(generators);
 }
