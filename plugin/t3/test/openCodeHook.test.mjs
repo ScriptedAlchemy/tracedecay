@@ -9,6 +9,7 @@ import * as Effect from 'effect/Effect';
 import plugin from '../../opencode/tracedecay.ts';
 import { captureHook } from '../src/core/providerHook.ts';
 import { checkoutIdentity } from '../src/core/standaloneIdentity.ts';
+import { hash } from '../src/lcm/standaloneConversation.ts';
 import { captureHistory, conversationHistory } from '../src/standaloneHistory.ts';
 import { installStandalone, runCli } from './standaloneFixture.mjs';
 
@@ -44,11 +45,33 @@ test('the OpenCode plugin forwards only owned boundaries and distinct calls to t
 
   let after;
   const drained = Promise.withResolvers();
+  let unownedCursor;
+  const errors = t.mock.method(console, 'error', () => {});
   const located = directory => ({ type: 'session.step.started', location: { directory }, data: boundary.data });
   const dispose = await plugin.setup({
     location: { directory: root },
     tool: { hook: async (name, callback) => { assert.equal(name, 'execute.after'); after = callback; } },
     event: { subscribe: async function* () {
+      const deleted = { type: 'session.deleted', data: boundary.data };
+      const invalid = [
+        { sessionID: 'other', tool: 'edit', messageID: 'm' },
+        { durable: { ...boundary.durable, seq: -1 } },
+        { durable: { ...boundary.durable, version: -1 } },
+        { type: 'session.step.started', durable: { ...boundary.durable, seq: -1 } },
+        { type: undefined },
+        { id: undefined }, { id: ' ' }, { id: 'x'.repeat(257) }, { id: '\ud800' },
+      ];
+      for (const [index, fields] of invalid.entries()) {
+        yield { ...boundary, location: { directory: root }, ...fields };
+        yield { ...boundary, id: 'unseen-' + index };
+        yield deleted;
+      }
+      for (const [index, event] of [deleted, located(scratch)].entries()) {
+        yield located(root);
+        yield { ...event, durable: { ...boundary.durable, aggregateID: 'foreign' } };
+        yield { ...boundary, id: 'uncertain-' + index };
+      }
+      unownedCursor = (await conversation('capture-status')).cursor;
       yield located(root);
       yield { ...boundary, data: { ...boundary.data, error: 'sensitive'.repeat(32_000) } };
       yield located(scratch);
@@ -63,6 +86,8 @@ test('the OpenCode plugin forwards only owned boundaries and distinct calls to t
   });
   t.after(dispose);
   await drained.promise;
+  assert.equal(unownedCursor, 0);
+  assert.equal(errors.mock.callCount(), 0);
   await after({ ...tool, location: { directory: scratch }, id: 'foreign-tool' });
   await after(tool);
   await after({ ...tool, messageID: 'new-message' });
@@ -115,7 +140,7 @@ test('OpenCode uses native call membership and sparse execution ordinals inside 
   await assert.rejects(run(captureHook(root, history, 'opencode', Buffer.from('{"event":'))), { reason: 'invalid-input' });
   const later = await deliver(at(87));
   assert.equal(later.cursor, earlier.cursor + 1);
-  assert.match(later.runId, /^session\.execution\.interrupted:id:87:/);
+  assert.match(later.runId, /^session\.execution\.interrupted:member:87:/);
   await assert.rejects(deliver(at(2)), { reason: 'stale' });
   const sibling = { sessionId: 'sibling' };
   await conversation('capture-grant', sibling);
@@ -126,6 +151,24 @@ test('OpenCode uses native call membership and sparse execution ordinals inside 
   await conversation('capture-grant');
   await assert.rejects(deliver(tool), { reason: 'stale' });
   assert.equal((await conversation('capture-status')).cursor, 5);
+});
+
+test('an old call or event ID equal to a membership digest cannot certify a replay', async t => {
+  const { deliver, conversation } = await fixture(t);
+  const legacy = [
+    ['execute.after:id:' + hash([tool.messageID, tool.id, tool.tool]), tool],
+    [boundary.type + ':id:' + boundary.durable.seq + ':' + hash([boundary.id, boundary.durable.version]), boundary],
+    [boundary.type + ':id:' + hash(boundary.id), { id: boundary.id, type: boundary.type, data: boundary.data }],
+  ];
+  for (const [runId, event] of legacy) {
+    const { cursor, consentRevision } = await conversation('capture-status');
+    await conversation('capture-gap', { runId, cursor, consentRevision, revision: null, gap: 'source-unavailable' });
+    const fresh = await deliver(event);
+    assert.notEqual(fresh.runId, runId);
+    assert.equal(fresh.cursor, cursor + 2);
+    await assert.rejects(deliver(event), { reason: 'stale' });
+  }
+  assert.equal((await conversation('capture-status')).cursor, 6);
 });
 
 test('a replay is checked against the active grant and verified record before admission', async t => {

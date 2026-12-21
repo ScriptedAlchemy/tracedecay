@@ -137,7 +137,8 @@ export const captureHook = Effect.fn('TraceDecay.captureHook')(function* (
     const reference = event + ':' + key;
     return Schema.is(conversationId)(reference) ? reference : event + ':digest:' + hash(key);
   };
-  const nativeRunId = nativeId && runId('id:' + nativeId);
+  // A legacy OpenCode ID can itself be any digest or sequence-prefixed string.
+  const nativeRunId = nativeId && runId((provider === 'opencode' ? 'member:' : 'id:') + nativeId);
   return yield* captureHistory(file, session, checkout, ({ cursor, consentRevision }) => {
     const run = { ...session, runId: nativeRunId ?? runId('cursor:' + cursor), revision: null, cursor, consentRevision };
     const record = message && isRetainableMessage(message.text) && { ...run, operation: 'record', messages: [message] };
