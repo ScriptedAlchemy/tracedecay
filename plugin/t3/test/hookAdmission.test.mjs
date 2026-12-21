@@ -129,6 +129,31 @@ test('a delivery waits for a short writer and gives up on a held lock without re
   assert.deepEqual(await deliver(next), { status: 1, receipt: { state: 'stale' } });
 });
 
+test('a delivery follows successive writers through an exclusive lock and a reserved lock', async t => {
+  const { root, history, conversation } = await fixture(t);
+  const session = { provider: 'codex', sessionId: 'successive-writers' };
+  const { checkoutId } = await Effect.runPromise(checkoutIdentity(root));
+  const grant = conversation(session, 'capture-grant');
+  const writer = new DatabaseSync(history);
+  t.after(() => writer.close());
+  writer.exec('BEGIN EXCLUSIVE; UPDATE tracedecay_capture SET cursor=cursor+1');
+  const handoff = setTimeout(() => writer.exec('COMMIT; BEGIN IMMEDIATE'), 1_100);
+  const release = setTimeout(() => writer.exec('ROLLBACK'), 2_500);
+  t.after(() => { clearTimeout(handoff); clearTimeout(release); });
+
+  const admitted = [];
+  const saved = await Effect.runPromise(Effect.scoped(captureHistory(history, session, Effect.succeed(checkoutId),
+    ({ cursor, consentRevision }) => {
+      admitted.push(cursor);
+      return { ...session, operation: 'record', runId: 'Stop:cursor:' + cursor, revision: null, cursor, consentRevision,
+        messages: [{ id: 'last_assistant_message', role: 'assistant', text: 'after both writers' }] };
+    })));
+  assert.deepEqual(admitted, [grant.cursor + 1]);
+  assert.equal(saved.cursor, grant.cursor + 2);
+  assert.equal(conversation(session, 'capture-status').cursor, saved.cursor);
+  assert.deepEqual(recalled(conversation, session, 'after both writers'), [saved.runId]);
+});
+
 test('cancelling a delivery that is waiting for the lock leaves the cursor unchanged', async t => {
   const { history, conversation, deliver, base } = await fixture(t);
   const event = { ...base, session_id: 'cancelled', last_assistant_message: 'cancelled marker' };
