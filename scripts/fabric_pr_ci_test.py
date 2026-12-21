@@ -236,7 +236,12 @@ class JobTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=ci.ROOT) as tmp:
             shared = Path(tmp)
             (shared / "launcher").write_text("shared")
-            script = 'mount --bind "$HOME" /tmp\ntest -f /tmp/launcher\n' + ci.WORK_DISK + """
+            # The launcher can mount over a pool slot's existing private /tmp.
+            script = """
+mount --bind /tmp /tmp
+mount --bind "$HOME" /tmp
+test -f /tmp/launcher
+""" + ci.WORK_DISK + """
 test ! -e /tmp/launcher
 echo private > "$TMPDIR/worker"
 test "$(cat /tmp/worker)" = private
