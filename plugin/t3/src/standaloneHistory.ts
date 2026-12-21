@@ -151,12 +151,16 @@ const historyTransaction = Effect.fn('TraceDecay.historyTransaction')(function* 
   file: string, options: { readonly create: boolean; readonly write: boolean; readonly waitUntil?: number },
   project: string, checkout: Effect.Effect<string, E>,
   body: (db: DatabaseSync) => Effect.Effect<A, B, R>,
-  expectedIdentity?: string | null,
+  capture?: {
+    readonly identity: string | null;
+    readonly retry: (error: unknown, committed?: Effect.Effect<boolean, ConversationError>) =>
+      Effect.Effect<boolean, ConversationError>;
+  },
 ) {
   const { create, write, waitUntil } = options;
   const { db, identity, verifyIdentity } = yield* openHistoryFile(file, {
     create, write, busyTimeoutMs: waitUntil === undefined ? 0 : 250,
-    ...(expectedIdentity !== undefined && { expectedIdentity }),
+    ...(capture && { expectedIdentity: capture.identity }),
   });
   const dataVersion = () => {
     const version = db.prepare('PRAGMA data_version').get()?.data_version;
@@ -169,11 +173,23 @@ const historyTransaction = Effect.fn('TraceDecay.historyTransaction')(function* 
     // unsupported store. Keep this bounded initialization in the pager cache.
     if (create && (yield* database(() => db.prepare('PRAGMA page_count').get()?.page_count)) === 0)
       yield* database(() => db.exec('PRAGMA cache_spill = OFF'));
-    // BEGIN can stay busy on the old handle after the path is replaced.
-    // Check that handle before treating the failure as more contention.
     const begin = database(() => db.exec('BEGIN IMMEDIATE'));
-    const reserve = expectedIdentity === undefined ? begin : begin.pipe(Effect.tapError(() => verifyIdentity));
-    yield* waitForLock(reserve, waitUntil);
+    if (capture) {
+      // SQLite data_version is comparable only on the same connection.
+      let previous = yield* database(dataVersion);
+      const committed = database(dataVersion).pipe(
+        Effect.map(version => {
+          const changed = version !== previous;
+          previous = version;
+          return changed;
+        }),
+        Effect.catchIf(isConflict, () => Effect.succeed(false)),
+      );
+      yield* begin.pipe(Effect.tapError(() => verifyIdentity), Effect.retry({
+        while: error => capture.retry(error, committed),
+        schedule: backoff,
+      }));
+    } else yield* begin;
     yield* requireStandaloneHistory(db);
   }
   const initial = yield* database(dataVersion);
@@ -184,7 +200,7 @@ const historyTransaction = Effect.fn('TraceDecay.historyTransaction')(function* 
     if ((yield* checkout) !== project || (yield* verifyIdentity) !== identity ||
         (yield* database(dataVersion)) !== initial) return yield* stale();
     if (write) yield* database(() => db.exec('COMMIT'));
-  }), waitUntil);
+  }), options.waitUntil);
   return result;
 });
 
@@ -226,6 +242,26 @@ export const captureHistory = Effect.fn('TraceDecay.captureHistory')(function* <
   // the original history, even if the new file grants the same session.
   const expectedIdentity = before ? historyFileKey(before) : null;
   let admitted = false;
+  let remaining = 7;
+  let journal: string | null | undefined;
+  const retry = (error: unknown, committed?: Effect.Effect<boolean, ConversationError>) => Effect.gen(function* () {
+    if (admitted || !isConflict(error)) return false;
+    if (performance.now() < options.waitUntil) return true;
+    const after = yield* stat;
+    if (!after || historyFileKey(after) !== expectedIdentity) return yield* stale();
+    if (remaining === 0) return false;
+    // A writer can create and remove its entire journal between checks.
+    // An exclusive lock can also prevent reading data_version altogether.
+    const changed = committed && (yield* committed);
+    const rollback = yield* database(() => lstatSync(file + '-journal', { bigint: true, throwIfNoEntry: false }));
+    const current = rollback?.isFile() && rollback.size > 0n
+      ? `${historyFileKey(rollback)}:${rollback.mtimeNs}` : null;
+    if (!changed && (current === journal || (current === null && after.mtimeNs === before?.mtimeNs))) return false;
+    journal = current;
+    remaining--;
+    options.waitUntil += 2_000;
+    return performance.now() < options.waitUntil;
+  });
   const scope = hash([project, session.provider, session.sessionId]);
   const options = { create: false, write: true, waitUntil: performance.now() + 2_000 };
   const attempt = historyTransaction(file, options, project, checkout, db => Effect.gen(function* () {
@@ -238,25 +274,6 @@ export const captureHistory = Effect.fn('TraceDecay.captureHistory')(function* <
     if ((input.operation !== 'record' && input.operation !== 'capture-gap') ||
         input.provider !== session.provider || input.sessionId !== session.sessionId) return yield* invalidInput();
     return yield* applyRequest(db, scope, input);
-  }), expectedIdentity);
-  let journal: string | null | undefined;
-  // Allow up to eight writer turns. SQLite syncs the rollback journal before
-  // modifying the database. A pending journal buys one wait even if the
-  // main file is unchanged. Further waits need a new journal state.
-  const deliver = Effect.suspend(() => waitForLock(Effect.scoped(attempt), options.waitUntil));
-  return yield* deliver.pipe(Effect.retry({
-    times: 7,
-    while: error => Effect.gen(function* () {
-      if (admitted || !isConflict(error)) return false;
-      const after = yield* stat;
-      if (!after || historyFileKey(after) !== expectedIdentity) return yield* stale();
-      const rollback = yield* database(() => lstatSync(file + '-journal', { bigint: true, throwIfNoEntry: false }));
-      const current = rollback?.isFile() && rollback.size > 0n
-        ? `${historyFileKey(rollback)}:${rollback.mtimeNs}` : null;
-      if (current === journal || (current === null && after.mtimeNs === before?.mtimeNs)) return false;
-      journal = current;
-      options.waitUntil += 2_000;
-      return performance.now() < options.waitUntil;
-    }),
-  }));
+  }), { identity: expectedIdentity, retry });
+  return yield* Effect.scoped(attempt).pipe(Effect.retry({ while: error => retry(error), schedule: backoff }));
 });
