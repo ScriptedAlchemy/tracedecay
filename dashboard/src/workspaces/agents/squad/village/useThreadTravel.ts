@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import type { MapQuery, ProjectWork, RepositorySurvey, ProjectTravel } from '../model.ts';
 import { actorLabel } from '../model.ts';
 import type { Resident } from './residents.ts';
+import { residentThread } from './walkPeople.ts';
 import type { CoastalSurvey } from './CoastalWalk.tsx';
 import { fileAddress } from './coastalDistrict.ts';
 import { locateStreet, observedDestination, type Course, type RoomAddress } from './threadTravel.ts';
@@ -38,7 +39,7 @@ export function useThreadTravel({ destination, following, thread, people, suspen
   const withoutMap = explicit && !work?.readMap && !survey;
   const journey = work?.journey;
   const signal = work?.operator;
-  const lastWork = owner && observedDestination(owner);
+  const lastWork = owner && observedDestination(owner, value?.head);
   // The tab displaced on arrival is a starting point. Newer observed work
   // takes precedence, even if the old file is still open behind the game.
   const [visit, setVisit] = useState<Visit | undefined>(() => {
@@ -68,10 +69,10 @@ export function useThreadTravel({ destination, following, thread, people, suspen
   }, [journey, owner?.actor.id, subagent, file]);
 
   // A missing or archived resident must never redirect the player to the host.
-  const target = explicit ? people.find(r => r.actor.id === following && !!thread && r.actor.threadId === thread && !r.actor.retained)
+  const target = explicit ? people.find(r => r.actor.id === following && !!thread && residentThread(r) === thread && !r.actor.retained)
     : !visit || visit.actor === owner?.actor.id ? owner : neighbors.find(r => r.actor.id === visit.actor);
   const actor = target?.actor;
-  const observation = target === owner ? lastWork : target && observedDestination(target);
+  const observation = target === owner ? lastWork : target && observedDestination(target, value?.head);
   const selected = destination || (!explicit && visit?.at === observation?.at && visit?.file);
   const remembered = !explicit && !visit && journey?.room;
   const room = !destination && remembered && remembered.checkoutId === actor?.checkout?.id && remembered.head === value?.head &&
@@ -84,10 +85,11 @@ export function useThreadTravel({ destination, following, thread, people, suspen
   const host = owner?.actor.checkout;
   const local = owner === target || (!!host && actor?.checkout?.id === host.id && actor.checkout.branch === host.branch);
   const mismatch = value && (value.checkoutId !== actor?.checkout?.id || value.branch !== actor.checkout.branch);
+  const deniedLocation = !selected && observation?.path === null ? observation.reason : undefined;
   const problem = explicit && ((withoutMap && !local) || mismatch) ? 'Different checkout or branch' :
-    explicit && value?.source ? 'Live checkout unavailable' : 'Route unavailable';
+    explicit && value?.source ? 'Live checkout unavailable' : deniedLocation ?? 'Route unavailable';
   const targetId = JSON.stringify([following, actor?.id, actor?.threadId, actor?.checkout?.id, actor?.checkout?.branch,
-    path, destination, path ? undefined : home, withoutMap && local, attempt]);
+    path, destination, deniedLocation, path ? undefined : home, withoutMap && local, attempt]);
   const initial = useRef(targetId);
   const automatic = !!(explicit || destination || journey?.switched || visit || initial.current !== targetId || attempt);
   // A refresh may replace the checkout or remove a working file without a new observation.
@@ -109,7 +111,7 @@ export function useThreadTravel({ destination, following, thread, people, suspen
     if (!pending) return;
     const blocked = () => guide({ id, phase: 'blocked' });
     const go = (to: string) => guide({ id, phase: 'walking', course: { to, ...(via && { via }) }, ...(room && { room }) });
-    if (error || (!destination && (!actor || (!explicit && !home)))) return blocked();
+    if (error || deniedLocation || (!destination && (!actor || (!explicit && !home)))) return blocked();
     // With no map service an assigned home is all we can offer. Never use
     // that fallback to conceal a denied, stale, or mismatched lookup.
     if (withoutMap) return local && home ? go(home) : blocked();
@@ -129,7 +131,7 @@ export function useThreadTravel({ destination, following, thread, people, suspen
       go(fileAddress(value.checkoutId, path));
     }).catch(() => { if (!signal.aborted) blocked(); });
     return () => controller.abort();
-  }, [id, pending, unknown, error, reader, destination, value, survey?.value, path, home, actor?.id, via]);
+  }, [id, pending, unknown, error, deniedLocation, reader, destination, value, survey?.value, path, home, actor?.id, via]);
 
   if (!enabled || !automatic) return;
   const phase = paused ? 'paused' : unknown ? 'unknown' : current?.phase ?? 'finding';

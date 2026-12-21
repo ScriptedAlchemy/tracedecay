@@ -1774,6 +1774,19 @@ it('cancels the walk if another thread takes the same actor ID during a lookup',
   expect(readMap.mock.calls.flatMap(([query]) => query.locate ?? [])).toEqual(['child/tools.ts']);
 });
 
+it('does not transfer a requested follow to another checkout for the same thread', async () => {
+  const readMap = vi.fn(async ({ locate }: MapQuery) => projectMap(locate
+    ? [{ ...entry(locate), ordinal: 0 }] : [entry('child', true)]));
+  const work = { readMap, currentActorId: active.id };
+  const viewFor = (resident: Actor) => squad(work, { ...live, actors: [active, resident] }, rowan.id);
+  const view = render(viewFor(rowan));
+  const walk = await followResident();
+  await waitFor(() => expect(walk.dataset.follow).toBe('walking'));
+  view.rerender(viewFor({ ...rowan, checkout: { ...rowan.checkout!, branch: 'other' } }));
+  expect(walk.dataset.follow).toBe('unknown');
+  expect(readMap.mock.calls.flatMap(([query]) => query.locate ?? [])).toEqual(['child/tools.ts']);
+});
+
 it('refuses to locate a follow target on a different branch even when paths match', async () => {
   const foreign = { ...rowan, checkout: { ...rowan.checkout!, branch: 'other' } };
   const readMap = vi.fn(async (_: MapQuery) => projectMap([entry('child/tools.ts')]));
@@ -1784,6 +1797,33 @@ it('refuses to locate a follow target on a different branch even when paths matc
   expect(walk.dataset.zone).toBe('Market square');
   expect(within(walk).getByText('Different checkout or branch')).toBeTruthy();
   expect(readMap.mock.calls.some(([query]) => query.locate)).toBe(false);
+});
+
+it('keeps the player in place until a stale or ambiguous resident observation is replaced', async () => {
+  const path = rowan.files![0]!.path;
+  const readMap = vi.fn(async ({ locate }: MapQuery) => projectMap(locate
+    ? [{ ...entry(locate), ordinal: 0 }] : [entry('child', true)]));
+  const work = { readMap, currentActorId: active.id };
+  const viewFor = (resident: Actor) => squad(work, { ...live, actors: [active, resident] }, rowan.id);
+  const edit = rowan.files![0]!;
+  const view = render(viewFor({ ...rowan, files: [{ ...edit, revision: 'old' }] }));
+  const walk = await followResident();
+  const ui = within(walk);
+  await ui.findByText('Work was observed at a different revision');
+  expect(walk.dataset.follow).toBe('blocked');
+  expect(walk.dataset.zone).toBe('Market square');
+
+  view.rerender(viewFor({ ...rowan, files: [edit, { ...edit, path: 'child/neighbor.ts' }] }));
+  await ui.findByText('Work location is missing or ambiguous');
+  expect(walk.dataset.zone).toBe('Market square');
+  expect(readMap.mock.calls.flatMap(([query]) => query.locate ?? [])).toEqual([]);
+
+  view.rerender(viewFor({ ...rowan, files: [{ ...edit, revision: 'head' }] }));
+  await waitFor(() => expect(walk.dataset.follow).toBe('walking'));
+  runFrames(2);
+  expect(walk.dataset.zone).toBe('Gate');
+  expect(ui.getByRole('region', { name: 'Doorstep' }).textContent).toContain(path);
+  expect(readMap.mock.calls.flatMap(([query]) => query.locate ?? [])).toEqual([path]);
 });
 
 it('walks to an observed edit on the real street without opening source or taking typing focus', async () => {

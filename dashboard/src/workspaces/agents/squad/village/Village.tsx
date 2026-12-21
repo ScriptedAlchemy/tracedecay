@@ -1,6 +1,6 @@
 import { lazy, Suspense, type RefCallback, type ReactNode, useCallback, useEffect, useId, useMemo, useLayoutEffect, useRef, useState } from 'react';
 import { actorLabel, actorStatus } from '../model.ts';
-import { residentStatus } from './walkPeople.ts';
+import { residentStatus, residentThread } from './walkPeople.ts';
 import { operatorLabels } from './operatorVisit.ts';
 import { StreetGuide } from './StreetGuide.tsx';
 import { matchLabel, neighborhoods, working, type Resident } from './residents.ts';
@@ -36,6 +36,7 @@ interface VillageProps {
   controls?: ReactNode;
   drawerOpen?: boolean;
   onDismissDrawer?: () => void;
+  onReplayChange?: (active: boolean) => void;
   renderEvidence?: SquadViewProps['renderEvidence'];
   onUnavailable: () => void;
   stale: boolean;
@@ -136,6 +137,7 @@ export function Village({
   controls,
   drawerOpen,
   onDismissDrawer,
+  onReplayChange,
   renderEvidence,
   requestTriggerRef,
   onUnavailable,
@@ -188,9 +190,11 @@ export function Village({
   const actors = useMemo(() => new Map(people.map(({ actor }) => [actor.id, actor])), [people]);
   const moments = useMemo(() => timeline(people), [people]);
   const replay = useMemo(
-    () => (!stale && recording && retained(recording.moments, moments) ? recording : null),
-    [recording, stale, moments],
+    () => (actorsAvailable && !stale && recording && retained(recording.moments, moments) ? recording : null),
+    [recording, stale, actorsAvailable, moments],
   );
+  const replayActive = replay !== null;
+  useLayoutEffect(() => onReplayChange?.(replayActive), [onReplayChange, replayActive]);
   const replayMoment = replay?.moments[replay.index];
   const replayMoments = replay?.moments;
   const replayIndex = replay?.index;
@@ -198,8 +202,10 @@ export function Village({
   useEffect(() => {
     if (!recording || replay) return;
     setRecording(null);
-    setReplayNotice(stale ? 'Replay stopped because observations are stale.' : 'Replay stopped because recorded activity changed.');
-  }, [recording, replay, stale]);
+    setReplayNotice(stale ? 'Replay stopped because observations are stale.'
+      : !actorsAvailable ? 'Replay stopped because agent observations are unavailable.'
+      : 'Replay stopped because recorded activity changed.');
+  }, [recording, replay, stale, actorsAvailable]);
   useEffect(() => {
     setRecording(null);
     setReplayNotice(null);
@@ -337,7 +343,8 @@ export function Village({
   // the walker. Keep the current checkout owner when following a colleague.
   function followResident(id: string) {
     const target = actors.get(id);
-    if (!actorsAvailable || !target?.threadId || target.retained || !live || stale || replay) return;
+    const thread = target && residentThread({ actor: target });
+    if (!thread || !actorsAvailable || target?.retained || !live || stale || replay) return;
     rewind(null);
     const host = outing?.owner ?? projectWork?.currentActorId;
     const current = host ? actors.get(host) : undefined;
@@ -349,7 +356,7 @@ export function Village({
     setVisiting(null);
     onDismissDrawer?.();
     lastStreetOwner.current = undefined;
-    setOuting({ owner, follow: id, thread: target.threadId });
+    setOuting({ owner, follow: id, thread });
     setOverview(false);
     town.current?.querySelector<HTMLElement>('.td-walk')?.focus({ preventScroll: true });
   }
@@ -491,7 +498,7 @@ export function Village({
       return;
     }
     const window = replay?.moments ?? moments;
-    if (!stale && ready && window[index]) {
+    if (actorsAvailable && !stale && ready && window[index]) {
       setReplayNotice(null);
       if (outing?.follow) setOuting({ owner: outing.owner });
       setRecording({ ...replayFrame(window, index), speed: replay?.speed ?? 1 });
@@ -717,7 +724,7 @@ export function Village({
                   if (replay) setRecording({ ...stopReplay(replay), actor });
                 }}
                 toggleReplay={toggleReplay}
-                replayDisabled={stale || !ready}
+                replayDisabled={stale || !actorsAvailable || !ready}
                 watching={watch.watching}
                 shot={watch.shot}
                 toggle={() => {
