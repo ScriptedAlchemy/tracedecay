@@ -233,7 +233,7 @@ test('a history pass drains its original pages and leaves concurrent invalidatio
 test('late and missing scopes stay bounded after interrupted indexing, reopen and competing drains', async t => {
   const { makeSummaryQueue } = await import('../src/automation/summaryQueue.ts');
   const { hash } = await import('../src/lcm/standaloneConversation.ts');
-  const dir = await mkdtemp(join(tmpdir(), 'td-scope-index-'));
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'td-scope-index-')));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const file = join(dir, 'store.sqlite');
   const owner = { owner: 'd'.repeat(64), checkoutId: 'Private CHECKOUT' };
