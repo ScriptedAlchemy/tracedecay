@@ -4,7 +4,7 @@ import { WalkPicker } from './bramblewick.tsx';
 import type { FileGate, RepositorySurvey } from './workspaces/agents/squad/model.ts';
 import { fileAddress } from './workspaces/agents/squad/village/coastalDistrict.ts';
 
-function trip(offset = 12) {
+function trip(offset = 12, visible: 'gate' | 'parent' | 'previous' = 'gate') {
   const current = { projectId: 'project', checkoutId: 'west' };
   const places = ['west', 'east'].map(id => ({ id, label: id, group: 'Local checkouts' }));
   const path = 'src/beta.ts';
@@ -25,7 +25,15 @@ function trip(offset = 12) {
   const located = { ...home, entries: [first, { ...entry, ordinal: offset + 1 }] };
   const read = vi.fn().mockResolvedValue(located);
   const walk = vi.fn(), withdraw = vi.fn();
-  const view = render(<WalkPicker {...{ current, places, gates, query, home, offset, read, walk, withdraw }} />);
+  if (visible !== 'gate') {
+    gate.street = { ordinal: offset + 1, parcel: entry.parcel, directoryRevision: 'street' };
+    offset = visible === 'parent' ? 0 : offset - 12;
+  }
+  const page = visible === 'gate' ? home : {
+    ...home, directoryRevision: visible === 'parent' ? 'root' : 'street',
+    entries: [{ ...entry, path: visible === 'parent' ? 'src' : 'src/earlier.ts', folder: visible === 'parent' }],
+  };
+  const view = render(<WalkPicker home={page} {...{ current, places, gates, query, offset, read, walk, withdraw }} />);
   const picker = screen.getByRole('combobox', { name: 'Walk to checkout' });
   const choose = (value: string) => act(async () => { fireEvent.change(picker, { target: { value } }); });
   return { gate, gates, query, located, read, walk, withdraw, choose, places, picker, view };
@@ -36,9 +44,28 @@ it.each([0, 12, 36])('returns to the second door without a prior ordinal at offs
   await choose('west');
   expect(query).toHaveBeenCalledWith('projects', {}, expect.any(AbortSignal));
   expect(read).toHaveBeenCalledWith({ directory: 'src', locate: gate.path, branches: false, offset: 0 }, expect.any(AbortSignal));
-  expect(walk).toHaveBeenCalledWith(places[0], gate);
+  expect(walk).toHaveBeenCalledWith(places[0], expect.objectContaining({ gate, query: { directory: 'src', offset, branches: false } }));
   expect(withdraw).not.toHaveBeenCalled();
   expect(picker.isConnected).toBe(true);
+});
+
+it.each(['parent', 'previous'] as const)('restores the verified saved street after moving to the %s page', async visible => {
+  const { read, walk, withdraw, choose, places, gate, located, gates } = trip(24, visible);
+  await choose('west');
+  expect(read).toHaveBeenCalledOnce();
+  expect(walk).toHaveBeenCalledWith(places[0], {
+    gate, page: located, query: { directory: 'src', offset: 24, branches: false }, parents: [{ directory: '', offset: 0 }],
+  });
+  expect(withdraw).not.toHaveBeenCalled();
+  expect(gates.get('west')).toBe(gate);
+});
+
+it('rejects changed evidence on the saved page even after leaving the folder', async () => {
+  const { read, walk, withdraw, choose, located } = trip(24, 'parent');
+  read.mockResolvedValue({ ...located, directoryRevision: 'replaced' });
+  await choose('west');
+  expect(withdraw).toHaveBeenCalledOnce();
+  expect(walk).not.toHaveBeenCalled();
 });
 
 it.each(['removed', 'replaced', 'unreadable', 'revision', 'missing', 'moved'])('retires a %s home gate without a focus event', async state => {

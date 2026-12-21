@@ -509,12 +509,16 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
     if (key === 'hall' && (projectTravel || value || directory)) return (
       <section className="td-coast-card" aria-label={projectTravel ? 'Project travel' : 'Current directory'}>
         <strong>{projectTravel?.title ?? (value ? directory || 'Project root' : 'Guild hall')}</strong>
-        {projectTravel?.walkPicker?.((place, gate) => {
+        {projectTravel?.walkPicker?.((place, destination) => {
           follow?.cancel();
           setRequest(null);
           if (place.id !== projectTravel.currentId) return void region.enter(place);
-          if (gate) region.go(gate.pose.path, gate);
-          else region.go(JSON.stringify(['project', place.id]));
+          if (!destination) return region.go(JSON.stringify(['project', place.id]));
+          const { gate, query, page, parents } = destination;
+          trail.current = parents;
+          survey?.nearby?.adopt(query, page);
+          setLocation({ ...location, directory: query.directory, offset: query.offset });
+          region.go(gate.pose.path, gate);
         }, value, offset) ?? projectTravel?.picker}
         {projectTravel && directory && <small>{directory}</small>}
         {directory && <div><button type="button" onClick={() => {
@@ -859,8 +863,14 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
     village={{ posts, workspace, projects: !!projectTravel, graph: map, journey, follow, region,
       enterRegion,
       rememberGate: value && !value.source && projectWork?.rememberGate
-        ? gate => projectWork.rememberGate?.({ ...gate,
-          checkoutId: value.checkoutId, head: value.head, branch: value.branch }) : undefined,
+        ? gate => {
+          const index = value.entries.findIndex(entry => !entry.folder && entry.path === gate.path);
+          const entry = value.entries[index];
+          projectWork.rememberGate?.({ ...gate, checkoutId: value.checkoutId, head: value.head, branch: value.branch,
+            ...(projectTravel?.walkPicker && entry && { street: {
+              ordinal: offset + index, parcel: entry.parcel, directoryRevision: value.directoryRevision,
+            } }) });
+        } : undefined,
       requests: <>{agentsControl}
         {requests && <button type="button" onClick={event => requests(event.currentTarget)}>Requests</button>}
       </>,

@@ -95,6 +95,7 @@ export function WalkPicker({ current, places, query, gates, home, offset, walk, 
     if (id !== current.checkoutId) return walk(place);
     const { signal } = pending.current = new AbortController();
     const gate = gates.get(id);
+    let destination: Parameters<typeof walk>[1];
     try {
       const projects = await query<Address[]>('projects', {}, signal);
       signal.throwIfAborted();
@@ -104,14 +105,17 @@ export function WalkPicker({ current, places, query, gates, home, offset, walk, 
         const path = fileAddress(id, gate.path);
         const index = home.entries.findIndex(entry => entry.path === gate.path && !entry.folder);
         const previous = home.entries[index];
-        const ordinal = offset + index;
-        if (!previous || gate.checkoutId !== id || gate.head !== home.head || gate.branch !== home.branch ||
-            (previous.ordinal !== undefined && previous.ordinal !== ordinal) ||
+        const saved = gate.street ?? (previous && {
+          ordinal: offset + index, parcel: previous.parcel, directoryRevision: home.directoryRevision,
+        });
+        if (gate.checkoutId !== id || gate.head !== home.head || gate.branch !== home.branch ||
+            (previous?.ordinal !== undefined && previous.ordinal !== offset + index) ||
             gate.route.path !== path || gate.pose.path !== path) throw new Error('stale');
         const street = await locateStreet(gate.path, home, read, signal);
         const entry = street?.page.entries.find(row => row.path === gate.path);
-        if (!street || street.page.source || street.query.offset !== offset || !entry || entry.ordinal !== ordinal ||
-            entry.parcel !== previous.parcel || street.page.directoryRevision !== home.directoryRevision) throw new Error('stale');
+        if (!street || street.page.source || !entry || (saved && (entry.ordinal !== saved.ordinal ||
+            entry.parcel !== saved.parcel || street.page.directoryRevision !== saved.directoryRevision))) throw new Error('stale');
+        if (saved) destination = { ...street, gate };
       } else {
         const root = await read({ directory: '', branches: false, offset: 0 }, signal);
         if (root.checkoutId !== id || root.head !== home.head || root.branch !== home.branch) throw new Error('stale');
@@ -123,7 +127,7 @@ export function WalkPicker({ current, places, query, gates, home, offset, walk, 
       }
       return;
     }
-    if (!signal.aborted && gates.get(id) === gate) walk(place, gate);
+    if (!signal.aborted && gates.get(id) === gate) walk(place, destination);
   }
   return <select aria-label="Walk to checkout" value="" onChange={event => void choose(event.currentTarget.value)}>
     <option value="" disabled>Walk to checkout</option>
