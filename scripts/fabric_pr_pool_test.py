@@ -152,6 +152,20 @@ class PoolTest(unittest.TestCase):
                          {"1-linux-test": "main", "2-clippy": "main2", "3-gates": "mid1"})
         self.assertEqual(len(self.calls()), 1)
 
+    def test_a_check_that_fails_once_is_retried_before_the_pr_is_called_broken(self):
+        marker = self.fake / "once"
+        flaky = f"if [[ ! -e {marker} ]]; then touch {marker}; echo starved; exit 1; fi\necho recovered\n"
+        results = self.run_pool([machine("acer"), machine("gx10")], [("gates", "dashboard")],
+                                {"1-gates": flaky, "1-dashboard": "echo broken\nexit 3\n"}, pool_span=False)
+
+        self.assertEqual(results["1-gates"]["state"], "succeeded")
+        self.assertRegex(results["1-gates"]["recovered"], r"^exit 1 on (acer|gx10)$")
+        self.assertEqual(sum(line[0] == "1-gates" for line in self.ran()), 2)
+        # A check that keeps failing is a real failure, named on both machines that saw it.
+        self.assertEqual((results["1-dashboard"]["state"], results["1-dashboard"]["exit"]), ("failed", 3))
+        self.assertEqual(len(set(results["1-dashboard"]["failures"])), 2)
+        self.assertEqual(sum(line[0] == "1-dashboard" for line in self.ran()), 2)
+
     def test_a_failed_check_is_reported_once_and_setup_trouble_moves_elsewhere(self):
         marker = self.fake / "first"
         flaky = f"if [[ ! -e {marker} ]]; then touch {marker}; exit 77; fi\necho recovered\n"
@@ -160,7 +174,7 @@ class PoolTest(unittest.TestCase):
                                 pool_span=False)
 
         self.assertEqual((results["1-clippy"]["state"], results["1-clippy"]["exit"]), ("failed", 3))
-        self.assertEqual(sum(line[0] == "1-clippy" for line in self.ran()), 1)
+        self.assertEqual(sum(line[0] == "1-clippy" for line in self.ran()), 2)
         self.assertEqual(results["1-gates"]["state"], "succeeded")
         gates = [line[2:] for line in self.ran() if line[0] == "1-gates"]
         self.assertEqual(len(gates), 2)

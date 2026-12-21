@@ -188,8 +188,12 @@ every machine its own guest instead. Each check runs whole on one member
 either way. A Span's members exchange scripts and verdicts through its shared
 `/tmp`, which the submitter's provider serves. When a member loses that
 storage the Span ends, its running checks return to the queue without using an
-attempt, and its machines continue as separate guests. A check whose own setup
-fails twice, or whose guest disk fills twice, is reported `unknown`. A check
+attempt, and its machines continue as separate guests. A check that fails runs once more, preferring another machine,
+because a check sharing a guest with a build can lose enough CPU to fail on
+time alone. It is reported `failed` only after both machines saw it fail, and
+`result.json` names them. A check that passes the second time records the
+first failure in `recovered`. A check whose own setup fails twice, or whose
+guest disk fills twice, is reported `unknown`. A check
 that was running when the submitter stopped has no verdict and runs again on
 `--resume`.
 

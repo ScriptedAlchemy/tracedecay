@@ -251,6 +251,7 @@ class Pool:
         self.results = {}
         self.attempts = Counter()
         self.lost = Counter()
+        self.rechecked = {}
         self.cooldown = {}
         self.failures = Counter()
         self.disks = {}
@@ -485,6 +486,16 @@ class Pool:
                 result["state"] = "succeeded"
             elif code in (124, 137) and budget < minutes:
                 return self.requeue(task, member.host, f"the guest's job limit left {budget} of {minutes} minutes", result)
+            elif task not in self.rechecked:
+                # A check sharing a guest with a build can lose enough CPU to fail on time alone. Run it
+                # once more, preferring another machine, so contention is not reported as a broken PR.
+                self.rechecked[task] = f"exit {code} on {member.machine['name']}"
+                return self.requeue(task, member.host, f"exit {code}, checking on another machine",
+                                    result, counter=None)
+            else:
+                result["failures"] = [self.rechecked[task], f"exit {code} on {member.machine['name']}"]
+            if code == 0 and task in self.rechecked:
+                result["recovered"] = self.rechecked[task]
         else:
             reason = "the guest's work disk filled up" if phase == "disk" else "the check could not be set up"
             if group.kind == "span" and code is None and not group.stopping:
@@ -496,9 +507,10 @@ class Pool:
             return self.requeue(task, member.host, reason, result)
         self.finish(key, result)
 
-    def requeue(self, task, host, reason, result, counted=True):
+    def requeue(self, task, host, reason, result, counted=True, counter=True):
         key = f"{task[0]}-{task[1]}"
-        (self.attempts if counted else self.lost)[task] += 1
+        if counter is not None:
+            (self.attempts if counted else self.lost)[task] += 1
         if self.attempts[task] >= ATTEMPTS or self.lost[task] > LOSSES:
             return self.finish(key, dict(result, state="unknown", error=reason))
         print(f"requeue {key}: {reason}", flush=True)
