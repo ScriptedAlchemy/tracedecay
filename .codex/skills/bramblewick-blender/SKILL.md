@@ -21,10 +21,6 @@ Enter each changed building on foot, select a real declaration, inspect its sour
 
 Run the catalog's collection command and open the resulting GLBs with the Blender asset library builder. Blender renders the asset thumbnails. Follow the [asset library guide](../../../dashboard/scripts/bramblewick-blender/README.md#browse-the-models-in-blender).
 
-## Build a Blender Asset Library
-
-Run the catalog's collection command and open the resulting GLBs with the Blender asset library builder. Blender renders the asset thumbnails. Follow the [asset library guide](../../../dashboard/scripts/bramblewick-blender/README.md#browse-the-models-in-blender).
-
 ## Export a game-built model
 
 Run the catalog in the checkout you intend to edit, from `dashboard`, with the dashboard dependencies and Playwright Chromium installed. The export uses the builders in that checkout, including local edits. Record the revision and relevant edits with results. Use a fresh job ID for each export.
@@ -32,9 +28,6 @@ Run the catalog in the checkout you intend to edit, from `dashboard`, with the d
 ```sh
 node scripts/bramblewick-blender/catalog.cjs list
 node scripts/bramblewick-blender/catalog.cjs rabbit rabbit-source 42
-node scripts/bramblewick-blender/catalog.cjs spring-traveller operator-feather 42 feather
-node scripts/bramblewick-blender/catalog.cjs building-facades cottage-study 42 cottage_studies
-node scripts/bramblewick-blender/catalog.cjs spring-bridge bridge-deck 17 deck
 node scripts/bramblewick-blender/catalog.cjs spring-traveller operator-feather 42 feather
 node scripts/bramblewick-blender/catalog.cjs building-facades cottage-study 42 cottage_studies
 node scripts/bramblewick-blender/catalog.cjs spring-bridge bridge-deck 17 deck

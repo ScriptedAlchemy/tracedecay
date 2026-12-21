@@ -73,7 +73,9 @@ def place(entry, imported, catalog_id, index):
         preview = Path(directory) / "asset.png"
         render(meshes, asset, [(preview, (0.48, -1, 0.44))], 320)
         with bpy.context.temp_override(id=asset):
-            bpy.ops.ed.lib_id_load_custom_preview(filepath=str(preview))
+            loaded = bpy.ops.ed.lib_id_load_custom_preview(filepath=str(preview))
+        if "FINISHED" not in loaded or not asset.preview or not all(asset.preview.image_size):
+            raise RuntimeError(f"Could not attach thumbnail to {asset.name}")
 
     # Display a shelf of instances without changing the parts' authored units,
     # relative transforms or pivots when dragged from the Asset Browser.
