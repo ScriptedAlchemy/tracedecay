@@ -57,9 +57,9 @@ function plantedWall(parent: Group, seed: number, count: number, base: number, n
 
 // Keep the end garden entirely beyond the last foundation. A longer street
 // moves this wall, leaving all of the existing doors in place.
-export function streetEnd(parent: Group, seed: number, lane: number, start: number, edge: number) {
+export function streetEnd(parent: Group, seed: number, lane: number, start: number, edge: number, lift = 0) {
   const x = edge - 2.75;
-  const end = group(parent, x, avenueHeight(lane), lane - start + laneBend(x, lane));
+  const end = group(parent, x, avenueHeight(lane) + lift, lane - start + laneBend(x, lane));
   end.name = 'street-end-garden';
   end.rotation.y = Math.PI / 2;
   plantedWall(end, seed ^ Math.imul(lane, 0x53ac7), 4, .97, 'street-end-bed');

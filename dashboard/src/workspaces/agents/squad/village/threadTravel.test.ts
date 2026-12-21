@@ -70,17 +70,22 @@ it('follows a continuous graded route via the project gate and settles at the ta
   const paths = new Set<string>();
   let previous = from.position(origin).at;
   let maxLift = 0;
+  // The gate stands on the shore of the other project's band, so this is an
+  // express journey. Its lifted middle may cover at most the compressed span
+  // per frame. On foot near either doorstep the walk keeps its ordinary pace.
+  const total = sample(Infinity).at;
   for (let ms = 0; ms <= 11000; ms += 10) {
-    const { pose, lift, done } = sample(ms);
+    const { pose, lift, done, express } = sample(ms);
     const at = roads.find(r => r.path === pose.path)!.position(pose).at;
-    expect(at.distanceTo(previous)).toBeLessThan(.32);
+    expect(at.distanceTo(previous)).toBeLessThan(express && lift > 0 ? .32 + total * 16 * 4.5 / 1050 : .32);
     paths.add(pose.path);
     maxLift = Math.max(maxLift, lift);
     previous = at;
     if (done) break;
   }
   expect([...paths]).toEqual([from.path, via!.path, door!.path]);
-  expect(maxLift).toBe(1);
+  expect(sample(0).express).toBe(true);
+  expect(maxLift).toBe(2);
   expect(sample(Infinity)).toMatchObject({ done: true, lift: 0, pose: { distance: door!.length, path: door!.path } });
   expect(walkCourse(origin, roads, { to: 'unavailable' })).toBeUndefined();
 });
