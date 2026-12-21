@@ -1639,6 +1639,40 @@ it('keeps a globally linked card without reviving a withdrawn local berth', asyn
   expect(harbor.positions.get(b.id)).toEqual(filled.get(c.id));
 });
 
+it.each(['back', 'stay', 'withdrawn'])('returns from a peer-only stack layer without substituting another boat (%s)', async action => {
+  const user = userEvent.setup();
+  const local = harborPullRequest(2), remote = harborPullRequest(5);
+  const stack = { base: 'main', partial: false, layers: [{ id: local.id, position: 1 }, { id: remote.id, position: 2 }] };
+  const origin = { ...local, stack };
+  const peer = { ...active, id: 'peer', threadId: 'peer-thread', work: [origin, { ...remote, stack }],
+    checkout: { id: 'other', name: 'Other', branch: 'main' } };
+  const others = [1, 3, 4].map(n => harborPullRequest(n));
+  const work = [origin, ...others];
+  const { harbor, refresh } = harborFixture(work);
+  refresh(work, {}, [peer]);
+  const controls = await openHarbor();
+  const before = new Map([...harbor.positions].map(([id, position]) => [id, position.clone()]));
+  await user.click(controls.getByRole('button', { name: 'PR #2' }));
+  await user.click(screen.getByRole('button', { name: '2 · PR #5' }));
+  const back = screen.getByRole('button', { name: 'Back to PR #2 · github.com/crew/mill' });
+  expect(document.activeElement).toBe(back);
+  expect(harbor.positions).toEqual(before);
+  if (action === 'withdrawn') refresh(others, {}, [peer]);
+  if (action !== 'stay') {
+    await user.click(back);
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: '2 · PR #5' }));
+  }
+  const walk = await openWalk();
+  const returned = await openHarbor();
+  expect(document.activeElement).toBe(action === 'back' ? returned.getByRole('button', { name: 'PR #2' }) : walk);
+  expect(returned.queryByRole('button', { name: 'PR #5' })).toBeNull();
+  if (action === 'withdrawn') expect(harbor.positions.has(origin.id)).toBe(false);
+  else {
+    expect(harbor.positions).toEqual(before);
+    expect(returned.getByRole('combobox')).toHaveProperty('value', action === 'back' ? local.id : others[0]!.id);
+  }
+});
+
 it('returns focus to a visited boat restored after a partial absence', async () => {
   const user = userEvent.setup();
   const work = [1, 2, 3, 4].map(n => harborPullRequest(n));

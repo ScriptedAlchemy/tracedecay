@@ -450,24 +450,27 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
       clearTimeout(construction);
     };
   }, [graphics, world, unavailable]);
-  const [choice, chooseBerth] = useState<{ id: string; restoreFocus: boolean }>();
+  const [choice, chooseBerth] = useState<string>();
+  const visitOrigin = useRef<string | undefined>(undefined);
   const [moored, setMoored] = useState<readonly (Vessel | undefined)[]>();
-  const { manifest, berths, boats } = harborFleet(replay ? [] : people, checkout, underway ?? choice?.id, moored);
-  const selectedBoat = boats.find(boat => boat.id === choice?.id);
+  const { manifest, berths, boats } = harborFleet(replay ? [] : people, checkout, underway ?? choice, moored);
+  const selectedBoat = boats.find(boat => boat.id === choice);
   const boatButton = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     if (!replay && berths.some((boat, index) => boat?.id !== moored?.[index]?.id)) setMoored(berths);
     if (underway && !boats.some(boat => boat.id === underway)) setSailing(undefined);
-    if (choice && actorsAvailable && !partialRoster && !manifest.some(boat => boat.id === choice.id)) {
-      chooseBerth(undefined);
-    } else if (!overview && choice?.restoreFocus) {
-      chooseBerth({ id: choice.id, restoreFocus: false });
+    // A peer-only layer has no local berth, but Back can still reach the original boat.
+    if (actorsAvailable && !partialRoster) {
+      if (choice && !manifest.some(boat => boat.id === choice)) chooseBerth(undefined);
+      if (visitOrigin.current && !manifest.some(boat => boat.id === visitOrigin.current)) visitOrigin.current = undefined;
+    }
+    if (!overview && visitOrigin.current) {
+      visitOrigin.current = undefined;
       boatButton.current?.focus();
     }
   });
   useLayoutEffect(() => {
-    if (pullRequestVisit) chooseBerth(current => current?.id === pullRequestVisit.id ? current :
-      { id: pullRequestVisit.id, restoreFocus: current?.restoreFocus ?? false });
+    if (pullRequestVisit) chooseBerth(pullRequestVisit.id);
   }, [pullRequestVisit]);
   const evidence = actorsAvailable && !replay && !rechecking && !survey?.error ? value : undefined;
   const posts = useMemo(() => residentPosts(people, sites, evidence, scope), [people, sites, evidence, scope]);
@@ -643,7 +646,7 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
       <strong>{checkout?.name} · Harbor</strong>
       {manifest.length > capacity && <select aria-label="Bring pull request to berth"
         disabled={!!underway} value={selectedBoat?.id ?? boats[0]?.id}
-        onChange={event => chooseBerth({ id: event.currentTarget.value, restoreFocus: false })}
+        onChange={event => chooseBerth(event.currentTarget.value)}
         onKeyDown={event => {
           if (event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing) return;
           const current = manifest.findIndex(boat => boat.id === event.currentTarget.value);
@@ -654,7 +657,7 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
           if (target === undefined) return;
           event.preventDefault();
           const next = Math.max(0, Math.min(target, last));
-          if (next !== current) chooseBerth({ id: manifest[next]!.id, restoreFocus: false });
+          if (next !== current) chooseBerth(manifest[next]!.id);
         }}>
         {manifest.map(boat => <option key={boat.id} value={boat.id}>{boat.label}</option>)}
       </select>}
@@ -662,7 +665,8 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
         <div key={boat.id}>
           <button type="button" ref={boat === selectedBoat ? boatButton : undefined}
             onClick={() => {
-              chooseBerth({ id: boat.id, restoreFocus: true });
+              visitOrigin.current = boat.id;
+              chooseBerth(boat.id);
               visitBoat(boat.id);
             }}>{boat.label}</button>
           <button type="button" aria-disabled={!!underway} onClick={() => {
