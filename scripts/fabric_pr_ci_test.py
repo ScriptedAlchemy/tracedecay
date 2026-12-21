@@ -3,7 +3,6 @@ import io
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 from types import SimpleNamespace
@@ -11,6 +10,12 @@ import unittest
 from unittest.mock import patch
 
 from scripts import fabric_pr_ci as ci
+
+
+requires_work_disk = unittest.skipUnless(
+    any(path.read_text().strip() == "fabric-work" for path in Path("/sys/block").glob("vd*/serial")),
+    "needs a native Fabric guest with a work disk",
+)
 
 
 class PullRequestTests(unittest.TestCase):
@@ -212,7 +217,7 @@ class JobTests(unittest.TestCase):
         # A target whose log the guest no longer has is skipped, not an error.
         self.assertNotIn("tracedecay-gone", shown)
 
-    @unittest.skipUnless(shutil.which("unshare"), "needs unshare from util-linux")
+    @requires_work_disk
     def test_linux_test_disk_is_private_and_does_not_hide_the_launchers_tmp(self):
         with tempfile.TemporaryDirectory(dir=ci.ROOT) as tmp:
             shared = Path(tmp)
@@ -238,7 +243,7 @@ test "$(cat /tmp/worker)" = private
         self.assertEqual(ci.outcome(record.splitlines()[0], report, provider, 0)["state"], "unknown")
         self.assertEqual(ci.outcome(record, report, provider, 1)["state"], "unknown")
 
-    @unittest.skipUnless(shutil.which("unshare"), "needs unshare from util-linux")
+    @requires_work_disk
     def test_bazel_fixtures_use_private_disk_and_tests_cannot_create_device_locks(self):
         with tempfile.TemporaryDirectory(dir=ci.ROOT) as tmp:
             script = ci.WORK_DISK + """
