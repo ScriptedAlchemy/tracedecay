@@ -12,17 +12,17 @@ const growth = (count: number) => Math.min(6, Math.log2(1 + count));
 
 // The front wall of the projecting bay is at z=1.57, beyond both shells
 // and behind the sign. Keep the common porch open below.
-function casements(bay: Group, width: number, floor: number, height: number, panes: number) {
+function casements(bay: Group, width: number, floor: number, height: number, panes: number, trim = bay) {
   const pitch = (width - .21) / panes;
   const span = Math.min(.58, pitch * .88);
   for (let i = 0; i < panes; i++) {
     const x = (i - (panes - 1) / 2) * pitch;
-    archedPanel(bay, oak, x, floor, 1.56, span, height, .05);
+    archedPanel(trim, oak, x, floor, 1.56, span, height, .05);
     archedPanel(bay, '#ffcf71', x, floor + .05, 1.6, span - .075, height - .1, .025);
-    box(bay, oak, x, floor + height * .43, 1.63, .028, height * .81, .025);
-    box(bay, oak, x, floor + height * .57, 1.63, span, .036, .03);
+    box(trim, oak, x, floor + height * .43, 1.63, .028, height * .81, .025);
+    box(trim, oak, x, floor + height * .57, 1.63, span, .036, .03);
   }
-  box(bay, cedar, 0, floor, 1.61, width - .09, .075, .16);
+  box(trim, cedar, 0, floor, 1.61, width - .09, .075, .16);
 }
 
 function clockwork(bay: Group, y: number, loops: number) {
@@ -187,19 +187,29 @@ function crown(bay: Group, role: Landmark['role'], eave: number, tile: string) {
   box(roof, oak, 0, .04, 0, 1.19, .11, 1.6);
   box(roof, brass, 0, .1, 0, 1.18, .038, 1.55);
   switch (role) {
-    case 'tests':
-    case 'assets': {
+    case 'tests': {
       const r = .56;
       disc(roof, oak, 0, .18, 0, r + .04, .16);
       ball(roof, tile, 0, .25, 0, r, .58, r);
       for (const a of [0, Math.PI / 3, 2 * Math.PI / 3])
         ball(roof, brass, 0, .25, 0, r + .014, .59, .023).rotation.y = a;
-      if (role === 'tests') {
-        const scope = group(roof, .14, .7, .12);
-        scope.rotation.z = -.92;
-        disc(scope, brass, 0, 0, 0, .104, .74);
-        disc(scope, oak, 0, .37, 0, .124, .1);
-      } else finial(roof, brass, 0, .82, 0, .25);
+      const scope = group(roof, .14, .7, .12);
+      scope.rotation.z = -.92;
+      disc(scope, brass, 0, 0, 0, .104, .74);
+      disc(scope, oak, 0, .37, 0, .124, .1);
+      break;
+    }
+    case 'assets': {
+      const eave = .48, half = .51, ridge = eave + half;
+      box(roof, '#76c5a2', 0, eave / 2, 0, 1.02, eave, 1.35);
+      box(roof, '#9cdcbb', 0, eave, 0, half * Math.SQRT2, half * Math.SQRT2, 1.35).rotation.z = Math.PI / 4;
+      for (const side of [-1, 1]) {
+        box(roof, tile, side * half, eave, 0, .09, .09, 1.49);
+        box(roof, '#5aaf9d', side * half / 2, (eave + ridge) / 2 + .035, 0,
+          half * Math.SQRT2 + .07, .08, 1.49).rotation.z = -side * Math.PI / 4;
+        for (const z of [-.65, 0, .65]) box(roof, tile, side * half, .37, z, .065, .3, .065);
+      }
+      box(roof, tile, 0, ridge, 0, .1, .13, 1.53);
       break;
     }
     case 'generated':
@@ -231,7 +241,7 @@ function crown(bay: Group, role: Landmark['role'], eave: number, tile: string) {
 // Grow out of the six street shells, above their common occupied study.
 // Rear towers and front bays share a ridge, never a second portal. Keeping
 // every unit inside the eaves leaves room for the flag, signs and conduits.
-export function folderCharacter(parent: Group, entry: RepositoryEntry) {
+export function folderCharacter(parent: Group, entry: RepositoryEntry, detail = parent) {
   const { role, plan } = folderLandmark(entry);
   const tile = roofs[role];
   function wing(x: number, rear: boolean, floors: number | undefined, hall = false) {
@@ -246,27 +256,28 @@ export function folderCharacter(parent: Group, entry: RepositoryEntry) {
       box(bay, oak, post, (eave + base) / 2, 1.56, .075, eave - base, .092);
       box(bay, cedar, side * width / 2, (eave + base) / 2, .84, .066, eave - base, .073);
     }
-    // Count growth is bounded by the existing estate plan. Use a second
-    // row of lights on the sides where the top projects past the old roof.
+    const trim = detail === parent ? bay : group(detail, x);
+    if (rear) trim.rotation.y = Math.PI;
     const rows = floors ? Math.ceil(floors / 2) + 1 : 2;
     const pitch = (eave - base) / rows;
     for (let row = 0; row < rows; row++) {
       const floor = base + row * pitch;
       box(bay, oak, 0, floor, .84, width + .08, .086, 1.59);
-      casements(bay, width, floor + .135, pitch - .27, 2);
+      casements(bay, width, floor + .135, pitch - .27, 2, trim);
       if (floor > 3.4) {
         for (const side of [-1, 1]) {
           const z = .84 + side * .34;
-          box(bay, oak, 0, floor + pitch / 2, z, width + .033, pitch * .69, .395);
+          box(trim, oak, 0, floor + pitch / 2, z, width + .033, pitch * .69, .395);
           box(bay, '#ffca66', 0, floor + pitch / 2, z, width + .05, pitch * .56, .287);
-          box(bay, cedar, 0, floor + pitch * .57, z, width + .075, .045, .328);
+          box(trim, cedar, 0, floor + pitch * .57, z, width + .075, .045, .328);
         }
       }
     }
     if (floors) crown(bay, role, eave, tile);
     else gable(bay, width, eave, tile, 0);
   }
-  for (let i = 0; i < plan.annexes; i++) wing(i ? 1.31 : -1.31, false, plan.floors[i + 2]);
+  const frontage = plan.floors.length > 2 ? .88 : 1.31;
+  for (let i = 0; i < plan.annexes; i++) wing(i ? frontage : -frontage, false, plan.floors[i + 2]);
   if (plan.terraces) wing(0, true, undefined, true);
   for (let i = 0; i < Math.min(2, plan.floors.length); i++) wing(i ? 1.31 : -1.31, true, plan.floors[i]);
 }
