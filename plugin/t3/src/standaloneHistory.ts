@@ -225,7 +225,6 @@ export const captureHistory = Effect.fn('TraceDecay.captureHistory')(function* <
   // A busy journal probe closes its connection. Every retry must still open
   // the original history, even if the new file grants the same session.
   const expectedIdentity = before ? historyFileKey(before) : null;
-  const deadline = performance.now() + 4_000;
   let admitted = false;
   const scope = hash([project, session.provider, session.sessionId]);
   const options = { create: false, write: true, waitUntil: performance.now() + 2_000 };
@@ -240,14 +239,26 @@ export const captureHistory = Effect.fn('TraceDecay.captureHistory')(function* <
         input.provider !== session.provider || input.sessionId !== session.sessionId) return yield* invalidInput();
     return yield* applyRequest(db, scope, input);
   }), expectedIdentity);
-  const deliver = () => waitForLock(Effect.scoped(attempt), options.waitUntil);
-  return yield* deliver().pipe(Effect.catchIf(error => !admitted && isConflict(error), error => Effect.gen(function* () {
-    // An exclusive writer can block the first journal probe. A change to
-    // the same file only permits more waiting before admission.
-    const after = yield* stat;
-    if (!before || !after || historyFileKey(after) !== expectedIdentity) return yield* stale();
-    if (before.mtimeNs === after.mtimeNs || performance.now() >= deadline) return yield* Effect.fail(error);
-    options.waitUntil = deadline;
-    return yield* deliver();
-  })));
+  let modified = before?.mtimeNs;
+  let journal: string | null | undefined;
+  // Allow up to eight writer turns. An exclusive writer can block even the
+  // first SQL probe. In DELETE mode each new writer creates a new journal,
+  // so repeated touches alone cannot keep renewing the wait.
+  const deliver = Effect.suspend(() => waitForLock(Effect.scoped(attempt), options.waitUntil));
+  return yield* deliver.pipe(Effect.retry({
+    times: 7,
+    while: error => Effect.gen(function* () {
+      if (admitted || !isConflict(error)) return false;
+      const after = yield* stat;
+      if (!after || historyFileKey(after) !== expectedIdentity) return yield* stale();
+      if (after.mtimeNs === modified) return false;
+      const rollback = yield* database(() => lstatSync(file + '-journal', { bigint: true, throwIfNoEntry: false }));
+      const current = rollback ? historyFileKey(rollback) : null;
+      if (current === journal) return false;
+      journal = current;
+      modified = after.mtimeNs;
+      options.waitUntil += 2_000;
+      return performance.now() < options.waitUntil;
+    }),
+  }));
 });
