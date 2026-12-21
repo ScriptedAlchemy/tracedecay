@@ -252,7 +252,7 @@ export function springGarden(parent: T.Group, seed: number, planting?: SpringPla
   // Two recognizably different silhouettes leave an open flank at
   // the mill lane and a gap across the bridge's east approach.
   for (const [x, z, scale, blooms] of [
-    [-20.4, -4.5, 1.28, false], [-23.3, -7.4, 1.54, false], [-23.9, -2.4, .94, false],
+    [-18.7, -4.0, 1.28, false], [-21.6, -7.4, 1.54, false], [-21.9, -1.5, .94, false],
     [26.2, -12.2, 1.52, true], [28.3, -15.4, 1.18, true], [28.5, -9.1, .87, false],
     [25.9, 1.1, 1.2, false], [28.1, -.8, .96, false],
   ] as const) tree(x, 0, z, scale, blooms, groves);
