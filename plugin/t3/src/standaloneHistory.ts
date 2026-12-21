@@ -239,11 +239,10 @@ export const captureHistory = Effect.fn('TraceDecay.captureHistory')(function* <
         input.provider !== session.provider || input.sessionId !== session.sessionId) return yield* invalidInput();
     return yield* applyRequest(db, scope, input);
   }), expectedIdentity);
-  let modified = before?.mtimeNs;
   let journal: string | null | undefined;
-  // Allow up to eight writer turns. An exclusive writer can block even the
-  // first SQL probe. In DELETE mode each new writer creates a new journal,
-  // so repeated touches alone cannot keep renewing the wait.
+  // Allow up to eight writer turns. SQLite syncs the rollback journal before
+  // modifying the database. A pending journal buys one wait even if the
+  // main file is unchanged. Further waits need a new journal state.
   const deliver = Effect.suspend(() => waitForLock(Effect.scoped(attempt), options.waitUntil));
   return yield* deliver.pipe(Effect.retry({
     times: 7,
@@ -251,12 +250,11 @@ export const captureHistory = Effect.fn('TraceDecay.captureHistory')(function* <
       if (admitted || !isConflict(error)) return false;
       const after = yield* stat;
       if (!after || historyFileKey(after) !== expectedIdentity) return yield* stale();
-      if (after.mtimeNs === modified) return false;
       const rollback = yield* database(() => lstatSync(file + '-journal', { bigint: true, throwIfNoEntry: false }));
-      const current = rollback ? historyFileKey(rollback) : null;
-      if (current === journal) return false;
+      const current = rollback?.isFile() && rollback.size > 0n
+        ? `${historyFileKey(rollback)}:${rollback.mtimeNs}` : null;
+      if (current === journal || (current === null && after.mtimeNs === before?.mtimeNs)) return false;
       journal = current;
-      modified = after.mtimeNs;
       options.waitUntil += 2_000;
       return performance.now() < options.waitUntil;
     }),
