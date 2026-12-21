@@ -22,7 +22,7 @@ import type { coastalScene } from './coastalScene.ts';
 import { addresses, coastalRoute, type Address } from './coastalRoutes.ts';
 import { residentPosts } from './residentTravel.ts';
 import { doorstepFile, homeGates, streetResidents } from './coast.ts';
-import { capacity, harborManifest, type Vessel } from './harbor.ts';
+import { capacity, harborFleet, type Vessel } from './harbor.ts';
 import type { Resident } from './residents.ts';
 import type { WalkCharacter } from './walkPeople.ts';
 import type { Look } from './springRoutes.ts';
@@ -450,9 +450,23 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
     };
   }, [graphics, world, unavailable]);
   const [choice, chooseBerth] = useState<{ id: string; visiting: string | undefined }>();
-  const priority = choice && choice.visiting === workId ? choice.id : workId;
-  const manifest = replay ? [] : harborManifest(people, checkout, underway ?? priority);
-  const boats = manifest.slice(0, capacity);
+  const [returnBoat, setReturnBoat] = useState<string>();
+  const priority = choice && choice.visiting === workId ? choice.id : workId ?? returnBoat;
+  const [moored, setMoored] = useState<readonly (Vessel | undefined)[]>();
+  const { manifest, berths, boats } = harborFleet(replay ? [] : people, checkout, underway ?? priority, moored);
+  const selectedBoat = boats.find(boat => boat.id === priority);
+  const boatButton = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (berths.some((boat, index) => boat?.id !== moored?.[index]?.id)) setMoored(berths);
+    if (underway && !boats.some(boat => boat.id === underway)) setSailing(undefined);
+    if (!overview && returnBoat) {
+      setReturnBoat(undefined);
+      if (selectedBoat) {
+        chooseBerth({ id: selectedBoat.id, visiting: workId });
+        boatButton.current?.focus();
+      }
+    }
+  });
   const evidence = actorsAvailable && !replay && !rechecking && !survey?.error ? value : undefined;
   const posts = useMemo(() => residentPosts(people, sites, evidence, scope), [people, sites, evidence, scope]);
   function residents({ key, entry }: Plot) {
@@ -626,13 +640,18 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
     <section className="td-coast-card td-coast-fleet" aria-label="Harbor pull requests">
       <strong>{checkout?.name} · Harbor</strong>
       {manifest.length > capacity && <select aria-label="Bring pull request to berth"
-        disabled={!!underway} value={boats[0]?.id}
+        disabled={!!underway} value={selectedBoat?.id ?? boats[0]?.id}
         onChange={event => chooseBerth({ id: event.currentTarget.value, visiting: workId })}>
         {manifest.map(boat => <option key={boat.id} value={boat.id}>{boat.label}</option>)}
       </select>}
       {boats.map(boat => (
         <div key={boat.id}>
-          <button type="button" onClick={() => visitBoat(boat.id)}>{boat.label}</button>
+          <button type="button" ref={boat === selectedBoat ? boatButton : undefined}
+            onClick={() => {
+              chooseBerth(undefined);
+              setReturnBoat(boat.id);
+              visitBoat(boat.id);
+            }}>{boat.label}</button>
           <button type="button" aria-disabled={!!underway} onClick={() => {
             if (!underway && graphics.sail(boat.id, () => setSailing(undefined))) setSailing(boat.id);
           }}>

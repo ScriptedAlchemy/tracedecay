@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { BoatReport, OpenIssues, ProjectWork, PullRequest } from '../model.ts';
 import { activitySummary, failedCI, workName, workScope, workStatus, type Destination } from './work.ts';
 
@@ -47,6 +47,7 @@ export function Excursions({
   source,
   orchard,
   unlinkedCaption,
+  partialRoster,
   stale,
   explore,
 }: {
@@ -57,6 +58,7 @@ export function Excursions({
   source: ProjectWork | undefined;
   orchard: ReturnType<typeof useOrchard>;
   unlinkedCaption: string;
+  partialRoster: boolean;
   stale: boolean;
 }) {
   if (!places.size && !source?.readIssues) return null;
@@ -68,8 +70,9 @@ export function Excursions({
   const page = orchard.value;
   const open = page?.issues.length ?? 0;
   const linked = page?.issues.filter((i) => places.get(i.id)?.residents.length).length ?? 0;
+  const pulls = list.filter((d) => d.item.kind === 'pr');
   const groups = [
-    { title: 'Harbor · pull requests', entries: list.filter((d) => d.item.kind === 'pr') },
+    { title: 'Harbor · pull requests', entries: pulls },
     {
       title: 'Gardens · linked issues',
       entries: list.filter((d) => d.item.kind === 'issue' && d.residents.length),
@@ -114,6 +117,7 @@ export function Excursions({
           )}
         </select>
       )}
+      <span>{pulls.length} linked {pulls.length === 1 ? 'PR' : 'PRs'} in loaded threads{partialRoster && ' · Partial roster'}</span>
       {source?.readIssues && (
         <button type="button" disabled={orchard.busy || stale} onClick={explore}>
           {orchard.busy ? 'Reading issues…' : page ? 'Refresh issues' : 'Explore open issues'}
@@ -242,12 +246,19 @@ export function WorkRoutes({ destination, places, visit }: {
   }
 
   const stack = item.kind === 'pr' && item.stack;
+  const layers = stack ? stack.layers.map(({ id, position }, index) => {
+    const layer = places.get(id)?.item;
+    const first = (stack.layers[index - 1]?.position ?? 0) + 1;
+    return { id, position, first, layer: layer?.kind === 'pr' ? layer : undefined };
+  }) : [];
+  const partial = stack && (stack.partial || layers.some(row => !row.layer || row.first !== row.position));
   const snapshot = item.kind === 'pr' && item.snapshot;
   const linked = new Map<string, Destination['item']>();
   for (const actor of residents) {
     for (const work of actor.work ?? []) {
       const related = places.get(work.id)?.item;
-      if (related && related.kind !== item.kind) linked.set(related.id, related);
+      if (!related || related.id === item.id || layers.some(layer => layer.id === related.id)) continue;
+      if (item.kind === 'pr' || related.kind === 'pr') linked.set(related.id, related);
     }
   }
   const branches = [...new Set(residents.map((actor) => actor.checkout?.branch).filter(Boolean))];
@@ -270,19 +281,22 @@ export function WorkRoutes({ destination, places, visit }: {
       </span>}
       {stack && (
         <>
-          <span>Native stack · from <bdi>{stack.base}</bdi> · bottom to top{stack.partial && ' · partial · some layers unavailable'}</span>
+          <span>Native stack · from <bdi>{stack.base}</bdi> · bottom to top{partial && ' · partial · some layers unavailable'}</span>
           <div role="group" aria-label="Stack layers">
-            {stack.layers.map(({ id, position }) => {
-              const layer = places.get(id)?.item;
-              if (layer?.kind !== 'pr') return null;
-              return (
-                <button key={id} type="button" aria-current={id === item.id ? 'step' : undefined}
-                  title={[layer.title, workStatus(layer)].filter(Boolean).join(' · ')}
-                  ref={route?.restore === id ? origin : undefined} onClick={() => follow(id)}>
-                  {position} · {workName(layer)}{failedCI(layer) && ' · CI failed'}
-                </button>
-              );
-            })}
+            {layers.map(({ id, position, first, layer }) => (
+              <Fragment key={id}>
+                {first < position && <span>
+                  {first === position - 1 ? `Layer ${first}` : `Layers ${first}–${position - 1}`} unavailable
+                </span>}
+                {layer ? (
+                  <button type="button" aria-current={id === item.id ? 'step' : undefined}
+                    title={[layer.title, workStatus(layer)].filter(Boolean).join(' · ')}
+                    ref={route?.restore === id ? origin : undefined} onClick={() => follow(id)}>
+                    {position} · {workName(layer)}{failedCI(layer) && ' · CI failed'}
+                  </button>
+                ) : <span>Layer {position} unavailable</span>}
+              </Fragment>
+            ))}
           </div>
         </>
       )}

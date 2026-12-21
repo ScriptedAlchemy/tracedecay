@@ -1462,9 +1462,10 @@ function harborFixture(work: PullRequest[]) {
   const harbor = coastalHarbor(town);
   const sail = vi.spyOn(harbor, 'sail');
   harborScene = { harbor, town };
-  const actor = { ...active, work };
-  render(squad({ currentActorId: actor.id, startOnFoot: true }, { ...live, actors: [actor] }));
-  return { harbor, sail };
+  const panel = (work: PullRequest[]) => squad({ currentActorId: active.id, startOnFoot: true },
+    { ...live, actors: [{ ...active, work }] });
+  const { rerender } = render(panel(work));
+  return { harbor, sail, refresh: (work: PullRequest[]) => rerender(panel(work)) };
 }
 
 async function openHarbor() {
@@ -1481,6 +1482,83 @@ function harborPullRequest(number: number, host = 'github.com', repository = 'cr
     title: null, snapshot: null, linkKey: { host, repository, number },
   };
 }
+
+it('keeps a full harbor through priority changes and only replaces the last berth on request', async () => {
+  const a = harborPullRequest(1), b = harborPullRequest(2), c = harborPullRequest(3), d = harborPullRequest(4);
+  const { harbor, refresh } = harborFixture([b, c, d]);
+  const controls = await openHarbor();
+  const before = new Map([...harbor.positions].map(([id, position]) => [id, position.clone()]));
+  const current = { ...a, snapshot: { state: 'open' as const, draft: false, checks: null, review: null,
+    syncedAt: '2026-12-10T00:00:00Z' } };
+  refresh([d, current, c, b]);
+  expect(harbor.positions).toEqual(before);
+  const picker = controls.getByRole('combobox', { name: 'Bring pull request to berth' });
+  expect(picker).toHaveProperty('value', b.id);
+  expect(controls.queryByRole('button', { name: 'PR #1' })).toBeNull();
+  refresh([c, a, b, d]);
+  fireEvent.change(picker, { target: { value: a.id } });
+  expect(harbor.positions).toEqual(new Map([
+    [b.id, before.get(b.id)], [c.id, before.get(c.id)], [a.id, before.get(d.id)],
+  ]));
+  refresh([a, c, d]);
+  expect(harbor.positions).toEqual(new Map([
+    [d.id, before.get(b.id)], [c.id, before.get(c.id)], [a.id, before.get(d.id)],
+  ]));
+});
+
+it('retains the sailing hull and its neighbors until withdrawal and frees the picker on cancellation', async () => {
+  const a = harborPullRequest(1), b = harborPullRequest(2), c = harborPullRequest(3);
+  const d = harborPullRequest(4), e = harborPullRequest(5);
+  const { harbor, refresh } = harborFixture([b, c, d]);
+  const controls = await openHarbor();
+  const before = new Map([...harbor.positions].map(([id, position]) => [id, position.clone()]));
+  fireEvent.click(controls.getByRole('button', { name: 'Sail PR #4 under bridge' }));
+  harbor.advance(performance.now() + 900, true);
+  const moving = harbor.positions.get(d.id)!.clone();
+  expect(moving).not.toEqual(before.get(d.id));
+  refresh([c, a, e, b, d]);
+  expect(harbor.sailing).toBe(true);
+  expect(harbor.positions).toEqual(new Map([
+    [b.id, before.get(b.id)], [c.id, before.get(c.id)], [d.id, moving],
+  ]));
+  refresh([a, e, c, b]);
+  expect(harbor.sailing).toBe(false);
+  expect(harbor.positions.get(a.id)).toEqual(before.get(d.id));
+  expect(controls.getByRole('combobox')).toHaveProperty('disabled', false);
+});
+
+it('restores focus to the overflow PR when returning to the harbor from the map', async () => {
+  const user = userEvent.setup();
+  const work = [1, 2, 3, 4].map(n => harborPullRequest(n));
+  const { harbor, refresh } = harborFixture(work);
+  const controls = await openHarbor();
+  await user.selectOptions(controls.getByRole('combobox'), work[3]!.id);
+  const before = new Map([...harbor.positions].map(([id, position]) => [id, position.clone()]));
+  controls.getByRole('button', { name: 'PR #4' }).focus();
+  await user.keyboard('{Enter}');
+  const heading = screen.getByRole('heading', { name: 'github.com/crew/mill · PR #4' });
+  expect(document.activeElement).toBe(heading);
+  refresh([...work].reverse());
+  expect(harbor.positions).toEqual(before);
+  await user.keyboard('m');
+  const returned = await openHarbor();
+  expect(document.activeElement).toBe(returned.getByRole('button', { name: 'PR #4' }));
+  expect(returned.getByRole('combobox')).toHaveProperty('value', work[3]!.id);
+  expect(harbor.positions).toEqual(before);
+});
+
+it('does not focus another vessel after the visited boat leaves', async () => {
+  const user = userEvent.setup();
+  const work = [1, 2, 3, 4].map(n => harborPullRequest(n));
+  const { refresh } = harborFixture(work);
+  const controls = await openHarbor();
+  await user.click(controls.getByRole('button', { name: 'PR #2' }));
+  refresh(work.filter(item => item.key !== '#2'));
+  expect(screen.queryByRole('heading', { name: /PR #2/ })).toBeNull();
+  const walk = await openWalk();
+  expect(document.activeElement).toBe(walk);
+  expect(within(walk).queryByRole('button', { name: 'PR #2' })).toBeNull();
+});
 
 it.each(['on first arrival', 'after visiting a moored PR'])('sails the fourth eligible PR %s', async arrival => {
   const first = harborPullRequest(1);

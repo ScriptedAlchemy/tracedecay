@@ -27,14 +27,14 @@ const mirror: PullRequest = {
   ...withoutStack(lower), id: 'mirror', linkKey: { ...lower.linkKey!, host: 'gitlab.com' },
 };
 
-function view(work: LinkedWork[], stale = false, readChecks = vi.fn(), other?: LinkedWork[]) {
+function view(work: LinkedWork[], stale = false, readChecks = vi.fn(), other?: LinkedWork[], partialRoster = false) {
   vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
   const actor = {
     id: 'rowan', name: 'Rowan', threadId: 'rowan', provider: 'codex', link: 'root' as const, parentId: null,
     startedAt: null, endedAt: null, status: null, work,
   };
   const actors = other ? [actor, { ...actor, id: 'ash', name: 'Ash', threadId: 'ash', work: other }] : [actor];
-  return <Village selectedId={null} onSelect={vi.fn()} onUnavailable={vi.fn()} stale={stale}
+  return <Village selectedId={null} onSelect={vi.fn()} onUnavailable={vi.fn()} stale={stale} partialRoster={partialRoster}
     streets={[actors.map((actor, place) => ({ actor, place, requests: 0, active: [] }))]} discriminators={new Map()} omissions="0 omitted"
     projectWork={{ readIssues: vi.fn(), readChecks, linkedHere: ['lower', 'upper'] }} />;
 }
@@ -188,4 +188,46 @@ it('keeps the native stack on equally fresh thread links until a newer snapshot 
   const fresh = { ...plain, snapshot: { ...plain.snapshot!, syncedAt: '2026-12-12T00:00:00Z' } };
   rerender(view([lower, upper], false, undefined, [fresh]));
   expect(layer()).toBeNull();
+});
+
+it('marks unavailable native positions when the visible work set loses a layer', async () => {
+  const user = userEvent.setup();
+  const complete = { ...lower, stack: { ...stack, partial: false, layers: [
+    { id: lower.id, position: 1 }, { id: upper.id, position: 2 },
+  ] } };
+  const { rerender } = render(view([complete, upper, mirror]));
+  await user.click(screen.getByText('Explore'));
+  await user.selectOptions(screen.getByLabelText('Visit issue or pull request'), lower.id);
+  const layers = () => within(screen.getByRole('group', { name: 'Stack layers' }));
+  expect(layers().getByText('2 · PR #9')).toBeTruthy();
+  rerender(view([complete, mirror]));
+  expect(layers().getByText('Layer 2 unavailable')).toBeTruthy();
+  expect(screen.getByText(/bottom to top · partial/)).toBeTruthy();
+  expect(layers().getAllByRole('button')).toHaveLength(1);
+  rerender(view([lower, upper, mirror]));
+  expect(layers().getByText('Layer 2 unavailable')).toBeTruthy();
+  expect(layers().getByText('3 · PR #9')).toBeTruthy();
+  expect(layers().getAllByRole('button')).toHaveLength(2);
+});
+
+it('withdraws a missing selection until its exact link returns in a partial roster', async () => {
+  const user = userEvent.setup();
+  const readChecks = vi.fn();
+  const { rerender } = render(view([lower, mirror], false, readChecks));
+  await user.click(screen.getByText('Explore'));
+  await user.selectOptions(screen.getByLabelText('Visit issue or pull request'), lower.id);
+  const selection = () => screen.queryByRole('heading', { name: 'github.com/crew/mill · PR #7' });
+  expect(selection()).toBeTruthy();
+  rerender(view([mirror], false, readChecks, undefined, true));
+  expect(selection()).toBeNull();
+  expect(screen.queryByText('Inspect checks')).toBeNull();
+  await user.click(screen.getByText('Explore'));
+  expect(screen.getByText('1 linked PR in loaded threads · Partial roster')).toBeTruthy();
+  await user.click(screen.getByText('Close Explore'));
+  rerender(view([mirror, lower], false, readChecks));
+  expect(selection()).toBeTruthy();
+  rerender(view([mirror], false, readChecks));
+  rerender(view([mirror, lower], false, readChecks));
+  expect(selection()).toBeNull();
+  expect(readChecks).not.toHaveBeenCalled();
 });
