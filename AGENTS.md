@@ -127,14 +127,15 @@ pedestrian routes, recorded execution and agent activity distinct.
   its Linux packages on each pnpm invocation. Bazel
   resolves Rust dependencies from the workspace manifests and `Cargo.lock`.
 - By default and with `--on`, `scripts/dev` discards checkout writes at guest exit.
-  Use `scripts/dev --distributed` when you need to keep changes in the live
-  checkout. After changing Rust dependencies, run
-  `scripts/dev --distributed bazel fetch --repo_env=CARGO_BAZEL_REPIN=workspace --repo=@c`.
-  Then run `scripts/dev --distributed bazel run //scripts:gen_builds`.
+  Pass `--live` to write to the checkout from one guest. Pass `--output PATH`
+  to keep a named file in the job's artifacts instead. After changing Rust
+  dependencies, run
+  `scripts/dev --live bazel fetch --repo_env=CARGO_BAZEL_REPIN=workspace --repo=@c`.
+  Then run `scripts/dev --live bazel run //scripts:gen_builds`.
   Use `CARGO_BAZEL_REPIN=<crate>` for a targeted dependency update. Check
   `git diff` and commit the refreshed lockfile and generated targets together.
 - Regenerate SDK declarations and dashboard contracts with
-  `scripts/dev --distributed pnpm --dir dashboard run contracts:generate`.
+  `scripts/dev --live pnpm --dir dashboard run contracts:generate`.
   Verify with `scripts/dev pnpm --dir dashboard run contracts:check`.
 - Dashboard: `scripts/dev pnpm --dir dashboard run build` (rsbuild), `scripts/dev pnpm --dir dashboard run typecheck` (`tsc --noEmit`),
   `scripts/dev pnpm --dir dashboard test` (vitest).

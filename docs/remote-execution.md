@@ -15,12 +15,21 @@ scripts/dev --stdin python3 -c 'import sys; print(sys.stdin.read())'
 
 By default and with `--on`, `scripts/dev` gives one native Linux guest a
 private copy of the checkout at `/workspace`. The copy includes tracked and
-unignored files. Fabric discards guest writes at exit. A direct `fabric run`
-with `--output PATH` saves a named file to the job's artifacts after a zero
-exit. `scripts/dev` has no `--output` or `--live` option.
+unignored files. Fabric discards guest writes at exit. Repeat `--output PATH`
+to save named files from the copy to `artifacts/JOB` in your Fabric home
+after a zero exit.
 
-With `scripts/dev --distributed`, Fabric mounts the live checkout read-write
-at `/workspace`. Use trusted providers and keep secrets out of the checkout.
+Pass `--live` to mount the live checkout read-write at `/workspace` instead.
+Use it for lockfile repins and generators that must update the checkout:
+
+```sh
+scripts/dev --live pnpm --dir dashboard run contracts:generate
+```
+
+`--live` cannot be combined with `--output`. `scripts/dev --distributed` also
+mounts the live checkout read-write, on every Span member. Use it only when
+independent commands should spread across providers, not to keep writes.
+Use trusted providers and keep secrets out of the checkout.
 Avoid concurrent writes to the same files. Fabric mounts a linked worktree's
 external Git directories read-only at the paths named by `.git` and
 `commondir`. For Bazel stamping, `scripts/dev` passes the submitter's Git

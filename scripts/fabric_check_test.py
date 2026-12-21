@@ -51,6 +51,21 @@ class FabricCheckTest(unittest.TestCase):
         self.assertEqual(connected[connected.index("--memory-mib") + 1], "24576")
         self.assertEqual(connected[connected.index("--requires") + 1], "host=linux")
 
+    def test_guest_writes_are_explicit(self):
+        default = self.launch("make")
+        self.assertNotIn("--live", default)
+        self.assertNotIn("--output", default)
+        live = self.launch("--live", "--on", "worker", "make")
+        self.assertIn("--live", live[:live.index("--")])
+        outputs = self.launch("--output", "a.txt", "--output", "b/c.txt", "make")
+        self.assertEqual(outputs[outputs.index("--output"):outputs.index("--output") + 4],
+                         ["--output", "a.txt", "--output", "b/c.txt"])
+        for refused in (["--live", "--output", "a.txt"], ["--distributed", "--output", "a.txt"]):
+            with self.subTest(refused=refused), self.assertRaises(SystemExit) as exit, \
+                    patch("sys.stderr"):
+                self.launch(*refused, "make")
+            self.assertEqual(exit.exception.code, 2)
+
     def test_prepared_guest_is_shared_by_the_python_dispatcher(self):
         with tempfile.TemporaryDirectory() as home:
             root = Path(home, ".local/share/tracedecay/dev.tar")

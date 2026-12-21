@@ -13,6 +13,10 @@ def main():
     placement = parser.add_mutually_exclusive_group()
     placement.add_argument("--on", metavar="PROVIDER")
     placement.add_argument("--distributed", action="store_true", help="use Span for independent processes")
+    writes = parser.add_mutually_exclusive_group()
+    writes.add_argument("--live", action="store_true", help="mount the checkout read-write instead of a private copy")
+    writes.add_argument("--output", action="append", default=[], metavar="PATH",
+                        help="publish a file from the private copy to the job's artifacts after a zero exit")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--stdin", action="store_true")
     parser.add_argument("--cpus", default="4")
@@ -30,6 +34,8 @@ def main():
         parser.error("provide a command, e.g. scripts/dev bazel test //scripts:fabric_check_test")
     if command[0] == "cargo":
         parser.error("use Bazel targets for Rust")
+    if args.distributed and args.output:
+        parser.error("--distributed mounts the live checkout; write files there instead of using --output")
     run = ["fabric", "run", "--project", str(ROOT), "--network", args.network,
            "--cpus", args.cpus, "--memory-mib", args.memory_mib, "--platform", args.platform]
     if args.on:
@@ -40,6 +46,10 @@ def main():
         run += ["--preset", "fleet"]
     if not args.on and args.network == "direct":
         run += ["--requires", "host=linux"]
+    if args.live:
+        run.append("--live")
+    for path in args.output:
+        run += ["--output", path]
     if args.dry_run:
         run.append("--dry-run")
     if args.stdin:
