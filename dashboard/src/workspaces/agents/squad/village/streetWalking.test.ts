@@ -1,7 +1,7 @@
 import * as T from 'three';
 import { expect, it, vi } from 'vitest';
 import { districtPlan } from '../../../../../scripts/bramblewick-index/districts.mjs';
-import { districtPlaces, laneSpacing, streetHeight, streetStyle } from './coastalDistrict.ts';
+import { districtPlaces, laneFloor, laneLift, laneSpacing, streetHeight, streetStyle } from './coastalDistrict.ts';
 import { coastalStreets } from './coastalStreets.ts';
 import { folderLandmark } from './estateLayout.ts';
 import { folderComplex } from './folderComplex.ts';
@@ -90,6 +90,7 @@ it('supports an off-road turn on the promenade and stops at each transformed ins
 });
 
 it('starts Free walk at the square and a mounted folder inside the batched hillside rings', async () => {
+  const bytes = await geometryBytes('streets');
   const scene = new T.Scene(), town = new T.Group();
   const paving = new T.MeshBasicMaterial();
   scene.add(town);
@@ -97,7 +98,6 @@ it('starts Free walk at the square and a mounted folder inside the batched hills
   springHills(town, 13);
   batch(town, 12);
   staticDetails(town);
-  const bytes = await geometryBytes('streets');
   vi.stubGlobal('fetch', async () => new Response(bytes));
   const kit = streetKit();
   try {
@@ -115,6 +115,7 @@ it('starts Free walk at the square and a mounted folder inside the batched hills
       const start = walking.start(square, 0);
       expect(start, 'square').toBeDefined();
       expect(walking.step(start!, 1, 0, .1)?.z).toBeCloseTo(-.24);
+      expect(walking.start(v(-8.5, 0, 4.5), Math.PI / 4)).toBeDefined();
       const gate = v(site.x, site.y, site.z);
       streets.focus(gate, site.key);
       walking.invalidate();
@@ -130,6 +131,45 @@ it('starts Free walk at the square and a mounted folder inside the batched hills
   } finally {
     vi.unstubAllGlobals();
     kit.close();
+    dispose(scene);
+  }
+});
+
+it('blocks a hillside face across a raised ramp but leaves its off-axis corners clear', () => {
+  const scene = new T.Scene(), town = new T.Group();
+  const paving = new T.MeshBasicMaterial();
+  scene.add(town);
+  springHills(town, 13);
+  batch(town, 12);
+  const streets = coastalStreets(scene, 13, paving);
+  const walking = streetWalking(scene);
+  try {
+    const path = 'src/app/library.ts';
+    const parcel = districtPlan([path]).get(path)!;
+    const entries = [{ path, folder: false, files: 1, extension: '.ts', changed: 0, parcel }];
+    const sites = districtPlaces([], { checkoutId: 'home', total: 1, entries, largest: [] });
+    const site = sites[0]!;
+    const x = avenueX(site.lane) - 2;
+    const center = v(x, laneFloor(x, site.lane, laneLift(site)), site.lane);
+    streets.update(sites, []);
+    streets.focus(center, '');
+    expect(walking.start(center, 0)).toBeDefined();
+    // One oblique facet crosses the real ramp. Both probes lie inside its
+    // bounding box, but only the centre touches the slope.
+    const facet = new T.BufferGeometry().setFromPoints([v(-1, 0, 0), v(1, 0, 0), v(0, 2, .2)]);
+    facet.name = 'hillside';
+    const hill = new T.InstancedMesh(facet, new T.MeshBasicMaterial(), 1);
+    hill.setMatrixAt(0, new T.Matrix4().makeRotationY(-Math.PI / 4).setPosition(center));
+    scene.add(hill);
+    walking.invalidate();
+    expect(walking.start(center, 0)).toBeUndefined();
+    const corner = center.clone().add(v(.45, 0, -.45));
+    expect(walking.start(corner, 0)).toBeDefined();
+    hill.visible = false;
+    walking.invalidate();
+    expect(walking.start(center, 0)).toBeDefined();
+  } finally {
+    streets.release();
     dispose(scene);
     paving.dispose();
   }

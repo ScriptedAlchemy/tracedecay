@@ -6,6 +6,7 @@ export type GroundFace = readonly [GroundPoint, GroundPoint, GroundPoint];
 export type WalkPose = { x: number; y: number; z: number; bearing: number; tilt: number };
 export type WalkControl = 'forward' | 'back' | 'left' | 'right' | 'turn-left' | 'turn-right';
 export type WalkObstacle = { bounds: Box3; shape: OBB };
+export type WalkCollider = WalkObstacle | { bounds: Box3; shape: Triangle };
 
 // The camera and collision share eye height. One body radius above the eyes
 // reserves head clearance instead of allowing a low overhang through the camera.
@@ -41,7 +42,7 @@ export function walkStep(pose: WalkPose, controls: ReadonlySet<WalkControl>, sec
 
 // The cap triangles and bridge sections come from the same geometry as the scene.
 // Water and cliff faces are deliberately absent from this traversable surface.
-export function walkSurface(faces: readonly GroundFace[], obstacles: readonly WalkObstacle[], unit: number,
+export function walkSurface(faces: readonly GroundFace[], obstacles: readonly WalkCollider[], unit: number,
   waterLevel?: (x: number, z: number) => number) {
   const radius = unit * 0.16;
   const step = unit * 0.3;
@@ -131,11 +132,12 @@ export function walkSurface(faces: readonly GroundFace[], obstacles: readonly Wa
   }
   // Advance to the sphere's first possible contact with the separating
   // plane. An unresolved grazing contact is blocked conservatively.
-  function blocked(shape: OBB) {
+  function blocked(shape: WalkCollider['shape']) {
     let t = 0;
     for (let attempt = 0; attempt < 12; attempt++) {
       point.copy(start).addScaledVector(delta, t);
-      shape.clampPoint(point, closest);
+      if (shape instanceof Triangle) shape.closestPointToPoint(point, closest);
+      else shape.clampPoint(point, closest);
       normal.subVectors(point, closest);
       const distance = normal.length();
       if (distance <= radius) return true;

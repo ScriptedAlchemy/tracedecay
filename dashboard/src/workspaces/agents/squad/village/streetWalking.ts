@@ -3,12 +3,12 @@ import { walkableLayer } from './models.ts';
 import { river } from './springRoutes.ts';
 import { staticInstances } from './staticDetails.ts';
 import { WALK_EYE_HEIGHT, obstacleBox, treadFaces, walkStep, walkSurface,
-  type GroundFace, type GroundPoint, type WalkControl, type WalkObstacle, type WalkPose } from './walking.ts';
+  type GroundFace, type GroundPoint, type WalkControl, type WalkCollider, type WalkPose } from './walking.ts';
 
 function localSurface(root: Object3D, center: GroundPoint) {
-  const ground: GroundFace[] = [], water: GroundFace[] = [], obstacles: WalkObstacle[] = [];
+  const ground: GroundFace[] = [], water: GroundFace[] = [], obstacles: WalkCollider[] = [];
   const area = new Box3().setFromCenterAndSize(new Vector3().copy(center), new Vector3(12, 16, 12));
-  const bounds = new Box3(), transform = new Matrix4(), identity = new Matrix4();
+  const bounds = new Box3(), transform = new Matrix4();
   const a = new Vector3(), b = new Vector3(), c = new Vector3(), normal = new Vector3();
   function collect(mesh: Mesh, world: Matrix4) {
     const geometry = mesh.geometry;
@@ -52,7 +52,7 @@ function localSurface(root: Object3D, center: GroundPoint) {
       vertex(c, i + 2);
       if (!area.intersectsBox(bounds.makeEmpty().expandByPoint(a).expandByPoint(b).expandByPoint(c))) continue;
       if (hillside) {
-        if (bounds.max.y - bounds.min.y > .01) obstacles.push(obstacleBox(bounds, identity));
+        obstacles.push({ bounds: bounds.clone(), shape: new Triangle(a.clone(), b.clone(), c.clone()) });
         continue;
       }
       if (Triangle.getNormal(a, b, c, normal).y < Math.SQRT1_2) continue;
