@@ -246,7 +246,12 @@ for (const [phase, lock] of [['initial', 'EXCLUSIVE'], ['extended', 'EXCLUSIVE']
       renameSync(replacement, history);
     }, phase === 'initial' ? 100 : 2_650);
     t.after(() => clearTimeout(swap));
-    if (phase === 'extended') setImmediate(() => utimesSync(history, 1, 1));
+    if (phase === 'extended') setImmediate(() => {
+      // Backdating mtime before creation also changes birthtime on macOS,
+      // making this look like a different history before the actual swap.
+      const later = new Date(Date.now() + 1_000);
+      utimesSync(history, later, later);
+    });
 
     await assert.rejects(pending, { reason: 'stale' });
     writer.close();
