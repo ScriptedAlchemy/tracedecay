@@ -2,7 +2,6 @@ import * as Schema from 'effect/Schema';
 import { gitHead as head, sha256Hex as checkoutId } from './hex.ts';
 import { codePath } from './path.ts';
 import { queryResultSize } from './queryFrame.ts';
-import { SourceRangeQuery } from './sourceRange.ts';
 
 const nullable = Schema.NullOr(Schema.String);
 const nonnegative = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
@@ -123,8 +122,8 @@ export const placeSliceBytes = 42_000;
 export const maxProgramBytes = 8 * 1024 * 1024;
 const absent = Schema.optionalKey(Schema.Never);
 const search = Schema.NonEmptyString.check(Schema.isMaxLength(128), Schema.isTrimmed(), Schema.isPattern(/^[^\0\r\n]+$/));
-const { startLine, endLine } = SourceRangeQuery.fields;
-const sourceSpan = { ...address, path: codePath, startLine, endLine, digest: checkoutId };
+const sourceLine = Schema.Int.check(Schema.isGreaterThan(0));
+const sourceSpan = { ...address, path: codePath, startLine: sourceLine, endLine: sourceLine, digest: checkoutId };
 const continuation = Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThan(maxProgramBytes),
   Schema.isMultipleOf(placeSliceBytes));
 const pageOffset = Schema.Union([Schema.Literal(0), continuation]);
@@ -158,7 +157,7 @@ export const workerPlacesInput = placesInputFor(environment);
 export const PlaceSearchHit = Schema.Struct({
   path: codePath, digest: checkoutId, id: identifier, owner: Schema.String.check(Schema.isMaxLength(2048)),
   kind: Schema.NonEmptyString.check(Schema.isMaxLength(128)), name: Schema.NonEmptyString.check(Schema.isMaxLength(512)),
-  line: Schema.Int.check(Schema.isGreaterThan(0)),
+  line: sourceLine,
 });
 
 export const Places = Schema.Union([
