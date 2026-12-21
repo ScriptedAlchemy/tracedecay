@@ -3,7 +3,7 @@ import { lstat, realpath } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
-import { resolveCheckout } from './checkoutRoot.ts';
+import { isCheckoutArgument, resolveCheckout } from './checkoutRoot.ts';
 import { git } from './git.mjs';
 
 // Standalone scope is physical, not a path. A repository recreated at the same
@@ -70,38 +70,55 @@ const abortable = <A, E>(effect: Effect.Effect<A, E>, signal: AbortSignal | unde
   return Effect.raceFirst(effect, aborted);
 };
 
+const directoryId = (value: Stamp) => `${value.dev}:${value.ino}:${value.birthtimeNs}`;
+
+// Ownership depends only on the physical top level and Git common directory,
+// so one Git process reads both. Branch and HEAD changes belong to the
+// engine's freshness check and do not change ownership. The root stamp
+// precedes Git and is taken again after it, so a directory replaced, moved
+// or retargeted while Git runs is refused. `null` means a directory that did
+// not change was not named as a top level, or could not be stamped at all,
+// and only the resolver can explain why.
+const topology = Effect.fn('TraceDecay.checkoutTopology')(function* (named: string) {
+  const stamped = yield* stamp(named, named).pipe(Effect.option);
+  if (stamped._tag === 'None') return null;
+  const before = stamped.value;
+  const refused = Effect.gen(function* () {
+    const after = yield* stamp(named, before.path).pipe(Effect.option);
+    return after._tag === 'Some' && same(before, after.value) ? null : yield* changed(before.path);
+  });
+  const paths = yield* git(before.path, ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'])
+    .pipe(Effect.option);
+  if (paths._tag === 'None') return yield* refused;
+  const [top, common, extra] = paths.value.replace(/\r?\n$/, '').split(/\r?\n/);
+  if (!top || !common || extra !== undefined) return yield* refused;
+  const checkout = yield* stamp(top, before.path);
+  if (directoryId(checkout) !== directoryId(before)) return yield* refused;
+  const directory = yield* stamp(common, before.path);
+  const after = yield* stamp(named, before.path);
+  if (!same(before, checkout) || !same(before, after)) return yield* changed(before.path);
+  return { ...identity(after, directory), rootIdentity: directoryId(after), commonIdentity: directoryId(directory) };
+});
+
 const read = Effect.fn('TraceDecay.checkoutIdentity')(function* (argument: string) {
-  // The root stamp precedes Git so a directory replaced while Git runs is refused.
-  // A path that cannot be stamped yet gets its typed refusal from resolveCheckout.
-  const named = typeof argument === 'string' && argument !== '' && !argument.includes('\0') ? resolve(argument) : null;
-  const before = named === null ? null : yield* stamp(named, named).pipe(Effect.option);
+  if (isCheckoutArgument(argument)) {
+    const found = yield* topology(resolve(argument));
+    if (found) return { projectId: found.projectId, checkoutId: found.checkoutId, root: found.root,
+      commonDirectory: found.commonDirectory } satisfies CheckoutIdentity;
+  }
+  // A refusal carries the resolver's typed diagnostic. A checkout the resolver
+  // accepts after the topology read refused it changed between the two reads.
   const checkout = yield* resolveCheckout(argument);
-  if (named === null || before === null || before._tag === 'None' || before.value.path !== checkout.root)
-    return yield* changed(checkout.root);
-  const common = yield* stamp(checkout.commonDirectory, checkout.root);
-  const after = yield* stamp(named, checkout.root);
-  if (!same(before.value, after) || common.path !== checkout.commonDirectory) return yield* changed(checkout.root);
-  return identity(after, common);
+  return yield* changed(checkout.root);
 });
 
 export const checkoutIdentity = (root: string, signal?: AbortSignal) => abortable(read(root), signal);
 
-// A running session already admitted its checkout. Only the physical root
-// and Git common directory must still match. Branch and HEAD changes belong
-// to the engine's freshness check and do not change ownership.
+// A running session already admitted its checkout, so any refusal reads as a change.
 export const queryCheckout = Effect.fn('TraceDecay.queryCheckout')(function* (root: string) {
   const named = resolve(root);
-  const before = yield* stamp(named, named);
-  const paths = yield* git(before.path, ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'])
-    .pipe(Effect.mapError(() => changed(named)));
-  const [top, common, extra] = paths.replace(/\r?\n$/, '').split(/\r?\n/);
-  if (!top || !common || extra !== undefined) return yield* changed(named);
-  const checkout = yield* stamp(top, named);
-  const directory = yield* stamp(common, named);
-  const after = yield* stamp(named, named);
-  if (!same(before, checkout) || !same(before, after)) return yield* changed(named);
-  const directoryId = (value: Stamp) => `${value.dev}:${value.ino}:${value.birthtimeNs}`;
-  return { ...identity(after, directory), rootIdentity: directoryId(after), commonIdentity: directoryId(directory) };
+  const found = yield* topology(named);
+  return found ?? (yield* changed(named));
 });
 
 export const verifyQueryCheckout = Effect.fn('TraceDecay.verifyQueryCheckout')(function* (

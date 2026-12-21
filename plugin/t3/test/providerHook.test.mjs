@@ -97,6 +97,38 @@ test('standalone host launches and capture receipts survive fresh processes', as
     assert.deepEqual(new Set(hits.map(({ id }) => id)), new Set([initial.runId, resumed.runId, repeated.runId]));
   });
 
+  await t.test('a malformed delivery is refused alone and a split scalar becomes a withheld gap', async () => {
+    const event = { ...await capture('claude', 'stop'), cwd: root, session_id: 'malformed-input' };
+    const session = { provider: 'claude', sessionId: event.session_id };
+    const grant = conversation(session, 'capture-grant');
+    const marker = 'Synthetic split reply';
+    // Raw bytes that end inside a scalar, and a frame that ends inside JSON.
+    const frame = Buffer.from(JSON.stringify({ ...event, prompt_id: 'raw', last_assistant_message: marker + ' @@' }));
+    const at = frame.indexOf('@@');
+    const raw = Buffer.concat([frame.subarray(0, at), Buffer.from([0xf0, 0x9f, 0xaa]), frame.subarray(at + 2)]);
+    for (const input of [raw, frame.subarray(0, frame.length - 1)])
+      assert.deepEqual(runCli(installed, scratch, 'malformed', [root, '--history', history, '--hook', 'claude'],
+        { input, status: 1 }), { state: 'invalid-input' });
+    assert.deepEqual(conversation(session, 'capture-status'), grant, 'a refused delivery consumes no cursor');
+
+    // A host that truncates in UTF-16 units leaves half of a surrogate pair.
+    const split = { ...event, prompt_id: 'split', last_assistant_message: (marker + ' 🪴').slice(0, -1) };
+    assert.match(JSON.stringify(split), /\\ud83e"/);
+    const gap = observe('claude', split);
+    assert.equal(gap.gap, 'source-withheld');
+    assert.equal(gap.cursor, grant.cursor + 1);
+    assert.equal((await readFile(history)).includes(marker), false, 'no fragment of the withheld text is retained');
+    assert.doesNotMatch(JSON.stringify(conversation(session, 'export').archive), /Synthetic split/);
+    assert.deepEqual(observe('claude', split, 1), { state: 'stale' }, 'its receipt stays bound to the gap');
+
+    const text = marker + ' complete 🪴 é\n';
+    const saved = observe('claude', { ...event, prompt_id: 'after', last_assistant_message: text });
+    assert.equal(saved.cursor, grant.cursor + 2, 'later deliveries are not blocked');
+    assert.deepEqual(conversation(session, 'expand', { runId: saved.runId, revision: saved.revision, budget: 200 })
+      .sources, [{ ref: saved.sources[0], text }]);
+    assert.deepEqual(conversation(session, 'handoff').gaps.map(({ runId }) => runId), [gap.runId]);
+  });
+
   await t.test('hook cwd must resolve to the granted checkout root', async () => {
     const event = { ...await capture('codex', 'stop'), session_id: 'checkout-scope' };
     const session = { provider: 'codex', sessionId: event.session_id };
