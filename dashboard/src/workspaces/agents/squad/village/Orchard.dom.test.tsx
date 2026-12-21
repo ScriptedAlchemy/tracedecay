@@ -27,7 +27,8 @@ const mirror: PullRequest = {
   ...withoutStack(lower), id: 'mirror', linkKey: { ...lower.linkKey!, host: 'gitlab.com' },
 };
 
-function view(work: LinkedWork[], stale = false, readChecks = vi.fn(), other?: LinkedWork[], partialRoster = false) {
+function view(work: LinkedWork[], stale = false, readChecks = vi.fn(), other?: LinkedWork[],
+  { partialRoster = false, readIssues = vi.fn() } = {}) {
   vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
   const actor = {
     id: 'rowan', name: 'Rowan', threadId: 'rowan', provider: 'codex', link: 'root' as const, parentId: null,
@@ -36,7 +37,7 @@ function view(work: LinkedWork[], stale = false, readChecks = vi.fn(), other?: L
   const actors = other ? [actor, { ...actor, id: 'ash', name: 'Ash', threadId: 'ash', work: other }] : [actor];
   return <Village selectedId={null} onSelect={vi.fn()} onUnavailable={vi.fn()} stale={stale} partialRoster={partialRoster}
     streets={[actors.map((actor, place) => ({ actor, place, requests: 0, active: [] }))]} discriminators={new Map()} omissions="0 omitted"
-    projectWork={{ readIssues: vi.fn(), readChecks, linkedHere: ['lower', 'upper'] }} />;
+    projectWork={{ readIssues, readChecks, linkedHere: ['lower', 'upper'] }} />;
 }
 
 it('returns through the exact layer and linked issue controls after a roster update', async () => {
@@ -208,6 +209,11 @@ it('marks unavailable native positions when the visible work set loses a layer',
   expect(layers().getByText('Layer 2 unavailable')).toBeTruthy();
   expect(layers().getByText('3 · PR #9')).toBeTruthy();
   expect(layers().getAllByRole('button')).toHaveLength(2);
+  await user.click(screen.getByText(/Also linked in these threads/));
+  await user.click(screen.getByRole('button', { name: 'PR #7 · gitlab.com/crew/mill' }));
+  expect(screen.queryByRole('group', { name: 'Stack layers' })).toBeNull();
+  await user.keyboard('{Escape}');
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: 'PR #7 · gitlab.com/crew/mill' }));
 });
 
 it('withdraws a missing selection until its exact link returns in a partial roster', async () => {
@@ -218,7 +224,7 @@ it('withdraws a missing selection until its exact link returns in a partial rost
   await user.selectOptions(screen.getByLabelText('Visit issue or pull request'), lower.id);
   const selection = () => screen.queryByRole('heading', { name: 'github.com/crew/mill · PR #7' });
   expect(selection()).toBeTruthy();
-  rerender(view([mirror], false, readChecks, undefined, true));
+  rerender(view([mirror], false, readChecks, undefined, { partialRoster: true }));
   expect(selection()).toBeNull();
   expect(screen.queryByText('Inspect checks')).toBeNull();
   await user.click(screen.getByText('Explore'));
@@ -230,4 +236,31 @@ it('withdraws a missing selection until its exact link returns in a partial rost
   rerender(view([mirror, lower], false, readChecks));
   expect(selection()).toBeNull();
   expect(readChecks).not.toHaveBeenCalled();
+});
+
+it('keeps the issue selection through a partial empty page and clears it on a complete empty page', async () => {
+  const user = userEvent.setup();
+  const page = { issues: [issue], partial: false, observedAt: '2026-12-11T00:00:00Z' };
+  const readIssues = vi.fn()
+    .mockResolvedValueOnce(page)
+    .mockResolvedValueOnce({ ...page, issues: [], partial: true })
+    .mockResolvedValueOnce(page)
+    .mockResolvedValueOnce({ ...page, issues: [] })
+    .mockResolvedValueOnce(page);
+  render(view([], false, undefined, undefined, { readIssues }));
+  const refresh = async (first = false) => {
+    await user.click(screen.getByText('Explore'));
+    expect(screen.getByText('0 linked PRs in loaded threads')).toBeTruthy();
+    await user.click(screen.getByText(first ? 'Explore open issues' : 'Refresh issues'));
+  };
+  await refresh(true);
+  expect(screen.getByText('Repairs')).toBeTruthy();
+  await refresh();
+  expect(screen.queryByText('Repairs')).toBeNull();
+  await refresh();
+  expect(screen.getByText('Repairs')).toBeTruthy();
+  await refresh();
+  await refresh();
+  expect(screen.queryByText('Repairs')).toBeNull();
+  expect(readIssues).toHaveBeenCalledTimes(5);
 });

@@ -212,13 +212,14 @@ export function WorkRoutes({ destination, places, visit }: {
   visit: (id: string) => void;
 }) {
   const { item, residents } = destination;
-  const [route, setRoute] = useState<{ id: string; history: string[]; restore?: string } | null>(null);
+  type Stop = { id: string; via: 'stack' | 'thread' };
+  const [route, setRoute] = useState<{ id: string; history: Stop[]; restore?: Stop } | null>(null);
   const routes = useRef<HTMLDivElement>(null);
   const back = useRef<HTMLButtonElement>(null);
   const origin = useRef<HTMLButtonElement>(null);
-  const history = route?.id === item.id ? route.history.filter(id => places.has(id)) : [];
+  const history = route?.id === item.id ? route.history.filter(stop => places.has(stop.id)) : [];
   const last = history.at(-1);
-  const previous = last && places.get(last)?.item;
+  const previous = last && places.get(last.id)?.item;
 
   useLayoutEffect(() => {
     if (!route) return;
@@ -233,15 +234,15 @@ export function WorkRoutes({ destination, places, visit }: {
     target?.focus();
   }, [item.id, route]);
 
-  function follow(id: string) {
+  function follow(id: string, via: Stop['via']) {
     if (id === item.id) return;
-    setRoute({ id, history: [...history, item.id] });
+    setRoute({ id, history: [...history, { id: item.id, via }] });
     visit(id);
   }
 
   function goBack() {
-    if (!previous) return;
-    setRoute({ id: previous.id, history: history.slice(0, -1), restore: item.id });
+    if (!last || !previous) return;
+    setRoute({ id: previous.id, history: history.slice(0, -1), restore: { id: item.id, via: last.via } });
     visit(previous.id);
   }
 
@@ -291,7 +292,8 @@ export function WorkRoutes({ destination, places, visit }: {
                 {layer ? (
                   <button type="button" aria-current={id === item.id ? 'step' : undefined}
                     title={[layer.title, workStatus(layer)].filter(Boolean).join(' · ')}
-                    ref={route?.restore === id ? origin : undefined} onClick={() => follow(id)}>
+                    ref={route?.restore?.via === 'stack' && route.restore.id === id ? origin : undefined}
+                    onClick={() => follow(id, 'stack')}>
                     {position} · {workName(layer)}{failedCI(layer) && ' · CI failed'}
                   </button>
                 ) : <span>Layer {position} unavailable</span>}
@@ -306,7 +308,8 @@ export function WorkRoutes({ destination, places, visit }: {
           <summary>Also linked in these threads · {linked.size}</summary>
           {[...linked.values()].map((work) => (
             <button key={work.id} type="button" title={work.title ?? workScope(work)}
-              ref={route?.restore === work.id ? origin : undefined} onClick={() => follow(work.id)}>
+              ref={route?.restore?.via === 'thread' && route.restore.id === work.id ? origin : undefined}
+              onClick={() => follow(work.id, 'thread')}>
               {workName(work)} · {workScope(work)}
             </button>
           ))}
