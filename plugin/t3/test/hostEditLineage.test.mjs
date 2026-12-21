@@ -9,9 +9,16 @@ import { threadKey } from '../src/projection.ts';
 import { worker } from '../src/release.ts';
 import { fixtureHost } from './fixtureHost.mjs';
 
-test('the canonical host binds newly recorded work to the moved checkout and leaves older work unbound',
+// A provider transfer replaces the thread record. Earlier work must not follow it into the
+// current checkout, and the resident names only the provider T3 currently records.
+const transitions = [
+  ['moved checkout', 'thread.metadata-updated', 'codex'],
+  ['provider transfer into another checkout', 'thread.provider-switched', 'claude'],
+];
+for (const [label, type, provider] of transitions) test(
+  `the canonical host binds newly recorded work after a ${label} and leaves older work unbound`,
   { skip: !process.env.T3_ROOT, timeout: 60_000 }, async t => {
-    const projectId = 'checkout-history';
+    const projectId = 'checkout-history-' + type.split('.')[1];
     const host = await fixtureHost(t, projectId);
     const worktree = join(host.workspaceRoot, '..', 'linked');
     const git = (...args) => execFileSync('git', ['-C', host.workspaceRoot, ...args], {
@@ -23,6 +30,8 @@ test('the canonical host binds newly recorded work to the moved checkout and lea
     const threadId = 'thread';
     const thread = host.threadCreated({ projectId, threadId });
     const at = thread.occurredAt;
+    const moved = { ...thread.payload, worktreePath: worktree, providerInstanceId: provider,
+      modelSelection: provider === 'codex' ? thread.payload.modelSelection : { instanceId: provider, model: 'default' } };
     const observed = suffix => {
       const runId = 'run-' + suffix;
       const rootNodeId = 'root-' + suffix;
@@ -40,7 +49,8 @@ test('the canonical host binds newly recorded work to the moved checkout and lea
       return [
         event('start-' + runId, 'run.created', {
           ...base, id: runId, ordinal: suffix === 'old' ? 1 : 2, rootNodeId,
-          modelSelection: thread.payload.modelSelection, providerInstanceId: 'codex',
+          ...(suffix === 'old' ? { modelSelection: thread.payload.modelSelection, providerInstanceId: 'codex' }
+            : { modelSelection: moved.modelSelection, providerInstanceId: provider }),
           userMessageId: 'input-' + suffix, activeAttemptId: null, checkpointId: null,
           contextHandoffId: null, requestedAt: at,
         }),
@@ -61,13 +71,12 @@ test('the canonical host binds newly recorded work to the moved checkout and lea
       assert.equal(before.checkout.digest, digest(host.workspaceRoot));
       assert.equal(before.files[0].checkoutId, before.checkout.id);
       assert.equal(before.tools[0].checkoutId, before.checkout.id);
+      assert.equal(before.provider, 'codex');
 
-      yield* sink.write({ events: [{
-        ...thread, id: 'thread-moved', type: 'thread.metadata-updated',
-        payload: { ...thread.payload, worktreePath: worktree },
-      }, ...observed('new')] });
+      yield* sink.write({ events: [{ ...thread, id: 'thread-moved', type, payload: moved }, ...observed('new')] });
       const result = yield* readThread(yield* evidence.thread(threadId), threadId);
       const [after] = result.actors;
+      assert.equal(after.provider, provider);
       assert.equal(after.checkout.digest, digest(worktree));
       assert.notEqual(before.checkout.id, after.checkout.id);
       for (const [original, history] of [[before.files, after.files], [before.tools, after.tools]]) {
