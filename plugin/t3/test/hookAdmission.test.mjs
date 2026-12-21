@@ -155,6 +155,24 @@ test('a delivery follows successive writers through an exclusive lock and a rese
   assert.deepEqual(recalled(conversation, session, 'after both writers'), [saved.runId]);
 });
 
+test('copies wait for a journaled write and report the committed native ID as stale', async t => {
+  const { history, conversation, deliver, base } = await fixture(t);
+  const session = { provider: 'codex', sessionId: 'busy-replay' };
+  const grant = conversation(session, 'capture-grant');
+  const writer = new DatabaseSync(history);
+  t.after(() => writer.close());
+  writer.exec('BEGIN EXCLUSIVE; UPDATE tracedecay_capture SET cursor=cursor+1');
+  const event = { ...base, session_id: session.sessionId, turn_id: 'repeated', last_assistant_message: 'one response' };
+  const pending = Promise.all(Array.from({ length: 4 }, () => deliver(event)));
+  await new Promise(done => setTimeout(done, 3_250));
+  writer.exec('ROLLBACK');
+  const copies = await pending;
+  assert.deepEqual(copies.map(({ status }) => status).sort(), [0, 1, 1, 1], JSON.stringify(copies));
+  for (const { status, receipt } of copies) if (status) assert.deepEqual(receipt, { state: 'stale' });
+  assert.equal(conversation(session, 'capture-status').cursor, grant.cursor + 1);
+  assert.deepEqual(recalled(conversation, session, event.last_assistant_message), ['Stop:id:repeated']);
+});
+
 test('a pending hook can follow several short writers past the first two waits', async t => {
   const { history, conversation, deliver, base } = await fixture(t);
   const session = { provider: 'codex', sessionId: 'busy-session' };
