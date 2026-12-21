@@ -169,7 +169,7 @@ const projectRoot = Effect.fn('TraceDecay.projectRoot')(function* (workspaceRoot
     try: signal => runGit(workspaceRoot, ['worktree', 'list', '--porcelain', '-z'], { signal }),
     catch: unavailable,
   });
-  const paths = stdout.split('\0').filter(line => line.startsWith('worktree ')).map(line => line.slice(9));
+  const paths = stdout.split('\0').filter(line => line.startsWith('worktree ')).map(line => resolve(line.slice(9)));
   if (!paths[0] || !paths.includes(workspaceRoot)) return yield* invalidInput();
   return yield* checkoutDirectory(paths[0]);
 });
