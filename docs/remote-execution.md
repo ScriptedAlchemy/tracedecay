@@ -233,6 +233,10 @@ writes go to that same disk and disappear at teardown. Workers exchange
 the archive, scripts and reports through shared storage. Directories provide
 no security boundary.
 
+A failing check's log ends with the log of each Bazel test target that failed,
+up to twenty of them. The guest and its Bazel output base are gone once the
+check ends, so without that a failure reports only a count.
+
 The printed results directory contains `plan.json`, per-check logs and Fabric
 records, and a final `summary.json`. A moved head or target makes a result
 stale. Failed, stale, blocked or incomplete runs exit nonzero.

@@ -221,6 +221,28 @@ class JobTests(unittest.TestCase):
         events.pop()
         self.assertEqual(verified(), ("j", False))
 
+    def test_a_failing_check_copies_out_the_logs_of_the_tests_that_failed(self):
+        """The guest and its Bazel output base are gone once the check ends, so the log must carry them."""
+        worker = (ci.ROOT / "scripts/bazel/fabric-pool-worker.sh").read_text()
+        start = worker.index("if [[ $rc != 0 ]]; then\n    # This guest")
+        capture = worker[start:worker.index("\nfi\n", start) + 4]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            failed = root / "bazel-testlogs/crates/tracedecay-sessions/unit_test"
+            failed.mkdir(parents=True)
+            (failed / "test.log").write_text("assertion failed: duplicate capture\n")
+            (root / "check.log").write_text(
+                "//crates/tracedecay-sessions:unit_test                    FAILED in 96.4s\n"
+                "//crates/tracedecay-cli:unit_test                         PASSED in 3.0s\n"
+                "//crates/tracedecay-gone:unit_test                        FAILED in 1.0s\n")
+            shown = ci.output("bash", "-eo", "pipefail", "-c", f'log=check.log\nrc=1\n{capture}', cwd=root)
+
+        self.assertIn("+++ //crates/tracedecay-sessions:unit_test", shown)
+        self.assertIn("assertion failed: duplicate capture", shown)
+        self.assertNotIn("tracedecay-cli", shown)
+        # A target whose log the guest no longer has is skipped, not an error.
+        self.assertNotIn("tracedecay-gone", shown)
+
     @unittest.skipUnless(shutil.which("unshare"), "needs unshare from util-linux")
     def test_span_worker_preserves_check_failure_even_when_sibling_succeeds(self):
         with tempfile.TemporaryDirectory(dir=ci.ROOT) as tmp:

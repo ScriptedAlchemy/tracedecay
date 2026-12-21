@@ -117,6 +117,17 @@ cd "$work/src"
 phase=check
 rc=0
 timeout --kill-after=30s "${minutes}m" bash -eo pipefail "/srv/checks/$key" "$@" || rc=$?
+if [[ $rc != 0 ]]; then
+    # This guest and its Bazel output base go when the check ends, so copy out what the failure said.
+    # Without it a failing check reports only a count, and has to be run again to learn anything.
+    while IFS= read -r target; do
+        path=${target#//}
+        path=bazel-testlogs/${path%%:*}/${target##*:}/test.log
+        [[ -r $path ]] || continue
+        printf '\n+++ %s\n' "$target"
+        tail -c 20000 "$path"
+    done < <(sed -n 's|^\(//[^ ]*\)  *FAILED.*|\1|p' "$log" | sort -u | head -20)
+fi
 df -h /mnt | tail -n 1
 read -r size avail < <(free_space)
 if [[ $rc != 0 ]] && { (( avail < 1 << 30 )) ||
