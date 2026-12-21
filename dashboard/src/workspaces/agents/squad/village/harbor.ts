@@ -8,7 +8,10 @@ import { boatWear, type Wear } from './wear.ts';
 import type { Resident } from './residents.ts';
 import { boatScales, boatState, destinations, workName, workScope } from './work.ts';
 
-export type Vessel = { id: string; state: ReturnType<typeof boatState>; label: string; scale: number; wear?: Wear; layer?: number | undefined };
+export type Vessel = {
+  id: string; state: ReturnType<typeof boatState>; label: string; scale: number;
+  wear?: Wear; layer?: number | undefined; berth?: number;
+};
 
 export const capacity = 3;
 export type Berth = { readonly position: Vector3; readonly yaw: number; readonly scale: number };
@@ -48,7 +51,8 @@ export function harborFleet(people: readonly Resident[], checkout: Pick<Checkout
   visiting?: string, moored: readonly (Vessel | undefined)[] = Array(capacity).fill(undefined)) {
   const manifest = harborManifest(people, checkout);
   const berths = assignBerths(moored, manifest, visiting);
-  return { manifest, berths, boats: berths.filter(boat => boat !== undefined) };
+  const boats = berths.flatMap((boat, berth) => boat ? [{ ...boat, berth }] : []);
+  return { manifest, berths, boats };
 }
 
 export function harbor(parent: Group, berths: readonly Berth[]) {

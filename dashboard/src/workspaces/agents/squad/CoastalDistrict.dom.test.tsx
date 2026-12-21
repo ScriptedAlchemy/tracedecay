@@ -1461,12 +1461,13 @@ function harborFixture(work: PullRequest[]) {
   const town = new Group();
   const harbor = coastalHarbor(town);
   const sail = vi.spyOn(harbor, 'sail');
+  const moor = vi.spyOn(harbor, 'moor');
   harborScene = { harbor, town };
   const panel = (work: PullRequest[], coverage: Partial<Squad['coverage']> = {}, others: Actor[] = []) =>
     squad({ currentActorId: active.id, startOnFoot: true },
       { ...live, actors: [{ ...active, work }, ...others], coverage: { ...live.coverage, ...coverage } });
   const { rerender } = render(panel(work));
-  return { harbor, sail, refresh: (...args: Parameters<typeof panel>) => rerender(panel(...args)) };
+  return { harbor, sail, moor, refresh: (...args: Parameters<typeof panel>) => rerender(panel(...args)) };
 }
 
 async function openHarbor() {
@@ -1694,6 +1695,34 @@ it.each(['partial', 'stale', 'replay'])('keeps the chosen boat through a tempora
   expect(returned.getByRole('combobox')).toHaveProperty('value', id);
   expect(returned.getByRole('button', { name: 'PR #4' })).toBeTruthy();
   expect(harbor.positions).toEqual(before);
+});
+
+it('preserves a vacant middle berth through replay and a fresh harbor scene', async () => {
+  const user = userEvent.setup();
+  const a = harborPullRequest(1), b = harborPullRequest(2), c = harborPullRequest(3), d = harborPullRequest(4);
+  const { harbor, moor, refresh } = harborFixture([a, b, c]);
+  await openHarbor();
+  const middle = harbor.positions.get(b.id)!.clone();
+  refresh([a, c]);
+  const sparse = new Map([...harbor.positions].map(([id, position]) => [id, position.clone()]));
+  expect([...sparse.keys()]).toEqual([a.id, c.id]);
+  expect(sparse.get(c.id)).not.toEqual(middle);
+  await user.click(screen.getByRole('button', { name: 'Map overview' }));
+  await user.click(screen.getByRole('button', { name: 'Replay' }));
+  expect(harbor.positions.size).toBe(0);
+  await user.click(screen.getByRole('button', { name: 'Back to live' }));
+  expect(harbor.positions).toEqual(sparse);
+  const town = new Group();
+  onTestFinished(() => dispose(town));
+  const rebuilt = coastalHarbor(town);
+  rebuilt.moor(moor.mock.calls.at(-1)![0]);
+  expect(rebuilt.positions).toEqual(sparse);
+  await openWalk();
+  refresh([c, d, a]);
+  rebuilt.moor(moor.mock.calls.at(-1)![0]);
+  const filled = new Map(sparse).set(d.id, middle);
+  expect(harbor.positions).toEqual(filled);
+  expect(rebuilt.positions).toEqual(filled);
 });
 
 it('keeps the picker override after replay clears an earlier visit', async () => {
