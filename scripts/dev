@@ -49,7 +49,7 @@ def main():
         parser.error("run scripts/prepare-fabric or set TRACEDECAY_FABRIC_ROOT (docs/remote-execution.md)")
     run += ["--root", str(root.resolve()), "--deadline", args.deadline]
     if command[0] == "bazel":
-        # A linked worktree's Git directory is outside the live export.
+        # Pass the submitter's revision and dirty flag to Bazel stamping.
         def git(*argv):
             return subprocess.check_output(["git", *argv], cwd=ROOT, text=True).strip()
         sha = git("rev-parse", "HEAD")

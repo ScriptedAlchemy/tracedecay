@@ -97,9 +97,15 @@ pedestrian routes, recorded execution and agent activity distinct.
   the submitter with a trusted Docker context.
   Guests have direct network access by default, including the internet and
   reachable private networks. Pass `--network isolated` for offline checks.
-  Each guest requests 16 GiB by default. Let Fabric select machines that fit. Run independent
-  checks concurrently when their writes cannot overlap. Use `scripts/dev
-  --distributed COMMAND ...` for compatible independent child processes.
+  Each guest requests 4 CPUs and 16 GiB by default. Set `--cpus` and
+  `--memory-mib` to change the request. Fabric selects providers with capacity
+  for that size. Run independent checks concurrently when their writes cannot
+  overlap. Use `scripts/dev --distributed COMMAND ...` for independent commands.
+  Build tool workers that inherit file descriptors above 2 stay with their
+  parent. Children that write to a pipe created inside the job stay with
+  their parent by default. Set
+  `FABRIC_SPAN_COST=cpu:10m` on each independent command in the guest script
+  that you expect to use about 10 minutes of CPU.
   Never silently fall back to host execution or replay an uncertain job.
   Inspect `fabric inspect JOB --json` before retrying.
 - Bazel is the sole workspace build, test, check, run, benchmark, and
@@ -120,14 +126,16 @@ pedestrian routes, recorded execution and agent activity distinct.
   `scripts/prepare-fabric` after `pnpm-lock.yaml` changes. The guest mounts
   its Linux packages on each pnpm invocation. Bazel
   resolves Rust dependencies from the workspace manifests and `Cargo.lock`.
-- After changing Rust dependencies, run
-  `scripts/dev bazel fetch --repo_env=CARGO_BAZEL_REPIN=workspace --repo=@c`.
-  Then run `scripts/dev bazel run //scripts:gen_builds`.
-  Use `CARGO_BAZEL_REPIN=<crate>` for a targeted dependency update. Commit
-  the refreshed lockfile and generated targets together.
+- By default and with `--on`, `scripts/dev` discards checkout writes at guest exit.
+  Use `scripts/dev --distributed` when you need to keep changes in the live
+  checkout. After changing Rust dependencies, run
+  `scripts/dev --distributed bazel fetch --repo_env=CARGO_BAZEL_REPIN=workspace --repo=@c`.
+  Then run `scripts/dev --distributed bazel run //scripts:gen_builds`.
+  Use `CARGO_BAZEL_REPIN=<crate>` for a targeted dependency update. Check
+  `git diff` and commit the refreshed lockfile and generated targets together.
 - Regenerate SDK declarations and dashboard contracts with
-  `scripts/dev pnpm --dir dashboard run contracts:generate` and verify with
-  `scripts/dev pnpm --dir dashboard run contracts:check`.
+  `scripts/dev --distributed pnpm --dir dashboard run contracts:generate`.
+  Verify with `scripts/dev pnpm --dir dashboard run contracts:check`.
 - Dashboard: `scripts/dev pnpm --dir dashboard run build` (rsbuild), `scripts/dev pnpm --dir dashboard run typecheck` (`tsc --noEmit`),
   `scripts/dev pnpm --dir dashboard test` (vitest).
 - libtest `--exact` requires the full module path and exits 0 when a filter

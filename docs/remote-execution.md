@@ -1,7 +1,8 @@
 # Development through Fabric
 
-Use an enrolled Fabric CLI and Python 3 on the submitting machine. From the
-repository root, run:
+Use an enrolled Fabric CLI and Python 3 on the submitting machine. Use a
+Docker context for Linux ARM64 on the submitter to prepare a root or to use
+the Python dispatcher's image fallback. From the repository root, run:
 
 ```sh
 fabric status
@@ -12,13 +13,18 @@ scripts/dev pnpm --dir dashboard test
 scripts/dev --stdin python3 -c 'import sys; print(sys.stdin.read())'
 ```
 
-The launcher passes arguments directly to `fabric run`. The selected native
-Linux guest has the **live, writable checkout** at `/workspace`, including
-untracked files. Use trusted providers and keep secrets out of the checkout.
-Guest scratch and Bazel outputs disappear at exit. Write wanted artifacts
-inside the checkout before exit. The guest gets the submitter's Git revision
-and dirty flag for Bazel stamping, without requiring access to the parent
-worktree. Avoid concurrent writes to the same files.
+By default and with `--on`, `scripts/dev` gives one native Linux guest a
+private copy of the checkout at `/workspace`. The copy includes tracked and
+unignored files. Fabric discards guest writes at exit. A direct `fabric run`
+with `--output PATH` saves a named file to the job's artifacts after a zero
+exit. `scripts/dev` has no `--output` or `--live` option.
+
+With `scripts/dev --distributed`, Fabric mounts the live checkout read-write
+at `/workspace`. Use trusted providers and keep secrets out of the checkout.
+Avoid concurrent writes to the same files. Fabric mounts a linked worktree's
+external Git directories read-only at the paths named by `.git` and
+`commondir`. For Bazel stamping, `scripts/dev` passes the submitter's Git
+revision and dirty flag.
 
 Both `scripts/dev` and the Python check dispatcher request direct networking
 by default. The provider must advertise `direct network approved` in
@@ -29,16 +35,23 @@ command to opt out. The first transfer and root build can take minutes.
 `scripts/dev` allows 15 minutes for admission, configurable with `--deadline`.
 Later jobs reuse the provider's cached root.
 
-Each guest requests 4 CPUs and 16 GiB by default. Change the size with
-`--cpus 8 --memory-mib 24576`. A VM keeps its requested size until exit.
-Fabric places the next job using the latest offers. Connected runs select
-Linux hosts in the primary enrollment. Use `--on NAME` to pin one host.
+Each guest requests 4 CPUs and 16 GiB by default. Change the request with
+`--cpus 8 --memory-mib 24576`. Fabric selects providers with capacity for
+the requested size. The `--max-resources` flag is available only on
+`fabric span`. Connected runs select Linux hosts in the primary enrollment.
+Reserve `--on NAME` for diagnosing a specific provider.
 
 Submit independent jobs concurrently to spread work. Use `--distributed`
-for a process tree compatible with Fabric Span. It needs at least two
-eligible providers. Each member must fit the entire request. A single
-Rust compilation stays on one guest. Use a Fabric version that supports
-`run --distributed --requires host=linux` for connected Span jobs.
+to let Fabric Span place independent commands. Span needs at least two
+eligible providers. Each member must fit the entire request. A child that
+inherits a file descriptor above 2 stays with its parent. This includes
+build tool workers that inherit a jobserver descriptor or IPC channel.
+By default, a child that writes to a pipe created inside the job also stays
+with its parent. Set `FABRIC_SPAN_COST=cpu:10m` on an independent command
+that you expect to use about 10 minutes of CPU. Set the hint on each heavy
+command in the guest script so Span can place them as they start.
+Use a Fabric version that supports `run --distributed --requires host=linux`
+for connected Span jobs.
 Use the job ID with `fabric inspect JOB --json` to check placement or
 diagnose failures. The launcher never reruns a failed command locally.
 
@@ -76,11 +89,11 @@ that command. Update the download checksums
 in `scripts/bazel/prepare-fabric.sh` and `MODULE.bazel` alongside version pins.
 
 For the four self-contained Python suites, run `python3 scripts/fabric_check.py`
-directly on the submitter. It streams declared inputs to up to four ready
-Linux ARM64 providers with 16 GiB available per guest, checks each receipt and prints counts and hashes.
-It uses the same root selection and falls back to the pinned Python image
-when no prepared root is configured or installed. Repeat `--on NAME`
-to select specific workers.
+directly on the submitter. The dispatcher requests 1 CPU and 16 GiB for each
+guest. It streams declared inputs to up to four ready Linux ARM64 providers,
+checks each receipt, and prints counts and hashes. Without a configured or
+installed root, the dispatcher uses the pinned Python image through Docker
+on the submitter. Repeat `--on NAME` to select specific workers.
 
 ## Run Linux checks for open PRs
 
