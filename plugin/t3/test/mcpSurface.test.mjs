@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { subscribe, unsubscribe } from 'node:diagnostics_channel';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
 import { test } from 'node:test';
 import * as Effect from 'effect/Effect';
@@ -98,6 +99,23 @@ test('lists four read-only tools and dispatches their distinct operations', { ti
   });
   assert.equal(mcp.seen.length, requests.length);
   assert.equal(mcp.frames.length, requests.length + 2);
+});
+
+test('each MCP history read checks checkout ownership with one Git process', async t => {
+  const root = await fixture(t);
+  const mcp = session(t, root, { history: input => Effect.succeed({ sessionId: input.sessionId }) });
+  const launches = [];
+  const observe = ({ process: child }) => child.once('spawn', () => {
+    if (/^git(\.exe)?$/i.test(basename(child.spawnfile))) launches.push(child.spawnargs);
+  });
+  subscribe('child_process', observe);
+  t.after(() => unsubscribe('child_process', observe));
+  const lookup = id => call(id, 'tracedecay_history', { operation: 'handoff', provider: 'codex', sessionId: 'active' });
+  mcp.send(initialize, initialized, lookup(2), lookup(3));
+  await mcp.end();
+  for (const id of [2, 3]) assert.deepEqual(result(mcp.frames, id).structuredContent, { sessionId: 'active' });
+  assert.equal(launches.length, 2);
+  assert.ok(launches.every(args => args.includes('--git-common-dir') && args.includes('--show-toplevel')));
 });
 
 test('graph arguments describe and validate only the requested operation', async t => {
