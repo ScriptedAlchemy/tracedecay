@@ -330,8 +330,7 @@ test('a walk enters a new project at its root and returns to each checkout’s o
         try {
           const [kind, owner, path] = JSON.parse(road.value);
           if (kind === 'path') return { ...road, checkoutId: owner, path };
-          if (kind === 'project') return { ...road, projectId: owner };
-          return { ...road, kind };
+          return kind === 'project' ? { ...road, projectId: owner } : { ...road, landing: kind, checkoutId: owner };
         } catch {
           return { ...road, civic: true };
         }
