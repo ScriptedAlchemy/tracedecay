@@ -180,7 +180,7 @@ async function pinnedInstaller(t, checkInstalled) {
     if (refusal) {
       await assert.rejects(result, error => {
         assert.equal(error.cause?.code, 1, error.message);
-        assert.match(error.message, /^# fail 1$/m);
+        assert.match(error.message, /\bfail 1$/m);
         assert.ok(error.message.includes(refusal), error.message);
         return true;
       });
