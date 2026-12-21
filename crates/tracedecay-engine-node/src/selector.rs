@@ -641,16 +641,14 @@ impl Render<'_> {
                 calls.same_name_count += 1;
             }
         }
+        let Some((exact, suffix)) = self.member else {
+            self.result.member_calls = Some(calls);
+            return Ok((sources, sites));
+        };
         for (ordinal, row) in index.unbound(control).enumerate() {
             let row = row?;
             if row.kind != RelationEdgeKindV1::Calls
-                || !row
-                    .reference_name
-                    .rsplit_once('.')
-                    .is_some_and(|(_, name)| name == selected.simple_name)
-                || self.member.is_some_and(|(exact, suffix)| {
-                    row.reference_name != *exact && !row.reference_name.ends_with(suffix)
-                })
+                || (row.reference_name != *exact && !row.reference_name.ends_with(suffix))
                 || row.reference_name.encode_utf16().count() > 512
             {
                 continue;

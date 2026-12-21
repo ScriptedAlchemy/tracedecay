@@ -1,6 +1,6 @@
 import { lazy, Suspense, type RefCallback, type ReactNode, useCallback, useEffect, useId, useMemo, useLayoutEffect, useRef, useState } from 'react';
 import { actorLabel, actorStatus } from '../model.ts';
-import { residentStatus } from './walkPeople.ts';
+import { residentStatus, residentThread } from './walkPeople.ts';
 import { operatorLabels } from './operatorVisit.ts';
 import { StreetGuide } from './StreetGuide.tsx';
 import { matchLabel, neighborhoods, working, type Resident } from './residents.ts';
@@ -9,6 +9,7 @@ import type { mountWorld } from './world.ts';
 import { Doorstep } from './Doorstep.tsx';
 import { homeFor, observations } from './history.ts';
 import { PlaybackBar } from './PlaybackBar.tsx';
+import { RequestLandmark, type ShowRequests } from './RequestLandmark.tsx';
 import {
   pauseReplay, playReplay, reconstruct, replayFrame, retained, timeline, type Replay,
 } from './playback.ts';
@@ -31,11 +32,13 @@ interface VillageProps {
   streets: readonly (readonly Resident[])[];
   selectedId: string | null;
   onSelect: (id: string) => void;
-  onShowRequests?: (trigger: HTMLButtonElement, actorId?: string) => void;
+  onShowRequests?: ShowRequests;
+  pendingRequests?: boolean;
   requestTriggerRef?: RefCallback<HTMLButtonElement>;
   controls?: ReactNode;
   drawerOpen?: boolean;
   onDismissDrawer?: () => void;
+  onReplayChange?: (active: boolean) => void;
   renderEvidence?: SquadViewProps['renderEvidence'];
   onUnavailable: () => void;
   stale: boolean;
@@ -133,9 +136,11 @@ export function Village({
   selectedId,
   onSelect,
   onShowRequests,
+  pendingRequests,
   controls,
   drawerOpen,
   onDismissDrawer,
+  onReplayChange,
   renderEvidence,
   requestTriggerRef,
   onUnavailable,
@@ -188,9 +193,11 @@ export function Village({
   const actors = useMemo(() => new Map(livePeople.map(({ actor }) => [actor.id, actor])), [livePeople]);
   const moments = useMemo(() => timeline(livePeople, scope), [livePeople, scope]);
   const replay = useMemo(
-    () => (!stale && recording && retained(recording.moments, moments) ? recording : null),
-    [recording, stale, moments],
+    () => (actorsAvailable && !stale && recording && retained(recording.moments, moments) ? recording : null),
+    [recording, stale, actorsAvailable, moments],
   );
+  const replayActive = replay !== null;
+  useLayoutEffect(() => onReplayChange?.(replayActive), [onReplayChange, replayActive]);
   const replayMoment = replay?.moments[replay.index];
   const replayMoments = replay?.moments;
   const replayIndex = replay?.index;
@@ -198,8 +205,10 @@ export function Village({
   useEffect(() => {
     if (!recording || replay) return;
     setRecording(null);
-    setReplayNotice(stale ? 'Replay stopped because observations are stale.' : 'Replay stopped because recorded activity changed.');
-  }, [recording, replay, stale]);
+    setReplayNotice(stale ? 'Replay stopped because observations are stale.'
+      : !actorsAvailable ? 'Replay stopped because agent observations are unavailable.'
+      : 'Replay stopped because recorded activity changed.');
+  }, [recording, replay, stale, actorsAvailable]);
   useEffect(() => {
     setRecording(null);
     setReplayNotice(null);
@@ -242,6 +251,7 @@ export function Village({
     };
   }, [replay]);
   const people = useMemo(() => replayMoments ? sceneStreets.flat() : livePeople, [sceneStreets, replayMoments, livePeople]);
+  const residentsById = useMemo(() => new Map(people.map(row => [row.actor.id, row])), [people]);
   const liveRosterMatches = replay ? undefined : rosterMatches;
   const pages = useMemo(() => neighborhoods(sceneStreets, liveRosterMatches), [sceneStreets, liveRosterMatches]);
   const unlinkedCaption = partialRoster || stale ? 'No link observed in loaded residents' : 'No link in this squad';
@@ -254,8 +264,8 @@ export function Village({
   );
   const pinScopes = useMemo(() => workPinScopes(places), [places]);
   const areaCount = pages.filter((p) => p.area.first === p.index).length;
-  const [visiting, setVisiting] = useState<string | null>(null);
-  const spot = visiting === null ? undefined : places.get(visiting);
+  const [visiting, setVisiting] = useState<{ id: string; issue: boolean } | null>(null);
+  const spot = visiting && places.get(visiting.id);
 
   const [anchor, setAnchor] = useState(() => {
     if (projectWork?.currentActorId && actors.has(projectWork.currentActorId)) return projectWork.currentActorId;
@@ -338,7 +348,8 @@ export function Village({
   // the walker. Keep the current checkout owner when following a colleague.
   function followResident(id: string) {
     const target = actors.get(id);
-    if (!actorsAvailable || !target?.threadId || target.retained || !live || stale || replay) return;
+    const thread = target && residentThread({ actor: target });
+    if (!thread || !actorsAvailable || target?.retained || !live || stale || replay) return;
     rewind(null);
     const host = outing?.owner ?? projectWork?.currentActorId;
     const current = host ? actors.get(host) : undefined;
@@ -350,7 +361,7 @@ export function Village({
     setVisiting(null);
     onDismissDrawer?.();
     lastStreetOwner.current = undefined;
-    setOuting({ owner, follow: id, thread: target.threadId });
+    setOuting({ owner, follow: id, thread, followDigest: target?.checkout?.digest });
     setOverview(false);
     town.current?.querySelector<HTMLElement>('.td-walk')?.focus({ preventScroll: true });
   }
@@ -363,8 +374,9 @@ export function Village({
     if (focus >= 0) setAnchor(selectedId);
   }, [focus, selectedId]);
   useEffect(() => {
-    if (!spot || selectedId) setVisiting(null);
-  }, [spot, selectedId]);
+    const partial = stale || partialRoster || (visiting?.issue && orchard.value?.partial);
+    if (selectedId || (!spot && !partial)) setVisiting(null);
+  }, [spot, selectedId, stale, partialRoster, visiting, orchard.value?.partial]);
   const chosen = residents.find((a) => a.actor.id === selectedId);
   const history = useMemo(() => (chosen ? observations(chosen.actor) : []), [chosen]);
   const position =
@@ -493,7 +505,7 @@ export function Village({
       return;
     }
     const window = replay?.moments ?? moments;
-    if (!stale && ready && window[index]) {
+    if (actorsAvailable && !stale && ready && window[index]) {
       setReplayNotice(null);
       if (outing?.follow) setOuting({ owner: outing.owner });
       setRecording({ ...replayFrame(window, index), speed: replay?.speed ?? 1 });
@@ -519,12 +531,12 @@ export function Village({
     setAnchor(id);
     onSelect(id);
   }
-  const travel = useRef<(id: string) => void>(() => {});
-  const visit = (id: string) => {
+  const travel = useRef<(id: string, issue?: boolean) => void>(() => {});
+  const visit = (id: string, issue = places.get(id)?.item.kind === 'issue') => {
     if (replay) return;
     navigation.current++;
     if (selectedId) onSelect(selectedId);
-    setVisiting(id);
+    setVisiting({ id, issue });
   };
   function explore() {
     if (!projectWork?.readIssues) return;
@@ -532,7 +544,7 @@ export function Village({
     void orchard.request(projectWork.readIssues, (fresh) => {
       if (orchard.value || navigation.current !== start) return;
       const first = fresh.issues.find((i) => !places.has(i.id)) ?? fresh.issues[0];
-      if (first) travel.current(first.id);
+      if (first) travel.current(first.id, true);
     });
   }
   useLayoutEffect(() => {
@@ -673,6 +685,15 @@ export function Village({
         data-ready={ready}
         data-world="true"
         onKeyDown={(e) => {
+          const target = e.target as HTMLElement;
+          if (e.key.toLowerCase() === 'r' && onShowRequests && pendingRequests && live && !stale && !replay && !drawerOpen &&
+              !e.altKey && !e.ctrlKey && !e.metaKey && !e.nativeEvent.isComposing &&
+              !target.closest('input, textarea, select, [contenteditable]')) {
+            e.preventDefault();
+            e.stopPropagation();
+            if (!e.repeat) onShowRequests(target);
+            return;
+          }
           if (!onFoot && (e.key === 'm' || e.key === 'M') && !e.altKey && !e.ctrlKey && !e.metaKey &&
               !e.nativeEvent.isComposing && !(e.target as Element).closest('input, textarea, select, [contenteditable]') &&
               live && !stale && !replay && !drawerOpen) {
@@ -720,7 +741,7 @@ export function Village({
                   if (replay) setRecording({ ...stopReplay(replay), selectedRecord });
                 }}
                 toggleReplay={toggleReplay}
-                replayDisabled={stale || !ready}
+                replayDisabled={stale || !actorsAvailable || !ready}
                 watching={watch.watching}
                 shot={watch.shot}
                 toggle={() => {
@@ -761,10 +782,10 @@ export function Village({
           {awaitingDeparture ? openingStreet : <Suspense fallback={openingStreet}>
             {onFoot && !ready && <span className="td-town-loading">Opening streets…</span>}
             <CoastalWalk key={scope} world={loaded} unavailable={unavailableGraphics} people={people} actorsAvailable={actorsAvailable && live && !stale && !scrubbing && !replay}
-              ownerId={outing ? outing.owner : streetOwner()?.actor.id}
+              partialRoster={partialRoster} ownerId={outing ? outing.owner : streetOwner()?.actor.id}
               outing={outing} returnGate={outing?.gate} overview={!onFoot}
               mapTags={live && !replay && !stale && !drawerOpen && !exploring ? tags : []}
-              resume={enterStreet} visiting={spot?.item.id} replay={!!replay}
+              resume={enterStreet} pullRequestVisit={visiting?.issue ? null : visiting} replay={!!replay}
               survey={survey} projectTravel={projectTravel} scope={scope ?? ''} projectWork={projectWork}
               travellerId={hostActorId ?? projectWork?.currentActorId} exit={leaveStreet}
               selectedId={selectedId} arrive={id => { if (selectedId !== id) follow(id); }}
@@ -775,7 +796,11 @@ export function Village({
                 if (onVisitResident) onVisitResident(id, active?.tagName === 'BUTTON' ? active as HTMLButtonElement : undefined);
                 else if (selectedId !== id) follow(id);
               }}
-              visitBoat={id => { leaveStreet(); visit(id); }} inspect={inspect}
+              visitBoat={id => {
+                restoreCaptionFocus.current = true;
+                setOverview(true);
+                visit(id);
+              }} inspect={inspect}
               requests={onShowRequests} discriminators={discriminators} />
           </Suspense>}
           {!onFoot && <>
@@ -836,6 +861,12 @@ export function Village({
               <Icon name={paused ? 'play' : 'pause'} />
             </button>
           </div>
+          {live && !stale && !scrubbing && !replay && !drawerOpen && !exploring && onShowRequests && tags.map(tag => {
+            if (!tag.key.startsWith('request:')) return null;
+            const resident = residentsById.get(tag.key.slice('request:'.length));
+            return resident && <RequestLandmark key={tag.key} resident={resident} names={discriminators}
+              at={pins.get(tag.key)} show={onShowRequests} />;
+          })}
           {visible
             .flat()
             .filter((r) => pins.has(r.actor.id))
@@ -970,6 +1001,7 @@ export function Village({
               selected={spot?.item.id ?? null}
               source={projectWork}
               unlinkedCaption={unlinkedCaption}
+              partialRoster={partialRoster}
               orchard={orchard}
               stale={stale}
             />}

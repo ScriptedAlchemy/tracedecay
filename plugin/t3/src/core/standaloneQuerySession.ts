@@ -8,14 +8,11 @@ import { CheckoutIdentityError, verifyQueryCheckout } from './standaloneIdentity
 
 type ReaderLifetime = {
   readonly ready: Promise<void>;
-  close(): void;
+  close(): Promise<void>;
 };
 
 export const acquireReader = <R extends ReaderLifetime, E>(open: Effect.Effect<R, E>) =>
-  Effect.acquireRelease(open, reader => Effect.promise(() => {
-    reader.close();
-    return reader.ready;
-  }));
+  Effect.acquireRelease(open, reader => Effect.promise(() => reader.close()));
 
 type NativeReader = ReaderLifetime & {
   read(worktree: null, input: unknown): Effect.Effect<unknown, unknown>;
@@ -28,7 +25,7 @@ export const acquireQueryReader = Effect.fn('TraceDecay.acquireQueryReader')(fun
   yield* Effect.tryPromise({ try: () => reader.ready, catch: unavailable });
   return (input: unknown) => reader.read(null, input).pipe(
     Effect.mapError(unavailable),
-    Effect.onInterrupt(() => Effect.sync(() => reader.close())),
+    Effect.onInterrupt(() => Effect.promise(() => reader.close())),
   );
 });
 

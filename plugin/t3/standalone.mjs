@@ -106,12 +106,13 @@ export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries
   ));
   const query = input => Effect.flatMap(reader, execute => execute(input));
   const worldAddress = { environmentId: 'standalone', checkoutId: identity(JSON.stringify(['standalone', workspaceRoot])) };
-  // The reader searches only this checkout. Name it and the failed request so
-  // the caller can rerun in the checkout that holds the path or symbol.
   const unanswered = request => new StandaloneError({ reason: 'unavailable', diagnostic: {
     checkoutPath: workspaceRoot, query: request,
-    recovery: `Check that the requested path or symbol exists in ${JSON.stringify(workspaceRoot)}, ` +
-      `or run ${standaloneCommand} with the checkout that contains it.`,
+    recovery: request.operation === 'freshness' || request.operation === 'status'
+      ? `Retry the ${request.operation} query in ${JSON.stringify(workspaceRoot)}. ` +
+        'If it fails again, verify that Git can read the checkout.'
+      : `Check that the requested path or symbol exists in ${JSON.stringify(workspaceRoot)}, ` +
+        `or run ${standaloneCommand} with the checkout that contains it.`,
   } });
   // The native answer before its citations are checked. Source lookup checks
   // its own file against the same generation.
@@ -260,13 +261,8 @@ const prepareImpact = Effect.fn('TraceDecay.prepareImpact')(function* ({ root, h
   const write = history !== undefined && note !== undefined;
   const opened = history === undefined ? null : yield* decisionFile(history, write ? { create: true, write: true } : undefined);
   const db = opened?.db;
-  if (write) yield* beginDecisionWrite(db);
-  const list = yield* historyOperation(() => {
+  const prepareList = historyOperation(() => {
     if (!db) return null;
-    if (write) db.exec(`CREATE TABLE IF NOT EXISTS tracedecay_decisions (
-      project TEXT NOT NULL, revision INTEGER NOT NULL, path TEXT NOT NULL, record TEXT NOT NULL,
-      PRIMARY KEY (project, revision)
-    ) STRICT`);
     if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='tracedecay_decisions' AND type='table'").get()) return null;
     if (history && db.prepare(
       'SELECT 1 FROM tracedecay_decisions WHERE project IN (?, ?) LIMIT 1',
@@ -281,6 +277,7 @@ const prepareImpact = Effect.fn('TraceDecay.prepareImpact')(function* ({ root, h
         ORDER BY revision DESC LIMIT 5) recent ON true
       ORDER BY recent.revision DESC`);
   });
+  let list = yield* prepareList;
   const decisions = {
     read: path => Effect.gen(function* () {
       if (!list) return { revision: 0, more: false, items: [] };
@@ -303,18 +300,17 @@ const prepareImpact = Effect.fn('TraceDecay.prepareImpact')(function* ({ root, h
       }),
     );
   }
-  const read = inspect(request).pipe(
-    Effect.provideService(DecisionHistory, decisions),
-    Effect.provideService(CodeAnalysis, { read: analysis }),
-  );
-  const checkedRead = Effect.gen(function* () {
-    const result = yield* read;
+  const checkedRead = (code = analysis) => Effect.gen(function* () {
+    const result = yield* inspect(request).pipe(
+      Effect.provideService(DecisionHistory, decisions),
+      Effect.provideService(CodeAnalysis, { read: code }),
+    );
     if (checkout && (yield* historyCheckout(workspaceRoot)).checkoutId !== checkout.checkoutId)
       return yield* unavailable();
     if (opened) yield* opened.verifyIdentity.pipe(Effect.mapError(decisionHistoryError));
     return result;
   });
-  const result = yield* checkedRead;
+  const result = yield* checkedRead();
   if (note === undefined) return { result };
   if (!db || result.analysis.state !== 'ready') return yield* unavailable();
   const { digest, worktree } = result.analysis;
@@ -326,15 +322,36 @@ const prepareImpact = Effect.fn('TraceDecay.prepareImpact')(function* ({ root, h
   });
   const record = parseDecision({ ...input, revision: result.projectRevision + 1,
     threadId: null, authoredAt: new Date().toISOString() });
+  // Reading the checkout can index it natively. Do that without the writer
+  // lock, which would refuse every other writer of this history while it is
+  // held. The final read reuses this analysis to check the citation, and the
+  // revision comparison refuses a save when another decision was appended
+  // after the sequence was read above.
+  const current = yield* analysis(request);
   signal?.throwIfAborted();
-  const saved = yield* historyOperation(() => db.prepare(`INSERT INTO tracedecay_decisions (project,revision,path,record)
-    SELECT ?,?,?,? WHERE (SELECT coalesce(max(revision), 0) FROM tracedecay_decisions WHERE project=?)=?`)
-    .run(projectId, record.revision, path, JSON.stringify(record), projectId, result.projectRevision));
-  if (!saved.changes) return yield* conflict();
-  const recorded = yield* checkedRead;
-  if (expected && recorded.decisions[0]?.source !== 'matching')
-    return yield* new StandaloneError({ reason: 'stale' });
-  return { result: recorded, transaction: db };
+  // A refused save releases the lock at once rather than when the scope
+  // closes, which happens only after the native reader is torn down. Closing
+  // the file still rolls back if this statement fails.
+  const rollback = historyOperation(() => db.isTransaction && db.exec('ROLLBACK')).pipe(Effect.ignore);
+  return yield* Effect.gen(function* () {
+    yield* beginDecisionWrite(db);
+    // The file may have been replaced during the unlocked analysis. SQLite
+    // then refuses the write, which would surface as `unavailable`.
+    yield* opened.verifyIdentity.pipe(Effect.mapError(decisionHistoryError));
+    yield* historyOperation(() => db.exec(`CREATE TABLE IF NOT EXISTS tracedecay_decisions (
+      project TEXT NOT NULL, revision INTEGER NOT NULL, path TEXT NOT NULL, record TEXT NOT NULL,
+      PRIMARY KEY (project, revision)
+    ) STRICT`));
+    list = yield* prepareList;
+    const saved = yield* historyOperation(() => db.prepare(`INSERT INTO tracedecay_decisions (project,revision,path,record)
+      SELECT ?,?,?,? WHERE (SELECT coalesce(max(revision), 0) FROM tracedecay_decisions WHERE project=?)=?`)
+      .run(projectId, record.revision, path, JSON.stringify(record), projectId, result.projectRevision));
+    if (!saved.changes) return yield* conflict();
+    const recorded = yield* checkedRead(() => Effect.succeed(current));
+    if (expected && recorded.decisions[0]?.source !== 'matching')
+      return yield* new StandaloneError({ reason: 'stale' });
+    return { result: recorded, transaction: db };
+  }).pipe(Effect.onError(() => rollback));
 });
 
 const bounded = (budget, stage, effect) => Effect.gen(function* () {
@@ -389,10 +406,22 @@ const openClient = Effect.fn('TraceDecay.openClient')(function* (options, sessio
 
 export const createClient = asPromise(openClient);
 
+// Admit the checkout once per invocation. Every subsequent check verifies the
+// original argument and Git common directory without resolving HEAD again.
+const checkedHistoryCheckout = root => {
+  let checkoutId;
+  return Effect.gen(function* () {
+    if (checkoutId === undefined) checkoutId = yield* historyCheckoutId(root);
+    else yield* verifyQueryCheckout(root, checkoutId).pipe(Effect.mapError(unavailable));
+    return checkoutId;
+  });
+};
+
 const conversation = Effect.fn('TraceDecay.standaloneConversation')(function* ({ root, history, request }) {
   if (typeof history !== 'string' || !history || history === ':memory:' || history.includes('\0'))
     return yield* invalidInput();
-  return yield* conversationHistory(history, request, historyCheckoutId(root));
+  const reading = request?.operation === 'recall' || request?.operation === 'handoff';
+  return yield* conversationHistory(history, request, reading ? checkedHistoryCheckout(root) : historyCheckoutId(root));
 });
 
 export const standaloneConversation = asPromise(conversation);
@@ -409,12 +438,11 @@ const decisions = Effect.fn('TraceDecay.standaloneDecisions')(function* ({ root,
 
 export const standaloneDecisions = asPromise(decisions);
 
-// Resolve the physical checkout again at each consent and publication check.
 const automationOptions = ({ root, history, store, config, output, generators }) => ({
   store, config, output, generators,
   ...(history !== undefined && { history: {
     file: history,
-    checkout: historyCheckoutId(root).pipe(Effect.mapError(() => new AutomationError({ reason: 'unavailable' }))),
+    checkout: checkedHistoryCheckout(root).pipe(Effect.mapError(() => new AutomationError({ reason: 'unavailable' }))),
   } }),
 });
 
@@ -422,6 +450,23 @@ export const standaloneAutomation = asPromise(options => {
   if ((options.root === undefined) !== (options.history === undefined)) return Effect.fail(invalidInput());
   return standaloneAutomationProgram(automationOptions(options), options.request);
 });
+
+const hookRecovery = {
+  denied: 'Check the checkout root and private history file. Use capture-status for this provider and session to verify consent.',
+  unavailable: 'Check TRACEDECAY_HOOK_HISTORY. For a new private history, use capture-grant only for a session you want to record.',
+  'invalid-input': 'Use an absolute TRACEDECAY_HOOK_HISTORY path and check the native event format.',
+  'invalid-record': 'Keep the damaged history intact. Export readable exchanges and choose a separate private history file.',
+  conflict: 'History is busy. Check capture-status after the other writer finishes.',
+  stale: 'Check capture-status and the existing event before resubmitting. This delivery may be a duplicate.',
+};
+
+function nativeHookError(provider, history, error) {
+  if ((provider !== 'codex' && provider !== 'pi') || error.diagnostic) return error;
+  const recovery = !history && error.reason === 'denied'
+    ? 'To record events, set TRACEDECAY_HOOK_HISTORY to an absolute private file outside the checkout.'
+    : hookRecovery[error.reason];
+  return recovery ? { ...error, diagnostic: { recovery } } : error;
+}
 
 async function conversationInput(signal) {
   const chunks = [];
@@ -492,13 +537,15 @@ async function main() {
   }
   if (positionals.length !== 1) return usage('tracedecay ' + operation.usage);
   if (operation.name === 'hook') {
+    const file = history ?? process.env.TRACEDECAY_HOOK_HISTORY;
     const program = Effect.scoped(Effect.gen(function* () {
       const frame = yield* Effect.tryPromise({ try: conversationInput, catch: invalidInput });
-      return yield* captureHook(root, history ?? process.env.TRACEDECAY_HOOK_HISTORY, values.hook, frame);
+      return yield* captureHook(root, file, values.hook, frame);
     }));
     if (history !== undefined) return runCli(program, streams);
     // Native hooks must not interpret a receipt as model guidance or a decision.
-    const status = await runCli(Effect.asVoid(program), { ...streams, stdout: streams.stderr });
+    const delivery = program.pipe(Effect.asVoid, Effect.mapError(error => nativeHookError(values.hook, file, error)));
+    const status = await runCli(delivery, { ...streams, stdout: streams.stderr });
     if (status === 0 && values.hook === 'kiro') streams.stdout.write('{}\n');
     return status;
   }
@@ -516,7 +563,13 @@ async function main() {
     const program = operation.name === 'adopt-history' ? adopt({ root, history }) : Effect.gen(function* () {
       const frame = yield* Effect.tryPromise({ try: conversationInput, catch: invalidInput });
       const request = yield* decodeHistoryFrame(frame);
-      return yield* conversation({ root, history, request });
+      const result = yield* conversation({ root, history, request });
+      if (request.provider === 'codex' && result.state === 'enabled' &&
+          (request.operation === 'capture-grant' || request.operation === 'capture-status')) {
+        console.warn('Capture consent is enabled. Codex hook registration and trust are unverified. ' +
+          'Review disabled or modified hooks in /hooks and compare the capture-status cursor before and after a turn.');
+      }
+      return result;
     });
     return runCli(Effect.scoped(program), streams);
   }

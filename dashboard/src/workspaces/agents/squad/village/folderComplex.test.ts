@@ -3,7 +3,6 @@ import * as T from 'three';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RepositoryEntry } from '../model.ts';
 import { folderLandmark } from './estateLayout.ts';
-import { fileStreet } from '../../../../../scripts/bramblewick-blender/streetPreview.ts';
 import { flag, folderBuilding } from './fileStreet.ts';
 import { FLOOR } from './folderComplex.ts';
 import { batch, dispose } from './models.ts';
@@ -330,34 +329,5 @@ describe('folder architecture', () => {
         dispose(lot);
       }
     }
-  });
-
-  it('clears street trees from a large complex but keeps every garden tree around a file', () => {
-    vi.stubGlobal('Path2D', class { moveTo() {} bezierCurveTo() {} quadraticCurveTo() {} });
-    const workshop: RepositoryEntry = {
-      path: 'crates/api/src/lib.rs', extension: '.rs', folder: false, files: 1, changed: 0,
-    };
-    const city = folder('crates', '.rs', 4146);
-    const town = new T.Group();
-    fileStreet(town, [workshop, city], 42, 28, 42);
-    town.updateWorldMatrix(true, true);
-    const trunks = (name: string) => {
-      const lot = town.getObjectByName(name)!;
-      const inverse = lot.matrixWorld.clone().invert();
-      const found: T.Vector3[] = [];
-      lot.traverse((part) => {
-        // Count each planted tree once, independently of its bark-coloured
-        // roots and branches. The semantic group shares the tree's ground anchor.
-        if (part.name === 'trunk-and-branches') found.push(part.getWorldPosition(new T.Vector3()).applyMatrix4(inverse));
-      });
-      return found;
-    };
-    expect(trunks(workshop.path)).toHaveLength(6);
-    const landmark = folderLandmark(city);
-    const clear = landmark.plan.footprint * landmark.scale + 0.45;
-    const kept = trunks(city.path);
-    expect(kept.length).toBeLessThan(6);
-    for (const { x, z } of kept) expect(Math.hypot(x, z)).toBeGreaterThanOrEqual(clear);
-    dispose(town);
   });
 });

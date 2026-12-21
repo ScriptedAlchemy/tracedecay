@@ -25,7 +25,7 @@ export async function openTools(page) {
 
 export async function openPanel(t, {
   remote = process.env.TRACEDECAY_WEB_DIST ?? resolve(import.meta.dirname, '../dist/web'),
-  pageOptions, configureHost, presence = false,
+  pageOptions, configureHost, presence = false, presenceOnly = false,
 } = {}) {
   const web = resolve(process.env.T3_ROOT, 'apps/web');
   const require = createRequire(join(web, 'package.json'));
@@ -42,6 +42,7 @@ export async function openPanel(t, {
   const presenceMounts = presence ? `
     window.addPresenceColumn = (scope) => {
       const column = document.createElement('section');
+      column.dataset.chatColumn = '';
       column.dataset.chatThreadKey = scopedThreadKey(scopeThreadRef(scope.environmentId, scope.threadId));
       column.dataset.chatProjectId = scope.projectId;
       column.innerHTML = '<form data-chat-composer-form><input data-testid="composer-editor" aria-label="' + scope.projectId + '"></form>';
@@ -50,7 +51,11 @@ export async function openPanel(t, {
     function InstrumentedPanel({ Panel, props, generation }) {
       const { environmentId, threadId, projectId } = props.scope;
       const signals = useOperatorPresenceSnapshot(window, scopeThreadRef(environmentId, threadId), projectId, generation);
-      return createElement(Panel, { ...props, operatorPresence: signals.value });
+      return createElement(Panel, {
+        ...props,
+        operatorPresence: signals.value,
+        ${presenceOnly ? '' : 'operatorActivity: signals.activity,'}
+      });
     }
     window.mountPresence = async (client, panels, generation, hidden) => {
       const { uiPlugin } = await loadHostRemote({ entry: '/remote/mf-manifest.json', expose: './ui' });

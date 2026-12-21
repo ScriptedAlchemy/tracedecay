@@ -7,16 +7,22 @@ const silhouettes = {
   complex: 'One tower', quarter: 'Twin towers', metropolis: 'Four towers',
 };
 
+const roles = {
+  assets: 'Assets', config: 'Configuration and tooling', docs: 'Documentation',
+  generated: 'Generated files', source: 'Source', tests: 'Tests',
+};
+
 export function FolderScale({ entry, partial }: { entry: RepositoryEntry; partial: boolean }) {
-  const { plan, style } = folderLandmark(entry);
+  const { plan, role, style } = folderLandmark(entry);
   return (
     <details>
       <summary>
         {entry.files} reported {entry.files === 1 ? 'file' : 'files'} · {silhouettes[plan.tier]}
         {partial && ' · Partial survey'}
       </summary>
-      <small>{houseNames[style]} styling follows path and extension conventions.</small>
-      <small>Reported file counts add bays and towers up to a fixed limit. They don’t measure code complexity.</small>
+      <small>{roles[role]} · {houseNames[style]}. This role follows path and extension conventions.</small>
+      <small>Reported file counts add bays and towers up to a fixed limit. Counts alone can’t establish
+        complexity, importance, ownership or verification.</small>
     </details>
   );
 }

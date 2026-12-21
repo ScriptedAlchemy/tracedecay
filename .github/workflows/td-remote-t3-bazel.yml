@@ -151,6 +151,7 @@ jobs:
           bash .github/tools/remote-canary/node-test.sh \
             plugin/t3/test/standalone.test.mjs plugin/t3/test/standaloneQueries.test.mjs \
             plugin/t3/test/standalonePortable.test.mjs plugin/t3/test/hostedStartup.test.mjs \
+            plugin/t3/test/peerActivityPaired.test.mjs \
             plugin/t3/test/standalone{Conversation,Decisions,HistoryCommands}.test.mjs \
             plugin/t3/test/providerHook.test.mjs plugin/t3/test/automation*.test.mjs \
             plugin/t3/test/codegraph.test.mjs
@@ -166,8 +167,7 @@ jobs:
           bash .github/tools/remote-canary/node-test.sh \
             plugin/t3/test/nativeSelector.test.mjs plugin/t3/test/nativeStaging.test.mjs plugin/t3/test/projectCode.test.mjs \
             plugin/t3/test/distribution.test.mjs plugin/t3/test/portableParity.test.mjs
-          # Two upgrade cases require a previous distribution and its pin.
-          node --test plugin/t3/test/package.test.mjs
+          node .github/tools/remote-canary/package-lifecycle.mjs
 
       - name: Install the Chromium builds pinned by the dashboard and T3
         # Direct binaries keep pnpm from resyncing the filtered host install.
@@ -403,8 +403,10 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Install the pinned companion offline and recheck its native worker
+      - name: Install the pinned companion from its local source and recheck its native worker
         if: env.RELEASE_CANDIDATE == 'true'
+        # The install reads only the local source, but the runner keeps network
+        # access and T3 is not restarted. This is not an offline install test.
         run: |
           node plugin/t3/distribution.mjs install "$T3_ROOT" "$RUNNER_TEMP/offline" \
             "$COMPANION_SHA256" "$RUNNER_TEMP/verified/companion"
@@ -423,7 +425,7 @@ jobs:
     name: Assemble the qualified T3 release candidate
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && github.repository == 'ScriptedAlchemy/tracedecay'
     needs: [integration, native-search]
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     env:
       T3_ROOT: ${{ github.workspace }}/t3code

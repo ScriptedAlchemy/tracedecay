@@ -32,7 +32,7 @@ test('the 32-resident consumer renders scoped presence through remount and rapid
 }, async t => {
   const remote = await presenceRemote();
   assert.ok(remote, 'Build the web remote or set T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE / TRACEDECAY_WEB_DIST.');
-  const page = await openPanel(t, { remote, presence: true });
+  const page = await openPanel(t, { remote, presence: true, presenceOnly: true });
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.setViewportSize({ width: 1360, height: 1060 });
@@ -208,6 +208,45 @@ test('two projects with the same thread ID keep inspection and zoom independent 
   assert.equal(await harbor.locator('.td-town-operator').count(), 0);
   assert.match(await selected.innerText(), /Orchard resident 0/);
   assert.deepEqual(errors, []);
+});
+
+test('successful host actions remain visible while the composer is still active', {
+  timeout: 90_000,
+  skip: !process.env.T3_ROOT && 'Set T3_ROOT for the host presence hook.',
+}, async t => {
+  const remote = await presenceRemote();
+  assert.ok(remote);
+  const page = await openPanel(t, { remote, presence: true });
+  await page.setViewportSize({ width: 1360, height: 1060 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await installPresencePage(page);
+  await page.evaluate(scope => {
+    window.addPresenceColumn(scope);
+    return window.presenceShow();
+  }, presenceScope);
+  await page.locator('canvas[data-level]').waitFor();
+  const composer = page.getByRole('textbox', { name: presenceScope.projectId });
+  await composer.click();
+  await page.getByText('You’re here · Orchard resident 31', { exact: true }).waitFor();
+
+  const start = new Date('2026-12-21T00:00:00Z');
+  await page.clock.install({ time: start });
+  await page.clock.pauseAt(new Date(start.getTime() + 60_000));
+  const marker = page.locator('.td-town-operator');
+  for (const [kind, label] of [
+    ['sent', 'You sent a message'],
+    ['approved', 'You approved a request'],
+  ]) {
+    await composer.press('a');
+    await t.waitFor(async () => assert.match(await marker.textContent(), /You’re composing/));
+    await composer.evaluate((editor, kind) => {
+      editor.closest('[data-chat-column]').dispatchEvent(new CustomEvent('t3:operator-action', {
+        detail: { kind },
+      }));
+    }, kind);
+    await t.waitFor(async () => assert.equal(await marker.textContent(), label + ' · Orchard resident 31'));
+  }
+  assert.equal(await composer.evaluate(editor => editor === document.activeElement), true);
 });
 
 test('an optional-free host integration leaves the consumer quiet without inventing a marker', {

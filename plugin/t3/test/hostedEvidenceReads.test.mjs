@@ -23,6 +23,12 @@ const stamp = index => DateTime.makeUnsafe(Date.UTC(2026, 11, 10, 12, 0, 0, inde
 const size = value => Buffer.byteLength(JSON.stringify(value));
 const dataset = process.env.TD_HOSTED_EVIDENCE_SIZE ?? 'long';
 const mode = process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE ? 'installed' : 'source';
+const legacy = process.env.TD_HOSTED_EVIDENCE_LEGACY === '1';
+const peerActivity = process.env.TD_HOSTED_EVIDENCE_PEER_ACTIVITY === '1';
+const expectsRevisions = process.env.TD_HOSTED_EVIDENCE_REVISIONS === '1';
+const withoutRevision = ({ recordRevision: _revision, ...value }) => value;
+const recordIds = rows => rows.filter(row => row.method === 'record' && row.request.kind === 'turn-item')
+  .map(row => row.request.id);
 const sizes = { short: [12, 8, 3], long: [80, 64, 16], paged: [220, 180, 48] };
 
 function observeWorker(samples, state) {
@@ -40,6 +46,7 @@ function observeWorker(samples, state) {
             const projectId = binding.projectId;
             const log = (method, request, response = {}, threadId) => Effect.sync(() => {
               samples.push({ projectId, threadId, method, request, ...response });
+              for (const listener of state.listeners) listener();
             });
             const observe = (method, request, effect, threadId, summarize = () => ({})) => effect.pipe(
               Effect.tap(output => log(method, request, { bytes: size(output), ...summarize(output) }, threadId)),
@@ -47,8 +54,23 @@ function observeWorker(samples, state) {
             );
             return {
               ...source,
-              readChanges: query => observe('projectChanges', query, source.readChanges(query), undefined,
-                page => ({ members: page.items })),
+              readChanges: query => observe('projectChanges', query, Effect.gen(function* () {
+                if (projectId === project && state.replayPage) {
+                  if (query.cursor === 'fixture-empty-page')
+                    return { ...state.replayPage, completeness: 'more', cursor: 'fixture-duplicate-page' };
+                  if (query.cursor === 'fixture-duplicate-page') {
+                    const page = state.replayPage;
+                    state.replayPage = undefined;
+                    return page;
+                  }
+                }
+                const page = yield* source.readChanges(query);
+                if (projectId !== project || !state.replayNext || page.completeness !== 'complete' || !page.items.length)
+                  return page;
+                state.replayNext = false;
+                state.replayPage = page;
+                return { ...page, items: [], completeness: 'more', cursor: 'fixture-empty-page' };
+              }), undefined, page => ({ members: page.items })),
               awaitChange: cursor => log('awaitChange', cursor).pipe(
                 Effect.andThen(source.awaitChange(cursor)),
                 Effect.tap(() => log('wake', cursor)),
@@ -66,10 +88,12 @@ function observeWorker(samples, state) {
               }).pipe(Effect.map(thread => ({
                 ...thread,
                 readWorkspace: observe('workspace', null, thread.readWorkspace, threadId),
-                readRecord: query => observe('record', query, thread.readRecord(query), threadId,
+                readRecord: query => observe('record', query, thread.readRecord(query).pipe(
+                  Effect.map(result => legacy ? withoutRevision(result) : result)), threadId,
                   record => ({ decodedBytes: Buffer.byteLength(record.json) })),
-                query: query => observe('query', query, thread.query(query), threadId,
-                  page => ({ records: page.items.length })),
+                query: query => observe('query', query, thread.query(query).pipe(Effect.map(page => legacy
+                  ? { ...page, items: page.items.map(withoutRevision) } : page)), threadId,
+                page => ({ records: page.items.length })),
                 readChanges: query => observe('threadChanges', query, thread.readChanges(query), threadId),
                 readCheckoutIdentity: revision => observe('checkout', revision, thread.readCheckoutIdentity(revision), threadId),
               }))), threadId),
@@ -79,7 +103,18 @@ function observeWorker(samples, state) {
         projectStorage: {
           ...input.projectStorage,
           writer: {
-            commit: (collection, request) => input.projectStorage.writer.commit(collection, request).pipe(
+            commit: (collection, request) => Effect.gen(function* () {
+              const checkpoint = request.changes.find(change => change.key === 'checkpoint')?.value;
+              if (state.publication && collection === 'execution' &&
+                JSON.parse(checkpoint.cursor ?? '{}').projectId === project &&
+                request.changes.some(change => change.key === 'thread/' + busy)) {
+                const publication = state.publication;
+                state.publication = undefined;
+                yield* Deferred.succeed(publication.seen, checkpoint.cursor);
+                yield* Deferred.await(publication.release);
+              }
+              return yield* input.projectStorage.writer.commit(collection, request);
+            }).pipe(
               Effect.tap(result => Effect.sync(() => {
                 if (collection !== 'execution') return;
                 const checkpoint = request.changes.find(change => change.key === 'checkpoint')?.value;
@@ -116,7 +151,7 @@ function history(threadId) {
     }),
     node(root, 'root_turn', null, 'running', at),
   ];
-  function tool(index, update, exitCode = 0) {
+  function tool(index, update, exitCode = 0, options = {}) {
     const id = 'tool-' + String(index).padStart(4, '0');
     const nodeId = threadId + '-' + id;
     const finishedAt = stamp(index + 1);
@@ -125,6 +160,7 @@ function history(threadId) {
       id, ordinal: index + 1, threadId, runId, nodeId, status: 'completed', type: 'command_execution', input: 'printf fixture',
       output: secret + ' 🧪'.repeat(320), exitCode, providerThreadId: null, providerTurnId: null,
       nativeItemRef: null, parentItemId: null, title: null, startedAt: at, completedAt: finishedAt, updatedAt,
+      ...options,
     }, updatedAt);
     return update === undefined ? [node(nodeId, 'tool_call', root, 'completed', finishedAt), item] : [item];
   }
@@ -160,7 +196,7 @@ test('the hosted worker bounds thread reads to changed membership and waits afte
     assert.ok(Object.hasOwn(sizes, dataset), 'Choose short, long, or paged evidence.');
     const [messages, tools, burst] = sizes[dataset];
     const samples = [];
-    const state = {};
+    const state = { listeners: new Set() };
     const host = await currentFixtureHost(t, project, undefined, observeWorker(samples, state));
     const outsideRoot = join(host.workspaceRoot, '..', 'unrelated');
     await mkdir(outsideRoot);
@@ -191,36 +227,52 @@ test('the hosted worker bounds thread reads to changed membership and waits afte
         scope: scope(project, busy), version: '3', isCurrent: Effect.succeed(true),
       });
       const write = events => sink.write({ events });
-      const waitFor = (offset, id, predicate = () => true) => Effect.gen(function* () {
-        const deadline = performance.now() + 20_000;
-        while (performance.now() < deadline) {
+      const waitFor = (offset, id, predicate = () => true) => Effect.callback(resume => {
+        const notify = () => {
           const row = samples.slice(offset).find(row =>
             row.projectId === id && row.method === 'awaitChange' && predicate(row.request));
-          if (row) return row.request;
-          yield* Effect.sleep('5 millis');
-        }
-        assert.fail('Worker did not wait after publication for ' + id + ': ' + JSON.stringify(totals(samples.slice(offset))));
-      });
-      const roster = () => host.readRoster().pipe(Effect.map(({ outcome }) => {
+          if (row) {
+            state.listeners.delete(notify);
+            resume(Effect.succeed(row.request));
+          }
+        };
+        state.listeners.add(notify);
+        notify();
+        return Effect.sync(() => { state.listeners.delete(notify); });
+      }).pipe(Effect.timeout('20 seconds'));
+      const roster = (expected = [busy, peer, failing]) => host.readRoster().pipe(Effect.map(({ outcome }) => {
         assert.equal(outcome.status, 'complete');
         assert.doesNotMatch(JSON.stringify(outcome), new RegExp(secret));
-        assert.deepEqual(outcome.threads.map(row => row.threadId).sort(), [busy, peer, failing].sort());
+        assert.deepEqual(outcome.threads.map(row => row.threadId).sort(), expected.toSorted());
         return outcome;
       }));
       const busyRow = roster => roster.threads.find(row => row.threadId === busy);
-      const report = (name, rows) => t.diagnostic('hosted evidence ' + JSON.stringify({ name, dataset, mode, ...totals(rows) }));
+      const report = (name, rows, timing = {}) => t.diagnostic('hosted evidence ' + JSON.stringify({
+        name, dataset, mode, legacy, peerActivity, ...totals(rows), ...timing,
+      }));
       const finishedHeaders = () => Effect.gen(function* () {
         const { revision } = yield* evidence.readWorkspace;
         const page = yield* evidence.query({ kind: 'turn-item', turnItemFilter: 'finished-tools', revision, limit: 100 });
-        return { revision, items: page.items.map(({ id, runId, characters }) => ({ id, runId, characters })) };
+        return { revision, items: page.items.map(withoutRevision), tokens: page.items.map(row => row.recordRevision) };
       });
-      const stage = (name, events, id = project) => Effect.gen(function* () {
+      const stage = (name, events, id = project, expected) => Effect.gen(function* () {
         const length = samples.length;
+        const started = performance.now();
+        const cpu = process.cpuUsage();
         yield* write(events);
         const cursor = yield* waitFor(length, id);
         const rows = samples.slice(length).filter(row => row.projectId === id);
         assert.deepEqual(totals(rows).failures, []);
-        report(name, rows);
+        const publishedMs = performance.now() - started;
+        const visible = id === project ? yield* roster(expected) : undefined;
+        report(name, rows, { publishedMs, cpuMicros: process.cpuUsage(cpu),
+          ...(visible && { visibleMs: performance.now() - started, visibleRevision: visible.revision }) });
+        if (id === project && events.some(event => event.threadId === outsider)) {
+          yield* waitFor(length, otherProject);
+          const peerRows = samples.slice(length).filter(row => row.projectId === otherProject);
+          assert.deepEqual(totals(peerRows).threadReads, [outsider]);
+          assert.deepEqual(totals(peerRows).publications, [['thread/' + outsider]]);
+        }
         return { cursor, rows };
       });
       const initial = yield* waitFor(0, project);
@@ -229,16 +281,22 @@ test('the hosted worker bounds thread reads to changed membership and waits afte
       assert.equal(initialActor.tools.length, tools);
       assert.match(initialActor.checkout.digest, /^[a-f0-9]{64}$/);
 
-      const append = yield* stage('append', [message(busy, 'a-append', peer)]);
+      const beforeTools = yield* finishedHeaders();
+      const versioned = beforeTools.tokens.some(Boolean);
+      if (expectsRevisions) assert.ok(versioned, 'The tested host must provide turn-item revisions.');
+      const selective = versioned && !legacy;
+      const withPeerActivity = (events, id) => peerActivity ? [...events, message(outsider, id)] : events;
+      const append = yield* stage('append', withPeerActivity([message(busy, 'a-append', peer)], 'peer-append'));
       assert.notEqual(append.cursor, initial);
       assert.deepEqual(totals(append.rows).threadReads, [busy]);
       assert.deepEqual(totals(append.rows).publications, [['thread/' + busy]]);
       assert.deepEqual(busyRow(yield* roster()).deliveries.map(row => row.messageId), ['a-append']);
       assert.ok(!append.rows.some(row => row.method === 'record' && row.request.kind === 'message'));
 
-      const beforeTools = yield* finishedHeaders();
+      assert.equal(recordIds(append.rows).length, selective ? 0 : tools);
+
       const burstEvents = Array.from({ length: burst }, (_, index) => timeline.tool(index, 500 + index, 1)).flat();
-      const updated = yield* stage('tool burst', burstEvents);
+      const updated = yield* stage('tool burst', withPeerActivity(burstEvents, 'peer-burst'));
       assert.deepEqual(totals(updated.rows).threadReads, [busy]);
       assert.deepEqual(totals(updated.rows).publications, [['thread/' + busy]]);
       const changed = busyRow(yield* roster());
@@ -246,6 +304,8 @@ test('the hosted worker bounds thread reads to changed membership and waits afte
       const afterTools = yield* finishedHeaders();
       assert.notEqual(afterTools.revision, beforeTools.revision);
       assert.deepEqual(afterTools.items, beforeTools.items, 'Changed tool bodies can have identical public headers');
+      assert.equal(recordIds(updated.rows).length, selective ? burst : tools);
+      if (versioned) assert.equal(afterTools.tokens.filter((token, index) => token !== beforeTools.tokens[index]).length, burst);
       const members = updated.rows.flatMap(row => row.members ?? []);
       assert.ok(members.some(row => row.threadId === busy && row.eventType === 'turn-item.updated'));
       assert.ok(members.every(row => row.threadId === busy && !Object.hasOwn(row, 'entityId')));
@@ -253,9 +313,11 @@ test('the hosted worker bounds thread reads to changed membership and waits afte
       assert.deepEqual(changed, authoritative);
 
       const quiet = samples.length;
+      const quietStarted = performance.now();
+      const quietCpu = process.cpuUsage();
       yield* Effect.sleep('150 millis');
       assert.deepEqual(samples.slice(quiet), [], 'A quiet worker stays parked in awaitChange');
-      report('quiet', []);
+      report('quiet', [], { quietMs: performance.now() - quietStarted, cpuMicros: process.cpuUsage(quietCpu) });
 
       const foreign = samples.length;
       const unrelated = yield* stage('unrelated project', [message(outsider, 'outside-append')], otherProject);
@@ -286,5 +348,53 @@ test('the hosted worker bounds thread reads to changed membership and waits afte
       assert.notEqual(busyRow(recovered).revision, changed.revision);
       assert.deepEqual(busyRow(recovered), yield* readThread(evidence, busy, scope(project, busy)));
       report('failure and retry', recovery);
+
+      const raceOffset = samples.length;
+      const publishing = yield* Deferred.make();
+      const publish = yield* Deferred.make();
+      state.publication = { seen: publishing, release: publish };
+      yield* write([message(busy, 'a-race', peer)]);
+      const heldCursor = yield* Deferred.await(publishing).pipe(Effect.timeout('20 seconds'));
+      yield* write(timeline.tool(0, 900, 9, { output: '[redacted]', input: '[redacted]' }));
+      yield* Deferred.succeed(publish, undefined);
+      yield* waitFor(raceOffset, project, cursor => cursor !== heldCursor);
+      const latest = busyRow(yield* roster());
+      assert.equal(latest.actors[0].tools.filter(tool => tool.exitCode === 9).length, 1);
+      assert.deepEqual(latest, yield* readThread(evidence, busy, scope(project, busy)));
+      const race = samples.slice(raceOffset).filter(row => row.projectId === project);
+      assert.deepEqual(totals(race).publications, [['thread/' + busy], ['thread/' + busy]]);
+      assert.equal(recordIds(race).length, selective ? 1 : tools * 2);
+      report('write during publication', race);
+
+      const original = thread(project, busy);
+      const archivedAt = stamp(3000);
+      const removed = yield* stage('archive', [{
+        ...original, id: 'archive-busy', type: 'thread.archived',
+        payload: { ...original.payload, archivedAt },
+      }], project, [peer, failing]);
+      assert.equal(totals(removed.rows).recordReads, 0);
+      const restored = yield* stage('restore', [{
+        ...original, id: 'restore-busy', type: 'thread.unarchived',
+      }]);
+      assert.equal(recordIds(restored.rows).length, tools);
+      assert.deepEqual(busyRow(yield* roster()), yield* readThread(evidence, busy, scope(project, busy)));
+
+      const overflow = yield* stage('record over source budget', timeline.tool(0, 950, 9, { output: 'x'.repeat(131072) }));
+      assert.equal(recordIds(overflow.rows).length, selective ? 0 : tools - 1);
+      const partial = busyRow(yield* roster());
+      assert.equal(partial.actors[0].tools.length, tools - 1);
+      assert.equal(partial.actors[0].historyIncomplete, true);
+      assert.ok(partial.gaps.includes('Some tool records exceeded the source record limit.'));
+      assert.deepEqual(partial, yield* readThread(evidence, busy, scope(project, busy)));
+
+      state.replayNext = true;
+      const replayedWindow = yield* stage('empty and duplicate pages', [message(busy, 'a-window', peer)]);
+      const pages = replayedWindow.rows.filter(row => row.method === 'projectChanges');
+      assert.equal(pages.length, 3);
+      assert.deepEqual(pages[0].members, []);
+      assert.deepEqual(pages[1].members, pages[2].members);
+      assert.deepEqual(totals(replayedWindow.rows).publications, [['thread/' + busy]]);
+      assert.equal(recordIds(replayedWindow.rows).length, selective ? 0 : tools - 1);
+      assert.deepEqual(busyRow(yield* roster()), yield* readThread(evidence, busy, scope(project, busy)));
     }));
   });

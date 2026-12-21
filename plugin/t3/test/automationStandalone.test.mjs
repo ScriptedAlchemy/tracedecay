@@ -628,3 +628,116 @@ test('a killed holder blocks other writers until its lease lapses, and its lost 
   assert.equal(ran.record.status, 'succeeded');
   assert.equal(calls, 1);
 });
+
+for (const [change, title] of [
+  ['unrelated', 'a concurrent write for another session leaves an approved source eligible'],
+  ['withdraw', 'a capture withdrawal during admission still prevents a paid send'],
+  ['edit', 'a source edit during admission still prevents a paid send'],
+]) test(title, async t => {
+  const approved = change === 'unrelated';
+  const s = scratch(t);
+  const { history, add, call } = historyFixture(s, 'claude');
+  const { run, key, target } = await add('original');
+  s.configure({ jobs: [], summaryConsent: [key], summaryTargets: [target] });
+  let admitting = false;
+  let checkoutChecks = 0;
+  let sends = 0;
+  const checkout = history.checkout.pipe(Effect.tap(() => Effect.gen(function* () {
+    // Commit between the opening and closing checkout checks of the consent read.
+    if (admitting && ++checkoutChecks === 2) {
+      const requests = {
+        unrelated: { ...key, sessionId: 'another', operation: 'capture-grant' },
+        withdraw: { ...key, operation: 'capture-revoke' },
+        edit: { ...run, operation: 'record', revision: target.revision, consentRevision: target.captureRevision,
+          cursor: target.sourceId, messages: [{ id: 'edited', role: 'user', text: 'Revised after discovery' }] },
+      };
+      yield* Effect.promise(() => call(requests[change]));
+    }
+  })));
+  const generators = { codex: { summary: async ({ sourceIds }, { beforeDispatch }) => {
+    admitting = true;
+    await beforeDispatch();
+    sends++;
+    return { sourceIds, text: 'Verified', billing: 'charged' };
+  } } };
+  await s.call({ operation: 'tick' }, { history: { ...history, checkout }, generators });
+  assert.ok(checkoutChecks >= 2);
+  assert.equal(sends, approved ? 1 : 0);
+  assert.equal((await call({ ...run, operation: 'plan' })).published, approved);
+  const { receipts } = await s.call({ ...key, operation: 'summary-receipts' });
+  assert.deepEqual(receipts.map(row => row.disposition), approved ? ['published'] : []);
+});
+
+test('a retried generation preserves both usage receipts and publishes once across reopen', async t => {
+  const s = scratch(t);
+  const { history, add, call } = historyFixture(s, 'claude');
+  const { run, key, target } = await add('retry');
+  s.configure({ jobs: [], summaryConsent: [key], summaryTargets: [target] });
+  const sends = [];
+  const generators = { codex: { summary: async ({ sourceIds, prompt }, { beforeDispatch, reportUsage }) => {
+    await beforeDispatch();
+    sends.push(prompt);
+    if (sends.length === 1) {
+      await reportUsage({ status: 'partial', inputTokens: 3 });
+      throw new GenerationFailure({ sent: 'yes', retryable: true, code: 'busy' });
+    }
+    await reportUsage({ status: 'complete', inputTokens: 4, outputTokens: 2 });
+    return { text: 'Recovered', billing: 'charged', sourceIds };
+  } } };
+  const tick = time => Effect.runPromise(TestClock.setTime(time).pipe(
+    Effect.andThen(standaloneAutomationProgram({ ...s.paths, history, generators }, { operation: 'tick' })),
+    Effect.provide(TestClock.layer()),
+  ));
+  await tick(10_000);
+  await tick(39_999);
+  assert.equal(sends.length, 1);
+  assert.equal((await call({ ...run, operation: 'plan' })).published, false);
+  await tick(40_000);
+  await tick(70_000);
+  assert.equal(sends.length, 2);
+  assert.equal(sends[0], sends[1]);
+  const { receipts } = await s.call({ ...key, operation: 'summary-receipts' });
+  assert.deepEqual(receipts.map(r => [r.disposition, r.usage.inputTokens]), [['failed', 3], ['published', 4]]);
+  assert.equal((await call({ ...run, operation: 'plan' })).published, true);
+});
+
+for (const phase of ['admission', 'publication']) test(`two concurrent commits during ${phase} defer the work without losing approval or resending`, async t => {
+  const s = scratch(t);
+  const { history, add, call } = historyFixture(s, 'claude');
+  const { key, target, run } = await add('unchanged');
+  s.configure({ jobs: [], summaryConsent: [key], summaryTargets: [target] });
+  let racing = false;
+  let checks = 0;
+  let sends = 0;
+  const checkout = history.checkout.pipe(Effect.tap(() => Effect.gen(function* () {
+    if (racing && [2, 4].includes(++checks)) {
+      yield* Effect.promise(() => call({ ...key, sessionId: 'live-' + checks, operation: 'capture-grant' }));
+    }
+  })));
+  const generators = { codex: { summary: async ({ sourceIds }, { beforeDispatch }) => {
+    racing = phase === 'admission';
+    await beforeDispatch();
+    sends++;
+    racing = phase === 'publication';
+    return { sourceIds, text: 'Verified', billing: 'charged' };
+  } } };
+  const tick = time => Effect.runPromise(TestClock.setTime(time).pipe(
+    Effect.andThen(standaloneAutomationProgram({ ...s.paths, history: { ...history, checkout }, generators }, { operation: 'tick' })),
+    Effect.provide(TestClock.layer()),
+  ));
+  const receipts = async () => (await s.call({ ...key, operation: 'summary-receipts' })).receipts.map(r => r.disposition);
+  await tick(10_000);
+  assert.equal(checks, 4);
+  racing = false;
+  const { entry } = await s.call({ ...key, operation: 'summary' });
+  assert.equal(entry.nextAttemptAtMs, 40_000);
+  assert.equal(entry.state, phase === 'admission' ? 'retryable' : 'claimed');
+  assert.equal((await call({ ...run, operation: 'plan' })).revision, target.revision);
+  await tick(39_999);
+  assert.equal(sends, phase === 'admission' ? 0 : 1);
+  assert.deepEqual(await receipts(), phase === 'admission' ? [] : ['completed']);
+  await tick(40_000);
+  assert.equal(sends, 1);
+  assert.deepEqual(await receipts(), ['published']);
+  assert.equal((await call({ ...run, operation: 'plan' })).published, true);
+});

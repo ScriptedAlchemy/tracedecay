@@ -64,7 +64,7 @@ export interface SummaryQueueShape {
   /** Parks queued or claimed but undispatched work as `unavailable` with `code` when its generation still matches. */
   readonly park: (key: SummaryKey, expectedGeneration: number, code: string) => Effect.Effect<SummaryEntry, AutomationError>;
   readonly verifyOwner: (owner: string | null) => Effect.Effect<number | null, AutomationError>;
-  readonly bindOwner: (owner: string) => Effect.Effect<number, AutomationError>;
+  readonly bindOwner: (owner: string, checkoutId?: string) => Effect.Effect<number, AutomationError>;
   readonly drain: (owner: SummaryOwner, after: number, signals: readonly HistoryInvalidation[]) =>
     Effect.Effect<number, AutomationError>;
 }
@@ -196,6 +196,131 @@ export const makeSummaryQueue = Effect.fn('TraceDecay.summaryQueue')(function* (
   ).pipe(Effect.flatMap(row => row === undefined ? Effect.succeed(null) : row.owner !== owner ? fail('denied')
     : Number.isSafeInteger(row.drained) ? Effect.succeed(row.drained as number) : fail('invalid-record')));
 
+  const indexScopePage = (checkoutId: string) => Effect.gen(function* () {
+    const last = yield* sql(() => db.prepare(`SELECT s.queueId, scope, provider, sessionId FROM summary_scopes s
+      LEFT JOIN summary_queue USING(queueId) ORDER BY s.queueId DESC LIMIT 1`).get());
+    if (last && last.scope !== hash([checkoutId, last.provider, last.sessionId])) return yield* fail('denied');
+    return yield* sql(() => {
+      const rows = db.prepare(`SELECT queueId, provider, sessionId FROM summary_queue
+        WHERE queueId > ? ORDER BY queueId LIMIT 64`).all(last?.queueId ?? 0);
+      if (rows.length === 0) return true;
+      const insert = db.prepare('INSERT INTO summary_scopes(queueId, scope) VALUES (?, ?)');
+      for (const row of rows) insert.run(row.queueId!, hash([checkoutId, row.provider, row.sessionId]));
+      return rows.length < 64;
+    });
+  });
+
+  const drainPage = ({ owner, checkoutId }: SummaryOwner, after: number, signals: readonly HistoryInvalidation[]) =>
+    Effect.gen(function* () {
+      const drained = yield* verifyOwner(owner);
+      if (drained === null) return yield* fail('denied');
+      if (drained !== after) return yield* fail('stale');
+      if (signals.length === 0) return after;
+      if (!(yield* indexScopePage(checkoutId))) return null;
+      const sessions = yield* sql(() => {
+        const lookup = db.prepare(`SELECT provider, sessionId FROM summary_scopes
+          JOIN summary_queue USING(queueId) WHERE scope=?`);
+        const matches = new Map<string, SummaryKey>();
+        for (const scope of new Set(signals.map(signal => signal.scope))) {
+          const key = lookup.get(scope) as SummaryKey | undefined;
+          if (key === undefined) continue;
+          if (hash([checkoutId, key.provider, key.sessionId]) !== scope) return null;
+          matches.set(scope, key);
+        }
+        return matches;
+      });
+      if (sessions === null) return yield* fail('invalid-record');
+      let cursor = after;
+      for (const signal of signals) {
+        if (!Number.isSafeInteger(signal.sequence) || signal.sequence <= cursor) return yield* fail('invalid-input');
+        cursor = signal.sequence;
+        const key = sessions.get(signal.scope);
+        if (key === undefined) continue;
+        const current = yield* required(key);
+        if (signal.kind !== 'revoke') yield* invalidateIn(key, {
+          newestSourceId: signal.kind === 'erase' ? 0 : current.newestSourceId, erasedFromSourceId: 1,
+        });
+        else if (current.state === 'pending' || current.state === 'retryable' || current.state === 'claimed')
+          yield* parkIn(key, current.generation, consentWithdrawn);
+      }
+      yield* sql(() => db.prepare("UPDATE summary_owner SET drained=? WHERE name='history'").run(cursor));
+      return cursor;
+    });
+
+  const dueSessions = (nowMs: number, limit: number) => {
+    const active = "state IN ('pending','retryable','claimed')";
+    const nextProvider = db.prepare(`SELECT provider, turn, lastQueueId FROM summary_queue INDEXED BY summary_queue_provider_cursor
+      LEFT JOIN summary_turns USING(provider) WHERE ${active} AND provider > ? ORDER BY provider LIMIT 1`);
+    const cursorEnd = db.prepare(`SELECT queueId FROM summary_queue INDEXED BY summary_queue_provider_cursor
+      WHERE provider=? AND ${active} AND queueId > ? AND queueId <= ? ORDER BY queueId LIMIT 1 OFFSET ?`);
+    const deadlineAt = db.prepare(`SELECT nextAttemptAtMs FROM summary_queue INDEXED BY summary_queue_provider_deadline
+      WHERE provider=? AND ${active} AND nextAttemptAtMs BETWEEN ? AND ? ORDER BY nextAttemptAtMs LIMIT 1 OFFSET ?`);
+    const select = (index: 'cursor' | 'deadline', comparison: '=' | '<=') => db.prepare(`SELECT queueId FROM summary_queue
+      INDEXED BY summary_queue_provider_${index} WHERE provider=? AND ${active}
+      AND nextAttemptAtMs ${comparison} ? AND queueId > ? AND queueId <= ?
+      AND (state != 'claimed' OR EXISTS (SELECT 1 FROM summary_receipts
+        WHERE claimId=summary_queue.claimId AND answer IS NOT NULL))
+      ORDER BY queueId LIMIT ?`);
+    const byCursor = select('cursor', '<=');
+    const byDeadline = select('deadline', '<=');
+    const atDeadline = select('deadline', '=');
+
+    // Seek past duplicate timestamps. Merge per-deadline pages only if every
+    // due date fits the budget, since an unseen date could own the first ID.
+    const allDeadlines = (provider: string, deadlines: number[], budget: number) => {
+      while (deadlines.length <= budget) {
+        const next = deadlineAt.get(provider, deadlines.at(-1)! + 1, nowMs, 0);
+        if (!next) return true;
+        deadlines.push(next.nextAttemptAtMs as number);
+      }
+      return false;
+    };
+    const page = (provider: string, from: number, to: number, count: number, deadlines: number[]) => {
+      const rows: ReturnType<typeof byCursor.all> = [];
+      let after = from;
+      for (let size = 64, budget = 2; ; size *= 4, budget *= 4) {
+        if (allDeadlines(provider, deadlines, Math.min(64, budget))) {
+          const remaining = count - rows.length;
+          for (const deadline of deadlines) {
+            rows.push(...atDeadline.all(provider, deadline, after, to, remaining));
+            rows.sort((a, b) => Number(a.queueId) - Number(b.queueId));
+            if (rows.length > count) rows.length = count;
+          }
+          return rows;
+        }
+        const edge = cursorEnd.get(provider, after, to, size - 1);
+        const fewerDue = edge && !deadlineAt.get(provider, Number.MIN_SAFE_INTEGER, nowMs, size);
+        const through = edge && !fewerDue ? edge.queueId as number : to;
+        const query = fewerDue ? byDeadline : byCursor;
+        rows.push(...query.all(provider, nowMs, after, through, count - rows.length));
+        if (through === to || rows.length === count) return rows;
+        after = through;
+      }
+    };
+    const slots: { queueId: number; lap: number; turn: number }[] = [];
+    let provider = '';
+    while (true) {
+      const next = nextProvider.get(provider);
+      if (!next) break;
+      provider = next.provider as string;
+      const cursor = (next.lastQueueId ?? 0) as number;
+      const turn = (next.turn ?? 0) as number;
+      const earliest = deadlineAt.get(provider, Number.MIN_SAFE_INTEGER, nowMs, 0);
+      if (!earliest) continue;
+      const deadlines = [earliest.nextAttemptAtMs as number];
+      const rows = page(provider, cursor, Number.MAX_SAFE_INTEGER, limit, deadlines);
+      if (cursor && rows.length < limit) rows.push(...page(provider, 0, cursor, limit - rows.length, deadlines));
+      rows.forEach((row, lap) => slots.push({ queueId: row.queueId as number, lap, turn }));
+      slots.sort((a, b) => a.lap - b.lap || a.turn - b.turn || a.queueId - b.queueId);
+      if (slots.length > limit) slots.length = limit;
+    }
+    const load = db.prepare(`SELECT queueId, ${columns},
+      (SELECT sourceRevision FROM summary_receipts WHERE claimId=summary_queue.claimId AND answer IS NOT NULL) AS savedRevision,
+      (SELECT newestSourceId FROM summary_receipts WHERE claimId=summary_queue.claimId AND answer IS NOT NULL) AS savedSourceId
+      FROM summary_queue WHERE queueId=?`);
+    return slots.map(({ queueId }) => load.get(queueId)!);
+  };
+
   const queue: SummaryQueueShape = {
     observe: (key, newestSourceId) => transaction(Effect.gen(function* () {
       if (!Number.isSafeInteger(newestSourceId) || newestSourceId < 1) return yield* fail('invalid-input');
@@ -218,15 +343,13 @@ export const makeSummaryQueue = Effect.fn('TraceDecay.summaryQueue')(function* (
     })),
     read: readKey,
     claimDue: (nowMs, limit) => transaction(Effect.gen(function* () {
-      const rows = yield* sql(() => db.prepare(`SELECT ${columns},
-        (SELECT sourceRevision FROM summary_receipts WHERE claimId=summary_queue.claimId AND answer IS NOT NULL) AS savedRevision,
-        (SELECT newestSourceId FROM summary_receipts WHERE claimId=summary_queue.claimId AND answer IS NOT NULL) AS savedSourceId
-        FROM summary_queue WHERE (state IN ('pending','retryable') OR (state='claimed' AND savedRevision IS NOT NULL))
-        AND nextAttemptAtMs <= ? ORDER BY nextAttemptAtMs, queueId LIMIT ?`)
-        .all(nowMs, Math.max(1, Math.min(limit, 64))));
+      const rows = yield* sql(() => dueSessions(nowMs, Math.max(1, Math.min(limit, 64))));
       const claims: SummaryClaim[] = [];
-      for (const { savedRevision, savedSourceId, ...value } of rows) {
+      for (const { queueId, savedRevision, savedSourceId, ...value } of rows) {
         const due = yield* entry(value);
+        if (typeof queueId !== 'number' || !Number.isSafeInteger(queueId)) return yield* fail('invalid-record');
+        yield* sql(() => db.prepare('INSERT OR REPLACE INTO summary_turns(provider, lastQueueId) VALUES (?, ?)')
+          .run(due.provider, queueId));
         if (due.state === 'claimed') {
           if (typeof savedRevision !== 'number' || typeof savedSourceId !== 'number') return yield* fail('invalid-record');
           claims.push({ ...claimOf(due), revision: savedRevision, newestSourceId: savedSourceId });
@@ -257,7 +380,8 @@ export const makeSummaryQueue = Effect.fn('TraceDecay.summaryQueue')(function* (
         WHERE claimId=? AND binding IS NOT NULL AND disposition='reserved'`)
         .run(answer.billing, JSON.stringify(answer), claim.claimId));
       if (result.changes !== 1) return yield* fail('stale');
-      yield* sql(() => db.prepare('UPDATE summary_queue SET billing=? WHERE claimId=?').run(answer.billing, claim.claimId));
+      yield* sql(() => db.prepare('UPDATE summary_queue SET billing=? WHERE provider=? AND sessionId=? AND claimId=?')
+        .run(answer.billing, claim.provider, claim.sessionId, claim.claimId));
     })),
     reportUsage: (claim, usage) => transaction(Effect.gen(function* () {
       const reported = yield* decodeUsage(usage).pipe(Effect.mapError(() => new AutomationError({ reason: 'invalid-input' })));
@@ -270,8 +394,8 @@ export const makeSummaryQueue = Effect.fn('TraceDecay.summaryQueue')(function* (
     deferPublication: (claim, nextAttemptAtMs) => transaction(Effect.gen(function* () {
       yield* claimed(claim);
       if ((yield* readAnswer(claim)) === null) return yield* fail('stale');
-      yield* sql(() => db.prepare('UPDATE summary_queue SET nextAttemptAtMs=? WHERE claimId=?')
-        .run(nextAttemptAtMs, claim.claimId));
+      yield* sql(() => db.prepare('UPDATE summary_queue SET nextAttemptAtMs=? WHERE provider=? AND sessionId=? AND claimId=?')
+        .run(nextAttemptAtMs, claim.provider, claim.sessionId, claim.claimId));
     })),
     receipts: (key, after) => sql(() => db.prepare(`SELECT sequence, claimId, sourceRevision, newestSourceId, dispatchedAtMs,
       disposition, billing, usage, acknowledgedAtMs
@@ -353,33 +477,20 @@ export const makeSummaryQueue = Effect.fn('TraceDecay.summaryQueue')(function* (
         entry(row).pipe(Effect.map(value => ({ queueId: queueId as number, entry: value })))))),
     park: (key, expectedGeneration, code) => transaction(parkIn(key, expectedGeneration, code)),
     verifyOwner,
-    bindOwner: owner => transaction(verifyOwner(owner).pipe(Effect.flatMap(drained => drained !== null ? Effect.succeed(drained)
-      : sql(() => db.prepare("INSERT INTO summary_owner(name, owner) VALUES ('history', ?)").run(owner)).pipe(Effect.as(0))))),
-    drain: ({ owner, checkoutId }, after, signals) => transaction(Effect.gen(function* () {
-      const row = yield* sql(() => db.prepare("SELECT owner, drained FROM summary_owner WHERE name='history'").get());
-      if (row?.owner !== owner) return yield* fail('denied');
-      if (row.drained !== after) return yield* fail('stale');
-      // History scopes digest the checkout with the session, so another checkout's scope never matches.
-      const sessions = new Map<string, SummaryKey>();
-      const rows = signals.length === 0 ? [] : yield* sql(() => db.prepare('SELECT provider, sessionId FROM summary_queue').all());
-      for (const { provider, sessionId } of rows as { provider: string; sessionId: string }[])
-        sessions.set(hash([checkoutId, provider, sessionId]), { provider, sessionId });
-      let cursor = after;
-      for (const signal of signals) {
-        if (!Number.isSafeInteger(signal.sequence) || signal.sequence <= cursor) return yield* fail('invalid-input');
-        cursor = signal.sequence;
-        const key = sessions.get(signal.scope);
-        if (key === undefined) continue;
-        const current = yield* required(key);
-        if (signal.kind !== 'revoke') yield* invalidateIn(key, {
-          newestSourceId: signal.kind === 'erase' ? 0 : current.newestSourceId, erasedFromSourceId: 1,
-        });
-        else if (current.state === 'pending' || current.state === 'retryable' || current.state === 'claimed')
-          yield* parkIn(key, current.generation, consentWithdrawn);
-      }
-      yield* sql(() => db.prepare("UPDATE summary_owner SET drained=? WHERE name='history'").run(cursor));
-      return cursor;
+    bindOwner: (owner, checkoutId) => transaction(Effect.gen(function* () {
+      const cursor = yield* verifyOwner(owner);
+      if (cursor === null) yield* sql(() => db.prepare("INSERT INTO summary_owner(name, owner) VALUES ('history', ?)").run(owner));
+      if (checkoutId !== undefined) yield* indexScopePage(checkoutId);
+      return cursor ?? 0;
     })),
+    drain: (owner, after, signals) => Effect.gen(function* () {
+      const page = transaction(drainPage(owner, after, signals));
+      while (true) {
+        const cursor = yield* page;
+        if (cursor !== null) return cursor;
+        yield* Effect.yieldNow;
+      }
+    }),
   };
   return queue;
 });

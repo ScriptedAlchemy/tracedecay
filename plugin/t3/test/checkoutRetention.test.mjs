@@ -168,8 +168,8 @@ test('a third checkout closes the least recently used engine before it starts in
   const rebuilt = await run(linked);
   assert.equal(rebuilt.index.generation, added.index.generation + 1);
   assert.deepEqual(rebuilt.nodes, other.nodes);
-  reader.close();
-  reader.close();
+  await reader.close();
+  await reader.close();
   const indexed = events.filter(([method]) => method === 'index').map(([, engine]) => engine);
   const closed = events.filter(([method]) => method === 'close').map(([, engine]) => engine);
   assert.equal(indexed.length, 4);

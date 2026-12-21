@@ -1,7 +1,7 @@
 import * as T from 'three';
 import { laneSpacing } from './avenue.ts';
 import { avenueX } from './streetDistance.ts';
-import { laneBend, streetHeight, type DistrictSite } from './coastalDistrict.ts';
+import { laneBend, laneFloor, laneLift, rampCreases, streetHeight, type DistrictSite } from './coastalDistrict.ts';
 import { ball, batch, beam, box, disc, group, shape, v } from './models.ts';
 import { finishSurface } from './surfaces.ts';
 import type { WorldRoute } from './worldmap.ts';
@@ -168,13 +168,21 @@ export function conduits(parent: T.Group, sites: Iterable<DistrictSite>, links: 
       // Snap intermediate samples to a common grid in lane coordinates.
       // All routes through a section then use exactly the same metalwork.
       const junction = avenueX(site.lane);
-      const sample = (x: number) => bends.push(v(x, site.y, site.lane + laneBend(x, site.lane)));
-      sample(from);
+      const lift = laneLift(site);
+      const columns = [from];
       const sign = Math.sign(to - from);
       const start = (from - junction) * sign;
       const last = (to - junction) * sign;
-      for (let d = Math.floor(start + .0001) + 1; d < last - .0001; d++) sample(junction + d * sign);
-      if (from !== to) sample(to);
+      for (let d = Math.floor(start + .0001) + 1; d < last - .0001; d++) columns.push(junction + d * sign);
+      if (from !== to) columns.push(to);
+      if (lift) {
+        for (const x of rampCreases(site.lane)) {
+          if ((x - from) * (x - to) < 0) columns.push(x);
+        }
+        columns.sort((a, b) => sign * (a - b));
+      }
+      for (const x of columns)
+        bends.push(v(x, laneFloor(x, site.lane, lift), site.lane + laneBend(x, site.lane)));
     }
     if (a.lane !== b.lane) {
       along(a, a.x, avenueX(a.lane));

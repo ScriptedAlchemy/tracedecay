@@ -1,0 +1,167 @@
+import * as T from 'three';
+import { expect, it, vi } from 'vitest';
+import { coastalMap } from './coastalMap.ts';
+import { districtPlaces, districtRoute } from './coastalDistrict.ts';
+import { requestLandmarkHeight, requestLandmarks } from './requestLandmarks.ts';
+import type { Resident } from './residents.ts';
+import type { WorldView } from './world.ts';
+
+function resident(i: number, requestIds: string[] = []): Resident {
+  const id = 'resident-' + i;
+  return {
+    actor: { id, name: id, provider: 'codex', parentId: null, link: 'root', status: 'idle',
+      startedAt: null, endedAt: null },
+    active: [], requests: requestIds.length, requestIds, place: i,
+  };
+}
+
+function address() {
+  const [site] = districtPlaces([], { checkoutId: 'survey', total: 1, largest: [],
+    entries: [{ path: 'src/garden.ts', extension: '.ts', files: 1, folder: false, changed: 0 }] });
+  const road = districtRoute(site!);
+  const gate = road.position({ path: road.path, distance: road.length, side: 0, facing: 1 });
+  return { gate, road };
+}
+
+it('batches one sign per address and retires its buffers only when the address changes', () => {
+  const root = new T.Group();
+  const mark = requestLandmarks(root);
+  const { gate } = address();
+  const doors = new Map([['resident-1', gate], ['resident-2', gate]]);
+  const one = resident(1, ['first']);
+  const two = resident(2, ['second']);
+  expect(mark([one, two], doors)).toEqual(doors);
+  const batch = root.children[0]!;
+  root.updateMatrixWorld(true);
+  const bound = new T.Box3().setFromObject(batch);
+  const expected = gate.at.clone().add(new T.Vector3(0, requestLandmarkHeight, 0));
+  expect(bound.getCenter(new T.Vector3()).distanceTo(expected)).toBeLessThan(.05);
+  expect(bound.min.y).toBeGreaterThan(gate.at.y + 2);
+  const disposed = vi.fn();
+  batch.traverse(part => {
+    if (part instanceof T.InstancedMesh) part.addEventListener('dispose', disposed);
+  });
+  const instances = batch.children.filter(part => part instanceof T.InstancedMesh);
+  expect(instances).toHaveLength(2);
+  expect(instances.reduce((count, mesh) => count + mesh.count, 0)).toBe(7);
+  mark([two, resident(1, ['third', 'first'])], doors);
+  expect(root.children[0]).toBe(batch);
+  expect(disposed).not.toHaveBeenCalled();
+  mark([resident(1), resident(2)], doors);
+  expect(root.children).toHaveLength(0);
+  expect(disposed).toHaveBeenCalledTimes(instances.length);
+});
+
+it.each([[1, 390, 26], [10, 1300, 26], [50, 390, 54], [200, 1300, 82]])(
+  'projects new work at the same walked address with %i residents and a %i px viewport',
+  (count, width, span) => {
+    const height = 690;
+    const canvas = {
+      clientWidth: width, clientHeight: height, dataset: {},
+      addEventListener() {}, removeEventListener() {},
+    } as unknown as HTMLCanvasElement;
+    const { gate, road } = address();
+    const scene = new T.Scene();
+    const root = new T.Group();
+    scene.add(root);
+    const views: WorldView[] = [];
+    const map = coastalMap(canvas, view => views.push(view), vi.fn(), vi.fn(), vi.fn(), vi.fn());
+    map.attach(root, scene);
+    const people = Array.from({ length: count }, (_, i) => resident(i));
+    const last = count - 1;
+    const id = people[last]!.actor.id;
+    map.plan(new Map([[road.path, gate]]), new Map([[id, road.path]]));
+    const camera = new T.PerspectiveCamera(50, width / height);
+    map.position(camera, gate.at, true);
+    map.restore({ x: gate.at.x, y: gate.at.y + 1, z: gate.at.z, width: span });
+    const draw = (rows: Resident[], selected: string | null = null, stale = false, path = 'departure',
+      cast: ReadonlyMap<string, T.Vector3> = new Map()) => {
+      map.update(rows.map(row => [row]), selected, false, false, stale, new Map(), null);
+      map.frame(camera, path, 0, count % 2 === 0, cast, new Map());
+    };
+    const pin = () => views.at(-1)!.tags.find(tag => tag.key === 'request:' + id);
+
+    draw(people);
+    expect(pin()).toBeUndefined();
+    const pending = people.slice();
+    pending[last] = resident(last, ['pending']);
+    draw(pending);
+    const first = pin();
+    expect(first).toBeDefined();
+    const expected = gate.at.clone().add(new T.Vector3(0, requestLandmarkHeight, 0)).project(camera);
+    expect(first!.x).toBe(Math.round((1 + expected.x) * width / 2));
+    expect(first!.y).toBe(Math.round((1 - expected.y) * height / 2));
+
+    draw([resident(last, ['new', 'pending']), ...people.slice(0, last)]);
+    expect(pin()).toEqual(first);
+    if (count > 1) {
+      draw(pending, people[0]!.actor.id);
+      expect(pin()).toEqual(first);
+    }
+    if (span > 40) {
+      draw(pending, null, false, road.path);
+      const focused = views.at(-1)!.tags.find(tag => tag.key === 'gate:' + road.path);
+      expect(focused).toBeDefined();
+      const request = pin();
+      expect(request).toBeDefined();
+      expect(request!.x).toBe(focused!.x);
+      // The request is centered on its projection while the gate extends down.
+      expect(request!.y + 22).toBeLessThan(focused!.y);
+      expect(request!.y).toBe(first!.y - 52);
+    }
+    if (width === 390 && span > 40) {
+      draw(pending, id);
+      map.restore({ x: gate.at.x, y: gate.at.y + 1, z: gate.at.z + 35, width: span });
+      draw(pending, id);
+      const projected = gate.at.clone().add(new T.Vector3(0, requestLandmarkHeight, 0)).project(camera);
+      const beneathTitle = Math.round((1 - projected.y) * height / 2);
+      expect(beneathTitle).toBeGreaterThan(52);
+      expect(beneathTitle).toBeLessThan(178);
+      expect(pin()!.y - 22).toBeGreaterThan(beneathTitle);
+      expect(pin()!.y - 22).toBe(184);
+      const name = views.at(-1)!.tags.find(tag => tag.key === id);
+      expect(name).toBeDefined();
+      expect(name!.x).toBe(pin()!.x);
+      expect(name!.y - 6 - (pin()!.y + 22)).toBe(4);
+
+      map.restore({ x: gate.at.x, y: gate.at.y + 1, z: gate.at.z, width: span });
+      draw(pending, id);
+      let marker = pin()!;
+      const headHeight = 1.6;
+      const floor = new T.Plane(new T.Vector3(0, 1, 0), -gate.at.y - headHeight);
+      const ray = new T.Raycaster();
+      const movedResident = (screenY: number) => {
+        ray.setFromCamera(new T.Vector2(0, 1 - screenY / height * 2), camera);
+        const location = ray.ray.intersectPlane(floor, new T.Vector3())!;
+        location.y -= headHeight;
+        draw(pending, id, false, 'departure', new Map([[id, location]]));
+        expect(pin()).toEqual(marker);
+        return views.at(-1)!.tags.find(tag => tag.key === id)!.y;
+      };
+      expect(movedResident(height - 106) + 48).toBe(height - 110);
+      const formerlyOverlapping = movedResident(marker.y - 48);
+      expect(formerlyOverlapping).toBeGreaterThan(marker.y + 22);
+
+      map.restore({ x: gate.at.x, y: gate.at.y + 1, z: gate.at.z - 27, width: span });
+      draw(pending, id);
+      marker = pin()!;
+      expect(marker.y + 26 + 48).toBeGreaterThan(height - 110);
+      for (const offset of [0, 6]) expect(movedResident(marker.y + offset) + 48).toBe(marker.y - 26);
+    }
+    if (width === 1300 && span > 68) {
+      map.restore({ x: gate.at.x + 35, y: gate.at.y + 1, z: gate.at.z + 20, width: span });
+      draw(pending);
+      const projected = gate.at.clone().add(new T.Vector3(0, requestLandmarkHeight, 0)).project(camera);
+      expect(pin()!.x).toBeLessThan(200);
+      expect(Math.round((1 - projected.y) * height / 2)).toBeLessThan(122);
+      expect(pin()!.y - 22).toBe(100);
+    }
+    map.restore({ x: gate.at.x + 1000, y: gate.at.y + 1, z: gate.at.z, width: span });
+    draw(pending);
+    expect(pin()).toBeUndefined();
+    expect(root.getObjectByName('request-landmarks')).toBeDefined();
+    draw(people, null, true);
+    expect(root.getObjectByName('request-landmarks')).toBeUndefined();
+    map.close();
+  },
+);

@@ -41,6 +41,7 @@ class Part(TypedDict):
     name: str
     part: str | None
     parent: str | None
+    parent_id: str | None
     type: str
     location: Vector
     scale: Vector

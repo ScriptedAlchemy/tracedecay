@@ -256,3 +256,103 @@ test('a typed consent failure propagates after undispatched claims are released'
   assert.equal((yield* queue.read(nextKey)).state, 'pending');
   assert.deepEqual(yield* queue.abandonedClaims(), []);
 }));
+
+test('a blocked source leaves the other provider free to commit in order before cancellation', t => withQueue(t, function* (queue) {
+  const first = { provider: 'claude', sessionId: 'first' };
+  const second = { provider: 'claude', sessionId: 'second' };
+  for (const session of [key, nextKey, first, second]) yield* queue.observe(session, 4);
+  const blocked = yield* Deferred.make();
+  const sending = yield* Deferred.make();
+  const sends = [];
+  const prepare = claim => Effect.gen(function* () {
+    if (claim.provider === 'codex') {
+      yield* Deferred.succeed(blocked, undefined);
+      return yield* Effect.never;
+    }
+    yield* Deferred.await(blocked);
+    return {
+      binding: claim.sessionId,
+      assertCurrent: Effect.void,
+      dispatch: ({ beforeDispatch, reportUsage }) => Effect.gen(function* () {
+        yield* beforeDispatch;
+        sends.push(claim.sessionId);
+        if (claim.sessionId === second.sessionId) {
+          yield* reportUsage({ status: 'partial', inputTokens: 3 });
+          yield* Deferred.succeed(sending, undefined);
+          return yield* Effect.never;
+        }
+        return { text: 'Checked', billing: 'charged' };
+      }),
+      publish: () => Effect.void,
+    };
+  });
+  const work = convergeOnce({ nowMs: 100, limit: 4 }).pipe(
+    Effect.provideService(SummaryQueue, queue),
+    Effect.provideService(SummaryGenerator, { prepare }),
+    Effect.provideService(AutomationConfig, { settings: Effect.succeed(settings), summaryConsent: () => Effect.succeed(true) }),
+  );
+  const fiber = yield* Effect.forkChild(work);
+  yield* Deferred.await(sending).pipe(Effect.timeout(5000));
+  assert.deepEqual(sends, ['first', 'second']);
+  assert.equal((yield* queue.read(first)).state, 'current');
+  assert.equal((yield* queue.read(key)).state, 'claimed');
+  yield* Fiber.interrupt(fiber);
+  assert.equal(Exit.hasInterrupts(yield* Fiber.await(fiber)), true);
+  assert.deepEqual(yield* queue.abandonedClaims(), []);
+  assert.equal((yield* queue.read(key)).state, 'pending');
+  assert.equal((yield* queue.read(nextKey)).state, 'pending');
+  assert.equal((yield* queue.read(first)).state, 'current');
+  assert.equal((yield* queue.read(second)).state, 'uncertain');
+  const [receipt] = yield* queue.receipts(second, 0);
+  assert.equal(receipt.usage.inputTokens, 3);
+}));
+
+test('interruption during publication preserves both answers for recovery without another dispatch', t => withQueue(t, function* (queue) {
+  const other = { provider: 'claude', sessionId: 'other' };
+  for (const session of [key, other]) yield* queue.observe(session, 1);
+  const publishing = yield* Deferred.make();
+  const secondSaved = yield* Deferred.make();
+  const sends = [];
+  const publications = [];
+  let recovering = false;
+  const prepare = claim => Effect.gen(function* () {
+    if (claim.provider === 'claude') yield* Deferred.await(publishing);
+    return {
+      binding: claim.provider,
+      assertCurrent: Effect.void,
+      dispatch: ({ beforeDispatch }) => Effect.gen(function* () {
+        yield* beforeDispatch;
+        sends.push(claim.provider);
+        return { text: claim.provider, billing: 'charged' };
+      }),
+      publish: answer => Effect.gen(function* () {
+        if (!recovering) {
+          yield* Deferred.succeed(publishing, undefined);
+          return yield* Effect.never;
+        }
+        publications.push(answer.text);
+      }),
+    };
+  });
+  const work = convergeOnce({ nowMs: 100, limit: 2 }).pipe(
+    Effect.provideService(SummaryQueue, {
+      ...queue,
+      saveAnswer: (claim, answer) => queue.saveAnswer(claim, answer).pipe(
+        Effect.tap(() => claim.provider === 'claude' ? Deferred.succeed(secondSaved, undefined) : Effect.void)),
+    }),
+    Effect.provideService(SummaryGenerator, { prepare }),
+    Effect.provideService(AutomationConfig, { settings: Effect.succeed(settings), summaryConsent: () => Effect.succeed(true) }),
+  );
+  const fiber = yield* Effect.forkChild(work);
+  yield* Deferred.await(secondSaved).pipe(Effect.timeout(5000));
+  yield* Fiber.interrupt(fiber);
+  for (const session of [key, other]) {
+    const receipts = yield* queue.receipts(session, 0);
+    assert.deepEqual(receipts.map(r => r.disposition), ['completed']);
+  }
+  recovering = true;
+  assert.deepEqual(yield* work, { ...emptyReport, claimed: 2, current: 2 });
+  assert.deepEqual(sends, ['codex', 'claude']);
+  assert.deepEqual(publications.sort(), ['claude', 'codex']);
+  assert.deepEqual(yield* queue.abandonedClaims(), []);
+}));

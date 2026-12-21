@@ -12,7 +12,6 @@ import { springBridge } from '../../src/workspaces/agents/squad/village/springRi
 import { river } from '../../src/workspaces/agents/squad/village/springRoutes.ts';
 import build, { catalog, type Options } from './bramblewickPresets.ts';
 import { indexParts } from './parts.ts';
-import { thumbnail } from './thumbnail.ts';
 
 function collisionMesh(root: Object3D, name: string) {
   root.updateMatrixWorld(true);
@@ -115,9 +114,9 @@ function exportMaterials(root: Object3D) {
   });
 }
 
-function editableModel(scene: Scene, options: Options) {
+async function editableModel(scene: Scene, options: Options) {
   const root = new Group();
-  build(root, options);
+  await build(root, options);
   const { parts, ids, resolve } = indexParts(root);
   const subject = resolve(options.part);
   subject.visible = true;
@@ -135,6 +134,9 @@ function editableModel(scene: Scene, options: Options) {
   let model = subject;
   for (let ancestor = subject.parent; ancestor; ancestor = ancestor.parent) {
     const pivot = new Group();
+    const id = ids.get(ancestor);
+    pivot.name = ancestor.name || (id ? 'part_' + id.replaceAll('/', '_') : 'model');
+    if (id) pivot.userData = { bwPart: id, bwPivotOnly: true };
     pivot.position.copy(ancestor.position);
     pivot.quaternion.copy(ancestor.quaternion);
     pivot.scale.copy(ancestor.scale);
@@ -158,7 +160,7 @@ function assertGeometry(scene: Object3D) {
 
 async function prepare(options: Options | { model: 'crossing'; seed: number }) {
   const scene = new Scene();
-  const record = 'stage' in options ? editableModel(scene, options) : crossing(scene, options.seed);
+  const record = 'stage' in options ? await editableModel(scene, options) : crossing(scene, options.seed);
   const buffer = await new GLTFExporter().parseAsync(scene, { binary: true, trs: true });
   if (!(buffer instanceof ArrayBuffer)) throw new Error('Three.js did not produce a binary glTF');
   const bytes = await new Promise<string>((done, fail) => {
@@ -183,17 +185,18 @@ async function verify(bytes: string) {
   scene.traverse(node => {
     const mesh = node instanceof Mesh ? node : undefined;
     const positions = mesh?.geometry.attributes.position;
-    if (positions) {
+    if (mesh && positions) {
       meshes++;
       triangles += (mesh.geometry.index ?? positions).count / 3;
     }
     const id = node.userData.bwPart;
     if (id) {
       parts.push({
-        id, name: node.name, parent: node.parent?.name, parentId: node.parent?.userData.bwPart,
+        id, name: node.name, pivotOnly: node.userData.bwPivotOnly === true, parent: node.parent?.name, parentId: node.parent?.userData.bwPart,
+        triangles: mesh && positions ? (mesh.geometry.index ?? positions).count / 3 : 0,
         bounds: positions ? new Box3().setFromBufferAttribute(positions).getSize(new Vector3()).toArray() : undefined,
         location: node.position.toArray(), scale: node.scale.toArray(), quaternion: node.quaternion.toArray(),
-        color: mesh?.material.color?.getHexString(),
+        color: mesh && !Array.isArray(mesh.material) ? mesh.material.color?.getHexString() : undefined,
       });
     }
   });
@@ -205,7 +208,6 @@ Object.assign(window, {
   bramblewick: {
     models: catalog.map(({ id, category, title }) => ({ id, category, title })),
     prepare,
-    thumbnail,
     verify,
   },
 });

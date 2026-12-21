@@ -13,7 +13,7 @@ import { impact } from '../src/impactHost.ts';
 
 const path = 'src/lib.rs';
 const scope = { environmentId: 'environment', projectId: 'project', threadId: 'thread' };
-const workspace = { scope, workspaceRoot: '/project', worktreePath: '/linked-checkout' };
+const workspace = { scope, cwd: '/linked-checkout', workspaceRoot: '/project', worktreePath: '/linked-checkout' };
 const head = 'd'.repeat(40);
 const worktree = 'b'.repeat(64);
 const digest = 'a'.repeat(64);
@@ -39,20 +39,22 @@ const record = value => ({
 
 function impactRequest(input, {
   queryProjectWorker, records = [], revision = 0, complete = true, storageError,
-  readWorkspace = Effect.succeed(workspace), readLinkedPullRequest,
+  readPage = () => ({ records, revision, complete }),
+  readWorkspace = Effect.succeed(workspace), readLinkedPullRequest, serviceScope = scope,
 } = {}) {
   const request = Schema.decodeUnknownSync(readImpact.input)(input);
-  const invocation = { scope: { type: 'thread', ...scope }, principal: { sessionId: 'test' } };
+  const invocation = { scope: { type: 'thread', ...serviceScope }, principal: { sessionId: 'test' } };
+  let reads = 0;
   return impact.handle(request).pipe(
-    Effect.provideService(FeatureInvocation, { ...invocation, queryProjectWorker }),
+    Effect.provideService(FeatureInvocation, { scope, queryProjectWorker }),
     Effect.provideService(FeatureEvidence, { readWorkspace, readLinkedPullRequest }),
     Effect.provideService(FeatureProjectStorage, {
       list: (id, query) => Effect.gen(function* () {
         assert.equal(yield* FeatureServiceInvocation, invocation);
         assert.equal(id, 'decisions');
-        assert.deepEqual(query, { prefix, limit: 4 });
+        assert.deepEqual(query, { prefix, limit: reads++ === 0 ? 4 : 1 });
         if (storageError) return yield* Effect.fail(storageError);
-        return { records, revision, complete };
+        return readPage();
       }),
     }),
     Effect.provideService(FeatureServiceInvocation, invocation),
@@ -88,15 +90,17 @@ test('hosted impact opens code and cited decisions with optional PR checks', asy
     },
     readLinkedPullRequest: query => Effect.succeed(({
       detail: {
-        part: 'detail', linkKey, revision: 'checks-1',
+        part: 'detail', linkKey, revision: 'checks-1', observedAt: new Date(122).toISOString(),
+        head: { _tag: 'reported', sha: head }, base: { _tag: 'unknown' },
         value: { state: 'open', headSha: head, headBranch: 'feature', baseBranch: 'main', observedAt: 122 },
       },
       activity: {
-        part: 'activity', linkKey, revision: 'checks-1',
+        part: 'activity', linkKey, revision: 'checks-1', observedAt: new Date(121).toISOString(),
         value: { comments: [], commentCount: 0, commentsTruncated: false, reviewThreads: [], commits: [] },
       },
       checks: {
-        part: 'checks', linkKey, revision: 'checks-1',
+        part: 'checks', linkKey, revision: 'checks-1', observedAt: new Date(123).toISOString(),
+        head: { _tag: 'unknown' }, base: { _tag: 'unknown' }, currentHead: { _tag: 'unknown' }, headCurrency: 'unknown',
         value: {
           state: 'open', observedAt: 123,
           checks: [{ name: 'verify', status: 'failure' }, { name: 'other', status: 'pending', placeholder: true }],
@@ -114,7 +118,7 @@ test('hosted impact opens code and cited decisions with optional PR checks', asy
       headRef: 'feature', baseRef: 'main', observedAt: 123, detailObservedAt: 122,
       parts: [
         { part: 'detail', state: 'observed', observedAt: 122 },
-        { part: 'activity', state: 'observed', observedAt: null },
+        { part: 'activity', state: 'observed', observedAt: 121 },
         { part: 'checks', state: 'observed', observedAt: 123 },
       ],
       // The checks reply names no commit, so the detail head is not borrowed for it.
@@ -130,6 +134,56 @@ test('hosted impact opens code and cited decisions with optional PR checks', asy
     },
   });
   assert.deepEqual(Schema.decodeUnknownSync(boatChecks.output)(result.linkedChecks), result.linkedChecks);
+});
+
+test('impact withholds a retracted decision while linked checks are pending', { timeout: 10000 }, async () => {
+  const linkedPullRequest = { host: 'github.com', repository: 'example/project', number: 17 };
+  for (const retract of [false, true]) {
+    const started = Promise.withResolvers();
+    const resume = Promise.withResolvers();
+    let page = { records: [record(saved)], revision: 3, complete: true };
+    const options = {
+      queryProjectWorker: () => Effect.succeed(ready),
+      readPage: () => page,
+      readWorkspace: Effect.succeed({ ...workspace, linkedPullRequestRevision: 'checks-1' }),
+      readLinkedPullRequest: ({ part }) => part !== 'checks'
+        ? Effect.fail(new FeatureEvidenceError({ reason: 'unavailable' }))
+        : Effect.promise(async () => {
+          started.resolve();
+          await resume.promise;
+          return { part, linkKey: linkedPullRequest, revision: 'checks-1', observedAt: new Date(123).toISOString(),
+            head: { _tag: 'unknown' }, base: { _tag: 'unknown' }, currentHead: { _tag: 'unknown' },
+            headCurrency: 'unknown', value: { state: 'open', checks: [] } };
+        }),
+    };
+    const pending = runImpact({ path, linkedPullRequest }, options);
+    await started.promise;
+    if (retract) page = { records: [], revision: 4, complete: true };
+    resume.resolve();
+    if (retract) {
+      await assert.rejects(pending, error => error instanceof FeatureProjectStorageError && error.reason === 'conflict');
+      const fresh = await runImpact({ path }, options);
+      assert.equal(fresh.projectRevision, 4);
+      assert.deepEqual(fresh.decisions, []);
+    } else {
+      const result = await pending;
+      assert.equal(result.linkedChecks.state, 'observed');
+      assert.equal(result.projectRevision, 3);
+      assert.deepEqual(result.decisions, [{ ...saved, source: 'matching' }]);
+    }
+  }
+});
+
+test('the final workspace read cannot hide a concurrent decision retraction without a linked PR', async () => {
+  let page = { records: [record(saved)], revision: 3, complete: true };
+  let observations = 0;
+  await assert.rejects(runImpact({ path }, {
+    readPage: () => page,
+    readWorkspace: Effect.sync(() => {
+      if (++observations === 2) page = { records: [], revision: 4, complete: true };
+      return workspace;
+    }),
+  }), error => error instanceof FeatureProjectStorageError && error.reason === 'conflict');
 });
 
 test('unavailable worker evidence leaves a readable citation with unverified freshness', async () => {
@@ -159,6 +213,33 @@ test('hosted impact fails closed on malformed or misfiled citations and preserve
   }
   const storageError = new FeatureProjectStorageError({ reason: 'unavailable' });
   await assert.rejects(runImpact({ path }, { storageError }), error => error === storageError);
+});
+
+test('impact checks the thread and storage scope before reading and again before returning evidence', async () => {
+  let queries = 0;
+  const queryProjectWorker = () => Effect.sync(() => { queries++; return ready; });
+  const foreign = { ...scope, projectId: 'other' };
+  await assert.rejects(runImpact({ path }, { serviceScope: foreign, queryProjectWorker }), { reason: 'invalid-scope' });
+  for (const mismatch of [
+    { scope: foreign },
+    { scope: { ...scope, threadId: 'other' } },
+    { scope: { ...scope, environmentId: 'other' } },
+    { cwd: workspace.workspaceRoot },
+  ]) {
+    const wrong = { ...workspace, ...mismatch };
+    const before = queries;
+    await assert.rejects(runImpact({ path }, { readWorkspace: Effect.succeed(wrong), queryProjectWorker }),
+      { reason: 'invalid-scope' });
+    assert.equal(queries, before);
+    let first = true;
+    const readWorkspace = Effect.sync(() => {
+      if (!first) return wrong;
+      first = false;
+      return workspace;
+    });
+    await assert.rejects(runImpact({ path }, { readWorkspace, queryProjectWorker }), { reason: 'stale' });
+    assert.equal(queries, before + 1);
+  }
 });
 
 test('hosted impact rejects an archived scope and a checkout changed during the read', async () => {

@@ -107,6 +107,8 @@ export async function walkVillage(t, page, { target, touch, advance, checkSource
   await capture('00-square');
   await hold('ArrowUp', 'Gate', advance);
   assert.equal(await address(), folder);
+  const folderGate = await sign.getAttribute('title');
+  await capture('00-folder-gate');
   await choose(button('Enter folder', walk));
   await button('Inspect file', walk).waitFor({ timeout: 35000 });
   assert.equal(await address(), importer);
@@ -240,14 +242,71 @@ export async function walkVillage(t, page, { target, touch, advance, checkSource
   assert.equal(await walk.getAttribute('data-zone'), 'Gate');
   assert.ok(await walk.evaluate(node => node === document.activeElement));
 
-  // The hall opens onto the parent square. Find the original gate again.
   await hold('ArrowDown', square);
   await take('hall', folder);
   await hold('ArrowUp', 'Gate');
-  await choose(button('Parent folder', walk));
-  await take(folder, 'Project root');
-  await hold('ArrowUp', 'Gate');
+  if (touch) await button('Enter building', walk).tap();
+  const hall = touch ? walk.locator('[data-interior="civic"]') : walk;
+  await activate(button('Parent folder', hall));
+  await page.waitForFunction(key => {
+    const stopped = document.querySelector('.td-walk[data-zone="Gate"]:not([data-follow="walking"])');
+    return stopped?.dataset.road === key && document.querySelector('.td-town canvas')?.dataset.gate === key;
+  }, folderGate);
   assert.equal(await address(), folder);
+  assert.ok(await walk.evaluate(node => node === document.activeElement));
+  await capture('08-folder-return');
+  async function tapAfterLook(control) {
+    const point = await walk.evaluate(node => {
+      const { x, y, width, height } = node.getBoundingClientRect();
+      const start = { x: x + width * .36, y: y + height * .35, id: 1 };
+      if (document.elementFromPoint(start.x, start.y) === node) return start;
+    });
+    assert.ok(point, 'an unobstructed drag on the walk');
+    const cdp = await page.context().newCDPSession(page);
+    try {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [
+        { ...point, x: point.x + 70, y: point.y + 28 },
+      ] });
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    } finally {
+      await cdp.detach();
+    }
+    await page.waitForTimeout(300);
+    await control.tap();
+  }
+  if (touch) {
+    const overlook = button('Overlook', walk);
+    await overlook.tap();
+    assert.equal(await overlook.getAttribute('aria-pressed'), 'true');
+    await tapAfterLook(overlook);
+    assert.equal(await overlook.getAttribute('aria-pressed'), 'false', 'one tap exits Overlook after a drag');
+    const harbor = button('Harbor', walk);
+    await tapAfterLook(harbor);
+    assert.equal(await harbor.getAttribute('aria-pressed'), 'true', 'one tap enters Harbor after a drag');
+    await harbor.tap();
+    assert.equal(await harbor.getAttribute('aria-pressed'), 'false');
+  }
+  const free = button('Free walk', walk);
+  if (touch) await free.tap();
+  else await free.press('Enter');
+  await zone('Free walk').waitFor();
+  assert.equal(await button('Enter folder', walk).count(), 0);
+  for (let step = 0; step < (touch ? 3 : 12); ++step) {
+    if (touch) await button('Walk back', walk).tap();
+    else await page.keyboard.press('ArrowDown');
+  }
+  await capture('09-free-approach');
+  await hold('ArrowUp', 'Gate');
+  assert.equal(await sign.getAttribute('title'), folderGate);
+  await button('Enter folder', walk).waitFor();
+  assert.ok(await walk.evaluate(node => node === document.activeElement));
+  await capture('10-free-return');
+  if (touch) {
+    await tapAfterLook(button('Return to square', walk));
+    await zone(square).waitFor();
+    assert.equal(await footpath.inputValue(), folderGate);
+  }
   await choose(button('Map overview', walk));
   await walk.waitFor({ state: 'detached' });
   await start.and(page.locator(':focus')).waitFor();

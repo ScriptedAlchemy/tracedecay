@@ -27,6 +27,23 @@ it('keeps both village presentations grounded and carries the detailed walk rig 
   dispose(scene);
 });
 
+it('keeps the shorter cap feather on its pin through the walking cycle', () => {
+  const scene = new Group(), { actor, step } = springTraveller(scene);
+  const cap = actor.getObjectByName('cap')!;
+  const feather = cap.getObjectByName('feather')!;
+  expect(feather.scale.y).toBe(0.82);
+  const pin = feather.parent!;
+  const local = feather.position.clone();
+  const start = feather.getWorldPosition(v());
+  step(0.7);
+  expect(feather.getWorldPosition(v()).distanceTo(start)).toBeGreaterThan(0.001);
+  expect(feather.parent).toBe(pin);
+  expect(feather.position).toEqual(local);
+  step(0);
+  expect(feather.getWorldPosition(v()).distanceTo(start)).toBeLessThan(1e-6);
+  dispose(scene);
+});
+
 it('retains independent feather and translucent membrane wing pivots after batching', () => {
   const scene = new Group(), delivered = parcel(scene), messenger = courier(scene, '!#fff9a4');
   batch(delivered);

@@ -56,6 +56,12 @@ const readCheckpoint = (db: DatabaseSync, scope: string) => sql(() => {
   return row;
 });
 
+export const requireCompleteHistoryImport = Effect.fn('TraceDecay.requireCompleteHistoryImport')(function* (
+  db: DatabaseSync, scope: string,
+) {
+  if ((yield* readCheckpoint(db, scope))?.remaining) return yield* fail('stale');
+});
+
 const saveCheckpoint = (db: DatabaseSync, scope: string, receipt: string, remaining?: string) => sql(() => {
   if (!importTableExists(db)) db.exec(importTable);
   db.prepare(`INSERT INTO tracedecay_history_imports(scope, receipt, remaining) VALUES (?, ?, ?)
