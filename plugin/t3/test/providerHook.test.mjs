@@ -83,6 +83,20 @@ test('standalone host launches and capture receipts survive fresh processes', as
     assert.deepEqual(conversation(session, 'capture-status'), { state: 'disabled', cursor: 3 });
   });
 
+  await t.test('Codex retains repeated responses across a session resume without turn IDs', async () => {
+    const { turn_id, ...stop } = await capture('codex', 'stop');
+    const event = { ...stop, cwd: root, session_id: 'resumed-session', last_assistant_message: 'The result is ready.' };
+    const session = { provider: 'codex', sessionId: event.session_id };
+    const grant = conversation(session, 'capture-grant');
+    const initial = observe('codex', { ...event, turn_id });
+    const resumed = observe('codex', event);
+    const repeated = observe('codex', event);
+    assert.equal(repeated.cursor, grant.cursor + 3);
+    assert.deepEqual(observe('codex', { ...event, turn_id }, 1), { state: 'stale' });
+    const { hits } = conversation(session, 'recall', { query: event.last_assistant_message, target: 'messages' });
+    assert.deepEqual(new Set(hits.map(({ id }) => id)), new Set([initial.runId, resumed.runId, repeated.runId]));
+  });
+
   await t.test('hook cwd must resolve to the granted checkout root', async () => {
     const event = { ...await capture('codex', 'stop'), session_id: 'checkout-scope' };
     const session = { provider: 'codex', sessionId: event.session_id };
@@ -142,12 +156,18 @@ test('standalone host launches and capture receipts survive fresh processes', as
     const native = host(args, JSON.stringify({ ...event, cwd: root }), { TRACEDECAY_HOOK_HISTORY: history });
     assert.equal(native.status, 0, native.stderr);
     assert.deepEqual(JSON.parse(native.stdout), {});
-    const saved = conversation(session, 'recall', { query: event.prompt, target: 'messages' }).hits[0];
-    assert.deepEqual(observe('kiro', { ...event, cwd: root }, 1), { state: 'stale' });
-    assert.equal(saved.sources[0].role, 'user');
-    assert.equal(saved.sources[0].id, 'prompt');
-    assert.equal(conversation(session, 'expand', { runId: saved.sources[0].runId, revision: saved.revision, budget: 200 })
-      .sources[0].text, event.prompt);
+    const first = conversation(session, 'capture-status');
+    const resumed = observe('kiro', { ...event, cwd: root });
+    assert.equal(resumed.cursor, first.cursor + 1);
+    const { hits } = conversation(session, 'recall', { query: event.prompt, target: 'messages' });
+    assert.equal(hits.length, 2);
+    assert.equal(new Set(hits.map(({ id }) => id)).size, 2);
+    for (const { sources: [source], revision } of hits) {
+      assert.equal(source.role, 'user');
+      assert.equal(source.id, 'prompt');
+      assert.equal(conversation(session, 'expand', { runId: source.runId, revision, budget: 200 })
+        .sources[0].text, event.prompt);
+    }
   });
 
   await t.test('metadata-only boundaries persist gaps and never import transcripts or tool content', async () => {

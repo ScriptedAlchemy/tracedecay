@@ -62,9 +62,9 @@ patches, or compaction metadata into messages. Invalid UTF-8, malformed events, 
 frames over 262,144 bytes fail before recording.
 
 Each event creates one run. The run ID includes the event name and its native identifier when available.
-For a message without an identifier, a digest of the scoped message prevents an exact replay.
-This also collapses identical prompts without IDs in one session. Gaps without native identifiers use the ledger cursor.
-That cursor orders accepted observations. It cannot establish delivery of events that never reached the hook.
+Observations without a native identifier use the ledger cursor. Each delivery remains a separate
+observation even if the text repeats. Those deliveries have no replay identity.
+The cursor orders accepted observations and advances with each committed record.
 An existing run or concurrent cursor change returns `stale`. A revoked grant or mismatched checkout returns `denied`.
 The hook never grants itself consent or retries a failed write.
 

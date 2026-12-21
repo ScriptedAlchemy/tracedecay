@@ -128,8 +128,7 @@ export const captureHook = Effect.fn('TraceDecay.captureHook')(function* (
   const status = yield* Effect.scoped(conversationHistory(file, { ...session, operation: 'capture-status' }, checkout));
   if (!('state' in status) || status.state !== 'enabled' || !('consentRevision' in status)) return yield* denied();
   const { cursor, consentRevision } = status;
-  const key = nativeId ? 'id:' + nativeId : message
-    ? 'digest:' + hash([provider, sessionId, event, message]) : 'cursor:' + cursor;
+  const key = nativeId ? 'id:' + nativeId : 'cursor:' + cursor;
   const reference = event + ':' + key;
   const runId = Schema.is(conversationId)(reference) ? reference : event + ':digest:' + hash(key);
   const run = { ...session, runId, revision: null, cursor, consentRevision };
