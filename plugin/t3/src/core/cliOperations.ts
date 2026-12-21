@@ -8,7 +8,6 @@ import { deadlineMs, defaultDeadlineMs } from './deadline.ts';
 import { clientMethods } from './standaloneClient.ts';
 import { SourceRangeQuery } from './sourceRange.ts';
 import { hookProvider } from './providerHook.ts';
-import { surveyInput } from './survey.ts';
 
 export interface Operation {
   readonly name: string;
@@ -59,8 +58,9 @@ export const operations: readonly Operation[] = [
     replaces: [],
   },
   {
-    name: 'survey', flag: '--survey', usage: '<checkout> --survey <json>', input: surveyInput, inputFrom: 'argument',
-    summary: 'List one directory of the checkout with file counts and changed files, or search and locate paths.',
+    name: 'survey', flag: '--survey', usage: '<checkout> --survey <json>', input: clientMethods.survey.input, inputFrom: 'argument',
+    summary: 'List, search or locate checkout paths and report changes. Start at offset 0. ' +
+      'To continue, copy next into the same request and omit locate.',
     replaces: [],
   },
   {

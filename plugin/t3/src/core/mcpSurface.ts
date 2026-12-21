@@ -22,7 +22,7 @@ import { ImpactQuery } from './impact.ts';
 import { ProjectCodeQuery } from './projectCode.ts';
 import { standaloneCommand, standaloneServerInfo } from './standaloneServerInfo.ts';
 import { FrameReadError, FrameWriteError, readFrames, replyFor, writeFrames } from './stdioFrames.ts';
-import { surveyInput } from './survey.ts';
+import { standaloneSurveyInput } from './survey.ts';
 
 const toolkit = Toolkit.make(
   Tool.make('tracedecay_code_source', {
@@ -48,8 +48,9 @@ const toolkit = Toolkit.make(
     parameters: conversationReadRequest,
   }),
   Tool.make('tracedecay_survey', {
-    description: 'List, search or locate checkout paths and report changes in the selected Git checkout.',
-    parameters: surveyInput,
+    description: 'List, search or locate checkout paths and report changes. Start at offset 0. ' +
+      'To continue, copy next into the same request and omit locate.',
+    parameters: standaloneSurveyInput,
   }),
 );
 
@@ -73,7 +74,7 @@ type Queries = {
   source: Query<typeof SourceLookupQuery.Type>;
   projectCode: Query<typeof ProjectCodeQuery.Type>;
   fileImpact: Query<typeof ImpactQuery.Type>;
-  survey: Query<typeof surveyInput.Type>;
+  survey: Query<typeof standaloneSurveyInput.Type>;
   history?: Query<typeof conversationReadRequest.Type>;
   decisions?: Query<typeof decisionReadRequest.Type>;
 };
@@ -167,7 +168,7 @@ export function makeMcpSurface({ checkoutPath, queries }: { checkoutPath: string
     [toolkit.tools.tracedecay_code_source.name, handler(SourceLookupQuery, queries.source)],
     [toolkit.tools.tracedecay_project_code.name, handler(ProjectCodeQuery, queries.projectCode, projectInputError)],
     [toolkit.tools.tracedecay_file_impact.name, handler(ImpactQuery, queries.fileImpact)],
-    [toolkit.tools.tracedecay_survey.name, handler(surveyInput, queries.survey)],
+    [toolkit.tools.tracedecay_survey.name, handler(standaloneSurveyInput, queries.survey)],
   ]);
   if (queries.history) handlers.set(toolkit.tools.tracedecay_history.name, handler(conversationReadRequest, queries.history));
   if (queries.decisions) handlers.set(toolkit.tools.tracedecay_decisions.name, handler(decisionReadRequest, queries.decisions));

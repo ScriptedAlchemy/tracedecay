@@ -83,6 +83,7 @@ test(dashboard ? "installed SDK and dashboard share cited decisions" :
   assert.equal((await post("remember", decision, { Authorization: "" })).status, 403);
   assert.equal((await post("remember", decision, { Origin: "https://example.invalid" })).status, 403);
   assert.equal((await post("tracedecay_source_body", {})).status, 404);
+  assert.equal((await post("survey", {})).status, 404);
   assert.equal((await post("fileImpact", { path: "../foreign" })).status, 400);
 
   const require = createRequire(resolve(sdk, "../../dashboard/package.json"));

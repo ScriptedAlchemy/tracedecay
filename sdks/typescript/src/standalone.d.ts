@@ -260,6 +260,67 @@ export type ProjectCodeResult = {
         name: string;
     }>;
 };
+export type SurveyInput = {
+    branches: boolean;
+    continuation?: string | undefined;
+    directory: "" | string;
+    filesOnly?: boolean | undefined;
+    locate?: string | undefined;
+    offset: number;
+    search?: string | undefined;
+};
+export type SurveyResult = {
+    baseline: string | null;
+    branch: string | null;
+    changes: Array<{
+        before?: number | null | undefined;
+        from: string;
+        to: string | null;
+    }>;
+    checkoutId: string;
+    count: number;
+    directoryRevision?: string | undefined;
+    entries: Array<{
+        bytes?: number | undefined;
+        changed: number;
+        extension: string;
+        files: number;
+        folder: boolean;
+        ordinal?: number | undefined;
+        parcel?: number | undefined;
+        path: string;
+    }>;
+    head: string | null;
+    largest: Array<{
+        bytes?: number | undefined;
+        changed: number;
+        extension: string;
+        files: number;
+        folder: boolean;
+        ordinal?: number | undefined;
+        parcel?: number | undefined;
+        path: string;
+    }>;
+    next: {
+        continuation: string;
+        offset: number;
+    } | null;
+    observedAt: number;
+    partial: boolean;
+    shallow: boolean;
+    tips: Array<{
+        ahead: number | null;
+        at: number | null;
+        behind: number | null;
+        checkoutId: string | null;
+        current: boolean;
+        name: string | null;
+        primary: boolean;
+        prunable: boolean;
+        worktree: string | null;
+    }>;
+    total: number;
+};
 export type FileImpactInput = {
     path: string;
     symbol?: string | undefined;
@@ -341,6 +402,7 @@ export type RememberInput = {
 export interface Client {
     source(input: SourceInput, signal?: AbortSignal): Promise<SourceResult>;
     projectCode(input: ProjectCodeInput, signal?: AbortSignal): Promise<ProjectCodeResult>;
+    survey(input: SurveyInput, signal?: AbortSignal): Promise<SurveyResult>;
     fileImpact(input: FileImpactInput, signal?: AbortSignal): Promise<FileImpactResult>;
     remember(input: RememberInput, signal?: AbortSignal): Promise<FileImpactResult>;
 }

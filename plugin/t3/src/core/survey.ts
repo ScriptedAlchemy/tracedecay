@@ -16,6 +16,12 @@ const locateMode = Schema.makeFilter<typeof surveyFields.Type>(({ locate, search
   locate === undefined || (!search && !branches && !filesOnly && offset === 0) ||
   'Locating a file requires an ordinary directory census with offset zero.');
 export const surveyInput = surveyFields.check(locateMode);
+export const standaloneSurveyInput = surveyFields.mapFields(fields => ({
+  ...fields,
+  continuation: Schema.optionalKey(checkoutId.annotate({
+    description: 'Required with a positive offset. Copy offset and continuation from the previous page’s next field.',
+  })),
+})).check(locateMode);
 const repositoryEntry = Schema.Struct({
   ordinal: Schema.optionalKey(nonnegative),
   parcel: Schema.optionalKey(nonnegative),
@@ -43,6 +49,14 @@ export const Survey = Schema.Struct({
     result.tips.length || result.largest.length || result.changes.length || result.shallow || !result.partial))
     return 'A workspace-only survey cannot report Git history or a complete census.';
 }));
+
+export const StandaloneSurvey = Survey.mapFields(({ source, ...fields }) => ({
+  ...fields,
+  next: Schema.NullOr(Schema.Struct({
+    offset: nonnegative.check(Schema.isGreaterThan(0)),
+    continuation: checkoutId,
+  })),
+}), { unsafePreserveChecks: true });
 
 export const graphInput = Schema.Struct({
   paths: Schema.Array(codePath).check(Schema.isMinLength(1), Schema.isMaxLength(12)), checkoutId, head,
@@ -120,7 +134,11 @@ export const placesInput = Schema.Union([
 ]);
 
 export const workerSurveyInput = surveyFields
-  .mapFields(fields => ({ ...fields, environmentId: Schema.String }))
+  .mapFields(fields => ({
+    ...fields,
+    environmentId: Schema.String,
+    standalone: Schema.optionalKey(Schema.Struct({ continuation: Schema.NullOr(checkoutId) })),
+  }))
   .check(locateMode);
 const withEnvironment = Schema.fieldsAssign({ environmentId: Schema.NonEmptyString.check(Schema.isMaxLength(2048)) });
 export const workerGraphInput = withEnvironment(graphInput);

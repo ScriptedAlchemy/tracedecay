@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { createClient } from "@tracedecay/sdk";
 const [root, history] = process.argv.slice(2);
 const client = await createClient({ root, history });
@@ -26,4 +28,16 @@ const retired = "@tracedecay/sdk/client";
 await assert.rejects(import(retired), { code: "ERR_PACKAGE_PATH_NOT_EXPORTED" });
 const readOnly = await createClient({ root });
 await assert.rejects(readOnly.remember(decision), { reason: "invalid-input" });
+for (let i = 10; i < 24; i++) await writeFile(join(root, `survey-${i}.txt`), "");
+const survey = { directory: "", offset: 0, branches: false, search: "survey-" };
+const first = await client.survey(survey);
+assert.ok(first.next);
+const continuation = { ...survey, ...first.next };
+const second = await client.survey(continuation);
+assert.deepEqual(second.entries.map(row => row.path), ["survey-22.txt", "survey-23.txt"]);
+assert.equal(second.next, null);
+await writeFile(join(root, "survey-00.txt"), "");
+await assert.rejects(client.survey(continuation), { reason: "stale" });
+assert.equal((await client.survey(survey)).head, first.head);
+
 console.log(JSON.stringify({ ...decision, projectRevision: saved.projectRevision }));
