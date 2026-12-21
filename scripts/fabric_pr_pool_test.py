@@ -46,9 +46,12 @@ sys.exit(code)
 WORKER = r'''
 key=$1 minutes=$2 kinds=$3 sizing=$4 script=$5
 shift 5
+# Claim a name by creating its file with O_EXCL, so exactly one concurrent worker wins it. Ubuntu 26.04
+# runners use uutils coreutils, whose `mkdir` before 0.12.0 also exits 0 for a caller that loses the race.
+claim() { (set -o noclobber; : > "$1") 2> /dev/null; }
 members=($FAKE_MEMBERS)
 turn=0
-while ! mkdir "$FABRIC_POOL_ROOT/turn.$turn" 2> /dev/null; do turn=$((turn + 1)); done
+while ! claim "$FABRIC_POOL_ROOT/turn.$turn"; do turn=$((turn + 1)); done
 member=${members[$((turn % ${#members[@]}))]}
 cpus=$(cat "$FAKE_HOME/cpus.$member" 2> /dev/null || echo "${FAKE_CPUS:-20}")
 disk=$(cat "$FAKE_HOME/disk.$member" 2> /dev/null || echo "${FAKE_DISK:-68719476736}")
@@ -66,7 +69,7 @@ slot=
 waited=0
 while [[ -z $slot ]]; do
     for name in "${mine[@]}"; do
-        if mkdir "$FABRIC_POOL_ROOT/$member.$name" 2> /dev/null; then slot=$name; break; fi
+        if claim "$FABRIC_POOL_ROOT/$member.$name"; then slot=$name; break; fi
     done
     [[ -n $slot ]] || { waited=$((waited + 1)); sleep 0.1; }
 done
@@ -82,7 +85,7 @@ phase=check
 if [[ $rc == 77 ]]; then phase=setup; fi
 if [[ $rc == 78 ]]; then phase=disk; fi
 if [[ $rc == 79 ]]; then phase=storage; fi
-rmdir "${FABRIC_POOL_ROOT:?}/${member:?}.${slot:?}"
+rm "${FABRIC_POOL_ROOT:?}/${member:?}.${slot:?}"
 printf 'exit=%s\nphase=%s\n' "$rc" "$phase" >&2
 '''
 GIB = 1 << 20
