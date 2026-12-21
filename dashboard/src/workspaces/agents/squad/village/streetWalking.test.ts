@@ -1,7 +1,12 @@
 import * as T from 'three';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { districtPlaces, laneSpacing, streetHeight } from './coastalDistrict.ts';
 import { coastalStreets } from './coastalStreets.ts';
+import { folderLandmark } from './estateLayout.ts';
+import { folderComplex } from './folderComplex.ts';
+import { geometryBytes } from './loadBuilding.testHelper.ts';
+import { staticDetails } from './staticDetails.ts';
+import { streetKit } from './streetKit.ts';
 import { dispose, v } from './models.ts';
 import { promenade, springBridge } from './springRiver.ts';
 import { river } from './springRoutes.ts';
@@ -52,11 +57,19 @@ it('supports an off-road turn on the promenade and stops at each transformed ins
   scene.add(town);
   promenade(town, 13, paving);
   springBridge(town, 13);
-  const walls = new T.InstancedMesh(new T.BoxGeometry(.12, 2, 3), paving, 2);
+  const walls = new T.InstancedMesh(new T.BoxGeometry(.12, 2, 3), paving, 12);
   walls.position.set(-1, 1, 1);
   walls.setMatrixAt(0, new T.Matrix4().makeTranslation(-2, 0, 0));
   walls.setMatrixAt(1, new T.Matrix4().makeTranslation(2, 0, 0));
+  for (let i = 2; i < 12; ++i) walls.setMatrixAt(i, new T.Matrix4().makeTranslation(50 + i, 0, 0));
+  walls.setColorAt(0, new T.Color());
   town.add(walls);
+  staticDetails(town);
+  walls.count = 0;
+  const actor = new T.Mesh(new T.BoxGeometry(1, 2, 1), paving);
+  actor.name = 'actor';
+  actor.position.copy(walls.position);
+  town.add(actor);
   const walking = streetWalking(scene);
   try {
     for (const direction of [1, -1]) {
@@ -69,6 +82,70 @@ it('supports an off-road turn on the promenade and stops at each transformed ins
     expect(walking.start(v(0, 0, 0), 0)).toBeDefined();
     expect(walking.start(v(6, river.water, 0), 0)).toBeUndefined();
   } finally {
+    dispose(scene);
+    paving.dispose();
+  }
+});
+
+it('walks up the marked garden and podium treads of a transformed folder', () => {
+  const scene = new T.Scene();
+  const lot = new T.Group();
+  scene.add(lot);
+  const landmark = folderLandmark({ path: 'src', folder: true, files: 4146, extension: '.ts', changed: 0 });
+  folderComplex(lot, landmark, 42);
+  lot.position.set(5, 1, -3);
+  lot.rotation.y = Math.PI;
+  const walking = streetWalking(scene);
+  try {
+    let pose = walking.start(v(5, 1.1, -5.56), Math.PI)!;
+    expect(pose.y).toBeCloseTo(1.1);
+    for (let step = 0; step < 18; ++step) pose = walking.step(pose, 1, 0, .025)!;
+    expect(pose.z).toBeGreaterThan(-4.94);
+    expect(pose.y).toBeGreaterThan(1.1);
+    expect(pose.z).toBeLessThan(-4.6);
+  } finally {
+    dispose(scene);
+  }
+});
+
+it('reaches both sides of all six mounted street models and stops outside their walls', async () => {
+  const entries = ['worker.ts', 'crates', 'docs', 'project.toml', 'tests', 'app.tsx']
+    .flatMap(path => [path, 'nested/' + path]).map((path, parcel) => ({
+      path, folder: !path.includes('.'), files: 1, extension: '', changed: 0, parcel,
+    }));
+  const sites = districtPlaces([], { checkoutId: 'root', total: entries.length, entries, largest: [] });
+  const bytes = await geometryBytes('streets');
+  vi.stubGlobal('fetch', async () => new Response(bytes));
+  const kit = streetKit();
+  const scene = new T.Scene();
+  const paving = new T.MeshBasicMaterial();
+  try {
+    expect(await kit.load()).toBeDefined();
+    const streets = coastalStreets(scene, 17, paving, undefined, kit);
+    const walking = streetWalking(scene);
+    try {
+      streets.update(sites, []);
+      for (const site of sites) {
+        const gate = v(site.x, site.y, site.z);
+        if (streets.focus(gate, site.key)) walking.invalidate();
+        const house = streets.building(site.key)!;
+        expect(house.getObjectByName('directory-sign-' + site.key)).toBeDefined();
+        expect(!!streets.civic(site.key)).toBe(site.entry!.folder);
+        expect(!!streets.fittings(site.key, site.entry!.path)).toBe(!site.entry!.folder);
+        let pose = walking.start(v(site.x, site.y, site.z - site.side * 1.92), site.side > 0 ? Math.PI : 0)!;
+        expect(pose, site.label).toBeDefined();
+        for (let i = 0; i < 8; ++i) pose = walking.step(pose, 1, 0, .1)!;
+        expect(pose.z, site.label).toBeCloseTo(gate.z);
+        expect(pose.y, site.label).toBeCloseTo(gate.y, 1);
+        for (let i = 0; i < 8; ++i) pose = walking.step(pose, 1, 0, .1)!;
+        expect((pose.z - gate.z) * site.side, site.label).toBeLessThan(1.07);
+      }
+    } finally {
+      streets.release();
+    }
+  } finally {
+    vi.unstubAllGlobals();
+    kit.close();
     dispose(scene);
     paving.dispose();
   }

@@ -419,7 +419,7 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
     if (targets.length !== 1 || !target?.folder || target.path !== parent.path) return missed();
     if (target.parcel === undefined && !parent.arrival && !walking) {
       crossing.current = undefined;
-      region.go('hall', 'square');
+      setLocation({ directory, offset, bookmark: {} });
       return;
     }
     if (!Number.isSafeInteger(target.parcel) || target.parcel === undefined || target.parcel < 0 ||

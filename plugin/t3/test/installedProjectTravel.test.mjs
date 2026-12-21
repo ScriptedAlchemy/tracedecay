@@ -329,7 +329,9 @@ test('a walk enters a new project at its root and returns to each checkout’s o
         options.map(option => ({ value: option.value, label: option.textContent })))).map(road => {
         try {
           const [kind, owner, path] = JSON.parse(road.value);
-          return kind === 'path' ? { ...road, checkoutId: owner, path } : { ...road, projectId: owner };
+          if (kind === 'path') return { ...road, checkoutId: owner, path };
+          if (kind === 'project') return { ...road, projectId: owner };
+          return { ...road, kind };
         } catch {
           return { ...road, civic: true };
         }
@@ -782,8 +784,10 @@ test('a walk enters a new project at its root and returns to each checkout’s o
         assert.deepEqual(await remembered(), [[environmentId, origin.id, originScope.threadId]]);
         const originRoot = await startWalk(origin, 'checkout-map', 0, true);
         const places = await page.evaluate(() => window.tourPlaces());
-        assert.deepEqual((await roads()).filter(road => road.projectId).map(road => road.label).sort(),
-          places.map(projectLabel).sort(), 'every project the host lists has a gate');
+        const gates = (await roads()).filter(road => road.projectId);
+        assert.deepEqual(gates.map(road => road.value).sort(), places.map(projectRoad).sort());
+        assert.deepEqual(gates.map(road => road.label).sort(), places.map(projectLabel).sort(),
+          'every project the host lists has a gate');
         assert.equal((await roads()).find(road => road.value === 'hall').label, 'Guild hall · Projects');
         await shot('origin-square');
         for (const folder of folders) await enterFolder(origin, folder, 'checkout-map', originRoot.checkoutId);

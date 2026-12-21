@@ -624,3 +624,93 @@ it('announces fast travel only during a long guided trip and lands immediately w
     vi.unstubAllGlobals();
   }
 });
+
+it('accepts one viewpoint tap after a look drag with or without a synthesized click', () => {
+  const { region, bookmark } = mount();
+  const button = screen.getByRole('button', { name: 'Overlook' });
+  function touch(type: string, id: number, x = 3, target = button, primary = true) {
+    const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, detail: type === 'click' ? 1 : 0 });
+    Object.defineProperties(event, { pointerType: { value: 'touch' }, pointerId: { value: id }, isPrimary: { value: primary } });
+    fireEvent(target, event);
+  }
+  region.setPointerCapture = vi.fn();
+  fireEvent.click(button);
+  touch('pointerdown', 1, 4, region);
+  touch('pointermove', 1, 74, region);
+  touch('lostpointercapture', 1, 74, region);
+  expect(bookmark.look?.yaw).toBe(-.28);
+  touch('pointerdown', 2);
+  touch('pointerup', 2);
+  expect(bookmark.look).toBeUndefined();
+  touch('pointerdown', 3);
+  touch('pointerup', 3);
+  touch('click', 3);
+  expect(bookmark.look?.view).toBe('overlook');
+  touch('pointerdown', 4);
+  touch('pointermove', 4, 45);
+  touch('pointerup', 4);
+  touch('click', 4);
+  touch('pointerdown', 5);
+  touch('pointercancel', 5);
+  touch('pointerup', 5);
+  touch('pointerdown', 6);
+  touch('pointerdown', 7, 3, region, false);
+  touch('pointerup', 6);
+  expect(bookmark.look?.view).toBe('overlook');
+  fireEvent.click(button, { detail: 0 });
+  expect(bookmark.look).toBeUndefined();
+  fireEvent.click(button, { detail: 1 });
+  expect(bookmark.look?.view).toBe('overlook');
+});
+
+it('clears a lost foothold on exit, recovery or arrival and drops free input while unavailable', () => {
+  const { region, bookmark, frames, props, rerender, step } = mount();
+  const point = { x: 0, y: 0, z: 0, bearing: 0, tilt: 0 };
+  const road = streets()[1]!;
+  const door = { path: road.path, side: 0, facing: 1 as const, distance: road.length };
+  const explore = vi.fn<() => { point: typeof point; door?: typeof door } | undefined>(() => ({ point }));
+  const graphics = { ...props.graphics, explore };
+  const panel = (unavailable = false) => <GuidedWalk {...props} graphics={graphics} unavailable={unavailable} />;
+  rerender(panel());
+  const toggle = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+  const blocked = () => screen.queryByText('Footing unavailable here.');
+  const loseGround = () => {
+    explore.mockReturnValueOnce(undefined);
+    fireEvent.keyDown(region, { key: 'ArrowUp' });
+    fireEvent.keyUp(region, { key: 'ArrowUp' });
+    expect(blocked()).toBeTruthy();
+    expect(frames.size).toBe(0);
+  };
+  toggle('Free walk');
+  expect(region.dataset.zone).toBe('Free walk');
+  expect(region.ownerDocument.activeElement).toBe(region);
+  loseGround();
+  toggle('Back to road');
+  expect(blocked()).toBeNull();
+  expect(region.dataset.zone).toBe('Market square');
+  toggle('Free walk');
+  loseGround();
+  explore.mockReturnValueOnce({ point: { ...point, x: .3 } });
+  fireEvent.keyDown(region, { key: 'ArrowUp' });
+  expect(blocked()).toBeNull();
+  expect(bookmark.free?.x).toBe(.3);
+  fireEvent(window, new Event('blur'));
+  step(performance.now() + 200);
+  expect(bookmark.free?.x).toBe(.3);
+  expect(frames.size).toBe(0);
+  fireEvent(window, new Event('focus'));
+  loseGround();
+  explore.mockReturnValueOnce({ point, door });
+  toggle('Walk forward');
+  expect(blocked()).toBeNull();
+  expect(bookmark.free).toBeUndefined();
+  expect(bookmark.pose).toEqual(door);
+  expect(region.dataset.zone).toBe('Gate');
+  toggle('Free walk');
+  fireEvent.keyDown(region, { key: 'ArrowDown' });
+  rerender(panel(true));
+  expect(bookmark.free).toBeUndefined();
+  expect(bookmark.pose).toEqual(door);
+  expect(frames.size).toBe(0);
+  expect(screen.queryByText('Free walk')).toBeNull();
+});

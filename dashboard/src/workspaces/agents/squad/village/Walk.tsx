@@ -120,6 +120,8 @@ export function GuidedWalk({
   const keys = useRef(new Map<string, Set<string | number>>());
   const visible = useRef(true);
   const blurred = useRef(false);
+  const viewTap = useRef<{ id: number; x: number; y: number; button: HTMLButtonElement }>(undefined);
+  const releasedTap = useRef<number>(undefined);
 
   const suspendWalk = useRef<() => void>(() => {});
   const syncTravel = useRef<(() => void) | undefined>(undefined);
@@ -319,6 +321,7 @@ export function GuidedWalk({
     }
     function suspend() {
       drag.current = undefined;
+      viewTap.current = undefined;
       if (motion.current) return;
       stop();
       pause(true);
@@ -460,6 +463,10 @@ export function GuidedWalk({
         return;
       }
       if (doc.hidden || !visible.current || !target.contains(doc.activeElement) || target.querySelector('.td-symbols')) return;
+      if (blurred.current) {
+        if (!doc.hasFocus()) return;
+        blurred.current = false;
+      }
       // A fresh tap at a surveyed gate follows the shared road to a real
       // neighbor. Keep a held diagonal or a step along the approach lateral.
       if (!bookmark.free && !pressed.size && !course && !bookmark.look?.view && walking.current && walkZone(road, pose.distance) === 'Gate') {
@@ -632,6 +639,10 @@ export function GuidedWalk({
       data-zone={view.zone}
       data-follow={region?.course ? 'walking' : follow?.phase}
       data-road={view.path}
+      onPointerDownCapture={() => {
+        viewTap.current = undefined;
+        releasedTap.current = undefined;
+      }}
       onClickCapture={e => {
         if ((e.target as Element).closest('.td-symbol-open, .td-walk-enter, [data-character]'))
           interrupt.current();
@@ -827,7 +838,30 @@ export function GuidedWalk({
             : view.zone === 'Gate' && village.enterRegion?.(view.path)
             ? 'Hold ↑ to enter · ↓ Back to square' : view.zone === square && routeCount > 1 ? '← → Choose road · ↑ Walk' : '↑ Forward · ↓ Back to square'}
         </div>
-        <div className="td-walk-views" role="group" aria-label="Viewpoints">
+        <div className="td-walk-views" role="group" aria-label="Viewpoints"
+          onPointerDown={e => {
+            if (e.pointerType !== 'touch' || !e.isPrimary || e.button !== 0) return;
+            const button = (e.target as HTMLElement).closest('button');
+            if (button) viewTap.current = { button, id: e.pointerId, x: e.clientX, y: e.clientY };
+          }}
+          onPointerMove={e => {
+            const tap = viewTap.current;
+            if (tap && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) > 10) viewTap.current = undefined;
+          }}
+          onPointerCancel={() => { viewTap.current = undefined; }}
+          onPointerUp={e => {
+            if (e.pointerType !== 'touch') return;
+            const tap = viewTap.current;
+            viewTap.current = undefined;
+            releasedTap.current = e.pointerId;
+            if (tap?.id === e.pointerId && tap.button === e.target && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) <= 10)
+              tap.button.click();
+          }}
+          onClickCapture={e => {
+            const native = e.nativeEvent as PointerEvent;
+            if (native.pointerType === 'touch' && native.pointerId === releasedTap.current && e.detail > 0)
+              e.stopPropagation();
+          }}>
           {!roaming && (['harbor', 'overlook'] as const).map((camera) => (
             <button type="button" key={camera} aria-pressed={view.camera === camera}
               onClick={() => switchView.current(camera)}>
