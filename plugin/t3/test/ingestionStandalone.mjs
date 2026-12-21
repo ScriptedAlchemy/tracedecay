@@ -126,7 +126,13 @@ export async function standalone(t, { root, repo, env, phase, time }) {
       headers: { origin, 'content-type': 'application/json', authorization: authorized ? 'Bearer ' + hash.slice(1) : '' },
     });
     assert.equal((await source({}, false)).status, 403);
-    await t.waitFor(() => {
+    return { mcp, rpc, tool, server, lsp, dashboard, source, scheduler };
+  });
+  const { mcp, tool, server, lsp, dashboard, source, scheduler } = servers;
+  const receipts = new Map();
+  const verifyScheduler = () => Promise.race([
+    scheduler.done.then(exit => assert.fail('Scheduler exited before convergence ' + JSON.stringify(exit))),
+    t.waitFor(() => {
       const [lease] = rows(store, `SELECT owner, expiresAtMs,
         (SELECT count(*) FROM summary_owner) AS owners,
         (SELECT count(*) FROM summary_queue WHERE failureCode='consent-withdrawn') AS parked
@@ -135,11 +141,8 @@ export async function standalone(t, { root, repo, env, phase, time }) {
       assert.ok(lease.expiresAtMs > Date.now());
       assert.equal(lease.owners, 1);
       assert.equal(lease.parked, phase ? providers.length : 0);
-    });
-    return { mcp, rpc, tool, server, lsp, dashboard, source, scheduler };
-  });
-  const { mcp, tool, server, lsp, dashboard, source, scheduler } = servers;
-  const receipts = new Map();
+    }),
+  ]);
   const validate = async items => {
     const stored = rows(history, 'SELECT runId, revision, record FROM tracedecay_exchanges');
     assert.equal(stored.length, items.length);
@@ -163,6 +166,7 @@ export async function standalone(t, { root, repo, env, phase, time }) {
   };
   return {
     roles: new Map([[mcp.pid, 'mcp'], [server.pid, 'lsp'], [dashboard.pid, 'dashboard'], [scheduler.pid, 'scheduler']]),
+    verifyScheduler,
     async ingest(items, width) {
       const queued = performance.now();
       const queueMs = [];

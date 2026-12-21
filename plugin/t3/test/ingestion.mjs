@@ -102,6 +102,7 @@ installedTest(import.meta.filename)('installed ingestion stays current across ed
       await time(phase ? 'restart' : 'cold', async () => {
         await Promise.all([send(pending), query(initial), host?.firstWait]);
         await time('visibility', validate);
+        if (localApp) await time('scheduler-check', localApp.verifyScheduler);
       });
       let idleWork;
       if (!phase) {

@@ -54,7 +54,8 @@ missed notification, repair and deletion cases.
 Each `timings` record describes one phase. In `samples`, times are milliseconds.
 `readyMs` ends at T3 activation. `firstWaitMs` ends when the worker first waits after publication.
 Both start when the host runtime opens. `standalone-start` includes scheduler launch, MCP and LSP
-initialization, dashboard authorization and verification of a live scheduler lease.
+initialization and dashboard authorization. At convergence, `scheduler-check` verifies the live lease
+and that the scheduler parked every source lacking consent.
 `hooks` includes CLI startup through receipt.
 `queueMs` measures the age of each pending delivery at dispatch. `visibility` includes receipt verification.
 `rowsPerStore` and `bytesPerStore` are cumulative inputs verified before the crash controls.
