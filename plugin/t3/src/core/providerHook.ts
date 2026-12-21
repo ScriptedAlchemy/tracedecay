@@ -1,6 +1,5 @@
 import { realpath } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
-import { toUSVString } from 'node:util';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { ConversationError, conversationId, exchangeRequest, hash } from '../lcm/standaloneConversation.ts';
@@ -12,9 +11,10 @@ const id = conversationId;
 const location = Schema.String.check(Schema.makeFilter(isAbsolute));
 const base = { session_id: id, cwd: location };
 const optionalId = Schema.optionalKey(id);
-const optionalText = Schema.optionalKey(Schema.NullOr(Schema.String.check(
-  Schema.makeFilter(text => toUSVString(text) === text),
-)));
+// Delivered text may end in half of a surrogate pair when a host truncates it
+// in UTF-16 units. The delivery is still an event: unretainable text becomes a
+// withheld evidence gap below instead of refusing the whole delivery.
+const optionalText = Schema.optionalKey(Schema.NullOr(Schema.String));
 const invalid = () => new ConversationError({ reason: 'invalid-input' });
 const denied = () => new ConversationError({ reason: 'denied' });
 

@@ -59,9 +59,11 @@ const lines = (stdout: string) => stdout.replace(/\r?\n$/, '').split(/\r?\n/);
 
 const canonical = (path: string) => Effect.tryPromise({ try: () => realpath(path), catch: error => error });
 
+export const isCheckoutArgument = (argument: unknown): argument is string => typeof argument === 'string' &&
+  argument !== '' && !argument.includes('\0') && Buffer.byteLength(argument) <= maxPathBytes;
+
 export const resolveCheckout = Effect.fn('TraceDecay.resolveCheckout')(function* (argument: string) {
-  const valid = typeof argument === 'string' && argument !== '' && !argument.includes('\0') &&
-    Buffer.byteLength(argument) <= maxPathBytes;
+  const valid = isCheckoutArgument(argument);
   const named = valid ? resolve(argument) : String(argument);
   const missing = (reason: 'invalid-input' | 'unavailable') => new CheckoutRootError({
     reason,

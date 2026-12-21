@@ -1379,6 +1379,30 @@ def test_discovery_replay():
           and rows["mem_record_new_decision"]["unavailable"] == ["tracedecay_fact_store_add"])
 
 
+    active = discovery_replay.active_cases(cases)
+    full = catalog + [{"name": "tracedecay_decisions", "inputSchema": {
+        "type": "object", "anyOf": [
+            {"properties": {"operation": {"enum": ["context"]}}, "required": ["operation", "path"]},
+            {"properties": {"operation": {"enum": ["recall"]}}, "required": ["operation", "query"]},
+        ],
+    }}]
+    variants = discovery_replay.present_catalogs(catalog, full, full, [graph])
+    rows = {name: discovery_replay.current_replay(active, supported, visible, {})
+            for name, (supported, visible) in variants.items()}
+    decision = "feedback_currency"
+    check("discovery: a refreshed client can call a route that a frozen client blocks",
+          rows["client_refreshed"][decision]["listed_only_dispatch"] == "call"
+          and rows["client_frozen"][decision]["listed_only_dispatch"] == "reject-before-send"
+          and rows["client_frozen"][decision]["allow_unlisted"])
+    check("discovery: a stub reveals a tool name while hiding the selected operation's fields",
+          rows["client_stubbed"][decision]["reject_unlisted"]
+          and not rows["client_stubbed"][decision]["full_schema_visible"]
+          and rows["client_stubbed"][decision]["required_fields_without_full_schema"] == [["operation", "query"]])
+    check("discovery: explicit filters and zero-call prompts do not send hidden requests",
+          rows["client_filtered"][decision]["listed_only_dispatch"] == "reject-before-send"
+          and rows["client_filtered"]["routing_local_edit"] == {"state": "zero-call", "calls": 0})
+
+
 def main() -> int:
     test_pr_review_journey()
     test_discovery_replay()

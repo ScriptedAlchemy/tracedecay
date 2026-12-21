@@ -25,7 +25,7 @@ test('Git streets use one census across locate, paging, nested folders and edits
   // Surveys require no index and must not invoke either engine method.
   const adapter = join(temp, 'unused.cjs');
   await writeFile(adapter, 'exports.CodeEngine = class { selectProjectCodeV1(){throw Error()} indexRetained(){throw Error()} }');
-  const reader = createReader({ workspaceRoot: root }, adapter);
+  let reader = createReader({ workspaceRoot: root }, adapter);
   t.after(() => reader.close());
   const page = (directory, offset = 0, extra = {}) => reader.query(null,
     { survey: { environmentId: 'local', directory, offset, branches: false, ...extra } });
@@ -42,8 +42,55 @@ test('Git streets use one census across locate, paging, nested folders and edits
   const edited = (await page('a', 12)).entries[0];
   assert.equal(edited.changed, 1);
   assert.equal(edited.parcel, target.parcel);
+  const retained = new Map([...rootPage.entries, ...first.entries, ...next.entries, ...other.entries]
+    .map(({ path, parcel }) => [path, parcel]));
+  const verify = async () => {
+    const current = new Map();
+    for (const directory of ['', 'a', 'b']) {
+      for (let offset = 0; ; offset += 12) {
+        const { entries, total } = await page(directory, offset);
+        for (const { path, parcel } of entries) current.set(path, parcel);
+        if (offset + entries.length >= total) break;
+      }
+    }
+    for (const [path, parcel] of retained) assert.equal(current.get(path), parcel, path);
+    assert.equal(new Set(current.values()).size, current.size);
+    return current;
+  };
   await writeFile(join(root, 'a', 'new.txt'), 'untracked');
   const addition = (await page('a', 12)).entries.find(e => e.path === 'a/new.txt');
   assert.ok(Number.isSafeInteger(addition.parcel));
   assert.ok(!(await page('', 0, { search: 'new.txt' })).entries.some(e => 'parcel' in e));
+  retained.set(addition.path, addition.parcel);
+  git('add', 'a/new.txt');
+  git('commit', '-qm', 'add one file');
+  await mkdir(join(root, '0-earlier'));
+  await writeFile(join(root, '0-earlier/index.ts'), 'earlier owner');
+  for (let i = 0; i < 96; i++) await writeFile(join(root, 'a', '00-' + i), 'growth');
+  const grown = await verify();
+  git('add', '.');
+  git('commit', '-qm', 'new district and expanded estate');
+  assert.deepEqual(await verify(), grown);
+  git('mv', 'a/0.txt', 'a/renamed.txt');
+  git('rm', '-q', 'b/0.txt');
+  retained.delete('a/0.txt');
+  retained.delete('b/0.txt');
+  const moved = await verify();
+  assert.ok(!moved.has('a/0.txt') && !moved.has('b/0.txt'));
+  assert.notEqual(moved.get('a/renamed.txt'), grown.get('a/0.txt'));
+  git('commit', '-qm', 'move and remove');
+  reader.close();
+  reader = createReader({ workspaceRoot: root }, adapter);
+  assert.deepEqual(await verify(), moved);
+  for (let i = 0; i < 17; i++) {
+    await writeFile(join(root, '0-earlier/index.ts'), 'revision ' + i);
+    git('commit', '-qam', 'content ' + i);
+  }
+  assert.deepEqual(await verify(), moved);
+  reader.close();
+  reader = createReader({ workspaceRoot: root }, adapter);
+  assert.deepEqual(await verify(), moved);
+  await writeFile(join(root, 'a', '00-latest'), 'another arrival');
+  const later = await verify();
+  for (const [path, parcel] of moved) assert.equal(later.get(path), parcel, path);
 });
