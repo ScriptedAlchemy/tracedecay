@@ -179,11 +179,19 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
       p.project(camera);
       if (Math.abs(p.z) >= 1) return;
       const x = Math.round((1 + p.x) * w / 2), y = Math.round((1 - p.y) * h / 2);
-      if (!key.startsWith('gate:') && !key.startsWith('request:')) picks.push({ key, x, y });
+      const request = key.startsWith('request:');
+      if (!key.startsWith('gate:') && !request) picks.push({ key, x, y });
       if (x < half + 3 || x > w - half - 3) return;
+      // On a compact panel the title sits below the host header and the
+      // dock can wrap. Keep the entire request target between those controls.
+      const compact = w <= 760;
+      const lower = request ? compact ? 200 : 100 : 52;
+      const upper = h - (request && compact ? 132 : 85);
+      if (request && (y < 52 || y > h - 85)) return;
+      const anchor = request ? T.MathUtils.clamp(y, lower, upper) : y;
       for (const offset of offsets) {
-        const top = y + offset;
-        if (top < 52 || top > h - 85 ||
+        const top = anchor + offset;
+        if (top < lower || top > upper ||
           rects.some(r => Math.abs(x - r.x) < r.half + half + 5 && Math.abs(top - r.y) < 44)) continue;
         tags.push({ key, x, y: top });
         rects.push({ x, y: top, half });

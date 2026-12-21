@@ -108,6 +108,16 @@ it.each([[1, 390, 26], [10, 1300, 26], [50, 390, 54], [200, 1300, 82]])(
       expect(request!.y + 22).toBeLessThan(focused!.y);
       expect(request!.y).toBe(first!.y - 52);
     }
+    if (width === 390 && span > 40) {
+      map.restore({ x: gate.at.x, y: gate.at.y + 1, z: gate.at.z + 35, width: span });
+      draw(pending);
+      const projected = gate.at.clone().add(new T.Vector3(0, requestLandmarkHeight, 0)).project(camera);
+      const beneathTitle = Math.round((1 - projected.y) * height / 2);
+      expect(beneathTitle).toBeGreaterThan(52);
+      expect(beneathTitle).toBeLessThan(178);
+      expect(pin()!.y - 22).toBeGreaterThan(beneathTitle);
+      expect(pin()!.y).toBe(200);
+    }
     map.restore({ x: gate.at.x + 1000, y: gate.at.y + 1, z: gate.at.z, width: span });
     draw(pending);
     expect(pin()).toBeUndefined();
