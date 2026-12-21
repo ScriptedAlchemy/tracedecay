@@ -134,7 +134,7 @@ function walkTo(walk: HTMLElement, key: 'ArrowUp' | 'ArrowDown', turn = false) {
   const now = window.performance.now();
   act(() => {
     fireEvent.keyDown(walk, { key });
-    for (let step = 1; step < 300 && frames.size; step++) {
+    for (let step = 1; step < 3000 && frames.size; step++) {
       const pending = [...frames.values()];
       frames.clear();
   house.pick.mockReset();
@@ -2234,16 +2234,18 @@ it('continues a held walk through authorized gates and folders, stopping on rele
   chooseFootpath(walk, 'Project · away');
   walk.focus();
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  // The gate stands on the shore of the visited project's band.
+  const toGate = 4000;
   const hold = async () => {
     fireEvent.keyDown(walk, { key: 'ArrowUp' });
-    runFrames(250);
+    runFrames(toGate);
     await act(async () => { await vi.advanceTimersByTimeAsync(800); });
     runFrames(240);
     fireEvent.keyUp(walk, { key: 'ArrowUp' });
   };
   try {
     fireEvent.keyDown(walk, { key: 'ArrowUp' });
-    runFrames(250);
+    runFrames(toGate);
     expect(walk.dataset.zone).toBe('Gate');
     fireEvent.keyUp(walk, { key: 'ArrowUp' });
     await vi.advanceTimersByTimeAsync(800);

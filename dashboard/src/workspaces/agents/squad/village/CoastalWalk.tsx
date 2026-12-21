@@ -207,21 +207,19 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
   const projects = projectTravel?.visit && projectTravel.places;
   const housing = useMemo(() => homeGates(people, journey && owner ? [owner, ...neighbors] : people, discriminators),
     [journey, owner, people, neighbors, discriminators]);
-  const homeSlots = housing.homes.reduce((n, home) => Math.max(n, home.slot + 1), 0);
-  const region = useRegionWalk(scope, projectTravel,
-    Math.ceil((projects?.length ?? 0) / surveySize) + Math.ceil(homeSlots / surveySize));
+  const region = useRegionWalk(scope, projectTravel);
   const sites = useMemo(() => {
     const linked = new Map<string, number>();
     for (const route of map.routes) {
       for (const path of [route.from, route.to]) linked.set(path, (linked.get(path) ?? 0) + 1);
     }
-    return districtPlaces(projects ?? [], value, offset, housing.homes).map(site => {
+    return districtPlaces(projects ?? [], value, offset, housing.homes, region.table).map(site => {
       if (!site.entry) return site;
       const path = site.entry.path;
       const profile = map.profiles.get(path);
       return { ...site, ...(profile && { profile }), warning: review.plots.has(path), linkedPlots: linked.get(path) ?? 0 };
     }).concat(region.sites);
-  }, [projects, value, offset, housing, review.plots, map.routes, map.profiles, region.sites]);
+  }, [projects, value, offset, housing, review.plots, map.routes, map.profiles, region.sites, region.table]);
   // File searches and following a thread are mutually exclusive. Leaving the
   // street for a camera overview keeps the current instruction and position.
   type Request = NonNullable<typeof outing> & {

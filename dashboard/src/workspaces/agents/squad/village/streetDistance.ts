@@ -60,5 +60,10 @@ export function laneBend(x: number, lane: number) {
   return 1.48 * Math.sin(run * Math.PI / 13) * MathUtils.smoothstep(run, 0, 4);
 }
 
+export function terraceBend(x: number, lane: number, dz: number) {
+  const other = lane + Math.sign(dz) * laneSpacing;
+  return MathUtils.lerp(laneBend(x, lane), laneBend(x, other), Math.abs(dz) / laneSpacing);
+}
+
 // Each terrace shares a contour in local coordinates, including its fork.
 export const terrace = measure(6 * parcelSpacing + 1, .1, t => laneBend(avenueX(firstLane) - t, firstLane));

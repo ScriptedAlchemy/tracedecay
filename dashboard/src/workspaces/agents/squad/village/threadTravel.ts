@@ -187,6 +187,9 @@ export function streetDoors(roads: readonly Street[]) {
 
 // Follow the same curves, branch junctions and grades as the arrow keys.
 // Reaching a registered project gate is a waypoint, never a second host visit.
+/** Fastest unexpressed walking pace, in world units per millisecond. */
+const walkPeak = .03;
+
 export function walkCourse(here: WalkPose, roads: Street[], course: Course) {
   const legs: Leg[] = [];
   let road = roads[uniquePathIndex(roads, here.path)];
@@ -216,9 +219,13 @@ export function walkCourse(here: WalkPose, roads: Street[], course: Course) {
     leg(next.path, next === target ? end.distance : next.length);
   }
   if (!road) return;
-  // Keep short visits readable and long journeys bounded, even with many projects.
-  const express = total * 16 > 256;
-  const duration = express ? 10500 : Math.min(10500, 1150 + Math.sqrt(total) * 1750 + (course.via ? 1100 : 0));
+  // Keep short visits readable and long journeys bounded, even with many
+  // projects. A smoothstep peaks at 1.5x its mean pace; a walk that would
+  // exceed the walking pace within the time bound compresses its middle.
+  const paced = total * 16 * 1.5 / walkPeak;
+  const express = paced > 10500;
+  const duration = express ? 10500
+    : Math.max(paced, Math.min(10500, 1150 + Math.sqrt(total) * 1750 + (course.via ? 1100 : 0)));
   // A repository can occupy thousands of terraces. Move the first and last
   // few metres at the same pace on every long trip. Only compress distance
   // while fully over the road, never at either doorstep or during a key step.
