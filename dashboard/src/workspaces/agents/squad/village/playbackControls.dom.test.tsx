@@ -337,6 +337,27 @@ it.each([
   expect(scene.update.mock.lastCall?.[7]).toBeUndefined();
 });
 
+it('changes the selected evidence without placing one resident in two simultaneous checkouts', async () => {
+  const { props, lead } = fixture();
+  const test = { ...lead.actor.tools![0]!, checkoutId: 'east' };
+  const edit = { ...lead.actor.files![0]!, at: test.at, checkoutId: 'west' };
+  const row = { ...lead, actor: { ...lead.actor, files: [edit], tools: [test] } };
+  const user = userEvent.setup();
+  render(<Village {...props} streets={[[row]]} />);
+  await ready();
+  await user.click(button('Replay'));
+  const selected = screen.getByRole('status', { name: 'Selected observation' });
+  expect(selected.textContent).toContain('completed · src/worker.ts · Checkout west');
+  await user.click(button('Focus Rowan in replay · observation 2'));
+  expect(selected.textContent).toContain('Test command · failed · No file recorded · Checkout east');
+  expect(selected.textContent).toContain('Resident location unknown');
+  expect(screen.getAllByRole('listitem')).toHaveLength(2);
+  const rows = scene.update.mock.lastCall![0].flat();
+  expect(rows).toHaveLength(1);
+  expect(rows[0]!.actor.checkout).toBeUndefined();
+  expect(props.onSelect).not.toHaveBeenCalled();
+});
+
 it('distinguishes simultaneous attempts and reports gaps without sending a live action', async () => {
   const { props, lead, child } = fixture();
   const test = lead.actor.tools![0]!;

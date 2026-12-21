@@ -1,7 +1,7 @@
 import { useId, useMemo } from 'react';
 import { actorLabel, type Actor, type ToolObservation } from '../model.ts';
 import { lineCounts } from './history.ts';
-import { signature, type Replay, type Shot } from './playback.ts';
+import { signature, type Moment, type Replay, type Shot } from './playback.ts';
 
 const toolNames: Record<ToolObservation['kind'], string> = {
   command: 'Command',
@@ -10,6 +10,23 @@ const toolNames: Record<ToolObservation['kind'], string> = {
   web_search: 'Web search',
   message: 'Message',
 };
+
+function SelectedObservation({ moment, index }: { moment: Moment; index: number }) {
+  const selected = moment.records[index]!;
+  const evidence = selected.kind === 'file' ? selected.file : selected.tool;
+  const place = selected.kind === 'file' ? selected.file.path : selected.tool.fileAccess?.paths.join(', ');
+  const checkouts = new Set(moment.records.flatMap(record => {
+    if (record.actor !== selected.actor) return [];
+    const item = record.kind === 'file' ? record.file : record.tool;
+    return item.checkoutId ? [item.checkoutId] : [];
+  }));
+  const action = selected.kind === 'file' ? selected.file.action ?? 'File change' : toolNames[selected.tool.kind];
+  return <small role="status" aria-label="Selected observation">
+    {index + 1} of {moment.records.length} · {action} · {evidence.status} · {place || 'No file recorded'}
+    {evidence.checkoutId ? ' · Checkout ' + evidence.checkoutId : ' · Checkout unknown'}
+    {checkouts.size > 1 && ' · Multiple checkouts at this time. Resident location unknown.'}
+  </small>;
+}
 
 export function PlaybackBar({
   replay,
@@ -136,6 +153,7 @@ export function PlaybackBar({
           <time dateTime={new Date(moment.time).toISOString()}>{new Date(moment.time).toLocaleString()}
             {concurrent && ` · ${moment.records.length} observations at this time`}
           </time>
+          {concurrent && <SelectedObservation moment={moment} index={replay.selectedRecord} />}
           <ul key={moment.time} aria-live="polite">
             {moment.records.map((record, index) => {
               const checkout = record.kind === 'file' ? record.file.checkoutId : record.tool.checkoutId;
@@ -171,7 +189,6 @@ export function PlaybackBar({
                         {record.tool.exitCode !== undefined && ` · Exit code ${record.tool.exitCode}`}
                       </>
                     )}
-                    {!first && <small>Observation {index + 1} of {moment.records.length}</small>}
                     {checkout && <small>Checkout · {checkout}</small>}
                   </span>
                 </li>
