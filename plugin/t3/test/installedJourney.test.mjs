@@ -97,7 +97,7 @@ test('the installed panel inspects a changed file, saves a citation and reopens 
           return outcome;
         };
         window.showWorkspace = () => window.mount(client, { scope, actions: { openSource } });
-        window.showDecision = resultKey => window.mount(client, { scope, resultKey }, 'navigation.page');
+        window.showDecision = resultKey => window.mount(client, { scope, resultKey, actions: { openSource } }, 'navigation.page');
         await window.showWorkspace();
       }, scope);
 
@@ -221,6 +221,9 @@ test('the installed panel inspects a changed file, saves a citation and reopens 
       const saved = page.getByRole('region', { name: 'Saved decision' });
       await saved.getByText(note, { exact: true }).waitFor();
       await saved.getByText(/Source unverified/).waitFor();
+      await saved.getByRole('button', { name: 'Open cited file' }).click();
+      await page.waitForFunction(() => window.openedSources === 3);
+      assert.deepEqual(opened.at(-1), opened.at(-2));
 
       await page.evaluate(() => window.showWorkspace());
       await inspect();
@@ -229,9 +232,11 @@ test('the installed panel inspects a changed file, saves a citation and reopens 
       assert.equal(git(workspaceRoot, 'rev-parse', 'HEAD'), head);
       await button('Open cited file').click();
       await page.getByText(/source changed since inspection/).waitFor();
-      assert.equal(opened.length, 2);
+      assert.equal(opened.length, 3);
+      assert.equal(await button('Open cited file').count(), 0);
+      assert.equal(await page.getByText(/^Source matches/).count(), 0);
       await button('Open current file without a line').click();
-      await page.waitForFunction(() => window.openedSources === 3);
+      await page.waitForFunction(() => window.openedSources === 4);
       assert.equal(opened.at(-1).sha256, undefined);
       assert.equal(opened.at(-1).line, undefined);
       assert.match(opened.at(-1).text, /return "newer"/);
@@ -239,6 +244,10 @@ test('the installed panel inspects a changed file, saves a citation and reopens 
       await page.getByText(note, { exact: true }).waitFor();
       await page.getByText(/^Source changed ·/).waitFor();
       assert.equal(await button('Open cited file').count(), 0);
+      await page.evaluate(resultKey => window.showDecision(resultKey), decisionResultKey(path, revision));
+      await saved.getByRole('button', { name: 'Open cited file' }).click();
+      await saved.getByText(/no longer matches this citation/).waitFor();
+      assert.equal(opened.length, 4);
       assert.deepEqual(pageErrors, []);
     });
   }).pipe(Effect.provide(files.layer)));

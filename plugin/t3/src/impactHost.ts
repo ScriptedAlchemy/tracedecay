@@ -10,6 +10,7 @@ import * as Effect from 'effect/Effect';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
 import { codeAnalysis, validateCitation } from './citation.ts';
+import { activeWorkspace, sameScope } from './workspaceScope.ts';
 import { decisionReviewDomain } from './curation/assistDefinition.ts';
 import {
   boatChecks, CodeAnalysis, Decision, DecisionHistory, decisionDomain, decisions, inspect, readImpact, remember, retract,
@@ -154,14 +155,14 @@ function currentChecks(workspace: FeatureEvidenceWorkspace, checks?: Effect.Succ
 }
 
 export const inspectBoat = implementFeatureOperation(boatChecks, Effect.fn('TraceDecay.boat')(function* (key) {
+  const { scope } = yield* FeatureInvocation;
   const evidence = yield* FeatureEvidence;
   const before = yield* evidence.readWorkspace;
-  if (before.threadArchived || before.projectArchived || before.threadDeleted || before.projectDeleted)
+  if (!activeWorkspace(before, scope))
     return yield* new FeatureEvidenceError({ reason: 'invalid-scope' });
   const result = yield* readChecks(evidence, key, null);
   const after = yield* evidence.readWorkspace;
-  if (!currentChecks(after, result) || after.threadArchived || after.projectArchived || after.threadDeleted || after.projectDeleted ||
-    before.workspaceRoot !== after.workspaceRoot || before.worktreePath !== after.worktreePath)
+  if (!activeWorkspace(after, scope, before) || !currentChecks(after, result))
     return yield* new FeatureEvidenceError({ reason: 'stale' });
   return result;
 }));
@@ -202,10 +203,11 @@ export const projectDecisionHistory = Effect.fn('TraceDecay.projectDecisionHisto
 });
 
 export const impact = implementFeatureOperation(readImpact, Effect.fn('TraceDecay.impact')(function* (input) {
-  const { queryProjectWorker } = yield* FeatureInvocation;
+  const { queryProjectWorker, scope } = yield* FeatureInvocation;
+  const service = yield* FeatureServiceInvocation;
   const evidence = yield* FeatureEvidence;
   const before = yield* evidence.readWorkspace;
-  if (before.projectArchived || before.threadArchived || before.projectDeleted || before.threadDeleted)
+  if (service.scope.type !== 'thread' || !sameScope(scope, service.scope) || !activeWorkspace(before, scope))
     return yield* new FeatureEvidenceError({ reason: 'invalid-scope' });
   const { linkedPullRequest, ...query } = input;
   const result = yield* inspect(query).pipe(
@@ -215,8 +217,7 @@ export const impact = implementFeatureOperation(readImpact, Effect.fn('TraceDeca
   const linkedChecks = linkedPullRequest && (yield* readChecks(evidence, linkedPullRequest,
     result.analysis.state === 'ready' ? result.analysis.head : null));
   const after = yield* evidence.readWorkspace;
-  if (!currentChecks(after, linkedChecks) || before.workspaceRoot !== after.workspaceRoot || before.worktreePath !== after.worktreePath ||
-    after.threadArchived || after.projectArchived || after.threadDeleted || after.projectDeleted)
+  if (!activeWorkspace(after, scope, before) || !currentChecks(after, linkedChecks))
     return yield* new FeatureEvidenceError({ reason: 'stale' });
   return linkedChecks ? { ...result, linkedChecks } : result;
 }));

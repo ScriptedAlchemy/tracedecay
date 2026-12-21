@@ -13,7 +13,7 @@ import { impact } from '../src/impactHost.ts';
 
 const path = 'src/lib.rs';
 const scope = { environmentId: 'environment', projectId: 'project', threadId: 'thread' };
-const workspace = { scope, workspaceRoot: '/project', worktreePath: '/linked-checkout' };
+const workspace = { scope, cwd: '/linked-checkout', workspaceRoot: '/project', worktreePath: '/linked-checkout' };
 const head = 'd'.repeat(40);
 const worktree = 'b'.repeat(64);
 const digest = 'a'.repeat(64);
@@ -39,12 +39,12 @@ const record = value => ({
 
 function impactRequest(input, {
   queryProjectWorker, records = [], revision = 0, complete = true, storageError,
-  readWorkspace = Effect.succeed(workspace), readLinkedPullRequest,
+  readWorkspace = Effect.succeed(workspace), readLinkedPullRequest, serviceScope = scope,
 } = {}) {
   const request = Schema.decodeUnknownSync(readImpact.input)(input);
-  const invocation = { scope: { type: 'thread', ...scope }, principal: { sessionId: 'test' } };
+  const invocation = { scope: { type: 'thread', ...serviceScope }, principal: { sessionId: 'test' } };
   return impact.handle(request).pipe(
-    Effect.provideService(FeatureInvocation, { ...invocation, queryProjectWorker }),
+    Effect.provideService(FeatureInvocation, { scope, queryProjectWorker }),
     Effect.provideService(FeatureEvidence, { readWorkspace, readLinkedPullRequest }),
     Effect.provideService(FeatureProjectStorage, {
       list: (id, query) => Effect.gen(function* () {
@@ -88,15 +88,17 @@ test('hosted impact opens code and cited decisions with optional PR checks', asy
     },
     readLinkedPullRequest: query => Effect.succeed(({
       detail: {
-        part: 'detail', linkKey, revision: 'checks-1',
+        part: 'detail', linkKey, revision: 'checks-1', observedAt: new Date(122).toISOString(),
+        head: { _tag: 'reported', sha: head }, base: { _tag: 'unknown' },
         value: { state: 'open', headSha: head, headBranch: 'feature', baseBranch: 'main', observedAt: 122 },
       },
       activity: {
-        part: 'activity', linkKey, revision: 'checks-1',
+        part: 'activity', linkKey, revision: 'checks-1', observedAt: new Date(121).toISOString(),
         value: { comments: [], commentCount: 0, commentsTruncated: false, reviewThreads: [], commits: [] },
       },
       checks: {
-        part: 'checks', linkKey, revision: 'checks-1',
+        part: 'checks', linkKey, revision: 'checks-1', observedAt: new Date(123).toISOString(),
+        head: { _tag: 'unknown' }, base: { _tag: 'unknown' }, currentHead: { _tag: 'unknown' }, headCurrency: 'unknown',
         value: {
           state: 'open', observedAt: 123,
           checks: [{ name: 'verify', status: 'failure' }, { name: 'other', status: 'pending', placeholder: true }],
@@ -114,7 +116,7 @@ test('hosted impact opens code and cited decisions with optional PR checks', asy
       headRef: 'feature', baseRef: 'main', observedAt: 123, detailObservedAt: 122,
       parts: [
         { part: 'detail', state: 'observed', observedAt: 122 },
-        { part: 'activity', state: 'observed', observedAt: null },
+        { part: 'activity', state: 'observed', observedAt: 121 },
         { part: 'checks', state: 'observed', observedAt: 123 },
       ],
       // The checks reply names no commit, so the detail head is not borrowed for it.
@@ -159,6 +161,33 @@ test('hosted impact fails closed on malformed or misfiled citations and preserve
   }
   const storageError = new FeatureProjectStorageError({ reason: 'unavailable' });
   await assert.rejects(runImpact({ path }, { storageError }), error => error === storageError);
+});
+
+test('impact checks the thread and storage scope before reading and again before returning evidence', async () => {
+  let queries = 0;
+  const queryProjectWorker = () => Effect.sync(() => { queries++; return ready; });
+  const foreign = { ...scope, projectId: 'other' };
+  await assert.rejects(runImpact({ path }, { serviceScope: foreign, queryProjectWorker }), { reason: 'invalid-scope' });
+  for (const mismatch of [
+    { scope: foreign },
+    { scope: { ...scope, threadId: 'other' } },
+    { scope: { ...scope, environmentId: 'other' } },
+    { cwd: workspace.workspaceRoot },
+  ]) {
+    const wrong = { ...workspace, ...mismatch };
+    const before = queries;
+    await assert.rejects(runImpact({ path }, { readWorkspace: Effect.succeed(wrong), queryProjectWorker }),
+      { reason: 'invalid-scope' });
+    assert.equal(queries, before);
+    let first = true;
+    const readWorkspace = Effect.sync(() => {
+      if (!first) return wrong;
+      first = false;
+      return workspace;
+    });
+    await assert.rejects(runImpact({ path }, { readWorkspace, queryProjectWorker }), { reason: 'stale' });
+    assert.equal(queries, before + 1);
+  }
 });
 
 test('hosted impact rejects an archived scope and a checkout changed during the read', async () => {

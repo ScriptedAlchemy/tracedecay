@@ -97,8 +97,12 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
   const [changed, setChanged] = useState<{ analysis: Ready; path: string }>();
   const stale = changed?.analysis === analysis ? changed : undefined;
   const latestJump = useRef(0);
+  function lockInspection(locked: boolean) {
+    if (locked) latestJump.current++;
+    setFeedbackLocked(locked);
+  }
   async function open(path: string, line?: number, sha256?: string, current = false) {
-    if (analysis?.state !== 'ready') return;
+    if (analysis?.state !== 'ready' || feedbackLocked || (stale && !current)) return;
     const jump = ++latestJump.current;
     setMessage('');
     const result = await openImpactSource(actions, scope, analysis, { path, ...(line !== undefined && { line }),
@@ -168,7 +172,7 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
 
   async function save() {
     if (!container.current?.open || active.current || feedbackLocked ||
-      !report || analysis?.state !== 'ready' || (!pending && !canSave)) return;
+      !report || analysis?.state !== 'ready' || (!pending && (!canSave || stale))) return;
     const request = pending ?? {
       id: crypto.randomUUID(),
       input: { path: analysis.path, digest: analysis.digest, worktree: analysis.worktree,
@@ -221,7 +225,7 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
     }
   }
 
-  const checks = report?.linkedChecks;
+  const checks = !stale && report?.linkedChecks;
   return <details ref={container} className="td-impact">
     <summary>Code impact and decisions</summary>
     <form onSubmit={event => { event.preventDefault(); void inspect(); }}>
@@ -274,16 +278,18 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
     </section>}
     {report && <section>
       <strong>Project decisions</strong>
-      <Review report={report} scope={scope} container={container} disabled={!!busy || !!pending}
-        openFile={open} lockInspection={setFeedbackLocked}
-        invalidateInspection={notice => { setReport(undefined); setMessage(notice); }} />
-      <Retraction report={report} scope={scope} disabled={!!busy || !!pending || feedbackLocked}
-        lock={setFeedbackLocked} invalidate={notice => { setReport(undefined); setMessage(notice); }} />
-      {analysis?.state === 'ready' && !pending && !canSave && <p>Saving decisions is unavailable in this conversation.</p>}
+      {!stale && <>
+        <Review report={report} scope={scope} container={container} disabled={!!busy || !!pending}
+          openFile={open} lockInspection={lockInspection}
+          invalidateInspection={notice => { setReport(undefined); setMessage(notice); }} />
+        <Retraction report={report} scope={scope} disabled={!!busy || !!pending || feedbackLocked}
+          lock={lockInspection} invalidate={notice => { setReport(undefined); setMessage(notice); }} />
+        {analysis?.state === 'ready' && !pending && !canSave && <p>Saving decisions is unavailable in this conversation.</p>}
+      </>}
       {analysis?.state === 'ready' && (pending || canSave) && <form onSubmit={event => { event.preventDefault(); void save(); }}>
         <label>Decision for this file<textarea value={note} maxLength={768} required disabled={!!busy || !!pending || feedbackLocked}
           onChange={event => setNote(event.target.value)} /></label>
-        <button disabled={!!busy || feedbackLocked || !note.trim()}>{pending ? 'Retry same save' : 'Save decision'}</button>
+        <button disabled={!!busy || feedbackLocked || !note.trim() || (!!stale && !pending)}>{pending ? 'Retry same save' : 'Save decision'}</button>
       </form>}
     </section>}
   </details>;

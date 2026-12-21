@@ -238,6 +238,8 @@ test('emitted workspace panel retries an uncertain decision with its original co
     const exact = { ...destination, line: 2, sha256: 'a'.repeat(64) };
     await page.getByText(/source changed since inspection/).waitFor();
     assert.deepEqual(await page.evaluate(() => window.opened), [exact]);
+    assert.equal(await button('Save decision').isDisabled(), true);
+    assert.equal(await page.getByLabel('Decision for this file').inputValue(), 'Keep this public');
     assert.equal(await caller.count(), 0);
     await button('Open current file without a line').click();
     assert.deepEqual(await page.evaluate(() => window.opened), [exact, destination]);

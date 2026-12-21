@@ -54,7 +54,7 @@ web=$(node -e 'const s = require(process.argv[1]); const [{ release }] = JSON.pa
 test -s "$stage/verified/public$web/mf-manifest.json"
 T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE="$store" TRACEDECAY_INSTALLED_SELECTION="$store/selection.json" \
   TRACEDECAY_WEB_DIST="$stage/verified/public$web" bash .github/tools/remote-canary/node-test.sh \
-  plugin/t3/test/linkedPullRequest.test.mjs plugin/t3/test/panelChecksProvenance.test.mjs \
+  plugin/t3/test/runtimeImpact.test.mjs plugin/t3/test/linkedPullRequest.test.mjs plugin/t3/test/panelChecksProvenance.test.mjs \
   plugin/t3/test/panel.test.mjs plugin/t3/test/panelOperatorPresence.test.mjs plugin/t3/test/panelSelection.test.mjs plugin/t3/test/panelDecisionResult.test.mjs \
   plugin/t3/test/installedJourney.test.mjs plugin/t3/test/installedWorld.test.mjs \
   plugin/t3/test/installedProjectTravel.test.mjs plugin/t3/test/installedInterior.test.mjs
