@@ -265,13 +265,29 @@ export const makeSummaryQueue = Effect.fn('TraceDecay.summaryQueue')(function* (
     const byDeadline = select('deadline', '<=');
     const atDeadline = select('deadline', '=');
 
-    // Grow the cursor window only while more work is due than fits in it.
-    // The deadline index already orders equal deadlines by queue id.
-    const page = (provider: string, from: number, to: number, count: number, onlyDeadline?: number) => {
-      if (onlyDeadline !== undefined) return atDeadline.all(provider, onlyDeadline, from, to, count);
+    // Seek past duplicate timestamps. Merge per-deadline pages only if every
+    // due date fits the budget, since an unseen date could own the first ID.
+    const allDeadlines = (provider: string, deadlines: number[], budget: number) => {
+      while (deadlines.length <= budget) {
+        const next = deadlineAt.get(provider, deadlines.at(-1)! + 1, nowMs, 0);
+        if (!next) return true;
+        deadlines.push(next.nextAttemptAtMs as number);
+      }
+      return false;
+    };
+    const page = (provider: string, from: number, to: number, count: number, deadlines: number[]) => {
       const rows: ReturnType<typeof byCursor.all> = [];
       let after = from;
-      for (let size = 64; ; size *= 4) {
+      for (let size = 64, budget = 2; ; size *= 4, budget *= 4) {
+        if (allDeadlines(provider, deadlines, Math.min(64, budget))) {
+          const remaining = count - rows.length;
+          for (const deadline of deadlines) {
+            rows.push(...atDeadline.all(provider, deadline, after, to, remaining));
+            rows.sort((a, b) => Number(a.queueId) - Number(b.queueId));
+            if (rows.length > count) rows.length = count;
+          }
+          return rows;
+        }
         const edge = cursorEnd.get(provider, after, to, size - 1);
         const fewerDue = edge && !deadlineAt.get(provider, Number.MIN_SAFE_INTEGER, nowMs, size);
         const through = edge && !fewerDue ? edge.queueId as number : to;
@@ -291,10 +307,9 @@ export const makeSummaryQueue = Effect.fn('TraceDecay.summaryQueue')(function* (
       const turn = (next.turn ?? 0) as number;
       const earliest = deadlineAt.get(provider, Number.MIN_SAFE_INTEGER, nowMs, 0);
       if (!earliest) continue;
-      const first = earliest.nextAttemptAtMs as number;
-      const onlyDeadline = deadlineAt.get(provider, first + 1, nowMs, 0) ? undefined : first;
-      const rows = page(provider, cursor, Number.MAX_SAFE_INTEGER, limit, onlyDeadline);
-      if (cursor && rows.length < limit) rows.push(...page(provider, 0, cursor, limit - rows.length, onlyDeadline));
+      const deadlines = [earliest.nextAttemptAtMs as number];
+      const rows = page(provider, cursor, Number.MAX_SAFE_INTEGER, limit, deadlines);
+      if (cursor && rows.length < limit) rows.push(...page(provider, 0, cursor, limit - rows.length, deadlines));
       rows.forEach((row, lap) => slots.push({ queueId: row.queueId as number, lap, turn }));
       slots.sort((a, b) => a.lap - b.lap || a.turn - b.turn || a.queueId - b.queueId);
       if (slots.length > limit) slots.length = limit;
