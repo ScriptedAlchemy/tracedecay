@@ -44,7 +44,7 @@ export function nextShot(current: ReadonlyMap<string, Shot>, seen: ReadonlySet<s
   return best;
 }
 
-type Observation = { actor: string } &
+type Observation = { actor: string; owner: string } &
   ({ kind: 'file'; file: FileObservation } | { kind: 'tool'; tool: ToolObservation });
 export interface Moment {
   readonly time: number;
@@ -54,7 +54,7 @@ export interface Moment {
 export interface Replay {
   readonly moments: readonly Moment[];
   readonly index: number;
-  readonly actor: string | null;
+  readonly selectedRecord: number;
   readonly clock:
     | { state: 'paused'; remaining: number }
     | { state: 'playing'; advanceAt: number }
@@ -72,9 +72,8 @@ function dwell(moments: readonly Moment[], index: number) {
 
 export function replayFrame(moments: readonly Moment[], index: number): Replay {
   index = boundedIndex(moments, index, 0);
-  if (index < 0) return { moments, index, actor: null, clock: { state: 'finished' } };
-  const actor = moments[index]!.records[0]?.actor ?? null;
-  return { moments, index, actor, clock: { state: 'paused', remaining: dwell(moments, index) } };
+  if (index < 0) return { moments, index, selectedRecord: 0, clock: { state: 'finished' } };
+  return { moments, index, selectedRecord: 0, clock: { state: 'paused', remaining: dwell(moments, index) } };
 }
 
 export function playReplay(replay: Replay): Replay {
@@ -96,7 +95,7 @@ function operationKey(record: Observation) {
     : JSON.stringify([actor, kind, record.tool.checkoutId, record.tool.id]);
 }
 
-export function timeline(people: readonly Resident[]) {
+export function timeline(people: readonly Resident[], scope?: string) {
   const moments = new Map<number, Map<string, Observation>>();
   function append(at: string, record: Observation) {
     const time = Date.parse(at);
@@ -106,8 +105,9 @@ export function timeline(people: readonly Resident[]) {
     moments.set(time, group);
   }
   for (const { actor } of people) {
-    for (const file of actor.files ?? []) append(file.at, { actor: actor.id, kind: 'file', file });
-    for (const tool of actor.tools ?? []) append(tool.at, { actor: actor.id, kind: 'tool', tool });
+    const owner = JSON.stringify([scope, actor.provider, actor.threadId]);
+    for (const file of actor.files ?? []) append(file.at, { actor: actor.id, owner, kind: 'file', file });
+    for (const tool of actor.tools ?? []) append(tool.at, { actor: actor.id, owner, kind: 'tool', tool });
   }
   return Array.from(moments, ([time, records]): Moment => ({ time, records: [...records.values()] }))
     .sort((a, b) => a.time - b.time);
@@ -138,15 +138,16 @@ export function retained(moments: readonly Moment[], current: readonly Moment[])
 }
 
 export function signature(record: Observation) {
-  const { actor, kind } = record;
+  const { actor, owner, kind } = record;
   if (kind === 'tool') {
     const { checkoutId, id, at, kind: activity, status, exitCode, fileAccess } = record.tool;
     const paths = fileAccess && [...new Set(fileAccess.paths)].sort();
-    return JSON.stringify([actor, kind, checkoutId, id, at, activity, status, exitCode, fileAccess?.kind, paths]);
+    return JSON.stringify([actor, owner, kind, checkoutId, id, at, activity, status, exitCode, fileAccess?.kind, paths]);
   }
   const { file } = record;
   return JSON.stringify([
     actor,
+    owner,
     kind,
     file.checkoutId,
     file.id,

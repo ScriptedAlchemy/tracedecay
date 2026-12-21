@@ -30,6 +30,7 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
   let places: ReadonlyMap<string, Destination> = new Map();
   let paused = false, stale = false, links = false;
   let recording: { moment: Moment; reducedMotion: boolean } | undefined;
+  let originView: { target: T.Vector3; width: number; full: boolean; chosen: string | null } | undefined;
   let here: OperatorVisit | undefined;
   let affected = new Set<string>();
   let doors = new Map<string, Gate>();
@@ -72,10 +73,17 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
     }
     // Reserve label space for waiting requests when adjacent doors overlap.
     people = streets.flat().sort((a, b) => b.requests - a.requests);
-    if (chosen !== id || visiting !== destination) {
+    if (replay && !recording) originView = { target: target.clone(), width, full, chosen };
+    if (!replay && originView && id === originView.chosen && !outdated) {
+      target.copy(originView.target);
+      width = originView.width;
+      full = originView.full;
+      pending = undefined;
+    } else if (chosen !== id || visiting !== destination || replay?.moment !== recording?.moment) {
       if (destination || id) pending = 'selection';
       else if (visiting) pending = 'fit';
     }
+    if (!replay) originView = undefined;
     chosen = id;
     visiting = destination;
     recording = replay;
@@ -242,7 +250,7 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
     if (!street) return;
     const dt = T.MathUtils.clamp((now - last) / 1000, 0, .1);
     last = now;
-    cast = actors;
+    cast = recording ? new Map() : actors;
     boats = vessels;
     if (dirty) {
       const positions = new Map<string, T.Vector3>();

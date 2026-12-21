@@ -186,7 +186,7 @@ export function Village({
   const [recording, setRecording] = useState<Recording | null>(null);
   const [replayNotice, setReplayNotice] = useState<string | null>(null);
   const actors = useMemo(() => new Map(people.map(({ actor }) => [actor.id, actor])), [people]);
-  const moments = useMemo(() => timeline(people), [people]);
+  const moments = useMemo(() => timeline(people, scope), [people, scope]);
   const replay = useMemo(
     () => (!stale && recording && retained(recording.moments, moments) ? recording : null),
     [recording, stale, moments],
@@ -241,6 +241,7 @@ export function Village({
       observer?.disconnect();
     };
   }, [replay]);
+  const recordedPeople = useMemo(() => replayMoments ? sceneStreets.flat() : undefined, [sceneStreets, replayMoments]);
   const liveRosterMatches = replay ? undefined : rosterMatches;
   const pages = useMemo(() => neighborhoods(sceneStreets, liveRosterMatches), [sceneStreets, liveRosterMatches]);
   const unlinkedCaption = partialRoster || stale ? 'No link observed in loaded residents' : 'No link in this squad';
@@ -432,7 +433,8 @@ export function Village({
     consumed.current = followRequest;
     if (selectedId === followRequest.actorId) followResident(followRequest.actorId);
   });
-  const frame = replay?.actor ?? watch.shot?.actor ?? chosen?.actor.id ?? null;
+  const recordedActor = replay && replayMoment?.records[replay.selectedRecord]?.actor;
+  const frame = recordedActor ?? watch.shot?.actor ?? chosen?.actor.id ?? null;
   const visible = useMemo(
     () =>
       scrubbing && !replay
@@ -564,7 +566,7 @@ export function Village({
       if (origin.camera) loaded.restore(origin.camera);
       sourceButton.current.focus({ preventScroll: true });
     }
-    if (replayWasOpen.current && !replayMoment && !frame) loaded.reset();
+    if (replayWasOpen.current && recording && !replayMoment && !frame) loaded.reset();
     replayWasOpen.current = !!replayMoment;
   }, [visible, frame, links, paused, replayMoment, replayPlaying, scrubbing, stale, ready, loaded, places, spot, destinationId, people, streets, anchor, index, projectWork?.currentActorId]);
   // Reparent the cleared surface before paint. The actual world teardown
@@ -652,7 +654,8 @@ export function Village({
     watch.stop();
     setRecording(null);
     navigation.current++;
-    if (!replay && chosen) onSelect(chosen.actor.id);
+    if (replay) return;
+    if (chosen) onSelect(chosen.actor.id);
     setVisiting(null);
     graphics.current?.reset();
   }
@@ -713,8 +716,8 @@ export function Village({
                 notice={replayNotice}
                 live={live}
                 seek={seek}
-                focusActor={(actor) => {
-                  if (replay) setRecording({ ...stopReplay(replay), actor });
+                focusRecord={(selectedRecord) => {
+                  if (replay) setRecording({ ...stopReplay(replay), selectedRecord });
                 }}
                 toggleReplay={toggleReplay}
                 replayDisabled={stale || !ready}
@@ -759,6 +762,7 @@ export function Village({
             {onFoot && !ready && <span className="td-town-loading">Opening streets…</span>}
             <CoastalWalk key={scope} world={loaded} unavailable={unavailableGraphics} people={people} actorsAvailable={actorsAvailable && live && !stale && !scrubbing && !replay}
               ownerId={outing ? outing.owner : streetOwner()?.actor.id}
+              recordedPeople={recordedPeople}
               outing={outing} returnGate={outing?.gate} overview={!onFoot}
               mapTags={live && !replay && !stale && !drawerOpen && !exploring ? tags : []}
               resume={enterStreet} visiting={spot?.item.id} replay={!!replay}

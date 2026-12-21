@@ -64,3 +64,30 @@ it('keeps the same ground under the cursor through zoom in, zoom out and viewpoi
   expect(map.viewpoint().width).toBe(111);
   expectPixel(edge, 240, 690);
 });
+
+it('frames recorded gates independently of live positions and returns to the panned map', () => {
+  const canvas = { clientWidth: 390, clientHeight: 800, dataset: {}, addEventListener() {} } as unknown as HTMLCanvasElement;
+  const map = coastalMap(canvas, () => {}, () => {}, () => {}, () => {}, () => {});
+  const camera = new T.PerspectiveCamera(50, 390 / 800, .055, 145);
+  const doors = new Map([['west', 'mill'], ['east', 'forge']]);
+  map.plan(new Map([
+    ['mill', { at: new T.Vector3(-22, 0, 0), facing: 0 }],
+    ['forge', { at: new T.Vector3(22, 0, 0), facing: 0 }],
+  ]), doors);
+  const live = new Map([['west', new T.Vector3(9, 0, 0)], ['east', new T.Vector3(-9, 0, 0)]]);
+  const draw = () => map.frame(camera, 'mill', 0, true, live, new Map());
+  map.position(camera, new T.Vector3(), true);
+  const snapshot = { x: 2, y: .9, z: 4, width: 24 };
+  map.update([], 'west', false, false, false, new Map(), null);
+  map.restore(snapshot);
+  draw();
+  const clip = { moment: { time: 0, records: [] }, reducedMotion: true };
+  for (const [id, x] of [['west', -22], ['east', 22]] as const) {
+    map.update([], id, false, true, false, new Map(), null, clip);
+    draw();
+    expect(map.viewpoint().x).toBe(x);
+  }
+  map.update([], 'west', false, false, false, new Map(), null);
+  draw();
+  expect(map.viewpoint()).toEqual(snapshot);
+});
