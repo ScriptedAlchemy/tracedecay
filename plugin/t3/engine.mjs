@@ -1759,8 +1759,9 @@ async function repositoryGraph(query, facts, snapshot, sourceWindows, unused) {
 function displaySymbol(row, file) {
   const span = file.declaration(row);
   if (!span || row.name.length > 512 || row.qualifiedName.length > 2048) return null;
-  const { id, name, qualifiedName, kind, path, startLine, endLine } = row;
+  const { id, identity, name, qualifiedName, kind, path, startLine, endLine } = row;
   return { id, name, qualifiedName, kind, language: file.language, path, startLine, endLine, ...span,
+    ...(identity !== undefined && { identity }),
     signature: row.signature?.length <= 2048 ? row.signature : null, isExported: row.visibility === 'public' };
 }
 

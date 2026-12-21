@@ -146,6 +146,7 @@ test(dashboard ? "installed SDK and dashboard share cited decisions" :
   assert.equal(opened.digest, createHash("sha256").update(quietSource).digest("hex"));
   assert.equal(opened.coverage.state, "indexed");
   const [callee, caller] = ["quiet_target", "quiet_caller"].map(name => opened.symbols.find(row => row.qualifiedName.endsWith(name)));
+  assert.match(callee.identity, /^(sha256:)?[a-f0-9]{64}$/);
   assert.deepEqual([callee.startLine, callee.endLine, caller.startLine, caller.endLine], [1, 1, 2, 2]);
   const edge = route.edges.find(row => row.source === caller.id && row.target === callee.id && row.kind === "calls");
   assert.ok(edge, JSON.stringify(route));
@@ -178,6 +179,7 @@ test(dashboard ? "installed SDK and dashboard share cited decisions" :
   const dom = await JSDOM.fromURL(url.href, {
     resources: "usable", runScripts: "dangerously",
     beforeParse(window) {
+      window.AbortController = AbortController;
       window.fetch = async (path, options) => {
         const response = await fetch(new URL(path, url), {
           ...options, headers: { ...options.headers, Origin: window.location.origin },
@@ -240,7 +242,9 @@ test(dashboard ? "installed SDK and dashboard share cited decisions" :
   assert.equal(updated.edges.some(row => row.kind === "calls"), false);
   const edited = await answer("file", sourceInput);
   assert.notEqual(edited.digest, opened.digest);
-  assert.equal(edited.symbols.find(row => row.qualifiedName.endsWith("quiet_target"))?.id, callee.id);
+  const editedTarget = edited.symbols.find(row => row.qualifiedName.endsWith("quiet_target"));
+  assert.equal(editedTarget.identity, callee.identity);
+  assert.notEqual(editedTarget.id, callee.id);
   await writeFile(join(quiet, "new-door.txt"), "New\n");
   assert.deepEqual(await answer("directory", directory(other, page.next), 409), { state: "stale" });
   await writeFile(registry, JSON.stringify([{ ...grant, state: "archived" }]));
@@ -297,9 +301,9 @@ test(dashboard ? "installed SDK and dashboard share cited decisions" :
       child.kill();
     }
   };
-  const page = await (await fetch(url.origin)).text();
+  const servedPage = await (await fetch(url.origin)).text();
   await writeFile(join(assets, "index.html"), "<title>replaced</title>");
-  assert.equal(await (await fetch(url.origin)).text(), page);
+  assert.equal(await (await fetch(url.origin)).text(), servedPage);
   await refuseBeforeListen("invalid-record");
   const metadata = join(modules, "dashboard", "package.json");
   const installed = JSON.parse(await readFile(metadata, "utf8"));

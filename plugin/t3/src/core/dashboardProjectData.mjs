@@ -86,7 +86,9 @@ export function dashboardProjectMethods(projects, useReader, run, invalidInput) 
         if (citation && citation.digest !== body.digest) return yield* stale();
         if (citation) {
           symbols = data.nodes.filter(row => row.path === range.path && row.startLine <= row.endLine && row.endLine <= body.totalLines)
-            .map(({ id, qualifiedName, kind, startLine, endLine }) => ({ id, qualifiedName, kind, startLine, endLine }));
+            .map(({ id, identity, qualifiedName, kind, startLine, endLine }) => ({
+              id, identity, qualifiedName, kind, startLine, endLine,
+            }));
           coverage = { state: 'indexed', limited: data.coverage.resultLimitReached || symbols.length < data.nodes.length,
             unresolved: data.coverage.pendingReferences };
         }

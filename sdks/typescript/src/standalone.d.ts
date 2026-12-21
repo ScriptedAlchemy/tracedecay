@@ -27,6 +27,7 @@ export type SourceResult = {
         endColumn: number;
         endLine: number;
         id: string;
+        identity?: string | undefined;
         isExported: boolean;
         kind: string;
         language: string;
@@ -44,6 +45,7 @@ export type SourceResult = {
         endColumn: number;
         endLine: number;
         id: string;
+        identity?: string | undefined;
         isExported: boolean;
         kind: string;
         language: string;
@@ -183,6 +185,7 @@ export type ProjectCodeResult = {
             endColumn: number;
             endLine: number;
             id: string;
+            identity?: string | undefined;
             isExported: boolean;
             kind: string;
             language: string;
@@ -198,6 +201,7 @@ export type ProjectCodeResult = {
         endColumn: number;
         endLine: number;
         id: string;
+        identity?: string | undefined;
         isExported: boolean;
         kind: string;
         language: string;
@@ -221,6 +225,7 @@ export type ProjectCodeResult = {
             endColumn: number;
             endLine: number;
             id: string;
+            identity?: string | undefined;
             isExported: boolean;
             kind: string;
             language: string;

@@ -194,11 +194,12 @@ function openFile(path, head, route, startLine = 1, digest) {
     element('file-location').textContent = path + (isSource ? ' · lines ' + file.startLine + '–' + file.endLine : '');
     element('file-source').hidden = !isSource;
     element('file-source').textContent = isSource ? file.text : '';
-    element('file-digest').textContent = isSource ? 'SHA-256 ' + file.digest : file.reason;
+    element('file-digest').textContent = isSource
+      ? 'SHA-256 ' + file.digest + (file.truncated ? ' · source excerpt truncated' : '') : file.reason;
     element('symbol-coverage').textContent = !isSource || file.coverage.state !== 'indexed'
       ? 'Symbol analysis unavailable.' : file.coverage.limited ? 'Partial symbol directory.' : '';
     list('symbols', file.symbols ?? [], row => row.qualifiedName + ' · ' + row.kind + ' · lines ' +
-      row.startLine + '–' + row.endLine + ' · ' + row.id);
+      row.startLine + '–' + row.endLine + ' · ' + (row.identity ?? row.id));
     const next = element('next-source');
     const nextLine = file.nextLine ?? file.endLine + 1;
     next.hidden = !isSource || !(nextLine <= file.totalLines);
