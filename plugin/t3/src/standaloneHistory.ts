@@ -53,6 +53,9 @@ const loadRun = Effect.fn('TraceDecay.loadConversationRun')(function* (
   return { runId, revision, body };
 });
 
+const findRun = (db: DatabaseSync, scope: string, runId: string) => database(() =>
+  db.prepare('SELECT runId, revision, record FROM tracedecay_exchanges WHERE scope=? AND runId=?').get(scope, runId));
+
 const applyRequest = Effect.fn('TraceDecay.applyHistoryRequest')(function* (
   db: DatabaseSync, scope: string, input: StandaloneHistoryRequest,
 ) {
@@ -92,8 +95,7 @@ const applyRequest = Effect.fn('TraceDecay.applyHistoryRequest')(function* (
 
   const { runId } = input;
   const insert = capturing && input.revision === null;
-  const row = yield* database(() => db.prepare(`SELECT runId, revision, record FROM tracedecay_exchanges
-    WHERE scope=? AND runId=?`).get(scope, runId));
+  const row = yield* findRun(db, scope, runId);
   if (!row && !insert) return yield* new ConversationError({ reason: 'denied' });
   const current = row ? yield* loadRun(scope, row) : null;
   if (input.operation !== 'plan' && input.revision !== (current?.revision ?? null)) return yield* stale();
@@ -140,13 +142,25 @@ const waitForLock = <A, E, R>(effect: Effect.Effect<A, E, R>, until?: number) =>
     schedule: backoff,
   }));
 
-// Opens one history connection for a request. A writer holds SQLite's reserved
-// lock from its first read until COMMIT, so state read by `body` cannot change
-// before the write commits. Closing the connection rolls back any pending
-// write, including interruption during the final Git check. Reads don't hold a
-// writer lock across that check.
+type CaptureSession = { readonly provider: string; readonly sessionId: string };
+const enabledCapture = Effect.fn('TraceDecay.enabledCapture')(function* (
+  db: DatabaseSync, scope: string, session: CaptureSession,
+) {
+  yield* requireCaptureLedger(db);
+  const state = yield* handleCaptureRequest(db, scope, { ...session, operation: 'capture-status' });
+  if (state.state !== 'enabled') return yield* new ConversationError({ reason: 'denied' });
+  return state;
+});
+
+// Closing the connection rolls back any pending write, including interruption
+// during the final Git check. Reads don't hold a writer lock across that check.
 const historyTransaction = Effect.fn('TraceDecay.historyTransaction')(function* <A, E, B, R>(
-  file: string, options: { readonly create: boolean; readonly write: boolean; readonly waitUntil?: number },
+  file: string, options: {
+    readonly create: boolean;
+    readonly write: boolean;
+    readonly waitUntil?: number;
+    readonly replay?: { readonly scope: string; readonly session: CaptureSession; readonly runId: string };
+  },
   project: string, checkout: Effect.Effect<string, E>,
   body: (db: DatabaseSync) => Effect.Effect<A, B, R>,
 ) {
@@ -159,6 +173,19 @@ const historyTransaction = Effect.fn('TraceDecay.historyTransaction')(function* 
     if (typeof version !== 'number') throw invalidRecord();
     return version;
   };
+  if (options.replay) {
+    const { scope, session, runId } = options.replay;
+    const exists = yield* database(() =>
+      db.prepare('SELECT 1 FROM tracedecay_exchanges WHERE scope=? AND runId=?').get(scope, runId));
+    if (exists) {
+      const before = yield* database(dataVersion);
+      yield* enabledCapture(db, scope, session);
+      const row = yield* findRun(db, scope, runId);
+      if (row && row.record !== null) yield* loadRun(scope, row);
+      if ((yield* checkout) !== project || (yield* verifyIdentity) !== identity) return yield* stale();
+      if (row && (yield* database(dataVersion)) === before) return yield* stale();
+    }
+  }
   if (write) {
     // Before the first commit SQLite may spill evidence pages while page one
     // is still empty. A restarted reader cannot distinguish that file from an
@@ -208,20 +235,22 @@ export const conversationHistory = Effect.fn('TraceDecay.conversationHistory')(f
 export type CaptureAdmission = (state: { readonly cursor: number; readonly consentRevision: string }) => unknown;
 
 export const captureHistory = Effect.fn('TraceDecay.captureHistory')(function* <E>(
-  file: string, session: { readonly provider: string; readonly sessionId: string },
-  checkout: Effect.Effect<string, E>, admit: CaptureAdmission,
+  file: string, session: CaptureSession,
+  checkout: Effect.Effect<string, E>, admit: CaptureAdmission, replayRunId?: string,
 ) {
   const project = yield* checkout;
   const scope = hash([project, session.provider, session.sessionId]);
-  const options = { create: false, write: true, waitUntil: performance.now() + 2_000 };
+  const options = {
+    create: false, write: true, waitUntil: performance.now() + 2_000,
+    ...(replayRunId && { replay: { scope, session, runId: replayRunId } }),
+  };
   const attempt = historyTransaction(file, options, project, checkout, db => Effect.gen(function* () {
-    yield* requireCaptureLedger(db);
-    const state = yield* handleCaptureRequest(db, scope, { ...session, operation: 'capture-status' });
-    if (state.state !== 'enabled') return yield* new ConversationError({ reason: 'denied' });
+    const state = yield* enabledCapture(db, scope, session);
     const input = yield* decodeRequest(admit({ cursor: state.cursor, consentRevision: state.revision }))
       .pipe(Effect.mapError(invalidInput));
     if ((input.operation !== 'record' && input.operation !== 'capture-gap') ||
-        input.provider !== session.provider || input.sessionId !== session.sessionId) return yield* invalidInput();
+        input.provider !== session.provider || input.sessionId !== session.sessionId ||
+        (replayRunId !== undefined && input.runId !== replayRunId)) return yield* invalidInput();
     return yield* applyRequest(db, scope, input);
   }));
   return yield* waitForLock(Effect.scoped(attempt), options.waitUntil);

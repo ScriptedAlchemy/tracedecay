@@ -14,14 +14,19 @@ export const SESSION_BOUNDARY_EVENT_TYPES: ReadonlySet<string> = new Set([
 ])
 
 export interface StreamEvent {
+  readonly id?: string
   readonly type: string
+  readonly durable?: { readonly aggregateID: string; readonly seq: number; readonly version: number }
   readonly location?: { readonly directory: string }
   readonly data?: unknown
 }
 
-export function sessionOf(event: { readonly data?: unknown }): string | undefined {
-  const data = event.data as { sessionID?: unknown } | undefined
-  return typeof data?.sessionID === "string" ? data.sessionID : undefined
+export function sessionOf(event: StreamEvent): string | undefined {
+  const data = event?.data as { sessionID?: unknown } | undefined
+  if (typeof data?.sessionID !== "string") return
+  if (event.durable !== undefined && (event.durable?.aggregateID !== data.sessionID ||
+    !Number.isSafeInteger(event.durable.seq) || !Number.isSafeInteger(event.durable.version))) return
+  return data.sessionID
 }
 
 // A shared OpenCode server loads one plugin instance per location but
@@ -46,8 +51,8 @@ export class SessionLocations {
       this.owned.delete(sessionID)
       return
     }
-    if (!event.location) return
-    if (event.location.directory === this.directory) {
+    if (event.location === undefined) return
+    if (event.location?.directory === this.directory) {
       this.owned.add(sessionID)
     } else {
       this.owned.delete(sessionID)
@@ -57,8 +62,8 @@ export class SessionLocations {
   isSessionBoundary(event: StreamEvent): boolean {
     const sessionID = sessionOf(event)
     return (
-      SESSION_BOUNDARY_EVENT_TYPES.has(event.type) &&
       sessionID !== undefined &&
+      SESSION_BOUNDARY_EVENT_TYPES.has(event.type) &&
       this.owned.has(sessionID)
     )
   }
@@ -88,14 +93,26 @@ export const TraceDecayPlugin: Plugin.Plugin = {
       })
     }
 
-    await ctx.tool.hook("execute.after", async ({ id, sessionID, messageID, tool }) => {
-      await observe({ id, sessionID, messageID, tool })
+    await ctx.tool.hook("execute.after", async (call) => {
+      if (!call || typeof call !== "object" || "type" in call || "data" in call || "durable" in call) return
+      if ("location" in call && (!call.location || typeof call.location !== "object" ||
+        !("directory" in call.location) || call.location.directory !== directory)) return
+      const { id, sessionID, messageID, tool } = call
+      if ([id, sessionID, messageID, tool].every(value => typeof value === "string")) {
+        await observe({ id, sessionID, messageID, tool })
+      }
     })
 
     void (async () => {
       for await (const event of ctx.event.subscribe({ signal })) {
         sessions.observe(event)
-        if (sessions.isSessionBoundary(event)) await observe(event)
+        if (!sessions.isSessionBoundary(event) || "sessionID" in event || "tool" in event || "messageID" in event) continue
+        const { id, type, durable } = event
+        if (typeof id !== "string") continue
+        await observe({
+          id, type, data: { sessionID: sessionOf(event) },
+          durable: durable && { aggregateID: durable.aggregateID, seq: durable.seq, version: durable.version },
+        })
       }
     })().catch((error) => {
       if (!signal.aborted) console.error("TraceDecay observation stream stopped", error)
