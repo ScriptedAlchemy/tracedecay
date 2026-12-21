@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { actorLabel, type Checkout, type ProjectWork, type RepositoryEntry, type SquadViewProps } from '../model.ts';
+import { actorLabel, type Checkout, type FileGate, type ProjectWork, type RepositoryEntry, type RepositorySurvey, type SquadViewProps } from '../model.ts';
 import { locateStreet, roadPosition } from './threadTravel.ts';
 import { landingResidents, tipKind } from './checkoutLandings.ts';
 import { useCheckoutLandings } from './useCheckoutLandings.tsx';
@@ -44,6 +44,25 @@ export type CoastalOuting = {
   followDigest?: string | undefined;
 };
 type DistrictLocation = { directory: string; offset: number };
+type FolderGate = {
+  revision: string;
+  path: string;
+  parcel?: number;
+  arrival?: Pick<FileGate, 'pose' | 'route' | 'look'>;
+};
+
+function streetRevision(value: RepositorySurvey) {
+  return JSON.stringify([value.checkoutId, value.branch, value.head, value.source,
+    ...(value.source === 'indexed' ? [value.projectId] : [])]);
+}
+
+function restoredTrail(parents: DistrictLocation[], page: RepositorySurvey, directory: string) {
+  const revision = streetRevision(page);
+  return parents.map((parent, index) => ({
+    ...parent, gate: { revision, path: parents[index + 1]?.directory ?? directory },
+  }));
+}
+
 const noEntries: readonly RepositoryEntry[] = [];
 
 const signs: Record<Address, string> = {
@@ -64,7 +83,7 @@ function streetGraphics(ready: (available: boolean) => void, continuous: boolean
   let feedback: ((value: Loading) => void) | undefined;
   let ripple: ReturnType<typeof setTimeout> | undefined;
   let dock: (() => void) | undefined;
-  let last: [WalkPose, number, Look | undefined, boolean] | undefined;
+  let last: Parameters<Scene['position']> | undefined;
   let occupants: Parameters<Scene['cast']>[0] = [];
   let vessels: readonly Vessel[] = [];
   let district: Parameters<Scene['updateDistrict']> | undefined;
@@ -124,8 +143,11 @@ function streetGraphics(ready: (available: boolean) => void, continuous: boolean
       surface?.wake();
       return true;
     },
-    step(pose: WalkPose, phase: number, look: Look | undefined, overview: boolean) {
-      last = [pose, phase, look, overview];
+    explore(...args: Parameters<Scene['explore']>) {
+      return scene?.explore(...args);
+    },
+    step(pose: WalkPose, phase: number, look: Look | undefined, overview: boolean, free?: WalkBookmark['free']) {
+      last = free ? [pose, phase, look, overview, false, free] : [pose, phase, look, overview];
       return position();
     },
     cast(people: readonly WalkCharacter[], boats: readonly Vessel[] = []) {
@@ -183,7 +205,7 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
     return { directory: '', offset: 0, bookmark: origin ? { pose: origin.pose } : {},
       ...(origin?.lane && { lane: origin.lane }) };
   });
-  const trail = useRef<DistrictLocation[]>([]);
+  const trail = useRef<(DistrictLocation & { gate?: FolderGate })[]>([]);
   const { directory, offset } = location;
   const expected = ownerId === undefined || projectWork?.selectedRepository !== undefined
     ? survey?.projectCheckout : checkout;
@@ -244,11 +266,16 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
   const reader = survey?.nearby?.reader;
   const pendingGate = useRef(returnGate);
   const [missedGate, setMissedGate] = useState(false);
+  const [missedFolder, setMissedFolder] = useState(false);
+  const crossing = useRef<{ bookmark: WalkBookmark; revision: string; parent?: FolderGate; walking?: string }>(undefined);
   const authority = useRef(reader);
   useLayoutEffect(() => {
     if (authority.current === reader) return;
     authority.current = reader;
     trail.current = [];
+    if (crossing.current?.walking) region.cancel();
+    crossing.current = undefined;
+    setMissedFolder(false);
     setRequest(null);
     setLocation({ directory: '', offset: 0, bookmark: {} });
   }, [reader]);
@@ -278,7 +305,7 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
       if (signal.aborted || bookmark.manual) return;
       if (!street) return missed();
       pendingGate.current = undefined;
-      trail.current = street.parents;
+      trail.current = restoredTrail(street.parents, street.page, street.query.directory);
       survey?.nearby?.adopt(street.query, street.page);
       const arrival = { pose: gate.pose, route: gate.route, ...(gate.look && { look: gate.look }) };
       if (departure) {
@@ -297,7 +324,7 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
     people: actorsAvailable ? people : [], owner: actorsAvailable ? owner : undefined,
     travel: projectTravel, names: discriminators, homes: housing.doors,
     enter(page, next, parents) {
-      trail.current = parents;
+      trail.current = restoredTrail(parents, page, next.directory);
       survey?.nearby?.adopt(next, page);
       // Keep the current stretch of road when the new address lives on
       // another page. No prior path or label is needed to walk back out.
@@ -349,35 +376,84 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
   }));
   for (const { key, label, entry } of sites) stops.push({ key, label, ...(entry && { entry }) });
 
-  // Cross a page or a folder boundary on the same road. A pending read
-  // retains only the anonymous departure geometry. Never take over again
-  // after manual movement or a switch of reader / checkout.
-  const crossing = useRef<{ bookmark: WalkBookmark; checkout: string; head: string | null;
-    parent?: string } | undefined>(undefined);
   useLayoutEffect(() => {
     const pending = crossing.current;
-    if (!pending || overview || !value) return;
-    crossing.current = undefined;
-    if (pending.bookmark !== location.bookmark || pending.bookmark.manual || request ||
-        pending.checkout !== value.checkoutId || pending.head !== value.head) return;
-    const target = sites.find(s => s.entry?.parcel !== undefined && (!pending.parent || s.entry.path === pending.parent));
-    if (target) region.go(target.key);
-  }, [value, location, request, overview, sites]);
-  function travel(next: DistrictLocation) {
+    if (!pending) return;
+    const { bookmark, parent, walking } = pending;
+    if (bookmark !== location.bookmark || bookmark.manual || request ||
+        (walking && (region.course?.to !== walking || region.course.arrival !== parent?.arrival))) {
+      crossing.current = undefined;
+      return;
+    }
+    if (overview || (!value && (!parent || (!survey?.error && !surveyed)))) return;
+    function missed() {
+      if (crossing.current !== pending || bookmark.manual) return;
+      if (parent) {
+        if (walking) region.cancel();
+        setMissedFolder(true);
+      }
+      crossing.current = undefined;
+    }
+    if (!value || streetRevision(value) !== pending.revision ||
+        (parent && (parent.revision !== pending.revision || survey?.error || rechecking))) return missed();
+    if (!parent) {
+      crossing.current = undefined;
+      const target = sites.find(site => site.entry?.parcel !== undefined);
+      if (target) region.go(target.key);
+      return;
+    }
+    const key = fileAddress(value.checkoutId, parent.path);
+    const targets = sites.filter(site => site.key === key);
+    const target = targets[0]?.entry;
+    // A file restored from source has no saved folder poses. Ask for the
+    // containing page only when the parent isn't on the first street.
+    if (!parent.arrival && !walking && !offset && reader && value.total > surveySize &&
+        !value.entries.some(entry => entry.path === parent.path)) {
+      const controller = new AbortController();
+      const { signal } = controller;
+      void locateStreet(parent.path, value, reader.read, signal, 'folder').then(street => {
+        if (signal.aborted || crossing.current !== pending || bookmark.manual) return;
+        if (!street || !street.query.offset || street.query.directory !== directory) return missed();
+        survey?.nearby?.adopt(street.query, street.page);
+        setLocation({ ...location, offset: street.query.offset });
+      }, () => { if (!signal.aborted) missed(); });
+      return () => controller.abort();
+    }
+    if (targets.length !== 1 || !target?.folder || target.path !== parent.path) return missed();
+    if (target.parcel === undefined && !parent.arrival && !walking) {
+      crossing.current = undefined;
+      setLocation({ directory, offset, bookmark: {} });
+      return;
+    }
+    if (!Number.isSafeInteger(target.parcel) || target.parcel === undefined || target.parcel < 0 ||
+        (parent.parcel !== undefined && target.parcel !== parent.parcel)) return missed();
+    if (walking) return;
+    parent.parcel = target.parcel;
+    pending.walking = key;
+    region.go(key, parent.arrival);
+  }, [value, surveyed, survey?.error, rechecking, location, request, overview, sites, region.course, reader]);
+  function travel(next: DistrictLocation, parent?: FolderGate) {
     setMissedGate(false);
+    setMissedFolder(false);
     follow?.cancel();
     setRequest(null);
     region.cancel();
     const pose = location.bookmark.pose;
     const site = pose && sites.find(candidate => candidate.key === pose.path);
-    const start = pose && site && value?.entries.some(entry => entry.parcel !== undefined)
-      ? roadPosition(pose, site) : undefined;
+    const departing = parent ? pose?.path === 'hall' : site && value?.entries.some(entry => entry.parcel !== undefined);
+    const start = pose && departing ? roadPosition(pose, site) : undefined;
     const bookmark = start ? { pose: start.pose } : {};
-    crossing.current = start && value ? { bookmark, checkout: value.checkoutId, head: value.head,
-      ...(next.directory !== directory && directory.startsWith(next.directory) && { parent: directory }) } : undefined;
+    crossing.current = start && value ? { bookmark, revision: streetRevision(value), ...(parent && { parent }) } : undefined;
     setLocation({ ...next, bookmark, ...(start?.lane && { lane: start.lane }) });
     if (query?.directory !== next.directory || query.offset !== next.offset)
       survey?.go({ ...next, branches: false });
+  }
+  function parentFolder(trigger: HTMLButtonElement) {
+    const parent = directory ? trail.current.pop() : undefined;
+    if (!parent) return;
+    trigger.closest<HTMLElement>('.td-walk')?.focus({ preventScroll: true });
+    const { gate, ...next } = parent;
+    travel(next, gate);
   }
   function guide(from: string, to: string) {
     const start = sites.find(site => site.entry?.path === from);
@@ -388,7 +464,11 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
     const entry = plot.entry;
     if (!entry) return;
     if (entry.folder) {
-      trail.current.push({ directory, offset });
+      const { pose, route, look } = location.bookmark;
+      const gate = value && entry.parcel !== undefined && pose?.path === plot.key && route?.path === plot.key
+        ? { revision: streetRevision(value), path: entry.path, parcel: entry.parcel, arrival: { pose, route, ...(look && { look }) } }
+        : undefined;
+      trail.current.push({ directory, offset, ...(gate && { gate }) });
       travel({ directory: entry.path, offset: 0 });
     } else inspectPath?.(entry.path);
   }
@@ -512,10 +592,8 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
         <strong>{projectTravel?.title ?? (value ? directory || 'Project root' : 'Guild hall')}</strong>
         {projectTravel?.picker}
         {projectTravel && directory && <small>{directory}</small>}
-        {directory && <div><button type="button" onClick={() => {
-          const parent = trail.current.pop();
-          if (parent) travel(parent);
-        }}>Parent folder</button></div>}
+        {missedFolder && <small role="status">The previous folder gate could not be verified.</small>}
+        {directory && <div><button type="button" onClick={event => parentFolder(event.currentTarget)}>Parent folder</button></div>}
       </section>
     );
     const plot = stops.find(stop => stop.key === key)?.entry;
@@ -779,11 +857,9 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
         if (projectTravel?.visit && action.projectId !== projectTravel.currentId &&
             projectTravel.places?.some(place => place.id === action.projectId)) projectTravel.visit(action.projectId);
         return;
-      case 'parent-folder': {
-        const parent = directory ? trail.current.pop() : undefined;
-        if (parent) travel(parent);
+      case 'parent-folder':
+        parentFolder(trigger);
         return;
-      }
     }
   }
   function symbols(path?: string, road?: string, atGate?: boolean) {
@@ -843,15 +919,19 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
       const tip = landings.tips.get(plot.key);
       const label = tip ? <>{tipKind(tip)}<small style={{ maxWidth: '100%' }}>{tip.name ?? tip.worktree ?? 'Detached'}</small></>
         : site?.project ? plot.label : plot.label.split('/').at(-1);
+      const rejoin = location.bookmark.free ? 'Back to road, then walk to ' + plot.label : undefined;
       return <button type="button" className="td-town-work td-town-gate" key={tag.key}
-        style={{ left: tag.x, top: tag.y }} aria-label={'Walk to ' + plot.label} title={plot.label}
+        style={{ left: tag.x, top: tag.y }} aria-label={rejoin ?? 'Walk to ' + plot.label} title={rejoin ?? plot.label}
         onClick={() => {
+          location.bookmark.manual = true;
+          crossing.current = undefined;
+          setMissedFolder(false);
           follow?.cancel();
           region.go(plot.key);
           resume();
         }}>{label}</button>;
     })}
-    <GuidedWalk overview={overview} review={review} plots={stops} graphics={graphics} start={start}
+    <GuidedWalk unavailable={replay || !!(projectWork?.readMap && !reader)} overview={overview} review={review} plots={stops} graphics={graphics} start={start}
     operator={!journey && operator && operator.actorId === traveller?.actor.id ? operator.state : undefined}
     bookmark={location.bookmark} exit={exit} traveller={continuous || !actorsAvailable || replay ? undefined : traveller} boats={boats}
     village={{ posts, workspace, projects: !!projectTravel, graph: map, journey, follow, region,
