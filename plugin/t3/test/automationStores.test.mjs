@@ -300,14 +300,21 @@ test('short claims seek past future deadlines and rotate a saturated provider ac
       db.prepare(`WITH RECURSIVE rows(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM rows WHERE i<?)
         INSERT INTO summary_queue(provider, sessionId, state, newestSourceId, nextAttemptAtMs)
         SELECT 'claude','later-'||i,'retryable',1,50 FROM rows`).run(n);
+      db.exec(`WITH RECURSIVE rows(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM rows WHERE i<12)
+        INSERT INTO summary_queue(provider, sessionId, state, newestSourceId, nextAttemptAtMs)
+        SELECT 'claude','ready-'||i,'retryable',1,49-i%12 FROM rows`);
       db.close();
       yield* queue.observe({ provider: 'claude', sessionId: 'now' }, 1);
       prepare.mock.resetCalls();
-      const claims = yield* queue.claimDue(49, 4);
+      const claims = yield* queue.claimDue(37, 4);
       const steps = prepare.mock.calls.reduce((sum, { result }) => sum + result.stat('vmStep'), 0);
       assert.deepEqual(claims.map(c => c.sessionId), ['now']);
       yield* queue.releaseAbandoned(claims[0], claims[0].claimId);
-      return steps;
+      prepare.mock.resetCalls();
+      const full = yield* queue.claimDue(49, 4);
+      const prefix = prepare.mock.calls.reduce((sum, { result }) => sum + result.stat('vmStep'), 0);
+      assert.deepEqual(full.map(c => c.sessionId), ['ready-1', 'ready-2', 'ready-3', 'ready-4']);
+      return [steps, prefix];
     }));
     const next = await run(Effect.gen(function* () {
       const queue = yield* makeSummaryQueue(file);
@@ -315,12 +322,12 @@ test('short claims seek past future deadlines and rotate a saturated provider ac
       prepare.mock.resetCalls();
       const claims = yield* queue.claimDue(50, 4);
       const steps = prepare.mock.calls.reduce((sum, { result }) => sum + result.stat('vmStep'), 0);
-      assert.deepEqual(claims.map(c => c.sessionId), ['only', 'later-1', 'later-2', 'later-3']);
+      assert.deepEqual(claims.map(c => c.sessionId), ['only', 'ready-5', 'ready-6', 'ready-7']);
       return steps;
     }));
-    return [first, next];
+    return [...first, next];
   };
   const small = await exercise(512);
   const large = await exercise(4096);
-  for (const i of [0, 1]) assert.ok(small[i] > 0 && large[i] < 2 * small[i], `SQLite VM steps grew from ${small} to ${large}`);
+  for (const i of small.keys()) assert.ok(small[i] > 0 && large[i] < 2 * small[i], `SQLite VM steps grew from ${small} to ${large}`);
 });

@@ -251,13 +251,40 @@ export const makeSummaryQueue = Effect.fn('TraceDecay.summaryQueue')(function* (
     const active = "state IN ('pending','retryable','claimed')";
     const nextProvider = db.prepare(`SELECT provider, turn, lastQueueId FROM summary_queue INDEXED BY summary_queue_provider_cursor
       LEFT JOIN summary_turns USING(provider) WHERE ${active} AND provider > ? ORDER BY provider LIMIT 1`);
-    const eligible = `WHERE provider=? AND ${active} AND nextAttemptAtMs <= ?
-      AND (state != 'claimed' OR EXISTS (SELECT 1 FROM summary_receipts
-        WHERE claimId=summary_queue.claimId AND answer IS NOT NULL))`;
+    const eligible = `AND (state != 'claimed' OR EXISTS (SELECT 1 FROM summary_receipts
+      WHERE claimId=summary_queue.claimId AND answer IS NOT NULL))`;
+    const nextDeadline = db.prepare(`SELECT nextAttemptAtMs FROM summary_queue INDEXED BY summary_queue_provider_deadline
+      WHERE provider=? AND ${active} AND nextAttemptAtMs >= ? AND nextAttemptAtMs <= ? ORDER BY nextAttemptAtMs LIMIT 1`);
     const byDeadline = db.prepare(`SELECT queueId FROM summary_queue INDEXED BY summary_queue_provider_deadline
-      ${eligible} ORDER BY nextAttemptAtMs, queueId LIMIT ?`);
-    const byCursor = db.prepare(`SELECT queueId FROM summary_queue INDEXED BY summary_queue_provider_cursor
-      ${eligible} AND queueId > ? AND queueId <= ? ORDER BY queueId LIMIT ?`);
+      WHERE provider=? AND ${active} AND nextAttemptAtMs=? AND queueId > ? AND queueId <= ?
+      ${eligible} ORDER BY queueId LIMIT ?`);
+    const byCursor = db.prepare(`SELECT queueId, nextAttemptAtMs FROM summary_queue INDEXED BY summary_queue_provider_cursor
+      WHERE provider=? AND ${active} AND queueId > ? AND queueId <= ? ${eligible} ORDER BY queueId LIMIT ?`);
+
+    // Both searches return the same first due ids. A cursor page wins for a dense
+    // backlog. One seek per due deadline skips long stretches of future retries.
+    const page = (provider: string, from: number, to: number, count: number) => {
+      const ordered: number[] = [];
+      const due: number[] = [];
+      let after = from;
+      let minimum = Number.MIN_SAFE_INTEGER;
+      while (true) {
+        const next = nextDeadline.get(provider, minimum, nowMs);
+        if (!next) return due;
+        const rows = byCursor.all(provider, after, to, count);
+        for (const row of rows) {
+          after = row.queueId as number;
+          if ((row.nextAttemptAtMs as number) <= nowMs) ordered.push(after);
+          if (ordered.length === count) return ordered;
+        }
+        if (rows.length < count) return ordered;
+        const deadline = next.nextAttemptAtMs as number;
+        minimum = deadline + 1;
+        for (const row of byDeadline.all(provider, deadline, from, to, count)) due.push(row.queueId as number);
+        due.sort((a, b) => a - b);
+        if (due.length > count) due.length = count;
+      }
+    };
     const slots: { queueId: number; lap: number; turn: number }[] = [];
     let provider = '';
     while (true) {
@@ -266,17 +293,8 @@ export const makeSummaryQueue = Effect.fn('TraceDecay.summaryQueue')(function* (
       provider = next.provider as string;
       const cursor = (next.lastQueueId ?? 0) as number;
       const turn = (next.turn ?? 0) as number;
-      const due = byDeadline.all(provider, nowMs, limit + 1);
-      if (!due.length) continue;
-      let ids: number[];
-      if (due.length > limit) {
-        const rows = byCursor.all(provider, nowMs, cursor, Number.MAX_SAFE_INTEGER, limit);
-        if (rows.length < limit) rows.push(...byCursor.all(provider, nowMs, 0, cursor, limit - rows.length));
-        ids = rows.map(row => row.queueId as number);
-      } else {
-        ids = due.map(row => row.queueId as number);
-        ids.sort((a, b) => Number(a <= cursor) - Number(b <= cursor) || a - b);
-      }
+      const ids = page(provider, cursor, Number.MAX_SAFE_INTEGER, limit);
+      if (cursor && ids.length < limit) ids.push(...page(provider, 0, cursor, limit - ids.length));
       ids.forEach((queueId, lap) => slots.push({ queueId, lap, turn }));
       slots.sort((a, b) => a.lap - b.lap || a.turn - b.turn || a.queueId - b.queueId);
       if (slots.length > limit) slots.length = limit;
