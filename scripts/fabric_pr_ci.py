@@ -91,7 +91,8 @@ def snapshot(directory, prs):
     output("git", "init", "--quiet", "--bare", "--template=", history)
     refs = {f"+refs/heads/{p['base']}:refs/heads/{p['base']}" for p in prs.values()}
     refs.update(f"+refs/pull/{n}/head:refs/pr/{n}" for n in prs)
-    output("git", "fetch", "-q", "--no-write-fetch-head", "--no-tags", "--no-recurse-submodules",
+    # Detached maintenance can remove objects/maintenance.lock while we archive the disposable repo.
+    output("git", "fetch", "-q", "--no-auto-maintenance", "--no-write-fetch-head", "--no-tags", "--no-recurse-submodules",
            "--stdin", output("git", "remote", "get-url", "origin"),
            input="\n".join(sorted(refs)) + "\n", cwd=history)
     return history

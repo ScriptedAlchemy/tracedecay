@@ -1,4 +1,5 @@
 from contextlib import redirect_stdout
+from functools import partial
 import io
 import json
 import os
@@ -50,6 +51,19 @@ class PullRequestTests(unittest.TestCase):
     def resolve(self, **changes):
         pr = dict(head=self.head, base="parent", branch="child", draft=True, fork=False)
         return ci.integrate(self.repo, 42, {**pr, **changes})
+
+    def test_fetch_leaves_no_background_maintenance_racing_the_history_archive(self):
+        self.git("remote", "add", "origin", str(self.repo))
+        self.git("update-ref", "refs/pull/42/head", self.head)
+        trace = self.repo / "events.jsonl"
+        with patch.object(ci, "output", partial(ci.output, cwd=self.repo)), \
+                patch.dict(os.environ, {"GIT_TRACE2_EVENT": str(trace)}):
+            history = ci.snapshot(self.repo / "stage", {42: {"base": "parent"}})
+        self.assertEqual(ci.output("git", "rev-parse", "refs/pr/42", cwd=history), self.head)
+        self.assertEqual(ci.output("git", "rev-parse", "parent", cwd=history), self.base)
+        events = map(json.loads, trace.read_text().splitlines())
+        children = [event["argv"] for event in events if event["event"] == "child_start"]
+        self.assertFalse(any("maintenance" in argv or "gc" in argv for argv in children), children)
 
     def test_draft_tests_latest_parent_with_full_linux_jobs(self):
         resolved = self.resolve()
