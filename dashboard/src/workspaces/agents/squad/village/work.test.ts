@@ -56,13 +56,13 @@ it('moors the visited PR first, deduplicates by ID and compares all known open P
   const a = owner('a', [sized('1', 0), sized('1', 0), sized('2', 20), sized('3', 30), sized('4', 50)]);
   const b = owner('b', [sized('5', 100)]);
   const scope = { id: 'a', branch: 'main' };
-  const fleet = harborFleet([a, b], scope, '4');
+  const fleet = harborFleet([a, b], scope, '4').boats;
   expect(fleet.map(b => b.id)).toEqual(['4', '1', '2']);
   expect(fleet[0]!.scale).toBeCloseTo(0.92);
   expect(fleet[0]!.label).toBe('PR #4');
-  expect(harborFleet([b, a], scope, '4')).toEqual(fleet);
-  expect(harborFleet([a], { ...scope, branch: 'other' })).toEqual([]);
-  expect(harborFleet([{ ...row('a', [pr]), place: 0 }], scope)).toEqual([]);
+  expect(harborFleet([b, a], scope, '4').boats).toEqual(fleet);
+  expect(harborFleet([a], { ...scope, branch: 'other' }).boats).toEqual([]);
+  expect(harborFleet([{ ...row('a', [pr]), place: 0 }], scope).boats).toEqual([]);
 });
 
 it('shows one boat for linked residents across checkouts and keeps equally numbered destinations distinct', () => {

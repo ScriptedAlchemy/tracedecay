@@ -9,7 +9,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@types/three": "^0.187.0",
+    "@types/three": "^0.188.0",
     "3d-force-graph": "^1.80.0",
     "react": "^19.1.1",
     "react-dom": "^19.1.1",

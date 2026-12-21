@@ -57,6 +57,9 @@ test('only targets with a host-native receipt for their exact inventory can be a
   refused(receiptFor(linux, { libc: 'musl' }), 'ran under musl');
   refused(receiptFor(linux, { architecture: 'arm64' }), 'ran on another CPU');
   refused(receiptFor(linux, { platform: 'darwin', libc: undefined }), 'ran on another OS');
+  refused(receiptFor(linux, { platform: 'linux-x64-glibc', architecture: undefined, libc: undefined }),
+    'target label in place of runtime fields');
+  assert.throws(() => requireQualified([mac], [receiptFor(mac, { libc: '' })]), /Unqualified targets: darwin-arm64/);
   refused(receiptFor(linux, { napi: 7 }), 'runtime below the addon Node-API level');
   refused({ ...receiptFor(linux), runtime: undefined }, 'no runtime');
 });

@@ -33,6 +33,10 @@ it('uses the scoped presence signal for focus and composing', () => {
   for (const kind of ['focused', 'composing']) expect(resolve({ kind })).toBeUndefined();
 });
 
+it.each(['sent', 'approved'] as const)('keeps %s feedback visible during composing', kind => {
+  expect(resolve({ kind }, [], 'composing')).toEqual({ actorId: 'lead', state: kind });
+});
+
 it('only takes the operator to a unique work item linked to the current thread', () => {
   const item: LinkedWork = { kind: 'pr', id: 'one', key: '#7', title: null, scope: 'one', snapshot: null };
   const issue: LinkedWork = { kind: 'issue', id: 'ticket', key: '#7', title: null, scope: 'one' };

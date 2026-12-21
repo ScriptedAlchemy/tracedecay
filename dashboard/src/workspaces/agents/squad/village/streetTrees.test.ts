@@ -1,8 +1,6 @@
 import * as T from 'three';
 import { expect, it, vi } from 'vitest';
-import { treeAt } from '../../../../../scripts/bramblewick-blender/streetPreview.ts';
 import { batch, dispose, v } from './models.ts';
-import { region } from './region.ts';
 import { appleTree } from './signals.ts';
 import { orchardTree, streetTree } from './streetTrees.ts';
 
@@ -70,15 +68,11 @@ it.each([0, 1, 2])('keeps detailed street species %i grounded, bounded and inexp
   }
 });
 
-it('repeats seeded detail without moving tree anchors, scales or named orchard fruit', () => {
+it('repeats seeded detail and keeps the orchard anchor and named fruit', () => {
   const a = streetTree(new T.Group(), 0, 42, colors), b = streetTree(new T.Group(), 0, 42, colors);
   const c = streetTree(new T.Group(), 0, 517, colors);
   expect(inspect(a).points).toEqual(inspect(b).points);
   expect(inspect(a).points).not.toEqual(inspect(c).points);
-  const street = new T.Group();
-  treeAt(street, { ...region(42), tree: 2 }, 7, -11, 42, 0.65);
-  expect(street.children[0]!.position.toArray()).toEqual([7, 0, -11]);
-  expect(street.children[0]!.scale.toArray()).toEqual([0.65, 0.65, 0.65]);
   const orchard = new T.Group();
   appleTree(orchard, -4.2, 1.03);
   expect(orchard.children[0]!.position.toArray()).toEqual([-4.2, 0, 1.03]);
@@ -87,7 +81,7 @@ it('repeats seeded detail without moving tree anchors, scales or named orchard f
   for (const [i, part] of fruit.entries()) expect(part.position.toArray()).toEqual([
     1.01 * Math.sin(i * 2.4), 1.98 + 0.48 * Math.cos(i * 2.4), 0.85 + 0.13 * Math.sin(i),
   ]);
-  for (const root of [a, b, c, street, orchard]) dispose(root);
+  for (const root of [a, b, c, orchard]) dispose(root);
 });
 
 it('keeps the orchard envelope and releases per-tree buffers without invalidating live shared profiles', () => {

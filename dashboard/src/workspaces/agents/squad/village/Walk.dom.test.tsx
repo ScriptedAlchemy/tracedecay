@@ -561,6 +561,12 @@ it('sleeps offscreen and resumes a guided gate return with the saved pose and le
     step(200);
     const before = bookmark.pose;
     expect(before!.distance).toBeGreaterThan(0);
+    fireEvent(window, new Event('blur'));
+    expect(frames.size).toBe(0);
+    fireEvent(window, new Event('focus'));
+    expect(frames.size).toBe(1);
+    step(30_000);
+    expect(bookmark.pose).toEqual(before);
     const last = graphics.step.mock.lastCall;
     act(() => notify([{ isIntersecting: true }, { isIntersecting: false }]));
     expect(frames.size).toBe(0);
@@ -617,4 +623,197 @@ it('announces fast travel only during a long guided trip and lands immediately w
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+function touchButton(button: HTMLElement) {
+  return function touch(type: string, id: number, x = 3, target = button, primary = true) {
+    const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, detail: type === 'click' ? 1 : 0 });
+    Object.defineProperties(event, { pointerType: { value: 'touch' }, pointerId: { value: id }, isPrimary: { value: primary } });
+    fireEvent(target, event);
+  };
+}
+
+it.each(['Overlook', 'Harbor'])('accepts one %s tap after a look drag with or without a synthesized click', name => {
+  const { region, bookmark } = mount();
+  const button = screen.getByRole('button', { name });
+  const touch = touchButton(button);
+  region.setPointerCapture = vi.fn();
+  fireEvent.click(button);
+  touch('pointerdown', 1, 4, region);
+  touch('pointermove', 1, 74, region);
+  touch('lostpointercapture', 1, 74, region);
+  expect(bookmark.look?.yaw).toBe(-.28);
+  touch('pointerdown', 2);
+  touch('pointerup', 2);
+  expect(bookmark.look).toBeUndefined();
+  touch('pointerdown', 3);
+  touch('pointerup', 3);
+  touch('click', 2);
+  touch('click', 3);
+  expect(bookmark.look?.view).toBe(name.toLowerCase());
+  touch('pointerdown', 4);
+  touch('pointermove', 4, 45);
+  touch('pointerup', 4);
+  touch('click', 4);
+  touch('pointerdown', 5);
+  touch('pointercancel', 5);
+  touch('pointerup', 5);
+  touch('pointerdown', 6);
+  touch('pointerdown', 7, 3, region, false);
+  touch('pointerup', 6);
+  expect(bookmark.look?.view).toBe(name.toLowerCase());
+  touch('pointerdown', 8);
+  touch('pointerup', 8);
+  const compatibility = new MouseEvent('click', { bubbles: true, detail: 1 });
+  Object.defineProperty(compatibility, 'sourceCapabilities', { value: { firesTouchEvents: true } });
+  fireEvent(button, compatibility);
+  expect(bookmark.look).toBeUndefined();
+  touch('pointerdown', 9);
+  touch('pointerup', 9);
+  fireEvent.click(button, { detail: 0 });
+  expect(bookmark.look).toBeUndefined();
+  fireEvent.click(button, { detail: 1 });
+  expect(bookmark.look?.view).toBe(name.toLowerCase());
+});
+
+it.each(['pointer', 'compatibility'])('keeps a retargeted %s click on Back to road from selecting Harbor', kind => {
+  const { region, props, rerender, bookmark } = mount();
+  const explore = () => ({ point: { x: 0, y: 0, z: 0, bearing: 0, tilt: 0 } });
+  rerender(<GuidedWalk {...props} graphics={{ ...props.graphics, explore }} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Free walk' }));
+  const back = touchButton(screen.getByRole('button', { name: 'Back to road' }));
+  back('pointerdown', 2, 128);
+  back('pointerup', 2, 128);
+  const harbor = screen.getByRole('button', { name: 'Harbor' });
+  const touch = touchButton(harbor);
+  if (kind === 'pointer') touch('click', 2, 128);
+  else {
+    const click = new MouseEvent('click', { bubbles: true, detail: 1, clientX: 128 });
+    Object.defineProperty(click, 'sourceCapabilities', { value: { firesTouchEvents: true } });
+    fireEvent(harbor, click);
+  }
+  expect(bookmark.look).toBeUndefined();
+  expect(region.dataset.zone).toBe('Market square');
+  expect(document.activeElement).toBe(region);
+  // An intentional tap at the very same place still opens Harbor once.
+  touch('pointerdown', 3, 128);
+  touch('pointerup', 3, 128);
+  touch('click', 3, 128);
+  expect(bookmark.look?.view).toBe('harbor');
+  touch('pointerdown', 4, 128);
+  touch('pointerup', 4, 128);
+  touch('click', 4, 128);
+  expect(bookmark.look).toBeUndefined();
+  expect(document.activeElement).toBe(region);
+});
+
+it.each([true, false])('returns to square on the first touch after a drag (native click %s)', click => {
+  const { region, bookmark, graphics } = mount();
+  fireEvent.click(screen.getByRole('button', { name: 'Go to gate' }));
+  const back = screen.getByRole('button', { name: 'Return to square' });
+  region.setPointerCapture = vi.fn();
+  const touch = touchButton(back);
+  touch('pointerdown', 1, 3, region);
+  touch('pointermove', 1, 73, region);
+  touch('lostpointercapture', 1, 73, region);
+  expect(bookmark.look?.yaw).toBe(-.28);
+  graphics.step.mockClear();
+  touch('pointerdown', 2);
+  touch('pointerup', 2);
+  expect(region.dataset.zone).toBe('Market square');
+  if (click) touch('click', 2);
+  expect(graphics.step).toHaveBeenCalledTimes(1);
+  expect(bookmark.look).toBeUndefined();
+  expect(document.activeElement).toBe(region);
+});
+
+it('does not reopen the gate when Return to square reflows onto another control', () => {
+  const { region } = mount();
+  fireEvent.click(screen.getByRole('button', { name: 'Go to gate' }));
+  const back = touchButton(screen.getByRole('button', { name: 'Return to square' }));
+  back('pointerdown', 2);
+  back('pointerup', 2);
+  const gate = touchButton(screen.getByRole('button', { name: 'Go to gate' }));
+  gate('click', 2);
+  expect(region.dataset.zone).toBe('Market square');
+  gate('pointerdown', 2);
+  gate('pointerup', 2);
+  gate('click', 2);
+  expect(region.dataset.zone).toBe('Gate');
+});
+
+it('clears a lost foothold on exit, recovery or arrival and drops free input while unavailable', () => {
+  const { region, bookmark, frames, props, rerender, step } = mount();
+  const point = { x: 0, y: 0, z: 0, bearing: 0, tilt: 0 };
+  const road = streets()[1]!;
+  const door = { path: road.path, side: 0, facing: 1 as const, distance: road.length };
+  const explore = vi.fn<() => { point: typeof point; door?: typeof door } | undefined>(() => ({ point }));
+  const graphics = { ...props.graphics, explore };
+  const panel = (unavailable = false) => <GuidedWalk {...props} graphics={graphics} unavailable={unavailable} />;
+  rerender(panel());
+  const toggle = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+  const blocked = () => screen.queryByText('Footing unavailable here.');
+  const loseGround = () => {
+    explore.mockReturnValueOnce(undefined);
+    fireEvent.keyDown(region, { key: 'ArrowUp' });
+    fireEvent.keyUp(region, { key: 'ArrowUp' });
+    expect(blocked()).toBeTruthy();
+    expect(frames.size).toBe(0);
+  };
+  toggle('Free walk');
+  expect(region.dataset.zone).toBe('Free walk');
+  expect(region.ownerDocument.activeElement).toBe(region);
+  loseGround();
+  toggle('Back to road');
+  expect(blocked()).toBeNull();
+  expect(region.dataset.zone).toBe('Market square');
+  toggle('Free walk');
+  loseGround();
+  explore.mockReturnValueOnce({ point: { ...point, x: .3 } });
+  fireEvent.keyDown(region, { key: 'ArrowUp' });
+  expect(blocked()).toBeNull();
+  expect(bookmark.free?.x).toBe(.3);
+  fireEvent(window, new Event('blur'));
+  step(performance.now() + 200);
+  expect(bookmark.free?.x).toBe(.3);
+  expect(frames.size).toBe(0);
+  fireEvent(window, new Event('focus'));
+  loseGround();
+  explore.mockReturnValueOnce({ point, door });
+  toggle('Walk forward');
+  expect(blocked()).toBeNull();
+  expect(bookmark.free).toBeUndefined();
+  expect(bookmark.pose).toEqual(door);
+  expect(region.dataset.zone).toBe('Gate');
+  toggle('Free walk');
+  fireEvent.keyDown(region, { key: 'ArrowDown' });
+  rerender(panel(true));
+  expect(bookmark.free).toBeUndefined();
+  expect(bookmark.pose).toEqual(door);
+  expect(frames.size).toBe(0);
+  expect(screen.queryByText('Free walk')).toBeNull();
+});
+
+it('keeps a full rotation on the compass and leaves a withdrawn road at the square', () => {
+  const { region, props, rerender, bookmark, step } = mount();
+  const origin = { x: 3, y: 0, z: 1, bearing: 0, tilt: 0 };
+  const graphics = { ...props.graphics,
+    explore: (_pose: unknown, from = origin) => ({ point: { ...from, bearing: from.bearing + Math.PI / 4 } }),
+    step: () => bookmark.free?.bearing,
+  };
+  rerender(<GuidedWalk {...props} graphics={graphics} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Free walk' }));
+  fireEvent.keyDown(region, { key: 'ArrowRight' });
+  const now = performance.now();
+  for (let i = 1; i <= 24; i++) {
+    step(now + i * 100);
+    const strip = region.querySelector<HTMLElement>('.td-walk-compass > div')!;
+    const shift = parseFloat(strip.style.transform.slice('translateX('.length));
+    expect(Math.abs(shift)).toBeLessThanOrEqual(200);
+  }
+  fireEvent.keyUp(region, { key: 'ArrowRight' });
+  expect(bookmark.free!.bearing).toBeGreaterThan(4 * Math.PI);
+  rerender(<GuidedWalk {...props} graphics={graphics} start={() => streets().slice(1)} />);
+  expect(bookmark.free).toBeUndefined();
+  expect(bookmark.pose).toMatchObject({ path: streets()[1]!.path, distance: 0 });
 });

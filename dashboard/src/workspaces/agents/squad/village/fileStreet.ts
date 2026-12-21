@@ -1,9 +1,7 @@
 import * as T from 'three';
-import type { RepositoryEntry } from '../model.ts';
-import { buildHome, type HomeStyle } from './architecture.ts';
+import type { HomeStyle } from './architecture.ts';
 import type { folderLandmark } from './estateLayout.ts';
 import { enamel, folderComplex } from './folderComplex.ts';
-import { fileWorkshop } from './history.ts';
 import { ball, bevelBox, box, disc, group, panel } from './models.ts';
 import { paper } from './paint.ts';
 import { finishSurface } from './surfaces.ts';
@@ -95,36 +93,4 @@ function plaque(
 export function folderBuilding(lot: T.Group, landmark: ReturnType<typeof folderLandmark>, stamp: number) {
   const sign = folderComplex(lot, landmark, stamp);
   plaque(lot, landmark.style, landmark.label, stamp, sign);
-}
-
-export function fileBuilding(lot: T.Group, entry: RepositoryEntry, stamp: number) {
-  const style = fileWorkshop(entry.path);
-  box(lot, '#997252', 0, 0.02, -0.08, 3.54, 0.16, 3);
-
-  // Vary the silhouette without implying extra edits, ownership or test results.
-  const house = buildHome(
-    lot,
-    style,
-    stamp,
-    ((stamp >>> 7) % 4) as 0 | 1 | 2 | 3,
-    false,
-    ((stamp >>> 0) % 3) as 0 | 1 | 2,
-  );
-  house.position.y = 0.1;
-  house.rotation.y = (((stamp >>> 10) % 9) - 4) * 0.057;
-  house.scale.y = 0.9 + ((stamp >>> 16) % 6) * 0.032;
-  const doorstep = house.getObjectByName('threshold')!;
-  const door = lot.worldToLocal(doorstep.getWorldPosition(new T.Vector3()));
-  for (let i = 0; i < 5; i++) {
-    const t = i / 4;
-    box(lot, i % 2 ? '#dfb98b' : '#edcf9e', door.x * (1 - t), 0.02,
-      door.z + (2.63 - door.z) * t, 1.12, 0.13, (2.63 - door.z) / 4 - 0.014);
-  }
-  const extension = entry.extension.slice(1).toUpperCase();
-  plaque(lot, style, extension.length > 0 && extension.length <= 5 ? extension : 'FILE', stamp);
-  if (style === 'mill') {
-    ball(house, '#3f918b', -1.6, 0.028, 1.68, 1.27, 0.06, 0.95);
-    for (let i = 0; i < 5; i++)
-      ball(house, '!#a7f5d7', -2.4 + i * 0.35, 0.09, 2.15 + (i % 2) * 0.16, 0.16, 0.02, 0.032);
-  }
 }

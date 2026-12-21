@@ -2,26 +2,74 @@ import { createHash } from 'node:crypto';
 import { cp, lstat, mkdir, mkdtemp, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
-import { boundedFile, companionName, maxFileBytes, maxMetadataBytes, mergeDistributions, pinnedVariants,
-  publish, sha256, stagingPrefix, targetKey } from './distribution.mjs';
+import { boundedFile, companionManifest, companionName, maxFileBytes, maxMetadataBytes, mergeDistributions,
+  pinnedVariants, publish, sha256, stagingPrefix, targetKey } from './distribution.mjs';
 import { requireQualified } from './qualification.mjs';
 
 export const advertisedTargets = ['darwin-arm64', 'linux-x64-glibc', 'win32-x64'];
 const shaPattern = /^[a-f0-9]{64}$/;
 const revisionPattern = /^[a-f0-9]{40}$/;
+const positiveIntegerPattern = /^[1-9][0-9]*$/;
+const versionPattern = /^\d+\.\d+\.\d+$/;
 const releasePattern = /^tracedecay-v[1-9][0-9]*$/;
+const matches = (value, pattern) => typeof value === 'string' && pattern.test(value);
 const metadata = async file => JSON.parse(await boundedFile(file, maxMetadataBytes));
 const pinAt = async directory => (await boundedFile(join(directory, 'manifest.sha256'), 65)).toString().trim();
 const same = (a, b) => canonicalArtifactJson(a) === canonicalArtifactJson(b);
 const writeJson = (file, value) => writeFile(file, canonicalArtifactJson(value), { flag: 'wx', mode: 0o444 });
 
-function workflowSource(env) {
-  const { GITHUB_SHA: traceDecayRevision, T3_PIN_SHA: t3Revision, GITHUB_RUN_ID: runId,
-    GITHUB_RUN_ATTEMPT: attempt, GITHUB_REPOSITORY: repository } = env;
-  if (repository !== 'ScriptedAlchemy/tracedecay' || !revisionPattern.test(traceDecayRevision ?? '')
-    || !revisionPattern.test(t3Revision ?? '') || !/^[1-9][0-9]*$/.test(runId ?? '') || !/^[1-9][0-9]*$/.test(attempt ?? ''))
+const sourceFields = ['attempt', 'repository', 'runId', 't3Revision', 'traceDecayRevision'];
+
+// One source record names the TraceDecay commit, the T3 SDK commit and the
+// Actions run attempt. Assembly reads it from the workflow environment, review
+// reads the same normalized fields back from provenance.json.
+function checkedSource(source) {
+  const { traceDecayRevision, t3Revision, runId, attempt, repository } = source ?? {};
+  if (!same(Object.keys(source ?? {}).sort(), sourceFields) || repository !== 'ScriptedAlchemy/tracedecay'
+    || !matches(traceDecayRevision, revisionPattern) || !matches(t3Revision, revisionPattern)
+    || !matches(runId, positiveIntegerPattern) || !matches(attempt, positiveIntegerPattern))
     throw new Error('Provide the TraceDecay and T3 commits and the canonical Actions run and attempt.');
   return { traceDecayRevision, t3Revision, runId, attempt, repository };
+}
+
+const workflowSource = env => checkedSource({ traceDecayRevision: env.GITHUB_SHA, t3Revision: env.T3_PIN_SHA,
+  runId: env.GITHUB_RUN_ID, attempt: env.GITHUB_RUN_ATTEMPT, repository: env.GITHUB_REPOSITORY });
+
+function checkedRuntimes(runtimes) {
+  const { node, electron } = runtimes ?? {};
+  if (!same(Object.keys(runtimes ?? {}).sort(), ['electron', 'node'])
+    || !matches(node, versionPattern) || !matches(electron, versionPattern))
+    throw new Error('Record the exact Node and Electron versions that T3 declares.');
+  return { node, electron };
+}
+
+// The SHA-256 of the single-target companion a producer packaged and
+// qualified. Merging keeps each variant unchanged, so this is recomputed from
+// the merged variant rather than taken from the build or receipt records.
+const singleTargetPin = variant => sha256(canonicalArtifactJson(companionManifest([variant])));
+
+// Assembly and review apply this one rule to every pinned variant. The record
+// must name exactly this inventory, its original single-target pin and the
+// run's source. Each runtime needs a passing receipt at the recorded version
+// for that same pin, inventory, descriptor and native resources.
+function requireQualifiedTarget(variant, record, source, runtimes) {
+  const target = targetKey(variant);
+  const companionSha256 = singleTargetPin(variant);
+  const { build, inventorySha256, receipts } = record ?? {};
+  const sdkArchiveSha256 = build?.sdkArchiveSha256;
+  if (!same(record, { build, inventorySha256, receipts }) || inventorySha256 !== variant.inventorySha256)
+    throw new Error(`The ${target} record differs from the pinned inventory ${variant.inventorySha256}.`);
+  if (!same(build, { ...source, target, companionSha256, sdkArchiveSha256 })
+    || (target === 'darwin-arm64' ? !matches(sdkArchiveSha256, shaPattern) : sdkArchiveSha256 !== undefined))
+    throw new Error(`Build provenance differs for ${target}.`);
+  if (!same(Object.keys(receipts ?? {}).sort(), Object.keys(runtimes).sort()))
+    throw new Error(`Expected exactly the ${Object.keys(runtimes).join(' and ')} receipts for ${target}.`);
+  for (const [kind, version] of Object.entries(runtimes)) {
+    const receipt = receipts[kind];
+    if (receipt?.runtime?.[kind] !== version || receipt.companionSha256 !== companionSha256)
+      throw new Error(`Expected ${kind} ${version} qualification for ${target}'s exact companion.`);
+    requireQualified([variant], [receipt], kind);
+  }
 }
 
 async function readTarget(directory, target, source, runtimes) {
@@ -29,23 +77,13 @@ async function readTarget(directory, target, source, runtimes) {
   const variants = await pinnedVariants(input);
   if (variants.length !== 1 || targetKey(variants[0]) !== target)
     throw new Error(`Expected exactly the ${target} inventory in ${directory}.`);
-  const build = await metadata(join(directory, 'build-provenance.json'));
-  const { sdkArchiveSha256 } = build;
-  if (!same(build, { ...source, target, companionSha256: input.pin, sdkArchiveSha256 })
-    || (target === 'darwin-arm64' ? !shaPattern.test(sdkArchiveSha256 ?? '') : sdkArchiveSha256 !== undefined))
-    throw new Error(`Build provenance differs for ${target}.`);
-
+  const [variant] = variants;
   const receipts = {};
-  for (const [kind, version] of Object.entries(runtimes)) {
-    const receipt = await metadata(join(directory, `${kind}-receipt.json`));
-    const observed = kind === 'node' ? receipt.runtime?.node : receipt.runtime?.electron;
-    if (observed !== version || receipt.companionSha256 !== input.pin)
-      throw new Error(`Expected ${kind} ${version} qualification for ${target}'s exact companion.`);
-    requireQualified(variants, [receipt], kind);
-    receipts[kind] = receipt;
-  }
-  return { input, build, receipts, inventorySha256: variants[0].inventorySha256,
-    releaseId: variants[0].release.releaseId };
+  for (const kind of Object.keys(runtimes)) receipts[kind] = await metadata(join(directory, `${kind}-receipt.json`));
+  const record = { build: await metadata(join(directory, 'build-provenance.json')),
+    inventorySha256: variant.inventorySha256, receipts };
+  requireQualifiedTarget(variant, record, source, runtimes);
+  return { input, record, releaseId: variant.release.releaseId };
 }
 
 async function fileInventory(root, path = '') {
@@ -78,18 +116,22 @@ export async function stageImmutableCandidate(output, produce) {
   }
 }
 
+// The single shape of provenance.json, written by assembly and rebuilt by review.
+const provenanceRecord = ({ releaseId, source, runtimes, companionSha256, targets, assets }) =>
+  ({ format: 1, releaseId, source, runtimes, companionSha256, targets, assets });
+
 export async function assembleCandidate(t3, inputs, outputRoot, env = process.env) {
   const source = workflowSource(env);
   const node = (await metadata(join(t3, 'package.json'))).engines.node;
   const electron = (await metadata(join(t3, 'apps/desktop/package.json'))).dependencies.electron;
-  if (process.versions.node !== node || !/^\d+\.\d+\.\d+$/.test(electron ?? ''))
-    throw new Error('Assemble with the pinned T3 SDK and Node runtime.');
+  if (process.versions.node !== node) throw new Error('Assemble with the pinned T3 SDK and Node runtime.');
+  const runtimes = checkedRuntimes({ node, electron });
   const names = (await readdir(inputs)).sort();
   if (!same(names, advertisedTargets)) throw new Error(`Expected target artifacts for ${advertisedTargets.join(', ')}.`);
   const targets = await Promise.all(advertisedTargets.map(target =>
-    readTarget(join(inputs, target), target, source, { node, electron })));
+    readTarget(join(inputs, target), target, source, runtimes)));
   const [{ releaseId }] = targets;
-  if (!releasePattern.test(releaseId)) throw new Error('Invalid TraceDecay release ID.');
+  if (!matches(releaseId, releasePattern)) throw new Error('Invalid TraceDecay release ID.');
   const directory = join(outputRoot, releaseId);
   const evidence = await stageImmutableCandidate(directory, async stage => {
     const merged = join(stage, 'merged');
@@ -99,28 +141,40 @@ export async function assembleCandidate(t3, inputs, outputRoot, env = process.en
     await rename(join(merged, companionName), join(assets, companionName));
     await rename(join(merged, 'plugin-artifacts/installed'), join(assets, 'plugin-artifacts/installed'));
     await rm(merged, { recursive: true });
-    const provenance = {
-      format: 1, releaseId, source, runtimes: { node, electron }, companionSha256,
-      targets: targets.map(({ build, inventorySha256, receipts }) => ({ build, inventorySha256, receipts })),
-      assets: await fileInventory(assets),
-    };
+    const provenance = provenanceRecord({ releaseId, source, runtimes, companionSha256,
+      targets: targets.map(item => item.record), assets: await fileInventory(assets) });
     await writeJson(join(stage, 'provenance.json'), provenance);
+    // Assembly output must already pass the review that staging repeats.
+    await reviewedCandidate(stage, companionSha256);
     return provenance;
   });
   return { directory, releaseId, companionSha256: evidence.companionSha256 };
 }
 
+// Review proves that provenance.json is internally consistent with the bytes
+// under the trusted pin: every pinned variant has exactly one record naming its
+// inventory, its recomputed single-target pin, the run's source and passing
+// receipts for both runtimes, and every asset belongs to a pinned inventory.
+// It cannot show that the records came from that Actions run or from trusted
+// runners. That authority comes from where the candidate was downloaded.
 async function reviewedCandidate(directory, trustedPin) {
   const evidence = await metadata(join(directory, 'provenance.json'));
   const root = join(directory, 'assets');
   const variants = await pinnedVariants({ directory: root, pin: trustedPin });
   const { releaseId } = variants[0].release;
-  if (evidence.format !== 1 || !releasePattern.test(releaseId) || evidence.releaseId !== releaseId
+  if (evidence.format !== 1 || !matches(releaseId, releasePattern) || evidence.releaseId !== releaseId
     || !same(variants.map(targetKey), advertisedTargets))
     throw new Error('The reviewed candidate has an unexpected release ID or target inventory.');
+  const source = checkedSource(evidence.source);
+  const runtimes = checkedRuntimes(evidence.runtimes);
+  const { targets } = evidence;
+  if (!Array.isArray(targets) || targets.length !== variants.length)
+    throw new Error(`Expected one qualified record for each of ${advertisedTargets.join(', ')}.`);
+  variants.forEach((variant, index) => requireQualifiedTarget(variant, targets[index], source, runtimes));
   const assets = await fileInventory(root);
   const companion = assets.find(file => file.path === companionName);
-  if (companion?.sha256 !== trustedPin || evidence.companionSha256 !== trustedPin || !same(assets, evidence.assets))
+  if (companion?.sha256 !== trustedPin
+    || !same(evidence, provenanceRecord({ releaseId, source, runtimes, companionSha256: trustedPin, targets, assets })))
     throw new Error('The local candidate differs from its trusted pin or recorded assets.');
   const remaining = new Map(assets.map(file => [file.path, file]));
   remaining.delete(companionName);

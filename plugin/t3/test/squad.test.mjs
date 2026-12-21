@@ -845,6 +845,22 @@ test('dismissed, missing, ambiguous and other-thread layers leave gaps without d
   } });
 });
 
+test('an unknown host cannot authorize stack travel or disclose unavailable branches', async () => {
+  const thread = appThread('lead', { pullRequests: [
+    prLink(7, { host: 'unknown', stack: nativeStack(1, 2, 7), snapshot: prSnapshot('saved', 'layer-2') }),
+    prLink(1, { host: 'unknown' }),
+    prLink(2, { host: 'unknown', source: 'stack-dismissed' }),
+  ] });
+  const { actors } = await Effect.runPromise(readThread(sourceFor('lead', { thread: [thread] }), 'lead'));
+  const { work } = actors[0];
+  assert.deepEqual(work.map(item => item.key), ['#7', '#1']);
+  assert.equal(work[0].snapshot.headBranch, 'saved');
+  assert.equal(work[0].snapshot.syncedAt, timestamp);
+  assert.equal(work[0].linkKey, undefined);
+  assert.equal(work[0].stack, undefined);
+  assert.equal(work[0].snapshot.baseBranch, undefined);
+});
+
 test('large repeated stacks stay bounded, retain the owner and drop references trimmed by storage', async () => {
   const numbers = Array.from({ length: 32 }, (_, index) => index + 1);
   const stack = nativeStack(...numbers);

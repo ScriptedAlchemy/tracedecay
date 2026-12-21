@@ -9,14 +9,15 @@ import * as NetAddress from 'effect/net/NetAddress';
 import * as McpSchema from 'effect/ai/McpSchema';
 import * as McpServer from 'effect/ai/McpServer';
 
-import { hostCode, symbol } from './hostCodeFixture.mjs';
+import { hostCode, installedHostCode, symbol } from './hostCodeFixture.mjs';
 import { serverImports } from './fixtureHost.mjs';
 
 test(
-  'emitted feature reads through authenticated, checkout-bound in-process MCP',
+  'feature MCP reads require a current session and project-code access to the selected checkout',
   { skip: !process.env.T3_ROOT, timeout: 60000 },
   async t => {
-    const { host, scope, workspaceRoot, createThread } = await hostCode(t);
+    const fixture = process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE ? installedHostCode : hostCode;
+    const { host, scope, workspaceRoot, createThread } = await fixture(t);
     const otherThread = 'sibling-thread';
     await host.run(createThread({ ...scope, threadId: otherThread }), host.infrastructure);
     const { load } = serverImports();
@@ -50,7 +51,7 @@ test(
         const projections = yield* host.Projection.ProjectionStoreV2;
         const mcp = yield* Layer.build(
           Mcp.layerFeatureToolkit.pipe(
-            Mcp.withFeatureRuntime,
+            Layer.provide(Layer.succeed(host.Runtime.FeatureRuntime, runtime)),
             Layer.provideMerge(Mcp.layerInProcessMcpServer),
             Layer.provide(
               Layer.mock(ThreadManagementService)({
@@ -87,9 +88,9 @@ test(
           initializePayload: { protocolVersion, capabilities: {}, clientInfo },
           getClient: Effect.die('Unexpected callback'),
         });
-        const call = (invocation, target = threadId) =>
+        const call = (invocation, target = {}) =>
           server
-            .callTool({ name: tool.name, arguments: { threadId: target, input } })
+            .callTool({ name: tool.name, arguments: { threadId, projectId, input, ...target } })
             .pipe(
               Effect.provideService(McpSchema.McpServerClient, client),
               Effect.provideService(McpInvocationContext, invocation),
@@ -101,11 +102,11 @@ test(
           environmentId,
           capabilities: new Set(['orchestration', 'worktree']),
           issuedAt: 0,
-          requestNamespace: 'old-comparison',
+          requestNamespace: 'external',
           thread: undefined,
           client: { sessionId: 'fixture', label: 'Fixture', access: 'read-only' },
         };
-        const deny = (label, invocation, target) =>
+        const deny = (label, invocation, code, target) =>
           Effect.gen(function* () {
             const outcome = yield* call(invocation, target).pipe(Effect.exit);
             if (outcome._tag === 'Failure') {
@@ -114,70 +115,51 @@ test(
             } else {
               assert.equal(outcome.value.isError, true, label);
               const text = outcome.value.content.find(row => row.type === 'text').text;
-              assert.ok(['unavailable', 'capability_denied'].includes(JSON.parse(text).code), text);
+              assert.equal(JSON.parse(text).code, code, label);
+              assert.ok(!text.includes(workspaceRoot));
             }
           });
-        let active = true;
-        let checksUntilRevocation = Infinity;
-        let root = workspaceRoot;
-        const issued = yield* registry.issue({
-          ...request,
-          featureRead: {
-            runtimeGeneration: 'fixture-provider-generation',
-            prepare: () =>
-              Effect.sync(() =>
-                active
-                  ? checkout =>
-                      Effect.sync(
-                        () =>
-                          --checksUntilRevocation > 0 &&
-                          active &&
-                          checkout.threadId === threadId &&
-                          checkout.projectId === projectId &&
-                          checkout.workspaceRoot === root &&
-                          checkout.worktreePath === null,
-                      )
-                  : undefined,
-              ),
-          },
-        });
-        const provider = yield* registry.resolve(tokenOf(issued));
-        assert.ok(provider);
+        const issued = yield* registry.issue({ ...request, capabilities: new Set(['project-code']) });
+        const scopeOfSession = registry.resolve(tokenOf(issued));
+        const session = yield* scopeOfSession;
+        assert.ok(session);
         assert.ok(ordinary);
-        yield* deny('prior read-only client', readOnly);
-        yield* deny('outside full-access client', {
-          ...provider,
-          client: { ...readOnly.client, access: 'full-access' },
-        });
+        const provider = {
+          ...session,
+          isSessionCurrent: Effect.map(scopeOfSession, current =>
+            current?.thread.providerSessionId === session.thread.providerSessionId &&
+            current.capabilities.has('project-code')),
+        };
+        yield* deny('read-only client', readOnly, 'unavailable');
+        yield* deny('full access without a file grant', {
+          ...readOnly, client: { ...readOnly.client, access: 'full-access' },
+        }, 'unavailable');
         yield* deny('inbound paired', {
-          ...provider,
-          linkedEnvironments: true,
+          ...readOnly, capabilities: provider.capabilities, linkedEnvironments: true,
           client: { ...readOnly.client, linked: true },
-        });
-        yield* deny('ordinary provider', ordinary);
-        yield* deny('missing caller', { ...provider, thread: undefined });
-        yield* deny('unrelated thread', provider, otherThread);
-        root = workspaceRoot + '-moved';
-        yield* deny('different checkout', provider);
-        root = workspaceRoot;
-        // The grant can expire while the project worker is reading the checkout.
-        checksUntilRevocation = 2;
-        yield* deny('withdrawn during read', provider);
-        assert.equal(checksUntilRevocation, 0);
-        checksUntilRevocation = Infinity;
-        const succeeded = yield* call(provider);
-        assert.notEqual(succeeded.isError, true, JSON.stringify(succeeded.content));
-        const value = JSON.parse(succeeded.content.find(row => row.type === 'text').text).value;
-        assert.deepEqual(
-          value.nodes.map(node => node.name),
-          ['greet', 'separate'],
-        );
-        assert.equal(value.checkoutPath, workspaceRoot);
-        active = false;
-        yield* deny('settled run', provider);
-        active = true;
+        }, 'capability_denied');
+        yield* deny('ordinary provider', ordinary, 'unavailable');
+        yield* deny('missing caller', { ...provider, thread: undefined }, 'capability_denied');
+        yield* deny('unrelated thread', provider, 'unavailable', { threadId: otherThread });
+        yield* deny('different project', provider, 'invalid-scope', { projectId: 'other' });
+        let checks = 0;
+        yield* deny('withdrawn during read', {
+          ...provider, isSessionCurrent: Effect.sync(() => ++checks === 1),
+        }, 'capability_denied');
+        assert.equal(checks, 2);
+        const authorizedClient = { ...readOnly, capabilities: new Set([...readOnly.capabilities, 'project-code']) };
+        for (const caller of [provider, authorizedClient]) {
+          const succeeded = yield* call(caller);
+          assert.notEqual(succeeded.isError, true, JSON.stringify(succeeded.content));
+          const value = JSON.parse(succeeded.content.find(row => row.type === 'text').text).value;
+          assert.deepEqual(
+            value.nodes.map(node => node.name),
+            ['greet', 'separate'],
+          );
+          assert.equal(value.checkoutPath, workspaceRoot);
+        }
         yield* registry.revokeProviderSession(issued.config.providerSessionId);
-        yield* deny('revoked bearer context', provider);
+        yield* deny('revoked provider session', provider, 'capability_denied');
       }),
     );
   },

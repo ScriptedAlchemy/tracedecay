@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { AuthOrchestrationReadScope } from '@t3tools/contracts';
@@ -31,31 +31,30 @@ const verifyFrozenV1 = Effect.fn('verifyFrozenV1')(function* (projectId, symbols
   assert.deepEqual(repeated.nodes, result.nodes);
 });
 
+async function packagedRelease(store) {
+  const selection = JSON.parse(await readFile(join(store, 'selection.json'), 'utf8'));
+  const { plugins } = JSON.parse(selection.environment.T3CODE_FEATURE_PLUGINS);
+  assert.equal(plugins.length, 1);
+  const [{ enabled, release }] = plugins;
+  assert.equal(enabled, true);
+  const manifest = JSON.parse(await readFile(join(store, '..', 'public', release.artifacts.web.entry), 'utf8'));
+  assert.ok(manifest.exposes.some(entry => entry.path === './ui'));
+  return release;
+}
+
 test('T3 selects and activates packaged Node, web and worker artifacts without a development origin',
   { timeout: 60000 }, async t => {
     const projectId = 'installed-project';
     const threadId = 'installed-thread';
     const root = process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE;
-    assert.equal(process.env.T3CODE_FEATURE_PLUGINS, undefined);
     assert.equal(process.env.T3CODE_PLUGIN_ARTIFACT_STORE, undefined);
     assert.equal(process.env.T3CODE_PLUGIN_ARTIFACT_LOCK, undefined);
-    const selection = JSON.parse(await readFile(join(root, 'selection.json'), 'utf8'));
-    const { plugins } = JSON.parse(selection.environment.T3CODE_FEATURE_PLUGINS);
-    assert.equal(plugins.length, 1);
-    const [{ enabled, release }] = plugins;
-    assert.equal(enabled, true);
-    const { pluginId, releaseId, hostApiVersion } = release;
-    assert.equal(pluginId, 'tracedecay/workspace');
-    if (process.env.TD_INSTALLED_TEST_EXPECT_RELEASE_ID)
-      assert.equal(releaseId, process.env.TD_INSTALLED_TEST_EXPECT_RELEASE_ID);
-    const selectedIdentity = { pluginId, releaseId, hostApiVersion };
-    const manifest = JSON.parse(await readFile(join(root, '..', 'public', release.artifacts.web.entry), 'utf8'));
-    assert.ok(manifest.exposes.some(entry => entry.path === './ui'));
+    const state = process.env.TD_INSTALLED_TEST_STATE;
+    const packaged = root ? await packagedRelease(root) : 'cached';
     const { run, createProject, threadCreated, infrastructure, Sink, Runtime, environmentId,
       workspaceRoot, Domain, Evidence, principal, ContextCoordinator, ContextDeliveryStore } =
-      await fixtureHost(t, projectId, release, process.env.TD_INSTALLED_TEST_STATE);
+      await fixtureHost(t, projectId, packaged, state);
     const reopen = process.env.TD_INSTALLED_TEST_REOPEN === '1';
-    const writerReleaseId = reopen ? process.env.TD_INSTALLED_TEST_WRITER_RELEASE_ID ?? releaseId : releaseId;
     const scope = { projectId, threadId, environmentId };
     const git = (...args) => execFileSync('git', args, { cwd: workspaceRoot,
       env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
@@ -89,6 +88,16 @@ test('T3 selects and activates packaged Node, web and worker artifacts without a
     const start = performance.now();
     await run(Effect.gen(function* () {
       const runtime = yield* Runtime.FeatureRuntime;
+      const installed = yield* Runtime.InstalledFeatures;
+      assert.equal(installed.selection.plugins.length, 1);
+      const [{ enabled, release }] = installed.selection.plugins;
+      const { pluginId, releaseId, hostApiVersion } = release;
+      assert.equal(pluginId, 'tracedecay/workspace');
+      if (root) assert.equal(releaseId, packaged.releaseId);
+      if (!root || process.env.TD_INSTALLED_TEST_EXPECT_RELEASE_ID)
+        assert.equal(releaseId, process.env.TD_INSTALLED_TEST_EXPECT_RELEASE_ID);
+      const selectedIdentity = { pluginId, releaseId, hostApiVersion };
+      const writerReleaseId = reopen ? process.env.TD_INSTALLED_TEST_WRITER_RELEASE_ID ?? releaseId : releaseId;
       assert.equal(runtime.catalog.length, 1);
       const [active] = runtime.catalog;
       assert.equal(active.pluginId, pluginId);
@@ -96,9 +105,20 @@ test('T3 selects and activates packaged Node, web and worker artifacts without a
       assert.equal(active.hostApiVersion, hostApiVersion);
       if (process.env.TD_INSTALLED_TEST_DAMAGED === '1') {
         assert.equal(active.available, false);
+        assert.equal(enabled, false);
+        assert.deepEqual(installed.unavailable, [{ pluginId, reason: 'Artifact file size or SHA-256 differs from inventory.' }]);
+        assert.equal(installed.resourceRoots.has(pluginId), false);
         return;
       }
       assert.equal(active.available, true);
+      assert.equal(enabled, true);
+      if (!root) {
+        const cache = join(state, 'test-home', 'userdata', 'feature-artifacts', 'installed',
+          process.env.TD_INSTALLED_TEST_INVENTORY_SHA256, 'files', 'resources');
+        assert.equal(installed.resourceRoots.get(pluginId), yield* Effect.promise(() => realpath(cache)));
+        const manifest = JSON.parse(Buffer.from(installed.webFiles.get(release.artifacts.web.entry)).toString('utf8'));
+        assert.ok(manifest.exposes.some(entry => entry.path === './ui'));
+      }
       const activationMs = performance.now() - start;
       const invoke = (operationId, input, caller = principal) => runtime.invoke({
         ...selectedIdentity, generation: active.generation, operationId, operationVersion: '1',

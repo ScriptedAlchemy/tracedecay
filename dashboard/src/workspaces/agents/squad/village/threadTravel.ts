@@ -90,25 +90,33 @@ export function roadPosition(pose: WalkPose, site?: DistrictSite): Position {
   return { pose: { ...pose, path: lane.key }, lane };
 }
 
-export function observedDestination(resident: Resident) {
+export function observedDestination(resident: Resident, head?: string | null) {
   const actor = resident.actor;
   if (!actor.checkout || actor.historyIncomplete) return;
-  const edits = observations(actor).filter(file => completed(file) && file.checkoutId === actor.checkout!.id)
+  const checkoutId = actor.checkout.id;
+  type Observation = { at: number; reason: string; path: string | null | undefined; revision?: string };
+  const edits: Observation[] = observations(actor).filter(file => completed(file) && file.checkoutId === checkoutId)
     .map(file => ({
       at: Date.parse(file.at), reason: 'Last edit',
       path: file.action === 'delete' ? null : resident.home?.resolved?.has(file)
         ? resident.home.resolved.get(file) : file.path,
+      ...(file.revision !== undefined && { revision: file.revision }),
     }));
-  const reads = (actor.tools ?? []).flatMap(tool => {
-    if (tool.status !== 'completed' || tool.checkoutId !== actor.checkout!.id || tool.fileAccess?.kind !== 'read' ||
+  const reads: Observation[] = (actor.tools ?? []).flatMap(tool => {
+    if (tool.status !== 'completed' || tool.checkoutId !== checkoutId || tool.fileAccess?.kind !== 'read' ||
       (tool.exitCode !== undefined && tool.exitCode !== 0) || !Number.isFinite(Date.parse(tool.at))) return [];
     return [{ at: Date.parse(tool.at), reason: 'Last read',
       path: tool.fileAccess.paths.length === 1 ? tool.fileAccess.paths[0] : null }];
   });
   const events = [...edits, ...reads].sort((a, b) => b.at - a.at);
   const latest = events[0];
-  if (!latest?.path || events.some(e => e.at === latest.at && e.path !== latest.path)) return;
-  return { path: latest.path, reason: latest.reason, at: latest.at };
+  if (!latest) return;
+  const tied = events.filter(event => event.at === latest.at);
+  if (!latest.path || !validPath(latest.path) || tied.some(event => event.path !== latest.path))
+    return { at: latest.at, path: null, reason: 'Work location is missing or ambiguous' };
+  if (head !== undefined && tied.some(event => event.revision !== undefined && event.revision !== head))
+    return { at: latest.at, path: null, reason: 'Work was observed at a different revision' };
+  return { at: latest.at, path: latest.path, reason: latest.reason };
 }
 
 // A path must identify one gate regardless of survey or road order.
@@ -124,6 +132,7 @@ function uniquePathIndex(rows: readonly { path: string }[], path: string) {
 
 export async function locateStreet(
   path: string, root: RepositorySurvey, read: NonNullable<ProjectWork['readMap']>, signal: AbortSignal,
+  kind: 'file' | 'folder' = 'file',
 ) {
   if (path.length > 360 || !validPath(path)) return;
   const parts = path.split('/');
@@ -133,16 +142,16 @@ export async function locateStreet(
   if (!matchesCheckout(page, { id: root.checkoutId, branch: root.branch }) ||
       page.head !== root.head || page.source !== root.source) return;
   if (root.source === 'indexed' && (page.source !== 'indexed' ||
-      root.projectId !== page.projectId || root.generation !== page.generation)) return;
+      root.projectId !== page.projectId || (kind === 'file' && root.generation !== page.generation))) return;
   const index = uniquePathIndex(page.entries, path);
   const entry = page.entries[index];
-  if (!entry || entry.folder) return;
+  if (!entry || entry.folder !== (kind === 'folder')) return;
   const ordinal = entry.ordinal;
   if (ordinal === undefined || !Number.isSafeInteger(ordinal) || ordinal < 0 || ordinal >= page.total ||
       ordinal % surveySize !== index) return;
   const offset = ordinal - index;
   if (!Number.isSafeInteger(page.total) || page.entries.length !== Math.min(surveySize, page.total - offset)) return;
-  if (page.largest.some(item => item.path === path && (item.folder || item.ordinal !== ordinal))) return;
+  if (page.largest.some(item => item.path === path && (item.folder !== entry.folder || item.ordinal !== ordinal || item.parcel !== entry.parcel))) return;
   return {
     page, query: { directory, offset, branches: false },
     parents: parts.slice(0, -1).map((_, i) => ({ directory: parts.slice(0, i).join('/'), offset: 0 })),

@@ -299,6 +299,46 @@ test('a filtered opening comment preserves verified method lines and the checkou
   assert.deepEqual(await query({ path: 'gap.ts' }), { state: 'unavailable' });
 });
 
+test('direct native places keep only declarations in verified lines of a filtered file', async t => {
+  const marker = ['sk', '-test-', '1234567890abcdef'].join('');
+  const path = 'library.rs';
+  const source = [
+    'fn prefix() {}',
+    '',
+    'fn crossing() {',
+    '    let _value = "' + marker + '";',
+    '}',
+    '',
+    'fn suffix() { prefix(); }',
+    '',
+  ].join('\n');
+  const { program, query, write } = await fixture(t, {
+    [path]: source,
+    'filtered.rs': '// Unchanged header.\nfn hidden() { let _value = "' + marker + '"; }\n',
+  });
+  const digest = hash(source);
+  const index = await program({ path });
+  assert.equal(index.files.length, 1);
+  const [file] = index.files;
+  assert.equal(file.path, path);
+  assert.equal(file.digest, digest);
+  assert.equal(file.status, 'partial');
+  assert.ok(file.limitations.some(reason => reason.includes('filtered source')));
+  assert.deepEqual(file.definitions.map(({ name, line, endLine }) => [name, line, endLine]),
+    [['prefix', 1, 1], ['suffix', 7, 7]]);
+  assert.ok(file.definitions.every(def => def.blocks.length === 0));
+  assert.equal(file.nativeCalls, undefined);
+  assert.equal(file.diagnostics.length, 0);
+  assert.ok(!JSON.stringify(index).includes(marker));
+
+  assert.deepEqual(await query({ path: 'filtered.rs' }), { state: 'unavailable' });
+  assert.deepEqual(await query({ path, source: true, digest, startLine: 1, endLine: 1 }), { state: 'unavailable' });
+  assert.deepEqual((await query({ search: 'suffix' })).hits, []);
+  assert.deepEqual(await query({ path, checkoutId: hash('foreign') }), { state: 'unavailable' });
+  await write(path, source + '\n');
+  assert.deepEqual(await query({ path, digest }), { state: 'stale' });
+});
+
 test('repeat visits reuse the verified program but refresh after an edit or a new dependency', async t => {
   const path = 'src/main.ts';
   const { query, write, program } = await fixture(t, scripts);

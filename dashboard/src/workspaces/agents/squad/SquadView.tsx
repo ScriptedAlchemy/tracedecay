@@ -309,12 +309,14 @@ function useRoster(agents: readonly AgentOnBoard[], discriminators: ReadonlyMap<
   return { search, setSearch, exceptionsOnly, setExceptionsOnly, page, setPage, exceptions, matches, matchIds };
 }
 
-function Roster({ roster, agents, selectedId, onSelect, coverage, omissions, discriminators, hidden }: {
+function Roster({ roster, agents, selectedId, onSelect, coverage, omissions, discriminators, hidden, headingRef, rosterRef }: {
   roster: ReturnType<typeof useRoster>;
   agents: readonly AgentOnBoard[];
   selectedId: string | null;
-  onSelect: (id: string, trigger: HTMLButtonElement) => void;
+  onSelect: (id: string) => void;
+  rosterRef: RefObject<HTMLElement | null>;
   hidden: boolean;
+  headingRef: RefObject<HTMLHeadingElement | null>;
   coverage: Squad['coverage']['actors'];
   omissions: string;
   discriminators: ReadonlyMap<string, string>;
@@ -333,9 +335,9 @@ function Roster({ roster, agents, selectedId, onSelect, coverage, omissions, dis
   ].join(' · ');
 
   return (
-    <section className="td-squad-card td-squad-roster" aria-label="Agent roster" hidden={hidden}>
+    <section ref={rosterRef} className="td-squad-card td-squad-roster" aria-label="Agent roster" hidden={hidden}>
       <header>
-        <h3>Roster</h3>
+        <h3 ref={headingRef} tabIndex={-1}>Roster</h3>
         {(exceptions.length > 0 || exceptionsOnly) && (
           <button type="button" className="td-squad-control" aria-pressed={exceptionsOnly} onClick={() => { setExceptionsOnly(!exceptionsOnly); setPage(0); }}>
             Exceptions
@@ -365,7 +367,8 @@ function Roster({ roster, agents, selectedId, onSelect, coverage, omissions, dis
               data-tone={actorTone(agent)}
               aria-label={`${actorLabel(agent.actor, discriminators)}, ${agent.actor.provider}, ${actorStatus(agent.actor)}`}
               aria-pressed={agent.actor.id === selectedId}
-              onClick={event => onSelect(agent.actor.id, event.currentTarget)}
+              data-resident-id={agent.actor.id}
+              onClick={() => onSelect(agent.actor.id)}
             >
               <Portrait place={agent.place} />
               <span>
@@ -490,14 +493,17 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
   const headingId = useId();
   const unavailableId = useId();
   const mapHeading = useRef<HTMLHeadingElement>(null);
+  const rosterHeading = useRef<HTMLHeadingElement>(null);
+  const focusRosterOnOpen = useRef(false);
   const attentionHeading = useRef<HTMLHeadingElement>(null);
   const returnButton = useRef<HTMLButtonElement>(null);
   const selectedHeading = useRef<HTMLHeadingElement>(null);
   const deliveryFocus = useRef<string | null>(null);
-  const drawerControl = useRef<HTMLButtonElement | null>(null);
-  const focusAfterClose = useRef<HTMLButtonElement | null>(null);
+  const drawerControl = useRef<HTMLElement | null>(null);
+  const focusAfterClose = useRef<HTMLElement | null>(null);
   const focusAttentionOnOpen = useRef(false);
-  const [rosterOrigin, setRosterOrigin] = useState<HTMLButtonElement | null>(null);
+  const rosterPanel = useRef<HTMLElement>(null);
+  const [rosterOrigin, setRosterOrigin] = useState<string | null>(null);
   const agentsControl = useRef<HTMLButtonElement>(null);
   const requestsControl = useRef<HTMLButtonElement>(null);
   const requestTriggerRef = useCallback((button: HTMLButtonElement | null) => {
@@ -513,12 +519,14 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
   const drawerId = useId();
   const returning = returnToRequest && requestKey(returnToRequest);
   const [requestTarget, setRequestTarget] = useState(returning);
-  const [drawer, setDrawer] = useState<'agents' | 'requests' | 'agent' | null>(() =>
+  const [liveDrawer, setDrawer] = useState<'agents' | 'requests' | 'agent' | null>(() =>
     returnToRequest ? 'requests'
       : selectedId === null || (onInspectFile && supportsVillage()) ? null : 'agent',
   );
+  const [replaying, setReplaying] = useState(false);
+  const drawer = replaying ? null : liveDrawer;
   const [requestActor, setRequestActor] = useState<string>();
-  if (drawer !== 'requests' && requestActor !== undefined) setRequestActor(undefined);
+  if (liveDrawer !== 'requests' && requestActor !== undefined) setRequestActor(undefined);
   useLayoutEffect(() => {
     if (returning) {
       setRequestActor(undefined);
@@ -528,15 +536,21 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
     }
   }, [returning]);
   useLayoutEffect(() => {
-    if (drawer === 'agents' && rosterOrigin) {
-      (rosterOrigin.isConnected ? rosterOrigin : drawerControl.current)?.focus();
+    if (drawer === 'agents') {
+      if (rosterOrigin !== null) {
+        const rows = rosterPanel.current?.querySelectorAll<HTMLButtonElement>('[data-resident-id]');
+        const row = rows && Array.from(rows).find(button => button.dataset.residentId === rosterOrigin);
+        const trigger = drawerControl.current?.isConnected ? drawerControl.current : agentsControl.current;
+        (row ?? trigger ?? rosterHeading.current)?.focus();
+      } else if (focusRosterOnOpen.current) rosterHeading.current?.focus({ preventScroll: true });
     }
-    if (drawer !== 'agent' && rosterOrigin) setRosterOrigin(null);
+    focusRosterOnOpen.current = false;
+    if (liveDrawer !== 'agent' && rosterOrigin !== null) setRosterOrigin(null);
     if (drawer === 'requests' && focusAttentionOnOpen.current) attentionHeading.current?.focus();
     focusAttentionOnOpen.current = false;
     if (drawer === null) focusAfterClose.current?.focus();
     focusAfterClose.current = null;
-  }, [drawer, rosterOrigin]);
+  }, [drawer, liveDrawer, rosterOrigin]);
   useLayoutEffect(() => {
     if (!requestTarget || drawer !== 'requests') return;
     (returnButton.current ?? attentionHeading.current)?.focus();
@@ -547,7 +561,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
   const [followRequest, setFollowRequest] = useState<{ actorId: string }>();
   const { coverage } = model;
   const omissions = actorOmissions(coverage);
-  const requestsBlocked = coverage.stale || coverage.requests === 'unavailable';
+  const requestsBlocked = model.scope === 'codex-replay' || coverage.stale || coverage.requests === 'unavailable';
   const discriminators = useMemo(() => sessionDiscriminators(model.actors), [model.actors]);
   const deliveryIndex = useMemo(() => indexDeliveries(model.actors, model.deliveries), [model.actors, model.deliveries]);
 
@@ -558,7 +572,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
   }
 
   function closeDrawer() {
-    if (drawer === 'agent' && rosterOrigin) {
+    if (drawer === 'agent' && rosterOrigin !== null) {
       setDrawer('agents');
       return;
     }
@@ -598,7 +612,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
         operations: observed,
         active: observed.filter((operation) => isActive(operation.status)),
         requests: requests.get(actor.id)?.length ?? 0,
-        requestIds: (requests.get(actor.id) ?? []).map(ownerKey),
+        requestIds: coverage.requests === 'unavailable' ? [] : (requests.get(actor.id) ?? []).map(ownerKey),
       };
     }), slots, planned);
     const byId = new Map(neighborhoods.flat().map((agent) => [agent.actor.id, agent]));
@@ -610,7 +624,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
       childrenByParent: groupByActor(model.actors.filter((actor) => actor.link === 'linked'), (actor) => actor.parentId),
       unattributed: model.operations.filter((operation) => operation.actorId === null || !byId.has(operation.actorId)),
     };
-  }, [model, slots, planned, homes, snapshot]);
+  }, [model, slots, planned, homes, snapshot, coverage.requests]);
 
   const roster = useRoster(agents, discriminators);
   const { matchIds } = roster;
@@ -619,6 +633,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
     : agents.length;
   const requestCount = coverage.requests === 'unavailable' ? '—'
     : model.requests.length + (coverage.requests === 'partial' ? '+' : '');
+  const requestDescription = requestsBlocked ? undefined : `${requestCount} pending ${requestCount === '1' ? 'request' : 'requests'}`;
   // Only build the flat sector layout when the 3D surface is unavailable.
   const deployed = useMemo(() => {
     if (villageAvailable) return [];
@@ -648,7 +663,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
     setDrawer('agent');
   }
 
-  const lostResident = drawer === 'agent' && !!rosterOrigin && !selected;
+  const lostResident = drawer === 'agent' && rosterOrigin !== null && !selected;
   useLayoutEffect(() => {
     if (lostResident || (deliveryFocus.current !== null && selectedId === deliveryFocus.current))
       selectedHeading.current?.focus();
@@ -689,6 +704,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
           ? `${roster.matches.length} matching of ${agents.length} loaded · ${omissions}` : undefined}
         aria-expanded={drawer === 'agents'} aria-controls={drawer ? drawerId : undefined}
         onClick={event => {
+          focusRosterOnOpen.current = drawer !== 'agents' && event.detail === 0;
           drawerControl.current = event.currentTarget;
           setDrawer(drawer === 'agents' ? null : 'agents');
         }}>
@@ -701,6 +717,8 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
       {rosterButton(villageAvailable ? 'Residents' : 'Agents')}
       <button type="button" className="td-squad-control" aria-label="Requests" ref={requestsControl}
         aria-expanded={drawer === 'requests'} aria-controls={drawer ? drawerId : undefined}
+        aria-description={requestDescription}
+        aria-keyshortcuts={villageAvailable && !requestsBlocked && model.requests.length ? 'R' : undefined}
         data-attention={coverage.requests !== 'unavailable' && model.requests.length > 0}
         onClick={event => {
           focusAttentionOnOpen.current = drawer !== 'requests' && event.detail === 0;
@@ -736,6 +754,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
         </div>
       </header>
       <div className="td-squad-status">
+        <span className="td-squad-sr-only" role="status">{requestDescription}</span>
         {!villageAvailable && (
           <p id={unavailableId} role="status" className="td-squad-fallback">
             3D is unavailable. You can still inspect agents and requests on the deployment map.
@@ -755,13 +774,14 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
                 agentsControl={rosterButton('Agents')}
                 followRequest={followRequest}
                 onVisitResident={(id, trigger) => {
-                  if (!byId.has(id) || coverage.stale) return;
+                  if (!byId.has(id) || coverage.stale || coverage.actors === 'unavailable') return;
                   drawerControl.current = trigger ?? agentsControl.current;
                   inspectResident(id);
                 }}
                 drawerOpen={drawer !== null}
                 onDismissDrawer={() => setDrawer(null)}
-                renderEvidence={drawer ? undefined : renderEvidence}
+                renderEvidence={liveDrawer ? undefined : renderEvidence}
+                onReplayChange={setReplaying}
                 scope={model.scope}
                 survey={readMap ? survey : undefined}
                 actorsAvailable={coverage.actors !== 'unavailable'}
@@ -771,16 +791,21 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
                 selectedId={selectedId}
                 onSelect={id => { onSelect(id); setDrawer(null); }}
                 requestTriggerRef={requestTriggerRef}
-                onShowRequests={(trigger, actorId) => {
+                pendingRequests={!requestsBlocked && model.requests.length > 0}
+                onShowRequests={(trigger, actorId, id) => {
+                  const lead = actorId ?? selectedId;
+                  const target = id
+                    ? model.requests.find(request => ownerKey(request) === id && request.implicated?.actorId === actorId)
+                    : model.requests.find(request => request.implicated?.actorId === lead) ??
+                      (actorId === undefined && model.requests.length === 1 ? model.requests[0] : undefined);
+                  if (id && (!target || requestsBlocked)) return;
                   drawerControl.current = trigger;
                   setRequestActor(actorId);
-                  const lead = actorId ?? selectedId ?? undefined;
-                  const target = model.requests.find(request => request.implicated?.actorId === lead);
-                  if (target) setRequestTarget(requestKey(target.owner));
+                  if (target) setRequestTarget(ownerKey(target));
                   else focusAttentionOnOpen.current = true;
                   setDrawer('requests');
                 }}
-                onUnavailable={() => setVillageAvailable(false)}
+                onUnavailable={() => { setVillageAvailable(false); setReplaying(false); }}
                 stale={coverage.stale}
                 discriminators={discriminators}
                 omissions={omissions}
@@ -928,19 +953,22 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
                     onSelect={selectActor}
                     restoreFocus={restoreRequestFocus}
                     discriminators={discriminators}
-                    returnButton={requestTarget && requestKey(request.owner) === requestTarget ? returnButton : null}
+                    returnButton={requestTarget && (ownerKey(request) === requestTarget || requestKey(request.owner) === requestTarget)
+                      ? returnButton : null}
                   />
                 ))}
               </ul>
             )}
           </section>}
-          {(drawer === 'agents' || rosterOrigin) && <Roster
+          {(drawer === 'agents' || rosterOrigin !== null) && <Roster
             roster={roster}
+            rosterRef={rosterPanel}
             hidden={drawer !== 'agents'}
+            headingRef={rosterHeading}
             agents={agents}
             selectedId={selectedId}
-            onSelect={(id, trigger) => {
-              setRosterOrigin(trigger);
+            onSelect={id => {
+              setRosterOrigin(id);
               inspectResident(id);
             }}
             coverage={coverage.actors}

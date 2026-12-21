@@ -124,15 +124,20 @@ it('keeps the waterfall outdoors', async () => {
   expect(within(walk).queryByRole('button', { name: /Enter building|Look inside/ })).toBeNull();
 });
 
-it('opens either project gate control by keyboard and returns focus without travelling', async () => {
+it.each(['immediately', 'before Space', 'while inside'])('keeps keyboard focus at the project gate when the local map arrives %s', async timing => {
   const user = userEvent.setup();
   const visit = vi.fn();
   const readRegion = vi.fn(async () => survey([entry('charts', true)]));
+  let deliver!: (map: RepositorySurvey) => void;
+  const map = new Promise<RepositorySurvey>(resolve => { deliver = resolve; });
+  const readMap = vi.fn(() => map);
+  if (timing === 'immediately') deliver(survey([]));
   const places = [{ id: 'harbor', label: 'Harbor', group: 'Team' }];
   render(<SquadView model={live} selectedId={null} onSelect={vi.fn()}
-    projectWork={{ readMap: async () => survey([]), readPlaces: async () => ({ state: 'unavailable' }) }}
+    projectWork={{ readMap, readPlaces: async () => ({ state: 'unavailable' }) }}
     projectTravel={{ title: 'Orchard', currentId: 'orchard', places, picker: null, readRegion, visit }} />);
   const walk = await openWalk();
+  if (timing !== 'immediately') await waitFor(() => expect(readMap).toHaveBeenCalled());
   const ui = within(walk);
   choose(walk, 'Project · Harbor');
   walkToGate(walk);
@@ -148,7 +153,12 @@ it('opens either project gate control by keyboard and returns focus without trav
   await user.tab();
   await user.tab();
   expect(document.activeElement).toBe(ui.getByRole('button', { name: 'Look inside' }));
+  if (timing === 'before Space') await act(async () => { deliver(survey([])); });
   await user.keyboard(' ');
+  if (timing === 'while inside') {
+    expect(document.activeElement).toBe(ui.getByRole('region', { name: 'Project gatehouse' }));
+    await act(async () => { deliver(survey([])); });
+  }
   expect(document.activeElement).toBe(ui.getByRole('region', { name: 'Project gatehouse' }));
   await user.keyboard('{Escape}');
   expect(document.activeElement).toBe(walk);

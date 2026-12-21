@@ -184,7 +184,7 @@ test('disable and reload during installed native indexing preserves durable know
   assert.deepEqual(await readdir(stageRoot), []);
   assert.throws(() => process.kill(started.pid, 0), { code: 'ESRCH' });
   const original = (await records(file)).filter(row => row.pid === started.pid);
-  assert.deepEqual(original.map(row => row.kind), ['index-start', 'cancel', 'close', 'index-canceled']);
+  assert.deepEqual(original.map(row => row.kind), ['index-start', 'cancel', 'index-canceled', 'close']);
   assert.equal(original[1].canceled, true);
   assert.equal(original[1].addonPresent, true);
   await assert.rejects(readFile(started.filename), { code: 'ENOENT' });
@@ -193,7 +193,7 @@ test('disable and reload during installed native indexing preserves durable know
   assert.ok(result.cause.reasons.some(reason => reason.error?.code === 'unavailable'), String(result.cause));
   console.log('native cancel', JSON.stringify(original));
   if (process.env.TD_PARITY_BENCH === '1') {
-    const [start, cancel, close, end] = original;
+    const [start, cancel, end, close] = original;
     t.diagnostic('lifecycle timings ' + JSON.stringify({ hostFinalizationMs,
       startToCancelMs: cancel.elapsedMs - start.elapsedMs,
       cancelToCloseMs: close.elapsedMs - cancel.elapsedMs,

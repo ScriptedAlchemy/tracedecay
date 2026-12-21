@@ -4,7 +4,7 @@ const { basename, join, resolve } = require('node:path');
 const { parseArgs } = require('node:util');
 const { chromium } = require('@playwright/test');
 const { rspack } = require('@rsbuild/core');
-const { exportCollection, previews } = require('./collection.cjs');
+const { exportCollection } = require('./collection.cjs');
 
 const dashboard = resolve(__dirname, '../..');
 const jobsSetting = process.env.BRAMBLEWICK_JOBS_DIR ?? '~/.local/share/bramblewick-blender/jobs';
@@ -13,7 +13,6 @@ const jobs = resolve(jobsSetting === '~' || jobsSetting.startsWith('~/')
   : jobsSetting);
 const usage = `node scripts/bramblewick-blender/catalog.cjs list
 node scripts/bramblewick-blender/catalog.cjs collection NEW_DIRECTORY
-node scripts/bramblewick-blender/catalog.cjs previews COLLECTION_DIRECTORY
 node scripts/bramblewick-blender/catalog.cjs MODEL JOB [SEED] [PART] [options]
 node scripts/bramblewick-blender/catalog.cjs crossing JOB [SEED]
 node scripts/bramblewick-blender/catalog.cjs verify JOB
@@ -44,7 +43,7 @@ function parse(argv) {
   const [model, job, seed = '42', part, ...rest] = positionals;
   if (values.help) return { model: 'help' };
   const flags = Object.keys(values).length > 0;
-  if (model === 'collection' || model === 'previews') {
+  if (model === 'collection') {
     if (positionals.length !== 2 || !job || flags) throw new Error(usage);
     return { model, dir: resolve(job) };
   }
@@ -88,6 +87,7 @@ async function bundle(editable) {
         output: { path, filename: 'scene.js' },
         module: {
           rules: [
+            { test: /\.glb\.gz$/, type: 'asset/inline' },
             ...(editable ? [{
               test: /[\\/]squad[\\/]village[\\/].*\.ts$/,
               resolve: { alias: { './models.ts$': join(__dirname, 'editableModels.ts') } },
@@ -141,9 +141,6 @@ async function main() {
     await page.addScriptTag({ content: js });
 
     if (model === 'list') return await page.evaluate(() => window.bramblewick.models);
-    if (model === 'previews') {
-      return await previews(dir, bytes => page.evaluate(input => window.bramblewick.thumbnail(input), bytes));
-    }
     if (model === 'collection') {
       const entries = await page.evaluate(() => window.bramblewick.models);
       return await exportCollection(dir, entries, async input => {

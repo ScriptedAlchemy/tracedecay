@@ -1,6 +1,6 @@
-import { PLUGIN_OPERATION_MAX_BYTES, PluginOperationScope } from '@t3tools/contracts';
+import { PLUGIN_OPERATION_MAX_BYTES, type PluginOperationScope } from '@t3tools/contracts';
 import { maxPages, maxScan, pageSize, ranked, readDecisions, saved, score } from './decisionSearchDefinition.ts';
-import { FeatureEvidence, FeatureEvidenceError, type FeatureEvidenceWorkspace } from '@t3tools/plugin-api/feature-evidence';
+import { FeatureEvidence, FeatureEvidenceError } from '@t3tools/plugin-api/feature-evidence';
 import {
   FeatureProjectStorage, FeatureProjectStorageCursor, FeatureProjectStorageError,
   type FeatureProjectStoragePage,
@@ -14,6 +14,7 @@ import { Decision, decisions } from './impact.ts';
 import { decisionKey, prefix } from './impactHost.ts';
 import { decisionCandidates, queryTokens } from './recall/rank.ts';
 import { identity } from './schema.ts';
+import { activeWorkspace, sameScope } from './workspaceScope.ts';
 
 const maxRanked = 128;
 const maxBatch = 32;
@@ -70,12 +71,6 @@ const rank = Effect.fn('TraceDecay.rankDecisions')(function* (
   results.sort((a, b) => b.scoreMillionths - a.scoreMillionths || b.revision - a.revision);
   return { mode: 'ranked', decisions: results, complete: matches.length === found.length } as const;
 }, Effect.catch(() => Effect.succeed(undefined)));
-
-const sameScope = Schema.toEquivalence(PluginOperationScope);
-function active(workspace: FeatureEvidenceWorkspace, scope: PluginOperationScope) {
-  return sameScope(workspace.scope, scope) && workspace.cwd === (workspace.worktreePath ?? workspace.workspaceRoot) &&
-    !workspace.projectArchived && !workspace.threadArchived && !workspace.projectDeleted && !workspace.threadDeleted;
-}
 
 const invalid = () => new FeatureProjectStorageError({ reason: 'invalid-record' });
 const decodeDecision = Schema.decodeUnknownEffect(saved, { onExcessProperty: 'error' });
@@ -188,7 +183,7 @@ export const decisionSearch = implementFeatureOperation(readDecisions, Effect.fn
     const service = yield* FeatureServiceInvocation;
     const evidence = yield* FeatureEvidence;
     const before = yield* evidence.readWorkspace;
-    if (service.scope.type !== 'thread' || !sameScope(scope, service.scope) || !active(before, scope))
+    if (service.scope.type !== 'thread' || !sameScope(scope, service.scope) || !activeWorkspace(before, scope))
       return yield* new FeatureEvidenceError({ reason: 'invalid-scope' });
 
     const storage = yield* FeatureProjectStorage;
@@ -201,7 +196,7 @@ export const decisionSearch = implementFeatureOperation(readDecisions, Effect.fn
         decisions: page.items.sort((a, b) => b.revision - a.revision).map(item => ({ ...item, source: 'unavailable' as const })),
       } : yield* rank(query, page.items, before.worktreePath);
       const after = yield* evidence.readWorkspace;
-      if (!active(after, scope) || before.workspaceRoot !== after.workspaceRoot || before.worktreePath !== after.worktreePath ||
+      if (!activeWorkspace(after, scope, before) ||
         before.revision !== after.revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
       const current = yield* storage.list(decisions.localId, { limit: 1, ...filter });
       if (current.revision !== page.revision) return yield* conflict();
@@ -224,7 +219,7 @@ export const decisionSearch = implementFeatureOperation(readDecisions, Effect.fn
       decisions: page.items.sort((a, b) => b.revision - a.revision).map(item => ({ ...item, source: 'unavailable' as const })),
     } : yield* rank(query, page.items, before.worktreePath);
     const current = yield* evidence.readWorkspace;
-    if (!active(current, scope) || before.workspaceRoot !== current.workspaceRoot || before.worktreePath !== current.worktreePath ||
+    if (!activeWorkspace(current, scope, before) ||
       before.revision !== current.revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
     // Workspace revisions do not change when a project collection is edited. Fence the collection
     // after all asynchronous work too, including native ranking and the final workspace observation.

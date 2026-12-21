@@ -1,3 +1,4 @@
+import { lstatSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import * as Effect from 'effect/Effect';
 import * as Schedule from 'effect/Schedule';
@@ -6,9 +7,9 @@ import { captureGapRequest, conversationFrameBytes, decodeHistoryBody, type Evid
 import { advanceCapture, captureRequest, checkCapture, ensureCaptureSchema, handleCaptureRequest, requireCaptureLedger } from './historyCapture.ts';
 import { exportHistory, exportRequest } from './historyExport.ts';
 import {
-  exchangeTable, historySql as database, openHistoryFile, recentIndex, requireStandaloneHistory, signalInvalidation,
+  exchangeTable, historyFileKey, historySql as database, openHistoryFile, recentIndex, requireStandaloneHistory, signalInvalidation,
 } from './historyFile.ts';
-import { handleHistoryImport, importRequest } from './historyImport.ts';
+import { handleHistoryImport, importRequest, requireCompleteHistoryImport } from './historyImport.ts';
 import {
   citations, ConversationError, exchangeRequest, hash, readExchange, readConversationWindow,
   type ConversationBody, type CurrentRun,
@@ -41,12 +42,14 @@ const evidenceGap = (run: GapRun) => ({
   runId: run.runId, revision: run.revision, gap: run.body.gap,
 });
 
+export class RedactedRun extends ConversationError {}
+
 const loadRun = Effect.fn('TraceDecay.loadConversationRun')(function* (
   scope: string, row: Record<string, unknown>,
 ): Effect.fn.Return<HistoryRun, ConversationError> {
   const { runId, revision, record } = row;
   if (typeof runId !== 'string' || typeof revision !== 'string') return yield* invalidRecord();
-  if (record === null) return yield* stale();
+  if (record === null) return yield* new RedactedRun({ reason: 'stale' });
   if (typeof record !== 'string') return yield* invalidRecord();
   const body = yield* decodeHistoryBody(record).pipe(Effect.mapError(invalidRecord));
   if (hash([scope, runId, body]) !== revision) return yield* invalidRecord();
@@ -71,6 +74,7 @@ const applyRequest = Effect.fn('TraceDecay.applyHistoryRequest')(function* (
         : state;
     }
     case 'export':
+      yield* requireCompleteHistoryImport(db, scope);
       return yield* exportHistory(db, scope, input);
     case 'import':
       yield* requireCaptureLedger(db);
@@ -83,6 +87,7 @@ const applyRequest = Effect.fn('TraceDecay.applyHistoryRequest')(function* (
       yield* requireCaptureLedger(db);
       yield* checkCapture(db, scope, input.consentRevision, input.cursor);
   }
+  if (input.operation !== 'redact') yield* requireCompleteHistoryImport(db, scope);
   if (input.operation === 'recall' || input.operation === 'handoff') {
     const rows = yield* database(() => db.prepare(`SELECT runId, revision, record FROM tracedecay_exchanges
       WHERE scope=? AND record IS NOT NULL ORDER BY sequence DESC LIMIT 25`).all(scope));
@@ -136,9 +141,10 @@ const applyRequest = Effect.fn('TraceDecay.applyHistoryRequest')(function* (
 });
 
 const backoff = Schedule.spaced(25).pipe(Schedule.jittered);
+const isConflict = (error: unknown) => error instanceof ConversationError && error.reason === 'conflict';
 const waitForLock = <A, E, R>(effect: Effect.Effect<A, E, R>, until?: number) =>
   until === undefined ? effect : effect.pipe(Effect.retry({
-    while: error => error instanceof ConversationError && error.reason === 'conflict' && performance.now() < until,
+    while: error => isConflict(error) && performance.now() < until,
     schedule: backoff,
   }));
 
@@ -163,10 +169,16 @@ const historyTransaction = Effect.fn('TraceDecay.historyTransaction')(function* 
   },
   project: string, checkout: Effect.Effect<string, E>,
   body: (db: DatabaseSync) => Effect.Effect<A, B, R>,
+  capture?: {
+    readonly identity: string | null;
+    readonly retry: (error: unknown, committed?: Effect.Effect<boolean, ConversationError>) =>
+      Effect.Effect<boolean, ConversationError>;
+  },
 ) {
   const { create, write, waitUntil } = options;
   const { db, identity, verifyIdentity } = yield* openHistoryFile(file, {
     create, write, busyTimeoutMs: waitUntil === undefined ? 0 : 250,
+    ...(capture && { expectedIdentity: capture.identity }),
   });
   const dataVersion = () => {
     const version = db.prepare('PRAGMA data_version').get()?.data_version;
@@ -192,7 +204,23 @@ const historyTransaction = Effect.fn('TraceDecay.historyTransaction')(function* 
     // unsupported store. Keep this bounded initialization in the pager cache.
     if (create && (yield* database(() => db.prepare('PRAGMA page_count').get()?.page_count)) === 0)
       yield* database(() => db.exec('PRAGMA cache_spill = OFF'));
-    yield* waitForLock(database(() => db.exec('BEGIN IMMEDIATE')), waitUntil);
+    const begin = database(() => db.exec('BEGIN IMMEDIATE'));
+    if (capture) {
+      // SQLite data_version is comparable only on the same connection.
+      let previous = yield* database(dataVersion);
+      const committed = database(dataVersion).pipe(
+        Effect.map(version => {
+          const changed = version !== previous;
+          previous = version;
+          return changed;
+        }),
+        Effect.catchIf(isConflict, () => Effect.succeed(false)),
+      );
+      yield* begin.pipe(Effect.tapError(() => verifyIdentity), Effect.retry({
+        while: error => capture.retry(error, committed),
+        schedule: backoff,
+      }));
+    } else yield* begin;
     yield* requireStandaloneHistory(db);
   }
   const initial = yield* database(dataVersion);
@@ -203,7 +231,7 @@ const historyTransaction = Effect.fn('TraceDecay.historyTransaction')(function* 
     if ((yield* checkout) !== project || (yield* verifyIdentity) !== identity ||
         (yield* database(dataVersion)) !== initial) return yield* stale();
     if (write) yield* database(() => db.exec('COMMIT'));
-  }), waitUntil);
+  }), options.waitUntil);
   return result;
 });
 
@@ -239,6 +267,32 @@ export const captureHistory = Effect.fn('TraceDecay.captureHistory')(function* <
   checkout: Effect.Effect<string, E>, admit: CaptureAdmission, replayRunId?: string,
 ) {
   const project = yield* checkout;
+  const stat = database(() => lstatSync(file, { bigint: true, throwIfNoEntry: false }));
+  const before = yield* stat;
+  // A busy journal probe closes its connection. Every retry must still open
+  // the original history, even if the new file grants the same session.
+  const expectedIdentity = before ? historyFileKey(before) : null;
+  let admitted = false;
+  let remaining = 7;
+  let journal: string | null | undefined;
+  const retry = (error: unknown, committed?: Effect.Effect<boolean, ConversationError>) => Effect.gen(function* () {
+    if (admitted || !isConflict(error)) return false;
+    if (performance.now() < options.waitUntil) return true;
+    const after = yield* stat;
+    if (!after || historyFileKey(after) !== expectedIdentity) return yield* stale();
+    if (remaining === 0) return false;
+    // A writer can create and remove its entire journal between checks.
+    // An exclusive lock can also prevent reading data_version altogether.
+    const changed = committed && (yield* committed);
+    const rollback = yield* database(() => lstatSync(file + '-journal', { bigint: true, throwIfNoEntry: false }));
+    const current = rollback?.isFile() && rollback.size > 0n
+      ? `${historyFileKey(rollback)}:${rollback.mtimeNs}` : null;
+    if (!changed && (current === journal || (current === null && after.mtimeNs === before?.mtimeNs))) return false;
+    journal = current;
+    remaining--;
+    options.waitUntil += 2_000;
+    return performance.now() < options.waitUntil;
+  });
   const scope = hash([project, session.provider, session.sessionId]);
   const options = {
     create: false, write: true, waitUntil: performance.now() + 2_000,
@@ -248,10 +302,11 @@ export const captureHistory = Effect.fn('TraceDecay.captureHistory')(function* <
     const state = yield* enabledCapture(db, scope, session);
     const input = yield* decodeRequest(admit({ cursor: state.cursor, consentRevision: state.revision }))
       .pipe(Effect.mapError(invalidInput));
+    admitted = true;
     if ((input.operation !== 'record' && input.operation !== 'capture-gap') ||
         input.provider !== session.provider || input.sessionId !== session.sessionId ||
         (replayRunId !== undefined && input.runId !== replayRunId)) return yield* invalidInput();
     return yield* applyRequest(db, scope, input);
-  }));
-  return yield* waitForLock(Effect.scoped(attempt), options.waitUntil);
+  }), { identity: expectedIdentity, retry });
+  return yield* Effect.scoped(attempt).pipe(Effect.retry({ while: error => retry(error), schedule: backoff }));
 });

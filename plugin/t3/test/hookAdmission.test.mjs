@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
+import { renameSync, utimesSync } from 'node:fs';
 import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -128,6 +129,143 @@ test('a delivery waits for a short writer and gives up on a held lock without re
   assert.deepEqual(recalled(conversation, session, 'retried marker'), [redelivered.receipt.runId]);
   assert.deepEqual(await deliver(next), { status: 1, receipt: { state: 'stale' } });
 });
+
+test('a delivery follows successive writers through an exclusive lock and a reserved lock', async t => {
+  const { root, history, conversation } = await fixture(t);
+  const session = { provider: 'codex', sessionId: 'successive-writers' };
+  const { checkoutId } = await Effect.runPromise(checkoutIdentity(root));
+  const grant = conversation(session, 'capture-grant');
+  const writer = new DatabaseSync(history);
+  t.after(() => writer.close());
+  writer.exec('BEGIN EXCLUSIVE; UPDATE tracedecay_capture SET cursor=cursor+1');
+  const handoff = setTimeout(() => writer.exec('COMMIT; BEGIN IMMEDIATE'), 1_100);
+  const release = setTimeout(() => writer.exec('ROLLBACK'), 2_500);
+  t.after(() => { clearTimeout(handoff); clearTimeout(release); });
+
+  const admitted = [];
+  const saved = await Effect.runPromise(Effect.scoped(captureHistory(history, session, Effect.succeed(checkoutId),
+    ({ cursor, consentRevision }) => {
+      admitted.push(cursor);
+      return { ...session, operation: 'record', runId: 'Stop:cursor:' + cursor, revision: null, cursor, consentRevision,
+        messages: [{ id: 'last_assistant_message', role: 'assistant', text: 'after both writers' }] };
+    })));
+  assert.deepEqual(admitted, [grant.cursor + 1]);
+  assert.equal(saved.cursor, grant.cursor + 2);
+  assert.equal(conversation(session, 'capture-status').cursor, saved.cursor);
+  assert.deepEqual(recalled(conversation, session, 'after both writers'), [saved.runId]);
+});
+
+test('copies wait for a journaled write and report the committed native ID as stale', async t => {
+  const { history, conversation, deliver, base } = await fixture(t);
+  const session = { provider: 'codex', sessionId: 'busy-replay' };
+  const grant = conversation(session, 'capture-grant');
+  const writer = new DatabaseSync(history);
+  t.after(() => writer.close());
+  writer.exec('BEGIN EXCLUSIVE; UPDATE tracedecay_capture SET cursor=cursor+1');
+  const event = { ...base, session_id: session.sessionId, turn_id: 'repeated', last_assistant_message: 'one response' };
+  const pending = Promise.all(Array.from({ length: 4 }, () => deliver(event)));
+  await new Promise(done => setTimeout(done, 3_250));
+  writer.exec('ROLLBACK');
+  const copies = await pending;
+  assert.deepEqual(copies.map(({ status }) => status).sort(), [0, 1, 1, 1], JSON.stringify(copies));
+  for (const { status, receipt } of copies) if (status) assert.deepEqual(receipt, { state: 'stale' });
+  assert.equal(conversation(session, 'capture-status').cursor, grant.cursor + 1);
+  assert.deepEqual(recalled(conversation, session, event.last_assistant_message), ['Stop:id:repeated']);
+});
+
+test('a pending hook can follow several short writers past the first two waits', async t => {
+  const { history, conversation, deliver, base } = await fixture(t);
+  const session = { provider: 'codex', sessionId: 'busy-session' };
+  const grant = conversation(session, 'capture-grant');
+  const writer = new DatabaseSync(history);
+  t.after(() => writer.close());
+  writer.exec('BEGIN EXCLUSIVE; UPDATE tracedecay_capture SET cursor=cursor+1');
+  const { turn_id, ...event } = base;
+  const pending = deliver({ ...event, session_id: session.sessionId, last_assistant_message: 'after all handoffs' });
+  const timers = [1_250, 2_500, 3_750, 5_000].map(ms => setTimeout(() =>
+    writer.exec('COMMIT; BEGIN IMMEDIATE; UPDATE tracedecay_capture SET cursor=cursor+1'), ms));
+  timers.push(setTimeout(() => writer.exec('COMMIT'), 6_250));
+  t.after(() => timers.forEach(clearTimeout));
+
+  const result = await pending;
+  assert.equal(result.status, 0, JSON.stringify(result));
+  assert.equal(result.receipt.runId, 'Stop:cursor:' + (grant.cursor + 5));
+  assert.equal(result.receipt.cursor, grant.cursor + 6);
+  assert.equal(conversation(session, 'capture-status').cursor, result.receipt.cursor);
+  assert.deepEqual(recalled(conversation, session, 'after all handoffs'), [result.receipt.runId]);
+});
+
+test('a pending hook follows writers that commit between journal checks', async t => {
+  const { root, history, conversation } = await fixture(t);
+  const session = { provider: 'codex', sessionId: 'late-writes' };
+  const checkout = Effect.succeed((await Effect.runPromise(checkoutIdentity(root))).checkoutId);
+  const grant = conversation(session, 'capture-grant');
+  const writer = new DatabaseSync(history);
+  writer.exec('BEGIN IMMEDIATE');
+  const timers = [1_600, 3_200, 4_800].map((ms, index) => setTimeout(() => {
+    writer.exec('UPDATE tracedecay_capture SET cursor=cursor+1; COMMIT');
+    if (index < 2) writer.exec('BEGIN IMMEDIATE');
+  }, ms));
+  t.after(() => { timers.forEach(clearTimeout); writer.close(); });
+
+  const admitted = [];
+  const saved = await Effect.runPromise(Effect.scoped(captureHistory(history, session, checkout,
+    ({ cursor, consentRevision }) => {
+      admitted.push(cursor);
+      return { ...session, operation: 'record', runId: 'Stop:id:pending', revision: null, cursor, consentRevision,
+        messages: [{ id: 'last_assistant_message', role: 'assistant', text: 'after late writes' }] };
+    })));
+  assert.deepEqual(admitted, [grant.cursor + 3]);
+  assert.equal(saved.cursor, grant.cursor + 4);
+  assert.equal(conversation(session, 'capture-status').cursor, saved.cursor);
+  assert.deepEqual(recalled(conversation, session, 'after late writes'), ['Stop:id:pending']);
+});
+
+for (const [phase, lock] of [['initial', 'EXCLUSIVE'], ['extended', 'EXCLUSIVE'], ['extended', 'IMMEDIATE']]) {
+  test(`a hook refuses a separately granted history during the ${phase} wait behind BEGIN ${lock}`, async t => {
+    const { root, history, scratch } = await fixture(t);
+    const session = { provider: 'codex', sessionId: 'replaced' };
+    const checkout = Effect.succeed((await Effect.runPromise(checkoutIdentity(root))).checkoutId);
+    const request = (file, operation) => Effect.runPromise(Effect.scoped(
+      conversationHistory(file, { ...session, operation }, checkout)));
+    const original = join(scratch, 'original.sqlite');
+    const replacement = join(scratch, 'replacement.sqlite');
+    const first = await request(history, 'capture-grant');
+    const second = await request(replacement, 'capture-grant');
+    assert.notEqual(first.consentRevision, second.consentRevision);
+
+    const writer = new DatabaseSync(history);
+    t.after(() => writer.isOpen && writer.close());
+    writer.exec('BEGIN ' + lock);
+    const pending = Effect.runPromise(Effect.scoped(captureHistory(history, session, checkout,
+      ({ cursor, consentRevision }) => ({ ...session, operation: 'record', runId: 'Stop:id:pending',
+        revision: null, cursor, consentRevision,
+        messages: [{ id: 'last_assistant_message', role: 'assistant', text: 'pending event' }] }))));
+    const swap = setTimeout(() => {
+      renameSync(history, original);
+      renameSync(replacement, history);
+    }, phase === 'initial' ? 100 : 2_650);
+    t.after(() => clearTimeout(swap));
+    if (phase === 'extended') setImmediate(() => {
+      // Backdating mtime before creation also changes birthtime on macOS,
+      // making this look like a different history before the actual swap.
+      const later = new Date(Date.now() + 1_000);
+      utimesSync(history, later, later);
+    });
+
+    await assert.rejects(pending, { reason: 'stale' });
+    writer.close();
+    for (const [file, grant] of [[original, first], [history, second]]) {
+      assert.deepEqual(await request(file, 'capture-status'), grant);
+      const db = new DatabaseSync(file, { readOnly: true });
+      try {
+        assert.deepEqual(db.prepare('SELECT runId FROM tracedecay_exchanges').all(), []);
+      } finally {
+        db.close();
+      }
+    }
+  });
+}
 
 test('cancelling a delivery that is waiting for the lock leaves the cursor unchanged', async t => {
   const { history, conversation, deliver, base } = await fixture(t);
