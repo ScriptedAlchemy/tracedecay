@@ -552,7 +552,7 @@ export function Village({
       stale,
       places,
       spot?.item.id ?? null,
-      replayMoment ? { moment: replayMoment, selectedRecord: replay?.selectedRecord, reducedMotion: paused } : undefined,
+      replay && replayMoment ? { moment: replayMoment, selectedRecord: replay.selectedRecord, reducedMotion: paused } : undefined,
     );
     if (openedStreet.current !== loaded && people.length) {
       openedStreet.current = loaded;
