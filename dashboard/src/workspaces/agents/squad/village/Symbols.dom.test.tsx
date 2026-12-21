@@ -101,6 +101,40 @@ it('keeps the inspected path and revision in the heading through a cross-file ca
   expectAddress(file.path);
 });
 
+it('reads an operation span and returns to the selected station and pose', async () => {
+  const show = vi.fn<(view?: InteriorView) => void>();
+  const readPlaces = vi.fn<NonNullable<ProjectWork['readPlaces']>>(async input =>
+    'source' in input ? { ...input, state: 'source', text: '  const value = nested();\n', nextLine: null,
+      truncated: false } : placePage(program));
+  render(<Symbols path={file.path} checkoutId={address.checkoutId} revision={address.head}
+    readPlaces={readPlaces} show={show} />);
+  fireEvent.click(button('Enter building'));
+  fireEvent.click(await screen.findByRole('button', { name: /^main src/ }));
+  fireEvent.click(button(/Step closer/));
+  const room = show.mock.lastCall?.[0];
+  fireEvent.click(button('Open operation source'));
+  await screen.findByText('const value = nested();');
+  expect(readPlaces.mock.lastCall?.[0]).toEqual({ ...address, ...file, source: true, startLine: 3, endLine: 3 });
+  fireEvent.click(button('Back'));
+  expect(button('call · L3').getAttribute('aria-pressed')).toBe('true');
+  expect(show.mock.lastCall?.[0]).toEqual(room);
+  expect(document.activeElement).toBe(screen.getByRole('region', { name: 'Symbol directory' }));
+});
+
+it('clears the interior when its operation source changed', async () => {
+  const show = vi.fn();
+  const readPlaces = vi.fn<NonNullable<ProjectWork['readPlaces']>>(async input =>
+    'source' in input ? { state: 'stale' } : placePage(program));
+  render(<Symbols path={file.path} checkoutId={address.checkoutId} revision={address.head}
+    readPlaces={readPlaces} show={show} />);
+  fireEvent.click(button('Enter building'));
+  fireEvent.click(await screen.findByRole('button', { name: /^main src/ }));
+  fireEvent.click(button('Open operation source'));
+  expect((await screen.findByRole('alert')).textContent).toContain('Source changed');
+  expect(show.mock.lastCall?.[0]).toBeUndefined();
+  expect(button('Retry src/shared.ts')).toBeTruthy();
+});
+
 it('keeps a file update and a resolved call separate from an empty recording', async () => {
   const show = vi.fn();
   const update = { id: 'edit', path: file.path, kind: 'file_change', action: 'update', status: 'completed',
@@ -127,20 +161,37 @@ it('rechecks the checkout for local probes, then clears playback when a replacem
   fireEvent.click(button('return · L3'));
   select('Open recording', trace);
   fireEvent.click(await screen.findByRole('button', { name: 'Next event' }));
+  await screen.findByText('Recorded execution');
   expect(readPlaces.mock.calls.map(([input]) => input)).toEqual([
-    { ...address, path: file.path }, { ...address, path: file.path, digest: file.digest },
+    { ...address, path: file.path }, { ...address, ...file }, { ...address, ...file },
   ]);
   expect(screen.queryByLabelText('Open local index')).toBeNull();
   expect(show.mock.lastCall?.[0].observed).toEqual(new Set(['dispatch']));
   expect(button(/call · L3 · Observed/).getAttribute('aria-pressed')).toBe('true');
   fireEvent.click(button('Back'));
   expect(button('return · L3').getAttribute('aria-pressed')).toBe('true');
-  fireEvent.click(button('Next event'));
   select('Open recording', { ...trace, configuration: 'other' });
   expect((await screen.findByRole('alert')).textContent).toContain('Recording rejected');
   expect(screen.queryByText('Next event')).toBeNull();
   expect(show.mock.lastCall?.[0].observed).toBeUndefined();
-  expect(readPlaces).toHaveBeenCalledTimes(2);
+  expect(readPlaces).toHaveBeenCalledTimes(3);
+});
+
+it('rechecks a recording before advancing after a checkout edit', async () => {
+  const readPlaces = vi.fn<NonNullable<ProjectWork['readPlaces']>>()
+    .mockResolvedValueOnce(placePage(program)).mockResolvedValueOnce(placePage(program))
+    .mockResolvedValueOnce({ ...placePage(program), generation: 'b'.repeat(64) });
+  const show = vi.fn();
+  render(<Symbols path={file.path} checkoutId={address.checkoutId} revision={address.head}
+    readPlaces={readPlaces} show={show} />);
+  fireEvent.click(button('Enter building'));
+  fireEvent.click(await screen.findByRole('button', { name: /^main src/ }));
+  select('Open recording', trace);
+  fireEvent.click(await screen.findByRole('button', { name: 'Next event' }));
+  expect((await screen.findByRole('alert')).textContent).toContain('before replaying');
+  expect(screen.queryByText('Recorded execution')).toBeNull();
+  expect(screen.queryByLabelText('Open recording')).toBeNull();
+  expect(show.mock.lastCall?.[0]).toBeUndefined();
 });
 
 it.each(['generation', 'checkout', 'denied', 'failed'])('withdraws the directory after an unsuccessful recording check (%s)', async mismatch => {

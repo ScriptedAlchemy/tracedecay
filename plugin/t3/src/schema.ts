@@ -3,9 +3,8 @@ import { defineFeatureOperation } from '@t3tools/plugin-api/feature';
 import { FeatureProjectStorageCursor, FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
 import * as Schema from 'effect/Schema';
 import * as SchemaGetter from 'effect/SchemaGetter';
-import * as Tuple from 'effect/Tuple';
 import { ProviderChoice } from './generationModel.ts';
-import { Places, RepositoryGraph, Survey, graphInput, placesInput, surveyInput } from './core/survey.ts';
+import { Places, RepositoryGraph, Survey, graphInput, placesInputFor, surveyInput } from './core/survey.ts';
 
 export { Places, RepositoryGraph, Survey };
 
@@ -193,9 +192,13 @@ export const threadGraph = defineFeatureOperation({
 });
 
 const places = {
-  version: '2', access: 'read', input: placesInput, output: Places, error: FeatureProjectStorageError,
+  version: '2', access: 'read', output: Places, error: FeatureProjectStorageError,
 } as const;
-export const projectPlaces = defineFeatureOperation({ ...places, input: placesInput.mapMembers(Tuple.map(projectSelection)), localId: 'project-places', scope: 'project' });
+export const projectPlaces = defineFeatureOperation({
+  ...places, input: placesInputFor({ repository: Schema.optionalKey(projectRepositoryId) }),
+  localId: 'project-places', scope: 'project',
+});
 export const threadPlaces = defineFeatureOperation({
-  ...places, input: placesInput.mapMembers(Tuple.map(selectable)), localId: 'checkout-places', scope: 'thread',
+  ...places, input: placesInputFor({ repository: Schema.optionalKey(checkoutRepositoryId) }),
+  localId: 'checkout-places', scope: 'thread',
 });

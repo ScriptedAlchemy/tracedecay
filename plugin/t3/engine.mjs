@@ -21,6 +21,7 @@ import { capture, digest, extensions, headOf, logicalPath, placeSuffix, readHead
   stillSample, testPath, verified } from './src/core/workerSources.mjs';
 import { ProjectCodeQuery, ProjectCodeQueryResult } from './src/core/projectCode.ts';
 import { queryFrameBytes as frameBytes, queryResultBytes as resultBytes } from './src/core/queryFrame.ts';
+import { readSourceRange } from './src/core/sourceRange.ts';
 import { maxProgramBytes, Places, PlaceSearchHit, placeSliceBytes, RepositoryGraph, StandaloneSurvey, Survey,
   workerGraphInput, workerPlacesInput, workerSurveyInput } from './src/core/survey.ts';
 import { verifyEngineAddon } from './src/core/verifyEngineAddon.mjs';
@@ -989,6 +990,41 @@ function boundReader({ workspaceRoot, projectId }, api, { engines, signal: lifet
     const { environmentId, checkoutId, head, path, search, generation, offset = 0 } = request;
     if (checkoutId !== digest(JSON.stringify([environmentId, checkoutPath]))) return unavailable;
     if (head !== (await headOf(root, signal) ?? null)) return stalePlaces;
+
+    if (request.source) {
+      const { startLine, endLine } = request;
+      const snapshot = { head: head ?? undefined, files: [{ path, sha: request.digest }] };
+      const checked = await verified(root, snapshot, signal, confirmSample);
+      if (!checked) return stalePlaces;
+      const [file] = checked.files;
+      if (!isUtf8(file.source) || file.source.includes(0)) return unavailable;
+      const text = file.source.toString('utf8');
+      // The range reader uses LF and CRLF coordinates. The JS/TS analyzer
+      // also recognizes standalone CR and Unicode separators.
+      if (/\r(?!\n)|[\u2028\u2029]/.test(text)) return unavailable;
+      const admitted = await withTemporaryEngine(root, signal, async engine => {
+        const { sourceWindows } = await engine.index([{ path, source: text, pathRank: 0 }], snapshot.head);
+        signal.throwIfAborted();
+        const facts = await engine.facts(false);
+        const { indexed, windows } = sourceEvidence(facts.files, checked, sourceWindows);
+        return indexed.has(path) && !windows.has(path);
+      });
+      if (!admitted) return unavailable;
+      if (!await confirmSample(snapshot.head, checked.files)) return stalePlaces;
+      const readLines = (startLine, endLine) => readSourceRange({ path, startLine, endLine, maxBytes: 4096 },
+        () => Effect.succeed(file.source));
+      // A compiler point after the final newline has no physical source line.
+      const { range, eofLine } = await Effect.runPromise(readLines(startLine, endLine).pipe(
+        Effect.map(range => ({ range })),
+        Effect.catchIf(error => error.reason === 'out-of-range' && error.totalLines > 0
+          && startLine === endLine && startLine === error.totalLines + 1 && file.source.at(-1) === 10,
+        error => readLines(error.totalLines, error.totalLines).pipe(Effect.map(range => ({ range, eofLine: startLine })))),
+      ), { signal });
+      return { state: 'source', checkoutId, head, path, digest: range.digest,
+        startLine: range.startLine, endLine: range.endLine, text: range.text, truncated: range.truncated,
+        nextLine: range.endLine < range.totalLines && range.endLine < endLine ? range.endLine + 1 : null,
+        ...(eofLine !== undefined && { eofLine }) };
+    }
 
     // Retain one encoded program, never compiler state or original source.
     // Revalidate every dependency even when only a later byte slice is requested.

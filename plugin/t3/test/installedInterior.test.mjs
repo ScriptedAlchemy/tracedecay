@@ -98,13 +98,19 @@ test('installed rooms follow calls, replay local probes and reject changed sourc
   await writeFile(join(root, 'bump.mjs'), bump);
   await writeFile(join(root, 'notes.blah'), 'Inventory notes');
   await writeFile(join(root, 'broken.ts'), 'export const broken = ;');
+  const eofFiles = [['incomplete-lf.ts', '\n'], ['incomplete-crlf.ts', '\r\n']];
+  for (const [path, newline] of eofFiles)
+    await writeFile(join(root, path), ['export function incomplete() {', '  return 1;', ''].join(newline));
   await writeFile(join(root, 'census.py'), 'class Census:\n    def enroll(self):\n        return 1\n');
   git('add', '.');
   git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'Inventory');
   const revision = git('rev-parse', 'HEAD');
   const { host, scope, scratch } = await hostCode(t, root, false, release);
   const remote = dirname(join(store, '..', 'public', release.artifacts.web.entry));
-  const page = await openPanel(t, { remote, pageOptions: { viewport: { width: 1280, height: 880 } } });
+  const page = await openPanel(t, { remote, pageOptions: {
+    viewport: { width: 1280, height: 880 },
+    ...(process.env.TD_MAP_VIDEO && { recordVideo: { dir: process.env.TD_MAP_VIDEO } }),
+  } });
   const errors = [];
   const models = new Set();
   const requested = new Set();
@@ -177,7 +183,8 @@ test('installed rooms follow calls, replay local probes and reject changed sourc
         const [kind, , address] = JSON.parse(await street.getAttribute('data-road'));
         assert.deepEqual([kind, address], ['path', path]);
         if (path === 'tally.mjs') await frame('tally-gate', 'street');
-        await button('Enter building').click();
+        await street.focus();
+        await page.keyboard.press('Enter');
         await room.getByRole('region', { name: 'Indexed symbols' }).waitFor();
         const header = room.locator('header');
         await header.getByText(path, { exact: true }).waitFor();
@@ -243,6 +250,19 @@ test('installed rooms follow calls, replay local probes and reject changed sourc
         assert.equal(await button('call · L2').getAttribute('aria-pressed'), 'true');
         assert.equal(await operationCode.innerText(), 'fold(amount)');
         await street.getByText('Static structure · Possible paths', { exact: true }).waitFor();
+        await button('Step closer ↑').click();
+        const canvas = page.locator('.td-town-viewport canvas');
+        const parcel = await canvas.evaluate(node => ({ ...node.dataset }));
+        await button('Open operation source').click();
+        assert.equal(await room.locator('.td-source-excerpt').textContent(), tally.split('\n')[1] + '\n');
+        assert.equal(places.at(-1).input.digest, digest(tally));
+        assert.deepEqual(await canvas.evaluate(node => ({ ...node.dataset })), parcel);
+        assert.ok(await room.evaluate(node => node === document.activeElement));
+        await page.keyboard.press('Escape');
+        await button('call · L2').waitFor();
+        assert.equal(await button('call · L2').getAttribute('aria-pressed'), 'true');
+        assert.ok(await button('Open operation source').evaluate(node => node === document.activeElement));
+        assert.deepEqual(await canvas.evaluate(node => ({ ...node.dataset })), parcel);
         assert.equal(await street.getByLabel('Open local index').count(), 0);
         const upload = street.getByLabel('Open recording');
         assert.equal(await upload.count(), 1);
@@ -301,12 +321,12 @@ test('installed rooms follow calls, replay local probes and reject changed sourc
         await button('Back').click();
         assert.equal(await button('call · L2').getAttribute('aria-pressed'), 'true');
         assert.equal(await operationCode.innerText(), 'fold(amount)');
-        assert.equal(places.length, checked);
+        assert.equal(places.length - checked, events.length + 1);
         await upload.setInputFiles({ name: 'other.json', mimeType: 'application/json',
           buffer: Buffer.from(JSON.stringify({ ...recording, revision: 'other' })) });
         await street.getByText(/Recording rejected/).waitFor();
         assert.equal(await button('Next event').count(), 0);
-        assert.equal(places.length, checked);
+        assert.equal(places.length - checked, events.length + 1);
         t.diagnostic(JSON.stringify({ invocations: events.map(({ host, invocation, state, asyncId }) =>
           ({ host, invocation, state, asyncId })), playbackReads: places.length - checked }));
 
@@ -315,7 +335,10 @@ test('installed rooms follow calls, replay local probes and reject changed sourc
         await street.getByText(/Isolated TypeScript compiler host/).waitFor();
         await street.locator('.td-place-file details details').filter({ hasText: 'broken.ts' }).locator('summary').click();
         await street.getByText(/TS1109 · L1/).waitFor();
-        await street.getByText('Coverage and boundaries').click();
+        await button('Open diagnostic source').click();
+        assert.equal(await room.locator('.td-source-excerpt').textContent(), 'export const broken = ;');
+        assert.equal(places.at(-1).input.path, 'broken.ts');
+        await button('Back').click();
         await button(/^Ledger.entries tally/).click();
         await button('call · L7').click();
         await street.getByText('Binding · unresolved').waitFor();
@@ -353,8 +376,10 @@ test('installed rooms follow calls, replay local probes and reject changed sourc
         await button('Find').click();
         const hit = button(/^fold bump/);
         await hit.waitFor();
-        await writeFile(join(root, 'bump.mjs'), bump.replace('* 2', '* 3'));
         await upload.setInputFiles(run);
+        await button('Next event').waitFor();
+        await writeFile(join(root, 'bump.mjs'), bump.replace('* 2', '* 3'));
+        await button('Next event').click();
         await street.getByText(/Could not recheck this checkout/).waitFor();
         assert.equal(await upload.count(), 0);
         assert.equal(await button('Next event').count(), 0);
@@ -411,6 +436,29 @@ test('installed rooms follow calls, replay local probes and reject changed sourc
         await street.getByText(/unsupported · 0 declarations/).waitFor();
         assert.equal(await street.getByLabel('Block').count(), 0);
         await button('Street').click();
+        await button('Return to square').click();
+        await enter('broken.ts');
+        await street.getByText(/failed · 0 declarations/).waitFor();
+        assert.equal(await street.getByLabel('Block').count(), 0);
+        await button('Street').click();
+        for (const [path, newline] of eofFiles) {
+          await button('Return to square').click();
+          await enter(path);
+          await street.getByText('Coverage and boundaries').click();
+          const partial = street.locator('.td-place-file details details').filter({ hasText: path });
+          await partial.locator('summary').click();
+          const diagnostic = partial.locator('div').filter({ hasText: path });
+          await diagnostic.getByText(/TS1005 · L3/).waitFor();
+          await diagnostic.getByRole('button', { name: 'Open diagnostic source' }).click();
+          await room.getByText('End of file · L3', { exact: true }).waitFor();
+          await room.getByText('Verified line 2', { exact: true }).waitFor();
+          assert.equal(await room.locator('.td-source-excerpt').textContent(), '  return 1;' + newline);
+          assert.equal(await room.getByRole('button', { name: 'Next lines' }).count(), 0);
+          await button('Back').click();
+          assert.ok(await diagnostic.getByRole('button', { name: 'Open diagnostic source' })
+            .evaluate(node => node === document.activeElement));
+          await button('Street').click();
+        }
         await street.getByText('Find file', { exact: true }).click();
         await street.getByLabel('Project file path').fill(twin);
         await button('Walk to file').click();
@@ -429,6 +477,19 @@ test('installed rooms follow calls, replay local probes and reject changed sourc
         assert.equal(places.at(-1).value.state, 'unavailable');
         assert.equal(await room.getAttribute('data-interior'), null);
         assert.equal(await room.getByRole('region', { name: 'Indexed symbols' }).count(), 0);
+        const coverage = new Map();
+        for (const { input, value } of places) {
+          if (value.state === 'page' && value.offset === 0 && !coverage.has(input.path)) {
+            const { files } = await received(input.path);
+            coverage.set(input.path, files.get(input.path));
+          }
+        }
+        const paths = git('ls-files', '-z').split('\0').filter(Boolean);
+        t.diagnostic(JSON.stringify({ tracked: paths.length, opened: [...coverage.values()].map(file => ({
+          path: file.path, status: file.status, symbols: file.definitions.length,
+          machinery: file.definitions.filter(def => def.blocks.some(block => block.operations.length)).length,
+          limitation: file.limitations[0],
+        })), missing: paths.filter(path => !coverage.has(path)) }));
         await page.close();
         await Promise.all(reads);
         checkModels('streets', 'workshop');
