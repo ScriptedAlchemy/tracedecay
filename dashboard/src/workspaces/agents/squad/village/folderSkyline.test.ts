@@ -1,7 +1,8 @@
 import * as T from 'three';
 import { expect, it, vi } from 'vitest';
 import { folderCharacter } from './buildingCharacter.ts';
-import { districtPlaces, streetStyle } from './coastalDistrict.ts';
+import { districtPlaces, districtRoute, streetStyle } from './coastalDistrict.ts';
+import { frameFolder, frameRoute } from './coastalScene.ts';
 import { coastalStreets } from './coastalStreets.ts';
 import { folderLandmark } from './estateLayout.ts';
 import { geometryBytes, loadBuilding } from './loadBuilding.testHelper.ts';
@@ -9,6 +10,18 @@ import { batch, dispose, v } from './models.ts';
 import { streetKit } from './streetKit.ts';
 
 const folder = (path: string, files: number) => ({ path, folder: true, files, changed: 0, extension: '.ts' });
+
+function visibleBounds(house: T.Object3D) {
+  house.updateWorldMatrix(true, true);
+  const bounds = new T.Box3(), probe = new T.Box3();
+  house.traverseVisible(part => {
+    if (!(part instanceof T.Mesh)) return;
+    const source = part instanceof T.InstancedMesh ? part : part.geometry;
+    if (!source.boundingBox) source.computeBoundingBox();
+    if (source.boundingBox) bounds.union(probe.copy(source.boundingBox).applyMatrix4(part.matrixWorld));
+  });
+  return bounds;
+}
 
 it('grows every furnished folder style through six distinct silhouettes inside the same lot', { timeout: 30_000 }, async () => {
   const streets = await loadBuilding('streets');
@@ -93,13 +106,13 @@ it('keeps doors and signs accessible on both banks while changing size on the li
         return instances;
       };
       const near = rendered();
-      const before = new T.Box3().setFromObject(house);
+      const before = visibleBounds(house);
       expect(windows.visible).toBe(true);
       street.focus(gate, first.key, overview, overview.center.clone().add(v(0, 40, 0)));
       expect(windows.visible).toBe(false);
       expect(rendered()).toBeLessThan(near);
       expect(house.getObjectByName(sign.name)).toBe(sign);
-      expect(new T.Box3().setFromObject(house)).toEqual(before);
+      expect(visibleBounds(house)).toEqual(before);
       street.focus(gate, first.key);
       expect(windows.visible).toBe(true);
       expect(rendered()).toBe(near);
@@ -116,6 +129,57 @@ it('keeps doors and signs accessible on both banks while changing size on the li
       street.release();
     }
   } finally {
+    kit.close();
+    dispose(scene);
+    vi.unstubAllGlobals();
+  }
+});
+
+it('frames distinct glasshouse and observatory crowns from both mounted banks', async () => {
+  const bytes = await geometryBytes('streets');
+  vi.stubGlobal('fetch', async () => new Response(bytes));
+  const kit = streetKit();
+  const scene = new T.Scene();
+  const entries = [folder('assets', 4161), folder('tests', 4161)];
+  const sites = districtPlaces([], { checkoutId: 'test', entries, total: entries.length, largest: [] });
+  await kit.load();
+  const street = coastalStreets(scene, 1, new T.MeshBasicMaterial(), undefined, kit);
+  try {
+    street.update(sites, []);
+    expect(new Set(sites.map(site => site.side)).size).toBe(2);
+    const slopes = sites.map(site => {
+      const road = districtRoute(site);
+      const pose = { path: road.path, distance: road.length, side: 0, facing: 1 } as const;
+      const { at } = road.position(pose);
+      street.focus(at, site.key);
+      const house = street.building(site.key)!;
+      expect(house).toBeDefined();
+      const bounds = visibleBounds(house);
+      const roof = bounds.getCenter(v()).setY(bounds.max.y);
+      const size = (z: number) => new T.Raycaster(house.localToWorld(v(-1.31, 11, z)), v(0, -1, 0))
+        .intersectObject(house)[0]!.point.y;
+      for (const aspect of [390 / 844, 1.6]) {
+        const camera = new T.PerspectiveCamera(50, aspect, .055, 145);
+        for (const look of [undefined, { view: 'overlook', yaw: 0, pitch: 0 }] as const) {
+          frameRoute(camera, road, pose, look);
+          const position = camera.position.clone(), fov = camera.fov;
+          frameFolder(camera, bounds, at);
+          camera.updateMatrixWorld();
+          expect(camera.position).toEqual(position);
+          for (const point of [at, roof]) {
+            const ndc = point.clone().project(camera);
+            expect(Math.max(Math.abs(ndc.x), Math.abs(ndc.y)), `${site.label} ${aspect} ${look?.view}`).toBeLessThan(1);
+          }
+          frameRoute(camera, road, pose, look);
+          expect(camera.fov).toBe(fov);
+        }
+      }
+      return size(-.84) - size(-1.50);
+    });
+    expect(Math.abs(slopes[0]!)).toBeLessThan(.1);
+    expect(slopes[1]!).toBeGreaterThan(.5);
+  } finally {
+    street.release();
     kit.close();
     dispose(scene);
     vi.unstubAllGlobals();

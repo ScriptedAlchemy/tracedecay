@@ -194,9 +194,11 @@ function parcel(parent: T.Object3D, site: DistrictSite, seed: number, title?: st
   }
   batch(house);
   let folderDetails: T.Group | undefined;
+  let bounds: T.Box3 | undefined;
   // Survey refreshes can briefly withdraw the graph and then return it.
   // Keep the foundation and its occupied rooms while the trim and roof change.
   function decorate() {
+    bounds = undefined;
     const trim = group(house);
     if (title !== undefined) parcelSign(trim, key, title, !!site.warning);
     frontage(trim, site);
@@ -226,6 +228,10 @@ function parcel(parent: T.Object3D, site: DistrictSite, seed: number, title?: st
     get site() { return site; },
     get rail() { return trim.getObjectByName('code-lanterns'); },
     fittings,
+    folderBounds() {
+      if (building && (site.entry ?? site.region?.entry)?.folder)
+        return bounds ??= new T.Box3().setFromObject(house);
+    },
     detail(camera: T.Vector3) {
       if (!folderDetails) return false;
       const reach = folderDetails.visible ? 22 : 18;
@@ -253,6 +259,7 @@ function parcel(parent: T.Object3D, site: DistrictSite, seed: number, title?: st
       return true;
     },
     furnish(facades: Facades) {
+      bounds = undefined;
       building = facades(style);
       house.add(building);
     },
@@ -342,6 +349,7 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
     building(key: string) {
       return facades ? homes.get(key)?.fittings.parent : undefined;
     },
+    folderBounds: (key: string) => homes.get(key)?.folderBounds(),
     civic(key: string) {
       const home = homes.get(key);
       const site = home?.site;

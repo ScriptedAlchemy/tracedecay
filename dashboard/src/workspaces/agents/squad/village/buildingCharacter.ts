@@ -12,17 +12,17 @@ const growth = (count: number) => Math.min(6, Math.log2(1 + count));
 
 // The front wall of the projecting bay is at z=1.57, beyond both shells
 // and behind the sign. Keep the common porch open below.
-function casements(bay: Group, width: number, floor: number, height: number, panes: number) {
+function casements(bay: Group, width: number, floor: number, height: number, panes: number, trim = bay) {
   const pitch = (width - .21) / panes;
   const span = Math.min(.58, pitch * .88);
   for (let i = 0; i < panes; i++) {
     const x = (i - (panes - 1) / 2) * pitch;
-    archedPanel(bay, oak, x, floor, 1.56, span, height, .05);
+    archedPanel(trim, oak, x, floor, 1.56, span, height, .05);
     archedPanel(bay, '#ffcf71', x, floor + .05, 1.6, span - .075, height - .1, .025);
-    box(bay, oak, x, floor + height * .43, 1.63, .028, height * .81, .025);
-    box(bay, oak, x, floor + height * .57, 1.63, span, .036, .03);
+    box(trim, oak, x, floor + height * .43, 1.63, .028, height * .81, .025);
+    box(trim, oak, x, floor + height * .57, 1.63, span, .036, .03);
   }
-  box(bay, cedar, 0, floor, 1.61, width - .09, .075, .16);
+  box(trim, cedar, 0, floor, 1.61, width - .09, .075, .16);
 }
 
 function clockwork(bay: Group, y: number, loops: number) {
@@ -263,12 +263,12 @@ export function folderCharacter(parent: Group, entry: RepositoryEntry, detail = 
     for (let row = 0; row < rows; row++) {
       const floor = base + row * pitch;
       box(bay, oak, 0, floor, .84, width + .08, .086, 1.59);
-      casements(trim, width, floor + .135, pitch - .27, 2);
+      casements(bay, width, floor + .135, pitch - .27, 2, trim);
       if (floor > 3.4) {
         for (const side of [-1, 1]) {
           const z = .84 + side * .34;
           box(trim, oak, 0, floor + pitch / 2, z, width + .033, pitch * .69, .395);
-          box(trim, '#ffca66', 0, floor + pitch / 2, z, width + .05, pitch * .56, .287);
+          box(bay, '#ffca66', 0, floor + pitch / 2, z, width + .05, pitch * .56, .287);
           box(trim, cedar, 0, floor + pitch * .57, z, width + .075, .045, .328);
         }
       }

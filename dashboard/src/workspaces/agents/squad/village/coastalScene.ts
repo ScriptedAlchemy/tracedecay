@@ -112,6 +112,35 @@ export function frameRoute(camera: T.PerspectiveCamera, road: CoastalRoad, pose:
   return { at, facing, angle: ground.angle };
 }
 
+export function frameFolder(camera: T.PerspectiveCamera, bounds: T.Box3, at: T.Vector3, amount = 1) {
+  const landmarks = [at, at.clone().add(new T.Vector3(0, 1.3, 0))];
+  for (const x of [bounds.min.x, bounds.max.x]) {
+    for (const y of [bounds.min.y, bounds.max.y]) {
+      for (const z of [bounds.min.z, bounds.max.z]) landmarks.push(new T.Vector3(x, y, z));
+    }
+  }
+  const probe = new T.Vector3();
+  const margin = .88;
+  camera.updateMatrixWorld();
+  if (landmarks.every(point => {
+    probe.copy(point).project(camera);
+    return probe.z < 1 && Math.max(Math.abs(probe.x), Math.abs(probe.y)) <= margin;
+  })) return;
+  const rotation = camera.quaternion.clone();
+  camera.lookAt(bounds.getCenter(probe));
+  camera.updateMatrixWorld();
+  let tangent = Math.tan(T.MathUtils.degToRad(camera.fov / 2));
+  for (const point of landmarks) {
+    probe.copy(point).applyMatrix4(camera.matrixWorldInverse);
+    if (probe.z < -camera.near)
+      tangent = Math.max(tangent, Math.max(Math.abs(probe.x) / camera.aspect, Math.abs(probe.y)) / (-probe.z * margin));
+  }
+  const fitted = Math.min(122, T.MathUtils.radToDeg(2 * Math.atan(tangent)));
+  camera.fov = T.MathUtils.lerp(camera.fov, fitted, amount);
+  camera.quaternion.slerp(rotation, 1 - amount);
+  camera.updateProjectionMatrix();
+}
+
 // Only public geometry and the anonymous player survive an in-page scope change.
 // No project labels, readers, callbacks or survey data belong to this layer.
 function publicCoast(seed: number, software: boolean, wake: () => void) {
@@ -174,6 +203,7 @@ export function coastalScene(
   const residents = group(town);
   map.attach(residents, scene);
   let outdoors: { at: T.Vector3; path: string; retreat: number } | undefined;
+  let folderFrame: { path: string; bounds?: T.Box3 } | undefined;
   function redraw() {
     renderer.shadowMap.needsUpdate = true;
     wake();
@@ -392,6 +422,7 @@ export function coastalScene(
       camera.aspect = canvasAspect();
       const road = roads.find(r => r.path === pose.path);
       gate = !departing && road && walkZone(road, pose.distance) === 'Gate' ? road.path : undefined;
+      folderFrame = undefined;
       if (!road) return;
       if (interior) {
         const { view, group: root } = interior;
@@ -425,6 +456,15 @@ export function coastalScene(
       }
       if (camera.view?.enabled) camera.clearViewOffset();
       const { at, facing, angle } = frameRoute(camera, road, pose, look);
+      if (!overview && !departing && 'site' in road && (road.site.entry ?? road.site.region?.entry)?.folder &&
+          (!look || look.view === 'overlook' && !look.yaw && !look.pitch && !look.lift)) {
+        const amount = look?.view ? Number(!!gate) : 1 - T.MathUtils.smoothstep(road.length - pose.distance, 0, .14);
+        if (amount) {
+          const bounds = streets.folderBounds(road.path);
+          folderFrame = { path: road.path, bounds };
+          if (bounds) frameFolder(camera, bounds, at, amount);
+        }
+      }
       if (departing) {
         streets.focus(at, 'departure');
         outdoors = undefined;
@@ -462,7 +502,7 @@ export function coastalScene(
           resident.rotation.y = angle;
         }
       }
-      return angle;
+      return folderFrame?.bounds ? -camera.rotation.y : angle;
     },
     // Only public scenery and the anonymous operator remain during admission.
     depart(pose: WalkPose) {
@@ -562,6 +602,7 @@ export function coastalScene(
         actors.labels(canvas, presentedCamera, !!room);
       });
       if (software) stagedCamera.copy(camera);
+      if (folderFrame && streets.folderBounds(folderFrame.path) !== folderFrame.bounds) wake();
       waiting?.();
       return port.sailing || travelling || !!inspection;
     },
