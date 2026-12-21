@@ -99,26 +99,28 @@ export function WalkPicker({ current, places, query, gates, home, offset, walk, 
     try {
       const projects = await query<Address[]>('projects', {}, signal);
       signal.throwIfAborted();
-      if (!home || home.source || home.checkoutId !== id ||
-          !projects.some(row => row.projectId === current.projectId && row.checkoutId === id)) throw new Error('denied');
+      if (!projects.some(row => row.projectId === current.projectId && row.checkoutId === id)) throw new Error('denied');
+      const root = !home || !gate ? await read({ directory: '', branches: false, offset: 0 }, signal) : undefined;
+      signal.throwIfAborted();
+      const origin = home ?? root;
+      if (!origin || origin.source || origin.checkoutId !== id ||
+          (root && (root.checkoutId !== id || root.head !== origin.head || root.branch !== origin.branch))) throw new Error('stale');
       if (gate) {
         const path = fileAddress(id, gate.path);
-        const index = home.entries.findIndex(entry => entry.path === gate.path && !entry.folder);
-        const previous = home.entries[index];
+        const index = origin.entries.findIndex(entry => entry.path === gate.path && !entry.folder);
+        const previous = origin.entries[index];
+        const pageOffset = home ? offset : 0;
         const saved = gate.street ?? (previous && {
-          ordinal: offset + index, parcel: previous.parcel, directoryRevision: home.directoryRevision,
+          ordinal: pageOffset + index, parcel: previous.parcel, directoryRevision: origin.directoryRevision,
         });
-        if (gate.checkoutId !== id || gate.head !== home.head || gate.branch !== home.branch ||
-            (previous?.ordinal !== undefined && previous.ordinal !== offset + index) ||
+        if (gate.checkoutId !== id || gate.head !== origin.head || gate.branch !== origin.branch ||
+            (previous?.ordinal !== undefined && previous.ordinal !== pageOffset + index) ||
             gate.route.path !== path || gate.pose.path !== path) throw new Error('stale');
-        const street = await locateStreet(gate.path, home, read, signal);
+        const street = await locateStreet(gate.path, origin, read, signal);
         const entry = street?.page.entries.find(row => row.path === gate.path);
         if (!street || street.page.source || !entry || (saved && (entry.ordinal !== saved.ordinal ||
             entry.parcel !== saved.parcel || street.page.directoryRevision !== saved.directoryRevision))) throw new Error('stale');
         if (saved) destination = { ...street, gate };
-      } else {
-        const root = await read({ directory: '', branches: false, offset: 0 }, signal);
-        if (root.checkoutId !== id || root.head !== home.head || root.branch !== home.branch) throw new Error('stale');
       }
     } catch {
       if (!signal.aborted) {

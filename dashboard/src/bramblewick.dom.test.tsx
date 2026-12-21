@@ -4,7 +4,7 @@ import { WalkPicker } from './bramblewick.tsx';
 import type { FileGate, RepositorySurvey } from './workspaces/agents/squad/model.ts';
 import { fileAddress } from './workspaces/agents/squad/village/coastalDistrict.ts';
 
-function trip(offset = 12, visible: 'gate' | 'parent' | 'previous' = 'gate') {
+function trip(offset = 12, visible: 'gate' | 'parent' | 'previous' | 'loading' = 'gate') {
   const current = { projectId: 'project', checkoutId: 'west' };
   const places = ['west', 'east'].map(id => ({ id, label: id, group: 'Local checkouts' }));
   const path = 'src/beta.ts';
@@ -33,7 +33,9 @@ function trip(offset = 12, visible: 'gate' | 'parent' | 'previous' = 'gate') {
     ...home, directoryRevision: visible === 'parent' ? 'root' : 'street',
     entries: [{ ...entry, path: visible === 'parent' ? 'src' : 'src/earlier.ts', folder: visible === 'parent' }],
   };
-  const view = render(<WalkPicker home={page} {...{ current, places, gates, query, offset, read, walk, withdraw }} />);
+  if (visible === 'loading') read.mockResolvedValueOnce({ ...home, entries: [], directoryRevision: 'root' });
+  const view = render(<WalkPicker home={visible === 'loading' ? undefined : page}
+    {...{ current, places, gates, query, offset, read, walk, withdraw }} />);
   const picker = screen.getByRole('combobox', { name: 'Walk to checkout' });
   const choose = (value: string) => act(async () => { fireEvent.change(picker, { target: { value } }); });
   return { gate, gates, query, located, read, walk, withdraw, choose, places, picker, view };
@@ -49,10 +51,10 @@ it.each([0, 12, 36])('returns to the second door without a prior ordinal at offs
   expect(picker.isConnected).toBe(true);
 });
 
-it.each(['parent', 'previous'] as const)('restores the verified saved street after moving to the %s page', async visible => {
+it.each(['parent', 'previous', 'loading'] as const)('restores the verified saved street after moving to the %s page', async visible => {
   const { read, walk, withdraw, choose, places, gate, located, gates } = trip(24, visible);
   await choose('west');
-  expect(read).toHaveBeenCalledOnce();
+  expect(read).toHaveBeenCalledTimes(visible === 'loading' ? 2 : 1);
   expect(walk).toHaveBeenCalledWith(places[0], {
     gate, page: located, query: { directory: 'src', offset: 24, branches: false }, parents: [{ directory: '', offset: 0 }],
   });
