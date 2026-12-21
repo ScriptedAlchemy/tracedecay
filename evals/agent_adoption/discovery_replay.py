@@ -14,6 +14,7 @@ import time
 from grade import load_scenarios
 from standalone_first_calls import (
     DECISION_NOTE, DECISIONS, FIRST_CALLS, GRAPH, HISTORY, MESSAGE, NO_ROUTE, SESSION, SOURCE, SUMMARY,
+    missing_evidence,
 )
 
 HERE = Path(__file__).resolve().parent
@@ -193,9 +194,7 @@ def capture_calls(mcp, cases, catalog, *, history=False):
                 continue
             raise ValueError(f"{case_id} requires {name}, absent from tools/list")
         failed, payload, receipt = mcp.call(name, arguments)
-        evidence = payload.get(evidence_field)
-        encoded = json.dumps(evidence, ensure_ascii=False)
-        missing = [value for value in expected if value not in encoded]
+        missing = missing_evidence(case_id, payload)
         results[case_id] = {
             "state": "refused" if failed else "unexpected-evidence" if missing else "verified",
             "evidence_field": evidence_field, "expected_evidence": expected, "attempts": 1,
@@ -278,10 +277,10 @@ def controls(mcp, revision):
     if failed or "".join(item["text"] for item in page["sources"] + following["sources"]) != MESSAGE:
         raise ValueError("History expansion did not return the cited fixture text")
     report["history_expand_continued"] = receipt
-    failed, repaired, receipt = mcp.call(GRAPH, {
-        "operation": "callers", "symbol": {"name": "compute_total", "filePath": "src/pricing.rs"},
-    })
-    if failed or not any(node["name"] == "place_order" for node in repaired.get("nodes", ())):
+    case_id = "trace_callers_compute_total"
+    name, arguments, _, _ = FIRST_CALLS[case_id]
+    failed, repaired, receipt = mcp.call(name, arguments)
+    if failed or missing_evidence(case_id, repaired):
         raise ValueError("Corrected caller request did not reach place_order")
     report["missing_symbol_retry"] = {"retries": 1, **receipt}
     return report
