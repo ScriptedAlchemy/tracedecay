@@ -891,7 +891,7 @@ function boundReader({ workspaceRoot, projectId }, api, { engines, signal: lifet
     const current = reused ? retained : await Effect.runPromise(engines.index(checkout, snapshot), { signal });
     signal.throwIfAborted();
     // Identical samples can have distinct selectors. Refresh follows the most recent one.
-    if (!graph) Object.assign(current, { agent: true, path, other, terms, hints: snapshot.hints,
+    if (!graph) Object.assign(current, { agent: true, path, other, terms,
       listed: snapshot.listed, failed: snapshot.failed, relevant: snapshot.relevant });
     async function verifySnapshot() {
       const checked = await verified(checkout.root, snapshot, signal, confirmSample);

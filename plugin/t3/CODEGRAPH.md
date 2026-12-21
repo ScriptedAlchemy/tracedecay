@@ -11,8 +11,11 @@ query after the save separately from any explicit freshness check.
 
 - **T3 and MCP.** After a graph query and a save, send `{"operation":"freshness"}`
   to T3's `code-query` for the same repository or to `tracedecay_project_code`
-  in the same MCP session. This compares HEAD and the sampled files with the
-  retained generation. Record `index.changedPaths` and rerun the graph query
+  in the same MCP session. Freshness compares HEAD and the sampled files with
+  the retained generation. When the last query used Git to find matches,
+  freshness repeats that search so a new caller can enter the sample.
+  `index.changedPaths` includes files that enter or leave the sample, even
+  when their bytes did not change. Record the paths and rerun the graph query
   to read the saved code. If the reader has lost its generation, freshness
   reports `index.state: "unindexed"`.
 - **Standalone CLI and TypeScript SDK.** Rerun the graph query after saving.

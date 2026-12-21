@@ -215,8 +215,8 @@ const sampleSources = Effect.fn('TraceDecay.sampleSources')(function* (
     }
   }
   const head = yield* readHead(root);
-  const hints = visiblePaths ? {} : (compare ? retained?.hints : undefined) ??
-    (paths.size > sample.context.files ? yield* captureHints(root, prefix, terms, untrackedSources, paths.size) : {});
+  const hints = !visiblePaths && paths.size > sample.context.files
+    ? yield* captureHints(root, prefix, terms, untrackedSources, paths.size) : {};
   const directory = path ? dirname(path).split('/') : [];
   const searchName = terms?.search && terms.identifiers[0]?.toLowerCase();
   const language = path && extname(path);
@@ -287,6 +287,6 @@ const sampleSources = Effect.fn('TraceDecay.sampleSources')(function* (
     }
   }
   const fingerprint = digest(JSON.stringify([root, head, files.map(file => [file.path, file.sha]).sort()]));
-  return { files, head, fingerprint, hints, omitted: paths.size - files.length, listed: listed.size, failed,
+  return { files, head, fingerprint, omitted: paths.size - files.length, listed: listed.size, failed,
     relevant: { matched, omitted: relevantOmitted, prefix } };
 });
