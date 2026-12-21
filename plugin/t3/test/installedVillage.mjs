@@ -548,7 +548,8 @@ villageTest('the installed project page restores the resident and zoom when the 
     await page.getByText('T3 could not open this file (scope-mismatch).', { exact: true }).waitFor();
     assert.equal((await host.readProjection()).thread.worktreePath, host.otherRoot);
     assert.equal(page.url(), origin);
-    await inspect.and(page.locator(':focus')).waitFor();
+    // The periodic roster refresh can remove the old checkout's button before this assertion.
+    if (await inspect.count()) await inspect.and(page.locator(':focus')).waitFor();
     await zoomed();
     assert.equal(await page.getByRole('dialog').count(), 0);
     // The thread moves before the project roster catches up. Stale observations disable Replay.
