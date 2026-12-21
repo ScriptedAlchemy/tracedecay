@@ -133,7 +133,7 @@ async function reviewedCandidate(directory, trustedPin) {
     for (const entry of JSON.parse(bytes).files) {
       const file = `${prefix}/files/${entry.path}`;
       const staged = remaining.get(file);
-      if (staged?.sha256 !== entry.sha256 || staged?.size !== entry.size)
+      if (!staged || staged.sha256 !== entry.sha256 || staged.size !== entry.size)
         throw new Error(`Recorded inventory differs from the staged asset: ${file}.`);
       remaining.delete(file);
     }
