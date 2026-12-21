@@ -402,7 +402,7 @@ def execute(stage, folder, pr, script, provider, root, minutes, cpus, memory):
     folder.mkdir()
     (folder / "check.sh").write_text(script)
     if not pr["fork"]:
-        script = span.provider_setup(provider["id"]) + script
+        script = span.provider_setup() + script
     start = time.monotonic()
     project = ["--project", str(stage), "--no-profile"]
     input_path = Path(os.devnull)

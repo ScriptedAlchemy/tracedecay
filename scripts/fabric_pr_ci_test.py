@@ -117,7 +117,7 @@ jobs:
 
 
 class ProviderSetupTests(unittest.TestCase):
-    def test_selects_only_the_provider_ca(self):
+    def test_every_guest_trusts_every_provider_ca_on_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             directory = home / ".local/share/tracedecay/ci/provider-ca"
@@ -138,33 +138,28 @@ class ProviderSetupTests(unittest.TestCase):
                 )
                 return result.stdout
 
-            ca = make_cert("ca")
-            identity = "SHA256:" + "a" * 64
-            path = directory / ("a" * 64 + ".pem")
-            path.write_bytes(ca.rstrip(b"\n").replace(b"\n", b"\r\n"))
             with patch.object(Path, "home", return_value=home):
-                self.assertEqual(ci.span.provider_setup("SHA256:" + "b" * 64), "")
-                prelude = ci.span.provider_setup(identity)
-            self.assertIn(ca.decode("ascii"), prelude)
-            self.assertEqual(prelude.count("-----BEGIN CERTIFICATE-----"), 1)
+                self.assertEqual(ci.span.provider_setup(), "")
+            first, second = make_cert("ca"), make_cert("ca")
+            path = directory / ("a" * 64 + ".pem")
+            path.write_bytes(first.rstrip(b"\n").replace(b"\n", b"\r\n"))
+            (directory / ("b" * 64 + ".pem")).write_bytes(second)
+            with patch.object(Path, "home", return_value=home):
+                prelude = ci.span.provider_setup()
+            self.assertIn(first.decode("ascii") + second.decode("ascii"), prelude)
+            self.assertEqual(prelude.count("-----BEGIN CERTIFICATE-----"), 2)
             self.assertIn('mount --bind "$HOME/provider-ca.crt" /etc/ssl/certs/ca-certificates.crt', prelude)
             self.assertTrue(prelude.endswith("\n"))
 
             for invalid in (
                 make_cert("leaf"),
-                ca * 2,
-                ca + b"-----BEGIN PRIVATE KEY-----\nYQ==\n-----END PRIVATE KEY-----\n",
+                first * 2,
+                first + b"-----BEGIN PRIVATE KEY-----\nYQ==\n-----END PRIVATE KEY-----\n",
                 b"-----BEGIN CERTIFICATE-----\nYQ==\n-----END CERTIFICATE-----\n",
             ):
                 path.write_bytes(invalid)
                 with self.assertRaises(ValueError):
-                    ci.span.provider_setup(identity, directory)
-
-    def test_refuses_malformed_provider_ids(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            for identity in ("SHA256:../other", "SHA256:" + "A" * 64, "SHA256:" + "a" * 63):
-                with self.subTest(identity=identity), self.assertRaises(ValueError):
-                    ci.span.provider_setup(identity, tmp)
+                    ci.span.provider_setup(directory)
 
 
 class JobTests(unittest.TestCase):

@@ -22,33 +22,36 @@ MIB_PER_CPU = 4096
 SMALL_CHECKS_PER_MEMBER = 2
 
 
-def provider_setup(provider_id, directory=None):
-    identity = re.fullmatch(r"SHA256:([0-9a-f]{64})", provider_id)
-    if not identity:
-        raise ValueError("Invalid Fabric provider ID")
+def provider_setup(directory=None):
+    """Return the script that adds every provider CA on file to a guest's trust store.
+
+    A check does not know which machine it will run on, so each guest trusts all of them.
+    """
     directory = Path.home() / ".local/share/tracedecay/ci/provider-ca" if directory is None else Path(directory)
-    path = directory / f"{identity[1]}.pem"
-    try:
-        pem = path.read_text(encoding="ascii")
-        envelope = re.fullmatch(
-            r"-----BEGIN CERTIFICATE-----\n((?:[A-Za-z0-9+/=]+\n)+)-----END CERTIFICATE-----\n?", pem
-        )
-        if not envelope:
-            raise ValueError("expected one PEM certificate")
-        der = base64.b64decode(envelope[1].replace("\n", ""), validate=True)
-        pem = ssl.DER_cert_to_PEM_cert(der)
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        context.load_verify_locations(cadata=pem)
-        if context.get_ca_certs(binary_form=True) != [der]:
-            raise ValueError("expected one public CA certificate")
-    except FileNotFoundError:
+    roots = []
+    for path in sorted(directory.glob("*.pem")):
+        try:
+            envelope = re.fullmatch(
+                r"-----BEGIN CERTIFICATE-----\n((?:[A-Za-z0-9+/=]+\n)+)-----END CERTIFICATE-----\n?",
+                path.read_text(encoding="ascii"),
+            )
+            if not envelope:
+                raise ValueError("expected one PEM certificate")
+            der = base64.b64decode(envelope[1].replace("\n", ""), validate=True)
+            pem = ssl.DER_cert_to_PEM_cert(der)
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            context.load_verify_locations(cadata=pem)
+            if context.get_ca_certs(binary_form=True) != [der]:
+                raise ValueError("expected one public CA certificate")
+        except (ValueError, ssl.SSLError) as exc:
+            raise ValueError(f"Invalid provider CA {path}: {exc}") from exc
+        roots.append(pem)
+    if not roots:
         return ""
-    except (ValueError, ssl.SSLError) as exc:
-        raise ValueError(f"Invalid provider CA {path}: {exc}") from exc
     return (
         "set -e\n"
         'cat /etc/ssl/certs/ca-certificates.crt - > "$HOME/provider-ca.crt" <<\'FABRIC_PROVIDER_CA\'\n'
-        f"{pem}FABRIC_PROVIDER_CA\n"
+        f"{''.join(roots)}FABRIC_PROVIDER_CA\n"
         'mount --bind "$HOME/provider-ca.crt" /etc/ssl/certs/ca-certificates.crt\n'
     )
 
