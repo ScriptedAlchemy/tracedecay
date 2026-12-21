@@ -5,6 +5,31 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-beta.142](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.141...v1.0.0-beta.142) (2026-12-21)
+
+
+### Features
+
+* **dev:** add --live and --output to scripts/dev ([#5461](https://github.com/ScriptedAlchemy/tracedecay/issues/5461)) ([65db347](https://github.com/ScriptedAlchemy/tracedecay/commit/65db3473eabcd32a6023dd68bcbacb3e4c8330b4))
+* **scripts:** let Fabric Span place pooled PR checks ([#5467](https://github.com/ScriptedAlchemy/tracedecay/issues/5467)) ([93f4ae0](https://github.com/ScriptedAlchemy/tracedecay/commit/93f4ae027bcb2b401e81ee314215b7c4c251baa1))
+* **scripts:** run open PRs' Linux checks across the Fabric fleet ([#5459](https://github.com/ScriptedAlchemy/tracedecay/issues/5459)) ([b8ce745](https://github.com/ScriptedAlchemy/tracedecay/commit/b8ce7455cbb7ebefcbb3a7bc9a14d4d81480089c))
+* ship the shared Effect application and retire the Rust daemon ([#5434](https://github.com/ScriptedAlchemy/tracedecay/issues/5434)) ([8a58656](https://github.com/ScriptedAlchemy/tracedecay/commit/8a58656fe5b572083c4813a297c970e0c62c3293))
+* **t3:** land Effect v4 standalone, automation and world integration ([#5405](https://github.com/ScriptedAlchemy/tracedecay/issues/5405)) ([20b9fe5](https://github.com/ScriptedAlchemy/tracedecay/commit/20b9fe534976580fbda810a70db3f68e682221cc))
+
+
+### Bug Fixes
+
+* **automation:** fence scheduler ticks on writer loss ([#5452](https://github.com/ScriptedAlchemy/tracedecay/issues/5452)) ([bf46ea4](https://github.com/ScriptedAlchemy/tracedecay/commit/bf46ea4a413c81f4a9951085cf25d46bd541dc25))
+* **bramblewick:** connect project shores and surveyed terraces ([#5447](https://github.com/ScriptedAlchemy/tracedecay/issues/5447)) ([45b909d](https://github.com/ScriptedAlchemy/tracedecay/commit/45b909dd6e9239deaf61441c4183b735df2fd0e0))
+* **bramblewick:** expose the map view with its presented frame ([#5458](https://github.com/ScriptedAlchemy/tracedecay/issues/5458)) ([a42b826](https://github.com/ScriptedAlchemy/tracedecay/commit/a42b8262cc335843e7f78fae4e7c918d9e7fab9c))
+* **dashboard:** preserve SSE delivery across reconnects and refreshes ([#5462](https://github.com/ScriptedAlchemy/tracedecay/issues/5462)) ([aa8b359](https://github.com/ScriptedAlchemy/tracedecay/commit/aa8b359b8d80a1455d8dfe6ff752245c81923949))
+* **deps:** update dependency electron to v45 ([#5428](https://github.com/ScriptedAlchemy/tracedecay/issues/5428)) ([dd0c577](https://github.com/ScriptedAlchemy/tracedecay/commit/dd0c5773d4f768814859f30fbdc78a0abd43d217))
+* **dev:** install the checkout's lockfile in each guest ([#5466](https://github.com/ScriptedAlchemy/tracedecay/issues/5466)) ([421c275](https://github.com/ScriptedAlchemy/tracedecay/commit/421c275271cce76883a9cae6003c9448b34f59f6))
+* **mockups:** load graph profile exports at runtime ([#5446](https://github.com/ScriptedAlchemy/tracedecay/issues/5446)) ([841a0c3](https://github.com/ScriptedAlchemy/tracedecay/commit/841a0c3f41adf0786d25d6a0540de8c476e9d251))
+* **scripts:** keep the logs of tests that failed in a guest ([#5464](https://github.com/ScriptedAlchemy/tracedecay/issues/5464)) ([9012df1](https://github.com/ScriptedAlchemy/tracedecay/commit/9012df1b8486897b9e7c33d34aee20efacbdc1aa))
+* **standalone:** bind survey continuations to the checkout ([#5455](https://github.com/ScriptedAlchemy/tracedecay/issues/5455)) ([27388e8](https://github.com/ScriptedAlchemy/tracedecay/commit/27388e88bc434e05dfa13400a41ec40d34ffb0fd))
+* **t3:** bind hook evidence to the physical checkout ([#5456](https://github.com/ScriptedAlchemy/tracedecay/issues/5456)) ([14b8979](https://github.com/ScriptedAlchemy/tracedecay/commit/14b89798c4b5b7a355ca9ff5d247c2b6def041ae))
+
 ## [1.0.0-beta.141](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.140...v1.0.0-beta.141) (2026-12-20)
 
 
