@@ -24,7 +24,9 @@ const sortEvidence = values => values.toSorted((a, b) => JSON.stringify(a).local
 function affectedEvidence({ index, stats, nodes, edges, files, sourceDigests, symbolGroups, ...answer }) {
   const { generation, indexedAt, ...captured } = index;
   const { lastUpdated, ...counts } = stats;
-  const byId = new Map(nodes.map(({ id, ...node }) => [id, node]));
+  // Native symbol identities are scoped to the owning repository, and the
+  // isolated standalone checkout and selected host intentionally differ.
+  const byId = new Map(nodes.map(({ id, identity, ...node }) => [id, node]));
   const address = id => {
     const node = byId.get(id);
     assert.ok(node, `Missing node for ${id}`);
