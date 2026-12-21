@@ -57,11 +57,11 @@ def environment(home):
     }
 
 
-def install(package, consumer, env):
+def install(package, consumer, env, *, stdout=None):
     subprocess.run(
         ["npm", "install", "--prefix", consumer, "--offline", "--engine-strict",
          "--ignore-scripts", "--no-audit", "--no-fund", package],
-        env=env, check=True, timeout=120,
+        env=env, check=True, timeout=120, stdout=stdout,
     )
     app = consumer / "node_modules/.bin/tracedecay"
     subprocess.run([app, "--list-operations"], env=env, check=True, timeout=30, stdout=subprocess.DEVNULL)

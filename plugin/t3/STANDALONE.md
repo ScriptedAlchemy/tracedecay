@@ -381,7 +381,10 @@ The server binds one checkout and offers four read-only tools by default,
 `tracedecay_history` offers `recall`, `expand` and `handoff` for a provider and
 session in that checkout. The operator selects the private file at startup.
 Clients cannot switch files or write history. Expansion requires a current
-revision. To check for saved edits since a graph query, call
+revision. `tools/list` returns the full input schemas for the tools configured
+at server startup. Calls validate their arguments against those schemas
+before running a query. Re-listing in the same session returns the same
+catalog. To check for saved edits since a graph query, call
 `tracedecay_project_code` with `{"operation":"freshness"}` in the same session.
 
 The server never replies to a JSON-RPC notification, including
