@@ -122,7 +122,7 @@ it.each([[1, 390, 26], [10, 1300, 26], [50, 390, 54], [200, 1300, 82]])(
       const name = views.at(-1)!.tags.find(tag => tag.key === id);
       expect(name).toBeDefined();
       expect(name!.x).toBe(pin()!.x);
-      expect(name!.y - pin()!.y).toBe(26);
+      expect(name!.y - 6 - (pin()!.y + 22)).toBe(4);
 
       map.restore({ x: gate.at.x, y: gate.at.y + 1, z: gate.at.z, width: span });
       draw(pending, id);

@@ -188,7 +188,7 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
       if (x < half + 3 || x > w - half - 3) return;
       // On a compact panel the title sits below the host header and the
       // dock can wrap. Keep the request and its resident label clear of both.
-      const above = request ? 22 : 0;
+      const above = request ? 22 : attention ? 6 : 0;
       const below = request ? 22 : attention ? 48 : 0;
       const lower = attention ? (compact ? 184 : 100) + above : 52;
       const upper = h - (attention ? compact ? 110 : 63 : 85) - below;
