@@ -94,8 +94,10 @@ export const makeCodeEngines = ({ open, capacity = retainedCheckouts }) => Effec
       return slot;
     }),
     sample => use(work => runNative(sample, work)),
-    ({ engine }, exit) => !slot ? Effect.sync(() => engine.close())
-      : Exit.hasInterrupts(exit) ? release(root) : Effect.sync(() => engine.endSample()),
+    ({ engine }, exit) => !slot ? Effect.sync(() => engine.close()) : Effect.flatMap(peek(root), current => {
+      if (current !== slot) return Effect.void;
+      return Exit.hasInterrupts(exit) ? release(root) : Effect.sync(() => engine.endSample());
+    }),
   ));
 
   return {

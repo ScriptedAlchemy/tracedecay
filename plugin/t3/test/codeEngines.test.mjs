@@ -101,6 +101,18 @@ test('a temporary engine leaves retained checkouts warm and closes after its rea
   assert.ok(run(pool.peek('/a')) && run(pool.peek('/b')));
 });
 
+test('invalidating a checkout during a sample leaves the replacement generation alone', async t => {
+  const { engines: pool, log } = engines(t);
+  const checkout = { root: '/a' };
+  const index = name => pool.index(checkout, { files: [{ path: 'lib.rs', source: 'pub fn ' + name + '() {}', sha: name }] });
+  await Effect.runPromise(index('original'));
+  const replacement = await Effect.runPromise(pool.temporary('/a', () =>
+    Effect.andThen(pool.release('/a'), index('replacement'))));
+  assert.deepEqual(log, [['open', '/a'], ['cancel', '/a'], ['close', '/a'], ['open', '/a']]);
+  const result = await Effect.runPromise(pool.runNative(replacement, engine => engine.impact('lib.rs')));
+  assert.equal(result.symbols[0].name, 'replacement');
+});
+
 test('interrupting a temporary read cancels its native work before closing it', async t => {
   const { engines: pool, log } = engines(t);
   let started;

@@ -76,6 +76,29 @@ test('a temporary sample uses the retained engine and leaves its navigation gene
   assert.equal(index.mock.calls[1].this, index.mock.calls[0].this);
 });
 
+test('checkout replacement during a temporary proof retires its engine and withholds every citation', async t => {
+  const repo = await project('target');
+  const replacement = await project('target');
+  const reader = api.createReader(repo, nativeAddon);
+  t.after(reader.close);
+  assert.equal((await reader.query(null, input)).nodes[0].name, 'target');
+  const { index } = addon.CodeEngine.prototype;
+  const close = t.mock.method(addon.CodeEngine.prototype, 'close');
+  t.mock.method(addon.CodeEngine.prototype, 'index', async function (...args) {
+    const indexed = await index.apply(this, args);
+    await rename(repo.workspaceRoot, repo.workspaceRoot + '-moved');
+    await rename(replacement.workspaceRoot, repo.workspaceRoot);
+    return indexed;
+  }, { times: 1 });
+  const proof = await reader.query(null, { codeLineage: { filePath: 'lib.rs', postimages: [] } });
+  assert.deepEqual(proof, { checkoutPath: repo.workspaceRoot, filePath: 'lib.rs', state: 'unavailable',
+    digest: null, symbolsComplete: false, symbols: [], postimages: [] });
+  assert.equal(close.mock.callCount(), 1);
+  assert.deepEqual(await reader.query(null, input), { state: 'unavailable' });
+  await reader.close();
+  assert.equal(close.mock.callCount(), 1);
+});
+
 test('closing the portable reader drains an active sample before releasing the caller', async t => {
   const repo = await project('target');
   const reader = api.createReader(repo, nativeAddon);

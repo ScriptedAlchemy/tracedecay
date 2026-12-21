@@ -570,12 +570,16 @@ const prioritizeLineage = Effect.fn('TraceDecay.prioritizeLineage')(function* (n
   return [...rows.values()].slice(0, lineageSymbolLimit);
 });
 
+function unavailableLineage(checkoutPath, filePath) {
+  return { checkoutPath, filePath, state: 'unavailable', digest: null,
+    symbolsComplete: false, symbols: [], postimages: [] };
+}
+
 // A file proof needs neither a repository grep nor a project-wide rebuild.
 // Keep its short-lived index independent of the retained navigation generation.
 const proveLineage = Effect.fn('TraceDecay.proveLineage')(function* (root, checkoutPath, request, native, confirmSample) {
   const { filePath, symbol, postimages } = request;
-  const empty = { checkoutPath, filePath, state: 'unavailable', digest: null,
-    symbolsComplete: false, symbols: [], postimages: [] };
+  const empty = unavailableLineage(checkoutPath, filePath);
   const names = yield* git(root, ['--literal-pathspecs', 'ls-files', '--cached', '--others',
     '--exclude-standard', '-z', '--', filePath]).pipe(Effect.orElseSucceed(() => null));
   if (names === null) return empty;
@@ -793,8 +797,9 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
     return yield* Effect.gen(function* () {
       const result = yield* readCheckout(checkout, checkoutPath, input, confirmSample, registered.root).pipe(Effect.result);
       stillBound ??= sameCheckout(checkout, yield* boundCheckout());
-      if (!stillBound) yield* engines.release(root);
-      return stillBound ? yield* Effect.fromResult(result) : unavailable;
+      if (stillBound) return yield* Effect.fromResult(result);
+      yield* engines.release(root);
+      return input.codeLineage ? unavailableLineage(checkoutPath, input.codeLineage.filePath) : unavailable;
     }).pipe(Effect.onInterrupt(() => engines.release(root)));
   });
 
