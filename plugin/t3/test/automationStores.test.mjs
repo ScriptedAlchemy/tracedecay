@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync, StatementSync } from 'node:sqlite';
 import { test } from 'node:test';
 import * as Effect from 'effect/Effect';
 import { deliveryReceipt } from '../src/automation/receipt.ts';
@@ -330,4 +330,51 @@ test('short claims seek past future deadlines and rotate a saturated provider ac
   const small = await exercise(512);
   const large = await exercise(4096);
   for (const i of small.keys()) assert.ok(small[i] > 0 && large[i] < 2 * small[i], `SQLite VM steps grew from ${small} to ${large}`);
+});
+
+test('distinct retry deadlines cannot force a query per session before or across the cursor', async t => {
+  const prepare = t.mock.method(DatabaseSync.prototype, 'prepare');
+  const queries = t.mock.method(StatementSync.prototype, 'all');
+  const exercise = async (future, due, tail, distinct = true) => {
+    const file = scratch(t);
+    await run(Effect.gen(function* () {
+      yield* makeSummaryQueue(file);
+      const db = new DatabaseSync(file);
+      try {
+        db.prepare(`WITH RECURSIVE rows(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM rows WHERE i<?)
+          INSERT INTO summary_queue(provider, sessionId, state, newestSourceId, nextAttemptAtMs)
+          SELECT 'claude','future-'||i,'retryable',1,1000000000000 FROM rows`).run(future);
+        db.prepare(`WITH RECURSIVE rows(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM rows WHERE i<?)
+          INSERT INTO summary_queue(provider, sessionId, state, newestSourceId, nextAttemptAtMs)
+          SELECT 'claude','d'||i,'retryable',1,900000-(
+            CASE WHEN ? THEN (i*31)%? WHEN i<=4 THEN i ELSE 0 END) FROM rows`).run(due, +distinct, due);
+        if (tail !== null) db.prepare("INSERT INTO summary_turns(provider, lastQueueId) VALUES ('claude',?)")
+          .run(future + due - tail);
+      } finally {
+        db.close();
+      }
+    }));
+    return run(Effect.gen(function* () {
+      const queue = yield* makeSummaryQueue(file);
+      prepare.mock.resetCalls();
+      queries.mock.resetCalls();
+      const claims = yield* queue.claimDue(1000000, 4);
+      assert.ok(queries.mock.callCount() < 32, 'expected bounded page queries');
+      const work = prepare.mock.calls.reduce((sum, { result }) => sum + result.stat('vmStep'), 0);
+      assert.deepEqual(claims.map(c => c.sessionId), tail === 2
+        ? ['d' + (due - 1), 'd' + due, 'd1', 'd2'] : ['d1', 'd2', 'd3', 'd4']);
+      for (const claim of claims) assert.equal((yield* queue.read(claim)).claimId, claim.claimId);
+      return work;
+    }));
+  };
+  for (const tail of [null, 0, 2]) {
+    const small = await exercise(16384, 4096, tail);
+    const large = await exercise(65536, 4096, tail);
+    assert.ok(small > 0 && large < 2 * small, `SQLite VM steps grew from ${small} to ${large}`);
+  }
+  for (const distinct of [false, true]) {
+    const small = await exercise(12, 65536, null, distinct);
+    const large = await exercise(20, 65536, null, distinct);
+    assert.ok(small > 0 && large < 2 * small, `SQLite VM steps grew from ${small} to ${large}`);
+  }
 });
