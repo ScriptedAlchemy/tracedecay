@@ -4,7 +4,7 @@ import { toUSVString } from 'node:util';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { ConversationError, conversationId, exchangeRequest, hash } from '../lcm/standaloneConversation.ts';
-import { conversationHistory } from '../standaloneHistory.ts';
+import { captureHistory } from '../standaloneHistory.ts';
 import { isRetainableMessage, maxMessageCharacters } from './messageText.ts';
 import { checkoutIdentity } from './standaloneIdentity.ts';
 
@@ -125,18 +125,14 @@ export const captureHook = Effect.fn('TraceDecay.captureHook')(function* (
   });
 
   const session = { provider, sessionId };
-  const status = yield* Effect.scoped(conversationHistory(file, { ...session, operation: 'capture-status' }, checkout));
-  if (!('state' in status) || status.state !== 'enabled' || !('consentRevision' in status)) return yield* denied();
-  const { cursor, consentRevision } = status;
-  const key = nativeId ? 'id:' + nativeId : 'cursor:' + cursor;
-  const reference = event + ':' + key;
-  const runId = Schema.is(conversationId)(reference) ? reference : event + ':digest:' + hash(key);
-  const run = { ...session, runId, revision: null, cursor, consentRevision };
-  const record = message && isRetainableMessage(message.text) && { ...run, operation: 'record', messages: [message] };
-  const gap = !message ? 'source-unavailable' :
-    message.text.length > maxMessageCharacters || record ? 'source-truncated' : 'source-withheld';
-  const request = record && validRecord(record) ? record : {
-    ...run, operation: 'capture-gap', gap,
-  };
-  return yield* conversationHistory(file, request, checkout);
+  return yield* captureHistory(file, session, checkout, ({ cursor, consentRevision }) => {
+    const key = nativeId ? 'id:' + nativeId : 'cursor:' + cursor;
+    const reference = event + ':' + key;
+    const runId = Schema.is(conversationId)(reference) ? reference : event + ':digest:' + hash(key);
+    const run = { ...session, runId, revision: null, cursor, consentRevision };
+    const record = message && isRetainableMessage(message.text) && { ...run, operation: 'record', messages: [message] };
+    const gap = !message ? 'source-unavailable' :
+      message.text.length > maxMessageCharacters || record ? 'source-truncated' : 'source-withheld';
+    return record && validRecord(record) ? record : { ...run, operation: 'capture-gap', gap };
+  });
 });

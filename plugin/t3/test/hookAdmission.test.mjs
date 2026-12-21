@@ -1,0 +1,162 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { test } from 'node:test';
+import * as Deferred from 'effect/Deferred';
+import * as Effect from 'effect/Effect';
+import { captureHistory, conversationHistory } from '../src/standaloneHistory.ts';
+import { installStandalone, runCli } from './standaloneFixture.mjs';
+
+const plugin = resolve(import.meta.dirname, '../..');
+const stopEvent = async () => {
+  const catalog = JSON.parse(await readFile(join(plugin, '../tests/fixtures/packaged_host_events/codex.json'), 'utf8'));
+  return catalog.events.find(e => e.identity === 'stop' && e.support === 'native').request;
+};
+
+async function fixture(t) {
+  const scratch = await realpath(await mkdtemp(join(tmpdir(), 'td-hook-admission-')));
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  const installed = await installStandalone(scratch, { withAddon: false });
+  const history = join(scratch, 'observations.sqlite');
+  const root = join(scratch, 'checkout');
+  execFileSync('git', ['init', '-q', '--template=', root], { env: installed.env });
+  const conversation = (session, operation, fields = {}) => runCli(installed, scratch, 'conversation',
+    [root, '--history', history, '--conversation'], { input: JSON.stringify({ ...session, operation, ...fields }) });
+  // Native hosts start one process per event and may run several at once.
+  const deliver = (event, signal) => new Promise((done, failed) => {
+    const child = spawn(process.execPath, [installed.cli, root, '--history', history, '--hook', 'codex'], {
+      cwd: scratch, env: installed.env, signal,
+    });
+    let stdout = '';
+    child.stdout.setEncoding('utf8').on('data', chunk => stdout += chunk);
+    child.on('error', error => error.name === 'AbortError' ? done({ aborted: true }) : failed(error));
+    child.on('close', status => done({ status, receipt: stdout && JSON.parse(stdout) }));
+    child.stdin.end(JSON.stringify(event));
+  });
+  return { scratch, root, history, conversation, deliver, base: { ...await stopEvent(), cwd: root } };
+}
+
+const recalled = (conversation, session, query) =>
+  conversation(session, 'recall', { query, target: 'messages' }).hits.map(({ id }) => id);
+
+test('concurrent Codex deliveries are each admitted once against one consent cursor', async t => {
+  const { conversation, deliver, base } = await fixture(t);
+  const event = { ...base, session_id: 'parallel-turns' };
+  const session = { provider: 'codex', sessionId: event.session_id };
+  const grant = conversation(session, 'capture-grant');
+  const { turn_id, ...withoutId } = event;
+  const distinct = [
+    ...Array.from({ length: 4 }, (_, i) => ({ ...event, turn_id: turn_id + '-' + i, last_assistant_message: 'native marker ' + i })),
+    ...Array.from({ length: 4 }, (_, i) => ({ ...withoutId, last_assistant_message: 'unnamed marker ' + i })),
+  ];
+  const delivered = await Promise.all(distinct.map(e => deliver(e)));
+  assert.deepEqual(delivered.map(({ status }) => status), distinct.map(() => 0), JSON.stringify(delivered));
+  const cursors = delivered.map(({ receipt }) => receipt.cursor).sort((a, b) => a - b);
+  assert.deepEqual(cursors, distinct.map((_, i) => grant.cursor + i + 1));
+  assert.equal(conversation(session, 'capture-status').cursor, grant.cursor + distinct.length);
+  for (const [i, { receipt }] of delivered.entries())
+    assert.deepEqual(recalled(conversation, session, distinct[i].last_assistant_message), [receipt.runId]);
+
+  // Simultaneous copies of one native event commit exactly once.
+  const copies = await Promise.all(Array.from({ length: 4 }, () =>
+    deliver({ ...event, turn_id: 'shared-turn', last_assistant_message: 'shared marker' })));
+  assert.deepEqual(copies.map(({ status }) => status).sort(), [0, 1, 1, 1]);
+  for (const { status, receipt } of copies) if (status) assert.deepEqual(receipt, { state: 'stale' });
+  assert.equal(recalled(conversation, session, 'shared marker').length, 1);
+  assert.equal(conversation(session, 'capture-status').cursor, grant.cursor + distinct.length + 1);
+});
+
+test('a delivery waits for a short writer and gives up on a held lock without recording', async t => {
+  const { history, conversation, deliver, base } = await fixture(t);
+  const event = { ...base, session_id: 'locked', last_assistant_message: 'waited marker' };
+  const session = { provider: 'codex', sessionId: event.session_id };
+  const grant = conversation(session, 'capture-grant');
+  const writer = new DatabaseSync(history);
+  t.after(() => writer.isOpen && writer.close());
+
+  writer.exec('BEGIN IMMEDIATE');
+  const waiting = deliver(event);
+  await new Promise(done => setTimeout(done, 300));
+  writer.exec('ROLLBACK');
+  const waited = await waiting;
+  assert.equal(waited.status, 0, JSON.stringify(waited));
+  assert.equal(waited.receipt.cursor, grant.cursor + 1);
+
+  const next = { ...event, turn_id: 'after-lock', last_assistant_message: 'retried marker' };
+  writer.exec('BEGIN IMMEDIATE');
+  const refused = await deliver(next);
+  writer.exec('ROLLBACK');
+  assert.deepEqual(refused, { status: 1, receipt: { state: 'conflict' } });
+  assert.equal(conversation(session, 'capture-status').cursor, grant.cursor + 1);
+  assert.deepEqual(recalled(conversation, session, 'retried marker'), []);
+  // Nothing was acknowledged, so the host's redelivery is admitted once.
+  const redelivered = await deliver(next);
+  assert.equal(redelivered.status, 0);
+  assert.equal(redelivered.receipt.cursor, grant.cursor + 2);
+  assert.deepEqual(recalled(conversation, session, 'retried marker'), [redelivered.receipt.runId]);
+  assert.deepEqual(await deliver(next), { status: 1, receipt: { state: 'stale' } });
+});
+
+test('cancelling a delivery that is waiting for the lock leaves the cursor for its redelivery', async t => {
+  const { history, conversation, deliver, base } = await fixture(t);
+  const event = { ...base, session_id: 'cancelled', last_assistant_message: 'cancelled marker' };
+  const session = { provider: 'codex', sessionId: event.session_id };
+  const grant = conversation(session, 'capture-grant');
+  const writer = new DatabaseSync(history);
+  t.after(() => writer.isOpen && writer.close());
+  writer.exec('BEGIN IMMEDIATE');
+  const controller = new AbortController();
+  const cancelled = deliver(event, controller.signal);
+  await new Promise(done => setTimeout(done, 300));
+  controller.abort();
+  assert.deepEqual(await cancelled, { aborted: true });
+  writer.exec('ROLLBACK');
+  assert.deepEqual(conversation(session, 'capture-status'), grant);
+  const redelivered = await deliver(event);
+  assert.equal(redelivered.status, 0);
+  assert.equal(redelivered.receipt.cursor, grant.cursor + 1);
+});
+
+test('interrupting an admitted capture before commit rolls back its cursor and record', async t => {
+  const { root, history, base } = await fixture(t);
+  const session = { provider: 'codex', sessionId: 'interrupted' };
+  const execute = (request, checkout = Effect.succeed(root), signal) =>
+    Effect.runPromise(Effect.scoped(conversationHistory(history, request, checkout)), { signal });
+  const grant = await execute({ ...session, operation: 'capture-grant' });
+  const admitted = [];
+  const admit = runId => ({ cursor, consentRevision }) => {
+    admitted.push(cursor);
+    return { ...session, operation: 'record', runId, revision: null, cursor, consentRevision,
+      messages: [{ id: 'last_assistant_message', role: 'assistant', text: base.last_assistant_message }] };
+  };
+  const writing = await Effect.runPromise(Deferred.make());
+  let checks = 0;
+  const checkout = Effect.gen(function* () {
+    if (++checks === 2) {
+      yield* Deferred.succeed(writing, undefined);
+      yield* Effect.never;
+    }
+    return root;
+  });
+  const controller = new AbortController();
+  const interrupted = Effect.runPromise(Effect.scoped(captureHistory(history, session, checkout, admit('first'))),
+    { signal: controller.signal });
+  await Effect.runPromise(Deferred.await(writing));
+  controller.abort();
+  await assert.rejects(interrupted, /interrupt/i);
+  assert.deepEqual(await execute({ ...session, operation: 'capture-status' }), grant);
+  const saved = await Effect.runPromise(Effect.scoped(captureHistory(history, session, Effect.succeed(root), admit('first'))));
+  assert.equal(saved.cursor, grant.cursor + 1);
+  assert.deepEqual(admitted, [grant.cursor, grant.cursor]);
+  // An admission must stay within the delivery's own session and capture operations.
+  await assert.rejects(Effect.runPromise(Effect.scoped(captureHistory(history, session, Effect.succeed(root),
+    ({ cursor, consentRevision }) => ({ ...session, sessionId: 'other', operation: 'capture-gap', runId: 'x',
+      revision: null, cursor, consentRevision, gap: 'source-unavailable' })))), { reason: 'invalid-input' });
+  await execute({ ...session, operation: 'capture-revoke' });
+  await assert.rejects(Effect.runPromise(Effect.scoped(captureHistory(history, session, Effect.succeed(root),
+    admit('after-revoke')))), { reason: 'denied' });
+  assert.deepEqual(admitted, [grant.cursor, grant.cursor]);
+});
