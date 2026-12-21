@@ -7,8 +7,8 @@ const lead: Actor = {
   status: 'running', startedAt: null, endedAt: null,
 };
 const scout: Actor = { ...lead, id: 'scout', threadId: 'b', parentId: 'lead', link: 'linked' };
-const resolve = (activity: unknown, work: LinkedWork[] = []) =>
-  operatorVisit({ ...lead, work }, [lead, scout], 'a', activity);
+const resolve = (activity: unknown, work: LinkedWork[] = [], presence?: unknown) =>
+  operatorVisit({ ...lead, work }, [lead, scout], 'a', activity, presence);
 
 it('keeps the operator on the owning thread even when inspecting a child or a missing target', () => {
   expect(resolve({ kind: 'subagent', targetThreadId: 'b' })).toEqual({
@@ -17,8 +17,20 @@ it('keeps the operator on the owning thread even when inspecting a child or a mi
   expect(resolve({ kind: 'subagent', targetThreadId: 'elsewhere' })).toEqual({
     actorId: 'lead', state: 'subagent',
   });
-  expect(operatorVisit(scout, [lead, scout], 'a', { kind: 'focused' })).toBeUndefined();
-  expect(operatorVisit({ ...lead, threadId: '' }, [lead], '', { kind: 'composing' })).toBeUndefined();
+  expect(operatorVisit(scout, [lead, scout], 'a', undefined, 'focused')).toBeUndefined();
+  expect(operatorVisit({ ...lead, threadId: '' }, [lead], '', undefined, 'composing')).toBeUndefined();
+});
+
+it('uses the scoped presence signal for focus and composing', () => {
+  expect(resolve(undefined, [], 'focused')).toEqual({ actorId: 'lead', state: 'focused' });
+  expect(resolve(undefined, [], 'composing')).toEqual({ actorId: 'lead', state: 'composing' });
+  expect(resolve({ kind: 'focused' }, [], 'composing')).toEqual({ actorId: 'lead', state: 'composing' });
+  expect(resolve({ kind: 'composing' }, [], 'focused')).toEqual({ actorId: 'lead', state: 'focused' });
+  expect(resolve({ kind: 'file', path: 'src/active.ts' }, [], 'composing'))
+    .toEqual({ actorId: 'lead', state: 'composing' });
+  expect(resolve({ kind: 'file', path: 'src/active.ts' }, [], 'focused'))
+    .toEqual({ actorId: 'lead', state: 'file', path: 'src/active.ts' });
+  for (const kind of ['focused', 'composing']) expect(resolve({ kind })).toBeUndefined();
 });
 
 it('only takes the operator to a unique work item linked to the current thread', () => {
@@ -36,7 +48,7 @@ it('only takes the operator to a unique work item linked to the current thread',
 it('shows only recognized activity and discards raw contents', () => {
   for (const kind of Object.keys(operatorLabels))
     expect(resolve({ kind, text: 'draft', path: '/Users/me/private', output: 'private' }))
-      .toEqual({ actorId: 'lead', state: kind });
+      .toEqual(kind === 'focused' || kind === 'composing' ? undefined : { actorId: 'lead', state: kind });
   expect(resolve({ kind: 'file', path: 'src/active.ts' })?.path).toBe('src/active.ts');
   for (const path of ['../foreign', '/private', '.git/config', 'folder/../foreign'])
     expect(resolve({ kind: 'file', path })?.path).toBeUndefined();
