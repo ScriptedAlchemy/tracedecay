@@ -673,7 +673,8 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   if (latest.revision !== revision || latest.threadArchived || latest.projectArchived || latest.threadDeleted || latest.projectDeleted ||
     latest.scope.threadId !== threadId || latest.scope.environmentId !== scope.environmentId ||
     latest.scope.projectId !== scope.projectId || latest.cwd !== workspace.cwd ||
-    latest.workspaceRoot !== workspace.workspaceRoot || latest.worktreePath !== workspace.worktreePath)
+    latest.workspaceRoot !== workspace.workspaceRoot || latest.worktreePath !== workspace.worktreePath ||
+    latest.branch !== workspace.branch)
     return yield* new FeatureEvidenceError({ reason: 'stale' });
   if (history) history.current = nextHistory;
   return { type: 'thread', threadId, revision, watermark, actors, operations, requests,

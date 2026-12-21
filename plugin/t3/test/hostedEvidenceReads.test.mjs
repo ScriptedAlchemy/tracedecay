@@ -24,6 +24,7 @@ const size = value => Buffer.byteLength(JSON.stringify(value));
 const dataset = process.env.TD_HOSTED_EVIDENCE_SIZE ?? 'long';
 const mode = process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE ? 'installed' : 'source';
 const legacy = process.env.TD_HOSTED_EVIDENCE_LEGACY === '1';
+const peerActivity = process.env.TD_HOSTED_EVIDENCE_PEER_ACTIVITY === '1';
 const expectsRevisions = process.env.TD_HOSTED_EVIDENCE_REVISIONS === '1';
 const withoutRevision = ({ recordRevision: _revision, ...value }) => value;
 const recordIds = rows => rows.filter(row => row.method === 'record' && row.request.kind === 'turn-item')
@@ -53,8 +54,23 @@ function observeWorker(samples, state) {
             );
             return {
               ...source,
-              readChanges: query => observe('projectChanges', query, source.readChanges(query), undefined,
-                page => ({ members: page.items })),
+              readChanges: query => observe('projectChanges', query, Effect.gen(function* () {
+                if (projectId === project && state.replayPage) {
+                  if (query.cursor === 'fixture-empty-page')
+                    return { ...state.replayPage, completeness: 'more', cursor: 'fixture-duplicate-page' };
+                  if (query.cursor === 'fixture-duplicate-page') {
+                    const page = state.replayPage;
+                    state.replayPage = undefined;
+                    return page;
+                  }
+                }
+                const page = yield* source.readChanges(query);
+                if (projectId !== project || !state.replayNext || page.completeness !== 'complete' || !page.items.length)
+                  return page;
+                state.replayNext = false;
+                state.replayPage = page;
+                return { ...page, items: [], completeness: 'more', cursor: 'fixture-empty-page' };
+              }), undefined, page => ({ members: page.items })),
               awaitChange: cursor => log('awaitChange', cursor).pipe(
                 Effect.andThen(source.awaitChange(cursor)),
                 Effect.tap(() => log('wake', cursor)),
@@ -232,7 +248,7 @@ test('the hosted worker bounds thread reads to changed membership and waits afte
       }));
       const busyRow = roster => roster.threads.find(row => row.threadId === busy);
       const report = (name, rows, timing = {}) => t.diagnostic('hosted evidence ' + JSON.stringify({
-        name, dataset, mode, legacy, ...totals(rows), ...timing,
+        name, dataset, mode, legacy, peerActivity, ...totals(rows), ...timing,
       }));
       const finishedHeaders = () => Effect.gen(function* () {
         const { revision } = yield* evidence.readWorkspace;
@@ -251,6 +267,12 @@ test('the hosted worker bounds thread reads to changed membership and waits afte
         const visible = id === project ? yield* roster(expected) : undefined;
         report(name, rows, { publishedMs, cpuMicros: process.cpuUsage(cpu),
           ...(visible && { visibleMs: performance.now() - started, visibleRevision: visible.revision }) });
+        if (id === project && events.some(event => event.threadId === outsider)) {
+          yield* waitFor(length, otherProject);
+          const peerRows = samples.slice(length).filter(row => row.projectId === otherProject);
+          assert.deepEqual(totals(peerRows).threadReads, [outsider]);
+          assert.deepEqual(totals(peerRows).publications, [['thread/' + outsider]]);
+        }
         return { cursor, rows };
       });
       const initial = yield* waitFor(0, project);
@@ -263,7 +285,8 @@ test('the hosted worker bounds thread reads to changed membership and waits afte
       const versioned = beforeTools.tokens.some(Boolean);
       if (expectsRevisions) assert.ok(versioned, 'The tested host must provide turn-item revisions.');
       const selective = versioned && !legacy;
-      const append = yield* stage('append', [message(busy, 'a-append', peer)]);
+      const withPeerActivity = (events, id) => peerActivity ? [...events, message(outsider, id)] : events;
+      const append = yield* stage('append', withPeerActivity([message(busy, 'a-append', peer)], 'peer-append'));
       assert.notEqual(append.cursor, initial);
       assert.deepEqual(totals(append.rows).threadReads, [busy]);
       assert.deepEqual(totals(append.rows).publications, [['thread/' + busy]]);
@@ -273,7 +296,7 @@ test('the hosted worker bounds thread reads to changed membership and waits afte
       assert.equal(recordIds(append.rows).length, selective ? 0 : tools);
 
       const burstEvents = Array.from({ length: burst }, (_, index) => timeline.tool(index, 500 + index, 1)).flat();
-      const updated = yield* stage('tool burst', burstEvents);
+      const updated = yield* stage('tool burst', withPeerActivity(burstEvents, 'peer-burst'));
       assert.deepEqual(totals(updated.rows).threadReads, [busy]);
       assert.deepEqual(totals(updated.rows).publications, [['thread/' + busy]]);
       const changed = busyRow(yield* roster());
@@ -349,7 +372,7 @@ test('the hosted worker bounds thread reads to changed membership and waits afte
         ...original, id: 'archive-busy', type: 'thread.archived',
         payload: { ...original.payload, archivedAt },
       }], project, [peer, failing]);
-      assert.deepEqual(totals(removed.rows).threadReads, []);
+      assert.equal(totals(removed.rows).recordReads, 0);
       const restored = yield* stage('restore', [{
         ...original, id: 'restore-busy', type: 'thread.unarchived',
       }]);
@@ -363,5 +386,15 @@ test('the hosted worker bounds thread reads to changed membership and waits afte
       assert.equal(partial.actors[0].historyIncomplete, true);
       assert.ok(partial.gaps.includes('Some tool records exceeded the source record limit.'));
       assert.deepEqual(partial, yield* readThread(evidence, busy, scope(project, busy)));
+
+      state.replayNext = true;
+      const replayedWindow = yield* stage('empty and duplicate pages', [message(busy, 'a-window', peer)]);
+      const pages = replayedWindow.rows.filter(row => row.method === 'projectChanges');
+      assert.equal(pages.length, 3);
+      assert.deepEqual(pages[0].members, []);
+      assert.deepEqual(pages[1].members, pages[2].members);
+      assert.deepEqual(totals(replayedWindow.rows).publications, [['thread/' + busy]]);
+      assert.equal(recordIds(replayedWindow.rows).length, selective ? 0 : tools - 1);
+      assert.deepEqual(busyRow(yield* roster()), yield* readThread(evidence, busy, scope(project, busy)));
     }));
   });
