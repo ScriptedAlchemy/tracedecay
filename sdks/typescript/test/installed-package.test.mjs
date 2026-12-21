@@ -226,6 +226,12 @@ test(dashboard ? "installed SDK and dashboard share cited decisions" :
   assert.doesNotMatch(element("file-source").textContent, /quiet_target/);
   switchTo(other);
   await rendered(() => !element("browse").hidden && !!door("lib.rs"));
+  await element("read-routes").onclick();
+  const destination = [...element("routes").querySelectorAll("button")].find(button =>
+    /alpha\.ts \[.* → beta\.ts \[.* · imports/.test(button.textContent));
+  assert.ok(destination, element("route-coverage").textContent);
+  await destination.onclick();
+  assert.equal(element("file-source").textContent, moduleSource);
   await writeFile(join(quiet, "lib.rs"), "pub fn quiet_target() {}\npub fn quiet_caller() { }\n");
   assert.deepEqual(await answer("routes", { ...routeQuery, generation: route.generation }, 409), { state: "stale" });
   assert.deepEqual(await answer("file", { ...sourceInput, digest: opened.digest }, 409), { state: "stale" });
