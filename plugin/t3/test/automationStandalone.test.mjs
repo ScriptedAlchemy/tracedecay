@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { chmodSync, linkSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { chmodSync, linkSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,9 +8,11 @@ import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import * as Effect from 'effect/Effect';
 import * as TestClock from 'effect/testing/TestClock';
+import { standaloneAutomation as projectAutomation } from '../standalone.mjs';
 import { GenerationFailure } from '../src/automation/contracts.ts';
 import { makeRunLedger } from '../src/automation/runLedger.ts';
 import { runCli } from '../src/core/exitStatus.ts';
+import { checkoutIdentity } from '../src/core/standaloneIdentity.ts';
 import { standaloneAutomation, standaloneAutomationCli, standaloneAutomationProgram } from '../src/standaloneAutomation.ts';
 import { conversationHistory } from '../src/standaloneHistory.ts';
 
@@ -48,11 +50,11 @@ async function cli(paths, request, { deadlineMs = 60_000, ...options } = {}) {
   return { code, stdout: chunks.out ? JSON.parse(chunks.out) : undefined, stderr: chunks.err };
 }
 
-function historyFixture(s) {
-  const history = { file: join(s.dir, 'history.sqlite'), checkout: Effect.succeed('synthetic-checkout') };
+function historyFixture(s, provider = 'codex', checkout = Effect.succeed('synthetic-checkout')) {
+  const history = { file: join(s.dir, 'history.sqlite'), checkout };
   const call = request => Effect.runPromise(Effect.scoped(conversationHistory(history.file, request, history.checkout)));
   const add = async sessionId => {
-    const key = { provider: 'codex', sessionId };
+    const key = { provider, sessionId };
     const run = { ...key, runId: `run-${sessionId}` };
     const capture = await call({ ...key, operation: 'capture-grant' });
     const source = await call({ ...run, operation: 'record', revision: null, consentRevision: capture.consentRevision,
@@ -61,7 +63,7 @@ function historyFixture(s) {
         { id: `answer-${sessionId}`, role: 'assistant', text: `Synthetic answer ${sessionId}` },
       ] });
     await s.call({ ...key, operation: 'observe-source', newestSourceId: source.cursor });
-    return { key, run, target: { ...run, checkoutId: 'synthetic-checkout', sourceId: source.cursor,
+    return { key, run, target: { ...run, checkoutId: await Effect.runPromise(checkout), sourceId: source.cursor,
       revision: source.revision, captureRevision: capture.consentRevision, consentRevision: 'f'.repeat(64) } };
   };
   return { history, call, add };
@@ -304,6 +306,176 @@ for (const priorPublication of [false, true]) test(priorPublication
   assert.equal((await s.call({ ...a.key, operation: 'summary' })).entry.state, 'current');
   assert.equal((await s.call({ ...a.key, operation: 'summary-receipts' })).receipts[0].disposition, 'published');
   assert.equal((await call({ ...a.run, operation: 'plan' })).published, true);
+});
+
+test('a rejected summary checkpoint leaves later Claude sessions eligible and recovers without another send', async t => {
+  const s = scratch(t);
+  const { history, add, call } = historyFixture(s, 'claude');
+  const sessions = [];
+  for (const id of ['wf_a', 'wf_b', 'wf_c']) sessions.push(await add(id));
+  const [, b] = sessions;
+  s.configure({ jobs: [], summaryConsent: sessions.map(item => item.key), summaryTargets: sessions.map(item => item.target) });
+  const sends = [];
+  const generators = { codex: { summary: async ({ sourceIds }, { beforeDispatch }) => {
+    await beforeDispatch();
+    sends.push(sourceIds[0]);
+    return { text: 'Summary of ' + sourceIds[0], billing: 'charged', sourceIds };
+  } } };
+  const receipts = key => s.call({ ...key, operation: 'summary-receipts' }).then(result => result.receipts);
+  const tick = (time, options) => Effect.runPromise(TestClock.setTime(time).pipe(
+    Effect.andThen(standaloneAutomationProgram({ ...s.paths, history, ...options }, { operation: 'tick' })),
+    Effect.provide(TestClock.layer()),
+  ));
+  for (const time of [10_000, 40_000]) {
+    const db = new DatabaseSync(s.paths.store);
+    try {
+      const rejectCheckpoint = history.checkout.pipe(Effect.tap(() => Effect.sync(() => {
+        db.exec(`CREATE TRIGGER IF NOT EXISTS reject_checkpoint BEFORE UPDATE OF disposition ON summary_receipts
+          WHEN NEW.sessionId='wf_b' AND NEW.disposition='published'
+          BEGIN SELECT RAISE(ABORT, 'fixture checkpoint refusal'); END`);
+      })));
+      assert.equal((await tick(time, { history: { ...history, checkout: rejectCheckpoint }, generators })).converged, false);
+    } finally {
+      db.exec('DROP TRIGGER IF EXISTS reject_checkpoint');
+      db.close();
+    }
+    assert.deepEqual(sends, ['question-wf_a', 'question-wf_b', 'question-wf_c']);
+    assert.deepEqual(await Promise.all(sessions.map(async ({ key }) => (await receipts(key)).map(row => row.disposition))),
+      [['published'], ['completed'], ['published']]);
+    assert.equal((await s.call({ ...b.key, operation: 'summary' })).entry.nextAttemptAtMs, time + 30_000);
+  }
+  const published = await call({ ...b.run, operation: 'plan' });
+  assert.equal(published.published, true);
+  assert.equal((await tick(70_000)).converged, true);
+  assert.equal((await tick(70_000)).converged, true);
+  assert.deepEqual(sends, ['question-wf_a', 'question-wf_b', 'question-wf_c']);
+  assert.equal((await call({ ...b.run, operation: 'plan' })).revision, published.revision);
+  for (const { key } of sessions) {
+    const rows = await receipts(key);
+    assert.equal(rows.length, 1);
+    const [receipt] = rows;
+    assert.equal(receipt.disposition, 'published');
+    assert.equal('answer' in receipt, false);
+    assert.equal((await s.call({ ...key, operation: 'summary' })).entry.state, 'current');
+  }
+});
+
+test('a lease replaced during the history transaction cannot commit a summary', async t => {
+  const s = scratch(t);
+  const { history, add, call } = historyFixture(s, 'claude');
+  const a = await add('a');
+  const b = await add('b');
+  s.configure({ jobs: [], summaryConsent: [a.key, b.key], summaryTargets: [a.target, b.target] });
+  const sent = [];
+  const generators = { codex: { summary: async ({ sourceIds }, { beforeDispatch }) => {
+    await beforeDispatch();
+    sent.push(sourceIds[0]);
+    return { text: 'Summary of ' + sourceIds[0], billing: 'charged', sourceIds };
+  } } };
+  let replaced = false;
+  const checkout = history.checkout.pipe(Effect.tap(() => Effect.gen(function* () {
+    if (sent.length === 0 || replaced) return;
+    const probe = new DatabaseSync(history.file);
+    try {
+      probe.exec('BEGIN IMMEDIATE');
+      probe.exec('ROLLBACK');
+      return;
+    } catch (error) {
+      if (error.errcode !== 5) throw error;
+    } finally {
+      probe.close();
+    }
+    yield* Effect.scoped(makeRunLedger(s.paths.store).pipe(
+      Effect.flatMap(ledger => ledger.acquireLease('next', Date.now() + hour, hour)),
+    ));
+    replaced = true;
+  })));
+  const tick = { operation: 'tick' };
+  const result = await s.refusal(tick, { history: { ...history, checkout }, generators });
+  assert.deepEqual({ replaced, sent, published: (await call({ ...a.run, operation: 'plan' })).published, reason: result.reason },
+    { replaced: true, sent: ['question-a'], published: false, reason: 'stale' });
+  assert.deepEqual((await s.call({ ...a.key, operation: 'summary-receipts' })).receipts.map(row => row.disposition), ['completed']);
+  await s.call(tick, { owner: 'next', history, generators });
+  assert.deepEqual(sent, ['question-a', 'question-b']);
+  assert.equal((await call({ ...a.run, operation: 'plan' })).published, true);
+  assert.deepEqual((await s.call({ ...a.key, operation: 'summary-receipts' })).receipts.map(row => row.disposition), ['published']);
+});
+
+test('standalone recovery observes an approved Claude append at the same directory timestamp', async t => {
+  const s = scratch(t);
+  const root = join(s.dir, 'project');
+  const init = () => execFileSync('git', ['init', '-q', '--template=', root], {
+    env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
+  });
+  init();
+  const checkout = Effect.map(checkoutIdentity(root), identity => identity.checkoutId);
+  const { history, add, call } = historyFixture(s, 'claude', checkout);
+  const { key, run, target } = await add('a');
+  s.configure({ jobs: [], summaryConsent: [key], summaryTargets: [target] });
+  const request = { operation: 'tick' };
+  const tick = options => projectAutomation({ ...s.paths, request, root, history: history.file, ...options });
+  const sent = [];
+  let lock;
+  const generators = { codex: { summary: async ({ sourceIds }, { beforeDispatch }) => {
+    await beforeDispatch();
+    sent.push(sourceIds);
+    if (sent.length === 1) {
+      lock = new DatabaseSync(history.file);
+      lock.exec('BEGIN IMMEDIATE');
+    }
+    return { text: sent.length === 1 ? 'Old private answer' : 'Updated answer', billing: 'charged', sourceIds };
+  } } };
+  try {
+    await Effect.runPromise(TestClock.setTime(10_000).pipe(
+      Effect.andThen(standaloneAutomationProgram({ ...s.paths, history, generators }, request)),
+      Effect.provide(TestClock.layer()),
+    ));
+  } finally {
+    lock?.close();
+  }
+  const receiptStates = async () => (await s.call({ ...key, operation: 'summary-receipts' })).receipts.map(row => row.disposition);
+  assert.deepEqual(await receiptStates(), ['completed']);
+
+  const fixed = new Date(10_000);
+  utimesSync(s.dir, fixed, fixed);
+  const updated = await call({ ...run, operation: 'record', revision: target.revision,
+    consentRevision: target.captureRevision, cursor: target.sourceId, messages: [
+      { id: 'question-a', role: 'user', text: 'Synthetic question a' },
+      { id: 'answer-a', role: 'assistant', text: 'Synthetic answer a' },
+      { id: 'appended', role: 'assistant', text: 'Appended evidence' },
+    ] });
+  assert.ok(updated.cursor > target.sourceId);
+  s.configure({ jobs: [], summaryConsent: [key], summaryTargets: [{
+    ...target, sourceId: updated.cursor, revision: updated.revision,
+  }] });
+  await tick({ request: { ...key, operation: 'observe-source', newestSourceId: updated.cursor } });
+  utimesSync(s.dir, fixed, fixed);
+  assert.equal(statSync(s.dir).mtimeMs, fixed.getTime());
+
+  const moved = join(s.dir, 'original-project');
+  renameSync(root, moved);
+  await assert.rejects(tick({ generators }), { reason: 'unavailable' });
+  init();
+  await assert.rejects(tick({ generators }), { reason: 'denied' });
+  assert.deepEqual(await receiptStates(), ['completed']);
+  assert.deepEqual(sent, [['question-a', 'answer-a']]);
+  renameSync(root, join(s.dir, 'unrelated-project'));
+  renameSync(moved, root);
+  utimesSync(s.dir, fixed, fixed);
+
+  // The first pass discards the saved answer for the old revision. The next
+  // pass can generate only for the appended exchange and its new consent.
+  assert.equal((await tick({ generators })).converged, true);
+  assert.equal((await call({ ...run, operation: 'plan' })).published, false);
+  assert.deepEqual(await receiptStates(), ['discarded']);
+  assert.equal((await tick({ generators })).converged, true);
+  assert.equal((await tick({ generators })).converged, true);
+  assert.deepEqual(sent, [['question-a', 'answer-a'], ['question-a', 'answer-a', 'appended']]);
+  const plan = await call({ ...run, operation: 'plan' });
+  const expanded = await call({ ...run, operation: 'expand', revision: plan.revision, budget: 1000 });
+  assert.equal(expanded.summary, 'Updated answer');
+  assert.deepEqual(await receiptStates(), ['discarded', 'published']);
+  assert.equal(readFileSync(s.paths.store).includes('Old private answer'), false);
 });
 
 test('withdrawal after a provider response prevents publication and preserves usage', async t => {
