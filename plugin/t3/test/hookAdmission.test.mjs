@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
+import { checkoutIdentity } from '../src/core/standaloneIdentity.ts';
 import { captureHistory, conversationHistory } from '../src/standaloneHistory.ts';
 import { installStandalone, runCli } from './standaloneFixture.mjs';
 
@@ -26,9 +27,10 @@ async function fixture(t) {
   const conversation = (session, operation, fields = {}) => runCli(installed, scratch, 'conversation',
     [root, '--history', history, '--conversation'], { input: JSON.stringify({ ...session, operation, ...fields }) });
   // Native hosts start one process per event and may run several at once.
-  const deliver = (event, signal) => new Promise((done, failed) => {
-    const child = spawn(process.execPath, [installed.cli, root, '--history', history, '--hook', 'codex'], {
-      cwd: scratch, env: installed.env, signal,
+  const deliver = (event, signal, hook) => new Promise((done, failed) => {
+    const args = hook ? hook.command.split(' ').slice(1) : [root, '--history', history, '--hook', 'codex'];
+    const child = spawn(process.execPath, [installed.cli, ...args], {
+      cwd: root, env: { ...installed.env, TRACEDECAY_HOOK_HISTORY: history }, signal, timeout: hook && hook.timeout * 1000,
     });
     let stdout = '';
     child.stdout.setEncoding('utf8').on('data', chunk => stdout += chunk);
@@ -69,6 +71,33 @@ test('concurrent Codex deliveries are each admitted once against one consent cur
   assert.equal(conversation(session, 'capture-status').cursor, grant.cursor + distinct.length + 1);
 });
 
+test('native Codex bursts persist messages and tool gaps without host retries or output', async t => {
+  const { base, history, deliver, conversation } = await fixture(t);
+  const { hooks } = JSON.parse(await readFile(join(plugin, 'hooks/hooks-codex.json'), 'utf8'));
+  const session = { provider: 'codex', sessionId: 'native' };
+  const grant = conversation(session, 'capture-grant');
+  const events = Array.from({ length: 8 }, (_, i) => i % 2
+    ? { ...base, session_id: session.sessionId, turn_id: String(i), last_assistant_message: '  Response ' + i + '\n' }
+    : { cwd: base.cwd, session_id: session.sessionId, hook_event_name: 'PostToolUse', tool_use_id: String(i),
+      tool_name: 'Bash', tool_response: 'Unretained tool output' });
+  const writer = new DatabaseSync(history);
+  t.after(() => writer.isOpen && writer.close());
+  writer.exec('BEGIN IMMEDIATE');
+  const burst = Promise.all(events.map(event => deliver(event, undefined, hooks[event.hook_event_name][0].hooks[0])));
+  await new Promise(done => setTimeout(done, 400));
+  writer.exec('ROLLBACK');
+  assert.deepEqual(await burst, events.map(() => ({ status: 0, receipt: '' })));
+  assert.equal(conversation(session, 'capture-status').cursor, grant.cursor + events.length);
+  const rows = writer.prepare('SELECT runId, record FROM tracedecay_exchanges').all();
+  assert.equal(rows.length, events.length);
+  for (const [i, event] of events.entries()) {
+    const row = rows.find(r => r.runId === event.hook_event_name + ':id:' + i);
+    assert.deepEqual(JSON.parse(row.record), event.hook_event_name === 'Stop'
+      ? { previous: null, messages: [{ id: 'last_assistant_message', role: 'assistant', text: event.last_assistant_message }], summary: null }
+      : { previous: null, gap: 'source-unavailable' });
+  }
+});
+
 test('a delivery waits for a short writer and gives up on a held lock without recording', async t => {
   const { history, conversation, deliver, base } = await fixture(t);
   const event = { ...base, session_id: 'locked', last_assistant_message: 'waited marker' };
@@ -92,7 +121,7 @@ test('a delivery waits for a short writer and gives up on a held lock without re
   assert.deepEqual(refused, { status: 1, receipt: { state: 'conflict' } });
   assert.equal(conversation(session, 'capture-status').cursor, grant.cursor + 1);
   assert.deepEqual(recalled(conversation, session, 'retried marker'), []);
-  // Nothing was acknowledged, so the host's redelivery is admitted once.
+  // A manual retry is safe. Codex does not promise to send one.
   const redelivered = await deliver(next);
   assert.equal(redelivered.status, 0);
   assert.equal(redelivered.receipt.cursor, grant.cursor + 2);
@@ -100,7 +129,7 @@ test('a delivery waits for a short writer and gives up on a held lock without re
   assert.deepEqual(await deliver(next), { status: 1, receipt: { state: 'stale' } });
 });
 
-test('cancelling a delivery that is waiting for the lock leaves the cursor for its redelivery', async t => {
+test('cancelling a delivery that is waiting for the lock leaves the cursor unchanged', async t => {
   const { history, conversation, deliver, base } = await fixture(t);
   const event = { ...base, session_id: 'cancelled', last_assistant_message: 'cancelled marker' };
   const session = { provider: 'codex', sessionId: event.session_id };
@@ -118,6 +147,29 @@ test('cancelling a delivery that is waiting for the lock leaves the cursor for i
   const redelivered = await deliver(event);
   assert.equal(redelivered.status, 0);
   assert.equal(redelivered.receipt.cursor, grant.cursor + 1);
+});
+
+test('a busy commit keeps the admitted observation until a short reader finishes', async t => {
+  const { root, history, conversation } = await fixture(t);
+  const session = { provider: 'codex', sessionId: 'reader' };
+  const { checkoutId } = await Effect.runPromise(checkoutIdentity(root));
+  const grant = conversation(session, 'capture-grant');
+  const reader = new DatabaseSync(history, { readOnly: true });
+  t.after(() => reader.isOpen && reader.close());
+  reader.exec('BEGIN; SELECT * FROM tracedecay_capture');
+  const admitted = [];
+  const saved = await Effect.runPromise(Effect.scoped(captureHistory(history, session, Effect.succeed(checkoutId),
+    ({ cursor, consentRevision }) => {
+      admitted.push(cursor);
+      if (admitted.length === 1) setImmediate(() => reader.close());
+      return { ...session, operation: 'capture-gap', runId: 'PostToolUse:id:tool',
+        revision: null, cursor, consentRevision, gap: 'source-unavailable' };
+    })));
+  assert.deepEqual(admitted, [grant.cursor]);
+  assert.equal(saved.cursor, grant.cursor + 1);
+  assert.equal(conversation(session, 'capture-status').cursor, saved.cursor);
+  assert.deepEqual(conversation(session, 'expand', { runId: saved.runId, revision: saved.revision, budget: 100 }),
+    { state: 'evidence-gap', runId: saved.runId, revision: saved.revision, gap: 'source-unavailable' });
 });
 
 test('interrupting an admitted capture before commit rolls back its cursor and record', async t => {
