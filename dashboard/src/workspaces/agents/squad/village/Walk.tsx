@@ -1,4 +1,4 @@
-import { type ReactNode, useLayoutEffect, useRef, useState } from 'react';
+import { type DOMAttributes, type ReactNode, useLayoutEffect, useRef, useState } from 'react';
 import type { FileGate, TravelPlace } from '../model.ts';
 import type { WalkPose as FootPosition } from './walking.ts';
 import type { WorldMap } from './worldmap.ts';
@@ -120,7 +120,7 @@ export function GuidedWalk({
   const keys = useRef(new Map<string, Set<string | number>>());
   const visible = useRef(true);
   const blurred = useRef(false);
-  const viewTap = useRef<{ id: number; x: number; y: number; button: HTMLButtonElement }>(undefined);
+  const buttonTap = useRef<{ id: number; x: number; y: number; button: HTMLButtonElement }>(undefined);
   const releasedTap = useRef<number>(undefined);
 
   const suspendWalk = useRef<() => void>(() => {});
@@ -321,7 +321,7 @@ export function GuidedWalk({
     }
     function suspend() {
       drag.current = undefined;
-      viewTap.current = undefined;
+      buttonTap.current = undefined;
       if (motion.current) return;
       stop();
       pause(true);
@@ -628,6 +628,32 @@ export function GuidedWalk({
   useLayoutEffect(() => {
     graphics.cast(characters, boats);
   }, [graphics, characters, boats]);
+  // Chromium can omit the click after a touch drag. Activate the button on
+  // release and consume only the matching click if Chromium also sends it.
+  const touchButton: DOMAttributes<HTMLButtonElement> = {
+    onPointerDown(e) {
+      if (e.pointerType === 'touch' && e.isPrimary && e.button === 0)
+        buttonTap.current = { button: e.currentTarget, id: e.pointerId, x: e.clientX, y: e.clientY };
+    },
+    onPointerMove(e) {
+      const tap = buttonTap.current;
+      if (tap && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) > 10) buttonTap.current = undefined;
+    },
+    onPointerCancel() { buttonTap.current = undefined; },
+    onPointerUp(e) {
+      if (e.pointerType !== 'touch') return;
+      const tap = buttonTap.current;
+      buttonTap.current = undefined;
+      releasedTap.current = e.pointerId;
+      if (tap?.id === e.pointerId && tap.button === e.currentTarget && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) <= 10)
+        tap.button.click();
+    },
+    onClickCapture(e) {
+      const native = e.nativeEvent as PointerEvent;
+      if (native.pointerType === 'touch' && native.pointerId === releasedTap.current && e.detail > 0)
+        e.stopPropagation();
+    },
+  };
   if (overview) return <div hidden ref={root} />;
   return (
     <div
@@ -640,7 +666,7 @@ export function GuidedWalk({
       data-follow={region?.course ? 'walking' : follow?.phase}
       data-road={view.path}
       onPointerDownCapture={() => {
-        viewTap.current = undefined;
+        buttonTap.current = undefined;
         releasedTap.current = undefined;
       }}
       onClickCapture={e => {
@@ -751,7 +777,7 @@ export function GuidedWalk({
             {view.zone === square && !course && region && selected &&
               <button type="button" onClick={() => walkToDoor(selected.key)}>Walk to gate</button>}
             {view.zone !== 'Gate' && <button type="button" onClick={() => jump.current(true)}>Go to gate</button>}
-            {view.zone !== square && <button type="button" onClick={() => jump.current(false)}>Return to square</button>}
+            {view.zone !== square && <button type="button" {...touchButton} onClick={() => jump.current(false)}>Return to square</button>}
             {selected && village.projects && (view.path !== 'hall' || view.zone !== 'Gate') &&
               <button type="button" onClick={() => jump.current(true, 'hall')}>Projects</button>}
             {destination && <small>↓ Turn toward {guide?.to}</small>}
@@ -838,38 +864,15 @@ export function GuidedWalk({
             : view.zone === 'Gate' && village.enterRegion?.(view.path)
             ? 'Hold ↑ to enter · ↓ Back to square' : view.zone === square && routeCount > 1 ? '← → Choose road · ↑ Walk' : '↑ Forward · ↓ Back to square'}
         </div>
-        <div className="td-walk-views" role="group" aria-label="Viewpoints"
-          onPointerDown={e => {
-            if (e.pointerType !== 'touch' || !e.isPrimary || e.button !== 0) return;
-            const button = (e.target as HTMLElement).closest('button');
-            if (button) viewTap.current = { button, id: e.pointerId, x: e.clientX, y: e.clientY };
-          }}
-          onPointerMove={e => {
-            const tap = viewTap.current;
-            if (tap && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) > 10) viewTap.current = undefined;
-          }}
-          onPointerCancel={() => { viewTap.current = undefined; }}
-          onPointerUp={e => {
-            if (e.pointerType !== 'touch') return;
-            const tap = viewTap.current;
-            viewTap.current = undefined;
-            releasedTap.current = e.pointerId;
-            if (tap?.id === e.pointerId && tap.button === e.target && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) <= 10)
-              tap.button.click();
-          }}
-          onClickCapture={e => {
-            const native = e.nativeEvent as PointerEvent;
-            if (native.pointerType === 'touch' && native.pointerId === releasedTap.current && e.detail > 0)
-              e.stopPropagation();
-          }}>
+        <div className="td-walk-views" role="group" aria-label="Viewpoints">
           {!roaming && (['harbor', 'overlook'] as const).map((camera) => (
-            <button type="button" key={camera} aria-pressed={view.camera === camera}
+            <button type="button" key={camera} {...touchButton} aria-pressed={view.camera === camera}
               onClick={() => switchView.current(camera)}>
               {camera === 'harbor' ? 'Harbor' : 'Overlook'}
             </button>
           ))}
           {graphics.explore && !!routeCount && !unavailable && !course && !view.camera && !departureGate &&
-            <button type="button" aria-pressed={roaming} onClick={() => toggleWalk.current()}>
+            <button type="button" {...touchButton} aria-pressed={roaming} onClick={() => toggleWalk.current()}>
               {roaming ? 'Back to road' : 'Free walk'}
             </button>}
         </div>

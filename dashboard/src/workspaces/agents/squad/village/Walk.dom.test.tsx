@@ -625,14 +625,18 @@ it('announces fast travel only during a long guided trip and lands immediately w
   }
 });
 
-it('accepts one viewpoint tap after a look drag with or without a synthesized click', () => {
-  const { region, bookmark } = mount();
-  const button = screen.getByRole('button', { name: 'Overlook' });
-  function touch(type: string, id: number, x = 3, target = button, primary = true) {
+function touchButton(button: HTMLElement) {
+  return function touch(type: string, id: number, x = 3, target = button, primary = true) {
     const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, detail: type === 'click' ? 1 : 0 });
     Object.defineProperties(event, { pointerType: { value: 'touch' }, pointerId: { value: id }, isPrimary: { value: primary } });
     fireEvent(target, event);
-  }
+  };
+}
+
+it.each(['Overlook', 'Harbor'])('accepts one %s tap after a look drag with or without a synthesized click', name => {
+  const { region, bookmark } = mount();
+  const button = screen.getByRole('button', { name });
+  const touch = touchButton(button);
   region.setPointerCapture = vi.fn();
   fireEvent.click(button);
   touch('pointerdown', 1, 4, region);
@@ -645,7 +649,7 @@ it('accepts one viewpoint tap after a look drag with or without a synthesized cl
   touch('pointerdown', 3);
   touch('pointerup', 3);
   touch('click', 3);
-  expect(bookmark.look?.view).toBe('overlook');
+  expect(bookmark.look?.view).toBe(name.toLowerCase());
   touch('pointerdown', 4);
   touch('pointermove', 4, 45);
   touch('pointerup', 4);
@@ -656,11 +660,31 @@ it('accepts one viewpoint tap after a look drag with or without a synthesized cl
   touch('pointerdown', 6);
   touch('pointerdown', 7, 3, region, false);
   touch('pointerup', 6);
-  expect(bookmark.look?.view).toBe('overlook');
+  expect(bookmark.look?.view).toBe(name.toLowerCase());
   fireEvent.click(button, { detail: 0 });
   expect(bookmark.look).toBeUndefined();
   fireEvent.click(button, { detail: 1 });
-  expect(bookmark.look?.view).toBe('overlook');
+  expect(bookmark.look?.view).toBe(name.toLowerCase());
+});
+
+it.each([true, false])('returns to square on the first touch after a drag (native click %s)', click => {
+  const { region, bookmark, graphics } = mount();
+  fireEvent.click(screen.getByRole('button', { name: 'Go to gate' }));
+  const back = screen.getByRole('button', { name: 'Return to square' });
+  region.setPointerCapture = vi.fn();
+  const touch = touchButton(back);
+  touch('pointerdown', 1, 3, region);
+  touch('pointermove', 1, 73, region);
+  touch('lostpointercapture', 1, 73, region);
+  expect(bookmark.look?.yaw).toBe(-.28);
+  graphics.step.mockClear();
+  touch('pointerdown', 2);
+  touch('pointerup', 2);
+  expect(region.dataset.zone).toBe('Market square');
+  if (click) touch('click', 2);
+  expect(graphics.step).toHaveBeenCalledTimes(1);
+  expect(bookmark.look).toBeUndefined();
+  expect(document.activeElement).toBe(region);
 });
 
 it('clears a lost foothold on exit, recovery or arrival and drops free input while unavailable', () => {

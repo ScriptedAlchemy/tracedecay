@@ -1,6 +1,7 @@
 import * as T from 'three';
 import { expect, it, vi } from 'vitest';
-import { districtPlaces, laneSpacing, streetHeight } from './coastalDistrict.ts';
+import { districtPlan } from '../../../../../scripts/bramblewick-index/districts.mjs';
+import { districtPlaces, laneSpacing, streetHeight, streetStyle } from './coastalDistrict.ts';
 import { coastalStreets } from './coastalStreets.ts';
 import { folderLandmark } from './estateLayout.ts';
 import { folderComplex } from './folderComplex.ts';
@@ -109,11 +110,16 @@ it('walks up the marked garden and podium treads of a transformed folder', () =>
 });
 
 it('reaches both sides of all six mounted street models and stops outside their walls', async () => {
-  const entries = ['worker.ts', 'crates', 'docs', 'project.toml', 'tests', 'app.tsx']
-    .flatMap(path => [path, 'nested/' + path]).map((path, parcel) => ({
-      path, folder: !path.includes('.'), files: 1, extension: '', changed: 0, parcel,
-    }));
+  const paths = ['worker.ts', 'crates', 'docs', 'project.toml', 'tests', 'app.tsx']
+    .flatMap(name => ['a/' + name, 'b/' + name]);
+  const plan = districtPlan(paths.map(path => path.includes('.') ? path : path + '/index.ts'));
+  const entries = paths.map(path => ({
+    path, folder: !path.includes('.'), files: 1, extension: '', changed: 0, parcel: plan.get(path)!,
+  }));
   const sites = districtPlaces([], { checkoutId: 'root', total: entries.length, entries, largest: [] });
+  for (const style of ['mill', 'forge', 'library', 'cottage', 'observatory', 'glasshouse']) {
+    expect(sites.filter(site => streetStyle(site) === style).map(site => site.side).sort(), style).toEqual([-1, 1]);
+  }
   const bytes = await geometryBytes('streets');
   vi.stubGlobal('fetch', async () => new Response(bytes));
   const kit = streetKit();
@@ -129,6 +135,7 @@ it('reaches both sides of all six mounted street models and stops outside their 
         const gate = v(site.x, site.y, site.z);
         if (streets.focus(gate, site.key)) walking.invalidate();
         const house = streets.building(site.key)!;
+        expect(house.getObjectByName(streetStyle(site))).toBeDefined();
         expect(house.getObjectByName('directory-sign-' + site.key)).toBeDefined();
         expect(!!streets.civic(site.key)).toBe(site.entry!.folder);
         expect(!!streets.fittings(site.key, site.entry!.path)).toBe(!site.entry!.folder);
