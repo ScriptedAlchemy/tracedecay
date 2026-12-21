@@ -124,6 +124,7 @@ function uniquePathIndex(rows: readonly { path: string }[], path: string) {
 
 export async function locateStreet(
   path: string, root: RepositorySurvey, read: NonNullable<ProjectWork['readMap']>, signal: AbortSignal,
+  kind: 'file' | 'folder' = 'file',
 ) {
   if (path.length > 360 || !validPath(path)) return;
   const parts = path.split('/');
@@ -133,16 +134,16 @@ export async function locateStreet(
   if (!matchesCheckout(page, { id: root.checkoutId, branch: root.branch }) ||
       page.head !== root.head || page.source !== root.source) return;
   if (root.source === 'indexed' && (page.source !== 'indexed' ||
-      root.projectId !== page.projectId || root.generation !== page.generation)) return;
+      root.projectId !== page.projectId || (kind === 'file' && root.generation !== page.generation))) return;
   const index = uniquePathIndex(page.entries, path);
   const entry = page.entries[index];
-  if (!entry || entry.folder) return;
+  if (!entry || entry.folder !== (kind === 'folder')) return;
   const ordinal = entry.ordinal;
   if (ordinal === undefined || !Number.isSafeInteger(ordinal) || ordinal < 0 || ordinal >= page.total ||
       ordinal % surveySize !== index) return;
   const offset = ordinal - index;
   if (!Number.isSafeInteger(page.total) || page.entries.length !== Math.min(surveySize, page.total - offset)) return;
-  if (page.largest.some(item => item.path === path && (item.folder || item.ordinal !== ordinal))) return;
+  if (page.largest.some(item => item.path === path && (item.folder !== entry.folder || item.ordinal !== ordinal || item.parcel !== entry.parcel))) return;
   return {
     page, query: { directory, offset, branches: false },
     parents: parts.slice(0, -1).map((_, i) => ({ directory: parts.slice(0, i).join('/'), offset: 0 })),

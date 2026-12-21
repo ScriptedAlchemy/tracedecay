@@ -1,7 +1,7 @@
 import * as T from 'three';
 import { distantFoliage } from './craftedProps.ts';
 
-export const staticInstances = new WeakMap<T.InstancedMesh, T.InstancedBufferAttribute>();
+export const staticInstances = new WeakMap<T.InstancedMesh, T.BufferAttribute>();
 
 // Three culls whole batches. A single visible flower can otherwise submit
 // the entire hillside to a software renderer. Only use on fixed scenery,
