@@ -1455,7 +1455,8 @@ it.each(['first', 'later', 'foreign', 'manual'])('reacquires the parent after a 
       expect(!!within(walk).queryByText('The previous folder gate could not be verified.')).toBe(street === 'foreign');
       return;
     }
-    await within(walk).findByText('13–14 of 14');
+    fireEvent(document, new Event('visibilitychange'));
+    await waitFor(() => expect(readMap.mock.lastCall?.[0]).toEqual({ directory: '', offset: 12, branches: false }));
   }
   await waitFor(() => expect(walk.dataset.follow).toBe('walking'));
   runFrames(3);

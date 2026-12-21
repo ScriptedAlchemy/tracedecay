@@ -14,6 +14,8 @@ export const WALK_EYE_HEIGHT = 1.3;
 const floorDetails = new WeakSet<Object3D>();
 const treads = new WeakMap<Object3D, GroundFace[]>();
 
+export const treadFaces = (part: Object3D) => treads.get(part);
+
 export function markTread(part: Object3D, faces = rectangularGround(0, 0, 1, 1, 0.5)) {
   treads.set(part, faces);
 }

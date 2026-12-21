@@ -396,6 +396,7 @@ test('a walk enters a new project at its root and returns to each checkout’s o
         await page.keyboard.down('ArrowUp');
         try {
           await page.locator('.td-walk:not([data-zone="Market square"])').waitFor();
+          if (evidence && road.path) await shot('street-approach');
           await zone('Gate').waitFor({ timeout: jumpAfterMs ?? strideMs }).catch(error => {
             if (!jumpAfterMs) throw error;
             jumped = true;
@@ -449,6 +450,7 @@ test('a walk enters a new project at its root and returns to each checkout’s o
         await walkTo(road.value);
         assert.equal(await street$.locator('.td-walk-enter').textContent(), 'Enter folder');
         const gate = await renderedGate({ address: road.value });
+        await shot(project.id + '-folder-gate');
         const since = calls.length;
         await street$.focus();
         await page.keyboard.press('Enter');
@@ -596,6 +598,53 @@ test('a walk enters a new project at its root and returns to each checkout’s o
             viewport: [innerWidth, innerHeight], heap: performance.memory?.usedJSHeapSize };
         }) });
         return pose;
+      }
+
+      async function exploreSquare(width, touch) {
+        await page.setViewportSize({ width, height: 900 });
+        await turnTo('hall');
+        const toggle = button('Free walk', street$);
+        await reachable('square', toggle);
+        const before = await page.waitForFunction(() => {
+          const actor = window.renderedWalker(true);
+          return actor && Math.abs(actor.matrix[14]) < .001 && actor;
+        });
+        const start = await before.jsonValue();
+        await before.dispose();
+        if (touch) await toggle.tap();
+        else await toggle.press('Enter');
+        await zone('Free walk').waitFor();
+        assert.ok(await street$.evaluate(node => node === document.activeElement));
+        if (touch) {
+          await button('Turn right', street$).tap();
+          await button('Walk forward', street$).tap();
+        } else {
+          await page.keyboard.press('ArrowRight');
+          await page.keyboard.press('ArrowUp');
+        }
+        const moved = await page.waitForFunction(() => {
+          const actor = window.renderedWalker(true);
+          return actor && actor.eye[2] < -.01 && Math.abs(actor.eye[2] - actor.matrix[14]) < .001 && actor;
+        });
+        const free = await moved.jsonValue();
+        await moved.dispose();
+        assert.equal(free.scene, start.scene);
+        assert.equal(free.actor, start.actor);
+        assert.equal(free.camera, start.camera);
+        assert.ok(Math.abs(free.eye[1] - free.matrix[13] - 1.3) < .001);
+        await shot(touch ? 'free-walk-touch' : 'free-walk-keyboard');
+        const back = button('Back to road', street$);
+        if (touch) await back.tap();
+        else await back.press('Enter');
+        await zone('Market square').waitFor();
+        await page.waitForFunction(start => {
+          const actor = window.renderedWalker(true);
+          return actor?.scene === start.scene && actor.camera === start.camera &&
+            actor.matrix.every((n, i) => n === start.matrix[i]) && actor.eye.every((n, i) => n === start.eye[i]);
+        }, start);
+        assert.equal(await footpath.inputValue(), 'hall');
+        assert.ok(await street$.evaluate(node => node === document.activeElement));
+        t.diagnostic('free-walk ' + JSON.stringify({ width, touch, start, free }));
       }
 
       async function returnFromHall(project, folder, checkoutId, gate, touch) {
@@ -997,6 +1046,8 @@ test('a walk enters a new project at its root and returns to each checkout’s o
         await startWalk(origin, 'checkout-map', since, true);
         await atRootHall(origin);
         await shot('origin-panel-after-reload');
+        await exploreSquare(1300, false);
+        await exploreSquare(390, true);
         assert.deepEqual(await remembered(), [
           [environmentId, origin.id, originScope.threadId],
           ...(second.resident ? [[environmentId, second.id, null]] : []),

@@ -146,7 +146,7 @@ function streetGraphics(ready: (available: boolean) => void, continuous: boolean
       return scene?.explore(...args);
     },
     step(pose: WalkPose, phase: number, look: Look | undefined, overview: boolean, free?: WalkBookmark['free']) {
-      last = [pose, phase, look, overview, false, free];
+      last = free ? [pose, phase, look, overview, false, free] : [pose, phase, look, overview];
       return position();
     },
     cast(people: readonly WalkCharacter[], boats: readonly Vessel[] = []) {
@@ -919,7 +919,7 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
           resume();
         }}>{label}</button>;
     })}
-    <GuidedWalk overview={overview} review={review} plots={stops} graphics={graphics} start={start}
+    <GuidedWalk unavailable={replay || !!(projectWork?.readMap && !reader)} overview={overview} review={review} plots={stops} graphics={graphics} start={start}
     operator={!journey && operator && operator.actorId === traveller?.actor.id ? operator.state : undefined}
     bookmark={location.bookmark} exit={exit} traveller={continuous || !actorsAvailable || replay ? undefined : traveller} boats={boats}
     village={{ posts, workspace, projects: !!projectTravel, graph: map, journey, follow, region,

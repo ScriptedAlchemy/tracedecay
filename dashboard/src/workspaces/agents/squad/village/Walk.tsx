@@ -27,6 +27,7 @@ export type WalkBookmark = {
 type GuidedProps = {
   plots: readonly Plot[];
   overview?: boolean;
+  unavailable?: boolean;
   graphics: {
     step(pose: WalkPose, phase: number, look: Look | undefined, overview: boolean, free?: FootPosition): number | undefined;
     explore?(pose: WalkPose, from?: FootPosition, forward?: number, turn?: number, seconds?: number):
@@ -80,7 +81,7 @@ const editing = 'input, textarea, select, [contenteditable]';
 
 export function GuidedWalk({
   start, village, plots, graphics, bookmark, exit, visit, inspectable, hasRooms, review, overview = false,
-  traveller, operator, boats, residents, visitResident,
+  traveller, operator, boats, residents, visitResident, unavailable = false,
 }: GuidedProps) {
   const root = useRef<HTMLDivElement>(null);
   const wasOverview = useRef(overview);
@@ -182,6 +183,7 @@ export function GuidedWalk({
       pause(true);
     };
     const roads = start();
+    setBlocked(false);
     const choices = roads.filter(r => r.path !== 'departure');
     const laneDoors = streetDoors(choices);
     setRoutes({ count: choices.length, doors: laneDoors });
@@ -191,6 +193,7 @@ export function GuidedWalk({
       delete bookmark.pose;
       delete bookmark.route;
       delete bookmark.look;
+      toggleWalk.current = () => {};
       move.current = () => {};
       switchView.current = () => {};
       update({ path: '', zone: 'No footpaths available', camera: undefined, express: false });
@@ -204,7 +207,10 @@ export function GuidedWalk({
     remember(road);
     const sameRoute = previous?.path === road.path;
     if (!sameRoute || !target.contains(doc.activeElement) || doc.hidden) pressed.clear();
-    if (!sameRoute || course) delete bookmark.free;
+    if (!sameRoute || course || unavailable) {
+      if (bookmark.free) pressed.clear();
+      delete bookmark.free;
+    }
     if (!sameRoute && bookmark.pose) delete bookmark.look;
     let pose: WalkPose = sameRoute && bookmark.pose ? restorePose(bookmark.pose, previous, road)
       : !previous && bookmark.pose?.path === road.path ? bookmark.pose
@@ -337,6 +343,7 @@ export function GuidedWalk({
           setBlocked(true);
           return stop();
         }
+        setBlocked(false);
         const { point, door } = next;
         const arrival = door && roads.find(candidate => candidate.path === door.path);
         if (door && arrival) {
@@ -388,6 +395,7 @@ export function GuidedWalk({
       travelFrame = undefined;
     }
     interrupt.current = () => {
+      setBlocked(false);
       cancelHold();
       bookmark.manual = true;
       cancelTravel();
@@ -396,6 +404,7 @@ export function GuidedWalk({
       if (tracking.current !== walking.current) tracking.current?.cancel();
     };
     toggleWalk.current = () => {
+      if (unavailable || target.querySelector('.td-symbols')) return;
       interrupt.current();
       target.focus({ preventScroll: true });
       setGuide(undefined);
@@ -567,7 +576,7 @@ export function GuidedWalk({
       target.removeEventListener('pointercancel', release);
       target.removeEventListener('lostpointercapture', release);
     };
-  }, [start, graphics, bookmark, course, journey, overview]);
+  }, [start, graphics, bookmark, course, journey, overview, unavailable]);
   useLayoutEffect(() => {
     if (overview) return;
     blurred.current = false;
@@ -825,7 +834,7 @@ export function GuidedWalk({
               {camera === 'harbor' ? 'Harbor' : 'Overlook'}
             </button>
           ))}
-          {graphics.explore && !course && !view.camera && !departureGate &&
+          {graphics.explore && !!routeCount && !unavailable && !course && !view.camera && !departureGate &&
             <button type="button" aria-pressed={roaming} onClick={() => toggleWalk.current()}>
               {roaming ? 'Back to road' : 'Free walk'}
             </button>}

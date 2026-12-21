@@ -203,6 +203,7 @@ export function coastalScene(
   }
   const civic = addresses.map(coastalRoute);
   let roads: CoastalRoad[] = civic;
+  let gates = new Map<string, ReturnType<CoastalRoad['position']> & { door: WalkPose }>();
   let fileStreets = new Map<string, ReturnType<typeof districtRoute>>();
   let districtSites: readonly DistrictSite[] | undefined;
   let connections: readonly WorldRoute[] | undefined;
@@ -294,6 +295,7 @@ export function coastalScene(
         shop = district(frontage, front, seed);
         details = software ? staticDetails(frontage) : undefined;
         actors.moveKeepers(shop);
+        foot.invalidate();
         dispose(previous);
       }
       if (districtSites === sites && connections === links && addressesByResident === doors) return roads;
@@ -305,9 +307,11 @@ export function coastalScene(
       const local = sites.map(districtRoute);
       roads = [...civic, ...local];
       fileStreets = new Map(local.map(road => [road.path, road]));
-      map.plan(new Map(roads.filter(road => road.path !== 'departure').map(road => [
-        road.path, road.position({ path: road.path, distance: road.length, side: 0, facing: 1 }),
-      ])), doors);
+      gates = new Map(roads.filter(road => road.path !== 'departure').map(road => {
+        const door = { path: road.path, distance: road.length, side: 0, facing: 1 as const };
+        return [road.path, { ...road.position(door), door }];
+      }));
+      map.plan(gates, doors);
       renderer.shadowMap.needsUpdate = true;
       return roads;
     },
@@ -404,10 +408,7 @@ export function coastalScene(
       const point = foot.step(from, forward, turn, seconds);
       if (!point) return;
       if (forward) {
-        for (const road of roads) {
-          if (road.path === 'departure') continue;
-          const door = { path: road.path, distance: road.length, side: 0, facing: 1 as const };
-          const { at } = road.position(door);
+        for (const { at, door } of gates.values()) {
           if (at.distanceToSquared(point) <= .09 && at.distanceToSquared(from) > .09) return { point, door };
         }
       }
@@ -474,7 +475,7 @@ export function coastalScene(
       haze.near = 19 + retreat;
       haze.far = 67 + retreat;
       player.actor.position.copy(at);
-      player.actor.rotation.y = facing + (pose.facing < 0 ? Math.PI : 0);
+      player.actor.rotation.y = facing + (!free && pose.facing < 0 ? Math.PI : 0);
       player.step(reduced.matches ? 0 : phase, free ? () => at.y : road.floor);
       const resident = actors.gate;
       if (resident && !resident.userData.visit) {
