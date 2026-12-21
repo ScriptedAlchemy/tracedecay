@@ -46,9 +46,12 @@ sys.exit(code)
 WORKER = r'''
 key=$1 minutes=$2 kinds=$3 sizing=$4 script=$5
 shift 5
+# Claim a name by creating its file with O_EXCL, so exactly one concurrent worker wins it. Ubuntu 26.04
+# runners use uutils coreutils, whose `mkdir` before 0.12.0 also exits 0 for a caller that loses the race.
+claim() { (set -o noclobber; : > "$1") 2> /dev/null; }
 members=($FAKE_MEMBERS)
 turn=0
-while ! mkdir "$FABRIC_POOL_ROOT/turn.$turn" 2> /dev/null; do turn=$((turn + 1)); done
+while ! claim "$FABRIC_POOL_ROOT/turn.$turn"; do turn=$((turn + 1)); done
 member=${members[$((turn % ${#members[@]}))]}
 cpus=$(cat "$FAKE_HOME/cpus.$member" 2> /dev/null || echo "${FAKE_CPUS:-20}")
 disk=$(cat "$FAKE_HOME/disk.$member" 2> /dev/null || echo "${FAKE_DISK:-68719476736}")
@@ -66,7 +69,7 @@ slot=
 waited=0
 while [[ -z $slot ]]; do
     for name in "${mine[@]}"; do
-        if mkdir "$FABRIC_POOL_ROOT/$member.$name" 2> /dev/null; then slot=$name; break; fi
+        if claim "$FABRIC_POOL_ROOT/$member.$name"; then slot=$name; break; fi
     done
     [[ -n $slot ]] || { waited=$((waited + 1)); sleep 0.1; }
 done
@@ -82,7 +85,7 @@ phase=check
 if [[ $rc == 77 ]]; then phase=setup; fi
 if [[ $rc == 78 ]]; then phase=disk; fi
 if [[ $rc == 79 ]]; then phase=storage; fi
-rmdir "${FABRIC_POOL_ROOT:?}/${member:?}.${slot:?}"
+rm "${FABRIC_POOL_ROOT:?}/${member:?}.${slot:?}"
 printf 'exit=%s\nphase=%s\n' "$rc" "$phase" >&2
 '''
 GIB = 1 << 20
@@ -178,6 +181,23 @@ class PoolTest(unittest.TestCase):
         for call in calls:
             folder = next(self.directory.glob(f"pool-{call[0]}-*"))
             self.assertEqual(json.loads((folder / "group.json").read_text())["exit"], 0)
+
+    def test_harness_only_guest_leaves_gates_and_dashboard_in_a_capable_span(self):
+        first, second = machine("acer", memory=16384), machine("gx10", memory=16384)
+        small = machine("mac", memory=8192)
+        results = self.run_pool([first, second, small], [("gates", "dashboard", "benchmark-harness")])
+
+        calls = self.calls()
+        self.assertEqual(sorted(call[0] for call in calls), ["run", "span"])
+        span = next(call for call in calls if call[0] == "span")
+        self.assertEqual([span[i + 1] for i, flag in enumerate(span) if flag == "--provider"],
+                         [first["id"], second["id"]])
+        self.assertIn("--max-resources", span)
+        solo = next(call for call in calls if call[0] == "run")
+        self.assertEqual(solo[solo.index("--on") + 1], small["id"])
+        self.assertEqual({r["state"] for r in results.values()}, {"succeeded"})
+        for key in ("1-gates", "1-dashboard"):
+            self.assertEqual(results[key]["kind"], "span")
 
     def test_an_arm64_guest_with_build_slots_still_leaves_shipping_to_amd64(self):
         # The first build lands on the ARM64 guest and reports its build slots before shipping is offered.

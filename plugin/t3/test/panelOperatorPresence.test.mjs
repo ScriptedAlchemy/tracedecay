@@ -54,6 +54,8 @@ test('the 32-resident consumer renders scoped presence through remount and rapid
   await composer.click();
   await marker.waitFor({ state: 'visible' });
   assert.match(await marker.textContent(), /You’re here · Orchard resident 31/);
+  await composer.evaluate(editor => editor.dispatchEvent(new Event('input', { bubbles: true })));
+  assert.match(await marker.textContent(), /You’re here · Orchard resident 31/);
   assert.equal(await marker.evaluate(element => element.tabIndex), -1);
   assert.equal(await marker.evaluate(element => getComputedStyle(element).pointerEvents), 'none');
   assert.equal(await composer.evaluate(element => element === document.activeElement), true,
@@ -68,6 +70,7 @@ test('the 32-resident consumer renders scoped presence through remount and rapid
 
   await composer.pressSequentially('abcdef', { delay: 8 });
   await page.getByText('You’re composing · Orchard resident 31', { exact: false }).waitFor();
+  assert.equal(await page.evaluate(() => sessionStorage.getItem('tracedecay.workspace.selection')), null);
   await canvas.and(page.locator('[data-operator="composing"]')).waitFor();
   const composing = await canvas.screenshot(canvasStyle);
   const composingChanges = await changedPixels(focused, composing);
@@ -105,6 +108,10 @@ test('the 32-resident consumer renders scoped presence through remount and rapid
   await page.getByText('You’re here · Harbor resident', { exact: true }).waitFor();
   await harborComposer.pressSequentially('hello');
   await page.getByText('You’re composing · Harbor resident', { exact: false }).waitFor();
+  await page.evaluate(scope => window.presenceShow([scope], 'withdrawn', true), harborScope);
+  await marker.waitFor({ state: 'detached' });
+  await page.evaluate(scope => window.presenceShow([scope], 'reconnected'), harborScope);
+  await page.getByText('You’re here · Harbor resident', { exact: true }).waitFor();
   await page.evaluate(() => window.presenceShow());
   await marker.waitFor({ state: 'detached' });
   await composer.click();

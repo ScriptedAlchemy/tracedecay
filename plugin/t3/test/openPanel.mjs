@@ -50,7 +50,7 @@ export async function openPanel(t, {
     function InstrumentedPanel({ Panel, props, generation }) {
       const { environmentId, threadId, projectId } = props.scope;
       const signals = useOperatorPresenceSnapshot(window, scopeThreadRef(environmentId, threadId), projectId, generation);
-      return createElement(Panel, { ...props, operatorActivity: signals.activity });
+      return createElement(Panel, { ...props, operatorPresence: signals.value });
     }
     window.mountPresence = async (client, panels, generation, hidden) => {
       const { uiPlugin } = await loadHostRemote({ entry: '/remote/mf-manifest.json', expose: './ui' });
