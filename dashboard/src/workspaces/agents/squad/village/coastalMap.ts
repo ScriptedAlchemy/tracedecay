@@ -173,7 +173,7 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
     const tags: Tag[] = [];
     picks.length = 0;
     const rects: { x: number; y: number; half: number }[] = [];
-    function tag(key: string, at: T.Vector3, half: number, height = 1, person = false) {
+    function tag(key: string, at: T.Vector3, half: number, height = 1, offsets = [0]) {
       const p = at.clone();
       p.y += height;
       p.project(camera);
@@ -181,7 +181,8 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
       const x = Math.round((1 + p.x) * w / 2), y = Math.round((1 - p.y) * h / 2);
       if (!key.startsWith('gate:') && !key.startsWith('request:')) picks.push({ key, x, y });
       if (x < half + 3 || x > w - half - 3) return;
-      for (const top of person ? [y, y - 44, y + 44] : [y]) {
+      for (const offset of offsets) {
+        const top = y + offset;
         if (top < 52 || top > h - 85 ||
           rects.some(r => Math.abs(x - r.x) < r.half + half + 5 && Math.abs(top - r.y) < 44)) continue;
         tags.push({ key, x, y: top });
@@ -192,7 +193,7 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
     const focused = gates.get(path);
     if (focused && !visiting && !recording && focused.at.distanceTo(walker) < 1)
       tag('gate:' + path, focused.at, 62, .1);
-    for (const [id, gate] of waiting) tag('request:' + id, gate.at, 22, requestLandmarkHeight, true);
+    for (const [id, gate] of waiting) tag('request:' + id, gate.at, 22, requestLandmarkHeight, [0, -52, 80]);
     if (visiting) {
       const at = workAt(visiting);
       if (at) tag('work:' + visiting, at, 39);
@@ -201,7 +202,7 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
         for (const row of people) {
           const id = row.actor.id;
           const at = resident(id);
-          if (at && (!chosen || chosen === id)) tag(id, at, Math.min(w * .109, 72), 1.6, true);
+          if (at && (!chosen || chosen === id)) tag(id, at, Math.min(w * .109, 72), 1.6, [0, -44, 44]);
         }
       } else {
         const requests = (page: typeof pages[number]) => level === 'district' ? page.area.requests : page.requests;

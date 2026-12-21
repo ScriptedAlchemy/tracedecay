@@ -74,9 +74,9 @@ it.each([[1, 390, 26], [10, 1300, 26], [50, 390, 54], [200, 1300, 82]])(
     const camera = new T.PerspectiveCamera(50, width / height);
     map.position(camera, gate.at, true);
     map.restore({ x: gate.at.x, y: gate.at.y + 1, z: gate.at.z, width: span });
-    const draw = (rows: Resident[], selected: string | null = null, stale = false) => {
+    const draw = (rows: Resident[], selected: string | null = null, stale = false, path = 'departure') => {
       map.update(rows.map(row => [row]), selected, false, false, stale, new Map(), null);
-      map.frame(camera, 'departure', 0, count % 2 === 0, new Map(), new Map());
+      map.frame(camera, path, 0, count % 2 === 0, new Map(), new Map());
     };
     const pin = () => views.at(-1)!.tags.find(tag => tag.key === 'request:' + id);
 
@@ -96,6 +96,17 @@ it.each([[1, 390, 26], [10, 1300, 26], [50, 390, 54], [200, 1300, 82]])(
     if (count > 1) {
       draw(pending, people[0]!.actor.id);
       expect(pin()).toEqual(first);
+    }
+    if (span > 40) {
+      draw(pending, null, false, road.path);
+      const focused = views.at(-1)!.tags.find(tag => tag.key === 'gate:' + road.path);
+      expect(focused).toBeDefined();
+      const request = pin();
+      expect(request).toBeDefined();
+      expect(request!.x).toBe(focused!.x);
+      // The request is centered on its projection while the gate extends down.
+      expect(request!.y + 22).toBeLessThan(focused!.y);
+      expect(request!.y).toBe(first!.y - 52);
     }
     map.restore({ x: gate.at.x + 1000, y: gate.at.y + 1, z: gate.at.z, width: span });
     draw(pending);
