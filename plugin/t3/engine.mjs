@@ -1011,11 +1011,19 @@ function boundReader({ workspaceRoot, projectId }, api, { engines, signal: lifet
       });
       if (!admitted) return unavailable;
       if (!await confirmSample(snapshot.head, checked.files)) return stalePlaces;
-      const range = await Effect.runPromise(readSourceRange({ path, startLine, endLine, maxBytes: 4096 },
-        () => Effect.succeed(file.source)), { signal });
+      const readLines = (startLine, endLine) => readSourceRange({ path, startLine, endLine, maxBytes: 4096 },
+        () => Effect.succeed(file.source));
+      // A compiler point after the final newline has no physical source line.
+      const { range, eofLine } = await Effect.runPromise(readLines(startLine, endLine).pipe(
+        Effect.map(range => ({ range })),
+        Effect.catchIf(error => error.reason === 'out-of-range' && error.totalLines > 0
+          && startLine === endLine && startLine === error.totalLines + 1 && file.source.at(-1) === 10,
+        error => readLines(error.totalLines, error.totalLines).pipe(Effect.map(range => ({ range, eofLine: startLine })))),
+      ), { signal });
       return { state: 'source', checkoutId, head, path, digest: range.digest,
         startLine: range.startLine, endLine: range.endLine, text: range.text, truncated: range.truncated,
-        nextLine: range.endLine < range.totalLines && range.endLine < endLine ? range.endLine + 1 : null };
+        nextLine: range.endLine < range.totalLines && range.endLine < endLine ? range.endLine + 1 : null,
+        ...(eofLine !== undefined && { eofLine }) };
     }
 
     // Retain one encoded program, never compiler state or original source.

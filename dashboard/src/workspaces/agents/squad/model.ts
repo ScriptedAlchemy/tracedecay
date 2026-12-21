@@ -225,7 +225,7 @@ export interface PlaceHit {
 export type PlaceResult =
   | { state: 'unavailable' | 'stale' }
   | (CheckoutAddress & { state: 'search'; hits: readonly PlaceHit[]; next: number | null; limitations: readonly string[] })
-  | (CheckoutAddress & PlaceSourceSpan & { state: 'source'; text: string; truncated: boolean; nextLine: number | null })
+  | (CheckoutAddress & PlaceSourceSpan & { state: 'source'; text: string; truncated: boolean; nextLine: number | null; eofLine?: number })
   | (CheckoutAddress & { state: 'page'; generation: string; gzip: boolean; data: string; offset: number; next: number | null });
 
 export type FileGate = Pick<RepositorySurvey, 'checkoutId' | 'branch' | 'head'> & {

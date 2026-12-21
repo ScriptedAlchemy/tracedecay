@@ -389,9 +389,12 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
         journey?.place(undefined);
         fail('Source changed. Reopen the file before inspecting this span.');
       } else if (result.state === 'source' && result.checkoutId === checkoutId && result.head === revision &&
-          result.path === span.path && result.digest === span.digest && result.startLine === startLine &&
-          result.endLine >= startLine && result.endLine <= endLine &&
-          (result.nextLine === null || result.nextLine === result.endLine + 1 && result.nextLine <= endLine)) {
+          result.path === span.path && result.digest === span.digest &&
+          (result.eofLine === undefined
+            ? result.startLine === startLine && result.endLine >= startLine && result.endLine <= endLine &&
+              (result.nextLine === null || result.nextLine === result.endLine + 1 && result.nextLine <= endLine)
+            : result.eofLine === startLine && startLine === endLine && result.startLine === startLine - 1 &&
+              result.endLine === result.startLine && result.nextLine === null)) {
         setExcerpt({ span, page: result });
       } else {
         fail('Could not verify this source span.');
@@ -597,8 +600,12 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
         {busy && <p role="status">Verifying source…</p>}
         {error && <p role="alert">{error}</p>}
         {excerpt.page && <>
-          <small>Verified lines {excerpt.page.startLine}–{excerpt.page.endLine}{excerpt.page.truncated && ' · Byte limit reached'}</small>
+          <small>{excerpt.page.startLine === excerpt.page.endLine
+            ? 'Verified line ' + excerpt.page.startLine
+            : 'Verified lines ' + excerpt.page.startLine + '–' + excerpt.page.endLine}
+            {excerpt.page.truncated && ' · Byte limit reached'}</small>
           <code className="td-source-excerpt">{excerpt.page.text}</code>
+          {excerpt.page.eofLine !== undefined && <small>End of file · L{excerpt.page.eofLine}</small>}
           {nextSourceLine != null && <button type="button"
             onClick={() => void readExcerpt(excerpt.span, nextSourceLine)}>Next lines</button>}
         </>}

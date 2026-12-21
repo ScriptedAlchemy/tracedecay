@@ -140,6 +140,38 @@ test('source spans verify file bytes, scope and path before returning verbatim l
   assert.notEqual((await query(range)).state, 'source');
 });
 
+test('source previews identify the compiler line after a verified terminal newline', async t => {
+  const lf = 'export function f() {\n  return 1;\n';
+  const crlf = lf.replaceAll('\n', '\r\n');
+  const unterminated = lf.trimEnd();
+  const { query, program, write, identity } = await fixture(t, {
+    'lf.ts': lf, 'crlf.ts': crlf, 'no-newline.ts': unterminated,
+  });
+  const { environmentId: _, ...address } = identity;
+  for (const [path, bytes, ending] of [['lf.ts', lf, '\n'], ['crlf.ts', crlf, '\r\n']]) {
+    const { files } = await program({ path });
+    assert.deepEqual(files.find(file => file.path === path).diagnostics, [
+      { line: 3, source: 'TS1005', message: "'}' expected." },
+    ]);
+    const base = { path, digest: hash(bytes), source: true };
+    const eof = { ...base, startLine: 3, endLine: 3 };
+    const last = { ...address, path, digest: base.digest, state: 'source',
+      startLine: 2, endLine: 2, nextLine: null, truncated: false, text: '  return 1;' + ending };
+    assert.deepEqual(await query({ ...base, startLine: 2, endLine: 2 }), last);
+    assert.deepEqual(await query(eof), { ...last, eofLine: 3 });
+    assert.deepEqual(await query({ ...eof, startLine: 4, endLine: 4 }), { state: 'unavailable' });
+    assert.deepEqual(await query({ ...eof, endLine: 4 }), { state: 'unavailable' });
+    await write(path, bytes + '}' + ending);
+    assert.deepEqual(await query(eof), { state: 'stale' });
+  }
+  const noNewline = { path: 'no-newline.ts', digest: hash(unterminated), source: true };
+  const regular = await query({ ...noNewline, startLine: 2, endLine: 2 });
+  assert.equal(regular.state, 'source');
+  assert.equal(regular.text, '  return 1;');
+  assert.equal(regular.eofLine, undefined);
+  assert.deepEqual(await query({ ...noNewline, startLine: 3, endLine: 3 }), { state: 'unavailable' });
+});
+
 test('search hits carry the declaration ID and owner of same-line methods', async t => {
   const contents = {
     'src/twins.ts': 'export class Reader { run() {} } export class Writer { run() {} }\n',

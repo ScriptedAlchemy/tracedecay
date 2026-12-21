@@ -98,6 +98,9 @@ test('installed rooms follow calls, replay local probes and reject changed sourc
   await writeFile(join(root, 'bump.mjs'), bump);
   await writeFile(join(root, 'notes.blah'), 'Inventory notes');
   await writeFile(join(root, 'broken.ts'), 'export const broken = ;');
+  const eofFiles = [['incomplete-lf.ts', '\n'], ['incomplete-crlf.ts', '\r\n']];
+  for (const [path, newline] of eofFiles)
+    await writeFile(join(root, path), ['export function incomplete() {', '  return 1;', ''].join(newline));
   await writeFile(join(root, 'census.py'), 'class Census:\n    def enroll(self):\n        return 1\n');
   git('add', '.');
   git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'Inventory');
@@ -438,6 +441,24 @@ test('installed rooms follow calls, replay local probes and reject changed sourc
         await street.getByText(/failed · 0 declarations/).waitFor();
         assert.equal(await street.getByLabel('Block').count(), 0);
         await button('Street').click();
+        for (const [path, newline] of eofFiles) {
+          await button('Return to square').click();
+          await enter(path);
+          await street.getByText('Coverage and boundaries').click();
+          const partial = street.locator('.td-place-file details details').filter({ hasText: path });
+          await partial.locator('summary').click();
+          const diagnostic = partial.locator('div').filter({ hasText: path });
+          await diagnostic.getByText(/TS1005 · L3/).waitFor();
+          await diagnostic.getByRole('button', { name: 'Open diagnostic source' }).click();
+          await room.getByText('End of file · L3', { exact: true }).waitFor();
+          await room.getByText('Verified line 2', { exact: true }).waitFor();
+          assert.equal(await room.locator('.td-source-excerpt').textContent(), '  return 1;' + newline);
+          assert.equal(await room.getByRole('button', { name: 'Next lines' }).count(), 0);
+          await button('Back').click();
+          assert.ok(await diagnostic.getByRole('button', { name: 'Open diagnostic source' })
+            .evaluate(node => node === document.activeElement));
+          await button('Street').click();
+        }
         await street.getByText('Find file', { exact: true }).click();
         await street.getByLabel('Project file path').fill(twin);
         await button('Walk to file').click();

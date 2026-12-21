@@ -163,7 +163,7 @@ export const PlaceSearchHit = Schema.Struct({
 export const Places = Schema.Union([
   Schema.Struct({ state: Schema.Literals(['stale', 'unavailable']) }),
   Schema.Struct({ ...sourceSpan, state: Schema.Literal('source'), text: Schema.String, truncated: Schema.Boolean,
-    nextLine: Schema.NullOr(sourceSpan.startLine) }),
+    nextLine: Schema.NullOr(sourceLine), eofLine: Schema.optionalKey(sourceLine) }),
   Schema.Struct({ ...address, state: Schema.Literal('page'), generation: checkoutId, gzip: Schema.Boolean,
     offset: pageOffset, next: Schema.NullOr(continuation),
     data: Schema.NonEmptyString.check(Schema.isMaxLength(placeSliceBytes * 4 / 3), Schema.isBase64())
