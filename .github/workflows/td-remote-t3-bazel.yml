@@ -151,6 +151,7 @@ jobs:
           bash .github/tools/remote-canary/node-test.sh \
             plugin/t3/test/standalone.test.mjs plugin/t3/test/standaloneQueries.test.mjs \
             plugin/t3/test/standalonePortable.test.mjs plugin/t3/test/hostedStartup.test.mjs \
+            plugin/t3/test/peerActivityPaired.test.mjs \
             plugin/t3/test/standalone{Conversation,Decisions,HistoryCommands}.test.mjs \
             plugin/t3/test/providerHook.test.mjs plugin/t3/test/automation*.test.mjs \
             plugin/t3/test/codegraph.test.mjs
