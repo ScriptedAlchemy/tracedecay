@@ -98,6 +98,12 @@ jobs:
         self.assertEqual(minutes, 10)
         self.assertIn(str(marker), command)
 
+    def test_only_ready_release_branches_ship_the_cli(self):
+        branch = "release-please--branches--master"
+        self.assertIn("shipped-cli", self.resolve(branch=branch, draft=False)["checks"])
+        self.assertNotIn("shipped-cli", self.resolve(branch=branch)["checks"])
+        self.assertNotIn("shipped-cli", self.resolve(branch="feature", draft=False)["checks"])
+
     def test_moved_head_and_conflicts_do_not_schedule_work(self):
         self.assertNotIn("checks", self.resolve(head=self.base))
         self.commit("README.md", "incompatible")
@@ -117,12 +123,60 @@ jobs:
             scripts = ci.workflow(self.repo, pr, ci.CHECKS, pooled)
             self.assertEqual(list(scripts), pr["checks"])
             self.assertLessEqual({"benchmark-harness", "gates", "dashboard", "linux-test", "clippy"}, set(scripts))
-            packaged = (ci.ROOT / ".github/actions/build-cli/action.yml").is_file()
-            self.assertEqual("shipped-cli" in scripts, packaged)
-            self.assertEqual(pr.get("unsupported"), None if packaged else ["shipped-cli"])
+            self.assertIn("shipped-cli", scripts)
             for minutes, command in scripts.values():
                 self.assertGreater(minutes, 0)
                 subprocess.run(["bash", "-n"], input=command, text=True, check=True)
+
+    def test_shipped_cli_passes_the_tested_package_and_commit_inputs_to_release(self):
+        def read(path):
+            return ci.yaml.safe_load((ci.ROOT / path).read_text())
+
+        steps = read(".github/workflows/ci.yml")["jobs"]["shipped-cli"]["steps"]
+        build = read(".github/actions/build-standalone/action.yml")
+        release = read(".github/actions/package-release/action.yml")
+        actions = {".github/actions/build-standalone/action.yml": build,
+                   ".github/actions/package-release/action.yml": release}
+        pack, exercise = [step for step in build["runs"]["steps"] if "run" in step]
+        pack["run"] = """
+test "$PROFILE" = dist
+echo packed > "my package.tgz"
+echo "path=$PWD/my package.tgz" >> "$GITHUB_OUTPUT"
+"""
+        exercise["run"] = """
+test "$TD_STANDALONE_PLATFORM" = x86_64-linux
+test "$(cat "$TD_STANDALONE_TARBALL")" = packed
+echo "$TD_STANDALONE_TARBALL" > tested
+"""
+        release["runs"]["steps"][0]["run"] = """
+test "$PACKAGE" = "$(cat tested)"
+test "$PLATFORM" = x86_64-linux
+test "$TAG" = v1.2.3
+test "$SOURCE_EPOCH" = "$(git show -s --format=%ct HEAD)"
+test "$GITHUB_ACTION_PATH" = "$PWD/.github/actions/package-release"
+touch "$ASSET_PREFIX-$PLATFORM.$ARCHIVE_FORMAT"
+"""
+        self.commit("version.txt", "1.2.3\n")
+        env = dict(os.environ, GITHUB_WORKSPACE=str(self.repo), RUNNER_TEMP=str(self.repo))
+
+        def run():
+            script = ci.shipped_cli(steps, actions.__getitem__, "true")
+            return subprocess.run(["bash", "-euc", script], cwd=self.repo, env=env, capture_output=True, text=True)
+
+        result = run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        archive = self.repo / "tracedecay-v1.2.3-x86_64-linux.tar.gz"
+        self.assertTrue(archive.is_file())
+        archive.unlink()
+        exercise["run"] = "exit 17"
+        self.assertEqual(run().returncode, 17)
+        self.assertFalse(archive.exists())
+        pack["run"] = "true"
+        self.assertEqual(run().returncode, 1)
+        standalone = next(step for step in steps if step.get("id") == "standalone")
+        standalone["with"]["platform"] = "aarch64-linux"
+        with self.assertRaises(ValueError):
+            run()
 
     def test_success_cannot_survive_a_base_change(self):
         prs = {42: dict(head=self.head, base="parent", base_sha=self.base, checks=["gates"])}

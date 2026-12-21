@@ -58,6 +58,12 @@
       "allowedVersions": "<7"
     },
     {
+      "description": "The remote canary qualifies the Electron that T3 Desktop ships at T3_PIN_SHA, and qualify.sh rejects any other version, so it moves only with that pin",
+      "matchFileNames": [".github/tools/remote-canary/package.json"],
+      "matchDepNames": ["electron"],
+      "enabled": false
+    },
+    {
       "description": "One PR moves every Rust toolchain pin",
       "matchDepNames": ["rust"],
       "matchDatasources": ["rust-version"],

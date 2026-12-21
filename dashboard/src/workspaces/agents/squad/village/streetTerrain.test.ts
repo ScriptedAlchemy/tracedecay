@@ -468,9 +468,35 @@ it('raises each terrace by its directory nesting and carries the walker up one c
   }
 });
 
+// A vertical ray can hit only triangles spanning its world z. The hillsides
+// are static during this sweep. Keep a conservative span of the original
+// draw order per metre, including both sides of a seam and any bent rows.
+function hillsideSpans(hill: T.Mesh) {
+  const { geometry } = hill;
+  const { index, drawRange: { start, count } } = geometry;
+  const positions = geometry.getAttribute('position');
+  const end = Math.min(index?.count ?? positions.count, start + count);
+  const rows = new Map<number, { start: number; end: number }>();
+  const point = v();
+  for (let i = start; i + 2 < end; i += 3) {
+    let low = Infinity, high = -Infinity;
+    for (let j = i; j < i + 3; j++) {
+      const z = point.fromBufferAttribute(positions, index ? index.getX(j) : j).applyMatrix4(hill.matrixWorld).z;
+      low = Math.min(low, z);
+      high = Math.max(high, z);
+    }
+    for (let z = Math.floor(low - 1e-6); z <= Math.floor(high + 1e-6); z++) {
+      const row = rows.get(z);
+      if (row) row.end = i + 3;
+      else rows.set(z, { start: i, end: i + 3 });
+    }
+  }
+  return { geometry, start, count, rows };
+}
+
 it.each([{ band: 1, at: 'mid-section' }, { band: 2, at: 'a tile seam' }])(
   'carries the creek under a single bridge from its spring down to the western sea at $at', ({ band }) => {
-  const { scene, streets, site, focus, down, close } = walk(0);
+  const { scene, streets, site, focus, down: cast, close } = walk(0);
   try {
     const uphill = laneZ(band * bandSpan);
     const z = uphill - laneSpacing / 2;
@@ -485,13 +511,34 @@ it.each([{ band: 1, at: 'mid-section' }, { band: 2, at: 'a tile seam' }])(
     });
     expect(water).toHaveLength(1);
     expect(bridges).toHaveLength(1);
+    const slopes = hills.map(hillsideSpans);
+    const down = (x: number, z: number, meshes: T.Mesh[]) => {
+      try {
+        for (const { geometry, rows } of slopes) {
+          const row = rows.get(Math.floor(z));
+          geometry.setDrawRange(row?.start ?? 0, row ? row.end - row.start : 0);
+        }
+        return cast(x, z, meshes);
+      } finally {
+        for (const { geometry, start, count } of slopes) geometry.setDrawRange(start, count);
+      }
+    };
+    const channel = water[0]!;
+    const edges = channel.geometry.getAttribute('position');
+    const bank = [...hills, ...sea];
+    for (let i = 0; i < edges.count; i++) {
+      const point = v().fromBufferAttribute(edges, i).applyMatrix4(channel.matrixWorld);
+      const support = down(point.x, point.z, bank);
+      expect(support?.point.y, 'exposed channel edge at ' + point.toArray()).toBeGreaterThanOrEqual(point.y - .001);
+    }
     const surfaces = [...water, ...sea];
+    const landscape = [...surfaces, ...hills];
     const west = Math.min(...hills.map(hill => new T.Box3().setFromObject(hill).min.x));
     let previous = creekWater(z);
     for (let x = avenueX(z) + 17; x >= west; x -= .25) {
       const middle = z + (laneBend(x, uphill) + laneBend(x, uphill - laneSpacing)) / 2;
       for (const offset of [-.65, 0, .65]) {
-        const top = down(x, middle + offset, [...surfaces, ...hills]);
+        const top = down(x, middle + offset, landscape);
         expect(surfaces, [x, offset].join(', ')).toContain(top?.object);
         expect(top!.point.y, String(x)).toBeLessThan(previous + 1e-4);
         if (offset === 0) previous = top!.point.y;
@@ -499,7 +546,7 @@ it.each([{ band: 1, at: 'mid-section' }, { band: 2, at: 'a tile seam' }])(
     }
     expect(previous).toBeCloseTo(river.water, 4);
     for (let dz = -laneSpacing; dz <= laneSpacing; dz += 2.5) {
-      const top = down(west + 1, z + dz, [...surfaces, ...hills]);
+      const top = down(west + 1, z + dz, landscape);
       expect(sea, String(dz)).toContain(top?.object);
       expect(top!.point.y).toBeCloseTo(river.water, 4);
     }

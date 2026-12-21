@@ -30,9 +30,15 @@ export function operatorVisit(
   actors: readonly Actor[],
   threadId: string,
   signal: unknown,
+  presence?: unknown,
 ): OperatorVisit | undefined {
   if (!owner.threadId || owner.threadId !== threadId) return;
-  if (!signal || typeof signal !== 'object' || !('kind' in signal) || !isAction(signal.kind)) return;
+  if (presence === 'composing') return { actorId: owner.id, state: presence };
+  if (!signal || typeof signal !== 'object' || !('kind' in signal) || !isAction(signal.kind) ||
+      signal.kind === 'focused' || signal.kind === 'composing') {
+    if (presence === 'focused') return { actorId: owner.id, state: presence };
+    return;
+  }
 
   const state = signal.kind;
   const visit = { actorId: owner.id, state };

@@ -9,6 +9,7 @@ py_test(
         "grade.py",
         "pr_review_fixture.py",
         "select_scenarios.py",
+        "standalone_first_calls.py",
         "selftest.py",
         "stock_check.py",
     ],

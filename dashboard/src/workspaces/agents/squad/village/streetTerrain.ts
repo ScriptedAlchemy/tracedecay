@@ -10,7 +10,7 @@ import { flowerFields, streetEnd, streetOrchard } from './streetOrchard.ts';
 import { type Front, frontLift, streetRoad } from './streetRoad.ts';
 import { streetTree } from './streetTrees.ts';
 import { surface } from './surfaces.ts';
-import { avenueBridge, bridgeHalfSpan, creek, creekCut, creeksBetween, terraceSetback, water } from './streetCreeks.ts';
+import { avenueBridge, bridgeHalfSpan, creek, creekCut, creeksBetween, seaFloor, terraceSetback, water } from './streetCreeks.ts';
 import { foliage } from './town.ts';
 import { meadowClump } from './vegetation.ts';
 
@@ -195,11 +195,11 @@ function hillside(parent: T.Group, lanes: ReadonlyMap<number, number>, seed: num
       if (row < 0) {
         const slope = T.MathUtils.smoothstep(-x, 23, 28) * T.MathUtils.smoothstep(-row, 0, 5);
         const meadow = T.MathUtils.lerp(base, bank + .46 + fold * .19, slope);
-        y = T.MathUtils.lerp(meadow, river.water - 2, T.MathUtils.smoothstep(-row, upstream - 6, upstream));
+        y = T.MathUtils.lerp(meadow, seaFloor, T.MathUtils.smoothstep(-row, upstream - 6, upstream));
       } else if (col > 0) y = T.MathUtils.lerp(river.water, bank, T.MathUtils.smoothstep(z, mouth, mouth + 6));
       const { cut, bed } = creekCut(x, z);
       if (cut > 0) y = T.MathUtils.lerp(y, Math.min(y, bed), cut);
-      y = T.MathUtils.lerp(y, river.water - 2, seaward(x, z));
+      y = T.MathUtils.lerp(y, seaFloor, seaward(x, z));
       positions.push(x, y, row + bend);
       uv.push(x / 4, row / 4);
       const color = tint(x, z);
