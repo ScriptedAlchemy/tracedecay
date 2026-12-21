@@ -8,7 +8,7 @@ import {
 import { FeatureEvidence, type FeatureEvidenceError } from '@t3tools/plugin-api/feature-evidence';
 import { FeatureGeneration, FeatureGenerationError, FeatureProviderSelection } from '@t3tools/plugin-api/feature-generation';
 import {
-  FeatureProjectStorage, FeatureProjectStorageWriter, type FeatureProjectCollectionImplementation,
+  FeatureProjectStorage, FeatureProjectStorageError, FeatureProjectStorageWriter, type FeatureProjectCollectionImplementation,
 } from '@t3tools/plugin-api/feature-project-storage';
 import { FeatureInvocation, implementFeatureOperation } from '@t3tools/plugin-api/feature-server';
 import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
@@ -143,7 +143,7 @@ const checkCurrent = Effect.fn('TraceDecay.checkCurrentReview')(function* (
 });
 
 const reviewTask = defineFeatureTask({
-  ...decisionReviewTask, payload: ReviewJob, error: Schema.Never,
+  ...decisionReviewTask, payload: ReviewJob, error: FeatureProjectStorageError,
   run: Effect.fn('TraceDecay.runModelReview')(function* ({ key }) {
     const { claim, snapshot, queryProjectWorker, beginThreadRevalidation } = yield* FeatureTaskContext;
     const state = snapshotState(snapshot, claim.scope);
@@ -232,7 +232,7 @@ const reviewTask = defineFeatureTask({
         const value: Receipt = outcome === 'not-dispatched' ? previousUncertainty ?? { attempt: key, outcome }
           : { attempt: key, outcome, ...(output && { checkpoint: { binding: fingerprint, output } }) };
         yield* save(outcome, latest.revision, value);
-      }).pipe(retryReceiptConflict, Effect.mapError(() => unavailable));
+      }).pipe(retryReceiptConflict);
       let publishing = saved !== undefined;
       let staleEvidence = false;
       // T3 checks the original pending domain revision and claim at dispatch.
@@ -287,7 +287,11 @@ const reviewTask = defineFeatureTask({
         { binding: fingerprint, output: result.output });
     }).pipe(
       Effect.ensuring(Effect.sync(() => { if (active) activeAttempts.delete(key); })),
-      Effect.catch(reason => Effect.succeed(reason === conflict ? plan({ state: 'stale', binding, key }) : unavailablePlan)),
+      // An unacknowledged outcome write can leave a completed checkpoint. Let T3
+      // reclaim the task so it can recover the receipt without another dispatch.
+      Effect.catch(reason => typeof reason === 'string'
+        ? Effect.succeed(reason === conflict ? plan({ state: 'stale', binding, key }) : unavailablePlan)
+        : Effect.fail(reason)),
       Effect.timeoutOrElse({ duration: 25_000, orElse: () => Effect.succeed(unavailablePlan) }),
     );
   }),

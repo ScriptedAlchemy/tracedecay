@@ -5,6 +5,8 @@ import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { installedTest } from './installedRestart.mjs';
 import { AuthOrchestrationOperateScope, TextGenerationError } from '@t3tools/contracts';
+import { FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
+import * as Context from 'effect/Context';
 import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
 import * as Fiber from 'effect/Fiber';
@@ -236,6 +238,59 @@ test('assisted review sends one selected note through T3 and honors replay, with
   });
 
 // Use the production T3 drivers with a disposable endpoint and no external credentials.
+test('T3 recovers an emitted review whose saved answer lost its write acknowledgment',
+  { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
+    const { TaskRegistry } = await serverImports().load('plugins/TaskRegistry');
+    let lost = false;
+    const loseCheckpointReply = infrastructure => Layer.effectContext(Effect.gen(function* () {
+      const context = yield* Layer.build(infrastructure);
+      const tasks = Context.get(context, TaskRegistry);
+      return Context.add(context, TaskRegistry, {
+        ...tasks,
+        register: (domain, services, evidence, storage) => tasks.register(domain, services, evidence,
+          storage && domain.domain.declaration.localId === 'decision-review' ? {
+            ...storage,
+            writer: {
+              ...storage.writer,
+              commit: (collection, input) => storage.writer.commit(collection, input).pipe(
+                Effect.tap(() => {
+                  if (lost || !input.changes.some(change => change.value?.checkpoint)) return Effect.void;
+                  lost = true;
+                  return Effect.fail(new FeatureProjectStorageError({ reason: 'storage' }));
+                }),
+              ),
+            },
+          } : storage),
+      });
+    }));
+    const projectId = 'review-checkpoint-recovery';
+    const host = await currentFixtureHost(t, projectId, undefined, loseCheckpointReply);
+    await prepareCitation(host);
+    const scope = { environmentId: host.environmentId, projectId, threadId: 'author' };
+    const { client, seed } = reviewFixture(host, scope);
+    const modelSelection = { instanceId: 'review-fixture', model: 'simulated' };
+    const output = { recommendation: 'revise', explanation: 'Name the storage owner.' };
+    let sends = 0;
+    const provider = await providerLayer(host.infrastructure, modelSelection, request => request.beforeDispatch.pipe(
+      Effect.andThen(Effect.sync(() => { sends++; return output; })),
+    ));
+    const services = host.Domain.layer.pipe(Layer.provideMerge(host.selected), Layer.provideMerge(provider));
+    const drain = await drainGeneration(Layer.empty);
+    await host.run(Effect.gen(function* () {
+      const binding = yield* seed;
+      const { read, write } = yield* client;
+      const [choice] = yield* read('generation-models', {});
+      const input = { ...binding, modelSelection: { ...choice, source: 'provider' } };
+      yield* write('review', 'decision-review', 'request-review', input);
+      assert.equal(yield* drain, 2, 'one attempt saves the answer and T3 retries settlement');
+      assert.equal(lost, true);
+      assert.deepEqual(yield* read('model-review', binding), { state: 'ready', ...output });
+      assert.equal((yield* write('review', 'decision-review', 'request-review', input)).replayed, true);
+      assert.equal(yield* drain, 0);
+      assert.equal(sends, 1);
+    }), services);
+  });
+
 async function reviewEndpoint(t, output) {
   const requests = [];
   const started = Promise.withResolvers();

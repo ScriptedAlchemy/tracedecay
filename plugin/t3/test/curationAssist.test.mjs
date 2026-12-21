@@ -138,7 +138,10 @@ function fixture() {
               return yield* Effect.fail(live.conflict ?? new FeatureProjectStorageError({ reason: 'conflict' }));
             for (const { key, value } of changes) receipts.set(key, decodeReceipt(value));
             live.onReceiptCommit?.();
-            return { revision: ++receiptRevision, replayed: false };
+            receiptRevision++;
+            if (live.loseReceiptReply?.(changes[0].value))
+              return yield* Effect.fail(new FeatureProjectStorageError({ reason: 'storage' }));
+            return { revision: receiptRevision, replayed: false };
           }),
         }),
         Effect.provideService(FeatureGeneration, live.generation ?? {
@@ -510,6 +513,23 @@ test('a review publication conflict reuses only the validated answer for the sam
       assert.deepEqual(yield* host.read(), change === 'none' ? { state: 'ready', ...recommendation }
         : { state: change === 'expired' ? 'no-recommendation' : 'stale' });
     }
+  })));
+
+test('a lost checkpoint reply lets T3 recover the saved review without sending again', () =>
+  Effect.runPromise(Effect.gen(function* () {
+    const host = fixture();
+    host.live.loseReceiptReply = receipt => receipt.checkpoint !== undefined;
+    const { jobs: [job] } = yield* host.request();
+    const failure = yield* host.run(job).pipe(Effect.result);
+    assert.ok(Result.isFailure(failure), 'leave the claim eligible to recover the checkpoint');
+    assert.equal(failure.failure.reason, 'storage');
+    assert.deepEqual(yield* host.read(), { state: 'pending' });
+    assert.equal(host.calls.length, 1);
+
+    yield* host.run(job, { claim: { scope, attempt: 2 } });
+    assert.deepEqual(yield* host.read(), { state: 'ready', ...recommendation });
+    assert.deepEqual([...host.receipts.values()], [{ attempt: job.key, outcome: 'completed' }]);
+    assert.equal(host.calls.length, 1);
   })));
 
 test('a refused retry retains the original unacknowledged attempt and requires its exact confirmation', () =>
