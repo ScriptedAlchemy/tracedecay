@@ -41,6 +41,7 @@ export type CoastalOuting = {
   file?: string | undefined;
   follow?: string | undefined;
   thread?: string;
+  followDigest?: string | undefined;
 };
 type DistrictLocation = { directory: string; offset: number };
 const noEntries: readonly RepositoryEntry[] = [];
@@ -290,7 +291,8 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
     return () => controller.abort();
   }, [reader, value, location, directory, offset, destination, following, overview]);
   const follow = useThreadTravel({
-    destination, following, thread: request?.thread, suspended: overview, work: projectWork, neighbors, survey, value,
+    destination, following, thread: request?.thread, followDigest: request?.followDigest,
+    suspended: overview, work: projectWork, neighbors, survey, value,
     // Retained rows can still be inspected, but cannot supply a new destination.
     people: actorsAvailable ? people : [], owner: actorsAvailable ? owner : undefined,
     travel: projectTravel, names: discriminators, homes: housing.doors,
@@ -318,7 +320,8 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
       return;
     }
     region.cancel();
-    if (outing.file === destination && outing.follow === following && outing.thread === request?.thread) follow?.resume();
+    if (outing.file === destination && outing.follow === following && outing.thread === request?.thread &&
+      outing.followDigest === request?.followDigest) follow?.resume();
     setRequest(outing);
   }, [outing]);
   const nodePaths = useMemo(() => new Map(graph?.nodes.map(node => [node.id, node.path])), [graph]);

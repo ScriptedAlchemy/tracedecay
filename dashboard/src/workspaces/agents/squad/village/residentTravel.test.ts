@@ -50,6 +50,14 @@ it('admits only unambiguous, authorized observations in the live checkout and on
     'project')).toEqual([]);
 });
 
+it('checks the revision of the chosen observation without treating checkpoints as file visits', () => {
+  const checkpoint = { ...edit, id: 'checkpoint', kind: 'checkpoint', revision: 'old' } as const;
+  expect(posts(person({ files: [edit, checkpoint] }))[0]?.visit.path).toBe(edit.path);
+  expect(posts(person({ files: [{ ...edit, revision: 'old' }], tools: [read] }))[0]?.visit.path).toBe(paths[1]);
+  expect(posts(person({ files: [{ ...edit, revision: 'old', path: paths[1]! }],
+    tools: [{ ...read, at: edit.at }] }))).toEqual([]);
+});
+
 it('keeps one rig on the actual graded road through evidence and camera selection changes', () => {
   const scene = new Scene();
   const cast = walkCharacters(scene, springTraveller(group(scene)), .32, group(scene));

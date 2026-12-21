@@ -319,6 +319,7 @@ describe('SquadView', () => {
       }
       await user.keyboard('{Enter}');
       const roster = within(screen.getByRole('region', { name: 'Agent roster' }));
+      expect(document.activeElement).toBe(roster.getByRole('heading', { name: 'Roster' }));
       expect(roster.getByRole('button', { name: 'Basil, codex, idle' })).toBeTruthy();
       await user.keyboard('{Escape}{Tab}');
       expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Requests' }));
@@ -687,6 +688,79 @@ describe('SquadView', () => {
       expect(messageDeliveries().textContent).toContain('Worker to Lead');
     } finally {
       style.remove();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('closes live request controls on replay and discards it when resident coverage is withdrawn', async () => {
+    vi.stubGlobal('IntersectionObserver', class {});
+    vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: true }));
+    try {
+      const open = vi.fn().mockResolvedValue(undefined);
+      const worker = actor('agent-50', { threadId: 'worker', files: [{
+        id: 'edit', kind: 'file_change', status: 'completed', path: 'src/task.ts',
+        at: '2026-12-10T09:00:00Z', checkoutId: null,
+      }] });
+      const model = squad({ actors: [worker], requests: [approval] });
+      const { container, rerender } = render(<ControlledSquad model={model} onOpenRequest={open} />);
+      const replay = screen.getByRole<HTMLButtonElement>('button', { name: 'Replay' });
+      await waitFor(() => expect(replay.disabled).toBe(false));
+      const canvas = container.querySelector('canvas');
+      expect(attention().getByRole('button', { name: 'Open request' })).toBeTruthy();
+
+      fireEvent.click(replay);
+      expect(screen.getByRole('slider', { name: 'Replay position' })).toBeTruthy();
+      expect(screen.queryByRole('complementary', { name: 'Requests' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Open request' })).toBeNull();
+      expect(open).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: 'Back to live' }));
+      expect(attention().getByRole('button', { name: 'Open request' })).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Replay' }));
+
+      rerender(<ControlledSquad model={{ ...model, coverage: { ...model.coverage, actors: 'unavailable' } }} onOpenRequest={open} />);
+      expect(screen.queryByRole('slider', { name: 'Replay position' })).toBeNull();
+      expect(screen.getByText('Replay stopped because agent observations are unavailable.')).toBeTruthy();
+      rerender(<ControlledSquad model={model} onOpenRequest={open} />);
+      expect(screen.queryByRole('slider', { name: 'Replay position' })).toBeNull();
+      expect(container.querySelector('canvas')).toBe(canvas);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each(['stays', 'leaves'])('restores keyboard focus after replay when the roster resident %s', async (presence) => {
+    vi.stubGlobal('IntersectionObserver', class {});
+    vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: true }));
+    try {
+      const user = userEvent.setup();
+      const lead = actor('Lead', { files: [{
+        id: 'edit', kind: 'file_change', status: 'completed', path: 'src/task.ts',
+        at: '2026-12-10T09:00:00Z', checkoutId: null,
+      }] });
+      const worker = actor('worker', { name: 'Worker', threadId: 'worker' });
+      const { container, rerender } = render(<ControlledSquad model={squad({ actors: [lead, worker] })} />);
+      const canvas = container.querySelector('canvas');
+      const roster = openRoster();
+      const origin = roster.getByRole('button', { name: 'Worker, codex, idle' });
+      origin.focus();
+      await user.keyboard('{Enter}');
+      const replay = screen.getByRole<HTMLButtonElement>('button', { name: 'Replay' });
+      await waitFor(() => expect(replay.disabled).toBe(false));
+      await user.click(replay);
+      expect(origin.isConnected).toBe(false);
+      if (presence === 'leaves') rerender(<ControlledSquad model={squad({ actors: [lead] })} />);
+      await user.click(screen.getByRole('button', { name: 'Back to live' }));
+
+      const heading = screen.getByRole('heading', { name: presence === 'stays' ? 'Worker' : 'Selected agent unavailable' });
+      heading.focus();
+      await user.keyboard('{Escape}');
+      const restored = within(screen.getByRole('region', { name: 'Agent roster' }));
+      const expected = presence === 'stays'
+        ? restored.getByRole('button', { name: 'Worker, codex, idle' })
+        : screen.getByRole('button', { name: 'Residents' });
+      expect(document.activeElement).toBe(expected);
+      expect(container.querySelector('canvas')).toBe(canvas);
+    } finally {
       vi.unstubAllGlobals();
     }
   });
