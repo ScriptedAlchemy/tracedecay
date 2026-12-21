@@ -661,21 +661,70 @@ test('a walk enters a new project at its root and returns to each checkout’s o
         assert.equal(free.camera, start.camera);
         assert.ok(Math.abs(free.eye[1] - free.matrix[13] - 1.3) < .001);
         await shot(touch ? 'free-walk-touch' : 'free-walk-keyboard');
-        const back = button('Back to road', street$);
-        if (touch) await back.tap();
-        else await back.press('Enter');
-        await zone('Market square').waitFor();
-        const backAtSquare = await page.waitForFunction(start => {
-          const { ready, presented: actor, size } = window.squareFrame();
-          return ready && actor.scene === start.scene && actor.camera === start.camera &&
-            actor.matrix.every((n, i) => n === start.matrix[i]) && actor.eye.every((n, i) => n === start.eye[i]) &&
-            { ...actor, size };
-        }, start);
-        record.restored = await backAtSquare.jsonValue();
-        await backAtSquare.dispose();
-        assert.deepEqual(record.restored, start);
-        assert.equal(await footpath.inputValue(), 'hall');
-        assert.ok(await street$.evaluate(node => node === document.activeElement));
+        // On narrow screens Harbor replaces Back to road under the finger.
+        // Record only the viewpoint controls, including clicks stopped in capture.
+        if (evidence) await street$.evaluate(walk => {
+          const controller = new AbortController();
+          const events = [];
+          const capture = event => {
+            const target = event.target.closest('.td-walk-views button');
+            if (!target || !walk.contains(target) || events.length >= 24) return;
+            const { x, y, width, height } = target.getBoundingClientRect();
+            events.push({ event, type: event.type, at: event.timeStamp, time: performance.now(),
+              trusted: event.isTrusted, detail: event.detail,
+              pointer: event.pointerId, kind: event.pointerType, touch: event.sourceCapabilities?.firesTouchEvents,
+              point: [event.clientX, event.clientY], target: target.textContent, bounds: [x, y, width, height],
+              pressed: target.getAttribute('aria-pressed') });
+          };
+          for (const type of ['pointerdown', 'pointerup', 'pointercancel', 'click'])
+            document.addEventListener(type, capture, { capture: true, signal: controller.signal });
+          window.finishViewTrace = () => {
+            controller.abort();
+            delete window.finishViewTrace;
+            return { events: events.map(({ event, ...row }) => ({ ...row, prevented: event.defaultPrevented })),
+              pressed: walk.querySelector('.td-walk-views [aria-pressed=true]')?.textContent };
+          };
+        });
+        const activate = control => touch ? control.tap() : control.press('Enter');
+        const harbor = button('Harbor', street$);
+        async function roadPose() {
+          await zone('Market square').waitFor();
+          const backAtSquare = await page.waitForFunction(start => {
+            const { ready, presented: actor, size } = window.squareFrame();
+            return ready && actor.scene === start.scene && actor.camera === start.camera &&
+              actor.matrix.every((n, i) => n === start.matrix[i]) && actor.eye.every((n, i) => n === start.eye[i]) &&
+              { ...actor, size };
+          }, start);
+          const restored = await backAtSquare.jsonValue();
+          await backAtSquare.dispose();
+          assert.equal(await harbor.getAttribute('aria-pressed'), 'false');
+          assert.equal(await footpath.inputValue(), 'hall');
+          assert.ok(await street$.evaluate(node => node === document.activeElement));
+          return restored;
+        }
+        try {
+          await activate(button('Back to road', street$));
+          record.restored = await roadPose();
+          assert.deepEqual(record.restored, start);
+
+          // A separate activation must still open Harbor once and return to the exact road pose.
+          await activate(harbor);
+          const view = await page.waitForFunction(start => {
+            const { ready, presented: actor, size } = window.squareFrame();
+            return ready && actor.eye[1] > start.eye[1] && actor.eye[2] > start.eye[2] && { ...actor, size };
+          }, start);
+          record.harbor = await view.jsonValue();
+          await view.dispose();
+          assert.equal(await harbor.getAttribute('aria-pressed'), 'true');
+          assert.ok(await street$.evaluate(node => node === document.activeElement));
+          for (const key of ['scene', 'actor', 'camera', 'matrix', 'size'])
+            assert.deepEqual(record.harbor[key], start[key]);
+          await activate(harbor);
+          record.returned = await roadPose();
+          assert.deepEqual(record.returned, start);
+        } finally {
+          if (evidence) record.trace = await page.evaluate(() => window.finishViewTrace?.()).catch(() => null);
+        }
         t.diagnostic('free-walk ' + JSON.stringify(record));
       }
 
@@ -1122,7 +1171,7 @@ test('a walk enters a new project at its root and returns to each checkout’s o
         await tour();
       } catch (error) {
         const record = freeWalks.at(-1);
-        if (record && !record.restored) {
+        if (record && !record.returned) {
           record.last = await page.evaluate(() => window.squareFrame()).catch(() => null);
           t.diagnostic('free-walk-failure ' + JSON.stringify(record));
         }

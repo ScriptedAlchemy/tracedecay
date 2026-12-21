@@ -121,7 +121,8 @@ export function GuidedWalk({
   const visible = useRef(true);
   const blurred = useRef(false);
   const buttonTap = useRef<{ id: number; x: number; y: number; button: HTMLButtonElement }>(undefined);
-  const releasedTaps = useRef(new Map<number, HTMLButtonElement>());
+  const releasedTaps = useRef(new Set<number>());
+  const lastRelease = useRef<{ id: number; x: number; y: number }>(undefined);
 
   const suspendWalk = useRef<() => void>(() => {});
   const syncTravel = useRef<(() => void) | undefined>(undefined);
@@ -650,23 +651,28 @@ export function GuidedWalk({
       buttonTap.current = undefined;
       const recent = releasedTaps.current;
       if (recent.size >= 8) recent.delete(recent.keys().next().value!);
-      recent.set(e.pointerId, e.currentTarget);
+      recent.add(e.pointerId);
+      lastRelease.current = { id: e.pointerId, x: e.clientX, y: e.clientY };
       if (tap?.id === e.pointerId && tap.button === e.currentTarget && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) <= 10)
         tap.button.click();
     },
-    onClickCapture(e) {
-      if (!e.detail) return;
-      const native = e.nativeEvent as PointerEvent & { sourceCapabilities?: { firesTouchEvents: boolean } };
-      const recent = releasedTaps.current;
-      const touch = native.pointerType === 'touch';
-      if (!touch && !native.sourceCapabilities?.firesTouchEvents) return;
-      const id = touch ? native.pointerId : [...recent].find(([, button]) => button === e.currentTarget)?.[0];
-      if (id !== undefined && recent.get(id) === e.currentTarget) {
-        recent.delete(id);
-        e.stopPropagation();
-      }
-    },
   };
+  // Back to road can put Harbor under the same finger before the native
+  // click. Match the release across the walk, even if the button changed.
+  function consumeRelease(event: MouseEvent) {
+    const native = event as PointerEvent & { sourceCapabilities?: { firesTouchEvents: boolean } };
+    const last = lastRelease.current;
+    let id = native.pointerId;
+    if (native.pointerType !== 'touch') {
+      // A compatibility mouse click has no pointer ID. Only match the last
+      // release position until another pointer goes down.
+      if (!native.sourceCapabilities?.firesTouchEvents || !last ||
+        Math.hypot(event.clientX - last.x, event.clientY - last.y) > 10) return false;
+      id = last.id;
+    }
+    if (last?.id === id) lastRelease.current = undefined;
+    return releasedTaps.current.delete(id);
+  }
   if (overview) return <div hidden ref={root} />;
   return (
     <div
@@ -680,9 +686,15 @@ export function GuidedWalk({
       data-road={view.path}
       onPointerDownCapture={e => {
         buttonTap.current = undefined;
+        lastRelease.current = undefined;
         releasedTaps.current.delete(e.pointerId);
       }}
       onClickCapture={e => {
+        if (e.detail && consumeRelease(e.nativeEvent)) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
         if ((e.target as Element).closest('.td-symbol-open, .td-walk-enter, [data-character]'))
           interrupt.current();
       }}

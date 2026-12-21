@@ -676,6 +676,37 @@ it.each(['Overlook', 'Harbor'])('accepts one %s tap after a look drag with or wi
   expect(bookmark.look?.view).toBe(name.toLowerCase());
 });
 
+it.each(['pointer', 'compatibility'])('keeps a retargeted %s click on Back to road from selecting Harbor', kind => {
+  const { region, props, rerender, bookmark } = mount();
+  const explore = () => ({ point: { x: 0, y: 0, z: 0, bearing: 0, tilt: 0 } });
+  rerender(<GuidedWalk {...props} graphics={{ ...props.graphics, explore }} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Free walk' }));
+  const back = touchButton(screen.getByRole('button', { name: 'Back to road' }));
+  back('pointerdown', 2, 128);
+  back('pointerup', 2, 128);
+  const harbor = screen.getByRole('button', { name: 'Harbor' });
+  const touch = touchButton(harbor);
+  if (kind === 'pointer') touch('click', 2, 128);
+  else {
+    const click = new MouseEvent('click', { bubbles: true, detail: 1, clientX: 128 });
+    Object.defineProperty(click, 'sourceCapabilities', { value: { firesTouchEvents: true } });
+    fireEvent(harbor, click);
+  }
+  expect(bookmark.look).toBeUndefined();
+  expect(region.dataset.zone).toBe('Market square');
+  expect(document.activeElement).toBe(region);
+  // An intentional tap at the very same place still opens Harbor once.
+  touch('pointerdown', 3, 128);
+  touch('pointerup', 3, 128);
+  touch('click', 3, 128);
+  expect(bookmark.look?.view).toBe('harbor');
+  touch('pointerdown', 4, 128);
+  touch('pointerup', 4, 128);
+  touch('click', 4, 128);
+  expect(bookmark.look).toBeUndefined();
+  expect(document.activeElement).toBe(region);
+});
+
 it.each([true, false])('returns to square on the first touch after a drag (native click %s)', click => {
   const { region, bookmark, graphics } = mount();
   fireEvent.click(screen.getByRole('button', { name: 'Go to gate' }));
@@ -694,6 +725,21 @@ it.each([true, false])('returns to square on the first touch after a drag (nativ
   expect(graphics.step).toHaveBeenCalledTimes(1);
   expect(bookmark.look).toBeUndefined();
   expect(document.activeElement).toBe(region);
+});
+
+it('does not reopen the gate when Return to square reflows onto another control', () => {
+  const { region } = mount();
+  fireEvent.click(screen.getByRole('button', { name: 'Go to gate' }));
+  const back = touchButton(screen.getByRole('button', { name: 'Return to square' }));
+  back('pointerdown', 2);
+  back('pointerup', 2);
+  const gate = touchButton(screen.getByRole('button', { name: 'Go to gate' }));
+  gate('click', 2);
+  expect(region.dataset.zone).toBe('Market square');
+  gate('pointerdown', 2);
+  gate('pointerup', 2);
+  gate('click', 2);
+  expect(region.dataset.zone).toBe('Gate');
 });
 
 it('clears a lost foothold on exit, recovery or arrival and drops free input while unavailable', () => {
