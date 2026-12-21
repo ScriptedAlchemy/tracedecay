@@ -155,8 +155,8 @@ test('a delivery follows successive writers through an exclusive lock and a rese
   assert.deepEqual(recalled(conversation, session, 'after both writers'), [saved.runId]);
 });
 
-for (const phase of ['initial', 'extended']) {
-  test(`a hook refuses a separately granted history substituted during the ${phase} wait`, async t => {
+for (const [phase, lock] of [['initial', 'EXCLUSIVE'], ['extended', 'EXCLUSIVE'], ['extended', 'IMMEDIATE']]) {
+  test(`a hook refuses a separately granted history during the ${phase} wait behind BEGIN ${lock}`, async t => {
     const { root, history, scratch } = await fixture(t);
     const session = { provider: 'codex', sessionId: 'replaced' };
     const checkout = Effect.succeed((await Effect.runPromise(checkoutIdentity(root))).checkoutId);
@@ -170,7 +170,7 @@ for (const phase of ['initial', 'extended']) {
 
     const writer = new DatabaseSync(history);
     t.after(() => writer.isOpen && writer.close());
-    writer.exec('BEGIN EXCLUSIVE');
+    writer.exec('BEGIN ' + lock);
     const pending = Effect.runPromise(Effect.scoped(captureHistory(history, session, checkout,
       ({ cursor, consentRevision }) => ({ ...session, operation: 'record', runId: 'Stop:id:pending',
         revision: null, cursor, consentRevision,

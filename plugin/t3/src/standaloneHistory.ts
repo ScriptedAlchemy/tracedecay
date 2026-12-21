@@ -169,7 +169,11 @@ const historyTransaction = Effect.fn('TraceDecay.historyTransaction')(function* 
     // unsupported store. Keep this bounded initialization in the pager cache.
     if (create && (yield* database(() => db.prepare('PRAGMA page_count').get()?.page_count)) === 0)
       yield* database(() => db.exec('PRAGMA cache_spill = OFF'));
-    yield* waitForLock(database(() => db.exec('BEGIN IMMEDIATE')), waitUntil);
+    // BEGIN can stay busy on the old handle after the path is replaced.
+    // Check that handle before treating the failure as more contention.
+    const begin = database(() => db.exec('BEGIN IMMEDIATE'));
+    const reserve = expectedIdentity === undefined ? begin : begin.pipe(Effect.tapError(() => verifyIdentity));
+    yield* waitForLock(reserve, waitUntil);
     yield* requireStandaloneHistory(db);
   }
   const initial = yield* database(dataVersion);
