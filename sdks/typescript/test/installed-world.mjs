@@ -31,8 +31,7 @@ export async function walkDashboard(chromium, url, checkoutId, registry, grant) 
   const permissions = await readFile(registry);
   const button = name => page.getByRole("button", { name, exact: true });
   const dialog = page.getByRole("dialog", { name: "Bramblewick" });
-  const gate = page.locator('.td-walk[data-zone="Gate"]');
-  const road = page.getByRole("combobox", { name: "Village footpath" });
+  const gate = key => page.locator(`.td-walk[data-zone="Gate"][data-road='${key}']`);
   const address = JSON.stringify(["path", checkoutId, "alpha.ts"]);
   const select = async () => {
     await page.locator("#checkout").selectOption(checkoutId);
@@ -41,8 +40,7 @@ export async function walkDashboard(chromium, url, checkoutId, registry, grant) 
   };
   const enter = async () => {
     await button("Walk to file").press("Enter");
-    await gate.waitFor();
-    assert.equal(await road.inputValue(), address);
+    await gate(address).waitFor();
   };
   page.on("pageerror", error => errors.push(error.message));
   try {
@@ -55,32 +53,29 @@ export async function walkDashboard(chromium, url, checkoutId, registry, grant) 
     assert.match(await page.locator(".td-source-excerpt").innerText(), /beta\(\)/);
     await button("Back").click();
     await button("Street").click();
-    await gate.waitFor();
-    assert.equal(await road.inputValue(), address);
+    await gate(address).waitFor();
     await button("Map overview").click();
     await page.locator('canvas[data-view="map"]').waitFor();
     await button("Walk Bramblewick").click();
-    await gate.waitFor();
-    assert.equal(await road.inputValue(), address);
+    await gate(address).waitFor();
     await button("Back to source").click();
     await button("Walk to file").waitFor();
     assert.equal(await page.locator("#file-source").textContent(), initial);
     await button("Explore Bramblewick").click();
-    await gate.waitFor();
-    assert.equal(await road.inputValue(), address);
-    const originalWalk = await gate.elementHandle();
+    await gate(address).waitFor();
+    const originalWalk = await gate(address).elementHandle();
     const second = JSON.stringify(["path", checkoutId, "beta.ts"]);
     const primary = await page.locator("#checkout option").first().getAttribute("value");
     await page.getByLabel("Walk to another door").selectOption(second);
-    await page.locator('.td-walk[data-zone="Gate"]').filter({ hasText: "beta.ts" }).waitFor();
+    await gate(second).waitFor();
     await button("Projects").click();
     await page.getByLabel("Walk to checkout").selectOption(primary);
     await page.getByRole("region", { name: "Project street" }).waitFor();
-    assert.equal(await road.inputValue(), JSON.stringify(["region", primary, primary, "lib.rs"]));
+    await gate(JSON.stringify(["region", primary, primary, "lib.rs"])).waitFor();
     await button("Projects").click();
     await page.getByLabel("Walk to checkout").selectOption(checkoutId);
+    await gate(second).waitFor();
     await button("Enter building").waitFor();
-    assert.equal(await road.inputValue(), second);
     assert.equal(await originalWalk.evaluate(node => node.isConnected), true);
     await page.setViewportSize({ width: 390, height: 844 });
     await page.getByLabel("Codex JSONL recording").setInputFiles({
@@ -103,8 +98,7 @@ export async function walkDashboard(chromium, url, checkoutId, registry, grant) 
     }
     await button("Exit replay").tap();
     await button("Return to checkout").tap();
-    await gate.waitFor();
-    assert.equal(await road.inputValue(), second);
+    await gate(second).waitFor();
     await writeFile(file, initial + "// changed\n");
     await button("Back to source").tap();
     await page.getByText(/The checkout changed/).waitFor();
