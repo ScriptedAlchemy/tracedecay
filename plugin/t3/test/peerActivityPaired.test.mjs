@@ -26,7 +26,7 @@ import { serverImports } from './fixtureHost.mjs';
 // evidence service. Both endpoints run in this process on loopback, so this
 // proves the transport and authorization, not a second machine.
 const projectId = 'project:paired-activity';
-const threadId = 'thread:shared';
+const originThreadId = 'thread:origin';
 const runId = 'run:live';
 const privateText = 'synthetic private text that stays on its own environment';
 const now = DateTime.makeUnsafe('2026-12-01T00:00:00Z');
@@ -55,6 +55,7 @@ test('compares thread activity with a linked environment over T3 pairing and tra
   const { makeMcpTestBaseLayer } = await testkit('McpToolkitSupport');
   const here = descriptorOf('environment:here', 'Here');
   const there = descriptorOf('environment:there', 'There');
+  const target = { environmentId: there.environmentId, threadId: 'thread:destination' };
 
   const release = {
     format: 29, ...identity, ...featureHostCompatibility, evidence: { version: '3' },
@@ -66,7 +67,7 @@ test('compares thread activity with a linked environment over T3 pairing and tra
 
   // One environment with its own stores and event log. Its rows go through
   // T3's event sink, so each revision comes from that environment's own log.
-  const environment = Effect.fn('test.pairedEnvironment')(function* (descriptor, messages, read = threadActivity) {
+  const environment = Effect.fn('test.pairedEnvironment')(function* (descriptor, threadId, messages, read = threadActivity) {
     const stores = yield* Layer.build(layerCommits(descriptor).pipe(
       Layer.provideMerge(makeMcpTestBaseLayer({ name: 'paired-' + descriptor.label, environmentDescriptor: descriptor })),
       Layer.fresh,
@@ -114,8 +115,13 @@ test('compares thread activity with a linked environment over T3 pairing and tra
     ));
     const runtime = Context.get(activation, Runtime.FeatureRuntime);
     assert.equal(runtime.catalog[0]?.available, true, 'TraceDecay did not activate on ' + descriptor.label);
+    const source = Context.get(activation, Evidence.FeatureEvidenceHost).bind({
+      scope: { environmentId: descriptor.environmentId, projectId, threadId },
+      version: release.evidence.version, isCurrent: Effect.succeed(true),
+    });
+    const { revision } = yield* source.readWorkspace;
     return {
-      runtime,
+      runtime, revision,
       previews: Context.get(activation, Previews.FeaturePreviews),
       commits: Context.get(stores, Commits.DomainCommit),
       threads: Context.get(stores, Threads.ThreadManagementService),
@@ -139,13 +145,13 @@ test('compares thread activity with a linked environment over T3 pairing and tra
       return yield* threadActivity.handle(input);
     }));
     // The destination holds one more message than a page admits, so its count is a lower bound.
-    const destination = yield* environment(there, 101, gated);
+    const destination = yield* environment(there, target.threadId, 101, gated);
     const peerScope = yield* Scope.fork(yield* Effect.scope);
     const peer = yield* Layer.build(Layer.fresh(layerHttpTest)).pipe(
       Effect.flatMap(http => servePeer(there, registrations(destination)).pipe(Effect.provideContext(http))),
       Scope.provide(peerScope),
     );
-    const origin = yield* environment(here, 3);
+    const origin = yield* environment(here, originThreadId, 3);
     const services = yield* Layer.build(
       Layer.merge(Forwarding.layer, Layer.effect(Registry.McpSessionRegistry, Registry.__testing.make())).pipe(
         Layer.provide(Layer.succeed(Threads.ThreadManagementService, origin.threads)),
@@ -161,7 +167,7 @@ test('compares thread activity with a linked environment over T3 pairing and tra
       .pipe(Layer.provide(Layer.succeedContext(services)), Layer.build);
 
     const http = yield* HttpClient.HttpClient;
-    const { config } = yield* registry.issue({ threadId, providerInstanceId: 'codex' });
+    const { config } = yield* registry.issue({ threadId: originThreadId, providerInstanceId: 'codex' });
     const toolName = localId => origin.runtime.tools.find(binding => binding.declaration.localId === localId).name;
     const compareTool = toolName(comparePeerActivityTool.localId);
     const activityTool = toolName(threadActivityTool.localId);
@@ -181,7 +187,6 @@ test('compares thread activity with a linked environment over T3 pairing and tra
         } },
       }), 'application/json'),
     }).pipe(Effect.flatMap(response => response.json));
-    const target = { environmentId: there.environmentId, threadId };
     const compare = (input = target) => call(compareTool, { input });
     const readThere = () => call(activityTool, { ...target, projectId, input: {} });
     const valueOf = response => {
@@ -198,12 +203,14 @@ test('compares thread activity with a linked environment over T3 pairing and tra
     // Each side reports its own revision and coverage. The destination's 101
     // messages stop at 100 and are marked as a lower bound.
     const local = valueOf(yield* call(activityTool, { input: {} }));
+    assert.equal(local.revision, origin.revision);
     assert.deepEqual(local.counts, { messages: 3, runs: 1 });
     assert.equal(local.coverage, 'complete');
     const compared = yield* compare();
     assert.doesNotMatch(JSON.stringify(compared), /synthetic private text/);
     const value = valueOf(compared);
     assert.deepEqual(value.local, local);
+    assert.equal(value.peer.revision, destination.revision);
     assert.deepEqual(value.peer.counts, { messages: 100, runs: 1 });
     assert.equal(value.peer.coverage, 'partial');
     assert.notEqual(value.peer.revision, value.local.revision);
@@ -225,6 +232,10 @@ test('compares thread activity with a linked environment over T3 pairing and tra
     refused(yield* compare({ ...target, environmentId: 'environment:unlinked' }));
     refused(yield* compare({ ...target, environmentId: here.environmentId }));
     assert.equal(yield* bearers, sent);
+    assert.equal(incoming.length, 2);
+
+    refused(yield* compare({ ...target, threadId: originThreadId }));
+    assert.ok((yield* bearers) > sent);
     assert.equal(incoming.length, 2);
 
     // Cancelling the caller's request interrupts the destination's read.
