@@ -83,18 +83,22 @@ scripts/dev pnpm --dir dashboard run typecheck
 The builder sends current contents of Git-tracked files to a disposable
 Debian container with network access. Use a trusted checkout. Stage any
 new build inputs first. The builder fetches Bazel dependencies for the
-CLI, framing tests and development checks, installs the locked pnpm
-workspace, and removes the source tree before exporting. To include more
+CLI, framing tests and development checks, fills a pnpm store for the
+locked workspace, and removes the source tree before exporting. To include more
 targets, pass them after the command, e.g. `scripts/prepare-fabric //scripts:gen_builds`.
 Use `--root /path/to/dev.tar` to choose another destination. The export
 replaces the selected file only after the container succeeds.
 
 Bazel seeds the ignored `MODULE.bazel.lock` on first
-use. The pnpm launcher mounts Linux dependencies over the checkout's
-`node_modules` directories for the guest session. It can create empty
-mount points in a fresh checkout. Rebuild after toolchain or lockfile
-changes to refresh the cache. Additional downloads in a guest last for
-that command. Update the download checksums
+use. In a guest, pnpm installs the checkout's own lockfile before `run` and
+`exec`, as CI does, reusing the root's store. The installed packages sit in
+guest-private `node_modules` directories mounted over the checkout's, so a
+`--live` checkout never receives Linux packages, though it can be left with
+empty mount points. When the store predates `pnpm-lock.yaml`, pnpm says so
+once and downloads the missing packages over the default direct network.
+With `--network isolated` it fails on the first missing package instead.
+Rebuild after toolchain changes, or to make such installs fast again.
+Additional downloads in a guest last for that command. Update the download checksums
 in `scripts/bazel/prepare-fabric.sh` and `MODULE.bazel` alongside version pins.
 
 For the four self-contained Python suites, run `python3 scripts/fabric_check.py`

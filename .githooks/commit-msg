@@ -9,7 +9,7 @@ if [[ "$msg_file" != /* ]]; then
 fi
 
 lint_root="$repo_root"
-if [[ ! -d "$repo_root/node_modules" ]]; then
+if [[ ! -e "$repo_root/node_modules/.bin/commitlint" ]]; then
     git_common_dir="$(git rev-parse --path-format=absolute --git-common-dir)"
     primary_root="${git_common_dir%/}"
     primary_root="${primary_root%/.git}"
@@ -20,7 +20,7 @@ if [[ ! -d "$repo_root/node_modules" ]]; then
     lint_root="$primary_root"
 fi
 
-if [[ ! -d "$lint_root/node_modules" || ! -e "$lint_root/node_modules/.bin/commitlint" ]]; then
+if [[ ! -e "$lint_root/node_modules/.bin/commitlint" ]]; then
     echo "commit-msg: commitlint is unavailable at $lint_root" >&2
     exit 1
 fi

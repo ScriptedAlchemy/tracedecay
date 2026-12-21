@@ -182,6 +182,9 @@ jobs:
       - name: Test pre-commit formatting preserves staged file boundaries
         run: python3 scripts/test-pre-commit-hook.py
 
+      - name: Test commit-msg finds commitlint from a linked worktree
+        run: python3 scripts/test-commit-msg-hook.py
+
       - name: Test the pull request change-scope decision
         run: python3 scripts/test-ci-change-scope.py
 
