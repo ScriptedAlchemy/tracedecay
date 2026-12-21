@@ -515,7 +515,7 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
           if (place.id !== projectTravel.currentId) return void region.enter(place);
           if (gate) region.go(gate.pose.path, gate);
           else region.go(JSON.stringify(['project', place.id]));
-        }, value) ?? projectTravel?.picker}
+        }, value, offset) ?? projectTravel?.picker}
         {projectTravel && directory && <small>{directory}</small>}
         {directory && <div><button type="button" onClick={() => {
           const parent = trail.current.pop();

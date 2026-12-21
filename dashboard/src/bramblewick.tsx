@@ -75,18 +75,19 @@ export function checkoutReaders({ projectId, checkoutId }: Address, query: Query
 
 type DestinationPicker = NonNullable<ProjectTravel['walkPicker']>;
 
-export function WalkPicker({ current, places, query, gates, home, walk, read, withdraw }: {
+export function WalkPicker({ current, places, query, gates, home, offset, walk, read, withdraw }: {
   current: Address;
   places: TravelPlace[];
   query: Query;
   gates: Map<string, FileGate>;
   home: RepositorySurvey | undefined;
+  offset: number;
   walk: Parameters<DestinationPicker>[0];
   read: NonNullable<ProjectWork['readMap']>;
   withdraw: () => void;
 }) {
   const pending = useRef<AbortController | undefined>(undefined);
-  useLayoutEffect(() => () => pending.current?.abort(), [home, current, read]);
+  useLayoutEffect(() => () => pending.current?.abort(), [home, offset, current, read]);
   async function choose(id: string) {
     pending.current?.abort();
     const place = places.find(row => row.id === id);
@@ -101,12 +102,15 @@ export function WalkPicker({ current, places, query, gates, home, walk, read, wi
           !projects.some(row => row.projectId === current.projectId && row.checkoutId === id)) throw new Error('denied');
       if (gate) {
         const path = fileAddress(id, gate.path);
-        const previous = home.entries.find(entry => entry.path === gate.path && !entry.folder);
+        const index = home.entries.findIndex(entry => entry.path === gate.path && !entry.folder);
+        const previous = home.entries[index];
+        const ordinal = offset + index;
         if (!previous || gate.checkoutId !== id || gate.head !== home.head || gate.branch !== home.branch ||
+            (previous.ordinal !== undefined && previous.ordinal !== ordinal) ||
             gate.route.path !== path || gate.pose.path !== path) throw new Error('stale');
         const street = await locateStreet(gate.path, home, read, signal);
         const entry = street?.page.entries.find(row => row.path === gate.path);
-        if (!street || street.page.source || !entry || entry.ordinal !== previous.ordinal ||
+        if (!street || street.page.source || street.query.offset !== offset || !entry || entry.ordinal !== ordinal ||
             entry.parcel !== previous.parcel || street.page.directoryRevision !== home.directoryRevision) throw new Error('stale');
       } else {
         const root = await read({ directory: '', branches: false, offset: 0 }, signal);
@@ -143,8 +147,8 @@ function CheckoutWorld({ projects, current: id, query, gates, close, source }: O
         onChange={event => close(event.currentTarget.value, false)}>
         {places.map(place => <option key={place.id} value={place.id}>{place.label}</option>)}
       </select>,
-      walkPicker: (walk, home) => <WalkPicker current={selected} places={places} query={query} gates={gates}
-        home={home} walk={walk} read={readers.get(id)!.readMap} withdraw={withdraw} />,
+      walkPicker: (walk, home, offset) => <WalkPicker current={selected} places={places} query={query} gates={gates}
+        home={home} offset={offset} walk={walk} read={readers.get(id)!.readMap} withdraw={withdraw} />,
       readRegion: (key, input, signal) => readers.get(key)!.readMap(input, signal),
       readRegionGraph: (key, input, signal) => readers.get(key)!.readGraph(input, signal),
       regionPlaces: key => readers.get(key)!.readPlaces,

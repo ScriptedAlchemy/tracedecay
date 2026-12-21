@@ -4,32 +4,35 @@ import { WalkPicker } from './bramblewick.tsx';
 import type { FileGate, RepositorySurvey } from './workspaces/agents/squad/model.ts';
 import { fileAddress } from './workspaces/agents/squad/village/coastalDistrict.ts';
 
-function trip() {
+function trip(offset = 12) {
   const current = { projectId: 'project', checkoutId: 'west' };
   const places = ['west', 'east'].map(id => ({ id, label: id, group: 'Local checkouts' }));
-  const path = 'src/b.ts';
+  const path = 'src/beta.ts';
   const road = fileAddress('west', path);
   const gate: FileGate = {
     checkoutId: 'west', branch: 'main', head: 'head', path,
     route: { path: road, near: 1, far: 2, length: 3 }, pose: { path: road, side: 0, facing: 1, distance: 3 },
   };
-  const entry = { path, folder: false, ordinal: 12, parcel: 35, files: 1, changed: 0, extension: '.ts' };
+  const entry = { path, folder: false, parcel: 35, files: 1, changed: 0, extension: '.ts' };
+  const first = { ...entry, path: 'src/alpha.ts', parcel: 34 };
   const home: RepositorySurvey = {
-    checkoutId: 'west', branch: 'main', head: 'head', baseline: null, shallow: false, count: 13, total: 13,
-    partial: false, directoryRevision: 'street', observedAt: 1, tips: [], changes: [], largest: [], entries: [entry],
+    checkoutId: 'west', branch: 'main', head: 'head', baseline: null, shallow: false, count: offset + 2, total: offset + 2,
+    partial: false, directoryRevision: 'street', observedAt: 1, tips: [], changes: [], largest: [],
+    entries: [{ ...first, ordinal: offset }, entry],
   };
   const gates = new Map([['west', gate]]);
   const query = vi.fn().mockResolvedValue([current]);
-  const read = vi.fn().mockResolvedValue(home);
+  const located = { ...home, entries: [first, { ...entry, ordinal: offset + 1 }] };
+  const read = vi.fn().mockResolvedValue(located);
   const walk = vi.fn(), withdraw = vi.fn();
-  const view = render(<WalkPicker {...{ current, places, gates, query, home, read, walk, withdraw }} />);
+  const view = render(<WalkPicker {...{ current, places, gates, query, home, offset, read, walk, withdraw }} />);
   const picker = screen.getByRole('combobox', { name: 'Walk to checkout' });
   const choose = (value: string) => act(async () => { fireEvent.change(picker, { target: { value } }); });
-  return { gate, entry, gates, query, home, read, walk, withdraw, choose, places, picker, view };
+  return { gate, gates, query, located, read, walk, withdraw, choose, places, picker, view };
 }
 
-it('rechecks authorization and locates the saved door before walking back without a remount', async () => {
-  const { query, read, walk, withdraw, choose, places, gate, picker } = trip();
+it.each([0, 12, 36])('returns to the second door without a prior ordinal at offset %i', async offset => {
+  const { query, read, walk, withdraw, choose, places, gate, picker } = trip(offset);
   await choose('west');
   expect(query).toHaveBeenCalledWith('projects', {}, expect.any(AbortSignal));
   expect(read).toHaveBeenCalledWith({ directory: 'src', locate: gate.path, branches: false, offset: 0 }, expect.any(AbortSignal));
@@ -39,13 +42,13 @@ it('rechecks authorization and locates the saved door before walking back withou
 });
 
 it.each(['removed', 'replaced', 'unreadable', 'revision', 'missing', 'moved'])('retires a %s home gate without a focus event', async state => {
-  const { query, read, walk, withdraw, choose, home, entry, gates } = trip();
+  const { query, read, walk, withdraw, choose, located, gates } = trip();
   if (state === 'removed') query.mockResolvedValue([]);
   if (state === 'replaced') query.mockResolvedValue([{ projectId: 'other', checkoutId: 'west' }]);
   if (state === 'unreadable') query.mockRejectedValue(new Error('unavailable'));
-  if (state === 'revision') read.mockResolvedValue({ ...home, head: 'new' });
-  if (state === 'missing') read.mockResolvedValue({ ...home, entries: [] });
-  if (state === 'moved') read.mockResolvedValue({ ...home, entries: [{ ...entry, parcel: 36 }] });
+  if (state === 'revision') read.mockResolvedValue({ ...located, head: 'new' });
+  if (state === 'missing') read.mockResolvedValue({ ...located, entries: [] });
+  if (state === 'moved') read.mockResolvedValue({ ...located, entries: [located.entries[0], { ...located.entries[1], parcel: 36 }] });
   await choose('west');
   expect(read).toHaveBeenCalledTimes(['revision', 'missing', 'moved'].includes(state) ? 1 : 0);
   expect(gates.size).toBe(0);
@@ -54,7 +57,7 @@ it.each(['removed', 'replaced', 'unreadable', 'revision', 'missing', 'moved'])('
 });
 
 it.each(['leave', 'redirect'])('ignores a late home lookup after a %s', async action => {
-  const { read, walk, withdraw, choose, home, places, view } = trip();
+  const { read, walk, withdraw, choose, located, places, view } = trip();
   let finish!: (value: RepositorySurvey) => void;
   read.mockReturnValue(new Promise(resolve => { finish = resolve; }));
   await choose('west');
@@ -62,7 +65,7 @@ it.each(['leave', 'redirect'])('ignores a late home lookup after a %s', async ac
   if (action === 'leave') view.unmount();
   else await choose('east');
   expect(signal.aborted).toBe(true);
-  await act(async () => finish(home));
+  await act(async () => finish(located));
   expect(walk.mock.calls).toEqual(action === 'leave' ? [] : [[places[1]]]);
   expect(withdraw).not.toHaveBeenCalled();
 });
