@@ -160,7 +160,7 @@ const reviewTask = defineFeatureTask({
     const state = snapshotState(snapshot, claim.scope);
     if (!state) return plan(initial);
     if (settledReceipt !== undefined) {
-      // Stop cancels the attempt's task before it can settle a saved answer.
+      // Stop or a replacing request cancels the attempt's task before it can settle a saved answer.
       // This follow-up job never generates. It only removes that answer and keeps the current state.
       const storage = yield* FeatureProjectStorage;
       const { revision, receipt } = yield* storedReceipt(
@@ -314,6 +314,15 @@ const reviewTask = defineFeatureTask({
   }),
 });
 
+// T3 never resumes a cancelled task, which may already have saved an answer.
+// This storage-only job clears that answer. It shares the review queue, so it
+// runs before any job queued after it and never overwrites a newer receipt.
+const settlementJob = (current: State, key: string | undefined) =>
+  current.state === 'pending' && current.recordsDispatch && key !== undefined ? [{
+    localId: decisionReviewTask.localId, version: decisionReviewTask.version, key,
+    serializationKey: 'decision-review', payload: { key: current.key, receipt: receiptKey(current.binding) },
+  }] : [];
+
 export const decisionReviewReceiptStorage = {
   declaration: decisionReviewReceiptCollection, schema: ReviewReceipt,
   migrations: [{ ...decisionReviewReceiptCollection.migrations[0], migrate: value =>
@@ -339,17 +348,20 @@ export const decisionReview = {
       const current = snapshot.state;
       const result = { state: 'pending' } as const;
       const now = Date.parse(logicalTime);
-      const key = allocatedIds[0];
+      const [key, settlement] = allocatedIds;
       if (key === undefined || !Number.isFinite(now)) return Result.fail(unavailable);
-      if (validState(current) && current.state === 'pending' && now < current.expiresAt &&
-          sameBinding(current.binding, binding) && current.key !== confirmUncertainAttempt) return Result.fail('pending');
+      const replaced = validState(current) && current.state === 'pending' ? current : undefined;
+      if (replaced && now < replaced.expiresAt &&
+          sameBinding(replaced.binding, binding) && replaced.key !== confirmUncertainAttempt) return Result.fail('pending');
       return Result.succeed({
         ...plan({ state: 'pending', binding, key, ...storeModel(modelSelection), expiresAt: now + requestLifetimeMs,
           recordsDispatch: true,
           ...(confirmUncertainAttempt === undefined ? {} : { confirmUncertainAttempt }),
         }, result),
-        intents: validState(current) && current.state === 'pending' ? [{ type: 'work.cancel', key: current.key }] : [],
-        jobs: [{
+        intents: replaced ? [{ type: 'work.cancel', key: replaced.key }] : [],
+        // Settle the replaced attempt first. The new request then reserves its
+        // own receipt, even when both attempts share one decision.
+        jobs: [...(replaced ? settlementJob(replaced, settlement) : []), {
           localId: decisionReviewTask.localId, version: decisionReviewTask.version, key,
           serializationKey: 'decision-review', payload: { key },
         }],
@@ -367,11 +379,7 @@ export const decisionReview = {
       return Result.succeed({
         ...plan({ ...result, binding: command, ...(current.recordsDispatch && { key: current.key }) }, result),
         intents: [{ type: 'work.cancel', key: current.key }],
-        // T3 never resumes the cancelled task, which may already have saved an answer.
-        jobs: current.recordsDispatch && settlement !== undefined ? [{
-          localId: decisionReviewTask.localId, version: decisionReviewTask.version, key: settlement,
-          serializationKey: 'decision-review', payload: { key: current.key, receipt: receiptKey(current.binding) },
-        }] : [],
+        jobs: settlementJob(current, settlement),
       });
     }),
   ],
