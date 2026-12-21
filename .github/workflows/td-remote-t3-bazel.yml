@@ -30,7 +30,7 @@ permissions:
   contents: read
 
 env:
-  T3_PIN_SHA: 46cf26180aac1a63419341f028165d9ac915c343
+  T3_PIN_SHA: f6e499d86e101c2825849855044791de9fd05ada
 
 concurrency:
   group: td-remote-t3-${{ github.event.pull_request.number || github.ref }}
