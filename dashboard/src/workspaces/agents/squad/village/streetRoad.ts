@@ -3,6 +3,7 @@ import { type DistrictSite, laneBend, laneFloor, parcelSpacing, rampCreases, set
 import { box, shape, walkableLayer } from './models.ts';
 import { brush } from './paint.ts';
 import { frontGarden } from './streetGarden.ts';
+import { doorstep } from './streetDistance.ts';
 import { canopyMass, meadowClump } from './vegetation.ts';
 
 export type Front = Pick<DistrictSite, 'x' | 'side'> & { workbench?: boolean; lift?: number };
@@ -112,7 +113,7 @@ export function streetRoad(parent: T.Group, seed: number, paving: T.Material, st
     // for both the visitor and walker, then meet the building's threshold.
     for (const [depth, width] of [
       [shoulder, .67], [Math.max(shoulder + .16, reach - 1.04), .66],
-      [reach - .34, 1.11], [reach + .68, 1.11],
+      [reach - .34, doorstep.halfWidth], [reach + doorstep.landing + doorstep.underlap, doorstep.halfWidth],
     ] as const) {
       const next = join.map((_, i) => ({
         x: x + width * (2 * i / (join.length - 1) - 1), z: at + side * depth,

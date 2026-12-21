@@ -1,8 +1,9 @@
-import { type Group, Mesh, type Object3D } from 'three';
+import { type Group, Mesh, type Object3D, Raycaster, Vector3 } from 'three';
 import type { HomeStyle } from './architecture.ts';
 import { houseNames } from './history.ts';
 import { readBuilding } from './interiors.ts';
 import { dispose } from './models.ts';
+import { doorstep } from './streetDistance.ts';
 
 export type StreetKit = ReturnType<typeof streetKit>;
 export type Facades = (style: HomeStyle) => Object3D;
@@ -24,10 +25,17 @@ export function streetKit() {
   }
   async function read() {
     const models = await readBuilding('streets', controller.signal);
-    const missing = Object.keys(houseNames).some(name => !models.getObjectByName(name)?.getObjectByName(name + '_studies'));
-    if (controller.signal.aborted || missing) {
-      dispose(models);
-      return;
+    models.updateMatrixWorld(true);
+    const probe = new Raycaster(new Vector3(0, .012, 4), new Vector3(0, 0, -1));
+    for (const name of Object.keys(houseNames)) {
+      const shell = models.getObjectByName(name);
+      const studies = shell?.getObjectByName(name + '_studies');
+      const step = studies && probe.intersectObject(studies)[0];
+      if (controller.signal.aborted || !shell || !step) {
+        dispose(models);
+        return;
+      }
+      shell.position.z += doorstep.threshold - step.point.z;
     }
     share(models, 'world');
     source = models;

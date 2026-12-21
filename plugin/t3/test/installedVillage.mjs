@@ -649,3 +649,72 @@ villageTest('the installed project page returns from a lead-owned request to its
     console.log('After expiry the reviewer stayed selected, Attention took focus and the other approval stayed pending.');
   });
 });
+
+villageTest('installed village walks to a linked checkout and a local branch on the same survey', async t => {
+  await withVillageHost(t, async host => {
+    await promisify(execFile)('git', ['branch', 'archive/read'], {
+      cwd: host.workspaceRoot,
+      env: { PATH: process.env.PATH, HOME: host.workspaceRoot, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
+    });
+    const { page, touch, errors, reads } = await openThreadPanel(t, host, () => assert.fail('Unexpected source visit'));
+    const activate = villageControls(page, touch);
+    const button = name => page.getByRole('button', { name, exact: true });
+    const walk = page.locator('.td-walk');
+    const picker = walk.getByLabel('Village footpath');
+    const card = walk.getByRole('region', { name: 'Checkout landing' });
+    const canvas = page.locator('.td-town canvas');
+    const capture = async name => {
+      if (process.env.TD_MAP_SHOTS)
+        await page.screenshot({ path: join(process.env.TD_MAP_SHOTS, touch ? 'touch' : 'keyboard', name + '.png') });
+    };
+    try {
+      await walk.or(button('Walk Bramblewick')).first().waitFor();
+      if (!await walk.count()) await activate(button('Walk Bramblewick'));
+      const current = picker.getByRole('option', { name: /^Current checkout · main/ });
+      await current.waitFor({ state: 'attached' });
+      const root = await current.getAttribute('value');
+      const linked = await picker.getByRole('option', { name: /^Linked worktree · Detached · other/ }).getAttribute('value');
+      const checkout = path => createHash('sha256').update(JSON.stringify([host.scope.environmentId, path])).digest('hex');
+      assert.deepEqual(JSON.parse(root), ['checkout', checkout(host.workspaceRoot)]);
+      assert.deepEqual(JSON.parse(linked), ['checkout', checkout(host.otherRoot)]);
+      await activate(button('Local branches'));
+      const local = await picker.getByRole('option', { name: 'Local branch · archive/read' }).getAttribute('value');
+      assert.equal(await current.getAttribute('value'), root);
+      assert.deepEqual(JSON.parse(local), ['branch', JSON.parse(root)[1], 'archive/read']);
+      for (const [id, title] of [[linked, 'Linked worktree · Detached'], [local, 'Local branch · archive/read']]) {
+        await picker.selectOption(id);
+        await activate(button('Walk to gate'));
+        await card.getByText(title, { exact: true }).waitFor({ timeout: 35000 });
+        assert.equal(await walk.locator('.td-walk-sign strong').getAttribute('title'), id);
+        assert.equal(await card.getByRole('button').count(), 0);
+        if (id === linked) {
+          await page.waitForFunction(id => document.querySelector('.td-town canvas')?.dataset.gate === id, id);
+          const building = await canvas.getAttribute('data-building');
+          assert.ok(building);
+          await capture('checkout-gate');
+          await activate(button('Map overview'));
+          await page.locator('.td-town canvas[data-view="map"]').waitFor();
+          assert.equal(await canvas.getAttribute('data-gate'), id);
+          assert.equal(await canvas.getAttribute('data-building'), building);
+          await capture('checkout-overview');
+          await activate(button('Walk Bramblewick'));
+          await page.locator('.td-town canvas[data-view="walk"]').waitFor();
+          await card.waitFor();
+          assert.equal(await canvas.getAttribute('data-gate'), id);
+          assert.equal(await canvas.getAttribute('data-building'), building);
+        }
+        await activate(button('Return to square'));
+        assert.equal(await current.getAttribute('value'), root);
+      }
+      await Promise.all(reads);
+      assert.deepEqual(errors, []);
+    } catch (error) {
+      if (!page.isClosed()) console.error(await page.evaluate(() => ({
+        body: document.body.innerText.slice(0, 1500), graphics: window.villageGraphics,
+      })));
+      throw error;
+    } finally {
+      await page.close();
+    }
+  });
+});

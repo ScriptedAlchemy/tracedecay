@@ -9,6 +9,7 @@ import { brush } from './paint.ts';
 import { meadowClump } from './vegetation.ts';
 import { flag } from './fileStreet.ts';
 import { conduits } from './streetPipes.ts';
+import { doorstep } from './streetDistance.ts';
 import { streetTerrain, type MapBounds } from './streetTerrain.ts';
 
 const graphemes = typeof Intl.Segmenter === 'function' && new Intl.Segmenter();
@@ -32,7 +33,7 @@ export function streetSigns(sites: Iterable<DistrictSite>) {
   const signs = new Map<string, string>();
   for (const site of sites) {
     if (site.facade) continue;
-    const name = site.project?.label ?? site.label.split('/').at(-1)!;
+    const name = site.project?.label ?? site.landing?.label ?? site.label.split('/').at(-1)!;
     const title = fit(letters(name), site);
     const group = groups.get(title) ?? [];
     group.push(site);
@@ -168,9 +169,10 @@ function frontage(house: T.Group, site: DistrictSite) {
 function parcel(parent: T.Object3D, site: DistrictSite, seed: number, title?: string) {
   const { key, x, y, z, side } = site;
   const stamp = seed ^ squadHash(key);
-  const house = group(parent, x, y, z + side * 2.04);
+  const house = group(parent, x, y, z);
   house.name = key;
   if (side > 0) house.rotation.y = Math.PI;
+  house.translateZ(-doorstep.landing - doorstep.threshold);
   let style = streetStyle(site);
   const random = brush(stamp);
   const timber = random() < .48;

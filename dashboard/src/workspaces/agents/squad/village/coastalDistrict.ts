@@ -9,7 +9,7 @@ import { coastalCamera } from './coastalRoutes.ts';
 import type { Look } from './springRoutes.ts';
 import { avenueHeight as streetHeight, firstLane, laneSpacing } from './avenue.ts';
 import { gateParcel, homeParcel, homeSlot, nestingDepth, rampRun, regionTable, shoreLane, terraceLane, terraceLift, type RegionTable } from './worldPlan.ts';
-import { avenue, avenueDistance, avenuePosition, avenueX, firstParcel, laneBend, parcelSpacing, terrace } from './streetDistance.ts';
+import { avenue, avenueDistance, avenuePosition, avenueX, firstParcel, laneBend, parcelSpacing, rampHeight, rampLip, terrace } from './streetDistance.ts';
 
 export { avenue, laneBend, laneSpacing, parcelSpacing, streetHeight };
 
@@ -31,17 +31,18 @@ export type DistrictSite = {
   region?: { project: TravelPlace; entry: RepositoryEntry };
   entry?: RepositoryEntry;
   home?: HomeGate;
+  landing?: HomeGate;
   facade?: HomeStyle;
   warning?: boolean;
   linkedPlots?: number;
   profile?: BuildingProfile;
 };
 
-export function streetStyle({ entry, home, facade, region, profile }: DistrictSite) {
+export function streetStyle({ entry, home, landing, facade, region, profile }: DistrictSite) {
   entry ??= region?.entry;
   if (entry?.folder) return folderLandmark(entry).style;
   if (entry) return profile ? profileStyle(profile) : fileWorkshop(entry.path);
-  return home?.style ?? facade ?? 'library';
+  return home?.style ?? landing?.style ?? facade ?? 'library';
 }
 
 export function departingLane(site: DistrictSite): DistrictSite {
@@ -81,12 +82,11 @@ export const laneLift = (site: Pick<DistrictSite, 'y' | 'lane'>) => Math.max(0, 
 // short cobbled ramp before the first parcel. Paving, soil, walking and
 // picking all read this one profile.
 export function laneFloor(x: number, lane: number, lift: number) {
-  const lip = avenueX(lane) - .8;
-  return streetHeight(lane) + lift * MathUtils.clamp((lip - x) / rampRun, 0, 1);
+  return streetHeight(lane) + rampHeight(avenueX(lane) - x, lift);
 }
 /** The two creases of a ramp. Meshes place vertices on them so no facet cuts a corner. */
 export function rampCreases(lane: number) {
-  const lip = avenueX(lane) - .8;
+  const lip = avenueX(lane) - rampLip;
   return [lip - rampRun, lip] as const;
 }
 
@@ -102,7 +102,7 @@ export function matchesCheckout(
   return !!value && !!checkout && value.checkoutId === checkout.id && value.branch === checkout.branch;
 }
 
-export type HomeGate = { id: string; label: string; style: HomeStyle; slot: number };
+export type HomeGate = { id: string; label: string; style: HomeStyle; slot: number; kind?: 'landing' };
 
 type Census = Pick<RepositorySurvey, 'entries' | 'checkoutId' | 'largest' | 'total'>;
 
@@ -119,7 +119,8 @@ export function districtPlaces(projects: readonly TravelPlace[], census?: Census
   const places: DistrictSite[] = [];
   function place(slot: number, lane: number, key: string, label: string,
     source: { project: TravelPlace } | { entry: RepositoryEntry } | { home: HomeGate }, lift = 0) {
-    places.push({ key, label, ...source, ...plot(slot, lane, lift) });
+    const site = 'home' in source && source.home.kind === 'landing' ? { landing: source.home } : source;
+    places.push({ key, label, ...site, ...plot(slot, lane, lift) });
   }
   if (census) {
     const add = (entry: RepositoryEntry, slot: number) => place(slot, terraceLane(table, homeSlot, Math.floor(slot / surveySize)),
@@ -177,7 +178,7 @@ export function regionStreet(project: TravelPlace, checkoutId: string, entries: 
 
 export function streetFork(a: DistrictSite, b: DistrictSite) {
   const lane = Math.min(a.lane, b.lane);
-  const shared = a.lane === b.lane ? terrace.distance(avenueX(lane) - Math.max(a.x, b.x)) : 0;
+  const shared = a.lane === b.lane ? terrace(laneLift(a)).distance(avenueX(lane) - Math.max(a.x, b.x)) : 0;
   return (avenueDistance(lane) + shared) / 16;
 }
 
@@ -185,18 +186,19 @@ export function districtRoute(site: DistrictSite) {
   const { x, lane, side, key: path } = site;
   const junction = avenueX(lane);
   const fork = avenueDistance(lane);
-  const garden = fork + terrace.distance(junction - x);
+  const lift = laneLift(site);
+  const contour = terrace(lift);
+  const garden = fork + contour.distance(junction - x);
   const span = garden + setback(site);
   const length = span / 16;
-  const lift = laneLift(site);
-  const floor = (px: number, z: number) => px < avenueX(z) - .8 ? laneFloor(px, lane, lift) : streetHeight(z);
+  const floor = (px: number, z: number) => px < avenueX(z) - rampLip ? laneFloor(px, lane, lift) : streetHeight(z);
   function point(distance: number) {
     if (distance <= fork) {
       const z = avenuePosition(distance);
       return new Vector3(avenueX(z), streetHeight(z), z);
     }
     if (distance >= garden) return new Vector3(x, site.y, site.z + side * (distance - span));
-    const px = junction - terrace.parameter(distance - fork);
+    const px = junction - contour.parameter(distance - fork);
     return new Vector3(px, laneFloor(px, lane, lift), lane + laneBend(px, lane));
   }
   return {
