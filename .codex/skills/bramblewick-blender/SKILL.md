@@ -17,6 +17,14 @@ Use [verify-bramblewick](../verify-bramblewick/SKILL.md) for installed regressio
 
 Enter each changed building on foot, select a real declaration, inspect its source and walk back. Compare the overview at the same scale and location. Confirm that the same building and gate persist through Map, Walk, entry and return. Record any difference between views, missing graph evidence and limited support. Keep asset inspection, automated fixtures and installed gameplay results separate.
 
+## Build a Blender Asset Library
+
+Run the catalog's collection command and open the resulting GLBs with the Blender asset library builder. Blender renders the asset thumbnails. Follow the [asset library guide](../../../dashboard/scripts/bramblewick-blender/README.md#browse-the-models-in-blender).
+
+## Build a Blender Asset Library
+
+Run the catalog's collection command and open the resulting GLBs with the Blender asset library builder. Blender renders the asset thumbnails. Follow the [asset library guide](../../../dashboard/scripts/bramblewick-blender/README.md#browse-the-models-in-blender).
+
 ## Export a game-built model
 
 Run the catalog in the checkout you intend to edit, from `dashboard`, with the dashboard dependencies and Playwright Chromium installed. The export uses the builders in that checkout, including local edits. Record the revision and relevant edits with results. Use a fresh job ID for each export.
@@ -24,6 +32,12 @@ Run the catalog in the checkout you intend to edit, from `dashboard`, with the d
 ```sh
 node scripts/bramblewick-blender/catalog.cjs list
 node scripts/bramblewick-blender/catalog.cjs rabbit rabbit-source 42
+node scripts/bramblewick-blender/catalog.cjs spring-traveller operator-feather 42 feather
+node scripts/bramblewick-blender/catalog.cjs building-facades cottage-study 42 cottage_studies
+node scripts/bramblewick-blender/catalog.cjs spring-bridge bridge-deck 17 deck
+node scripts/bramblewick-blender/catalog.cjs spring-traveller operator-feather 42 feather
+node scripts/bramblewick-blender/catalog.cjs building-facades cottage-study 42 cottage_studies
+node scripts/bramblewick-blender/catalog.cjs spring-bridge bridge-deck 17 deck
 node scripts/bramblewick-blender/catalog.cjs operation-await holding-glass
 node scripts/bramblewick-blender/catalog.cjs folder docs-source --path docs --files 730
 node scripts/bramblewick-blender/catalog.cjs observatory tower-source --stage 3 --wear 2
@@ -38,7 +52,7 @@ Use the local Bramblewick Blender MCP tools. Exported and derived jobs are store
 1. Call `inspect_model` with the export job ID. Pass `render: true` for front and back PNGs. The new job contains an editable `model.blend`, a GLB, and `parts.json`.
 2. Use `find_parts` on the inspection job. Choose an exact part ID, especially when names repeat. Select a group for a proportion change, or a mesh for tint and sculpt edits.
 3. Pass the source job ID and edits such as `{"part":"ears","scale":[1,1,1.12],"degrees":[0,4,0]}` to `edit_model`. Offsets use parent-space Blender XYZ. Scale and rotation use local axes. A sculpt uses mesh-local `center`, `radius`, and `delta`, with displacement falling smoothly to zero at the radius. Tint uses `#RRGGBB`. Check the local bounds before choosing a brush center and inspect adjoining meshes for gaps. Use the returned job ID for successive edits.
-4. Run `node scripts/bramblewick-blender/catalog.cjs verify JOB` for both exports. Compare `three.json` by part ID, hierarchy, transforms, tint, and bounds. Blender uses Z up and Three.js uses Y up. Check the PNGs for clipping and detached joints.
+4. Run `node scripts/bramblewick-blender/catalog.cjs verify JOB` for both exports. Compare `three.json` by part ID, parent ID, transforms, tint, and bounds. Blender uses Z up and Three.js uses Y up. Check the PNGs for clipping and detached joints.
 
 The exported GLB captures one pose. For a game change, carry the checked dimensions or materials into the owning builder, re-export, and exercise the animation and shading in the game. A GLB load checks the asset round trip.
 

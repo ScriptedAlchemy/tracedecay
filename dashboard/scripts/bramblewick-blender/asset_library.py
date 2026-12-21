@@ -2,12 +2,16 @@
 import hashlib
 import json
 import sys
+import tempfile
 import uuid
 from collections import defaultdict
 from pathlib import Path
 
 import bpy
 from mathutils import Vector
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from blender_job import render
 
 
 def member(root, name):
@@ -22,9 +26,6 @@ def add_asset(root, entry, catalog_id, index):
     digest = hashlib.sha256(source.read_bytes()).hexdigest()
     if digest != entry["sha256"]:
         raise ValueError(f"Changed asset: {source}")
-    preview = member(root, f"previews/{digest}.png")
-    if not preview.is_file():
-        raise FileNotFoundError(preview)
     scene = bpy.context.scene
     prior = set(scene.collection.objects)
     bpy.ops.import_scene.gltf(filepath=str(source), import_pack_images=True,
@@ -35,7 +36,7 @@ def add_asset(root, entry, catalog_id, index):
     # own draggable collection. A kit imported as one object overlaps at zero.
     roots = entry.get("roots")
     if not roots:
-        place(entry, imported, preview, catalog_id, index)
+        place(entry, imported, catalog_id, index)
         return 1
     variants = {obj.name: obj for obj in imported if not obj.parent}
     if set(variants) != set(roots):
@@ -43,15 +44,14 @@ def add_asset(root, entry, catalog_id, index):
     for offset, name in enumerate(roots):
         obj = variants[name]
         part = dict(entry, id=name + "-facade", title=name.capitalize() + " façade", root=name)
-        image = member(root, f"previews/{digest}-{name}.png")
-        place(part, [obj, *obj.children_recursive], image, catalog_id, index + offset)
+        place(part, [obj, *obj.children_recursive], catalog_id, index + offset)
     return len(roots)
 
 
-def place(entry, imported, preview, catalog_id, index):
+def place(entry, imported, catalog_id, index):
     scene = bpy.context.scene
-    corners = [o.matrix_world @ Vector(corner) for o in imported
-               if o.type == "MESH" for corner in o.bound_box]
+    meshes = [obj for obj in imported if obj.type == "MESH"]
+    corners = [obj.matrix_world @ Vector(corner) for obj in meshes for corner in obj.bound_box]
     if not corners:
         raise ValueError(f"Missing meshes in {entry['path']}")
     asset = bpy.data.collections.new(entry["title"])
@@ -69,8 +69,11 @@ def place(entry, imported, preview, catalog_id, index):
     tags = [entry["id"], entry.get("source"), entry.get("stage"), *entry["aliases"]]
     for tag in dict.fromkeys(filter(None, tags)):
         asset.asset_data.tags.new(tag.split("/")[-1])
-    with bpy.context.temp_override(id=asset):
-        bpy.ops.ed.lib_id_load_custom_preview(filepath=str(preview))
+    with tempfile.TemporaryDirectory(prefix="bramblewick-thumbnail-") as directory:
+        preview = Path(directory) / "asset.png"
+        render(meshes, asset, [(preview, (0.48, -1, 0.44))], 320)
+        with bpy.context.temp_override(id=asset):
+            bpy.ops.ed.lib_id_load_custom_preview(filepath=str(preview))
 
     # Display a shelf of instances without changing the parts' authored units,
     # relative transforms or pivots when dragged from the Asset Browser.

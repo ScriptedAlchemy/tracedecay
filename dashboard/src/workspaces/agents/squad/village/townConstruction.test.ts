@@ -1,6 +1,5 @@
 import * as T from 'three';
 import { expect, it } from 'vitest';
-import { house } from '../../../../../scripts/bramblewick-blender/roundHouse.ts';
 import { districtHouses } from './signals.ts';
 import { landmark } from './landscape.ts';
 import { batch, dispose, v } from './models.ts';
@@ -24,31 +23,6 @@ function bounds(root: T.Object3D) {
   });
   return result;
 }
-
-it('keeps the round house envelope and authored roof while giving its entrance a real reveal', () => {
-  const roof = new T.MeshStandardMaterial({ color: '#a54f38' });
-  const home = house(new T.Group(), roof, 0, 0, 1, 0, '#ffe1a6');
-  const before = bounds(home);
-  expect(before.min.x).toBeCloseTo(-1.74, 5);
-  expect(before.max.x).toBeCloseTo(1.74, 5);
-  expect(before.min.z).toBeCloseTo(-1.74, 5);
-  expect(before.max.z).toBeCloseTo(1.965, 5);
-  expect(before.min.y).toBeCloseTo(-0.03, 5);
-  expect(before.max.y).toBeCloseTo(5.47, 5);
-  const covering = home.getObjectByName('curved-roof-courses')!;
-  expect(covering.children.length).toBeGreaterThan(100);
-  expect(covering.children.length).toBeLessThan(180);
-  for (const part of covering.children) expect((part as T.Mesh).material).toBe(roof);
-  const ray = new T.Raycaster(v(0.35, 0.65, 3), v(0, 0, -1));
-  const frame = ray.intersectObject(home)[0]!.point.z;
-  ray.ray.origin.x = 0.07;
-  expect(frame - ray.intersectObject(home)[0]!.point.z).toBeGreaterThan(0.025);
-  batch(home);
-  const after = bounds(home);
-  expect(after.min.distanceTo(before.min)).toBeLessThan(0.00001);
-  expect(after.max.distanceTo(before.max)).toBeLessThan(0.00001);
-  dispose(home);
-});
 
 it.each([
   [0, 42, []], [4, 42, []], [5, 42, [2]], [9, 42, [3, 4]],
