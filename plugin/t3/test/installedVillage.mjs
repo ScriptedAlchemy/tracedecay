@@ -696,6 +696,9 @@ villageTest('installed village walks to a linked checkout and a local branch on 
           await page.locator('.td-town canvas[data-view="map"]').waitFor();
           assert.equal(await canvas.getAttribute('data-gate'), id);
           assert.equal(await canvas.getAttribute('data-building'), building);
+          const tag = button('Walk to Linked worktree · Detached · other');
+          assert.equal(await tag.locator('small').textContent(), 'other');
+          assert.ok(await tag.evaluate(node => node.scrollWidth <= node.clientWidth + 1));
           await capture('checkout-overview');
           await activate(button('Walk Bramblewick'));
           await page.locator('.td-town canvas[data-view="walk"]').waitFor();

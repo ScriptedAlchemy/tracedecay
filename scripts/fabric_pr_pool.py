@@ -445,8 +445,8 @@ class Pool:
             for host, m in fresh.items():
                 if m["architecture"] == "arm64" and host not in self.solo:
                     # Span places a check on any member, so the members of one Span take the same checks.
-                    heavy = any(self.could_run(task, m) for task in self.pending if task[1] in HEAVY)
-                    spans[m["maxSeconds"], heavy].append(m)
+                    checks = frozenset(task[1] for task in self.pending if self.could_run(task, m))
+                    spans[m["maxSeconds"], checks].append(m)
         plans = [("span", sorted(ms, key=lambda m: m["name"])) for ms in spans.values()
                  if len(ms) >= 2 and len({m["name"] for m in ms}) == len(ms)]
         joined = {m["id"] for _, ms in plans for m in ms}
