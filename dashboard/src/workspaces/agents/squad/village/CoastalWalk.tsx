@@ -16,6 +16,7 @@ import type { InteriorView } from './program.ts';
 import { Symbols, type SymbolTrip } from './Symbols.tsx';
 import { SourceDirectory, type SourceVisit } from './SourceDirectory.tsx';
 import { CivicDoor } from './CivicInterior.tsx';
+import { CivicLabels } from './CivicLabels.tsx';
 import { civicBuilding, civicPlan, type CivicAction, type CivicSource } from './civicInterior.ts';
 import { GuidedWalk, type WalkBookmark } from './Walk.tsx';
 import type { coastalScene } from './coastalScene.ts';
@@ -858,5 +859,6 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
       </>,
       shop: actorsAvailable && !replay && owner ? [owner, ...team].filter(row => !follow?.destination || row !== follow.target) : [], harbor, gate, arrive, guide, navigation, directoryStatus, search, symbols }}
     residents={residents} visitResident={visit} inspectable={!!inspectPath} hasRooms={!!projectWork?.readPlaces && !workspace && !!value} visit={visitPlot} />
+    {overview && mapTags.length > 0 && <CivicLabels />}
   </>;
 }
