@@ -756,7 +756,8 @@ villageTest('installed harbor follows native layers and linked issues back to th
     const button = name => page.getByRole('button', { name, exact: true });
     const walk = page.locator('.td-walk');
     const caption = page.locator('.td-town-destination');
-    const boat = button('PR #7 · github.com/crew/mill');
+    const label = 'PR #7 · github.com/crew/mill';
+    const boat = button(label);
     const picker = walk.getByLabel('Bring pull request to berth');
     const focus = control => control.and(page.locator(':focus')).waitFor();
     const capture = async name => {
@@ -770,9 +771,20 @@ villageTest('installed harbor follows native layers and linked issues back to th
       await picker.waitFor();
       assert.equal(await picker.locator('option').count(), 4);
       assert.equal(await boat.count(), 0);
-      if (touch) await picker.selectOption({ label: 'PR #7 · github.com/crew/mill' });
-      else await picker.press('End');
-      const selected = await picker.inputValue();
+      const option = picker.getByRole('option', { name: label, exact: true });
+      const selected = await option.getAttribute('value');
+      assert.ok(selected);
+      assert.notEqual(await picker.inputValue(), selected);
+      if (touch) await picker.selectOption({ label });
+      else {
+        const steps = await option.evaluate(item => item.index - item.closest('select').selectedIndex);
+        assert.ok(steps > 0);
+        await picker.press('ArrowDown');
+        const opened = await picker.evaluate(select => select.matches(':open'));
+        for (let i = opened ? 0 : 1; i < steps; i++) await page.keyboard.press('ArrowDown');
+        if (opened) await page.keyboard.press('Enter');
+      }
+      assert.equal(await picker.inputValue(), selected);
       await boat.waitFor();
       await page.locator('.td-town canvas[data-view="walk"]').waitFor();
       await capture('harbor');
