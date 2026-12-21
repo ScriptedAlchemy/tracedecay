@@ -2,6 +2,7 @@ import * as Effect from 'effect/Effect';
 import * as Exit from 'effect/Exit';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
+import * as Semaphore from 'effect/Semaphore';
 import {
   AutomationConfig, AutomationError, dispatchStatus, GenerationFailure, SummaryAnswer, SummaryGenerator,
   type SummaryClaim, type SummaryOutcome, type SummarySource,
@@ -47,8 +48,9 @@ export const convergeOnce = Effect.fn('TraceDecay.convergeSummaries')(function* 
     // Install cleanup before cancellation can leave a claimed batch behind.
     const claims = yield* queue.claimDue(input.nowMs, input.limit);
     report.claimed = claims.length;
-    let completed = 0;
-    let dispatched: SummaryClaim | undefined;
+    const pending = new Map<SummaryClaim, SummaryClaim | null>(claims.map(claim => [claim, null]));
+    const backend = yield* Semaphore.make(1);
+    const publisher = yield* Semaphore.make(1);
     let checkpointFailure: AutomationError | undefined;
 
     const attempt = Effect.fn('TraceDecay.convergeSummaryClaim')(function* (claim: SummaryClaim) {
@@ -108,32 +110,32 @@ export const convergeOnce = Effect.fn('TraceDecay.convergeSummaries')(function* 
         let answer = saved?.answer;
         if (answer === undefined) {
           const mark = Effect.uninterruptible(queue.dispatch(claim, input.nowMs, prepared.binding).pipe(
-            Effect.tap(active => Effect.sync(() => { dispatched = active; })),
+            Effect.tap(active => Effect.sync(() => { pending.set(claim, active); })),
           ));
           const admit = current.pipe(
             Effect.andThen(mark.pipe(Effect.mapError(() => refused('admission-unavailable')))),
             Effect.andThen(current),
           );
-          const generated = yield* restore(Effect.result(Effect.suspend(() => prepared.dispatch({
+          const generated = yield* restore(backend.withPermit(Effect.result(Effect.suspend(() => prepared.dispatch({
             beforeDispatch: admit, reportUsage: usage => queue.reportUsage(claim, usage),
-          }))));
-          if (Result.isFailure(generated) && dispatchStatus(generated.failure) === 'no' && !dispatched) {
+          })))));
+          const active = pending.get(claim);
+          if (Result.isFailure(generated) && dispatchStatus(generated.failure) === 'no' && !active) {
             yield* checkWriter;
             return yield* settle(claim, failedGeneration(generated.failure, 'read', entry.failureCount, input.nowMs));
           }
-          if (!dispatched) return yield* settle(yield* mark, { state: 'uncertain', code: 'missing-dispatch-fence' });
-          const active = dispatched;
+          if (!active) return yield* settle(yield* mark, { state: 'uncertain', code: 'missing-dispatch-fence' });
           if (Result.isFailure(generated)) return yield* settle(active, failedGeneration(generated.failure, 'read', entry.failureCount, input.nowMs));
           answer = generated.success;
           if (!isAnswer(answer) || !answer.text.trim())
             return yield* settle(active, { state: 'permanent', code: 'invalid-generation-result', source: 'read', billing: 'uncertain' });
           // Persist a known response before any interruptible publication work.
           yield* queue.saveAnswer(active, answer);
-          dispatched = undefined;
+          pending.set(claim, null);
         }
-        const publication = yield* restore(Effect.result(current.pipe(
+        const publication = yield* restore(publisher.withPermit(Effect.result(current.pipe(
           Effect.andThen(Effect.suspend(() => prepared.publish(answer, checkWriter))),
-        )));
+        ))));
         yield* checkWriter;
         if (Result.isSuccess(publication)) {
           return yield* settle(claim, { state: 'current', billing: answer.billing }).pipe(
@@ -157,7 +159,7 @@ export const convergeOnce = Effect.fn('TraceDecay.convergeSummaries')(function* 
       const active = yield* restore(Effect.uninterruptible(Effect.gen(function* () {
         yield* checkWriter;
         const dispatchedClaim = yield* queue.dispatch(claim, input.nowMs);
-        dispatched = dispatchedClaim;
+        pending.set(claim, dispatchedClaim);
         return dispatchedClaim;
       })));
       const outcome = yield* restore(Effect.suspend(() => generator.generate(active)).pipe(Effect.match({
@@ -167,24 +169,36 @@ export const convergeOnce = Effect.fn('TraceDecay.convergeSummaries')(function* 
       return yield* settle(active, outcome);
     });
 
-    return yield* Effect.gen(function* () {
-      for (const claim of claims) {
+    // Overlap one other source's reads with generation. One backend dispatch
+    // and one history publication can be active, each under its own fence.
+    const providers = new Map<string, SummaryClaim[]>();
+    for (const claim of claims) {
+      const group = providers.get(claim.provider);
+      if (group) group.push(claim);
+      else providers.set(claim.provider, [claim]);
+    }
+    const runProvider = (group: SummaryClaim[]) => Effect.forEach(group, claim =>
+      Effect.uninterruptible(Effect.gen(function* () {
         const state = yield* attempt(claim).pipe(Effect.catchIf(isStale, () =>
           queue.releaseAbandoned(claim, claim.claimId).pipe(
             Effect.catchIf(isStale, () => Effect.void),
             Effect.as('stale' as const),
           )));
         report[state]++;
-        dispatched = undefined;
-        completed++;
+        pending.delete(claim);
         yield* checkWriter;
-      }
+      })), { discard: true });
+
+    return yield* Effect.gen(function* () {
+      yield* restore(Effect.forEach(providers.values(), runProvider, {
+        concurrency: 'prepare' in generator ? 2 : 1, discard: true,
+      }));
       if (checkpointFailure !== undefined) return yield* checkpointFailure;
       return report;
     }).pipe(Effect.onExitIf(Exit.isFailure, exit => {
       const code = Exit.hasInterrupts(exit) ? 'interrupted' : 'attempt-aborted';
-      return Effect.forEach(claims.slice(completed), claim => {
-        const cleanup = dispatched?.claimId === claim.claimId
+      return Effect.forEach(pending, ([claim, dispatched]) => {
+        const cleanup = dispatched
           ? queue.settle(dispatched, { state: 'uncertain', code })
           : queue.releaseAbandoned(claim, claim.claimId);
         return cleanup.pipe(Effect.asVoid, Effect.catchIf(isStale, () => Effect.void));

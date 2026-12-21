@@ -196,3 +196,36 @@ test('the history drain applies each signal once, ignores another checkout and r
   assert.partialDeepStrictEqual(outcome.after, { newestSourceId: 3, revision: 2, state: 'pending' });
   assert.deepEqual(outcome.final, outcome.after);
 });
+
+test('a history pass drains its original pages and leaves concurrent invalidations for the next pass', async t => {
+  const { invalidationHead, readInvalidations, signalInvalidation } = await import('../src/historyFile.ts');
+  const { makeSummaryQueue } = await import('../src/automation/summaryQueue.ts');
+  const { hash } = await import('../src/lcm/standaloneConversation.ts');
+  const dir = await mkdtemp(join(tmpdir(), 'td-live-drain-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const owner = { owner: 'a'.repeat(64), checkoutId: 'here' };
+  const scope = hash([owner.checkoutId, key.provider, key.sessionId]);
+  const history = new DatabaseSync(join(dir, 'history.sqlite'));
+  t.after(() => history.close());
+  await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const queue = yield* makeSummaryQueue(join(dir, 'queue.sqlite'));
+    yield* queue.observe(key, 2);
+    const start = yield* queue.bindOwner(owner.owner);
+    history.exec('BEGIN IMMEDIATE');
+    yield* signalInvalidation(history, scope, 'redact');
+    yield* signalInvalidation(history, scope, 'redact');
+    history.exec('COMMIT');
+    const head = yield* invalidationHead(history);
+    const cursor = yield* queue.drain(owner, start, yield* readInvalidations(history, start, head, 1));
+    history.exec('BEGIN IMMEDIATE');
+    yield* signalInvalidation(history, scope, 'erase');
+    history.exec('COMMIT');
+    const end = yield* queue.drain(owner, cursor, yield* readInvalidations(history, cursor, head, 64));
+    assert.equal(end, head);
+    assert.equal((yield* queue.read(key)).newestSourceId, 2);
+    const next = yield* invalidationHead(history);
+    assert.ok(next > head);
+    assert.equal(yield* queue.drain(owner, end, yield* readInvalidations(history, end, next, 64)), next);
+    assert.equal((yield* queue.read(key)).newestSourceId, 0);
+  })));
+});

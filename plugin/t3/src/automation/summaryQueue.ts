@@ -218,15 +218,28 @@ export const makeSummaryQueue = Effect.fn('TraceDecay.summaryQueue')(function* (
     })),
     read: readKey,
     claimDue: (nowMs, limit) => transaction(Effect.gen(function* () {
-      const rows = yield* sql(() => db.prepare(`SELECT ${columns},
-        (SELECT sourceRevision FROM summary_receipts WHERE claimId=summary_queue.claimId AND answer IS NOT NULL) AS savedRevision,
-        (SELECT newestSourceId FROM summary_receipts WHERE claimId=summary_queue.claimId AND answer IS NOT NULL) AS savedSourceId
-        FROM summary_queue WHERE (state IN ('pending','retryable') OR (state='claimed' AND savedRevision IS NOT NULL))
-        AND nextAttemptAtMs <= ? ORDER BY nextAttemptAtMs, queueId LIMIT ?`)
+      // A deadline gates eligibility. Once due, each provider gets one slot per round,
+      // starting after the last session it claimed, even if it never dispatched.
+      const rows = yield* sql(() => db.prepare(`WITH due AS (
+          SELECT queueId, provider, turn, lastQueueId,
+            (SELECT sourceRevision FROM summary_receipts WHERE claimId=summary_queue.claimId AND answer IS NOT NULL) AS savedRevision,
+            (SELECT newestSourceId FROM summary_receipts WHERE claimId=summary_queue.claimId AND answer IS NOT NULL) AS savedSourceId
+          FROM summary_queue LEFT JOIN summary_turns USING(provider)
+          WHERE nextAttemptAtMs <= ? AND (state IN ('pending','retryable') OR (state='claimed' AND savedRevision IS NOT NULL))
+        ), slots AS (
+          SELECT queueId, savedRevision, savedSourceId, turn,
+            row_number() OVER (PARTITION BY provider ORDER BY queueId <= coalesce(lastQueueId, 0), queueId) AS lap
+          FROM due
+        )
+        SELECT queueId, ${columns}, savedRevision, savedSourceId
+        FROM slots JOIN summary_queue USING(queueId) ORDER BY lap, turn, queueId LIMIT ?`)
         .all(nowMs, Math.max(1, Math.min(limit, 64))));
       const claims: SummaryClaim[] = [];
-      for (const { savedRevision, savedSourceId, ...value } of rows) {
+      for (const { queueId, savedRevision, savedSourceId, ...value } of rows) {
         const due = yield* entry(value);
+        if (typeof queueId !== 'number' || !Number.isSafeInteger(queueId)) return yield* fail('invalid-record');
+        yield* sql(() => db.prepare('INSERT OR REPLACE INTO summary_turns(provider, lastQueueId) VALUES (?, ?)')
+          .run(due.provider, queueId));
         if (due.state === 'claimed') {
           if (typeof savedRevision !== 'number' || typeof savedSourceId !== 'number') return yield* fail('invalid-record');
           claims.push({ ...claimOf(due), revision: savedRevision, newestSourceId: savedSourceId });
@@ -360,10 +373,19 @@ export const makeSummaryQueue = Effect.fn('TraceDecay.summaryQueue')(function* (
       if (row?.owner !== owner) return yield* fail('denied');
       if (row.drained !== after) return yield* fail('stale');
       // History scopes digest the checkout with the session, so another checkout's scope never matches.
-      const sessions = new Map<string, SummaryKey>();
-      const rows = signals.length === 0 ? [] : yield* sql(() => db.prepare('SELECT provider, sessionId FROM summary_queue').all());
-      for (const { provider, sessionId } of rows as { provider: string; sessionId: string }[])
-        sessions.set(hash([checkoutId, provider, sessionId]), { provider, sessionId });
+      // Keep at most the current page of matching sessions in memory.
+      const sessions = yield* sql(() => {
+        const wanted = new Set(signals.map(signal => signal.scope));
+        const matches = new Map<string, SummaryKey>();
+        if (!wanted.size) return matches;
+        for (const row of db.prepare('SELECT provider, sessionId FROM summary_queue').iterate()) {
+          const { provider, sessionId } = row as SummaryKey;
+          const scope = hash([checkoutId, provider, sessionId]);
+          if (wanted.delete(scope)) matches.set(scope, { provider, sessionId });
+          if (!wanted.size) break;
+        }
+        return matches;
+      });
       let cursor = after;
       for (const signal of signals) {
         if (!Number.isSafeInteger(signal.sequence) || signal.sequence <= cursor) return yield* fail('invalid-input');

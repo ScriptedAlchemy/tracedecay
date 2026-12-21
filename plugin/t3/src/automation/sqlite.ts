@@ -113,7 +113,12 @@ const summaryOwnerSchema = `CREATE TABLE IF NOT EXISTS summary_owner (
   drained INTEGER NOT NULL DEFAULT 0
 ) STRICT`;
 
-const scheduleIndexes = `CREATE INDEX IF NOT EXISTS automation_runs_status
+const scheduleSchema = `CREATE TABLE IF NOT EXISTS summary_turns (
+  turn INTEGER PRIMARY KEY,
+  provider TEXT NOT NULL UNIQUE,
+  lastQueueId INTEGER NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS automation_runs_status
   ON automation_runs(taskKey, json_extract(record,'$.status'), sequence);
 CREATE INDEX IF NOT EXISTS automation_runs_scheduled
   ON automation_runs(taskKey, json_extract(record,'$.trigger'), sequence)
@@ -125,7 +130,7 @@ CREATE INDEX IF NOT EXISTS automation_runs_unacknowledged
   WHERE json_extract(record,'$.status')='indeterminate' AND json_extract(record,'$.acknowledgedAtMs') IS NULL`;
 
 const required = [runLedgerSchema, summaryQueueSchema, summaryReceiptsSchema, summaryOwnerSchema].join(';\n');
-const schema = [required, scheduleIndexes].join(';\n');
+const schema = [required, scheduleSchema].join(';\n');
 // SQLite removes IF NOT EXISTS and statement separators from sqlite_schema.sql.
 // Only this store's exact declarations are eligible for initialization or repair.
 const declarations = (ddl: string) => ddl.split(';').map(statement => statement.trim().replace('IF NOT EXISTS ', ''));

@@ -85,7 +85,11 @@ export function standaloneSummaryGeneration(input: Inputs): SummaryGeneration {
     const checkout = history.checkout.pipe(Effect.filterOrFail(
       value => value === target.checkoutId, publicationStale,
     ));
-    const read = (request: unknown) => Effect.scoped(conversationHistory(history.file, request, checkout));
+    // An unrelated history commit also changes SQLite's data_version. Repeat
+    // only reads, on a fresh connection with the same checkout and revision.
+    const read = (request: unknown) => Effect.scoped(conversationHistory(history.file, request, checkout)).pipe(
+      Effect.retry({ times: 1, while: error => error.reason === 'stale' }),
+    );
     const assertConsent = Effect.gen(function* () {
       yield* assertGenerationBinding(binding, selected(claim).pipe(Effect.map(bind)), changed);
       const capture = yield* read({ ...key, operation: 'capture-status' }).pipe(Effect.mapError(error =>

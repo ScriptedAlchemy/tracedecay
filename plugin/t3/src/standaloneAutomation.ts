@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { lstatSync, readFileSync } from 'node:fs';
+import { lstat, readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import * as Effect from 'effect/Effect';
 import * as Logger from 'effect/Logger';
@@ -16,7 +16,7 @@ import { standaloneSummaryGeneration, SummaryTarget, type StandaloneSummaryPort 
 import { SummaryQueue } from './automation/summaryQueue.ts';
 import { InvocationDeadline, layerInvocationDeadline } from './core/deadline.ts';
 import { UsageError } from './core/exitStatus.ts';
-import { historyFileIdentity, readDecisionHistoryFile, readInvalidations, type HistoryProfileError } from './historyFile.ts';
+import { historyFileIdentity, invalidationHead, readDecisionHistoryFile, readInvalidations, type HistoryProfileError } from './historyFile.ts';
 import { hash, type ConversationError } from './lcm/standaloneConversation.ts';
 
 /**
@@ -56,13 +56,16 @@ const off: ConfigFile = {
 
 const decodeConfig = Schema.decodeUnknownSync(ConfigFile);
 
-export function readAutomationConfig(file: string): ConfigFile {
+async function readAutomationConfig(file: string, signal: AbortSignal): Promise<ConfigFile> {
   let bytes: Buffer;
   try {
-    const stat = lstatSync(file, { throwIfNoEntry: false });
+    const stat = await lstat(file).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return undefined;
+      throw error;
+    });
     if (stat === undefined) return off;
     if (!stat.isFile() || stat.size > automationConfigBytes) throw new AutomationError({ reason: 'invalid-record' });
-    bytes = readFileSync(file);
+    bytes = await readFile(file, { signal });
   } catch (error) {
     if (error instanceof AutomationError) throw error;
     throw new AutomationError({ reason: 'unavailable' });
@@ -107,7 +110,7 @@ export type StandaloneAutomationOptions = {
 const contentResult = Schema.is(Schema.Struct({ text: Schema.NonEmptyString, billing: Billing }));
 
 export function standaloneAutomationAdapter(options: StandaloneAutomationOptions): AutomationHostAdapter {
-  const config = Effect.try({ try: () => readAutomationConfig(options.config), catch: typed });
+  const config = Effect.tryPromise({ try: signal => readAutomationConfig(options.config, signal), catch: typed });
   const generator = (backend: string | null) => backend !== null && Object.hasOwn(options.generators ?? {}, backend)
     ? options.generators?.[backend] : undefined;
   return {
@@ -165,10 +168,13 @@ const verifyHistory = (history: HistoryBinding) => Effect.scoped(Effect.gen(func
     if ((current?.identity ?? null) !== identity || (yield* history.checkout) !== checkoutId) return yield* stale();
     if (!current || !owner) return yield* Effect.asVoid(queue.verifyOwner(null));
     let cursor = yield* queue.bindOwner(owner);
-    for (;;) {
-      const signals = yield* readInvalidations(current.db, cursor, 64).pipe(Effect.mapError(historyFailure));
-      if (signals.length === 0) return;
+    // A live writer can append faster than we drain. Dispatch still checks live consent and evidence.
+    const through = yield* invalidationHead(current.db).pipe(Effect.mapError(historyFailure));
+    while (cursor < through) {
+      const signals = yield* readInvalidations(current.db, cursor, through, 64).pipe(Effect.mapError(historyFailure));
+      if (signals.length === 0) return yield* new AutomationError({ reason: 'invalid-record' });
       cursor = yield* queue.drain({ owner, checkoutId }, cursor, signals);
+      if (cursor < through) yield* Effect.yieldNow;
     }
   }));
   return { history: { file, checkout }, historyOwner: owner, syncHistory };

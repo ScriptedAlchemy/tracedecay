@@ -384,10 +384,22 @@ const openClient = Effect.fn('TraceDecay.openClient')(function* (options, sessio
 
 export const createClient = asPromise(openClient);
 
+// Admit the checkout once per invocation. Every subsequent check verifies the
+// original argument and Git common directory without resolving HEAD again.
+const checkedHistoryCheckout = root => {
+  let checkoutId;
+  return Effect.gen(function* () {
+    if (checkoutId === undefined) checkoutId = yield* historyCheckoutId(root);
+    else yield* verifyQueryCheckout(root, checkoutId).pipe(Effect.mapError(unavailable));
+    return checkoutId;
+  });
+};
+
 const conversation = Effect.fn('TraceDecay.standaloneConversation')(function* ({ root, history, request }) {
   if (typeof history !== 'string' || !history || history === ':memory:' || history.includes('\0'))
     return yield* invalidInput();
-  return yield* conversationHistory(history, request, historyCheckoutId(root));
+  const reading = request?.operation === 'recall' || request?.operation === 'handoff';
+  return yield* conversationHistory(history, request, reading ? checkedHistoryCheckout(root) : historyCheckoutId(root));
 });
 
 export const standaloneConversation = asPromise(conversation);
@@ -404,12 +416,11 @@ const decisions = Effect.fn('TraceDecay.standaloneDecisions')(function* ({ root,
 
 export const standaloneDecisions = asPromise(decisions);
 
-// Resolve the physical checkout again at each consent and publication check.
 const automationOptions = ({ root, history, store, config, output, generators }) => ({
   store, config, output, generators,
   ...(history !== undefined && { history: {
     file: history,
-    checkout: historyCheckoutId(root).pipe(Effect.mapError(() => new AutomationError({ reason: 'unavailable' }))),
+    checkout: checkedHistoryCheckout(root).pipe(Effect.mapError(() => new AutomationError({ reason: 'unavailable' }))),
   } }),
 });
 

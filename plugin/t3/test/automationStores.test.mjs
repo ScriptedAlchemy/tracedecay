@@ -190,3 +190,68 @@ test('queued summaries list by keyset and park only at the expected generation',
     assert.deepEqual((yield* queue.claimDue(0, 8)).map(claim => claim.sessionId), ['a', 'c']);
   }));
 });
+
+test('short passes rotate providers and sessions across restart even when a claim never dispatches', async t => {
+  const file = scratch(t);
+  const sessions = [
+    { provider: 'codex', sessionId: 'a' }, { provider: 'codex', sessionId: 'b' },
+    { provider: 'claude', sessionId: 'c' },
+  ];
+  const turns = [];
+  for (let pass = 1; pass <= 4; pass++) {
+    await run(Effect.gen(function* () {
+      const queue = yield* makeSummaryQueue(file);
+      for (const key of sessions) yield* queue.observe(key, pass);
+      const claims = yield* queue.claimDue(pass, 1);
+      assert.equal(claims.length, 1);
+      const [claim] = claims;
+      turns.push(claim.sessionId);
+      if (pass === 1) yield* queue.releaseAbandoned(claim, claim.claimId);
+      else yield* queue.settle(yield* queue.dispatch(claim, pass), { state: 'current', billing: 'none' });
+    }));
+  }
+  assert.deepEqual(turns, ['a', 'c', 'b', 'c']);
+});
+
+test('a due retry gets its turn beside fresh work and retains separate usage on both attempts', async t => {
+  const file = scratch(t);
+  await run(Effect.gen(function* () {
+    const queue = yield* makeSummaryQueue(file);
+    const retry = { provider: 'claude', sessionId: 'retry' };
+    yield* queue.observe(retry, 3);
+    const [first] = yield* queue.claimDue(1, 1);
+    yield* queue.dispatch(first, 1);
+    yield* queue.reportUsage(first, { status: 'partial', inputTokens: 3 });
+    yield* queue.settle(first, { state: 'retryable', source: 'read', code: 'busy', billing: 'charged', nextAttemptAtMs: 20 });
+    for (const sessionId of ['a', 'b', 'c']) yield* queue.observe({ provider: 'codex', sessionId }, 1);
+    const early = yield* queue.claimDue(19, 1);
+    assert.equal(early[0].sessionId, 'a');
+    const due = yield* queue.claimDue(20, 2);
+    assert.deepEqual(due.map(claim => claim.sessionId), ['retry', 'b']);
+    const [second] = due;
+    yield* queue.dispatch(second, 20);
+    yield* queue.reportUsage(second, { status: 'complete', inputTokens: 4, outputTokens: 2 });
+    yield* queue.settle(second, { state: 'current', billing: 'charged' });
+    const receipts = yield* queue.receipts(retry, 0);
+    assert.deepEqual(receipts.map(r => [r.disposition, r.usage.inputTokens]), [['failed', 3], ['published', 4]]);
+  }));
+});
+
+test('an unavailable queue writer rolls back both the claim and provider rotation', async t => {
+  const file = scratch(t);
+  await run(Effect.gen(function* () {
+    const queue = yield* makeSummaryQueue(file);
+    for (const provider of ['codex', 'claude']) yield* queue.observe({ provider, sessionId: 'a' }, 1);
+    const db = new DatabaseSync(file);
+    try {
+      db.exec(`CREATE TRIGGER refuse_claim BEFORE UPDATE OF claimId ON summary_queue
+        BEGIN SELECT RAISE(ABORT, 'cannot reserve'); END`);
+      assert.equal((yield* Effect.flip(queue.claimDue(1, 1))).reason, 'unavailable');
+      assert.deepEqual(yield* queue.abandonedClaims(), []);
+      db.exec('DROP TRIGGER refuse_claim');
+      assert.equal((yield* queue.claimDue(1, 1))[0].provider, 'codex');
+    } finally {
+      db.close();
+    }
+  }));
+});
