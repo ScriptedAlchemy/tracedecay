@@ -74,9 +74,10 @@ it.each([[1, 390, 26], [10, 1300, 26], [50, 390, 54], [200, 1300, 82]])(
     const camera = new T.PerspectiveCamera(50, width / height);
     map.position(camera, gate.at, true);
     map.restore({ x: gate.at.x, y: gate.at.y + 1, z: gate.at.z, width: span });
-    const draw = (rows: Resident[], selected: string | null = null, stale = false, path = 'departure') => {
+    const draw = (rows: Resident[], selected: string | null = null, stale = false, path = 'departure',
+      cast: ReadonlyMap<string, T.Vector3> = new Map()) => {
       map.update(rows.map(row => [row]), selected, false, false, stale, new Map(), null);
-      map.frame(camera, path, 0, count % 2 === 0, new Map(), new Map());
+      map.frame(camera, path, 0, count % 2 === 0, cast, new Map());
     };
     const pin = () => views.at(-1)!.tags.find(tag => tag.key === 'request:' + id);
 
@@ -122,6 +123,24 @@ it.each([[1, 390, 26], [10, 1300, 26], [50, 390, 54], [200, 1300, 82]])(
       expect(name).toBeDefined();
       expect(name!.x).toBe(pin()!.x);
       expect(name!.y - pin()!.y).toBe(44);
+
+      map.restore({ x: gate.at.x, y: gate.at.y + 1, z: gate.at.z, width: span });
+      draw(pending, id);
+      const marker = pin()!;
+      const headHeight = 1.6;
+      const floor = new T.Plane(new T.Vector3(0, 1, 0), -gate.at.y - headHeight);
+      const ray = new T.Raycaster();
+      const movedResident = (screenY: number) => {
+        ray.setFromCamera(new T.Vector2(0, 1 - screenY / height * 2), camera);
+        const location = ray.ray.intersectPlane(floor, new T.Vector3())!;
+        location.y -= headHeight;
+        draw(pending, id, false, 'departure', new Map([[id, location]]));
+        expect(pin()).toEqual(marker);
+        return views.at(-1)!.tags.find(tag => tag.key === id)!.y;
+      };
+      expect(movedResident(height - 106) + 48).toBe(height - 110);
+      const formerlyOverlapping = movedResident(marker.y - 48);
+      expect(formerlyOverlapping).toBeGreaterThan(marker.y + 22);
     }
     map.restore({ x: gate.at.x + 1000, y: gate.at.y + 1, z: gate.at.z, width: span });
     draw(pending);

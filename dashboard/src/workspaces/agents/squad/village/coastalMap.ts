@@ -173,7 +173,7 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
     const compact = w <= 760;
     const tags: Tag[] = [];
     picks.length = 0;
-    const rects: { x: number; y: number; half: number }[] = [];
+    const rects: { x: number; y: number; half: number; top: number; bottom: number }[] = [];
     function tag(key: string, at: T.Vector3, half: number, height = 1, offsets = [0]) {
       const p = at.clone();
       p.y += height;
@@ -187,15 +187,19 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
       // On a compact panel the title sits below the host header and the
       // dock can wrap. Keep the request and its resident label clear of both.
       const lower = attention ? compact ? 200 : 100 : 52;
-      const upper = h - (attention && compact ? 132 : 85);
+      const above = request ? 22 : 0;
+      const below = request ? 22 : attention ? 48 : 0;
+      const upper = h - (attention ? compact ? 110 : 63 : 85) - below;
       if (attention && (y < 52 || y > h - 85)) return;
       const anchor = attention ? T.MathUtils.clamp(y, lower, upper) : y;
       for (const offset of offsets) {
-        const top = anchor + offset;
-        if (top < lower || top > upper ||
-          rects.some(r => Math.abs(x - r.x) < r.half + half + 5 && Math.abs(top - r.y) < 44)) continue;
-        tags.push({ key, x, y: top });
-        rects.push({ x, y: top, half });
+        const pin = anchor + offset;
+        const top = pin - above, bottom = pin + below;
+        if (pin < lower || pin > upper ||
+          rects.some(r => Math.abs(x - r.x) < r.half + half + 5 &&
+            (Math.abs(pin - r.y) < 44 || top < r.bottom + 4 && r.top < bottom + 4))) continue;
+        tags.push({ key, x, y: pin });
+        rects.push({ x, y: pin, half, top, bottom });
         return;
       }
     }
@@ -212,7 +216,7 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
           const id = row.actor.id;
           const at = resident(id);
           if (at && (!chosen || chosen === id)) {
-            const offsets = waiting.has(id) ? [0, 44, -62, 88] : [0, -44, 44];
+            const offsets = waiting.has(id) ? [0, 44, 96, -70] : [0, -44, 44];
             tag(id, at, Math.min(w * .109, 72), 1.6, offsets);
           }
         }
