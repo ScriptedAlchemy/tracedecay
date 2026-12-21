@@ -1,9 +1,11 @@
-import { useEffect, useMemo } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
 import { LocalReplay } from './workspaces/agents/squad/LocalReplay.tsx';
 import { SquadView } from './workspaces/agents/squad/SquadView.tsx';
+import { fileAddress } from './workspaces/agents/squad/village/coastalDistrict.ts';
+import { locateStreet } from './workspaces/agents/squad/village/threadTravel.ts';
 import type {
-  FileGate, MapQuery, PlaceResult, ProjectTravel, ProjectWork, RepositoryGraph, RepositorySurvey, Squad,
+  FileGate, MapQuery, PlaceResult, ProjectTravel, ProjectWork, RepositoryGraph, RepositorySurvey, Squad, TravelPlace,
 } from './workspaces/agents/squad/model.ts';
 
 type Address = { projectId: string; checkoutId: string };
@@ -71,6 +73,62 @@ export function checkoutReaders({ projectId, checkoutId }: Address, query: Query
   return { readMap, readGraph, readPlaces };
 }
 
+type DestinationPicker = NonNullable<ProjectTravel['walkPicker']>;
+
+export function WalkPicker({ current, places, query, gates, home, walk, read, withdraw }: {
+  current: Address;
+  places: TravelPlace[];
+  query: Query;
+  gates: Map<string, FileGate>;
+  home: RepositorySurvey | undefined;
+  walk: Parameters<DestinationPicker>[0];
+  read: NonNullable<ProjectWork['readMap']>;
+  withdraw: () => void;
+}) {
+  const pending = useRef<AbortController | undefined>(undefined);
+  useLayoutEffect(() => () => pending.current?.abort(), [home, current, read]);
+  async function choose(id: string) {
+    pending.current?.abort();
+    const place = places.find(row => row.id === id);
+    if (!place) return;
+    if (id !== current.checkoutId) return walk(place);
+    const { signal } = pending.current = new AbortController();
+    const gate = gates.get(id);
+    try {
+      const projects = await query<Address[]>('projects', {}, signal);
+      signal.throwIfAborted();
+      if (!home || home.source || home.checkoutId !== id ||
+          !projects.some(row => row.projectId === current.projectId && row.checkoutId === id)) throw new Error('denied');
+      if (gate) {
+        const path = fileAddress(id, gate.path);
+        const previous = home.entries.find(entry => entry.path === gate.path && !entry.folder);
+        if (!previous || gate.checkoutId !== id || gate.head !== home.head || gate.branch !== home.branch ||
+            gate.route.path !== path || gate.pose.path !== path) throw new Error('stale');
+        const street = await locateStreet(gate.path, home, read, signal);
+        const entry = street?.page.entries.find(row => row.path === gate.path);
+        if (!street || street.page.source || !entry || entry.ordinal !== previous.ordinal ||
+            entry.parcel !== previous.parcel || street.page.directoryRevision !== home.directoryRevision) throw new Error('stale');
+      } else {
+        const root = await read({ directory: '', branches: false, offset: 0 }, signal);
+        if (root.checkoutId !== id || root.head !== home.head || root.branch !== home.branch) throw new Error('stale');
+      }
+    } catch {
+      if (!signal.aborted) {
+        gates.delete(id);
+        withdraw();
+      }
+      return;
+    }
+    if (!signal.aborted && gates.get(id) === gate) walk(place, gate);
+  }
+  return <select aria-label="Walk to checkout" value="" onChange={event => void choose(event.currentTarget.value)}>
+    <option value="" disabled>Walk to checkout</option>
+    {places.map(place => <option key={place.id} value={place.id}>
+      {place.id === current.checkoutId ? 'Return to ' + place.label : place.label}
+    </option>)}
+  </select>;
+}
+
 function CheckoutWorld({ projects, current: id, query, gates, close, source }: Options) {
   const { travel, work, model } = useMemo(() => {
     const withdraw = () => close(id, true);
@@ -85,15 +143,8 @@ function CheckoutWorld({ projects, current: id, query, gates, close, source }: O
         onChange={event => close(event.currentTarget.value, false)}>
         {places.map(place => <option key={place.id} value={place.id}>{place.label}</option>)}
       </select>,
-      walkPicker: walk => <select aria-label="Walk to checkout" value="" onChange={event => {
-        const place = places.find(place => place.id === event.currentTarget.value);
-        if (place) walk(place);
-      }}>
-        <option value="" disabled>Walk to checkout</option>
-        {places.map(place => <option key={place.id} value={place.id}>
-          {place.id === id ? 'Return to ' + place.label : place.label}
-        </option>)}
-      </select>,
+      walkPicker: (walk, home) => <WalkPicker current={selected} places={places} query={query} gates={gates}
+        home={home} walk={walk} read={readers.get(id)!.readMap} withdraw={withdraw} />,
       readRegion: (key, input, signal) => readers.get(key)!.readMap(input, signal),
       readRegionGraph: (key, input, signal) => readers.get(key)!.readGraph(input, signal),
       regionPlaces: key => readers.get(key)!.readPlaces,
