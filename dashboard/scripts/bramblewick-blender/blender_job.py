@@ -63,6 +63,7 @@ def describe(obj):
         name=obj.name,
         part=obj.get("bwPart"),
         parent=obj.parent.name if obj.parent else None,
+        parent_id=obj.parent.get("bwPart") if obj.parent else None,
         type=obj.type,
         location=list(obj.location),
         scale=list(obj.scale),
@@ -156,12 +157,15 @@ def edit(change):
     return obj
 
 
-def render(out, meshes):
-    scene = bpy.context.scene
+def render(meshes, collection, views, resolution):
+    scene = bpy.data.scenes.new("Bramblewick studio")
+    scene.collection.children.link(collection)
+    studio = bpy.data.collections.new("Lighting")
+    scene.collection.children.link(studio)
     scene.render.engine = "CYCLES"
     scene.cycles.samples = 5
     scene.cycles.use_denoising = True
-    scene.render.resolution_x = scene.render.resolution_y = 640
+    scene.render.resolution_x = scene.render.resolution_y = resolution
     scene.render.resolution_percentage = 100
     scene.render.image_settings.file_format = "PNG"
     scene.world = bpy.data.worlds.new("Studio")
@@ -170,21 +174,41 @@ def render(out, meshes):
     corners = [o.matrix_world @ Vector(v) for o in meshes for v in o.bound_box]
     low, high = [Vector([fn(v[i] for v in corners) for i in range(3)]) for fn in (min, max)]
     center, span = (low + high) * 0.5, (high - low).length
-    for direction, energy in [((-0.6, -1, 1.2), 26), ((1, 0.6, 0.7), 16)]:
-        bpy.ops.object.light_add(type="AREA", location=center + Vector(direction) * span)
-        lamp = bpy.context.object
-        lamp.data.energy, lamp.data.size = energy * span**2, span
-        lamp.rotation_euler = (center - lamp.location).to_track_quat("-Z", "Y").to_euler()
-    bpy.ops.object.camera_add()
-    scene.camera = camera = bpy.context.object
-    camera.data.type = "ORTHO"
-    camera.data.ortho_scale = span * 0.96
-    camera.data.clip_end = max(1000, span * 10)
-    for name, vector in [("front", (0.3, -1, 0.15)), ("back", (-0.3, 1, 0.15))]:
-        camera.location = center + Vector(vector) * span * 2
-        camera.rotation_euler = (center - camera.location).to_track_quat("-Z", "Y").to_euler()
-        scene.render.filepath = str(out / (name + ".png"))
-        bpy.ops.render.render(write_still=True)
+
+    def place(data, location):
+        obj = bpy.data.objects.new(data.name, data)
+        studio.objects.link(obj)
+        obj.location = location
+        obj.rotation_euler = (center - location).to_track_quat("-Z", "Y").to_euler()
+        return obj
+
+    lights = []
+    camera_data = bpy.data.cameras.new("Inspection camera")
+    try:
+        for direction, energy in [((-0.6, -1, 1.2), 26), ((1, 0.6, 0.7), 16)]:
+            light = bpy.data.lights.new("Area light", "AREA")
+            lights.append(light)
+            light.energy, light.size = energy * span**2, span
+            place(light, center + Vector(direction) * span)
+        camera = scene.camera = place(camera_data, center + Vector((0, -span, 0)))
+        camera_data.type = "ORTHO"
+        camera_data.ortho_scale = span * 0.96
+        camera_data.clip_end = max(1000, span * 10)
+        for path, vector in views:
+            camera.location = center + Vector(vector) * span * 2
+            camera.rotation_euler = (center - camera.location).to_track_quat("-Z", "Y").to_euler()
+            scene.render.filepath = str(path)
+            bpy.ops.render.render(write_still=True, scene=scene.name)
+    finally:
+        world = scene.world
+        for obj in list(studio.objects):
+            bpy.data.objects.remove(obj, do_unlink=True)
+        bpy.data.scenes.remove(scene)
+        bpy.data.collections.remove(studio)
+        bpy.data.cameras.remove(camera_data)
+        for light in lights:
+            bpy.data.lights.remove(light)
+        bpy.data.worlds.remove(world)
 
 
 def main():
@@ -221,7 +245,14 @@ def write_model(out, job):
     ):
         raise RuntimeError("Could not export the edited GLB")
     if job["render"]:
-        render(out, meshes)
+        collection = bpy.data.collections.new("Model")
+        for obj in bpy.context.scene.objects:
+            collection.objects.link(obj)
+        try:
+            render(meshes, collection, [(out / "front.png", (0.3, -1, 0.15)),
+                                        (out / "back.png", (-0.3, 1, 0.15))], 640)
+        finally:
+            bpy.data.collections.remove(collection)
     return dict(
         meshes=len(meshes),
         triangles=sum(o["triangles"] for o in objects),

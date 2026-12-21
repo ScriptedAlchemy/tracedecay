@@ -1,5 +1,4 @@
 import type { Object3D } from 'three';
-import { districtRoof, districtStorey } from './townConstruction.ts';
 import { orchardTree } from './streetTrees.ts';
 import { ball, box, group } from './models.ts';
 import { cagedLantern, clothFlag, curledSheet, ironRing, turned } from './craftedProps.ts';
@@ -74,29 +73,3 @@ export function appleTree(parent: Object3D, x: number, z: number) {
 }
 
 export { traveller } from './operator.ts';
-
-// Each additional occupied street contributes an adjoining house. A full
-// district grows upward in tiers without expanding into the bridge landings.
-export function districtHouses(parent: Object3D, population: number, seed: number) {
-  const sites = [[-1.8, -1.45], [1.76, -1.42], [0, -2.36], [-2.46, 0.25], [2.46, 0.25]] as const;
-  const count = Math.min(sites.length, Math.ceil(population / 4) - 1);
-  for (const [i, [x, z]] of sites.entries()) {
-    if (i >= count) break;
-    const home = group(parent, x, 0, z);
-    home.name = 'district-home';
-    const floors = Math.min(7, 2 + Math.floor(population / 9) + ((seed >>> i) & 1) + (i === 2 ? 1 : 0));
-    const height = floors * 0.81;
-    const roof = ['#8b3b42', '#38557a', '#bd5726', '#457467'][(seed + i) & 3]!;
-    box(home, '#eed2a1', 0, height / 2, 0, 1.18, height, 1.18);
-    for (let j = 0; j < floors; j++) {
-      const level = group(home, 0, j * 0.81, 0);
-      level.name = 'storey';
-      box(level, '#71463c', 0, 0.08, 0, 1.27, 0.15, 1.27);
-      districtStorey(level, j === 0);
-    }
-    for (const side of [-1, 1])
-      box(home, roof, side * 0.36, height + 0.23, 0, 1.05, 0.19, 1.52).rotation.z = -side * 0.73;
-    box(home, '#804739', 0.34, height + 0.54, -0.31, 0.24, 0.92, 0.27);
-    districtRoof(home, height, roof);
-  }
-}
