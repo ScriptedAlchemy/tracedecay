@@ -762,7 +762,7 @@ export function Village({
               partialRoster={partialRoster} ownerId={outing ? outing.owner : streetOwner()?.actor.id}
               outing={outing} returnGate={outing?.gate} overview={!onFoot}
               mapTags={live && !replay && !stale && !drawerOpen && !exploring ? tags : []}
-              resume={enterStreet} visiting={spot?.item.kind === 'pr' ? spot.item.id : undefined} replay={!!replay}
+              resume={enterStreet} pullRequestVisit={visiting?.issue ? null : visiting} replay={!!replay}
               survey={survey} projectTravel={projectTravel} scope={scope ?? ''} projectWork={projectWork}
               travellerId={hostActorId ?? projectWork?.currentActorId} exit={leaveStreet}
               selectedId={selectedId} arrive={id => { if (selectedId !== id) follow(id); }}

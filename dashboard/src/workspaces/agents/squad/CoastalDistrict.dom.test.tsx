@@ -1586,6 +1586,37 @@ it('leaves a withdrawn visit in overflow when the same PR returns before the wal
   ]));
 });
 
+it('keeps a globally linked card without reviving a withdrawn local berth', async () => {
+  const user = userEvent.setup();
+  const a = harborPullRequest(1), b = harborPullRequest(2), c = harborPullRequest(3), d = harborPullRequest(4);
+  const stack = { base: 'main', partial: false, layers: [{ id: a.id, position: 1 }, { id: b.id, position: 2 }] };
+  const first = { ...a, stack }, second = { ...b, stack };
+  const peer = { ...active, id: 'peer', threadId: 'peer-thread', work: [second],
+    checkout: { id: 'other', name: 'Other', branch: 'main' } };
+  const { harbor, refresh } = harborFixture([first, second, c, d]);
+  const controls = await openHarbor();
+  await user.click(controls.getByRole('button', { name: 'PR #2' }));
+  refresh([first, c, d], {}, [peer]);
+  expect(screen.getByRole('heading', { name: /PR #2/ })).toBeTruthy();
+  expect([...harbor.positions.keys()]).toEqual([a.id, d.id, c.id]);
+  const filled = new Map([...harbor.positions].map(([id, position]) => [id, position.clone()]));
+  refresh([first, second, c, d], {}, [peer]);
+  expect(screen.getByRole('heading', { name: /PR #2/ })).toBeTruthy();
+  expect(harbor.positions).toEqual(filled);
+  const walk = await openWalk();
+  const returned = await openHarbor();
+  expect(document.activeElement).toBe(walk);
+  expect(returned.getByRole('combobox')).toHaveProperty('value', a.id);
+  expect(returned.queryByRole('button', { name: 'PR #2' })).toBeNull();
+  await user.click(returned.getByRole('button', { name: 'PR #1' }));
+  await user.click(screen.getByRole('button', { name: '2 · PR #2' }));
+  await openWalk();
+  const selected = await openHarbor();
+  expect(selected.getByRole('combobox')).toHaveProperty('value', b.id);
+  expect(document.activeElement).toBe(selected.getByRole('button', { name: 'PR #2' }));
+  expect(harbor.positions.get(b.id)).toEqual(filled.get(c.id));
+});
+
 it('returns focus to a visited boat restored after a partial absence', async () => {
   const user = userEvent.setup();
   const work = [1, 2, 3, 4].map(n => harborPullRequest(n));
@@ -1642,6 +1673,31 @@ it.each(['partial', 'stale', 'replay'])('keeps the chosen boat through a tempora
   expect(returned.getByRole('combobox')).toHaveProperty('value', id);
   expect(returned.getByRole('button', { name: 'PR #4' })).toBeTruthy();
   expect(harbor.positions).toEqual(before);
+});
+
+it('keeps the picker override after replay clears an earlier visit', async () => {
+  const user = userEvent.setup();
+  const work = [1, 2, 3, 4].map(n => harborPullRequest(n));
+  const { harbor } = harborFixture(work);
+  const controls = await openHarbor();
+  await user.click(controls.getByRole('button', { name: 'PR #2' }));
+  await openWalk();
+  const returned = await openHarbor();
+  await user.selectOptions(returned.getByRole('combobox'), work[3]!.id);
+  const chosen = new Map([...harbor.positions].map(([id, position]) => [id, position.clone()]));
+  await user.click(screen.getByRole('button', { name: 'Map overview' }));
+  await user.click(screen.getByRole('button', { name: 'Replay' }));
+  expect(harbor.positions.size).toBe(0);
+  await user.click(screen.getByRole('button', { name: 'Back to live' }));
+  await openWalk();
+  expect(harbor.positions).toEqual(chosen);
+  expect((await openHarbor()).getByRole('combobox')).toHaveProperty('value', work[3]!.id);
+  await user.click(screen.getByRole('button', { name: 'Map overview' }));
+  await user.click(screen.getByRole('button', { name: 'Explore' }));
+  await user.selectOptions(screen.getByLabelText('Visit issue or pull request'), work[2]!.id);
+  await openWalk();
+  expect((await openHarbor()).getByRole('combobox')).toHaveProperty('value', work[2]!.id);
+  expect(harbor.positions.get(work[2]!.id)).toEqual(chosen.get(work[3]!.id));
 });
 
 it.each(['on first arrival', 'after visiting a moored PR'])('sails the fourth eligible PR %s', async arrival => {

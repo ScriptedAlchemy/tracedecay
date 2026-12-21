@@ -144,7 +144,7 @@ function streetGraphics(ready: (available: boolean) => void, continuous: boolean
   };
 }
 
-export default function CoastalWalk({ world, outing, returnGate, overview, mapTags, resume, visiting: workId, replay,
+export default function CoastalWalk({ world, outing, returnGate, overview, mapTags, resume, pullRequestVisit, replay,
   people, actorsAvailable, partialRoster, ownerId, travellerId, exit, visit, inspect, selectedId, arrive,
   agentsControl, requests, visitBoat, discriminators, survey, projectWork, projectTravel, scope, unavailable }: {
   world: World | null;
@@ -154,7 +154,7 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
   overview: boolean;
   mapTags: readonly Tag[];
   resume: () => void;
-  visiting: string | undefined;
+  pullRequestVisit: { readonly id: string } | null;
   replay: boolean;
   returnGate?: ProjectWork['returnGate'];
   people: readonly Resident[];
@@ -450,25 +450,25 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
       clearTimeout(construction);
     };
   }, [graphics, world, unavailable]);
-  const [choice, chooseBerth] = useState<
-    { via: 'picker'; id: string; visiting: string | undefined } | { via: 'visit'; id: string }
-  >();
-  const returnBoat = choice?.via === 'visit' ? choice.id : undefined;
-  const priority = choice?.via === 'picker' && choice.visiting === workId ? choice.id : workId ?? returnBoat;
+  const [choice, chooseBerth] = useState<{ id: string; restoreFocus: boolean }>();
   const [moored, setMoored] = useState<readonly (Vessel | undefined)[]>();
-  const { manifest, berths, boats } = harborFleet(replay ? [] : people, checkout, underway ?? priority, moored);
-  const selectedBoat = boats.find(boat => boat.id === priority);
+  const { manifest, berths, boats } = harborFleet(replay ? [] : people, checkout, underway ?? choice?.id, moored);
+  const selectedBoat = boats.find(boat => boat.id === choice?.id);
   const boatButton = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     if (!replay && berths.some((boat, index) => boat?.id !== moored?.[index]?.id)) setMoored(berths);
     if (underway && !boats.some(boat => boat.id === underway)) setSailing(undefined);
     if (choice && actorsAvailable && !partialRoster && !manifest.some(boat => boat.id === choice.id)) {
       chooseBerth(undefined);
-    } else if (!overview && returnBoat) {
-      chooseBerth({ via: 'picker', id: selectedBoat?.id ?? returnBoat, visiting: workId });
+    } else if (!overview && choice?.restoreFocus) {
+      chooseBerth({ id: choice.id, restoreFocus: false });
       boatButton.current?.focus();
     }
   });
+  useLayoutEffect(() => {
+    if (pullRequestVisit) chooseBerth(current => current?.id === pullRequestVisit.id ? current :
+      { id: pullRequestVisit.id, restoreFocus: current?.restoreFocus ?? false });
+  }, [pullRequestVisit]);
   const evidence = actorsAvailable && !replay && !rechecking && !survey?.error ? value : undefined;
   const posts = useMemo(() => residentPosts(people, sites, evidence, scope), [people, sites, evidence, scope]);
   function residents({ key, entry }: Plot) {
@@ -643,14 +643,14 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
       <strong>{checkout?.name} · Harbor</strong>
       {manifest.length > capacity && <select aria-label="Bring pull request to berth"
         disabled={!!underway} value={selectedBoat?.id ?? boats[0]?.id}
-        onChange={event => chooseBerth({ via: 'picker', id: event.currentTarget.value, visiting: workId })}>
+        onChange={event => chooseBerth({ id: event.currentTarget.value, restoreFocus: false })}>
         {manifest.map(boat => <option key={boat.id} value={boat.id}>{boat.label}</option>)}
       </select>}
       {boats.map(boat => (
         <div key={boat.id}>
           <button type="button" ref={boat === selectedBoat ? boatButton : undefined}
             onClick={() => {
-              chooseBerth({ via: 'visit', id: boat.id });
+              chooseBerth({ id: boat.id, restoreFocus: true });
               visitBoat(boat.id);
             }}>{boat.label}</button>
           <button type="button" aria-disabled={!!underway} onClick={() => {
