@@ -152,6 +152,32 @@ a named coverage gap. Delegated
 children that leave the project are covered by the
 [roster membership check](#interpreting-native-hook-events).
 
+### Reproduce hosted worker reads
+
+Run the [hosted evidence test](test/hostedEvidenceReads.test.mjs) against
+the pinned T3 host and the built remotes. Use the same test with
+`T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE` and `TD_QUALIFY_SHA256` set to exercise
+the verified package. The [build guide](README.md#build-and-check-a-development-release)
+covers both setups. Set `TD_HOSTED_EVIDENCE_SIZE` to `short`, `long`, or `paged`.
+The test writes synthetic events through T3, then reports evidence responses
+and confirmed cache writes before the worker returns to `awaitChange`.
+Response bytes are the UTF-8 size of the JSON values at the host API boundary.
+Record bytes count the UTF-8 body chunks returned by `readRecord`.
+
+A message append can advance the thread revision while leaving finished
+tools intact. The test also changes tool exit codes without changing their
+record IDs, run IDs, or lengths. T3 returns identical finished-tool headers
+for different bodies. The project change page names the thread and event
+type, without identifying the affected record. A coalesced invalidation
+can cover more than one kind of change.
+
+To reuse a finished-tool body, the worker needs an opaque record version
+in the authorized query header. It must change when any visible body field
+changes and be bound to the record identity and access scope. The worker
+would still query membership at the new revision and verify the final
+workspace snapshot. Reusing an entire projection would also require proof
+that its node ancestry, checkout history, and coverage are current.
+
 ## Keep external data reachable
 
 Paired thread activity returns counts, revision and coverage. It cannot drain
