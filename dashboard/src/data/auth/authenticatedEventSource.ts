@@ -85,9 +85,13 @@ export class AuthenticatedEventSource {
     const reader = body.getReader();
     const decoder = new TextDecoder();
     let pending = '';
+    let afterCR = false;
+    let pendingId = this.lastEventId;
     let event = { type: '', data: [] as string[] };
     const line = (text: string) => {
       if (text === '') {
+        // Only a complete block (even an ID-only one) advances the reconnect cursor.
+        this.lastEventId = pendingId;
         if (event.data.length > 0) this.dispatch(event.type || 'message', event.data.join('\n'));
         event = { type: '', data: [] };
         return;
@@ -99,19 +103,26 @@ export class AuthenticatedEventSource {
       if (value.startsWith(' ')) value = value.slice(1);
       if (field === 'data') event.data.push(value);
       else if (field === 'event') event.type = value;
-      else if (field === 'id' && !value.includes('\0')) this.lastEventId = value;
+      else if (field === 'id' && !value.includes('\0')) pendingId = value;
       else if (field === 'retry' && /^\d+$/.test(value)) this.retryMs = Number(value);
     };
     try {
-      for (;;) {
+      while (!this.closed) {
         const { done, value } = await reader.read();
         if (done) return;
-        pending += decoder.decode(value, { stream: true });
-        // A trailing CR may be the first half of a CRLF; hold it back.
-        const complete = pending.endsWith('\r') ? pending.slice(0, -1) : pending;
-        const lines = complete.split(/\r\n|\n|\r/);
-        pending = lines.pop()! + pending.slice(complete.length);
-        for (const text of lines) line(text.replace(/^﻿/, ''));
+        const chunk = decoder.decode(value, { stream: true });
+        if (chunk === '') continue;
+        // CR terminates a line immediately, even at EOF. A following LF
+        // across a chunk boundary belongs to that same line ending.
+        pending += afterCR && chunk.startsWith('\n') ? chunk.slice(1) : chunk;
+        afterCR = chunk.endsWith('\r');
+        const lines = pending.split(/\r\n|\n|\r/);
+        pending = lines.pop()!;
+        for (const text of lines) {
+          // A handler can close the source while this chunk still has buffered events.
+          if (this.closed) return;
+          line(text.replace(/^﻿/, ''));
+        }
       }
     } catch {
       // A dropped or aborted stream ends this connection; run() decides what next.

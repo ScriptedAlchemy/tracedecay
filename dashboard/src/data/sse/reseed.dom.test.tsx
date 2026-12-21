@@ -174,6 +174,49 @@ afterEach(() => {
 });
 
 describe('SSE canonical refresh, events during the window', () => {
+  it('serves a gapless storage update during an overflow refresh with no cached reading', async () => {
+    const client = newClient();
+    const queryKey = ['storage', 'telemetry', 'all'];
+    const snapshotRevision = MAX_QUEUED_EVENTS + 1;
+    let finishSnapshot!: (revision: number) => void;
+    const snapshot = new Promise<number>((resolve) => { finishSnapshot = resolve; });
+    const queryFn = vi.fn<() => Promise<number>>()
+      .mockRejectedValueOnce(new Error('initial read failed'))
+      .mockReturnValueOnce(snapshot)
+      .mockResolvedValue(snapshotRevision + 1);
+    const observer = new QueryObserver(client, { queryKey, queryFn });
+    const unsubscribe = observer.subscribe(() => {});
+    try {
+      mount(client);
+      const source = FakeEventSource.instances[0]!;
+      const storage = (revision: number) =>
+        source.emit('storage_telemetry', frame('storage_telemetry', 'storage_telemetry_invalidated', revision));
+      await tick();
+      expect(client.getQueryState(queryKey)?.status).toBe('error');
+
+      await tick(() => {
+        storage(snapshotRevision);
+        // A different stream overflows the queue, leaving storage contiguous.
+        for (let revision = 1; revision <= MAX_QUEUED_EVENTS; revision++) {
+          source.emit('heartbeat', frame('heartbeat', 'heartbeat', revision));
+        }
+      });
+      expect(reducerStats().reseed).toEqual({ phase: 'in_flight', epoch: 1 });
+      expect(queryFn).toHaveBeenCalledTimes(2);
+
+      await tick(() => storage(snapshotRevision + 1));
+      await settleRefreshes(() => finishSnapshot(snapshotRevision));
+      expect(client.getQueryData(queryKey)).toBe(snapshotRevision + 1);
+      expect(reducerStats()).toMatchObject({
+        stale: false,
+        canonicalEpoch: 1,
+        reseed: { phase: 'committed', epoch: 1 },
+      });
+    } finally {
+      unsubscribe();
+    }
+  });
+
   it('invalidates the targeted key of an event that lands mid-refresh', async () => {
     const client = newClient();
     const refresh = controlledInvalidation(client);

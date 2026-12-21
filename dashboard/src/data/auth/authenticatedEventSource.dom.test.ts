@@ -72,6 +72,21 @@ describe('AuthenticatedEventSource', () => {
     source.close();
   });
 
+  it.each([
+    { chunks: ['data: final\r\r'], expected: ['final'] },
+    { chunks: ['data: partial\r', '', '\n'], expected: [] },
+  ])('delivers only complete blocks at EOF for $chunks', async ({ chunks, expected }) => {
+    fetchMock.mockResolvedValueOnce(streamResponse(chunks));
+    const source = open();
+    const messages: string[] = [];
+    source.onmessage = (event) => messages.push(event.data);
+    const ended = vi.fn();
+    source.onerror = ended;
+
+    await eventually(() => expect(ended).toHaveBeenCalledOnce());
+    expect(messages).toEqual(expected);
+  });
+
   it('delivers named and default events across arbitrary chunk boundaries', async () => {
     fetchMock.mockResolvedValueOnce(
       streamResponse([
@@ -92,6 +107,40 @@ describe('AuthenticatedEventSource', () => {
     expect(named.mock.calls[0]![0].data).toBe('{"a":1}');
     expect(plain.mock.calls[0]![0].data).toBe('one\ntwo');
     source.close();
+  });
+
+  it('resumes from the last complete event when the next block is cut short', async () => {
+    vi.useFakeTimers();
+    fetchMock
+      .mockResolvedValueOnce(streamResponse(['retry: 1\nid: 7\ndata: first\n\n', 'id: 8\ndata: partial\n']))
+      .mockResolvedValueOnce(streamResponse(['id: 8\ndata: replayed\n\n']));
+    const source = open();
+    const messages: string[][] = [];
+    source.onmessage = ({ lastEventId, data }) => messages.push([lastEventId, data]);
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(messages).toEqual([['7', 'first']]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(new Headers(fetchMock.mock.calls[1]![1]!.headers).get('last-event-id')).toBe('7');
+    expect(messages).toEqual([['7', 'first'], ['8', 'replayed']]);
+  });
+
+  it('commits ID-only blocks, ignores IDs containing NUL and honors an empty ID reset', async () => {
+    vi.useFakeTimers();
+    fetchMock
+      .mockResolvedValueOnce(streamResponse(['retry: 1\nid: 7\n\n']))
+      .mockResolvedValueOnce(streamResponse(['id: bad\0id\ndata: inherited\n\nid:\n\n']))
+      .mockResolvedValueOnce(openResponse());
+    const source = open();
+    const ids: string[] = [];
+    source.onmessage = (event) => ids.push(event.lastEventId);
+
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(new Headers(fetchMock.mock.calls[1]![1]!.headers).get('last-event-id')).toBe('7');
+    expect(ids).toEqual(['7']);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(new Headers(fetchMock.mock.calls[2]![1]!.headers).has('last-event-id')).toBe(false);
   });
 
   it('reconnects with Last-Event-ID and the server retry hint after the stream drops', async () => {
@@ -122,6 +171,20 @@ describe('AuthenticatedEventSource', () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(errors).toHaveBeenCalledTimes(1);
+  });
+
+  it('finishes the current dispatch but skips buffered events after close()', async () => {
+    fetchMock.mockResolvedValueOnce(streamResponse(['data: first\n\ndata: second\n\n']));
+    const source = open();
+    const received: string[] = [];
+    source.onmessage = (event) => {
+      received.push(`onmessage ${event.data}`);
+      source.close();
+    };
+    source.addEventListener('message', (event) => received.push(`listener ${event.data}`));
+
+    await eventually(() => expect(source.readyState).toBe(AuthenticatedEventSource.CLOSED));
+    expect(received).toEqual(['onmessage first', 'listener first']);
   });
 
   it('close() aborts the in-flight request', async () => {
