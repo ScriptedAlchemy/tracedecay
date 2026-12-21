@@ -41,16 +41,17 @@ export const decode = result => JSON.parse(textOf(result));
 
 // Load the host once, outside the timeout for each peer operation.
 const [Environment, Projection, Project, Threads, Evidence, Runtime, State, Mcp, Invocation, Access,
-  Forwarding, Links, PeerClient] = process.env.T3_ROOT ? await Promise.all([
+  Forwarding, Links, PeerClient, Sqlite] = process.env.T3_ROOT ? await Promise.all([
   'environment/ServerEnvironment', 'orchestration-v2/ProjectionStore', 'orchestration-v2/ProjectStore',
   'orchestration-v2/ThreadManagementService', 'plugins/FeatureEvidenceHost', 'plugins/FeatureRuntime',
   'plugins/FeatureStateStore', 'mcp/McpHttpServer', 'mcp/McpInvocationContext', 'mcp/McpToolAccess.testkit',
-  'peer/PeerForwarding', 'peer/PeerLinks', 'peer/PeerMcpClient',
+  'peer/PeerForwarding', 'peer/PeerLinks', 'peer/PeerMcpClient', 'persistence/Sqlite',
 ].map(serverImports().load)) : [];
 
 export function peerFixture(options = {}) {
   return Effect.gen(function* () {
     const here = options.origin?.environmentId ?? 'fixture-here';
+    const sqliteLayer = yield* Sqlite.SqliteClientLayer;
     const shell = { ...Access.liveThreadShell(threadId), ...(options.origin && { projectId: options.origin.projectId }) };
     const otherThread = Access.liveThreadShell('thread:other');
     const state = { caller: shell, linked: true, pairing: 'fixture:pairing', localSession: true, remoteSession: true };
@@ -143,6 +144,7 @@ export function peerFixture(options = {}) {
           }) : Option.none()),
         }),
         evidence, Layer.mock(State.FeatureStateStore)({ reserve: () => Effect.void }),
+        sqliteLayer({ filename: ':memory:' }),
         SecureRandom.layerWebCrypto,
       )))).pipe(Effect.map(context => Context.get(context, Runtime.FeatureRuntime)));
     };
