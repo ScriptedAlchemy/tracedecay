@@ -128,6 +128,10 @@ const sourceSpan = { ...address, path: codePath, startLine, endLine, digest: che
 const continuation = Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThan(maxProgramBytes),
   Schema.isMultipleOf(placeSliceBytes));
 const pageOffset = Schema.Union([Schema.Literal(0), continuation]);
+const placeSourceInput = Schema.Struct({
+  ...sourceSpan, source: Schema.Literal(true), search: absent, generation: absent, offset: absent,
+}).check(Schema.makeFilter(({ startLine, endLine }) => endLine >= startLine && endLine - startLine < 100));
+
 export function placesInputFor<const Scope extends Schema.Struct.Fields>(scope: Scope) {
   const scoped = { ...scope, ...address };
   const page = { ...scoped, path: codePath, digest: Schema.optionalKey(checkoutId), search: absent, source: absent };
@@ -135,8 +139,7 @@ export function placesInputFor<const Scope extends Schema.Struct.Fields>(scope: 
     Schema.Struct({ ...page, generation: absent, offset: Schema.optionalKey(Schema.Literal(0)) }),
     Schema.Struct({ ...page, generation: checkoutId, offset: continuation }),
     Schema.Struct({ ...scoped, search, offset, path: absent, generation: absent, digest: absent, source: absent }),
-    Schema.Struct({ ...scope, ...sourceSpan, source: Schema.Literal(true), search: absent, generation: absent, offset: absent })
-      .check(Schema.makeFilter(({ startLine, endLine }) => endLine >= startLine && endLine - startLine < 100)),
+    placeSourceInput.mapFields(fields => ({ ...scope, ...fields }), { unsafePreserveChecks: true }),
   ]);
 }
 export const placesInput = placesInputFor({});
