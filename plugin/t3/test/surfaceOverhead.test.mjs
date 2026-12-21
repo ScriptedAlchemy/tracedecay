@@ -411,8 +411,10 @@ measuredTest('hosted, retained standalone and one-shot standalone readers over t
         row.controls.rewrite[surface] = { state: index.state, generationBefore, ...sample };
       }
       matched(rewrites, 'symbols', last);
-      const missing = { operation: 'callers', symbol: { name: 'surfaceOverheadMissingName' } };
+      const missing = { ...queries.callers, symbol: { ...selector, name: 'surfaceOverheadMissingName' } };
       for (const [surface, answer] of Object.entries(await queryAll(missing))) {
+        row.controls.missing[surface] = { ms: answer.ms, selection: answer.value?.selection?.state,
+          reason: answer.error?.code ?? answer.value?.reason ?? answer.value?.state };
         if (surface === 'mcp') {
           assert.equal(answer.isError, true);
           assert.equal(answer.value.reason, 'not-found');
@@ -423,7 +425,6 @@ measuredTest('hosted, retained standalone and one-shot standalone readers over t
         assert.equal(value.operation, missing.operation);
         assert.deepEqual(value.selection, { state: 'not-found', candidates: [] });
         assert.deepEqual(value.nodes, []);
-        row.controls.missing[surface] = value.selection.state;
       }
       const invalid = { operation: 'callers' };
       row.controls.invalid = refusals(await queryAll(invalid), invalid, main.checkout, 'invalid-input');
@@ -628,11 +629,11 @@ test('delivery history finds an older accepted or uncertain send among unrelated
   row.contextBytes = sent.reduce((sum, entry) => sum + Buffer.byteLength(entry.context ?? ''), 0);
   row.contextDeliveries = { uncertain: withNote('message-surface-uncertain'), accepted: withNote('message-surface-accepted') };
   row.contextSends = sent.filter(entry => entry.context).length;
-  await append({ delivery: row });
   assert.equal(sent.length, count + 4);
   verifyJournal(sent, attempts, note);
   assert.equal(row.contextSends, count + 2);
   assert.deepEqual(row.contextDeliveries, { uncertain: 1, accepted: 1 });
+  await append({ delivery: row });
 });
 
 test('saved-edit measurements require the new graph independently of the source and queue', { skip: requires }, () => {
