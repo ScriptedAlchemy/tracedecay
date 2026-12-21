@@ -485,6 +485,14 @@ it.each([{ band: 1, at: 'mid-section' }, { band: 2, at: 'a tile seam' }])(
     });
     expect(water).toHaveLength(1);
     expect(bridges).toHaveLength(1);
+    const channel = water[0]!;
+    const edges = channel.geometry.getAttribute('position');
+    const bank = [...hills, ...sea];
+    for (let i = 0; i < edges.count; i++) {
+      const point = channel.localToWorld(v().fromBufferAttribute(edges, i));
+      const support = down(point.x, point.z, bank);
+      expect(support?.point.y, 'exposed channel edge at ' + point.toArray()).toBeGreaterThanOrEqual(point.y - .001);
+    }
     const surfaces = [...water, ...sea];
     const west = Math.min(...hills.map(hill => new T.Box3().setFromObject(hill).min.x));
     let previous = creekWater(z);

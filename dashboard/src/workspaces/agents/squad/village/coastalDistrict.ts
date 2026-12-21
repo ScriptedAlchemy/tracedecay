@@ -111,8 +111,8 @@ export function fileAddress(checkoutId: string, path: string) {
 }
 
 /** Every caller that sees the same registry must agree on one region table. */
-export const placeTable = (projects: readonly Pick<TravelPlace, 'id'>[], current?: string) =>
-  regionTable(projects.map(project => project.id), current);
+export const placeTable = (projects: readonly Pick<TravelPlace, 'id'>[], current?: string, previous?: RegionTable) =>
+  regionTable(projects.map(project => project.id), current, previous);
 
 export function districtPlaces(projects: readonly TravelPlace[], census?: Census, offset = 0, homes: HomeGate[] = [],
   table: RegionTable = placeTable(projects)) {
@@ -122,7 +122,7 @@ export function districtPlaces(projects: readonly TravelPlace[], census?: Census
     places.push({ key, label, ...source, ...plot(slot, lane, lift) });
   }
   if (census) {
-    const add = (entry: RepositoryEntry, slot: number) => place(slot, terraceLane(table, homeSlot, Math.floor(slot / surveySize)),
+    const add = (entry: RepositoryEntry, slot: number) => place(slot, terraceLane(homeSlot, Math.floor(slot / surveySize)),
       fileAddress(census.checkoutId, entry.path), entry.path, { entry }, entryLift(entry));
     census.entries.forEach((entry, i) => add(entry, address(entry, offset + i)));
     for (const entry of census.largest) {
@@ -140,11 +140,11 @@ export function districtPlaces(projects: readonly TravelPlace[], census?: Census
     const slot = table.slots.get(project.id);
     if (slot === undefined) continue;
     const label = duplicates.has(project.label) ? [project.label, project.group, project.id].join(' · ') : project.label;
-    place(gateParcel, shoreLane(table, slot), JSON.stringify(['project', project.id]), 'Project · ' + label, { project });
+    place(gateParcel, shoreLane(slot), JSON.stringify(['project', project.id]), 'Project · ' + label, { project });
   }
   for (const home of homes) {
     const { chunk, parcel } = homeParcel(home.slot);
-    place(parcel, shoreLane(table, homeSlot, chunk), home.id, home.label, { home });
+    place(parcel, shoreLane(homeSlot, chunk), home.id, home.label, { home });
   }
   return places;
 }
@@ -171,7 +171,7 @@ export function regionStreet(project: TravelPlace, checkoutId: string, entries: 
     const slot = address(entry, occupied + index);
     return { key: JSON.stringify(['region', project.id, checkoutId, entry.path]),
       label: project.label + ' · ' + entry.path, region: { project, entry },
-      ...plot(slot, terraceLane(table, region, Math.floor(slot / surveySize)), entryLift(entry)) };
+      ...plot(slot, terraceLane(region, Math.floor(slot / surveySize)), entryLift(entry)) };
   });
 }
 

@@ -10,7 +10,7 @@ import * as Stream from 'effect/Stream';
 import * as Effect from 'effect/Effect';
 import * as Option from 'effect/Option';
 import * as Schema from 'effect/Schema';
-import { districtPlan } from '../../dashboard/scripts/bramblewick-index/districts.mjs';
+import { districtSurvey } from '../../dashboard/scripts/bramblewick-index/districts.mjs';
 import { ownCodeEngines, rankedSources, retainedCheckouts, roster } from './src/core/codeEngines.mjs';
 import { readFrameLines, writeFrames } from './src/core/stdioFrames.ts';
 import { defaultDeadlineMs } from './src/core/deadline.ts';
@@ -124,6 +124,7 @@ function loadStagedEngine() {
 function recentMoves(paths, working, history, search) {
   const changed = new Set();
   const addresses = new Map();
+  const additions = new Map();
   const changes = [];
   let at = null;
   let partial = false;
@@ -142,6 +143,7 @@ function recentMoves(paths, working, history, search) {
       const from = parts[i++];
       const to = status.startsWith('R') ? parts[i++] : status === 'D' ? null : from;
       if (commit <= 1 && to) changed.add(to);
+      if (status === 'A' || status.startsWith('R')) additions.set(to, commit);
       if (to === from) continue;
       const destination = addresses.get(to);
       const final = destination ? destination.at(-1).to : to;
@@ -162,7 +164,24 @@ function recentMoves(paths, working, history, search) {
     }
     changes.push(...moves);
   }
-  return { changed, partial, changes };
+  return { changed, partial, changes, additions, retired: [...addresses.keys()] };
+}
+
+function surveyLand(paths, untracked, { additions, retired }, previous) {
+  const admitted = path => logicalPath(path) && !path.includes('\uFFFD');
+  const current = [...paths].filter(admitted);
+  if (previous || (!additions.size && !untracked.size && !retired.length)) return districtSurvey(current, { previous });
+  const batches = new Map();
+  for (const path of new Set([...current, ...retired])) {
+    if (!admitted(path)) continue;
+    const age = additions.get(path) ?? (untracked.has(path) ? 0 : Infinity);
+    if (age === 0) continue;
+    const batch = batches.get(age) ?? [];
+    batch.push(path);
+    batches.set(age, batch);
+  }
+  const history = [...batches].sort(([a], [b]) => b - a).map(([, batch]) => batch);
+  return districtSurvey(current, { history });
 }
 
 function directoryRevision(ordered, parcels) {
@@ -262,7 +281,7 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
   );
   const treesOf = run('worktree', 'list', '--porcelain', '-z');
   const listPaths = Effect.all([
-    run('ls-files', '--cached', '--others', '--exclude-standard', '-z'),
+    run('ls-files', '--cached', '--others', '--exclude-standard', '-t', '-z'),
     run('ls-files', '--deleted', '-z'),
   ], { concurrency: sample.concurrency });
   const [head, branch, refs, trees, shallow] = yield* Effect.all([
@@ -350,7 +369,7 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
     behind: null,
     ...delta.get(row.name),
   }));
-  let entries = [], largest = [], revision;
+  let entries = [], largest = [], revision, planned;
   let pageOffset = offset;
   let inventory = [refs, trees];
   let ordering;
@@ -398,22 +417,30 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
           }))
         : Effect.succeed(''),
     ], { concurrency: sample.concurrency });
-    const paths = new Set(listed.split('\0').filter(Boolean));
+    const paths = new Set();
+    const untracked = new Set();
+    for (const item of listed.split('\0')) {
+      if (!item) continue;
+      const path = item.slice(2);
+      paths.add(path);
+      if (item.startsWith('? ')) untracked.add(path);
+    }
     for (const path of deleted.split('\0')) paths.delete(path);
     const recent = recentMoves(paths, working, committed, search);
     const { changed } = recent;
     partial ||= recent.partial;
     changes.push(...recent.changes);
-    // Cache one authorized census per reader, never per HEAD. Untracked
-    // additions and working-tree deletions also change physical addresses.
+    // A retained survey owns its streets even when the commits that added
+    // them fall out of the relocation window. A cold reader can reconstruct
+    // recent arrivals from the same bounded log, without another Git read.
     if (!search && !filesOnly) {
-      const key = createHash('sha256').update(checkoutId).update(listed).update('\0').update(deleted).digest('hex');
-      if (key !== land.key) {
-        land.parcels = districtPlan([...paths].filter(path => logicalPath(path) && !path.includes('\uFFFD')));
-        land.key = key;
-      }
+      const key = createHash('sha256').update(listed).update('\0').update(deleted).digest('hex');
+      const prior = land.current?.checkout === physicalCheckoutId ? land.current : undefined;
+      planned = prior?.key === key ? prior : {
+        key, checkout: physicalCheckoutId, survey: surveyLand(paths, untracked, recent, prior?.survey),
+      };
     }
-    const page = directoryEntries(paths, directory, changed, search, offset, filesOnly, locate, land.parcels);
+    const page = directoryEntries(paths, directory, changed, search, offset, filesOnly, locate, planned?.survey.parcels);
     if (!page) return unavailable;
     partial ||= page.partial;
     ({ count, total, largest, entries, offset: pageOffset, directoryRevision: revision } = page);
@@ -466,7 +493,9 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
     const { from } = changes.pop();
     while (changes.at(-1)?.from === from) changes.pop();
   }
-  return Buffer.byteLength(JSON.stringify(result)) <= resultBytes ? result : unavailable;
+  if (Buffer.byteLength(JSON.stringify(result)) > resultBytes) return unavailable;
+  if (planned) land.current = planned;
+  return result;
 });
 
 const lineageSymbolLimit = 64;
@@ -687,7 +716,7 @@ function boundReader({ workspaceRoot, projectId }, api, { engines, signal: lifet
     return slot;
   }
   function close() {
-    land.parcels = undefined;
+    land.current = undefined;
     placePage = undefined;
   }
   async function query(worktreePath, input, signal) {

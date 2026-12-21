@@ -1,8 +1,6 @@
-import { squadHash } from '../layout.ts';
+import { retainAssignments, squadHash } from '../layout.ts';
 import { firstLane, laneSpacing } from './avenue.ts';
 
-// Each band has a shore lane followed by terraces. The same band order
-// repeats uphill for deeper census rows.
 export const bandLanes = 8;
 export const bandSpan = bandLanes + 1;
 const terraceDoors = 12;
@@ -14,50 +12,53 @@ export function homeParcel(home: number) {
 }
 
 export type RegionTable = {
-  readonly capacity: number;
+  readonly reservations: ReadonlyMap<string, number>;
   readonly slots: ReadonlyMap<string, number>;
 };
 
-/**
- * The active project keeps its own band reserved but lives in the coastal
- * band, so switching the active project never moves another region.
- */
-export function regionTable(ids: Iterable<string>, current?: string): RegionTable {
-  const unique = [...new Set(ids)];
-  let capacity = 4;
-  // Keep at least half of the bands vacant so a newcomer rarely displaces anyone.
-  while (capacity - 1 < 2 * unique.length) capacity *= 2;
-  const taken = new Set<number>([homeSlot]);
-  const slots = new Map<string, number>();
-  // Sorting by hash, then id, makes the probe order independent of the
-  // registry's order. Each id probes from its own preferred band.
-  const order = unique.map(id => [squadHash(id), id] as const)
-    .sort(([a, x], [b, y]) => a - b || (x < y ? -1 : x > y ? 1 : 0));
-  for (const [hash, id] of order) {
-    let slot = 1 + hash % (capacity - 1);
-    while (taken.has(slot)) slot = slot % (capacity - 1) + 1;
-    taken.add(slot);
-    slots.set(id, id === current ? homeSlot : slot);
+const visitingBands = 3;
+
+export function regionTable(ids: Iterable<string>, current?: string, previous?: RegionTable): RegionTable {
+  const projects = new Set(ids);
+  const reservations = new Map(retainAssignments(projects, previous?.reservations ?? new Map()));
+  const occupied = new Set(reservations.values());
+  const arrivals = [...projects].filter(id => !reservations.has(id)).sort();
+  let vacant = 1;
+  for (const id of arrivals) {
+    while (occupied.has(vacant)) vacant++;
+    const preferred = 1 + squadHash(id) % visitingBands;
+    const slot = occupied.has(preferred) ? vacant : preferred;
+    reservations.set(id, slot);
+    occupied.add(slot);
   }
-  return { capacity, slots };
+  const slots = new Map([...projects].map(id => [id, id === current ? homeSlot : reservations.get(id)!]));
+  return { reservations, slots };
 }
 
 export const laneZ = (index: number) => firstLane + laneSpacing * index;
 
-/** The z of a region's terrace for a census plan row. */
-export function terraceLane(table: RegionTable, slot: number, row: number) {
-  const band = Math.floor(row / bandLanes) * table.capacity + slot;
+// Each block starts with a coastal band and has three visiting bands.
+// Odd-numbered blocks serve the first three visitors, twice-odd blocks
+// the next six, and so on. Registry size never enters a lane coordinate.
+function bandIndex(slot: number, chunk: number) {
+  const stride = visitingBands + 1;
+  if (slot === homeSlot) return stride * chunk;
+  const board = Math.floor((slot - 1) / visitingBands);
+  const group = 2 ** Math.floor(Math.log2(board + 1));
+  const within = board + 1 - group;
+  const block = group * (2 * (chunk * group + within) + 1) - 1;
+  return stride * block + (slot - 1) % visitingBands + 1;
+}
+
+export function terraceLane(slot: number, row: number) {
+  const band = bandIndex(slot, Math.floor(row / bandLanes));
   return laneZ(band * bandSpan + 1 + row % bandLanes);
 }
 
-/** The shore lane at the downhill edge of a region's nth band. */
-export function shoreLane(table: RegionTable, slot: number, chunk = 0) {
-  return laneZ((chunk * table.capacity + slot) * bandSpan);
+export function shoreLane(slot: number, chunk = 0) {
+  return laneZ(bandIndex(slot, chunk) * bandSpan);
 }
 
-// Census plans list each directory's children on their own rows, ordered
-// from the coast uphill. Every door on one row therefore shares the depth of
-// the directory that owns it.
 export const nestingDepth = (path: string) => path.split('/').length - 1;
 /** Height gained by a terrace for each directory level, capped for a walkable ramp. */
 export const nestingRise = 0.3;

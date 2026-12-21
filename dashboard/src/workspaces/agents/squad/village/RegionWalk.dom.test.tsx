@@ -156,7 +156,7 @@ it('withdraws renamed project gates during paging and reads each visited page on
   expect(reads()).toEqual([['', 0], ['', surveySize], ['', surveySize * 2]]);
 });
 
-it('keeps visited doors in place when the registry reorders or grows within its tier, and replans on a new tier', async () => {
+it('keeps visited doors and the current destination across registry reorder, growth and removal', async () => {
   const home = { id: 'home', label: 'Home', group: 'Projects', generation: 'home-1' };
   const visited = { ...away, generation: 'away-1' };
   const places = [home, visited];
@@ -182,12 +182,15 @@ it('keeps visited doors in place when the registry reorders or grows within its 
 
   const crowd = Array.from({ length: 6 }, (_, i) => ({ id: 'crowd-' + i, label: 'Crowd', group: 'Projects', generation: 'c' }));
   rerender({ places: [visited, neighbor, home, ...crowd] });
-  expect(result.current.table.capacity).toBeGreaterThan(4);
+  expect(result.current.table.slots.size).toBe(3 + crowd.length);
+  expect(result.current.sites).toEqual(before);
   expect(result.current.course?.to).toBe(destination);
   const moved = result.current.sites;
   expect(moved.map(site => site.key)).toEqual(before.map(site => site.key));
   expect(new Set(moved.map(site => [site.x, site.z].join())).size).toBe(moved.length);
 
+  rerender({ places: [home, visited] });
+  expect(result.current.sites).toEqual(before);
   rerender({ places: [{ ...home, generation: 'home-2' }, visited] });
   expect(result.current.sites).toHaveLength(0);
   expect(result.current.course).toBeUndefined();
