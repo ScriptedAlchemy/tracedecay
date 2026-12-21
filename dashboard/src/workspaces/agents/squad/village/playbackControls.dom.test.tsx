@@ -351,6 +351,7 @@ it('changes the selected evidence without placing one resident in two simultaneo
   await user.click(button('Focus Rowan in replay · observation 2'));
   expect(selected.textContent).toContain('Test command · failed · No file recorded · Checkout east');
   expect(selected.textContent).toContain('Resident location unknown');
+  expect(scene.update.mock.lastCall?.[7]?.selectedRecord).toBe(1);
   expect(screen.getAllByRole('listitem')).toHaveLength(2);
   const rows = scene.update.mock.lastCall![0].flat();
   expect(rows).toHaveLength(1);

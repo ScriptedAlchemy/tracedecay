@@ -1,6 +1,7 @@
 import * as T from 'three';
 import { expect, it } from 'vitest';
 import { coastalMap } from './coastalMap.ts';
+import { reconstruct, timeline } from './playback.ts';
 
 const width = 1200, height = 800;
 
@@ -90,4 +91,33 @@ it('frames recorded gates independently of live positions and returns to the pan
   map.update([], 'west', false, false, false, new Map(), null);
   draw();
   expect(map.viewpoint()).toEqual(snapshot);
+});
+
+it('frames the selected workbench for a resident with two outcomes at one recorded address', () => {
+  const canvas = { clientWidth: 390, clientHeight: 800, dataset: {}, addEventListener() {} } as unknown as HTMLCanvasElement;
+  const map = coastalMap(canvas, () => {}, () => {}, () => {}, () => {}, () => {});
+  const camera = new T.PerspectiveCamera(50, 390 / 800, .055, 145);
+  map.plan(new Map([['yard', { at: new T.Vector3(4, 0, 0), facing: 0 }]]), new Map([['lead', 'yard']]));
+  map.position(camera, new T.Vector3(), true);
+  const at = '2026-12-10T10:00:00Z';
+  const lead = {
+    actor: {
+      id: 'lead', provider: 'codex', name: 'Rowan', link: 'root', parentId: null, startedAt: null, endedAt: null,
+      status: null, files: [{ id: 'edit', path: 'a.ts', checkoutId: 'west', kind: 'file_change', status: 'completed', at }],
+      tools: [{ id: 'build', checkoutId: 'west', kind: 'test', status: 'failed', exitCode: 7, at }],
+    },
+    active: [], requests: 0, place: 0,
+  } as const;
+  const moments = timeline([lead]);
+  const rows = reconstruct([[lead]], moments, 0);
+  const focus = (selectedRecord: number) => {
+    map.update(rows, 'lead', false, true, false, new Map(), null,
+      { moment: moments[0]!, reducedMotion: true, selectedRecord });
+    map.frame(camera, 'yard', 0, true, new Map(), new Map());
+    return map.viewpoint().x;
+  };
+  const edit = focus(0);
+  const test = focus(1);
+  expect(edit).toBeGreaterThan(test);
+  expect(focus(0)).toBeCloseTo(edit);
 });

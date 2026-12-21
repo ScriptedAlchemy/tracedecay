@@ -146,7 +146,7 @@ function streetGraphics(ready: (available: boolean) => void, continuous: boolean
 }
 
 export default function CoastalWalk({ world, outing, returnGate, overview, mapTags, resume, visiting: workId, replay,
-  people, recordedPeople, actorsAvailable, ownerId, travellerId, exit, visit, inspect, selectedId, arrive,
+  people, actorsAvailable, ownerId, travellerId, exit, visit, inspect, selectedId, arrive,
   agentsControl, requests, visitBoat, discriminators, survey, projectWork, projectTravel, scope, unavailable }: {
   world: World | null;
   unavailable: () => void;
@@ -159,7 +159,6 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
   replay: boolean;
   returnGate?: ProjectWork['returnGate'];
   people: readonly Resident[];
-  recordedPeople?: readonly Resident[] | undefined;
   actorsAvailable: boolean;
   ownerId: string | undefined;
   survey?: CoastalSurvey | undefined;
@@ -211,12 +210,10 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
     ? focusedGraphSample(value, offset, focusedPath, region.table) : entries,
     [value, focusedPath, offset, entries, region.table]);
   const { world: map, graph, graphPending, review } = useWorldMap(scope, graphAddress, value, sample,
-    recordedPeople ? noTraffic : people, readGraph);
+    replay ? noTraffic : people, readGraph);
   const projects = projectTravel?.visit && projectTravel.places;
-  const housing = useMemo(() => recordedPeople
-    ? homeGates(recordedPeople, recordedPeople, discriminators)
-    : homeGates(people, journey && owner ? [owner, ...neighbors] : people, discriminators),
-    [recordedPeople, journey, owner, people, neighbors, discriminators]);
+  const housing = useMemo(() => homeGates(people, !replay && journey && owner ? [owner, ...neighbors] : people, discriminators),
+    [replay, journey, owner, people, neighbors, discriminators]);
   const landings = useCheckoutLandings(rechecking || survey?.error ? undefined : value, projectWork?.readMap, housing.homes);
   const sites = useMemo(() => {
     const linked = new Map<string, number>();
@@ -394,7 +391,7 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
       travel({ directory: entry.path, offset: 0 });
     } else inspectPath?.(entry.path);
   }
-  const operator = projectWork?.operator;
+  const operator = replay ? undefined : projectWork?.operator;
   const traveller = [owner, ...neighbors].find(r => r && r.actor.id === (operator?.actorId ?? travellerId));
 
   const file = !replay && owner ? doorstepFile(owner) : undefined;
@@ -405,13 +402,13 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
   // of one file do not build out the skyline or move the street addresses.
   const growth = useMemo(() => {
     const files = new Set<string>(), areas = new Set<string>();
-    for (const row of recordedPeople ?? [owner, ...neighbors]) {
+    for (const row of replay ? people : [owner, ...neighbors]) {
       if (!row?.home) continue;
       for (const path of row.home.paths) files.add(path);
       for (const area of row.home.areas) areas.add(area);
     }
     return areas.size > 1 ? 3 : files.size > 1 ? 2 : files.size ? 1 : 0;
-  }, [recordedPeople, owner, neighbors]);
+  }, [replay, people, owner, neighbors]);
   const [streetReady, setStreetReady] = useState<boolean>();
   const page = !!projectWork?.pageBridge;
   const continuous = !!journey?.bridge || page;

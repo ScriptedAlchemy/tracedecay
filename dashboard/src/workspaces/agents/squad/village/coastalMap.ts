@@ -1,6 +1,6 @@
 import * as T from 'three';
 import type { OperatorVisit, VillageViewpoint } from '../model.ts';
-import { coastalResidents, type Gate } from './coastalResidents.ts';
+import { coastalResidents, stationAt, type Gate } from './coastalResidents.ts';
 import { failedCI, type Destination } from './work.ts';
 import { neighborhoods, type Resident } from './residents.ts';
 import type { Moment } from './playback.ts';
@@ -13,6 +13,7 @@ const targetLift = .9;
 const up = v(0, 1, 0);
 
 type CameraPose = { position: T.Vector3; rotation: T.Quaternion; fov: number };
+type Recording = { moment: Moment; selectedRecord?: number; reducedMotion: boolean };
 function capture(camera: T.PerspectiveCamera): CameraPose {
   return { position: camera.position.clone(), rotation: camera.quaternion.clone(), fov: camera.fov };
 }
@@ -29,7 +30,7 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
   let chosen: string | null = null, visiting: string | null = null;
   let places: ReadonlyMap<string, Destination> = new Map();
   let paused = false, stale = false, links = false;
-  let recording: { moment: Moment; reducedMotion: boolean } | undefined;
+  let recording: Recording | undefined;
   let originView: { target: T.Vector3; width: number; full: boolean; chosen: string | null } | undefined;
   let here: OperatorVisit | undefined;
   let affected = new Set<string>();
@@ -65,7 +66,7 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
   }
   function update(streets: readonly (readonly Resident[])[], id: string | null, connections: boolean,
     freeze: boolean, outdated: boolean, work: ReadonlyMap<string, Destination>, destination: string | null,
-    replay?: { moment: Moment; reducedMotion: boolean }) {
+    replay?: Recording) {
     const first = !pages.length;
     pages = neighborhoods(streets);
     if (first && !id && !destination && pages.length && pages.length <= 12) {
@@ -79,7 +80,8 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
       width = originView.width;
       full = originView.full;
       pending = undefined;
-    } else if (chosen !== id || visiting !== destination || replay?.moment !== recording?.moment) {
+    } else if (chosen !== id || visiting !== destination || replay?.moment !== recording?.moment ||
+        replay?.selectedRecord !== recording?.selectedRecord) {
       if (destination || id) pending = 'selection';
       else if (visiting) pending = 'fit';
     }
@@ -98,6 +100,16 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
   function reset() { pending = 'fit'; wake(); }
   function visit(index: number, district = false) { pending = { index, district }; wake(); }
   function resident(id: string) { return cast.get(id) ?? doors.get(id)?.at; }
+  function subject(id: string) {
+    const record = recording?.moment.records[recording.selectedRecord ?? 0];
+    const gate = doors.get(id);
+    if (!gate || !record || record.actor !== id) return resident(id);
+    const item = record.kind === 'file' ? record.file : record.tool;
+    const row = people.find(person => person.actor.id === id);
+    if (!item.checkoutId || row?.actor.checkout?.id !== item.checkoutId || item.kind === 'checkpoint' ||
+        !row.recorded?.includes(item.kind)) return gate.at;
+    return stationAt(gate, item.kind);
+  }
   function pinPosition(rows: readonly Resident[]) {
     let first: T.Vector3 | undefined;
     for (const row of rows) {
@@ -130,7 +142,7 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
       target.copy(walker);
       width = Math.min(fit, Math.max(22, 27 * aspect));
     } else if (request === 'selection') {
-      const at = visiting ? workAt(visiting) : chosen ? resident(chosen) : undefined;
+      const at = visiting ? workAt(visiting) : chosen ? subject(chosen) : undefined;
       if (!at) return;
       target.copy(at);
       width = Math.max(10, 12 * aspect);
