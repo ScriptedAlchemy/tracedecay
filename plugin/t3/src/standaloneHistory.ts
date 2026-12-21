@@ -133,18 +133,27 @@ const applyRequest = Effect.fn('TraceDecay.applyHistoryRequest')(function* (
   return { runId, revision, sources: citations({ runId, revision, body }), published: true };
 });
 
+const backoff = Schedule.spaced(25).pipe(Schedule.jittered);
+const waitForLock = <A, E, R>(effect: Effect.Effect<A, E, R>, until?: number) =>
+  until === undefined ? effect : effect.pipe(Effect.retry({
+    while: error => error instanceof ConversationError && error.reason === 'conflict' && performance.now() < until,
+    schedule: backoff,
+  }));
+
 // Opens one history connection for a request. A writer holds SQLite's reserved
 // lock from its first read until COMMIT, so state read by `body` cannot change
 // before the write commits. Closing the connection rolls back any pending
 // write, including interruption during the final Git check. Reads don't hold a
 // writer lock across that check.
 const historyTransaction = Effect.fn('TraceDecay.historyTransaction')(function* <A, E, B, R>(
-  file: string, options: { readonly create: boolean; readonly write: boolean; readonly busyTimeoutMs?: number },
+  file: string, options: { readonly create: boolean; readonly write: boolean; readonly waitUntil?: number },
   project: string, checkout: Effect.Effect<string, E>,
   body: (db: DatabaseSync) => Effect.Effect<A, B, R>,
 ) {
-  const { create, write } = options;
-  const { db, identity, verifyIdentity } = yield* openHistoryFile(file, options);
+  const { create, write, waitUntil } = options;
+  const { db, identity, verifyIdentity } = yield* openHistoryFile(file, {
+    create, write, busyTimeoutMs: waitUntil === undefined ? 0 : 250,
+  });
   const dataVersion = () => {
     const version = db.prepare('PRAGMA data_version').get()?.data_version;
     if (typeof version !== 'number') throw invalidRecord();
@@ -156,15 +165,18 @@ const historyTransaction = Effect.fn('TraceDecay.historyTransaction')(function* 
     // unsupported store. Keep this bounded initialization in the pager cache.
     if (create && (yield* database(() => db.prepare('PRAGMA page_count').get()?.page_count)) === 0)
       yield* database(() => db.exec('PRAGMA cache_spill = OFF'));
-    if (options.busyTimeoutMs) yield* database(() => db.exec(`PRAGMA busy_timeout = ${options.busyTimeoutMs}`));
-    yield* database(() => db.exec('BEGIN IMMEDIATE'));
+    yield* waitForLock(database(() => db.exec('BEGIN IMMEDIATE')), waitUntil);
     yield* requireStandaloneHistory(db);
   }
   const initial = yield* database(dataVersion);
   const result = yield* body(db);
-  if ((yield* checkout) !== project || (yield* verifyIdentity) !== identity ||
-      (yield* database(dataVersion)) !== initial) return yield* stale();
-  if (write) yield* database(() => db.exec('COMMIT'));
+  // SQLITE_BUSY at COMMIT leaves the transaction open. Recheck its ownership
+  // after each wait without admitting the observation again.
+  yield* waitForLock(Effect.gen(function* () {
+    if ((yield* checkout) !== project || (yield* verifyIdentity) !== identity ||
+        (yield* database(dataVersion)) !== initial) return yield* stale();
+    if (write) yield* database(() => db.exec('COMMIT'));
+  }), waitUntil);
   return result;
 });
 
@@ -193,15 +205,6 @@ export const conversationHistory = Effect.fn('TraceDecay.conversationHistory')(f
   }));
 });
 
-// Native hosts start one process per event, often several at once, and never
-// retry a failed hook. A delivery reads consent and its cursor in the same
-// transaction that records it, so concurrent deliveries are admitted in turn
-// instead of racing for one cursor. Waiting for another writer is bounded to
-// fit the hosts' hook timeouts and stays interruptible. Waiting deliveries
-// briefly read the schema on each attempt, so COMMIT waits a moment for those
-// readers instead of rolling back and letting every delivery starve.
-const lockWait = Schedule.spaced(25).pipe(Schedule.jittered, Schedule.upTo({ duration: '2 seconds' }));
-
 export type CaptureAdmission = (state: { readonly cursor: number; readonly consentRevision: string }) => unknown;
 
 export const captureHistory = Effect.fn('TraceDecay.captureHistory')(function* <E>(
@@ -210,7 +213,7 @@ export const captureHistory = Effect.fn('TraceDecay.captureHistory')(function* <
 ) {
   const project = yield* checkout;
   const scope = hash([project, session.provider, session.sessionId]);
-  const options = { create: false, write: true, busyTimeoutMs: 250 };
+  const options = { create: false, write: true, waitUntil: performance.now() + 2_000 };
   const attempt = historyTransaction(file, options, project, checkout, db => Effect.gen(function* () {
     yield* requireCaptureLedger(db);
     const state = yield* handleCaptureRequest(db, scope, { ...session, operation: 'capture-status' });
@@ -221,7 +224,5 @@ export const captureHistory = Effect.fn('TraceDecay.captureHistory')(function* <
         input.provider !== session.provider || input.sessionId !== session.sessionId) return yield* invalidInput();
     return yield* applyRequest(db, scope, input);
   }));
-  return yield* Effect.scoped(attempt).pipe(Effect.retry({
-    while: error => error instanceof ConversationError && error.reason === 'conflict', schedule: lockWait,
-  }));
+  return yield* waitForLock(Effect.scoped(attempt), options.waitUntil);
 });

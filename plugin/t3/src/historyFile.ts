@@ -188,8 +188,10 @@ export const privateFileIdentity = Effect.fn('TraceDecay.privateFileIdentity')(f
   return identity;
 });
 
+type OpenOptions = { readonly create: boolean; readonly write: boolean; readonly busyTimeoutMs?: number };
+
 export const openPrivateSqlite = Effect.fn('TraceDecay.openPrivateSqlite')(function* (
-  file: string, options: { readonly create: boolean; readonly write: boolean },
+  file: string, options: OpenOptions,
 ) {
   const { create, write } = options;
   if (create && !write) return yield* new ConversationError({ reason: 'invalid-input' });
@@ -208,7 +210,10 @@ export const openPrivateSqlite = Effect.fn('TraceDecay.openPrivateSqlite')(funct
   const location = pathToFileURL(file);
   location.searchParams.set('mode', write ? 'rw' : 'ro');
   const db = yield* Effect.acquireRelease(
-    Effect.try({ try: () => new DatabaseSync(location, { readOnly: !write }), catch: failure }),
+    Effect.try({
+      try: () => new DatabaseSync(location, { readOnly: !write, timeout: options.busyTimeoutMs ?? 0 }),
+      catch: failure,
+    }),
     db => Effect.sync(() => {
       if (db.isOpen) db.close();
     }),
@@ -222,8 +227,8 @@ export const openPrivateSqlite = Effect.fn('TraceDecay.openPrivateSqlite')(funct
 // The first statement on a writable connection can roll back a hot journal
 // before admission. Probe read-only first, then inspect the main file without
 // recovery only if SQLite says recovery is required. Never serve that snapshot.
-const checkJournal = Effect.fn('TraceDecay.checkHistoryJournal')(function* (file: string) {
-  const reader = yield* openPrivateSqlite(file, { create: false, write: false });
+const checkJournal = Effect.fn('TraceDecay.checkHistoryJournal')(function* (file: string, busyTimeoutMs = 0) {
+  const reader = yield* openPrivateSqlite(file, { create: false, write: false, busyTimeoutMs });
   const hot = yield* historySql(() => {
     try {
       reader.db.prepare('PRAGMA journal_mode').get();
@@ -246,18 +251,18 @@ const checkJournal = Effect.fn('TraceDecay.checkHistoryJournal')(function* (file
     return yield* profileRefusal('unsupported-journal');
   // Recover only an admitted history, even if the interrupted caller restarts
   // with a read. The actual operation still opens with its requested mode.
-  const recovery = yield* openPrivateSqlite(file, { create: false, write: true });
+  const recovery = yield* openPrivateSqlite(file, { create: false, write: true, busyTimeoutMs });
   if (recovery.identity !== reader.identity) return yield* new ConversationError({ reason: 'stale' });
   yield* requireStandaloneHistory(recovery.db);
 });
 
 export const openHistoryFile = Effect.fn('TraceDecay.openHistoryFile')(function* (
-  file: string, options: { readonly create: boolean; readonly write: boolean },
+  file: string, options: OpenOptions,
 ) {
   if (historyPath(file)) {
     const journal = yield* leaf(file + '-journal');
     if (journal === false) return yield* profileRefusal('unsupported-journal');
-    if (journal !== null) yield* Effect.scoped(checkJournal(file));
+    if (journal !== null) yield* Effect.scoped(checkJournal(file, options.busyTimeoutMs));
   }
   const store = yield* openPrivateSqlite(file, options);
   const { db } = store;

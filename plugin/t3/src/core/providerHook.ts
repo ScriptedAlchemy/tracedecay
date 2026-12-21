@@ -6,7 +6,7 @@ import * as Schema from 'effect/Schema';
 import { ConversationError, conversationId, exchangeRequest, hash } from '../lcm/standaloneConversation.ts';
 import { captureHistory } from '../standaloneHistory.ts';
 import { isRetainableMessage, maxMessageCharacters } from './messageText.ts';
-import { checkoutIdentity } from './standaloneIdentity.ts';
+import { checkoutIdentity, queryCheckout } from './standaloneIdentity.ts';
 
 const id = conversationId;
 const location = Schema.String.check(Schema.makeFilter(isAbsolute));
@@ -114,13 +114,15 @@ export const captureHook = Effect.fn('TraceDecay.captureHook')(function* (
   const { cwd, sessionId, event, nativeId, message } = yield* providers[provider](payload);
   const directory = yield* Effect.tryPromise({ try: () => realpath(dirname(history)), catch: denied });
   const file = join(directory, basename(history));
+  let admitted = false;
   const checkout = Effect.gen(function* () {
-    const { root: physical, checkoutId } = yield* checkoutIdentity(root);
+    const { root: physical, checkoutId } = yield* (admitted ? queryCheckout(root) : checkoutIdentity(root));
     const eventDirectory = yield* Effect.tryPromise({ try: () => realpath(cwd), catch: denied });
     if (eventDirectory !== physical) return yield* denied();
     const path = relative(physical, directory);
     const outside = isAbsolute(path) || path === '..' || path.startsWith('..' + sep);
     if (!outside) return yield* denied();
+    admitted = true;
     return checkoutId;
   });
 
