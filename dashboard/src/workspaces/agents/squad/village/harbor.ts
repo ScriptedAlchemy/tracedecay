@@ -8,20 +8,21 @@ import { boatWear, type Wear } from './wear.ts';
 import type { Resident } from './residents.ts';
 import { boatScales, boatState, destinations, workName, workScope } from './work.ts';
 
-export type Vessel = { id: string; state: ReturnType<typeof boatState>; label: string; scale: number; wear?: Wear; layer?: number | undefined };
+export type Vessel = {
+  id: string; state: ReturnType<typeof boatState>; label: string; scale: number;
+  wear?: Wear; layer?: number | undefined; berth?: number;
+};
 
 export const capacity = 3;
 export type Berth = { readonly position: Vector3; readonly yaw: number; readonly scale: number };
 
-export function harborManifest(people: readonly Resident[], checkout: Pick<Checkout, 'id' | 'branch'> | undefined,
-  visiting?: string): Vessel[] {
+export function harborManifest(people: readonly Resident[], checkout: Pick<Checkout, 'id' | 'branch'> | undefined): Vessel[] {
   const work = destinations([people]);
   const scale = boatScales(work.values());
   const items = [...work.values()].filter(({ residents }) => residents.some(actor =>
     actor.threadId && (!checkout || actor.checkout?.id === checkout.id && actor.checkout.branch === checkout.branch))).map(d => d.item)
     .filter((item): item is PullRequest => item.kind === 'pr')
-    .sort((a, b) => Number(b.id === visiting) - Number(a.id === visiting) ||
-      Number(b.snapshot?.state === 'open') - Number(a.snapshot?.state === 'open') ||
+    .sort((a, b) => Number(b.snapshot?.state === 'open') - Number(a.snapshot?.state === 'open') ||
       (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   const names = new Map<string, number>();
   for (const item of items) names.set(item.key, (names.get(item.key) ?? 0) + 1);
@@ -31,17 +32,27 @@ export function harborManifest(people: readonly Resident[], checkout: Pick<Check
     scale: scale(item.id) }));
 }
 
-export function harborFleet(...args: Parameters<typeof harborManifest>) {
-  return harborManifest(...args).slice(0, capacity);
-}
-
-export function assignBerths(moored: readonly (Vessel | undefined)[], boats: readonly Vessel[]) {
-  const visible = boats.slice(0, moored.length);
-  const placed = moored.map(boat => visible.find(vessel => vessel.id === boat?.id));
-  for (const vessel of visible) {
-    if (!placed.includes(vessel)) placed[placed.indexOf(undefined)] = vessel;
+export function assignBerths(moored: readonly (Vessel | undefined)[], boats: readonly Vessel[], visiting?: string) {
+  const placed = moored.map(boat => boat && boats.find(vessel => vessel.id === boat.id));
+  const requested = visiting && boats.find(boat => boat.id === visiting);
+  if (requested && placed.length && !placed.includes(requested)) {
+    const free = placed.indexOf(undefined);
+    placed[free === -1 ? placed.length - 1 : free] = requested;
+  }
+  for (const boat of boats) {
+    const free = placed.indexOf(undefined);
+    if (free === -1) break;
+    if (!placed.includes(boat)) placed[free] = boat;
   }
   return placed;
+}
+
+export function harborFleet(people: readonly Resident[], checkout: Pick<Checkout, 'id' | 'branch'> | undefined,
+  visiting?: string, moored: readonly (Vessel | undefined)[] = Array(capacity).fill(undefined)) {
+  const manifest = harborManifest(people, checkout);
+  const berths = assignBerths(moored, manifest, visiting);
+  const boats = berths.flatMap((boat, berth) => boat ? [{ ...boat, berth }] : []);
+  return { manifest, berths, boats };
 }
 
 export function harbor(parent: Group, berths: readonly Berth[]) {

@@ -259,8 +259,8 @@ export function Village({
   );
   const pinScopes = useMemo(() => workPinScopes(places), [places]);
   const areaCount = pages.filter((p) => p.area.first === p.index).length;
-  const [visiting, setVisiting] = useState<string | null>(null);
-  const spot = visiting === null ? undefined : places.get(visiting);
+  const [visiting, setVisiting] = useState<{ id: string; issue: boolean } | null>(null);
+  const spot = visiting && places.get(visiting.id);
 
   const [anchor, setAnchor] = useState(() => {
     if (projectWork?.currentActorId && actors.has(projectWork.currentActorId)) return projectWork.currentActorId;
@@ -369,8 +369,9 @@ export function Village({
     if (focus >= 0) setAnchor(selectedId);
   }, [focus, selectedId]);
   useEffect(() => {
-    if (!spot || selectedId) setVisiting(null);
-  }, [spot, selectedId]);
+    const partial = stale || partialRoster || (visiting?.issue && orchard.value?.partial);
+    if (selectedId || (!spot && !partial)) setVisiting(null);
+  }, [spot, selectedId, stale, partialRoster, visiting, orchard.value?.partial]);
   const chosen = residents.find((a) => a.actor.id === selectedId);
   const history = useMemo(() => (chosen ? observations(chosen.actor) : []), [chosen]);
   const position =
@@ -524,12 +525,12 @@ export function Village({
     setAnchor(id);
     onSelect(id);
   }
-  const travel = useRef<(id: string) => void>(() => {});
-  const visit = (id: string) => {
+  const travel = useRef<(id: string, issue?: boolean) => void>(() => {});
+  const visit = (id: string, issue = places.get(id)?.item.kind === 'issue') => {
     if (replay) return;
     navigation.current++;
     if (selectedId) onSelect(selectedId);
-    setVisiting(id);
+    setVisiting({ id, issue });
   };
   function explore() {
     if (!projectWork?.readIssues) return;
@@ -537,7 +538,7 @@ export function Village({
     void orchard.request(projectWork.readIssues, (fresh) => {
       if (orchard.value || navigation.current !== start) return;
       const first = fresh.issues.find((i) => !places.has(i.id)) ?? fresh.issues[0];
-      if (first) travel.current(first.id);
+      if (first) travel.current(first.id, true);
     });
   }
   useLayoutEffect(() => {
@@ -765,10 +766,10 @@ export function Village({
           {awaitingDeparture ? openingStreet : <Suspense fallback={openingStreet}>
             {onFoot && !ready && <span className="td-town-loading">Opening streets…</span>}
             <CoastalWalk key={scope} world={loaded} unavailable={unavailableGraphics} people={people} actorsAvailable={actorsAvailable && live && !stale && !scrubbing && !replay}
-              ownerId={outing ? outing.owner : streetOwner()?.actor.id}
+              partialRoster={partialRoster} ownerId={outing ? outing.owner : streetOwner()?.actor.id}
               outing={outing} returnGate={outing?.gate} overview={!onFoot}
               mapTags={live && !replay && !stale && !drawerOpen && !exploring ? tags : []}
-              resume={enterStreet} visiting={spot?.item.id} replay={!!replay}
+              resume={enterStreet} pullRequestVisit={visiting?.issue ? null : visiting} replay={!!replay}
               survey={survey} projectTravel={projectTravel} scope={scope ?? ''} projectWork={projectWork}
               travellerId={hostActorId ?? projectWork?.currentActorId} exit={leaveStreet}
               selectedId={selectedId} arrive={id => { if (selectedId !== id) follow(id); }}
@@ -779,7 +780,11 @@ export function Village({
                 if (onVisitResident) onVisitResident(id, active?.tagName === 'BUTTON' ? active as HTMLButtonElement : undefined);
                 else if (selectedId !== id) follow(id);
               }}
-              visitBoat={id => { leaveStreet(); visit(id); }} inspect={inspect}
+              visitBoat={id => {
+                restoreCaptionFocus.current = true;
+                setOverview(true);
+                visit(id);
+              }} inspect={inspect}
               requests={onShowRequests} discriminators={discriminators} />
           </Suspense>}
           {!onFoot && <>
@@ -974,6 +979,7 @@ export function Village({
               selected={spot?.item.id ?? null}
               source={projectWork}
               unlinkedCaption={unlinkedCaption}
+              partialRoster={partialRoster}
               orchard={orchard}
               stale={stale}
             />}

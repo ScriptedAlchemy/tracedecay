@@ -43,7 +43,10 @@ export function coastalHarbor(town: Group) {
 
   return {
     moor(boats: readonly Vessel[]) {
-      const placed = assignBerths(berths.map(b => b.boat), boats);
+      // A fresh scene has no local hulls to remember vacant slots across replay.
+      const placed = boats.every(boat => boat.berth !== undefined)
+        ? berths.map((_, index) => boats.find(boat => boat.berth === index))
+        : assignBerths(berths.map(b => b.boat), boats);
       let changed = false;
       for (const [i, berth] of berths.entries()) {
         const boat = placed[i];
