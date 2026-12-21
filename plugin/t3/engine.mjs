@@ -314,7 +314,7 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
     rows.push({
       name,
       checkoutId: current ? checkoutId : id(suppliedPath),
-      worktree: basename(path).slice(0, 120),
+      worktree: basename(path).slice(0, 255),
       current,
       prunable: info.some((line) => line === 'prunable' || line.startsWith('prunable ')),
     });
