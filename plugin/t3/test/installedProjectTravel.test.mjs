@@ -316,7 +316,8 @@ test('a walk enters a new project at its root and returns to each checkout’s o
         options.map(option => ({ value: option.value, label: option.textContent })))).map(road => {
         try {
           const [kind, owner, path] = JSON.parse(road.value);
-          return kind === 'path' ? { ...road, checkoutId: owner, path } : { ...road, projectId: owner };
+          if (kind === 'path') return { ...road, checkoutId: owner, path };
+          return kind === 'project' ? { ...road, projectId: owner } : { ...road, landing: kind, checkoutId: owner };
         } catch {
           return { ...road, civic: true };
         }
