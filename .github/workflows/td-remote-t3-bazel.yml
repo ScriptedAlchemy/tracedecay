@@ -404,8 +404,10 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Install the pinned companion offline and recheck its native worker
+      - name: Install the pinned companion from its local source and recheck its native worker
         if: env.RELEASE_CANDIDATE == 'true'
+        # The install reads only the local source, but the runner keeps network
+        # access and T3 is not restarted. This is not an offline install test.
         run: |
           node plugin/t3/distribution.mjs install "$T3_ROOT" "$RUNNER_TEMP/offline" \
             "$COMPANION_SHA256" "$RUNNER_TEMP/verified/companion"

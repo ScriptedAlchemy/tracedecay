@@ -304,17 +304,34 @@ revision. Node and Electron must match T3's declared versions. Each receipt
 binds its original target manifest to the exact inventory, descriptor and
 native resources. Search and symbols must succeed in two isolated projects.
 The macOS job also runs the installed T3 host and browser journeys, including
-keyboard and touch. Linux and Windows install and smoke-test the selected
-inventory offline. Native checks on those runners cover the worker running
-under Electron. They do not launch or render a signed Desktop app.
+keyboard and touch. Linux and Windows install the selected inventory from the
+local source directory and repeat the native smoke on the result. Those
+runners keep network access and do not restart T3, so their jobs do not show
+offline installation or offline restart. Native checks on those runners cover
+the worker running under Electron. They do not launch or render a signed
+Desktop app.
 
 Download the candidate from the successful assembly job for that run and
-attempt. Review `provenance.json` against the Actions run and its qualified
-target artifacts. Keep the source revision, SDK revision, runtime receipts,
-and assembled bytes together for recovery. The artifact is a staging input.
-Keep its reviewed companion SHA-256 in the publisher's authenticated release
-record. An Actions run or its provenance file establishes build provenance
-only through the trusted repository and workflow that produced it.
+attempt. Keep the source revision, SDK revision, runtime receipts, and
+assembled bytes together for recovery. The artifact is a staging input. Keep
+its reviewed companion SHA-256 in the publisher's authenticated release record.
+
+Three checks have different authority:
+
+- The reviewed companion SHA-256 is the only externally trusted input to
+  `stage` and `verify-hosted`. It authenticates the merged companion, which
+  names every inventory, and each inventory names its files.
+- `stage` and `verify-hosted` then check that `provenance.json` agrees with
+  those bytes. Each pinned target needs exactly one record with its inventory,
+  the TraceDecay and T3 commits and the run and attempt. The record must carry
+  the original single-target companion SHA-256, which the check recomputes
+  from the merged variant. Node and Electron receipts must pass for that
+  inventory, descriptor and pin at the recorded versions. This shows internal
+  consistency. A producer that wrote false records cannot be detected here.
+- Build provenance comes only from the trusted repository and workflow. Obtain
+  the artifact from that Actions run and check that its run ID, attempt and
+  commit match `provenance.json`. Check the recorded Node and Electron versions
+  against T3 at the recorded commit.
 
 From the same TraceDecay checkout with the compatible T3 tooling prepared,
 stage the downloaded candidate in the release store. The store must already
@@ -325,9 +342,13 @@ all attempts to stage a given release ID.
 node plugin/t3/release-candidate.mjs stage "$CANDIDATE" "$RELEASE_STORE" "$REVIEWED_PIN"
 ```
 
-Staging compares every byte on retry. A changed companion, inventory, asset
-or provenance file under an existing release ID is refused. Keep the existing
-release and produce a new ID for changed bytes. Serve only the staged
+Staging writes `provenance.json` as canonical JSON, so input formatting such
+as a trailing newline is normalized. On retry, staging compares the companion,
+inventories, assets and canonical provenance against the bytes already stored
+under that release ID. Provenance names the run and attempt. Assembling the
+same targets again in another run or attempt changes the canonical provenance
+and is refused for an existing release ID. Keep the existing release and
+produce a new ID for changed bytes. Serve only the staged
 `assets/` directory at the versioned path on the HTTPS origin. Keep that
 versioned path write-once, with no redirect or mutable alias. GitHub release
 asset URLs cannot serve this directory hierarchy.

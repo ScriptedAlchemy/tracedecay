@@ -184,7 +184,10 @@ const passes = (receipt, variant) => receipt?.format === 1 && receipt.kind === r
   && receipt.target === targetKey(variant) && receipt.inventorySha256 === variant.inventorySha256
   && receipt.descriptorSha256 === sha256(canonicalArtifactJson(variant.release))
   && receipt.minNapi === variant.minNapi
-  && validRuntime(receipt.runtime) && targetKey(receipt.runtime) === targetKey(variant)
+  && validRuntime(receipt.runtime)
+  && receipt.runtime.platform === variant.platform
+  && receipt.runtime.architecture === variant.architecture
+  && receipt.runtime.libc === variant.libc
   && workerResources(variant.release).every(file => receipt.resources?.[file.localId] === file.sha256)
   && matchesQuery(receipt.query, expectedQuery)
   && Number.isSafeInteger(receipt.runtime.napi) && receipt.runtime.napi >= variant.minNapi
