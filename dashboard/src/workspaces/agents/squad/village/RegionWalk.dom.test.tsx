@@ -327,10 +327,20 @@ it('restores staggered band collisions on remount without restoring discarded st
   independent.unmount();
 });
 
+it('keeps distinct project registries on the same panel local to their own coast', () => {
+  const registry = (ids: string[]) => renderHook(() => useRegionWalk('shared-panel', {
+    title: 'Projects', currentId: ids[0], picker: null, places: ids.map(id => ({ id, label: id, group: 'Projects' })),
+  }));
+  registry(['first', 'second', 'third']).unmount();
+  const { result } = registry(['home', 'away']);
+  expect(result.current.table.reservations.size).toBe(2);
+  expect(result.current.table.slots.get('away')).toBeLessThanOrEqual(3);
+});
+
 it('refuses corrupt band reservations and keeps mounted addresses if persistence is denied', () => {
   const scope = 'registry-denied';
   const key = 'tracedecay.bramblewick.regions';
-  localStorage.setItem(key, JSON.stringify([[scope, [[away.id, 0], [other.id, 0]]]]));
+  localStorage.setItem(key, JSON.stringify([[JSON.stringify([scope, null]), [[away.id, 0], [other.id, 0]]]]));
   const writes = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('Quota'); });
   try {
     const { result, rerender } = renderHook(places =>

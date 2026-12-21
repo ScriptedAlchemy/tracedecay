@@ -25,12 +25,14 @@ function sameCheckout(a: RepositorySurvey, b: RepositorySurvey) {
 export function useRegionWalk(scope: string, travel: ProjectTravel | undefined) {
   const { places, currentId, readRegion, readRegionGraph: readGraph, regionPlaces } = travel ?? {};
   const canRead = !!readRegion;
+  const reservationScope = JSON.stringify([scope, currentId]);
   const priorTable = useRef<{ scope: string; table: ReturnType<typeof placeTable> } | undefined>(undefined);
   const { projects, registry, scopeKey, table } = useMemo(() => {
     const current = places?.find(place => place.id === currentId);
     const ordered = (places ?? []).filter(place => place.id !== currentId)
       .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-    const previous = priorTable.current?.scope === scope ? priorTable.current.table : places?.length ? savedRegions(scope) : undefined;
+    const previous = priorTable.current?.scope === reservationScope
+      ? priorTable.current.table : places?.length ? savedRegions(reservationScope) : undefined;
     const table = placeTable(places ?? [], currentId, previous);
     return {
       projects: new Map(ordered.map(project => [project.id, project])),
@@ -38,12 +40,12 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined) 
       scopeKey: JSON.stringify([scope, currentId, current?.generation, canRead]),
       table,
     };
-  }, [places, currentId, scope, canRead]);
+  }, [places, currentId, scope, canRead, reservationScope]);
   useLayoutEffect(() => {
     if (!table.slots.size) return;
-    priorTable.current = { scope, table };
-    rememberRegions(scope, table);
-  }, [scope, table]);
+    priorTable.current = { scope: reservationScope, table };
+    rememberRegions(reservationScope, table);
+  }, [reservationScope, table]);
   const active = useRef<AbortController | undefined>(undefined);
   const pending = useRef(new Map<Street, AbortController>());
   const [world, setWorld] = useState<{
