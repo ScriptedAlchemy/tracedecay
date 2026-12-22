@@ -6,10 +6,11 @@ import { districtPlaces, districtRoute, surveySize, type DistrictSite } from './
 import { landNeeded, pageBudget, reach, rowsNear, streetIndex, pageRows } from './neighborhood.ts';
 import { useRegionWalk, type HomeStreets } from './RegionWalk.tsx';
 import { streetDoors, walkCourse } from './threadTravel.ts';
+import { forgetRegions } from './regionLand.ts';
 import { landTable } from './landTable.testHelper.ts';
-import { bandLanes, laneIndex, terraceLane } from './worldPlan.ts';
+import { bandLanes, placeAt, terracePlace } from './worldPlan.ts';
 
-beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }); localStorage.clear(); });
+beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }); forgetRegions(); });
 afterEach(() => { vi.useRealTimers(); });
 
 /** A checkout read page by page in the order the engine lists it, with its real census lots. */
@@ -66,20 +67,22 @@ async function world(checkouts: ReadonlyMap<string, ReturnType<typeof checkout>>
   const adopt = () => act(() => view.result.current.adopt({ directory: '', offset: 0 }, roots.get(active)!));
   adopt();
   async function stand(key: string) {
-    act(() => view.result.current.approach(laneIndex(sites().find(site => site.key === key)!.lane), key));
+    act(() => view.result.current.approach(placeOf(sites().find(site => site.key === key)!), key));
     await settle();
   }
   return { view, sites, stand,
     activate(id: string) { active = id; view.rerender({ active: id }); adopt(); } };
 }
 const place = ({ x, y, z, lane, side }: DistrictSite) => ({ x, y, z, lane, side });
+const placeOf = (site: Pick<DistrictSite, 'x' | 'lane'>) => placeAt(site.x, site.lane);
 const pathOf = (site: DistrictSite) => site.entry?.path ?? site.region?.entry.path;
 
 it('walks from the first file of one project to every door of both, using only the step-right key', async () => {
   const { sites, stand } = await world(worlds, 'harbor');
   const seen = new Map<string, ReturnType<typeof place>>();
   const walked: string[] = [], paths = new Set<string>();
-  let here = [...sites()].sort((a, b) => a.lane - b.lane || b.x - a.x || a.side - b.side)[0]!.key;
+  const doors = streetDoors(sites().map(districtRoute));
+  let here = [...doors].find(([, pair]) => !pair.previous)![0];
   for (let steps = 0; steps < 60; steps++) {
     await stand(here);
     for (const site of sites()) {
@@ -139,7 +142,7 @@ it('streams a large project in and out within the page budget and restores the s
   expect(estate).toHaveLength(1);
   const rowOf = (path: string) => Math.floor(parcelLand((districtPlan(large.paths) as Map<string, number>).get(path)!).slot / surveySize);
   for (const row of ['pkg-09', 'pkg-31', 'pkg-59'].map(folder => rowOf(folder + '/file-00.ts'))) {
-    act(() => view.result.current.approach(laneIndex(terraceLane(estate, row)!), first));
+    act(() => view.result.current.approach(terracePlace(estate, row)!, first));
     await settle();
     expect(streamed().length).toBeLessThanOrEqual(pageBudget);
     for (const { rows, sites } of streamed()) {
@@ -154,7 +157,8 @@ it('streams a large project in and out within the page budget and restores the s
   expect(large.read).toHaveBeenCalledTimes(reads); // Standing still reads nothing.
   await stand(first);
   const back = new Map(streamed().flatMap(street => street.sites).map(site => [site.key, place(site)]));
-  const close = [...near].filter(([, at]) => Math.abs(laneIndex(at.lane) - laneIndex(near.get(first)!.lane)) < reach);
+  const home = placeOf(near.get(first)!);
+  const close = [...near].filter(([, at]) => placeOf(at).column === home.column && Math.abs(placeOf(at).index - home.index) < reach);
   expect(close.length).toBeGreaterThan(surveySize);
   for (const [key, at] of close) expect(back.get(key), key).toEqual(at);
 });
@@ -166,7 +170,7 @@ it('stops reading at the quay and keeps loaded doors after a failed read', async
   flaky.read.mockRejectedValue(new Error('refused'));
   const gate = sites().find(site => site.project?.id === 'flaky')!.key;
   const before = sites().map(site => site.key);
-  act(() => view.result.current.approach(laneIndex(sites().find(site => site.key === gate)!.lane), gate));
+  act(() => view.result.current.approach(placeOf(sites().find(site => site.key === gate)!), gate));
   await act(async () => { await vi.advanceTimersByTimeAsync(500); });
   expect(view.result.current.notice).toContain('could not be read');
   for (const key of before) expect(sites().map(site => site.key)).toContain(key);
@@ -179,9 +183,9 @@ it('stops reading at the quay and keeps loaded doors after a failed read', async
 it('counts only inhabited lanes, so spare land never hides the next project', () => {
   const table = landTable(['near', 'far'], 80);
   const inhabited = (id: string, row: number) => id === 'near' ? row === 0 : row < 3;
-  const here = laneIndex(terraceLane(table.land.get('near')!, 0)!);
-  const next = laneIndex(terraceLane(table.land.get('far')!, 0)!);
-  expect(next - here).toBeGreaterThan(80);
+  const here = terracePlace(table.land.get('near')!, 0)!;
+  const next = terracePlace(table.land.get('far')!, 0)!;
+  expect(next.index - here.index).toBeGreaterThanOrEqual(18);
   const spans = rowsNear(here, 3, table.land, inhabited);
   expect(spans.get('near')).toEqual({ low: 0, high: 0 });
   expect(spans.get('far')).toEqual({ low: 0, high: 1 });

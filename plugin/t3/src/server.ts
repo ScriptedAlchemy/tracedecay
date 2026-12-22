@@ -25,6 +25,7 @@ import { codeLineage } from './lineage/host.ts';
 import { delegationDiscovery } from './delegation/discover.ts';
 import { expandDelegation } from './delegation/expand.ts';
 import { decisionContext } from './context.ts';
+import { keepLand, landStorage, readLand } from './land.ts';
 import { decisionReview, decisionReviewReceiptStorage, modelReviewReader } from './curation/assist.ts';
 import { decisionCuration, decisionCurationReader, decisionFeedbackStorage } from './curation/host.ts';
 import { decisionSearch } from './decisionSearch.ts';
@@ -40,7 +41,7 @@ import { adoptionCollection } from './adoption/store.ts';
 import { hostedSummary, hostedSummaryReader, hostedSummarySource, hostedSummaryStorage } from './lcm/hosted.ts';
 import { hostedSummaryHistory } from './lcm/history.ts';
 import { peerActivity, threadActivity } from './peerActivity.ts';
-import { Checkpoint, ThreadSummary, generationModels, identity, openIssues, readSquad, projectRepositories, projectSurvey, threadSurvey, Survey, projectGraph, threadGraph, RepositoryGraph, projectPlaces, threadPlaces, Places } from './schema.ts';
+import { Checkpoint, ThreadSummary, generationModels, identity, openIssues, readSquad, projectRepositories, projectLand, projectSurvey, threadSurvey, Survey, projectGraph, threadGraph, RepositoryGraph, projectPlaces, threadPlaces, Places } from './schema.ts';
 
 const PREFIX = 'thread/';
 const CHECKPOINT_KEY = 'checkpoint';
@@ -312,7 +313,16 @@ export const synchronize = Effect.gen(function* () {
     }
   });
   workers.set(key, progress);
-  yield* run.pipe(Effect.ensuring(Effect.sync(() => {
+  // A failed claim must not stop the thread projection.
+  const land = Effect.gen(function* () {
+    while (true) {
+      const result = yield* Effect.scoped(keepLand).pipe(Effect.result);
+      if (Result.isFailure(result) && !transient(result.failure))
+        return yield* Effect.logWarning('Project land stopped', { projectKey: key });
+      yield* Effect.sleep('1 second');
+    }
+  });
+  yield* Effect.all([run, land], { concurrency: 'unbounded', discard: true }).pipe(Effect.ensuring(Effect.sync(() => {
     if (workers.get(key) === progress) workers.delete(key);
   })));
 });
@@ -489,6 +499,15 @@ const projectMap = implementFeatureOperation(projectSurvey, Effect.fn('TraceDeca
     .pipe(Effect.flatMap(decodeSurvey), Effect.filterOrFail(survey => repository === undefined || !survey.source),
       Effect.mapError(unavailableMap));
 }));
+const landReader = implementFeatureOperation(projectLand, Effect.fn('TraceDecay.projectLand')(function* ({ more }) {
+  const invocation = yield* FeatureServiceInvocation;
+  const { scope } = invocation;
+  if (scope.type !== 'project') return yield* unavailableMap();
+  const census = queryProjectEngine(invocation, undefined, {
+    survey: { directory: '', offset: 0, branches: false, environmentId: scope.environmentId },
+  }).pipe(Effect.flatMap(decodeSurvey), Effect.map(survey => survey.count), Effect.mapError(unavailableMap));
+  return yield* readLand(scope, !!more, census);
+}));
 // T3 resolves a repository ID it registered for this thread and rechecks it when the worker
 // returns. An unknown or withdrawn ID fails there. The plugin never receives or sends a path.
 const checkoutMap = implementFeatureOperation(threadSurvey, Effect.fn('TraceDecay.checkoutMap')(function* ({ repository, ...input }) {
@@ -554,10 +573,10 @@ export const featurePlugin = {
   projectStorage: [
     { declaration: collection, schema: Schema.Union([Checkpoint, ThreadSummary]), migrations: [] },
     { declaration: decisions, schema: Decision, migrations: [] },
-    hostedSummaryStorage, adoptionCollection, decisionFeedbackStorage, decisionReviewReceiptStorage,
+    hostedSummaryStorage, adoptionCollection, decisionFeedbackStorage, decisionReviewReceiptStorage, landStorage,
   ],
   projectWorkers: [{ declaration: worker, run: synchronize }],
-  activate: Effect.succeed([read, impact, orchard, inspectBoat, listProjectRepositories, projectMap, checkoutMap, projectWorldGraph, checkoutWorldGraph, projectDirectory, checkoutDirectory,
+  activate: Effect.succeed([read, impact, orchard, inspectBoat, listProjectRepositories, projectMap, landReader, checkoutMap, projectWorldGraph, checkoutWorldGraph, projectDirectory, checkoutDirectory,
     codeQuery, codeRepositories, codeLineage, delegationDiscovery, expandDelegation, decisionSearch, threadActivity, peerActivity, hostedSummaryReader, hostedSummarySource,
     hostedSummaryHistory, decisionCurationReader, modelReviewReader, modelChoices, adoptedDecisions, adoptedSummaries]),
 } satisfies ServerFeaturePlugin;

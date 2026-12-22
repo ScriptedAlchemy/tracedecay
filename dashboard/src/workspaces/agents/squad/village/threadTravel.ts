@@ -8,6 +8,7 @@ import { restorePose, type WalkPose, type Road } from './walkRoad.ts';
 import { departingLane, matchesCheckout, streetFork, surveySize, type DistrictSite } from './coastalDistrict.ts';
 import { validPath } from './worldmap.ts';
 import { completed, observations } from './history.ts';
+import { bandSpan, placeAt } from './worldPlan.ts';
 
 export type RoomAddress = {
   path: string; checkoutId: string; head: string | null; digest: string; definition: string;
@@ -160,7 +161,7 @@ export async function locateStreet(
 
 export type Course = { via?: string; to: string; arrival?: 'square' | Pick<FileGate, 'pose' | 'route' | 'look'> };
 type Leg = { path: string; from: number; to: number; start: number; end: number };
-export type Street = Road & { site?: DistrictSite };
+export type Street = Road & { site?: DistrictSite; ground?: (distance: number) => { x: number; z: number } };
 
 // From the avenue, visit both sides of each pair before continuing inland.
 // The last door of a lane leads along the avenue to the next lane, so the
@@ -174,7 +175,15 @@ export function streetDoors(roads: readonly Street[]) {
     seen.add(path);
     if (site && site.key === path && !site.facade && path !== 'departure') ordered.push(site);
   }
-  ordered.sort((a, b) => a.lane - b.lane || b.x - a.x || a.side - b.side);
+  // Each avenue of a band is walked to its last lane before the next begins.
+  const order = new Map(ordered.map(site => {
+    const { index, column } = placeAt(site.x, site.lane);
+    return [site, [Math.floor(index / bandSpan), column, index] as const];
+  }));
+  ordered.sort((a, b) => {
+    const p = order.get(a)!, q = order.get(b)!;
+    return p[0] - q[0] || p[1] - q[1] || p[2] - q[2] || b.x - a.x || a.side - b.side;
+  });
   for (const [i, site] of ordered.entries()) {
     const other = ordered[i + 1];
     if (other?.lane === site.lane && other.x === site.x && other.side === site.side) {

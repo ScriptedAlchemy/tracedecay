@@ -34,6 +34,12 @@ export function restorePose(pose: WalkPose, before: RoadBounds, road: Road): Wal
   return advance(road, { ...pose, distance }, 0, 0, 0);
 }
 
+/** A key held on a clear stretch of road breaks into a run, and slows again before the gate. */
+export function runPace(heldMs: number, remaining: number) {
+  const ramp = Math.min(1, Math.max(0, (heldMs - 2000) / 1500));
+  return 1 + 3 * ramp * Math.min(1, Math.max(0, remaining) / 1.5);
+}
+
 export function advance(road: Road, pose: WalkPose, forward: number, right: number, dt: number) {
   const stride = (0.235 * Math.min(0.08, Math.max(0, dt))) / Math.max(1, Math.hypot(forward, right));
   const distance = Math.min(road.length, Math.max(0, pose.distance + forward * stride));

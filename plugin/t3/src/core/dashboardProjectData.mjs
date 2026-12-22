@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import * as Effect from 'effect/Effect';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
+import * as Semaphore from 'effect/Semaphore';
+import { landCoast } from '../../../../dashboard/src/workspaces/agents/squad/village/landClaims.ts';
 import { DashboardProjectError } from './dashboardProjects.ts';
 import { git } from './git.mjs';
 import { gitHead, sha256Hex } from './hex.ts';
@@ -20,6 +22,8 @@ const source = SourceRangeQuery.mapFields(fields => ({
   ...fields, head: gitHead, digest: Schema.optionalKey(sha256Hex),
   route: Schema.optionalKey(route.mapFields(fields => ({ ...fields, generation: sha256Hex, edgeId: sha256Hex }))),
 }), { unsafePreserveChecks: true });
+
+const landInput = Schema.Struct({ ...address, more: Schema.optionalKey(Schema.Boolean) });
 
 const stale = () => new DashboardProjectError({ reason: 'stale' });
 const unavailable = () => new DashboardProjectError({ reason: 'unavailable' });
@@ -49,7 +53,34 @@ export function dashboardProjectMethods(projects, useReader, run, invalidInput) 
     return { ...(yield* Effect.fromResult(answer)), ...selection };
   }));
 
+  // Settle every authorized checkout together, in a fixed order, so each tab
+  // and device of this listener reads one map.
+  const coast = landCoast();
+  const settled = Semaphore.makeUnsafe(1);
+  const census = root => useReader(root, reader => reader.survey({ directory: '', offset: 0, branches: false }))
+    .pipe(Effect.map(page => page.count));
+  const land = run(input => Effect.gen(function* () {
+    const { more, ...selection } = yield* Schema.decodeUnknownEffect(landInput, { onExcessProperty: 'error' })(input)
+      .pipe(Effect.mapError(invalidInput));
+    const { root } = yield* projects.authorize(selection);
+    yield* settled.withPermits(1)(Effect.gen(function* () {
+      if (!coast.get(selection.checkoutId)) {
+        const rows = [...yield* projects.list()].sort((a, b) => a.checkoutId < b.checkoutId ? -1 : 1);
+        for (const row of rows) {
+          if (coast.get(row.checkoutId)) continue;
+          const identity = yield* projects.authorize(row);
+          coast.adopt(row.checkoutId, coast.propose(row.checkoutId, yield* census(identity.root), 0));
+        }
+      }
+      if (more) coast.adopt(selection.checkoutId, coast.propose(selection.checkoutId, yield* census(root), 0, true));
+    }));
+    const claim = coast.get(selection.checkoutId);
+    if (!claim) return yield* unavailable();
+    return { ...claim, ...selection };
+  }));
+
   return {
+    land,
     projects: run(input => Object.keys(input ?? {}).length === 0 && input !== null && typeof input === 'object' && !Array.isArray(input)
       ? projects.list() : Effect.fail(invalidInput())),
     directory: read(addressed(standaloneSurveyInput), (reader, input) => Effect.map(reader.survey(input), page => {

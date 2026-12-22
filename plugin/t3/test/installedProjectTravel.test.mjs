@@ -562,7 +562,7 @@ test('a walk enters a new project at its root and returns to each checkout’s o
       /** Reads outside the project on screen only survey streets near the walker, through T3's project navigation. */
       function onlyReads(since, project) {
         const foreign = calls.slice(since).filter(call => call.scope.projectId !== project.id);
-        assert.deepEqual(foreign.filter(call => !['project-map', 'project-graph'].includes(call.operationId) ||
+        assert.deepEqual(foreign.filter(call => !['project-map', 'project-graph', 'project-land'].includes(call.operationId) ||
           call.route !== 'project-navigation' || call.scope.threadId !== undefined)
           .map(call => [call.operationId, call.route, call.scope]), [], 'an unexpected read for another project after arriving in ' + project.id);
       }
@@ -861,7 +861,11 @@ test('a walk enters a new project at its root and returns to each checkout’s o
         assert.deepEqual(await remembered(), [[environmentId, origin.id, originScope.threadId]]);
         const originRoot = await startWalk(origin, 'checkout-map', 0, true);
         const places = await page.evaluate(() => window.tourPlaces());
-        const projectGates = (await roads()).filter(road => road.projectId);
+        // The host settles each place once. A new environment takes a moment to settle the last.
+        const gatesOf = async () => (await roads()).filter(road => road.projectId);
+        let projectGates = await gatesOf();
+        for (const end = Date.now() + 15_000; projectGates.length < places.length && Date.now() < end; projectGates = await gatesOf())
+          await page.waitForTimeout(100);
         assert.equal(new Set(projectGates.map(road => road.value)).size, places.length);
         assert.deepEqual(projectGates.map(road => [road.value, road.label]).sort(),
           places.map(project => [projectRoad(project), projectLabel(project)]).sort(),

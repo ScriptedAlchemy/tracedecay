@@ -10,7 +10,7 @@ import { meadowClump } from './vegetation.ts';
 import { flag } from './fileStreet.ts';
 import { conduits } from './streetPipes.ts';
 import { doorstep } from './streetDistance.ts';
-import { streetTerrain, type MapBounds } from './streetTerrain.ts';
+import { streetTerrain, type LandWidth, type MapBounds } from './streetTerrain.ts';
 
 const graphemes = typeof Intl.Segmenter === 'function' && new Intl.Segmenter();
 function letters(text: string) {
@@ -301,6 +301,7 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
   let surveyView = false;
   let routes: readonly WorldRoute[] = [];
   let layout = '', visible = '';
+  let breadth: LandWidth | undefined;
   let focus: string | undefined;
   paving.userData.shared = 'world';
   return {
@@ -312,18 +313,17 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
       if (!shared) kit.close();
       paving.userData.shared = false;
     },
-    update(sites: readonly DistrictSite[], links: readonly WorldRoute[]) {
+    update(sites: readonly DistrictSite[], links: readonly WorldRoute[], width?: LandWidth) {
       const next = JSON.stringify(sites);
-      if (next !== layout) {
+      if (next !== layout || width !== breadth) {
+        breadth = width;
         layout = next;
         plots.clear();
-        const lanes = new Map<number, number>();
         for (const site of sites) {
           // Only the unsigned, public building shell may remain at departure.
           // A newly admitted address always owns its own plot.
           if (!site.facade || !sites.some(s => !s.facade && s.x === site.x && s.z === site.z))
             plots.set(site.key, site);
-          lanes.set(site.lane, Math.min(lanes.get(site.lane) ?? 0, site.x));
         }
         rows.clear();
         for (const site of plots.values()) {
@@ -341,7 +341,7 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
           home.close();
           homes.delete(key);
         }
-        ground.update(lanes, plots.values());
+        ground.update(plots.values(), width);
         visible = '';
       }
       routes = links;
@@ -368,7 +368,7 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
       return !!advance || ground.settling;
     },
     focus(at: T.Vector3, path: string, overview?: MapBounds, camera = at) {
-      let changed = ground.focus(at.z, overview);
+      let changed = ground.focus(at, overview);
       const cell = [Math.round(at.x / 2), Math.round(at.z / 2),
         overview?.center.x, overview?.center.z, overview?.radius].join(',');
       if (visible !== cell || focus !== path) {

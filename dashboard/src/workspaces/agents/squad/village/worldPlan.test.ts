@@ -3,9 +3,11 @@ import { districtPlan, parcelLand } from '../../../../../scripts/bramblewick-ind
 import type { RepositoryEntry, TravelPlace } from '../model.ts';
 import { districtPlaces, districtRoute, gateAddress, placeTable, regionStreet, standsOn, surveySize, type DistrictSite } from './coastalDistrict.ts';
 import { landTable } from './landTable.testHelper.ts';
-import { bandLanes, bandSpan, censusRows, claimLand, estateOf, gateLot, laneIndex, laneOwner, regionTable, shoreLane, terraceLane,
+import { censusRows } from './landClaims.ts';
+import { bandLanes, bandSpan, claimLand, estateOf, gateLot, laneIndex, laneOwner, placeAt, regionTable, terracePlace,
   type RegionTable } from './worldPlan.ts';
 
+const placeOf = (site: Pick<DistrictSite, 'x' | 'lane'>) => placeAt(site.x, site.lane);
 const isShore = (z: number) => laneIndex(z) % bandSpan === 0;
 const place = (id: string): TravelPlace => ({ id, label: id, group: 'Team' });
 
@@ -73,14 +75,17 @@ describe('world plan', () => {
       if (!owner) continue;
       expect(isShore(site.lane), site.label).toBe(false);
       const row = Math.floor(parcelLand((site.region?.entry ?? site.entry)!.parcel!).slot / surveySize);
-      expect(laneOwner(table.land, laneIndex(site.lane)), site.label).toEqual({ id: owner, row });
+      expect(laneOwner(table.land, placeOf(site)), site.label).toEqual({ id: owner, row });
       expect(standsOn(table, owner, site)).toBe(true);
       expect(ids.filter(id => standsOn(table, id, site))).toEqual([owner]);
     }
     // Between the first and last lane of an estate, no other project owns any lane.
     for (const id of ids) {
-      const [{ band, bands }] = table.land.get(id) as [{ band: number; bands: number }];
-      for (let lane = band * bandSpan; lane < (band + bands) * bandSpan; lane++) expect(laneOwner(table.land, lane)?.id).toBe(id);
+      const { band, bands, width } = table.land.get(id)![0]!;
+      for (let index = band * bandSpan; index < (band + bands) * bandSpan; index++) {
+        for (let column = 0; column < width; column++) expect(laneOwner(table.land, { index, column })?.id).toBe(id);
+        expect(laneOwner(table.land, { index, column: width })).toBeUndefined();
+      }
     }
     // Every gate stands together by the town, before any estate begins.
     const gates = sites.filter(site => site.project);
@@ -94,7 +99,7 @@ describe('world plan', () => {
     const main = sites.filter(site => site.region?.project.id === 'tree-main');
     const nested = sites.filter(site => site.region?.project.id === 'tree-nested');
     expect(main.map(site => site.region!.entry.path)).toEqual(nested.map(site => site.region!.entry.path));
-    expect(main.some(a => nested.some(b => a.lane === b.lane))).toBe(false);
+    expect(main.some(a => nested.some(b => a.lane === b.lane && placeOf(a).column === placeOf(b).column))).toBe(false);
     // Each door is reachable from the square along the surveyed walk.
     for (const site of sites) {
       const road = districtRoute(site);
@@ -115,7 +120,7 @@ describe('world plan', () => {
         .toEqual(lots(region(project, project.id + '-tree', library, table)));
     }
     // An unlisted checkout borrows coast beyond every claim.
-    expect(laneOwner(table.land, laneIndex(shoreLane(estateOf(table, 'unlisted'))!))).toBeUndefined();
+    expect(laneOwner(table.land, terracePlace(estateOf(table, 'unlisted'), 0)!)).toBeUndefined();
   });
 
   it('keeps gates and estates when the registry is reordered, grows, shrinks or readmits a project', () => {
@@ -139,10 +144,10 @@ describe('world plan', () => {
     expect(lots(region(projects[1]!, 'library-tree', library, grown))).toEqual(before);
     expect(grown.land.get('library')).toHaveLength(2);
     for (const id of ids.filter(id => id !== 'library')) expect(grown.land.get(id)).toBe(table.land.get(id));
-    expect(terraceLane(table.land.get('library')!, 48)).toBeUndefined();
-    const annex = terraceLane(grown.land.get('library')!, 48)!;
-    expect(laneOwner(table.land, laneIndex(annex))).toBeUndefined();
-    expect(laneOwner(grown.land, laneIndex(annex))).toEqual({ id: 'library', row: 48 });
+    expect(terracePlace(table.land.get('library')!, 48)).toBeUndefined();
+    const annex = terracePlace(grown.land.get('library')!, 48)!;
+    expect(laneOwner(table.land, annex)).toBeUndefined();
+    expect(laneOwner(grown.land, annex)).toEqual({ id: 'library', row: 48 });
     expect(claimLand(grown, 'library', 50)).toBe(grown);
   });
 
@@ -182,20 +187,26 @@ describe('world plan', () => {
     expect(residents).toHaveLength(40);
     for (const site of residents) {
       expect(isShore(site.lane)).toBe(true);
-      expect(laneOwner(table.land, laneIndex(site.lane))).toEqual({ id: 'home' });
+      expect(laneOwner(table.land, placeOf(site))).toEqual({ id: 'home' });
     }
     expect(new Set(busy.map(site => [site.x, site.z].join())).size).toBe(busy.length);
   });
 
-  it('keeps a hundred and fifty gates distinct, apart from estates and a short walk from town', () => {
+  it('keeps a hundred and fifty gates distinct, in town first and then on the shore of each project', () => {
     const many = Array.from({ length: 150 }, (_, i) => 'project-' + i);
     const first = claimLand(regionTable(many.slice(0, 100)), 'project-0', bandLanes);
-    const table = regionTable(many, first);
+    // The town holds 108 gates. A later project gets one once its land is claimed.
+    const crowded = regionTable(many, first);
+    expect(many.filter(id => !gateLot(crowded, id))).toHaveLength(42);
+    const table = many.reduce((at, id) => claimLand(at, id, bandLanes), crowded);
     const lotsOf = (at: RegionTable, among: readonly string[]) => among.map(id => JSON.stringify(gateLot(at, id)));
     expect(new Set(lotsOf(table, many)).size).toBe(many.length);
     expect(lotsOf(table, many.slice(0, 100))).toEqual(lotsOf(first, many.slice(0, 100)));
     expect(table.land.get('project-0')).toEqual(first.land.get('project-0'));
-    for (const id of many) expect(laneOwner([['project-0', table.land.get('project-0')!]], laneIndex(gateLot(table, id)!.lane))).toBeUndefined();
+    for (const [i, id] of many.entries()) {
+      const { lane, column } = gateLot(table, id)!;
+      expect(laneOwner(table.land, { index: laneIndex(lane), column })?.id).toBe(table.gates.get(id)! < 108 ? undefined : many[i]);
+    }
     const sites = districtPlaces(many.map(place), undefined, 0, [], table);
     expect(sites.map(site => site.key)).toContain(gateAddress('project-149'));
     expect(new Set(sites.map(site => [site.x, site.z].join())).size).toBe(many.length);

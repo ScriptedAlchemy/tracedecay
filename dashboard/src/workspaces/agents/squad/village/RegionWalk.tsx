@@ -1,13 +1,13 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ProjectTravel, ProjectWork, RepositorySurvey, TravelPlace } from '../model.ts';
-import { gateAddress, placeTable, regionStreet, surveySize, type DistrictSite } from './coastalDistrict.ts';
-import { changeRegions, regionPlan, watchRegions } from './regionReservations.ts';
+import { gateAddress, regionStreet, surveySize, type DistrictSite } from './coastalDistrict.ts';
+import { useRegionLand } from './regionLand.ts';
 import { FolderScale } from './FolderScale.tsx';
 import { buildingDescription, type BuildingProfile } from './buildingProfile.ts';
 import { worldMap } from './worldmap.ts';
 import { discoveryBudget, guessCost, landNeeded, pageBudget, pageRows, reach, retention, rowDistance, rowsNear, streetIndex,
   type PageAddress } from './neighborhood.ts';
-import { claimLand, estateOf, type Estate } from './worldPlan.ts';
+import { estateOf, type Estate, type Place } from './worldPlan.ts';
 import type { Course } from './threadTravel.ts';
 
 type Street = {
@@ -69,35 +69,22 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
   const { places, currentId, readRegion, readRegionGraph: readGraph, regionPlaces } = travel ?? {};
   const canRead = !!readRegion;
   const activeId = currentId ?? '';
-  // Land belongs to the registry. Scoping it to the active project would move every gate on a switch.
-  const reservationScope = JSON.stringify([...new Set(places?.map(place => place.group))].sort());
-  const plan = useSyncExternalStore(watchRegions, () => regionPlan(reservationScope));
+  const land = useRegionLand(places, activeId, travel?.readLand, homeRows);
+  const { table } = land;
   const homeReader = home?.reader;
-  const listed = places?.some(place => place.id === currentId);
-  const claimHome = useCallback((previous: typeof plan) => {
-    const table = placeTable(places ?? [], previous);
-    return listed ? claimLand(table, activeId, homeRows) : table;
-  }, [places, listed, activeId, homeRows]);
-  const table = useMemo(() => claimHome(plan), [claimHome, plan]);
-  useLayoutEffect(() => {
-    if (places?.length) changeRegions(reservationScope, claimHome);
-  }, [places, reservationScope, claimHome]);
-  /** Claim land before a page is placed. The estate a project already owns never moves. */
-  function claim(project: TravelPlace, address: PageAddress, survey: RepositorySurvey, first: number) {
-    return places?.some(({ id }) => id === project.id) ? changeRegions(reservationScope, previous =>
-      claimLand(placeTable(places, previous), project.id, landNeeded(address, survey, first))) : table;
-  }
+  const claim = (project: TravelPlace, address: PageAddress, survey: RepositorySurvey, first: number) =>
+    land.claim(project.id, landNeeded(address, survey, first));
   const { projects, registry, scopeKey, activeProject } = useMemo(() => {
     const current = places?.find(place => place.id === currentId);
     const ordered = (places ?? []).filter(place => place.id !== currentId)
       .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
     return {
       projects: new Map(ordered.map(project => [project.id, project])),
-      registry: JSON.stringify(ordered),
+      registry: JSON.stringify([ordered, land.stamp]),
       scopeKey: JSON.stringify([scope, currentId, current?.generation, canRead]),
       activeProject: current ?? { id: activeId, label: '', group: '' },
     };
-  }, [places, currentId, activeId, scope, canRead]);
+  }, [places, currentId, activeId, scope, canRead, land.stamp]);
   const active = useRef<AbortController | undefined>(undefined);
   const pending = useRef(new Map<Street, AbortController>());
   const [world, setWorld] = useState<{
@@ -138,7 +125,7 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
   }, [scopeKey, registry, readGraph, regionPlaces]);
 
   // Streaming follows the walker, never the player's choice of page.
-  const walker = useRef<{ lane: number; path: string } | undefined>(undefined);
+  const walker = useRef<{ lane: Place; path: string } | undefined>(undefined);
   const indexes = useRef(new Map<string, ReturnType<typeof streetIndex>>());
   const spent = useRef(new Map<string, number>());
   const resting = useRef(new Map<string, number>());
@@ -171,18 +158,18 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
   const readable = () => [...(readRegion ? projects.values() : []),
     ...(home && (home.page || held.current.some(street => street.project.id === activeId && street.rows)) ? [activeProject] : [])];
   /** `eager` also counts terraces that no page has explained yet, while this stretch of road may still read more. */
-  function spansNear(centre: number, distance: number, eager: boolean) {
+  function spansNear(centre: Place, distance: number, eager: boolean) {
     const estates = new Map<string, Estate>();
     for (const { id } of readable()) {
       const estate = estateFor(id);
-      if (estate && resting.current.get(id) !== Infinity) estates.set(id, estate);
+      if (estate?.length && resting.current.get(id) !== Infinity) estates.set(id, estate);
     }
     return rowsNear(centre, distance, estates, (id, row) => {
       const index = indexOf(id);
       return index.settled(row) || eager && !index.complete && (spent.current.get(id) ?? 0) < discoveryBudget;
     });
   }
-  const estateFor = (id: string) => id === activeId ? estateOf(table, id) : (regionPlan(reservationScope) ?? table).land.get(id);
+  const estateFor = (id: string) => id === activeId ? estateOf(table, id) : land.latest(id);
   const atGate = (id: string) => walker.current?.path === gateAddress(id);
   // Keep the street underfoot, the one ahead of a course and the first street behind a gate.
   const occupied = (street: Street) => atGate(street.project.id) && sameAddress(street, root) ||
@@ -194,11 +181,11 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
     indexes.current.delete(id);
     publish(held.current.filter(street => street.project.id !== id));
   }
-  function distanceTo(street: Street, centre: number) {
+  function distanceTo(street: Street, centre: Place) {
     const estate = estateFor(street.project.id);
     return !estate || !street.rows ? 0 : rowDistance(estate, street.rows, centre);
   }
-  function trim(centre: number) {
+  function trim(centre: Place) {
     const spans = spansNear(centre, retention, false);
     // Streets without a census have no address to return to, so only an explicit visit replaces them.
     const streamed = held.current.filter(street => street.rows && !occupied(street));
@@ -242,7 +229,7 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
   }
 
   type Job = { project: TravelPlace; address: PageAddress; distance: number; cost?: number };
-  function nextPage(centre: number): Job | undefined {
+  function nextPage(centre: Place): Job | undefined {
     const spans = spansNear(centre, reach, true);
     const wanted: Job[] = [], unread: Job[] = [];
     for (const project of readable()) {
@@ -330,7 +317,7 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
   // A changed registry stops pending reads. Resume from the walker's place.
   useLayoutEffect(() => { if (walker.current) wake(settleDelay); }, [scopeKey, registry, readGraph, regionPlaces, homeReader]);
   /** Report where the walker stands. Nearby streets load ahead and distant ones are released behind. */
-  const approach = useCallback((lane: number | undefined, path: string) => {
+  const approach = useCallback((lane: Place | undefined, path: string) => {
     const before = walker.current;
     // Back on the quay the loaded streets stay, but nothing more is read.
     if (lane === undefined) {
@@ -342,8 +329,9 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
       return;
     }
     walker.current = { lane, path };
-    if (before?.lane === lane && before.path === path) return;
-    if (before?.lane !== lane) spent.current.clear();
+    const moved = before?.lane.index !== lane.index || before.lane.column !== lane.column;
+    if (!moved && before.path === path) return;
+    if (moved) spent.current.clear();
     if (job.current?.graph) {
       job.current.controller.abort();
       job.current = undefined;
@@ -428,8 +416,9 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
       const last = prior.at(-1);
       const nextLot = last ? last.occupied + last.sites.length : 0;
       const occupied = known?.occupied ?? (last?.directory === directory ? nextLot : Math.ceil(nextLot / surveySize) * surveySize);
-      const next = regionStreet(project, survey.checkoutId, survey.entries,
-        claim(project, { directory, offset }, survey, occupied), occupied);
+      const settled = claim(project, { directory, offset }, survey, occupied);
+      if (!settled.land.get(project.id)?.length) return tell(project.label + ' has no place on the map yet. Try again shortly.');
+      const next = regionStreet(project, survey.checkoutId, survey.entries, settled, occupied);
       if (!next.length) return tell(survey.partial ? 'No surveyed doors in this partial survey.' : 'No surveyed doors here.');
       const others = held.current.filter(street => street !== known).flatMap(street => street.sites);
       if (others.some(site => site.region?.project.id !== project.id && next.some(door => door.key === site.key))) {
@@ -496,7 +485,7 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
   const homeStreets = useMemo(() => streets.filter(street => street.project.id === activeId), [streets, activeId]);
   const directories = useMemo(() => new Map(streets.filter(street => street.project.id !== activeId).flatMap(street =>
     street.sites.map(site => [site.key, { site, street, survey: street.survey, read: street.read }] as const))), [streets, activeId]);
-  return { approach, adopt, homeStreets, sites, gate, enter, notice, course, cancel, go, directories, table,
+  return { approach, adopt, homeStreets, sites, gate, enter, notice, course, cancel, go, directories, table, settled: land.settled, landFailed: land.failed,
     finish(success: boolean) {
       walk(undefined);
       if (!success) tell('Route unavailable');

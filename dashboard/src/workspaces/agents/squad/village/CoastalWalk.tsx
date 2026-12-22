@@ -6,7 +6,7 @@ import { useCheckoutLandings } from './useCheckoutLandings.tsx';
 import { tipLabel } from './wear.ts';
 import { useRegionWalk } from './RegionWalk.tsx';
 import { landNeeded, pageRows } from './neighborhood.ts';
-import { bandLanes, gateLot, homeParcel } from './worldPlan.ts';
+import { bandLanes, gateLot, homeParcel, landWidth } from './worldPlan.ts';
 import { useThreadTravel } from './useThreadTravel.ts';
 import { CandidateReview, ReviewToggle } from './CandidateReview.tsx';
 import { FolderScale } from './FolderScale.tsx';
@@ -300,7 +300,7 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
     setLocation({ directory: '', offset: 0, bookmark: {} });
   }, [reader]);
   useLayoutEffect(() => {
-    if (overview || !pendingGate.current || !value || !reader) return;
+    if (overview || !pendingGate.current || !value || !reader || !region.settled) return;
     const { bookmark } = location;
     // Opening a project from its own land changes what its doors do, not where the walker stands.
     // At its gate, a saved file door is still worth walking back to.
@@ -341,7 +341,7 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
       }
     }, () => { if (!signal.aborted) missed(); });
     return () => controller.abort();
-  }, [reader, value, location, directory, offset, destination, following, overview]);
+  }, [reader, value, location, directory, offset, destination, following, overview, region.settled]);
   const follow = useThreadTravel({
     destination, following, thread: request?.thread, followDigest: request?.followDigest,
     suspended: overview, work: projectWork, neighbors, survey, value,
@@ -410,7 +410,7 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
       crossing.current = undefined;
       return;
     }
-    if (overview || (!value && (!parent || (!survey?.error && !surveyed)))) return;
+    if (overview || !region.settled || (!value && (!parent || (!survey?.error && !surveyed)))) return;
     function missed() {
       if (crossing.current !== pending || bookmark.manual) return;
       if (parent) {
@@ -456,7 +456,7 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
     parent.parcel = target.parcel;
     pending.walking = key;
     region.go(key, parent.arrival);
-  }, [value, surveyed, survey?.error, rechecking, location, request, overview, sites, region.course, reader]);
+  }, [value, surveyed, survey?.error, rechecking, location, request, overview, sites, region.course, region.settled, reader]);
   // The road underfoot survives a project change without its label. Rejoin the
   // same door once the new workspace's own survey admits one at that address.
   useLayoutEffect(() => {
@@ -559,10 +559,11 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
     if (trace && pipes === map.routes) setTrace(undefined);
   }, [pipes, map.routes, trace]);
   const roads = useMemo(() => [...civicRoads, ...district.map(districtRoute)], [district]);
+  const breadth = useMemo(() => landWidth(region.table), [region.table]);
   const start = useCallback(() => {
-    graphics.updateDistrict(district, pipes, { workshop, hall, growth }, housing.doors);
+    graphics.updateDistrict(district, pipes, { workshop, hall, growth }, housing.doors, breadth);
     return roads;
-  }, [graphics, district, pipes, workshop, hall, growth, housing.doors, roads]);
+  }, [graphics, district, pipes, workshop, hall, growth, housing.doors, breadth, roads]);
   useLayoutEffect(() => {
     if (!world) return;
     let cancelled = false;
@@ -860,7 +861,8 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
       ) : value.partial && <small>Partial directory</small>}
     </nav>
   );
-  const directoryStatus = value ? undefined : survey?.busy ? <small>Reading directory…</small>
+  const directoryStatus = value ? region.settled ? undefined
+    : <small>{region.landFailed ? 'This project’s place on the map could not be read. Retrying shortly.' : 'Finding this project’s place on the map…'}</small> : survey?.busy ? <small>Reading directory…</small>
     : surveyed && expected && !matching
       ? <small>{previousCheckout ? 'The survey describes a different checkout or branch.'
         : 'This thread’s checkout has changed. Reopen the thread to refresh its streets.'}</small>

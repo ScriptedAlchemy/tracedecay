@@ -11,12 +11,12 @@ import type { Vessel } from './harbor.ts';
 import type { Look } from './springRoutes.ts';
 import { roadPosition, streetDoors, walkCourse, type Journey, type Street } from './threadTravel.ts';
 import type { useRegionWalk } from './RegionWalk.tsx';
-import { walkerLane } from './neighborhood.ts';
-import { laneIndex } from './worldPlan.ts';
+import { quayPlace } from './neighborhood.ts';
+import { placeAt } from './worldPlan.ts';
 import type { useThreadTravel } from './useThreadTravel.ts';
 import type { ResidentPost } from './residentTravel.ts';
 import { residentStatusLabels, walkPeople, type WalkCharacter } from './walkPeople.ts';
-import { advance, restorePose, square, walkZone, type RoadBounds, type WalkPose } from './walkRoad.ts';
+import { advance, restorePose, runPace, square, walkZone, type RoadBounds, type WalkPose } from './walkRoad.ts';
 
 export type WalkBookmark = {
   pose?: WalkPose;
@@ -227,6 +227,7 @@ export function GuidedWalk({
       : !previous && bookmark.pose?.path === road.path ? bookmark.pose
       : { path: road.path, distance: 0, side: 0, facing: 1 };
     let last = 0,
+      stride = 0,
       frame: number | undefined,
       phase = 0,
       shown = '';
@@ -244,9 +245,9 @@ export function GuidedWalk({
       }
       // The quay needs no streets. Read them once the player sets out.
       if (!overview && !unavailable) {
-        const lane = bookmark.free ? Math.max(-1, laneIndex(bookmark.free.z))
-          : pose.distance ? walkerLane(pose, road.site) : undefined;
-        walking.current?.approach(lane, pose.path);
+        const at = bookmark.free ?? (pose.distance ? road.ground?.(pose.distance) : undefined);
+        const place = at ? placeAt(at.x, at.z) : pose.distance ? quayPlace : undefined;
+        walking.current?.approach(place && place.index < 0 ? quayPlace : place, pose.path);
       }
       const zone = bookmark.free ? 'Free walk' : walkZone(road, pose.distance);
       const entry = road.site?.entry;
@@ -332,6 +333,7 @@ export function GuidedWalk({
     }
     function stop() {
       cancelFrame();
+      stride = 0;
       pressed.clear();
       phase = 0;
       if (target.isConnected) paint();
@@ -383,7 +385,10 @@ export function GuidedWalk({
       // Walk a slow frame in short steps so each one observes the railings.
       // Drop older time after a stall and paint only the resulting pose.
       let next = pose;
-      for (let ms = Math.min(320, now - last); ms > 0; ms -= 80) {
+      const elapsed = Math.min(320, now - last);
+      stride = forward && !right && !turnAt.current ? stride + elapsed : 0;
+      const pace = runPace(stride, forward > 0 ? road.length - pose.distance : pose.distance);
+      for (let ms = elapsed * pace; ms > 0; ms -= 80) {
         next = advance(road, next, forward, right, ms / 1000);
       }
       last = now;

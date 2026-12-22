@@ -1,3 +1,4 @@
+import type { LandClaim } from './workspaces/agents/squad/village/landClaims.ts';
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
 import { LocalReplay } from './workspaces/agents/squad/LocalReplay.tsx';
@@ -70,7 +71,11 @@ export function checkoutReaders({ projectId, checkoutId }: Address, query: Query
     if (input.checkoutId !== checkoutId) throw new Error('unavailable');
     return read<PlaceResult>('places', input, signal);
   };
-  return { readMap, readGraph, readPlaces };
+  const readLand = async (input: { readonly more?: boolean }, signal: AbortSignal) => {
+    const { gate, land, settled } = await read<LandClaim>('land', input, signal);
+    return { gate, land, settled };
+  };
+  return { readMap, readGraph, readPlaces, readLand };
 }
 
 type DestinationPicker = NonNullable<ProjectTravel['walkPicker']>;
@@ -159,10 +164,12 @@ function CheckoutWorld({ projects, current: id, query, gates, close, source }: O
         home={home} location={location} walk={walk} read={readers.get(id)!.readMap} withdraw={withdraw} />,
       readRegion: (key, input, signal) => readers.get(key)!.readMap(input, signal),
       readRegionGraph: (key, input, signal) => readers.get(key)!.readGraph(input, signal),
+      readLand: (key, input, signal) => readers.get(key)!.readLand(input, signal),
       regionPlaces: key => readers.get(key)!.readPlaces,
     };
+    const { readMap, readGraph, readPlaces } = readers.get(id)!;
     const work: ProjectWork = {
-      ...readers.get(id)!, startOnFoot: true,
+      readMap, readGraph, readPlaces, startOnFoot: true,
       startFile: source?.checkoutId === id && source.projectId === selected.projectId ? source.path : undefined,
       returnGate: key => gates.get(key),
       rememberGate: gate => gates.set(gate.checkoutId, gate),

@@ -183,6 +183,21 @@ export const threadSurvey = defineFeatureOperation({
   ...survey, input: repositorySurvey(checkoutRepositoryId), localId: 'checkout-map', scope: 'thread',
 });
 
+const landCount = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+const landUnit = Schema.Int.check(Schema.isGreaterThan(0));
+/** A project's place on the shared map. Numbers only, so land out of reach is an unnamed gap. */
+export const LandRecord = Schema.Struct({
+  gate: landCount, settled: landCount,
+  land: Schema.Array(Schema.Struct({ band: landUnit, bands: landUnit, width: landUnit }))
+    .check(Schema.isMaxLength(256)),
+});
+export const projectLand = defineFeatureOperation({
+  localId: 'project-land', version: '1', scope: 'project', access: 'read',
+  input: Schema.Struct({ more: Schema.optionalKey(Schema.Boolean) }),
+  output: LandRecord,
+  error: FeatureProjectStorageError,
+});
+
 const graph = {
   version: '1', access: 'read', input: graphInput, output: RepositoryGraph, error: FeatureProjectStorageError,
 } as const;

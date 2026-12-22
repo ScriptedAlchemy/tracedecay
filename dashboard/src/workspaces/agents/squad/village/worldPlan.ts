@@ -1,10 +1,13 @@
 import { bandRows } from '../../../../../scripts/bramblewick-index/districts.mjs';
 import { retainAssignments } from '../layout.ts';
-import { firstLane, laneSpacing } from './avenue.ts';
+import { avenueColumn, firstLane, laneSpacing } from './avenue.ts';
+import { estateEnd, nextRun, standingClaims, type Estate, type LandClaim } from './landClaims.ts';
 
-// The coast is one line of bands, each a shore lane and eight terraces between
-// two creeks. The first band holds a gate for every project. Behind it, each
-// project owns one unbroken estate, claimed when its census is first read.
+// The coast avenue runs inland through bands. Each band is a shore lane and
+// eight terraces between two creeks. Side avenues repeat the same nine lanes to
+// the east, and the shore lane of each joins it to the avenue before it. The
+// first band holds a gate for every project. Behind it, each project owns one
+// unbroken block of bands and avenues.
 export const bandLanes = bandRows;
 export const bandSpan = bandLanes + 1;
 const laneDoors = 12;
@@ -14,39 +17,29 @@ export function homeParcel(home: number) {
   return { chunk: Math.floor(home / shoreHomes), parcel: 1 + home % shoreHomes };
 }
 
-export type Run = { readonly band: number; readonly bands: number };
-export type Estate = readonly Run[];
+export type { Estate } from './landClaims.ts';
+/** A lane, by its order inland and the avenue it opens from. */
+export type Place = { readonly index: number; readonly column: number };
+export type LaneSite = { readonly lane: number; readonly column: number };
 /**
  * Gates and estates only ever get added. Nothing here depends on which project
- * is active, how many are listed or in what order. There is no replan: land
- * moves only if this table is lost, and is then claimed again from the census.
+ * is active, how many are listed or in what order. There is no replan.
  */
 export type RegionTable = {
   readonly gates: ReadonlyMap<string, number>;
   readonly land: ReadonlyMap<string, Estate>;
+  /** The host remembers these claims. A project without one has no land yet, and borrows none. */
+  readonly shared?: boolean;
 };
 export const noRegions: RegionTable = { gates: new Map(), land: new Map() };
-/** Holds the bands that further gates occupy once the first is full. No project has an empty ID. */
-export const gateLand = '';
 
-const bandsIn = (estate: Estate) => estate.reduce((sum, { bands }) => sum + bands, 0);
-function coastEnd({ gates, land }: RegionTable) {
-  return Math.max(gates.size ? 1 : 0, ...[...land.values()].flatMap(estate => estate.map(({ band, bands }) => band + bands)));
-}
+const coastEnd = (land: Iterable<Estate>) => Math.max(1, ...[...land].map(estateEnd));
 
 /** Give a project enough unbroken land for these terraces, or an annex if it has outgrown its estate. */
 export function claimLand(table: RegionTable, id: string, rows: number): RegionTable {
   const held = table.land.get(id) ?? [];
-  const owned = bandsIn(held), missing = Math.ceil(rows / bandLanes) - owned;
-  if (missing <= 0) return table;
-  const run = { band: coastEnd(table), bands: Math.max(missing, Math.ceil(owned / 4)) };
-  return { gates: table.gates, land: new Map(table.land).set(id, [...held, run]) };
-}
-
-/** Terraces to claim for a checkout with this many files. Surveyed repositories need 0.15 to 0.7 per file. */
-export function censusRows(files: number) {
-  const rows = Math.ceil(files * .35);
-  return rows + Math.min(rows, 24) + bandLanes;
+  const run = nextRun(held, rows, coastEnd(table.land.values()));
+  return run ? { ...table, land: new Map(table.land).set(id, [...held, run]) } : table;
 }
 
 export function regionTable(ids: Iterable<string>, previous = noRegions): RegionTable {
@@ -62,50 +55,76 @@ export function regionTable(ids: Iterable<string>, previous = noRegions): Region
     gates.set(id, vacant);
     occupied.add(vacant);
   }
-  const land = new Map([...previous.land].filter(([id]) => id === gateLand || gates.has(id)));
-  const bands = Math.ceil((Math.max(-1, ...gates.values()) + 1) / bandGates) - 1;
-  return claimLand({ gates, land }, gateLand, bands * bandLanes);
+  return { gates, land: new Map([...previous.land].filter(([id]) => gates.has(id))) };
 }
 
-/** A project's land. A checkout without a claim borrows vacant coast that no listed project owns. */
+/** Lay out the claims a host returned. Every device that reads the same claims gets the same world. */
+export function sharedRegions(claims: Iterable<readonly [string, LandClaim]>, refused: readonly string[] = []): RegionTable {
+  const standing = standingClaims(claims);
+  const gates = new Map([...standing].map(([id, { gate }]) => [id, gate]));
+  // A listed project whose place the host refuses to tell still needs a gate to
+  // meet that refusal. Lend it a lot from the far end of town, where claims come last.
+  const taken = new Set(gates.values());
+  let lot = bandGates - 1;
+  for (const id of [...refused].sort()) {
+    if (gates.has(id)) continue;
+    while (taken.has(lot)) lot--;
+    if (lot < 0) break;
+    gates.set(id, lot--);
+  }
+  return { gates, land: new Map([...standing].map(([id, { land }]) => [id, land])), shared: true };
+}
+
+/** How many avenues the plan carries through each band. */
+export function landWidth({ land }: RegionTable) {
+  const runs = [...land.values()].flat();
+  return (band: number) => runs.find(run => band >= run.band && band < run.band + run.bands)?.width ?? 1;
+}
+
+/** A project's land. Without shared claims, an unlisted checkout borrows vacant coast that no project owns. */
 export function estateOf(table: RegionTable, id?: string): Estate {
-  return id && table.land.get(id) || [{ band: coastEnd(table), bands: 2 ** 32 }];
+  return id && table.land.get(id) || (table.shared ? [] : [{ band: table.gates.size ? coastEnd(table.land.values()) : 0, bands: 2 ** 32, width: 1 }]);
 }
 
 export const laneZ = (index: number) => firstLane + laneSpacing * index;
 export const laneIndex = (z: number) => Math.round((z - firstLane) / laneSpacing);
+export const placeAt = (x: number, z: number): Place => ({ index: laneIndex(z), column: avenueColumn(x, z) });
+/** The cross street that joins a side avenue to the one before it. */
+export const crossLane = (lane: number) => laneZ(laneIndex(lane) - laneIndex(lane) % bandSpan);
 
-function bandAt(estate: Estate, chunk: number) {
-  for (const { band, bands } of estate) {
-    if (chunk < bands) return band + chunk;
-    chunk -= bands;
+export function terracePlace(estate: Estate, row: number): Place | undefined {
+  let cell = Math.floor(row / bandLanes);
+  for (const { band, bands, width } of estate) {
+    if (cell < bands * width)
+      return { index: (band + Math.floor(cell / width)) * bandSpan + 1 + row % bandLanes, column: cell % width };
+    cell -= bands * width;
   }
 }
-export function terraceLane(estate: Estate, row: number) {
-  const band = bandAt(estate, Math.floor(row / bandLanes));
-  return band === undefined ? undefined : laneZ(band * bandSpan + 1 + row % bandLanes);
-}
-export function shoreLane(estate: Estate, chunk = 0) {
-  const band = bandAt(estate, chunk);
-  return band === undefined ? undefined : laneZ(band * bandSpan);
-}
+const siteOf = (place: Place | undefined): LaneSite | undefined => place && { lane: laneZ(place.index), column: place.column };
+export const terraceLane = (estate: Estate, row: number) => siteOf(terracePlace(estate, row));
+/** Homes line the shore lane of each avenue in turn. */
+export const shoreLane = (estate: Estate, chunk = 0) => {
+  const place = terracePlace(estate, chunk * bandLanes);
+  return place && siteOf({ ...place, index: place.index - 1 });
+};
+/** A gate in the first band, or the free lot on the project's own shore once that is full. */
 export function gateLot({ gates, land }: RegionTable, id: string) {
   const lot = gates.get(id);
   if (lot === undefined) return;
-  const band = bandAt([{ band: 0, bands: 1 }, ...land.get(gateLand) ?? []], Math.floor(lot / bandGates));
-  if (band === undefined) return;
-  return { parcel: lot % laneDoors, lane: laneZ(band * bandSpan + Math.floor(lot % bandGates / laneDoors)) };
+  if (lot < bandGates) return { parcel: lot % laneDoors, lane: laneZ(Math.floor(lot / laneDoors)), column: 0 };
+  const shore = shoreLane(land.get(id) ?? []);
+  return shore && { parcel: 0, ...shore };
 }
 
 /** The estate that holds a lane. `row` is absent on a shore, where only homes stand. */
-export function laneOwner(estates: Iterable<readonly [string, Estate]>, index: number): { id: string; row?: number } | undefined {
+export function laneOwner(estates: Iterable<readonly [string, Estate]>, { index, column }: Place): { id: string; row?: number } | undefined {
   const band = Math.floor(index / bandSpan), lane = index % bandSpan;
   for (const [id, estate] of estates) {
-    let chunk = 0;
+    let cells = 0;
     for (const run of estate) {
-      if (band >= run.band && band < run.band + run.bands)
-        return { id, ...(lane && { row: (chunk + band - run.band) * bandLanes + lane - 1 }) };
-      chunk += run.bands;
+      if (band >= run.band && band < run.band + run.bands && column < run.width)
+        return { id, ...(lane && { row: (cells + (band - run.band) * run.width + column) * bandLanes + lane - 1 }) };
+      cells += run.bands * run.width;
     }
   }
 }

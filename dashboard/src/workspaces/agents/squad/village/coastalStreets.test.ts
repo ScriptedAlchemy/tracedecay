@@ -520,14 +520,14 @@ it('checks only nearby rows and mounted doors when a walker crosses a cell in a 
   vi.stubGlobal('fetch', async () => new Response(null, { status: 404 }));
   const projects = Array.from({ length: 1200 }, (_, i) =>
     ({ id: 'project-' + String(i).padStart(4, '0'), label: 'Project ' + i, group: 'Team' }));
-  // Project gates fill the lanes by the town twelve abreast. Keep one more
-  // full terrace behind the coast.
+  // Project gates fill the lanes by the town twelve abreast, then stand on
+  // their own shores. Keep one more full terrace behind the coast.
   const crowd = Array.from({ length: surveySize }, (_, i) => ({
     path: 'crowd-' + i + '.ts', folder: false, files: 1, changed: 0, extension: '.ts' }));
   const plain = [
     ...districtPlaces([], { checkoutId: 'crowd', entries: crowd, total: crowd.length, largest: [] })
       .map(site => ({ ...site, z: site.z - 90, lane: site.lane - 90 })),
-    ...districtPlaces(projects),
+    ...districtPlaces(projects, undefined, 0, [], landTable(projects.map(project => project.id), 8)),
   ];
   expect(plain[0]!.z).toBeLessThan(-23);
   const keys = new Set(plain.map(site => site.key));

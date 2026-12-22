@@ -2,7 +2,7 @@ import type { PluginProjectDestination, PluginProjectNavigation, WorkspaceAction
 import type { ProjectTravel } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import { createContext, useContext, useMemo, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 
-import { identity, projectGraph, projectPlaces, projectSurvey } from './schema.ts';
+import { identity, projectGraph, projectPlaces, projectLand, projectSurvey } from './schema.ts';
 
 declare const __TRACEDECAY_HAS_ENGINE__: boolean;
 const projectPage = 'tracedecay/workspace/squad';
@@ -95,12 +95,20 @@ export function ProjectNavigation({ environmentId, projectId, navigation, childr
       if (!result.ok) throw new Error('Project structure unavailable');
       return result.value;
     } : undefined, [read, environmentId]);
-  const travel: ProjectTravel | undefined = current && places.length > 1 ? {
+  const readLand = useMemo<ProjectTravel['readLand']>(() => read
+    ? async (id, query, signal) => {
+      const result = await read(identity, projectLand, query, {
+        scope: { type: 'project', environmentId, projectId: id }, signal, deadlineMs: 20000,
+      });
+      if (!result.ok) throw new Error('Project land unavailable');
+      return result.value;
+    } : undefined, [read, environmentId]);
+  const travel: ProjectTravel | undefined = current ? {
     title: current.label,
     currentId: projectId,
     places,
-    ...(read && regionPlaces && readRegionGraph && __TRACEDECAY_HAS_ENGINE__ && {
-      regionPlaces, readRegionGraph,
+    ...(read && regionPlaces && readRegionGraph && readLand && __TRACEDECAY_HAS_ENGINE__ && {
+      regionPlaces, readRegionGraph, readLand,
       async readRegion(id, query, signal) {
         const result = await read(identity, projectSurvey, query, {
           scope: { type: 'project', environmentId, projectId: id }, signal, deadlineMs: 20000,

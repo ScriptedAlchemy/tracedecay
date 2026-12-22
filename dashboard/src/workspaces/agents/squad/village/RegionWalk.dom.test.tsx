@@ -334,22 +334,26 @@ it('keeps distinct project registries on the same panel local to their own coast
   expect([...result.current.table.gates.values()].sort()).toEqual([0, 1]);
 });
 
-it('refuses corrupt gate reservations and keeps mounted addresses if persistence is denied', () => {
-  const scope = 'registry-denied';
-  const key = 'tracedecay.bramblewick.land';
+it('drops plans that earlier releases saved in the browser and writes none', () => {
+  const retired = ['tracedecay.bramblewick.land', 'tracedecay.bramblewick.regions'];
+  const scope = 'registry-retired';
   const away = { id: 'away', label: 'Away', group: scope }, other = { id: 'other', label: 'Other', group: scope };
-  localStorage.setItem(key, JSON.stringify([[JSON.stringify([scope]), [[away.id, 0], [other.id, 0]], []]]));
-  const writes = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('Quota'); });
+  localStorage.setItem(retired[0]!, JSON.stringify([[JSON.stringify([scope]), [[away.id, 7], [other.id, 9]], []]]));
+  localStorage.setItem(retired[1]!, 'unreadable');
+  localStorage.setItem('unrelated', 'kept');
+  const writes = vi.spyOn(Storage.prototype, 'setItem');
   try {
     const { result, rerender } = renderHook(places =>
       useRegionWalk(scope, { title: 'Projects', places, picker: null }), { initialProps: [away, other] });
+    expect([...result.current.table.gates.values()].sort()).toEqual([0, 1]);
+    expect(retired.map(key => localStorage.getItem(key))).toEqual([null, null]);
+    expect(localStorage.getItem('unrelated')).toBe('kept');
     const { gates } = result.current.table;
-    expect(new Set(gates.values()).size).toBe(2);
     rerender([other, away, { ...away, id: 'another' }]);
     expect(result.current.table.gates.get(away.id)).toBe(gates.get(away.id));
-    expect(writes).toHaveBeenCalled();
+    expect(writes).not.toHaveBeenCalled();
   } finally {
     writes.mockRestore();
-    localStorage.removeItem(key);
+    localStorage.removeItem('unrelated');
   }
 });

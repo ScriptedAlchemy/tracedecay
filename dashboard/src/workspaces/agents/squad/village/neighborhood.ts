@@ -1,9 +1,9 @@
 import { parcelLand } from '../../../../../scripts/bramblewick-index/districts.mjs';
 import type { RepositorySurvey } from '../model.ts';
 import { surveySize } from './coastalDistrict.ts';
-import { avenueDistance, avenuePosition } from './streetDistance.ts';
-import type { WalkPose } from './walkRoad.ts';
-import { bandSpan, censusRows, laneIndex, laneOwner, terraceLane, type Estate } from './worldPlan.ts';
+import { avenuePitch, laneSpacing } from './avenue.ts';
+import { censusRows } from './landClaims.ts';
+import { bandLanes, bandSpan, terracePlace, type Estate, type Place } from './worldPlan.ts';
 
 /** Streets load within this many inhabited lanes of the walker and stay until they leave the wider band. */
 export const reach = 3, retention = 5;
@@ -39,43 +39,67 @@ export function landNeeded({ directory }: PageAddress, survey: RepositorySurvey,
     ...[...pageRows(survey) ?? []].map(row => row + 1));
 }
 
-export function rowDistance(estate: Estate, rows: Iterable<number>, centre: number) {
+/** Lanes walked between two places. Another avenue is reached along the cross street of its band. */
+function laneDistance(a: Place, b: Place) {
+  const inland = a.index % bandSpan, other = b.index % bandSpan;
+  if (a.column === b.column && a.index - inland === b.index - other) return Math.abs(inland - other);
+  const across = avenuePitch / laneSpacing;
+  if (a.index - inland === b.index - other) return inland + other + Math.abs(a.column - b.column) * across;
+  return Math.abs((a.column ? a.index - inland : a.index) - (b.column ? b.index - other : b.index)) +
+    (a.column && inland + a.column * across) + (b.column && other + b.column * across);
+}
+
+export function rowDistance(estate: Estate, rows: Iterable<number>, centre: Place) {
   let nearest = Infinity;
   for (const row of rows) {
-    const lane = terraceLane(estate, row);
-    if (lane !== undefined) nearest = Math.min(nearest, Math.abs(laneIndex(lane) - centre));
+    const place = terracePlace(estate, row);
+    if (place) nearest = Math.min(nearest, laneDistance(place, centre));
   }
   return nearest;
 }
 
-/** The lane a walker stands beside, or -1 on the civic quay. */
-export function walkerLane(pose: WalkPose, site?: { lane: number }) {
-  if (!site) return -1;
-  const distance = pose.distance * 16;
-  return Math.max(-1, laneIndex(distance < avenueDistance(site.lane) ? avenuePosition(distance) : site.lane));
-}
+/** The civic quay, before the first lane. */
+export const quayPlace: Place = { index: -1, column: 0 };
 
 /**
- * The terraces of each project around a lane. Land without a street does not
- * count, so spare rows at the end of an estate never hide the next project.
+ * The terraces of each project around a place, in the order their doors follow
+ * one another. Land without a street does not count, so spare rows at the end
+ * of an estate never hide the next project.
  */
-export function rowsNear(centre: number, distance: number, estates: ReadonlyMap<string, Estate>,
+export function rowsNear(centre: Place, distance: number, estates: ReadonlyMap<string, Estate>,
   inhabited: (id: string, row: number) => boolean) {
   const spans = new Map<string, Span>();
-  // A borrowed estate has no far edge. Stop well past any gap between streets.
-  const end = Math.min(centre + 2 ** 16, Math.max(0, ...[...estates.values()].flat().map(({ band, bands }) => (band + bands) * bandSpan)));
-  function scan(from: number, step: 1 | -1) {
-    let left = distance;
-    for (let index = from; index >= 0 && index < end && left > 0; index += step) {
-      const owner = laneOwner(estates, index);
-      if (owner?.row === undefined || !inhabited(owner.id, owner.row)) continue;
-      left--;
-      const span = spans.get(owner.id);
-      spans.set(owner.id, { low: Math.min(span?.low ?? owner.row, owner.row), high: Math.max(span?.high ?? owner.row, owner.row) });
+  const blocks = [...estates].flatMap(([id, estate]) => {
+    let first = 0;
+    return estate.map(run => {
+      const block = { id, run, first, rows: run.bands * run.width * bandLanes };
+      first += block.rows;
+      return block;
+    });
+  }).sort((a, b) => a.run.band - b.run.band);
+  const band = Math.floor(Math.max(0, centre.index) / bandSpan), lane = Math.max(0, centre.index) % bandSpan;
+  let at = blocks.findIndex(({ run }) => band < run.band + run.bands);
+  if (at < 0) at = blocks.length;
+  const here = blocks[at]?.run;
+  const from = here && band >= here.band
+    ? ((band - here.band) * here.width + Math.min(centre.column, here.width - 1)) * bandLanes + Math.max(0, lane - 1) : 0;
+  function scan(step: 1 | -1) {
+    let left = distance, seen = 0;
+    for (let i = step > 0 ? at : from > 0 ? at : at - 1; i >= 0 && i < blocks.length && left > 0; i += step) {
+      const { id, first, rows } = blocks[i]!;
+      // A borrowed estate has no far edge. Stop well past any gap between streets.
+      for (let row = i === at ? step > 0 ? from : from - 1 : step > 0 ? 0 : rows - 1;
+        row >= 0 && row < rows && left > 0 && seen < 2 ** 16; row += step, seen++) {
+        const own = first + row;
+        if (!inhabited(id, own)) continue;
+        left--;
+        const span = spans.get(id);
+        spans.set(id, { low: Math.min(span?.low ?? own, own), high: Math.max(span?.high ?? own, own) });
+      }
     }
   }
-  scan(Math.max(0, centre), 1);
-  scan(Math.min(end, centre) - 1, -1);
+  scan(1);
+  scan(-1);
   return spans;
 }
 

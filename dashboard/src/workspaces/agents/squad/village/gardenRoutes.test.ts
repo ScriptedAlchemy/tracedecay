@@ -21,8 +21,8 @@ const root = { checkoutId: 'app', total: 1, entries: [file('index.ts')], largest
 const neighbors = [...root.entries, file('main.ts'), { ...file('src'), files: 1420, folder: true }, file('menu.ts')];
 const remote = [file('index.ts'), file('view.ts'), file('helpers.ts'), file('events.ts')];
 // Keep the coast short enough to mount whole: two estates and a gate on the lane between them.
-const table = { gates: new Map([[project.id, 8 * surveySize]]), land: landTable([]).land };
-for (const id of ['app', project.id]) table.land = claimLand({ ...table, gates: new Map() }, id, 8).land;
+const table = { gates: new Map([[project.id, 8 * surveySize]]),
+  land: new Map(['app', project.id].map((id, band) => [id, [{ band, bands: 1, width: 1 }]])) };
 const sites = [
   ...districtPlaces([project], { ...root, entries: neighbors, total: neighbors.length }, 0, [], table, 'app'),
   ...regionStreet(project, 'library', remote.slice(0, 2), table, surveySize - 2),
