@@ -277,12 +277,10 @@ export function Village({
   const [mounted, setMounted] = useState<{ scope: string | undefined; scene: Scene }>();
   const loaded = mounted && mounted.scope === scope ? mounted.scene : null;
   const ready = loaded !== null;
-  const onFoot = !overview && !stale && live;
+  // Streets, surveys and travel stay verified without the roster. Only the agents are withheld while it is stale.
+  const onFoot = !overview && live;
   // A parked page canvas can supply an anonymous departure position when adopted.
   const awaitingDeparture = !ready && bridge?.canvas && projectWork?.pageBridge && outing?.gate;
-  useEffect(() => {
-    if (stale) { setOuting(null); setOverview(true); }
-  }, [stale]);
   const lastStreetOwner = useRef<CoastalOuting['previousCheckout']>(undefined);
   const streetActor = outing?.owner === undefined ? undefined : actors.get(outing.owner);
   const currentActor = projectWork?.currentActorId === undefined ? undefined : actors.get(projectWork.currentActorId);
@@ -781,7 +779,7 @@ export function Village({
           <div ref={canvasSlot} style={{ display: 'contents' }} />
           {awaitingDeparture ? openingStreet : <Suspense fallback={openingStreet}>
             {onFoot && !ready && <span className="td-town-loading">Opening streets…</span>}
-            <CoastalWalk key={scope} world={loaded} unavailable={unavailableGraphics} people={people} actorsAvailable={actorsAvailable && live && !stale && !scrubbing && !replay}
+            <CoastalWalk key={scope} world={loaded} bridge={bridge} unavailable={unavailableGraphics} people={people} actorsAvailable={actorsAvailable && live && !stale && !scrubbing && !replay}
               partialRoster={partialRoster} ownerId={outing ? outing.owner : streetOwner()?.actor.id}
               outing={outing} returnGate={outing?.gate} overview={!onFoot}
               mapTags={live && !replay && !stale && !drawerOpen && !exploring ? tags : []}

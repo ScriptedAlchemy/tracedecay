@@ -20,7 +20,16 @@ Blender renders each asset thumbnail while building the library. The artist coll
 
 ## Export a model or part
 
-Install the dashboard dependencies with `pnpm --dir dashboard install --frozen-lockfile` from the repository root. Install Chromium with `pnpm --dir dashboard exec playwright install chromium`. On Linux, use `--with-deps` if the Chromium system dependencies are missing. Use Blender 5.2 with glTF and Cycles. Install `scripts/bramblewick-blender/requirements.txt` in a Python 3.13 virtual environment for the typed tools.
+Install the dashboard dependencies with `pnpm --dir dashboard install --frozen-lockfile` from the repository root. Install Chromium with `pnpm --dir dashboard exec playwright install chromium`. On Linux, use `--with-deps` if the Chromium system dependencies are missing. Use Blender 5.2 with glTF and Cycles, from [blender.org](https://download.blender.org/release/Blender5.2/). The Linux archive runs where it is unpacked. Set `BLENDER_BIN` to its executable unless `blender` is on your PATH or in the default macOS application location.
+
+The typed tools need Python 3.13. Debian and Ubuntu package its `venv` module separately as `python3-venv`. From `dashboard`:
+
+```sh
+python3 -m venv "$BUILD/venv"
+"$BUILD/venv/bin/pip" install -r scripts/bramblewick-blender/requirements.txt
+```
+
+`BUILD` is a directory of your choice outside the checkout.
 
 From `dashboard`, give each export a fresh job ID.
 
@@ -40,7 +49,7 @@ Run `agent.py` with the virtual environment's Python as a local stdio MCP server
 
 ## Editable inputs
 
-The original Blender files are [CC0](https://creativecommons.org/publicdomain/zero/1.0/). Download and extract the listed files into one directory. The generators verify their SHA-256 digests before loading anything from a library. Use Blender with automatic script execution disabled.
+The original Blender files are [CC0](https://creativecommons.org/publicdomain/zero/1.0/). Download and extract the listed files into one directory, and rename each to its **Local input** name. The generators verify their SHA-256 digests before loading anything from a library. Use Blender with automatic script execution disabled.
 
 | Author and source | Extracted file | Local input | Adaptation |
 | --- | --- | --- | --- |
