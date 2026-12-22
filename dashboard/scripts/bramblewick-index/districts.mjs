@@ -14,7 +14,11 @@
 // returns to the same door after a branch switch, a stash or a partial listing.
 // Past `reservation`, the lots gone longest are given up and built on again
 // before the town grows.
-const order = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+// Hidden names stand after the others at every level, as each folder lists them.
+const rank = path => path.replace(/(^|\/)\./g, '$1\uffff');
+function inWalkingOrder(rows, path = row => row) {
+  return rows.map(row => [rank(path(row)), row]).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([, row]) => row);
+}
 function hash(path) {
   let seed = 2166136261;
   for (let i = 0; i < path.length; i++) seed = Math.imul(seed ^ path.charCodeAt(i), 16777619);
@@ -62,7 +66,7 @@ function directories(paths) {
     }
   }
   // Each prefix ends in its separator, so this order keeps every subtree together.
-  return [...owners.values()].sort((a, b) => order(a.prefix, b.prefix));
+  return inWalkingOrder([...owners.values()], ({ prefix }) => prefix);
 }
 
 function* ancestors(prefix) {
@@ -297,7 +301,7 @@ export function districtSurvey(paths, { previous, history = [], key = path => pa
     const estates = new Map(), totals = new Map(owners.map(({ prefix, total }) => [prefix, total]));
     const bare = [];
     for (const { prefix, files } of owners) {
-      const names = [...files].filter(name => !parcels.has(name)).sort(order);
+      const names = inWalkingOrder([...files].filter(name => !parcels.has(name)));
       const street = streets.get(prefix);
       if (street?.free && names.length) {
         const free = street.free.sort((a, b) => a % squareUnit - b % squareUnit);
@@ -330,7 +334,7 @@ export function districtSurvey(paths, { previous, history = [], key = path => pa
     for (const prefix of bare) streets.set(prefix, {});
     // Shallow packages settle nearest the coast, however large their siblings are.
     const depth = root => root.split('/').length, before = next, fresh = [];
-    for (const [root, estate] of [...estates].sort(([a], [b]) => depth(a) - depth(b) || order(a, b))) {
+    for (const [root, estate] of inWalkingOrder([...estates], ([root]) => root).sort(([a], [b]) => depth(a) - depth(b))) {
       const extent = !streets.get(root)?.land && openAvenues(root, estate);
       let land = streets.get(root)?.land;
       const sum = () => estate.reduce((sum, { rows, gap = 0, from }) => from === undefined ? sum + gap + rows : sum, 0);

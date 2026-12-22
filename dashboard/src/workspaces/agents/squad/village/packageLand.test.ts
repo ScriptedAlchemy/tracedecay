@@ -221,6 +221,12 @@ it('walks a folder before its subfolders, and makes one gate of a chain or a fol
   expect(neighbourhood(survey, 'packages')).toBeUndefined();
 });
 
+it('stands hidden files and folders after the ones a visitor looks for', () => {
+  const survey = districtSurvey(['.gitignore', 'README', 'src/a', 'src/.env', 'src/.cache/x', 'src/lib/y', '.github/ci/z', '.github/w', 'zeta/v', 'package.json']);
+  expect([...new Set(survey.entrances.values())].sort((a, b) => a.row - b.row).map(({ path }) => path))
+    .toEqual(['', 'src', 'src/lib', 'src/.cache', 'zeta', '.github', '.github/ci']);
+});
+
 it('keeps a neighbourhood for a folder that empties and returns', () => {
   const paths = ['package.json', ...files('src', 9), ...files('lib/a/one', 4), ...files('lib/b', 5), ...files('tools', 3)];
   const first = districtSurvey(paths, { key });
