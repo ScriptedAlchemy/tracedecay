@@ -21,6 +21,8 @@ type Figure = {
 const livelyRange = 22;
 /** A sphere of this size around the middle of a body holds its props too. */
 const workReach = 1.4;
+/** Panels over the street that a name must not cover. */
+const panels = '.td-coast-card, .td-walk-action, .td-walk-work';
 
 export function walkCharacters(
   scene: T.Scene,
@@ -159,9 +161,10 @@ export function walkCharacters(
     return guest?.actor.visible ? guest.actor : undefined;
   }
   function labels(canvas: HTMLCanvasElement, camera: T.Camera, inspecting = false) {
+    const viewport = canvas.closest('.td-town-viewport') ?? canvas.parentElement;
     const point = v(), shown: { button: HTMLElement; x: number; y: number }[] = [];
     for (const [role, { actor, height, walking, scene }] of figures) {
-      const button = (canvas.closest('.td-town-viewport') ?? canvas.parentElement)?.querySelector<HTMLElement>('[data-character="' + role + '"]');
+      const button = viewport?.querySelector<HTMLElement>('[data-character="' + role + '"]');
       if (!button) continue;
       actor.localToWorld(point.set(0, height + (walking ? 0 : signHeight(scene?.kind)), 0)).project(camera);
       const visible = !inspecting && actor.visible && (!role.startsWith('file-') ||
@@ -173,11 +176,17 @@ export function walkCharacters(
       shown.push({ button, x: (point.x + 1) / 2, y: (1 - point.y) / 2 });
     }
     // Threads at one door stand close together. Read every size before moving any label.
-    const rises = shown.length < 2 ? [] : labelRises(shown.map(({ button, x, y }) => {
-      const { offsetWidth: width, offsetHeight: height } = button, frame = button.offsetParent ?? canvas;
+    if (!shown.length) return;
+    const frame = shown[0]!.button.offsetParent ?? canvas, origin = frame.getBoundingClientRect();
+    const rises = labelRises(shown.map(({ button, x, y }) => {
+      const { offsetWidth: width, offsetHeight: height } = button;
       return { left: Math.min(Math.max(0, x * frame.clientWidth - width / 2), frame.clientWidth - width), bottom: y * frame.clientHeight, width, height };
+    }), Array.from(viewport!.querySelectorAll(panels), panel => {
+      const { left, bottom, width, height } = panel.getBoundingClientRect();
+      return { left: left - origin.left, bottom: bottom - origin.top, width, height };
     }));
     shown.forEach(({ button, x, y }, i) => {
+      button.hidden = rises[i] === undefined;
       button.style.setProperty('--character-x', x * 100 + 'cqi');
       button.style.top = rises[i] ? `calc(${y * 100}% - ${rises[i]}px)` : y * 100 + '%';
     });

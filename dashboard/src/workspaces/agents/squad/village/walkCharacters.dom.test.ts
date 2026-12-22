@@ -52,5 +52,17 @@ it('raises the label of the thread behind when two stand at one door', () => {
   cast.labels(canvas, new OrthographicCamera(-5, 5, 5, -5, .1, 10));
   expect(labels[0]!.style.top).not.toContain('calc');
   expect(labels[1]!.style.top).toMatch(/^calc\(.*% - \d.*px\)$/);
+  // A file card, or the note of what the player just sent, hides a name that would lie on it.
+  for (const name of ['td-coast-card', 'td-walk-action']) {
+    const panel = document.createElement('section');
+    panel.className = name;
+    panel.getBoundingClientRect = () => ({ left: 300, bottom: 800, width: 400, height: 800 }) as DOMRect;
+    viewport.append(panel);
+    cast.labels(canvas, new OrthographicCamera(-5, 5, 5, -5, .1, 10));
+    expect(labels.map(label => label.hidden), name).toEqual([true, true]);
+    panel.remove();
+    cast.labels(canvas, new OrthographicCamera(-5, 5, 5, -5, .1, 10));
+    expect(labels.map(label => label.hidden)).toEqual([false, false]);
+  }
   dispose(scene);
 });

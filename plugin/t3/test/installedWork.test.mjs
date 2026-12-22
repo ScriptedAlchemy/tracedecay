@@ -197,14 +197,20 @@ test(`each recorded activity plays at its thread’s last known file at ${width}
         const { left, right, top, bottom } = label.getBoundingClientRect();
         return { name: label.innerText, left, right, top, bottom };
       }));
+      const card = await walk.locator('.td-coast-card').evaluate(panel => panel.getBoundingClientRect().toJSON());
+      for (const { name, left, right, top, bottom } of labels)
+        assert.ok(right <= card.left || card.right <= left || bottom <= card.top || card.bottom <= top, `“${name}” covers the file card`);
       const labelled = id => labels.some(({ name }) => name.includes('Agent ' + id));
       assert.ok(labelled('tests') && crowd.filter(labelled).length >= 2, 'the player and two threads are in view');
-      // The end of the line can stand below the edge of a wide view.
-      const heads = await page.evaluate(ids => ids.map(id => window.workers()[id].head), crowd);
+      // The end of the line can stand below the edge of a wide view, or behind the card on a phone.
+      const heads = await page.evaluate(ids => {
+        const { left, top, width, height } = document.querySelector('canvas').getBoundingClientRect();
+        return ids.map(id => { const [x, y, z] = window.workers()[id].head; return { x, y, z, px: left + (x + 1) / 2 * width, py: top + (1 - y) / 2 * height }; });
+      }, crowd);
       for (const [i, id] of crowd.entries()) if (!labelled(id)) {
-        const [x, y, z] = heads[i];
-        assert.ok(Math.abs(x) > .9 || Math.abs(y) > .9 || Math.abs(z) >= 1, `${id} is in view at ${heads[i]} without a label`);
-        t.diagnostic(`${id} stands outside the view at ${heads[i].map(n => n.toFixed(2))}`);
+        const { x, y, z, px, py } = heads[i], behind = px > card.left - 60 && px < card.right + 60 && py > card.top && py < card.bottom + 60;
+        assert.ok(behind || Math.abs(x) > .9 || Math.abs(y) > .9 || Math.abs(z) >= 1, `${id} is in view at ${px}, ${py} without a label`);
+        t.diagnostic(`${id} stands ${behind ? 'behind the card' : 'outside the view'}`);
       }
       for (const [i, a] of labels.entries()) for (const b of labels.slice(i + 1))
         assert.ok(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top, `“${a.name}” covers “${b.name}”`);

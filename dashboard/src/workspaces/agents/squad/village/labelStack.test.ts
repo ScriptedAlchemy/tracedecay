@@ -15,3 +15,13 @@ it('raises labels that share a door above each other and leaves the rest alone',
     expect(a.left >= b.left + b.width || b.left >= a.left + a.width || a.bottom <= b.bottom - b.height || b.bottom <= a.bottom - a.height).toBe(true);
   expect(labelRises([boxes[0]!, boxes[0]!, boxes[0]!])).toEqual([0, 39, 78]);
 });
+
+it('lifts a label off the edge of a panel and leaves out one that belongs behind it', () => {
+  // The measured file card at 460 px, with a label that touches its edge and one in its middle.
+  const card = { left: 68, bottom: 678, width: 382, height: 174 };
+  const edge = { left: 260, bottom: 520, width: 118, height: 50 }, inside = { left: 250, bottom: 625, width: 118, height: 50 };
+  expect(labelRises([edge, inside], [card])).toEqual([18, undefined]);
+  // The raised label also keeps clear of its neighbor, and a hidden one takes no room.
+  expect(labelRises([edge, { ...edge, bottom: 500 }, inside], [card])).toEqual([18, 50, undefined]);
+  expect(labelRises([{ ...edge, left: 460 }, inside], [{ ...card, width: 150 }])).toEqual([0, 0]);
+});
