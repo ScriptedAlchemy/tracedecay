@@ -3,7 +3,7 @@ import type { Cursor, Piece } from "./evidence.ts";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { sweep } from "./sweep.ts";
+import { save, sweep } from "./sweep.ts";
 import type { Environment, Input, Verdict } from "./sweep.ts";
 
 const valid = /^[a-zA-Z0-9_-]{1,80}$/;
@@ -37,6 +37,7 @@ export function controller(env: Environment, parent = new AbortController().sign
       runs.set(input.id, run);
       const emit = (message: string) => { run.messages.push(message.slice(0, 2048)); };
       run.done = (async () => {
+        let state: State;
         try {
           const results = join(env.root, "results");
           await mkdir(results, { recursive: true });
@@ -48,13 +49,19 @@ export function controller(env: Environment, parent = new AbortController().sign
           signal.throwIfAborted();
           const success = input.dryRun ? "planned" : "passed";
           const states = run.summary.map(r => r.state);
-          run.state = states.includes("failed") ? "failed" :
+          state = states.includes("failed") ? "failed" :
             states.includes(success) && states.every(s => s === success || s === "skipped") ? success : "incomplete";
         } catch (error) {
-          run.state = signal.aborted ? "cancelled" : "incomplete";
+          state = signal.aborted ? "cancelled" : "incomplete";
           emit(String(error));
         }
-        emit(run.state);
+        // Evidence without a summary is incomplete, so every ending saves one before the evidence stream can end.
+        if (run.evidence) await save(join(env.root, "results", input.id, "summary.json"), run.summary).catch(error => {
+          state = "incomplete";
+          emit("Summary not saved " + error);
+        });
+        run.state = state;
+        emit(state);
       })();
       return { id: input.id };
     },

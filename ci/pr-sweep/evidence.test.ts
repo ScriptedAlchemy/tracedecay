@@ -222,10 +222,42 @@ test("cancellation still delivers the evidence written while stopping", async t 
   s.ci.cancel({ id: s.id });
   await collect(s.saved, cursor => s.ci.evidence({ id: s.id, ...cursor }));
   assert.equal(s.ci.result({ id: s.id }).state, "cancelled");
-  assert.deepEqual(await files(s.saved), ["1-gates/1/log", "1-gates/result.json", "2-gates/1/log", "plan.json"]);
+  assert.deepEqual(await files(s.saved), ["1-gates/1/log", "1-gates/result.json", "2-gates/1/log", "plan.json", "summary.json"]);
+  assert.deepEqual(JSON.parse(await readFile(join(s.saved, "summary.json"), "utf8")), []);
   // A log without a record has no outcome, but it must not block resuming the rest.
   assert.deepEqual((await prior(join(s.saved, ".."), "submitter")).map(r => r.name), ["1-gates"]);
 });
+
+for (const [ending, state] of [["passes", "passed"], ["fails", "incomplete"], ["is cancelled", "cancelled"]] as const)
+  test(`evidence that ends early between files is refused when a sweep ${ending}`, { timeout: 60_000 }, async t => {
+    quiet(t);
+    const s = await sweeping(t);
+    const base = client(s);
+    // The stream ends without an error after the first settled files.
+    const short = (files: number) => ({ ...base, async *evidence(value: { id: string } & Cursor) {
+      for await (const piece of base.evidence(value)) {
+        if (piece.path && piece.file >= files) return;
+        yield piece;
+      }
+    } });
+    process.exitCode = undefined;
+    const shown = display(short(2), input(s.id), join(s.saved, s.id));
+    const refused = assert.rejects(shown, /Evidence ended before the summary/);
+    await s.running;
+    await save(join(s.guest, "plan.json"), {});
+    await s.log("1-gates", 1, "output");
+    await s.record("1-gates", "passed");
+    if (ending === "passes") s.finish(passed);
+    else if (ending === "fails") s.finish(Error("Freshness unavailable"));
+    else s.ci.cancel({ id: s.id });
+    await refused;
+    assert.equal(process.exitCode, undefined);
+    assert.equal(s.ci.result({ id: s.id }).state, state);
+
+    // The whole stream of the same ending is accepted.
+    await collect(join(s.saved, "whole"), cursor => base.evidence({ id: s.id, ...cursor }));
+    assert.equal((await files(join(s.saved, "whole"))).at(-1), "summary.json");
+  });
 
 test("an interrupted file never takes its final name", async t => {
   const s = await sweeping(t);
@@ -268,9 +300,9 @@ test("the guest refuses an evidence cursor it never issued", async t => {
   await save(join(s.guest, "plan.json"), {});
   s.finish(passed);
   await collect(s.saved, cursor => s.ci.evidence({ id: s.id, ...cursor }));
-  for (const cursor of [{ file: 2, offset: 0 }, { file: -1, offset: 0 }, { file: 0, offset: 0.5 }, { file: 0, offset: 99 }])
+  for (const cursor of [{ file: 3, offset: 0 }, { file: -1, offset: 0 }, { file: 0, offset: 0.5 }, { file: 0, offset: 99 }])
     await assert.rejects(s.ci.evidence({ id: s.id, ...cursor }).next(), /Invalid evidence cursor/);
-  assert.equal((await s.ci.evidence({ id: s.id, file: 1, offset: 0 }).next()).done, true);
+  assert.equal((await s.ci.evidence({ id: s.id, file: 2, offset: 0 }).next()).done, true);
   await assert.rejects(s.ci.evidence({ id: "missing", file: 0, offset: 0 }).next(), /Unknown sweep/);
 });
 

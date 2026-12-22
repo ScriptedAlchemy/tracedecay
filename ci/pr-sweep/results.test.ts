@@ -175,7 +175,7 @@ test("the local command reports a quiet sweep without printing every heartbeat",
       for (now of [1000, 60_000, 61_000]) yield { sequence: 1, message: "", heartbeat: true };
     },
     async result() { return { state: "passed" as const, summary: [] }; },
-    async *evidence() {},
+    async *evidence() { yield { file: 0, offset: 0, path: "summary.json", data: "W10=", last: true }; },
     async cancel() { return null; },
   };
   await display(client, { ...input("quiet"), previous: [] }, join(env.root, "quiet"));

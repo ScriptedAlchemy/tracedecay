@@ -101,10 +101,14 @@ export async function follow<T>(start: () => AsyncIterable<T>, receive: (item: T
   }
 }
 
-/** Saves each file as it arrives. Only complete files get their final name; an interrupted one stays `.part`. */
+/**
+ * Saves each file as it arrives. Only complete files get their final name; an interrupted one stays `.part`.
+ * Every sweep ends its evidence with the summary, so a stream that stops cleanly before it is incomplete.
+ */
 export async function collect(directory: string, start: (cursor: Cursor) => AsyncIterable<Piece>, wait?: number) {
   const cursor: Cursor = { file: 0, offset: 0 };
   const current: { path?: string; output?: FileHandle } = {};
+  let saved = "";
   try {
     await follow(() => start({ ...cursor }), async ({ path, data, last, ...at }) => {
       if (!path) return;
@@ -124,10 +128,12 @@ export async function collect(directory: string, start: (cursor: Cursor) => Asyn
       await current.output.close();
       current.output = undefined;
       await rename(target + ".part", target);
+      saved = path;
       cursor.file++;
       cursor.offset = 0;
     }, wait);
     if (current.output) throw Error("Evidence ended inside " + current.path);
+    if (saved !== "summary.json") throw Error("Evidence ended before the summary");
   } finally { await current.output?.close(); }
 }
 

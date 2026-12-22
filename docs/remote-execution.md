@@ -184,8 +184,9 @@ The submitter saves evidence under
 The plan arrives first. Each attempt's log and updated result record follow
 when that attempt ends, and the summary arrives last. A file still in transfer
 ends in `.part`. After a dropped stream, the command continues at the last
-saved byte. It gives up after five consecutive failures. It reports a verdict
-only after all evidence has arrived.
+saved byte. It gives up after five consecutive failures. Every sweep
+writes a summary, which is empty when the sweep was cancelled or stopped by an
+error. The command reports a result only after the summary has arrived.
 
 Press Ctrl-C once to cancel. Running checks stop, and the command saves their
 partial logs before it exits. A second Ctrl-C ends the command at once and

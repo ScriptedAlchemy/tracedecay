@@ -129,6 +129,5 @@ export async function sweep(input: Input, env: Environment, signal: AbortSignal,
       values.includes("failed") ? "failed" : values.every(v => v === "passed") ? "passed" : "incomplete";
     return { number: pull.number, state, detail: (problem ?? recipes.map((r,i) => r.name + (input.dryRun ? "" : "=" + outcome(records[i]))).join(" ")).slice(0, 2048) };
   });
-  await save(join(dir, "summary.json"), summary);
   return summary;
 }
