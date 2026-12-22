@@ -78,7 +78,8 @@ export function placedAt(row: Resident, head?: string | null) {
 
 type Step = NonNullable<ReturnType<typeof walkCourse>>;
 type Transit = { start: number; step: Step; from: Street; offset?: Vector3 };
-type VisitState = { visit: FileVisit; road: Street; pose: WalkPose; transit?: Transit };
+/** `offset` is how far from the road the thread was last drawn. */
+type VisitState = { visit: FileVisit; road: Street; pose: WalkPose; transit?: Transit; offset?: Vector3 };
 
 function sameGate(a: Street, b: Street) {
   const { site: p } = a, { site: q } = b;
@@ -125,17 +126,18 @@ export function residentTravel() {
         const pose: WalkPose = { path: home.path, distance: home.length, side: 0, facing: 1 };
         Object.assign(state, depart(home, pose, yard.clone().sub(home.position(pose).at)));
       }
-    } else if (!sameGate(before.road, road)) {
+    } else if (!sameGate(before.road, road) || (before.visit.rank ?? 0) !== (visit.rank ?? 0)) {
+      const inLine = sameGate(before.road, road);
       const from = before.pose.path === before.road.path ? before.road : before.transit?.from;
       const current = from && streets.get(from.path);
       state = { visit, road, pose: end };
       // Refuse old or ambiguous evidence. Never trace a line across a tile
       // that has streamed out or been reassigned to a different address.
-      if (current && sameGate(from, current) && before.visit.at < visit.at)
-        Object.assign(state, depart(current, before.pose));
+      // A new place in the line at one door needs no newer evidence, and can come while the thread still walks there.
+      if (current && sameGate(from, current) && (inLine || before.visit.at < visit.at))
+        Object.assign(state, depart(current, before.pose, before.offset));
     } else {
       state = before;
-      if ((before.visit.rank ?? 0) !== (visit.rank ?? 0) && !before.transit) state = { visit, road, pose: end, ...depart(road, before.pose) };
       state.visit = visit;
     }
     const trip = state.transit;
@@ -155,6 +157,7 @@ export function residentTravel() {
         offset = trip.offset?.clone().multiplyScalar(1 - MathUtils.smoothstep(at * 16, 0, 2));
       }
     }
+    state.offset = offset;
     const pose = state.pose;
     const { at, facing } = (streets.get(pose.path) ?? road).position(pose);
     if (offset) at.add(offset);

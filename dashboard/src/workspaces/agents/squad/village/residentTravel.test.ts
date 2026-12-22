@@ -219,3 +219,40 @@ it('walks from the yard where it was last drawn, once per new observation, and s
   expect(residentTravel()(first, streets, 0, false, yard)?.walking).toBe(false);
   expect(residentTravel()(visit, streets, 0, false)?.walking).toBe(false);
 });
+
+it('walks on to a place in the line that changes on the way, without a jump, and ends apart from the thread in front', () => {
+  const scene = new Scene(), cast = walkCharacters(scene, springTraveller(group(scene)), .32);
+  const zed = (tools: Resident['actor']['tools']) => person({ id: 'zed', threadId: 'thread-z', ...(tools && { tools }) });
+  const show = (...rows: Resident[]) => cast.update(walkPeople(undefined, [], [], undefined, posts(...rows)));
+  const body = (id: string) => scene.children.find(part => part.userData.actorId === id)!.position;
+  show(zed(undefined));
+  cast.advance(roads, 0, false);
+  show(zed([read]));
+  cast.advance(roads, 10, false);
+  expect(cast.advance(roads, 400, false)).toBe(true);
+  const before = body('zed').clone();
+  // The second thread sorts first, so it takes the place at the door that the first one is walking to.
+  show(zed([read]), reader);
+  let last = before;
+  for (let ms = 401; ms < 30000; ms += 10) {
+    cast.advance(roads, ms, false);
+    expect(body('zed').distanceTo(last)).toBeLessThan(.6);
+    last = body('zed').clone();
+  }
+  const [front, next] = [{}, { rank: 1 }].map(place => residentTravel()({ ...second, ...place }, roads, 0, false)!.at);
+  expect(body('one').distanceTo(front!)).toBeLessThan(.01);
+  expect(body('zed').distanceTo(next!)).toBeLessThan(.01);
+  expect(front!.distanceTo(next!)).toBeGreaterThan(.8);
+  dispose(scene);
+});
+
+it('keeps its spot in the yard when its place in the line changes as it sets out', () => {
+  const home = coastalRoute('forge');
+  const streets: Parameters<ReturnType<typeof residentTravel>>[1] = new Map<string, NonNullable<typeof a> | typeof home>([...roads, ['forge', home]]);
+  const yard = home.position({ path: 'forge', distance: home.length, side: 0, facing: 1 }).at;
+  yard.x += .8;
+  const visit = { ...first, home: 'forge' }, move = residentTravel();
+  move(visit, streets, 0, false, yard);
+  const { at } = move(visit, streets, 10, false)!;
+  expect(move({ ...visit, rank: 1 }, streets, 11, false)!.at.distanceTo(at)).toBeLessThan(.05);
+});
