@@ -1,7 +1,7 @@
 # Summary dispatch safety
 
 With the `tla` CLI from [tla-ts 0.0.22](https://github.com/aidenybai/tla-ts/tree/b4b4eda4d855bceedcb71a73c81e2450c77d8e2c)
-on the guest path, run `scripts/dev bash -ec 'cd plugin/t3/test/model && tla SummaryDispatch.tla'`.
+on PATH, run `cd plugin/t3/test/model && tla SummaryDispatch.tla`.
 The checker reads the adjacent configuration. The model uses native TLA+ input.
 
 The model follows one summary target for up to two admissions. Two processes
