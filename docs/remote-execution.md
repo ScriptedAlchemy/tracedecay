@@ -172,8 +172,9 @@ from Git, verifies the fetched heads and targets, and plans from deterministic
 test merges. A conflict blocks only that PR. The local runner includes
 drafts. It plans fork changes conservatively and refuses to execute them in
 the shared, networked workspace. Only run trusted same-repository code.
-Separate worktrees isolate edits between checks but provide no security
-boundary against malicious code.
+Each attempt has its own Git repository, which shares only the fetched objects.
+Its edits, Git settings, hooks and refs do not reach other checks, but this is
+no security boundary against malicious code.
 
 Each attempt gets a fresh checkout, home, temporary directory and Bazel
 output root. The disk cache reuses action outputs across worktrees. Closing

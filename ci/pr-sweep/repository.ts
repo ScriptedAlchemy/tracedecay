@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdir } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
@@ -92,8 +92,7 @@ export function fresh(p: Pull, live: Pull | undefined, tips: Map<string, string>
 }
 
 export function repository(directory: string, signal: AbortSignal, remote = origin) {
-  const local = (args: string[], cwd = directory, env?: NodeJS.ProcessEnv, abort: AbortSignal = signal) =>
-    git(args, { cwd, env, signal: abort });
+  const local = (args: string[], cwd = directory, env?: NodeJS.ProcessEnv) => git(args, { cwd, env, signal });
   const names = (pulls: Pull[]) => [...new Set(pulls.flatMap(refs))];
   return {
     /** Pins every head and target with ls-remote, fetches them, and fails closed if any moved in between. */
@@ -154,17 +153,25 @@ print(json.dumps(dict(bazel=scope["changed_paths_reach_bazel"](paths, len(paths)
       if (typeof result?.bazel !== "boolean" || typeof result.grammar !== "boolean") throw Error("Invalid scope result");
       return result as { bazel: boolean; grammar: boolean };
     },
-    /** Cleanup failures go to `report`, because they must not replace the check's own result or error. */
+    /**
+     * Gives each check a repository of its own, so its Git settings, hooks and refs cannot reach another check. Only the
+     * fetched objects are shared, through an alternate.
+     * Cleanup failures go to `report`, because they must not replace the check's own result or error.
+     */
     async worktree<T>(dir: string, p: Pull, merge: string, run: (cwd: string) => Promise<T>, report: (message: string) => void = console.error) {
       const cwd = join(dir, "src");
-      await local(["worktree", "add", "--quiet", "--detach", cwd, merge]);
       try {
+        await local(["init", "--quiet", "--template=", "--object-format=sha1", cwd]);
+        await writeFile(join(cwd, ".git/objects/info/alternates"), join(directory, "objects") + "\n");
+        await local(["checkout", "--quiet", "--detach", merge], cwd);
+        const [head, base] = refs(p);
+        await local(["update-ref", head, p.head], cwd);
+        await local(["update-ref", base, p.target], cwd);
         if (await local(["show", "-s", "--format=%H %P", "HEAD"], cwd) !== [merge, p.target, p.head].join(" "))
           throw Error("Test merge or parents changed");
         return await run(cwd);
       } finally {
-        await local(["worktree", "remove", "--force", "--force", cwd], directory, undefined, AbortSignal.timeout(60000))
-          .catch(error => report("Worktree cleanup failed: " + error));
+        await rm(cwd, { recursive: true, force: true }).catch(error => report("Worktree cleanup failed: " + error));
       }
     },
   };

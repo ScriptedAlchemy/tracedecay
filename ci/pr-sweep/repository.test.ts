@@ -259,16 +259,18 @@ test("worktree runs in the verified merge and always removes its checkout", asyn
   await assert.rejects(db.worktree(work, p, merge, async () => { throw Error("step failed"); }), /step failed/);
   assert.deepEqual(await readdir(work), []);
 
-  // Git refuses to remove a checkout without its .git file. The check's own outcome must survive that.
+  // A mount point cannot be removed. The check's own outcome must survive that.
   for (const [name, outcome] of [["failed", async () => 7], ["threw", async () => { throw Error("step failed"); }]] as const) {
     const dir = join(o.root, name), reports: string[] = [];
     await mkdir(dir);
     const done = db.worktree(dir, p, merge, async cwd => {
-      await rm(join(cwd, ".git"));
+      await mkdir(join(cwd, "held"));
+      execFileSync("mount", ["-t", "tmpfs", "tmpfs", join(cwd, "held")]);
       return outcome();
     }, message => reports.push(message));
     if (name === "failed") assert.equal(await done, 7);
     else await assert.rejects(done, /step failed/);
+    execFileSync("umount", [join(dir, "src/held")]);
     assert.equal(reports.length, 1);
     assert.match(reports[0], /Worktree cleanup failed/);
   }
@@ -276,6 +278,51 @@ test("worktree runs in the verified merge and always removes its checkout", asyn
   // A commit whose parents are not [target, head] is not the verified test merge.
   await assert.rejects(db.worktree(work, p, head, async () => assert.fail("must not run")), /Test merge or parents changed/);
   assert.deepEqual(await readdir(work), []);
+});
+
+test("a check's Git settings, hooks and refs do not reach another check", async t => {
+  const o = await origin(t);
+  const head = await o.commit("pr-30", o.master, { "text.txt": "one\ntwo\n" });
+  o.push(head, "refs/pull/30/head");
+  const p = o.pull(30, head, "master", o.master);
+  const db = repository(o.directory, signal, o.remote);
+  await db.fetch([p]);
+  const merge = await db.merge(p);
+  const objects = () => readdir(join(o.directory, "objects"), { recursive: true }).then(names => names.sort());
+  const before = await objects();
+  const state = (cwd: string) => [git(cwd, "config", "--list", "--local"), git(cwd, "for-each-ref"), git(cwd, "worktree", "list").split("\n").length];
+  const hooks = async (cwd: string) => readdir(git(cwd, "rev-parse", "--path-format=absolute", "--git-path", "hooks")).catch(() => []);
+  const [a, b, c] = ["a", "b", "c"].map(name => join(o.root, name));
+  for (const dir of [a, b, c]) await mkdir(dir);
+
+  await db.worktree(b, p, merge, async other => {
+    const clean = state(other);
+    await db.worktree(a, p, merge, async cwd => {
+      // The check can still read the history that GitHub's checkout has.
+      assert.equal(git(cwd, "rev-parse", "HEAD", "refs/heads/master", "refs/pull/30/head"), [merge, o.master, head].join("\n"));
+      assert.equal(git(cwd, "diff", "--name-only", o.master + "..." + head), "text.txt");
+      assert.equal(git(cwd, "status", "--porcelain"), "");
+      git(cwd, "commit", "--quiet", "--allow-empty", "--message", "extra");
+      git(cwd, "config", "core.autocrlf", "true");
+      git(cwd, "config", "extensions.worktreeConfig", "true");
+      git(cwd, "config", "--worktree", "core.sparseCheckout", "true");
+      git(cwd, "update-ref", "refs/heads/master", head);
+      git(cwd, "tag", "left-behind");
+      const directory = git(cwd, "rev-parse", "--path-format=absolute", "--git-path", "hooks");
+      await mkdir(directory, { recursive: true });
+      await writeFile(join(directory, "post-checkout"), "#!/bin/sh\necho hooked >hooked\n", { mode: 0o755 });
+    });
+    assert.deepEqual(state(other), clean);
+    assert.deepEqual(await hooks(other), []);
+    await db.worktree(c, p, merge, async cwd => {
+      assert.equal(await readFile(join(cwd, "text.txt"), "utf8"), "one\ntwo\n");
+      assert.ok(!(await readdir(cwd)).includes("hooked"));
+      assert.deepEqual(state(cwd), clean);
+      assert.deepEqual(await hooks(cwd), []);
+    });
+  });
+  assert.equal(await db.merge(p), merge);
+  assert.deepEqual(await objects(), before);
 });
 
 test("Git can operate in a session-owned object database", async t => {
