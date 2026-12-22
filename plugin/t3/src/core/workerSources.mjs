@@ -125,12 +125,14 @@ function captureHints(root, prefix, terms, untracked, count) {
     const identifiers = terms?.identifiers;
     if (mentions.size < sample.context.files) return { mentions };
     if (search) scope.paths = literalPaths(mentions) ?? scope.paths;
-    const every = search && terms.literals.length > 1
-      ? yield* matchingPaths(root, scope, terms.literals, { every: true }) : undefined;
-    if (!identifiers?.length) return { mentions, every };
-    const patterns = identifiers.flatMap(name => declarationPrefixes.flatMap(keyword =>
+    const patterns = identifiers?.flatMap(name => declarationPrefixes.flatMap(keyword =>
       [keyword + ' ' + name, keyword + '\t' + name]));
-    const declarations = yield* matchingPaths(root, scope, patterns, { identifiers });
+    // These share one deadline, so a second pass must not wait for the first.
+    const [every, declarations] = yield* Effect.all([
+      search && terms.literals.length > 1
+        ? matchingPaths(root, scope, terms.literals, { every: true }) : Effect.succeed(undefined),
+      matchingPaths(root, scope, patterns, { identifiers }),
+    ], { concurrency: 2 });
     return { mentions, every, declarations };
   });
   return search ? Effect.timeout(hints, 10000) : hints;
