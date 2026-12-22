@@ -277,7 +277,7 @@ export function Village({
   const [visiting, setVisiting] = useScopedState<{ id: string; issue: boolean } | null>(scope ?? '', () => null);
   const spot = visiting && places.get(visiting.id);
 
-  const [anchor, setAnchor] = useScopedState<string | null>((scope ?? '') + (projectWork?.arriving ? ' arriving' : ''), () => {
+  const [anchor, setAnchor] = useScopedState<string | null>(projectWork?.arriving ? scope + ' arriving' : scope ?? '', () => {
     if (projectWork?.currentActorId && actors.has(projectWork.currentActorId)) return projectWork.currentActorId;
     if (streets.length <= 2) return null;
     return (people.find((r) => r.requests > 0) ?? people.find(working))?.actor.id ?? null;

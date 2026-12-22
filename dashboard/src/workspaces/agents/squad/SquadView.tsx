@@ -494,6 +494,8 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
   stage: string;
 }) {
   const { scope } = model;
+  // A saved selection can only be shown once the first roster names its resident.
+  const rosterScope = projectWork?.arriving ? scope + ' arriving' : scope;
   const headingId = useId();
   const unavailableId = useId();
   const mapHeading = useRef<HTMLHeadingElement>(null);
@@ -523,7 +525,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
   const drawerId = useId();
   const returning = returnToRequest && requestKey(returnToRequest);
   const [requestTarget, setRequestTarget] = useScopedState(scope, () => returning);
-  const [liveDrawer, setDrawer] = useScopedState<'agents' | 'requests' | 'agent' | null>(scope, () =>
+  const [liveDrawer, setDrawer] = useScopedState<'agents' | 'requests' | 'agent' | null>(rosterScope, () =>
     returnToRequest ? 'requests'
       : selectedId === null || (onInspectFile && supportsVillage()) ? null : 'agent',
   );

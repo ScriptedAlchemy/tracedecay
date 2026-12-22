@@ -567,4 +567,10 @@ test('the project page restores the lead request once when the host confirms foc
     await changed.render(props);
     await changed.settle();
     assert.ok(document.activeElement === button(changed.container), 'The kept page returns to its request');
+    // Without a request to return to, a second visit still shows the agent that was chosen here.
+    await changed.render({ ...props, scope: { ...scope, projectId: 'elsewhere' } });
+    assert.equal(changed.container.querySelector('[aria-label="Selected agent"]'), null);
+    await changed.render(props);
+    await changed.settle();
+    assert.match(changed.container.querySelector('[aria-label="Selected agent"]').textContent, /Reviewer/);
   });
