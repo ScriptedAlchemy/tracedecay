@@ -24,7 +24,11 @@ async function readDashboard() {
     throw new DashboardPackageError('incompatible');
   const directory = join(dirname(file), 'app-dist');
   const { allFiles, gzip } = JSON.parse(await readFile(join(directory, 'asset-manifest.json'), 'utf8'));
-  const sources = ['index.html', 'standalone.css', 'standalone.js'];
+  const chunks = allFiles.filter(name => typeof name === 'string' &&
+    (/^world-[a-z0-9]+\.js(?:\.LICENSE\.txt)?$/.test(name) ||
+      /^static\/css\/async\/[a-z0-9]+\.[a-f0-9]{10}\.css$/.test(name)));
+  const sources = ['index.html', 'standalone.css', 'standalone.js', 'streets.glb.pack', 'workshop.glb.pack',
+    ...new Set(chunks)].sort();
   const pairs = sources.filter(name => Object.hasOwn(gzip, name)).map(name => [name, name + '.gz']);
   const files = [...sources, ...pairs.map(([, encoded]) => encoded)].sort();
   if (!isDeepStrictEqual(gzip, Object.fromEntries(pairs)) || !isDeepStrictEqual(allFiles, files))
@@ -44,7 +48,7 @@ async function readDashboard() {
   for (const name of files) {
     const bytes = await readFile(join(directory, name));
     entry(name, bytes);
-    if (sources.includes(name)) contents.set(name, bytes.toString('utf8'));
+    if (sources.includes(name)) contents.set(name, bytes);
   }
   if (pairs.length) {
     digest.update('\0tracedecay-dashboard-gzip-v1\0');
@@ -57,12 +61,18 @@ async function readDashboard() {
 
 export async function startDashboard(client, history) {
   const contents = await readDashboard();
-  const assets = new Map([
-    ['/', ['text/html', contents.get('index.html').replace('data-history="disabled"',
-      history ? 'data-history="enabled"' : 'data-history="disabled"')]],
-    ['/standalone.js', ['text/javascript', contents.get('standalone.js')]],
-    ['/standalone.css', ['text/css', contents.get('standalone.css')]],
-  ]);
+  const assets = new Map();
+  for (const [name, bytes] of contents) {
+    if (name === 'index.html') {
+      assets.set('/', ['text/html; charset=utf-8', bytes.toString('utf8').replace('data-history="disabled"',
+        history ? 'data-history="enabled"' : 'data-history="disabled"')]);
+    } else {
+      const type = name.endsWith('.js') ? 'text/javascript; charset=utf-8' :
+        name.endsWith('.css') ? 'text/css; charset=utf-8' :
+        name.endsWith('.txt') ? 'text/plain; charset=utf-8' : 'application/octet-stream';
+      assets.set('/' + name, [type, bytes]);
+    }
+  }
   const token = randomBytes(32).toString('base64url');
   const server = createServer(async (request, response) => {
     response.setHeader('Cache-Control', 'no-store');
@@ -75,7 +85,7 @@ export async function startDashboard(client, history) {
     if (headers.host !== host) return reply(403, { state: 'denied' });
     if (method === 'GET' && assets.has(url)) {
       const [type, body] = assets.get(url);
-      return response.writeHead(200, { 'Content-Type': type + '; charset=utf-8' }).end(body);
+      return response.writeHead(200, { 'Content-Type': type }).end(body);
     }
     const name = url.slice('/api/'.length);
     if (method !== 'POST' || !url.startsWith('/api/') || !Object.hasOwn(client, name))

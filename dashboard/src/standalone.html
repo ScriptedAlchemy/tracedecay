@@ -12,6 +12,7 @@
     <h1>Source and impact</h1>
     <label>Checkout <select id="checkout"></select></label>
     <button id="refresh" type="button">Refresh checkout</button>
+    <button id="explore" type="button" disabled>Explore Bramblewick</button>
     <div id="browse" hidden>
       <h2 id="directory"></h2>
       <p id="directory-coverage"></p>
@@ -27,6 +28,7 @@
           <h2 id="file-location"></h2>
           <pre id="file-source"></pre>
           <small id="file-digest"></small>
+          <button id="walk-file" type="button" hidden>Walk to file</button>
           <h2>Symbols</h2><p id="symbol-coverage"></p><ul id="symbols"></ul>
           <button id="next-source" type="button" hidden>Next source page</button>
         </div>
@@ -53,5 +55,6 @@
       </form>
     </article>
   </main>
+  <dialog id="bramblewick" aria-label="Bramblewick"></dialog>
 </body>
 </html>
