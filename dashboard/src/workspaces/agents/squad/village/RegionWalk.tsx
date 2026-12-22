@@ -9,6 +9,7 @@ import { discoveryBudget, guessCost, landNeeded, pageBudget, pageRows, reach, re
   type PageAddress } from './neighborhood.ts';
 import { estateOf, type Estate, type Place } from './worldPlan.ts';
 import type { Course } from './threadTravel.ts';
+import { routeFailures } from './useThreadTravel.ts';
 
 type Street = {
   project: TravelPlace;
@@ -489,7 +490,7 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
   return { approach, adopt, homeStreets, sites, gate, enter, notice, course, cancel, go, directories, table, withdraw, settled: land.settled, landFailed: land.failed,
     finish(success: boolean) {
       walk(undefined);
-      if (!success) tell('Route unavailable');
+      if (!success) tell('Route unavailable. ' + routeFailures.road);
     },
   };
 }

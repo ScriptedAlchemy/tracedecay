@@ -1,5 +1,6 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { actorLabel, type Checkout, type FileGate, type ProjectWork, type RepositoryEntry, type RepositorySurvey, type SquadViewProps, type TravelPlace } from '../model.ts';
+import { nameParts } from './fileName.ts';
 import { locateStreet, roadPosition } from './threadTravel.ts';
 import { landingResidents, tipKind, worktreeDoor, worktreeLanding } from './checkoutLandings.ts';
 import { useCheckoutLandings } from './useCheckoutLandings.tsx';
@@ -170,6 +171,12 @@ function streetGraphics(ready: (available: boolean) => void, continuous: boolean
       surface = undefined;
     },
   };
+}
+
+/** The plate cuts the start of a long name and never its ending. */
+function shortName(label: string) {
+  const [start, ending] = nameParts(label.split('/').at(-1)!);
+  return <><span>{start}</span>{ending && <span className="td-town-gate-ending">{ending}</span>}</>;
 }
 
 export default function CoastalWalk({ world, outing, returnGate, overview, mapTags, resume, pullRequestVisit, replay,
@@ -542,6 +549,8 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
     }
     return areas.size > 1 ? 3 : files.size > 1 ? 2 : files.size ? 1 : 0;
   }, [replay, people, owner, neighbors]);
+  // A plate shows part of a long name. The one with focus also shows its whole path.
+  const [namedKey, setNamed] = useState<string>();
   const [streetReady, setStreetReady] = useState<boolean>();
   const page = !!projectWork?.pageBridge;
   const continuous = !!journey?.bridge || page;
@@ -717,6 +726,7 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
         {showGraph && outsideSample
           ? <small>Outside this street’s graph sample.</small>
           : showGraph && (graphPending ? <small>Checking connections…</small>
+          : graph?.coverage.noCode && map.state !== 'stale' ? <small>No supported code on this street, so its doors have no code links.</small>
           : !map.generation || !graph ? <>
               <small>{map.state === 'stale' ? 'Graph changed. Links hidden until refreshed.' : 'Graph unavailable. You can still explore.'}</small>
               {survey && <button type="button" disabled={survey.busy || rechecking} onClick={event => {
@@ -1020,6 +1030,8 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
       observations={owner?.actor.files} checkoutId={value?.checkoutId}
       readPlaces={workspace ? undefined : projectWork?.readPlaces} />;
   }
+  const named = overview ? mapTags.find(tag => tag.key === namedKey) : undefined;
+  const namedPlot = named && stops.find(plot => plot.key === named.key.slice(5));
   return <>
     {overview && mapTags.map(tag => {
       if (!tag.key.startsWith('gate:')) return null;
@@ -1028,10 +1040,11 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
       const site = sites.find(site => site.key === plot.key);
       const tip = landings.tips.get(plot.key);
       const label = tip ? <>{tipKind(tip)}<small style={{ maxWidth: '100%' }}>{tip.name ?? tip.worktree ?? 'Detached'}</small></>
-        : site?.project ? plot.label : plot.label.split('/').at(-1);
+        : site?.project ? <span>{plot.label}</span> : shortName(plot.label);
       const rejoin = location.bookmark.free ? 'Back to road, then walk to ' + plot.label : undefined;
       return <button type="button" className="td-town-work td-town-gate" key={tag.key}
         style={{ left: tag.x, top: tag.y }} aria-label={rejoin ?? 'Walk to ' + plot.label} title={rejoin ?? plot.label}
+        onFocus={() => setNamed(tag.key)} onBlur={() => setNamed(current => current === tag.key ? undefined : current)}
         onClick={() => {
           location.bookmark.manual = true;
           crossing.current = undefined;
@@ -1041,6 +1054,8 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
           resume();
         }}>{label}</button>;
     })}
+    {namedPlot && <span className="td-town-gate-path" aria-hidden="true"
+      style={{ '--gate-x': named!.x + 'px', '--gate-y': named!.y + 'px' } as CSSProperties}>{namedPlot.label}</span>}
     <GuidedWalk unavailable={replay || !!(projectWork?.readMap && !reader)} overview={overview} review={review} plots={stops} graphics={graphics} start={start}
     operator={!journey && operator && operator.actorId === traveller?.actor.id ? operator.state : undefined}
     bookmark={location.bookmark} exit={exit} traveller={continuous || !actorsAvailable || replay ? undefined : traveller} boats={boats}

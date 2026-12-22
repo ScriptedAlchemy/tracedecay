@@ -163,6 +163,8 @@ export interface RepositoryGraph {
     readonly filesIndexed: number;
     readonly unresolved: number;
     readonly truncated: boolean;
+    /** The requested paths hold no file the engine can read. */
+    readonly noCode?: true;
     readonly limitations: readonly string[];
   };
 }

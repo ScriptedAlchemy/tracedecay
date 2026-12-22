@@ -49,12 +49,14 @@ export async function installStandalone(scratch, { withAddon = true } = {}) {
   const home = join(scratch, 'standalone-home');
   const cli = join(plugin, 'standalone.mjs');
   const modules = join(plugin, 'node_modules');
-  const planner = 'dashboard/scripts/bramblewick-index/districts.mjs';
+  // The dashboard command settles its map with the same rules the world draws.
+  const village = 'dashboard/src/workspaces/agents/squad/village';
+  const mapRules = ['dashboard/scripts/bramblewick-index/districts.mjs', village + '/landClaims.ts', village + '/avenue.ts'];
   await Promise.all([mkdir(join(plugin, 'src/lcm'), { recursive: true }), mkdir(modules, { recursive: true }),
     mkdir(dirname(addon), { recursive: true }), mkdir(home)]);
   await Promise.all([
     copyFile(join(source, 'standalone.mjs'), cli),
-    !resources && cp(join(source, '../..', planner), join(root, planner)),
+    ...mapRules.map(name => cp(join(source, '../..', name), join(root, name))),
     cp(join(source, 'src/automation'), join(plugin, 'src/automation'), { recursive: true, dereference: true }),
     cp(join(source, 'src/recall'), join(plugin, 'src/recall'), { recursive: true, dereference: true }),
     ...['standaloneAutomation.ts', 'standaloneDecisions.ts', 'standaloneHistory.ts', 'historyArchive.ts', 'historyCapture.ts', 'historyCredentials.ts', 'historyExport.ts', 'historyFile.ts', 'historyImport.ts'].map(name =>

@@ -13,7 +13,7 @@ import { roadPosition, streetDoors, walkCourse, type Journey, type Street } from
 import type { useRegionWalk } from './RegionWalk.tsx';
 import { quayPlace } from './neighborhood.ts';
 import { placeAt } from './worldPlan.ts';
-import type { useThreadTravel } from './useThreadTravel.ts';
+import { routeFailures, type useThreadTravel } from './useThreadTravel.ts';
 import type { ResidentPost } from './residentTravel.ts';
 import { residentStatusLabels, walkPeople, type WalkCharacter } from './walkPeople.ts';
 import { advance, restorePose, runPace, square, walkZone, type RoadBounds, type WalkPose } from './walkRoad.ts';
@@ -702,7 +702,7 @@ export function GuidedWalk({
       aria-label="Walk Bramblewick"
       tabIndex={0}
       data-zone={view.zone}
-      data-follow={region?.course ? 'walking' : follow?.phase}
+      data-follow={region?.course ? 'walking' : follow?.phase} data-route-failure={follow?.failure}
       data-road={view.path}
       onPointerDownCapture={e => {
         buttonTap.current = undefined;
@@ -792,6 +792,7 @@ export function GuidedWalk({
             {follow.explicit && <button type="button" onClick={() => interrupt.current()}>Stop</button>}
           </> : <>
             {follow.phase === 'blocked' && <small>{follow.problem}</small>}
+            {follow.failure && follow.problem === 'Route unavailable' && <small>{routeFailures[follow.failure]}</small>}
             <button type="button" onClick={follow.resume}>Follow {follow.name}</button>
           </>}
         </div>}

@@ -846,16 +846,38 @@
 }
 
 .td-town .td-town-gate {
-  max-width: min(120px, 32%);
+  max-width: min(150px, 38%);
   min-height: 30px;
+  gap: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
   color: #ffebc8;
   background: #34261ee6;
   border-color: #d8af76;
 }
+.td-town .td-town-gate > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.td-town .td-town-gate > .td-town-gate-ending { flex: none; }
 .td-town .td-town-gate-offscreen { visibility: hidden; }
+.td-town-gate-path {
+  position: absolute;
+  z-index: 6;
+  left: clamp(8px, calc(var(--gate-x) - 150px), calc(100% - 308px));
+  top: min(calc(var(--gate-y) + 40px), calc(100% - 64px));
+  width: max-content;
+  max-width: min(300px, calc(100% - 16px));
+  padding: 5px 9px;
+  border: 1px solid #ffcc70;
+  border-radius: 8px;
+  background: #21180f;
+  color: #fff2cd;
+  font: 600 12px/1.35 system-ui, sans-serif;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
 @media (pointer: coarse) {
   .td-town .td-town-gate { min-height: 42px; }
 }
