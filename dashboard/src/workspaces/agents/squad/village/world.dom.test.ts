@@ -26,6 +26,8 @@ const presentations = vi.hoisted(() => new Map<HTMLCanvasElement, PresentedFrame
 let adapter: string | undefined;
 const appleParavirtualAdapter = 'ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, Unspecified Version)';
 let parallel = false;
+// Each scene is prepared for the direct view and for the canal's mirror.
+const passes = 2;
 const completion = 0x91b1;
 
 vi.mock('three', async (importOriginal) => {
@@ -599,7 +601,7 @@ it('retains the public coast lamps across a canvas transfer and retires them on 
     vi.advanceTimersByTime(21000);
     firstFrame();
     expect(probe.render).toHaveBeenCalledTimes(2);
-    expect(surface.renderer.compile).toHaveBeenCalledOnce();
+    expect(surface.renderer.compile).toHaveBeenCalledTimes(passes);
     expect(lamp.geometry).toBe(geometry);
     expect(probe.remove).not.toHaveBeenCalled();
     expect(probe.info.memory.geometries).toBe(1);
@@ -943,7 +945,7 @@ it('submits the latest pose once cold street shaders finish linking', () => {
   const pose = { path: 'hall', distance: 0, side: 0, facing: 1 } as const;
   coast.position(pose, 0);
   firstFrame();
-  expect(renderer.compile).toHaveBeenCalledOnce();
+  expect(renderer.compile).toHaveBeenCalledTimes(passes);
   expect(rendered.has(canvas)).toBe(false);
   expect(canvas.dataset.scene).toBeUndefined();
   expect(fence).not.toHaveBeenCalled();
@@ -953,7 +955,7 @@ it('submits the latest pose once cold street shaders finish linking', () => {
   step(3);
   const program = renderer.info.programs![0]!.program;
   expect(gl.getProgramParameter).toHaveBeenCalledWith(program, completion);
-  expect(renderer.compile).toHaveBeenCalledOnce();
+  expect(renderer.compile).toHaveBeenCalledTimes(passes);
   expect(rendered.has(canvas)).toBe(false);
   vi.mocked(gl.getProgramParameter).mockReturnValue(true);
   step();
@@ -1049,20 +1051,56 @@ it('keeps the in-flight GPU fence across remount without relinking the retained 
     firstFrame();
     expect(retire).toHaveBeenCalledWith(departure);
     expect(draw).toHaveBeenCalledTimes(2);
-    expect(renderer.compile).toHaveBeenCalledOnce();
-    expect(gl.getProgramParameter).toHaveBeenCalledOnce();
+    expect(renderer.compile).toHaveBeenCalledTimes(passes);
+    expect(gl.getProgramParameter).toHaveBeenCalledTimes(passes);
 
     // A fresh street on this renderer owns different materials.
     next.release(true);
     const replacement = successor.streets(draw);
     replacement.prepare(new T.Scene(), camera);
     firstFrame();
-    expect(renderer.compile).toHaveBeenCalledTimes(2);
+    expect(renderer.compile).toHaveBeenCalledTimes(2 * passes);
     expect(draw).toHaveBeenCalledTimes(3);
   } finally {
     canvas.remove();
     bridge.release();
   }
+});
+
+it('links the programs of the mirrored canal and of late paint before the first draw', () => {
+  parallel = true;
+  const { scene: world } = mount();
+  const view = new T.Scene();
+  const camera = new T.PerspectiveCamera();
+  const draw = vi.fn();
+  const surface = world.streets(draw);
+  let painted = false;
+  surface.waitForPaint(() => painted);
+  surface.prepare(view, camera);
+  const { renderer } = surface;
+  const gl = renderer.getContext() as WebGL2RenderingContext;
+  const targets: unknown[] = [];
+  let target: unknown = null;
+  const setTarget = renderer.setRenderTarget.bind(renderer);
+  vi.spyOn(renderer, 'setRenderTarget').mockImplementation(next => { target = next; setTarget(next); });
+  const compile = vi.mocked(renderer.compile).getMockImplementation()!;
+  vi.mocked(renderer.compile).mockImplementation((...args) => { targets.push(target); return compile(...args); });
+  // A removed shadow type is replaced at the first draw, which links every prepared program again.
+  expect(renderer.shadowMap.type).toBe(T.PCFShadowMap);
+  vi.mocked(gl.getProgramParameter).mockReturnValue(true);
+  firstFrame();
+  expect(targets).toEqual([null, expect.any(T.WebGLRenderTarget)]);
+  expect(draw).not.toHaveBeenCalled();
+  painted = true;
+  vi.mocked(gl.getProgramParameter).mockReturnValue(false);
+  surface.wake();
+  step(6);
+  expect(targets).toHaveLength(4);
+  expect(draw).not.toHaveBeenCalled();
+  vi.mocked(gl.getProgramParameter).mockReturnValue(true);
+  firstFrame();
+  expect(draw).toHaveBeenCalledOnce();
+  expect(renderer.compile).toHaveBeenCalledTimes(2 * passes);
 });
 
 it('abandons stale shader polls and GPU fences when the WebGL context is lost', () => {
@@ -1091,7 +1129,7 @@ it('abandons stale shader polls and GPU fences when the WebGL context is lost', 
   vi.mocked(gl.getProgramParameter).mockReturnValue(true);
   canvas.dispatchEvent(new Event('webglcontextrestored'));
   firstFrame();
-  expect(renderer.compile).toHaveBeenCalledTimes(2);
+  expect(renderer.compile).toHaveBeenCalledTimes(2 * passes);
   expect(draw).toHaveBeenCalledOnce();
   expect(canvas.dataset.scene).toBe('street');
   canvas.dispatchEvent(new Event('webglcontextlost'));

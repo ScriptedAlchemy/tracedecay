@@ -52,7 +52,8 @@ export function mountWorld(
   }
   const software = transfer ? !renderer.shadowMap.enabled : !accelerated || needsSoftwareProfile();
   renderer.shadowMap.enabled = !software;
-  renderer.shadowMap.type = T.PCFSoftShadowMap;
+  // Three replaces a removed type at its first shadow draw. Every program prepared before that is then linked again.
+  renderer.shadowMap.type = T.PCFShadowMap;
   renderer.shadowMap.autoUpdate = false;
   const kit = transfer?.kit ?? streetKit();
   let w = 0, h = 0, ratio = 1, last = 0, yieldUntil = 0;
@@ -66,7 +67,7 @@ export function mountWorld(
     schedule();
   }
   let streetView: (() => void) | undefined;
-  let prepare: (() => void) | undefined;
+  let prepare: ((repainted?: boolean) => void) | undefined;
   let paintReady: (() => boolean) | undefined;
   // Paint controls first. Queue links on the second paint, then leave a
   // paint boundary before first use even on drivers without parallel status.
@@ -125,8 +126,16 @@ export function mountWorld(
       return;
     }
     // Reserve the control paints while the textures are being prepared.
-    if (paintReady && !paintReady()) return;
-    paintReady = undefined;
+    if (paintReady) {
+      if (!paintReady()) return;
+      paintReady = undefined;
+      // Fresh textures bring new programs. Link those in the background too.
+      prepare?.(true);
+      if (!graphics.linked()) {
+        schedule();
+        return;
+      }
+    }
     if (!software) {
       neutral = false;
       displayed = true;
@@ -229,7 +238,7 @@ export function mountWorld(
       return {
         renderer, seed, wake, kit, software, map, coast: resume,
         prepare(scene: T.Scene, camera: T.Camera) {
-          if (!software) prepare = () => graphics.prepare(scene, camera);
+          if (!software) prepare = repainted => graphics.prepare(scene, camera, repainted);
         },
         submit(scene: T.Scene, camera: T.Camera, presented: () => void) {
           if (software) {
