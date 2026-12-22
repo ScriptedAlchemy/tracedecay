@@ -785,7 +785,7 @@ test('the emitted summary panel explains each pause and continues it without tou
     assert.deepEqual(commands[0], commands[1]);
     assert.deepEqual({ ...commands[0], commandId: '' }, { domain: 'summary', command: 'resume', commandId: '', input: {} });
 
-    const unfinished = { runId: 'run-1', ordinal: 1, completedAt: '2026-12-12T00:02:00.000Z', step: 3, saved: 3 };
+    const unfinished = { runs: [{ runId: 'run-1', ordinal: 1, completedAt: '2026-12-12T00:02:00.000Z', step: 3, saved: 3 }] };
     await show('unfinished', 'empty', { ...waiting, reason: 'stalled', savedSteps: 3, unfinished });
     await button('Continue summaries').click();
     await page.getByText(/T3 is working on one summary/).waitFor();

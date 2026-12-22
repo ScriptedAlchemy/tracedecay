@@ -61,10 +61,13 @@ const PausedSummaries = Schema.Struct({
   runs: Schema.NonEmptyArray(PausedRun).check(Schema.isMaxLength(maxPausedRuns)),
   dropped: Schema.optionalKey(Position),
 });
+// Runs that only the stored records show, and how many more no longer fit there. Continuing names them.
+const unfinished = Schema.optionalKey(Schema.Struct({
+  runs: Schema.NonEmptyArray(PausedRun).check(Schema.isMaxLength(maxPausedRuns + 1)), dropped: Schema.optionalKey(Position),
+}));
 const paused = Schema.optionalKey(Schema.Struct({
   reason: Schema.Union([pauseReason, Schema.Literal('stalled')]), resuming: Schema.Boolean, runs: Position, savedSteps: Position, dropped: Position, nextCalls: Position,
-  // Set when only the step records show the unfinished run. Continuing names it.
-  unfinished: Schema.optionalKey(PausedRun),
+  unfinished,
 }));
 const stopped = Schema.optionalKey(Schema.Array(Schema.Struct({
   runId: RunId, saved: Position, reason: stopReason, calls: Position,
@@ -82,6 +85,8 @@ export const HostedSummaryState = Schema.Struct({
   stopped: Schema.optionalKey(Schema.Array(StoppedRun).check(Schema.isMaxLength(maxPausedRuns))),
   // Stopped runs that no longer fit in the list.
   unlisted: Schema.optionalKey(Position),
+  // Runs from the stored `missedRuns` that this state already took over or settled.
+  missedSeen: Schema.optionalKey(Schema.Array(RunId).check(Schema.isMaxLength(maxPausedRuns))),
   configuration: Schema.Union([
     Schema.Struct({ enabled: Schema.Literal(false) }),
     Schema.Struct({ enabled: Schema.Literal(true), ...providerFields, ...evidenceOptions }),
@@ -191,8 +196,14 @@ export const RetiredSummaryRecord = Schema.Struct({
 
 export const HostedSummaryLatestAttempt = Schema.Struct({
   status: Schema.Literal('latest-attempt'), runId: RunId, ordinal: Schema.optionalKey(Position),
-  // Written by a run's last attempt before its result. Without that result or a run record, T3 accepted nothing.
+  // An earlier form of `missedRuns` that holds this one run.
   missed: Schema.optionalKey(Schema.Literal(true)),
+  // A run's last attempt adds the run here before it reads the thread. Without a result or a run record, T3
+  // accepted nothing for that run. `since` is the opt-in they belong to, and `dropped` counts the oldest ones
+  // that no longer fit.
+  missedRuns: Schema.optionalKey(Schema.Struct({
+    since: Schema.String, runs: Schema.Array(RunId).check(Schema.isMaxLength(maxPausedRuns)), dropped: Schema.optionalKey(Position),
+  })),
 });
 
 const publicEvidenceWorkflow = {
@@ -211,7 +222,7 @@ export const configureHostedSummary = defineFeatureCommand({
 });
 export const resumeHostedSummary = defineFeatureCommand({
   localId: 'resume', version: '1', input: Schema.Struct({
-    unfinished: Schema.optionalKey(PausedRun), restart: Schema.optionalKey(RunId), resend: Schema.optionalKey(RunId),
+    unfinished, restart: Schema.optionalKey(RunId), resend: Schema.optionalKey(RunId),
     lost: Schema.optionalKey(PausedRun),
   }),
   output: Schema.Struct({ state: Schema.Literal('queued') }), error: Schema.Literals(['nothing-paused', 'already-resuming', 'queue-full']),

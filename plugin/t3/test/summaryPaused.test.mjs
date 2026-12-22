@@ -763,14 +763,158 @@ for (const trigger of ['the user', 'the next completed run']) {
     const { unfinished, ...report } = await paused(app);
     assert.deepEqual(report, { reason: 'stalled', resuming: false, runs: 1, savedSteps: 0, dropped: 0, nextCalls: 16 });
     app.restart();
-    assert.equal((await paused(app)).unfinished.runId, 'run');
+    assert.deepEqual((await paused(app)).unfinished.runs.map(({ runId }) => runId), ['run']);
     rejects = false;
-    if (trigger === 'the user') await app.work(...app.resume(Date.parse(unfinished.completedAt) + 1_000, { unfinished }));
+    if (trigger === 'the user') await app.work(...app.resume(Date.parse(unfinished.runs[0].completedAt) + 1_000, { unfinished }));
     else await app.work(app.addRun(2, small));
     assert.equal(app.requests.length, steps + (trigger === 'the user' ? 0 : 1));
     paidOnce(app);
     assert.equal(await paused(app), undefined);
     assert.equal((await app.history({ runId: 'run', step: steps - 1 })).state, 'ready');
+  });
+}
+
+/** Runs whose summaries fail on every attempt: T3 rejects each result, or the thread cannot be read. */
+async function loseRuns(app, jobs, unreadable = false) {
+  const before = app.requests.length;
+  for (const job of jobs) {
+    if (unreadable) app.failReads(true);
+    else {
+      app.occupy(true);
+      app.beforeSettlement(() => { throw new FeatureEvidenceError({ reason: 'stale' }); });
+    }
+    await app.work(job);
+    app.failReads(false);
+    app.beforeSettlement(() => {});
+    if (!unreadable) app.occupy();
+  }
+  assert.equal(app.requests.length, before);
+}
+const published = app => [app.state().publication, ...app.state().previousPublications ?? []].filter(Boolean).map(({ ordinal }) => ordinal);
+/** Presses Continue until nothing waits. */
+async function continueAll(app) {
+  for (let click = 0; click < 12; click++) {
+    const { unfinished, runs, nextCalls } = await paused(app) ?? { runs: 0 };
+    if (runs === 0) return;
+    const before = app.requests.length;
+    await app.work(...app.resume(undefined, { ...(unfinished && { unfinished }) }));
+    assert.ok(app.requests.length - before <= nextCalls, 'a click stays within the number shown');
+  }
+  assert.fail('Continue must finish every waiting run');
+}
+
+for (const cause of ['whose results T3 never accepts', 'whose thread cannot be read']) {
+  for (const count of [2, 3]) for (const trigger of ['the user', 'the next completed run']) {
+    test(`${count} runs in a row ${cause} are all listed until ${trigger} continues them`, async t => {
+      const app = enabledFixture(t);
+      await loseRuns(app, [first, ...Array.from({ length: count - 1 }, (_, index) => app.addRun(index + 2, small))], cause.endsWith('read'));
+      app.restart();
+      const { unfinished, ...report } = await paused(app);
+      assert.deepEqual(report, { reason: 'stalled', resuming: false, runs: count, savedSteps: 0, dropped: 0, nextCalls: 16 });
+      assert.deepEqual(unfinished.runs.map(({ ordinal }) => ordinal), Array.from({ length: count }, (_, index) => index + 1));
+      const next = trigger === 'the user' ? 0 : 1;
+      if (next) await app.work(app.addRun(count + 1, small));
+      await continueAll(app);
+      assert.deepEqual(published(app), Array.from({ length: count + next }, (_, index) => count + next - index));
+      paidOnce(app);
+      assert.equal(app.requests.length, steps + count - 1 + next);
+      assert.equal(await paused(app), undefined);
+    });
+  }
+}
+
+test('a run lost while others wait is listed with them', async t => {
+  const app = enabledFixture(t);
+  app.policy.code = 'background-off';
+  await app.work(first, app.addRun(2, small));
+  allow(app);
+  await loseRuns(app, [app.addRun(3, small)]);
+  const { reason, runs } = await paused(app);
+  assert.deepEqual([reason, runs], ['background-off', 3]);
+  await continueAll(app);
+  assert.deepEqual(published(app), [3, 2, 1]);
+  paidOnce(app);
+});
+
+test('a run lost behind a summary with paid steps hides neither', async t => {
+  const app = enabledFixture(t);
+  Object.assign(app.policy, { code: 'daily-limit', after: 4 });
+  app.beforeSettlement(plan => { if (plan.state.paused) throw new FeatureEvidenceError({ reason: 'stale' }); });
+  await app.work(first);
+  allow(app);
+  const { active: _active, ...state } = app.state();
+  app.setState(state);
+  await loseRuns(app, [app.addRun(2, small)]);
+  const { runs, savedSteps } = await paused(app);
+  assert.deepEqual([runs, savedSteps], [2, 4]);
+  await continueAll(app);
+  assert.deepEqual(published(app), [2, 1]);
+  paidOnce(app);
+  assert.equal(app.requests.length, steps + 1);
+});
+
+for (const trigger of ['the user', 'the next completed run']) {
+  test(`lost runs past the limit are counted, also after ${trigger} continues`, async t => {
+    const app = enabledFixture(t, { toolCount: 0, textRepeats: 1 });
+    await loseRuns(app, [first, ...Array.from({ length: 9 }, (_, index) => app.addRun(index + 2, small))]);
+    const { unfinished, ...report } = await paused(app);
+    assert.deepEqual(report, { reason: 'stalled', resuming: false, runs: 8, savedSteps: 0, dropped: 2, nextCalls: 16 });
+    assert.deepEqual(unfinished.runs.map(({ ordinal }) => ordinal), [3, 4, 5, 6, 7, 8, 9, 10]);
+    if (trigger === 'the user') await app.work(...app.resume(undefined, { unfinished }));
+    else await app.work(app.addRun(11, small));
+    const { runs, dropped } = await paused(app);
+    // A new run takes a place too, so one more old run is left out before two summaries finish.
+    assert.deepEqual([runs, dropped], trigger === 'the user' ? [7, 2] : [6, 3]);
+    await continueAll(app);
+    assert.deepEqual(published(app), trigger === 'the user' ? [10, 9, 8, 7, 6, 5, 4, 3] : [11, 10, 9, 8, 7, 6, 5, 4]);
+  });
+}
+
+test('a run lost before this list existed still loads, and the next lost run joins it', async t => {
+  const app = enabledFixture(t);
+  await loseRuns(app, [first]);
+  const [key] = app.rows().find(([name]) => name.startsWith('latest-attempt/'));
+  app.put(key, { status: 'latest-attempt', runId: 'run', ordinal: 1, missed: true });
+  assert.equal((await paused(app)).runs, 1);
+  await loseRuns(app, [app.addRun(2, small)]);
+  assert.equal((await paused(app)).runs, 2);
+  await continueAll(app);
+  assert.deepEqual(published(app), [2, 1]);
+});
+
+test('a last attempt that skips its run does not list it again after a newer result', async t => {
+  const app = enabledFixture(t);
+  await app.execute(app.addRun(2, { ...small, intent: 'steer' }), 3);
+  assert.equal((await app.read()).latestRun.reason, 'no-verified-exchange');
+  await app.work(app.addRun(3, small));
+  assert.deepEqual([await paused(app), published(app)], [undefined, [3]]);
+});
+
+for (const order of ['before', 'after']) {
+  test(`a run stopped during step 2, whose task starts ${order} step 3, pays for each step once`, async t => {
+    let release;
+    const held = new Promise(resolve => { release = resolve; });
+    const app = enabledFixture(t, { generate: (output, { index }) => index === 1 ? Effect.promise(() => held).pipe(Effect.as(output)) : Effect.succeed(output) });
+    const { jobs: [second] } = await app.execute();
+    const running = app.execute(second);
+    while (app.requests.length < 2) await new Promise(resolve => setImmediate(resolve));
+    const stopped = app.addRun(2, { ...small, status: 'interrupted' });
+    release();
+    const { jobs: [third] } = await running;
+    if (order === 'before') await app.work(stopped, third);
+    else {
+      const extra = app.execute(third);
+      const late = assert.rejects(app.execute(stopped), { reason: 'stale' });
+      const { jobs: [fourth] } = await extra;
+      await late;
+      await app.execute(stopped, 2);
+      await app.work(fourth);
+    }
+    assert.equal(app.requests.length, order === 'before' ? 2 : 3, 'at most the step that had already started is sent');
+    await continueAll(app);
+    assert.equal(app.requests.length, steps);
+    paidOnce(app);
+    assert.equal((await app.read()).state, 'ready');
   });
 }
 
@@ -858,10 +1002,10 @@ test('a request to continue from an outdated view follows the records and never 
   const { active: _active, ...state } = app.state();
   app.setState(state);
   const { unfinished } = await paused(app);
-  assert.equal(app.resume(Date.parse(unfinished.completedAt) + 60_000, { unfinished }), 'already-resuming',
+  assert.equal(app.resume(Date.parse(unfinished.runs[0].completedAt) + 60_000, { unfinished }), 'already-resuming',
     'a run whose tasks may still be running is left alone');
   allow(app);
-  await app.work(...app.resume(undefined, { unfinished: { ...unfinished, step: 2, saved: 2 } }));
+  await app.work(...app.resume(undefined, { unfinished: { runs: [{ ...unfinished.runs[0], step: 2, saved: 2 }] } }));
   assert.equal(app.requests.length, steps);
   paidOnce(app);
   assert.equal((await app.read()).state, 'ready');
