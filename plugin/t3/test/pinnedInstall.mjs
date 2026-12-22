@@ -1,15 +1,29 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
 import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
 import { companionName, hostTarget, selectVariant } from '../distribution.mjs';
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+
+export async function checkInstalled(home, store, state, options = {}) {
+  const env = { PATH: process.env.PATH, HOME: home, TMPDIR: home, T3_ROOT: process.env.T3_ROOT,
+    ...(store && { T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE: store }), TD_INSTALLED_TEST_STATE: state, ...options };
+  // The spec reporter preserves the installer's error type alongside its message.
+  const args = ['--test', '--test-reporter=spec', join(import.meta.dirname, 'installedHost.mjs')];
+  const output = await promisify(execFile)(process.execPath, args,
+    { env, timeout: 60000 }).catch(error => { throw new Error(error.stdout + error.stderr, { cause: error }); });
+  assert.match(output.stdout, /\bpass 1$/m);
+  const timings = output.stdout.match(/installed-host (\{[^\n]+\})/);
+  if (timings) console.log(timings[1]);
+  assert.doesNotMatch(output.stdout + output.stderr, /unexpected execution/);
+}
 
 async function source(directory, pin) {
   assert.ok(directory && pin, 'Provide both distribution paths and their trusted SHA-256 pins.');
@@ -27,13 +41,16 @@ async function source(directory, pin) {
 
 // Serve the original pinned files on literal loopback. Only the negative controls
 // replace a response. All acquisition and retry decisions belong to the T3 CLI.
-async function pinnedInstaller(t, checkInstalled) {
+async function pinnedInstaller(t) {
   const { T3_ROOT, TD_PREVIOUS_DISTRIBUTION, TD_PREVIOUS_SHA256, TD_CANDIDATE_DISTRIBUTION,
     TD_CANDIDATE_SHA256 } = process.env;
-  const old = await source(TD_PREVIOUS_DISTRIBUTION, TD_PREVIOUS_SHA256);
   const next = await source(TD_CANDIDATE_DISTRIBUTION, TD_CANDIDATE_SHA256);
-  assert.equal(old.release.pluginId, next.release.pluginId);
-  assert.notEqual(old.release.releaseId, next.release.releaseId);
+  // The first published companion has no predecessor.
+  const old = TD_PREVIOUS_DISTRIBUTION && await source(TD_PREVIOUS_DISTRIBUTION, TD_PREVIOUS_SHA256);
+  if (old) {
+    assert.equal(old.release.pluginId, next.release.pluginId);
+    assert.notEqual(old.release.releaseId, next.release.releaseId);
+  }
   const root = await mkdtemp(join(tmpdir(), 'tracedecay-pinned-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const state = join(root, 'state');
@@ -93,7 +110,7 @@ async function pinnedInstaller(t, checkInstalled) {
     const before = await readActivation();
     let manifest = source.bytes;
     let pin = source.pin;
-    if (fault === 'bad-pin') pin = before ? '0'.repeat(64) : old.pin;
+    if (fault === 'bad-pin') pin = before || !old ? '0'.repeat(64) : old.pin;
     if (['os', 'cpu', 'libc', 'abi'].includes(fault)) {
       const data = JSON.parse(manifest);
       const item = selectVariant(data.variants, hostTarget());
@@ -173,7 +190,7 @@ async function pinnedInstaller(t, checkInstalled) {
     const result = checkInstalled(root, undefined, state, {
       TD_INSTALLED_TEST_EXPECT_RELEASE_ID: source.release.releaseId,
       TD_INSTALLED_TEST_INVENTORY_SHA256: source.inventorySha256, TD_QUALIFY_SHA256: source.pin,
-      ...(reopen && { TD_INSTALLED_TEST_REOPEN: '1', TD_INSTALLED_TEST_WRITER_RELEASE_ID: old.release.releaseId }),
+      ...(reopen && { TD_INSTALLED_TEST_REOPEN: '1', TD_INSTALLED_TEST_WRITER_RELEASE_ID: (old ?? next).release.releaseId }),
       ...(damaged && { TD_INSTALLED_TEST_DAMAGED: '1' }),
       ...options,
     });
@@ -191,8 +208,8 @@ async function pinnedInstaller(t, checkInstalled) {
   return { old, next, state, cache, acquire, restart, closePublisher };
 }
 
-export async function pinnedRefusals(t, checkInstalled) {
-  const { old, next, acquire, restart } = await pinnedInstaller(t, checkInstalled);
+export async function pinnedRefusals(t) {
+  const { old, next, acquire, restart } = await pinnedInstaller(t);
   await restart(next, { refusal: 'The profile has no active feature selection.' });
   await acquire(next, 'redirect', /Cannot fetch remote companion file\./);
   await acquire(next, 'bad-pin', /Companion manifest SHA-256 differs from the trusted pin\./);
@@ -204,8 +221,8 @@ export async function pinnedRefusals(t, checkInstalled) {
   await restart(next, { refusal: 'The selected companion is disabled.' });
 }
 
-export async function pinnedUpgrade(t, checkInstalled) {
-  const { old, next, state, cache, acquire, restart, closePublisher } = await pinnedInstaller(t, checkInstalled);
+export async function pinnedUpgrade(t) {
+  const { old, next, state, cache, acquire, restart, closePublisher } = await pinnedInstaller(t);
   await acquire(old);
   await restart(old, { reopen: false });
   await writeFile(join(state, 'repo/src/library.ts'), 'export function checkout() { return false; }');
@@ -229,6 +246,27 @@ export async function pinnedUpgrade(t, checkInstalled) {
   await acquire(old, 'rollback');
   await restart(old);
   await acquire(next);
+  await closePublisher();
+  await restart(next);
+}
+
+// A first release has nothing to upgrade from or roll back to. A failed
+// verification must leave the profile without a selection.
+export async function pinnedFirstRefusals(t) {
+  const { next, acquire } = await pinnedInstaller(t);
+  await acquire(next, 'redirect', /Cannot fetch remote companion file\./);
+  await acquire(next, 'bad-pin', /differs from the trusted pin/);
+  await acquire(next, 'corrupt', /Artifact file size or SHA-256 differs from inventory/);
+  await acquire(next, 'abi', /No companion variant supports/);
+}
+
+export async function pinnedFirstInstall(t) {
+  const { next, state, acquire, restart, closePublisher } = await pinnedInstaller(t);
+  await acquire(next, 'interrupt');
+  await acquire(next);
+  await acquire(next, 'offline');
+  await restart(next, { reopen: false });
+  await writeFile(join(state, 'repo/src/library.ts'), 'export function checkout() { return false; }');
   await closePublisher();
   await restart(next);
 }
