@@ -142,10 +142,12 @@ jobs:
 test "$PROFILE" = dist
 echo packed > "my package.tgz"
 echo "path=$PWD/my package.tgz" >> "$GITHUB_OUTPUT"
+echo "npm=$PWD/my npm" >> "$GITHUB_OUTPUT"
 """
         exercise["run"] = """
 test "$TD_STANDALONE_PLATFORM" = x86_64-linux
 test "$(cat "$TD_STANDALONE_TARBALL")" = packed
+test "$TD_NPM_PACKAGES" = "$PWD/my npm"
 echo "$TD_STANDALONE_TARBALL" > tested
 """
         release["runs"]["steps"][0]["run"] = """

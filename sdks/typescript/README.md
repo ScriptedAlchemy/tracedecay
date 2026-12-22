@@ -1,7 +1,12 @@
 # Inspect a checkout with TraceDecay
 
-Use Node.js 26 or later. Install the SDK and the standalone archive for your platform in the same project.
-Use artifacts from the same release.
+Use Node.js 26 or later. Install the SDK and the standalone application in the same project.
+
+```sh
+npm install @tracedecay/standalone@beta @tracedecay/sdk
+```
+
+For release archives, use artifacts from the same release.
 
 ```sh
 npm install ./tracedecay-standalone.tgz ./tracedecay-sdk.tgz

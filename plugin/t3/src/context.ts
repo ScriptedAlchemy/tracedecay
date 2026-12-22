@@ -10,6 +10,7 @@ import * as DateTime from 'effect/DateTime';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 
+import { redactCredentials } from './core/credentials.ts';
 import { Decision } from './impact.ts';
 import { projectDecisionHistory } from './impactHost.ts';
 import { type ContextIntent, selectDecisionContext } from './recall/context.ts';
@@ -94,7 +95,7 @@ const selectContext = Effect.fn('TraceDecay.selectContext')(function* (request: 
   const sourceRevision = `${projectRevision}:${selected.checkout.evidenceRevision}:${identity.binding}:${checkout.worktree}`;
   // The checkout is host evidence. Context callbacks have no file bytes to verify the saved digest.
   return selected.decisions.map((saved, index) => {
-    const decision = { ...saved, source: 'unavailable' };
+    const decision = { ...saved, note: redactCredentials(saved.note), source: 'unavailable' };
     const sourceId = 'decisions/' + decision.revision;
     if (edit) return {
       localId: 'scout-decision',

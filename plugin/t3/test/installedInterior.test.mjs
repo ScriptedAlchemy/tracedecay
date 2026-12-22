@@ -133,13 +133,16 @@ test('installed rooms follow calls, replay local probes and reject changed sourc
     const execute = Effect.runPromiseWith(yield* Effect.context());
     const places = [];
     const reads = [];
+    let surveyRoot;
     let id = 0;
     yield* Effect.promise(async () => {
       await page.exposeFunction('readFeature', async (plugin, operationId, operationVersion, input, options) => {
         assert.deepEqual(plugin, identity);
-        const pending = execute(runtime.invoke({ ...identity, generation, operationId, operationVersion,
+        const invoke = () => execute(runtime.invoke({ ...identity, generation, operationId, operationVersion,
           scope: options.scope, input, requestId: 'room-' + ++id,
           ...(options.deadlineMs !== undefined && { deadlineMs: options.deadlineMs }) }, host.principal));
+        if (operationId === 'checkout-map' && !input.directory && !input.branches) surveyRoot = invoke;
+        const pending = invoke();
         reads.push(pending);
         const { value } = await pending;
         if (operationId === 'checkout-places') {
@@ -147,6 +150,25 @@ test('installed rooms follow calls, replay local probes and reject changed sourc
           places.push({ input, value });
         }
         return { ok: true, value };
+      });
+      await page.evaluate(() => {
+        window.__THREE_DEVTOOLS__ = new EventTarget();
+        window.__THREE_DEVTOOLS__.addEventListener('observe', ({ detail: scene }) => {
+          if (!scene.isScene) return;
+          const after = scene.onAfterRender;
+          scene.onAfterRender = function (renderer, world, camera) {
+            after.call(this, renderer, world, camera);
+            const actor = scene.getObjectByName('actor');
+            if (!actor || !camera.isPerspectiveCamera) return;
+            window.walkerPose = actor.matrixWorld.toArray();
+            const mounted = name => {
+              const kinds = [];
+              scene.traverse(part => { if (part.name === name) kinds.push(part.userData.kind); });
+              return kinds.sort();
+            };
+            window.mountedMachines = { benches: mounted('function-operation'), exits: mounted('function-exit') };
+          };
+        });
       });
       await page.evaluate(scope => window.mount({
         availability: () => ({ available: true }),
@@ -158,7 +180,8 @@ test('installed rooms follow calls, replay local probes and reject changed sourc
       const street = page.getByRole('group', { name: 'Walk Bramblewick' });
       const button = name => street.getByRole('button', { name, exact: typeof name === 'string' });
       function received(path) {
-        const pages = places.filter(row => row.input.path === path && row.value.state === 'page');
+        const read = places.filter(row => row.input.path === path && row.value.state === 'page');
+        const pages = read.filter(row => row.value.generation === read.at(-1).value.generation);
         return readPlace(query => pages.find(p => p.value.offset === (query.offset ?? 0)).value,
           pages[0].input, new AbortController().signal);
       }
@@ -182,6 +205,7 @@ test('installed rooms follow calls, replay local probes and reject changed sourc
         await button('Enter building').waitFor();
         const [kind, , address] = JSON.parse(await street.getAttribute('data-road'));
         assert.deepEqual([kind, address], ['path', path]);
+        const pose = await walkerAtRest();
         if (path === 'tally.mjs') await frame('tally-gate', 'street');
         await street.focus();
         await page.keyboard.press('Enter');
@@ -190,6 +214,24 @@ test('installed rooms follow calls, replay local probes and reject changed sourc
         await header.getByText(path, { exact: true }).waitFor();
         await header.getByText(revision.slice(0, 12), { exact: true }).waitFor();
         await ready('file');
+        return pose;
+      }
+      async function walkerAtRest() {
+        let pose, last;
+        await t.waitFor(async () => {
+          last = pose;
+          pose = await page.evaluate(() => window.walkerPose);
+          assert.ok(pose && last);
+          assert.deepEqual(pose, last);
+        }, { interval: 200, timeout: 8000 });
+        return pose;
+      }
+      const mountedMachines = () => page.evaluate(() => window.mountedMachines);
+      async function parcels() {
+        const { value } = await surveyRoot();
+        const lots = value.entries.map(({ path, parcel }) => [path, parcel]);
+        assert.ok(lots.length > 1 && lots.every(([, parcel]) => Number.isSafeInteger(parcel)));
+        return lots;
       }
       try {
         const start = page.getByRole('button', { name: 'Walk Bramblewick' });
@@ -206,7 +248,7 @@ test('installed rooms follow calls, replay local probes and reject changed sourc
         await page.locator('.td-town-viewport canvas[data-scene="street"]:not([data-gate]):not([data-building])').waitFor();
         await button('Street').click();
 
-        await enter('tally.mjs');
+        const doorstep = await enter('tally.mjs');
         await frame('tally-studies', 'file');
         const directorySearch = street.getByLabel('Search definitions');
         await directorySearch.fill('Ledger.entries');
@@ -421,9 +463,54 @@ test('installed rooms follow calls, replay local probes and reject changed sourc
         assert.notEqual(places.at(-1).value.generation, places[0].value.generation);
         await button('call · L2').click();
         assert.equal(await operationCode.innerText(), 'fold(amount)');
+        await frame('tally-call-bench', 'function');
+        assert.deepEqual(await mountedMachines(), { benches: ['call', 'read', 'return'], exits: ['return'] });
+        assert.equal(await button('branch · L2').count(), 0);
+        const lots = await parcels();
+        const before = await received('tally.mjs');
+        await button('Back').click();
+
+        // Give one function a guard and a second callee, on its own line.
+        const guarded = tally.replace('import { fold }', 'import { fold, label }')
+          .replace('{ return fold(amount); }', '{ if (amount < 0) return label(amount); return fold(amount); }');
+        await writeFile(join(root, 'tally.mjs'), guarded);
+        await button('Refresh file').click();
+        await button(/^measure tally/).waitFor();
+        await ready('file');
+        await frame('tally-reindexed', 'file');
+        await button(/^measure tally/).click();
+        await ready('function');
+        await button('branch · L2').click();
+        assert.equal(await operationCode.innerText(), 'amount < 0');
+        await frame('tally-guard-bench', 'function');
+        assert.deepEqual(await mountedMachines(), { benches: ['branch', 'operation'], exits: ['false', 'true'] });
+        await button(/^true → block/).click();
+        await button('call · L2').click();
+        assert.equal(await operationCode.innerText(), 'label(amount)');
+        await street.getByText('Binding · resolved').waitFor();
+        await button('Follow label').waitFor();
+        const after = await received('tally.mjs');
+        const [plainFile, guardedFile] = [before, after].map(index => index.files.get('tally.mjs'));
+        const [plain, changed] = [plainFile, guardedFile].map(file => file.definitions.find(d => d.name === 'measure'));
+        assert.equal(guardedFile.digest, digest(guarded));
+        // The lexical address survives the edit. Only the digest names these exact bytes.
+        assert.equal(changed.id, plain.id);
+        await street.getByText('Source address', { exact: true }).click();
+        await street.getByText('Declaration ' + plain.id, { exact: true }).waitFor();
+        await street.getByText('File digest ' + digest(guarded), { exact: true }).waitFor();
+        const calls = definition => definition.blocks.flatMap(b => b.operations).filter(op => op.kind === 'call')
+          .map(op => after.definitions.get(op.target).definition.name).sort();
+        assert.deepEqual([calls(plain), calls(changed)], [['fold'], ['fold', 'label']]);
+        const others = file => file.definitions.filter(d => d.name !== 'measure');
+        assert.ok(others(plainFile).length > 5);
+        assert.deepEqual(others(guardedFile), others(plainFile));
+        assert.deepEqual(after.files.get('bump.mjs'), before.files.get('bump.mjs'));
+        assert.deepEqual(await parcels(), lots);
+        t.diagnostic(JSON.stringify({ reindexed: changed.id, unrelatedRooms: others(guardedFile).length, parcels: lots }));
         await button('Street').click();
         assert.equal(await street.getAttribute('data-road'), gate);
         assert.ok(await street.evaluate(node => node === document.activeElement));
+        assert.deepEqual(await walkerAtRest(), doorstep);
         await button('Return to square').click();
         await enter('census.py');
         await button(/^Census.enroll census/).click();

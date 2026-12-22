@@ -12,7 +12,7 @@ Use the [standalone reference](STANDALONE.md) for the commands and
 | Hooks and history | Provider observations, missing evidence, consent, redaction and handoff | [Provider fixtures](test/providerHook.test.mjs), [conversation reads](test/standaloneConversation.test.mjs) |
 | Automation | Scheduled work, dispatch admission, receipt recovery, erasure and isolation | [CLI and scheduler](test/automationStandalone.test.mjs), [erasure](test/summaryErasureAdversarial.test.mjs), [scope](test/summaryScopeAdversarial.test.mjs) |
 | SDK and dashboard | Offline install, source lookup, decision persistence, stale writes and private access | [Installed packages](../../sdks/typescript/test/installed-package.test.mjs) |
-| Release | Offline npm install, native code queries and packaged servers | [Package tests](test/standalonePackage.test.mjs), [MCPB exercise](../../scripts/build-mcpb.py) |
+| Release | Offline npm install, native code queries and packaged servers | [Package tests](test/standalonePackage.test.mjs), [npm registry installs](test/npmPackages.test.mjs), [MCPB exercise](../../scripts/build-mcpb.py) |
 | T3 | Hosted startup and worker restart without a TraceDecay daemon | [Hosted startup](test/hostedStartup.test.mjs) |
 
 For native tests, point `TRACEDECAY_ENGINE_ADDON` at the Bazel-built addon

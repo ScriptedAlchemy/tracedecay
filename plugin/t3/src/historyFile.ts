@@ -43,6 +43,11 @@ export const feedbackTable = `CREATE TABLE tracedecay_decision_feedback (
   project TEXT NOT NULL, revision INTEGER NOT NULL, verdict TEXT, feedbackRevision INTEGER NOT NULL,
   PRIMARY KEY (project, revision)
 ) STRICT, WITHOUT ROWID`;
+// Present only between replacing credentials and rebuilding the file. It holds
+// the confirmed scan, so an interrupted removal can be finished.
+export const removalTable = `CREATE TABLE tracedecay_credential_removal (
+  scan TEXT NOT NULL
+) STRICT`;
 const normalizeSql = (sql: string) => sql.replace(/\s+/gu, ' ');
 const isNativePath = (file: string) => nativeStores.has(basename(file).toLowerCase());
 
@@ -77,6 +82,7 @@ export const requireStandaloneHistory = Effect.fn('TraceDecay.requireStandaloneH
       if (name === 'tracedecay_history_imports' && hasExchanges && sql === importTable) continue;
       if (name === 'tracedecay_erasures' && hasExchanges && sql === erasureTable) continue;
       if (name === 'tracedecay_invalidations' && hasExchanges && sql === invalidationTable) continue;
+      if (name === 'tracedecay_credential_removal' && sql === removalTable) continue;
       if (name === 'tracedecay_decision_feedback' && hasDecisions && sql === feedbackTable) continue;
       // The capture service validates its own schema. A missing or damaged
       // ledger must not prevent an operator from exporting retained exchanges.

@@ -348,10 +348,11 @@ inventories, assets and canonical provenance against the bytes already stored
 under that release ID. Provenance names the run and attempt. Assembling the
 same targets again in another run or attempt changes the canonical provenance
 and is refused for an existing release ID. Keep the existing release and
-produce a new ID for changed bytes. Serve only the staged
-`assets/` directory at the versioned path on the HTTPS origin. Keep that
-versioned path write-once, with no redirect or mutable alias. GitHub release
-asset URLs cannot serve this directory hierarchy.
+produce a new ID for changed bytes.
+
+[Publish the release](#publish-a-release) to npm. To serve it from your own HTTPS
+origin as well, put the staged `assets/` directory at a write-once versioned
+path, with no redirect or mutable alias, and check that origin:
 
 ```sh
 node plugin/t3/release-candidate.mjs verify-hosted "$STAGED_RELEASE" "$MANIFEST_URL" "$REVIEWED_PIN"
@@ -369,10 +370,119 @@ disposable profile. Require the installed browser journeys to pass before
 approving the release. Track coverage separately for each advertised desktop
 and browser environment.
 
-After verification, record the release ID, exact manifest URL and reviewed
-SHA-256 in the maintainer-authenticated release announcement or reviewed host
-pin configuration. Use a channel with authority separate from the HTTPS
-asset origin. Consumers obtain that record before acquiring the manifest.
+After verification, record the exact manifest URL beside the reviewed SHA-256
+in the host's own pin configuration. Take the SHA-256 from the reviewed pin
+file below, never from the origin that serves the assets.
+
+## Publish a release
+
+[`companion-pins.json`](companion-pins.json) lists every release, oldest first.
+Each entry names the release ID, the TraceDecay commit, the companion SHA-256
+and the npm integrity of each package. An entry on `master` authorizes those
+bytes and no others. The registry is not a source of pins.
+
+Release `tracedecay-v40` is version `40.0.0` of these packages:
+
+| Host | Package |
+| --- | --- |
+| macOS arm64 | `@tracedecay/t3-companion-darwin-arm64` |
+| Linux x64, glibc | `@tracedecay/t3-companion-linux-x64-glibc` |
+| Windows x64 | `@tracedecay/t3-companion-win32-x64` |
+
+Each one holds the same `federation-artifacts.json` and `provenance.json`, and
+only its own target's files. npm never lets a published version change and
+records which workflow run built it. Packing the same candidate again with the
+same npm gives the same bytes. If they differ, publication stops.
+
+1. Dispatch **TraceDecay T3 remotes** on `master`. Wait for all four jobs. This
+   uploads Actions artifacts, which anyone signed in to GitHub can download.
+2. Dispatch **T3 companion release** with that commit, the run ID and
+   `mode: dry-run`. It merges the three targets, checks every Node and Electron
+   receipt, packs the npm packages and rehearses them on each target. It
+   publishes nothing. The run summary shows the pin entry.
+3. Commit that entry to the end of `companion-pins.json` through a reviewed
+   pull request. The file is public from then on.
+4. Dispatch the workflow again with the same commit and run ID and
+   `mode: publish`. It repeats the dry run, then publishes the packages and
+   their provenance. Both are permanent. The last job repeats the rehearsal
+   from the registry and verifies the provenance.
+
+The package names need a [one-time setup](../../docs/RELEASE-AUTOMATION.md#first-npm-publication-owner)
+before step 4. Add required reviewers to the `t3-companion-release` environment,
+which GitHub otherwise creates without protection.
+
+A rerun is safe. It publishes the packages that are missing and skips those that
+already have these bytes. It stops before publishing anything if one version
+holds other bytes. Build changed bytes under a new release ID. The Actions
+artifacts expire, so publish before the producing run's artifacts do.
+
+## Install a published release in T3
+
+T3 installs a companion from a directory or an HTTPS address, always under the
+manifest SHA-256 that you give it. Take `PIN` from `companionSha256` in the
+reviewed entry. Both forms below work with current T3.
+
+Unpack the package for the T3 server's platform and pass the directory:
+
+```sh
+npm pack @tracedecay/t3-companion-darwin-arm64@40.0.0
+tar -xzf tracedecay-t3-companion-darwin-arm64-40.0.0.tgz
+t3 plugins feature enable ./package --manifest-sha256 "$PIN"
+```
+
+Or pass the address of a public mirror that serves the files of an npm package
+without redirects. T3 checks every file against the pin, so the mirror cannot
+change what it installs, only fail to serve it:
+
+```sh
+t3 plugins feature enable https://cdn.jsdelivr.net/npm/@tracedecay/t3-companion-darwin-arm64@40.0.0/ \
+  --manifest-sha256 "$PIN"
+```
+
+T3's `T3CODE_FEATURE_COMPANION_CATALOG` takes the same address and pin, which
+puts the release in its **Feature companions** settings. The address names one
+platform, so a catalog belongs to one server.
+
+T3 cannot read the registry's `.tgz` address itself. That needs one change in
+its `FeaturePluginInstaller.acquireCompanion`: when an HTTPS source ends in
+`.tgz`, download it within a size limit, unpack it in memory and hand its files
+to the existing `acquireCompanionArtifact`. The pin already covers every byte.
+
+## Verify a published release
+
+From a TraceDecay checkout prepared for the matching T3 host, save the reviewed
+entry as `pin.json`.
+
+```sh
+node plugin/t3/release-candidate.mjs verify-packages pin.json "$OUT/candidate"
+node plugin/t3/distribution.mjs install "$T3_ROOT" "$OUT/installed" "$PIN" "$OUT/candidate/assets"
+```
+
+The first command downloads all three packages, checks each against its pin
+before unpacking it, joins them and repeats the candidate review. To check a dry
+run, add the folder that holds its packages. `$OUT/candidate/assets` is also a
+directory that `t3 plugins feature stage` and T3's CLI archive builder accept.
+
+npm records who built each package. The release workflow checks it with
+`gh attestation verify`; `npm audit signatures` checks an installed copy.
+
+Rehearse the installer against those bytes with a prepared T3 host. Open the
+previous release the same way for `TD_PREVIOUS_DISTRIBUTION`. Leave both
+previous variables unset for the first release, which has nothing to upgrade
+from or roll back to.
+
+```sh
+T3_ROOT=/path/to/t3code TD_CANDIDATE_DISTRIBUTION="$OUT/candidate/assets" TD_CANDIDATE_SHA256="$PIN" \
+TD_PREVIOUS_DISTRIBUTION="$OUT/previous/assets" TD_PREVIOUS_SHA256="$PREVIOUS_PIN" \
+  bash .github/tools/remote-canary/node-test.sh plugin/t3/test/publishedCompanion.test.mjs
+```
+
+The T3 CLI installs the opened files from a temporary loopback HTTPS origin,
+laid out like the mirror address above.
+The rehearsal covers clean installation, interrupted and corrupt downloads,
+wrong pins, unsupported hosts, upgrade, offline restart and rollback. It runs
+on macOS and Linux. The Windows job installs and queries the native worker
+without T3.
 
 ## Select a release or roll back
 

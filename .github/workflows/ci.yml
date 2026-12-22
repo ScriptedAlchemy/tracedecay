@@ -253,7 +253,9 @@ jobs:
           python3 scripts/test-plan-release-recovery.py
           python3 scripts/test-check-release-artifacts.py
           python3 scripts/test-generate-release-inventory.py
-          python3 scripts/test-update-release-checksums.py
+          python3 scripts/test-release-draft.py
+          python3 scripts/test-npm-release-packages.py
+          node --test scripts/publish-npm-packages.test.mjs
 
       # Exercise the release guard scripts when admitting proposed changes.
       - name: Check the release guards
@@ -769,13 +771,13 @@ jobs:
       - name: Connect both stock MCP clients to the installed CLI
         run: bash scripts/test-stock-hosts.sh "$RUNNER_TEMP/tracedecay-standalone.tgz"
 
-  # Preserve the required check name and qualify release packaging on the
-  # same changes that previously exercised the shipped binary.
+  # Build, install and package the release application on the same changes that
+  # previously exercised the shipped binary.
   shipped-cli:
     permissions:
       contents: read
       id-token: write
-    name: Shipped CLI build (x86_64-linux)
+    name: Shipped package (x86_64-linux)
     if: >-
       ${{ github.event_name != 'pull_request' ||
       (startsWith(github.head_ref, 'release-please--') && !github.event.pull_request.draft) }}
@@ -825,6 +827,93 @@ jobs:
         timeout-minutes: 2
         shell: bash
         run: bash .github/actions/setup-bazel/report_disk.sh
+
+  # beta.142 failed only on these two release runners: the ARM64 build tool
+  # needed a newer glibc than Ubuntu 22.04 has, and the installed CLI rejected
+  # Windows input. Both runners are scarce, so only a ready release PR uses them.
+  shipped-native:
+    permissions:
+      contents: read
+      id-token: write
+    name: Shipped package (${{ matrix.platform }})
+    if: >-
+      ${{ github.event_name == 'pull_request' &&
+      startsWith(github.head_ref, 'release-please--') && !github.event.pull_request.draft }}
+    runs-on: ${{ matrix.platform == 'x86_64-windows' && 'windows-latest' || 'ubuntu-22.04-arm' }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: aarch64-linux, target: aarch64-unknown-linux-gnu, archive: tar.gz }
+          - { platform: x86_64-windows, target: x86_64-pc-windows-msvc, archive: zip }
+    # Gold crashes in its Cortex-A53 erratum fixup during the ARM addon link.
+    env:
+      BAZEL_LINKOPTS: ${{ matrix.platform == 'aarch64-linux' && '-fuse-ld=bfd' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Ubuntu 22.04 has Python 3.10, which is too old for the packagers.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15.3"
+
+      - uses: ./.github/actions/setup-bazel
+        with:
+          release-download-token: ${{ github.token }}
+          cache-key: release-${{ matrix.target }}
+          remote-download-outputs: toplevel
+          tailscale-client-id: >-
+            ${{ matrix.platform == 'x86_64-windows' && github.event.pull_request.head.repo.full_name == github.repository
+                && ((github.actor_id == '25274700' && vars.TS_BAZEL_CLIENT_ID)
+                    || (github.actor_id == '158243242' && vars.TS_BAZEL_BOT_CLIENT_ID)
+                    || (github.actor_id == '29139614' && vars.TS_BAZEL_RENOVATE_CLIENT_ID)) || '' }}
+
+      - name: Test the installed standalone CLI
+        id: standalone
+        uses: ./.github/actions/build-standalone
+        with:
+          platform: ${{ matrix.platform }}
+
+      - name: Read immutable packaging inputs
+        id: packaging
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "tag=v$(cat version.txt)" >> "$GITHUB_OUTPUT"
+          echo "epoch=$(git show -s --format=%ct HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Package and exercise the shipped artifacts
+        uses: ./.github/actions/package-release
+        with:
+          package: ${{ steps.standalone.outputs.path }}
+          tag: ${{ steps.packaging.outputs.tag }}
+          asset-prefix: tracedecay-${{ steps.packaging.outputs.tag }}
+          platform: ${{ matrix.platform }}
+          archive: ${{ matrix.archive }}
+          epoch: ${{ steps.packaging.outputs.epoch }}
+
+  # Branch protection requires this check name, so a failed native package
+  # blocks the release PR.
+  shipped-result:
+    name: Shipped CLI build (x86_64-linux)
+    needs: [shipped-cli, shipped-native]
+    if: >-
+      ${{ always() && !cancelled() && (github.event_name != 'pull_request' ||
+      (startsWith(github.head_ref, 'release-please--') && !github.event.pull_request.draft)) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every shipped package
+        env:
+          LINUX_RESULT: ${{ needs.shipped-cli.result }}
+          NATIVE_RESULT: ${{ needs.shipped-native.result }}
+          NATIVE_EXPECTED: ${{ github.event_name == 'pull_request' && 'success' || 'skipped' }}
+        run: |
+          echo "x86_64-linux: $LINUX_RESULT; aarch64-linux and x86_64-windows: $NATIVE_RESULT"
+          [[ "$LINUX_RESULT" == success && "$NATIVE_RESULT" == "$NATIVE_EXPECTED" ]]
 
   # Frontend checks require no Rust compilation and must also validate drafts.
   # Do not serialize them behind repository-wide Rust formatting and gates.
