@@ -791,6 +791,10 @@ test('the emitted summary panel explains each pause and continues it without tou
     await page.getByText(/T3 is working on one summary/).waitFor();
     assert.deepEqual(await page.evaluate(() => window.commands.at(-1).input), { unfinished });
 
+    const busy = await show('thread-busy', 'saved', { ...waiting, reason: 'thread-busy', runs: 2, savedSteps: 1 });
+    assert.match(busy, /Summaries wait while this thread is working\. They continue when the current run ends\./);
+    assert.match(busy, /Not needed now\. T3 continues these summaries by itself\./);
+    assert.equal(await button('Continue summaries (2 waiting)').isDisabled(), true);
     const working = await show('resuming-two-more', 'saved', { ...waiting, reason: 'waiting', resuming: true, runs: 2, nextCalls: 7 });
     assert.match(working, /T3 is working on one summary\..*2 runs are waiting/);
     assert.equal(await button('Continue summaries (2 waiting)').isDisabled(), true);

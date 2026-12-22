@@ -60,6 +60,7 @@ const pauseCauses: Record<Paused['reason'], string> = {
   'background-off': 'Summaries are paused because model use is off for TraceDecay or paused for all plugins. T3 did not send the request. To allow it, open T3 Settings → Labs → Zack → Plugin model use.',
   'daily-limit': 'Summaries are paused because TraceDecay reached its daily model call limit. T3 did not send the request. The count resets at midnight on the T3 server.',
   'not-started': 'Summaries are paused because T3 did not start the next request. TraceDecay has no record of sending it.',
+  'thread-busy': 'Summaries wait while this thread is working. They continue when the current run ends.',
   'thread-changed': 'Summaries are paused because this thread changed while T3 was starting the next request. T3 did not send it.',
   'model-unavailable': 'Summaries are paused because T3 could not use the selected model for the next step. T3 did not send the request.',
   stalled: 'A summary stopped before it finished, and T3 recorded no reason.',
@@ -353,11 +354,11 @@ function SummaryDetails({ scope: { environmentId, projectId, threadId }, activit
       </fieldset>
     </form>}
     {canResume && !pending && paused && paused.runs > 0 && <p>
-      <button type="button" disabled={busy || paused.resuming}
+      <button type="button" disabled={busy || paused.resuming || paused.reason === 'thread-busy'}
         onClick={() => void send({ id: crypto.randomUUID(), resume: { ...(paused.unfinished && { unfinished: paused.unfinished }), ...lost } })}>
         {continueLabel}{paused.runs > 1 && ` (${paused.runs} waiting)`}
       </button>{' '}
-      <small>{paused.resuming ? 'Available when the current summary ends.' : `One click resumes one run and can use ${calls(paused.nextCalls)}. ${unsent}`}</small>
+      <small>{paused.resuming ? 'Available when the current summary ends.' : paused.reason === 'thread-busy' ? 'Not needed now. T3 continues these summaries by itself.' : `One click resumes one run and can use ${calls(paused.nextCalls)}. ${unsent}`}</small>
     </p>}
     {report && stopped && !busy && !pending && <StoppedRuns stopped={stopped} unlisted={'unlisted' in report ? report.unlisted ?? 0 : 0}
       onChoose={canResume && !paused?.resuming ? choice => void send({ id: crypto.randomUUID(), resume: { ...choice, ...lost } }) : undefined} />}

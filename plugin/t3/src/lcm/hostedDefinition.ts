@@ -37,7 +37,7 @@ const LatestRun = Schema.Union([
 ]);
 const latestRun = Schema.optionalKey(LatestRun);
 export const maxPausedRuns = 8;
-const pauseReason = Schema.Literals([...generationRefusals, 'thread-changed', 'model-unavailable', 'waiting']);
+const pauseReason = Schema.Literals([...generationRefusals, 'thread-busy', 'thread-changed', 'model-unavailable', 'waiting']);
 // Runs whose next request was not sent, oldest first. `step` is that request and `saved` counts the
 // finished steps kept for the run. Releases without this field ignore it.
 const PausedRun = Schema.Struct({
@@ -45,9 +45,11 @@ const PausedRun = Schema.Struct({
   step: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: maxSummarySteps - 1 })), saved: Position,
   // Requests a saved plan still needs. Absent until the run has one.
   calls: Schema.optionalKey(Position),
-  // This run completed while another was being worked on. It takes its own turn next, and then may
-  // resume one waiting run if that allowance is still unused.
+  // This run continues without the user: it completed while another was being worked on, or it waits for
+  // an active run to end. It may then resume one waiting run if that allowance is still unused.
   turn: Schema.optionalKey(Schema.Literals(['own', 'own-then-resume'])),
+  // Fresh tasks its action already used for steps T3 counted but did not send.
+  tries: Schema.optionalKey(Schema.Int),
   // The user chose to start this run again. Its new records carry the same value.
   restart: Schema.optionalKey(Digest),
   // The user chose to request a step again after its answer was lost. The new step carries the same value.

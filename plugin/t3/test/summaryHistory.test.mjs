@@ -45,8 +45,9 @@ function fixture() {
   });
   const evidence = {
     readWorkspace: Effect.sync(workspace),
-    query: ({ kind, runId, revision }) => Effect.sync(() => {
+    query: ({ kind, runId, revision, activeOnly }) => Effect.sync(() => {
       assert.equal(revision, workspace().revision);
+      if (activeOnly) return { revision, watermark: 1, completeness: 'complete', nextCursor: null, items: [] };
       const rows = runs.get(runId)[kind];
       return {
         revision, watermark: 1, completeness: 'complete', nextCursor: null,

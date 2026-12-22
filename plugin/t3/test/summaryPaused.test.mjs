@@ -204,6 +204,54 @@ test('a thread that never stops moving uses a bounded number of tasks and keeps 
   paidOnce(app);
 });
 
+for (const status of ['completed', 'interrupted', 'failed', 'cancelled']) for (const sent of [0, 4]) {
+  test(`a summary with ${sent} finished steps waits for the active run and continues when it is ${status}`, async t => {
+    let app;
+    app = enabledFixture(t, { generate: (output, { index }) => Effect.sync(() => { if (index === sent - 1) app.occupy(true); return output; }) });
+    if (sent === 0) app.occupy(true);
+    await app.work(first);
+    assert.deepEqual([app.requests.length, app.recorded()], [sent, sent], 'nothing is asked of T3 while it would refuse');
+    assert.deepEqual(await paused(app), { reason: 'thread-busy', resuming: false, runs: 1, savedSteps: sent, dropped: 0, nextCalls: sent ? steps - sent + 1 : 16 });
+    assert.equal(app.resume(), 'already-resuming');
+    app.occupy(false);
+    await app.work(app.addRun(2, { ...small, status }));
+    const own = status === 'completed' ? 1 : 0;
+    assert.deepEqual([app.requests.length, app.recorded(), await paused(app)], [steps + own, steps + own, undefined]);
+    paidOnce(app);
+    assert.equal((await app.history({ runId: 'run' })).state, 'ready');
+  });
+}
+
+test('every run of a conversation without a pause gets its own summary once it is quiet', async t => {
+  const app = enabledFixture(t);
+  app.occupy(true);
+  await app.work({ ...first, key: 'one' });
+  for (let ordinal = 2; ordinal <= 5; ordinal++) await app.work(app.addRun(ordinal, small));
+  assert.deepEqual([app.requests.length, (await paused(app)).runs], [0, 5]);
+  app.occupy(false);
+  await app.work(app.addRun(6, small));
+  assert.equal(app.requests.length, steps + 5);
+  paidOnce(app);
+  assert.equal(await paused(app), undefined);
+  assert.deepEqual([app.state().publication, ...app.state().previousPublications].map(({ ordinal }) => ordinal), [6, 5, 4, 3, 2, 1]);
+});
+
+test('a refusal while runs wait for their turn still pauses all of them', async t => {
+  const app = enabledFixture(t);
+  app.occupy(true);
+  await app.work({ ...first, key: 'one' });
+  await app.work(app.addRun(2, small));
+  app.occupy(false);
+  app.policy.code = 'daily-limit';
+  await app.work(app.addRun(3, small));
+  assert.equal(app.requests.length, 0);
+  const report = await paused(app);
+  assert.deepEqual([report.reason, report.runs], ['daily-limit', 3]);
+  allow(app);
+  await app.work(...app.resume());
+  assert.deepEqual([app.requests.length, (await paused(app)).runs], [1, 2], 'one click resumes one run');
+});
+
 test('a step T3 refuses after counting it gets one new task per action, within the calls shown', async t => {
   let app;
   let refusals = 2;

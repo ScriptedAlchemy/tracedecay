@@ -56,6 +56,7 @@ export function fixture(t, { toolCount = 8, textRepeats = 500, texts, prepare, g
   let readFailure;
   let capabilityFailure;
   let brokenRun;
+  let working = false;
   // T3 refuses with `code` once `after` requests were sent, before the plugin's dispatch check.
   // `claimed` models the late switch-off that leaves T3's own ledger row for the task behind.
   const policy = { code: undefined, after: 0, claimed: false, retriesAfterRefusal: false, readsFailAfterRefusal: false };
@@ -143,7 +144,9 @@ export function fixture(t, { toolCount = 8, textRepeats = 500, texts, prepare, g
   const evidence = {
     readWorkspace: Effect.suspend(() => refusedAttempt && policy.readsFailAfterRefusal
       ? Effect.fail(new FeatureEvidenceError({ reason: 'unavailable' })) : Effect.sync(workspace)),
-    query: ({ kind, runId, revision }) => readFailure ? Effect.suspend(() => {
+    query: ({ kind, runId, revision, activeOnly }) => activeOnly ? Effect.sync(() => ({
+      revision, watermark: 1, nextCursor: null, completeness: 'complete', items: working ? [{ id: 'next', runId: 'next', characters: 2 }] : [],
+    })) : readFailure ? Effect.suspend(() => {
       const error = readFailure;
       readFailure = undefined;
       return Effect.fail(error);
@@ -277,6 +280,8 @@ export function fixture(t, { toolCount = 8, textRepeats = 500, texts, prepare, g
     recorded: () => ledger.size,
     state: () => state,
     setRunStatus: (id, status) => { runs.find(run => run.id === id).status = status; evidenceRevision += 'x'; },
+    // The next run starts or ends. Both move the thread.
+    occupy: active => { working = active; evidenceRevision += 'x'; },
     breakRun: id => { brokenRun = id; },
     failNextRead: error => { readFailure = error; },
     failCapabilities: code => { capabilityFailure = code; },

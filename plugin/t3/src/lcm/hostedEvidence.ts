@@ -209,6 +209,14 @@ function isProgress(item: MessageItem, { message }: Row) {
     message.creationSource === 'provider' && message.senderThreadId === undefined && message.linkedSender === undefined;
 }
 
+/** True while any run in the thread is active. Its writes move the thread, so T3 would refuse a request. */
+export const threadOccupied = Effect.fn('TraceDecay.threadOccupied')(function* ({ revision }: FeatureEvidenceWorkspace) {
+  const evidence = yield* FeatureEvidence;
+  const page = yield* evidence.query({ kind: 'run', activeOnly: true, limit: 1, revision });
+  if (page.revision !== revision) return yield* stale();
+  return page.items.length > 0;
+});
+
 export const readSummaryRun = Effect.fn('TraceDecay.summaryRun')(function* (
   { scope, revision }: FeatureEvidenceWorkspace, runId: RunId,
 ) {

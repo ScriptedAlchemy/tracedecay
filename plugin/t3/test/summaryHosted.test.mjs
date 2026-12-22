@@ -104,6 +104,7 @@ function fixture(t, generate, expected = [userText, assistantText]) {
     readWorkspace: Effect.sync(workspace),
     query: query => Effect.suspend(() => {
       if (query.revision !== evidenceRevision) return Effect.fail(evidenceError());
+      if (query.activeOnly) return Effect.succeed({ revision: evidenceRevision, watermark: 1, completeness: 'complete', nextCursor: null, items: [] });
       assert.equal(query.runId, run.id);
       const list = query.kind === 'message' ? currentMessages : currentItems;
       const index = query.cursor === undefined ? 0 : Number(query.cursor);
