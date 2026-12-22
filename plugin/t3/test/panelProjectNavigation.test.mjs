@@ -268,6 +268,8 @@ test('a destination replaced under the same ID and title withdraws its streets a
     ]);
     host.navigation.readProject = async (_identity, operation, _input, options) => {
       reads.push([operation.localId, options.scope.projectId]);
+      if (operation.localId === 'project-land') return { ok: true, value: options.scope.projectId === 'beta'
+        ? { gate: 1, land: [{ band: 2, bands: 1, width: 1 }], settled: 2 } : { gate: 0, land: [{ band: 1, bands: 1, width: 1 }], settled: 1 } };
       return operation.localId === 'project-map' ? { ok: true, value: survey } : forbidden;
     };
     let region;

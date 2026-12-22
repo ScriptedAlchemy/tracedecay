@@ -1,3 +1,4 @@
+import type { LandClaim } from './village/landClaims.ts';
 import type { ReactNode } from 'react';
 import type { RoadBounds, WalkPose } from './village/walkRoad.ts';
 import type { Look } from './village/springRoutes.ts';
@@ -374,6 +375,11 @@ export function actorOmissions(coverage: Squad['coverage']): string {
 export type TravelPlace = { readonly id: string; readonly label: string; readonly group: string; readonly generation?: string };
 type LocatedGate = NonNullable<Awaited<ReturnType<typeof import('./village/threadTravel.ts').locateStreet>>> & { gate: FileGate };
 export interface ProjectTravel {
+  /**
+   * Where the host remembers a project's land. Every device reads the same claim.
+   * `more` reports that a verified page did not fit.
+   */
+  readonly readLand?: (id: string, query: { readonly more?: boolean }, signal: AbortSignal) => Promise<LandClaim>;
   readonly walkPicker?: (walk: (place: TravelPlace, destination?: LocatedGate) => void,
     home: RepositorySurvey | undefined, location: Pick<MapQuery, 'directory' | 'offset'>) => ReactNode;
   readonly regionPlaces?: (id: string) => NonNullable<ProjectWork['readPlaces']>;

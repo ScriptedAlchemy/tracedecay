@@ -109,12 +109,14 @@ function bed(parent: Group, seed: number, width: number, depth: number, lift: nu
   tree.position.set((random() - .5) * .65, lift + .06 - .03 * tree.scale.y, -.1);
 }
 
-export function streetOrchard(parent: Group, seed: number, lane: number, start: number, occupied: boolean) {
+export function streetOrchard(parent: Group, seed: number, lane: number, start: number, occupied: boolean, crossing = false) {
   const garden = group(parent, avenueOffset(lane), avenueHeight(lane), lane - start);
   garden.name = 'street-orchard';
   const stamp = seed ^ Math.imul(lane, 0x45d9f3b);
   const random = brush(stamp);
   if (occupied) {
+    // A cross street leaves the avenue here. Its paving takes the whole verge.
+    if (crossing) return;
     const planting = brush(stamp ^ plantingSalt);
     // Keep tall crowns outside the camera sweep back down the avenue.
     // The verge at the fork can still carry low flower beds.
@@ -134,13 +136,13 @@ export function streetOrchard(parent: Group, seed: number, lane: number, start: 
 
 // Long approaches between surveyed streets have no addresses here. Plant
 // the verge without creating a building, agent, graph edge or destination.
-export function flowerFields(parent: Group, seed: number, lane: number, start: number, eastOnly = false) {
+export function flowerFields(parent: Group, seed: number, lane: number, start: number, eastOnly = false, crossing = false) {
   const random = brush(seed ^ Math.imul(lane, 0x71c3));
   const flowers = ['#f28cab', '#ffbb52', '#efe3bc', '#c498ee'];
   const petal = flowers[Math.floor(random() * flowers.length)]!;
   const bank = group(parent, avenue + avenueOffset(lane), 0, lane - start);
   bank.name = eastOnly ? 'avenue-verge' : 'avenue-garden';
-  for (const side of eastOnly ? [1] : [-1, 1]) {
+  for (const side of eastOnly ? [1] : crossing ? [-1] : [-1, 1]) {
     // Stagger the two banks. The eastern beds finish before the hillside rises.
     const rows = side < 0 ? 3 : 2;
     const inset = 2 + random() * .65;

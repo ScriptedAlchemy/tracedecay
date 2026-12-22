@@ -8,6 +8,7 @@ import { restorePose, type WalkPose, type Road } from './walkRoad.ts';
 import { departingLane, matchesCheckout, streetFork, surveySize, type DistrictSite } from './coastalDistrict.ts';
 import { validPath } from './worldmap.ts';
 import { completed, observations } from './history.ts';
+import { bandSpan, placeAt } from './worldPlan.ts';
 
 export type RoomAddress = {
   path: string; checkoutId: string; head: string | null; digest: string; definition: string;
@@ -160,11 +161,12 @@ export async function locateStreet(
 
 export type Course = { via?: string; to: string; arrival?: 'square' | Pick<FileGate, 'pose' | 'route' | 'look'> };
 type Leg = { path: string; from: number; to: number; start: number; end: number };
-export type Street = Road & { site?: DistrictSite };
+export type Street = Road & { site?: DistrictSite; ground?: (distance: number) => { x: number; z: number } };
 
 // From the avenue, visit both sides of each pair before continuing inland.
-// Only addresses on this survey count. A departing shell can occupy the same
-// footprint without becoming a second destination.
+// The last door of a lane leads along the avenue to the next lane, so the
+// movement keys alone reach every street. A departing shell can occupy the
+// same footprint without becoming a second destination.
 export function streetDoors(roads: readonly Street[]) {
   const seen = new Set<string>(), ambiguous = new Set<string>();
   const ordered: DistrictSite[] = [];
@@ -173,7 +175,15 @@ export function streetDoors(roads: readonly Street[]) {
     seen.add(path);
     if (site && site.key === path && !site.facade && path !== 'departure') ordered.push(site);
   }
-  ordered.sort((a, b) => a.lane - b.lane || b.x - a.x || a.side - b.side);
+  // Each avenue of a band is walked to its last lane before the next begins.
+  const order = new Map(ordered.map(site => {
+    const { index, column } = placeAt(site.x, site.lane);
+    return [site, [Math.floor(index / bandSpan), column, index] as const];
+  }));
+  ordered.sort((a, b) => {
+    const p = order.get(a)!, q = order.get(b)!;
+    return p[0] - q[0] || p[1] - q[1] || p[2] - q[2] || b.x - a.x || a.side - b.side;
+  });
   for (const [i, site] of ordered.entries()) {
     const other = ordered[i + 1];
     if (other?.lane === site.lane && other.x === site.x && other.side === site.side) {
@@ -185,7 +195,7 @@ export function streetDoors(roads: readonly Street[]) {
   let last: DistrictSite | undefined;
   for (const site of ordered) {
     if (ambiguous.has(site.key)) continue;
-    if (last?.lane === site.lane) {
+    if (last) {
       doors.get(last.key)!.next = site.key;
       doors.set(site.key, { previous: last.key });
     } else doors.set(site.key, {});
@@ -197,7 +207,7 @@ export function streetDoors(roads: readonly Street[]) {
 // Follow the same curves, branch junctions and grades as the arrow keys.
 // Reaching a registered project gate is a waypoint, never a second host visit.
 /** Fastest unexpressed walking pace, in world units per millisecond. */
-const walkPeak = .03;
+export const walkPeak = .03;
 
 export function walkCourse(here: WalkPose, roads: Street[], course: Course) {
   const legs: Leg[] = [];

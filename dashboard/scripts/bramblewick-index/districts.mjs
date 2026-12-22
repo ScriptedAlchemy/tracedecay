@@ -156,6 +156,20 @@ export function districtSurvey(paths, { previous, history = [] } = {}) {
     return '';
   }
 
+  // An avenue holds as many terraces as lie between two creeks. A folder that
+  // fills two of them starts on a new one, so a huge package branches by folder.
+  function openAvenues(root, estate) {
+    const subtree = new Map();
+    for (const { prefix, rows } of estate)
+      for (const folder of ancestors(prefix)) subtree.set(folder, (subtree.get(folder) ?? 0) + rows);
+    let row = 0;
+    for (const street of estate) {
+      const past = row % bandRows;
+      if (past && street.prefix !== root && subtree.get(street.prefix) >= 2 * bandRows) street.gap = bandRows - past;
+      row += (street.gap ?? 0) + street.rows;
+    }
+  }
+
   function settle(owners) {
     const folders = new Set(owners.map(owner => owner.prefix));
     const estates = new Map();
@@ -183,7 +197,8 @@ export function districtSurvey(paths, { previous, history = [] } = {}) {
     // Shallow packages settle nearest the coast, however large their siblings are.
     const depth = root => root.split('/').length;
     for (const [root, estate] of [...estates].sort(([a], [b]) => depth(a) - depth(b) || order(a, b))) {
-      const need = estate.reduce((sum, { rows }) => sum + rows, 0);
+      if (!streets.get(root)?.land) openAvenues(root, estate);
+      const need = estate.reduce((sum, { rows, gap = 0 }) => sum + gap + rows, 0);
       let land = streets.get(root)?.land;
       if (!land || land[1] - land[0] < need) {
         const rows = need + Math.max(1 + (need >> 3), land ? 3 : 0);
@@ -191,7 +206,8 @@ export function districtSurvey(paths, { previous, history = [] } = {}) {
         land = [row, row + rows];
       }
       let [row] = land;
-      for (const { prefix, street, square, plan, spare, rows } of estate) {
+      for (const { prefix, street, square, plan, spare, rows, gap = 0 } of estate) {
+        row += gap;
         const from = row;
         const at = step => step <= spare ? street.row + step : from + step - spare - 1;
         const code = square && squareCode(square.lots, square.side);

@@ -73,6 +73,16 @@ it.each(Array.from({ length: 24 }, (_, i) => i))('gives each package and folder 
   expect([...survey.streets.values()].filter(street => street.square)).toHaveLength(roots.length + 2);
 });
 
+it('starts each large folder of a huge package on its own avenue and keeps small ones together', () => {
+  const survey = districtSurvey(['package.json', ...files('src', 20), ...files('src/alpha', 300), ...files('src/beta/deep', 400),
+    ...files('src/gamma', 5), ...files('src/omega', 260)]);
+  clear(survey);
+  for (const folder of ['src/alpha', 'src/beta', 'src/omega']) expect(contiguous(survey, folder)[0]! % bandRows, folder).toBe(0);
+  const gamma = contiguous(survey, 'src/gamma')[0]!, deep = contiguous(survey, 'src/beta').at(-1)!;
+  // Only spare frontage of the large folder lies between them.
+  expect(gamma - deep).toBeLessThan(2 * bandRows);
+});
+
 it.each([3, 11, 19])('never moves a door through growth, new packages, removal and resizing (seed %i)', seed => {
   const { roots, paths } = repository(seed);
   const first = districtSurvey(paths);

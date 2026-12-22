@@ -6,7 +6,8 @@ import { useRegionWalk } from './RegionWalk.tsx';
 import { frameRoute } from './coastalScene.ts';
 import { GuidedWalk, type WalkBookmark } from './Walk.tsx';
 import type { Plot } from './useSurvey.ts';
-import { districtPlaces, districtRoute, placeTable, regionStreet, surveySize } from './coastalDistrict.ts';
+import { districtPlaces, districtRoute, regionStreet, surveySize } from './coastalDistrict.ts';
+import { landTable } from './landTable.testHelper.ts';
 import { warningsByPlot, worldMap } from './worldmap.ts';
 
 const entries = ['src/a.ts', 'tests/b.ts', 'modules/c.ts'].map(path => ({
@@ -122,7 +123,7 @@ it('finishes the last project step before key-up and holds that address through 
   const project = { id: 'harbor', label: 'Harbor', group: 'Team' };
   const gate = districtPlaces([project])[0]!;
   const charts = { path: 'charts', folder: true, files: 3, changed: 0, extension: '' };
-  const road = districtRoute(regionStreet(project, 'harbor-tree', [charts], placeTable([project]), 0)[0]!);
+  const road = districtRoute(regionStreet(project, 'harbor-tree', [charts], landTable([project.id]), 0)[0]!);
   const visit = vi.fn();
   const travel: ProjectTravel = {
     currentId: 'orchard', places: [project], title: 'Projects', picker: null, visit,
