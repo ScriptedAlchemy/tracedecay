@@ -1,5 +1,5 @@
 import * as T from 'three';
-import { avenue, type DistrictSite, laneBend, laneFloor, laneLift, parcelSpacing, rampCreases, streetClearance, terraceBend } from './coastalDistrict.ts';
+import { avenue, type DistrictSite, laneBend, laneFloor, laneLift, parcelSpacing, rampCreases, squareGround, type SquareGround, streetClearance, terraceBend } from './coastalDistrict.ts';
 import { avenueHeight, avenueOffset, firstLane, laneSpacing, quay } from './avenue.ts';
 import { batch, dispose, group, shape, walkableLayer } from './models.ts';
 import { brush } from './paint.ts';
@@ -86,7 +86,7 @@ function meadowTint(seed: number) {
 }
 
 function terraces(parent: T.Group, lanes: ReadonlyMap<number, number>, fronts: ReadonlyMap<number, Front[]>,
-  seed: number, paving: T.Material, start: number, end: number) {
+  squares: ReadonlyMap<number, SquareGround>, seed: number, paving: T.Material, start: number, end: number) {
   avenueRamp(parent, paving, start, end);
   for (const zc of creeksBetween(start, start + span)) {
     if (zc === start + span) continue;
@@ -133,9 +133,14 @@ function terraces(parent: T.Group, lanes: ReadonlyMap<number, number>, fronts: R
     base.setAttribute('color', new T.Float32BufferAttribute(colors, 3));
     base.computeVertexNormals();
     shape(parent, base, surface('earth', true), 0, (y - 1.36) / 2, lane - start + shift).layers.enable(walkableLayer);
-    streetRoad(parent, seed, paving, start, lane, left, junction, fronts.get(lane) ?? []);
+    const square = squares.get(lane);
+    streetRoad(parent, seed, paving, start, lane, left, junction, fronts.get(lane) ?? [], square);
     for (let at = left + parcelSpacing / 2; at < junction - .7; at += parcelSpacing) {
-      for (const side of [-1, 1]) glowPost(parent, at, laneFloor(at, lane, lift), lane - start + laneBend(at, lane) + side * 1.94, 1.14);
+      for (const side of [-1, 1]) {
+        // Lamps mark the corners of a square, never its open front.
+        if (side === square?.side && at > square.left && at < square.right) continue;
+        glowPost(parent, at, laneFloor(at, lane, lift), lane - start + laneBend(at, lane) + side * 1.94, 1.14);
+      }
     }
   }
 }
@@ -256,6 +261,7 @@ export type MapBounds = { center: T.Vector3; radius: number };
 export function streetTerrain(scene: T.Scene, seed: number, paving: T.Material) {
   let streets = new Map<number, Map<number, number>>();
   let fronts = new Map<number, Front[]>();
+  let squares = new Map<number, SquareGround>();
   const mounted = new Map<number, T.Group>();
   // Render the ground during fast travel. Defer planting vacant sections
   // until the walker slows down or stops.
@@ -269,6 +275,7 @@ export function streetTerrain(scene: T.Scene, seed: number, paving: T.Material) 
     walker = undefined;
     streets.clear();
     fronts.clear();
+    squares.clear();
     current = undefined;
     last = quay;
   }
@@ -277,13 +284,21 @@ export function streetTerrain(scene: T.Scene, seed: number, paving: T.Material) 
     get settling() {
       return unplanted.size > 0;
     },
-    update(lanes: ReadonlyMap<number, number>, sites: Iterable<DistrictSite>) {
-      if (!lanes.size) return clear();
+    update(doors: ReadonlyMap<number, number>, sites: Iterable<DistrictSite>) {
+      if (!doors.size) return clear();
+      const lanes = new Map(doors);
       const previous = streets;
-      const oldFronts = fronts;
+      const oldFronts = fronts, oldSquares = squares;
       fronts = new Map();
+      squares = new Map();
       for (const site of sites) {
         const { lane, x, side, home } = site;
+        if (site.square && !squares.has(lane)) {
+          // The terrace reaches the far side of the square before any door there loads.
+          const square = squareGround(lane, site.square);
+          squares.set(lane, square);
+          lanes.set(lane, Math.min(lanes.get(lane) ?? 0, square.outer));
+        }
         const row = fronts.get(lane) ?? [];
         const lift = laneLift(site);
         row.push({ x, side, ...(home && { workbench: true }), ...(lift > 0 && { lift }) });
@@ -310,7 +325,8 @@ export function streetTerrain(scene: T.Scene, seed: number, paving: T.Material) 
         const first = start + laneOrigin;
         for (let lane = first - laneSpacing; lane <= first + span; lane += laneSpacing) {
           if (previous.get(section(lane))?.get(lane) !== lanes.get(lane)) changed = true;
-          if (section(lane) === index && JSON.stringify(oldFronts.get(lane)) !== JSON.stringify(fronts.get(lane)))
+          if (section(lane) === index && (JSON.stringify(oldFronts.get(lane)) !== JSON.stringify(fronts.get(lane)) ||
+              JSON.stringify(oldSquares.get(lane)) !== JSON.stringify(squares.get(lane))))
             changed = true;
         }
         if (changed) {
@@ -346,7 +362,7 @@ export function streetTerrain(scene: T.Scene, seed: number, paving: T.Material) 
         const start = quay + i * span;
         const ground = group(scene, 0, 0, start);
         const lanes = streets.get(i) ?? new Map<number, number>();
-        terraces(ground, lanes, fronts, seed, paving, start, Math.min(last, start + span));
+        terraces(ground, lanes, fronts, squares, seed, paving, start, Math.min(last, start + span));
         batch(ground);
         const plant = hillside(ground, lanes, seed, start, lane => streets.get(section(lane))?.has(lane) ?? false,
           lane => frontLift(fronts.get(lane) ?? []));

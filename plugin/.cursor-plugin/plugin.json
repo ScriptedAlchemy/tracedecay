@@ -13,9 +13,7 @@
     "code-graph",
     "mcp",
     "code-search",
-    "token-savings",
-    "call-graph",
-    "code-health"
+    "call-graph"
   ],
   "category": "Developer Tools",
   "mcpServers": "mcp-cursor.json",

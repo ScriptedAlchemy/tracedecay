@@ -41,21 +41,6 @@ const firTier = (() => {
   return geometry;
 })();
 
-const appleSkin = (() => {
-  const geometry = new T.SphereGeometry(1, 12, 8);
-  const position = geometry.getAttribute('position');
-  for (let i = 0; i < position.count; i++) {
-    const x = position.getX(i), y = position.getY(i), z = position.getZ(i);
-    const lobe = 0.96 + 0.04 * Math.cos(5 * Math.atan2(z, x)) * (1 - y * y);
-    position.setXYZ(i, x * lobe, y * 0.97 - (y > 0 ? 0.13 * y ** 10 : 0), z * lobe);
-  }
-  geometry.computeVertexNormals();
-  geometry.userData.shared = true;
-  return geometry;
-})();
-const peel = new T.MeshStandardMaterial({ roughness: 0.38 });
-peel.userData.shared = true;
-
 function branch(parent: T.Object3D, color: string, start: T.Vector3, end: T.Vector3, radius: number) {
   // The thin upper boughs share the twig mesh so a whole tree fits the blossom canopy budget.
   const limb = shape(parent, radius < 0.055 ? twig : stem, color,
@@ -153,34 +138,6 @@ export function streetTree(parent: T.Object3D, kind: number, seed: number, color
       if (kind === 2) willowCrown(leaves, wood, crown, colors, random, shade);
       else broadCrown(leaves, crown, colors, random, shade);
     }
-  }
-  finishSurface(wood, 'timber');
-  finishSurface(leaves, 'foliage');
-  return tree;
-}
-
-/** Orchard actors retain the nine named fruit anchors used by the village. */
-export function orchardTree(parent: T.Object3D) {
-  const tree = group(parent), leaves = group(tree);
-  tree.name = 'apple-tree'; leaves.name = 'foliage';
-  const wood = trunk(tree, 1.94, 0.19, 0, '#7d4434'), random = brush(917);
-  const colors = ['#31522c', '#507535', '#60863b', '#88aa40', '#afbb55'];
-  for (const [j, side] of [-1, 1].entries()) {
-    branch(wood, '#824938', v(0, 1.05, 0), v(side * 0.54, 2.05, 0), 0.11);
-    broadCrown(leaves, [side * 0.54, 2, 0, 0.98, 0.94, 1.08], colors, random, j + 1);
-  }
-  broadCrown(leaves, [0, 2.56, 0, 1.13, 0.88, 0.88], colors, random, 3);
-  for (let i = 0; i < 9; i++) {
-    const a = i * 2.4;
-    const fruit = group(tree, 1.01 * Math.sin(a), 1.98 + 0.48 * Math.cos(a), 0.85 + 0.13 * Math.sin(i));
-    fruit.name = 'apple';
-    const skin = shape(fruit, appleSkin, peel, 0, 0, 0, 0.16, 0.175, 0.15);
-    skin.userData.tint = i % 3 ? '#dc4731' : '#fc9e37';
-    const stalk = group(fruit), leaf = group(fruit);
-    branch(stalk, '#5d402d', v(0, 0.13, 0), v(0.018, 0.206, 0), 0.013);
-    leafBlade(leaf, '#bfd551', 0.057, 0.18, 0, 0.047, 0.074, 0.037).rotation.z = -0.89;
-    finishSurface(stalk, 'timber');
-    finishSurface(leaf, 'foliage');
   }
   finishSurface(wood, 'timber');
   finishSurface(leaves, 'foliage');

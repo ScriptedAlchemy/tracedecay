@@ -169,7 +169,7 @@ export function Village({
     gate?: ProjectWork['returnGate'];
   }) | null>(() =>
     live && !stale && projectWork?.startOnFoot && !drawerOpen && (!selectedId || projectWork.journey?.switched) && !projectWork.sourceReturn
-      ? { owner: projectWork.currentActorId, gate: projectWork.returnGate } : null);
+      ? { owner: projectWork.currentActorId, gate: projectWork.returnGate, file: projectWork.startFile } : null);
   const [overview, setOverview] = useState(!outing);
   const [exploring, setExploring] = useState(false);
   function closeExplore() {
@@ -187,12 +187,11 @@ export function Village({
   const [view, show] = useState<WorldView | null>(null);
   const tags = view?.tags ?? [];
   const far = view?.level === 'district';
-  const people = useMemo(() => streets.flat(), [streets]);
-  const residentsById = useMemo(() => new Map(people.map(row => [row.actor.id, row])), [people]);
+  const livePeople = useMemo(() => streets.flat(), [streets]);
   const [recording, setRecording] = useState<Recording | null>(null);
   const [replayNotice, setReplayNotice] = useState<string | null>(null);
-  const actors = useMemo(() => new Map(people.map(({ actor }) => [actor.id, actor])), [people]);
-  const moments = useMemo(() => timeline(people), [people]);
+  const actors = useMemo(() => new Map(livePeople.map(({ actor }) => [actor.id, actor])), [livePeople]);
+  const moments = useMemo(() => timeline(livePeople, scope), [livePeople, scope]);
   const replay = useMemo(
     () => (actorsAvailable && !stale && recording && retained(recording.moments, moments) ? recording : null),
     [recording, stale, actorsAvailable, moments],
@@ -251,6 +250,8 @@ export function Village({
       observer?.disconnect();
     };
   }, [replay]);
+  const people = useMemo(() => replayMoments ? sceneStreets.flat() : livePeople, [sceneStreets, replayMoments, livePeople]);
+  const residentsById = useMemo(() => new Map(people.map(row => [row.actor.id, row])), [people]);
   const liveRosterMatches = replay ? undefined : rosterMatches;
   const pages = useMemo(() => neighborhoods(sceneStreets, liveRosterMatches), [sceneStreets, liveRosterMatches]);
   const unlinkedCaption = partialRoster || stale ? 'No link observed in loaded residents' : 'No link in this squad';
@@ -432,7 +433,7 @@ export function Village({
     });
     return () => loaded.presence();
   }, [loaded, hostActorId, action, targetActorId, destinationId]);
-  const watch = useWatch(people, !live || paused || stale || !!replay || scrubbing || !ready, selectedId, host);
+  const watch = useWatch(livePeople, !live || paused || stale || !!replay || scrubbing || !ready, selectedId, host);
   useEffect(() => {
     if (drawerOpen) {
       watch.stop();
@@ -444,7 +445,8 @@ export function Village({
     consumed.current = followRequest;
     if (selectedId === followRequest.actorId) followResident(followRequest.actorId);
   });
-  const frame = replay?.actor ?? watch.shot?.actor ?? chosen?.actor.id ?? null;
+  const recordedActor = replay && replayMoment?.records[replay.selectedRecord]?.actor;
+  const frame = recordedActor ?? watch.shot?.actor ?? chosen?.actor.id ?? null;
   const visible = useMemo(
     () =>
       scrubbing && !replay
@@ -562,7 +564,7 @@ export function Village({
       stale,
       places,
       spot?.item.id ?? null,
-      replayMoment ? { moment: replayMoment, reducedMotion: paused } : undefined,
+      replay && replayMoment ? { moment: replayMoment, selectedRecord: replay.selectedRecord, reducedMotion: paused } : undefined,
     );
     if (openedStreet.current !== loaded && people.length) {
       openedStreet.current = loaded;
@@ -576,9 +578,9 @@ export function Village({
       if (origin.camera) loaded.restore(origin.camera);
       sourceButton.current.focus({ preventScroll: true });
     }
-    if (replayWasOpen.current && !replayMoment && !frame) loaded.reset();
+    if (replayWasOpen.current && recording && !replayMoment && !frame) loaded.reset();
     replayWasOpen.current = !!replayMoment;
-  }, [visible, frame, links, paused, replayMoment, replayPlaying, scrubbing, stale, ready, loaded, places, spot, destinationId, people, streets, anchor, index, projectWork?.currentActorId]);
+  }, [visible, frame, links, paused, replayMoment, replay?.selectedRecord, replayPlaying, scrubbing, stale, ready, loaded, places, spot, destinationId, people, streets, anchor, index, projectWork?.currentActorId]);
   // Reparent the cleared surface before paint. The actual world teardown
   // runs later so the outgoing street can remove all scoped content first.
   useLayoutEffect(() => {
@@ -664,7 +666,8 @@ export function Village({
     watch.stop();
     setRecording(null);
     navigation.current++;
-    if (!replay && chosen) onSelect(chosen.actor.id);
+    if (replay) return;
+    if (chosen) onSelect(chosen.actor.id);
     setVisiting(null);
     graphics.current?.reset();
   }
@@ -734,8 +737,8 @@ export function Village({
                 notice={replayNotice}
                 live={live}
                 seek={seek}
-                focusActor={(actor) => {
-                  if (replay) setRecording({ ...stopReplay(replay), actor });
+                focusRecord={(selectedRecord) => {
+                  if (replay) setRecording({ ...stopReplay(replay), selectedRecord });
                 }}
                 toggleReplay={toggleReplay}
                 replayDisabled={stale || !actorsAvailable || !ready}

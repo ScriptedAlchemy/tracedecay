@@ -51,6 +51,7 @@ export const Survey = Schema.Struct({
 
 export const StandaloneSurvey = Survey.mapFields(({ source, ...fields }) => ({
   ...fields,
+  generation: checkoutId,
   next: Schema.NullOr(Schema.Struct({
     offset: nonnegative.check(Schema.isGreaterThan(0)),
     continuation: checkoutId,

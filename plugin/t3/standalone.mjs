@@ -10,12 +10,13 @@ import * as Exit from 'effect/Exit';
 import * as Schema from 'effect/Schema';
 import * as Scope from 'effect/Scope';
 
-import { createReader } from './engine.mjs';
 import { runGit } from './src/core/git.mjs';
 import { Analysis, Decision, ImpactQuery, makeImpact, RememberInput } from './src/core/impact.ts';
 import { ProjectCodeQuery, ProjectCodeQueryResult, queryFrameBytes } from './src/core/projectCode.ts';
 import { clientMethods, ClientOptions } from './src/core/standaloneClient.ts';
 import { DashboardPackageError, startDashboard } from './src/core/dashboard.mjs';
+import { dashboardProjectMethods } from './src/core/dashboardProjectData.mjs';
+import { openDashboardProjects } from './src/core/dashboardProjects.ts';
 import { checkoutIdentity, verifyQueryCheckout } from './src/core/standaloneIdentity.ts';
 import { acquireQueryReader, openStandaloneQuerySession } from './src/core/standaloneQuerySession.ts';
 import { deadlineMs, defaultDeadlineMs, InvocationDeadline, layerInvocationDeadline } from './src/core/deadline.ts';
@@ -27,8 +28,6 @@ import { makeReadPolicy } from './src/core/readPolicy.ts';
 import { readSourceRange } from './src/core/sourceRange.ts';
 import { captureHook } from './src/core/providerHook.ts';
 import { describeOperations, operations, options, usageText } from './src/core/cliOperations.ts';
-import { makeMcpSurface, serveMcpStdio } from './src/core/mcpSurface.ts';
-import { serveLspStdio } from './src/core/lsp.ts';
 import { openEditorSources } from './src/core/lspSource.ts';
 import { standaloneCommand } from './src/core/standaloneServerInfo.ts';
 import { checkEvidence, readFileBytes } from './src/core/evidenceFreshness.ts';
@@ -53,6 +52,9 @@ const decodeRecord = Schema.decodeUnknownEffect(Schema.fromJsonString(Decision))
 
 const identity = root => createHash('sha256').update(root).digest('hex');
 const addon = resolve(import.meta.dirname, '../../bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node');
+const openReader = (project, documents) => Effect.tryPromise({
+  try: () => import(/* webpackIgnore: true */ './engine.mjs'), catch: unavailable,
+}).pipe(Effect.flatMap(({ createReader }) => acquireQueryReader(() => createReader(project, addon, documents), unavailable)));
 const strict = { onExcessProperty: 'error' };
 
 const decisionHistoryError = error => error.diagnostic ? error : new StandaloneError({ reason: error.reason });
@@ -98,18 +100,24 @@ export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries
   const evidence = checkEvidence({ checkoutPath: workspaceRoot, readFile: editorSources?.evidence(readFile) ?? readFile });
   const owner = yield* Effect.scope;
   const reader = yield* Effect.cached(Scope.provide(
-    acquireQueryReader(() => createReader({ workspaceRoot, projectId: checkoutId }, addon, editorSources?.documents), unavailable)
+    openReader({ workspaceRoot, projectId: checkoutId }, editorSources?.documents)
       .pipe(Effect.tap(() => verifyQueryCheckout(workspaceRoot, checkoutId))),
     owner,
   ));
   const query = input => Effect.flatMap(reader, execute => execute(input));
-  const unanswered = request => new StandaloneError({ reason: 'unavailable', diagnostic: {
+  const worldAddress = { environmentId: 'standalone', checkoutId: identity(JSON.stringify(['standalone', workspaceRoot])) };
+  // A Git or discovery timeout is not evidence about the selector, so it never
+  // gets path or symbol advice.
+  const unanswered = (request, timedOut = false) => new StandaloneError({ reason: 'unavailable', diagnostic: {
     checkoutPath: workspaceRoot, query: request,
-    recovery: request.operation === 'freshness' || request.operation === 'status'
-      ? `Retry the ${request.operation} query in ${JSON.stringify(workspaceRoot)}. ` +
-        'If it fails again, verify that Git can read the checkout.'
-      : `Check that the requested path or symbol exists in ${JSON.stringify(workspaceRoot)}, ` +
-        `or run ${standaloneCommand} with the checkout that contains it.`,
+    recovery: timedOut
+      ? `Git did not finish reading ${JSON.stringify(workspaceRoot)} in time, so the request was not checked. ` +
+        'Retry the query once other Git work in the checkout has finished.'
+      : request.operation === 'freshness' || request.operation === 'status'
+        ? `Retry the ${request.operation} query in ${JSON.stringify(workspaceRoot)}. ` +
+          'If it fails again, verify that Git can read the checkout.'
+        : `Check that the requested path or symbol exists in ${JSON.stringify(workspaceRoot)}, ` +
+          `or run ${standaloneCommand} with the checkout that contains it.`,
   } });
   // The native answer before its citations are checked. Source lookup checks
   // its own file against the same generation.
@@ -117,8 +125,9 @@ export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries
     const projectCode = yield* decodeCodeQuery(input).pipe(Effect.mapError(invalidInput));
     const refusal = editorSources?.refusal(projectCode.filePath ?? projectCode.symbol?.filePath);
     if (refusal) return yield* refusal;
-    const result = yield* decodeCodeResult(yield* query({ projectCode }).pipe(Effect.mapError(() => unanswered(projectCode))))
-      .pipe(Effect.mapError(() => unanswered(projectCode)));
+    const value = yield* query({ projectCode }).pipe(Effect.mapError(() => unanswered(projectCode)));
+    if (value?.state === 'unavailable' && value.cause === 'timeout') return yield* unanswered(projectCode, true);
+    const result = yield* decodeCodeResult(value).pipe(Effect.mapError(() => unanswered(projectCode)));
     if (result.operation !== projectCode.operation || result.checkoutPath !== workspaceRoot)
       return yield* unanswered(projectCode);
     return result;
@@ -145,6 +154,8 @@ export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries
       const { operation, changed, unverified } = checked;
       return { state: 'stale', checkoutPath: workspaceRoot, operation, changed, unverified };
     }),
+    worldGraph: ({ head, paths }) => query({ worldGraph: { paths, head, ...worldAddress } }),
+    worldPlaces: input => query({ worldPlaces: { ...input, ...worldAddress } }),
     survey: input => Effect.gen(function* () {
       const survey = yield* decodeSurveyInput(input).pipe(Effect.mapError(invalidInput));
       const { continuation, ...request } = survey;
@@ -288,7 +299,7 @@ const prepareImpact = Effect.fn('TraceDecay.prepareImpact')(function* ({ root, h
     }),
   };
   if (analysis === undefined) {
-    analysis = yield* acquireQueryReader(() => createReader({ workspaceRoot, projectId }, addon), unavailable).pipe(
+    analysis = yield* openReader({ workspaceRoot, projectId }).pipe(
       Effect.match({
         onFailure: () => () => Effect.succeed({ state: 'unavailable' }),
         onSuccess: readAnalysis,
@@ -570,13 +581,25 @@ async function main() {
   }
   if (operation.name === 'dashboard') {
     const serve = Effect.gen(function* () {
-      const session = yield* openStandaloneQuerySession({ root, open: openStandaloneQueries });
+      const registry = values['dashboard-projects'];
+      const projects = yield* bounded(budget, 'checkout', openDashboardProjects(root, registry));
+      const sessions = new Map();
+      for (const root of projects.roots) {
+        sessions.set(root, yield* openStandaloneQuerySession({ root, open: openStandaloneQueries }));
+      }
+      const useReader = (checkout, use) => sessions.get(checkout)(use);
       const { source, projectCode, fileImpact, remember } = yield* openClient(
-        { root, ...(history !== undefined && { history }), deadlineMs: budget }, session,
+        { root, ...(history !== undefined && { history }), deadlineMs: budget },
+        use => useReader(projects.main.root, use),
       );
+      const run = operation => {
+        const invoke = asPromise(({ input }) => bounded(budget, 'dashboard', operation(input)));
+        return (input, signal) => invoke({ input, signal });
+      };
+      const data = dashboardProjectMethods(projects, useReader, run, invalidInput);
       const dashboard = yield* Effect.acquireRelease(
         Effect.tryPromise({
-          try: () => startDashboard({ source, projectCode, fileImpact, remember }, history !== undefined),
+          try: () => startDashboard({ source, projectCode, fileImpact, remember, ...data }, history !== undefined),
           catch: error => error instanceof DashboardPackageError ? new StandaloneError({ reason: error.reason }) : unavailable(),
         }),
         server => Effect.promise(() => server.close()),
@@ -602,7 +625,12 @@ async function main() {
           : useQueries(queries => editor && queries.checkoutId !== editor.checkoutId ? Effect.fail(unavailable()) : use(queries));
         return bounded(budget, stage, request);
       };
-      if (operation.name === 'lsp') return yield* serveLspStdio({ checkoutPath, withQueries }, stdio);
+      if (operation.name === 'lsp') {
+        const { serveLspStdio } = yield* Effect.promise(() => import(/* webpackMode: "eager" */ './src/core/lsp.ts'));
+        return yield* serveLspStdio({ checkoutPath, withQueries }, stdio);
+      }
+      const { makeMcpSurface, serveMcpStdio } = yield* Effect.promise(() =>
+        import(/* webpackMode: "eager" */ './src/core/mcpSurface.ts'));
       const read = (stage, method) => input => withQueries(stage, queries => queries[method](input));
       const surface = makeMcpSurface({ checkoutPath, queries: {
         source: read('source', 'source'), projectCode: read('project-code', 'projectCode'),

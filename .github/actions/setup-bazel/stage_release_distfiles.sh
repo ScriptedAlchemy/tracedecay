@@ -35,12 +35,19 @@ if [[ "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]; then
 fi
 
 # The ARM64 GNU cargo-bazel needs a newer glibc than the Ubuntu 22.04 release runner.
-if [[ "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == ARM64 ]] &&
-    grep -Fqx 'bazel_dep(name = "rules_rust", version = "0.76.1")' MODULE.bazel; then
+# Only a release builds on that runner, so check the pin on every host. Otherwise a
+# rules_rust update passes its pull request and breaks the next ARM64 release.
+rules_rust=0.76.2
+if ! grep -Fqx "bazel_dep(name = \"rules_rust\", version = \"$rules_rust\")" "$(dirname -- "${BASH_SOURCE[0]}")/../../../MODULE.bazel"; then
+  printf '::error::MODULE.bazel no longer uses rules_rust %s. Update the version, release asset ID and SHA-256 in %s.\n' \
+    "$rules_rust" '.github/actions/setup-bazel/stage_release_distfiles.sh'
+  exit 1
+fi
+if [[ "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == ARM64 ]]; then
   generator=cargo-bazel-aarch64-unknown-linux-musl
-  stage_asset bazelbuild/rules_rust 908574539 "$generator"
+  stage_asset bazelbuild/rules_rust 918172122 "$generator"
   {
-    echo "CARGO_BAZEL_GENERATOR_URL=https://github.com/bazelbuild/rules_rust/releases/download/0.76.1/$generator"
+    echo "CARGO_BAZEL_GENERATOR_URL=https://github.com/bazelbuild/rules_rust/releases/download/$rules_rust/$generator"
     echo 'CARGO_BAZEL_GENERATOR_SHA256=3a39a501806edd52c811c5b75e852ea8329789d5836075dcf200de2982fe4505'
   } >> "$GITHUB_ENV"
 fi

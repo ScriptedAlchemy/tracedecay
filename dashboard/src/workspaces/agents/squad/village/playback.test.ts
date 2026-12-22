@@ -2,9 +2,9 @@ import { Group, Mesh, Scene, Vector3 } from 'three';
 import { expect, it } from 'vitest';
 import type { Actor, FileObservation, ToolObservation } from '../model.ts';
 import { occupations, stations, type RecordedActivity } from './activity.ts';
-import { addressOf, lots } from './geography.ts';
 import { parcels } from './parcels.ts';
 import { pauseReplay, playReplay, reconstruct, replayFrame, retained, timeline } from './playback.ts';
+import { replayAddress } from './replayAddresses.testHelper.ts';
 import { replayMotion } from './replayMotion.ts';
 import type { Resident } from './residents.ts';
 import { yard } from './workshops.ts';
@@ -230,6 +230,12 @@ it('keeps retained observations pinned across appends and rejects actor or tool 
   expect(retained(pinned, capture([]))).toBe(false);
 });
 
+it('keeps replay bound to the captured scope even when actor, thread and observation IDs collide', () => {
+  const rows = [resident('lead', { files: [edit], threadId: 'worker' })];
+  expect(retained(timeline(rows, 'first'), timeline(rows, 'second'))).toBe(false);
+  expect(retained(timeline(rows, 'first'), timeline(rows, 'first'))).toBe(true);
+});
+
 it('stops replay when a recorded file target is changed or withdrawn, but tolerates search result reordering', () => {
   const search = { ...result, kind: 'file_search' as const };
   const capture = (paths?: string[], kind: 'search' | 'read' = 'search') =>
@@ -261,7 +267,7 @@ it('groups equal instants in observation order and shows each record once', () =
     resident('lead', { files: [third, first, second, first], tools: [search, result, search] }),
     worker,
   ]);
-  expect(moments).toEqual([
+  expect(moments).toMatchObject([
     { time: Date.parse(at), records: [
       { actor: 'lead', kind: 'file', file: first },
       { actor: 'lead', kind: 'file', file: second },
@@ -315,7 +321,7 @@ it('shows one corrected outcome when versions share a timestamp', () => {
   const live = [[resident('lead', { files: [edit, rejected], tools: [failed, corrected] })]];
   const moments = timeline(live.flat());
   expect(retained(before, moments)).toBe(false);
-  expect(moments[0]?.records).toEqual([
+  expect(moments[0]?.records).toMatchObject([
     { actor: 'lead', kind: 'file', file: rejected },
     { actor: 'lead', kind: 'tool', tool: corrected },
   ]);
@@ -390,11 +396,9 @@ it('leaves an empty replay stopped and can play a single recorded event', () => 
 
 it('moves residents from home to distinct furnished stations and poses there without motion', () => {
   const activities: RecordedActivity[] = ['file_change', 'command', 'test', 'file_search', 'web_search', 'message'];
-  const [center] = lots(1);
   for (const place of [0, 1]) {
     const row = { ...resident('lead', {}), place };
-    const { at, house, angle } = addressOf(row, center!);
-    const direction = -Math.sign(angle);
+    const { at, house, direction } = replayAddress(row);
     const lot = new Group();
     yard(lot, 10, 'unknown', [], direction, activities);
     const furniture = new Set<Group>();
