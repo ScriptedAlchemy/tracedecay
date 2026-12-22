@@ -406,9 +406,12 @@ async function travel(t, id) {
         assert.ok(index >= 0);
         const offset = index - index % streetSize;
         const expected = all.slice(offset, offset + streetSize);
+        // The root has a signpost. A folder is listed by the gate that opens on it.
+        const signs = [...(directory || offset ? [] : ['Project root']),
+          ...expected.map(entry => entry.folder ? gateOf(project.paths, entry.path) : entry.path)];
         await street$.getByRole('navigation', { name: 'Repository streets' }).waitFor({ state: 'attached' });
         await page.waitForFunction(first => [...document.querySelectorAll('[aria-label="Village footpath"] option')]
-          .some(option => option.textContent === first), expected[0].path);
+          .some(option => option.textContent === first), signs[0]);
         // A street the walker approached earlier was already read.
         const read = located ?? mapReads(since, project, operationId, directory)[0] ??
           mapReads(0, project, operationId, directory).at(-1);
@@ -419,10 +422,11 @@ async function travel(t, id) {
         assert.equal(value.total, all.length);
         assert.deepEqual(value.entries.map(({ path, folder, files }) => ({ path, folder, files })), expected);
         const shown = (await roads()).filter(road => road.path !== undefined);
-        assert.deepEqual(shown.slice(0, expected.length).map(road => road.label), expected.map(entry => entry.path));
+        const own = shown.filter(road => road.checkoutId === value.checkoutId).map(road => road.label);
+        assert.deepEqual(own.filter(label => signs.includes(label)), signs, 'every address of the street is listed in order');
         // Neighbouring streets of this checkout and of other projects may be loaded too, each door once.
         assert.equal(new Set(shown.map(road => road.value)).size, shown.length, 'no door is listed twice');
-        for (const road of shown.filter(road => road.checkoutId === value.checkoutId))
+        for (const road of shown.filter(road => road.path && road.checkoutId === value.checkoutId))
           assert.ok(project.paths.some(path => path === road.path || path.startsWith(road.path + '/')),
             `${road.path} is not in ${project.id}`);
         return value;
