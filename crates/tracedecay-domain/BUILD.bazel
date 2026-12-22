@@ -51,7 +51,7 @@ rust_test(
     aliases = aliases(normal = True, normal_dev = True),
     rustc_flags = perf_rustc_flags(2),
     crate_features = [],
-    compile_data = glob(["assets/**", "data/**", "fixtures/**", "resources/**", "tests/**", "tests/fixtures/**", "vendor/**"], allow_empty = True) + ["//tests:fixtures_host_events_claude", "//tests:fixtures_host_events_codex", "//tests:fixtures_host_events_cursor", "//tests:fixtures_host_events_kiro", "//tests:fixtures_host_events_pi"],
+    compile_data = glob(["assets/**", "data/**", "fixtures/**", "resources/**", "tests/**", "tests/fixtures/**", "vendor/**"], allow_empty = True),
     data = glob(["assets/**", "data/**", "fixtures/**", "resources/**", "tests/**", "tests/fixtures/**", "vendor/**"], allow_empty = True),
 )
 
@@ -66,23 +66,8 @@ rust_test(
     aliases = aliases(normal = True, normal_dev = True),
     rustc_flags = perf_rustc_flags(2),
     crate_features = [],
-    compile_data = glob(["assets/**", "data/**", "fixtures/**", "resources/**", "tests/domain_suite/**", "tests/fixtures/**", "vendor/**"], allow_empty = True) + ["//tests:fixtures_host_events_claude", "//tests:fixtures_host_events_codex", "//tests:fixtures_host_events_cursor", "//tests:fixtures_host_events_kiro", "//tests:fixtures_host_events_pi"],
+    compile_data = glob(["assets/**", "data/**", "fixtures/**", "resources/**", "tests/domain_suite/**", "tests/fixtures/**", "vendor/**"], allow_empty = True),
     data = glob(["assets/**", "data/**", "fixtures/**", "resources/**", "tests/domain_suite/**", "tests/fixtures/**", "vendor/**"], allow_empty = True),
-)
-
-rust_test(
-    name = "session_contract",
-    srcs = glob(["tests/**/*.rs"], exclude = ["tests/fixtures/**"]),
-    crate_root = "tests/session_contract.rs",
-    edition = crate_edition(),
-    version = "0.1.0",
-    deps = all_crate_deps(normal = True, normal_dev = True) + ["//crates/tracedecay-domain:tracedecay-domain__dev"],
-    proc_macro_deps = all_crate_deps(proc_macro = True, proc_macro_dev = True),
-    aliases = aliases(normal = True, normal_dev = True),
-    rustc_flags = perf_rustc_flags(2),
-    crate_features = [],
-    compile_data = glob(["assets/**", "data/**", "fixtures/**", "resources/**", "tests/**", "tests/fixtures/**", "vendor/**"], allow_empty = True) + ["//tests:fixtures_host_events_claude", "//tests:fixtures_host_events_codex", "//tests:fixtures_host_events_cursor", "//tests:fixtures_host_events_kiro", "//tests:fixtures_host_events_pi"],
-    data = glob(["assets/**", "data/**", "fixtures/**", "resources/**", "tests/**", "tests/fixtures/**", "vendor/**"], allow_empty = True),
 )
 
 rust_test(

@@ -2,11 +2,7 @@
 //!
 //! These values are immutable logical records: no storage rows, no parser
 //! acquisition, no runtime, no transport. Implementations live in
-//! `src/code_index/` (root modules) and `crates/tracedecay-code-index`.
-//!
-//! This module stores only typed references to the shared retrieval kernel
-//! (`crate::retrieval`), `GenerationDiagnosticV1` (`crate::diagnostics`),
-//! and native read-only Git semantics.
+//! `crates/tracedecay-code-index`.
 
 pub mod graph;
 pub mod identity;

@@ -3,10 +3,6 @@
 //! These values are immutable logical records, not rows coupled to a lexical
 //! table or vendor index. Chunks are the replayable source for lexical and
 //! graph projections; a projection never becomes source or symbol authority.
-//!
-//! Code search does not define parallel ranking, fusion-profile,
-//! contribution, candidate, cursor, or hydration types here; those live in
-//! `crate::retrieval`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;

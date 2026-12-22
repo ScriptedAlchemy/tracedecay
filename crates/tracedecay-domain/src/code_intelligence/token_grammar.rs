@@ -8,10 +8,6 @@
 //! `ExactTechnicalTermV1` minting validates against the same per-kind
 //! recognizers (see `search::validate_self_authenticating_technical_term`).
 
-use std::borrow::Cow;
-
-use crate::retrieval::ExactFieldV1;
-
 use super::search::ExactTechnicalTermKindV1;
 
 /// Characters that extend one maximal technical token: identifiers plus the
@@ -213,40 +209,6 @@ pub fn is_commit_identifier_token(value: &str) -> bool {
     value.strip_prefix("commit:").is_some_and(is_commit_hash)
 }
 
-/// Posting-key canonical form of one exact search literal. The lexical
-/// projection derives its exact posting keys and the query-side admission
-/// authority derives its canonical bytes from this one mapping, so the two
-/// sides of the posting map cannot diverge.
-pub fn exact_search_canonical(field: ExactFieldV1, value: &str) -> Cow<'_, str> {
-    match field {
-        ExactFieldV1::CliFlag
-        | ExactFieldV1::ToolName
-        | ExactFieldV1::ConfigurationKey
-        | ExactFieldV1::CommitIdentifier => {
-            if value.bytes().any(|byte| byte.is_ascii_uppercase()) {
-                Cow::Owned(value.to_ascii_lowercase())
-            } else {
-                Cow::Borrowed(value)
-            }
-        }
-        ExactFieldV1::DiagnosticCode => {
-            if value.bytes().any(|byte| byte.is_ascii_lowercase()) {
-                Cow::Owned(value.to_ascii_uppercase())
-            } else {
-                Cow::Borrowed(value)
-            }
-        }
-        ExactFieldV1::Identifier
-        | ExactFieldV1::QualifiedName
-        | ExactFieldV1::Path
-        | ExactFieldV1::QuotedPhrase
-        | ExactFieldV1::DiagnosticText
-        | ExactFieldV1::CompilerOrRuntimeError
-        | ExactFieldV1::TaskOrSessionId
-        | ExactFieldV1::ProtocolField => Cow::Borrowed(value),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -315,25 +277,5 @@ mod tests {
         );
         assert_eq!(split_subtokens("p/q.rs"), ["p", "q", "rs"]);
         assert_eq!(split_subtokens("foo-bar2"), ["foo", "bar", "2"]);
-    }
-
-    #[test]
-    fn posting_canonical_folds_case_per_field() {
-        assert_eq!(
-            exact_search_canonical(ExactFieldV1::DiagnosticCode, "e0308"),
-            "E0308"
-        );
-        assert_eq!(
-            exact_search_canonical(ExactFieldV1::CliFlag, "--Release"),
-            "--release"
-        );
-        assert_eq!(
-            exact_search_canonical(ExactFieldV1::Identifier, "MixedCase"),
-            "MixedCase"
-        );
-        assert!(matches!(
-            exact_search_canonical(ExactFieldV1::CommitIdentifier, "deadbee"),
-            Cow::Borrowed("deadbee")
-        ));
     }
 }
