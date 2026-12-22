@@ -527,7 +527,7 @@ test('native status returns the retained census without graph rows and rejects s
   assert.equal(status.state, 'not-required');
   assert.deepEqual(status.summary, {
     nodes: facts.symbols.length, edges: facts.relations.length, files: facts.files.length,
-    pending: facts.unresolved.length, indexedLanguages: ['rust'], unverified: false,
+    pending: facts.unresolved.length, indexedLanguages: ['rust'],
   });
   for (const key of ['files', 'symbols', 'relations', 'unresolved']) assert.deepEqual(status[key], []);
   assert.equal(status.truncated, false);
