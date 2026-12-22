@@ -851,6 +851,8 @@
   .td-walk:has(> .td-coast-card) .td-walk-sign { margin-top: 3rem; }
   /* The board over the gate and its card already say where this is. Leave the board in view. */
   .td-walk:has(> .td-gate-card) .td-walk-sign { display: flex; flex-wrap: wrap; align-items: center; gap: 0 .4rem; }
+  /* A row item keeps its text's full width. Long names still end in an ellipsis inside the sign. */
+  .td-walk:has(> .td-gate-card) .td-walk-sign > * { min-width: 0; max-width: 100%; }
   .td-walk:has(> .td-gate-card) .td-walk-caption {
     position: absolute;
     width: 1px;

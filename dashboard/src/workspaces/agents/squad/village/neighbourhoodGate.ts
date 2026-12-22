@@ -201,6 +201,7 @@ export function neighbourhoodBorder(root: T.Object3D, quarter: Quarter, seed: nu
 }
 
 const armLimit = 3;
+const bearing = (site: DistrictSite, way: Way) => Math.atan2(way.x - site.x, way.z - site.z);
 /** Boards point along the road to the first few subfolders. The card lists the rest. */
 function fingerpost(root: T.Group, site: DistrictSite, ways: readonly Way[], further: number, style: { trim: string; cloth: string }) {
   const shown = ways.slice(0, armLimit), more = ways.length - shown.length + further;
@@ -212,8 +213,7 @@ function fingerpost(root: T.Group, site: DistrictSite, ways: readonly Way[], fur
   for (const [i, way] of shown.entries()) {
     const arm = group(root, 0, height - .3 - i * .42, 0);
     // Mostly the road lies inland. Another avenue is reached along the cross street.
-    const angle = Math.atan2(way.x - site.x, way.z - site.z);
-    arm.rotation.y = angle;
+    arm.rotation.y = bearing(site, way);
     const face = group(arm, 0, 0, .86);
     box(face, i % 2 ? style.cloth : style.trim, 0, 0, 0, .07, .34, 1.62);
     for (const tilt of [-1, 1]) box(face, i % 2 ? style.cloth : style.trim, 0, 0, .81, .068, .235, .235).rotation.x = tilt * Math.PI / 4;
@@ -240,7 +240,9 @@ export function neighbourhoodGate(root: T.Group, site: DistrictSite, title: stri
     style = own;
   }
   // On the right as the walker arrives. The panel covers the left of the picture.
-  if (ways.length) fingerpost(group(root, -.25, 0, kind === 'gate' ? -3.05 : -2.1), site, ways, further, style);
+  // An arm that points away from the road would leave the picture, so its post stands close to the pier.
+  const outward = ways.slice(0, armLimit).some(way => Math.cos(bearing(site, way)) < -.3);
+  if (ways.length) fingerpost(group(root, -.25, 0, kind !== 'gate' ? -2.1 : outward ? -2.65 : -3.05), site, ways, further, style);
 }
 
 /** A folder whose streets have no surveyed place: two piers and a closed bar on its parent's street. */
