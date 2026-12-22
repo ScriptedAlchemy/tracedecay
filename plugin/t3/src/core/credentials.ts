@@ -13,7 +13,8 @@ const markers = {
   known_credential: [2, '[TraceDecay redacted: exact credential]'],
   high_entropy: [1, '[TraceDecay redacted: high-entropy token]'],
 } as const;
-type Kind = keyof typeof markers;
+export type CredentialKind = keyof typeof markers;
+type Kind = CredentialKind;
 type Finding = { readonly start: number; readonly end: number; readonly kind: Kind };
 
 const compiled = new Map<RuleRegex, RegExp>();
@@ -228,6 +229,14 @@ export function redactWithRanges(text: string): { readonly text: string; readonl
 }
 
 export const redactCredentials = (text: string) => redactWithRanges(text).text;
+
+const kindOf = new Map(Object.entries(markers).map(([kind, [, marker]]) => [marker as string, kind as CredentialKind]));
+
+/** The text with each credential replaced by a marker, and the kinds replaced. */
+export function inspectCredentials(text: string): { readonly text: string; readonly kinds: ReadonlySet<CredentialKind> } {
+  const { text: safe, redactions } = redactWithRanges(text);
+  return { text: safe, kinds: new Set(redactions.map(({ marker }) => kindOf.get(marker)!)) };
+}
 
 const marker = new RegExp(Object.values(markers).map(([, text]) => text.replace(/[[\]]/gu, '\\$&')).join('|'), 'u');
 export const hasRedaction = (text: string) => marker.test(text);

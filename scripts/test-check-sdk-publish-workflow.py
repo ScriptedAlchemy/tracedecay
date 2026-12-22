@@ -107,7 +107,7 @@ class SdkPublishBoundaryTests(unittest.TestCase):
     def test_publish_requires_protected_environment_and_successful_gates(self) -> None:
         for field, value, reason in (
             ("environment", "unprotected", "protected npm-tracedecay-sdk"),
-            ("needs", ["build-typescript"], "release verification"),
+            ("needs", ["build-typescript"], "release publication"),
             ("continue-on-error", True, "successful dependencies"),
             ("if", "always()", "owning repository"),
             ("permissions", {"contents": "write", "id-token": "write"}, "grant only"),

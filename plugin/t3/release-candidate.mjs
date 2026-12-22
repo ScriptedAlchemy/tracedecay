@@ -4,6 +4,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
 import { boundedFile, companionManifest, companionName, maxFileBytes, maxMetadataBytes, mergeDistributions,
   pinnedVariants, publish, sha256, stagingPrefix, targetKey } from './distribution.mjs';
+import { archiveName, openArchive, packArchive, pinFor } from './companion-release.mjs';
 import { requireQualified } from './qualification.mjs';
 
 export const advertisedTargets = ['darwin-arm64', 'linux-x64-glibc', 'win32-x64'];
@@ -208,6 +209,32 @@ export async function stageReviewedCandidate(directory, outputRoot, trustedPin) 
   return { directory: output, releaseId };
 }
 
+// Pack the reviewed candidate for publication and write the pin that a reviewed
+// commit must carry before that archive can be published.
+export async function packCandidate(directory, outputRoot, trustedPin) {
+  const { evidence } = await reviewedCandidate(directory, trustedPin);
+  const { releaseId, source: { traceDecayRevision } } = evidence;
+  const archive = join(outputRoot, archiveName(releaseId));
+  const { archiveSha256 } = await packArchive(directory, archive);
+  const pin = pinFor({ releaseId, traceDecayRevision, companionSha256: trustedPin, archiveSha256 });
+  await writeFile(join(outputRoot, 'pin.json'), JSON.stringify(pin, null, 2) + '\n', { flag: 'wx' });
+  return { archive, pin };
+}
+
+// Read a published archive by URL, or a dry run's local file, and repeat the
+// whole review on the received bytes. `output` can then be installed offline.
+export async function verifyArchive(source, archiveSha256, trustedPin, output) {
+  await openArchive(source, archiveSha256, output);
+  try {
+    const { evidence, assets } = await reviewedCandidate(output, trustedPin);
+    return { source, releaseId: evidence.releaseId, companionSha256: trustedPin, archiveSha256, assets: assets.length,
+      directory: join(output, 'assets') };
+  } catch (error) {
+    await rm(output, { recursive: true, force: true });
+    throw error;
+  }
+}
+
 async function verifyHostedFile(base, file) {
   const url = new URL(file.path.split('/').map(encodeURIComponent).join('/'), base);
   const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(60_000) });
@@ -248,12 +275,18 @@ if (import.meta.main) {
     console.log(JSON.stringify(await assembleCandidate(t3, inputs, outputRoot)));
   } else if (command === 'stage' && args.length === 3) {
     console.log(JSON.stringify(await stageReviewedCandidate(...args)));
+  } else if (command === 'pack' && args.length === 3) {
+    console.log(JSON.stringify(await packCandidate(...args)));
+  } else if (command === 'verify-hosted' && args.length === 4) {
+    console.log(JSON.stringify(await verifyArchive(...args)));
   } else if (command === 'verify-hosted' && args.length === 3) {
     console.log(JSON.stringify(await verifyHostedCandidate(...args)));
   } else {
     throw new Error('Usage: release-candidate.mjs record <target-folder> <target> [sdk-archive-sha256]\n'
       + '       release-candidate.mjs assemble <t3-root> <target-inputs> <output-root>\n'
       + '       release-candidate.mjs stage <candidate> <output-root> <trusted-sha256>\n'
+      + '       release-candidate.mjs pack <candidate> <output-folder> <trusted-sha256>\n'
+      + '       release-candidate.mjs verify-hosted <archive-https-url-or-file> <archive-sha256> <trusted-sha256> <new-folder>\n'
       + '       release-candidate.mjs verify-hosted <candidate> <manifest-https-url> <trusted-sha256>');
   }
 }

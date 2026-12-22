@@ -13,6 +13,7 @@ import { createReader } from '../engine.mjs';
 import { ProjectCodeQuery, ProjectCodeQueryResult } from '../src/core/projectCode.ts';
 import { StandaloneSurvey } from '../src/core/survey.ts';
 import { checkoutIdentity } from '../src/core/standaloneIdentity.ts';
+import { makeReads, standaloneReads } from '../src/core/readLimits.ts';
 import { openStandaloneQuerySession } from '../src/core/standaloneQuerySession.ts';
 import { createClient, openStandaloneQueries } from '../standalone.mjs';
 import { checkoutAddon } from './engineResources.mjs';
@@ -372,7 +373,7 @@ async function session(t, root) {
   const scope = await Effect.runPromise(Scope.make());
   const close = () => Effect.runPromise(Scope.close(scope, Exit.void));
   t.after(close);
-  const use = await Effect.runPromise(Scope.provide(openStandaloneQuerySession({ root, open: openStandaloneQueries }), scope));
+  const use = await Effect.runPromise(Scope.provide(openStandaloneQuerySession({ root, reads: makeReads(standaloneReads), open: openStandaloneQueries }), scope));
   const run = (read, signal) => Effect.runPromise(use(read), { signal });
   return { close, run, code: (input, signal) => run(reader => reader.projectCode(input), signal) };
 }
