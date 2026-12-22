@@ -15,12 +15,13 @@ import { installedTest } from './installedRestart.mjs';
 import { cancelParity } from './portableParityCancellation.mjs';
 import { checkInstalledEffect } from './portableParityRuntime.mjs';
 import { checkoutAddon, engineResourceDirectory } from './engineResources.mjs';
-import { comparable, editTimes, freshness, graph, refusals, successful, verifyJournal, verifySource } from './surfaceOverheadChecks.mjs';
-import { delta, distribution, machine, mcpSession, processSnapshot, runStandalone, sha256 } from './surfaceOverheadProbe.mjs';
+import { comparable, editTimes, freshness, graph, refusals, successful, verdict, verifyJournal, verifySource } from './surfaceOverheadChecks.mjs';
+import { delta, distribution, load, machine, mcpSession, processSnapshot, runStandalone, sha256 } from './surfaceOverheadProbe.mjs';
 
 const report = process.env.TD_SURFACE_REPORT;
 const trials = Number(process.env.TD_SURFACE_TRIALS ?? 5);
 const idleMs = Number(process.env.TD_SURFACE_IDLE_MS ?? 5000);
+const providerDelays = [0, 250, 2000];
 const fixture = resolve(import.meta.dirname, '../../../crates/tracedecay-code-extraction/fixtures/typescript-monorepo');
 const target = JSON.parse(process.env.TD_SURFACE_TARGET ?? 'null') ?? {
   path: 'apps/web/src/report.helpers.ts', symbol: 'buildReport',
@@ -183,11 +184,11 @@ measuredTest('hosted, retained standalone and one-shot standalone readers over t
       try {
         const value = await execute(hostedEffect(input, who.scope));
         const completedAt = performance.now();
-        return { value, completedAt, ms: completedAt - start, usage: delta(before, hostSnapshot()) };
+        return { value, completedAt, ms: completedAt - start, load: load(), usage: delta(before, hostSnapshot()) };
       } catch (error) {
         const ms = performance.now() - start;
         const { _tag, code, retryable, requestId } = error ?? {};
-        return { error: { _tag, code, retryable, requestId }, ms };
+        return { error: { _tag, code, retryable, requestId }, ms, load: load() };
       }
     };
 
@@ -257,6 +258,8 @@ measuredTest('hosted, retained standalone and one-shot standalone readers over t
         let first;
         for (let trial = 0; trial <= trials; trial++) {
           const answers = await queryAll(queries.symbols, trial);
+          if (!first) row.firstAfterRestart = Object.fromEntries(Object.entries(answers)
+            .map(([surface, answer]) => [surface, verdict(answer, main)]));
           const samples = matched(answers, 'symbols', main);
           first ??= answers;
           for (const surface of order(trial)) {
@@ -351,7 +354,8 @@ measuredTest('hosted, retained standalone and one-shot standalone readers over t
           const timeline = [];
           for (const input of steps) {
             const answer = await surfaces[surface](input);
-            const timing = { step: input.operation, ms: answer.ms, sinceTurnMs: answer.completedAt - turnAt,
+            const timing = { step: input.operation, ms: answer.ms, load: answer.load,
+              verdict: verdict(answer, expected, generationBefore), sinceTurnMs: answer.completedAt - turnAt,
               sinceSaveMs: answer.completedAt - savedAt };
             if (input === fresh) {
               const state = surface === 'cli' ? 'unindexed' : symbols[surface] ? 'partial' : 'stale';
@@ -365,7 +369,8 @@ measuredTest('hosted, retained standalone and one-shot standalone readers over t
               timeline.push({ ...timing, ...sample, state: answer.value.index.state });
             }
           }
-          row.edits.push({ trial, surface, position, before, after, generationBefore, timeline,
+          row.edits.push({ trial, surface, position, before, after, generationBefore,
+            firstAnswer: timeline[0].verdict, timeline,
             ...editTimes(timeline, turnAt - savedAt) });
         }
         matched(symbols, 'symbols', expected);
@@ -381,7 +386,7 @@ measuredTest('hosted, retained standalone and one-shot standalone readers over t
             : await runStandalone(standalone, scratch, 'cli-' + ++label, [paths.main, '--source', JSON.stringify(source)]);
           const generation = symbols[surface].value.index.generation;
           verifySource(answer, expected, generation, text);
-          row.source.push({ trial, surface, ms: answer.ms, generation, digest: answer.value.digest, symbol: probe });
+          row.source.push({ trial, surface, ms: answer.ms, load: answer.load, generation, digest: answer.value.digest, symbol: probe });
         }
       }
       row.finalDigest = await bytes();
@@ -413,7 +418,7 @@ measuredTest('hosted, retained standalone and one-shot standalone readers over t
       matched(rewrites, 'symbols', last);
       const missing = { ...queries.callers, symbol: { ...selector, name: 'surfaceOverheadMissingName' } };
       for (const [surface, answer] of Object.entries(await queryAll(missing))) {
-        row.controls.missing[surface] = { ms: answer.ms, selection: answer.value?.selection?.state,
+        row.controls.missing[surface] = { ms: answer.ms, load: answer.load, selection: answer.value?.selection?.state,
           reason: answer.error?.code ?? answer.value?.reason ?? answer.value?.state };
         if (surface === 'mcp') {
           assert.equal(answer.isError, true);
@@ -454,11 +459,12 @@ measuredTest('hosted, retained standalone and one-shot standalone readers over t
             name === 'main' && round === 0 ? 'partial' : 'unindexed');
           const answer = await hosted(queries.symbols, owners[name]);
           const local = await cli(queries.symbols, owners[name]);
+          const verdicts = { hosted: verdict(answer, expected), cli: verdict(local, expected) };
           const sample = graph(answer, 'symbols', expected);
           graph(local, 'symbols', expected);
           assert.deepEqual(comparable(answer.value), comparable(local.value));
           row.alternation.push({ round, checkout: name, seenBefore: seen.has(name), retained: index.state,
-            hostedMs: answer.ms, cliMs: local.ms, generation: sample.generation, digest: sample.digest, usage: answer.usage });
+            verdicts, hostedMs: answer.ms, cliMs: local.ms, load: answer.load, generation: sample.generation, digest: sample.digest, usage: answer.usage });
           seen.add(name);
         }
       }
@@ -469,7 +475,10 @@ measuredTest('hosted, retained standalone and one-shot standalone readers over t
           hostedEffect(queries.affected, owners.main.scope)));
         const index = freshness(await hosted(fresh), main, 'unindexed');
         const recovered = await queryAll(queries.affected);
+        row.cancellation.load = load();
         row.cancellation.freshnessAfter = index.state;
+        row.cancellation.firstAnswer = Object.fromEntries(Object.entries(recovered)
+          .map(([surface, answer]) => [surface, verdict(answer, main)]));
         row.cancellation.recovery = matched(recovered, 'affected', main);
       }
 
@@ -510,12 +519,18 @@ measuredTest('hosted, retained standalone and one-shot standalone readers over t
   // Summaries recorded beside the raw rows.
   const by = (rows, key, value = row => row.ms) => Object.fromEntries([...new Set(rows.map(row => row[key]))]
     .map(group => [group, distribution(rows.filter(row => row[key] === group).map(value))]));
+  const tally = (rows, key, value) => Object.fromEntries([...new Set(rows.map(row => row[key]))]
+    .map(group => [group, Object.groupBy(rows.filter(row => row[key] === group).map(value), answer => answer)])
+    .map(([group, answers]) => [group, Object.fromEntries(Object.entries(answers).map(([answer, all]) => [answer, all.length]))]));
+  const loads = [...JSON.stringify(row).matchAll(/"load":([\d.]+)/g)].map(match => Number(match[1]));
+  row.load = { ...distribution(loads), cpus: cpus().length };
   if (row.error) {
     await append(row);
     assert.fail(row.error);
   }
   if (phase) {
     row.summary = { restart: by(row.restart.filter(sample => sample.trial > 0), 'surface'),
+      verdicts: row.firstAfterRestart,
       firstAfterRestart: Object.fromEntries(row.restart.filter(sample => sample.trial === 0).map(sample => [sample.surface, sample.ms])) };
   } else {
     row.summary = {
@@ -523,6 +538,9 @@ measuredTest('hosted, retained standalone and one-shot standalone readers over t
       edits: Object.fromEntries(['sinceSave', 'sinceTurn'].map(origin => [origin,
         Object.fromEntries(['firstResponseMs', 'firstStaleOrUnknownMs', 'firstCorrectGraphMs'].map(event =>
           [event, by(row.edits, 'surface', edit => edit[origin][event])]))])),
+      firstAnswers: tally(row.edits, 'surface', edit => edit.firstAnswer),
+      alternationAnswers: { hosted: tally(row.alternation, 'checkout', sample => sample.verdicts.hosted),
+        cli: tally(row.alternation, 'checkout', sample => sample.verdicts.cli) },
       queueMs: by(row.edits, 'surface', edit => edit.queueMs),
       alternationHosted: by(row.alternation, 'retained', sample => sample.hostedMs),
       alternationCli: distribution(row.alternation.map(sample => sample.cliMs)),
@@ -570,6 +588,7 @@ test('delivery history finds an older accepted or uncertain send among unrelated
       sends.push(performance.now() - start);
     }
     row.unrelatedDeliveryMs = distribution(sends);
+    row.load = load();
     const limit = 100;
     row.pageSize = limit;
     row.lookups = {};
@@ -619,8 +638,38 @@ test('delivery history finds an older accepted or uncertain send among unrelated
       attempts.push({ turn: retry.turn, includeContext: false });
       yield* coordinator.deliver(retry, record(retry), () => 'uncertain');
       row.lookups[name] = { filteredMs, filteredPages: 1, coverage: page.coverage, unfilteredPages: pages,
-        unfilteredMs, messageId: found.receipt.messageId, status: found.receipt.status,
+        unfilteredMs, load: load(), messageId: found.receipt.messageId, status: found.receipt.status,
         sameAttemptRefusal: sameAttempt.reason, newAttemptId: retry.turn.attemptId };
+    }
+    // Separate our work from the provider's. A slow provider must not hold the store,
+    // and its receipt cannot read as accepted before it replies.
+    row.providerDelay = [];
+    for (const delayMs of providerDelays) {
+      const input = turnInput('surface-delay-' + delayMs);
+      attempts.push({ turn: input.turn, includeContext: true });
+      yield* host.start(input.turn);
+      const statuses = store.query(host.scope, identity.pluginId, { limit, messageId: input.turn.messageId })
+        .pipe(Effect.map(page => page.items.map(item => item.receipt.status)));
+      const sample = { delayMs, load: load() };
+      const start = performance.now();
+      let replied;
+      yield* coordinator.deliver(input, context => Effect.gen(function* () {
+        const entered = performance.now();
+        sample.beforeProviderMs = entered - start;
+        yield* record(input)(context);
+        sample.whileWaiting = yield* statuses;
+        sample.lookupWhileWaitingMs = performance.now() - entered;
+        yield* Effect.sleep(delayMs + ' millis');
+        replied = performance.now();
+        sample.providerMs = replied - entered;
+      }), () => 'uncertain');
+      sample.afterReplyMs = performance.now() - replied;
+      sample.settled = yield* statuses;
+      row.providerDelay.push(sample);
+      // Timers can fire up to a millisecond early.
+      assert.ok(sample.providerMs >= delayMs - 1);
+      assert.equal(sample.whileWaiting.includes('accepted'), false, 'A send reads as accepted before the provider replied');
+      assert.deepEqual(sample.settled, ['accepted']);
     }
   }));
   const sent = (await readFile(providerJournal(root), 'utf8')).trimEnd().split('\n').map(line => JSON.parse(line));
@@ -629,9 +678,9 @@ test('delivery history finds an older accepted or uncertain send among unrelated
   row.contextBytes = sent.reduce((sum, entry) => sum + Buffer.byteLength(entry.context ?? ''), 0);
   row.contextDeliveries = { uncertain: withNote('message-surface-uncertain'), accepted: withNote('message-surface-accepted') };
   row.contextSends = sent.filter(entry => entry.context).length;
-  assert.equal(sent.length, count + 4);
+  assert.equal(sent.length, count + 4 + providerDelays.length);
   verifyJournal(sent, attempts, note);
-  assert.equal(row.contextSends, count + 2);
+  assert.equal(row.contextSends, count + 2 + providerDelays.length);
   assert.deepEqual(row.contextDeliveries, { uncertain: 1, accepted: 1 });
   await append({ delivery: row });
 });
@@ -654,6 +703,20 @@ test('saved-edit measurements require the new graph independently of the source 
     { sourceDigests: [{ ...value.sourceDigests[0], digest: 'old' }] }]) {
     assert.throws(() => graph({ value: { ...value, ...change } }, 'symbols', expected));
   }
+  // The verdict comes from the saved bytes, whatever the answer claims about itself.
+  const freshnessAnswer = index => ({ value: { operation: 'freshness', index: { generation: 2, changedPaths: [], ...index } } });
+  for (const [answer, outcome] of [
+    [{ value }, 'right'],
+    [{ value: { ...value, sourceDigests: [{ ...value.sourceDigests[0], digest: 'old' }] } }, 'wrong'],
+    [{ value: { ...value, nodes: [] } }, 'wrong'],
+    [{ value: { ...value, sourceDigests: [] } }, 'unknown'],
+    [{ error: { code: 'unavailable' } }, 'unknown'],
+    [freshnessAnswer({ state: 'unindexed' }), 'unknown'],
+    [freshnessAnswer({ state: 'stale', changedPaths: [expected.path] }), 'stale'],
+    [freshnessAnswer({ state: 'stale', changedPaths: ['other.ts'] }), 'wrong'],
+    [freshnessAnswer({ state: 'partial' }), 'wrong'],
+    [freshnessAnswer({ state: 'partial', generation: 3 }), 'right'],
+  ]) assert.equal(verdict(answer, expected, 2), outcome);
   const stale = { value: { ...value, operation: 'freshness',
     index: { ...value.index, state: 'stale', changedFiles: 1, changedPaths: ['other.ts'] } } };
   assert.throws(() => freshness(stale, expected, 'stale', 2));

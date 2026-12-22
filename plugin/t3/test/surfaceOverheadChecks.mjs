@@ -57,6 +57,23 @@ export function freshness(answer, expected, state, generation) {
   return index;
 }
 
+// Judge one answer by the bytes on disk, never by the state it reports about itself.
+// `expected` holds the digest read from the file and a declaration only those bytes have.
+// A changed file makes `generationBefore` out of date, so a freshness answer that still
+// calls it current is wrong.
+export function verdict(answer, { path, digest, symbol }, generationBefore) {
+  const value = answer.value;
+  if (answer.error || answer.isError || answer.code || !value?.index) return 'unknown';
+  if (value.operation === 'freshness') {
+    if (value.index.state === 'unindexed') return 'unknown';
+    if (value.index.state === 'stale') return value.index.changedPaths.includes(path) ? 'stale' : 'wrong';
+    return value.index.generation === generationBefore ? 'wrong' : 'right';
+  }
+  const cited = value.sourceDigests.find(row => row.path === path);
+  if (!cited?.verified) return 'unknown';
+  return cited.digest === digest && value.nodes.some(node => node.path === path && node.name === symbol) ? 'right' : 'wrong';
+}
+
 export function graph(answer, operation, expected) {
   const { path, digest, symbol, line, testPath } = expected;
   const index = indexFor(answer, operation, expected);
@@ -83,7 +100,7 @@ export function graph(answer, operation, expected) {
       assert.ok(symbolGroups.some(group => group.symbol === declaration.id && group.tests.some(id => testIds.has(id))));
     }
   }
-  return { ms: answer.ms, generation: index.generation, digest, symbol: declaration.name,
+  return { ms: answer.ms, load: answer.load, generation: index.generation, digest, symbol: declaration.name,
     line: declaration.startLine, filesIndexed: coverage.filesIndexed, filesListed: coverage.filesListed };
 }
 
