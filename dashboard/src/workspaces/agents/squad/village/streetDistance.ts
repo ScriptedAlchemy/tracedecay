@@ -1,6 +1,6 @@
 import { MathUtils } from 'three';
 import { squadHash } from '../layout.ts';
-import { avenueColumn, avenueHeight, avenueOffset, avenuePeriod, avenuePitch, bandAt, firstLane, laneSpacing } from './avenue.ts';
+import { avenueColumn, avenueHeight, avenueOffset, avenuePeriod, avenuePitch, firstLane, laneSpacing } from './avenue.ts';
 
 export const avenue = -.4;
 export function avenueX(z: number) {
@@ -61,16 +61,17 @@ export const parcelSpacing = 5.9;
 export const firstParcel = -6.4;
 // Local +Z at the fitted study's stone step, with paving tucked beneath it.
 export const doorstep = { threshold: 1.5516, landing: .4884, underlap: .2, halfWidth: 1.11 };
-// The lanes of a block wind together, each block in its own way. The bend
-// follows from where the block stands, so a street never changes shape and the
-// map needs no data to draw it. Every style turns gently enough for its gardens.
+// The lanes along an avenue wind together, each avenue in its own way. Both banks
+// of a creek bend alike, so no house loses the ground behind it. The bend follows
+// from where the avenue stands, so a street never changes shape and the map needs
+// no data to draw it. Every style turns gently enough for its gardens.
 const bends = [
   { swing: 1.48, turn: 13 }, { swing: -2, turn: 17 }, { swing: 2.6, turn: 23 },
   { swing: -1.6, turn: 14 }, { swing: 3, turn: 27 }, { swing: -2.8, turn: 25 },
 ] as const;
-/** The coast keeps the bend its quay was built around. */
-const styleOf = (band: number, column: number) => band < 1 ? 0 : squadHash(band + ':' + column) % bends.length;
-export const bendStyle = (x: number, lane: number) => styleOf(bandAt(lane), avenueColumn(x, lane));
+/** The coast avenue keeps the bend its quay was built around. */
+const styleOf = (column: number) => column < 1 ? 0 : squadHash(String(column)) % bends.length;
+export const bendStyle = (x: number, lane: number) => styleOf(avenueColumn(x, lane));
 function bendAt(run: number, style: number) {
   const { swing, turn } = bends[style]!;
   // Straighten past the last garden and before the ridge, where the ground passes to the next avenue.
@@ -98,10 +99,10 @@ const crossings = bends.map((_, style) => {
   };
 });
 /** The cross street that ends at an avenue. */
-export const crossStreet = (lane: number, column: number) => crossings[styleOf(bandAt(lane), column)]!;
+export const crossStreet = (column: number) => crossings[styleOf(column)]!;
 /** From the coast avenue to a side avenue along one lane. */
-export function crossDistance(lane: number, column: number) {
+export function crossDistance(column: number) {
   let sum = 0;
-  for (let i = 1; i <= column; i++) sum += crossStreet(lane, i).length;
+  for (let i = 1; i <= column; i++) sum += crossStreet(i).length;
   return sum;
 }

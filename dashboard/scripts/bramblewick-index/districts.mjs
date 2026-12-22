@@ -121,6 +121,8 @@ const memory = 160_000;
 
 /** The most a hill rises. Between two lanes it climbs a quarter of this. */
 const hillTop = 6;
+/** A survey reply carries every hill. Ground past this many stays level. */
+const hillLimit = 255;
 
 const rowOf = parcel => Math.floor(parcel % squareUnit / streetDoors);
 /** Merge touching runs of rows, lowest first. */
@@ -133,6 +135,7 @@ function joined(runs) {
   }
   return merged;
 }
+const byName = ([a], [b]) => a < b ? -1 : a > b ? 1 : 0;
 const copied = street => ({ ...street, ...(street.end && { end: [...street.end] }), ...(street.land && { land: [...street.land] }),
   ...(street.runs && { runs: street.runs.map(run => [...run]) }), ...(street.free && { free: [...street.free] }) });
 
@@ -176,8 +179,9 @@ export function districtSurvey(paths, { previous, history = [], key = path => pa
           departed.delete(left);
         }
       }
-      if (seen.size < before.size) for (const [id, held] of before)
-        if (!seen.has(id)) departed.set(previous.keyed ? id : key(id), held);
+      // Those that leave together are given up in one order, whatever order they were listed in.
+      if (seen.size < before.size) for (const [id, held] of [...before].filter(([id]) => !seen.has(id))
+        .map(([id, held]) => [previous.keyed ? id : key(id), held]).sort(byName)) departed.set(id, held);
     };
     resume(live.map(({ prefix }) => prefix), previous.streets, closed, streets);
     resume(live.flatMap(({ files }) => [...files]), previous.parcels, gone, parcels);
@@ -198,10 +202,10 @@ export function districtSurvey(paths, { previous, history = [], key = path => pa
       const street = owners.get(rowOf(parcel));
       if (street) (street.free ??= []).push(parcel);
     }
-    const reserved = new Set(Array.from(gone.values(), parcel => owners.get(rowOf(parcel))));
-    // A package without files of its own keeps its land for as long as the street it is entered by.
-    const kept = street => reserved.has(street) || street.via !== undefined && reserved.has(owners.get(street.via));
-    for (const [id, street] of closed) if (!kept(street)) {
+    // A gate never moves, so the lane it stands on stays as long as any folder entered there.
+    const kept = new Set([...streets.values(), ...Array.from(gone.values(), parcel => owners.get(rowOf(parcel)))]);
+    for (const street of kept) if (owners.has(street?.gate)) kept.add(owners.get(street.gate));
+    for (const [id, street] of closed) if (!kept.has(street) && !kept.has(owners.get(street.gate))) {
       closed.delete(id);
       freed.push(...street.runs ?? [], ...(street.land ? [street.land] : []));
     }
@@ -255,18 +259,15 @@ export function districtSurvey(paths, { previous, history = [], key = path => pa
   // An avenue holds as many terraces as lie between two creeks. A folder that
   // fills two of them starts on a new one, so a huge package branches by folder.
   function openAvenues(root, estate) {
-    const subtree = new Map(), extent = new Map();
+    const subtree = new Map();
     for (const { prefix, rows } of estate)
       for (const folder of ancestors(prefix)) subtree.set(folder, (subtree.get(folder) ?? 0) + rows);
     let row = 0;
     for (const street of estate) {
-      const past = row % bandRows, folders = [...ancestors(street.prefix)];
+      const past = row % bandRows;
       if (past && street.prefix !== root && subtree.get(street.prefix) >= 2 * bandRows) street.gap = bandRows - past;
-      row += street.gap ?? 0;
-      for (const folder of folders) extent.set(folder, [extent.get(folder)?.[0] ?? row, row + street.rows]);
-      row += street.rows;
+      row += (street.gap ?? 0) + street.rows;
     }
-    return extent;
   }
 
   /**
@@ -275,25 +276,42 @@ export function districtSurvey(paths, { previous, history = [], key = path => pa
    * folders inside it, and small folders stand on the ground they share.
    * The ground is shaped once, when it is first built on. Nothing raises or
    * lowers it later, however the folder grows, so every door keeps its height.
+   * A folder that grew large rises where its next streets are built.
    */
-  function raise(estate, row, extent) {
+  function raise(grounds, before) {
     const cells = next / bandRows, smallest = Math.max(2, Math.ceil(cells / 100)), largest = Math.max(6, Math.ceil(cells / 6));
-    const chosen = new Set();
-    // A block at either end belongs to whichever neighbour fills most of it.
-    function hill(from, to) {
-      const first = Math.round((row + from) / bandRows), end = Math.round((row + to) / bandRows), share = Math.max(1, (end - first) / smallest);
-      hills.push([first, end, Math.min(hillTop, hillTop / 2 + Math.round(hillTop * Math.log(share) / Math.log(largest / smallest)) / 2)]);
+    // How many rows each folder of a package holds by now, there and on its earlier land.
+    const sizes = new Map(grounds.map(({ root }) => [root, new Map()])), own = new Map();
+    for (const [prefix, { runs = [] }] of streets) {
+      const root = holder(prefix), rows = runs.reduce((sum, [from, to]) => sum + to - from, 0);
+      if (!rows || !sizes.has(root)) continue;
+      own.set(prefix, rows);
+      for (const folder of ancestors(prefix)) if (folder.startsWith(root)) sizes.get(root).set(folder, (sizes.get(root).get(folder) ?? 0) + rows);
     }
-    for (const { prefix, rows } of estate) {
-      const parts = [...ancestors(prefix)].map(folder => ({ folder, from: extent.get(folder)[0], to: extent.get(folder)[1] }));
-      if (parts.some(({ folder }) => chosen.has(folder))) continue;
-      // The street of a folder too large for one hill can still be a large part by itself.
-      const own = parts.at(-1)?.from ?? 0;
-      const part = [...parts, { folder: prefix, from: own, to: own + rows, street: true }].find(({ from, to, street }) =>
-        to - from >= 2 * bandRows && Math.ceil((to - from) / bandRows) >= smallest && (street || Math.ceil((to - from) / bandRows) <= largest));
-      if (!part) continue;
-      if (!part.street) chosen.add(part.folder);
-      hill(part.from, part.to);
+    const parts = [];
+    for (const { root, placed, end } of grounds) {
+      let last;
+      for (const [prefix, from, to] of placed) {
+        const blocks = rows => Math.ceil(rows / bandRows), folder = [...ancestors(prefix)]
+          .find(folder => blocks(sizes.get(root).get(folder) ?? 0) >= smallest && blocks(sizes.get(root).get(folder)) <= largest);
+        // The street of a folder too large for one hill can still be a large part by itself.
+        const rows = folder === undefined ? own.get(prefix) : sizes.get(root).get(folder), part = folder ?? prefix + '*';
+        if (last?.part === part) last.to = to;
+        else if (blocks(rows) >= smallest) parts.push(last = { part, rows, from, to });
+        else last = undefined;
+      }
+      // What an annex has to spare is there for the part that ends it.
+      if (last && end) last.to = Math.ceil(end / bandRows) * bandRows;
+    }
+    // Land given up or skipped earlier already has its shape.
+    let free = Math.ceil(before / bandRows);
+    for (const { rows, from, to } of parts.sort((a, b) => a.from - b.from)) {
+      // A block at either end belongs to whichever neighbour fills most of it.
+      const first = Math.max(free, Math.round(from / bandRows)), end = Math.round(to / bandRows);
+      if (first >= end || hills.length >= hillLimit) continue;
+      const share = Math.max(1, rows / bandRows / smallest);
+      hills.push([first, end, Math.min(hillTop, hillTop / 2 + Math.round(hillTop * Math.log(share) / Math.log(largest / smallest)) / 2)]);
+      free = end;
     }
   }
 
@@ -333,20 +351,21 @@ export function districtSurvey(paths, { previous, history = [], key = path => pa
     // A folder of folders has no street. It is remembered for its package's land and its entrance.
     for (const prefix of bare) streets.set(prefix, {});
     // Shallow packages settle nearest the coast, however large their siblings are.
-    const depth = root => root.split('/').length, before = next, fresh = [];
+    const depth = root => root.split('/').length, before = next, grounds = [];
     for (const [root, estate] of inWalkingOrder([...estates], ([root]) => root).sort(([a], [b]) => depth(a) - depth(b))) {
-      const extent = !streets.get(root)?.land && openAvenues(root, estate);
-      let land = streets.get(root)?.land;
+      let land = streets.get(root)?.land, ground;
+      if (!land) openAvenues(root, estate);
       const sum = () => estate.reduce((sum, { rows, gap = 0, from }) => from === undefined ? sum + gap + rows : sum, 0);
       if (land && freed.length && land[1] - land[0] < sum())
         for (const item of estate) if (item.rows) item.from = reclaim(item.rows, item.street?.row ?? land[0]);
       const need = sum();
       if (!land || land[1] - land[0] < need) {
-        const rows = need + Math.max(1 + (need >> 3), land ? 3 : 0);
+        // An annex leaves room in step with the folders that outgrew their streets, so a project that keeps growing gets whole blocks.
+        const held = land ? estate.reduce((sum, { street, rows }) => rows ? (street?.runs ?? []).reduce((sum, [from, to]) => sum + to - from, sum) : sum, 0) : 0;
+        const rows = need + Math.max(1 + (need >> 3), land ? Math.max(3, held >> 1) : 0);
         const row = reserve(rows);
+        grounds.push(ground = { root, placed: [], ...(land && { end: row + rows }) });
         land = [row, row + rows];
-        // Land given up or skipped earlier already has its shape.
-        if (extent && row >= before) fresh.push([estate, row, extent]);
       }
       let [row] = land;
       for (const { prefix, street, square, plan, spare, rows, gap = 0, from: reclaimed } of estate) {
@@ -360,12 +379,21 @@ export function districtSurvey(paths, { previous, history = [], key = path => pa
         }
         streets.set(prefix, { ...street, row: at(plan.row), end: plan.end,
           limit: rows ? from + rows : street.limit, ...(head && { square: head }),
-          gate: street?.gate ?? at(0), runs: rows ? joined([...street?.runs ?? [], [reclaimed ?? row, from + rows]]) : street.runs });
-        if (reclaimed === undefined) row = from + rows;
+          gate: street?.gate ?? at(0), ...(street?.gate !== undefined && street.row === undefined && { post: at(0) }), runs: rows ? joined([...street?.runs ?? [], [reclaimed ?? row, from + rows]]) : street.runs });
+        if (reclaimed !== undefined) continue;
+        if (rows) ground?.placed.push([prefix, from, from + rows]);
+        row = from + rows;
       }
       streets.get(root).land = [row, land[1]];
     }
-    for (const ground of fresh) raise(...ground);
+    if (grounds.length) raise(grounds, before);
+    // Children come before their folder. A folder of folders is entered at the first gate inside it.
+    const nearest = new Map();
+    for (const { prefix } of owners.toReversed()) {
+      const street = streets.get(prefix), owner = prefix.slice(0, prefix.lastIndexOf('/', prefix.length - 2) + 1);
+      street.gate ??= nearest.get(prefix);
+      if (prefix) nearest.set(owner, Math.min(street.gate, nearest.get(owner) ?? Infinity));
+    }
   }
 
   // Reconstruct occupied lots before admitting newer streets. Retired paths
@@ -378,41 +406,32 @@ export function districtSurvey(paths, { previous, history = [], key = path => pa
       active.add(prefix);
       for (const name of files) active.add(name);
     }
-    for (const [prefix, street] of streets) if (!active.has(prefix)) {
-      streets.delete(prefix);
-      closed.set(key(prefix), street);
-    }
-    for (const [name, parcel] of parcels) if (!active.has(name)) {
-      parcels.delete(name);
-      gone.set(key(name), parcel);
+    for (const [present, departed] of [[streets, closed], [parcels, gone]]) {
+      const left = [...present].filter(([name]) => !active.has(name));
+      for (const [name] of left) present.delete(name);
+      for (const [id, held] of left.map(([name, held]) => [key(name), held]).sort(byName)) departed.set(id, held);
     }
     release();
   }
-  return { parcels, streets, entrances: entrancesOf(live, streets), hills, next, gone, closed, freed, peak };
+  return { parcels, streets, ...entrancesOf(live, streets), hills, next, gone, closed, freed, peak };
 }
 
 /**
- * Where each folder is entered: the first row its own files took. A folder of
- * folders shares the first entrance inside it, so no gate ever stands on an
- * empty street, and it keeps that one while the street lasts.
+ * Where each folder is entered. It keeps its first gate for good: the first row
+ * its own files took, or the first gate inside a folder of folders, which the
+ * two then share. The gate stays when that lane empties and when the folder
+ * gains files of its own. Those stand elsewhere, so a post marks their street.
  */
 function entrancesOf(live, streets) {
-  const entrances = new Map(), at = new Map(), nearest = new Map();
-  // Children come before their folder.
-  for (const { prefix, files } of live.toReversed()) {
-    const street = streets.get(prefix), path = prefix.slice(0, -1);
-    let entrance;
-    if (files.size) at.set(street.gate, entrance = { path, row: street.gate });
-    else {
-      const kept = at.get(street.via);
-      entrance = kept && (kept.path + '/').startsWith(prefix) ? kept : nearest.get(path);
-      street.via ??= entrance.row;
-    }
-    entrances.set(path, entrance);
-    const owner = path && folderOf(path);
-    if (path && !(nearest.get(owner)?.row < entrance.row)) nearest.set(owner, entrance);
+  const entrances = new Map(), at = new Map(), posts = new Map();
+  // Folders that share a gate lie inside one another. It carries the innermost name.
+  for (const { prefix } of live) at.set(streets.get(prefix).gate, { path: prefix.slice(0, -1), row: streets.get(prefix).gate });
+  for (const { prefix, files } of live) {
+    const { gate, post } = streets.get(prefix), path = prefix.slice(0, -1);
+    entrances.set(path, at.get(gate));
+    if (post !== undefined && files.size && at.get(gate).path !== path) posts.set(path, post);
   }
-  return entrances;
+  return { entrances, posts };
 }
 
 /** A folder's entries in the order their doors stand, own files first, so a page is a stretch of street. */
@@ -431,19 +450,20 @@ const wayLimit = 12, besideLimit = 11;
  * has a street but no gate, so nothing begins there. The streets before and
  * after it let a walker's surroundings load in the order they stand.
  */
-export function neighbourhood({ parcels, streets, entrances }, directory) {
-  const entrance = entrances.get(directory);
+export function neighbourhood({ parcels, streets, entrances, posts }, directory) {
+  const post = posts.has(directory), entrance = post ? { path: directory, row: posts.get(directory) } : entrances.get(directory);
   if (entrance?.path !== directory) return;
-  const begins = [], shared = [directory];
-  for (let path = directory; path; path = folderOf(path)) {
+  const begins = post && directory ? [directory] : [], shared = [directory];
+  if (!post) for (let path = directory; path; path = folderOf(path)) {
     if (entrances.get(path) !== entrance) break;
     begins.unshift(path);
     if (entrances.get(folderOf(path)) === entrance) shared.push(folderOf(path));
   }
   const ways = [], beside = [], chain = new Set(begins), parents = new Set(shared);
   let previous, next;
-  for (const [path, other] of entrances) {
+  for (const [path, other] of entrances)
     if (path && !chain.has(path) && parents.has(folderOf(path))) ways.push({ path, entrance: other });
+  for (const other of [...entrances.values(), ...Array.from(posts, ([path, row]) => ({ path, row, post: true }))]) {
     if (other.row < entrance.row && !(previous?.row >= other.row)) previous = other;
     if (other.row > entrance.row && !(next?.row <= other.row)) next = other;
   }
@@ -458,7 +478,7 @@ export function neighbourhood({ parcels, streets, entrances }, directory) {
   }
   let district = '';
   for (const root of ancestors(directory + '/')) if (streets.get(root)?.land) district = root.slice(0, -1);
-  return { row: entrance.row, begins, district, civic: !!streets.get(directory && directory + '/').square,
+  return { row: entrance.row, ...(post && { post }), begins, district, civic: !!streets.get(directory && directory + '/').square,
     ways: ways.slice(0, wayLimit), further: Math.max(0, ways.length - wayLimit), beside: beside.slice(0, besideLimit),
     ...(previous && { previous }), ...(next && { next }) };
 }

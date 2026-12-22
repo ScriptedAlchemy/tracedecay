@@ -87,11 +87,13 @@ export interface BranchTip {
   readonly ahead: number | null;
   readonly behind: number | null;
 }
-/** The row of lanes where a neighbourhood is entered, and the folder whose files stand there. */
-export type Entrance = { readonly path: string; readonly row: number };
+/** The row of lanes where a neighbourhood is entered, and the innermost folder entered there. A `post` marks a street that no gate leads to. */
+export type Entrance = { readonly path: string; readonly row: number; readonly post?: boolean };
 /** What stands at the entrance of a directory's own streets. The checkout's root has streets but no gate. */
 export interface Neighbourhood {
   readonly row: number;
+  /** The folder's gate stands elsewhere. A signpost marks the street of its own files. */
+  readonly post?: boolean;
   /** Folders entered here, outermost first. More than one when the outer ones hold no files of their own. */
   readonly begins: readonly string[];
   /** The package it belongs to, or nothing outside every nested package. */

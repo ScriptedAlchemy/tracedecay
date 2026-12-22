@@ -210,7 +210,7 @@ function pageSites(checkoutId: string, { entries, neighbourhood, hills }: {
     const at = terraceLane(estate, row);
     return at && { ...at, x: avenueX(at.lane) + at.column * avenuePitch - gateStop };
   };
-  function gate({ path, row }: Entrance, entry: RepositoryEntry, gateway: Gateway) {
+  function gate({ path, row }: Omit<Entrance, 'post'>, entry: RepositoryEntry, gateway: Gateway) {
     const at = mouth(row);
     const key = fileAddress(checkoutId, path);
     if (!at || gates.has(key)) return;
@@ -220,20 +220,20 @@ function pageSites(checkoutId: string, { entries, neighbourhood, hills }: {
       ...(neighbourhood && !gateway.glimpse && { quarter: { folder: path, district: neighbourhood.district } }) });
   }
   if (neighbourhood && !offset) {
-    const { row, begins, civic, ways, further, beside, files, changed, extension } = neighbourhood;
+    const { row, post, begins, civic, ways, further, beside, files, changed, extension } = neighbourhood;
     const path = begins.at(-1) ?? '';
     const lying = ways.flatMap(way => {
       const at = mouth(way.entrance.row);
       return at ? [{ ...way, key: fileAddress(checkoutId, way.entrance.path), x: at.x, z: at.lane }] : [];
     });
     gate({ path, row }, { path, folder: true, files, changed, extension },
-      { kind: path ? 'gate' : 'signpost', begins, civic, ways: lying, further: further + ways.length - lying.length, beside });
+      { kind: path && !post ? 'gate' : 'signpost', begins, civic, ways: lying, further: further + ways.length - lying.length, beside });
   }
   // A gate on another street is known before that street is read. Its count is
   // known only when the folder itself is listed here.
   const glimpse = (entrance: Entrance, listed?: RepositoryEntry) =>
     gate(entrance, { files: 0, changed: 0, extension: '', ...(listed?.path === entrance.path && listed), path: entrance.path, folder: true },
-      { kind: entrance.path ? 'gate' : 'signpost', begins: entrance.path ? [entrance.path] : [], civic: false, ways: [], further: 0, beside: [], glimpse: true });
+      { kind: entrance.path && !entrance.post ? 'gate' : 'signpost', begins: entrance.path ? [entrance.path] : [], civic: false, ways: [], further: 0, beside: [], glimpse: true });
   const doors = entries.flatMap((entry, index): DistrictSite[] => {
     if (entry.entrance) {
       glimpse(entry.entrance, entry);
@@ -275,9 +275,9 @@ function approach(site: DistrictSite) {
   const column = siteColumn(site), shift = column * avenuePitch;
   const turn = column ? crossLane(lane) : lane;
   const beside = column > 0 && turn === lane;
-  const last = crossStreet(turn, column);
+  const last = crossStreet(column);
   const along = beside ? last.distance(x - avenueX(lane) - shift + avenuePitch) - last.length : 0;
-  const across = crossDistance(turn, column) + along;
+  const across = crossDistance(column) + along;
   const trunk = avenueDistance(turn);
   const fork = trunk + across + (column && !beside ? avenueDistance(lane) - avenueDistance(turn) : 0);
   const street = laneLength(bendStyle(x, lane));
@@ -313,8 +313,8 @@ export function districtRoute(site: DistrictSite) {
     if (distance >= garden) return new Vector3(x, site.y, site.z + side * (distance - span));
     if (distance <= trunk + across) {
       let streets = 0, left = distance - trunk;
-      while (streets < column - 1 && left >= crossStreet(turn, streets + 1).length) left -= crossStreet(turn, ++streets).length;
-      const px = avenueX(turn) + streets * avenuePitch + crossStreet(turn, streets + 1).east(left);
+      while (streets < column - 1 && left >= crossStreet(streets + 1).length) left -= crossStreet(++streets).length;
+      const px = avenueX(turn) + streets * avenuePitch + crossStreet(streets + 1).east(left);
       return new Vector3(px, streetHeight(turn), turn + laneBend(px, turn));
     }
     if (distance <= fork) {

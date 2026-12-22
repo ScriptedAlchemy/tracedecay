@@ -783,7 +783,7 @@ export function GuidedWalk({
         <small>{paused && !follow ? 'Walk paused' : view.zone} · {routeCount} footpaths
           {!!changed && ` · ${changed} ${changed === 1 ? 'file' : 'files'} changed`}
         </small>
-        {selected?.gateway && view.zone === 'Gate' && <small>{selected.gateway.kind === 'signpost' ? 'The project’s own street'
+        {selected?.gateway && view.zone === 'Gate' && <small>{selected.gateway.kind === 'signpost' ? selected.gateway.begins.length ? 'The folder’s own street' : 'The project’s own street'
           : 'Entrance to the ' + selected.label.split('/').at(-1) + ' neighbourhood'}</small>}
         {course && view.express && <small>Fast travel · following the road</small>}
         {follow && <div className="td-coast-pages">
