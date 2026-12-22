@@ -25,7 +25,7 @@ export async function openTools(page) {
 
 export async function openPanel(t, {
   remote = process.env.TRACEDECAY_WEB_DIST ?? resolve(import.meta.dirname, '../dist/web'),
-  pageOptions, configureHost, presence = false, presenceOnly = false,
+  pageOptions, configureHost, presence = false, presenceOnly = false, share,
 } = {}) {
   const web = resolve(process.env.T3_ROOT, 'apps/web');
   const require = createRequire(join(web, 'package.json'));
@@ -99,10 +99,10 @@ export async function openPanel(t, {
   });
   await builder.build();
   const expected = process.env.TRACEDECAY_TEST_WEBGL;
-  if (expected) assert.ok(['nvidia', 'metal'].includes(expected), 'expected nvidia or metal');
+  if (expected) assert.ok(['nvidia', 'metal', 'software'].includes(expected), 'expected nvidia, metal or software');
   const args = expected === 'nvidia'
     ? ['--enable-gpu', '--use-angle=vulkan', '--enable-features=Vulkan', '--disable-vulkan-surface']
-    : ['--enable-gpu', '--enable-unsafe-swiftshader'];
+    : [...expected === 'software' ? ['--use-angle=swiftshader'] : ['--enable-gpu'], '--enable-unsafe-swiftshader'];
   const browser = await chromium.launch({ headless: true, args });
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 460, height: 840 }, ...pageOptions });
@@ -113,11 +113,11 @@ export async function openPanel(t, {
       return info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : 'WebGL 2 renderer unavailable';
     });
     t.diagnostic(renderer);
-    assert.match(renderer, expected === 'nvidia' ? /NVIDIA/i : /Metal/i);
+    assert.match(renderer, { nvidia: /NVIDIA/i, metal: /Metal/i, software: /SwiftShader/i }[expected]);
   }
   page.setDefaultTimeout(8000);
   const origin = 'http://127.0.0.1:41273';
-  await page.route('**/*', route => {
+  const serve = page => page.route('**/*', route => {
     const url = new URL(route.request().url());
     if (url.origin !== origin || url.pathname.startsWith('/.well-known/')) return route.abort();
     const isRemote = url.pathname.startsWith('/remote/');
@@ -125,6 +125,8 @@ export async function openPanel(t, {
     const file = resolve(directory, url.pathname.slice(isRemote ? 8 : 1));
     return file.startsWith(directory + sep) ? route.fulfill({ path: file }) : route.abort();
   });
+  await serve(page);
+  share?.(serve);
   await page.goto(origin + '/host.html');
   return page;
 }

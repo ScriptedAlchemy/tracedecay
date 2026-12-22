@@ -29,3 +29,4 @@ plugin/t3/test/standaloneIdentity.test.mjs
 plugin/t3/test/standaloneIdentityRepos.test.mjs
 plugin/t3/test/stdioFrames.test.mjs
 plugin/t3/test/stdioFramesProcess.test.mjs
+plugin/t3/test/worldTour.test.mjs
