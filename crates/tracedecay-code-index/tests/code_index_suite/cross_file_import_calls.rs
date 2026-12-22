@@ -723,3 +723,65 @@ fn unbindable_project_calls_are_disclosed_and_external_calls_are_not() {
         );
     }
 }
+
+/// A bare Go, Python or Rust call never names a method. `uint64(size)` converts,
+/// `set()` builds and `drop(guard)` is the prelude's, whatever methods the file declares. Calls through a
+/// receiver, a class or a plain function still bind.
+#[test]
+fn bare_calls_never_bind_methods() {
+    for (path, source, expected) in [
+        (
+            "reader.go",
+            "package zip\n\ntype readBuf []byte\n\nfunc (b *readBuf) uint64() uint64 { return 0 }\n\n\
+             func size() int { return 1 }\n\nfunc read() uint64 { return uint64(size()) }\n",
+            vec![("read", "size")],
+        ),
+        (
+            "metadata.py",
+            "class Meta:\n    def set(self, key):\n        self.check(key)\n\n    def check(self, key):\n        \
+             return key\n\n\ndef keys():\n    return set()\n\n\ndef use():\n    return keys()\n",
+            vec![("set", "check"), ("use", "keys")],
+        ),
+        (
+            "guard.rs",
+            "pub struct Guard;\n\nimpl Drop for Guard {\n    fn drop(&mut self) {\n        self.close();\n    }\n}\n\n\
+             impl Guard {\n    fn close(&self) {}\n}\n\nfn make() -> Guard {\n    Guard\n}\n\nfn hold() {\n    \
+             let guard = make();\n    drop(guard);\n}\n",
+            vec![("drop", "close"), ("hold", "make")],
+        ),
+    ] {
+        let files = [(path.to_owned(), source.to_owned())];
+        let changed = BTreeSet::from([path.to_owned()]);
+        let generation = cold_generation(
+            &applying_owner()
+                .build_and_publish(
+                    fixture_tree_request("bare-method", 1, &files, &changed),
+                    &ActiveControl,
+                )
+                .expect("generation publishes"),
+        );
+        let name = |occurrence: &SymbolOccurrenceId| {
+            generation
+                .symbols()
+                .symbols
+                .iter()
+                .find(|symbol| &symbol.occurrence == occurrence)
+                .map(|symbol| symbol.simple_name.clone())
+                .expect("endpoint symbol")
+        };
+        let calls = generation
+            .edges()
+            .iter()
+            .filter(|edge| edge.kind == RelationEdgeKindV1::Calls)
+            .map(|edge| (name(&edge.from_occurrence), name(&edge.to_occurrence)))
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            calls,
+            expected
+                .into_iter()
+                .map(|(from, to)| (from.to_owned(), to.to_owned()))
+                .collect(),
+            "{path}"
+        );
+    }
+}
