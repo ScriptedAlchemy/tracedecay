@@ -81,7 +81,7 @@ async function world(t, names) {
       return map;
     } };
   }
-  return { temp, home, roots, commit, launch, file: defaultMapFile(process.platform, env, home) };
+  return { temp, home, roots, git, commit, launch, file: defaultMapFile(process.platform, env, home) };
 }
 
 /** Everything seen before stands where it stood. */
@@ -172,6 +172,34 @@ describe('the saved map', { concurrency: 3 }, () => {
     const next = await session(launch('two', ['three', 'one']));
     assert.deepEqual(next.one.files, together);
     assertKept({ ...left, ...other }, next);
+  });
+
+  test('files return to their lots after a branch switch, a restart and another dashboard', async t => {
+    const { temp, roots, commit, git, launch } = await world(t, ['one']);
+    git('one', 'switch', '-qc', 'topic');
+    await commit('one', ['a.ts', 'b.ts', 'c.ts', 'd.ts']);
+    const history = ['--history', join(temp, 'review.sqlite')];
+    const topic = await session(launch('one', [], history));
+    git('one', 'switch', '-q', 'main');
+    await commit('one', ['e.ts', 'f.ts', 'g.ts', 'h.ts']);
+    // Two dashboards on one checkout read the same files, so they share its lots.
+    const [a, b] = await Promise.all([launch('one'), launch('one', [], history)]);
+    const main = await a.map();
+    assert.deepEqual(await b.map(), main);
+    git('one', 'switch', '-q', 'topic');
+    assert.deepEqual(await b.map(), topic);
+    assert.deepEqual(await a.map(), topic);
+    await Promise.all([a.close(), b.close()]);
+    git('one', 'switch', '-q', 'main');
+    assert.deepEqual(await session(launch('one')), main);
+    // A linked worktree on the other branch has its own place and lots.
+    roots.linked = join(temp, 'linked');
+    git('one', 'worktree', 'add', '-q', roots.linked, 'topic');
+    const both = await session(launch('one', ['linked']));
+    assert.deepEqual(both.one, main.one);
+    assert.notEqual(both.linked.gate, both.one.gate);
+    await commit('linked', ['i.ts']);
+    assertKept(both, await session(launch('linked', ['one'])));
   });
 
   test('adding --history and dropping it again moves nothing, even when it held another map', async t => {

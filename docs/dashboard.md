@@ -44,7 +44,7 @@ default in one private file for your account:
 | Windows | `%LOCALAPPDATA%\tracedecay\dashboard-map.sqlite` |
 
 The file holds positions, and SHA-256 digests in place of checkout and file
-names. It has no source text, readable paths, decisions, conversations, prompts
+names, including files that have left the checkout. It has no source text, readable paths, decisions, conversations, prompts
 or tool output. Someone who can read the file and already guesses a full path
 could confirm the guess, so it is readable only by you.
 
@@ -65,9 +65,21 @@ cannot read. The file keeps the 1,024 most recently opened checkouts, and about
 64 MB of file positions. Access still comes only from the command and
 `--dashboard-projects`; a saved place never opens a checkout.
 
-A checkout has a new place if you move, copy or clone it again. A file that
-leaves the checkout, for example when you switch branches, can get a different
-lot when it returns.
+What stays in place:
+
+- A project keeps its place, and a file or folder keeps its lot, for as long as
+  the map remembers it.
+- A path that leaves the checkout keeps its lot reserved. Switch branches, stash,
+  rebase or check out an old commit, and the path stands where it stood when it
+  returns. New files are never built on a reserved lot.
+- Present and departed paths together may hold twice as many lots as the most
+  paths the checkout ever had at once, up to 160,000. Past that, the lots gone
+  longest are given up and reused. A path that returns after that is new. The lot
+  of a file that is present is never given up.
+
+What counts as new: a renamed or moved file, and a checkout you move, copy or
+clone again. Each linked worktree is a checkout with its own place and lots. Two
+dashboards on the same checkout share one map.
 
 To authorize additional checkouts for this listener, pass
 `--dashboard-projects /path/to/projects.json` at launch. Use absolute Git
