@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { fresh, listOpen, repository, storage } from "./repository.ts";
 import type { Pull } from "./repository.ts";
 import { placeCheck } from "./place-check.ts";
-import type { Attempt, RemoteCache } from "./run-check.ts";
+import type { Attempt } from "./run-check.ts";
 import { checks, plan } from "./workflow.ts";
 import type { Recipe } from "./workflow.ts";
 import { describe, judge } from "./verdict.ts";
@@ -17,7 +17,6 @@ export interface Input {
   resume: string | null;
   retry: readonly string[];
   dryRun: boolean;
-  remoteCache?: RemoteCache | null;
   previous?: readonly (Evidence & { name: string })[];
 }
 export interface Environment { root: string; policy: string; runner: string; image: string; worker: string;
@@ -85,9 +84,7 @@ export async function sweep(input: Input, env: Environment, signal: AbortSignal,
     emit(`#${pull.number} -> ${pull.base} ${item.merge} ${item.problem ?? item.recipes.map(r => r.name).join(" ")}`);
     planned.push(item);
   }
-  // The saved plan says how the cache was used, not where it is.
-  const cache = input.remoteCache && (input.remoteCache.upload ? "read-write" : "read-only");
-  await save(join(dir, "plan.json"), { input: { ...input, remoteCache: cache }, env, platform: process.platform, arch: process.arch, planned });
+  await save(join(dir, "plan.json"), { input, env, platform: process.platform, arch: process.arch, planned });
   const applicable = planned.flatMap(item => item.problem || input.dryRun ? [] :
     item.recipes.map(recipe => ({ ...item, recipe, key: item.pull.number + "-" + recipe.name })));
   if (input.retry.some(key => !input.resume || !applicable.some(c => c.key === key))) throw Error("Invalid retry selection");
@@ -123,8 +120,7 @@ export async function sweep(input: Input, env: Environment, signal: AbortSignal,
       const attempt = join(folder, String(n));
       await mkdir(attempt);
       emit(key + " attempt " + n);
-      // A failure is confirmed without the remote cache, so a broken or wrong cache cannot confirm one.
-      const result = await placeCheck(env.worker, { root: env.root, pull, merge, recipe, dir: attempt, cache: n === 1 ? input.remoteCache : null }, signal, env.reserved);
+      const result = await placeCheck(env.worker, { root: env.root, pull, merge, recipe, dir: attempt }, signal, env.reserved);
       emit(key + " " + result.state + " " + result.milliseconds + "ms " + result.reason);
       return result;
     });

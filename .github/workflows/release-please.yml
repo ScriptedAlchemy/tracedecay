@@ -3,16 +3,15 @@
 # Every push to master proposes the next beta prerelease: release-please
 # (release-please-config.json, versioning "prerelease") opens or updates a
 # "chore(release): release X.Y.Z-beta.N" PR. Merging it tags the merge commit
-# and publishes a GitHub *prerelease*, which release-beta.yml turns into
-# attested `tracedecay-beta-<tag>-<platform>` assets, the names the CLI beta
-# upgrade channel resolves.
+# and creates a *draft* GitHub prerelease. release-beta.yml fills the draft with
+# attested `tracedecay-beta-<tag>-<platform>` assets and then publishes it.
 #
 # A stable release never happens on its own. Dispatch this workflow with
 # channel=stable and the exact version to ship; release-please then opens a
 # "chore(release): release X.Y.Z" PR from release-please-config-stable.json,
-# and merging that publishes a full release for release.yml.
+# and merging that creates the draft that release.yml fills and publishes.
 #
-# Recover assets for an existing tag:
+# Finish a draft whose build failed:
 #   gh workflow run release-beta.yml --ref master -f release_tag=vX.Y.Z-beta.N
 #   gh workflow run release.yml      --ref master -f release_tag=vX.Y.Z
 

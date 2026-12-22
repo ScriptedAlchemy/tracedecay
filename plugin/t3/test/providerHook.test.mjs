@@ -171,9 +171,9 @@ test('standalone host launches and capture receipts survive fresh processes', as
     const frame = Buffer.from(JSON.stringify({ ...event, prompt_id: 'raw', last_assistant_message: marker + ' @@' }));
     const at = frame.indexOf('@@');
     const raw = Buffer.concat([frame.subarray(0, at), Buffer.from([0xf0, 0x9f, 0xaa]), frame.subarray(at + 2)]);
-    for (const input of [raw, frame.subarray(0, frame.length - 1)])
-      assert.deepEqual(runCli(installed, scratch, 'malformed', [root, '--history', history, '--hook', 'claude'],
-        { input, status: 1 }), { state: 'invalid-input' });
+    for (const [input, state] of [[raw, 'invalid-input'], [frame.subarray(0, frame.length - 1), 'incomplete-input']])
+      assert.equal(runCli(installed, scratch, 'malformed', [root, '--history', history, '--hook', 'claude'],
+        { input, status: 1 }).state, state);
     assert.deepEqual(conversation(session, 'capture-status'), grant, 'a refused delivery consumes no cursor');
 
     // A host that truncates in UTF-16 units leaves half of a surrogate pair.

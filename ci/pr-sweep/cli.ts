@@ -9,23 +9,13 @@ import { collect, follow } from "./evidence.ts";
 type Client = TypedServiceHandle<typeof CI>;
 type Input = Parameters<Client["startSweep"]>[0];
 
-/** Reads the optional Bazel remote cache. Its private address stays in the submitter's environment. */
-export function remoteCache(env: NodeJS.ProcessEnv): Input["remoteCache"] {
-  const { TRACEDECAY_CI_REMOTE_CACHE: url, TRACEDECAY_CI_REMOTE_CACHE_UPLOAD: upload } = env;
-  if (!url) return null;
-  const [, address, instance] = /^(grpcs?:\/\/[\w.-]+:\d+)(?:\/([\w-]*))?$/.exec(url) ?? [];
-  if (!address) throw Error("TRACEDECAY_CI_REMOTE_CACHE must be grpc://HOST:PORT/INSTANCE");
-  if (upload && upload !== "1") throw Error("TRACEDECAY_CI_REMOTE_CACHE_UPLOAD must be 1 or unset");
-  return { address, instance: instance ?? "", upload: upload === "1" };
-}
-
 export function selection(): Omit<Input, "previous"> {
   const { values } = parseArgs({ options: {
     pr: { type: "string", multiple: true }, check: { type: "string", multiple: true },
     "dry-run": { type: "boolean" }, resume: { type: "string" }, retry: { type: "string", multiple: true },
   } });
   return { id: randomUUID(), prs: (values.pr ?? []).map(Number), checks: values.check ?? [],
-    dryRun: !!values["dry-run"], resume: values.resume ?? null, retry: values.retry ?? [], remoteCache: remoteCache(process.env) };
+    dryRun: !!values["dry-run"], resume: values.resume ?? null, retry: values.retry ?? [] };
 }
 
 /** Runs a sweep, saving its evidence to a new directory as checks settle. It throws unless all evidence arrived. */

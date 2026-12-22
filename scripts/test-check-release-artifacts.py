@@ -17,6 +17,8 @@ def run(
     root: Path, profile: str = "stable", *, dashboard: bool = False
 ) -> subprocess.CompletedProcess[str]:
     dashboard_args = ["--dashboard", str(root / "dashboard")] if dashboard else []
+    if (root / "npm").is_dir():
+        dashboard_args += ["--npm", str(root / "npm")]
     return subprocess.run(
         [
             sys.executable,
@@ -109,6 +111,17 @@ def main() -> int:
         expect(root, 1, f"empty release artifacts: {inventory.name}", dashboard=True)
         inventory.write_bytes(b"artifact")
         expect(root, 0, "release artifact coverage matches target manifest", dashboard=True)
+        # Targets that list npm packages must have exactly those.
+        npm = root / "npm"
+        npm.mkdir()
+        listed = {"include": [{**manifest["include"][0], "npm": ["standalone"]}, manifest["include"][1]]}
+        (root / "targets.json").write_text(json.dumps(listed), encoding="utf-8")
+        expect(root, 1, "npm package coverage mismatch: missing tracedecay-standalone-1.2.3.tgz", dashboard=True)
+        (npm / "tracedecay-standalone-1.2.3.tgz").write_bytes(b"artifact")
+        expect(root, 0, "release artifact coverage matches target manifest", dashboard=True)
+        (root / "targets.json").write_text(json.dumps(manifest), encoding="utf-8")
+        expect(root, 1, "npm package coverage mismatch: unexpected tracedecay-standalone-1.2.3.tgz", dashboard=True)
+        (npm / "tracedecay-standalone-1.2.3.tgz").unlink()
         (dashboard / "extra.tgz").write_bytes(b"artifact")
         expect(root, 1, "dashboard coverage mismatch: unexpected extra.tgz", dashboard=True)
         (root / "inventories" / expected["inventories"][0]).unlink()

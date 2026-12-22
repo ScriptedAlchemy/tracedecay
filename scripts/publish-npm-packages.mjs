@@ -1,0 +1,115 @@
+#!/usr/bin/env node
+// Publish exact npm tarballs in the given order, safely on every rerun.
+//
+//   check   <tarball>...  compare with the registry and change nothing
+//   publish <tarball>...  publish what the registry lacks, one after another
+//
+// A version is immutable on npm. This script skips a version that already has
+// these bytes and stops, before publishing anything, if one has other bytes.
+// Each package must be readable before the next one is published, so a package
+// listed after its dependencies never becomes installable without them.
+//
+// Uses Node built-ins and the npm CLI named by NPM_CLI. npm exchanges the
+// job's OIDC token itself; no token belongs here.
+import { execFile, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { once } from 'node:events';
+import { appendFile, readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { basename, dirname, resolve } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { promisify } from 'node:util';
+
+const run = promisify(execFile);
+// The registry can serve a cached package document for five minutes.
+const visibleWithinMs = Number(process.env.NPM_VISIBLE_WITHIN_MS ?? 10 * 60_000);
+const pollMs = Math.min(5_000, visibleWithinMs / 10);
+
+export const integrityOf = bytes => 'sha512-' + createHash('sha512').update(bytes).digest('base64');
+// Prereleases never take `latest`.
+const distTag = version => version.includes('-') ? 'beta' : 'latest';
+
+async function describe(file) {
+  // A relative name keeps a Windows drive letter from reading as a remote host.
+  const { stdout } = await run('tar', ['-xOzf', basename(file), 'package/package.json'], { cwd: dirname(file) });
+  const { name, version } = JSON.parse(stdout);
+  return { file, name, version, id: `${name}@${version}`, tag: distTag(version), integrity: integrityOf(await readFile(file)) };
+}
+
+async function registryDocument(registry, name) {
+  const response = await fetch(new URL(name.replace('/', '%2f'), registry),
+    { headers: { accept: 'application/json', 'cache-control': 'no-cache' }, signal: AbortSignal.timeout(60_000) });
+  if (response.status === 404) return undefined;
+  if (!response.ok) throw new Error(`The registry answered HTTP ${response.status} for ${name}.`);
+  return response.json();
+}
+
+// `new-name`: npm has no such package. `absent`: the version is free.
+// `published`: the registry holds these bytes.
+async function stateOf(registry, item) {
+  const document = await registryDocument(registry, item.name);
+  if (!document) return { state: 'new-name' };
+  const published = document.versions[item.version]?.dist.integrity;
+  if (published === undefined) return { state: 'absent', tagged: document['dist-tags'][item.tag] };
+  if (published !== item.integrity)
+    throw new Error(`${item.id} is already published with different bytes. Release a new version.`);
+  return { state: 'published' };
+}
+
+async function waitUntilPublished(registry, item) {
+  const deadline = Date.now() + visibleWithinMs;
+  while ((await stateOf(registry, item)).state !== 'published') {
+    if (Date.now() > deadline) throw new Error(`npm accepted ${item.id}, but the registry does not show it yet. Rerun this job.`);
+    await sleep(pollMs);
+  }
+}
+
+async function publishOne(cli, registry, item) {
+  const child = spawn(process.execPath, [cli, 'publish', item.file, '--access', 'public', '--tag', item.tag],
+    { stdio: ['ignore', 'inherit', 'inherit'] });
+  const [code] = await once(child, 'close');
+  // A cached document can hide a version that an earlier run published.
+  if (code !== 0 && (await stateOf(registry, item)).state !== 'published')
+    throw new Error(`npm did not publish ${item.id}. Check its trusted publisher: ${process.env.TRUSTED_PUBLISHER
+      ?? 'see docs/RELEASE-AUTOMATION.md'}. An unused trusted publisher expires after two days.`);
+  await waitUntilPublished(registry, item);
+}
+
+async function publishPackages(command, files, cli = process.env.NPM_CLI) {
+  if (!cli) throw new Error('Set NPM_CLI to the reviewed npm-cli.js.');
+  const semver = createRequire(resolve(cli))('semver');
+  const registry = (await run(process.execPath, [cli, 'config', 'get', 'registry'])).stdout.trim();
+  const items = await Promise.all(files.map(file => describe(resolve(file))));
+  // Decide about every package before changing any of them.
+  for (const item of items) Object.assign(item, await stateOf(registry, item));
+  if (command === 'check') return items;
+  const unnamed = items.filter(item => item.state === 'new-name');
+  if (unnamed.length)
+    throw new Error(`npm has no package named ${unnamed.map(item => item.name).join(', ')}. A maintainer creates each name `
+      + 'once by hand before trusted publishing works. See docs/RELEASE-AUTOMATION.md.');
+  const superseded = items.find(item => item.state === 'absent' && item.tagged && semver.gt(item.tagged, item.version));
+  if (superseded)
+    throw new Error(`${superseded.name}@${superseded.tag} is already ${superseded.tagged}. `
+      + `Publishing ${superseded.version} would move it back.`);
+  for (const item of items) {
+    if (item.state === 'published') continue;
+    await publishOne(cli, registry, item);
+    item.state = 'published-now';
+  }
+  return items;
+}
+
+if (import.meta.main) {
+  const [command, ...files] = process.argv.slice(2);
+  if (!['check', 'publish'].includes(command) || !files.length)
+    throw new Error('Usage: publish-npm-packages.mjs <check|publish> <tarball>...');
+  try {
+    const lines = (await publishPackages(command, files)).map(({ id, tag, state }) => `${id} (${tag}): ${state}`);
+    console.log(lines.join('\n'));
+    if (process.env.GITHUB_STEP_SUMMARY)
+      await appendFile(process.env.GITHUB_STEP_SUMMARY, lines.map(line => `- ${line}\n`).join(''));
+  } catch (error) {
+    console.error(`${process.env.GITHUB_ACTIONS ? '::error title=npm publication::' : ''}${error.message}`);
+    process.exitCode = 1;
+  }
+}

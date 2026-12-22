@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
+import { redactCredentials } from './core/credentials.ts';
 import { decodeHistoryBody, historyArchive, pageReceipt, remainingReceipt } from './historyArchive.ts';
 import { handleCaptureRequest } from './historyCapture.ts';
 import { erasureTable, historySql as sql, importTable, scopeWasErased, signalInvalidation } from './historyFile.ts';
@@ -16,12 +17,33 @@ const fail = (reason: ConversationError['reason']) => new ConversationError({ re
 // Erasing a revision is deterministic, so retries and replicas agree on the tombstone.
 const erasure = (scope: string, runId: string, revision: string) => hash([scope, runId, { previous: revision }]);
 
-const liveBody = Effect.fn('TraceDecay.liveHistoryBody')(function* (
+export const liveBody = Effect.fn('TraceDecay.liveHistoryBody')(function* (
   scope: string, runId: string, revision: string, record: string, reason: 'invalid-input' | 'invalid-record',
 ) {
   const body = yield* decodeHistoryBody(record).pipe(Effect.mapError(() => fail(reason)));
   if (hash([scope, runId, body]) !== revision) return yield* fail(reason);
   return body;
+});
+
+// An archive can predate credential redaction. Its revisions cover the original
+// text, so verify them first, then store a redacted body under its own revision.
+// The same archive always yields the same revision, which keeps retries safe.
+// The earlier revision covers the original text and could confirm a guess of a
+// short secret, so a redacted body starts a new chain.
+export const redactBody = Effect.fn('TraceDecay.redactHistoryBody')(function* (
+  scope: string, runId: string, revision: string, body: Effect.Success<ReturnType<typeof liveBody>>,
+) {
+  const record = JSON.stringify(body);
+  if ('gap' in body) return { revision, record, redacted: false };
+  const safe = {
+    previous: null, messages: body.messages.map(message => ({ ...message, text: redactCredentials(message.text) })),
+    summary: body.summary === null ? null : redactCredentials(body.summary),
+  };
+  if (JSON.stringify({ ...safe, previous: body.previous }) === record) return { revision, record, redacted: false };
+  // A marker can outgrow the text limit. Withhold that run instead.
+  const stored = yield* decodeHistoryBody(JSON.stringify(safe)).pipe(
+    Effect.orElseSucceed(() => ({ previous: null, gap: 'source-withheld' } as const)));
+  return { revision: hash([scope, runId, stored]), record: JSON.stringify(stored), redacted: true };
 });
 
 interface Row { readonly revision: string; readonly record: string | null }
@@ -73,7 +95,8 @@ const importArchive = Effect.fn('TraceDecay.importHistoryArchive')(function* (
   db: DatabaseSync, scope: string, input: Extract<ImportRequest, { operation: 'import' }>,
 ) {
   if (input.archive.scope !== scope) return yield* fail('denied');
-  const counts = { inserted: 0, tombstoned: 0, unchanged: 0, suppressed: 0 };
+  const counts: { inserted: number; tombstoned: number; unchanged: number; suppressed: number; redacted?: number } =
+    { inserted: 0, tombstoned: 0, unchanged: 0, suppressed: 0 };
   const writes: Write[] = [];
   const { archive } = input;
   const erased = yield* scopeWasErased(db, scope);
@@ -86,14 +109,15 @@ const importArchive = Effect.fn('TraceDecay.importHistoryArchive')(function* (
   const suppress = erased && !resume;
   // Validate every entry against current rows before the first write.
   for (const { runId, revision, record } of input.archive.entries) {
-    const incoming = record === null ? null
-      : JSON.stringify(yield* liveBody(scope, runId, revision, record, 'invalid-input'));
+    const incoming = record === null ? null : yield* redactBody(scope, runId, revision,
+      yield* liveBody(scope, runId, revision, record, 'invalid-input'));
     const local = yield* readRow(db, scope, runId);
     if (!local && suppress && incoming !== null) {
       counts.suppressed++;
     } else if (!local) {
-      writes.push({ kind: 'insert', runId, revision, record: incoming });
+      writes.push({ kind: 'insert', runId, revision: incoming?.revision ?? revision, record: incoming?.record ?? null });
       counts.inserted++;
+      if (incoming?.redacted) counts.redacted = (counts.redacted ?? 0) + 1;
     } else if (local.record === null) {
       counts[incoming === null ? 'unchanged' : 'suppressed']++;
     } else if (incoming === null) {
@@ -101,7 +125,7 @@ const importArchive = Effect.fn('TraceDecay.importHistoryArchive')(function* (
       counts.tombstoned++;
     } else {
       yield* liveBody(scope, runId, local.revision, local.record, 'invalid-record');
-      if (local.revision !== revision) return yield* fail('conflict');
+      if (local.revision !== revision && local.revision !== incoming.revision) return yield* fail('conflict');
       counts.unchanged++;
     }
   }

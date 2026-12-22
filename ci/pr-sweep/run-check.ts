@@ -15,17 +15,6 @@ export interface Attempt {
   milliseconds: number;
 }
 
-export interface RemoteCache { address: string; instance: string; upload: boolean }
-
-/**
- * Bazel settings for a shared cache. A test's result must come from running it, so only build actions may use the cache.
- * Without `upload`, a check cannot add its outputs to a cache that other builds trust.
- */
-const remoteCacheRc = ({ address, instance, upload }: RemoteCache) => [
-  `build --remote_cache=${address} --remote_instance_name=${instance} --remote_timeout=30`,
-  `build --${upload ? "" : "no"}remote_upload_local_results`,
-  "test --modify_execution_info=TestRunner=+no-remote-cache", ""].join("\n");
-
 // Killing a step closes its output at once unless a process escaped or cannot die.
 const closing = 5000;
 
@@ -112,16 +101,6 @@ mkdir -m 1777 "$scratch/t" && mkdir "$scratch/b" &&
 printf '%s\\n' "common --repository_cache=$cache/bazel" "common --repo_contents_cache=" \\
   "build --sandbox_base=$scratch/b" "build --sandbox_writable_path=$scratch/t" >"$HOME/scratch.bazelrc" ||
   fail "cannot write to $HOME"
-# Bazel fails a build whose remote cache is unreachable, even with --remote_local_fallback.
-if [ -f "$HOME/remote-cache.bazelrc" ]; then
-  if python3 -I -c 'import re, socket, sys
-host, port = re.search(r"://([^:]+):([0-9]+)", open(sys.argv[1]).read()).groups()
-socket.create_connection((host, int(port)), 5).close()' "$HOME/remote-cache.bazelrc" 2>/dev/null; then
-    cat "$HOME/remote-cache.bazelrc" >>"$HOME/scratch.bazelrc" || fail "cannot write to $HOME"
-  else
-    echo "Remote cache unreachable, building without it" >&2
-  fi
-fi
 # pnpm locks a path in /tmp whatever TMPDIR says, and a Span's /tmp can belong to another user.
 unshare --mount mount --bind "$scratch/t" /tmp || fail "cannot mount a private /tmp"
 # A step can free the space it ran out of before it exits, as Bazel does with a failed sandbox. So watch while it runs.
@@ -144,11 +123,9 @@ exit "$code"
 
 /**
  * Runs steps with a private TMPDIR, /tmp and PID namespace and writable caches on the member that executes them. `home`
- * must be the steps' HOME and outside /tmp. Steps find the pnpm store in PNPM_STORE. A step uses `cache` only if its
- * member can reach it.
+ * must be the steps' HOME and outside /tmp. Steps find the pnpm store in PNPM_STORE.
  */
-export async function localScratch(home: string, cache?: RemoteCache | null) {
-  if (cache) await writeFile(join(home, "remote-cache.bazelrc"), remoteCacheRc(cache));
+export async function localScratch(home: string) {
   const script = join(home, "local-scratch.sh");
   await writeFile(script, launcher);
   return (step: Step): Step => ({ ...step, executable: "/bin/sh", args: [script, step.executable, ...step.args] });
@@ -185,12 +162,11 @@ async function first(pattern: string) {
 }
 
 /** Runs one attempt. Its checkout, home and Bazel output go under `scratch`, which only this member may be able to read. */
-export async function runCheck(db: Repository, p: Pull, merge: string, recipe: Recipe, dir: string, root: string, cancel: AbortSignal,
-  { cache, scratch = root }: { cache?: RemoteCache | null; scratch?: string } = {}): Promise<Attempt> {
+export async function runCheck(db: Repository, p: Pull, merge: string, recipe: Recipe, dir: string, root: string, cancel: AbortSignal, scratch: string): Promise<Attempt> {
   const start = Date.now();
   const signal = AbortSignal.any([cancel, AbortSignal.timeout(recipe.minutes * 60000)]);
   // Keep the growing log on this machine and hand it over once.
-  const saved = join(dir, "log"), file = scratch === root ? saved : join(scratch, "log");
+  const file = join(scratch, "log");
   const log = await open(file, "wx");
   const member = (await readFile("/proc/sys/kernel/random/boot_id", "utf8")).trim();
   writeSync(log.fd, `Running on machine ${member} from ${new Date(start).toISOString()}\n`);
@@ -219,7 +195,7 @@ export async function runCheck(db: Repository, p: Pull, merge: string, recipe: R
         rc.push('test:ci --run_under="/usr/bin/setpriv --bounding-set=-dac_override,-dac_read_search"');
       }
       await writeFile(join(home, ".bazelrc"), rc.join("\n") + "\n");
-      const scratch = await localScratch(home, cache);
+      const scratch = await localScratch(home);
       let artifact: string | undefined;
       async function output(key: string) {
         const lines = (await readFile(env.GITHUB_OUTPUT!, "utf8")).split("\n").filter(line => line.startsWith(key + "="));
@@ -236,6 +212,7 @@ export async function runCheck(db: Repository, p: Pull, merge: string, recipe: R
         }
         if (step.prepare === "exercise") {
           env.TD_STANDALONE_TARBALL = await output("path");
+          env.TD_NPM_PACKAGES = await output("npm");
           artifact = await digest(env.TD_STANDALONE_TARBALL);
           writeSync(log.fd, "Standalone SHA256 " + artifact + "\n");
         }
@@ -266,6 +243,6 @@ export async function runCheck(db: Repository, p: Pull, merge: string, recipe: R
     // The verdict is already known, and a leftover directory must not replace it.
     await rm(work, { recursive: true, force: true }).catch(error => writeSync(log.fd, "Scratch cleanup failed: " + error + "\n"));
     await log.close();
-    if (file !== saved) await copyFile(file, saved);
+    await copyFile(file, join(dir, "log"));
   }
 }

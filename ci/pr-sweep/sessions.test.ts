@@ -16,7 +16,7 @@ import type { Check, Verdict } from "./verdict.ts";
 const both: Platform[] = ["linux/arm64", "linux/amd64"];
 const merge = "m".repeat(40);
 const input = (extra: Partial<Input> = {}) =>
-  ({ id: "s", prs: [], checks: [], resume: null, retry: [], dryRun: false, remoteCache: null, previous: [], ...extra });
+  ({ id: "s", prs: [], checks: [], resume: null, retry: [], dryRun: false, previous: [], ...extra });
 const verdict = (number: number, checks: Check[], extra: Partial<Verdict> = {}): Verdict =>
   ({ number, state: judge(checks), detail: describe(checks), merge, checks, ...extra });
 const gates = (state: string) => ({ name: "gates", state });

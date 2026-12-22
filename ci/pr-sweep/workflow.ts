@@ -48,7 +48,7 @@ const eventEnv: Env = {
 };
 const shardEnv: Env = { SHARD: "${{ matrix.shard }}" };
 const packEnv: Env = { PROFILE: "${{ inputs.profile }}" };
-const exerciseEnv: Env = { TD_STANDALONE_TARBALL: "${{ steps.pack.outputs.path }}", TD_STANDALONE_PLATFORM: "${{ inputs.platform }}" };
+const exerciseEnv: Env = { TD_STANDALONE_TARBALL: "${{ steps.pack.outputs.path }}", TD_NPM_PACKAGES: "${{ steps.pack.outputs.npm }}", TD_STANDALONE_PLATFORM: "${{ inputs.platform }}" };
 const dashboardEnv: Env = { TAG: "${{ inputs.tag }}", VERIFY_INSTALL: "${{ inputs.verify-install }}" };
 const releaseEnv: Env = {
   PACKAGE: "${{ inputs.package }}", TAG: "${{ inputs.tag }}", ASSET_PREFIX: "${{ inputs.asset-prefix }}",

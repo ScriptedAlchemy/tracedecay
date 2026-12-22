@@ -132,14 +132,14 @@ describe("plan against the workspace workflow", () => {
     assert.deepEqual(shipped.steps.map(s => [s.name, s.prepare]), [
       ["Install workspace", undefined],
       ["Build and pack the standalone CLI", undefined],
-      ["Install and exercise the exact standalone package offline", "exercise"],
+      ["Install and exercise the exact packages offline", "exercise"],
       ["Read immutable packaging inputs", undefined],
       ["Package, verify and exercise the standalone release", "package"],
     ]);
     const [, pack, exercise, metadata, packaging] = shipped.steps;
     assert.match(pack.args.at(-1)!, /path=.*>> "\$GITHUB_OUTPUT"/);
     assert.match(pack.args.at(-1)!, /npm pack --ignore-scripts --offline/);
-    assert.deepEqual([exercise.executable, exercise.args.at(-1)], ["bash", "node --test plugin/t3/test/standalonePackage.test.mjs"]);
+    assert.deepEqual([exercise.executable, exercise.args.at(-1)], ["bash", "node --test plugin/t3/test/standalonePackage.test.mjs plugin/t3/test/npmPackages.test.mjs"]);
     assert.match(metadata.args.at(-1)!, /tag=v.*\n.*epoch=/);
     assert.match(packaging.args.at(-1)!, /--package "\$PACKAGE"/);
   });

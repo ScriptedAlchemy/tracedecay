@@ -3,7 +3,7 @@ import * as Effect from 'effect/Effect';
 import * as Fiber from 'effect/Fiber';
 import * as RcRef from 'effect/RcRef';
 import type * as Scope from 'effect/Scope';
-import * as Semaphore from 'effect/Semaphore';
+import type { Reads } from './readLimits.ts';
 import { CheckoutIdentityError, verifyQueryCheckout } from './standaloneIdentity.ts';
 
 type ReaderLifetime = {
@@ -32,6 +32,7 @@ export const acquireQueryReader = Effect.fn('TraceDecay.acquireQueryReader')(fun
 type QuerySessionOptions<Q, E> = {
   readonly root: string;
   readonly open: (options: { root: string }) => Effect.Effect<Q, E, Scope.Scope>;
+  readonly reads: Reads;
 };
 
 // One owner per stdio server. Acquire lazily, inside the first request's
@@ -39,9 +40,8 @@ type QuerySessionOptions<Q, E> = {
 // saved bytes and publishes its own evidence through the engine.
 export const openStandaloneQuerySession = Effect.fn('TraceDecay.openStandaloneQuerySession')(function*<
   Q extends { readonly checkoutId: string }, E,
->({ root, open }: QuerySessionOptions<Q, E>) {
+>({ root, open, reads }: QuerySessionOptions<Q, E>) {
   const owner = yield* Effect.scope;
-  const access = yield* Semaphore.make(1);
   let checkoutId: string | undefined;
   const replaced = () => new CheckoutIdentityError({
     reason: 'unavailable',
@@ -60,7 +60,7 @@ export const openStandaloneQuerySession = Effect.fn('TraceDecay.openStandaloneQu
   return <A, F>(use: (queries: Q) => Effect.Effect<A, F>) => {
     // A cancelled waiter never acquired the permit and must not invalidate
     // the active user's reader. Release its lease before yielding the permit.
-    const request = access.withPermit(Effect.scoped(Effect.gen(function* () {
+    const request = reads.exclusive(Effect.scoped(Effect.gen(function* () {
       const queries = yield* RcRef.get(reader);
       // Source ranges can be read without consulting the engine. Check
       // ownership before dispatch and again before releasing data or errors.

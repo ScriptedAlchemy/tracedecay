@@ -1,0 +1,53 @@
+name: Publish npm packages
+description: >
+  Publish exact, already tested npm tarballs through trusted publishing. The
+  job needs id-token: write and a trusted publisher on npm that names its
+  workflow file and environment. No token, registry-url or .npmrc auth may
+  exist here: a configured token would replace the OIDC exchange.
+
+inputs:
+  directory:
+    description: Directory that holds the tarballs.
+    required: true
+  packages:
+    description: Tarball names in publishing order, separated by spaces. Put a package after its dependencies.
+    required: true
+  environment:
+    description: GitHub environment of the calling job, for the failure message.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: "26.15.1"
+        package-manager-cache: false
+
+    - name: Unpack the reviewed npm
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir "$RUNNER_TEMP/npm-cli"
+        cd "$RUNNER_TEMP/npm-cli"
+        curl --proto '=https' --fail --silent --show-error --remote-name \
+          https://registry.npmjs.org/npm/-/npm-12.2.0.tgz
+        echo "6666b48816b39b86c3febac7b51a4ee4de6c5ca589c382ad8004b6b113f86677  npm-12.2.0.tgz" | sha256sum -c -
+        tar -xzf npm-12.2.0.tgz
+
+    # npm attaches provenance to a trusted publication by itself.
+    - name: Publish what the registry lacks
+      shell: bash
+      env:
+        DIRECTORY: ${{ inputs.directory }}
+        PACKAGES: ${{ inputs.packages }}
+        ENVIRONMENT: ${{ inputs.environment }}
+      run: |
+        set -euo pipefail
+        workflow=${GITHUB_WORKFLOW_REF%@*}
+        export NPM_CLI="$RUNNER_TEMP/npm-cli/package/bin/npm-cli.js"
+        export TRUSTED_PUBLISHER="GitHub Actions, repository $GITHUB_REPOSITORY, workflow ${workflow##*/}, environment $ENVIRONMENT"
+        publisher=$(realpath "$GITHUB_ACTION_PATH/../../../scripts/publish-npm-packages.mjs")
+        cd "$DIRECTORY"
+        read -ra files <<< "$PACKAGES"
+        node "$publisher" publish "${files[@]}"

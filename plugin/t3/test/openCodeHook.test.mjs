@@ -137,7 +137,7 @@ test('OpenCode uses native call membership and sparse execution ordinals inside 
     { ...tool, ...boundary }, { ...boundary, durable: { ...boundary.durable, aggregateID: 'foreign' } },
     at(-1), at(1.5), at(Number.MAX_SAFE_INTEGER + 1)])
     await assert.rejects(deliver(invalid), { reason: 'invalid-input' });
-  await assert.rejects(run(captureHook(root, history, 'opencode', Buffer.from('{"event":'))), { reason: 'invalid-input' });
+  await assert.rejects(run(captureHook(root, history, 'opencode', Buffer.from('{"event":'))), { reason: 'incomplete-input' });
   const later = await deliver(at(87));
   assert.equal(later.cursor, earlier.cursor + 1);
   assert.match(later.runId, /^session\.execution\.interrupted:member:87:/);

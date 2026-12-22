@@ -211,12 +211,63 @@ fn http_header_sensitive_field_is_detected_only_after_parsing() {
 }
 
 #[test]
-fn url_userinfo_password_is_detected_only_after_parsing() {
-    assert_detected_only_by_parsing(
-        &format!("postgres://service:{PLACEHOLDER}@db.example.test/app"),
-        StructuredTextFormatV1::Url,
-        "postgres://service:TraceDecay-redacted-sensitive-field@db.example.test/app",
-    );
+fn url_userinfo_password_keeps_the_url_parseable() {
+    // The raw rule finds this too. The parse still names the field, and its
+    // marker keeps the rest of the URL intact.
+    let raw = format!("postgres://service:{PLACEHOLDER}@db.example.test/app");
+    assert!(!raw_sweep(&raw).contains(PLACEHOLDER));
+    let scanned = sanitize_structured_text(&raw).expect("structured scan runs");
+    assert_eq!(scanned.format(), Some(StructuredTextFormatV1::Url));
+    let sanitized = "postgres://service:TraceDecay-redacted-sensitive-field@db.example.test/app";
+    assert_eq!(scanned.sanitized_text(), sanitized);
+    let replayed = sanitize_structured_text(sanitized).expect("replay scan runs");
+    assert_eq!(replayed.sanitized_text(), sanitized);
+}
+
+#[test]
+fn url_password_rule_matches_the_fixture_shared_with_javascript() {
+    let fixture: Value = serde_json::from_str(include_str!("../tests/fixtures/url-passwords.json"))
+        .expect("fixture parses");
+    let sanitize = |text: &str| {
+        let result = sanitize_code_source_bytes(text.as_bytes(), CodeSourceShapeV1::CodeOrProse)
+            .expect("source sanitizes");
+        String::from_utf8(result.sanitized_bytes().to_vec()).expect("sanitized UTF-8")
+    };
+    let redacted = fixture["redacted"].as_array().expect("redacted cases");
+    let unchanged = fixture["unchanged"].as_array().expect("unchanged cases");
+    assert!(!redacted.is_empty() && !unchanged.is_empty());
+    for case in redacted {
+        let expected = case["redacted"].as_str().expect("expected text");
+        let actual = sanitize(case["text"].as_str().expect("case text"));
+        assert_eq!(actual, expected, "{}", case["name"]);
+        assert_eq!(sanitize(&actual), actual, "{} is stable", case["name"]);
+    }
+    for case in unchanged {
+        let text = case.as_str().expect("case text");
+        assert_eq!(sanitize(text), text);
+    }
+}
+
+#[test]
+fn url_password_in_a_data_file_does_not_withhold_the_file() {
+    let password = "hunter-2";
+    let url = format!("postgres://app:{password}@db.example.test:5432/main");
+    for source in [
+        format!("services:\n  api:\n    port: 80\n    database: {url}\n    name: kept\n"),
+        format!(
+            "services:\n  api:\n    environment:\n      - DATABASE_URL={url}\n      - NAME=kept\n"
+        ),
+        format!("{{\"database\": \"{url}\", \"name\": \"kept\"}}\n"),
+        format!("name = \"kept\"\n[database]\nurl = \"{url}\"\n"),
+        format!("DATABASE_URL={url}\nNAME=kept\n"),
+    ] {
+        let result =
+            sanitize_code_source_bytes(source.as_bytes(), CodeSourceShapeV1::StructuredData)
+                .expect("the file stays indexable");
+        let sanitized = String::from_utf8(result.sanitized_bytes().to_vec()).expect("UTF-8");
+        assert!(!sanitized.contains(password), "{sanitized}");
+        assert!(sanitized.contains("kept"), "{sanitized}");
+    }
 }
 
 #[test]
@@ -1351,7 +1402,7 @@ fn code_source_receipt_id_is_pinned_to_its_framed_digest() {
 
     assert_eq!(
         sanitized.receipt().receipt().receipt_id().as_str(),
-        "privacy.code-source.v1.4c8f2c2626fa82d955fd0f998308729d883f634e17db9d387ec00e78dbbcdcc5"
+        "privacy.code-source.v1.d8484be9bc596b6b2e1e7b558b1cf0b4c83eec169eb96e08b4ceaf826dea4b69"
     );
 }
 

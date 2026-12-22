@@ -114,9 +114,9 @@ test('external tracked and untracked edits change graph, search and tests only i
 
   const editedTracked = use('main').replace('greet();', '    42 ;');
   const editedUntracked = untracked.replace('reaches', 'changed');
-  const { facts } = CodeEngine.prototype;
-  t.mock.method(CodeEngine.prototype, 'facts', async function (...args) {
-    const answer = await facts.apply(this, args);
+  const { selectProjectCodeV1: select } = CodeEngine.prototype;
+  t.mock.method(CodeEngine.prototype, 'selectProjectCodeV1', async function (...args) {
+    const answer = await select.apply(this, args);
     await Promise.all([
       writeFile(join(root, 'use.ts'), editedTracked),
       writeFile(join(root, testPath), editedUntracked),

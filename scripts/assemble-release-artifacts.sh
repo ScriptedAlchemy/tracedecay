@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Join new outputs with attested retained assets without replacing published bytes.
+# Join new outputs with the attested files a draft already holds.
 # Usage: assemble-release-artifacts.sh TAG SOURCE_SHA REPO PROFILE SIGNER_WORKFLOW BUILD_REQUIRED
 set -euo pipefail
 [[ $# == 6 ]] || { echo "expected tag, source SHA, repository, profile, signer workflow and build-required" >&2; exit 2; }
@@ -13,13 +13,15 @@ esac
 test "$(git rev-parse HEAD)" = "$source_sha"
 retained_dir="$(mktemp -d)"
 trap 'rm -rf -- "$retained_dir"' EXIT
-mkdir binaries mcpbs inventories new-inventories release-dashboard new-dashboard
+mkdir binaries mcpbs npm inventories new-inventories release-dashboard new-dashboard
 
-gh api "repos/${repo}/releases/tags/${tag}" --jq '.assets[].name' > "$retained_dir/remote-names"
+release_state="$(python3 .release-automation/scripts/release-draft.py state \
+  --repo "$repo" --tag "$tag" --source-sha "$source_sha" --profile "$profile" \
+  --asset-names "$retained_dir/remote-names")"
 python3 .release-automation/scripts/plan-release-recovery.py \
   --manifest .github/release-targets.json --tag "$tag" --profile "$profile" \
   --execution-manifest .release-automation/.github/release-targets.json \
-  --asset-names "$retained_dir/remote-names" \
+  --release-state "$release_state" --asset-names "$retained_dir/remote-names" \
   --retained-output "$retained_dir/names" --github-output "$retained_dir/planner-output"
 mkdir "$retained_dir/assets"
 .release-automation/scripts/verify-retained-release-assets.sh \
@@ -31,6 +33,7 @@ while IFS= read -r asset; do
   [[ -z "$asset" ]] && continue
   case "$asset" in
     tracedecay-dashboard.tgz | tracedecay-dashboard.tgz.sha256 | tracedecay-dashboard.spdx.json) ;;
+    tracedecay-standalone*.tgz) cp "$retained_dir/assets/$asset" "npm/$asset" ;;
     *.mcpb) cp "$retained_dir/assets/$asset" "mcpbs/$asset" ;;
     *.spdx.json) cp "$retained_dir/assets/$asset" "inventories/$asset" ;;
     *) cp "$retained_dir/assets/$asset" "binaries/$asset" ;;
@@ -46,6 +49,13 @@ if [[ "$build_required" == true ]]; then
     destination="mcpbs/$(basename "$artifact")"
     [[ -e "$destination" ]] || cp "$artifact" "$destination"
   done
+  # Every target packs the main package, but only the listed one ships it.
+  jq -r --arg version "${tag#v}" \
+    '.include[] | . as $target | (.npm // [])[] | "\($target.name) tracedecay-\(.)-\($version).tgz"' \
+    .github/release-targets.json > "$retained_dir/npm-names"
+  while read -r platform package; do
+    [[ -e "npm/$package" || ! -d "new-npm/npm-packages-$platform" ]] || cp "new-npm/npm-packages-$platform/$package" "npm/$package"
+  done < "$retained_dir/npm-names"
   for scope in new-inventory-scopes/*.json; do
     [[ -f "$scope" ]] || continue
     platform="$(jq -r '.platform' "$scope")"
@@ -95,7 +105,11 @@ for artifact in release-dashboard/*; do
 done
 python3 .release-automation/scripts/check-release-artifacts.py \
   --manifest .github/release-targets.json --tag "$tag" --profile "$profile" \
-  --binaries binaries --mcpbs mcpbs --inventories inventories --dashboard release-dashboard
+  --binaries binaries --mcpbs mcpbs --npm npm --inventories inventories --dashboard release-dashboard
+if [[ -n "$(ls npm)" ]]; then
+  python3 .release-automation/scripts/npm-release-packages.py verify \
+    --manifest .github/release-targets.json --tag "$tag" --prefix "$prefix" --npm npm --archives binaries
+fi
 for bundle in mcpbs/*.mcpb; do
   platform="${bundle#mcpbs/"${prefix}-${tag}-"}"
   platform="${platform%.mcpb}"
@@ -115,20 +129,8 @@ done
 
 (cd binaries && sha256sum -- "$prefix"-*) > SHA256SUMS
 (cd mcpbs && sha256sum -- *.mcpb) >> SHA256SUMS
+if [[ -n "$(ls npm)" ]]; then
+  (cd npm && sha256sum -- *.tgz) >> SHA256SUMS
+fi
 (cd inventories && sha256sum -- *.spdx.json) >> SHA256SUMS
 (cd release-dashboard && sha256sum -- *) >> SHA256SUMS
-# Check before uploading any assets, including recovery of a deleted dashboard file.
-if grep -Fxq SHA256SUMS "$retained_dir/remote-names"; then
-  gh release download "$tag" --repo "$repo" --pattern SHA256SUMS --dir "$retained_dir/assets"
-  python3 - "$retained_dir/assets/SHA256SUMS" <<'PY'
-import sys
-from pathlib import Path
-from runpy import run_path
-
-requires_update = run_path(".release-automation/scripts/update-release-checksums.py")["requires_update"]
-try:
-    requires_update(Path(sys.argv[1]).read_bytes(), Path("SHA256SUMS").read_bytes())
-except ValueError as error:
-    raise SystemExit(str(error)) from error
-PY
-fi

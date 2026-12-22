@@ -127,11 +127,11 @@ pnpm run pr-speedrun --resume "$sweep_id" --retry 123-gates
 Use Node 26, the workspace pnpm version, and the Fabric build that the fleet
 runs. A Span on several machines refuses a client with another stream format,
 so `fabric status` must show the version that `ci/pr-sweep/pnpm-workspace.yaml`
-names. Link the SDK of that build into the development checkout:
+names. Link the SDK of the installed fleet client into the development checkout:
 
 ```sh
 pnpm install --frozen-lockfile
-ln -s "$fabric_install/node_modules/@fabric" node_modules/@fabric
+ln -s "$HOME/.local/share/fabric/clients/current/app/node_modules/@fabric" node_modules/@fabric
 ```
 
 The pinned build was never published. Copy its `application`, `client`,
@@ -142,7 +142,8 @@ Build a prepared image for each architecture from trusted files with Docker
 Buildx. Keep large image archives and Fabric work disks on a volume with room
 for the toolchain and build caches. Set the Docker storage location before
 building. Most checks run on either architecture and use ARM64 when its image
-is present. The shipped CLI check needs AMD64. Without an AMD64 image it is
+is present. The shipped CLI check needs AMD64. The ARM64 and Windows release packages
+need other systems and are not part of a sweep. Without an AMD64 image it is
 reported as `not-run`, and the pull request stays incomplete.
 
 ```sh
@@ -176,34 +177,6 @@ provider from a machine near it, because the first session otherwise uploads
 several GiB from the submitter to every provider.
 Rebuild the release when the image, sweep code, or trusted scope policy
 changes. Only install releases you built or verified.
-
-### Share build outputs between sweeps
-
-A session's Bazel disk cache is discarded when the session closes. To start
-warm, name a gRPC remote cache that guests can reach over direct networking in
-the ignored `ci/pr-sweep/.env`. Never commit its address.
-
-```sh
-TRACEDECAY_CI_REMOTE_CACHE=grpc://YOUR_PRIVATE_CACHE:50051/INSTANCE
-# TRACEDECAY_CI_REMOTE_CACHE_UPLOAD=1
-```
-
-- Checks only read the cache by default. Bazel reuses an action's output only
-  when its command, inputs, toolchain and platform match, so a cache filled by
-  other kinds of builds may give few hits.
-- Uploading lets one sweep warm the next. It also lets a pull request's build
-  add outputs that every other user of that cache will trust. A build step that
-  reads something Bazel does not track can store a wrong output without any
-  malice. Upload only to a cache kept for sweeps.
-- Read-only is a client setting, not a security boundary. A guest with direct
-  networking can write to any cache that accepts unauthenticated writes.
-- Test results are never read from or written to the remote cache. Compilation
-  and lint actions are, so a cached lint pass counts as a pass.
-- Each step tests the connection first and builds without the cache when it is
-  unreachable, because Bazel would otherwise fail. A failure is confirmed
-  without the cache.
-- The saved plan records whether the cache was used, not its address. Bazel can
-  still print the address in a check's log, which stays on the submitter.
 
 ### Execution and results
 

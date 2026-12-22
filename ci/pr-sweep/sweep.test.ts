@@ -246,18 +246,6 @@ test("a check for another architecture is reported and never run", { timeout: 60
   assert.equal((await s.run("planned", [], { ...extra, dryRun: true })).summary[0].detail, "clippy shipped-cli (x64)");
 });
 
-test("a failure is confirmed without the remote cache, and the saved plan hides its address", { timeout: 60_000 }, async t => {
-  const s = await setup(t);
-  // Only a run with the cache fails, as with an unusable or poisoned one.
-  await s.script("clippy", '[ ! -e "$HOME/remote-cache.bazelrc" ]');
-  const result = await s.run("first", ["clippy"], { remoteCache: { address: "grpc://127.0.0.1:1", instance: "main", upload: false } });
-  assert.equal(result.state, "passed", result.messages.join("\n"));
-  assert.deepEqual(outcomes(await s.record("first", "clippy")), ["failed", "passed"]);
-  const plan = await readFile(join(s.env.root, "results/first/plan.json"), "utf8");
-  assert.equal(JSON.parse(plan).input.remoteCache, "read-only");
-  assert.doesNotMatch(plan, /127\.0\.0\.1/);
-});
-
 test("a check that no disk can hold is unknown and never runs", { timeout: 60_000 }, async t => {
   const s = await setup(t);
   process.env.SWEEP_CHECK_MIB = "1000000000";

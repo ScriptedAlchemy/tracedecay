@@ -2,10 +2,10 @@ import { spawn } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Pull } from "./repository.ts";
-import type { Attempt, RemoteCache } from "./run-check.ts";
+import type { Attempt } from "./run-check.ts";
 import type { Recipe } from "./workflow.ts";
 
-export interface CheckJob { root: string; pull: Pull; merge: string; recipe: Recipe; dir: string; cache?: RemoteCache | null }
+export interface CheckJob { root: string; pull: Pull; merge: string; recipe: Recipe; dir: string }
 
 // The workspace is served by the submitter and far too slow for a build, so a check works on its member's own disk.
 // Tests have time limits that hold on a GitHub runner, so each check gets at least that much for itself: 4 CPUs of its

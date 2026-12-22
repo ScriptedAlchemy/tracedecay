@@ -61,7 +61,7 @@ function fixture() {
     assert.equal(key, decisionKey(path, binding.decisionRevision));
     if (collectionId === 'decisions') return {
       revision: live.exists ? 5 : 6, record: live.exists ? { key, schemaVersion: 1, value: {
-        path, worktree, digest, revision: 4, note, authoredAt: '2026-12-01T12:00Z', threadId: 'author',
+        path, worktree, digest, revision: 4, note: live.note ?? note, authoredAt: '2026-12-01T12:00Z', threadId: 'author',
       } } : null,
     };
     assert.equal(collectionId, 'decision-feedback');
@@ -458,6 +458,29 @@ test('a complete echo of the note cannot persist in generated advice', () =>
     assert.deepEqual(yield* host.read(), { state: 'no-recommendation' });
     yield* host.run(job);
     assert.equal(host.calls.length, 1);
+  })));
+
+test('a credential in a saved note never reaches the review model, its receipt or its answer', () =>
+  Effect.runPromise(Effect.gen(function* () {
+    const bindings = [];
+    for (const secret of ['482913', '730264']) {
+      const app = fixture();
+      app.live.note = 'Use password=' + secret + ' for the adapter.';
+      app.live.generate = () => {
+        bindings.push(JSON.stringify([...app.receipts]));
+        return Effect.succeed({ ...recommendation, explanation: 'Remove password=' + secret + ' first.' });
+      };
+      app.live.onReceiptCommit = () => bindings.push(JSON.stringify([...app.receipts]));
+      const plan = yield* app.request();
+      const settled = yield* app.run(plan.jobs[0]);
+      const answer = yield* app.read();
+      assert.equal(answer.state, 'ready');
+      assert.match(answer.explanation, /^Remove \[TraceDecay redacted: credential assignment\] first\.$/);
+      assert.equal(app.calls.length, 1);
+      assert.match(app.calls[0].prompt, /for the adapter/);
+      const everything = JSON.stringify([app.calls, plan, settled, answer]) + bindings.join('');
+      assert.ok(!everything.includes(secret));
+    }
   })));
 
 test('an expired request can be cleared before or after the queue drains without replay', () =>
