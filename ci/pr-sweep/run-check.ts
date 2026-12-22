@@ -226,7 +226,8 @@ export async function runCheck(db: Repository, p: Pull, merge: string, recipe: R
   } catch (error) {
     return { exit: null, state: cancel.aborted ? "cancelled" : "unknown", reason: String(error), milliseconds: Date.now() - start };
   } finally {
+    // The verdict is already known, and a leftover directory must not replace it.
+    await rm(work, { recursive: true, force: true }).catch(error => writeSync(log.fd, "Scratch cleanup failed: " + error + "\n"));
     await log.close();
-    await rm(work, { recursive: true, force: true });
   }
 }

@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { access, mkdir, mkdtemp, open, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { prior } from "./evidence.ts";
-import { execute, localScratch } from "./run-check.ts";
+import type { Repository } from "./repository.ts";
+import { execute, localScratch, runCheck } from "./run-check.ts";
 
 test("ordinary pipes drain both streams, preserve status and isolate cancellation", async t => {
   const root = await mkdtemp(join(tmpdir(), "sweep-"));
@@ -192,6 +194,30 @@ test("a failure on full local storage is unconfirmed", { timeout: 60_000 }, asyn
   // Bazel deletes a failed action's sandbox, so space can be back before the step exits.
   await assert.rejects(s.run('fallocate -l 200M "$TMPDIR/data"; sleep 2.5; rm "$TMPDIR/data"; exit 7', undefined, small("1100m")),
     /Unconfirmed process exit 126/);
+});
+
+test("a scratch cleanup failure is logged and keeps the check's result", { timeout: 60_000 }, async t => {
+  const root = await mkdtemp("/var/tmp/cleanup-");
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const pull = { number: 1, head: "", branch: "", base: "", target: "", draft: false, fork: false };
+  for (const exit of [0, 3]) {
+    const dir = join(root, String(exit));
+    await mkdir(dir);
+    let held = "";
+    // A mount point cannot be removed.
+    const db = { async worktree(work: string, _p: unknown, _merge: string, run: (cwd: string) => Promise<number>) {
+      held = join(work, "held");
+      await mkdir(held);
+      execFileSync("mount", ["-t", "tmpfs", "tmpfs", held]);
+      return run(work);
+    } } as unknown as Repository;
+    try {
+      const result = await runCheck(db, pull, "", { name: "clippy", minutes: 1, steps: [
+        { name: "Check", directory: ".", executable: "sh", args: ["-c", "exit " + exit] }] }, dir, root, new AbortController().signal);
+      assert.deepEqual([result.state, result.exit], [exit ? "failed" : "passed", exit]);
+      assert.match(await readFile(join(dir, "log"), "utf8"), /Scratch cleanup failed: .*EBUSY/);
+    } finally { execFileSync("umount", [held]); }
+  }
 });
 
 test("a resume ID cannot leave the results directory", async () => {
