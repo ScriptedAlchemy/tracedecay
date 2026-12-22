@@ -1,4 +1,5 @@
 import { FeatureEvidenceError } from '@t3tools/plugin-api/feature-evidence';
+import * as Cause from 'effect/Cause';
 import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
 import * as Exit from 'effect/Exit';
@@ -21,6 +22,9 @@ const promised = new Map<string, Promised>();
 const last = new Map<string, { readonly ticket: string | undefined; readonly activation: string; readonly committed: number | undefined }>();
 // T3 retries at once unless its slots are full. A task that never returns must not hold up the thread.
 const promiseMs = 10_000;
+// T3 retries at once and still writes to a thread for a moment after a run ends. It accepts no result that
+// overlaps a write, so without a pause one burst of writes uses up every attempt.
+const retryPausesMs = [500, 3_000];
 
 /** True when the task that held this ticket ended. If the thread's state still names the ticket, that
  * task saved no result, and nothing else will continue its run. */
@@ -30,7 +34,7 @@ export const threadBusy = (thread: string) => turns.has(thread) || (promised.get
 
 interface SummaryTask {
   readonly thread: string; readonly runId: string; readonly ticket: string | undefined;
-  readonly activation: string; readonly revision: number; readonly retries: boolean;
+  readonly activation: string; readonly revision: number; readonly attempt?: number; readonly retries: boolean;
 }
 
 const takeTurn = Effect.fn('TraceDecay.takeSummaryTurn')(function* ({ thread, runId, ticket, activation, revision }: SummaryTask) {
@@ -72,17 +76,25 @@ const takeTurn = Effect.fn('TraceDecay.takeSummaryTurn')(function* ({ thread, ru
 
 /** Runs a summary task in its thread's turn. T3 reads the thread's state before it starts the task, so
  * a task that waited or missed a commit fails at once, and its retry gets the current state. A task that
- * fails as stale keeps the next turn for its retry, so no other task takes it for ended. */
+ * fails as stale keeps the next turn for its retry, so no other task takes it for ended. The pause before
+ * that retry also follows a result that T3 did not accept. */
 export const inThreadTurn = <A, E, R>(turn: SummaryTask, task: Effect.Effect<A, E, R>) => Effect.uninterruptibleMask(restore => Effect.gen(function* () {
-  const { thread, runId, retries } = turn;
+  const { thread, runId, attempt = 1, retries } = turn;
   const { outdated, release } = yield* restore(takeTurn(turn));
   const scope = yield* Effect.serviceOption(Scope.Scope);
-  if (Option.isSome(scope)) yield* Scope.addFinalizerExit(scope.value, exit => release(Exit.isSuccess(exit)));
+  const promise = () => promised.set(thread, { runId, taken: Deferred.makeUnsafe<void>(), until: Date.now() + promiseMs });
+  if (Option.isSome(scope)) yield* Scope.addFinalizerExit(scope.value, exit => {
+    const pauses = retries && !outdated && Exit.isFailure(exit) && !Cause.hasInterrupts(exit.cause);
+    return (pauses ? Effect.interruptible(Effect.sleep(retryPausesMs[attempt - 1] ?? 0)).pipe(
+      Effect.andThen(Effect.sync(promise)),
+      // Stop also cancels the retry, so nothing keeps the turn.
+      Effect.onInterrupt(() => Effect.sync(() => { promised.delete(thread); }))) : Effect.void).pipe(Effect.ensuring(release(Exit.isSuccess(exit))));
+  });
   const settle = Option.isSome(scope) ? Effect.void : release(false);
   const work: Effect.Effect<A, E | FeatureEvidenceError, R> = outdated && retries ? Effect.fail(new FeatureEvidenceError({ reason: 'stale' })) : restore(task);
   return yield* work.pipe(
     Effect.tapError(error => Effect.sync(() => {
-      if (retries && error instanceof FeatureEvidenceError && error.reason === 'stale') promised.set(thread, { runId, taken: Deferred.makeUnsafe<void>(), until: Date.now() + promiseMs });
+      if (retries && error instanceof FeatureEvidenceError && error.reason === 'stale') promise();
     })),
     Effect.ensuring(settle));
 }));

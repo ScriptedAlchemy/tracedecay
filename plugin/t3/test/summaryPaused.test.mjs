@@ -507,6 +507,29 @@ test('a task that read the thread before the last commit fails before it asks T3
   assert.equal(ran, 4, 'a restarted plugin starts over');
 });
 
+test('T3 retries a failed task after a growing pause, and Stop does not wait for it', async () => {
+  const stale = Effect.fail(new FeatureEvidenceError({ reason: 'stale' }));
+  const timed = async (attempt, retries, result = stale) => {
+    const from = performance.now();
+    await Effect.runPromiseExit(Effect.scoped(
+      inThreadTurn({ thread: 'spaced', runId: 'run', ticket: undefined, activation: 'one', revision: 1, attempt, retries }, result)));
+    return performance.now() - from;
+  };
+  assert.ok(await timed(1, true) >= 450);
+  assert.ok(await timed(2, true) >= 2_900);
+  assert.ok(await timed(3, false) < 400, 'nothing follows the last attempt');
+  assert.ok(await timed(1, true, Effect.void) < 400);
+  for (const [moment, work] of [['the task', Effect.sleep('1 minute')], ['the pause', stale]]) {
+    const thread = 'stopped during ' + moment;
+    const from = performance.now();
+    const fiber = Effect.runFork(Effect.scoped(
+      inThreadTurn({ thread, runId: 'run', ticket: undefined, activation: 'one', revision: 1, attempt: 2, retries: true }, work)));
+    await Effect.runPromise(Effect.sleep('100 millis').pipe(Effect.andThen(Fiber.interrupt(fiber))));
+    assert.ok(performance.now() - from < 1_500, thread);
+    assert.equal(threadBusy(thread), false, thread);
+  }
+});
+
 test('an outdated task never sends after its work was paused', async t => {
   const app = enabledFixture(t);
   const { jobs: [step] } = await app.execute();
@@ -726,6 +749,50 @@ test('a crash after sending a resumed step is reported as unknown and never rese
   assert.equal(app.requests.length, 1);
   const report = await app.read();
   assert.deepEqual([report.generationIssue, report.paused], ['interrupted', undefined]);
+});
+
+for (const trigger of ['the user', 'the next completed run']) {
+  test(`a run whose first result T3 never accepts is shown until ${trigger} continues it`, async t => {
+    const app = enabledFixture(t);
+    let rejects = true;
+    app.beforeSettlement(() => { if (rejects) throw new FeatureEvidenceError({ reason: 'stale' }); });
+    app.occupy(true);
+    await app.work(first);
+    app.occupy();
+    assert.deepEqual([app.attempts.length, app.requests.length], [3, 0]);
+    const { unfinished, ...report } = await paused(app);
+    assert.deepEqual(report, { reason: 'stalled', resuming: false, runs: 1, savedSteps: 0, dropped: 0, nextCalls: 16 });
+    app.restart();
+    assert.equal((await paused(app)).unfinished.runId, 'run');
+    rejects = false;
+    if (trigger === 'the user') await app.work(...app.resume(Date.parse(unfinished.completedAt) + 1_000, { unfinished }));
+    else await app.work(app.addRun(2, small));
+    assert.equal(app.requests.length, steps + (trigger === 'the user' ? 0 : 1));
+    paidOnce(app);
+    assert.equal(await paused(app), undefined);
+    assert.equal((await app.history({ runId: 'run', step: steps - 1 })).state, 'ready');
+  });
+}
+
+test('a run T3 never accepted is not offered after the user withdraws and renews the opt-in', async t => {
+  const app = enabledFixture(t);
+  app.beforeSettlement(() => { throw new FeatureEvidenceError({ reason: 'stale' }); });
+  app.occupy(true);
+  await app.work(first);
+  app.occupy();
+  assert.equal((await paused(app)).runs, 1);
+  app.setState({ ...app.state(), enabledSince: new Date().toISOString() });
+  assert.equal(await paused(app), undefined);
+});
+
+test('a last attempt that succeeds leaves no second report of its run', async t => {
+  const app = enabledFixture(t);
+  const { jobs } = await app.execute(first, 3);
+  assert.equal((await paused(app)).unfinished, undefined);
+  await app.work(...jobs);
+  assert.equal(app.requests.length, steps);
+  assert.equal((await app.read()).state, 'ready');
+  assert.equal(await paused(app), undefined);
 });
 
 test('a second request to continue is refused while one is running and allowed once it is lost', async t => {

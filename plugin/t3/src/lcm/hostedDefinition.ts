@@ -191,6 +191,8 @@ export const RetiredSummaryRecord = Schema.Struct({
 
 export const HostedSummaryLatestAttempt = Schema.Struct({
   status: Schema.Literal('latest-attempt'), runId: RunId, ordinal: Schema.optionalKey(Position),
+  // Written by a run's last attempt before its result. Without that result or a run record, T3 accepted nothing.
+  missed: Schema.optionalKey(Schema.Literal(true)),
 });
 
 const publicEvidenceWorkflow = {
