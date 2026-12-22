@@ -627,7 +627,7 @@ def standalone_components(members: list[release_package.Member], manifest: dict[
             "version": version,
             "source": "NOASSERTION",
             "downloadLocation": "NOASSERTION",
-            "sourceInfo": f"Inlined into {release_package.ENTRY} or plugin/t3/engine.mjs by the standalone packer",
+            "sourceInfo": "Inlined into the plugin/t3 module bundles by the standalone packer",
             "license": item.get("license") or "NOASSERTION",
             "checksum": None,
             "purl": f"pkg:npm/{quote(name, safe='/')}@{quote(version, safe='')}",

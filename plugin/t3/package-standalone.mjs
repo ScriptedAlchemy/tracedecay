@@ -12,23 +12,28 @@ const plugin = import.meta.dirname;
 const checkout = resolve(plugin, '../..');
 const dashboard = createRequire(join(checkout, 'dashboard/package.json'));
 const bin = 'plugin/t3/standalone.mjs';
+// standalone.mjs starts hook.mjs alone for a hook and application.mjs for any other command.
+const entries = ['standalone', 'hook', 'application'];
 const worker = 'plugin/t3/engine.mjs';
 const addonPath = 'bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node';
 const run = promisify(execFile);
 
 async function buildEntry(directory, version, resources) {
   const { rspack } = dashboard('@rsbuild/core');
+  const separate = new Set(['engine', ...entries].map(name => `./${name}.mjs`));
   await new Promise((done, fail) => {
     rspack.rspack({
       context: plugin,
-      entry: './standalone.mjs',
+      entry: Object.fromEntries(entries.map(name => [name, `./${name}.mjs`])),
       mode: 'none',
       target: 'node',
       devtool: false,
       experiments: { outputModule: true },
       resolve: { modules: [] },
       externalsType: 'module',
-      externals: ['effect', /^effect\//, { './engine.mjs': './engine.mjs' }],
+      // An entry is built once. Another module that imports it, or the engine worker, loads that file at run time.
+      externals: ['effect', /^effect\//, ({ request, contextInfo }, callback) =>
+        callback(undefined, contextInfo.issuer && separate.has(request) ? request : undefined)],
       module: {
         parser: { javascript: { importMeta: false, url: false } },
         rules: [{
@@ -39,9 +44,9 @@ async function buildEntry(directory, version, resources) {
       },
       plugins: [
         new rspack.DefinePlugin({ __TRACEDECAY_STANDALONE_VERSION__: JSON.stringify(version) }),
-        new rspack.BannerPlugin({ banner: '#!/usr/bin/env node', raw: true, entryOnly: true }),
+        new rspack.BannerPlugin({ banner: '#!/usr/bin/env node', raw: true, entryOnly: true, include: 'standalone.mjs' }),
       ],
-      output: { path: directory, filename: 'standalone.mjs', module: true, library: { type: 'module' } },
+      output: { path: directory, filename: '[name].mjs', module: true, library: { type: 'module' } },
     }, (error, stats) => {
       if (error) fail(error);
       else if (stats.hasErrors()) fail(new Error(stats.toString({ all: false, errors: true })));
@@ -145,7 +150,7 @@ try {
     dependencies: { effect: effectVersion },
     bundleDependencies: ['effect'],
     tracedecayStandalone: { addonSha256, bundledPackages: await bundledPackages(resources) },
-    files: [bin, worker, addonPath, 'NOTICE', 'LICENSE-APACHE-2.0', 'TypeScript-ThirdPartyNotices.txt'],
+    files: [bin, ...entries.slice(1).map(name => `plugin/t3/${name}.mjs`), worker, addonPath, 'NOTICE', 'LICENSE-APACHE-2.0', 'TypeScript-ThirdPartyNotices.txt'],
   }, null, 2) + '\n');
 } catch (error) {
   await rm(output, { recursive: true, force: true });
