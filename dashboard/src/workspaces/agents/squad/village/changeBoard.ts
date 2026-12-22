@@ -1,7 +1,7 @@
 import * as T from 'three';
 import type { ChangedLine } from '../model.ts';
 import type { Stage, Standing } from './changeStages.ts';
-import { roofFacts, galleryLights } from './fileHouse.ts';
+import { galleryLights } from './fileHouse.ts';
 import { brass, brassLight, iron, oak, oakDark, plate, walnut } from './fileHouseRooms.ts';
 import { ball, batch, beam, box, group, panel, v } from './models.ts';
 import { finishSurface } from './surfaces.ts';
@@ -19,13 +19,14 @@ export interface ChangeBoard {
 }
 
 export const boardRows = 13;
-const columns = 52;
 const seals: Record<Stage['key'], string> = {
   attempted: 'Attempted', rejected: 'Rejected', applied: 'Applied', verified: 'Verified', accepted: 'Accepted',
 };
 const marks: Record<Standing, string> = { yes: 'Yes', no: 'No', unknown: 'Unknown' };
 // A seal's shape and word carry its state. Colour only repeats it.
 const faces: Record<Standing, string> = { yes: '#2f5a37', no: '#6d2f25', unknown: '#4a4550' };
+// Being rejected is bad news, so its yes wears the colour of a no.
+const faceOf = ({ key, standing }: Pick<Stage, 'key' | 'standing'>) => faces[key === 'rejected' && standing === 'yes' ? 'no' : standing];
 const inks = { '+': ['#d6ecc0', '#17421f'], '-': ['#f3cfc0', '#6d1f16'], ' ': ['#f7ecd0', '#4b3a2a'] } as const;
 
 /** Show the first change with its context, then as much of the hunk as fits. */
@@ -51,16 +52,19 @@ function sheet(parent: T.Group, board: ChangeBoard, w: number, h: number) {
   pen.fillRect(0, 0, width, line * 1.25);
   pen.fillStyle = '#ffe8b8';
   pen.font = `bold ${Math.round(line * .72)}px Georgia, serif`;
-  pen.fillText(board.title, 32, line * .66, width * .68);
+  const page = boardPage(board.rows);
+  const facts = [board.page, board.added !== null && `+${board.added} −${board.removed}`,
+    page.length < board.rows.length && `${page.length} of ${board.rows.length} lines`].filter(Boolean).join(' · ');
+  pen.fillText(board.title, 32, line * .66, width * .56);
   pen.textAlign = 'right';
-  pen.fillText(board.page, width - 32, line * .66, width * .28);
+  pen.fillText(facts, width - 32, line * .66, width * .38);
   pen.textAlign = 'left';
   if (board.notice) {
     pen.fillStyle = '#4b3a2a';
     pen.font = `bold ${Math.round(line)}px Georgia, serif`;
     pen.textAlign = 'center';
     pen.fillText(board.notice, width / 2, height * .55, width - 120);
-  } else boardPage(board.rows).forEach(({ kind, text, old, new: now }, i) => {
+  } else page.forEach(({ kind, text, old, new: now }, i) => {
     const y = line * (1.3 + i), [paper, ink] = inks[kind];
     pen.fillStyle = paper;
     pen.fillRect(0, y, width, line + 1);
@@ -72,6 +76,7 @@ function sheet(parent: T.Group, board: ChangeBoard, w: number, h: number) {
     pen.textAlign = 'left';
     pen.fillText(kind === ' ' ? '' : kind === '+' ? '+' : '−', 174, middle);
     const shown = text.replaceAll('\t', '  ');
+    const columns = Math.floor((width - 244) / (pen.measureText('0').width || 1));
     pen.fillText(shown.length > columns ? shown.slice(0, columns - 1) + '…' : shown, 222, middle, width - 244);
   });
   const map = new T.CanvasTexture(canvas);
@@ -83,6 +88,9 @@ function sheet(parent: T.Group, board: ChangeBoard, w: number, h: number) {
 export function changeBoard(parent: T.Group, board: ChangeBoard) {
   const header = group(parent);
   header.name = 'change-board';
+  // Hang it on the far wall, over the doors of the workshop.
+  header.scale.setScalar(.8);
+  header.position.set(0, -.2, -3.6);
   const w = 6.1, h = 2.62;
   const frame = group(header, 0, 2.28, 1.12);
   box(frame, walnut, 0, 0, -.02, w + .2, h + .2, .07);
@@ -100,7 +108,7 @@ export function changeBoard(parent: T.Group, board: ChangeBoard) {
   box(rail, oakDark, 0, 0, -.03, w + .24, .52, .06);
   board.stages.forEach(({ key, standing }, i) => {
     const x = (i - (board.stages.length - 1) / 2) * 1.24;
-    const seal = plate(rail, marks[standing], x, 0, .03, 1.14, .42, faces[standing], '#fff2cf', seals[key]);
+    const seal = plate(rail, marks[standing], x, 0, .03, 1.14, .42, faceOf({ key, standing }), '#fff2cf', seals[key]);
     seal.name = 'change-seal';
     seal.userData.standing = standing;
     // A raised knob marks yes, a bar marks no and an open ring marks unknown.
@@ -110,7 +118,4 @@ export function changeBoard(parent: T.Group, board: ChangeBoard) {
   // Batching paints the parts, so it follows the last seal.
   batch(rail);
   galleryLights(header);
-  const count = (value: number | null, sign: string) => value === null ? '?' : sign + value;
-  roofFacts(header, [{ title: count(board.added, '+'), caption: 'lines added' },
-    { title: count(board.removed, '−'), caption: 'lines removed' }]).name = 'change-facts';
 }

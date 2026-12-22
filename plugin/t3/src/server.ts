@@ -30,7 +30,7 @@ import { keepLand, landStorage, readLand } from './land.ts';
 import { decisionReview, decisionReviewReceiptStorage, modelReviewReader } from './curation/assist.ts';
 import { decisionCuration, decisionCurationReader, decisionFeedbackStorage } from './curation/host.ts';
 import { decisionSearch } from './decisionSearch.ts';
-import { readThread, type ThreadHistory } from './evidence.ts';
+import { maxRefusals, readThread, type ThreadHistory } from './evidence.ts';
 import { ProviderChoice } from './generationModel.ts';
 import { Decision, decisions } from './impact.ts';
 import { issueWork } from './threadWork.ts';
@@ -87,6 +87,15 @@ function bounded(thread: ThreadSummary) {
   }
   if (byteLength(value) > threadDisplayBudget) {
     gaps.push('Some records exceeded the thread display budget.');
+    const declined = actors.flatMap(({ refusals }) => refusals ?? []).sort(fileOrder);
+    if (declined.length > maxRefusals) {
+      const kept = new Set(declined.slice(-maxRefusals));
+      gaps.push('Some declined edits exceeded the thread display budget.');
+      actors.splice(0, actors.length, ...actors.map(({ refusals, ...actor }) => {
+        const rows = refusals?.filter(row => kept.has(row));
+        return rows?.length ? { ...actor, refusals: rows } : actor;
+      }));
+    }
     const history = actors.flatMap(({ id, files, tools }) => [
       ...(files ?? []).map(event => ({ id, event })), ...(tools ?? []).map(event => ({ id, event })),
     ]);

@@ -19,7 +19,7 @@ import { workerReads } from './src/core/readLimits.ts';
 import { queryCheckout } from './src/core/standaloneIdentity.ts';
 import { acquireReader } from './src/core/standaloneQuerySession.ts';
 import { git } from './src/core/git.mjs';
-import { readFileChange } from './src/core/fileChange.mjs';
+import { readFileChange, readProposal } from './src/core/fileChange.mjs';
 import { capture, digest, extensions, logicalPath, placeSuffix, readHead, readSource, sample, searchTerms, source,
   stillSample, testPath, verified } from './src/core/workerSources.mjs';
 import { ProjectCodeQuery, ProjectCodeQueryResult, untracedTests } from './src/core/projectCode.ts';
@@ -1068,6 +1068,7 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
       })) ?? unavailable;
     }
     if (request.reach) return yield* readReach(root, request, confirmSample);
+    if (request.proposal) return yield* readProposal(root, head, request);
 
     if (request.source) {
       const { startLine, endLine } = request;

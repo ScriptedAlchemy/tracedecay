@@ -106,7 +106,7 @@ test('a changed file shows its lines inside its building, a caller and the way b
       const walk = page.getByRole('group', { name: 'Walk Bramblewick' });
       await walk.waitFor();
       const use = locator => narrow ? locator.tap() : locator.click();
-      const button = name => page.getByRole('button', { name });
+      const button = (name, exact = false) => page.getByRole('button', { name, exact });
       const directory = page.getByRole('region', { name: 'Symbol directory' });
       const lines = page.getByRole('list', { name: 'Changed lines' });
       const gate = path => page.waitForFunction(path => {
@@ -140,6 +140,13 @@ test('a changed file shows its lines inside its building, a caller and the way b
         await shot('how-far');
 
         await use(button(/^Changed price/));
+        // Its own room is one step away, and Back returns to the same change.
+        await use(button('Enter price'));
+        await page.locator('.td-symbols[data-interior="function"][data-model="ready"]').waitFor();
+        await use(directory.getByRole('button', { name: 'Back', exact: true }));
+        await lines.waitFor();
+        assert.equal(await button(/^Changed price/).getAttribute('aria-pressed'), 'true');
+        await use(button('Before'));
         await use(button('Callers and tests of price'));
         const caller = button(/^Walk to checkout/);
         await caller.scrollIntoViewIfNeeded();
@@ -150,13 +157,15 @@ test('a changed file shows its lines inside its building, a caller and the way b
         await shot('caller');
         await use(directory.getByRole('button', { name: 'Back', exact: true }));
         assert.equal(await gate('src/price.ts'), door, 'the walker stands at the same door');
-        await lines.waitFor();
+        await page.getByRole('list', { name: 'Lines before this change' }).waitFor();
         assert.equal(await button(/^Changed price/).getAttribute('aria-pressed'), 'true');
+        await use(button('Change', true));
+        await lines.waitFor();
         await shot('back');
 
         // An edit under the reader leaves the lines alone and says so.
         await writeFile(join(root, 'src/price.ts'), after.replace('- 1', '- 2'));
-        await page.getByText('This file changed while it was open.', { exact: false }).waitFor();
+        await page.getByText('changed while it was open.', { exact: false }).waitFor();
         assert.match(await lines.innerText(), /- 1;/);
         await shot('changed-underneath');
         await use(button('Show the current change'));

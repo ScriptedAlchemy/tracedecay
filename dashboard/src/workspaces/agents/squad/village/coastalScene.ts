@@ -25,7 +25,7 @@ import type { mountWorld } from './world.ts';
 import { coastalStreets } from './coastalStreets.ts';
 import { functionRoom, pickWorkshop } from './functionRoom.ts';
 import { interiors, type Loading } from './interiors.ts';
-import { fitRoom, frameRoom } from './streetRooms.ts';
+import { fitRoom, frameRoom, indoors, pace } from './streetRooms.ts';
 import { changeBoard } from './changeBoard.ts';
 import { fileHouse } from './fileHouse.ts';
 import { civicBuilding } from './civicInterior.ts';
@@ -317,15 +317,19 @@ export function coastalScene(
     restorePlayer = undefined;
     renderer.shadowMap.needsUpdate = true;
     // The planar canal reflector extends beneath the terraces. Cull it indoors.
-    water.visible = !view || !anchor || !('definition' in view);
+    water.visible = !view || !anchor || !indoors(view);
     // The far wall is within three world units. Skip distant street geometry
     // when the camera is entirely underground.
     camera.far = water.visible ? 145 : 3;
     if (!view || !anchor) return;
     const workshop = group(anchor);
-    fitRoom(workshop, !('definition' in view));
+    fitRoom(workshop, !indoors(view));
     if ('file' in view) {
-      if (view.board) changeBoard(workshop, view.board);
+      if (view.board) {
+        anchor.add(buildings.stage);
+        fitRoom(buildings.stage, false);
+        changeBoard(workshop, view.board);
+      }
       else fileHouse(workshop, view.file, view.definitions);
     } else if ('civic' in view) {
       civicHouse(workshop, view);
@@ -404,7 +408,7 @@ export function coastalScene(
         };
         return;
       }
-      if (!('definition' in view) || !mount()) {
+      if (!indoors(view) || !mount()) {
         buildings.hide();
         const anchor = mount();
         furnish(view, anchor);
@@ -491,7 +495,7 @@ export function coastalScene(
           const actor = player.actor;
           const guest = actors.enter('file' in view && !map.replay ? gate : undefined);
           actor.rotation.y = anchor.parent.rotation.y + Math.PI;
-          if (!('definition' in view)) {
+          if (!indoors(view)) {
             // Leave the selectable bays clear but keep the traveller in shot.
             actor.position.copy(anchor.localToWorld(new T.Vector3(-1.36, 0, 2.53)));
             // Do not cover the right side of the open studies with the guest.
@@ -505,8 +509,8 @@ export function coastalScene(
               restorePlayer = () => { actor.scale.copy(scale); };
               actor.scale.multiplyScalar(root.scale.x);
             }
-            actor.position.copy(root.localToWorld(new T.Vector3(-.67, 0, 3 - view.distance)));
-            player.step(reduced.matches ? 0 : view.distance * 5, () => actor.position.y);
+            actor.position.copy(root.localToWorld(new T.Vector3(-.67, 0, 3 - pace(view))));
+            player.step(reduced.matches ? 0 : pace(view) * 5, () => actor.position.y);
           }
           frameRoom(camera, view, root, Math.max(1, canvas.clientWidth), Math.max(1, canvas.clientHeight));
           return;

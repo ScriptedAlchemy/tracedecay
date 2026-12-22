@@ -54,6 +54,8 @@ export type BoatReport = { readonly state: 'unavailable' | 'unlinked' | 'stale' 
   readonly headSha: string | null;
   readonly checksCommit: string | null;
   readonly checksBase: string | null;
+  /** The branch the pull request targets. */
+  readonly baseRef?: string | null;
   readonly checksMatchHead: 'same' | 'different' | 'unknown';
   readonly detailObservedAt: number | null;
   readonly parts: readonly {
@@ -220,6 +222,7 @@ export type PlaceQuery = CheckoutAddress & (
   | { path: string; change: true; against?: FileChange['comparison']; known?: string; digest?: never }
   | { path: string; change: true; against?: FileChange['comparison']; revision: string; offset: number; digest?: never }
   | { path: string; digest: string; reach: string }
+  | { path: string; proposal: string; base: string | null; baseRef: string | null; digest?: never }
 );
 /** One file compared between two exact contents. A state is claimed only for the `after` content. */
 export interface FileChange extends CheckoutAddress {
@@ -227,8 +230,8 @@ export interface FileChange extends CheckoutAddress {
   readonly path: string;
   readonly revision: string;
   readonly comparison: 'working' | 'commit';
-  /** The working file differs from HEAD, or Git reports it unmerged. */
-  readonly dirty: boolean;
+  /** The working file differs from HEAD, or Git reports it unmerged. Null when only a filter could tell. */
+  readonly dirty: boolean | null;
   readonly conflict: boolean;
   readonly before: ChangeSide | null;
   readonly after: ChangeSide | null;
@@ -236,7 +239,14 @@ export interface FileChange extends CheckoutAddress {
   readonly commit: { readonly oid: string; readonly parent: string | null; readonly at: number } | null;
   /** HEAD holds the `after` content at this path. */
   readonly committed: boolean;
-  readonly base: { readonly name: string; readonly commit: string; readonly holds: boolean | null } | null;
+  readonly base: {
+    readonly name: string;
+    readonly commit: string;
+    /** Read from a remote-tracking branch, which is only as new as the last fetch. */
+    readonly remote: boolean;
+    /** `already` had these bytes without this change. `replaced` took them and changed the file again. */
+    readonly standing: 'landed' | 'already' | 'undone' | 'replaced' | 'absent' | null;
+  } | null;
   readonly checkpoint: { readonly commit: string; readonly at: number } | null;
   readonly shape: 'text' | 'binary' | 'large' | 'filtered' | 'special' | 'withheld';
   readonly added: number | null;
@@ -303,6 +313,7 @@ export type PlaceResult =
   | FileChange
   | FileReach
   | (CheckoutAddress & { state: 'unchanged'; path: string; revision: string })
+  | (CheckoutAddress & { state: 'proposal'; path: string; proposal: string; touches: boolean | null })
   | (CheckoutAddress & { state: 'search'; hits: readonly PlaceHit[]; next: number | null; limitations: readonly string[] })
   | (CheckoutAddress & PlaceSourceSpan & { state: 'source'; text: string; truncated: boolean; nextLine: number | null; eofLine?: number })
   | (CheckoutAddress & { state: 'page'; generation: string; gzip: boolean; data: string; offset: number; next: number | null });
@@ -391,6 +402,8 @@ export interface Actor {
   /** Known missing ordering evidence inside the retained observation window. */
   readonly historyIncomplete?: true;
   readonly files?: readonly FileObservation[];
+  /** Edits a person declined. They changed nothing, so they are not activity. */
+  readonly refusals?: readonly FileObservation[];
   readonly tools?: readonly ToolObservation[];
   readonly checkout?: Checkout;
   readonly work?: readonly LinkedWork[];

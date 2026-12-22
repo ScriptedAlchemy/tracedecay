@@ -137,6 +137,10 @@ const placeSourceInput = Schema.Struct({
 const changeInput = { ...address, path: codePath, change: Schema.Literal(true),
   against: Schema.optionalKey(Schema.Literals(['working', 'commit'])),
   search: absent, source: absent, digest: absent, generation: absent };
+const objectId = Schema.String.check(Schema.isPattern(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/));
+const proposalInput = { ...address, path: codePath, proposal: objectId, base: Schema.NullOr(objectId),
+  baseRef: Schema.NullOr(Schema.String.check(Schema.isMaxLength(255), Schema.isPattern(/^\w[\w./+-]*$/))),
+  search: absent, source: absent, digest: absent, generation: absent, offset: absent, change: absent, reach: absent };
 const reachInput = { ...address, path: codePath, digest: checkoutId,
   reach: Schema.NonEmptyString.check(Schema.isMaxLength(256), Schema.isTrimmed()),
   search: absent, source: absent, generation: absent, offset: absent };
@@ -144,7 +148,7 @@ const reachInput = { ...address, path: codePath, digest: checkoutId,
 export function placesInputFor<const Scope extends Schema.Struct.Fields>(scope: Scope) {
   const scoped = { ...scope, ...address };
   const page = { ...scoped, path: codePath, digest: Schema.optionalKey(checkoutId), search: absent, source: absent,
-    change: absent, reach: absent };
+    change: absent, reach: absent, proposal: absent };
   return Schema.Union([
     Schema.Struct({ ...page, generation: absent, offset: Schema.optionalKey(Schema.Literal(0)) }),
     Schema.Struct({ ...page, generation: checkoutId, offset: continuation }),
@@ -154,6 +158,8 @@ export function placesInputFor<const Scope extends Schema.Struct.Fields>(scope: 
     Schema.Struct({ ...scope, ...changeInput, known: Schema.optionalKey(checkoutId), revision: absent, offset: absent }),
     Schema.Struct({ ...scope, ...changeInput, known: absent, revision: checkoutId, offset: nonnegative }),
     Schema.Struct({ ...scope, ...reachInput }),
+    // Whether one linked pull request changed this path.
+    Schema.Struct({ ...scope, ...proposalInput }),
   ]);
 }
 export const placesInput = placesInputFor({});
@@ -175,7 +181,6 @@ export const PlaceSearchHit = Schema.Struct({
   line: sourceLine,
 });
 
-const objectId = Schema.String.check(Schema.isPattern(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/));
 const changeSide = Schema.NullOr(Schema.Struct({
   path: codePath, blob: Schema.NullOr(objectId), size: nonnegative, digest: Schema.optionalKey(checkoutId),
 }));
@@ -190,11 +195,12 @@ const changedDeclaration = Schema.Struct({
 /** One file's change between two exact contents. A state is claimed only for the `after` content. */
 export const FileChange = Schema.Struct({
   ...address, state: Schema.Literal('change'), path: codePath, revision: checkoutId,
-  comparison: Schema.Literals(['working', 'commit']), dirty: Schema.Boolean, conflict: Schema.Boolean,
+  comparison: Schema.Literals(['working', 'commit']), dirty: Schema.NullOr(Schema.Boolean), conflict: Schema.Boolean,
   before: changeSide, after: changeSide,
   commit: Schema.NullOr(Schema.Struct({ oid: objectId, parent: Schema.NullOr(objectId), at: Schema.Int })),
   committed: Schema.Boolean,
-  base: Schema.NullOr(Schema.Struct({ name: Schema.String, commit: objectId, holds: Schema.NullOr(Schema.Boolean) })),
+  base: Schema.NullOr(Schema.Struct({ name: Schema.String, commit: objectId, remote: Schema.Boolean,
+    standing: Schema.NullOr(Schema.Literals(['landed', 'already', 'undone', 'replaced', 'absent'])) })),
   checkpoint: Schema.NullOr(Schema.Struct({ commit: objectId, at: Schema.Int })),
   shape: Schema.Literals(['text', 'binary', 'large', 'filtered', 'special', 'withheld']),
   added: Schema.NullOr(nonnegative), removed: Schema.NullOr(nonnegative), endings: Schema.Boolean,
@@ -214,6 +220,8 @@ export const FileReach = Schema.Struct({
 
 export const Places = Schema.Union([
   FileChange, FileReach,
+  Schema.Struct({ ...address, state: Schema.Literal('proposal'), path: codePath, proposal: objectId,
+    touches: Schema.NullOr(Schema.Boolean) }),
   Schema.Struct({ ...address, state: Schema.Literal('unchanged'), path: codePath, revision: checkoutId }),
   Schema.Struct({ state: Schema.Literal('stale') }),
   Schema.Struct({ state: Schema.Literal('unavailable'), cause: Schema.optionalKey(Schema.Literal('timeout')) }),

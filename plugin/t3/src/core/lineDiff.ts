@@ -1,7 +1,7 @@
 export type DiffLine = { readonly kind: ' ' | '+' | '-'; readonly old?: number; readonly new?: number; readonly text: string };
 
-// Myers keeps one frontier per edit. Past this many edits the two sides share
-// too little to align, and a whole replacement is still exact.
+// Myers keeps one frontier per edit. Past this many edits, lines that occur once on each side
+// divide the work. Only a stretch without such a line reads as a whole replacement.
 const maxEdits = 1500;
 
 function edits(a: readonly string[], b: readonly string[]) {
@@ -20,6 +20,34 @@ function edits(a: readonly string[], b: readonly string[]) {
     }
   }
   return undefined;
+}
+
+/** The longest run of lines that occur exactly once on each side and keep their order. */
+function anchors(a: readonly string[], b: readonly string[]) {
+  const once = (lines: readonly string[]) => {
+    const at = new Map<string, number>();
+    lines.forEach((line, i) => at.set(line, at.has(line) ? -1 : i));
+    return at;
+  };
+  const right = once(b);
+  const pairs = [...once(a)].flatMap(([line, x]) => {
+    const y = right.get(line) ?? -1;
+    return x < 0 || y < 0 ? [] : [{ x, y, before: -1 }];
+  });
+  const ends: number[] = [];
+  pairs.forEach((pair, i) => {
+    let low = 0, high = ends.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (pairs[ends[middle]!]!.y < pair.y) low = middle + 1;
+      else high = middle;
+    }
+    pair.before = low ? ends[low - 1]! : -1;
+    ends[low] = i;
+  });
+  const kept: { x: number; y: number }[] = [];
+  for (let i = ends.at(-1) ?? -1; i >= 0; i = pairs[i]!.before) kept.push(pairs[i]!);
+  return kept.reverse();
 }
 
 /** The changed lines of `b` against `a`, oldest side first within each replacement. Line numbers start at one. */
@@ -52,8 +80,18 @@ export function diffLines(a: readonly string[], b: readonly string[]): DiffLine[
     }
     middle.reverse();
   } else {
-    for (let x = 0; x < left.length; x++) middle.push(removed(x));
-    for (let y = 0; y < right.length; y++) middle.push(added(y));
+    let x = 0, y = 0;
+    const kept = left.length && right.length ? anchors(left, right) : [];
+    if (kept.length) for (const to of [...kept, { x: left.length, y: right.length }]) {
+      for (const line of diffLines(left.slice(x, to.x), right.slice(y, to.y))) middle.push({ ...line,
+        ...(line.old && { old: line.old + head + x }), ...(line.new && { new: line.new + head + y }) });
+      if (to.x < left.length) middle.push({ kind: ' ', old: head + to.x + 1, new: head + to.y + 1, text: left[to.x]! });
+      x = to.x + 1;
+      y = to.y + 1;
+    } else {
+      for (; x < left.length; x++) middle.push(removed(x));
+      for (; y < right.length; y++) middle.push(added(y));
+    }
   }
   // Read each replacement as what left, then what arrived.
   const ordered: DiffLine[] = [];

@@ -5,7 +5,7 @@ import type { Resident } from './residents.ts';
 /** Collects what every agent in one checkout recorded about a file. An agent elsewhere proves nothing here. */
 export function changeWitness(people: readonly Resident[], discriminators: ReadonlyMap<string, string>, checkoutId: string,
   path: string, work: ProjectWork | undefined): ChangeWitness {
-  const attempts = people.flatMap(({ actor }) => (actor.files ?? [])
+  const attempts = people.flatMap(({ actor }) => [...actor.files ?? [], ...actor.refusals ?? []]
     .filter(file => file.checkoutId === checkoutId && (file.path === path || file.previousPath === path))
     .map(file => ({ who: actorLabel(actor, discriminators), file })))
     .sort((a, b) => a.file.at.localeCompare(b.file.at));

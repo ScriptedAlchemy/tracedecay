@@ -49,6 +49,10 @@ export function workspacePath(cwd: string, path: string) {
 const fileActions = new Set(['add', 'delete', 'update', 'modify', 'rename', 'copy']);
 const checkpointActions = new Set(['added', 'deleted', 'modified', 'renamed', 'copied']);
 
+// T3 names why a tool did not run. Only a person's refusal rejects the edit itself.
+export const refusedEdit = (item: FileItem) => item.type === 'file_change' &&
+  (item.toolNonExecutionKind === 'declined' || item.toolNonExecutionKind === 'user-rejected');
+
 export function fileObservations(
   item: FileItem,
   workspace: FeatureEvidenceWorkspace,
@@ -65,8 +69,7 @@ export function fileObservations(
     return [];
   }
   const at = DateTime.formatIso(observedAt);
-  // T3 names why a tool did not run. Only a person's refusal rejects the edit itself.
-  const refused = item.toolNonExecutionKind === 'declined' || item.toolNonExecutionKind === 'user-rejected';
+  const refused = refusedEdit(item);
   const paths =
     item.type === 'checkpoint'
       ? item.files.map((file) => ({

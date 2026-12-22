@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { ChangedDeclaration, FileChange, FileReach, ProjectWork, Reached } from '../model.ts';
-import { changeStages, shortId, type CheckedPull, type StageEvidence } from './changeStages.ts';
+import type { BoatReport, ChangedDeclaration, FileChange, FileReach, ProjectWork, Reached } from '../model.ts';
+import { changeStages, checkedCommits, shortId, type CheckedPull, type StageEvidence } from './changeStages.ts';
 import type { ChangeBoard } from './changeBoard.ts';
 import { FileAddress } from './FileFront.tsx';
 import './ChangeRoom.css';
@@ -9,6 +9,17 @@ import './ChangeRoom.css';
 export type ChangeWitness = Pick<StageEvidence, 'attempts' | 'running' | 'testRuns'> &
   Pick<ProjectWork, 'readChecks' | 'readEdits'> & { readonly pulls: readonly CheckedPull['item'][] };
 export type ChangeFocus = Pick<ChangedDeclaration, 'name' | 'owner'>;
+/** What the reader was looking at. Back restores it. */
+export interface ChangeView {
+  readonly focus?: ChangeFocus | undefined;
+  readonly against?: FileChange['comparison'] | undefined;
+  readonly side?: Side;
+  readonly hunk?: number;
+  /** The change that `hunk` counts within. */
+  readonly revision?: string | undefined;
+  /** The file has other content than when the reader left. */
+  readonly moved?: true;
+}
 
 type Props = {
   path: string;
@@ -18,11 +29,11 @@ type Props = {
   digest: string;
   read: NonNullable<ProjectWork['readPlaces']>;
   witness?: ChangeWitness | undefined;
-  focus?: ChangeFocus | undefined;
+  view?: ChangeView | undefined;
   /** The symbol to ask about, when this declaration has a room in the open file. */
   symbolOf: (row: ChangedDeclaration) => string | undefined;
-  enter: (row: ChangedDeclaration) => void;
-  follow: (to: Reached, from: ChangedDeclaration, signal: AbortSignal) => Promise<string | undefined>;
+  enter: (row: ChangedDeclaration, view: ChangeView) => void;
+  follow: (to: Reached, from: ChangedDeclaration, view: ChangeView, signal: AbortSignal) => Promise<string | undefined>;
   travels: boolean;
   inspect?: (() => void) | undefined;
   pin: (board: ChangeBoard | undefined) => void;
@@ -30,6 +41,9 @@ type Props = {
 };
 
 const recheckEvery = 4000;
+// A hidden page still notices that access ended, at the pace a browser allows it.
+const hiddenRecheckEvery = 30_000;
+const checksEvery = 10_000;
 const withdrawn = 'This change can no longer be checked, so its lines were cleared.';
 const shapes: Record<Exclude<FileChange['shape'], 'text'>, string> = {
   binary: 'Binary file. Only its size and identity are compared.',
@@ -50,15 +64,17 @@ function inDeclaration(row: FileChange['rows'][number], { change, line, endLine 
   return row.kind !== ' ' && at !== undefined && line <= at && at <= endLine;
 }
 
-export function ChangeRoom({ path, checkoutId, head, digest, read, witness, focus, symbolOf, enter, follow, travels, inspect, pin, back }: Props) {
-  const [against, compare] = useState<FileChange['comparison']>();
+export function ChangeRoom({ path, checkoutId, head, digest, read, witness, view, symbolOf, enter, follow, travels, inspect, pin, back }: Props) {
+  const [against, compare] = useState(view?.against);
   const [change, setChange] = useState<FileChange>();
   const [error, fail] = useState('');
   const [busy, reading] = useState(true);
   const [outdated, setOutdated] = useState(false);
-  const [attempt, again] = useState(0);
-  const [side, look] = useState<Side>('both');
+  const [attempt, retry] = useState(0);
+  const [side, look] = useState<Side>(view?.side ?? 'both');
   const [hunk, turn] = useState(0);
+  const [moved, setMoved] = useState(view?.moved);
+  const resume = useRef(view);
   const [chosen, choose] = useState<ChangedDeclaration>();
   const [reach, setReach] = useState<FileReach>();
   const [pulls, setPulls] = useState<readonly CheckedPull[]>([]);
@@ -102,18 +118,26 @@ export function ChangeRoom({ path, checkoutId, head, digest, read, witness, focu
         if (signal.aborted) return;
         if (result.state === 'change' && result.checkoutId === checkoutId && result.head === head && result.path === path) {
           missed = 0;
-          if (shown) return setOutdated(true);
-          shown = result;
-          setChange(result);
-          const wanted = focus && result.declarations?.find(row => same(row, focus));
-          if (wanted) {
-            choose(wanted);
-            turn(result.rows.find(row => inDeclaration(row, wanted))?.hunk ?? 0);
+          if (shown) setOutdated(true);
+          else {
+            const at = resume.current;
+            resume.current = undefined;
+            const kept = at?.revision === result.revision ? at.hunk ?? 0 : 0;
+            const full = kept ? await through(result, kept) : result;
+            if (signal.aborted) return;
+            shown = full;
+            setChange(full);
+            const wanted = view?.focus && full.declarations?.find(row => same(row, view.focus!));
+            if (wanted) choose(wanted);
+            if (at?.revision === result.revision && at.hunk !== undefined) turn(Math.min(kept, full.rows.at(-1)?.hunk ?? 0));
+            else if (wanted) turn(full.rows.find(row => inDeclaration(row, wanted))?.hunk ?? 0);
           }
-        } else if (result.state === 'unchanged' && shown && result.revision === shown.revision) missed = 0;
-        else if (result.state === 'stale') {
-          if (shown) return setOutdated(true);
-          return clear('The file changed while it was being read. Try again.');
+        } else if (result.state === 'unchanged' && shown && result.revision === shown.revision) {
+          missed = 0;
+          setOutdated(false);
+        } else if (result.state === 'stale') {
+          if (shown) setOutdated(true);
+          else return clear('The file changed while it was being read. Try again.');
         } else if (result.state === 'unavailable' && result.cause === 'timeout') {
           if (!shown) return clear('Comparing this file took too long. Try again.');
           if (++missed > 1) return clear(withdrawn);
@@ -126,9 +150,19 @@ export function ChangeRoom({ path, checkoutId, head, digest, read, witness, focu
       }
       schedule();
     }
+    // A later hunk can sit on a later page of the same answer.
+    async function through(first: FileChange, hunk: number) {
+      let full = first;
+      while (full.next !== null && (full.rows.at(-1)?.hunk ?? 0) <= hunk) {
+        const page = await read({ ...address, ...(against && { against }), revision: full.revision, offset: full.next }, signal);
+        if (page.state !== 'change' || page.revision !== full.revision || page.offset !== full.next || !page.rows.length) break;
+        full = { ...full, rows: [...full.rows, ...page.rows], next: page.next };
+      }
+      return full;
+    }
     function schedule() {
       clearTimeout(timer);
-      if (!signal.aborted && shown && !document.hidden) timer = setTimeout(() => void check(), recheckEvery);
+      if (!signal.aborted && shown) timer = setTimeout(() => void check(), document.hidden ? hiddenRecheckEvery : recheckEvery);
     }
     document.addEventListener('visibilitychange', schedule);
     void check();
@@ -142,17 +176,50 @@ export function ChangeRoom({ path, checkoutId, head, digest, read, witness, focu
   const revision = change?.revision;
   const linked = JSON.stringify(witness?.pulls.map(item => [item.id, item.snapshot?.syncedAt]));
   const readChecks = witness?.readChecks, readEdits = witness?.readEdits;
+  const latest = useRef(witness);
+  useLayoutEffect(() => { latest.current = witness; });
+  // A check can start failing while its commit stays the same, so read the reports again while they are shown.
   useEffect(() => {
-    if (!revision || !witness) return;
+    if (!change || !witness) return;
     const controller = new AbortController();
     const { signal } = controller;
-    setPulls(witness.pulls.map(item => ({ item, report: undefined })));
-    if (readChecks) for (const item of witness.pulls) {
-      readChecks(item, signal).then(report => {
-        if (!signal.aborted) setPulls(rows => rows.map(row => row.item.id === item.id ? { item, report } : row));
-      }, () => { /* An unread check stays unknown. */ });
+    const holds = checkedCommits(change);
+    const touched = new Map<string, boolean | null>();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    async function touches(report: BoatReport | undefined) {
+      if (report?.state !== 'observed' || !report.headSha || !holds.has(report.headSha)) return undefined;
+      const query = { proposal: report.headSha, base: report.checksBase, baseRef: report.baseRef ?? null };
+      const key = JSON.stringify(query);
+      if (!touched.has(key)) {
+        const result = await read({ checkoutId, head, path, ...query }, signal).catch(() => undefined);
+        if (result?.state !== 'proposal' || result.proposal !== report.headSha) return null;
+        touched.set(key, result.touches);
+      }
+      return touched.get(key);
     }
-    return () => controller.abort();
+    async function sync() {
+      clearTimeout(timer);
+      const reads = latest.current?.readChecks;
+      if (!reads) return;
+      const rows = await Promise.all(witness!.pulls.map(async item => {
+        // An unread check stays unknown, even when an earlier read passed.
+        const report = await reads(item, signal).catch(() => undefined);
+        return { item, report, touches: await touches(report) };
+      }));
+      if (signal.aborted) return;
+      setPulls(rows);
+      clearTimeout(timer);
+      if (rows.length && !document.hidden) timer = setTimeout(() => void sync(), checksEvery);
+    }
+    const shown = () => { if (!document.hidden) void sync(); };
+    setPulls(witness.pulls.map(item => ({ item, report: undefined })));
+    document.addEventListener('visibilitychange', shown);
+    void sync();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', shown);
+    };
   }, [revision, linked, !readChecks]);
   const recorded = witness?.attempts.length ?? 0;
   useEffect(() => {
@@ -183,6 +250,11 @@ export function ChangeRoom({ path, checkoutId, head, digest, read, witness, focu
   useLayoutEffect(() => pin(signature ? JSON.parse(signature) as ChangeBoard : undefined), [pin, signature]);
   useLayoutEffect(() => () => pin(undefined), [pin]);
 
+  const here = (row = chosen): ChangeView => ({ focus: row && { name: row.name, owner: row.owner }, against, side, hunk, revision });
+  function again() {
+    setMoved(undefined);
+    retry(attempt + 1);
+  }
   function act() {
     actions.current?.abort();
     const controller = new AbortController();
@@ -232,7 +304,7 @@ export function ChangeRoom({ path, checkoutId, head, digest, read, witness, focu
   }
   async function go(to: Reached, from: ChangedDeclaration) {
     const signal = act();
-    const problem = await follow(to, from, signal).catch(() => 'That place could not be found. Try again.');
+    const problem = await follow(to, from, here(from), signal).catch(() => 'That place could not be found. Try again.');
     if (signal.aborted) return;
     reading(false);
     if (problem) fail(problem);
@@ -250,11 +322,12 @@ export function ChangeRoom({ path, checkoutId, head, digest, read, witness, focu
     </header>
     {busy && <p role="status">{change ? 'Checking…' : 'Comparing the file…'}</p>}
     {error && <p role="alert">{error}</p>}
-    {!change && !busy && <button type="button" onClick={() => again(attempt + 1)}>Try again</button>}
-    {outdated && <p role="status" className="td-change-outdated">This file changed while it was open. You are reading the earlier lines.
-      <button type="button" onClick={() => again(attempt + 1)}>Show the current change</button></p>}
+    {!change && !busy && <button type="button" onClick={again}>Try again</button>}
+    {outdated && <p role="status" className="td-change-outdated">This file or its branch changed while it was open. You are reading the earlier lines.
+      <button type="button" onClick={again}>Show the current change</button></p>}
+    {moved && change && !outdated && <p role="status" className="td-change-outdated">This file changed while you were away. These are its current lines.</p>}
     {change && stages && <>
-      {change.commit && (change.dirty || change.comparison === 'working') && <div className="td-change-sides" role="group" aria-label="Compare">
+      {change.commit && (change.dirty !== false || change.comparison === 'working') && <div className="td-change-sides" role="group" aria-label="Compare">
         <button type="button" aria-pressed={change.comparison === 'working'} onClick={() => compare('working')}>Working file</button>
         <button type="button" aria-pressed={change.comparison === 'commit'} onClick={() => compare('commit')}>Last commit</button>
       </div>}
@@ -307,7 +380,7 @@ export function ChangeRoom({ path, checkoutId, head, digest, read, witness, focu
         <small>+{change.outside.added} −{change.outside.removed} outside any declaration</small>}
       {chosen && <section aria-label={'Follow ' + chosen.name}>
         {roomy && !outdated ? <>
-          <button type="button" onClick={() => enter(chosen)}>Enter {chosen.name}</button>
+          <button type="button" onClick={() => enter(chosen, here())}>Enter {chosen.name}</button>
           <button type="button" disabled={busy} onClick={() => void findReach(chosen)}>Callers and tests of {chosen.name}</button>
         </> : <small>{chosen.change === 'removed' ? 'It has no room now. Its callers cannot be read from the current file.'
           : 'This version of the declaration has no room in the current file.'}</small>}
@@ -324,7 +397,7 @@ export function ChangeRoom({ path, checkoutId, head, digest, read, witness, focu
       </section>}
       <section aria-label="How far it got">
         <strong>How far it got</strong>
-        <dl className="td-change-stages">{stages.map(stage => <div key={stage.key} data-standing={stage.standing}>
+        <dl className="td-change-stages">{stages.map(stage => <div key={stage.key} data-stage={stage.key} data-standing={stage.standing}>
           <dt>{stage.title}<b>{standings[stage.standing]}</b></dt>
           {stage.notes.map((note, i) => <dd key={i}>{note}</dd>)}
         </div>)}</dl>

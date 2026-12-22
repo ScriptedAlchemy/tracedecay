@@ -26,7 +26,7 @@
 .td-change-stages dd { margin: .15rem 0 0; font-size: .84rem; color: #e5cda3; }
 .td-change-stages b { padding: 0 .5rem; border: 1px solid; border-radius: .8rem; font-size: .8rem; color: #d3cbd6; }
 .td-change-stages [data-standing='yes'] b { color: #bdeeb0; }
-.td-change-stages [data-standing='no'] b { color: #ffc0ae; }
+.td-change-stages [data-standing='no'] b, .td-change-stages [data-stage='rejected'][data-standing='yes'] b { color: #ffc0ae; }
 @container (max-width: 750px) {
   .td-symbols:has(> .td-change) { max-height: 56%; }
   .td-symbols .td-change-lines { max-height: none; }

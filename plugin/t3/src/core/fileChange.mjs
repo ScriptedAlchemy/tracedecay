@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { lstat } from 'node:fs/promises';
+import { lstat, readlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import * as Effect from 'effect/Effect';
 import { git } from './git.mjs';
@@ -43,13 +43,97 @@ const blobBytes = Effect.fn('TraceDecay.changeBytes')(function* (root, entry, he
   return bytes.length === entry.size && blobId(bytes, head) === entry.blob ? bytes : null;
 });
 
-const baseBranch = Effect.fn('TraceDecay.changeBase')(function* (root) {
-  const listed = yield* git(root, ['for-each-ref', '--format=%(refname)%00%(symref)%00%(objectname)',
-    'refs/remotes/origin/HEAD', 'refs/heads/main', 'refs/heads/master']);
+/** The index entries at a path. Git's stat check counts only for an entry that nobody told Git to skip. */
+const indexed = Effect.fn('TraceDecay.changeIndex')(function* (root, path) {
+  const listed = yield* git(root, [literal, 'ls-files', '--stage', '-v', '-z', '--', path]);
+  return listed.split('\0').flatMap(row => {
+    const match = /^(\S) \d{6} ([a-f0-9]+) ([0-3])\t(.+)$/s.exec(row);
+    return match?.[4] === path ? [{ tag: match[1], blob: match[2], stage: match[3] }] : [];
+  });
+});
+
+/**
+ * The blob Git would store for the working file, or null when only the checkout's own filter could say.
+ * Git's recorded file times settle an untouched file. The filter is switched off, so nothing here runs it.
+ */
+const storedBlob = Effect.fn('TraceDecay.changeStored')(function* (root, path, entries, raw, filter) {
+  const entry = entries.find(row => row.stage === '0');
+  if (raw && !filter && raw === entry?.blob) return raw;
+  if (entry?.tag === 'H' && (!filter || /^[\w.-]+$/.test(filter))) {
+    const off = filter ? ['clean=', 'process=', 'required=false'].flatMap(rule => ['-c', `filter.${filter}.${rule}`]) : [];
+    if (!(yield* git(root, [literal, ...off, 'diff-files', '--ignore-submodules=dirty', '--raw', '-z', '--', path]))) return entry.blob;
+  }
+  // Without a filter, Git's own line-ending and identifier rules decide.
+  return raw && !filter ? (yield* git(root, ['hash-object', '--', path])).trim() : null;
+});
+
+/** The text Git would store for these working bytes, when its built-in rules explain that blob. */
+function storedText(bytes, blob, head) {
+  const text = bytes.toString('latin1');
+  const unix = value => value.replaceAll('\r\n', '\n'), ident = value => value.replace(/\$Id: [^$\n]*\$/g, '$$Id$$');
+  for (const form of [text, unix(text), ident(text), ident(unix(text))]) {
+    const stored = Buffer.from(form, 'latin1');
+    if (blobId(stored, head) === blob) return stored;
+  }
+  return bytes;
+}
+
+const refsAt = Effect.fn('TraceDecay.changeRefs')(function* (root, names) {
+  const listed = yield* git(root, ['for-each-ref', '--format=%(refname)%00%(symref)%00%(objectname)', ...names]);
   const rows = new Map(listed.trimEnd().split('\n').map(line => line.split('\0')).map(row => [row[0], row]));
-  const row = rows.get('refs/remotes/origin/HEAD') ?? rows.get('refs/heads/main') ?? rows.get('refs/heads/master');
-  if (!row?.[2]) return null;
-  return { name: (row[1] || row[0]).replace(/^refs\/(heads|remotes)\//, ''), commit: row[2] };
+  return names.map(name => rows.get(name)).filter(row => row?.[2]);
+});
+
+/** The branch that work lands on. A local main is only the base of a repository without a remote. */
+const baseBranch = Effect.fn('TraceDecay.changeBase')(function* (root) {
+  const [row] = yield* refsAt(root, ['refs/remotes/origin/HEAD', 'refs/remotes/origin/main', 'refs/remotes/origin/master',
+    'refs/heads/main', 'refs/heads/master']);
+  if (!row) return null;
+  const remote = row[0].startsWith('refs/remotes/');
+  if (!remote && (yield* git(root, ['remote'])).trim()) return null;
+  return { name: (row[1] || row[0]).replace(/^refs\/(heads|remotes)\//, ''), commit: row[2], remote };
+});
+
+const forkOf = (root, a, b) => git(root, ['merge-base', a, b]).pipe(
+  Effect.map(value => value.trim()), Effect.catchIf(error => error.code === 1, () => Effect.succeed('')));
+const blobAt = (root, commit, path) => Effect.map(entryAt(root, commit, path), entry => entry?.blob ?? null);
+
+/**
+ * Where a change stands on its base branch now. Equal bytes alone do not show that the base took the change:
+ * it may never have left them. Null means that it cannot be known.
+ */
+const landing = Effect.fn('TraceDecay.changeLanding')(function* (root, head, base, path, { comparison, before, after, commit }) {
+  if (after && after.blob === null) return null;
+  const blob = after?.blob ?? null;
+  const held = yield* blobAt(root, base.commit, path);
+  const direct = comparison === 'commit' && (base.commit === head || (yield* forkOf(root, commit.oid, base.commit)) === commit.oid);
+  if (blob === held && direct) return 'landed';
+  // Judge a commit from where it left the base. HEAD may have merged the base again since.
+  const tip = comparison === 'commit' ? commit.oid : head;
+  const fork = tip && (yield* forkOf(root, tip, base.commit));
+  if (blob === held) return !fork ? null : (yield* blobAt(root, fork, path)) === blob ? 'already' : 'landed';
+  let received = direct;
+  if (!received && fork && fork !== base.commit) {
+    const log = yield* git(root, [literal, 'log', '--format=', '--raw', '--no-abbrev', '--no-renames', '--no-ext-diff',
+      '--no-show-signature', '-n200', `${fork}..${base.commit}`, '--', path], { timeoutMs: 10_000 });
+    received = [...log.matchAll(/^:\d+ \d+ [a-f0-9]+ ([a-f0-9]+) /gm)].some(([, now]) => (/^0+$/.test(now) ? null : now) === blob);
+  }
+  if (!received) return 'absent';
+  return held === (before?.path === path ? before.blob : null) ? 'undone' : 'replaced';
+});
+
+/** Whether a pull request changed this path, or null when its commits or its base cannot be read here. */
+export const readProposal = Effect.fn('TraceDecay.readProposal')(function* (root, head, { checkoutId, path, proposal, base, baseRef }) {
+  const commitAt = id => git(root, ['rev-parse', '--quiet', '--verify', id + '^{commit}']).pipe(
+    Effect.map(value => value.trim()), Effect.orElseSucceed(() => ''));
+  const tip = yield* commitAt(proposal);
+  let target = tip && base ? yield* commitAt(base) : '';
+  if (tip && !target && baseRef)
+    target = (yield* refsAt(root, ['refs/remotes/origin/' + baseRef, 'refs/heads/' + baseRef]))[0]?.[2] ?? '';
+  const fork = target && (yield* forkOf(root, tip, target));
+  // A base that already contains the request no longer shows what the request changed.
+  const touches = !fork || fork === tip ? null : (yield* blobAt(root, fork, path)) !== (yield* blobAt(root, tip, path));
+  return { state: 'proposal', checkoutId, head, path, proposal, touches };
 });
 
 /** The newest saved checkpoint whose tree holds this exact blob. */
@@ -158,27 +242,37 @@ export const readFileChange = Effect.fn('TraceDecay.readFileChange')(function* (
   if (!listed && !headEntry) return null;
   const stat = yield* Effect.promise(() => lstat(join(root, path)).catch(error => ({ missing: error.code === 'ENOENT' || error.code === 'ENOTDIR' })));
   if (!listed && !stat.missing) return null;
-  let working = null, workingBytes = null, file;
-  if (!stat.missing) {
-    if (!stat.isFile?.()) working = { path, blob: null, size: 0, regular: false };
-    else if (stat.size > maxSourceBytes) working = { path, blob: null, size: stat.size, regular: true };
-    else {
-      file = yield* readSource(root, path, { raw: true }).pipe(Effect.orElseSucceed(() => null));
-      if (!file) return stale;
-      workingBytes = file.source;
-      working = { path, blob: blobId(workingBytes, head), size: file.size, regular: true, digest: file.sha };
-    }
-  }
   // Git stores another form of a filtered file. Running the filter would run the checkout's own command.
   const attribute = (yield* git(root, ['check-attr', '-z', 'filter', '--', path])).split('\0')[2];
   const filtered = !!attribute && attribute !== 'unspecified' && attribute !== 'unset';
-  const unmerged = (yield* git(root, [literal, 'ls-files', '--unmerged', '-z', '--', path])).split('\0')
-    .map(row => /^\d+ ([a-f0-9]+) ([123])\t/.exec(row)).filter(Boolean);
+  const entries = yield* indexed(root, path);
+  let working = null, workingBytes = null, file;
+  if (!stat.missing) {
+    const regular = !!stat.isFile?.();
+    let raw;
+    if (regular && stat.size <= maxSourceBytes) {
+      file = yield* readSource(root, path, { raw: true }).pipe(Effect.orElseSucceed(() => null));
+      if (!file) return stale;
+      raw = blobId(file.source, head);
+    }
+    if (stat.isSymbolicLink?.()) {
+      const target = yield* Effect.promise(() => readlink(join(root, path), { encoding: 'buffer' }).catch(() => null));
+      if (!target) return stale;
+      working = { path, blob: blobId(target, head), size: 0, regular };
+    } else {
+      const blob = yield* storedBlob(root, path, entries, raw, filtered && attribute).pipe(Effect.orElseSucceed(() => undefined));
+      if (blob === undefined) return stale;
+      working = { path, blob, size: regular ? stat.size : 0, regular, ...(file && { digest: file.sha }) };
+      if (file) workingBytes = filtered ? file.source : storedText(file.source, blob, head);
+    }
+  }
+  const unmerged = entries.filter(row => row.stage !== '0');
   const conflict = unmerged.length > 0;
-  const unchanged = working?.blob === headEntry?.blob && !!working === !!headEntry;
-  const dirty = conflict || !unchanged;
+  // Null means that Git's stored form is unknown, so neither answer would be true.
+  const dirty = conflict || (working && working.blob === null ? headEntry ? null : true
+    : working?.blob !== headEntry?.blob || !!working !== !!headEntry);
   const commit = yield* lastCommit(root, head, path);
-  const comparison = request.against ?? (dirty || !commit ? 'working' : 'commit');
+  const comparison = request.against ?? (dirty !== false || !commit ? 'working' : 'commit');
   if (comparison === 'commit' && !commit) return null;
 
   let before = headEntry, after = working, afterBytes = workingBytes;
@@ -186,19 +280,18 @@ export const readFileChange = Effect.fn('TraceDecay.readFileChange')(function* (
     ({ before, after } = commit);
     afterBytes = null;
   } else if (conflict) {
-    const ours = unmerged.find(row => row[2] === '2');
-    if (ours) before = yield* entryOf(root, ours[1], path);
+    const ours = unmerged.find(row => row.stage === '2');
+    if (ours) before = yield* entryOf(root, ours.blob, path);
   } else if (!before && head) {
     const from = renamedFrom(yield* git(root, ['diff', '--cached', ...renames, head, '--']), path);
     if (from) before = yield* entryAt(root, head, from);
   }
   const base = yield* baseBranch(root);
-  const baseEntry = base && (yield* entryAt(root, base.commit, path));
   const comparable = !after || after.blob !== null;
   const facts = {
     comparison, dirty, conflict, commit: commit && { oid: commit.oid, parent: commit.parent, at: commit.at },
     committed: !!after === !!headEntry && (!after || after.blob === headEntry.blob),
-    base: base && { ...base, holds: comparable ? (after?.blob ?? null) === (baseEntry?.blob ?? null) : null },
+    base: base && { ...base, standing: yield* landing(root, head, base, path, { comparison, before, after, commit }) },
     checkpoint: comparable ? yield* checkpointOf(root, path, after?.blob) : null,
   };
   // Large files have no content identity here, so their size and time stand in only to notice an edit.

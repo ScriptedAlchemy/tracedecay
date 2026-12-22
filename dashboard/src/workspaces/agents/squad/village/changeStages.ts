@@ -9,7 +9,12 @@ export interface Stage {
   readonly notes: readonly string[];
 }
 export interface Attempt { readonly who: string; readonly file: FileObservation }
-export interface CheckedPull { readonly item: PullRequest; readonly report: BoatReport | undefined }
+export interface CheckedPull {
+  readonly item: PullRequest;
+  readonly report: BoatReport | undefined;
+  /** Whether the pull request changed this file. Null or unset when that cannot be read. */
+  readonly touches?: boolean | null | undefined;
+}
 export interface StageEvidence {
   readonly change: FileChange;
   /** Recorded edits of this path in this checkout, oldest first. */
@@ -73,13 +78,60 @@ function verified({ change, pulls, testRuns }: StageEvidence): Omit<Stage, 'key'
   return { standing: results.includes('no') ? 'no' : results.includes('unknown') || !results.length ? 'unknown' : 'yes', notes };
 }
 
+function accepted({ change, pulls, outdated }: StageEvidence, merged: readonly string[]): Omit<Stage, 'key' | 'title'> {
+  const { after, commit, base, dirty } = change;
+  const notes: string[] = [];
+  if (change.comparison === 'commit' && commit) notes.push(`Committed in ${shortId(commit.oid)}. A commit alone is not acceptance.`);
+  else if (dirty) notes.push(change.before ? 'Not committed. HEAD holds the earlier content.' : 'Not committed.');
+  else if (dirty === null) notes.push('Whether this file differs from HEAD is not known. Git stores a filtered or large form of it.');
+  let standing: Standing = 'unknown';
+  const branch = base && (base.remote ? `${base.name}, as last fetched,` : base.name);
+  switch (base?.standing) {
+    case 'landed':
+      if (outdated) notes.push(`${branch} held this change when these lines were read.`);
+      else {
+        standing = 'yes';
+        notes.push(after ? `${branch} holds this change.` : `${branch} no longer has this file either.`);
+      }
+      break;
+    case 'already':
+      standing = 'no';
+      notes.push(`${branch} had this content without this change, so it accepted nothing here.`);
+      break;
+    case 'undone':
+      standing = 'no';
+      notes.push(`${branch} took this change and later undid it.`);
+      break;
+    case 'replaced':
+      notes.push(`${branch} took this content and has changed the file since. Whether these lines remain is not known.`);
+      break;
+    case 'absent':
+      if (base!.remote && merged.length) notes.push(`${names(merged)} merged, but ${branch} does not hold this change. A fetch would tell.`);
+      else {
+        standing = 'no';
+        notes.push(`${branch} holds other content.`);
+      }
+      break;
+    default:
+      notes.push(base ? `Whether ${branch} holds this change cannot be read here.` : 'No base branch can be read here.');
+  }
+  for (const { item } of pulls) if (item.snapshot?.review === 'approved')
+    notes.push(`${item.key} has an approving review. T3 does not name the commit reviewed, so it does not count.`);
+  return { standing, notes };
+}
+
 export function changeStages(evidence: StageEvidence): readonly Stage[] {
   const { change, attempts, running, edits, pulls, outdated } = evidence;
-  const { after, before, commit, base, checkpoint } = change;
+  const { after, checkpoint } = change;
   const atHead = change.comparison === 'commit' && change.committed;
   const heads = checkedCommits(change);
-  const proposals = pulls.flatMap(({ item, report }) => report?.state === 'observed' && report.headSha &&
-    heads.has(report.headSha) ? [{ item, state: report.pullRequestState }] : []);
+  // A pull request proposes only the files it changed, although its commit holds the whole tree.
+  const holding = pulls.flatMap(({ item, report, touches }) => report?.state === 'observed' && report.headSha &&
+    heads.has(report.headSha) && touches !== false ? [{ key: item.key, state: report.pullRequestState, touches }] : []);
+  const inState = (state: string) => holding.filter(row => row.state === state);
+  const proposals = holding.filter(row => row.touches);
+  const unsure = (state: string, did: string) => inState(state).filter(row => !row.touches)
+    .map(({ key }) => `${key} ${did} at this commit. Whether it changed this file cannot be read here.`);
 
   const edited = attempts.filter(({ file }) => file.kind === 'file_change');
   const refused = edited.filter(({ file }) => file.refused);
@@ -88,12 +140,12 @@ export function changeStages(evidence: StageEvidence): readonly Stage[] {
   const attempted: string[] = [];
   if (edited.length) attempted.push(`${plural(edited.length, 'recorded edit')} of this file by ${names(edited.map(row => row.who))}.`);
   if (open) attempted.push(`Being edited now by ${open}.`);
-  for (const { item, state } of proposals) if (state === 'open') attempted.push(`Proposed in ${item.key} at this commit.`);
+  for (const { key, state } of proposals) if (state === 'open') attempted.push(`Proposed in ${key} at this commit.`);
 
   const rejected = [
     ...(refused.length ? [`${plural(refused.length, 'edit')} declined before running, by ${names(refused.map(row => row.who))}.`] : []),
     ...(stopped.length ? [`${plural(stopped.length, 'edit')} did not finish: ${names(stopped.map(({ file }) => file.status))}.`] : []),
-    ...proposals.flatMap(({ item, state }) => state === 'closed' ? [`${item.key} was closed without merging at this commit.`] : []),
+    ...proposals.flatMap(({ key, state }) => state === 'closed' ? [`${key} was closed without merging at this commit.`] : []),
   ];
 
   const applied: string[] = [];
@@ -104,6 +156,9 @@ export function changeStages(evidence: StageEvidence): readonly Stage[] {
   } else if (change.conflict) {
     inTree = 'no';
     applied.push('Git reports an unresolved conflict in this file.');
+  } else if (change.comparison === 'commit' && change.dirty === null) {
+    inTree = 'unknown';
+    applied.push('Git stores a filtered or large form of this file, so whether it still holds this content is not known.');
   } else if (change.comparison === 'commit' && change.dirty) {
     inTree = 'no';
     applied.push('The working file has different content now.');
@@ -121,26 +176,15 @@ export function changeStages(evidence: StageEvidence): readonly Stage[] {
     }
   }
 
-  const accepted: string[] = [];
-  let kept: Standing = 'no';
-  if (change.comparison === 'commit' && commit) {
-    kept = 'yes';
-    accepted.push(`Committed in ${shortId(commit.oid)}.`);
-  } else accepted.push(before ? 'Not committed. HEAD holds the earlier content.' : 'Not committed.');
-  if (base?.holds === true) {
-    kept = 'yes';
-    accepted.push(after ? `${base.name} holds the same bytes.` : `${base.name} has no file here either.`);
-  } else if (base?.holds === false) accepted.push(`${base.name} holds other content.`);
-  for (const { item } of pulls) if (item.snapshot?.review === 'approved')
-    accepted.push(`${item.key} has an approving review. T3 does not name the commit reviewed, so it does not count.`);
-
   return [
     { key: 'attempted', title: 'Attempted or proposed', standing: attempted.length ? 'yes' : 'unknown',
-      notes: attempted.length ? attempted : ['No recorded edit names this file. It may have changed outside T3.'] },
+      notes: [...attempted.length ? attempted : ['No recorded edit names this file. It may have changed outside T3.'],
+        ...unsure('open', 'is open')] },
     { key: 'rejected', title: 'Rejected or failed', standing: rejected.length ? 'yes' : 'unknown',
-      notes: rejected.length ? rejected : ['No rejection is recorded. The history kept here is partial.'] },
+      notes: [...rejected.length ? rejected : ['No rejection is recorded. The history kept here is partial.'],
+        ...unsure('closed', 'was closed without merging')] },
     { key: 'applied', title: atHead ? 'In the working tree' : 'Applied to the working tree', standing: inTree, notes: applied },
     { key: 'verified', title: 'Verified by a check', ...verified(evidence) },
-    { key: 'accepted', title: 'Accepted', standing: kept, notes: accepted },
+    { key: 'accepted', title: 'Accepted', ...accepted(evidence, inState('merged').map(row => row.key)) },
   ];
 }

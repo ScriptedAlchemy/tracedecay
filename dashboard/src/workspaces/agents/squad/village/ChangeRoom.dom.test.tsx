@@ -1,8 +1,9 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { FileChange, PlaceQuery, PlaceResult, ProjectWork } from '../model.ts';
+import type { BoatReport, FileChange, PlaceQuery, PullRequest, PlaceResult, ProjectWork } from '../model.ts';
 import type { InteriorView, Program } from './program.ts';
+import type { ChangeWitness } from './ChangeRoom.tsx';
 import { Symbols, type SymbolTrip } from './Symbols.tsx';
 
 const address = { checkoutId: 'here', head: 'd'.repeat(40) };
@@ -36,8 +37,9 @@ function page(): PlaceResult {
 function reader(answer: (query: { known?: string }) => PlaceResult | Promise<PlaceResult>) {
   return vi.fn(async (query: PlaceQuery): Promise<PlaceResult> => {
     if ('change' in query) return answer('known' in query ? query : {});
+    if ('proposal' in query) return { ...address, state: 'proposal', path, proposal: query.proposal, touches: true };
     if ('reach' in query) return { ...address, state: 'reach', path, digest, symbol: query.reach, selection: 'symbol', limited: false,
-      callers: [{ path: 'src/use.ts', name: 'user', line: 2, digest: callerDigest }], tests: [] };
+      callers: [{ path: 'src/use.ts', name: 'user', line: 2, digest: callerDigest }, { path, name: 'other', line: 20, digest }], tests: [] };
     if ('search' in query) return { ...address, state: 'search', next: null, limitations: [],
       hits: [{ path: 'src/use.ts', digest: 'c'.repeat(64), id: 'stale', owner: '', name: 'user', kind: 'function', line: 2 },
         { path: 'src/use.ts', digest: callerDigest, id: 'user-id', owner: '', name: 'user', kind: 'function', line: 2 }] };
@@ -54,11 +56,11 @@ const recheck = async () => { await act(async () => { await vi.advanceTimersByTi
 const button = (name: string | RegExp) => screen.getByRole('button', { name });
 const unchanged: PlaceResult = { ...address, state: 'unchanged', path, revision: change.revision };
 
-type Extra = { travel?: (trip: SymbolTrip) => void; arrival?: SymbolTrip };
-function view(readPlaces: ProjectWork['readPlaces'], show: (view?: InteriorView) => void, extra: Extra = {}) {
+type Extra = { travel?: (trip: SymbolTrip) => void; arrival?: SymbolTrip; seen?: Partial<ChangeWitness> };
+function view(readPlaces: ProjectWork['readPlaces'], show: (view?: InteriorView) => void, { seen, ...extra }: Extra = {}) {
   return <div className="td-walk" tabIndex={0}>
     <Symbols path={path} revision={address.head} checkoutId="here" show={show} readPlaces={readPlaces} {...extra}
-      witness={() => ({ attempts: [], running: [], testRuns: 0, pulls: [] })} />
+      witness={() => ({ attempts: [], running: [], testRuns: 0, pulls: [], ...seen })} />
   </div>;
 }
 async function openChange(readPlaces: ProjectWork['readPlaces'], extra?: Extra) {
@@ -161,7 +163,7 @@ it('walks to a caller of the exact bytes and comes back to the same change', asy
   await settle();
   const trip = travel.mock.calls[0]![0];
   expect(trip).toMatchObject({ id: 'user-id', path: 'src/use.ts', digest: callerDigest, ...address,
-    back: [{ path, digest, definition: 'edited', change: { name: 'edited', owner: '' } }] });
+    back: [{ path, digest, definition: 'edited', change: { focus: { name: 'edited', owner: '' }, hunk: 0, side: 'both' } }] });
   world.unmount();
   const back = trip.back[0]!;
   render(view(read, vi.fn(), { travel, arrival: { ...back, back: [] } }));
@@ -174,7 +176,7 @@ it('walks to a caller of the exact bytes and comes back to the same change', asy
 it('keeps the way back when a caller is reached by its search address', async () => {
   const travel = vi.fn<(trip: SymbolTrip) => void>();
   const bench = { ...address, path: 'src/changed.ts', digest: callerDigest, definition: 'edited', analyzer: 'test',
-    configuration: 'test', change: { name: 'edited', owner: '' } };
+    configuration: 'test', change: { focus: { name: 'edited', owner: '' } } };
   const hit = { ...address, path, digest, id: 'other', owner: '', name: 'other', kind: 'function', line: 20 };
   render(view(reader(() => change), vi.fn(), { travel, arrival: { ...hit, back: [bench] } }));
   await until(() => screen.queryByRole('button', { name: 'Back' }));
@@ -186,4 +188,105 @@ it('says why a binary file has no lines', async () => {
   const { board } = await openChange(reader(() => ({ ...change, shape: 'binary', rows: [], hunks: 0, total: 0, added: null, removed: null, declarations: null, outside: null })));
   expect(screen.getByText(/Binary file/)).toBeTruthy();
   expect(board()?.notice).toBe('Binary file');
+});
+
+const standing = (title: string) => screen.getByText(title).closest('div')!.dataset.standing;
+const looking = () => ({ side: document.querySelector('[aria-label="Side"] [aria-pressed="true"]')?.textContent,
+  hunk: document.querySelector('.td-change-steps span')?.textContent,
+  chosen: document.querySelector('[aria-label="Changed declarations"] [aria-pressed="true"]')?.firstChild?.textContent + ' ' +
+    document.querySelector('[aria-label="Changed declarations"] [aria-pressed="true"]')?.childNodes[2]?.textContent });
+
+it('returns to the same change after its room or a caller in the same file', async () => {
+  await openChange(reader(query => query.known ? unchanged : change));
+  fireEvent.click(button(/^Changed edited/));
+  fireEvent.click(button('Next change'));
+  fireEvent.click(button('After'));
+  const before = looking();
+  expect(before).toEqual({ side: 'After', hunk: '2 of 2', chosen: 'Changed edited' });
+  fireEvent.click(button('Enter edited'));
+  await settle();
+  expect(screen.queryByText('What changed')).toBeNull();
+  fireEvent.click(button('Back'));
+  await until(() => screen.queryByText('What changed') && document.querySelector('.td-change-steps'));
+  expect(looking()).toEqual(before);
+
+  fireEvent.click(button('Callers and tests of edited'));
+  await settle();
+  fireEvent.click(button(/^Open other/));
+  await settle();
+  expect(screen.queryByText('What changed')).toBeNull();
+  fireEvent.click(button('Back'));
+  await until(() => document.querySelector('.td-change-steps'));
+  expect(looking()).toEqual(before);
+});
+
+it('returns from another building to the same side and hunk, and to the current lines after an edit', async () => {
+  const travel = vi.fn<(trip: SymbolTrip) => void>();
+  const read = reader(query => query.known ? unchanged : change);
+  const { world } = await openChange(read, { travel });
+  fireEvent.click(button(/^Changed edited/));
+  fireEvent.click(button('Next change'));
+  fireEvent.click(button('Before'));
+  const before = looking();
+  fireEvent.click(button('Callers and tests of edited'));
+  await settle();
+  fireEvent.click(button(/^Walk to user/));
+  await settle();
+  const back = { ...travel.mock.calls[0]![0].back[0]!, back: [] };
+  world.unmount();
+  const same = render(view(read, vi.fn(), { travel, arrival: back }));
+  await until(() => document.querySelector('.td-change-steps'));
+  expect(looking()).toEqual(before);
+  expect(screen.queryByText(/while you were away/)).toBeNull();
+  same.unmount();
+  // The file no longer has the bytes that the reader left.
+  const strict = vi.fn(async (query: PlaceQuery): Promise<PlaceResult> =>
+    'digest' in query && query.digest && query.digest !== digest ? { state: 'stale' } : read(query));
+  render(view(strict, vi.fn(), { travel, arrival: { ...back, digest: 'e'.repeat(64) } }));
+  await until(() => document.querySelector('.td-change-steps'));
+  expect(looking().chosen).toBe('Changed edited');
+  expect(screen.getByText(/while you were away/)).toBeTruthy();
+});
+
+it('reads checks again while the change stays open', async () => {
+  const saved: FileChange = { ...change, comparison: 'commit', dirty: false, committed: true };
+  const item: PullRequest = { kind: 'pr', id: 'pr', scope: 'x/y', key: '#8', title: null, snapshot: null };
+  let answer: () => BoatReport;
+  const report = (status: string): BoatReport => ({ state: 'observed', headSha: address.head, checksCommit: address.head, checksBase: null,
+    checksMatchHead: 'same', detailObservedAt: 1, parts: [], activity: null, observedAt: 1, pullRequestState: 'open',
+    counts: [{ status, count: 1 }], checksHidden: false, attention: [], approvals: null, incomplete: false });
+  answer = () => report('success');
+  await openChange(reader(query => query.known ? unchanged : saved), { seen: { pulls: [item], readChecks: async () => answer() } });
+  await settle();
+  expect(standing('Verified by a check')).toBe('yes');
+  expect(standing('Attempted or proposed')).toBe('yes');
+  const later = async () => { await act(async () => { await vi.advanceTimersByTimeAsync(10_100); }); await settle(); };
+  answer = () => report('failure');
+  await later();
+  expect(standing('Verified by a check')).toBe('no');
+  // A check that can no longer be read is not the last answer it gave.
+  answer = () => report('success');
+  await later();
+  expect(standing('Verified by a check')).toBe('yes');
+  answer = () => { throw new Error('offline'); };
+  await later();
+  expect(standing('Verified by a check')).toBe('unknown');
+});
+
+it('clears the lines when access ends after an edit, and on a hidden page', async () => {
+  for (const hide of [false, true]) {
+    let ended = false;
+    const { world } = await openChange(reader(query => ended ? { state: 'unavailable' }
+      : query.known && !hide ? { ...change, revision: '9'.repeat(64) } : query.known ? unchanged : change));
+    await recheck();
+    expect(!!screen.queryByText(/changed while it was open/)).toBe(!hide);
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(hide);
+    if (hide) document.dispatchEvent(new Event('visibilitychange'));
+    ended = true;
+    await act(async () => { await vi.advanceTimersByTimeAsync(31_000); });
+    await settle();
+    expect(document.body.textContent).not.toContain('secret');
+    hidden.mockRestore();
+    world.unmount();
+  }
 });

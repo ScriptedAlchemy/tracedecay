@@ -46,6 +46,7 @@ export function squadForProject(
   const statuses = new Map<string, Observation>();
   const threadOwners = new Map<string, Observation>();
   const filesByActor = new Map<string, Map<string, { file: FileObservation; source: Observation }>>();
+  const refusalsByActor: typeof filesByActor = new Map();
   const toolsByActor = new Map<string, Map<string, { tool: ToolObservation; source: Observation }>>();
   const incompleteHistory = new Set<string>();
   const operations = new Map<string, Operation>();
@@ -65,10 +66,11 @@ export function squadForProject(
         profiles.set(actor.id, row);
       const status = statuses.get(actor.id);
       if (actor.status !== null && (!status || newer(row, status))) statuses.set(actor.id, row);
-      if (actor.files?.length) {
-        const files = filesByActor.get(actor.id) ?? new Map();
-        filesByActor.set(actor.id, files);
-        for (const file of actor.files) {
+      for (const [byActor, rows] of [[filesByActor, actor.files], [refusalsByActor, actor.refusals]] as const) {
+        if (!rows?.length) continue;
+        const files = byActor.get(actor.id) ?? new Map();
+        byActor.set(actor.id, files);
+        for (const file of rows) {
           const key = JSON.stringify([file.id, file.path]);
           const previous = files.get(key);
           if (!previous || file.at > previous.file.at || (file.at === previous.file.at && newer(row, previous.source)))
@@ -90,11 +92,13 @@ export function squadForProject(
   const actors: Actor[] = [];
   for (const [id, { actor }] of profiles) {
     const current = statuses.get(id)?.actor ?? actor;
-    const { threadId: _threadId, checkout: _checkout, work: _work, files: _files, tools: _tools, ...profile } = actor;
+    const { threadId: _threadId, checkout: _checkout, work: _work, files: _files, refusals: _refusals, tools: _tools, ...profile } = actor;
     const owner = threadOwners.get(id);
     const { checkout, work, settled, quiet } = owner?.actor ?? {};
-    const observations = filesByActor.get(id);
-    const files = observations && Array.from(observations.values(), ({ file }) => file).sort(fileOrder);
+    const [files, refusals] = [filesByActor, refusalsByActor].map(byActor => {
+      const observations = byActor.get(id);
+      return observations && Array.from(observations.values(), ({ file }) => file).sort(fileOrder);
+    });
     const outcomes = toolsByActor.get(id);
     const tools = outcomes && Array.from(outcomes.values(), ({ tool }) => tool).sort(toolOrder);
     // A task can outlive its execution node. Preserve the canonical thread
@@ -106,7 +110,7 @@ export function squadForProject(
       ...profile,
       ...(owner && { threadId: owner.thread }),
       ...(quiet && !current.status && { quiet }), ...(settled && { settled }), ...(checkout && { checkout }), ...(work && { work }), ...(files && { files }),
-      ...(tools && { tools }),
+      ...(refusals && { refusals }), ...(tools && { tools }),
       ...(incompleteHistory.has(id) && { historyIncomplete: true }),
       parentId: lineage.parentId, link: missing ? 'missing_parent' : lineage.link,
       status: current.status, startedAt: current.startedAt, endedAt: current.endedAt,

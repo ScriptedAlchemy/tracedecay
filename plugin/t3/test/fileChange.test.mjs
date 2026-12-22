@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { access, mkdir, mkdtemp, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, test } from 'node:test';
@@ -93,7 +93,7 @@ test('a working edit names its declarations and exact lines, then moves to a com
   const first = await change('src/a.ts');
   assert.deepEqual([first.comparison, first.dirty, first.before, first.commit.oid, first.commit.parent],
     ['commit', false, null, seed, null]);
-  assert.deepEqual(first.base, { name: 'main', commit: seed, holds: true });
+  assert.deepEqual(first.base, { name: 'main', commit: seed, remote: false, standing: 'landed' });
 
   await write('src/a.ts', next);
   const working = await change('src/a.ts');
@@ -101,7 +101,7 @@ test('a working edit names its declarations and exact lines, then moves to a com
   assert.equal(working.after.digest, sha256(next));
   assert.equal(working.before.blob, git('rev-parse', 'HEAD:src/a.ts'));
   assert.equal(working.after.blob, git('hash-object', '--no-filters', 'src/a.ts'));
-  assert.equal(working.base.holds, false);
+  assert.equal(working.base.standing, 'absent');
   assert.deepEqual(text(working.rows), ['-  return value + 1;', '+  return value + 2;',
     '-export function dropped() {', '-  return kept(1);', '+export function arrived() {', '+  return edited(3);']);
   const [added, removed] = git('diff', '--numstat').split('\t').map(Number);
@@ -121,17 +121,151 @@ test('a working edit names its declarations and exact lines, then moves to a com
   assert.equal(saved.after.blob, working.after.blob);
 });
 
-test('a base branch counts only when it holds the same bytes, even after a squash', async t => {
+const accepted = (change, pulls = []) => changeStages({ change, attempts: [], running: [], testRuns: 0, outdated: false, pulls })
+  .find(stage => stage.key === 'accepted').standing;
+
+test('a change is accepted only while the base branch holds it, even after a squash', async t => {
   const { git, write, commit, change } = await fixture(t, { 'a.ts': source });
   git('switch', '-qc', 'topic');
   await write('a.ts', next);
   commit('topic edit');
-  assert.equal((await change('a.ts')).base.holds, false);
+  assert.equal(accepted(await change('a.ts')), 'no');
   git('switch', '-q', 'main');
   await write('a.ts', next);
   const squash = commit('squashed');
   git('switch', '-q', 'topic');
-  assert.deepEqual((await change('a.ts')).base, { name: 'main', commit: squash, holds: true });
+  const landed = await change('a.ts');
+  assert.deepEqual(landed.base, { name: 'main', commit: squash, remote: false, standing: 'landed' });
+  assert.equal(accepted(landed), 'yes');
+  // Merging main back does not turn the accepted change into something main always had.
+  git('switch', '-qc', 'synced');
+  git('merge', '-q', '--no-edit', 'main');
+  const synced = await change('a.ts', { against: 'commit' });
+  assert.notEqual(synced.commit.oid, squash);
+  assert.equal(synced.base.standing, 'landed');
+  git('switch', '-q', 'topic');
+  // Main took the change and moved on. Its lines may remain, so neither answer is known.
+  git('switch', '-q', 'main');
+  await write('a.ts', next + '// later\n');
+  commit('later edit');
+  git('switch', '-q', 'topic');
+  assert.deepEqual([(await change('a.ts')).base.standing, accepted(await change('a.ts'))], ['replaced', 'unknown']);
+  git('switch', '-q', 'main');
+  await write('a.ts', source);
+  commit('undo it all');
+  git('switch', '-q', 'topic');
+  assert.deepEqual([(await change('a.ts')).base.standing, accepted(await change('a.ts'))], ['undone', 'no']);
+});
+
+test('a merge that was reverted, or a change undone before it left its branch, is not accepted', async t => {
+  const { git, write, commit, change } = await fixture(t, { 'a.ts': source, 'b.ts': source });
+  git('switch', '-qc', 'topic');
+  await write('a.ts', next);
+  commit('topic edit');
+  git('switch', '-q', 'main');
+  git('merge', '-q', '--no-ff', '--no-edit', 'topic');
+  git('switch', '-q', 'topic');
+  assert.equal(accepted(await change('a.ts')), 'yes');
+  git('switch', '-q', 'main');
+  git('revert', '--no-edit', '-m1', 'HEAD');
+  git('switch', '-q', 'topic');
+  assert.deepEqual([(await change('a.ts')).base.standing, accepted(await change('a.ts'))], ['undone', 'no']);
+  await write('b.ts', next);
+  commit('edit');
+  await write('b.ts', source);
+  commit('undo');
+  assert.deepEqual([(await change('b.ts')).base.standing, accepted(await change('b.ts'))], ['already', 'no']);
+});
+
+test('a commit on a local main is not accepted while its remote lacks it', async t => {
+  const { git, write, commit, change } = await fixture(t, { 'a.ts': source });
+  const seed = git('rev-parse', 'HEAD');
+  await write('a.ts', next);
+  const local = commit('local only');
+  git('remote', 'add', 'origin', 'https://example.invalid/x.git');
+  assert.deepEqual([(await change('a.ts')).base, accepted(await change('a.ts'))], [null, 'unknown']);
+  git('update-ref', 'refs/remotes/origin/main', seed);
+  const ahead = await change('a.ts');
+  assert.deepEqual([ahead.base, accepted(ahead)],
+    [{ name: 'origin/main', commit: seed, remote: true, standing: 'absent' }, 'no']);
+  git('update-ref', 'refs/remotes/origin/main', local);
+  assert.equal(accepted(await change('a.ts')), 'yes');
+});
+
+test('a pull request marks only the files it changed', async t => {
+  const { git, write, commit, change, read } = await fixture(t, { 'a.ts': source, 'b.ts': source });
+  const seed = git('rev-parse', 'HEAD');
+  git('switch', '-qc', 'topic');
+  await write('a.ts', next);
+  const tip = commit('topic edit');
+  const ask = (path, more) => read({ path, proposal: tip, base: seed, baseRef: null, ...more });
+  const closed = async path => {
+    const { touches } = await ask(path);
+    return changeStages({ change: await change(path), attempts: [], running: [], testRuns: 0, outdated: false, pulls: [{ touches,
+      item: { kind: 'pr', id: 'pr', scope: 'x/y', key: '#7', title: null, snapshot: null },
+      report: { state: 'observed', headSha: tip, checksCommit: null, counts: [], checksHidden: false, pullRequestState: 'closed' } }] })
+      .find(stage => stage.key === 'rejected').standing;
+  };
+  assert.deepEqual([await closed('a.ts'), await closed('b.ts')], ['yes', 'unknown']);
+  assert.equal((await ask('a.ts', { base: null, baseRef: 'main' })).touches, true);
+  // An unknown base, an unfetched head, or a base that already holds the request settles nothing.
+  assert.equal((await ask('a.ts', { base: null, baseRef: 'gone' })).touches, null);
+  assert.equal((await ask('a.ts', { proposal: 'f'.repeat(40) })).touches, null);
+  assert.equal((await ask('a.ts', { base: tip })).touches, null);
+  for (const baseRef of ['--all', 'main^{tree}', 'a b']) await assert.rejects(ask('a.ts', { baseRef }));
+});
+
+test('a file that Git calls clean never reads as changed', async t => {
+  const secret = 'export const id = "$Id$";\n';
+  const { root, git, write, commit, change } = await fixture(t, { 'crlf.ts': source, 'ident.ts': secret, 'auto.md': 'one\ntwo\n',
+    'large.txt': 'x\n'.repeat(700_000), 'stored.dat': 'STORED\n', '.gitattributes': '*.ts text eol=crlf\nident.ts ident\nstored.dat filter=up\n' });
+  git('config', 'filter.up.smudge', 'tr A-Z a-z');
+  git('config', 'filter.up.clean', `touch ${join(root, '.git/RAN')}; tr a-z A-Z`);
+  git('config', 'core.autocrlf', 'true');
+  await symlink('crlf.ts', join(root, 'link.ts'));
+  commit('link');
+  const paths = ['crlf.ts', 'ident.ts', 'auto.md', 'large.txt', 'stored.dat'];
+  for (const path of paths) await rm(join(root, path));
+  git('checkout', '--', '.');
+  // Settle the index, as Git's own status does once a second has passed.
+  const old = new Date(Date.now() - 60_000);
+  for (const path of paths) await utimes(join(root, path), old, old);
+  assert.equal(git('status', '--porcelain'), '');
+  await rm(join(root, '.git/RAN'), { force: true });
+  for (const path of [...paths, 'link.ts']) {
+    const clean = await change(path);
+    assert.deepEqual([path, clean.dirty, clean.comparison, clean.committed, accepted(clean)], [path, false, 'commit', true, 'yes']);
+  }
+  // A touched file is compared by content, in the form that Git would store.
+  await utimes(join(root, 'crlf.ts'), new Date(), new Date());
+  assert.equal((await change('crlf.ts')).dirty, false);
+  await write('crlf.ts', next.replaceAll('\n', '\r\n'));
+  const edited = await change('crlf.ts');
+  assert.deepEqual([edited.dirty, edited.endings, edited.after.blob], [true, false, git('hash-object', '--', 'crlf.ts')]);
+  // Only its own filter could settle an edited filtered file, and that never runs.
+  await rm(join(root, '.git/RAN'), { force: true });
+  await write('stored.dat', 'other\n');
+  const unknown = await change('stored.dat');
+  assert.deepEqual([unknown.dirty, unknown.after.blob, unknown.shape, accepted(unknown)], [null, null, 'filtered', 'unknown']);
+  await assert.rejects(access(join(root, '.git/RAN')));
+  // A file that Git was told to skip is not clean just because Git does not look.
+  git('update-index', '--assume-unchanged', 'auto.md');
+  await write('auto.md', 'one\nthree\n');
+  assert.equal((await change('auto.md')).dirty, true);
+});
+
+test('many scattered edits keep exact counts', async t => {
+  const lines = Array.from({ length: 6000 }, (_, i) => `row ${i}`);
+  const { git, write, change } = await fixture(t, { 'big.md': lines.join('\n') + '\n' });
+  await write('big.md', lines.map((line, i) => i % 6 ? line : line + ' edited').join('\n') + '\n');
+  const { added, removed } = await change('big.md');
+  assert.deepEqual([added, removed], git('diff', '--numstat').split('\t').slice(0, 2).map(Number));
+  assert.equal(added, 1000);
+  const a = lines, b = lines.flatMap((line, i) => i % 3 ? [line] : ['new ' + i, line + '!']);
+  const rows = diffLines(a, b);
+  assert.deepEqual(rows.filter(row => row.kind !== '+').map(row => row.text), a);
+  assert.deepEqual(rows.filter(row => row.kind !== '-').map(row => row.text), b);
+  assert.ok(rows.every(row => (!row.old || a[row.old - 1] === row.text) && (!row.new || b[row.new - 1] === row.text)));
 });
 
 test('a check that passed on an older revision does not verify newer content', async t => {

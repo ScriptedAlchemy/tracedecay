@@ -7,7 +7,7 @@ const side = { path: 'a.ts', blob: 'b'.repeat(40), size: 9, digest };
 const saved: FileChange = {
   state: 'change', checkoutId: 'here', head, path: 'a.ts', revision: 'r', comparison: 'commit', dirty: false, conflict: false,
   before: { ...side, blob: '1'.repeat(40) }, after: side, commit: { oid: commit, parent: older, at: 1 }, committed: true,
-  base: { name: 'origin/main', commit: older, holds: false }, checkpoint: null, shape: 'text', added: 1, removed: 0, endings: false,
+  base: { name: 'origin/main', commit: older, remote: true, standing: 'absent' }, checkpoint: null, shape: 'text', added: 1, removed: 0, endings: false,
   rows: [], total: 0, hunks: 0, offset: 0, next: null, declarations: null, declarationsOmitted: 0, outside: null,
 };
 const working: FileChange = { ...saved, comparison: 'working', dirty: true, committed: false };
@@ -72,11 +72,51 @@ it('does not carry applied or accepted to other content', () => {
   expect(read({ change: { ...saved, dirty: true } }).applied.standing).toBe('no');
   expect(read({ change: working, outdated: true }).applied.standing).toBe('unknown');
   expect(read({ change: working }).accepted.standing).toBe('no');
-  expect(read({}).accepted.notes.join()).toMatch(/Committed in c+.*origin\/main holds other content/);
-  expect(read({ change: { ...working, base: { ...saved.base!, holds: true } } }).accepted.standing).toBe('yes');
   const approved = { ...item, snapshot: { state: 'open', draft: false, checks: 'passing', review: 'approved', syncedAt: '' } } as const;
   const review = read({ change: working, pulls: [{ item: approved, report: undefined }] }).accepted;
   expect([review.standing, review.notes.join()]).toEqual(['no', expect.stringContaining('does not name the commit reviewed')]);
-  expect(read({ pulls: [{ item, report: report({ headSha: commit, pullRequestState: 'closed' }) }] }).rejected.standing).toBe('yes');
-  expect(read({ pulls: [{ item, report: report({ headSha: older, pullRequestState: 'closed' }) }] }).rejected.standing).toBe('unknown');
+});
+
+it('accepts only what the base branch holds now', () => {
+  const on = (standing: NonNullable<FileChange['base']>['standing'], value: Partial<StageEvidence> = {}, change = saved) =>
+    read({ change: { ...change, base: { ...saved.base!, standing } }, ...value }).accepted;
+  expect(on('landed').standing).toBe('yes');
+  expect(on('landed').notes.join()).toContain('origin/main, as last fetched, holds this change');
+  // A local commit is not acceptance, and neither is a change that the branch took and undid.
+  expect(on('absent').standing).toBe('no');
+  expect(on('absent').notes.join()).toMatch(/Committed in c+\. A commit alone is not acceptance/);
+  expect(on('undone').standing).toBe('no');
+  expect(on('undone').notes.join()).toContain('later undid it');
+  expect(on('already').standing).toBe('no');
+  expect(on('replaced').standing).toBe('unknown');
+  expect(on(null).standing).toBe('unknown');
+  expect(read({ change: { ...saved, base: null } }).accepted.standing).toBe('unknown');
+  expect(on('landed', { outdated: true }).standing).toBe('unknown');
+  // A merge that this checkout has not fetched cannot be denied. A closed request changes nothing.
+  const pull = (pullRequestState: string) => ({ pulls: [{ item, report: report({ headSha: commit, pullRequestState }), touches: true }] });
+  expect(on('absent', pull('merged')).standing).toBe('unknown');
+  expect(on('undone', pull('merged')).standing).toBe('no');
+  expect(on('absent', pull('closed')).standing).toBe('no');
+});
+
+it('lets a pull request speak only for the files it changed', () => {
+  const pull = (pullRequestState: string, touches?: boolean | null, headSha = commit) =>
+    read({ pulls: [{ item, report: report({ headSha, pullRequestState }), touches }] });
+  expect(pull('closed', true).rejected.standing).toBe('yes');
+  expect(pull('closed', true, older).rejected.standing).toBe('unknown');
+  expect(pull('open', true).attempted.standing).toBe('yes');
+  expect(pull('closed', false).rejected).toMatchObject({ standing: 'unknown', notes: [expect.not.stringContaining('#7')] });
+  expect(pull('open', false).attempted.standing).toBe('unknown');
+  for (const unread of [null, undefined]) {
+    expect(pull('closed', unread).rejected.standing).toBe('unknown');
+    expect(pull('closed', unread).rejected.notes.join()).toContain('Whether it changed this file cannot be read');
+  }
+});
+
+it('says that a filtered file may or may not differ from HEAD', () => {
+  const change: FileChange = { ...working, dirty: null, after: { ...side, blob: null }, base: { ...saved.base!, standing: null } };
+  const stages = read({ change });
+  expect(stages.accepted.standing).toBe('unknown');
+  expect(stages.accepted.notes.join()).not.toContain('Not committed');
+  expect(read({ change: { ...saved, dirty: null } }).applied.standing).toBe('unknown');
 });
