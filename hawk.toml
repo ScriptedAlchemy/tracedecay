@@ -11,9 +11,6 @@ reason = "shipped CLI, daemon, MCP, and dashboard binary"
 # workspace `cargo test --doc` rebuilds every library as rustdoc.
 
 [[doctest]]
-package = "tracedecay-contracts"
-
-[[doctest]]
 package = "tracedecay-code-index"
 
 [[doctest]]
