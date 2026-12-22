@@ -12,6 +12,8 @@ export interface Attempt { readonly who: string; readonly file: FileObservation 
 export interface CheckedPull {
   readonly item: PullRequest;
   readonly report: BoatReport | undefined;
+  /** The first answer has not arrived yet. */
+  readonly reading?: true;
   /** Whether the pull request changed this file. Null or unset when that cannot be read. */
   readonly touches?: boolean | null | undefined;
 }
@@ -55,7 +57,12 @@ function verified({ change, pulls, testRuns }: StageEvidence): Omit<Stage, 'key'
   const commits = checkedCommits(change);
   const notes: string[] = [];
   const results: Standing[] = [];
-  for (const { item, report } of pulls) {
+  for (const { item, report, reading } of pulls) {
+    if (reading) {
+      results.push('unknown');
+      notes.push(`${item.key}: checks are being read.`);
+      continue;
+    }
     if (!report || report.state !== 'observed') {
       notes.push(`${item.key}: checks could not be read.`);
       continue;

@@ -186,6 +186,7 @@ export function ChangeRoom({ path, checkoutId, head, digest, read, witness, view
     const holds = checkedCommits(change);
     const touched = new Map<string, boolean | null>();
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let round = 0;
     async function touches(report: BoatReport | undefined) {
       if (report?.state !== 'observed' || !report.headSha || !holds.has(report.headSha)) return undefined;
       const query = { proposal: report.headSha, base: report.checksBase, baseRef: report.baseRef ?? null };
@@ -201,18 +202,20 @@ export function ChangeRoom({ path, checkoutId, head, digest, read, witness, view
       clearTimeout(timer);
       const reads = latest.current?.readChecks;
       if (!reads) return;
-      const rows = await Promise.all(witness!.pulls.map(async item => {
+      const mine = ++round;
+      const superseded = () => signal.aborted || mine !== round;
+      // Show each pull request as it arrives, so a slow one does not hold back the rest.
+      await Promise.all(witness!.pulls.map(async item => {
         // An unread check stays unknown, even when an earlier read passed.
         const report = await reads(item, signal).catch(() => undefined);
-        return { item, report, touches: await touches(report) };
+        const row = { item, report, touches: await touches(report) };
+        if (!superseded()) setPulls(rows => rows.map(old => old.item.id === item.id ? row : old));
       }));
-      if (signal.aborted) return;
-      setPulls(rows);
-      clearTimeout(timer);
-      if (rows.length && !document.hidden) timer = setTimeout(() => void sync(), checksEvery);
+      if (superseded()) return;
+      if (witness!.pulls.length && !document.hidden) timer = setTimeout(() => void sync(), checksEvery);
     }
     const shown = () => { if (!document.hidden) void sync(); };
-    setPulls(witness.pulls.map(item => ({ item, report: undefined })));
+    setPulls(witness.pulls.map(item => ({ item, report: undefined, ...(readChecks && { reading: true }) })));
     document.addEventListener('visibilitychange', shown);
     void sync();
     return () => {

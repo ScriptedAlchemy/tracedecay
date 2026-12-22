@@ -290,3 +290,21 @@ it('clears the lines when access ends after an edit, and on a hidden page', asyn
     world.unmount();
   }
 });
+
+it('shows each pull request as it is read, and claims no pass while another is still being read', async () => {
+  const saved: FileChange = { ...change, comparison: 'commit', dirty: false, committed: true };
+  const pull = (key: string): PullRequest => ({ kind: 'pr', id: key, scope: 'x/y', key, title: null, snapshot: null });
+  const report = (status: string): BoatReport => ({ state: 'observed', headSha: address.head, checksCommit: address.head, checksBase: null,
+    checksMatchHead: 'same', detailObservedAt: 1, parts: [], activity: null, observedAt: 1, pullRequestState: 'open',
+    counts: [{ status, count: 1 }], checksHidden: false, attention: [], approvals: null, incomplete: false });
+  let finish: (value: BoatReport) => void = () => {};
+  const slow = new Promise<BoatReport>(resolve => { finish = resolve; });
+  await openChange(reader(query => query.known ? unchanged : saved), { seen: { pulls: [pull('#7'), pull('#8')],
+    readChecks: item => item.key === '#7' ? Promise.resolve(report('success')) : slow } });
+  await until(() => screen.queryByText(/#7: checks passed/));
+  expect(screen.getByText('#8: checks are being read.')).toBeTruthy();
+  expect(standing('Verified by a check')).toBe('unknown');
+  finish(report('failure'));
+  await settle();
+  expect(standing('Verified by a check')).toBe('no');
+});
