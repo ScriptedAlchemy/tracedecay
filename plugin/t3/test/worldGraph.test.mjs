@@ -122,6 +122,16 @@ test('world graph preserves native IDs and verified static/import authority with
   assert.ok(!JSON.stringify(graph).includes('export function'));
 });
 
+test('a street of plain files reports that it holds no code, apart from a failed read', async t => {
+  const { api, query } = await fixture(t, { ...files, LICENSE: 'Terms\n', 'docs/guide.md': '# Guide\n' });
+  const plain = decode(await query({ paths: ['LICENSE', 'docs'] }));
+  assert.deepEqual([plain.state, plain.coverage.noCode, plain.generation], ['unavailable', true, null]);
+  assert.equal(api.indexes, 0);
+  assert.equal(decode(await query({ paths: ['LICENSE', 'src'] })).state, 'partial');
+  const foreign = decode(await query({ paths: ['LICENSE'], checkoutId: 'f'.repeat(64) }));
+  assert.deepEqual([foreign.state, foreign.coverage.noCode], ['unavailable', undefined]);
+});
+
 test('a map-only sample cannot publish a project code generation or fabricate changed paths', async t => {
   const { api, reader, query, root } = await fixture(t, { ...files, 'outside.ts': 'export const untouched = 1;' });
   const fresh = async () => Schema.decodeUnknownSync(ProjectCodeQueryResult)(

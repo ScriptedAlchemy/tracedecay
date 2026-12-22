@@ -2698,6 +2698,8 @@ it('walks to an exact file in the same world with no residents and refuses chang
   };
   await go('foreign/index.ts');
   await within(walk).findByText('Route unavailable');
+  expect(within(walk).getByText('The checkout changed during the lookup.')).toBeTruthy();
+  expect(walk.dataset.routeFailure).toBe('changed');
   expect(walk.dataset.zone).toBe('Market square');
   await go('src/main.ts');
   await within(walk).findByRole('option', { name: 'src/main.ts' });
@@ -2715,6 +2717,133 @@ it('walks to an exact file in the same world with no residents and refuses chang
   expect(inspectPath).toHaveBeenCalledTimes(1);
   expect(screen.getByRole('group', { name: 'Walk Bramblewick' })).toBe(walk);
   expect(screen.queryByRole('button', { name: 'Repository' })).toBeNull();
+});
+
+async function findFile(readMap: NonNullable<ProjectWork['readMap']>, path: string) {
+  render(squad({ readMap, inspectPath: vi.fn(), startOnFoot: true }));
+  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  async function search(path: string) {
+    fireEvent.click(await within(walk).findByText('Find file'));
+    fireEvent.change(within(walk).getByRole('textbox', { name: 'Project file path' }), { target: { value: path } });
+    fireEvent.click(within(walk).getByRole('button', { name: 'Walk to file' }));
+  }
+  await search(path);
+  return { walk, search };
+}
+const located = (path: string): RepositorySurvey => ({ ...projectMap([{ ...entry(path), ordinal: 0 }]) });
+const unread = (code: string) => new Error('Repository map unavailable', { cause: { ok: false, code } });
+
+it('finds a file after one lost survey read', async () => {
+  let lookups = 0;
+  const { walk } = await findFile(vi.fn(async ({ locate }: MapQuery) => {
+    if (!locate) return projectMap([entry('src', true)]);
+    // One Git step of a busy checkout ran out of time. The next survey answers.
+    if (++lookups === 1) throw unread('plugin-error');
+    return located(locate);
+  }), 'src/main.ts');
+  await within(walk).findByRole('option', { name: 'src/main.ts' }, { timeout: 4000 });
+  runFrames(3);
+  expect(walk.dataset.zone).toBe('Gate');
+  expect(within(walk).queryByText('Route unavailable')).toBeNull();
+  expect(lookups).toBe(2);
+});
+
+it.each([
+  ['plugin-error', 'lookup', 'The file lookup could not be read.', 3],
+  ['deadline', 'timeout', 'The file lookup took too long.', 3],
+  ['forbidden', 'denied', 'Access to this checkout was withdrawn.', 1],
+])('stops a search that keeps failing with %s and says why', async (code, failure, message, reads) => {
+  let lookups = 0;
+  const { walk } = await findFile(vi.fn(async ({ locate }: MapQuery) => {
+    if (!locate) return projectMap([entry('src', true)]);
+    lookups++;
+    throw unread(code);
+  }), 'src/main.ts');
+  await within(walk).findByText('Route unavailable', {}, { timeout: 4000 });
+  expect(within(walk).getByText(message)).toBeTruthy();
+  expect(walk.dataset.routeFailure).toBe(failure);
+  expect(lookups).toBe(reads);
+  expect(walk.textContent).not.toContain(code);
+});
+
+it('says a file is missing without asking again', async () => {
+  let lookups = 0;
+  const { walk } = await findFile(vi.fn(async ({ locate }: MapQuery) => {
+    if (locate) lookups++;
+    return projectMap([entry('src', true)]);
+  }), 'src/absent.ts');
+  await within(walk).findByText('No file at this path in the checkout.');
+  expect(lookups).toBe(1);
+});
+
+it('searches again from the new survey when a commit lands during the lookup', async () => {
+  let head = 'head', lookups = 0;
+  const { walk } = await findFile(vi.fn(async ({ locate }: MapQuery) => {
+    if (locate && ++lookups === 1) head = 'next';
+    return { ...(locate ? located(locate) : projectMap([entry('src', true)])), head };
+  }), 'src/main.ts');
+  await within(walk).findByRole('option', { name: 'src/main.ts' }, { timeout: 4000 });
+  runFrames(3);
+  expect(walk.dataset.zone).toBe('Gate');
+  expect(lookups).toBe(2);
+});
+
+it('drops a slow lookup when another file is asked for', async () => {
+  let answer!: (page: RepositorySurvey) => void;
+  const slow = new Promise<RepositorySurvey>(resolve => { answer = resolve; });
+  const signals: AbortSignal[] = [];
+  const { walk, search } = await findFile(vi.fn(async ({ locate }: MapQuery, signal: AbortSignal) => {
+    if (!locate) return projectMap([entry('src', true)]);
+    signals.push(signal);
+    return locate === 'src/slow.ts' ? slow : located(locate);
+  }), 'src/slow.ts');
+  await waitFor(() => expect(signals).toHaveLength(1));
+  expect(walk.dataset.follow).toBe('finding');
+  await search('src/main.ts');
+  await within(walk).findByRole('option', { name: 'src/main.ts' });
+  expect(signals[0]!.aborted).toBe(true);
+  await act(async () => answer(located('src/slow.ts')));
+  runFrames(3);
+  expect(walk.dataset.zone).toBe('Gate');
+  expect(within(walk).getByText('src/main.ts')).toBeTruthy();
+  expect(within(walk).queryByRole('option', { name: 'src/slow.ts' })).toBeNull();
+});
+
+it('says a street of plain files has no code links and offers no retry', async () => {
+  const graph = (noCode: boolean): NonNullable<ProjectWork['readGraph']> => async ({ checkoutId, head }) => ({
+    checkoutId, head, generation: null, observedAt: 1, state: 'unavailable', nodes: [], edges: [],
+    coverage: { filesIndexed: 0, filesListed: 2, truncated: false, unresolved: 0, limitations: [], ...(noCode && { noCode }) },
+  });
+  const readMap = async () => projectMap([entry('LICENSE'), entry('SECURITY.md')]);
+  const { rerender } = render(squad({ readMap, readGraph: graph(true) }));
+  const walk = await openWalk();
+  await within(walk).findByRole('option', { name: 'LICENSE' });
+  chooseFootpath(walk, 'LICENSE');
+  walkTo(walk, 'ArrowUp');
+  await within(walk).findByText('No supported code on this street, so its doors have no code links.');
+  expect(within(walk).queryByRole('button', { name: 'Retry connections' })).toBeNull();
+  // A graph that failed to load is still worth another try.
+  rerender(squad({ readMap, readGraph: graph(false) }));
+  await within(walk).findByRole('button', { name: 'Retry connections' });
+});
+
+it('keeps the start and the ending of a long name on its map plate and shows the whole path on focus', async () => {
+  const paths = ['web/src/ChatMarkdown.browser.test.tsx', 'web/src/bootstrapThreadModel.browser.tsx', 'web/src/LICENSE'];
+  render(squad({ readMap: async () => projectMap(paths.map(path => entry(path))) }));
+  const walk = await openWalk();
+  const keys = await Promise.all(paths.map(async name => (await within(walk).findByRole('option', { name }) as HTMLOptionElement).value));
+  fireEvent.keyDown(walk, { key: 'm' });
+  act(() => project({ level: 'home', detailed: 0, residents: 0, tags: keys.map((key, i) => ({ key: 'gate:' + key, x: 200, y: 100 * i })) }));
+  const plates = paths.map(path => screen.getByRole('button', { name: 'Walk to ' + path }));
+  expect(plates.map(plate => [...plate.children].map(part => part.textContent))).toEqual([
+    ['ChatMarkdown.browser', '.test.tsx'], ['bootstrapThreadModel.browser', '.tsx'], ['LICENSE']]);
+  expect(plates[0]!.lastElementChild!.className).toBe('td-town-gate-ending');
+  const whole = () => document.querySelector('.td-town-gate-path')?.textContent;
+  expect(whole()).toBeUndefined();
+  fireEvent.focus(plates[0]!);
+  expect(whole()).toBe(paths[0]);
+  fireEvent.blur(plates[0]!);
+  expect(whole()).toBeUndefined();
 });
 
 it('walks between checkout-specific doors without opening a page or using the original file actions', async () => {

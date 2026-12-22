@@ -864,7 +864,7 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
     if (compare) return snapshot && (yield* confirmSample(snapshot.head, snapshot.files))
       ? projectReport(checkoutPath, code.operation, languages, snapshot, retained?.agent ? retained : undefined) : unavailable;
     if (!snapshot || !snapshot.files.length || (other && !snapshot.files.some(file => file.path === other))) {
-      return graph ? unavailableGraph(graph, 'unavailable', snapshot?.listed) : code ? unavailable : yield* unavailableImpact(root, path);
+      return graph ? unavailableGraph(graph, 'unavailable', snapshot?.listed, snapshot?.candidates === 0) : code ? unavailable : yield* unavailableImpact(root, path);
     }
     if (graph && retained?.agent && retained.fingerprint !== snapshot.fingerprint) {
       return yield* readMapSample(checkout, graph, snapshot, retained, confirmSample);
@@ -1333,10 +1333,12 @@ function searchPlaces(files, { checkoutId, head, search, offset = 0 }) {
   return result;
 }
 
-function unavailableGraph(query, state = 'unavailable', filesListed = 0) {
+function unavailableGraph(query, state = 'unavailable', filesListed = 0, noCode = false) {
   return { checkoutId: query.checkoutId, head: query.head, generation: null, observedAt: Date.now(),
     state, nodes: [], edges: [], coverage: { filesListed, filesIndexed: 0, unresolved: 0, truncated: false,
-      limitations: [state === 'stale' ? 'The checkout changed before graph evidence could be verified.' :
+      ...(noCode && { noCode }),
+      limitations: [noCode ? 'These paths hold no code the engine can read.' :
+        state === 'stale' ? 'The checkout changed before graph evidence could be verified.' :
         'TraceDecay graph evidence is unavailable for this checkout.'] } };
 }
 

@@ -43,8 +43,24 @@ it('keeps distinct street signs for long filenames, lookalike paths and complete
   expect(titles[2]).toContain('alpha');
   expect(titles[3]).toContain('beta');
   expect(titles[6]).toBe(paths[6]);
-  expect(titles[7]).toMatch(/^(?:👩‍💻)+…(?:👩‍💻)+\.ts$/u);
+  expect(titles[7]).toMatch(/^(?:👩‍💻)+…\.ts$/u);
   expect(sites.map(site => site.label)).toEqual(paths);
+});
+
+it('shows how a long file name starts, where it differs and what kind of file it is', () => {
+  const sign = (paths: string[]) => {
+    const entries = paths.map(path => ({ path, folder: false, files: 1, extension: '', changed: 0 }));
+    const sites = districtPlaces([], { checkoutId: 'project', entries, total: paths.length, largest: [] });
+    const signs = streetSigns(sites);
+    return sites.map(site => signs.get(site.key));
+  };
+  expect(sign(['web/src/ChatMarkdown.browser.test.tsx', 'web/src/ChatMarkdown.tsx', 'web/src/bootstrapThreadModel.browser.tsx', 'pnpm-workspace.yaml']))
+    .toEqual(['ChatMarkdown….test.tsx', 'ChatMarkdown.tsx', 'bootstrapThreadMo….tsx', 'pnpm-workspace.yaml']);
+  // Names that start alike keep that start and show the letters where they part.
+  expect(sign(['ChatMarkdown.browser.test.tsx', 'ChatMarkdown.permissions.test.tsx', 'ChatMarkdown.tsx']))
+    .toEqual(['ChatM…browser.test.tsx', 'Cha…permissi….test.tsx', 'ChatMarkdown.tsx']);
+  expect(sign(['environment.component.test.tsx', 'environment.composer.test.tsx', 'environment.component.tsx']))
+    .toEqual(['environ…nent.test.tsx', 'environ…oser.test.tsx', 'environment.comp….tsx']);
 });
 
 it('keeps duplicate project names readable when one identifier prefixes another', () => {

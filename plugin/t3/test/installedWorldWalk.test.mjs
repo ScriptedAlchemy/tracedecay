@@ -14,7 +14,9 @@ import { navigationHost } from './projectNavigationHost.mjs';
 // the native engine and Git. T3's page shell is reduced to its project list.
 // Name real checkouts to walk them instead: TRACEDECAY_WALK_CHECKOUTS is JSON
 // of [{ id, root, doors, visit }]. They are only read. `visit` names a file of
-// the first checkout to find, step around and see from the map.
+// the first checkout to find, step around and see from the map. `lost` drops
+// that many file lookups first, as a busy worker does. `plain` says the file
+// stands on a street with no code and is not on a side avenue.
 const checkouts = process.env.TRACEDECAY_WALK_CHECKOUTS && JSON.parse(process.env.TRACEDECAY_WALK_CHECKOUTS);
 const evidence = process.env.TRACEDECAY_TOUR_EVIDENCE;
 const installed = process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE && process.env.T3_ROOT;
@@ -75,15 +77,21 @@ for (const mode of [process.env.TOUCH ? 'touch' : 'keyboard']) {
       const execute = Effect.runPromiseWith(yield* Effect.context());
       const reads = [];
       yield* Effect.promise(async () => {
+        let lost = projects[0].lost ?? 0;
         await page.exposeFunction('walkInvoke', async (operationId, operationVersion, input, scope, deadlineMs) => {
           const read = { operationId, projectId: scope.projectId, input, at: Date.now() };
           reads.push(read);
+          if (input?.locate && lost-- > 0) {
+            Object.assign(read, { ok: false, code: 'plugin-error', ms: 0 });
+            return { ok: false, code: 'plugin-error', retryable: false };
+          }
           const result = await execute(runtime.invoke({ ...identity, generation: runtime.catalog[0].generation, scope,
             operationId, operationVersion, input, requestId: 'walk-' + reads.length, deadlineMs: deadlineMs ?? 30_000 }, host.principal).pipe(
             Effect.map(({ value }) => ({ ok: true, value })),
             Effect.catch(error => Effect.succeed({ ok: false, code: error.code ?? 'unavailable', retryable: !!error.retryable }))));
           read.ms = Date.now() - read.at;
           read.ok = result.ok;
+          if (!result.ok) read.code = result.code;
           return result;
         });
         // Places are settled in the order projects are first counted. Fix that order for this route.
@@ -252,12 +260,16 @@ for (const mode of [process.env.TOUCH ? 'touch' : 'keyboard']) {
           }, projects[0].visit, { timeout: 60_000 }).then(handle => handle.jsonValue()).catch(async error => {
             await shot('visit-stopped');
             throw new Error('Stopped at ' + await road() + ' ' + await walk.locator('.td-walk-sign').innerText() + ' Reads: ' +
-              JSON.stringify(reads.slice(-12).map(({ operationId, input, ok, ms }) => ({ operationId, input, ok, ms }))), { cause: error });
+              JSON.stringify(reads.slice(-12).map(({ operationId, input, ok, code, ms }) => ({ operationId, input, ok, code, ms }))), { cause: error });
           });
           here = await road();
           t.diagnostic(projects[0].visit + ' stands at ' + target.join(', '));
-          assert.ok(target[0] > 40, 'the file stands on a side avenue');
+          if (!projects[0].plain) assert.ok(target[0] > 40, 'the file stands on a side avenue');
           await page.waitForTimeout(3000);
+          if (projects[0].plain) {
+            await walk.getByRole('region', { name: 'Doorstep' }).getByText('Checking connections…').waitFor({ state: 'hidden', timeout: 60_000 });
+            t.diagnostic('Doorstep: ' + await walk.getByRole('region', { name: 'Doorstep' }).innerText());
+          }
           await shot('side-avenue-door');
           await hold('down', () => page.waitForTimeout(4500));
           await shot('side-avenue-street');
@@ -267,6 +279,13 @@ for (const mode of [process.env.TOUCH ? 'touch' : 'keyboard']) {
           await page.locator('canvas[data-view="map"]').waitFor();
           await page.waitForTimeout(2500);
           await shot('side-avenue-map');
+          const plates = page.locator('.td-town-gate:not(.td-town-gate-offscreen)');
+          const longest = (await plates.evaluateAll(rows => rows.map(row => row.title.length))).reduce((best, n, i, all) => n > all[best] ? i : best, 0);
+          if (await plates.count()) {
+            await plates.nth(longest).focus();
+            await page.waitForTimeout(300);
+            await shot('side-avenue-map-focus');
+          }
         }
         load.push(loadavg()[0]);
         const { frames, gaps, draws } = await page.evaluate(() => window.walkLog);
@@ -276,6 +295,7 @@ for (const mode of [process.env.TOUCH ? 'touch' : 'keyboard']) {
           frameMs: { count: frames.length, p50: at(.5), p95: at(.95), p99: at(.99), max: at(1), over50: frames.filter(ms => ms > 50).length },
           gaps, load, waitedForNextDoorMs: { max: Math.max(...trace), over250: trace.filter(ms => ms > 250).length }, surveyMs: { count: surveys.length, p50: surveys[surveys.length >> 1], max: surveys.at(-1) },
           land: reads.filter(read => read.operationId === 'project-land').map(({ projectId, ok, ms }) => ({ projectId, ok, ms })), titles };
+        if (evidence) await writeFile(join(evidence, mode + '-reads.json'), JSON.stringify(reads.map(read => ({ ...read, at: read.at - reads[0].at }))));
         if (evidence) await writeFile(join(evidence, mode + '-walk.json'), JSON.stringify(report, null, 1));
         t.diagnostic(JSON.stringify({ ...report, titles: titles.length }));
         assert.deepEqual(gaps, [], 'the ground was missing within sight of the walker');

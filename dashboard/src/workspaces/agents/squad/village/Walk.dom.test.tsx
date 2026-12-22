@@ -556,7 +556,7 @@ it('sleeps offscreen and resumes a guided gate return with the saved pose and le
     const finish = vi.fn();
     const follow = { name: 'Target', course: { to: road.path, arrival: { pose, route: road, look } },
       destination: road.path, path: road.path, phase: 'walking' as const, reason: 'Selected file',
-      problem: 'Route unavailable', explicit: false, target: undefined, room: undefined, cancel: vi.fn(), resume: vi.fn(), finish };
+      problem: 'Route unavailable', explicit: false, target: undefined, room: undefined, failure: undefined, cancel: vi.fn(), resume: vi.fn(), finish };
     rerender(<><GuidedWalk {...props} village={{ ...props.village, follow }} /><input /></>);
     step(100);
     step(200);
@@ -608,7 +608,7 @@ it('announces fast travel only during a long guided trip and lands immediately w
     const finish = vi.fn();
     const follow = { name: 'Target', course: { to }, destination: to, path: to,
       phase: 'walking' as const, reason: 'Selected file', problem: 'Route unavailable',
-      explicit: false, target: undefined, room: undefined, cancel: vi.fn(), resume: vi.fn(), finish };
+      explicit: false, target: undefined, room: undefined, failure: undefined, cancel: vi.fn(), resume: vi.fn(), finish };
     rerender(<><GuidedWalk {...props} village={{ ...props.village, follow }} /><input /></>);
     step(100);
     expect(screen.getByRole('status').textContent).toContain('Fast travel');
