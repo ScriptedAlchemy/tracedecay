@@ -5,7 +5,7 @@ import type { FeatureFinalizationDeclaration } from '@t3tools/plugin-api/feature
 import type { FeatureProjectCollectionDeclaration } from '@t3tools/plugin-api/feature-project-storage';
 import type { FeatureToolDeclaration } from '@t3tools/plugin-api/feature-release';
 import * as Schema from 'effect/Schema';
-import { generatorFields, Model, providerFields } from '../generationModel.ts';
+import { generationRefusals, generatorFields, Model, providerFields } from '../generationModel.ts';
 
 export const summaryPolicyVersion = 2;
 export const maxSingleStepSources = 12;
@@ -36,8 +36,27 @@ const LatestRun = Schema.Union([
     status: Schema.Literals(['failed', 'cancelled', 'interrupted', 'generation-failed']) }),
 ]);
 const latestRun = Schema.optionalKey(LatestRun);
+export const maxPausedRuns = 8;
+const pauseReason = Schema.Literals([...generationRefusals, 'model-unavailable']);
+// Runs whose next request was not sent, oldest first. `step` is that request and `saved` counts the
+// finished steps kept for the run. Releases without this field ignore it.
+const PausedRun = Schema.Struct({
+  runId: RunId, ordinal: Position, completedAt: Schema.String,
+  step: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: maxSummarySteps - 1 })), saved: Position,
+});
+const PausedSummaries = Schema.Struct({
+  reason: pauseReason,
+  resumedAt: Schema.optionalKey(Schema.String),
+  runs: Schema.NonEmptyArray(PausedRun).check(Schema.isMaxLength(maxPausedRuns)),
+  dropped: Schema.optionalKey(Position),
+});
+const paused = Schema.optionalKey(Schema.Struct({
+  reason: Schema.Union([pauseReason, Schema.Literal('stalled')]), resuming: Schema.Boolean, runs: Position, savedSteps: Position, dropped: Position,
+  // Set when only the step records show the unfinished run. Continuing names it.
+  unfinished: Schema.optionalKey(PausedRun),
+}));
 export const HostedSummaryState = Schema.Struct({
-  generationIssue, latestRun,
+  generationIssue, latestRun, paused: Schema.optionalKey(PausedSummaries),
   configuration: Schema.Union([
     Schema.Struct({ enabled: Schema.Literal(false) }),
     Schema.Struct({ enabled: Schema.Literal(true), ...providerFields, ...evidenceOptions }),
@@ -160,6 +179,10 @@ export const hostedSummaryTask = {
 export const configureHostedSummary = defineFeatureCommand({
   localId: 'configure', version: '1', input: Config, output: Config, error: Schema.Literal('already-enabled'),
 });
+export const resumeHostedSummary = defineFeatureCommand({
+  localId: 'resume', version: '1', input: Schema.Struct({ unfinished: Schema.optionalKey(PausedRun) }),
+  output: Schema.Struct({ state: Schema.Literal('queued') }), error: Schema.Literals(['nothing-paused', 'already-resuming']),
+});
 // V3 completion replaced the aggregate and dropped the opt-in revision and history.
 const preserveSummaryHistory = {
   id: 'preserve-summary-history', fromVersion: 1, toVersion: 2,
@@ -167,7 +190,7 @@ const preserveSummaryHistory = {
 } as const;
 export const hostedSummaryDomain = {
   localId: 'summary', stateVersion: 2, migrations: [preserveSummaryHistory], events: [], tasks: [hostedSummaryTask],
-  commands: [{ localId: configureHostedSummary.localId, version: configureHostedSummary.version }],
+  commands: [configureHostedSummary, resumeHostedSummary].map(({ localId, version }) => ({ localId, version })),
 } as const satisfies FeatureDomainDeclaration;
 export const hostedSummaryFinalization = {
   // T3 pins the domain state version in each immutable finalization declaration.
@@ -181,8 +204,8 @@ export const readHostedSummary = defineFeatureOperation({
   input: Schema.Record(Schema.String, Schema.Never),
   output: Schema.Union([
     Schema.Struct({ state: Schema.Literals(['disabled', 'unavailable']) }),
-    Schema.Struct({ state: Schema.Literals(['empty', 'stale']), modelSelection: Model, ...evidenceOptions, generationIssue, latestRun }),
-    Schema.Struct({ state: Schema.Literal('ready'), summary: Published, ...evidenceOptions, generationIssue, latestRun }),
+    Schema.Struct({ state: Schema.Literals(['empty', 'stale']), modelSelection: Model, ...evidenceOptions, generationIssue, latestRun, paused }),
+    Schema.Struct({ state: Schema.Literal('ready'), summary: Published, ...evidenceOptions, generationIssue, latestRun, paused }),
   ]),
   error: Schema.Never,
 });

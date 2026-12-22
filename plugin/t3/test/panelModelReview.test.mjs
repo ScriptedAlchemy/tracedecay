@@ -60,7 +60,7 @@ test('emitted assisted review is explicit, recovers a lost receipt, and hides on
             s.modelReads.push({ scope, input });
             return { ok: true, value: s.modelState === 'ready'
               ? { state: 'ready', recommendation: 'revise', explanation: 'The cited interface was replaced.' }
-              : { state: s.modelState, ...(s.modelState === 'uncertain' && { attempt: 'previous-attempt' }),
+              : { state: s.modelState, ...(s.modelState === 'refused' && { reason: s.refusal }), ...(s.modelState === 'uncertain' && { attempt: 'previous-attempt' }),
                 ...(s.modelState === 'cancelled' && { beforeDispatch: true }) } };
           }
           if (operation.localId !== 'impact') return { ok: false, code: 'unavailable', retryable: false };
@@ -160,6 +160,15 @@ test('emitted assisted review is explicit, recovers a lost receipt, and hides on
     await request.waitFor();
     assert.equal(await page.getByLabel('Provider instance').inputValue(), '');
     assert.equal((await state()).commands.filter(c => c.command === 'request-review').length, 2);
+
+    for (const [reason, text] of [['background-off', /model use is off for TraceDecay.*Settings → Labs → Zack → Plugin model use/],
+      ['daily-limit', /daily model call limit.*midnight on the T3 server/], ['not-started', /no record of sending the note/]]) {
+      await page.evaluate(refusal => Object.assign(window.s, { modelState: 'refused', refusal }), reason);
+      await page.getByRole('button', { name: 'Refresh assisted review' }).click();
+      await page.getByText(text).waitFor();
+      await request.waitFor();
+      if (process.env.TD_PAUSE_SHOTS) await page.getByText(text).screenshot({ path: `${process.env.TD_PAUSE_SHOTS}/review-${reason}.png` });
+    }
 
     await page.evaluate(() => { window.s.modelState = 'pending'; window.s.interruptAfterDispatch = true; });
     await page.getByRole('button', { name: 'Refresh assisted review' }).click();

@@ -1,5 +1,6 @@
 import type * as Effect from 'effect/Effect';
 import { maxSingleStepSources, maxSummarySources } from './hostedDefinition.ts';
+import { planHostedSummary, workflowSourceBytes } from './hostedWorkflow.ts';
 import { citationKey, digest, type readRunSources, type Source } from './hostedEvidence.ts';
 
 type RunEvidence = NonNullable<Effect.Success<ReturnType<typeof readRunSources>>>;
@@ -57,14 +58,27 @@ export function selectSummarySources(current: RunEvidence, budget: number) {
   return { sources, coverage: coverageFor(current, sources) };
 }
 
-// Keep the ordered interval intact when the user permits more than one request.
-export function selectWorkflowSources(current: RunEvidence, perSourceBudget: number) {
-  if (current.sources.length > maxSummarySources) return null;
-  const sources = current.sources.map(source => fit(source, perSourceBudget));
-  const [first, ...remaining] = sources;
-  if (!first || !remaining.every(source => source !== null)) return null;
-  const selected = [first, ...remaining] as const;
-  return { sources: selected, coverage: coverageFor(current, selected) };
+// Keep the whole run when it fits the permitted requests. Otherwise keep the initiating message
+// and final answer, then the newest messages, then the newest tool results. Coverage counts the rest.
+export function selectWorkflowSources(current: RunEvidence, promptLimit: number) {
+  const start = current.sources[0];
+  const end = current.sources.at(-1);
+  if (!start || !end || start === end) return null;
+  const budget = workflowSourceBytes(promptLimit);
+  const newest = current.sources.slice(1, -1).reverse();
+  const isTool = ({ citation }: Source) => citation.role === 'tool';
+  const ranked = [start, end, ...newest.filter(source => !isTool(source)), ...newest.filter(isTool)]
+    .slice(0, maxSummarySources).map(source => fit(source, budget));
+  if (!ranked[0] || !ranked[1]) return null;
+  const eligible = ranked.filter(source => source !== null);
+  for (let count = eligible.length; count >= 2; count--) {
+    const [first, ...rest] = eligible.slice(0, count).sort((a, b) => a.citation.ordinal - b.citation.ordinal);
+    if (!first) return null;
+    const sources = [first, ...rest] as const;
+    if (planHostedSummary(sources.map(promptRow), sources.map(({ citation }) => citation.role), promptLimit))
+      return { sources, coverage: coverageFor(current, sources) };
+  }
+  return null;
 }
 
 function coverageFor(current: RunEvidence, selected: readonly Source[]) {

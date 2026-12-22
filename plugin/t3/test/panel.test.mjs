@@ -693,3 +693,96 @@ test('the emitted summary panel requests consent, retries one change and hides w
     await button('Enable summaries').waitFor({ state: 'detached' });
     assert.deepEqual(errors, []);
   });
+
+test('the emitted summary panel explains each pause and continues it without touching the opt-in',
+  { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
+    const { page, errors } = await openWorkspace(t);
+    await page.evaluate(async () => {
+      const scope = { environmentId: 'env', projectId: 'project', threadId: 'conversation' };
+      const modelSelection = { instanceId: 'fixture', model: 'simulated', source: 'provider' };
+      window.commands = [];
+      window.saved = { state: 'ready', multiStep: true, summary: {
+        runId: 'run-1', revision: 'a'.repeat(64), modelSelection,
+        coverage: { omittedMessages: 0, clippedMessages: 0, excludedMessages: 0, otherItems: 0 },
+        statements: [{ text: 'Persist the decision.', sourceKeys: ['b'.repeat(64)] }],
+        sources: [{ key: 'b'.repeat(64), role: 'user', ordinal: 2 }],
+      } };
+      window.empty = { state: 'empty', multiStep: true, modelSelection };
+      window.summary = window.empty;
+      await window.mount({
+        commandAvailability: () => ({ available: true }),
+        async command(identity, domain, command, input, { commandId }) {
+          window.commands.push({ domain, command: command.localId, commandId, input });
+          if (window.commands.length === 1) return { ok: false, uncertain: true, code: 'deadline', commandId };
+          window.summary = { ...window.summary, paused: { ...window.summary.paused, resuming: true } };
+          return { ok: true, commandId, value: { state: 'queued' } };
+        },
+        async invoke(identity, operation) {
+          if (operation.localId === 'squad') return { ok: true, value: { revision: 1, state: 'ready', threads: [], next: null } };
+          if (operation.localId === 'thread-summary') return { ok: true, value: window.summary };
+          return { ok: false, code: 'unavailable' };
+        },
+      }, { scope, actions: {}, activity: { subscribe: () => () => {} } });
+    });
+    await openTools(page);
+    const button = name => page.getByRole('button', { name, exact: true });
+    await page.getByText('Thread summary', { exact: true }).click();
+    const panel = page.locator('details.td-impact', { has: page.getByText('Thread summary', { exact: true }) });
+    const show = async (name, base, paused, extra = {}) => {
+      await page.evaluate(([base, paused, extra]) => { window.summary = { ...window[base], ...extra, ...(paused && { paused }) }; }, [base, paused, extra]);
+      await button('Refresh summary').click();
+      await page.getByText('Checking this thread…').waitFor({ state: 'detached' });
+      await button('Refresh summary').waitFor();
+      if (process.env.TD_PAUSE_SHOTS) await panel.screenshot({ path: `${process.env.TD_PAUSE_SHOTS}/summary-${name}.png` });
+      return (await panel.innerText()).replace(/\s+/g, ' ');
+    };
+    const waiting = { resuming: false, runs: 1, savedSteps: 0, dropped: 0 };
+    const advice = /disable summaries and then enable/;
+    for (const [reason, cause] of [
+      ['background-off', 'model use is off for TraceDecay or paused for all plugins. T3 did not send the request. To allow it, open T3 Settings → Labs → Zack → Plugin model use.'],
+      ['daily-limit', 'TraceDecay reached its daily model call limit. T3 did not send the request. The count resets at midnight on the T3 server.'],
+      ['not-started', 'T3 did not start the next request. TraceDecay has no record of sending it.'],
+      ['model-unavailable', 'T3 could not use the selected model for the next step.'],
+      ['stalled', 'A summary stopped before it finished, and T3 recorded no reason.'],
+    ]) {
+      const text = await show(reason, 'empty', { ...waiting, reason, savedSteps: reason === 'model-unavailable' ? 4 : 0 });
+      assert.ok(text.includes(cause), text);
+      assert.match(text, /1 run is waiting\./);
+      assert.match(text, /continue when the next run in this thread completes, or when you choose Continue summaries\. Your opt-in and saved summaries are unchanged\./);
+      assert.doesNotMatch(text, advice);
+      assert.doesNotMatch(text, /No summary yet/);
+      assert.equal(await button('Continue summaries').count(), 1);
+    }
+    const kept = await show('daily-limit-with-saved-summary', 'saved',
+      { ...waiting, reason: 'daily-limit', runs: 8, savedSteps: 5, dropped: 2 });
+    assert.match(kept, /8 runs are waiting\. 5 finished steps are saved and won’t be requested again\. 2 older runs were left out because at most 8 can wait\./);
+    assert.match(kept, /Persist the decision\./);
+    const newer = await show('background-off-after-unavailable', 'empty', { ...waiting, reason: 'background-off' },
+      { generationIssue: 'generator-unavailable', latestRun: { runId: 'run-2', ordinal: 2, status: 'generation-failed' } });
+    assert.doesNotMatch(newer, advice);
+
+    await button('Continue summaries').click();
+    await button('Retry the same change').click();
+    await page.getByText(/T3 is continuing the waiting summaries/).waitFor();
+    assert.equal(await button('Continue summaries').count(), 0);
+    if (process.env.TD_PAUSE_SHOTS) await panel.screenshot({ path: `${process.env.TD_PAUSE_SHOTS}/summary-resuming.png` });
+    const commands = await page.evaluate(() => window.commands);
+    assert.equal(commands.length, 2);
+    assert.deepEqual(commands[0], commands[1]);
+    assert.deepEqual({ ...commands[0], commandId: '' }, { domain: 'summary', command: 'resume', commandId: '', input: {} });
+
+    const unfinished = { runId: 'run-1', ordinal: 1, completedAt: '2026-12-12T00:02:00.000Z', step: 3, saved: 3 };
+    await show('unfinished', 'empty', { ...waiting, reason: 'stalled', savedSteps: 3, unfinished });
+    await button('Continue summaries').click();
+    await page.getByText(/T3 is continuing the waiting summaries/).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.commands.at(-1).input), { unfinished });
+
+    const large = await show('omitted-tool-results', 'saved', undefined, { includeTools: true, summary: { ...(await page.evaluate(() => window.saved.summary)),
+      coverage: { omittedMessages: 12, clippedMessages: 0, excludedMessages: 0, otherItems: 0 } } });
+    assert.match(large, /12 eligible messages and tool results omitted/);
+    const skipped = await show('too-large', 'empty', undefined, { latestRun: { runId: 'run-3', ordinal: 3, status: 'skipped', reason: 'prompt-limit' } });
+    assert.match(skipped, /The run did not fit the summary size limits, so T3 sent no request for it\./);
+    assert.match(await show('unavailable-unpaused', 'empty', undefined, { generationIssue: 'generator-unavailable',
+      latestRun: { runId: 'run-2', ordinal: 2, status: 'generation-failed' } }), advice);
+    assert.deepEqual(errors, []);
+  });

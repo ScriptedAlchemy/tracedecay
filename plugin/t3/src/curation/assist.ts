@@ -290,6 +290,7 @@ const reviewTask = defineFeatureTask({
         }),
       });
       if (result.state === 'uncertain') return unavailablePlan;
+      if (result.state === 'refused') return plan({ state: 'unavailable', binding, key, refusal: result.reason });
       if (result.state !== 'ready') {
         if (reserved && (result.state === 'unavailable' || (result.state === 'stale' && !result.dispatched)))
           yield* saveOutcome('not-dispatched');
@@ -412,6 +413,7 @@ export const modelReviewReader = implementFeatureOperation(readModelReview,
     if (!matches) return initial;
     if (state.state === 'unavailable' && state.selectionUnavailable)
       return { state: 'selection-unavailable' } as const;
+    if (state.state === 'unavailable' && state.refusal) return { state: 'refused', reason: state.refusal } as const;
     if ((state.state === 'unavailable' || state.state === 'cancelled' || (state.state === 'pending' && !active)) &&
         state.key === receipt?.attempt && receipt?.outcome === 'completed' &&
         !(unexpired && receipt.checkpoint)) return { state: 'no-recommendation' } as const;

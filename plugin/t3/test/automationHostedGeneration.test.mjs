@@ -4,6 +4,7 @@ import { FeatureGeneration, FeatureGenerationError } from '@t3tools/plugin-api/f
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { runHostedAutomationGeneration } from '../src/automation/hostedGeneration.ts';
+import { refusal } from './generationFixture.mjs';
 
 const selection = { instanceId: 'fake', model: 'fake', revision: 'consented-revision' };
 const request = { modelSelection: selection, prompt: 'synthetic cited source', output: Schema.String };
@@ -76,6 +77,27 @@ test('an unavailable host is distinguishable from a duplicate or potentially sen
   assert.equal(duplicate.sends(), 0);
   const rejected = h.adapter();
   rejected.provider.generate = () => Effect.fail(new FeatureGenerationError({ code: 'provider', retryable: false }));
-  assert.deepEqual(await h.run(rejected), { state: 'uncertain' });
+  assert.deepEqual(await h.run(rejected), { state: 'refused', reason: 'not-started' });
   assert.equal(h.sends(), 0);
+});
+
+test('a refusal names its reason only while no reservation is held', async () => {
+  for (const [code, reason] of [['background-off', 'background-off'], ['daily-limit', 'daily-limit'],
+    ['dispatch-already-claimed', 'not-started'], ['a-future-code', 'not-started']]) {
+    const h = hostedTask();
+    const refused = h.adapter();
+    refused.provider.generate = () => Effect.fail(refusal(code));
+    assert.deepEqual(await h.run(refused), { state: 'refused', reason });
+    assert.equal(h.sends(), 0);
+    assert.deepEqual(await h.run(h.adapter()), { state: 'ready', output: 'valid' }, 'the unsent request stays available');
+    assert.equal(h.sends(), 1);
+
+    // After the dispatch check, the same code can no longer prove that nothing was sent.
+    const sent = hostedTask();
+    const late = sent.adapter();
+    const { generate } = late.provider;
+    late.provider.generate = input => generate(input).pipe(Effect.andThen(Effect.fail(refusal(code))));
+    assert.deepEqual(await sent.run(late), { state: 'uncertain' });
+    assert.equal(sent.sends(), 1);
+  }
 });

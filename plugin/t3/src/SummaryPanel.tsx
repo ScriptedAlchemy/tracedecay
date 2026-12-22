@@ -4,7 +4,8 @@ import type { WorkspacePanelProps } from '@t3tools/plugin-api/ui';
 import * as Schema from 'effect/Schema';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  configureHostedSummary, hostedSummaryDomain, hostedSummaryHistoryDefinition, hostedSummarySourceDefinition, readHostedSummary,
+  configureHostedSummary, hostedSummaryDomain, hostedSummaryHistoryDefinition, hostedSummarySourceDefinition, maxPausedRuns,
+  readHostedSummary, resumeHostedSummary,
   type SummaryCitation, type SummaryCoverage,
 } from './lcm/hostedDefinition.ts';
 import { identity } from './schema.ts';
@@ -13,13 +14,16 @@ import './ImpactPanel.css';
 type Props = Pick<WorkspacePanelProps, 'scope' | 'activity'>;
 type Report = typeof readHostedSummary.output.Type;
 type Configuration = typeof configureHostedSummary.input.Type;
-type Change = { id: string; input: Configuration };
+type Change = { id: string; input: Configuration } | { id: string; resume: typeof resumeHostedSummary.input.Type };
 
 const valid = Schema.is(configureHostedSummary.input);
+const declined = 'T3 declined the change. Check the settings and try again.';
 
 const validHistory = Schema.is(hostedSummaryHistoryDefinition.input);
 type History = Extract<typeof hostedSummaryHistoryDefinition.output.Type, { state: 'ready' }>;
 type LatestRun = NonNullable<Extract<Report, { state: 'ready' }>['latestRun']>;
+type Paused = NonNullable<Extract<Report, { state: 'ready' }>['paused']>;
+const continueLabel = 'Continue summaries';
 
 function sourceLabel(role: typeof SummaryCitation.Type['role'] | undefined) {
   if (role === 'agent') return 'Delegating agent';
@@ -27,10 +31,11 @@ function sourceLabel(role: typeof SummaryCitation.Type['role'] | undefined) {
   return role === 'assistant' ? 'Assistant' : 'Message';
 }
 
-function Coverage({ coverage }: { coverage: typeof SummaryCoverage.Type }) {
+function Coverage({ coverage, includeTools }: { coverage: typeof SummaryCoverage.Type; includeTools: boolean }) {
+  const sources = includeTools ? 'messages and tool results' : 'messages';
   const details = [
-    coverage.omittedMessages && `${coverage.omittedMessages} eligible messages omitted`,
-    coverage.clippedMessages && `${coverage.clippedMessages} messages excerpted`,
+    coverage.omittedMessages && `${coverage.omittedMessages} eligible ${sources} omitted`,
+    coverage.clippedMessages && `${coverage.clippedMessages} ${sources} excerpted`,
     coverage.excludedMessages && `${coverage.excludedMessages} messages outside the summary policy`,
     coverage.otherItems && `${coverage.otherItems} other timeline items excluded`,
   ].filter(Boolean);
@@ -41,14 +46,41 @@ function LatestRunStatus({ run }: { run: LatestRun }) {
   const message = run.status === 'skipped' ? {
     'no-verified-exchange': 'No verified exchange was available for this run.',
     'evidence-limit': 'This run exceeded the evidence read limit.',
-    'prompt-limit': 'The initiating message and final answer could not fit the model input limit.',
+    'prompt-limit': 'The run did not fit the summary size limits, so T3 sent no request for it.',
     'sources-changed': 'The sources changed before the summary could be saved.',
   }[run.reason] : run.status === 'generation-failed' ? '' :
     `The run ended as ${run.status}.`;
   return <p>Run <code>{run.runId}</code> has no summary. {message}</p>;
 }
 
-function SavedSummary({ scope }: Pick<Props, 'scope'>) {
+const pauseCauses: Record<Paused['reason'], string> = {
+  'background-off': 'Summaries are paused because model use is off for TraceDecay or paused for all plugins. T3 did not send the request. To allow it, open T3 Settings → Labs → Zack → Plugin model use.',
+  'daily-limit': 'Summaries are paused because TraceDecay reached its daily model call limit. T3 did not send the request. The count resets at midnight on the T3 server.',
+  'not-started': 'Summaries are paused because T3 did not start the next request. TraceDecay has no record of sending it.',
+  'model-unavailable': 'Summaries are paused because T3 could not use the selected model for the next step. T3 did not send the request.',
+  stalled: 'A summary stopped before it finished, and T3 recorded no reason.',
+};
+const pauseResumes: Record<Paused['reason'], string> = {
+  'background-off': 'Once model use is on, summaries',
+  'daily-limit': 'After midnight, summaries',
+  'not-started': 'Summaries',
+  'model-unavailable': 'Once the model is available, summaries',
+  stalled: 'Summaries',
+};
+const count = (value: number, one: string, many: string) => `${value} ${value === 1 ? one : many}`;
+
+function PausedStatus({ paused: { reason, resuming, runs, savedSteps, dropped } }: { paused: Paused }) {
+  return <>
+    <p>{resuming ? 'T3 is continuing the waiting summaries. Refresh to check progress.' : pauseCauses[reason]}</p>
+    <p>{count(runs, 'run is', 'runs are')} waiting.
+      {savedSteps > 0 && ` ${count(savedSteps, 'finished step is', 'finished steps are')} saved and won’t be requested again.`}
+      {dropped > 0 && ` ${count(dropped, 'older run was', 'older runs were')} left out because at most ${maxPausedRuns} can wait.`}</p>
+    {!resuming && <p>{pauseResumes[reason]} continue when the next run in this thread completes, or when you choose {continueLabel}.
+      Your opt-in and saved summaries are unchanged.</p>}
+  </>;
+}
+
+function SavedSummary({ scope, includeTools }: Pick<Props, 'scope'> & { includeTools: boolean }) {
   const client = useFeatureClient();
   const [saved, setSaved] = useState<History>();
   const [notice, setNotice] = useState('');
@@ -94,7 +126,7 @@ function SavedSummary({ scope }: Pick<Props, 'scope'>) {
     </form>
     <p role="status">{notice}</p>
     {saved && <section aria-label="Saved summary">
-      <Coverage coverage={saved.summary.coverage} />
+      <Coverage coverage={saved.summary.coverage} includeTools={includeTools} />
       {saved.summary.workflow && saved.summary.workflow.nodes.length > 1 && <>
         <button type="button" disabled={!saved.step}
           onClick={() => void expand({ runId: saved.summary.runId, revision: saved.summary.revision })}>Full summary</button>
@@ -168,22 +200,26 @@ function SummaryDetails({ scope: { environmentId, projectId, threadId }, activit
     return () => { controller.abort(); unsubscribe(); };
   }, [activity, client, scope, refresh]);
 
-  async function configure(change: Change) {
+  async function send(change: Change) {
     if (command.current) return;
     const controller = new AbortController();
     command.current = controller;
     setBusy(true);
     setNotice('');
     try {
-      const result = await client.command(identity, hostedSummaryDomain.localId, configureHostedSummary,
-        change.input, { scope, commandId: change.id, signal: controller.signal });
+      const options = { scope, commandId: change.id, signal: controller.signal };
+      const result = 'resume' in change
+        ? await client.command(identity, hostedSummaryDomain.localId, resumeHostedSummary, change.resume, options)
+        : await client.command(identity, hostedSummaryDomain.localId, configureHostedSummary, change.input, options);
       if (controller.signal.aborted) return;
       if (!result.ok && result.uncertain) {
         setPending(change);
       } else {
         setPending(undefined);
-        if (!result.ok) setNotice(result.code === 'refused' && result.pluginError === 'already-enabled'
-          ? 'Summaries are already enabled for that model.' : 'T3 declined the change. Check the settings and try again.');
+        if (!result.ok) setNotice(result.code !== 'refused' ? declined :
+          result.pluginError === 'already-enabled' ? 'Summaries are already enabled for that model.' :
+          result.pluginError === 'nothing-paused' ? 'No summaries are paused.' :
+          result.pluginError === 'already-resuming' ? 'T3 is already continuing the waiting summaries.' : declined);
       }
     } catch {
       if (!controller.signal.aborted) setPending(change);
@@ -198,6 +234,9 @@ function SummaryDetails({ scope: { environmentId, projectId, threadId }, activit
   }
 
   const canChange = client.commandAvailability(identity, hostedSummaryDomain.localId, configureHostedSummary, scope).available;
+  const canResume = client.commandAvailability(identity, hostedSummaryDomain.localId, resumeHostedSummary, scope).available;
+  const paused = report && 'paused' in report ? report.paused : undefined;
+  const includeTools = report !== undefined && 'includeTools' in report && report.includeTools === true;
   const model = report?.state === 'ready' ? report.summary.modelSelection :
     report && 'modelSelection' in report ? report.modelSelection : undefined;
   return <>
@@ -205,12 +244,14 @@ function SummaryDetails({ scope: { environmentId, projectId, threadId }, activit
       {busy ? 'Saving settings…' : !report ? 'Checking this thread…' :
         report.state === 'disabled' ? 'Automatic summaries are off for this thread.' :
         report.state === 'unavailable' ? 'Summary unavailable. Refresh to check the latest evidence. After a downgrade, reopen this store with the version that saved the summary or a compatible release to manage consent.' :
-        report.state === 'empty' ? (report.generationIssue || report.latestRun ? '' : 'No summary yet. Check again after a run completes.') :
+        report.state === 'empty' ? (report.generationIssue || report.latestRun || paused ? '' : 'No summary yet. Check again after a run completes.') :
         report.state === 'stale' ? 'The sources changed. The previous summary is hidden.' : ''}
+      {paused && <PausedStatus paused={paused} />}
       {report && 'latestRun' in report && report.latestRun && <LatestRunStatus run={report.latestRun} />}
       {report && 'generationIssue' in report && report.generationIssue && <p>
         {report.generationIssue === 'generator-unavailable'
-          ? 'T3 could not use the selected model. To choose again, disable summaries and then enable them with a current selection.'
+          ? 'T3 could not use the selected model.' + (paused ? '' :
+            ' To choose again, disable summaries and then enable them with a current selection.')
           : report.generationIssue === 'interrupted'
             ? 'T3 has no confirmed outcome for the latest summary attempt. The provider may have processed it and charged for it, and it may still be running. T3 will send each summary step at most once. Automatic summaries can continue on later runs.'
             : 'The latest attempt produced no usable summary. The provider may have charged for it. T3 will send each summary step at most once.'}
@@ -219,7 +260,7 @@ function SummaryDetails({ scope: { environmentId, projectId, threadId }, activit
       {model && <p>{report && 'multiStep' in report && report.multiStep
         ? 'Larger runs may use up to fifteen sequential model requests.'
         : 'This opt-in allows one model request per run.'}
-        {' '}{report && 'includeTools' in report && report.includeTools
+        {' '}{includeTools
           ? 'Summary evidence includes public tool results and code changes.'
           : 'Summary evidence includes messages only.'}</p>}
       {notice && <p>{notice}</p>}
@@ -227,9 +268,9 @@ function SummaryDetails({ scope: { environmentId, projectId, threadId }, activit
     {model && !busy && !pending && <>
       {report?.state === 'ready' && <>
         <p>{report.latestRun ? 'Last verified summary for run' : 'Summary for run'} <code>{report.summary.runId}</code></p>
-        <Coverage coverage={report.summary.coverage} />
+        <Coverage coverage={report.summary.coverage} includeTools={report.includeTools === true} />
       </>}
-      <SavedSummary scope={scope} />
+      <SavedSummary scope={scope} includeTools={includeTools} />
     </>}
     {report?.state === 'ready' && !busy && !pending && <ol key={report.summary.revision}>
       {report.summary.statements.map(({ text, sourceKeys }, index) => <li key={index}>
@@ -249,7 +290,7 @@ function SummaryDetails({ scope: { environmentId, projectId, threadId }, activit
         ...(new FormData(event.currentTarget).has('includeTools') && { includeTools: true }),
       };
       if (!valid(input)) return setNotice('Choose a provider and model or enter a configured generator.');
-      void configure({ id: crypto.randomUUID(), input });
+      void send({ id: crypto.randomUUID(), input });
     }}>
       <p>After an eligible run, T3 will send selected messages from this thread to your chosen model.
         In a delegated thread, these can include the parent agent’s instruction.
@@ -261,15 +302,18 @@ function SummaryDetails({ scope: { environmentId, projectId, threadId }, activit
         <button type="submit">Enable summaries</button>
       </fieldset>
     </form>}
+    {canResume && !pending && paused && !paused.resuming && <button type="button" disabled={busy}
+      onClick={() => void send({ id: crypto.randomUUID(), resume: paused.unfinished ? { unfinished: paused.unfinished } : {} })}>{continueLabel}</button>}
     {canChange && !pending && report && report.state !== 'disabled' && <>
-      <p>Disabling ends this opt-in. Its saved summaries will stay hidden if you enable summaries again.</p>
+      <p>Disabling ends this opt-in. Its saved summaries will stay hidden if you enable summaries again.
+        {paused && ' Paused work is discarded.'}</p>
       <button type="button" disabled={busy}
-        onClick={() => void configure({ id: crypto.randomUUID(), input: { enabled: false } })}>
+        onClick={() => void send({ id: crypto.randomUUID(), input: { enabled: false } })}>
         Disable summaries
       </button>
     </>}
     {pending && <p role="status">The change has not been confirmed.{' '}
-      <button type="button" disabled={busy || !canChange} onClick={() => void configure(pending)}>
+      <button type="button" disabled={busy || !('resume' in pending ? canResume : canChange)} onClick={() => void send(pending)}>
         Retry the same change
       </button>
     </p>}

@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { FeatureGenerationError } from '@t3tools/plugin-api/feature-generation';
 import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
 import { MinimumLogLevel } from 'effect/References';
 import * as SecureRandom from 'effect/crypto/SecureRandom';
@@ -9,13 +10,21 @@ import * as Layer from 'effect/Layer';
 import * as Option from 'effect/Option';
 import { serverImports } from './fixtureHost.mjs';
 
+/** Codes from newer hosts. The pinned schema rejects them, so set the string after construction. */
+export function refusal(code) {
+  const error = new FeatureGenerationError({ code: 'unavailable', retryable: false });
+  Object.defineProperty(error, 'code', { value: code, enumerable: true });
+  return error;
+}
+
 // Only replace the provider. Dispatch, evidence, task fencing and publication use T3's real stores.
-export async function generationWorker(instanceId, generate) {
+// `refuse` ends a request before T3 runs the plugin's dispatch check.
+export async function generationWorker(instanceId, generate, refuse = Effect.void) {
   const { load } = serverImports();
   const { TextGenerators } = await load('textGeneration/TextGenerators');
   const generators = Layer.succeed(TextGenerators, {
     featureRunner: (id, { admit, beforeSend }) => Effect.succeed(id === instanceId
-      ? request => admit.pipe(Effect.andThen(beforeSend ?? Effect.void), Effect.andThen(Effect.suspend(() => generate(request))))
+      ? request => refuse.pipe(Effect.andThen(admit), Effect.andThen(beforeSend ?? Effect.void), Effect.andThen(Effect.suspend(() => generate(request))))
       : undefined),
   });
   return drainGeneration(generators);

@@ -15,7 +15,7 @@ import {
 } from '../src/lcm/hostedDefinition.ts';
 import { generationModels, identity } from '../src/schema.ts';
 import { traceDecayRelease } from '../src/release.ts';
-import { drainGeneration, generationWorker, providerLayer } from './generationFixture.mjs';
+import { drainGeneration, generationWorker, providerLayer, refusal } from './generationFixture.mjs';
 import { currentFixtureHost, fixtureHost, serverImports } from './fixtureHost.mjs';
 import { answer, exchange, modelSelection, question, startAttempt } from './summaryExchange.mjs';
 
@@ -276,6 +276,61 @@ test('an interrupted summary is visible after startup reconciliation and the nex
       assert.equal(ready.generationIssue, undefined);
       assert.equal(yield* drain, 0);
       assert.equal(calls, 1);
+    }));
+  });
+
+test('T3 keeps a refused summary across a restart and continues it from one command',
+  { skip: !process.env.T3_ROOT, timeout: 60000, phases: 2 }, async (t, { root, phase, previous = { prompts: [] } }) => {
+    const projectId = 'paused-summary';
+    const host = await summaryFixtureHost(t, projectId, root);
+    const scope = { environmentId: host.environmentId, projectId, threadId: 'conversation' };
+    const prompts = [...previous.prompts];
+    let code = phase === 0 ? 'daily-limit' : undefined;
+    const drain = await generationWorker(modelSelection.instanceId, ({ prompt }) => Effect.sync(() => {
+      prompts.push(prompt);
+      const rows = JSON.parse(prompt.split('\n')[1]);
+      const sourceKeys = [...new Set(rows.flatMap(row => row.key ?? row.statements.flatMap(item => item.sourceKeys)))];
+      return { statements: [{ text: 'Persist the decision.', sourceKeys }] };
+    }), Effect.suspend(() => code !== undefined && prompts.length >= 1 ? Effect.fail(refusal(code)) : Effect.void));
+    let next = 0;
+    const read = Effect.gen(function* () {
+      const runtime = yield* host.Runtime.FeatureRuntime;
+      return (yield* runtime.invoke({ ...identity, generation: runtime.catalog[0].generation, scope, requestId: `read-${phase}-${++next}`,
+        operationId: readHostedSummary.localId, operationVersion: readHostedSummary.version, input: {} }, host.principal)).value;
+    });
+    const command = (commandName, input) => Effect.gen(function* () {
+      const runtime = yield* host.Runtime.FeatureRuntime;
+      const id = `${commandName}-${phase}-${++next}`;
+      return yield* (yield* host.Domain.DomainCommit).execute({ ...identity, generation: runtime.catalog[0].generation, scope,
+        commandId: id, requestId: id, domainId: 'summary', commandName, commandVersion: '1', input }, host.principal);
+    });
+    const waiting = { reason: 'daily-limit', resuming: false, runs: 1, savedSteps: 1, dropped: 0 };
+    if (phase === 0) return host.run(Effect.gen(function* () {
+      yield* host.createProject;
+      const sink = yield* host.Sink.EventSinkV2;
+      yield* sink.write({ events: [host.threadCreated(scope)] });
+      yield* command('configure', { enabled: true, multiStep: true, modelSelection });
+      const turn = exchange(scope.threadId, 1, yield* DateTime.now, {
+        input: { text: 'Please retain the evidence. '.repeat(500) }, replies: [{ text: 'The public tests passed. '.repeat(500) }],
+      });
+      yield* sink.write({ events: [turn.started] });
+      yield* sink.write({ events: turn.terminal });
+      assert.equal(yield* drain, 2, 'one paid step and one refused step, with no T3 retry');
+      assert.equal(prompts.length, 1);
+      assert.deepEqual((yield* read).paused, waiting);
+      assert.equal(yield* drain, 0, 'nothing wakes a paused summary');
+      return { prompts, runId: turn.started.runId };
+    }));
+    await host.run(Effect.gen(function* () {
+      assert.deepEqual((yield* read).paused, waiting);
+      yield* command('resume', {});
+      assert.equal((yield* read).paused.resuming, true);
+      assert.equal(yield* drain, 2);
+      const report = yield* read;
+      assert.deepEqual([report.state, report.paused, report.summary.runId], ['ready', undefined, previous.runId]);
+      assert.equal(prompts.length, 3);
+      assert.equal(new Set(prompts).size, 3, 'the finished step is not requested again');
+      assert.equal((yield* command('resume', {}).pipe(Effect.flip)).pluginError, 'nothing-paused');
     }));
   });
 
