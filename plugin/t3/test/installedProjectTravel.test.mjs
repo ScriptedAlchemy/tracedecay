@@ -381,8 +381,9 @@ async function travel(t, id) {
         assert.equal(await selectedAgent.textContent(), resident);
       };
       const projectLabel = project => {
-        const twins = [...world.projects, ...(world.listedOnly ?? [])].filter(other => other.label === project.label);
-        return 'Project · ' + (twins.length > 1 ? [project.label, environmentId, project.id].join(' · ') : project.label);
+        const twins = [...world.projects, ...(world.listedOnly ?? [])].filter(other => other.label === project.label)
+          .map(({ id }) => id).sort();
+        return 'Project · ' + project.label + (twins.length > 1 ? ` (${twins.indexOf(project.id) + 1})` : '');
       };
       const projectRoad = project => JSON.stringify(['project', project.id]);
       const roads = async () => (await footpath.locator('option').evaluateAll(options =>

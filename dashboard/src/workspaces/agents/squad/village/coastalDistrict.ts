@@ -1,3 +1,4 @@
+import { placeNames } from '../placeNames.ts';
 import { MathUtils, type PerspectiveCamera, Vector3 } from 'three';
 import { parcelLand, type PackageSquare } from '../../../../../scripts/bramblewick-index/districts.mjs';
 import type { Checkout, RepositoryEntry, RepositorySurvey, TravelPlace } from '../model.ts';
@@ -170,16 +171,11 @@ export function districtPlaces(projects: readonly TravelPlace[], census?: Census
       add(entry, slot);
     }
   }
-  const names = new Set<string>(), duplicates = new Set<string>();
-  for (const { label } of projects) {
-    if (names.has(label)) duplicates.add(label);
-    names.add(label);
-  }
+  const names = placeNames(projects);
   for (const project of [...projects].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)) {
     const lot = gateLot(table, project.id);
     if (!lot) continue;
-    const label = duplicates.has(project.label) ? [project.label, project.group, project.id].join(' · ') : project.label;
-    place(lot.parcel, lot, gateAddress(project.id), 'Project · ' + label, { project });
+    place(lot.parcel, lot, gateAddress(project.id), 'Project · ' + names.get(project.id), { project });
   }
   for (const home of homes) {
     const { chunk, parcel } = homeParcel(home.slot);
