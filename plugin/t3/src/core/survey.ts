@@ -173,12 +173,20 @@ export const workerMapSelection = Schema.Struct({
   revision: nonnegative,
   /** Whether the read names a place in the project: its own folder, or a repository listed in it. The reader works out the key. */
   member: Schema.optionalKey(Schema.Literals(['project', 'repository'])),
-  unkept: Schema.optionalKey(Schema.Literals(['storage', 'newer', 'limit'])),
+  unkept: Schema.optionalKey(Schema.Literals(['storage', 'newer', 'damaged', 'limit'])),
+  /** Asks only whether this is the repository with that Git folder. */
+  seek: Schema.optionalKey(checkoutId),
+  /** What the project's other repositories answered to that, by Git folder. */
+  sought: Schema.optionalKey(Schema.Record(checkoutId, Schema.Literals(['here', 'gone', 'unsure']))),
 });
 /** A reader's answer when the host has to act on the map before a page can be shown. */
 export const WorkerMapReply = Schema.Struct({
   state: Schema.Literal('map'),
-  need: Schema.optionalKey(Schema.Literals(['maps', 'parts', 'save'])),
+  need: Schema.optionalKey(Schema.Literals(['maps', 'parts', 'save', 'original'])),
+  /** The Git folder to look for among the project's other repositories. */
+  original: Schema.optionalKey(checkoutId),
+  /** The answer to `seek`. */
+  stands: Schema.optionalKey(Schema.Boolean),
   id: Schema.optionalKey(Schema.String), stamp: Schema.optionalKey(Schema.String),
   refused: Schema.optionalKey(Schema.Literal('newer')),
 });

@@ -49,6 +49,7 @@ export type SavedDistrictSurvey = Omit<DistrictSurvey, 'entrances' | 'posts'> & 
 
 export const streetDoors: number;
 export const bandRows: number;
+export const squareUnit: number;
 export function parcelLand(parcel: number): { readonly slot: number; readonly square?: PackageSquare };
 export function districtPlan(paths: Iterable<string>): ReadonlyMap<string, number>;
 export function districtSurvey(paths: Iterable<string>, options?: {

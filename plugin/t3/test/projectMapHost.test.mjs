@@ -2,12 +2,12 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, readdirSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { stampOf } from '../src/core/lastingMap.mjs';
+import { openMap, partsOf, stampOf } from '../src/core/lastingMap.mjs';
 import { memberKey } from '../src/core/repositoryMark.mjs';
 
 // T3's own storage, worker cache and project events. Every session is a server process.
@@ -20,7 +20,7 @@ async function add(root, paths) {
     await writeFile(join(root, path), path);
   }
 }
-const files = (folder, count) => Array.from({ length: count }, (_, i) => `${folder}/f${i}.ts`);
+const files = (folder, count, from = 0) => Array.from({ length: count }, (_, i) => `${folder}/f${i + from}.ts`);
 
 async function world(t) {
   const temp = await realpath(await mkdtemp(join(tmpdir(), 'td-map-host-')));
@@ -56,14 +56,22 @@ async function world(t) {
     const root = join(data, 'test-home/userdata/plugin-project-cache');
     return existsSync(root) ? readdirSync(root, { recursive: true }).filter(name => /(^|\/)[a-f0-9]{64}$/.test(name)) : [];
   };
-  return { temp, session, repository, stored, caches };
+  /** The heads in storage. Each names parts that are all there. */
+  const heads = () => {
+    const rows = new Map(stored().map(row => [row.record_key, JSON.parse(row.value_json)]));
+    return [...rows].filter(([key]) => key.startsWith('map:')).map(([key, head]) => {
+      openMap(head, stamp => rows.get('part:' + key.slice(4) + ':' + stamp));
+      return head;
+    });
+  };
+  return { temp, session, repository, stored, heads, caches };
 }
 const create = (project, root) => ({ act: 'create', project, root });
 const doors = (project, more) => ({ act: 'doors', project, ...more });
 const assertKept = (before, after) => { for (const [path, lot] of Object.entries(before)) if (path in after) assert.equal(after[path], lot, path); };
 
 test('a map outlives restarts, a changed list of checkouts, nine worktrees and a merge', options, async t => {
-  const { temp, session, repository, stored, caches } = await world(t);
+  const { temp, session, repository, stored, heads, caches } = await world(t);
   const root = await repository('one', files('src', 9)), extra = await repository('extra', files('src', 3));
   const [, { lots: before }] = await session([create('alpha', root), doors('alpha')]);
   assert.equal(Object.keys(before).length, 9);
@@ -95,8 +103,8 @@ test('a map outlives restarts, a changed list of checkouts, nine worktrees and a
   const [inner, again] = await session([doors('alpha', { repository: other.id }), doors('alpha')]);
   assert.equal(Object.keys(inner.lots).length, 3);
   assert.deepEqual(again.lots, merged.lots);
-  assert.deepEqual(stored().map(row => row.record_key).filter(key => key.startsWith('map:')), ['map:place', 'map:place/' + memberKey(root, extra)]);
-  assert.ok(!JSON.stringify(stored()).includes('src'));
+  assert.equal(heads().length, 2);
+  for (const secret of ['src', temp, memberKey(root, extra)]) assert.ok(!JSON.stringify(stored()).includes(secret));
 
   // It leaves the project, and comes back where it was.
   await session([{ act: 'track', project: 'alpha', folders: [] }, doors('alpha')]);
@@ -136,21 +144,84 @@ test('two servers on one data folder never give two files one lot', options, asy
 });
 
 test('a server killed between and inside the commits of a map keeps the map it had', options, async t => {
-  const { session, repository, stored } = await world(t);
+  const { temp, session, repository, stored, heads } = await world(t);
   const root = await repository('one', files('src', 5));
   const [, { lots }] = await session([create('alpha', root), doors('alpha')]);
-  const saved = stored();
-  await add(root, Array.from({ length: 2500 }, (_, i) => `lib/d${i}/a.ts`));
-  // The first commit writes parts. The second one dies before T3 finishes it.
-  await session([doors('alpha')], { crashAt: 2 });
-  const torn = stored(), rows = new Map(torn.map(row => [row.record_key, row.value_json]));
-  assert.ok(torn.length > saved.length);
-  for (const { record_key, value_json } of saved) assert.equal(rows.get(record_key), value_json, record_key);
+  const saved = stored(), [head] = heads();
+  await add(root, Array.from({ length: 4000 }, (_, i) => `lib/d${i}/a.ts`));
+  // The first commits write parts. The next one dies before T3 finishes it.
+  for (const crashAt of [2, 3]) {
+    await session([doors('alpha')], { crashAt });
+    assert.ok(stored().length > saved.length);
+    assert.deepEqual(heads(), [head]);
+  }
+  // The folders are gone when T3 starts again, so nothing completes that save.
+  await rename(join(root, 'lib'), join(temp, 'lib'));
   const [after] = await session([doors('alpha')]);
   assert.deepEqual(after, { lots, ms: after.ms });
-  await session([doors('alpha')]);
-  const head = JSON.parse(stored().find(row => row.record_key === 'map:place').value_json);
-  assert.equal(stored().length, 1 + new Set([...head.files, ...head.streets]).size, 'the remains are gone');
+  assert.deepEqual(stored().map(row => [row.record_key, row.value_json]), saved.map(row => [row.record_key, row.value_json]), 'the remains are gone');
+  await rename(join(temp, 'lib'), join(root, 'lib'));
+  const [whole] = await session([doors('alpha')]);
+  assertKept(lots, whole.lots);
+  assert.equal(stored().length, 1 + partsOf(heads()[0]).length);
+});
+
+test('large repositories are saved, also after folders are regenerated and after much churn', options, async t => {
+  const { session, repository, stored, heads } = await world(t);
+  const show = (project, more) => ({ act: 'show', project, ...more });
+  const packages = await repository('packages', Array.from({ length: 1020 }, (_, i) => [`packages/p${i}/package.json`, `packages/p${i}/index.ts`]).flat());
+  const flat = await repository('flat', files('gen', 8000).concat('src/a.ts')), busy = await repository('busy', files('src', 5));
+  const answers = await session([create('packages', packages), show('packages'), create('flat', flat), doors('flat')]);
+  const [, first, , { lots }] = answers;
+  assert.deepEqual(first, { ms: first.ms });
+  for (const [i, folder] of ['gen2', 'gen3', 'gen4'].entries()) {
+    await rm(join(flat, i ? 'gen' + (i + 1) : 'gen'), { recursive: true });
+    await add(flat, files(folder, 8000));
+    const [shown] = await session([doors('flat')]);
+    assert.deepEqual(shown, { lots, ms: shown.ms });
+  }
+  const [, churned, , last] = await session([create('busy', busy), { act: 'churn', project: 'busy', root: busy, files: 6000, rounds: 14 }, show('packages'), doors('busy')]);
+  assert.deepEqual(churned, { ms: churned.ms });
+  assert.equal(last.unkept, undefined);
+  assert.equal(Object.keys(last.lots).length, 5);
+  assert.equal(heads().length, 3);
+  for (const { value_json } of stored()) assert.ok(Buffer.byteLength(value_json) <= 65_536);
+});
+
+test('a new clone keeps the map, and a copy waits until its original has left the project', options, async t => {
+  const { temp, session, repository, heads } = await world(t);
+  const root = await repository('one', files('src', 5)), extra = await repository('extra', files('src', 5)), tree = join(temp, 'tree');
+  const track = folders => ({ act: 'track', project: 'alpha', folders: folders.map(name => ({ name, path: join(temp, name) })) });
+  const repositories = { act: 'repositories', project: 'alpha' };
+  const at = async name => {
+    const [found] = await session([repositories]);
+    return doors('alpha', { repository: Object.values(found).find(row => row.name === name).id });
+  };
+  await session([create('alpha', root), track(['extra'])]);
+  await session([doors('alpha'), await at('extra')]);
+  // A place that planning once more would not give again.
+  for (const path of [root, extra]) {
+    await add(path, ['src/0.ts', 'src/00.ts']);
+    git(path, 'add', '.');
+    git(path, 'commit', '-qm', 'more');
+  }
+  const [before, inner] = await session([doors('alpha'), await at('extra')]);
+  // The project's folder is cloned again, and a thread is the first to read it.
+  git(temp, 'clone', '-q', root, 'copy');
+  await rm(root, { recursive: true });
+  await rename(join(temp, 'copy'), root);
+  git(root, 'worktree', 'add', '-q', '-b', 'topic', tree);
+  const [, thread, project] = await session([{ act: 'thread', project: 'alpha', thread: 'first', worktreePath: tree }, doors('alpha', { thread: 'first' }), doors('alpha')]);
+  assert.deepEqual([thread.lots, project.lots], [before.lots, before.lots]);
+  assert.equal(heads().length, 2);
+  // Another repository moves to a folder that the project lists too. A copy stands in its place and is read first.
+  await rename(extra, join(temp, 'moved'));
+  git(temp, 'clone', '-q', 'moved', extra);
+  await session([track(['extra', 'moved'])]);
+  const [copied] = await session([await at('extra')]), [original] = await session([await at('moved')]);
+  assert.equal(copied.error, undefined);
+  assert.deepEqual(original.lots, inner.lots);
+  assert.equal(heads().length, 3);
 });
 
 test('storage that refuses a write, and maps of a later release, stay as they are and say so', options, async t => {
@@ -177,21 +248,22 @@ test('storage that refuses a write, and maps of a later release, stay as they ar
     db.prepare('UPDATE plugin_project_records SET value_json=? WHERE ' + where).run(JSON.stringify(edit(JSON.parse(value_json))), collection, key);
     return value_json;
   });
-  const newer = change('map', 'map:place', ({ stamp, ...head }) => ({ ...head, format: 2, stamp: stampOf({ ...head, format: 2 }) }));
+  const [{ record_key: key }] = stored(db => db.prepare("SELECT record_key FROM plugin_project_records WHERE collection_id='map' AND record_key LIKE 'map:%'").all());
+  const newer = change('map', key, ({ stamp, ...head }) => ({ ...head, format: 2, stamp: stampOf({ ...head, format: 2 }) }));
   const claim = change('land', 'place', ({ claim, coast }) => ({ coast, claim: { ...claim, land: claim.land.map(run => ({ ...run, layout: 2 })) } }));
   const before = stored(all);
   const [refused, place] = await session([doors('alpha'), { act: 'land', project: 'alpha' }]);
   assert.deepEqual([refused.error, place.error], ['incompatible', 'incompatible']);
   assert.equal(stored(all), before);
   // The upgrade: the release that knows them reads its own records again.
-  change('map', 'map:place', () => JSON.parse(newer));
+  change('map', key, () => JSON.parse(newer));
   change('land', 'place', () => ({ ...JSON.parse(claim), painted: true }));
   const [again, claimed] = await session([doors('alpha'), { act: 'land', project: 'alpha' }]);
   assert.deepEqual([again.lots, claimed.value], [kept.lots, land.value]);
 });
 
 test('a removed project gives no map to the next one at the same folder', options, async t => {
-  const { session, repository, caches, stored } = await world(t);
+  const { session, repository, caches, stored, heads } = await world(t);
   const root = await repository('one', files('src', 5));
   await session([create('alpha', root), doors('alpha')]);
   await session([{ act: 'remove', project: 'alpha' }]);
@@ -199,8 +271,7 @@ test('a removed project gives no map to the next one at the same folder', option
   assert.ok(gone.error);
   assert.equal(Object.keys(next.lots).length, 5);
   assert.equal(caches().length, 1, 'T3 removed the cache of the first project');
-  const salts = stored().filter(row => row.record_key === 'map:place').map(row => JSON.parse(row.value_json).salt);
-  assert.equal(new Set(salts).size, salts.length, 'the two maps share no name');
+  assert.equal(new Set(heads().map(({ salt }) => salt)).size, 2, 'the two maps share no name');
   // T3 marks a project deleted and keeps every plugin's records of it. The plugin can no longer reach them.
   await t.test('its rows are deleted', { todo: 'T3 has to delete plugin_project_records when a project is deleted' }, () => {
     assert.deepEqual([...new Set(stored().map(row => row.project_id))], ['beta']);

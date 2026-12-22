@@ -103,7 +103,7 @@ const readLots = Effect.fn('TraceDecay.readSavedLots')(function* (db: DatabaseSy
     own.push([checkout, row[2]]);
   }
   for (const [checkout, allocation] of own) {
-    const map = broughtMap(checkout, allocation, own.length - 1);
+    const map = broughtMap(checkout, allocation);
     if (map) return lots(map);
   }
   return undefined;

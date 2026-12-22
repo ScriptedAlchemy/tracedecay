@@ -33,7 +33,7 @@ const frontage = streetDoors / 2;
 // The first street of a package reserves its innermost lots for a square.
 // Every door on that street carries the reservation above its lot number, so
 // any page that shows one of those doors can lay out the same square.
-const squareUnit = 2 ** 40;
+export const squareUnit = 2 ** 40;
 const squareCode = (lots, side) => 2 * lots - 1 + side;
 export function parcelLand(parcel) {
   const code = Math.floor(parcel / squareUnit);
@@ -414,7 +414,9 @@ export function districtSurvey(paths, { previous, history = [], key = path => pa
     for (const [present, departed] of [[streets, closed], [parcels, gone]]) {
       const left = [...present].filter(([name]) => !active.has(name));
       for (const [name] of left) present.delete(name);
-      for (const [id, held] of left.map(([name, held]) => [key(name), held]).sort(byName)) departed.set(id, held);
+      // By lot, which is the same on every machine. A key can be salted. The order of streets decides nothing.
+      if (present === parcels) left.sort((a, b) => a[1] % squareUnit - b[1] % squareUnit);
+      for (const [name, held] of left) departed.set(key(name), held);
     }
     release();
   }

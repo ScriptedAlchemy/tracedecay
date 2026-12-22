@@ -1,17 +1,17 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cp, mkdir, mkdtemp, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { chmod, cp, mkdir, mkdtemp, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { districtSurvey, parcelLand } from '../../../dashboard/scripts/bramblewick-index/districts.mjs';
+import { districtSurvey } from '../../../dashboard/scripts/bramblewick-index/districts.mjs';
 import { createWorker } from '../engine.mjs';
-import { changesTo, nameIn, openMap, packMap, placeOn, stampOf, unpackMap } from '../src/core/lastingMap.mjs';
+import { changesTo, nameIn, namesOwner, openMap, packMap, placeOn, resembles, stampOf, unpackMap } from '../src/core/lastingMap.mjs';
 import { memberKey } from '../src/core/repositoryMark.mjs';
 import { mapNotice, noteMap } from '../src/mapNotice.ts';
-import { mapHost, noRecords } from './mapHost.mjs';
+import { headsIn, mapHost, noRecords } from './mapHost.mjs';
 
 const require = createRequire(import.meta.url);
 const digest = value => createHash('sha256').update(value).digest('hex');
@@ -19,6 +19,14 @@ const doors = survey => new Map(survey.parcels);
 const assertKept = (before, after) => { for (const [path, lot] of before) if (after.has(path)) assert.equal(after.get(path), lot, path); };
 const files = (folder, count, from = 0) => Array.from({ length: count }, (_, i) => `${folder}/f${i + from}.ts`);
 const refusal = reason => error => error.reason === reason;
+/** The only map in storage. */
+const only = records => {
+  const heads = [...headsIn(records)];
+  assert.equal(heads.length, 1);
+  return { key: heads[0][0], head: heads[0][1] };
+};
+const recordLimit = 65_536;
+const largest = map => Math.max(...[map.head, ...changesTo(map).puts.map(([, value]) => value)].map(value => Buffer.byteLength(JSON.stringify(value))));
 /** The same head with other fields, stamped as the release that wrote them would. */
 const restamped = ({ stamp, ...head }, change) => {
   const body = { ...head, ...change };
@@ -26,23 +34,26 @@ const restamped = ({ stamp, ...head }, change) => {
 };
 
 test('fields of a later release survive every save, and its formats are never opened', () => {
-  const first = placeOn(undefined, files('src', 700), { salt: 's', home: 'h', member: '' }).map;
+  const first = placeOn(undefined, files('src', 700), { salt: 's' }).map;
   const packed = JSON.parse(packMap(first));
-  const [part] = packed.files, [lane] = packed.streets;
+  const [part] = packed.files, [lane] = packed.streets, [land] = packed.ground;
   // A later release adds a field everywhere the format allows one.
   const later = structuredClone(packed.parts[part]), street = structuredClone(packed.parts[lane]);
   const [name, lot] = Object.entries(later.files)[0], [road] = Object.keys(street.streets);
   later.files[name] = [lot, 0, 'painted'];
   later.note = 'part';
   street.streets[road].lamps = 4;
+  const ground = structuredClone(packed.parts[land]), [block] = Object.keys(ground.ground);
+  ground.ground[block].puddles = 2;
   const { parts, ...head } = packed;
-  const moved = new Map([[part, later], [lane, street]].map(([old, value]) => [old, [stampOf(value), value]]));
+  const moved = new Map([[part, later], [lane, street], [land, ground]].map(([old, value]) => [old, [stampOf(value), value]]));
   const swap = stamps => stamps.map(stamp => moved.get(stamp)?.[0] ?? stamp);
-  const saved = JSON.stringify({ ...restamped(head, { files: swap(head.files), streets: swap(head.streets), season: { kind: 'autumn' } }),
+  const saved = JSON.stringify({ ...restamped(head, { files: swap(head.files), streets: swap(head.streets), ground: swap(head.ground), season: { kind: 'autumn' },
+    checkout: { id: 'x', commits: [], clone: 7 } }),
     parts: { ...parts, ...Object.fromEntries(moved.values()) } });
   const read = unpackMap(saved);
   // Grow far enough to split the parts and to touch that street.
-  const { map, survey } = placeOn(read, files('src', 1500), {});
+  const { map, survey } = placeOn(read, files('src', 4000), {});
   assertKept(doors(placeOn(first, files('src', 700), {}).survey), doors(survey));
   const again = JSON.parse(packMap(map));
   assert.ok(again.files.length > packed.files.length);
@@ -50,6 +61,13 @@ test('fields of a later release survive every save, and its formats are never op
   assert.deepEqual(unpackMap(packMap(map)).files.get(name), [lot, 0, 'painted']);
   assert.ok(Object.values(again.parts).some(value => value.note === 'part'));
   assert.ok(Object.values(again.parts).some(value => value.streets?.[road]?.lamps === 4));
+  assert.ok(Object.values(again.parts).some(value => value.ground?.[block]?.puddles === 2));
+  assert.equal(again.checkout.clone, 7);
+  // A store may return the fields of an object in another order.
+  const backwards = value => Array.isArray(value) ? value.map(backwards) : value && typeof value === 'object'
+    ? Object.fromEntries(Object.entries(value).reverse().map(([key, item]) => [key, backwards(item)])) : value;
+  assert.equal(unpackMap(JSON.stringify(backwards(again))).stamp, again.stamp);
+  assert.equal(placeOn(unpackMap(JSON.stringify(backwards(again))), files('src', 4000), {}).map.stamp, again.stamp);
 
   for (const change of [{ format: 2 }, { layout: 2 }])
     assert.throws(() => unpackMap(JSON.stringify({ ...restamped(head, change), parts })), refusal('newer'), JSON.stringify(change));
@@ -66,7 +84,7 @@ test('fields of a later release survive every save, and its formats are never op
 
 test('an edit writes a few small parts, and a checkout that shows less writes nothing', () => {
   const paths = files('a', 3000).concat(files('b', 3000));
-  const { map } = placeOn(undefined, paths, { salt: 's', home: 'h', member: '' });
+  const { map } = placeOn(undefined, paths, { salt: 's' });
   for (const [, value] of changesTo(map).puts) assert.ok(JSON.stringify(value).length < 65_000);
   assert.equal(placeOn(map, paths.slice(500), {}).map, map);
   const { map: next } = placeOn(map, [...paths, 'a/new.ts'], {});
@@ -83,7 +101,7 @@ test('worktrees of this repository keep one map through its real history', t => 
   if (commits.length < 50) return t.skip('This checkout was cloned without its history.');
   const list = commit => git('ls-tree', '-r', '--name-only', '-z', commit).split('\0').filter(Boolean);
   const at = [0, .5, .8, 1].map(part => list(commits[Math.round(part * (commits.length - 1))]));
-  let { map, survey } = placeOn(undefined, at[0], { salt: 's', home: 'h', member: '' });
+  let { map, survey } = placeOn(undefined, at[0], { salt: 's' });
   const seen = doors(survey);
   const visit = paths => {
     ({ map, survey } = placeOn(unpackMap(packMap(map)), paths, {}));
@@ -93,7 +111,7 @@ test('worktrees of this repository keep one map through its real history', t => 
   // The main checkout moves on while a worktree stays behind with files of its own.
   const own = files('dashboard/src/branch', 30);
   for (const paths of [at[1], [...at[0], ...own], at[2], [...at[1], ...own, 'plugin/only-here.ts'], at[3], [...at[3], ...own]]) visit(paths);
-  const slots = [...map.files].map(([, entry]) => parcelLand([entry].flat()[0]).slot);
+  const slots = [...map.files].map(([, entry]) => [entry].flat()[0]);
   assert.equal(new Set(slots).size, slots.length, 'two files share a lot');
   // Planning each checkout alone is what moved them.
   const alone = districtSurvey(at[3], { key: nameIn('s') });
@@ -202,6 +220,9 @@ test('worker updates, more worktrees than the cache held, and a merge move nothi
   assert.equal(records.revision, revision);
 });
 
+/** The host side of another process. */
+const anotherProcess = () => import('../src/savedMaps.ts?another');
+
 test('two servers on one data folder and two readers at once never share or lose a lot', async t => {
   const { temp, git, add, repository, launch } = await world(t);
   const root = await repository('one', files('src', 5)), other = join(temp, 'two'), records = noRecords();
@@ -209,7 +230,7 @@ test('two servers on one data folder and two readers at once never share or lose
   const directory = join(temp, 'cache');
   await mkdir(directory);
   // Both servers also share the cache folder.
-  const [left, right] = await Promise.all([launch(root, records, { directory }), launch(root, records, { directory })]);
+  const left = await launch(root, records, { directory }), right = await launch(root, records, { directory, maps: await anotherProcess() });
   const everything = new Map();
   for (let round = 0; round < 3; round++) {
     await add(root, files('src/x' + round, 3).concat(`src/left${round}.ts`));
@@ -224,31 +245,70 @@ test('two servers on one data folder and two readers at once never share or lose
   const later = await launch(root, records);
   assertKept(everything, await later.lots());
   assertKept(everything, await later.lots('src', { worktree: other }));
+  only(records);
 });
 
-test('a save that stops half way leaves the map that was there, and its remains are removed', async t => {
+test('a save that grew from an older map, or from none, never replaces the one another server saved', async t => {
+  const { temp, git, add, repository, launch } = await world(t);
+  const root = await repository('one', files('src', 5)), other = join(temp, 'two'), records = noRecords();
+  git(root, 'worktree', 'add', '-q', '-b', 'topic', other);
+  let meanwhile;
+  const replied = async reply => {
+    if (reply.need !== 'save' || !meanwhile) return;
+    const work = meanwhile;
+    meanwhile = undefined;
+    await work();
+  };
+  const left = await launch(root, records, { replied }), right = await launch(root, records, { maps: await anotherProcess() });
+  const seen = new Map();
+  for (const round of [0, 1]) {
+    // Several files, because a name picks its side of the street.
+    await add(root, files('src', 6, 100 + 10 * round));
+    await add(other, files('src', 6, 200 + 10 * round));
+    // The left reader has its longer map ready when the right server saves another one.
+    let during;
+    meanwhile = async () => { during = await right.lots('src', { worktree: other }); };
+    const found = await left.lots();
+    assert.ok(during);
+    only(records);
+    for (const lots of [during, found, await right.lots('src', { worktree: other })]) {
+      assertKept(seen, lots);
+      for (const [path, lot] of lots) seen.set(path, lot);
+    }
+    assert.equal(new Set(seen.values()).size, seen.size, 'two files got one lot');
+  }
+});
+
+test('a save that stops at any commit leaves the map that was there, and its remains are removed', async t => {
   const { add, repository, launch } = await world(t);
-  const root = await repository('one', files('src', 4)), records = noRecords();
-  let t3 = await launch(root, records);
+  const root = await repository('one', files('src', 4)), start = noRecords(), lib = Array.from({ length: 4000 }, (_, i) => `lib/d${i}/a.ts`);
+  let t3 = await launch(root, start);
   const before = await t3.lots();
   await t3.close();
-  const saved = new Map(records.rows);
-  // Enough folders for a map of several commits. The process dies after the first one.
-  await add(root, Array.from({ length: 2500 }, (_, i) => `lib/d${i}/a.ts`));
-  let commits = 0;
-  t3 = await launch(root, records, { before: () => commits++ ? 'undeclared' : undefined });
-  await assert.rejects(t3.lots());
-  await t3.close();
-  assert.equal(commits, 2);
-  assert.ok(records.rows.size > saved.size, 'part of the new map was written');
-  for (const [key, value] of saved) assert.deepEqual(records.rows.get(key), value, key);
-  t3 = await launch(root, records);
-  assertKept(before, await t3.lots());
-  await t3.close();
-  await (await launch(root, records)).lots();
-  const head = records.rows.get('map:place');
-  assert.deepEqual([...records.rows.keys()].filter(key => !key.startsWith('map:')).sort(),
-    [...new Set([...head.files, ...head.streets])].map(stamp => 'part:place:' + stamp).sort());
+  const saved = only(start);
+  await add(root, lib);
+  let finished = false, stop = 1;
+  for (; !finished; stop++) {
+    const records = { revision: start.revision, rows: new Map(start.rows) };
+    let commits = 0;
+    t3 = await launch(root, records, { before: () => ++commits >= stop ? 'undeclared' : undefined });
+    finished = await t3.page().then(() => true, () => false);
+    await t3.close();
+    // Whichever map the head names is whole.
+    const { key, head } = only(records), parts = new Map([...records.rows].flatMap(([key, value]) => key.startsWith('part:') ? [[key.split(':')[2], value]] : []));
+    openMap(head, stamp => parts.get(stamp));
+    if (finished) continue;
+    assert.deepEqual([key, head], [saved.key, saved.head]);
+    if (stop > 1) assert.ok(records.rows.size > start.rows.size, 'part of the new map was written');
+    // The folders are gone when T3 starts again, so nothing completes that save.
+    await rename(join(root, 'lib'), join(root, '../lib'));
+    t3 = await launch(root, records);
+    assertKept(before, await t3.lots());
+    await t3.close();
+    await rename(join(root, '../lib'), join(root, 'lib'));
+    assert.deepEqual([...records.rows].sort(), [...start.rows].sort());
+  }
+  assert.ok(stop > 4, `a map of several commits, ${stop - 2}`);
 });
 
 test('full storage opens the world, says so and keeps the saved map', async t => {
@@ -278,6 +338,23 @@ test('full storage opens the world, says so and keeps the saved map', async t =>
   assert.equal(again.unkept, undefined);
 });
 
+test('a map that outgrows a record of T3 is shown, not saved, and says so', async t => {
+  const { add, repository, launch } = await world(t);
+  const root = await repository('one', files('src', 4)), records = noRecords();
+  let t3 = await launch(root, records);
+  const before = await t3.lots();
+  await t3.close();
+  const { key, head } = only(records);
+  records.rows.set(key, restamped(head, { later: 'x'.repeat(65_000) }));
+  const stored = JSON.stringify([...records.rows]);
+  await add(root, ['src/a.ts']);
+  t3 = await launch(root, records);
+  const after = await t3.lots();
+  assert.equal(after.unkept, 'limit');
+  assertKept(before, after);
+  assert.equal(JSON.stringify([...records.rows]), stored);
+});
+
 test('a map of a later release is refused unchanged, and opens again after the upgrade', async t => {
   const { add, repository, launch } = await world(t);
   const root = await repository('one', files('src', 4)), records = noRecords();
@@ -285,9 +362,9 @@ test('a map of a later release is refused unchanged, and opens again after the u
   const before = await t3.lots();
   await t3.close();
   await add(root, ['src/a.ts']);
-  const head = records.rows.get('map:place');
+  const { key: place, head } = only(records);
   for (const change of [{ format: 2 }, { layout: 2 }]) {
-    records.rows.set('map:place', restamped(head, change));
+    records.rows.set(place, restamped(head, change));
     const stored = JSON.stringify([...records.rows]);
     t3 = await launch(root, records);
     await assert.rejects(t3.page({ directory: 'src' }), error => error.reason === 'incompatible');
@@ -296,10 +373,10 @@ test('a map of a later release is refused unchanged, and opens again after the u
     await t3.close();
     assert.equal(JSON.stringify([...records.rows]), stored);
   }
-  records.rows.set('map:place', head);
+  records.rows.set(place, head);
   assertKept(before, await (await launch(root, records)).lots());
   // A damaged map opens on temporary places and stays as it is.
-  records.rows.set('map:place', { ...head, next: head.next + 1 });
+  records.rows.set(place, { ...head, next: head.next + 1 });
   const stored = JSON.stringify([...records.rows]);
   assert.equal((await (await launch(root, records)).lots()).unkept, 'damaged');
   assert.equal(JSON.stringify([...records.rows]), stored);
@@ -342,8 +419,7 @@ test('maps of development builds come over once: the project checkout first, the
   const sorted = map => [...map].sort();
   const both = await bring([tree.row, main.row]);
   assert.deepEqual(sorted(both.found), sorted(main.parcels));
-  assert.equal(both.records.rows.get('map:place').brought.others, 1);
-  assert.equal(both.records.rows.get('map:place').turn, 1, 'the lot of a departed file came along');
+  assert.equal(only(both.records).head.turn, 1, 'the lot of a departed file came along');
   const lanes = [...both.records.rows].flatMap(([key, { streets }]) => key.startsWith('part:') ? Object.values(streets ?? {}) : []);
   assert.equal(lanes.length, 2);
   for (const lane of lanes) assert.ok(lane.gate === 0 && !('via' in lane), 'a folder kept its gate');
@@ -367,7 +443,10 @@ test('repositories of one project keep maps of their own, also after one leaves 
   const grown = await t3.lots();
   assertKept(main, grown);
   assert.deepEqual(await t3.lots('src', { member: 'repository', root: inner }), first);
-  assert.deepEqual(maps(), ['map:place', 'map:place/' + memberKey(root, inner)]);
+  assert.equal(maps().length, 2);
+  const stored = JSON.stringify([...records.rows]);
+  for (const path of [root, inner]) for (const secret of [path, memberKey(root, path), digest(path), digest(join(path, '.git'))])
+    assert.ok(!secret || !stored.includes(secret), 'no path and no digest of one without a salt');
   // A thread selects the repository without naming the member, and gets the same map in its own worktree.
   const tree = join(temp, 'inner-tree');
   git(inner, 'worktree', 'add', '-q', '-b', 'topic', tree);
@@ -428,9 +507,9 @@ test('a repository keeps its map when the project moves, and another one at its 
   await t3.close();
   assert.equal(maps(), 2);
 
-  // Another repository stands there for a while. Its files of the same names say nothing about the first ones.
+  // Another repository stands there for a while. Two of its files have the names of the first one's.
   await rename(inner, join(temp, 'away'));
-  await rename(await repository('stranger', ['src/z.ts', ...paths]), inner);
+  await rename(await repository('stranger', files('src', 9, 3)), inner);
   git(inner, 'commit', '-q', '--amend', '-m', 'a history of its own');
   t3 = await launch(root, records);
   const saved = new Map(records.rows);
@@ -454,4 +533,433 @@ test('a repository keeps its map when the project moves, and another one at its 
   t3 = await launch(root, records);
   assertKept(main, await t3.lots());
   assert.equal(maps(), 3);
+});
+
+test('a head that cannot be read is never replaced, and the player hears why', async t => {
+  const { add, repository, launch } = await world(t);
+  const root = await repository('one', files('src', 5)), inner = await repository('inner', files('src', 3)), base = noRecords();
+  let t3 = await launch(root, base);
+  const before = await t3.lots();
+  await t3.close();
+  await add(root, ['src/a-new.ts']);
+  const { key, head } = only(base), { stamp, ...unstamped } = head, { members, checkout, ...anonymous } = head;
+  const cases = {
+    'newer, without a stamp': [{ ...unstamped, format: 2, seal: 'x' }, 'newer'], 'newer, in another shape': [{ format: 3 }, 'newer'],
+    'no stamp': [unstamped, 'damaged'], 'a bad stamp': [{ ...head, stamp: 'short' }, 'damaged'], 'no owner': [restamped({ stamp, ...anonymous }, {}), 'damaged'],
+    text: ['garbage', 'damaged'], null: [null, 'damaged'], list: [[], 'damaged'], empty: [{}, 'damaged'],
+  };
+  const reply = value => { noteMap('head', value); return mapNotice.get('head'); };
+  for (const [name, [value, reason]] of Object.entries(cases)) {
+    const records = { revision: base.revision, rows: new Map(base.rows).set(key, value).set('writing:' + key.slice(4), { stamp: 'x' }) };
+    t3 = await launch(root, records);
+    // The repository itself, and one that could be the owner of a map that names none.
+    for (const target of [undefined, ...namesOwner(value) ? [] : [{ member: 'repository', root: inner }]]) {
+      if (reason === 'newer') {
+        await assert.rejects(t3.lots('src', target), error => error.reason === 'incompatible', name);
+        assert.match(reply({ ok: false, pluginError: { reason: 'incompatible' } }), /Update TraceDecay/);
+      } else {
+        const shown = await t3.page({ directory: 'src' }, target);
+        assert.equal(shown.unkept, 'damaged', name);
+        assert.match(reply({ ok: true, value: shown }), /can’t be read/);
+      }
+    }
+    await t3.close();
+    assert.deepEqual([...headsIn(records)], [[key, value]], name);
+    for (const [part, saved] of base.rows) if (part !== key) assert.deepEqual(records.rows.get(part), saved, name);
+  }
+  // It changes after the reader looked, and keeps its stamp. The host does not write over it either.
+  const upgraded = { ...head, format: 2 };
+  const records = { revision: base.revision, rows: new Map(base.rows) };
+  t3 = await launch(root, records, { replied: reply => {
+    if (reply.need !== 'save') return;
+    records.rows.set(key, upgraded);
+    records.revision++;
+  } });
+  await assert.rejects(t3.lots());
+  assert.deepEqual([...headsIn(records)], [[key, upgraded]]);
+  await t3.close();
+  t3 = await launch(root, { revision: base.revision, rows: new Map(base.rows) });
+  assertKept(before, await t3.lots());
+});
+
+test('every record stays within the limit of T3, whatever the shape of the repository', () => {
+  const grow = (map, paths) => {
+    const next = placeOn(map && unpackMap(packMap(map)), paths, { salt: 's' }).map;
+    assert.ok(largest(next) <= recordLimit, `${largest(next)} bytes`);
+    return next;
+  };
+  for (const count of [505, 1020, 4000]) grow(undefined, Array.from({ length: count }, (_, i) => [`packages/p${i}/package.json`, `packages/p${i}/index.ts`]).flat());
+  // A flat folder is regenerated under other names, and its street gains runs and spare lots.
+  let map;
+  for (const folder of ['gen', 'gen2', 'gen3', 'gen4', 'gen']) map = grow(map, ['src/a.ts', ...files(folder, 8000)]);
+  // A third of the files is replaced again and again, in one of three folders for a while.
+  map = undefined;
+  let live = files('busy/d0', 6000);
+  for (let round = 0; round < 16; round++) {
+    map = grow(map, live);
+    live = live.filter((_, i) => i % 3 !== round % 3);
+    live.push(...files('busy/d' + (round + 1 >> 2) % 3, 6000 - live.length, 6000 * (round + 1)));
+  }
+  // One folder that grows a little at a time holds many short runs, between streets that grow too.
+  map = undefined;
+  for (let count = 40; count <= 4000; count += 40) map = placeOn(map, [...files('flat', count), ...files('other', count)], { salt: 's' }).map;
+  grow(map, [...files('flat', 4001), ...files('other', 4000)]);
+});
+
+/** Rounds of files that leave, are renamed and arrive, the same on every run. */
+function* churn(count, rounds) {
+  let seed = 7;
+  const random = limit => (seed = seed * 48271 % 2147483647) % limit;
+  const live = Array.from({ length: count }, (_, i) => `d${i % 40}/s${i % 7}/f${i}.ts`);
+  yield [...live];
+  for (let round = 0; round < rounds; round++) {
+    for (let i = 0; i < count / 8; i++) live.splice(random(live.length), 1);
+    for (let i = 0; i < count / 20; i++) live[random(live.length)] += '.r' + round + '-' + i;
+    for (let i = 0; i < count / 8; i++) live.push(`${i % 3 ? 'd' + random(40) : 'new' + round}/n${round}-${i}.ts`);
+    yield [...live];
+  }
+}
+
+test('a place does not depend on restarts, on the salt or on the order of a listing', () => {
+  let running, restarted, salted, seen = new Map();
+  for (const paths of churn(1500, 40)) {
+    const one = placeOn(running, paths, { salt: 's' });
+    const two = placeOn(restarted && unpackMap(packMap(restarted)), paths.toReversed(), { salt: 's' });
+    const three = placeOn(salted, paths, { salt: 'another machine' });
+    assert.equal(two.map.stamp, one.map.stamp);
+    for (const [path, lot] of one.survey.parcels) {
+      assert.equal(two.survey.parcels.get(path), lot);
+      assert.equal(three.survey.parcels.get(path), lot);
+    }
+    assertKept(seen, one.survey.parcels);
+    seen = one.survey.parcels;
+    [running, restarted, salted] = [one.map, two.map, three.map];
+  }
+  // A repository without a map is placed as its history arrived. Names that left it are given up in one order too.
+  const history = Array.from({ length: 6 }, (_, i) => files('old' + i, 30).concat(files('src', 5 * (i + 1))));
+  const [a, b] = ['s', 'another machine'].map(salt => placeOn(undefined, files('src', 40), { salt, history }));
+  assert.deepEqual([...a.survey.parcels], [...b.survey.parcels]);
+  const lots = ({ map }) => Array.from(map.files, ([, entry]) => [entry].flat()).sort((a, b) => a[0] - b[0]);
+  assert.deepEqual(lots(a), lots(b));
+  const [c, d] = [a, b].map(({ map }) => placeOn(map, files('src', 90), {}));
+  assert.deepEqual([...c.survey.parcels], [...d.survey.parcels]);
+});
+
+test('the lots of the files gone longest are given up first, and none that another worktree holds', () => {
+  const name = nameIn('s'), keep = files('src', 10);
+  // Those that leave first stand on the higher lots, so the order of lots alone would give up the others.
+  const first = files('src', 4, 200), second = files('src', 4, 100);
+  const start = () => {
+    let { map } = placeOn(undefined, [...keep, ...first, ...second], { salt: 's' });
+    ({ map } = placeOn(map, [...keep, ...second, 'src/x0.ts'], {}));
+    return placeOn(map, [...keep, 'src/x0.ts', 'src/x1.ts'], {}).map;
+  };
+  const holds = (map, paths) => paths.filter(path => map.files.get(name(path)) !== undefined).length;
+  let turned = start();
+  for (let i = 0; i < 20 && holds(turned, first) === 4 && holds(turned, second) === 4; i++) turned = placeOn(turned, [...keep, ...files('src', 4, 1000 + 10 * i)], {}).map;
+  assert.ok(holds(turned, first) < 4);
+  assert.equal(holds(turned, second), 4, 'those that left later stay');
+  let held = start();
+  const other = new Set(first.map(name));
+  for (let i = 0; i < 12; i++) held = placeOn(held, [...keep, ...files('src', 4, 1000 + 10 * i)], { held: id => other.has(id) }).map;
+  assert.deepEqual([holds(held, first), holds(held, second)], [4, 0]);
+});
+
+test('files that only a worktree still holds keep their lots, however much the main checkout changes', async t => {
+  const { temp, git, add, commit, repository, launch } = await world(t);
+  const root = await repository('one', files('src', 6)), tree = join(temp, 'tree'), records = noRecords();
+  git(root, 'worktree', 'add', '-q', '-b', 'topic', tree);
+  // They stand on the street where the main checkout builds.
+  await add(tree, files('src', 6, 100));
+  commit(tree);
+  const t3 = await launch(root, records), before = await t3.lots('src', { worktree: tree });
+  for (let round = 0; round < 8; round++) {
+    await rm(join(root, 'src'), { recursive: true });
+    await add(root, files('src', 6, 1000 + 10 * round));
+    commit(root);
+    await t3.lots();
+  }
+  const { peak, turn } = only(records).head;
+  assert.ok(peak === 12 && turn > 24, 'lots were given up meanwhile');
+  assert.deepEqual([...await t3.lots('src', { worktree: tree })], [...before]);
+});
+
+/** A repository with a grown map: planning it again would put its files elsewhere. */
+async function grown({ add, commit, launch }, root, records, target, project = root) {
+  let t3 = await launch(project, records);
+  await t3.lots('src', target);
+  await add(root, ['src/0.ts', 'src/00.ts', 'src/b.ts']);
+  const lots = await t3.lots('src', target);
+  await t3.close();
+  commit(root, 'grown');
+  return lots;
+}
+
+test('a repository in the project’s own folder is known by its history, or else by most of its files', async t => {
+  const w = await world(t), { temp, git, repository, commit, launch } = w, root = join(temp, 'project');
+  /** Another history. Commits made in one second with the same files would be the same commit. */
+  const make = async (name, paths) => {
+    const path = await repository(name, paths);
+    git(path, 'commit', '-q', '--amend', '-m', name);
+    return path;
+  };
+  const records = noRecords();
+  await rename(await make('first', files('src', 40)), root);
+  const before = await grown(w, root, records);
+  const visit = async () => {
+    const t3 = await launch(root, records), lots = await t3.lots();
+    await t3.close();
+    return lots;
+  };
+  let place = 'first';
+  const swap = async next => {
+    await rename(root, join(temp, place));
+    await rename(join(temp, next), root);
+    place = next;
+  };
+  for (const [i, name] of ['second', 'third'].entries()) {
+    await make(name, files('src', 60, 100 * (i + 1)));
+    await swap(name);
+    await visit();
+  }
+  await swap('first');
+  assert.deepEqual([...await visit()], [...before]);
+  assert.equal(headsIn(records).size, 3);
+  // The same three, as fresh clones that no longer have their Git folders.
+  for (const name of ['second', 'first']) {
+    await swap(name);
+    const copy = join(temp, 'copy');
+    git(temp, 'clone', '-q', root, copy);
+    await rm(root, { recursive: true });
+    await rename(copy, root);
+    if (name === 'first') assert.deepEqual([...await visit()], [...before]);
+    else await visit();
+  }
+  assert.equal(headsIn(records).size, 3);
+
+  // Its history starts over. Thirty-three of forty-three files is enough, and one less is another repository.
+  const restart = async (common, message) => {
+    await rm(join(root, '.git'), { recursive: true });
+    await rm(join(root, 'src'), { recursive: true });
+    await w.add(root, [...before.keys()].slice(0, common).concat(files('src', before.size - common, 1000)));
+    git(root, 'init', '-q', '-b', 'main');
+    commit(root, message);
+    return visit();
+  };
+  const saved = { revision: records.revision, rows: new Map(records.rows) };
+  assertKept(before, await restart(33, 'again'));
+  assert.equal(headsIn(records).size, 3);
+  Object.assign(records, { revision: saved.revision, rows: new Map(saved.rows) });
+  const heads = new Map(headsIn(records));
+  await restart(32, 'once more');
+  assert.equal(headsIn(records).size, 4);
+  for (const [key, head] of heads) assert.deepEqual(records.rows.get(key), head);
+});
+
+test('the share of files that makes a repository the same one is three in four', () => {
+  const { map } = placeOn(undefined, files('src', 40), { salt: 's' });
+  assert.equal(resembles(map, files('src', 30)), true);
+  assert.equal(resembles(map, files('src', 29)), false);
+  assert.equal(resembles(map, files('src', 53)), true);
+  assert.equal(resembles(map, files('src', 54)), false);
+});
+
+test('a new clone keeps the map, and a shallow one is never taken for another repository', async t => {
+  const w = await world(t), { temp, git, add, commit, repository, launch } = w;
+  const project = await repository('project', files('src', 4));
+  const clone = async (inner, ...args) => {
+    const copy = join(temp, 'copy');
+    git(temp, 'clone', '-q', ...args, 'file://' + inner, copy);
+    await rm(inner, { recursive: true });
+    await rename(copy, inner);
+  };
+  const cases = {
+    'full': inner => clone(inner),
+    'shallow, after another commit': async inner => { await add(inner, ['docs/x.md']); commit(inner); await clone(inner, '--depth', '1'); },
+    'full, after its first branch was squashed': async inner => {
+      git(inner, 'checkout', '-q', 'main');
+      git(inner, 'merge', '-q', '--squash', 'topic');
+      commit(inner, 'squashed');
+      git(inner, 'branch', '-D', 'topic');
+      // Most of its files are new by then, so only a commit of the default branch can tell.
+      await add(inner, files('src', 60, 500));
+      commit(inner);
+      await clone(inner);
+    },
+    'still being cloned': async inner => {
+      await rename(inner, join(temp, 'whole'));
+      git(temp, 'init', '-q', '-b', 'main', inner);
+      await add(inner, ['src/first.ts']);
+      const t3 = await launch(project, records);
+      await t3.lots('src', { member: 'repository', root: inner });
+      await t3.close();
+      await rm(inner, { recursive: true });
+      await clone(join(temp, 'whole'));
+      await rename(join(temp, 'whole'), inner);
+    },
+  };
+  let records;
+  for (const [name, change] of Object.entries(cases)) {
+    records = noRecords();
+    const inner = await repository('inner', files('src', 5)), target = { member: 'repository', root: inner };
+    git(inner, 'checkout', '-q', '-b', 'topic');
+    await add(inner, ['src/topic.ts']);
+    commit(inner, 'topic');
+    const before = await grown(w, inner, records, target, project);
+    await change(inner);
+    const t3 = await launch(project, records), after = await t3.lots('src', target);
+    assertKept(before, after);
+    assert.equal([...before.keys()].filter(path => after.has(path)).length, before.size, name);
+    only(records);
+    const { revision } = records;
+    await t3.lots('src', target);
+    assert.equal(records.revision, revision, name + ': reading again saves nothing');
+    await t3.close();
+    await rm(inner, { recursive: true });
+  }
+
+  // Shallow strangers may use the map. They neither take a lot from the repository it was made for nor its name.
+  records = noRecords();
+  const inner = await repository('inner', files('src', 40)), target = { member: 'repository', root: inner };
+  const before = await grown(w, inner, records, target, project), { checkout } = only(records).head;
+  await rename(inner, join(temp, 'away'));
+  for (const round of [1, 2, 3]) {
+    await repository('inner', files('src', 60, 100 * round));
+    await clone(inner, '--depth', '1');
+    const t3 = await launch(project, records);
+    await t3.lots('src', target);
+    await t3.close();
+    await rm(inner, { recursive: true });
+  }
+  assert.deepEqual(only(records).head.checkout, checkout);
+  await rename(join(temp, 'away'), inner);
+  const t3 = await launch(project, records);
+  assert.deepEqual([...await t3.lots('src', target)], [...before]);
+});
+
+test('a map remembers a few commits, with one of the default branch', async t => {
+  const { git, add, commit, repository, launch } = await world(t);
+  const root = await repository('one', files('src', 3)), records = noRecords(), main = git(root, 'rev-parse', 'HEAD').trim();
+  git(root, 'checkout', '-q', '-b', 'topic');
+  const t3 = await launch(root, records);
+  let head;
+  for (let i = 0; i < 12; i++) {
+    await add(root, [`src/x${i}.ts`]);
+    commit(root);
+    head = git(root, 'rev-parse', 'HEAD').trim();
+    await t3.lots();
+    const { checkout: { commits } } = only(records).head;
+    assert.deepEqual(commits.slice(0, 2), [main, head]);
+    assert.ok(commits.length <= 8);
+  }
+  const { revision } = records;
+  git(root, 'commit', '-q', '--allow-empty', '-m', 'nothing new');
+  await t3.lots();
+  assert.equal(records.revision, revision, 'a commit alone is not worth a write');
+});
+
+test('a place that a repository left says nothing about the next one there', async t => {
+  const { temp, git, add, commit, repository, launch } = await world(t), records = noRecords(), member = 'repository';
+  const root = await repository('one', files('src', 5)), linked = join(temp, 'linked');
+  git(root, 'worktree', 'add', '-q', '-b', 'topic', linked);
+  let t3 = await launch(root, records);
+  const main = await t3.lots();
+  assertKept(main, await t3.lots('src', { member, root: linked }));
+  only(records);
+  await t3.close();
+  // An unrelated repository stands where a worktree of the project was.
+  git(root, 'worktree', 'remove', '--force', linked);
+  await repository('linked', files('src', 4, 50));
+  git(linked, 'commit', '-q', '--amend', '-m', 'not related');
+  t3 = await launch(root, records);
+  await t3.lots('src', { member, root: linked });
+  assert.equal(headsIn(records).size, 2);
+  const settled = async (...reads) => {
+    for (const read of reads) await read();
+    const { revision } = records;
+    for (const read of [...reads, ...reads]) await read();
+    assert.equal(records.revision, revision, 'reading again saves nothing');
+  };
+  await settled(() => t3.lots(), () => t3.lots('src', { member, root: linked }));
+  // A linked worktree that is listed too adds no place, so the two reads never rewrite each other's.
+  const tree = join(temp, 'tree');
+  git(root, 'worktree', 'add', '-q', '-b', 'other', tree);
+  await settled(() => t3.lots(), () => t3.lots('src', { member, root: tree }));
+  await t3.close();
+
+  // A repository moves within the project. Its Git folder alone says so: it has no commit yet.
+  const old = join(temp, 'old'), moved = join(temp, 'moved');
+  await mkdir(old);
+  git(old, 'init', '-q', '-b', 'main');
+  await add(old, files('src', 5, 70));
+  t3 = await launch(root, records);
+  await t3.lots('src', { member, root: old });
+  await add(old, ['src/0.ts']);
+  const before = await t3.lots('src', { member, root: old });
+  await rename(old, moved);
+  assert.deepEqual([...await t3.lots('src', { member, root: moved })], [...before]);
+  assert.equal(headsIn(records).size, 3);
+  commit(moved, 'first');
+  await t3.lots('src', { member, root: moved });
+  // A clone of it at the old place is a repository of its own.
+  git(temp, 'clone', '-q', moved, old);
+  await settled(() => t3.lots('src', { member, root: moved }), () => t3.lots('src', { member, root: old }));
+  assert.equal(headsIn(records).size, 4);
+  assert.deepEqual([...await t3.lots('src', { member, root: moved })], [...before]);
+});
+
+test('a repository that is cloned again keeps its map, also when a linked worktree of it is read first', async t => {
+  const w = await world(t), { temp, git, launch } = w, records = noRecords(), member = 'repository';
+  const project = await w.repository('project', files('src', 3)), inner = await w.repository('inner', files('src', 5)), linked = join(temp, 'linked');
+  const before = await grown(w, inner, records, { member, root: inner }, project), copy = join(temp, 'copy');
+  git(temp, 'clone', '-q', inner, copy);
+  await rm(inner, { recursive: true });
+  await rename(copy, inner);
+  git(inner, 'worktree', 'add', '-q', '-b', 'topic', linked);
+  const t3 = await launch(project, records);
+  for (const root of [linked, inner]) assert.deepEqual([...await t3.lots('src', { member, root })], [...before]);
+  only(records);
+});
+
+test('a copy never takes the map of an original that is still in the project, whichever is read first', async t => {
+  const w = await world(t), { temp, git, launch } = w, member = 'repository';
+  const project = await w.repository('project', files('src', 3)), outside = join(temp, 'outside');
+  const inside = name => join(project, name), read = (t3, root) => t3.lots('src', { member, root });
+  for (const [name, { to, listed = [], closed, inherits, fails }] of Object.entries({
+    'moved within the project': { to: inside('deep/er/b') },
+    'moved to a folder outside that the project lists': { to: outside, listed: [outside] },
+    'listed outside, but it does not answer': { to: outside, listed: [join(temp, 'nowhere')] },
+    'part of the project cannot be read': { to: outside, closed: true },
+    'gone from the project': { to: outside, inherits: true },
+    'the list cannot be read': { to: outside, fails: true },
+  })) {
+    const records = noRecords(), place = inside('a'), first = await w.repository('first', files('src', 5));
+    await rename(first, place);
+    const before = await grown(w, place, records, { member, root: place }, project), { key, head } = only(records);
+    await mkdir(join(to, '..'), { recursive: true });
+    await rename(place, to);
+    git(temp, 'clone', '-q', to, place);
+    if (closed) { await mkdir(inside('shut')); await chmod(inside('shut'), 0); }
+    const stored = JSON.stringify([...records.rows]);
+    let broken = fails;
+    const t3 = await launch(project, records, { listed: () => { if (broken) throw Error('no answer'); return listed; } });
+    if (fails) {
+      await assert.rejects(read(t3, place), error => error.reason === 'unavailable', name);
+      assert.equal(JSON.stringify([...records.rows]), stored, name);
+      broken = false;
+    }
+    const copy = await read(t3, place);
+    if (inherits || fails) {
+      assert.deepEqual([...copy], [...before], name);
+      only(records);
+    } else {
+      assert.equal(headsIn(records).size, 2, name);
+      assert.deepEqual(records.rows.get(key), head, name);
+      assert.deepEqual([...await read(t3, to)], [...before], name);
+      assert.deepEqual([...await read(t3, place)], [...copy], name);
+    }
+    await t3.close();
+    if (closed) { await chmod(inside('shut'), 0o700); await rm(inside('shut'), { recursive: true }); }
+    for (const path of [place, to]) await rm(path, { recursive: true });
+  }
 });

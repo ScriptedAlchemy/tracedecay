@@ -1,11 +1,11 @@
-import { lstat } from 'node:fs/promises';
-import { isAbsolute, relative, sep } from 'node:path';
+import { lstat, readFile, realpath } from 'node:fs/promises';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import * as Effect from 'effect/Effect';
 import { git } from './git.mjs';
-import { digest } from './workerSources.mjs';
+import { digest, readHead } from './workerSources.mjs';
 
 /**
- * The key a checkout's map is saved under: where it stands in its project. The
+ * The key of a checkout: where it stands in its project. The
  * project's own folder is ''. A checkout inside it is known by its path from
  * that folder, so moving the project keeps every key. A checkout elsewhere is
  * known by its full path. Both roots must be canonical.
@@ -27,3 +27,23 @@ export const folderMark = Effect.fn('TraceDecay.folderMark')(function* (commonDi
 /** Whether a repository holds a commit. Only a clear answer counts: a slow or failed read is an error. */
 export const holdsCommit = (root, commit) => git(root, ['rev-parse', '--quiet', '--verify', '--end-of-options', commit + '^{commit}']).pipe(
   Effect.as(true), Effect.catchIf(error => error.code === 1, () => Effect.succeed(false)));
+
+/** Where a remote or a local repository keeps the work that stays, likeliest first. */
+const mainlines = ['refs/remotes/origin/HEAD', 'refs/remotes/origin/main', 'refs/remotes/origin/master', 'refs/heads/main', 'refs/heads/master'];
+/** Commits to recognise a repository by: one of its default branch, which outlives a squashed one, and the one checked out. */
+export const markCommits = Effect.fn('TraceDecay.markCommits')(function* (root) {
+  const listed = yield* git(root, ['for-each-ref', '--format=%(refname) %(objectname)', ...mainlines]);
+  const refs = new Map(listed.split('\n').filter(Boolean).map(line => line.split(' ')));
+  const mainline = mainlines.find(ref => refs.has(ref));
+  return [...new Set([refs.get(mainline), yield* readHead(root)])].filter(Boolean);
+});
+/** A shallow clone lacks most commits of its own history. */
+export const isShallow = root => git(root, ['rev-parse', '--is-shallow-repository']).pipe(Effect.map(answer => answer.trim() !== 'false'));
+
+/** Whether a checkout is a linked worktree, whose repository has its main folder elsewhere. */
+export const isLinked = (root, commonDirectory) => Effect.tryPromise(async () => {
+  const pointer = join(root, '.git');
+  if ((await lstat(pointer)).isDirectory()) return false;
+  const [, named] = /^gitdir: (.+?)\r?\n?$/.exec(await readFile(pointer, 'utf8')) ?? [];
+  return !named || await realpath(resolve(root, named)) !== commonDirectory;
+});

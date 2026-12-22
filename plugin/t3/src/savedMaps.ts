@@ -11,7 +11,9 @@ import * as Option from 'effect/Option';
 import * as Queue from 'effect/Queue';
 import * as Schedule from 'effect/Schedule';
 import * as Schema from 'effect/Schema';
+import { partsOf, problemOf } from './core/lastingMap.mjs';
 import { catalogueFile, changesFile, forget, mapFile, readJson, tidy, writeJson } from './core/mapFiles.ts';
+import { saveOver } from './core/mapRules.ts';
 import { WorkerMapReply, workerMapSelection } from './core/survey.ts';
 
 // The lots of every repository in a project, saved with the project. T3 never
@@ -44,17 +46,15 @@ const retryDelay = Schedule.spaced(100).pipe(Schedule.jittered);
 const Stamp = Schema.String.check(Schema.isPattern(/^[\w-]{24}$/));
 const Head = Schema.Struct({ stamp: Stamp });
 const Changes = Schema.Struct({
-  id: Schema.String.check(Schema.isPattern(/^(place|place\/[a-f0-9]{64}|home\/[\w-]{24})$/)),
+  id: Stamp, revision: Schema.Int,
   base: Schema.NullOr(Stamp), head: Schema.Json, puts: Schema.Array(Schema.Tuple([Stamp, Schema.Json])), drops: Schema.Array(Stamp),
+  /** How many other checkouts had saved a map of their own, if this one was brought over. */
+  others: Schema.optionalKey(Schema.Int),
 });
 const decodeChanges = Schema.decodeUnknownOption(Changes);
 const decodeHead = Schema.decodeUnknownOption(Head);
 const decodeReply = Schema.decodeUnknownOption(WorkerMapReply);
 const stampIn = (head: unknown) => Option.getOrUndefined(Option.map(decodeHead(head), ({ stamp }) => stamp)) ?? null;
-const partsIn = (head: unknown) => {
-  const { files, streets } = head as { files?: unknown; streets?: unknown };
-  return [files, streets].flatMap(stamps => Array.isArray(stamps) ? stamps.filter(Schema.is(Stamp)) : []);
-};
 
 type Catalogue = { readonly revision: number; readonly heads: readonly (readonly [id: string, head: FeatureProjectStorageJson])[] };
 type Save = { readonly stamp: string; readonly reply: Deferred.Deferred<'saved' | 'again' | Unkept, FeatureProjectStorageError> };
@@ -89,7 +89,7 @@ const patiently = <A, R>(work: Effect.Effect<A, FeatureProjectStorageError, R>) 
 
 const readCatalogue = Effect.fn('TraceDecay.readMapCatalogue')(function* (desk: Desk) {
   const storage = yield* FeatureProjectStorage;
-  const { revision } = yield* storage.read(mapCollection.localId, headKey('place'));
+  const { revision } = yield* storage.read(mapCollection.localId, headKey('revision'));
   if (desk.catalogue?.revision !== revision) {
     const listed = yield* patiently(listAll('map:'));
     desk.catalogue = { revision: listed.revision, heads: listed.records.map(({ key, value }) => [key.slice(4), value] as const) };
@@ -102,11 +102,12 @@ const commitMap = Effect.fn('TraceDecay.commitMap')(function* (desk: Desk, stamp
   const writer = yield* FeatureProjectStorageWriter;
   const change = Option.getOrUndefined(decodeChanges(yield* files(() => readJson(desk.directory, changesFile(stamp)))));
   if (!change || stampIn(change.head) !== stamp) return 'again' as const;
-  const { id, base, head, puts, drops } = change;
+  const { id, base, head, puts, drops, others } = change;
   const { revision, heads } = yield* readCatalogue(desk);
   const held = heads.find(([other]) => other === id)?.[1];
-  if (held !== undefined && stampIn(held) === stamp) return 'saved' as const;
-  if ((held === undefined ? null : stampIn(held)) !== base) return 'again' as const;
+  const decision = held === undefined ? saveOver(undefined, false, base === null && change.revision === revision)
+    : saveOver(problemOf(held), stampIn(held) === stamp, stampIn(held) === base);
+  if (decision !== 'write') return decision;
   if (held === undefined && heads.length >= maxMaps) return 'limit' as const;
 
   const parts: Change[] = puts.map(([part, value]) => ({ type: 'put', key: partKey(id, part), value }));
@@ -140,9 +141,7 @@ const commitMap = Effect.fn('TraceDecay.commitMap')(function* (desk: Desk, stamp
       mutationId: `${generation}.map.${current}`, expectedRevision: current, changes: [first, ...others] }));
   }
   desk.catalogue = { revision: current, heads: [...heads.filter(([other]) => other !== id), [id, head]] };
-  const brought = (head as { brought?: { others?: unknown } }).brought;
-  if (base === null && brought) yield* Effect.logInfo('Kept the map of the first listed checkout for the whole repository',
-    { map: id, otherMaps: brought.others });
+  if (others !== undefined) yield* Effect.logInfo('Kept the map of the first listed checkout for the whole repository', { map: id, otherMaps: others });
   return 'saved' as const;
 });
 
@@ -156,11 +155,11 @@ const sweep = Effect.gen(function* () {
   let { revision } = heads;
   for (const mark of marks.records) {
     const id = mark.key.slice(8), head = heads.records.find(({ key }) => key === headKey(id))?.value;
-    const needed = new Set(head === undefined ? [] : partsIn(head).map(part => partKey(id, part)));
+    const needed = new Set(head === undefined || problemOf(head) ? [] : partsOf(head).map(part => partKey(id, part)));
     const parts = yield* listAll(partKey(id, ''));
     if (parts.revision !== revision) return;
     // A newer release may name its parts in fields this one cannot read.
-    const own = head === undefined || (head as { format?: unknown }).format === 1;
+    const own = head === undefined || !problemOf(head);
     const keys = [...(own ? parts.records.map(({ key }) => key).filter(key => !needed.has(key)) : []), mark.key];
     for (let at = 0; at < keys.length; at += commitChanges) {
       const [first, ...others] = keys.slice(at, at + commitChanges).map(key => ({ type: 'delete', key } as const));
@@ -218,8 +217,10 @@ const findDesk = Effect.fn('TraceDecay.findMapDesk')(function* (scope: { environ
 export const readPlaced = Effect.fn('TraceDecay.readPlaced')(function* <E, R>(
   scope: { environmentId: string; projectId: string }, member: 'project' | 'repository' | undefined, survey: { readonly [key: string]: Json },
   query: (input: Json) => Effect.Effect<Json, E, R>,
+  /** The project's other repositories, which can stand outside its folder. */
+  others: Effect.Effect<readonly ((input: Json) => Effect.Effect<Json, unknown, R>)[], unknown, R>,
 ) {
-  let unkept: Unkept | undefined, laid: string | undefined;
+  let unkept: Unkept | undefined, laid: string | undefined, sought: { [id: string]: 'here' | 'gone' | 'unsure' } | undefined;
   for (let attempt = 0; attempt < 12; attempt++) {
     const desk = yield* findDesk(scope);
     const catalogue = yield* readCatalogue(desk);
@@ -231,14 +232,21 @@ export const readPlaced = Effect.fn('TraceDecay.readPlaced')(function* <E, R>(
       if (old !== undefined) yield* files(() => forget(desk.directory, catalogueFile(old)));
     }
     if (desk.refusal && desk.refusal.until > (yield* Clock.currentTimeMillis)) unkept ??= desk.refusal.reason;
-    const answer = yield* query({ survey, map: { revision, ...(member !== undefined && { member }), ...(unkept && { unkept }) } });
+    const answer = yield* query({ survey, map: { revision, ...(member !== undefined && { member }), ...(unkept && { unkept }), ...(sought && { sought }) } });
     // The reader has taken the parts in by now. A restarted one asks for them again.
     if (laid) yield* files(() => forget(desk.directory, laid!));
     laid = undefined;
     const reply = Option.getOrUndefined(decodeReply(answer));
     if (!reply) return answer;
     if (reply.refused) return yield* failed('incompatible');
-    if (reply.need === 'maps') delete desk.laidOut;
+    if (reply.need === 'original' && reply.original !== undefined) {
+      const seek = reply.original;
+      // One that does not answer may be the original.
+      const asked = yield* others.pipe(Effect.mapError(() => failed('unavailable')));
+      const stands = yield* Effect.forEach(asked, ask => ask({ survey, map: { revision, seek } }).pipe(
+        Effect.map(answer => Option.getOrUndefined(decodeReply(answer))?.stands), Effect.orElseSucceed(() => undefined)), { concurrency: 4 });
+      sought = { ...sought, [seek]: stands.includes(true) ? 'here' : stands.includes(undefined) ? 'unsure' : 'gone' };
+    } else if (reply.need === 'maps') delete desk.laidOut;
     else if (reply.need === 'parts' && reply.id !== undefined) {
       const { id } = reply, stamp = stampIn(heads.find(([other]) => other === id)?.[1]);
       const parts = yield* patiently(listAll(partKey(id, '')));

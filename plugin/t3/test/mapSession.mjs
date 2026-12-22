@@ -1,6 +1,7 @@
 // One T3 server process on a data folder, for projectMapHost.test.mjs. It runs
 // the steps in TD_MAP_SESSION and writes their answers to the named file.
-import { writeFile } from 'node:fs/promises';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import * as DateTime from 'effect/DateTime';
 import * as Effect from 'effect/Effect';
 import { identity } from '../src/schema.ts';
@@ -34,7 +35,27 @@ const projectEvent = (projectId, type, payload) => Effect.gen(function* () {
     eventId: commandId, aggregateKind: 'project', aggregateId: projectId, commandId, causationEventId: null, correlationId: null,
     metadata: {}, occurredAt: iso, type, payload: { projectId, ...payload } } });
 });
+const pageOf = (project, directory = '') => patient(invoke({ type: 'project', projectId: project }, 'project-map', { directory, offset: 0, branches: false }));
 const actions = {
+  /** Open the first page only, and say if its places are not kept. */
+  show: ({ project }) => Effect.map(pageOf(project), ({ value, error }) => ({ ...(error && { error }), ...(value?.unkept && { unkept: value.unkept }) })),
+  /** Replace a third of the files in each round and open a page. New files keep to one folder for four rounds, then to the next. */
+  churn: ({ project, root, files, rounds }) => Effect.gen(function* () {
+    let live = [];
+    const write = path => mkdir(dirname(join(root, path)), { recursive: true }).then(() => writeFile(join(root, path), ''));
+    let next = 0;
+    const arrive = (count, round) => Array.from({ length: count }, () => { live.push(`busy/d${(round >> 2) % 3}/f${next++}.ts`); return write(live.at(-1)); });
+    yield* Effect.promise(() => Promise.all(arrive(files, 0)));
+    for (let round = 0; round <= rounds; round++) {
+      const { value, error } = yield* pageOf(project);
+      if (error || value.unkept) return { error, unkept: value?.unkept, round };
+      const left = live.filter((_, i) => i % 3 === round % 3);
+      yield* Effect.promise(() => Promise.all(left.map(path => rm(join(root, path)))));
+      live = live.filter((_, i) => i % 3 !== round % 3);
+      yield* Effect.promise(() => Promise.all(arrive(left.length, round + 1)));
+    }
+    return {};
+  }),
   create: ({ project, root }) => host.createProjectAt(project, root),
   track: ({ project, folders }) => projectEvent(project, 'project.meta-updated', { trackedFolders: folders, updatedAt: iso }),
   remove: ({ project }) => projectEvent(project, 'project.deleted', { deletedAt: iso }),

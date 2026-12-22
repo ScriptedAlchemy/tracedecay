@@ -3,7 +3,7 @@ import { memoryPlanner } from './memoryPlan.ts';
 import { backgroundConsumerInventoryImplementation, backgroundConsumerPlanImplementation } from './backgroundConsumer.ts';
 import { summaryPlanner } from './summaryPlan.ts';
 import type { PluginOperationJson, ThreadId } from '@t3tools/contracts';
-import { FeatureEvidenceError, FeatureProjectEvidence } from '@t3tools/plugin-api/feature-evidence';
+import { FeatureEvidence, FeatureEvidenceError, FeatureProjectEvidence } from '@t3tools/plugin-api/feature-evidence';
 import {
   FeatureProjectStorage, FeatureProjectStorageWriter, FeatureProjectStorageError, FeatureProjectStorageRecord,
   type FeatureProjectStorageCommit, type FeatureProjectStoragePage,
@@ -45,6 +45,7 @@ import { hostedSummaryHistory } from './lcm/history.ts';
 import { peerActivity, threadActivity } from './peerActivity.ts';
 import { Checkpoint, ThreadSummary, generationModels, identity, openIssues, readSquad, projectRepositories, projectLand, projectSurvey, threadSurvey, Survey, projectGraph, threadGraph, RepositoryGraph, projectPlaces, threadPlaces, Places } from './schema.ts';
 import type { surveyInput } from './core/survey.ts';
+import { activeWorkspace } from './workspaceScope.ts';
 
 const PREFIX = 'thread/';
 const CHECKPOINT_KEY = 'checkpoint';
@@ -532,7 +533,9 @@ function queryProjectEngine(invocation: ProjectInvocation, repository: string | 
 /** A page of a project's streets. Its doors stand on the saved map of the selected repository. */
 const placedProject = (invocation: ProjectInvocation, repository: string | undefined, survey: typeof surveyInput.Type) =>
   readPlaced(invocation.scope as ProjectScope, repository === undefined ? 'project' : 'repository',
-    { ...survey, environmentId: invocation.scope.environmentId }, input => queryProjectEngine(invocation, repository, input))
+    { ...survey, environmentId: invocation.scope.environmentId }, input => queryProjectEngine(invocation, repository, input),
+    (projectSelection(invocation)?.readProjectRepositories ?? Effect.succeed([])).pipe(Effect.map(rows =>
+      rows.filter(({ id }) => id !== repository).map(({ id }) => input => queryProjectEngine(invocation, id, input)))))
     .pipe(Effect.flatMap(decodeSurvey));
 /** Only a map from a newer release has an answer that asking again cannot change. */
 const mapFailure = (error: unknown) => isStorageError(error) && error.reason === 'incompatible' ? error : unavailableMap();
@@ -557,7 +560,14 @@ const checkoutMap = implementFeatureOperation(threadSurvey, Effect.fn('TraceDeca
   if (!queryProjectWorker) return yield* unavailableMap();
   // A thread names a repository by an ID of its own, which says nothing about the member of the project.
   return yield* readPlaced(scope, repository === undefined ? 'project' : undefined, { ...input, environmentId: scope.environmentId },
-    input => queryProjectWorker('project', 'engine', input, repository))
+    input => queryProjectWorker('project', 'engine', input, repository),
+    Effect.gen(function* () {
+      const evidence = yield* FeatureEvidence;
+      const workspace = yield* (evidence.readWorkspaceWithRepositories ?? evidence.readWorkspace);
+      if (!activeWorkspace(workspace, scope) || !workspace.repositories) return yield* unavailableMap();
+      return workspace.repositories.filter(({ id }) => id !== repository)
+        .map(({ id }) => (input: typeof PluginOperationJson.Type) => queryProjectWorker('project', 'engine', input, id));
+    }))
     .pipe(Effect.flatMap(decodeSurvey),
       // A registered repository has Git history. A folder page means the checkout is gone.
       Effect.filterOrFail(survey => repository === undefined || !survey.source),

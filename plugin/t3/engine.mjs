@@ -14,7 +14,8 @@ import * as Schema from 'effect/Schema';
 import { inStreetOrder, neighbourhood } from '../../dashboard/scripts/bramblewick-index/districts.mjs';
 import { mustGiveUp, nameIn, placeOn } from './src/core/lastingMap.mjs';
 import { homeOf, MapAsk, mapDesk } from './src/core/mapDesk.mjs';
-import { folderMark, holdsCommit, memberKey } from './src/core/repositoryMark.mjs';
+import { folderMark, holdsCommit, isLinked, isShallow, markCommits, memberKey } from './src/core/repositoryMark.mjs';
+import { seekCheckout } from './src/core/seekCheckout.mjs';
 import { drain, ownCodeEngines, rankedSources, retainedCheckouts, roster } from './src/core/codeEngines.mjs';
 import { readFrameLines, writeFrames } from './src/core/stdioFrames.ts';
 import { workerReads } from './src/core/readLimits.ts';
@@ -292,13 +293,22 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
   const home = homeOf(environmentId, land.projectId, commonDirectory);
   // The host says whether this read names a place in the project. A thread's own worktree does not.
   const member = selection?.member === 'repository' ? memberKey(realpathSync.native(projectFolder), root) : selection?.member && '';
+  const mark = selection && (yield* folderMark(commonDirectory));
+  if (selection?.seek !== undefined) return yield* Effect.fail(new MapAsk({ stands: mark === selection.seek }));
   const checkout = placed && selection ? {
-    id: yield* folderMark(commonDirectory),
-    commit: () => Effect.runPromise(readHead(root).pipe(Effect.map(head => head ?? null))),
+    id: mark,
+    /** Whether a Git folder still stands anywhere in the project's folder. */
+    seek: id => Effect.runPromise(seekCheckout(realpathSync.native(projectFolder), id)),
+    commits: () => Effect.runPromise(markCommits(root)),
     holds: commit => Effect.runPromise(holdsCommit(root, commit)),
+    shallow: () => Effect.runPromise(isShallow(root)),
+    linked: () => Effect.runPromise(isLinked(root, commonDirectory)),
+    /** Whether the project's own folder is a worktree of this repository. */
+    inProjectFolder: () => Effect.runPromise(repository(projectFolder).pipe(
+      Effect.map(own => own?.commonDirectory === commonDirectory), Effect.orElseSucceed(() => false))),
   } : undefined;
   // Ask first. A map that has to be fetched or cannot be read ends the survey before Git lists anything.
-  const chart = placed ? yield* drain(signal => land.desk({ selection, home, member, checkout, checkouts: async () => {
+  let chart = placed ? yield* drain(signal => land.desk({ selection, home, folder: commonDirectory, member, checkout, checkouts: async () => {
     // The project's own checkout, then its worktrees in Git's order.
     const listed = (await Effect.runPromise(git(root, ['worktree', 'list', '--porcelain', '-z']), { signal })).split('\0')
       .filter(line => line.startsWith('worktree ')).map(line => line.slice(9));
@@ -484,16 +494,19 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
     // which outlives this process, this checkout and the relocation window.
     if (chart) {
       const key = createHash('sha256').update(listed).update('\0').update(deleted).digest('hex');
+      let current;
+      const census = () => current ??= [...paths].filter(admitted);
+      if (chart.resolve) chart = yield* drain(() => chart.resolve(census()));
       const prior = land.current?.home === home && land.current.root === root && land.current.map === chart.map ? land.current : undefined;
       if (prior?.key === key) planned = { ...prior, chart };
       else {
-        const current = [...paths].filter(admitted);
-        const { map, member } = chart, salt = map?.salt ?? chart.salt ?? digest(JSON.stringify([home, 'map']));
-        const name = nameIn(salt);
+        census();
+        const { map, owner } = chart, salt = map?.salt ?? chart.salt, name = nameIn(salt);
         let held;
-        if (map && chart.shared && mustGiveUp(map, current, name)) held = yield* heldElsewhere(elsewhere, name);
-        planned = { key, home, root, chart, ...placeOn(map, current, { salt, member, held, name, home: chart.home, checkout: chart.checkout,
-          history: arrivals(current, untracked, recent) }) };
+        // A repository that may be another one takes no lot from the files of this map.
+        if (chart.unsure) held = () => true;
+        else if (map && chart.shared && mustGiveUp(map, current, name)) held = yield* heldElsewhere(elsewhere, name);
+        planned = { key, home, root, chart, ...placeOn(map, current, { salt, owner, held, name, history: arrivals(current, untracked, recent) }) };
       }
     }
     const page = directoryEntries(paths, directory, changed, search, offset, filesOnly, locate, planned?.survey);
