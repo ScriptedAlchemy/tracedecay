@@ -178,7 +178,7 @@ function gateway(parent: T.Object3D, site: DistrictSite, seed: number, title = s
   return {
     get site() { return site; },
     rail: undefined,
-    fittings: root,
+    get fittings() { return gate; },
     refresh(next: DistrictSite, _facades: Facades | undefined, label = next.label) {
       if (next.x !== site.x || next.y !== site.y || next.z !== site.z || next.gateway?.kind !== site.gateway?.kind) return false;
       if (label !== title || JSON.stringify(next) !== JSON.stringify(site)) {

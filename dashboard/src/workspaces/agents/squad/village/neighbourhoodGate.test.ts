@@ -76,6 +76,7 @@ it('leaves the road, the walker and the camera clear under every gate, both ways
       street.focus(v(gate.x, gate.y, gate.z), beyond.key);
       scene.updateMatrixWorld(true);
       const model = scene.getObjectByName(gate.key)!, parts: T.Box3[] = [];
+      expect(street.building(gate.key)).toBe(model);
       model.traverse(part => {
         if (!(part instanceof T.Mesh)) return;
         part.geometry.computeBoundingBox();

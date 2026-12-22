@@ -301,7 +301,8 @@ async function travel(t, id) {
           const building = frame?.getObjectByName(key);
           if (stopped && (!canvas?.isConnected || canvas.dataset.scene !== 'street' ||
             canvas.dataset.gate !== key || canvas.dataset.building !== building?.uuid)) return;
-          const sign = building?.getObjectByName('directory-sign-' + key);
+          // An entrance has no house sign. Its arch is the first thing built on the spot.
+          const sign = building?.getObjectByName('directory-sign-' + key) ?? building?.children[0];
           const walker = window.renderedWalker(stopped);
           if (walker && sign) return { ...walker, door: building.id, sign: sign.id, foundation: building.matrixWorld.toArray() };
         };
