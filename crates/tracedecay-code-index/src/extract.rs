@@ -51,6 +51,26 @@ pub fn import_statements(source: &str, extension: &str) -> Result<Vec<SourceSpan
         .collect())
 }
 
+pub use tracedecay_code_extraction::syntax::{SyntaxRead, SyntaxRows};
+
+/// Flat syntax rows for a file of `language`, from the grammar its extractor
+/// uses. `None` when the registry has no grammar under that identity.
+pub fn syntax_rows(
+    source: &str,
+    language: &LanguageId,
+    max_nodes: usize,
+    proceed: &dyn Fn() -> bool,
+) -> Option<Result<SyntaxRead, String>> {
+    let key = match language.as_str() {
+        "csharp" => "c_sharp",
+        key => key,
+    };
+    tracedecay_code_extraction::ts_provider::try_language(key).ok()?;
+    Some(tracedecay_code_extraction::syntax::syntax_rows(
+        key, source, max_nodes, proceed,
+    ))
+}
+
 /// The output of one language extractor for one validated file. Identical
 /// input, registry, and extractor revisions produce stable canonical rows
 /// and digests on every supported host; parse errors and unsupported

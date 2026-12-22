@@ -2,10 +2,13 @@
 //! Byte spans refer exclusively to the sanitized file digest returned with them.
 
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
 use napi::Result;
+use napi::bindgen_prelude::Uint32Array;
 use napi_derive::napi;
 use tracedecay_code_index::chunks::{CodeIndexImportEvidenceV1, CodeIndexUnresolvedReferenceV1};
+use tracedecay_code_index::extract::{SyntaxRead, syntax_rows};
 use tracedecay_code_index::languages::{LanguageRegistry, StaticLanguageRegistry};
 use tracedecay_code_index::lineage::LineageSymbolRecordV1;
 use tracedecay_domain::{
@@ -112,6 +115,59 @@ pub struct Facts {
     pub relations: Vec<Relation>,
     pub imports: Vec<Import>,
     pub unresolved: Vec<Reference>,
+}
+
+// One file at a time. The largest admitted source stays well inside both.
+const MAX_SYNTAX_NODES: usize = 400_000;
+const MAX_SYNTAX_TIME: Duration = Duration::from_secs(5);
+
+/// The parsed tree of one indexed file. `nodes` holds five numbers per node in
+/// preorder: `kind * 2 + named`, field, start byte, end byte and the row after
+/// the subtree. Kinds and fields index `names`. A state other than `rows`
+/// carries no nodes.
+#[napi(object, object_from_js = false)]
+pub struct Syntax {
+    pub state: String,
+    pub digest: Option<String>,
+    pub names: Vec<String>,
+    pub nodes: Uint32Array,
+}
+
+pub(crate) fn syntax(
+    prepared: &BTreeMap<String, PreparedFile>,
+    path: &str,
+    control: &Control,
+) -> Result<Syntax> {
+    let unread = |state: &str| Syntax {
+        state: state.to_owned(),
+        digest: None,
+        names: Vec::new(),
+        nodes: Uint32Array::new(Vec::new()),
+    };
+    let Some((row, captured, language)) = prepared
+        .get(path)
+        .and_then(|row| Some((row, row.captured.as_ref()?, row.file.language.as_ref()?)))
+    else {
+        return Ok(unread("not-indexed"));
+    };
+    let source = std::str::from_utf8(&captured.sanitized_bytes).map_err(native_error)?;
+    let started = Instant::now();
+    let proceed = || control.checkpoint().is_ok() && started.elapsed() < MAX_SYNTAX_TIME;
+    let Some(read) = syntax_rows(source, language, MAX_SYNTAX_NODES, &proceed) else {
+        return Ok(unread("unsupported"));
+    };
+    let read = read.map_err(native_error)?;
+    control.checkpoint()?;
+    Ok(match read {
+        SyntaxRead::Rows(rows) => Syntax {
+            state: "rows".to_owned(),
+            digest: Some(row.file.content_digest.to_string()),
+            names: rows.names,
+            nodes: Uint32Array::new(rows.nodes),
+        },
+        SyntaxRead::TooLarge => unread("too-large"),
+        SyntaxRead::Stopped => unread("timed-out"),
+    })
 }
 
 pub(crate) fn file(row: &SanitizedCodeFileV1) -> Result<File> {
