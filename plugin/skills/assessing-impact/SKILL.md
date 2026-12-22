@@ -1,44 +1,33 @@
 ---
 name: assessing-impact
-description: Use when the user asks what breaks, what to re-test, or which tests cover code before changing a function, signature, type, field, or file. Load this skill before the first tool call.
+description: Use when the user asks what breaks, what to re-test, or which tests cover code, or before you rename, move or change the signature of a symbol other files use. Load this skill before the first tool call.
 metadata:
   opencode/slash: "true"
 ---
 
 # Assessing impact
 
-Connect a proposed change to dependents and tests. For specified files,
-`diff_context` is prospective and analyzes every indexed symbol in those files.
-Use `pr_context` for exact committed changes or `commit_context` for exact
-staged/net HEAD-to-worktree declarations before tracing their consumers. For one
-known symbol, run the standalone CLI's node-depth impact and widen when its
-dependents warrant it:
+Send these requests to `tracedecay_project_code`.
 
-```sh
-tracedecay "$CHECKOUT" --project-code \
-  '{"operation":"impact","symbol":{"name":"greet","filePath":"src/a.ts"},"depth":1}'
-```
+| Question | Request |
+| --- | --- |
+| What depends on this symbol? | `{"operation":"impact","symbol":{"name":"greet","filePath":"src/a.ts"}}` |
+| Which tests reach it? | `{"operation":"tests","symbol":{"name":"greet","filePath":"src/a.ts"}}` |
+| What do these lines affect? | `{"operation":"affected","filePath":"src/a.ts","lineRanges":[{"start":2,"end":4}]}` |
+| Which files import this file? | `{"operation":"dependencies","filePath":"src/a.ts","direction":"imported-by"}` |
 
-`depth` defaults to 3 and accepts 1 through 4. Operation `tests` lists the tests
-that reach the same symbol. Resolve an ambiguous name, reported as `ambiguous`
-with candidates, before interpreting its consumers. `tracedecay "$CHECKOUT"
-<file> [symbol]` is file impact: one file's symbols, their direct callers and
-reaching tests. It does not walk callers to a depth.
+`impact` follows callers and imports 3 levels deep by default. Set `depth` from 1
+to 4. For one file at a glance, call `tracedecay_file_impact` with
+`{"path":"src/a.ts"}`. It lists direct callers only.
 
-`affected` and `test_risk` provide structural test evidence. A graph
-edge is not executed coverage: subprocesses, I/O, configuration, fixture loading,
-macros, and external consumers can be absent. Supplement the selected tests with
-the actual host or integration journey that exercises those boundaries. Zero
-indexed callers does not establish that a public API is unused.
+Before a rename or signature change, also run operation `references` and grep for
+the name. Strings, generated code, configuration and other repositories are
+outside the graph. TraceDecay does not edit files. Make the change with your
+host's editor or language server.
 
-Use `affected` with `files` for a fresh file-based test selection. The similarly
-named `affected_tests` reads a completed feedback cycle's selection and requires
-its server-minted `request_handle`.
+A test in the result reaches the code through static calls. That does not show
+the test ran or passed. Run it with the project's own test runner, and add the
+integration tests the graph cannot connect.
 
-`run_affected_tests` runs the supported Rust selection; other languages use their
-native runner. Check the reported selection and nonzero executed count. A passing
-selection supports only the behavior it exercised, not every possible consumer.
-
-**Report:** the dependents and the tests to run, each with its file, plus the
-freshness line when it is not `fresh` and the consumers the graph cannot see. Do
-not call a caller safe because the index shows no edge to it.
+**Report:** the dependents and the tests to run, each with its file, and the
+consumers the graph cannot see. Do not call a change safe because no edge was found.

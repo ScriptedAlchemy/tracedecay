@@ -38,15 +38,18 @@ test('list discovers the production model categories and unique IDs', async t =>
   const categories = new Map(entries.map(entry => [entry.id, entry.category]));
   for (const [id, category] of [
     ['operation-await', 'Operation benches'], ['operation-call', 'Operation benches'],
-    ['mill', 'Resident buildings'], ['landmark-library', 'District landmarks'], ['folder', 'Directory buildings'],
+    ['mill', 'Resident buildings'], ['folder', 'Directory buildings'],
     ['rabbit', 'Residents'], ['operator-walking', 'Operator actions'], ['stations', 'Work yards'],
-    ['boat-repair', 'Boats'], ['request-lantern', 'Signs'], ['building-facades', 'Building facades'],
+    ['boat-repair', 'Boats'], ['building-facades', 'Building facades'],
     ['boat-steamer', 'Boats'], ['spring-workshop', 'Landmarks'], ['traveller', 'Operator actions'],
     ['spring-promenade', 'Roads and paving'], ['function-workshop', 'Interiors'], ['spring-bridge', 'Bridges'],
     ['hanging-sign', 'Signs'], ['import-both', 'Arrows'], ['standpipe', 'Pipes'], ['conduit', 'Pipes'],
   ]) {
     assert.equal(categories.get(id), category, id);
   }
+  // The game mounts neither these homes nor the retired district and folder models.
+  for (const id of ['observatory', 'glasshouse', 'landmark-library', 'courier', 'tree', 'request-lantern', 'spring-fox'])
+    assert.equal(categories.has(id), false, id);
 });
 
 test('the artist library separates façades from paving and keeps alternate preset names searchable', async t => {
@@ -59,7 +62,6 @@ test('the artist library separates façades from paving and keeps alternate pres
   assert.equal(kit.category, 'Building facades');
   assert.ok(kit.roots.includes('mill'));
   assert.equal(byId.get('spring-promenade').category, 'Roads and paving');
-  assert.match(byId.get('landmark-mill').title, /Windmill/);
   assert.match(byId.get('mill').title, /Watermill/);
   assert.ok(byId.get('rabbit').aliases.includes('Residents/resident'));
   assert.ok(byId.get('operator-composing').aliases.includes('Operator actions/traveller-writing'));

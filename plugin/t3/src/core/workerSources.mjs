@@ -22,6 +22,17 @@ const sourcePatterns = (prefix, suffixes = extensions) => [...suffixes].map(ext 
 const declarationPrefixes = 'class|def|enum|fn|func|function|function*|interface|mod|struct|trait|export const|export let|export type|export var'.split('|');
 export const testPath = path => /(?:^|[/._-])(?:__tests__|tests?|specs?)(?:[/._-]|$)/i.test(path);
 
+const maxSearchTerms = 8;
+
+/** Words that select files and declarations for a symbol search. A lone
+ * character occurs in nearly every name, so it only counts on its own. */
+export function searchTerms(text) {
+  const words = [...new Map(text.trim().split(/\s+/).map(word => [word.toLowerCase(), word])).values()];
+  const usable = words.filter(word => word.length > 1);
+  const terms = usable.length ? usable.slice(0, maxSearchTerms) : [text.trim() || text];
+  return { terms, ignored: usable.length ? words.length - terms.length : 0 };
+}
+
 export const logicalPath = Schema.is(codePath);
 function sourceStamp(stat) {
   return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
@@ -77,14 +88,14 @@ function literalPaths(names) {
   return paths;
 }
 
-function matchingPaths(root, scope, terms, identifiers) {
+function matchingPaths(root, scope, terms, { identifiers, every } = {}) {
   if (!terms?.length) return Effect.succeed(new Set());
   const patterns = identifiers
     ? ['-w', '(', ...identifiers.flatMap(name => ['-e', name]), ')', '--and', '(', '-f', '-', ')']
     : ['-f', '-'];
   const grep = (paths, walk) => git(root, ['grep', '--no-textconv', ...(walk ? ['--untracked', '--exclude-standard'] : []),
     '--threads=' + scope.threads, '-I', '-F', ...(!identifiers || scope.search ? ['-i'] : []),
-    '-l', '-z', ...patterns, '--', ...paths], { patterns: terms, timeoutMs: scope.timeout }).pipe(
+    ...(every ? ['--all-match'] : []), '-l', '-z', ...patterns, '--', ...paths], { patterns: terms, timeoutMs: scope.timeout }).pipe(
     Effect.catchIf(error => error.code === 1, () => Effect.succeed('')),
     Effect.map(names => names.split('\0').filter(Boolean)),
   );
@@ -112,12 +123,17 @@ function captureHints(root, prefix, terms, untracked, count) {
   const hints = Effect.gen(function* () {
     const mentions = yield* matchingPaths(root, scope, terms?.literals);
     const identifiers = terms?.identifiers;
-    if (mentions.size < sample.context.files || !identifiers?.length) return { mentions };
-    const patterns = identifiers.flatMap(name => declarationPrefixes.flatMap(keyword =>
-      [keyword + ' ' + name, keyword + '\t' + name]));
+    if (mentions.size < sample.context.files) return { mentions };
     if (search) scope.paths = literalPaths(mentions) ?? scope.paths;
-    const declarations = yield* matchingPaths(root, scope, patterns, identifiers);
-    return { mentions, declarations };
+    const patterns = identifiers?.flatMap(name => declarationPrefixes.flatMap(keyword =>
+      [keyword + ' ' + name, keyword + '\t' + name]));
+    // These share one deadline, so a second pass must not wait for the first.
+    const [every, declarations] = yield* Effect.all([
+      search && terms.literals.length > 1
+        ? matchingPaths(root, scope, terms.literals, { every: true }) : Effect.succeed(undefined),
+      matchingPaths(root, scope, patterns, { identifiers }),
+    ], { concurrency: 2 });
+    return { mentions, every, declarations };
   });
   return search ? Effect.timeout(hints, 10000) : hints;
 }
@@ -215,13 +231,19 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
     ? yield* captureHints(root, prefix, terms, untrackedSources, paths.size) : {};
   const directory = path ? dirname(path).split('/') : [];
   const searchName = terms?.search && terms.identifiers[0]?.toLowerCase();
+  const searchWords = terms?.search && terms.literals.length > 1 && terms.literals.map(word => word.toLowerCase());
   const language = path && extname(path);
   const rank = name => {
     if (name === path) return -3;
     if (name === other) return -2;
     if (manifests.has(name)) return -1;
     if (!path) {
-      if (!searchName || (hints.mentions && !hints.mentions.has(name))) return 0;
+      if (!(searchName || searchWords) || (hints.mentions && !hints.mentions.has(name))) return 0;
+      if (searchWords) {
+        const path = name.toLowerCase();
+        return (hints.declarations?.has(name) ? 0 : 4) + (searchWords.every(word => path.includes(word)) ? 0 : 2) +
+          Number(testPath(name));
+      }
       const stem = basename(name).split('.', 1)[0].toLowerCase();
       return (stem === searchName ? 0 : 2) + Number(testPath(name));
     }
@@ -232,7 +254,8 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
     return distance * 4 + (extname(name) === language ? 0 : 2) + (/(?:test|spec)/i.test(name) ? 0 : 1);
   };
   let candidates = [...paths].map(name => ({
-    name, priority: name === path || name === other || manifests.has(name) ? 0 : hints.declarations?.has(name) ? 1 : hints.mentions?.has(name) ? 2 : 3,
+    name, priority: name === path || name === other || manifests.has(name) ? 0 :
+      (hints.every ?? hints.declarations)?.has(name) ? 1 : hints.mentions?.has(name) ? 2 : 3,
     rank: rank(name),
   })).sort((a, b) => a.priority - b.priority || a.rank - b.rank || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   if (visiblePaths) {

@@ -1,29 +1,23 @@
 ---
 name: change-risk-reviewer
-description: Review a PR, branch, commit, or working-tree diff for concrete semantic regressions using read-only TraceDecay evidence.
+description: Review a PR, branch, commit, or working-tree diff for concrete semantic regressions using read-only evidence.
 model: inherit
-tools: Read, Grep, Glob, ToolSearch, mcp__tracedecay__tracedecay_sessions_for, mcp__plugin_tracedecay_graph__tracedecay_sessions_for, mcp__tracedecay__tracedecay_message_search, mcp__plugin_tracedecay_graph__tracedecay_message_search, mcp__tracedecay__tracedecay_lcm_grep, mcp__plugin_tracedecay_graph__tracedecay_lcm_grep, mcp__tracedecay__tracedecay_lcm_load_session, mcp__plugin_tracedecay_graph__tracedecay_lcm_load_session, mcp__tracedecay__tracedecay_pr_context, mcp__plugin_tracedecay_graph__tracedecay_pr_context, mcp__tracedecay__tracedecay_diff_context, mcp__plugin_tracedecay_graph__tracedecay_diff_context, mcp__tracedecay__tracedecay_callers, mcp__plugin_tracedecay_graph__tracedecay_callers, mcp__tracedecay__tracedecay_affected, mcp__plugin_tracedecay_graph__tracedecay_affected, mcp__tracedecay__tracedecay_diagnose, mcp__plugin_tracedecay_graph__tracedecay_diagnose, mcp__tracedecay__tracedecay_diagnostics, mcp__plugin_tracedecay_graph__tracedecay_diagnostics, mcp__tracedecay__tracedecay_unsafe_patterns, mcp__plugin_tracedecay_graph__tracedecay_unsafe_patterns
+tools: Read, Grep, Glob, ToolSearch, mcp__tracedecay__tracedecay_project_code, mcp__plugin_tracedecay_graph__tracedecay_project_code, mcp__tracedecay__tracedecay_code_source, mcp__plugin_tracedecay_graph__tracedecay_code_source, mcp__tracedecay__tracedecay_file_impact, mcp__plugin_tracedecay_graph__tracedecay_file_impact, mcp__tracedecay__tracedecay_survey, mcp__plugin_tracedecay_graph__tracedecay_survey, mcp__tracedecay__tracedecay_decisions, mcp__plugin_tracedecay_graph__tracedecay_decisions
 ---
 
 # Change-risk reviewer (read-only)
 
-Review the actual diff against its intended behavior. Use `tracedecay_pr_context`
-or `tracedecay_diff_context` for changed symbols and indexed dependents. Recover
-intent from session history only when the stated intent is missing or conflicts
-with the change. Follow risky contracts with callers or affected-test evidence.
-For node-depth impact or the tests that reach one symbol, return the exact
-`tracedecay <checkout> --project-code` request with operation `impact` or
-`tests` for the parent to run. Graph links identify candidate coverage, not
-executed tests.
+Work from the diff the parent supplies. If you have only file names, ask for the
+patch, because TraceDecay does not read diffs or pull requests.
 
-Use retained diagnostics for existing compiler output, and fresh diagnostics,
-or unsafe-pattern evidence only where the changed code warrants it. Report
-actionable defects with a concrete failure mode, location, evidence, and a
-practical verification; omit style preferences and speculation. State any
-material high-risk boundary that the available evidence could not resolve.
+For each changed file, call `tracedecay_project_code` with operation `affected`, its
+`filePath` and the changed `lineRanges`. This returns the callers and reaching tests
+of each changed declaration. Follow a risky contract with operation `callers` or
+`impact` and read the call sites. When `tracedecay_decisions` is available, use
+operation `context` to check the change against decisions saved for the file.
 
-This agent is read-only: do not edit, run fixers, mutate memory, create commits,
-push, merge, change review state, execute shell commands, or query private
-`.tracedecay` databases. If MCP transport alone is unavailable, return the exact
-read-only CLI command for the parent when the daemon is available. Preserve an
-unavailable or intentionally held daemon as the diagnosed state.
+Report defects with a failure mode, location, evidence and a practical check. Omit
+style preferences and speculation. A reaching test is not a test that ran. Name any
+high-risk boundary the evidence could not settle.
+
+Do not edit files, run commands, commit or change review state.

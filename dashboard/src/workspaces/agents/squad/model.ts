@@ -233,6 +233,7 @@ export type FileGate = Pick<RepositorySurvey, 'checkoutId' | 'branch' | 'head'> 
   pose: WalkPose;
   route: RoadBounds;
   look?: Look;
+  street?: { ordinal: number; parcel: number | undefined; directoryRevision: string | undefined };
 };
 
 export interface ProjectWork {
@@ -240,6 +241,7 @@ export interface ProjectWork {
   rememberGate?: (gate: FileGate) => void;
   /** The host is opening the playable village, with its own project or thread checkout. */
   readonly startOnFoot?: boolean;
+  readonly startFile?: string;
   readonly pageBridge?: import('./village/threadTravel.ts').Journey['bridge'];
   readonly journey?: import('./village/threadTravel.ts').Journey;
   readonly followFile?: string;
@@ -370,7 +372,10 @@ export function actorOmissions(coverage: Squad['coverage']): string {
 
 // The host's opaque generation changes when a project ID gets a new root or incarnation.
 export type TravelPlace = { readonly id: string; readonly label: string; readonly group: string; readonly generation?: string };
+type LocatedGate = NonNullable<Awaited<ReturnType<typeof import('./village/threadTravel.ts').locateStreet>>> & { gate: FileGate };
 export interface ProjectTravel {
+  readonly walkPicker?: (walk: (place: TravelPlace, destination?: LocatedGate) => void,
+    home: RepositorySurvey | undefined, location: Pick<MapQuery, 'directory' | 'offset'>) => ReactNode;
   readonly regionPlaces?: (id: string) => NonNullable<ProjectWork['readPlaces']>;
   readonly readRegionGraph?: (id: string, query: GraphQuery, signal: AbortSignal) => Promise<RepositoryGraph>;
   readonly readRegion?: (id: string, query: MapQuery, signal: AbortSignal) => Promise<RepositorySurvey>;

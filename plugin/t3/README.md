@@ -108,6 +108,14 @@ The worker reads canonical host records and stores a per-project checkpoint and 
 
 A multi-commit rebuild withholds the checkpoint until it finishes. Incomplete reads are labelled. Replay reconstructs retained observations, with gaps when the host lacks evidence, a record exceeds a read limit or ownership is unknown. It does not rerun tools or reconstruct every intervening state. If the project page lacks request navigation, open the conversation’s workspace panel to follow a request. Inspection results stay read-only when T3 cannot verify the owning checkout. The panel refreshes after activity and checks the stored revision every five seconds while visible.
 
+### Native mobile apps
+
+TraceDecay has no screens in T3's iOS and Android apps. The workspace panel, squad page, file actions and search results load only in T3's web and desktop clients. TraceDecay publishes a Node remote and a web remote. The mobile app does not load web remotes. It accepts separate [native releases](https://github.com/ScriptedAlchemy/t3code/blob/273e77b4e7063c7604753d10c5bae0b4cabb8609/docs/operations/federated-provider-pilot.md#native-mobile-ui-releases) chosen when the app is built, and TraceDecay does not publish one.
+
+The server side does not depend on the client. Agents in a thread you opened on a phone can still use the enabled TraceDecay tools, because those run on the execution host. A `tracedecay recall <path>` message sent from the mobile app is accepted like one sent from the web. To review a decision, manage summaries or enter Bramblewick, use the web or desktop client.
+
+T3 also limits what a native release could offer today. Its pages open only from Settings and the thread composer, and they can read from the server but not write to it. The Nitro mobile client does not load native releases.
+
 ### Provider lifecycle and compaction
 
 The hosted plugin installs no provider hooks. See [hosted evidence and standalone hooks](HOSTED-EVIDENCE.md) for the source of each observation and the workflows that still need a standalone client. T3 records runs, messages, file changes, tool activity and pending requests. The TraceDecay worker uses the host's project change feed to refresh its view. A change can cover several events, so consumers must reread the current records.
