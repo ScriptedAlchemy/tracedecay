@@ -15,7 +15,7 @@ import { districtSurvey } from '../../dashboard/scripts/bramblewick-index/distri
 import { districtCache } from './src/core/districtCache.mjs';
 import { drain, ownCodeEngines, rankedSources, retainedCheckouts, roster } from './src/core/codeEngines.mjs';
 import { readFrameLines, writeFrames } from './src/core/stdioFrames.ts';
-import { defaultDeadlineMs } from './src/core/deadline.ts';
+import { workerReads } from './src/core/readLimits.ts';
 import { queryCheckout } from './src/core/standaloneIdentity.ts';
 import { acquireReader } from './src/core/standaloneQuerySession.ts';
 import { git } from './src/core/git.mjs';
@@ -674,13 +674,13 @@ async function workspacePage(root, identity, query, signal) {
   };
 }
 
-function codeEngineOwner(api, projectId) {
+function codeEngineOwner(api, projectId, limits) {
   verifyEngineAddon(api);
-  return ownCodeEngines({ open: root => new api.CodeEngine(projectId, digest(root)) });
+  return ownCodeEngines({ limits, open: root => new api.CodeEngine(projectId, digest(root)) });
 }
 
-export function createReader(project, addon, editorDocuments) {
-  const worker = createWorker(project, addon ? require(addon) : loadStagedEngine(), editorDocuments);
+export function createReader(project, addon, editorDocuments, limits) {
+  const worker = createWorker(project, addon ? require(addon) : loadStagedEngine(), editorDocuments, undefined, limits);
   return {
     ready: worker.ready, close: worker.close,
     query: (worktreePath, input) => worker.query({ worktreePath, input }),
@@ -1071,8 +1071,8 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
 
 // The registered reader and each selected repository reader borrow from one
 // engine owner. Repository readers keep only their own survey and place state.
-export function createWorker(project, api, editorDocuments, cache) {
-  const owner = { ...codeEngineOwner(api, project.projectId), cache: districtCache(cache) };
+export function createWorker(project, api, editorDocuments, cache, limits = workerReads) {
+  const owner = { ...codeEngineOwner(api, project.projectId, limits), cache: districtCache(cache) };
   const reader = boundReader(project, api, owner, undefined, editorDocuments);
   const repositories = new Map();
   function close() {
@@ -1112,7 +1112,7 @@ export function createWorker(project, api, editorDocuments, cache) {
     if (projectRead && owner.signal.aborted) return Promise.resolve(unavailable);
     return owner.run(read(frame));
   };
-  return { query, read, close, ready: reader.ready };
+  return { query, read, readWithin: frame => owner.within(read(frame)), close, ready: reader.ready };
 }
 
 function serve() {
@@ -1135,10 +1135,10 @@ function serve() {
     const frame = yield* Effect.try(() => JSON.parse(line));
     if (!worker) {
       if (frame.format !== 1 || !frame.project?.projectId) return yield* Effect.fail(new Error('Expected a worker envelope'));
-      worker = yield* acquireReader(Effect.try(() => createWorker(frame.project, loadStagedEngine(), undefined, frame.cache)));
+      worker = yield* acquireReader(Effect.try(() => createWorker(frame.project, loadStagedEngine(), undefined, frame.cache, workerReads)));
       return;
     }
-    const value = yield* worker.read(frame).pipe(Effect.timeout(defaultDeadlineMs), Effect.orElseSucceed(() => unavailable));
+    const value = yield* worker.readWithin(frame).pipe(Effect.orElseSucceed(() => unavailable));
     const reply = { id: frame.id, value };
     yield* write(Buffer.byteLength(JSON.stringify(reply)) <= frameBytes ? reply : { id: frame.id, value: unavailable });
   });
