@@ -16,8 +16,6 @@ export const { descriptor, open } = expose(CI, async ({ signal, resources, confi
   if (!image) throw Error("This release has no image for " + process.arch);
   const policy = join(root, "ci-change-scope.py");
   await writeFile(policy, __POLICY__);
-  const worker = join(root, "check-worker.cjs");
-  await writeFile(worker, __WORKER__);
   const reserved = (configuration as { reserved?: boolean } | undefined)?.reserved === true;
-  return controller({ root, policy, runner: __RUNNER__, image, worker, reserved }, signal);
+  return controller({ root, policy, runner: __RUNNER__, image, worker: __WORKER__, reserved }, signal);
 });

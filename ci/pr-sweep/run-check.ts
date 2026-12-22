@@ -4,16 +4,10 @@ import { createReadStream, writeSync } from "node:fs";
 import { copyFile, glob, mkdir, mkdtemp, open, readFile, rm, statfs, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { storage } from "./repository.ts";
+import { storage } from "./place-check.ts";
 import type { Pull, Repository } from "./repository.ts";
+import type { Attempt } from "./verdict.ts";
 import type { Recipe, Step } from "./workflow.ts";
-
-export interface Attempt {
-  state: "passed" | "failed" | "unknown" | "cancelled";
-  exit: number | null;
-  reason: string;
-  milliseconds: number;
-}
 
 // Killing a step closes its output at once unless a process escaped or cannot die.
 const closing = 5000;

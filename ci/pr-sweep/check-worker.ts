@@ -1,6 +1,7 @@
 import { join } from "node:path";
+import { storage } from "./place-check.ts";
 import type { CheckJob } from "./place-check.ts";
-import { repository, storage } from "./repository.ts";
+import { repository } from "./repository.ts";
 import { runCheck } from "./run-check.ts";
 
 /** Runs one attempt of a check in the process that placeCheck() started, and prints its outcome. */

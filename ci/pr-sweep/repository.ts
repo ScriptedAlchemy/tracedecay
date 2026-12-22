@@ -1,6 +1,5 @@
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync } from "node:fs";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -16,12 +15,6 @@ const oid = /^[0-9a-f]{40}$/;
 const redirected = /^GIT_(DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|NAMESPACE|CONFIG(_.*)?|(AUTHOR|COMMITTER)_.*|REPLACE_REF_BASE|NO_REPLACE_OBJECTS|GRAFT_FILE|SHALLOW_FILE|QUARANTINE_PATH)$/;
 const gitEnv: NodeJS.ProcessEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !redirected.test(key)));
 Object.assign(gitEnv, { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TERMINAL_PROMPT: "0", GIT_NO_REPLACE_OBJECTS: "1" });
-
-/**
- * Where this machine keeps its repository and Bazel outputs. A session workspace is served by the submitter, and each
- * small write there waits for the network. Span keeps any exec that names /span-local on the current member.
- */
-export const storage = (root: string) => existsSync("/span-local") ? "/span-local/pr-sweep" : root;
 
 /** Runs `use` while no other process on this machine holds the lock. The kernel releases it if this process dies. */
 async function exclusive<T>(lock: string, signal: AbortSignal, use: () => Promise<T>) {
@@ -114,6 +107,23 @@ export function fresh(p: Pull, live: Pull | undefined, tips: Map<string, string>
     tips.get(head) === p.head && tips.get(base) === p.target;
 }
 
+/** Reads GitHub and Git again, and tells whether a planned pull request is still what they show. */
+export async function snapshot(pulls: readonly Pull[], signal: AbortSignal, options: ListOptions = {}) {
+  const [live, tips] = await Promise.all([listOpen(signal, options), advertised(options.remote ?? origin, [...new Set(pulls.flatMap(refs))], signal)]);
+  return (p: Pull) => fresh(p, live.get(p.number), tips);
+}
+
+/** Names the statuses that branch protection requires on the default branch. */
+export async function required(signal: AbortSignal, request = fetch): Promise<string[]> {
+  const response = await request(`https://api.github.com/repos/${repo}/branches/master`, {
+    signal, cache: "no-store", headers: { accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28" },
+  });
+  if (!response.ok) throw Error(`GitHub returned ${response.status}`);
+  const names = (await response.json())?.protection?.required_status_checks?.contexts;
+  if (!Array.isArray(names) || !names.every(name => typeof name === "string")) throw Error("Invalid branch protection");
+  return names;
+}
+
 export function repository(directory: string, signal: AbortSignal, remote = origin) {
   const local = (args: string[], cwd = directory, env?: NodeJS.ProcessEnv) => git(args, { cwd, env, signal });
   const names = (pulls: Pull[]) => [...new Set(pulls.flatMap(refs))];
@@ -137,7 +147,6 @@ export function repository(directory: string, signal: AbortSignal, remote = orig
       if (moved.length) throw Error("Remote refs moved during fetch: " + moved.join(" "));
       return pinned;
     },
-    tips: (pulls: Pull[]) => advertised(remote, names(pulls), signal, directory),
     /**
      * Brings one planned pull request to this machine by its pinned commits and repeats its test merge. The merge
      * depends only on those commits, so another result means that this machine would test something else.

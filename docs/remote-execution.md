@@ -124,19 +124,27 @@ pnpm run pr-speedrun --resume "$sweep_id" --retry 123-gates
 
 ### Prepare the submitter
 
-Use Node 26, the workspace pnpm version, and the Fabric build that the fleet
-runs. A Span on several machines refuses a client with another stream format,
-so `fabric status` must show the version that `ci/pr-sweep/pnpm-workspace.yaml`
-names. Link the SDK of the installed fleet client into the development checkout:
+Use Node 26 and the workspace pnpm version. Two Fabric parts are involved, and
+they may come from different builds:
 
-```sh
-pnpm install --frozen-lockfile
-ln -s "$HOME/.local/share/fabric/clients/current/app/node_modules/@fabric" node_modules/@fabric
-```
+- The SDK opens the Span. It must use the stream format of every machine in it
+  (`spanWire` in Fabric's `packages/contract/src/span.ts`). Fabric refuses
+  another format before it starts a guest. Link the fleet client's SDK, which
+  each fleet update replaces:
 
-The pinned build was never published. Copy its `application`, `client`,
-`contract` and `peer` packages to the ignored `ci/pr-sweep/fabric-packages`.
-The lockfile holds their checksums.
+  ```sh
+  pnpm install --frozen-lockfile
+  ln -s "$HOME/.local/share/fabric/clients/current/app/node_modules/@fabric" node_modules/@fabric
+  ```
+
+- The release contains the `application`, `client`, `contract` and `peer`
+  packages that `ci/pr-sweep/pnpm-workspace.yaml` names. They need not be the
+  fleet's build. They must speak the application protocol of the linked SDK, so
+  move the pins and rebuild when a release no longer opens. The pinned build was
+  never published. On the machine that updates the fleet, its packages are in
+  `~/.local/share/fabric/fleet-update/local/<commit>/`. Copy the four named files
+  to the ignored `ci/pr-sweep/fabric-packages`. The lockfile holds their
+  checksums.
 
 Build a prepared image for each architecture from trusted files with Docker
 Buildx. Keep large image archives and Fabric work disks on a volume with room
@@ -144,7 +152,7 @@ for the toolchain and build caches. Set the Docker storage location before
 building. Most checks run on either architecture and use ARM64 when its image
 is present. The shipped CLI check needs AMD64. The ARM64 and Windows release packages
 need other systems and are not part of a sweep. Without an AMD64 image it is
-reported as `not-run`, and the pull request stays incomplete.
+reported as `not-run`, and the pull request is `partial`.
 
 ```sh
 for arch in arm64 amd64; do
@@ -268,9 +276,22 @@ Resume sends all prior records in one message, which Fabric limits to 1 MiB.
 Reasons are cut to 256 characters for that message, which leaves room for
 at least 100 pull requests with every check. The saved files keep the full text.
 
-GitHub and Git are checked again at completion. A changed head, target, draft
-or trust status invalidates the verdict. A filtered run with no applicable
-checks cannot report a pass.
+A pull request is `passed` only when every check that applies to it ran and
+passed. If some did not run, it is `partial`, and the table shows them as
+`not-selected` (left out with `--check`) or `not-run` (no machine of the needed
+architecture). The command exits with 0 only when every pull request passed.
+
+GitHub and Git are checked again at completion, and once more before the results
+of two sessions are joined. A changed head, target, draft or trust status makes
+the verdict `stale`. If GitHub cannot be read, it is `incomplete`.
+
+A sweep is not all of GitHub's CI. The last line of the table names the statuses
+that branch protection requires and a sweep cannot run, such as macOS, Windows
+and the debug CLI. The list is read from GitHub each time. Workflow steps marked
+`continue-on-error` are left out, and the plan names them.
+
+`ci/pr-sweep/verdict.ts` holds these rules and imports nothing, so another
+runner can use it with its tests.
 
 Run the local adapter, Git, cancellation and evidence tests in the prepared
 Linux guest with `scripts/dev --root "$TRACEDECAY_CI_ROOT" node --test

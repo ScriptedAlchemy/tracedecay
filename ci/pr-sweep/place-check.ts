@@ -1,9 +1,16 @@
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Pull } from "./repository.ts";
-import type { Attempt } from "./run-check.ts";
+import type { Attempt } from "./verdict.ts";
 import type { Recipe } from "./workflow.ts";
+
+/**
+ * Where this machine keeps its repository and Bazel outputs. A session workspace is served by the submitter, and each
+ * small write there waits for the network. Span keeps any exec that names /span-local on the current member.
+ */
+export const storage = (root: string) => existsSync("/span-local") ? "/span-local/pr-sweep" : root;
 
 export interface CheckJob { root: string; pull: Pull; merge: string; recipe: Recipe; dir: string }
 
@@ -47,7 +54,7 @@ exec taskset -c "$first-$((first + own - 1))" "$@" "$scratch"
  * steps need the files of its earlier ones on the same local disk. Span therefore places the whole check, and
  * everything the check starts stays with it. The hint makes Span spread checks by count instead of by current load.
  * With `reserved`, no check runs on the member that this application uses. A member that Span loses ends its checks
- * without a result, which is unknown.
+ * without a result, which is unknown. `worker` is the program's text.
  */
 export async function placeCheck(worker: string, job: CheckJob, signal: AbortSignal, reserved = false, grace = 90_000): Promise<Attempt> {
   const start = Date.now();
@@ -56,7 +63,10 @@ export async function placeCheck(worker: string, job: CheckJob, signal: AbortSig
   if (signal.aborted) return lost(String(signal.reason));
   const script = join(job.dir, "start.sh");
   await writeFile(script, starter);
-  const child = spawn("/bin/sh", [script, process.execPath, worker, JSON.stringify(job)], {
+  // Checks can write to the workspace, so each attempt gets its own copy of the program that this process holds.
+  const program = join(job.dir, "worker.cjs");
+  await writeFile(program, worker);
+  const child = spawn("/bin/sh", [script, process.execPath, program, JSON.stringify(job)], {
     cwd: job.root, detached: true, env: { ...process.env, FABRIC_SPAN_COST: "cpu:10m", ...(reserved && { FABRIC_SPAN: "remote" }) }, stdio: ["ignore", "pipe", "pipe"],
   });
   const kill = (name: NodeJS.Signals) => {

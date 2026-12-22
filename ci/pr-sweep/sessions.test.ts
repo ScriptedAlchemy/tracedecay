@@ -10,7 +10,7 @@ import { members, patiently, run } from "./sessions.ts";
 import type { Open, Platform } from "./sessions.ts";
 import { save } from "./sweep.ts";
 import type { Input } from "./sweep.ts";
-import { combine, describe, judge } from "./verdict.ts";
+import { describe, judge } from "./verdict.ts";
 import type { Check, Verdict } from "./verdict.ts";
 
 const both: Platform[] = ["linux/arm64", "linux/amd64"];
@@ -18,9 +18,7 @@ const merge = "m".repeat(40);
 const input = (extra: Partial<Input> = {}) =>
   ({ id: "s", prs: [], checks: [], resume: null, retry: [], dryRun: false, previous: [], ...extra });
 const verdict = (number: number, checks: Check[], extra: Partial<Verdict> = {}): Verdict =>
-  ({ number, state: judge(checks), detail: describe(checks), merge, checks, ...extra });
-const gates = (state: string) => ({ name: "gates", state });
-const shipped = (state: string) => ({ name: "shipped-cli", state });
+  ({ number, state: judge(checks), detail: describe(checks), merge, checks, uncovered: [], ...extra });
 
 /**
  * Two sessions over real controllers. PR 1 needs gates and the shipped CLI, PR 2 only gates. `outcome` decides what a
@@ -77,14 +75,20 @@ async function sessions(t: TestContext, outcome: (platform: Platform, key: strin
     finally { closed.push(platform); await ci.close(); }
   };
   const directory = join(base, "saved", "s");
-  return { base, open, opened, closed, executed, inputs, errors, signals, directory,
+  // What GitHub shows when both sessions have ended.
+  const later = { moved: [] as number[], error: undefined as Error | undefined };
+  const look = async () => {
+    if (later.error) throw later.error;
+    return (p: { number: number }) => !later.moved.includes(p.number);
+  };
+  return { base, later, look, open, opened, closed, executed, inputs, errors, signals, directory,
     summary: async () => JSON.parse(await readFile(join(directory, "summary.json"), "utf8")) as Verdict[] };
 }
 const states = (summary: readonly Verdict[]) => summary.map(v => [v.number, v.state]);
 
 test("each architecture with work gets one session and one combined verdict", { timeout: 60_000 }, async t => {
   const s = await sessions(t);
-  const result = await run(s.open, both, input(), s.directory);
+  const result = await run(s.open, both, input(), s.directory, s.look);
   assert.deepEqual(s.opened, both);
   assert.deepEqual([...s.closed].sort(), [...both].sort());
   assert.deepEqual([...s.executed].sort(), ["linux/amd64 1-shipped-cli", "linux/arm64 1-gates", "linux/arm64 2-gates"]);
@@ -101,7 +105,7 @@ test("each architecture with work gets one session and one combined verdict", { 
 test("a failure on either architecture fails the sweep", { timeout: 60_000 }, async t => {
   for (const failing of ["1-shipped-cli", "1-gates"]) await t.test(failing, async t => {
     const s = await sessions(t, (_platform, key) => key === failing ? "failed" : "passed");
-    assert.equal((await run(s.open, both, input(), s.directory)).state, "failed");
+    assert.equal((await run(s.open, both, input(), s.directory, s.look)).state, "failed");
     assert.equal(process.exitCode, 1);
     assert.deepEqual(states(await s.summary()), [[1, "failed"], [2, "passed"]]);
   });
@@ -113,10 +117,10 @@ test("checks without an AMD64 image or session are not run and never pass", { ti
     ["no provider", both, Error("No provider fits"), /No provider fits/],
   ] as const) await t.test(what, async t => {
     const s = await sessions(t, undefined, { refuse });
-    const result = await run(s.open, platforms, input(), s.directory);
-    assert.equal(result.state, "incomplete");
+    const result = await run(s.open, platforms, input(), s.directory, s.look);
+    assert.equal(result.state, "partial");
     assert.equal(process.exitCode, 1);
-    assert.deepEqual(states(await s.summary()), [[1, "incomplete"], [2, "passed"]]);
+    assert.deepEqual(states(await s.summary()), [[1, "partial"], [2, "passed"]]);
     assert.equal((await s.summary())[0].detail, "gates=passed shipped-cli=not-run");
     assert.match(s.errors.join("\n"), reason);
     assert.ok(!s.executed.some(e => e.includes("shipped-cli")));
@@ -131,12 +135,12 @@ test("only the sessions a selection needs are opened", { timeout: 60_000 }, asyn
     [[], ["linux/amd64"], ["linux/amd64"]],
   ] as [string[], Platform[], Platform[]][]) await t.test(checks + " with " + platforms, async t => {
     const s = await sessions(t);
-    await run(s.open, platforms, input({ checks }), s.directory);
+    await run(s.open, platforms, input({ checks }), s.directory, s.look);
     assert.deepEqual(s.opened, expected);
   });
   await t.test("dry run", async t => {
     const s = await sessions(t);
-    assert.equal((await run(s.open, both, input({ dryRun: true }), s.directory)).state, "planned");
+    assert.equal((await run(s.open, both, input({ dryRun: true }), s.directory, s.look)).state, "planned");
     assert.deepEqual(s.opened, ["linux/arm64"]);
   });
 });
@@ -145,21 +149,37 @@ test("a resume sends each session its own records and retries", { timeout: 60_00
   const s = await sessions(t);
   const record = (name: string) => ({ name, identity: "i", source: "old", state: "failed" as const, attempts: [] });
   const retry = ["1-gates", "1-shipped-cli"];
-  await run(s.open, both, input({ resume: "old", retry, previous: [record("1-gates"), record("1-shipped-cli")] }), s.directory);
+  await run(s.open, both, input({ resume: "old", retry, previous: [record("1-gates"), record("1-shipped-cli")] }), s.directory, s.look);
   assert.deepEqual(s.inputs["linux/arm64"]!.retry, retry);
   assert.deepEqual(s.inputs["linux/amd64"]!.retry, ["1-shipped-cli"]);
   assert.deepEqual(s.inputs["linux/amd64"]!.previous!.map(r => r.name), ["1-shipped-cli"]);
 });
 
+test("a pull request that moved while the AMD64 session ran is not reported as passed", { timeout: 60_000 }, async t => {
+  const s = await sessions(t);
+  s.later.moved = [2];
+  assert.equal((await run(s.open, both, input(), s.directory, s.look)).state, "incomplete");
+  assert.deepEqual(states(await s.summary()), [[1, "passed"], [2, "stale"]]);
+  assert.equal(process.exitCode, 1);
+});
+
+test("joined verdicts need a last look at GitHub", { timeout: 60_000 }, async t => {
+  const offline = await sessions(t);
+  offline.later.error = Error("GitHub returned 503");
+  assert.equal((await run(offline.open, both, input(), offline.directory, offline.look)).state, "incomplete");
+  assert.deepEqual(states(await offline.summary()), [[1, "incomplete"], [2, "incomplete"]]);
+  assert.match(offline.errors.join("\n"), /Freshness unavailable .*503/);
+});
+
 test("results of different test merges are not joined", { timeout: 60_000 }, async t => {
   const s = await sessions(t, undefined, { amd64Merge: "n".repeat(40) });
-  assert.equal((await run(s.open, both, input(), s.directory)).state, "incomplete");
+  assert.equal((await run(s.open, both, input(), s.directory, s.look)).state, "incomplete");
   assert.deepEqual(states(await s.summary()), [[1, "stale"], [2, "passed"]]);
 });
 
 test("one Ctrl-C cancels both sessions and keeps their sessions open for the evidence", { timeout: 60_000 }, async t => {
   const s = await sessions(t, () => "wait");
-  const running = run(s.open, both, input(), s.directory);
+  const running = run(s.open, both, input(), s.directory, s.look);
   while (s.executed.length < 2) await new Promise(resolve => setTimeout(resolve, 10));
   process.emit("SIGINT");
   assert.deepEqual(s.closed, []);
@@ -169,32 +189,6 @@ test("one Ctrl-C cancels both sessions and keeps their sessions open for the evi
   for (const file of ["summary.json", "amd64/summary.json"]) assert.deepEqual(JSON.parse(await readFile(join(s.directory, file), "utf8")), []);
   assert.deepEqual([...s.closed].sort(), [...both].sort());
   assert.equal(process.listenerCount("SIGINT"), 0);
-});
-
-test("a combined verdict passes only when every check passed on the same merge", () => {
-  const partial = verdict(1, [gates("passed"), shipped("not-run")]);
-  assert.equal(partial.state, "partial");
-  const cases: [Verdict, Verdict[], string][] = [
-    [partial, [verdict(1, [shipped("passed")])], "passed"],
-    [partial, [verdict(1, [shipped("failed")])], "failed"],
-    [partial, [verdict(1, [shipped("passed-after-failure")])], "passed"],
-    [partial, [verdict(1, [shipped("unknown")])], "incomplete"],
-    [partial, [], "incomplete"],
-    [partial, [verdict(2, [shipped("passed")])], "incomplete"],
-    // A pass without the check's own outcome is not evidence for it.
-    [partial, [verdict(1, [], { state: "passed" })], "incomplete"],
-    [partial, [verdict(1, [shipped("passed")], { state: "stale" })], "stale"],
-    [partial, [verdict(1, [shipped("passed")], { state: "incomplete" })], "incomplete"],
-    [partial, [verdict(1, [], { state: "skipped" })], "stale"],
-    [partial, [verdict(1, [], { state: "blocked", detail: "conflict" })], "blocked"],
-    [{ ...partial, state: "stale" }, [verdict(1, [shipped("passed")])], "stale"],
-    [{ ...partial, state: "incomplete" }, [verdict(1, [shipped("passed")])], "incomplete"],
-    [verdict(1, [gates("failed"), shipped("not-run")]), [], "failed"],
-    [verdict(1, [gates("unknown"), shipped("not-run")]), [verdict(1, [shipped("passed")])], "incomplete"],
-    [verdict(1, [gates("passed")]), [], "passed"],
-  ];
-  for (const [first, other, expected] of cases)
-    assert.equal(combine([first], other)[0].state, expected, JSON.stringify([first, other]));
 });
 
 test("checks run where Fabric has room, and a small provider only runs the application", () => {

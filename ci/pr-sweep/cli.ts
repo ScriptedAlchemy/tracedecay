@@ -5,6 +5,7 @@ import { parseArgs } from "node:util";
 import type { TypedServiceHandle } from "@fabric/application";
 import type { CI } from "./contract.ts";
 import { collect, follow } from "./evidence.ts";
+import { table } from "./verdict.ts";
 
 type Client = TypedServiceHandle<typeof CI>;
 type Input = Parameters<Client["startSweep"]>[0];
@@ -48,7 +49,7 @@ export async function display(ci: Pick<Client, "startSweep" | "events" | "result
     for (const stream of await Promise.allSettled([evidence, events])) if (stream.status === "rejected") throw stream.reason;
     let result!: Awaited<ReturnType<Client["result"]>>;
     await follow(async function* () { yield await ci.result(ref); }, value => { result = value; });
-    for (const pr of result.summary) console.log("#" + pr.number, pr.state, pr.detail);
+    for (const line of table(result.summary)) console.log(line);
     process.exitCode = result.state === (input.dryRun ? "planned" : "passed") ? 0 : 1;
     return result;
   } finally {

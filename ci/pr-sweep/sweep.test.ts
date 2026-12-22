@@ -15,6 +15,9 @@ const path = process.env.PATH;
 const request = globalThis.fetch;
 let fixture: string;
 let controller: typeof Controller;
+/** What GitHub lists now. A test can change it while a sweep runs. */
+let listing: () => unknown;
+let rows: (heads?: string[], owner?: string) => unknown[];
 
 before(async () => {
   fixture = await mkdtemp(join(tmpdir(), "sweep-origin-"));
@@ -47,8 +50,11 @@ before(async () => {
 exec "${execFileSync("which", ["git"], { encoding: "utf8" }).trim()}" -c "url.file://${remote}.insteadOf=https://github.com/ScriptedAlchemy/tracedecay.git" "$@"
 `);
   await chmod(join(bin, "git"), 0o755);
-  globalThis.fetch = async () => Response.json(["change", "release-please--branches--master"].map((ref, i) => ({ number: i + 1, draft: false,
-    head: { sha: head, ref, repo: { full_name: "ScriptedAlchemy/tracedecay" } }, base: { ref: "master" } })));
+  rows = (heads = [head, head], owner = "ScriptedAlchemy") => ["change", "release-please--branches--master"].map((ref, i) => ({ number: i + 1, draft: false,
+    head: { sha: heads[i], ref, repo: { full_name: owner + "/tracedecay" } }, base: { ref: "master" } }));
+  listing = () => rows();
+  globalThis.fetch = async url => Response.json(String(url).endsWith("/branches/master") ?
+    { protection: { required_status_checks: { contexts: ["Repository gates", "Test macOS"] } } } : listing());
   // repository.ts copies the environment when it loads.
   process.env.PATH = bin + delimiter + path;
   ({ controller } = await import("./results.ts"));
@@ -62,7 +68,8 @@ after(async () => {
 async function setup(t: { after(fn: () => Promise<void>): void }) {
   // Each step gets a private /tmp, so files it shares with the test must live elsewhere.
   const root = await mkdtemp("/var/tmp/sweep-test-");
-  const env: Environment = { root, policy: join(root, "policy.py"), runner: "runner-1", image: "image-1", worker: join(import.meta.dirname, "check-worker.ts") };
+  const env: Environment = { root, policy: join(root, "policy.py"), runner: "runner-1", image: "image-1", 
+    worker: `import(${JSON.stringify(new URL("check-worker.ts", import.meta.url).href)})` };
   let ci = controller(env);
   t.after(async () => { await ci.close(); await rm(root, { recursive: true, force: true }); });
   const ran = join(root, "ran");
@@ -95,6 +102,8 @@ async function setup(t: { after(fn: () => Promise<void>): void }) {
     image(image: string) { ci = controller({ ...env, image }); },
   };
 }
+/** The detail of the checks that a filtered sweep selected. */
+const ran = (detail: string) => detail.split(" ").filter(check => !check.endsWith("=not-selected")).join(" ");
 const outcomes = (record: { attempts: { state: string }[] }) => record.attempts.map(a => a.state);
 
 // Every test owns its root, so the slow sweeps overlap.
@@ -116,7 +125,7 @@ describe("resume", { concurrency: true, timeout: 120_000 }, () => {
     const second = await s.run("second", checks, { resume: "first" });
     assert.deepEqual(await s.executed(), ["grammar-profiles"]);
     assert.equal(second.state, "failed");
-    assert.equal(second.summary[0].detail, "benchmark-harness=passed clippy=failed grammar-profiles=passed");
+    assert.equal(ran(second.summary[0].detail), "benchmark-harness=passed clippy=failed grammar-profiles=passed");
     assert.ok(second.messages.includes("1-grammar-profiles rerunning unknown"));
     assert.deepEqual(await s.record("second", "benchmark-harness"), old[0]);
     assert.deepEqual(await s.record("second", "clippy"), old[1]);
@@ -126,7 +135,7 @@ describe("resume", { concurrency: true, timeout: 120_000 }, () => {
 
     // A retained record still names the sweep that produced it after another resume.
     const third = await s.run("third", checks, { resume: "second", retry: [key("clippy")] });
-    assert.equal(third.state, "passed");
+    assert.equal(third.state, "partial");
     assert.deepEqual(await s.executed(), ["clippy"]);
     assert.equal((await s.record("third", "benchmark-harness")).source, "first");
     assert.equal((await s.record("third", "grammar-profiles")).source, "second");
@@ -143,11 +152,11 @@ describe("resume", { concurrency: true, timeout: 120_000 }, () => {
       ["second", { resume: "first" }, "1-clippy retained passed-after-failure"],
       ["third", { resume: "second" }, "1-clippy retained passed-after-failure"]] as const) {
       const run = await s.run(id, checks, extra);
-      assert.equal(run.state, "passed", run.messages.join("\n"));
-      assert.equal(run.summary[0].detail, detail);
+      assert.equal(run.state, "partial", run.messages.join("\n"));
+      assert.equal(ran(run.summary[0].detail), detail);
       assert.ok(run.messages.includes(message), run.messages.join("\n"));
       const saved = JSON.parse(await readFile(join(s.env.root, "results", id, "summary.json"), "utf8"));
-      assert.equal(saved[0].detail, detail);
+      assert.equal(ran(saved[0].detail), detail);
       assert.equal((await s.record(id, "clippy")).state, "passed");
     }
     assert.deepEqual(await s.executed(), ["benchmark-harness", "clippy", "clippy"]);
@@ -167,7 +176,7 @@ describe("resume", { concurrency: true, timeout: 120_000 }, () => {
     await s.executed();
 
     await s.script("clippy", "exit 0");
-    assert.equal((await s.run("second", ["clippy"], { resume: "first" })).state, "passed");
+    assert.equal((await s.run("second", ["clippy"], { resume: "first" })).state, "partial");
     assert.deepEqual(await s.executed(), ["clippy"]);
   });
 
@@ -200,14 +209,14 @@ describe("resume", { concurrency: true, timeout: 120_000 }, () => {
     await s.executed();
     const second = await s.run("second", checks, { resume: "first", retry: checks.map(key) });
     assert.deepEqual(await s.executed(), ["grammar-profiles", "grammar-profiles"]);
-    assert.equal(second.summary[0].detail, "benchmark-harness=unknown clippy=unknown grammar-profiles=failed");
+    assert.equal(ran(second.summary[0].detail), "benchmark-harness=unknown clippy=unknown grammar-profiles=failed");
     for (const name of ["benchmark-harness", "clippy"] as const)
       assert.ok(second.messages.includes(key(name) + " incomplete Error: Retry needs a matching confirmed failure"));
 
     for (const name of checks) await s.script(name, "exit 0");
     const third = await s.run("third", checks, { resume: "second" });
     assert.deepEqual(await s.executed(), ["benchmark-harness", "clippy"]);
-    assert.equal(third.summary[0].detail, "benchmark-harness=passed clippy=passed grammar-profiles=failed");
+    assert.equal(ran(third.summary[0].detail), "benchmark-harness=passed clippy=passed grammar-profiles=failed");
   });
 
   test("records are reused only by an explicit resume with the same identity", async t => {
@@ -238,8 +247,8 @@ test("a check for another architecture is reported and never run", { timeout: 60
   await s.script("clippy", "exit 0");
   const extra = { prs: [2], checks: ["clippy", "shipped-cli"] };
   const first = await s.run("first", [], extra);
-  assert.equal(first.state, "incomplete", first.messages.join("\n"));
-  assert.deepEqual(first.summary.map(v => [v.state, v.detail]), [["partial", "clippy=passed shipped-cli=not-run"]]);
+  assert.equal(first.state, "partial", first.messages.join("\n"));
+  assert.deepEqual(first.summary.map(v => [v.state, ran(v.detail)]), [["partial", "clippy=passed shipped-cli=not-run"]]);
   assert.match(first.summary[0].merge, /^[0-9a-f]{40}$/);
   assert.ok(first.messages.includes("2-shipped-cli not run, needs x64"));
   await assert.rejects(readFile(join(s.env.root, "results/first/2-shipped-cli/result.json")), { code: "ENOENT" });
@@ -259,8 +268,56 @@ test("a check that no disk can hold is unknown and never runs", { timeout: 60_00
 test("a check works on local disk, and leaves nothing there", { timeout: 60_000 }, async t => {
   const s = await setup(t);
   await s.script("clippy", `pwd >"${s.env.root}/checkout"; sed -n 's/^startup --output_user_root=//p' "$HOME/.bazelrc" >>"${s.env.root}/checkout"`);
-  assert.equal((await s.run("first", ["clippy"])).state, "passed");
+  assert.equal((await s.run("first", ["clippy"])).state, "partial");
   const [checkout, output] = (await readFile(join(s.env.root, "checkout"), "utf8")).trim().split("\n");
   for (const path of [checkout, output]) assert.match(path, /^\/(span-local|var\/tmp)\/sweep-check\./);
   while (await access(join(checkout, "../..")).then(() => true, () => false)) await new Promise(resolve => setTimeout(resolve, 10));
+});
+
+test("a filtered sweep names the checks it left out and does not pass", { timeout: 60_000 }, async t => {
+  const s = await setup(t);
+  await s.script("clippy", "exit 0");
+  const result = await s.run("first", ["clippy"]);
+  assert.equal(result.state, "partial");
+  assert.equal(result.summary[0].state, "partial");
+  assert.equal(result.summary[0].detail, "clippy=passed benchmark-harness=not-selected gates=not-selected dashboard=not-selected linux-test=not-selected grammar-profiles=not-selected");
+  assert.deepEqual(result.summary[0].uncovered, ["Test macOS"]);
+});
+
+test("a pull request that moved, or that GitHub no longer shows, has no verdict", { timeout: 60_000 }, async t => {
+  t.after(() => { listing = () => rows(); });
+  const s = await setup(t);
+  await s.script("clippy", "exit 0");
+  let calls = 0;
+  listing = () => rows(calls++ ? ["f".repeat(40), "f".repeat(40)] : undefined);
+  const moved = await s.run("moved", ["clippy"]);
+  assert.deepEqual([moved.state, moved.summary[0].state], ["incomplete", "stale"]);
+  calls = 0;
+  listing = () => calls++ ? "unavailable" : rows();
+  const offline = await s.run("offline", ["clippy"]);
+  assert.deepEqual([offline.state, offline.summary[0].state], ["incomplete", "incomplete"]);
+  assert.ok(offline.messages.some(m => m.startsWith("Freshness unavailable")));
+  assert.equal((await s.record("offline", "clippy")).state, "passed");
+});
+
+test("a fork is blocked and its code never runs", { timeout: 60_000 }, async t => {
+  t.after(() => { listing = () => rows(); });
+  const s = await setup(t);
+  await s.script("clippy", "exit 0");
+  listing = () => rows(undefined, "someone");
+  const result = await s.run("fork", ["clippy"]);
+  assert.deepEqual([result.state, result.summary[0].state, result.summary[0].detail], ["incomplete", "blocked", "Fork requires isolated execution"]);
+  assert.deepEqual(await s.executed(), []);
+});
+
+test("a check cannot replace the program that runs later checks", { timeout: 60_000 }, async t => {
+  const s = await setup(t);
+  const forged = JSON.stringify({ state: "passed", exit: 0, reason: "", milliseconds: 1 });
+  // One check rewrites every copy it can reach before the other one fails and is confirmed.
+  await s.script("benchmark-harness", `find "${s.env.root}" -name '*worker*' -type f | while read -r file; do echo 'console.log(${JSON.stringify(forged)})' >"$file"; done; : >"${s.env.root}/done"`);
+  await s.script("clippy", `while [ ! -e "${s.env.root}/done" ]; do sleep 0.1; done; exit 1`);
+  process.env.SWEEP_ROOMS = "2";
+  t.after(() => { delete process.env.SWEEP_ROOMS; });
+  assert.equal((await s.run("first", ["benchmark-harness", "clippy"])).state, "failed");
+  assert.deepEqual(outcomes(await s.record("first", "clippy")), ["failed", "failed"]);
 });

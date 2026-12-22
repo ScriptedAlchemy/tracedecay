@@ -11,8 +11,7 @@ import { execute, localScratch } from "./run-check.ts";
 async function job(t: TestContext, source: string) {
   const root = await mkdtemp("/var/tmp/place-test-");
   t.after(() => rm(root, { recursive: true, force: true }));
-  const worker = join(root, "worker.mjs");
-  await writeFile(worker, source);
+  const worker = `(async () => {${source}\n})();`;
   const pull = { number: 1, head: "h", branch: "b", base: "master", target: "t", draft: false, fork: false };
   return { root, worker, job: { root, pull, merge: "m", recipe: { name: "gates", minutes: 1, steps: [] }, dir: root } satisfies CheckJob };
 }

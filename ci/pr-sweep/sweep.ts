@@ -1,14 +1,13 @@
 import { createHash } from "node:crypto";
 import { mkdir, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { fresh, listOpen, repository, storage } from "./repository.ts";
+import { listOpen, repository, required, snapshot } from "./repository.ts";
 import type { Pull } from "./repository.ts";
-import { placeCheck } from "./place-check.ts";
-import type { Attempt } from "./run-check.ts";
+import { placeCheck, storage } from "./place-check.ts";
 import { checks, plan } from "./workflow.ts";
 import type { Recipe } from "./workflow.ts";
-import { describe, judge } from "./verdict.ts";
-import type { Verdict } from "./verdict.ts";
+import { attemptCheck, conclude, describe, outcome, uncovered, validRecord } from "./verdict.ts";
+import type { Evidence, Verdict } from "./verdict.ts";
 
 export interface Input {
   id: string;
@@ -19,14 +18,12 @@ export interface Input {
   dryRun: boolean;
   previous?: readonly (Evidence & { name: string })[];
 }
-export interface Environment { root: string; policy: string; runner: string; image: string; worker: string;
+export interface Environment { root: string; policy: string; runner: string; image: string;
+  /** The text of the program that runs one attempt. */
+  worker: string;
   /** The member that runs this application is too small for checks, so Span must place them on the others. */
   reserved?: boolean }
-interface Planned { pull: Pull; merge: string; recipes: Recipe[]; problem?: string }
-interface Evidence { identity: string; attempts: readonly Attempt[]; state: Attempt["state"]; source: string }
-/** A pass on the second attempt still counts, but every report must show the failure before it. */
-const outcome = (record: Evidence) =>
-  record.state === "passed" && record.attempts.length > 1 ? "passed-after-failure" : record.state;
+interface Planned { pull: Pull; merge: string; recipes: Recipe[]; unselected: string[]; problem?: string }
 export async function save(file: string, data: unknown) {
   await writeFile(file + ".tmp", JSON.stringify(data, null, 2) + "\n");
   await rename(file + ".tmp", file);
@@ -37,34 +34,12 @@ export function identity(merge: string, recipe: Recipe, env: Environment) {
     process.platform, process.arch, process.version])).digest("hex");
 }
 
-export function validRecord(record: Evidence) {
-  const { state, attempts } = record;
-  if (attempts.length > 2 || (attempts.length === 2 && attempts[0].state !== "failed")) return false;
-  for (const attempt of attempts) {
-    if (attempt.state === "passed" ? attempt.exit !== 0 : attempt.state === "failed" ?
-        !(attempt.exit !== null && attempt.exit > 0 && attempt.exit < 126) : attempt.exit !== null) return false;
-  }
-  const last = attempts.at(-1);
-  if (!last || (last.state === "failed" && attempts.length === 1)) return state === "unknown";
-  return state === last.state;
-}
-
-export async function attemptCheck(evidence: Evidence, saveAttempt: () => Promise<void>, execute: (n: number) => Promise<Attempt>) {
-  for (let n = 1; n <= 2; n++) {
-    const attempt = await execute(n);
-    evidence.attempts = [...evidence.attempts, attempt];
-    evidence.state = attempt.state === "failed" && n === 1 ? "unknown" : attempt.state;
-    await saveAttempt();
-    if (attempt.state !== "failed") break;
-  }
-}
-
 export async function sweep(input: Input, env: Environment, signal: AbortSignal, emit: (text: string) => void) {
   const results = join(env.root, "results");
   const dir = join(results, input.id);
   const selected = input.checks.length ? input.checks : checks;
   if (selected.some(name => !checks.some(c => c === name))) throw Error("Unknown check");
-  const live = await listOpen(signal);
+  const [live, statuses] = await Promise.all([listOpen(signal), required(signal)]);
   if (input.prs.some(n => !live.has(n))) throw Error("Selection includes a closed or missing PR");
   const pulls = [...live.values()].filter(p => !input.prs.length || input.prs.includes(p.number));
   if (!pulls.length) throw Error("No open PRs");
@@ -74,14 +49,16 @@ export async function sweep(input: Input, env: Environment, signal: AbortSignal,
   const planned: Planned[] = [];
   for (const pull of pulls) {
     signal.throwIfAborted();
-    const item: Planned = { pull, merge: "", recipes: [] };
+    const item: Planned = { pull, merge: "", recipes: [], unselected: [] };
     try {
       item.merge = await db.merge(pull);
       const scope = await db.scope(pull, env.policy);
-      item.recipes = await plan(pull, scope, file => db.read(item.merge, file), selected);
+      Object.assign(item, await plan(pull, scope, file => db.read(item.merge, file), selected));
       if (pull.fork && !input.dryRun) item.problem = "Fork requires isolated execution";
     } catch (error) { item.problem = String(error); }
     emit(`#${pull.number} -> ${pull.base} ${item.merge} ${item.problem ?? item.recipes.map(r => r.name).join(" ")}`);
+    for (const { name, advisory } of item.recipes)
+      if (advisory) emit(`#${pull.number} ${name} leaves out steps that may fail on GitHub: ${advisory.join(", ")}`);
     planned.push(item);
   }
   await save(join(dir, "plan.json"), { input, env, platform: process.platform, arch: process.arch, planned });
@@ -129,14 +106,13 @@ export async function sweep(input: Input, env: Environment, signal: AbortSignal,
   }));
   settled.forEach((r, i) => { if (r.status === "rejected") emit(pending[i].key + " incomplete " + r.reason); });
   signal.throwIfAborted();
-  const current = await Promise.all([listOpen(signal), db.tips(pulls)]).catch(error => { emit("Freshness unavailable " + error); });
-  const summary = planned.map(({ pull, merge, recipes, problem }): Verdict => {
-    const outcomes = recipes.map(r => ({ name: r.name, state: input.dryRun ? "planned" : states.get(pull.number + "-" + r.name) ?? "unknown" }));
-    const state = !current ? "incomplete" : !fresh(pull, current[0].get(pull.number), current[1]) ? "stale" :
-      problem ? "blocked" : !recipes.length ? "skipped" : input.dryRun ? "planned" :
-      judge(outcomes);
-    const detail = input.dryRun ? recipes.map(r => r.name + (r.arch ? ` (${r.arch})` : "")).join(" ").slice(0, 2048) : describe(outcomes);
-    return { number: pull.number, state, detail: problem?.slice(0, 2048) ?? detail, merge, checks: outcomes };
+  const fresh = await snapshot(pulls, signal).catch(error => { emit("Freshness unavailable " + error); });
+  const summary = planned.map(({ pull, merge, recipes, unselected, problem }): Verdict => {
+    const ran = recipes.map(r => ({ name: r.name, state: input.dryRun ? "planned" : states.get(pull.number + "-" + r.name) ?? "unknown" }));
+    const all = input.dryRun ? ran : [...ran, ...unselected.map(name => ({ name, state: "not-selected" }))];
+    const detail = input.dryRun ? recipes.map(r => r.name + (r.arch ? ` (${r.arch})` : "")).join(" ").slice(0, 2048) : describe(all);
+    return { number: pull.number, state: conclude({ fresh: fresh?.(pull), problem, dryRun: input.dryRun, checks: all }),
+      detail: problem?.slice(0, 2048) ?? detail, merge, checks: all, uncovered: uncovered(statuses) };
   });
   return summary;
 }

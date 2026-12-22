@@ -41,6 +41,22 @@ const full = { bazel: true, grammar: true };
 const narrow = { bazel: false, grammar: false };
 const byName = (recipes: Recipe[]) => Object.fromEntries(recipes.map(r => [r.name, r]));
 
+describe("what a plan leaves out", () => {
+  it("names the checks that apply but were not selected", async () => {
+    const { recipes, unselected } = await plan(pull(), narrow, source(), ["gates", "clippy"]);
+    assert.deepEqual([recipes.map(r => r.name), unselected], [["gates"], ["benchmark-harness"]]);
+  });
+  it("names the steps whose failure GitHub ignores", async () => {
+    const { recipes } = await plan(pull(), narrow, source(tree => { jobs(tree).gates.steps.push({ name: "Try it", run: "false", "continue-on-error": true }); }), checks);
+    const { gates, "benchmark-harness": bench } = byName(recipes);
+    assert.ok(gates.advisory?.includes("Try it"));
+    assert.ok(!gates.steps.some(s => s.name === "Try it"));
+    assert.equal(bench.advisory, undefined);
+    await assert.rejects(plan(pull(), full, source(tree => { action(tree, "setup-pnpm").push({ run: "false", "continue-on-error": true }); }), ["gates"]),
+      /Unsupported continue-on-error in setup-pnpm/);
+  });
+});
+
 describe("select", () => {
   const all = { "grammar-profiles": {} };
   it("runs only the unconditional checks when the change cannot reach Bazel", () => {
@@ -73,7 +89,7 @@ describe("select", () => {
 
 describe("plan against the workspace workflow", () => {
   it("plans every applicable check with the job timeout", async () => {
-    const recipes = await plan(release, full, source(), checks);
+    const recipes = (await plan(release, full, source(), checks)).recipes;
     const expected = checks.filter(c => c !== "grammar-profiles" || jobs(committed)[c]);
     assert.deepEqual(recipes.map(r => r.name), expected);
     for (const r of recipes) assert.equal(r.minutes, jobs(committed)[r.name]["timeout-minutes"]);
@@ -82,14 +98,14 @@ describe("plan against the workspace workflow", () => {
 
   it("skips a missing grammar job and reads nothing for unselected checks", async () => {
     const read = source(tree => { delete jobs(tree)["grammar-profiles"]; });
-    assert.deepEqual((await plan(pull(), full, read, ["grammar-profiles", "gates"])).map(r => r.name), ["gates"]);
+    assert.deepEqual((await plan(pull(), full, read, ["grammar-profiles", "gates"])).recipes.map(r => r.name), ["gates"]);
     const reads: string[] = [];
-    await plan(pull(), full, async file => { reads.push(file); return source()(file); }, ["benchmark-harness"]);
+    (await plan(pull(), full, async file => { reads.push(file); return source()(file); }, ["benchmark-harness"])).recipes;
     assert.deepEqual(reads, [".github/workflows/ci.yml"]);
   });
 
   it("drops setup, cache, upload and advisory steps but keeps every required command", async () => {
-    const { gates, dashboard } = byName(await plan(pull(), full, source(), checks));
+    const { gates, dashboard } = byName((await plan(pull(), full, source(), checks)).recipes);
     const names = gates.steps.map(s => s.name);
     assert.equal(names[0], "Install workspace");
     assert.deepEqual(gates.steps[0], { name: "Install workspace", directory: ".", executable: "bash",
@@ -101,7 +117,7 @@ describe("plan against the workspace workflow", () => {
   });
 
   it("runs every command with GitHub's bash flags", async () => {
-    const { gates, "linux-test": linux, "benchmark-harness": bench } = byName(await plan(pull(), full, source(), checks));
+    const { gates, "linux-test": linux, "benchmark-harness": bench } = byName((await plan(pull(), full, source(), checks)).recipes);
     const lint = gates.steps.find(s => s.name === "Validate commit messages")!;
     assert.deepEqual([lint.executable, lint.args], ["bash", ["-e", "-c", "scripts/lint-ci-commits.sh"]]);
     assert.deepEqual(bench.steps.map(s => [s.directory, s.executable, s.args.slice(0, 2)]),
@@ -112,13 +128,13 @@ describe("plan against the workspace workflow", () => {
   });
 
   it("puts the hermetic cargo tools on PATH only for the storage boundary check", async () => {
-    const { gates } = byName(await plan(pull(), full, source(), checks));
+    const { gates } = byName((await plan(pull(), full, source(), checks)).recipes);
     assert.deepEqual(gates.steps.filter(s => s.prepare).map(s => [s.args.at(-1), s.prepare]),
       [["python3 scripts/check-rusqlite-storage-boundary.py", "cargo"]]);
   });
 
   it("reads the dashboard tag from the earlier version step before packaging", async () => {
-    const { dashboard } = byName(await plan(pull(), full, source(), checks));
+    const { dashboard } = byName((await plan(pull(), full, source(), checks)).recipes);
     const version = dashboard.steps.findIndex(s => s.name === "Read the dashboard package version");
     const pack = dashboard.steps.findIndex(s => s.prepare === "dashboard");
     assert.ok(version >= 0 && version < pack);
@@ -128,7 +144,7 @@ describe("plan against the workspace workflow", () => {
   });
 
   it("packages exactly the standalone tarball that was tested offline", async () => {
-    const { "shipped-cli": shipped } = byName(await plan(release, full, source(), ["shipped-cli"]));
+    const { "shipped-cli": shipped } = byName((await plan(release, full, source(), ["shipped-cli"])).recipes);
     assert.deepEqual(shipped.steps.map(s => [s.name, s.prepare]), [
       ["Install workspace", undefined],
       ["Build and pack the standalone CLI", undefined],
@@ -157,7 +173,7 @@ describe("execute planned commands", () => {
   for (const [what, run, shell, exit, output] of cases) {
     it(what, async () => {
       const read = source(tree => { jobs(tree).clippy.steps = [{ name: "Probe", run, ...(shell && { shell }) }]; });
-      const [{ steps }] = await plan(pull(), full, read, ["clippy"]);
+      const [{ steps }] = (await plan(pull(), full, read, ["clippy"])).recipes;
       const directory = await mkdtemp(join(tmpdir(), "workflow-"));
       try {
         const file = join(directory, "log");
@@ -182,7 +198,7 @@ describe("plan conservatively", () => {
         { name: "Push only", if: "github.event_name == 'push' || github.event_name == 'workflow_dispatch'", run: "exit 1" },
         { name: "Advisory", "continue-on-error": true, run: "exit 1" });
     });
-    const recipes = byName(await plan(release, full, read, ["gates", "shipped-cli"]));
+    const recipes = byName((await plan(release, full, read, ["gates", "shipped-cli"])).recipes);
     const names = [...recipes.gates.steps, ...recipes["shipped-cli"].steps].map(s => s.name);
     assert.ok(names.includes("Linux only") && names.includes("Validate commit messages"));
     for (const skipped of ["Windows only", "macOS only", "Push only", "Advisory"]) assert.ok(!names.includes(skipped), skipped);

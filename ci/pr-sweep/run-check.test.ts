@@ -239,14 +239,25 @@ test("a resume ID cannot leave the results directory", async () => {
   await assert.rejects(prior(tmpdir(), ".."), /Invalid resume ID/);
 });
 
-test("resume requires evidence for the reported outcome", async () => {
-  const { validRecord } = await import("./sweep.ts");
-  const record = { state: "passed" as const, identity: "hash", source: "id", attempts: [] };
-  const fail = { state: "failed" as const, exit: 1, reason: "", milliseconds: 1 };
-  const pass = { ...fail, state: "passed" as const, exit: 0 };
-  assert.equal(validRecord(record), false);
-  assert.equal(validRecord({ ...record, attempts: [fail, pass] }), true);
-  assert.equal(validRecord({ ...record, state: "failed", attempts: [fail] }), false);
-  assert.equal(validRecord({ ...record, state: "failed", attempts: [fail, fail] }), true);
-  assert.equal(validRecord({ ...record, attempts: [{ ...pass, exit: null }] }), false);
+test("a check that outlives its job's limit is unknown, and a fork never runs", { timeout: 60_000 }, async t => {
+  const root = await mkdtemp("/var/tmp/limits-");
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const pull = { number: 1, head: "", branch: "", base: "", target: "", draft: false, fork: false };
+  let checkouts = 0;
+  const db = { worktree: (work: string, _p: unknown, _merge: string, run: (cwd: string) => Promise<number>) => { checkouts++; return run(work); } } as unknown as Repository;
+  const attempt = async (name: string, script: string, minutes: number, fork: boolean) => {
+    const dir = join(root, name), scratch = join(root, "scratch-" + name);
+    await mkdir(dir);
+    await mkdir(scratch);
+    return runCheck(db, { ...pull, fork }, "", { name: "clippy", minutes, steps: [{ name: "Check", directory: ".", executable: "sh", args: ["-c", script] }] },
+      dir, root, new AbortController().signal, scratch);
+  };
+  const late = await attempt("late", "sleep 40", 0.05, false);
+  assert.deepEqual([late.state, late.exit], ["unknown", null]);
+  assert.match(late.reason, /TimeoutError/);
+  assert.equal(checkouts, 1);
+  const fork = await attempt("fork", "exit 0", 1, true);
+  assert.equal(fork.state, "unknown");
+  assert.match(fork.reason, /Fork requires isolated execution/);
+  assert.equal(checkouts, 1);
 });

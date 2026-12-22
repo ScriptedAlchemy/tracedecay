@@ -6,16 +6,15 @@ import { test } from "node:test";
 import { display } from "./cli.ts";
 import { collect, prior } from "./evidence.ts";
 import { controller } from "./results.ts";
-import { attemptCheck, identity, save } from "./sweep.ts";
+import { identity, save } from "./sweep.ts";
 import type { Environment, Input } from "./sweep.ts";
 import type { Verdict } from "./verdict.ts";
-import type { Attempt } from "./run-check.ts";
 import type { Recipe } from "./workflow.ts";
 
 type Execute = (input: Input, env: Environment, signal: AbortSignal, emit: (text: string) => void) => Promise<Verdict[]>;
 const input = (id: string, extra: Partial<Input> = {}): Input =>
   ({ id, prs: [], checks: [], resume: null, retry: [], dryRun: false, ...extra });
-const verdict = (number: number, state: string): Verdict => ({ number, state, detail: "", merge: "", checks: [] });
+const verdict = (number: number, state: string): Verdict => ({ number, state, detail: "", merge: "", checks: [], uncovered: [] });
 
 async function environment(t: { after(fn: () => Promise<void>): void }): Promise<Environment> {
   const root = await mkdtemp(join(tmpdir(), "pr-sweep-results-"));
@@ -55,6 +54,7 @@ test("the run state is derived from every verdict", async t => {
     [{}, ["passed", "skipped"], "passed"],
     [{}, ["skipped"], "incomplete"],
     [{}, ["passed", "failed", "stale"], "failed"],
+    [{}, ["passed", "partial"], "partial"],
     [{}, ["passed", "stale"], "incomplete"],
     [{}, ["passed", "blocked"], "incomplete"],
     [{}, ["passed", "unknown"], "incomplete"],
@@ -316,41 +316,4 @@ test("save replaces a file atomically with formatted JSON", async t => {
   await assert.rejects(readFile(file + ".tmp"), { code: "ENOENT" });
 });
 
-const attempt = (state: Attempt["state"]): Attempt => ({ state, exit: state === "passed" ? 0 : state === "failed" ? 1 : null, reason: "", milliseconds: 1 });
 
-test("a failure is confirmed only by a second failing attempt", async () => {
-  const cases: [Attempt["state"][], Attempt["state"], Attempt["state"][]][] = [
-    [["passed"], "passed", ["passed"]],
-    [["failed", "failed", "passed"], "failed", ["unknown", "failed"]],
-    [["failed", "passed"], "passed", ["unknown", "passed"]],
-    [["failed", "unknown"], "unknown", ["unknown", "unknown"]],
-    [["failed", "cancelled"], "cancelled", ["unknown", "cancelled"]],
-    [["unknown", "passed"], "unknown", ["unknown"]],
-    [["cancelled", "passed"], "cancelled", ["cancelled"]],
-  ];
-  for (const [script, expected, saved] of cases) {
-    const evidence = { identity: "i", source: "s", attempts: [] as Attempt[], state: "unknown" as Attempt["state"] };
-    const persisted: Attempt["state"][] = [];
-    const numbers: number[] = [];
-    await attemptCheck(evidence, async () => { persisted.push(evidence.state); }, async n => {
-      numbers.push(n);
-      return attempt(script[n - 1]);
-    });
-    assert.equal(evidence.state, expected, script.join(","));
-    assert.deepEqual(persisted, saved, script.join(","));
-    assert.deepEqual(evidence.attempts.map(a => a.state), script.slice(0, saved.length));
-    assert.deepEqual(numbers, saved.map((_, i) => i + 1));
-  }
-});
-
-test("an attempt is persisted before the next one starts", async () => {
-  const evidence = { identity: "i", source: "s", attempts: [] as Attempt[], state: "unknown" as Attempt["state"] };
-  const log: string[] = [];
-  await attemptCheck(evidence, async () => { log.push("save " + evidence.attempts.length); }, async n => {
-    log.push("run " + n);
-    return attempt("failed");
-  });
-  assert.deepEqual(log, ["run 1", "save 1", "run 2", "save 2"]);
-  await assert.rejects(attemptCheck(evidence, async () => { throw Error("disk full"); }, async () => attempt("failed")), /disk full/);
-  assert.equal(evidence.attempts.length, 3);
-});

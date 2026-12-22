@@ -13,7 +13,9 @@ export interface Step {
   directory: string;
   prepare?: "package" | "exercise" | "dashboard" | "cargo";
 }
-export interface Recipe { name: Check; steps: Step[]; minutes: number; arch?: "x64" }
+export interface Recipe { name: Check; steps: Step[]; minutes: number; arch?: "x64";
+  /** Steps left out because their failure does not fail the job on GitHub. */
+  advisory?: string[] }
 interface Action {
   name?: string;
   uses?: string;
@@ -90,10 +92,13 @@ function command(step: Action, allowed: Env): Step {
     ...(run === "python3 scripts/check-rusqlite-storage-boundary.py" && { prepare: "cargo" as const }) };
 }
 
-function required(steps: Action[]) {
+const title = (step: Action) => step.name ?? step.id ?? step.uses ?? "step";
+/** Keeps the steps this runner must perform. The names of steps that may fail on GitHub go to `advisory`. */
+function required(steps: Action[], advisory: string[]) {
   if (!Array.isArray(steps)) throw Error("Missing steps");
   for (const s of steps)
-    if (!["undefined", "boolean"].includes(typeof s["continue-on-error"])) throw Error("Unsupported continue-on-error in " + (s.name ?? s.id ?? "step"));
+    if (!["undefined", "boolean"].includes(typeof s["continue-on-error"])) throw Error("Unsupported continue-on-error in " + title(s));
+  advisory.push(...steps.filter(s => s["continue-on-error"]).map(title));
   return steps.filter(s => !s["continue-on-error"] && !/^(actions\/(checkout|setup-node|setup-python|upload-artifact|cache\/save)@|\.\/\.github\/actions\/setup-bazel($|\/save$))/.test(s.uses ?? ""))
     .filter(applies);
 }
@@ -105,7 +110,9 @@ function composites(read: Read) {
       const action = yaml(text);
       if (action?.runs?.using !== "composite") throw Error("Unsupported action " + name);
       // The guest image already provides PyYAML.
-      const steps = required(action.runs.steps).filter(s => s.run?.trim() !== "python3 -m pip install pyyaml==6.0.3");
+      const advisory: string[] = [];
+      const steps = required(action.runs.steps, advisory).filter(s => s.run?.trim() !== "python3 -m pip install pyyaml==6.0.3");
+      if (advisory.length) throw Error("Unsupported continue-on-error in " + name);
       return { steps, inputs: action.inputs ?? {}, outputs: action.outputs ?? {} };
     }));
     return cache.get(name)!;
@@ -177,6 +184,7 @@ function job(name: Check, value: any) {
   return { minutes, env: { ...eventEnv, ...shardEnv } };
 }
 
+/** Plans the selected checks, and names those that apply to the pull request but were not selected. */
 export async function plan(p: Pull, scope: { bazel: boolean; grammar: boolean }, read: Read, selected: readonly string[]) {
   const workflow = yaml(await read(".github/workflows/ci.yml"));
   if (workflow.defaults) throw Error("Unsupported workflow defaults");
@@ -184,9 +192,11 @@ export async function plan(p: Pull, scope: { bazel: boolean; grammar: boolean },
   const jobs = workflow.jobs ?? {};
   const composite = composites(read);
   const recipes: Recipe[] = [];
-  for (const name of select(p, scope, jobs, selected)) {
+  const applicable = select(p, scope, jobs, checks);
+  for (const name of applicable.filter(n => selected.includes(n))) {
+    const advisory: string[] = [];
     const { minutes, env } = job(name, jobs[name]);
-    const actions = required(jobs[name].steps);
+    const actions = required(jobs[name].steps, advisory);
     const steps: Step[] = [];
     if (name === "shipped-cli") steps.push(...await shipped(actions, composite));
     else for (const [i, action] of actions.entries()) {
@@ -195,7 +205,7 @@ export async function plan(p: Pull, scope: { bazel: boolean; grammar: boolean },
       else steps.push(command(action, env));
     }
     if (!steps.some(s => s.name !== "Install workspace")) throw Error("No required commands for " + name);
-    recipes.push({ name, minutes, steps, ...(needs[name] && { arch: needs[name] }) });
+    recipes.push({ name, minutes, steps, ...(needs[name] && { arch: needs[name] }), ...(advisory.length && { advisory }) });
   }
-  return recipes;
+  return { recipes, unselected: applicable.filter(n => !selected.includes(n)) };
 }

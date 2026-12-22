@@ -4,7 +4,7 @@ import { chmod, chown, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { fresh, listOpen, repository } from "./repository.ts";
+import { fresh, listOpen, repository, required, snapshot } from "./repository.ts";
 import type { Pull } from "./repository.ts";
 
 const env: NodeJS.ProcessEnv = {
@@ -200,9 +200,11 @@ test("stacked pulls merge into their parent branch and scope only their own chan
   // The parent branch advancing after listing blocks only the stacked pull.
   const advanced = await o.commit("feature-a", lower, { "engine2.rs": "fn b() {}\n" });
   o.push(advanced, "refs/heads/feature-a");
-  const tips = await db.tips([bottom, top]);
-  assert.equal(fresh(bottom, bottom, tips), true);
-  assert.equal(fresh(top, top, tips), false);
+  const rows = [bottom, top].map(p => ({ number: p.number, draft: false, base: { ref: p.base },
+    head: { sha: p.head, ref: p.branch, repo: { full_name: "ScriptedAlchemy/tracedecay" } } }));
+  const current = await snapshot([bottom, top], signal, { remote: o.remote, request: async () => Response.json(rows) });
+  assert.equal(current(bottom), true);
+  assert.equal(current(top), false);
   await db.fetch([bottom, top]);
   await db.merge(bottom);
   await assert.rejects(db.merge(top), /Target feature-a moved/);
@@ -359,4 +361,12 @@ test("another machine repeats the planned merge from the pinned commits, whateve
   await Promise.all([0, 0, 1, 1].map(i => repository(member, signal, o.remote).adopt(pulls[i], merges[i])));
   assert.deepEqual(merges.map((_, i) => git(member, "rev-parse", "refs/ci/" + (i + 1))), merges);
   await assert.rejects(repository(member, signal, o.remote).adopt(pulls[0], merges[1]), /is [0-9a-f]{40} here, but/);
+});
+
+test("the required statuses come from branch protection, and an unreadable answer is an error", async () => {
+  const reply = (body: unknown, status = 200) => async () => Response.json(body, { status });
+  assert.deepEqual(await required(signal, reply({ protection: { required_status_checks: { contexts: ["Test macOS"] } } })), ["Test macOS"]);
+  for (const body of [{}, { protection: { required_status_checks: { contexts: [1] } } }])
+    await assert.rejects(required(signal, reply(body)), /Invalid branch protection/);
+  await assert.rejects(required(signal, reply({}, 403)), /GitHub returned 403/);
 });
