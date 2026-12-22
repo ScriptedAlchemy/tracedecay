@@ -84,7 +84,7 @@ it('supports every gate on a one-file lane and on the same street after streamin
         const bounds = new T.Box3();
         if (plot.project) {
           // A gate's walls are sunk into the ground. Trees may mingle behind neighbouring towers.
-          for (const part of parcel.getObjectByName('town-gate')!.children) if (part.name !== 'town-trees') bounds.expandByObject(part);
+          for (const part of parcel.getObjectByName('town-gate')!.children) if (part.name !== 'town-planting') bounds.expandByObject(part);
           expect(bounds.min.y, plot.label).toBeLessThan(plot.y - .1);
           bounds.min.y = plot.y;
         } else {

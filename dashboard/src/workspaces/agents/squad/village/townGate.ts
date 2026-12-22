@@ -5,7 +5,7 @@ import { plate, seedOf } from './fileHouseRooms.ts';
 import { batch, box, group, shape } from './models.ts';
 import { finishSurface, type SurfaceKind } from './surfaces.ts';
 import type { TownFacts } from './townFacts.ts';
-import { canopyTree } from './vegetation.ts';
+import { canopyTree, ivyCascade } from './vegetation.ts';
 
 // A project is a town, so its lot holds a gate and never a house. The road runs
 // under the arch. Local +z faces the street, as it does for every house.
@@ -208,11 +208,17 @@ export function townGate(parent: T.Object3D, parts: GateParts, key: string, id: 
   }
   finishSurface(paving, 'stone');
   const grove = group(root);
-  grove.name = 'town-trees';
+  grove.name = 'town-planting';
   for (const [side, z, scale] of [[-1, -1.75, 3.1], [1, -2.05, 3.6]] as const) {
     const tree = canopyTree(grove, seedOf(id + side), style.tree);
     tree.position.set(side * 2.15, 0, z);
     tree.scale.setScalar(scale);
+  }
+  // Ivy hangs from the corbels, clear of the boards and the passage.
+  for (const [i, [x, y, z, scale]] of ([[-2.3, 4.05, .74, 2.3], [2.36, 4.05, .7, 2.6], [1.3, 3.36, .8, 1.5]] as const).entries()) {
+    const ivy = ivyCascade(grove, seedOf(id + '/ivy/' + i));
+    ivy.position.set(x, y, z);
+    ivy.scale.setScalar(scale);
   }
   batch(grove);
   batch(root);
