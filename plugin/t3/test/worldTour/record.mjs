@@ -55,6 +55,40 @@ export async function openRecord(file, header) {
   return { rows, append: row => last = last.then(() => appendFile(file, JSON.stringify(row) + '\n')), settled: () => last };
 }
 
+/**
+ * The files still to visit, shared by the players. A player takes a file before
+ * walking to it. A file whose visit breaks goes back once, then counts as unreachable.
+ */
+export function rounds(stretches, visited) {
+  const waiting = new Set(stretches.flat()), broken = new Set();
+  for (const path of visited) waiting.delete(path);
+  const queue = [...stretches];
+  return {
+    has: path => waiting.has(path),
+    get left() { return waiting.size; },
+    take: path => waiting.delete(path),
+    /** The next file to search for. The rest of its stretch stays open to whoever walks past. */
+    next() {
+      while (queue.length) {
+        const path = queue[0].find(path => waiting.has(path));
+        if (path) {
+          queue.push(queue.shift());
+          return path;
+        }
+        queue.shift();
+      }
+    },
+    /** Whether to try a broken visit again. */
+    again(path) {
+      if (broken.has(path)) return false;
+      broken.add(path);
+      waiting.add(path);
+      queue.push([path]);
+      return true;
+    },
+  };
+}
+
 const tally = values => {
   const counts = {};
   for (const value of values) counts[value] = (counts[value] ?? 0) + 1;

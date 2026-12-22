@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { merge, openRecord, parse, portion } from './worldTour/record.mjs';
+import { merge, openRecord, parse, portion, rounds } from './worldTour/record.mjs';
 import { route } from './worldTour/film.mjs';
 
 const paths = ['README.md', 'src/a.ts', 'src/b.ts', 'src/deep/c.ts', 'src/deep/d.ts', 'test/e.ts', 'test/f.ts'];
@@ -30,6 +30,20 @@ test('a stopped tour continues after its last whole line and refuses another wor
   await again.append(visit('src/b.ts'));
   assert.deepEqual(parse(await readFile(file, 'utf8')).rows.map(row => row.path), ['src/a.ts', 'src/b.ts']);
   await assert.rejects(openRecord(file, { ...world, revision: 'def' }), /another world: revision/);
+});
+
+test('a file whose visit breaks is tried once more and never dropped', () => {
+  const tour = rounds([['a', 'b'], ['c']], ['a']);
+  assert.equal(tour.next(), 'b');
+  tour.take('b');
+  // Another player walked onto c from the street and the page broke there.
+  tour.take('c');
+  assert.equal(tour.next(), undefined);
+  assert.equal(tour.again('c'), true);
+  assert.equal(tour.next(), 'c');
+  tour.take('c');
+  assert.equal(tour.again('c'), false);
+  assert.equal(tour.left, 0);
 });
 
 test('joined records name what was missed, moved, shared or wrong', () => {
