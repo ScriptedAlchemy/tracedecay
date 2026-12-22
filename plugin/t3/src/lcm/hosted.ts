@@ -391,9 +391,11 @@ const summarizeCompletedRun = defineFeatureTask({
       const result = skipIs(reason) ? { status: 'skipped', reason } as const : { status: 'generation-failed' } as const;
       const reported = undecided || (!late && reason !== 'text-changed')
         ? reportRun(state, { runId: payload.runId, ordinal, ...result }, issue) : state;
-      if (!late && !undecided && reason !== 'text-changed') return finish(emptyPlan(reported));
+      // Nothing was requested for a run that has nothing to summarize, so another waiting run may start instead.
+      const allowed = recovered === undefined && ['no-verified-exchange', 'evidence-limit', 'prompt-limit'].includes(reason) ? more + 1 : more;
+      if (!late && !undecided && reason !== 'text-changed') return finish(emptyPlan(reported), allowed);
       return finish(emptyPlan(stopRun(reported, { runId: payload.runId, completedAt: payload.completedAt, ordinal, saved, ...left(saved) },
-        restarted === undefined || undecided || reason === 'text-changed' ? reason : 'restart-failed')));
+        restarted === undefined || undecided || reason === 'text-changed' ? reason : 'restart-failed')), allowed);
     };
     // The finished steps stay, and the user decides whether to request the missing one again.
     const answerLost = (ordinal: number) => endRun(ordinal, 'answer-lost', { issue: 'interrupted' });

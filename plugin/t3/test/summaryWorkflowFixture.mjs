@@ -78,7 +78,7 @@ export function fixture(t, { toolCount = 8, textRepeats = 500, texts, prepare, g
   const runs = [];
   const messages = [];
   const items = [];
-  function addRun(ordinal = 1, { tools = toolCount, repeats = textRepeats, status = 'completed', texts } = {}) {
+  function addRun(ordinal = 1, { tools = toolCount, repeats = textRepeats, status = 'completed', texts, intent = 'turn_start' } = {}) {
     const suffix = ordinal === 1 ? '' : '-' + ordinal;
     const run = {
       id: 'run' + suffix, threadId: scope.threadId, ordinal, providerInstanceId: 'fixture', modelSelection,
@@ -97,7 +97,7 @@ export function fixture(t, { toolCount = 8, textRepeats = 500, texts, prepare, g
     messages.push(...own);
     items.push(
       { ...common, id: 'user-item' + suffix, messageId: own[0].id, ordinal: 0, type: 'user_message', text: own[0].text,
-        createdBy: 'user', creationSource: 'web', attachments: [], inputIntent: 'turn_start' },
+        createdBy: 'user', creationSource: 'web', attachments: [], inputIntent: intent },
       ...Array.from({ length: tools }, (_, index) => ({
         ...common, id: 'tool-' + index + suffix, ordinal: index + 1, type: 'command_execution', input: 'pnpm test',
         output: texts?.outputs[index] ?? `Public test ${index} passed. `.repeat(repeats), exitCode: 0,

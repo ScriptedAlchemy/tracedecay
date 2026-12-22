@@ -299,6 +299,20 @@ for (const count of [1, 2, 3, 8]) for (const [size, each] of [[small, 1], [full,
   });
 }
 
+for (const event of ['a stopped run', 'a completed run', 'a click']) test(`waiting runs that cannot be summarized do not use up what ${event} may start`, async t => {
+  const app = enabledFixture(t);
+  app.occupy(true);
+  await app.work({ ...first, key: 'one' });
+  // T3 marks a message sent during a run as queued, and only a message that starts a turn is summarized.
+  for (let ordinal = 2; ordinal <= 5; ordinal++) await app.work(app.addRun(ordinal, { ...small, intent: 'queued_turn' }));
+  assert.equal((await paused(app)).runs, 5);
+  app.occupy();
+  await app.work(...event === 'a click' ? app.resume() : [app.addRun(6, { ...small, status: event === 'a stopped run' ? 'interrupted' : 'completed' })]);
+  assert.equal(app.requests.length, steps + (event === 'a completed run' ? 1 : 0));
+  assert.equal(await paused(app), undefined);
+  assert.equal((await app.history({ runId: 'run' })).state, 'ready');
+});
+
 test('a refusal while runs wait for their turn still pauses all of them', async t => {
   const app = enabledFixture(t);
   app.occupy(true);
