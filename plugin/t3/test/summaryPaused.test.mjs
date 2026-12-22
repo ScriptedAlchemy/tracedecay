@@ -595,7 +595,20 @@ test('stopped runs that no longer fit in the list are counted', async t => {
   for (let ordinal = 2; ordinal <= 10; ordinal++) await app.work(app.addRun(ordinal, { tools: 0, repeats: 500 }));
   const { stopped, unlisted } = await app.read();
   assert.deepEqual([stopped.length, unlisted], [8, 2]);
+  assert.ok(stopped.every(({ saved }) => saved > 0), 'runs with paid steps are counted too');
   assert.equal(stopped.at(-1).runId, 'run-10');
+});
+
+test('waiting runs with paid steps that no longer fit in the list are counted', async t => {
+  const app = enabledFixture(t, { toolCount: 0 });
+  for (let ordinal = 1; ordinal <= 10; ordinal++) {
+    // Each run pays for one step before T3 refuses the next.
+    Object.assign(app.policy, { code: 'daily-limit', after: app.requests.length + 1 });
+    await app.work(ordinal === 1 ? first : app.addRun(ordinal, { tools: 0, repeats: 500 }));
+  }
+  assert.equal(app.requests.length, 10);
+  const { runs, savedSteps, dropped } = await paused(app);
+  assert.deepEqual([runs, savedSteps, dropped], [8, 8, 2]);
 });
 
 test('changed evidence ends a waiting run with a reason and never replaces the newer summary', async t => {
