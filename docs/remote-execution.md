@@ -207,8 +207,9 @@ TRACEDECAY_CI_REMOTE_CACHE=grpc://YOUR_PRIVATE_CACHE:50051/INSTANCE
 
 ### Execution and results
 
-The command reads `fabric status` and opens each session on the Linux machines
-that have 16 GiB of memory free. It never uses the submitting workstation or
+The command asks Fabric which Linux machines can take a guest with 4 CPUs and
+16 GiB now, and opens each session on those. While none can, it waits and prints
+the reason of each machine. It never uses the submitting workstation or
 another Mac for checks. A provider too small for a check, such as one named
 `*-origin`, runs only the application. Losing any other machine then ends
 only the checks on it.

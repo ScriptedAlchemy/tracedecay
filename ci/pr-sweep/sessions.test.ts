@@ -6,8 +6,8 @@ import { test } from "node:test";
 import type { TestContext } from "node:test";
 import { prior } from "./evidence.ts";
 import { controller } from "./results.ts";
-import { members, run } from "./sessions.ts";
-import type { Machine, Open, Platform } from "./sessions.ts";
+import { members, patiently, run } from "./sessions.ts";
+import type { Open, Platform } from "./sessions.ts";
 import { save } from "./sweep.ts";
 import type { Input } from "./sweep.ts";
 import { combine, describe, judge } from "./verdict.ts";
@@ -197,13 +197,25 @@ test("a combined verdict passes only when every check passed on the same merge",
     assert.equal(combine([first], other)[0].state, expected, JSON.stringify([first, other]));
 });
 
-test("checks run on Linux machines with memory, and a small provider only runs the application", () => {
-  const machine = (id: string, extra: Partial<Machine> = {}): Machine => ({ id, name: id, state: "ready", platform: "linux", architecture: "arm64",
-    backends: ["native-vm"], directNetworking: true, freeMemoryMiB: 60000, maxGuestMemoryMiB: 82000, ...extra });
-  const tiny = machine("tiny", { freeMemoryMiB: 5120, maxGuestMemoryMiB: 5120 });
-  const fleet = [machine("a"), machine("full", { freeMemoryMiB: 488 }), machine("mac", { platform: "darwin" }), machine("x", { architecture: "amd64" }),
-    machine("gone", { state: "unreachable" }), machine("paused", { backends: [] }), machine("offline", { directNetworking: false }), tiny, machine("b")];
-  assert.deepEqual(members(fleet, "linux/arm64"), { providers: ["a", "b", "tiny"], origin: "tiny", reserved: true });
-  assert.deepEqual(members(fleet, "linux/amd64"), { providers: ["x"], origin: "x", reserved: false });
-  assert.throws(() => members([tiny], "linux/arm64"), /No linux\/arm64 machine has 16384 MiB/);
+test("checks run where Fabric has room, and a small provider only runs the application", () => {
+  const candidates = [{ id: "a", name: "a", verdict: "available" }, { id: "full", name: "full", verdict: "waiting", why: "no disk" },
+    { id: "tiny", name: "tiny", verdict: "incompatible" }, { id: "b", name: "b", verdict: "available" }];
+  const machine = (id: string, maxGuestMemoryMiB: number, extra = {}) => ({ id, state: "ready", platform: "linux", architecture: "arm64", maxGuestMemoryMiB, ...extra });
+  const machines = [machine("a", 82000), machine("x", 5120, { architecture: "amd64" }), machine("gone", 5120, { state: "unreachable" }),
+    machine("mac", 5120, { platform: "darwin" }), machine("tiny", 5120), machine("b", 82000)];
+  assert.deepEqual(members(candidates, machines, "linux/arm64"), { providers: ["a", "b", "tiny"], origin: "tiny", reserved: true });
+  assert.deepEqual(members(candidates, [machines[0]], "linux/arm64"), { providers: ["a", "b"], origin: "a", reserved: false });
+  assert.throws(() => members([candidates[1]], machines, "linux/arm64"), /No linux\/arm64 machine has room for a check. full: no disk/);
+});
+
+test("opening waits while machines are full and gives up on other errors", async () => {
+  const never = new AbortController().signal, reports: string[] = [];
+  const refused = (message: string) => Object.assign(Error(message), { name: "UsageError" });
+  const outcomes = [() => members([], [], "linux/arm64"), () => { throw refused("Provider a has no free guest slot"); },
+    () => { throw refused("Provider a has no free guest slot"); }, () => "opened"];
+  assert.equal(await patiently(async () => outcomes.shift()!(), never, why => { reports.push(why); }, 1), "opened");
+  assert.deepEqual(reports.map(why => why.split(" ")[0]), ["No", "Provider"]);
+  await assert.rejects(patiently(async () => { throw refused("Wrong platform"); }, never, () => {}, 1), /Wrong platform/);
+  await assert.rejects(patiently(async () => { throw Error("Boot failed"); }, never, () => {}, 1), /Boot failed/);
+  await assert.rejects(patiently(async () => { throw refused("no free guest slot"); }, AbortSignal.timeout(50), () => {}, 5), { name: /AbortError|UsageError/ });
 });

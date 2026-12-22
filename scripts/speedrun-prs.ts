@@ -7,7 +7,7 @@ import { CI } from "../ci/pr-sweep/contract.ts";
 import { directory, imageOptions, platforms, release } from "../ci/pr-sweep/release-lock.ts";
 import { selection } from "../ci/pr-sweep/cli.ts";
 import { prior } from "../ci/pr-sweep/evidence.ts";
-import { members, run } from "../ci/pr-sweep/sessions.ts";
+import { members, need, patiently, run } from "../ci/pr-sweep/sessions.ts";
 
 const input = selection();
 const root = join(homedir(), ".local/share/tracedecay/ci/results");
@@ -25,12 +25,20 @@ try {
     signal.addEventListener("abort", abort, { once: true });
     if (signal.aborted) abort();
     const image = await imageOptions(platform);
-    const { reserved, ...selected } = members((await fabric.status()).machines, platform);
-    const span = await fabric.session({ resources: "available", ...image, ...selected, platform, network: "direct", signal: opening.signal,
-      // Names a lost member as soon as Fabric does. Its checks end without a result, which the sweep reports as unknown.
-      // A log names its machine by boot ID, because every guest has the same host name.
-      onDiagnostic: (provider, text) => { if (/boot-id=|member was lost/.test(text)) console.error(platform, provider.name, text.trim()); },
-    }).finally(() => signal.removeEventListener("abort", abort));
+    // Checks run on servers, never on the submitting workstation.
+    const size = { ...need, ...image, platform, network: "direct", requires: ["host=linux"], project: false, checkProviders: true, signal: opening.signal } as const;
+    const open = async () => {
+      const plan = await fabric.plan("true", [], size);
+      const { reserved, ...selected } = members(plan.eligibility ?? [], (await fabric.status()).machines, platform);
+      const span = await fabric.session({ resources: "available", ...image, ...selected, platform, network: "direct", signal: opening.signal,
+        // Names a lost member as soon as Fabric does. Its checks end without a result, which the sweep reports as unknown.
+        // A log names its machine by boot ID, because every guest has the same host name.
+        onDiagnostic: (provider, text) => { if (/boot-id=|member was lost/.test(text)) console.error(platform, provider.name, text.trim()); },
+      });
+      return { span, reserved };
+    };
+    const { span, reserved } = await patiently(open, opening.signal, why => console.log(platform, "waits.", why))
+      .finally(() => signal.removeEventListener("abort", abort));
     try {
       console.log(platform, "runs on", span.members.map(m => `${m.member} (${m.cpus} CPUs)`).join(", "));
       return await use(await span.import(CI, { release: digest, configuration: { reserved } }));

@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { display } from "./cli.ts";
 import { save } from "./sweep.ts";
 import { combine, overall } from "./verdict.ts";
@@ -14,25 +15,39 @@ interface Plan { planned: { pull: { number: number }; recipes: Recipe[]; problem
 /** Runs `use` in a session of one platform and closes the session afterwards. The signal cancels only the opening. */
 export type Open = <T>(platform: Platform, signal: AbortSignal, use: (ci: Client) => Promise<T>) => Promise<T>;
 
-/** What Fabric reports about one provider. */
-export interface Machine {
-  id: string; name: string; state: string; platform?: string; architecture?: string; backends?: readonly string[];
-  directNetworking?: boolean; freeMemoryMiB?: number; maxGuestMemoryMiB?: number;
+/** What a check needs from its machine. A guest gets this much or more. */
+export const need = { cpus: 4, memoryMiB: 16384 };
+interface Candidate { id: string; name: string; verdict: string; why?: string }
+interface Machine { id: string; state: string; platform?: string; architecture?: string; maxGuestMemoryMiB?: number }
+
+class Full extends Error {}
+/**
+ * Opens a session, waiting while the machines are full. Fabric refuses a session that does not fit with a `UsageError`
+ * before it starts any guest, so trying again repeats no work.
+ */
+export async function patiently<T>(open: () => Promise<T>, signal: AbortSignal, report: (why: string) => void, wait = 20_000) {
+  let last = "";
+  while (true) {
+    try { return await open(); }
+    catch (error) {
+      if (signal.aborted || !(error instanceof Full || (error as Error).name === "UsageError" && /free|disk space|has room/.test((error as Error).message))) throw error;
+      const why = (error as Error).message;
+      if (why !== last) report(last = why);
+      await sleep(wait, undefined, { signal });
+    }
+  }
 }
-/** Below this a Rust check cannot finish. */
-const enough = 16384;
 
 /**
- * Chooses the providers of one session. Checks run on Linux machines with memory for them, not on a workstation. A
- * provider too small for any check runs the application, so losing a machine that runs checks does not end the sweep.
+ * Chooses the providers of one session. Checks run where Fabric can admit a guest of the size in `need` now. A provider
+ * too small for any check runs the application, so losing a machine that runs checks does not end the sweep.
  */
-export function members(machines: readonly Machine[], platform: Platform) {
-  const usable = machines.filter(m => m.state === "ready" && m.platform === "linux" && "linux/" + m.architecture === platform &&
-    m.backends?.includes("native-vm") && m.directNetworking);
-  const workers = usable.filter(m => m.freeMemoryMiB! >= enough);
-  if (!workers.length) throw Error(`No ${platform} machine has ${enough} MiB of memory free for checks`);
-  const small = usable.find(m => m.maxGuestMemoryMiB! < enough);
-  return { providers: [...workers, ...small ? [small] : []].map(m => m.id), origin: (small ?? workers[0]).id, reserved: !!small };
+export function members(candidates: readonly Candidate[], machines: readonly Machine[], platform: Platform) {
+  const workers = candidates.filter(c => c.verdict === "available").map(c => c.id);
+  if (!workers.length) throw new Full(`No ${platform} machine has room for a check. ` + candidates.map(c => `${c.name}: ${c.why ?? c.verdict}`).join(". "));
+  const small = machines.find(m => m.state === "ready" && m.platform === "linux" && "linux/" + m.architecture === platform &&
+    m.maxGuestMemoryMiB! < need.memoryMiB);
+  return { providers: small ? [...workers, small.id] : workers, origin: small?.id ?? workers[0], reserved: !!small };
 }
 
 /** Selects the checks that an ARM64 session planned but cannot run. */
