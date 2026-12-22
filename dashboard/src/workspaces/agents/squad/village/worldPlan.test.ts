@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { districtPlan } from '../../../../../scripts/bramblewick-index/districts.mjs';
+import { districtPlan, parcelLand } from '../../../../../scripts/bramblewick-index/districts.mjs';
 import type { RepositoryEntry, TravelPlace } from '../model.ts';
 import { districtPlaces, districtRoute, placeTable, regionStreet, surveySize, type DistrictSite } from './coastalDistrict.ts';
 import { laneSpacing, firstLane } from './avenue.ts';
@@ -69,7 +69,7 @@ describe('world plan', () => {
       if (!owner) continue;
       expect(isShore(site.lane), site.label).toBe(false);
       const parcel = (site.region?.entry ?? site.entry)!.parcel!;
-      const row = Math.floor(parcel / surveySize);
+      const row = Math.floor(parcelLand(parcel).slot / surveySize);
       const shore = shoreLane(table.slots.get(owner)!, Math.floor(row / bandLanes));
       expect(site.lane, site.label).toBe(shore + (1 + row % bandLanes) * laneSpacing);
     }
