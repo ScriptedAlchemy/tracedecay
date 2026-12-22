@@ -68,6 +68,8 @@ const checks = Schema.Union([
     checksTargetCommit: Schema.Literals(['same', 'different', 'unknown']),
     checksMatchHead: Schema.Literals(['same', 'different', 'unknown']),
     counts: Schema.Array(Schema.Struct({ status: PullRequestCheckStatus, count: Schema.Int })),
+    // The host could not list every check, so the counts cannot establish a pass.
+    checksHidden: Schema.Boolean,
     attention: Schema.Array(Schema.Struct({ name: Schema.String, status: PullRequestCheckStatus })),
     approvals: Schema.NullOr(Schema.Int), activity: Schema.NullOr(activitySummary),
     incomplete: Schema.Boolean, coverage: Schema.Literal('partial'),

@@ -1,4 +1,4 @@
-import { type DOMAttributes, type ReactNode, useLayoutEffect, useRef, useState } from 'react';
+import { type DOMAttributes, type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from 'react';
 import type { FileGate, TravelPlace } from '../model.ts';
 import type { WalkPose as FootPosition } from './walking.ts';
 import type { WorldMap } from './worldmap.ts';
@@ -31,6 +31,8 @@ type GuidedProps = {
   plots: readonly Plot[];
   overview?: boolean;
   unavailable?: boolean;
+  /** The coast is still being built. Movement and doors wait for it, and nothing pressed meanwhile is kept. */
+  opening?: boolean;
   graphics: {
     step(pose: WalkPose, phase: number, look: Look | undefined, overview: boolean, free?: FootPosition): number | undefined;
     explore?(pose: WalkPose, from?: FootPosition, forward?: number, turn?: number, seconds?: number):
@@ -40,6 +42,10 @@ type GuidedProps = {
   };
   start: () => Street[];
   bookmark: WalkBookmark;
+  /** Movement keys now down. The walk around this one reads them when its project changes. */
+  held?: RefObject<Map<string, Set<string | number>>>;
+  /** Keys that were down when the last surface closed. */
+  carried?: readonly string[] | undefined;
   exit: () => void;
   visit: (plot: Plot) => void;
   operator?: OperatorAction | undefined;
@@ -86,7 +92,7 @@ const editing = 'input, textarea, select, [contenteditable]';
 
 export function GuidedWalk({
   start, village, plots, graphics, bookmark, exit, visit, inspectable, hasRooms, review, overview = false,
-  traveller, operator, boats, residents, visitResident, unavailable = false,
+  traveller, operator, boats, residents, visitResident, unavailable = false, opening = false, held, carried,
 }: GuidedProps) {
   const root = useRef<HTMLDivElement>(null);
   const wasOverview = useRef(overview);
@@ -122,7 +128,10 @@ export function GuidedWalk({
   const interrupt = useRef<() => void>(() => {});
   // Interrupting a course replaces the frame effect while the pointer is still captured.
   const drag = useRef<{ id: number; x: number; y: number } | undefined>(undefined);
-  const keys = useRef(new Map<string, Set<string | number>>());
+  const ownKeys = useRef(new Map<string, Set<string | number>>());
+  const keys = held ?? ownKeys;
+  // Only the keyboard's own repeat proves that a key is still down after the page around it was replaced.
+  const resumable = useRef(new Set(carried));
   // Streets that load ahead restart the frame effect. The held stride goes on.
   const stride = useRef(0);
   const visible = useRef(true);
@@ -146,6 +155,7 @@ export function GuidedWalk({
   const destinations = atDoor ? plots.filter(p => p.key !== view.path &&
     (village.projects || (neighbors && doors.has(p.key)))) : [];
   function walkToDoor(path: string) {
+    if (opening) return;
     interrupt.current();
     turnAt.current = undefined;
     setGuide(undefined);
@@ -269,7 +279,7 @@ export function GuidedWalk({
       return;
     }
     function grab(event: PointerEvent) {
-      if (event.target !== target || event.button !== 0 || drag.current) return;
+      if (opening || event.target !== target || event.button !== 0 || drag.current) return;
       const panel = target.querySelector<HTMLElement>('.td-symbols');
       if (panel) {
         panel.focus({ preventScroll: true });
@@ -466,7 +476,7 @@ export function GuidedWalk({
     };
     chooseRoad.current = (path) => {
       const selected = roads.find(r => r.path === path);
-      if (!selected || pose.distance) return;
+      if (opening || !selected || pose.distance) return;
       interrupt.current();
       target.focus({ preventScroll: true });
       road = selected;
@@ -475,6 +485,7 @@ export function GuidedWalk({
       pose = { path: road.path, distance: 0, side: 0, facing: 1 };
       stop();
     };
+    // Nothing pressed before the coast stands is kept for later.
     move.current = (key, down, source = -1) => {
       if (!down) {
         if (!releaseKey(key, source)) return;
@@ -486,7 +497,7 @@ export function GuidedWalk({
         }
         return;
       }
-      if (doc.hidden || !visible.current || !target.contains(doc.activeElement) || target.querySelector('.td-symbols')) return;
+      if (opening || doc.hidden || !visible.current || !target.contains(doc.activeElement) || target.querySelector('.td-symbols')) return;
       if (blurred.current) {
         if (!doc.hasFocus()) return;
         blurred.current = false;
@@ -543,7 +554,7 @@ export function GuidedWalk({
       const reduced = win.matchMedia('(prefers-reduced-motion: reduce)');
       let previousTime = 0;
       function sync() {
-        if (!visible.current || blurred.current || doc.hidden) {
+        if (opening || !visible.current || blurred.current || doc.hidden) {
           cancelTravel();
           previousTime = 0;
         } else if (travelFrame === undefined && trip && motion.current === trip) {
@@ -607,7 +618,7 @@ export function GuidedWalk({
       target.removeEventListener('pointercancel', release);
       target.removeEventListener('lostpointercapture', release);
     };
-  }, [start, graphics, bookmark, course, journey, overview, unavailable]);
+  }, [start, graphics, bookmark, course, journey, overview, unavailable, opening]);
   useLayoutEffect(() => {
     if (overview) return;
     blurred.current = false;
@@ -705,13 +716,14 @@ export function GuidedWalk({
       data-zone={view.zone}
       data-follow={region?.course ? 'walking' : follow?.phase} data-route-failure={follow?.failure}
       data-road={view.path}
+      aria-disabled={opening || undefined}
       onPointerDownCapture={e => {
         buttonTap.current = undefined;
         lastRelease.current = undefined;
         releasedTaps.current.delete(e.pointerId);
       }}
       onClickCapture={e => {
-        if (e.detail && consumeRelease(e.nativeEvent)) {
+        if ((e.detail && consumeRelease(e.nativeEvent)) || (opening && (e.target as Element).closest('[aria-disabled]')!.getAttribute('aria-disabled') === 'true')) {
           e.preventDefault();
           e.stopPropagation();
           return;
@@ -730,7 +742,8 @@ export function GuidedWalk({
           event.preventDefault();
           // Doorstep controls unmount on the first step away. Keep held
           // movement and its keyup on the walk after a source return.
-          if (!event.repeat) {
+          const resumed = !opening && resumable.current.delete(event.key) && !keys.current.has(event.key);
+          if (!event.repeat || resumed) {
             event.currentTarget.focus({ preventScroll: true });
             move.current(event.key, true, event.code || event.key);
           }
@@ -738,7 +751,7 @@ export function GuidedWalk({
           event.preventDefault();
           event.stopPropagation();
           if (!event.repeat) exit();
-        } else if (event.key === 'Enter' && !event.repeat && event.target === event.currentTarget) {
+        } else if (event.key === 'Enter' && !event.repeat && !opening && event.target === event.currentTarget) {
           // Use the currently mounted checkout's door. File inspection remains
           // a separate action and a fallback for hosts without an interior.
           const door = !course && !view.camera && view.zone === 'Gate'
@@ -759,6 +772,7 @@ export function GuidedWalk({
         }
       }}
       onKeyUp={(event) => {
+        resumable.current.delete(event.key);
         if (arrows.some(([key]) => key === event.key)) move.current(event.key, false, event.code || event.key);
       }}
       onPointerDown={(e) => {
@@ -789,10 +803,10 @@ export function GuidedWalk({
         {follow && <div className="td-coast-pages">
           {follow.phase === 'walking' || follow.phase === 'finding' || follow.phase === 'unknown' ? <>
             <small>{follow.phase === 'unknown' ? follow.name + ' · Location unknown' : 'Following ' + follow.name}</small>
-            <button type="button" onClick={() => interrupt.current()}>Stop</button>
+            <button type="button" aria-disabled={false} onClick={() => interrupt.current()}>Stop</button>
           </> : follow.phase === 'arrived' ? <>
             <small>{follow.name === selected?.entry?.path ? follow.reason : follow.name + ' · ' + follow.reason}</small>
-            {follow.explicit && <button type="button" onClick={() => interrupt.current()}>Stop</button>}
+            {follow.explicit && <button type="button" aria-disabled={false} onClick={() => interrupt.current()}>Stop</button>}
           </> : <>
             {follow.phase === 'blocked' && <small>{follow.problem}</small>}
             {follow.failure && follow.problem === 'Route unavailable' && <small>{routeFailures[follow.failure]}</small>}
@@ -800,7 +814,7 @@ export function GuidedWalk({
           </>}
         </div>}
         {region?.course && <div className="td-coast-pages">
-          <button type="button" onClick={() => interrupt.current()}>Stop walking</button>
+          <button type="button" aria-disabled={false} onClick={() => interrupt.current()}>Stop walking</button>
         </div>}
         {destinations.length > 0 && (
           <label className="td-walk-footpath"><span aria-hidden="true">Walk to</span>
@@ -854,7 +868,7 @@ export function GuidedWalk({
           {doing.length > 1 && doing.slice(0, 3).map((label, i) => <small key={i}>{label}</small>)}
         </button>
       ))}
-      <div className="td-walk-actions">{village.requests}</div>
+      <div className="td-walk-actions" aria-disabled={false}>{village.requests}</div>
       {view.camera === 'harbor' && village.harbor}
       {!course && !view.camera && view.zone === 'Gate' && village.gate(view.path, present, to => {
         if (!to || !selected?.entry) return;
@@ -927,7 +941,7 @@ export function GuidedWalk({
             </button>}
         </div>
         <div className="td-walk-look"><i /> Drag to look</div>
-        <button type="button" onClick={exit} aria-label="Map overview" aria-keyshortcuts="M Escape" title="Map (M or Escape)"><kbd>M</kbd> Map</button>
+        <button type="button" aria-disabled={false} onClick={exit} aria-label="Map overview" aria-keyshortcuts="M Escape" title="Map (M or Escape)"><kbd>M</kbd> Map</button>
       </div>
       {canVisit && (
         <button className="td-walk-enter" type="button" onClick={() => {

@@ -329,6 +329,12 @@ it('pans along the street with the player visible while a departing address lose
     street.update([...sites, lane], []);
     street.focus(center, sites[0]!.key);
     expect(scene.getObjectByName(lane.key)).toBeUndefined();
+    // Nothing stands on the road of a gate that has lost its name.
+    street.update([{ ...lane, through: true }], []);
+    street.focus(center, lane.key);
+    expect(scene.getObjectByName(lane.key)).toBeUndefined();
+    street.update([...sites, lane], []);
+    street.focus(center, sites[0]!.key);
     scene.updateMatrixWorld(true);
     const houses = sites.map(site => scene.getObjectByName(site.key)!);
     const ray = new T.Raycaster();

@@ -1,5 +1,5 @@
 import * as T from 'three';
-import { avenue, type DistrictSite, laneBend, parcelSpacing, squareGround, type SquareGround, streetClearance, terraceBend } from './coastalDistrict.ts';
+import { avenue, type DistrictSite, laneBend, onLane, parcelSpacing, squareGround, type SquareGround, streetClearance, terraceBend } from './coastalDistrict.ts';
 import { avenueColumn, avenueHeight, avenueOffset, avenuePitch, bandAt, firstLane, hillProfile, laneSpacing, quay } from './avenue.ts';
 import { batch, box, dispose, group, shape, walkableLayer } from './models.ts';
 import { brush } from './paint.ts';
@@ -500,7 +500,7 @@ export function streetTerrain(scene: T.Scene, seed: number, paving: T.Material) 
         const column = avenueColumn(site.x, lane), x = site.x - column * avenuePitch;
         const key = siteKey(column, lane);
         // A gate can be known before its street. Leave room for the first garden.
-        let left = site.gateway && site.gateway.kind !== 'wayside' ? x - 6 : x;
+        let left = onLane(site) ? x - 6 : x;
         if (site.square && !squares.has(key)) {
           // The terrace reaches the far side of the square before any door there loads.
           const square = squareGround(lane, site.square);
@@ -512,7 +512,7 @@ export function streetTerrain(scene: T.Scene, seed: number, paving: T.Material) 
         if (site.quarter) quarters.set(key, { ...site.quarter, ...((gate || quarters.get(key)?.gate) && { gate: true }) });
         const row = fronts.get(key) ?? [];
         // A gate is part of the lane and a fingerpost of its verge. Neither has a garden.
-        if (!site.gateway || site.gateway.kind === 'wayside') row.push({ x, side, ...(home && { workbench: true }) });
+        if (!onLane(site)) row.push({ x, side, ...(home && { workbench: true }) });
         fronts.set(key, row);
         const cross = column ? crossLane(lane) : lane;
         pave(0, quay, cross + 1.5);

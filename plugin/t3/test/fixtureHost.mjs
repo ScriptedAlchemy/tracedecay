@@ -82,6 +82,7 @@ export async function fixtureHost(t, projectId, packaged, retainedRoot, configur
   const NodeCrypto = await platform('NodeCrypto');
   const Config = await load('config');
   const Host = await load('plugins/FeatureHostLayers');
+  const { layerTest: layerPeekabooAccess } = await load('plugins/PeekabooAccess');
   const { ServerEnvironmentIdentity } = await load('environment/ServerEnvironment');
   const Sqlite = await load('persistence/Sqlite');
   const Projection = await load('orchestration-v2/ProjectionStore');
@@ -170,7 +171,8 @@ export async function fixtureHost(t, projectId, packaged, retainedRoot, configur
   const services = Layer.mergeAll(provider, issues, Layer.succeed(ServerEnvironmentIdentity, {
     getEnvironmentId: Effect.succeed(environmentId),
   })).pipe(Layer.provideMerge(stores));
-  const base = Host.layerEvents.pipe(Layer.provideMerge(services));
+  // No Peekaboo consent is granted, as in a fresh profile.
+  const base = Host.layerEvents.pipe(Layer.provide(layerPeekabooAccess(undefined)), Layer.provideMerge(services));
   const home = join(await realpath(root), 'test-home');
   const cacheRoot = join(home, 'userdata', 'plugin-project-cache');
   const servicesForDomains = Layer.mergeAll(

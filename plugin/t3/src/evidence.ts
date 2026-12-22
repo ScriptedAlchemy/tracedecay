@@ -14,7 +14,7 @@ import * as Option from 'effect/Option';
 import * as Schema from 'effect/Schema';
 import * as Result from 'effect/Result';
 import type { DeliveryReceipt, FileObservation, ToolObservation } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
-import { decodeFileItem, fileObservations, turnItemType, workspacePath, type FileItem } from './fileEvidence.ts';
+import { decodeFileItem, fileObservations, refusedEdit, turnItemType, workspacePath, type FileItem } from './fileEvidence.ts';
 import type { ThreadSummary } from './schema.ts';
 import { deliveryOrder, fileOrder, sameDelivery, threadKey, toolOrder } from './projection.ts';
 import { decodeToolItem, isToolItemType, isWorkspacePreparation, toolObservation, type ToolItem } from './toolEvidence.ts';
@@ -44,6 +44,7 @@ const messagePageLimit = 50;
 const maxMessagePages = 4;
 const maxDeliveries = 32;
 const deliveryBytes = 4096;
+export const maxRefusals = 8;
 
 function receiptFor(
   row: FeatureEvidencePage['items'][number], threadId: ThreadId, gaps: Set<string>,
@@ -539,7 +540,17 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   const tools = yield* readHistory('finished-tools', 'tool', isToolItemType, decodeToolItem, previousHistory?.tools, nextHistory.tools);
   const omittedEdits: number[] = [];
   const filesByActor = new Map<string, FileObservation[]>();
+  const refusalsByActor = new Map<string, FileObservation[]>();
   for (const item of files) {
+    if (refusedEdit(item)) {
+      const actorId = owner(item.nodeId, item);
+      if (actorId === null) continue;
+      // A declined edit is not activity, so it cannot leave a hole in the activity history.
+      const unread = new Set<string>();
+      const declined = fileObservations(item, workspace, yield* observationCheckout(actorId, item, unread), unread);
+      refusalsByActor.set(actorId, [...refusalsByActor.get(actorId) ?? [], ...declined]);
+      continue;
+    }
     if (item.toolNonExecutionKind !== undefined || (item.type === 'checkpoint' && item.files.length === 0)) continue;
     const actorId = owner(item.nodeId, item);
     if (actorId === null) {
@@ -561,6 +572,10 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     else filesByActor.set(actorId, observations);
   }
   for (const observations of filesByActor.values()) observations.sort(fileOrder);
+  const refusals = (actorId: string) => {
+    const rows = refusalsByActor.get(actorId)?.sort(fileOrder).slice(-maxRefusals);
+    return rows?.length ? { refusals: rows } : {};
+  };
   yield* readAncestors(historyNodes(tools));
   const toolsByActor = new Map<string, ToolObservation[]>();
   for (const item of tools) {
@@ -603,7 +618,7 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   const work = thread && threadLinkedWork(thread);
   const actors: ThreadSummary['actors'][number][] = [{
     ...(checkout && { checkout: Option.isSome(identity) ? { ...checkout, digest: identity.value.digest } : checkout }),
-    ...(work?.length && { work }), ...(rootFiles && { files: rootFiles }),
+    ...(work?.length && { work }), ...(rootFiles && { files: rootFiles }), ...refusals(root),
     ...(rootTools && { tools: rootTools }),
     ...((incompleteHistory || incompleteActors.has(root)) && { historyIncomplete: true }),
     id: root, name: threadTitle.slice(0, 120) || threadId, provider: thread?.providerInstanceId ?? 'Unknown provider',
@@ -622,7 +637,7 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     const membership = child.childThreadId === null ? {} : { childThreadId: child.childThreadId };
     actors.push({
       ...membership,
-      ...(observations && { files: observations }),
+      ...(observations && { files: observations }), ...refusals(id),
       ...(outcomes && { tools: outcomes }),
       ...((incompleteHistory || incompleteActors.has(id)) && { historyIncomplete: true }),
       id, parentId, name: child.title?.slice(0, 120) || child.driver,

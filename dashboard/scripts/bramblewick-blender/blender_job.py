@@ -149,7 +149,8 @@ def edit(change):
                 mat.node_tree.links.new(next(o for o in mix.outputs if o.type == "RGBA"), socket)
                 socket = b
             else:
-                raise ValueError("Unsupported material graph for tint")
+                raise ValueError(f"Cannot tint {selector}: it takes its color from vertex paint. Change the generator that paints it."
+                                 if node.type in {"VERTEX_COLOR", "ATTRIBUTE"} else f"Cannot tint {selector}: unsupported material graph.")
         socket.default_value = linear
         mat.diffuse_color = linear
         mat.name = color

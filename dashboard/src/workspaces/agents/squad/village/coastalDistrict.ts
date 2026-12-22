@@ -42,6 +42,8 @@ export type DistrictSite = {
   profile?: BuildingProfile;
   /** A folder's gate. It stands at the mouth of the folder's first lane and has no building. */
   gateway?: Gateway;
+  /** The road of a gate whose name is gone. It still ends on the lane. */
+  through?: boolean;
   /** The folder whose files stand on this lane. */
   quarter?: Quarter;
   /** How far the hill under this lane rises at its highest. */
@@ -54,9 +56,14 @@ export function streetStyle({ entry, home, landing, facade, region, profile }: D
   return home?.style ?? landing?.style ?? facade ?? 'library';
 }
 
+/** A gate is passed through, so its road ends on the lane instead of at a doorstep. */
+export const onLane = ({ gateway, through }: DistrictSite) => !!through || !!gateway && gateway.kind !== 'wayside';
+
+/** The same road without its name. It keeps its length and its height on a hill, so nobody on it moves. */
 export function departingLane(site: DistrictSite): DistrictSite {
-  const { x, y, z, lane, side } = site;
-  return { key: 'departure', x, y, z, lane, side, label: 'Connecting road', facade: streetStyle(site) };
+  const { x, y, z, lane, side, rise } = site;
+  return { key: 'departure', x, y, z, lane, side, label: 'Connecting road', facade: streetStyle(site),
+    ...(rise && { rise }), ...(onLane(site) && { through: true }) };
 }
 
 export const surveySize = 12;
@@ -298,8 +305,7 @@ export function districtRoute(site: DistrictSite) {
   const { column, shift, street, turn, beside, across, trunk, fork, reach } = approach(site);
   const junction = avenueX(lane) + shift;
   const garden = fork + reach;
-  // A gate is passed through, so its road ends on the lane instead of at a doorstep.
-  const span = garden + (site.gateway && site.gateway.kind !== 'wayside' ? 0 : setback(site));
+  const span = garden + (onLane(site) ? 0 : setback(site));
   const length = span / 16;
   const near = (z: number) => Math.abs(z - lane) < laneSpacing / 2;
   // The coast avenue and its cross streets stay level where a hill rises beside them.
@@ -352,7 +358,7 @@ export function streetCamera(site: DistrictSite, at: Vector3, yaw: number, aspec
   const offset = at.z > firstLane ? at.x : 0;
   const view = coastalCamera(offset ? new Vector3(0, at.y, at.z) : at, yaw, aspect, look);
   view.x += offset;
-  if (site.gateway && site.gateway.kind !== 'wayside') {
+  if (onLane(site)) {
     // Step back across the avenue as the walker stops, so the whole arch and its name are in view.
     // A narrow panel has its buttons above the arch, so look up until the name hangs below them.
     const near = 1 - MathUtils.smoothstep(Math.hypot(at.x - site.x, at.z - site.z), .2, 2.2);

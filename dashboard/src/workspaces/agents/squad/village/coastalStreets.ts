@@ -1,7 +1,7 @@
 import * as T from 'three';
 import { buildingCharacter } from './buildingCharacter.ts';
 import { squadHash } from '../layout.ts';
-import { streetStyle, type DistrictSite } from './coastalDistrict.ts';
+import { streetStyle, type DistrictSite, onLane } from './coastalDistrict.ts';
 import type { WorldRoute } from './worldmap.ts';
 import { ball, batch, box, dispose, group, panel, point, shape } from './models.ts';
 import { streetKit, type Facades, type StreetKit } from './streetKit.ts';
@@ -282,7 +282,6 @@ function parcel(parent: T.Object3D, site: DistrictSite, seed: number, title?: st
 export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material, ready?: (available: boolean) => void,
   shared?: StreetKit) {
   const homes = new Map<string, ReturnType<typeof parcel> | ReturnType<typeof gateway>>();
-  const onLane = (site: DistrictSite) => !!site.gateway && site.gateway.kind !== 'wayside';
   const kit = shared ?? streetKit();
   let facades = kit.current;
   let loading = false;
@@ -394,7 +393,8 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
         const admit = (from: number, to: number) => {
           for (let row = rowOf(from); row <= rowOf(to); row++) {
             for (const site of rows.get(row) ?? []) {
-              if (homes.has(site.key) || site.facade && path !== site.key) continue;
+              // The road of a departed gate has no building to keep.
+              if (homes.has(site.key) || site.facade && (path !== site.key || site.through)) continue;
               if (Math.hypot(at.x - site.x, at.z - site.z) >= mountRadius && !mapped(site)) continue;
               const home = onLane(site) ? gateway(scene, site, seed, signs.get(site.key)) : parcel(scene, site, seed, signs.get(site.key));
               homes.set(site.key, home);

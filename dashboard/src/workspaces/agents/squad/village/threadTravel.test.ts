@@ -4,10 +4,11 @@ import type { FileObservation, RepositorySurvey } from '../model.ts';
 import { streetKit } from './streetKit.ts';
 import { homeGates } from './coast.ts';
 import { departingLane, districtPlaces, districtRoute, streetFork, surveySize } from './coastalDistrict.ts';
+import { avenuePitch } from './avenue.ts';
 import { coastalRoute } from './coastalRoutes.ts';
 import type { Resident } from './residents.ts';
 import { landTable } from './landTable.testHelper.ts';
-import { beginVisit, crossing, locateStreet, observedDestination, roadPosition, streetDoors, walkCourse, walkPeak } from './threadTravel.ts';
+import { beginVisit, crossing, crossingFor, passage, locateStreet, observedDestination, roadPosition, streetDoors, walkCourse, walkPeak } from './threadTravel.ts';
 
 const file = { id: 'changed', path: 'pkg/index.ts', checkoutId: 'work', kind: 'file_change', status: 'completed',
   at: '2026-12-14T00:00:01Z' } as const;
@@ -168,6 +169,53 @@ it('takes the cleared canvas once, expiring abandoned GPU resources', () => {
     expect(close).toHaveBeenCalledOnce();
     expect(renderer.forceContextLoss).toHaveBeenCalledOnce();
   } finally { vi.useRealTimers(); }
+});
+
+it('hands one renderer between surfaces that share an identity, even when it arrives after the first render', () => {
+  const renderer = { domElement: {}, renderLists: { dispose() {} }, dispose: vi.fn(), forceContextLoss() {},
+    getContext: () => ({ isContextLost: () => false }) } as unknown as WebGLRenderer;
+  const identity = {}, token = {};
+  const stance = { pose: { path: 'hall', distance: 1, side: 0, facing: 1 as const } };
+  const coast = { origin: stance, dispose() {} } as never;
+  const panel = passage();
+  const visit = beginVisit(token, 'env', 'app', 'first', panel);
+  visit.activate();
+  expect(visit.journey.bridge).toBe(panel);
+  panel.share(crossingFor(identity));
+  panel.park(renderer, streetKit(), coast);
+  // Without the identity a surface sees neither the canvas nor where the walker stood.
+  expect(passage(crossingFor({})).canvas).toBeUndefined();
+  expect(beginVisit(token, 'env', 'app', 'first').journey.bridge?.canvas).toBeUndefined();
+  const page = passage();
+  expect(page.stance).toBeUndefined();
+  page.share(crossingFor(identity));
+  expect(page.canvas).toBe(renderer.domElement);
+  expect(page.stance).toBe(stance);
+  expect(page.take(renderer.domElement)?.renderer).toBe(renderer);
+  expect(crossingFor(identity).canvas).toBeUndefined();
+  // An older host names no identity. Its page keeps the canvas but starts from its own gate.
+  const own = passage(crossingFor(identity));
+  own.park(renderer, streetKit(), coast);
+  expect(own.canvas).toBe(renderer.domElement);
+  expect(own.stance).toBeUndefined();
+  own.release();
+  expect(renderer.dispose).toHaveBeenCalledOnce();
+});
+
+it('keeps every step of a gate’s road and of a hill where it was once the project’s names are gone', () => {
+  const door = districtPlaces([], root)[0]!;
+  const gateway = { kind: 'gate' as const, begins: ['src'], civic: false, ways: [], further: 0, beside: [] };
+  const inland = { ...door, x: door.x + avenuePitch, rise: 9 };
+  for (const site of [door, { ...door, gateway }, inland, { ...inland, gateway }]) {
+    const road = districtRoute(site), pose = { path: site.key, distance: road.length, side: 0, facing: 1 as const };
+    const { lane } = roadPosition(pose, site), kept = districtRoute(lane!);
+    expect(kept.length).toBe(road.length);
+    for (let step = 0; step <= 20; step++) {
+      const distance = road.length * step / 20;
+      expect(kept.position({ ...pose, path: 'departure', distance })).toEqual(road.position({ ...pose, distance }));
+    }
+    expect(JSON.stringify(lane)).not.toContain('src');
+  }
 });
 
 it('walks from the cleared project street to the newly verified gate or back to the square', () => {

@@ -7,6 +7,7 @@ import { avenueX } from './streetDistance.ts';
 import { landTable } from './landTable.testHelper.ts';
 import { geometryBytes } from './loadBuilding.testHelper.ts';
 import { dispose, v } from './models.ts';
+import { neighbourhoodGate } from './neighbourhoodGate.ts';
 import { streetKit } from './streetKit.ts';
 import { streetWalking } from './streetWalking.ts';
 import { surveyPages } from './surveyPage.testHelper.ts';
@@ -132,6 +133,28 @@ it('leaves the road, the walker and the camera clear under every gate, both ways
     dispose(scene);
   }
 }, 15_000);
+
+it('keeps every signpost arm in the picture, whichever way its subfolder lies', () => {
+  const gate = named(streets('', 'docs'), 'docs'), road = districtRoute(gate);
+  const camera = new T.PerspectiveCamera(50, 1.6, .055, 145);
+  frameRoute(camera, road, { path: gate.key, distance: road.length, side: 0, facing: 1 });
+  camera.updateMatrixWorld();
+  for (let turn = 0; turn < 16; turn++) {
+    const angle = turn * Math.PI / 8, root = new T.Group();
+    root.position.set(gate.x, gate.y, gate.z);
+    const way = { path: 'docs/guide', key: '', entrance: { path: 'docs/guide', row: 9 }, x: gate.x + 30 * Math.sin(angle), z: gate.z + 30 * Math.cos(angle) };
+    neighbourhoodGate(root, { ...gate, gateway: { ...gate.gateway!, ways: [way] } }, 'docs', 17);
+    root.updateMatrixWorld(true);
+    let edge = 0;
+    root.getObjectByName('fingerpost')!.traverse(part => {
+      if (!(part instanceof T.Mesh)) return;
+      const at = part.geometry.getAttribute('position');
+      for (let i = 0; i < at.count; i++) edge = Math.max(edge, v().fromBufferAttribute(at, i).applyMatrix4(part.matrixWorld).project(camera).x);
+    });
+    expect(edge, String(turn)).toBeLessThan(1);
+    dispose(root);
+  }
+});
 
 it('walks from any file to a gate and on to a file inside it', () => {
   const sites = streets('', 'docs', 'packages/api/src');

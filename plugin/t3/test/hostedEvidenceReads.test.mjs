@@ -25,7 +25,6 @@ const dataset = process.env.TD_HOSTED_EVIDENCE_SIZE ?? 'long';
 const mode = process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE ? 'installed' : 'source';
 const legacy = process.env.TD_HOSTED_EVIDENCE_LEGACY === '1';
 const peerActivity = process.env.TD_HOSTED_EVIDENCE_PEER_ACTIVITY === '1';
-const expectsRevisions = process.env.TD_HOSTED_EVIDENCE_REVISIONS === '1';
 const withoutRevision = ({ recordRevision: _revision, ...value }) => value;
 const recordIds = rows => rows.filter(row => row.method === 'record' && row.request.kind === 'turn-item')
   .map(row => row.request.id);
@@ -277,9 +276,8 @@ test('the hosted worker bounds thread reads to changed membership and waits afte
       assert.match(initialActor.checkout.digest, /^[a-f0-9]{64}$/);
 
       const beforeTools = yield* finishedHeaders();
-      const versioned = beforeTools.tokens.some(Boolean);
-      if (expectsRevisions) assert.ok(versioned, 'The tested host must provide turn-item revisions.');
-      const selective = versioned && !legacy;
+      assert.equal(beforeTools.tokens.length, Math.min(tools, 100), 'The header page is full.');
+      assert.ok(beforeTools.tokens.every(Boolean), 'The host must give every finished tool a record revision.');
       const withPeerActivity = (events, id) => peerActivity ? [...events, message(outsider, id)] : events;
       const append = yield* stage('append', withPeerActivity([message(busy, 'a-append', peer)], 'peer-append'));
       assert.notEqual(append.cursor, initial);
@@ -288,7 +286,7 @@ test('the hosted worker bounds thread reads to changed membership and waits afte
       assert.deepEqual(busyRow(yield* roster()).deliveries.map(row => row.messageId), ['a-append']);
       assert.ok(!append.rows.some(row => row.method === 'record' && row.request.kind === 'message'));
 
-      assert.equal(recordIds(append.rows).length, selective ? 0 : tools);
+      assert.equal(recordIds(append.rows).length, legacy ? tools : 0);
 
       const burstEvents = Array.from({ length: burst }, (_, index) => timeline.tool(index, 500 + index, 1)).flat();
       const updated = yield* stage('tool burst', withPeerActivity(burstEvents, 'peer-burst'));
@@ -299,8 +297,8 @@ test('the hosted worker bounds thread reads to changed membership and waits afte
       const afterTools = yield* finishedHeaders();
       assert.notEqual(afterTools.revision, beforeTools.revision);
       assert.deepEqual(afterTools.items, beforeTools.items, 'Changed tool bodies can have identical public headers');
-      assert.equal(recordIds(updated.rows).length, selective ? burst : tools);
-      if (versioned) assert.equal(afterTools.tokens.filter((token, index) => token !== beforeTools.tokens[index]).length, burst);
+      assert.equal(recordIds(updated.rows).length, legacy ? tools : burst);
+      assert.equal(afterTools.tokens.filter((token, index) => token !== beforeTools.tokens[index]).length, burst);
       const members = updated.rows.flatMap(row => row.members ?? []);
       assert.ok(members.some(row => row.threadId === busy && row.eventType === 'turn-item.updated'));
       assert.ok(members.every(row => row.threadId === busy && !Object.hasOwn(row, 'entityId')));
@@ -362,7 +360,7 @@ test('the hosted worker bounds thread reads to changed membership and waits afte
       assert.deepEqual(latest, yield* readThread(evidence, busy, scope(project, busy)));
       const race = samples.slice(raceOffset).filter(row => row.projectId === project);
       assert.deepEqual(totals(race).publications, [['thread/' + busy], ['thread/' + busy]]);
-      assert.equal(recordIds(race).length, selective ? 1 : tools * 2);
+      assert.equal(recordIds(race).length, legacy ? tools * 2 : 1);
       report('write during publication', race);
 
       const original = thread(project, busy);
@@ -379,7 +377,7 @@ test('the hosted worker bounds thread reads to changed membership and waits afte
       assert.deepEqual(busyRow(yield* roster()), yield* readThread(evidence, busy, scope(project, busy)));
 
       const overflow = yield* stage('record over source budget', timeline.tool(0, 950, 9, { output: 'x'.repeat(131072) }));
-      assert.equal(recordIds(overflow.rows).length, selective ? 0 : tools - 1);
+      assert.equal(recordIds(overflow.rows).length, legacy ? tools - 1 : 0);
       const partial = busyRow(yield* roster());
       assert.equal(partial.actors[0].tools.length, tools - 1);
       assert.equal(partial.actors[0].historyIncomplete, true);
@@ -393,7 +391,7 @@ test('the hosted worker bounds thread reads to changed membership and waits afte
       assert.deepEqual(pages[0].members, []);
       assert.deepEqual(pages[1].members, pages[2].members);
       assert.deepEqual(totals(replayedWindow.rows).publications, [['thread/' + busy]]);
-      assert.equal(recordIds(replayedWindow.rows).length, selective ? 0 : tools - 1);
+      assert.equal(recordIds(replayedWindow.rows).length, legacy ? tools - 1 : 0);
       assert.deepEqual(busyRow(yield* roster()), yield* readThread(evidence, busy, scope(project, busy)));
     }));
   });
