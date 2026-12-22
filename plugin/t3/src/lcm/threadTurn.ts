@@ -16,8 +16,9 @@ interface Turn { readonly runId: string; readonly ended: Deferred.Deferred<void>
 interface Promised { readonly runId: string; readonly taken: Deferred.Deferred<void>; readonly until: number }
 const turns = new Map<string, Turn>();
 const promised = new Map<string, Promised>();
-// The last task that ended in each thread. T3 committed it on top of state revision `committed`.
-const last = new Map<string, { readonly ticket: string | undefined; readonly committed: number | undefined }>();
+// The last task that ended in each thread. T3 committed it on top of state revision `committed`. Revisions
+// only compare within one activation of the plugin.
+const last = new Map<string, { readonly ticket: string | undefined; readonly activation: string; readonly committed: number | undefined }>();
 // T3 retries at once unless its slots are full. A task that never returns must not hold up the thread.
 const promiseMs = 10_000;
 
@@ -27,9 +28,12 @@ export const taskEnded = (thread: string, ticket: string | undefined) => ticket 
 
 export const threadBusy = (thread: string) => turns.has(thread) || (promised.get(thread)?.until ?? 0) > Date.now();
 
-interface SummaryTask { readonly thread: string; readonly runId: string; readonly ticket: string | undefined; readonly revision: number; readonly retries: boolean }
+interface SummaryTask {
+  readonly thread: string; readonly runId: string; readonly ticket: string | undefined;
+  readonly activation: string; readonly revision: number; readonly retries: boolean;
+}
 
-const takeTurn = Effect.fn('TraceDecay.takeSummaryTurn')(function* ({ thread, runId, ticket, revision }: SummaryTask) {
+const takeTurn = Effect.fn('TraceDecay.takeSummaryTurn')(function* ({ thread, runId, ticket, activation, revision }: SummaryTask) {
   let waited = false;
   for (;;) {
     const turn = turns.get(thread);
@@ -53,10 +57,11 @@ const takeTurn = Effect.fn('TraceDecay.takeSummaryTurn')(function* ({ thread, ru
     promised.delete(thread);
     if (next) yield* Deferred.succeed(next.taken, undefined);
     // T3 can read a task's state before the last commit and start the task after that turn.
-    const outdated = revision <= (last.get(thread)?.committed ?? -1);
+    const previous = last.get(thread);
+    const outdated = previous?.activation === activation && previous.committed !== undefined && revision <= previous.committed;
     const release = (committed: boolean) => Effect.suspend(() => {
       own.tasks--;
-      last.set(thread, { ticket, committed: committed ? revision : undefined });
+      last.set(thread, { ticket, activation, committed: committed ? revision : undefined });
       if (own.tasks > 0) return Effect.void;
       if (turns.get(thread) === own) turns.delete(thread);
       return Effect.asVoid(Deferred.succeed(own.ended, undefined));

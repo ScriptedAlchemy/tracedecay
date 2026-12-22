@@ -74,13 +74,13 @@ type Stopped = NonNullable<Extract<Report, { state: 'ready' }>['stopped']>[numbe
 const stopCauses: Record<Stopped['reason'], string> = {
   'text-changed': 'TraceDecay now removes more credentials before sending, and the changed text no longer fits the saved request size.',
   'records-unreadable': 'TraceDecay could not read its saved records.',
-  'restart-failed': 'It did not finish after you started it again. The provider may have charged for requests T3 already sent.',
+  'restart-failed': 'It did not finish after you started it again. The provider may have charged for requests T3 sent.',
   ...skipCauses,
-  interrupted: 'T3 has no confirmed outcome for its request. The provider may have charged for it.',
+  interrupted: 'TraceDecay has no answer for its request. T3 may have sent it, so the provider may have charged for it.',
   'no-publication': 'It produced no usable summary. The provider may have charged for it.',
   'generator-unavailable': 'T3 could not use the selected model.',
   'answer-unusable': 'The model answered the next request, but the answer was not usable. The provider may have charged for it.',
-  'answer-lost': 'T3 sent the next request, but its answer was lost. The provider may have charged for it.',
+  'answer-lost': 'TraceDecay has no answer for the next request. T3 may have sent it, so the provider may have charged for it.',
 };
 const count = (value: number, one: string, many: string) => `${value} ${value === 1 ? one : many}`;
 
@@ -116,7 +116,7 @@ function StoppedRuns({ stopped, unlisted, onChoose }: {
         ? <button type="button" onClick={() => onChoose({ resend: runId })}>Request the missing step of run {runId} again ({calls(most)})</button>
         : <button type="button" onClick={() => onChoose({ restart: runId })}>Start run {runId} again ({calls(most)})</button>)}
     </div>)}
-    {lost && <p>T3 won’t request a missing step again on its own, because your provider may charge for it twice.
+    {lost && <p>T3 won’t request a missing step again on its own, because it may already have been sent and charged for.
       The finished steps are kept. If you request it again, the rest of the summary continues.</p>}
     {(lost || ended) && <p>{unsent}</p>}
     {ended && <p>T3 won’t start a stopped summary again on its own. Starting again sends the whole run to your model.

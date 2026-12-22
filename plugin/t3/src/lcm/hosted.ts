@@ -781,7 +781,7 @@ const summarizeCompletedRun = defineFeatureTask({
       }],
     } satisfies FeatureDomainPlan;
   }, (effect, payload) => Effect.flatMap(FeatureTaskContext, ({ claim, snapshot }) => inThreadTurn(
-    { thread: scopeKey(claim.scope), runId: payload.runId, ticket: payload.ticket, revision: snapshot.revision, retries: claim.attempt < hostedSummaryTask.maxAttempts },
+    { thread: scopeKey(claim.scope), runId: payload.runId, ticket: payload.ticket, activation: claim.generation, revision: snapshot.revision, retries: claim.attempt < hostedSummaryTask.maxAttempts },
     effect.pipe(Effect.catch(error => stopUnreadable(payload, error)))))),
 });
 

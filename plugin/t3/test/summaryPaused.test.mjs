@@ -225,7 +225,7 @@ test('a step T3 refuses after counting it gets one new task per action, within t
 
 test('a turn kept for a T3 retry that never comes is given up', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
-  const turn = { thread: 'abandoned', runId: 'run', ticket: 'ticket', revision: 1, retries: true };
+  const turn = { thread: 'abandoned', runId: 'run', ticket: 'ticket', activation: 'one', revision: 1, retries: true };
   await assert.rejects(Effect.runPromise(inThreadTurn(turn, Effect.fail(new FeatureEvidenceError({ reason: 'stale' })))));
   assert.deepEqual([threadBusy('abandoned'), taskEnded('abandoned', 'ticket')], [true, true]);
   t.mock.timers.tick(10_001);
@@ -253,8 +253,8 @@ test('a newly completed run follows the work it overlaps', () => {
 
 test('a task that read the thread before the last commit fails before it asks T3 for anything', async () => {
   let ran = 0;
-  const work = (runId, revision, result = Effect.sync(() => { ran++; })) => Effect.runPromise(Effect.scoped(
-    inThreadTurn({ thread: 'late', runId, ticket: undefined, revision, retries: true }, result)));
+  const work = (runId, revision, result = Effect.sync(() => { ran++; }), activation = 'one') => Effect.runPromise(Effect.scoped(
+    inThreadTurn({ thread: 'late', runId, ticket: undefined, activation, revision, retries: true }, result)));
   await work('run', 4);
   await assert.rejects(work('run-2', 4), { reason: 'stale' });
   assert.equal(ran, 1);
@@ -262,6 +262,8 @@ test('a task that read the thread before the last commit fails before it asks T3
   await assert.rejects(work('run', 6, Effect.fail(new FeatureEvidenceError({ reason: 'unavailable' }))), { reason: 'unavailable' });
   await work('run', 6);
   assert.equal(ran, 3, 'a task T3 did not commit makes no other task outdated');
+  await work('run-2', 1, undefined, 'two');
+  assert.equal(ran, 4, 'a restarted plugin starts over');
 });
 
 test('an outdated task never sends after its work was paused', async t => {

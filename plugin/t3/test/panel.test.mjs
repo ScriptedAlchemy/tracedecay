@@ -798,13 +798,13 @@ test('the emitted summary panel explains each pause and continues it without tou
     assert.doesNotMatch(last, /waiting|Continue summaries/);
 
     const again = /Starting again sends the whole run to your model\. Your provider may charge for each call, and finished steps are not reused\./;
-    const lost = /T3 won’t request a missing step again on its own, because your provider may charge for it twice\. The finished steps are kept\. If you request it again, the rest of the summary continues\./;
+    const lost = /T3 won’t request a missing step again on its own, because it may already have been sent and charged for\. The finished steps are kept\. If you request it again, the rest of the summary continues\./;
     for (const [reason, saved, cause, name, footer] of [
       ['text-changed', 3, ' after 3 finished steps. TraceDecay now removes more credentials before sending, and the changed text no longer fits the saved request size.', 'Start run run-7 again (up to 16 model calls)', again],
       ['records-unreadable', 0, '. TraceDecay could not read its saved records.', 'Start run run-7 again (up to 16 model calls)', again],
-      ['restart-failed', 0, '. It did not finish after you started it again. The provider may have charged for requests T3 already sent.', 'Start run run-7 again (up to 16 model calls)', again],
+      ['restart-failed', 0, '. It did not finish after you started it again. The provider may have charged for requests T3 sent.', 'Start run run-7 again (up to 16 model calls)', again],
       ['sources-changed', 2, ' after 2 finished steps. The sources changed before the summary could be saved.', 'Start run run-7 again (up to 16 model calls)', again],
-      ['answer-lost', 3, ' after 3 finished steps. T3 sent the next request, but its answer was lost. The provider may have charged for it.', 'Request the missing step of run run-7 again (up to 3 model calls)', lost],
+      ['answer-lost', 3, ' after 3 finished steps. TraceDecay has no answer for the next request. T3 may have sent it, so the provider may have charged for it.', 'Request the missing step of run run-7 again (up to 3 model calls)', lost],
       ['answer-unusable', 1, ' after 1 finished step. The model answered the next request, but the answer was not usable. The provider may have charged for it.', 'Request the missing step of run run-7 again (up to 3 model calls)', lost],
       ['no-verified-exchange', 0, '. No verified exchange was available for this run.', undefined, undefined],
     ]) {
