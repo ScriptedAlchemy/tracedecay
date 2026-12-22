@@ -1,0 +1,53 @@
+#!/usr/bin/env node
+// Fails when a plugin test runs in no CI job and has no written reason.
+// A test counts as run when a workflow, action or script under .github names it,
+// directly, by glob, or through a tests/*.txt list that one of them names.
+import { globSync, readFileSync } from 'node:fs';
+import { matchesGlob, resolve } from 'node:path';
+
+const cwd = resolve(process.argv[2] ?? '.');
+const read = path => readFileSync(resolve(cwd, path), 'utf8');
+const find = pattern => globSync(pattern, { cwd }).map(path => path.replaceAll('\\', '/')).sort();
+const lines = path => read(path).split(/\r?\n/).filter(line => line.trim() && !line.trimStart().startsWith('#'));
+
+const tools = '.github/tools/remote-canary';
+const exemptions = `${tools}/tests/exempt.txt`;
+const commands = ['.github/workflows/*.yml', '.github/actions/**/*.yml', `${tools}/*.sh`, `${tools}/*.mjs`]
+  .flatMap(find).filter(path => !path.endsWith('/check-test-coverage.mjs'))
+  .flatMap(lines).join('\n');
+const tests = find('plugin/t3/test/*.test.mjs');
+const problems = [];
+if (!tests.length) problems.push('Found no plugin/t3/test/*.test.mjs files.');
+
+const listed = [];
+for (const list of find(`${tools}/tests/*.txt`)) {
+  if (list === exemptions) continue;
+  if (commands.includes(list)) listed.push(...lines(list));
+  else problems.push(`${list} is run by no workflow.`);
+}
+for (const path of listed) {
+  if (!tests.includes(path)) problems.push(`A test list names ${path}, which does not exist.`);
+}
+const patterns = [...commands.match(/plugin\/t3\/test\/[^\s'"]+\.test\.mjs/g) ?? [], ...listed];
+
+const exempt = new Map(lines(exemptions).map(line => {
+  const [path, ...reason] = line.trim().split(/\s+/);
+  return [path, reason.join(' ')];
+}));
+for (const [path, reason] of exempt) {
+  if (!tests.includes(path)) problems.push(`The exemption for ${path} names no test.`);
+  if (!reason) problems.push(`The exemption for ${path} gives no reason.`);
+}
+for (const test of tests) {
+  const runs = patterns.some(pattern => matchesGlob(test, pattern));
+  if (!runs && !exempt.has(test))
+    problems.push(`${test} runs in no CI job. Add it to a list in ${tools}/tests, or to exempt.txt with a reason.`);
+  if (runs && exempt.has(test)) problems.push(`${test} runs in CI. Remove its exemption.`);
+}
+
+if (problems.length) {
+  console.error(problems.join('\n'));
+  process.exit(1);
+}
+console.log(`CI runs ${tests.length - exempt.size} of ${tests.length} plugin tests. ${exempt.size} are exempt:`);
+for (const [path, reason] of exempt) console.log(`  ${path}: ${reason}`);

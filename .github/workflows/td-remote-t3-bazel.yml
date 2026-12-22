@@ -327,6 +327,10 @@ jobs:
           node-version-file: t3code/package.json
           package-manager-cache: false
 
+      - name: Check that CI runs every plugin test
+        if: runner.os == 'Linux'
+        run: node .github/tools/remote-canary/check-test-coverage.mjs
+
       - uses: ./.github/actions/setup-bazel
         with:
           release-download-token: ${{ github.token }}
@@ -376,6 +380,28 @@ jobs:
         run: |
           node plugin/t3/build.mjs "$T3_ROOT" --engine --target "$QUALIFY_TARGET" \
             --addon "$TRACEDECAY_ENGINE_ADDON" --addon-sha256 "$ENGINE_ADDON_SHA256"
+
+      # Each list holds one test file per line, so concurrent PRs can add files.
+      - name: Test plugin contracts without an engine or host
+        if: runner.os == 'Linux'
+        run: xargs bash .github/tools/remote-canary/node-test.sh < .github/tools/remote-canary/tests/contracts.txt
+
+      - name: Test the native engine through the reader and standalone CLI
+        if: runner.os == 'Linux'
+        run: xargs bash .github/tools/remote-canary/node-test.sh < .github/tools/remote-canary/tests/native.txt
+
+      - name: Test the plugin inside the T3 host with real provider CLIs
+        # The provider CLIs talk to a loopback server and use no credentials.
+        if: runner.os == 'Linux'
+        env:
+          TD_TEST_SDK_EXPORT: "1"
+        run: |
+          providers="$RUNNER_TEMP/providers"
+          npm install --prefix "$providers" --ignore-scripts --no-audit --no-fund \
+            @anthropic-ai/claude-code-linux-x64@2.1.354 @openai/codex@0.179.0-linux-x64
+          export TRACEDECAY_TEST_CLAUDE="$providers/node_modules/@anthropic-ai/claude-code-linux-x64/claude"
+          export TRACEDECAY_TEST_CODEX="$providers/node_modules/@openai/codex/vendor/x86_64-unknown-linux-musl/bin/codex"
+          xargs bash .github/tools/remote-canary/node-test.sh < .github/tools/remote-canary/tests/host.txt
 
       - name: Package the companion and pin its bytes
         run: |
