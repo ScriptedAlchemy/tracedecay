@@ -138,8 +138,22 @@ compaction row, and no provider summary text may appear in derived records.
 | Claude Agent SDK | `claude_compact_after_peer_turn`, `claude_compact_after_resume_wake`, `claude_compact_after_peer_turn_no_echo` | Completed status and time. The no-echo replay runs `/compact` but records no compaction item, so the status stays blank and no gap is reported. |
 | Kiro | `kiro_compaction` | Completed status and time. |
 | OpenCode v2 | `opencode2_compaction` | Completed status and time. The summary stays in T3. |
-| Pi | `pi_compaction` | A failed attempt, then a completed one. The roster shows the completion. Hosts that cap evidence identifiers at 512 characters fail the whole read for this thread, because its nested item IDs are longer. The project roster then stays in `retrying`. |
-| Codex, Cursor, Fx, Muse, ACP registry | None | Not verified. Their adapters can emit compaction items, but no recorded transcript exercises them. |
+| Pi | `pi_compaction` | A failed attempt, then a completed one. The roster shows the completion. Hosts that cap evidence identifiers at 512 characters fail the whole read for this thread, because its nested item IDs are longer. The thread is marked as incomplete while the rest of the project stays current. |
+| Codex, Cursor, Fx, Muse, OpenCode v1, Antigravity, ACP registry | None | Not verified. See the next table. |
+
+The remaining providers need a recording from the real client. A transcript
+written by hand would only test T3's mapping. The second column describes the
+T3 revision pinned in the [remotes workflow](../../.github/workflows/td-remote-t3-bazel.yml).
+
+| Provider | What its T3 adapter does | Recording that would verify it |
+| --- | --- | --- |
+| Codex | Writes a compaction item for the app server's `contextCompaction` item. | A session that runs `/compact`, for the existing Codex replay harness. |
+| Cursor | Writes no compaction item. `/compact` calls the SDK's `summarize`, and T3 records an ordinary run. The roster status stays blank and no gap is reported. | A session that runs `/compact`, expecting the blank status. Showing a status first needs a T3 change. |
+| Fx | Uses the shared ACP adapter, which writes an item for `compaction_update`. We have not seen Fx send one. | A session long enough to compact. If Fx sends no update, the expected status is blank. |
+| Muse | Writes an item for each `compaction` item Muse reports. | A session that runs `/compact`, including one Muse declines. |
+| OpenCode v1 | Writes an item for the client's compaction part. The recorded v1 sessions contain none. | A v1 session that compacts, for the existing v1 replay harness. The v2 recording uses another adapter. |
+| Antigravity | Uses the shared ACP adapter. We have not seen it send `compaction_update`. T3 has no replay harness for it. | A session long enough to compact, and a replay harness in T3. |
+| ACP registry | Uses the shared ACP adapter. Copilot reports its own `session.compaction_complete` event instead. | One session per agent. A recording from one agent says nothing about another. |
 
 Each case also archives, restores and deletes the replayed thread. An
 archived or deleted thread leaves the derived roster; the roster is not a
@@ -152,6 +166,16 @@ Oversized records and history beyond the display budget are omitted with
 a named coverage gap. Delegated
 children that leave the project are covered by the
 [roster membership check](#interpreting-native-hook-events).
+
+### Unreadable threads
+
+One thread that cannot be read does not hold back the others. The worker
+publishes the readable threads and keeps the last known row for the failed one
+with a named coverage gap. A thread that was never read appears without actors.
+The checkpoint lists these threads and commits with the change cursor, so a
+restart reads them again. Retries slow from 100 ms to one minute and publish
+nothing until the thread can be read. When more than 64 threads fail, the worker
+treats the source as unavailable and the project stays in `retrying`.
 
 ### Reproduce hosted worker reads
 

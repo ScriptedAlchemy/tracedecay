@@ -16,5 +16,7 @@ export const clientMethods = {
   projectCode: { input: ProjectCodeQuery, result: ProjectCodeQueryResult },
   survey: { input: standaloneSurveyInput, result: StandaloneSurvey },
   fileImpact: { input: ImpactQuery, result: ImpactResult },
-  remember: { input: RememberInput, result: ImpactResult },
+  remember: { input: RememberInput, result: Schema.Struct({
+    ...ImpactResult.fields, credentialsRedacted: Schema.optionalKey(Schema.Literal(true)),
+  }) },
 } as const;

@@ -22,9 +22,13 @@ native graph engine in process.
 
 ## Quick start
 
-Use Git and Node.js 26 or newer. Install the standalone archive for your
-operating system, architecture and C library from a release that includes the
-Effect application. See the [install guide](docs/USER-GUIDE.md#installing-tracedecay) for verified downloads. For an unpublished build, follow the [package
+Use Git and Node.js 26 or newer.
+
+```sh
+npm install --global @tracedecay/standalone@beta
+```
+
+See the [install guide](docs/USER-GUIDE.md#installing-tracedecay) for supported platforms and installing without npm. For an unpublished build, follow the [package
 instructions](plugin/t3/STANDALONE.md#build-and-install-the-standalone-cli).
 
 Run these examples at the root of a Git checkout. Substitute a file and a

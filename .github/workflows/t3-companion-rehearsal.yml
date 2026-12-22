@@ -1,0 +1,138 @@
+# Install, upgrade, restart and roll back one companion release. The release
+# workflow calls this on the packed npm packages before publication and on the
+# registry's copies afterwards, so both runs use the same commands.
+name: T3 companion rehearsal
+
+on:
+  workflow_call:
+    inputs:
+      commit:
+        required: true
+        type: string
+      t3_revision:
+        required: true
+        type: string
+      pin:
+        description: Pin entry of the release, as JSON
+        required: true
+        type: string
+      previous:
+        description: Pin entry of the previous published companion. Empty for the first release.
+        type: string
+        default: ""
+      published:
+        description: Read the packages from npm instead of this run's artifact
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  rehearse:
+    name: ${{ matrix.target }}
+    runs-on: ${{ fromJSON(matrix.runner) }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: darwin-arm64, runner: '"macos-26"' }
+          - { target: linux-x64-glibc, runner: '"ubuntu-22.04"' }
+          - { target: win32-x64, runner: '"windows-latest"' }
+    env:
+      T3_ROOT: ${{ github.workspace }}/t3code
+      PIN: ${{ inputs.pin }}
+      PREVIOUS: ${{ inputs.previous }}
+      PUBLISHED: ${{ inputs.published }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ScriptedAlchemy/t3code
+          ref: ${{ inputs.t3_revision }}
+          path: t3code
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: t3code/package.json
+          package-manager-cache: false
+
+      - uses: ./.github/actions/setup-pnpm
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: t3code/package.json
+          dest: ${{ runner.temp }}/t3-pnpm
+
+      - name: Prepare the T3 host
+        working-directory: t3code
+        run: |
+          pnpm install --frozen-lockfile --filter @t3tools/monorepo --filter t3... \
+            --filter @t3tools/web... --filter @t3tools/scripts... --filter @t3tools/plugin-thread-context...
+          node ../plugin/t3/build.mjs "$T3_ROOT" --prepare
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ !inputs.published }}
+        with:
+          name: companion-packages
+          path: ${{ runner.temp }}/release
+
+      - name: Write the pins
+        run: |
+          printf '%s' "$PIN" > "$RUNNER_TEMP/pin.json"
+          printf '%s' "$PREVIOUS" > "$RUNNER_TEMP/previous.json"
+          echo "COMPANION_SHA256=$(jq -r .companionSha256 "$RUNNER_TEMP/pin.json")" >> "$GITHUB_ENV"
+
+      - name: Verify the npm provenance of the published packages
+        if: inputs.published && matrix.target == 'linux-x64-glibc'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$(jq -r .releaseId "$RUNNER_TEMP/pin.json" | sed 's/^tracedecay-v//').0.0"
+          for target in $(jq -r '.packages | keys[]' "$RUNNER_TEMP/pin.json"); do
+            name="t3-companion-$target"
+            curl --proto '=https' --fail --silent --show-error --output "$RUNNER_TEMP/$target.tgz" \
+              "https://registry.npmjs.org/@tracedecay/$name/-/$name-$version.tgz"
+            curl --proto '=https' --fail --silent --show-error --retry 5 --retry-all-errors \
+              "https://registry.npmjs.org/-/npm/v1/attestations/@tracedecay%2f$name@$version" |
+              jq -ce '.attestations[] | select(.predicateType == "https://slsa.dev/provenance/v1") | .bundle' \
+              > "$RUNNER_TEMP/$target.jsonl"
+            gh attestation verify "$RUNNER_TEMP/$target.tgz" --bundle "$RUNNER_TEMP/$target.jsonl" --digest-alg sha512 \
+              --repo "$GITHUB_REPOSITORY" --source-ref refs/heads/master --deny-self-hosted-runners \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/t3-companion-release.yml"
+          done
+
+      - name: Verify the bytes, install them and query the native worker
+        run: |
+          source=()
+          [[ "$PUBLISHED" == true ]] || source=("$RUNNER_TEMP/release")
+          node plugin/t3/release-candidate.mjs verify-packages "$RUNNER_TEMP/pin.json" "$RUNNER_TEMP/candidate" "${source[@]}"
+          node plugin/t3/distribution.mjs install "$T3_ROOT" "$RUNNER_TEMP/installed" "$COMPANION_SHA256" "$RUNNER_TEMP/candidate/assets"
+          node plugin/t3/qualification.mjs smoke "$RUNNER_TEMP/installed" "$COMPANION_SHA256"
+          if [[ -n "$PREVIOUS" ]]; then
+            node plugin/t3/release-candidate.mjs verify-packages "$RUNNER_TEMP/previous.json" "$RUNNER_TEMP/previous"
+          fi
+
+      - name: Rehearse failed verification, upgrade, offline restart and rollback through T3
+        # The installer rehearsal drives POSIX signals and OpenSSL.
+        if: runner.os != 'Windows'
+        run: |
+          if [[ -n "$PREVIOUS" ]]; then
+            TD_PREVIOUS_SHA256=$(jq -r .companionSha256 "$RUNNER_TEMP/previous.json")
+            export TD_PREVIOUS_SHA256 TD_PREVIOUS_DISTRIBUTION="$RUNNER_TEMP/previous/assets"
+          else
+            echo 'First release: there is no earlier companion to upgrade from or roll back to.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+          TD_CANDIDATE_DISTRIBUTION="$RUNNER_TEMP/candidate/assets" TD_CANDIDATE_SHA256="$COMPANION_SHA256" \
+            bash .github/tools/remote-canary/node-test.sh plugin/t3/test/publishedCompanion.test.mjs

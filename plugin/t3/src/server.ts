@@ -17,6 +17,7 @@ import {
 import { FeatureServiceError, FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
 import * as Effect from 'effect/Effect';
 import * as Result from 'effect/Result';
+import * as Schedule from 'effect/Schedule';
 import * as Schema from 'effect/Schema';
 import type { FileObservation, ToolObservation } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 
@@ -25,6 +26,7 @@ import { codeLineage } from './lineage/host.ts';
 import { delegationDiscovery } from './delegation/discover.ts';
 import { expandDelegation } from './delegation/expand.ts';
 import { decisionContext } from './context.ts';
+import { keepLand, landStorage, readLand } from './land.ts';
 import { decisionReview, decisionReviewReceiptStorage, modelReviewReader } from './curation/assist.ts';
 import { decisionCuration, decisionCurationReader, decisionFeedbackStorage } from './curation/host.ts';
 import { decisionSearch } from './decisionSearch.ts';
@@ -40,7 +42,7 @@ import { adoptionCollection } from './adoption/store.ts';
 import { hostedSummary, hostedSummaryReader, hostedSummarySource, hostedSummaryStorage } from './lcm/hosted.ts';
 import { hostedSummaryHistory } from './lcm/history.ts';
 import { peerActivity, threadActivity } from './peerActivity.ts';
-import { Checkpoint, ThreadSummary, generationModels, identity, openIssues, readSquad, projectRepositories, projectSurvey, threadSurvey, Survey, projectGraph, threadGraph, RepositoryGraph, projectPlaces, threadPlaces, Places } from './schema.ts';
+import { Checkpoint, ThreadSummary, generationModels, identity, openIssues, readSquad, projectRepositories, projectLand, projectSurvey, threadSurvey, Survey, projectGraph, threadGraph, RepositoryGraph, projectPlaces, threadPlaces, Places } from './schema.ts';
 
 const PREFIX = 'thread/';
 const CHECKPOINT_KEY = 'checkpoint';
@@ -52,6 +54,10 @@ const byteLength = (value: unknown) => new TextEncoder().encode(JSON.stringify(v
 const threadDisplayBudget = 48000;
 const maxMembershipReads = 64;
 const maxRetainedHistories = 8;
+// More failures than this mean the evidence source is failing, not a thread.
+const maxUnreadThreads = 64;
+const maxUnreadRetryMs = 60_000;
+const unreadGap = 'The latest activity in a thread could not be read. TraceDecay is retrying.';
 const isStorageKey = Schema.is(FeatureProjectStorageRecord.fields.key);
 
 const isEvidenceError = Schema.is(FeatureEvidenceError);
@@ -185,6 +191,8 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
   let watermark = saved?.watermark;
   let lastReplayGap = saved?.lastReplayGap;
   let revision = initial.revision;
+  const unread = new Set<ThreadId>(saved?.unread as readonly ThreadId[] | undefined);
+  let unreadDelay = 100;
   const histories = new Map<ThreadId, ThreadHistory>();
   const publish = Effect.fn('TraceDecay.publish')(function* (
     checkpoint: Change, updates: Change[], reset: boolean,
@@ -200,8 +208,17 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
       type: 'checkpoint', cache, cursor,
       ...(watermark !== undefined && { watermark }),
       ...(lastReplayGap && { lastReplayGap }),
+      ...(unread.size > 0 && { unread: [...unread] }),
     },
   }) as const;
+  // Keep what was last known about the thread and say that it is incomplete.
+  const unreadThread = Effect.fn('TraceDecay.unreadThread')(function* (threadId: ThreadId, known: boolean) {
+    const { record } = known ? yield* storage.read(collection.localId, PREFIX + threadId) : { record: null };
+    const previous = record && (yield* decodeThread(record.value));
+    return encodeThread(previous ? { ...previous, gaps: [...new Set([...previous.gaps, unreadGap])] } : {
+      type: 'thread', threadId, revision: '', actors: [], operations: [], requests: [], gaps: [unreadGap],
+    });
+  });
   const readWindow = Effect.fn('TraceDecay.readWindow')(function* (start: string | null) {
     const members = new Map<ThreadId, 'present' | 'removed'>();
     const visited = new Set<string>();
@@ -228,6 +245,7 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
     if (rebuild) {
       histories.clear();
       members.clear();
+      unread.clear();
       let batch = yield* context.worktrees({ limit: 64 });
       while (true) {
         for (const row of batch.items) if (!row.archived) members.set(row.threadId, 'present');
@@ -235,6 +253,8 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
         batch = yield* context.worktrees({ limit: 64, afterThreadId: batch.nextThreadId! });
       }
     }
+    const changed = members.size > 0;
+    for (const id of unread) if (!members.has(id)) members.set(id, 'present');
     // An empty window can advance past other projects' events. Persist that
     // progress so a restart does not replay the window or hit a pruned cursor.
     if (rebuild || members.size > 0 || cursor !== page.cursor) {
@@ -249,9 +269,13 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
         if (membership === 'present') {
           const source = yield* evidence.thread(id).pipe(
             Effect.flatMap((thread) => readThread(thread, id, context.project, history)),
+            // A thread that is still being written can change during its read.
+            Effect.retry({ times: 2, schedule: Schedule.spaced('100 millis'),
+              while: error => isEvidenceError(error) && error.reason === 'stale' }),
             Effect.result,
           );
           if (Result.isSuccess(source)) {
+            unread.delete(id);
             change = { type: 'put', key, value: bounded(source.success) };
             histories.set(id, history);
             if (histories.size > maxRetainedHistories) {
@@ -259,9 +283,15 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
               if (!oldest.done) histories.delete(oldest.value);
             }
           } else if (source.failure._tag !== 'FeatureEvidenceError' || source.failure.reason !== 'invalid-scope') {
-            return yield* source.failure;
-          }
-        }
+            if (unread.has(id)) continue;
+            if (unread.size === maxUnreadThreads) return yield* source.failure;
+            // The marker commits with the cursor, so a restart reads this
+            // thread again even though its change event is behind the cursor.
+            unread.add(id);
+            unreadDelay = 100;
+            change = { type: 'put', key, value: yield* unreadThread(id, !rebuild) };
+          } else unread.delete(id);
+        } else unread.delete(id);
         const size = byteLength(change);
         if (changes.length >= (reset ? 62 : 63) || bytes + size > 230000) {
           yield* publish(checkpointChange(null), changes, reset);
@@ -280,11 +310,15 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
           lastReplayGap = { afterSequence: watermark, throughSequence: page.watermark };
       }
       watermark = page.watermark;
-      yield* publish(checkpointChange(page.cursor), changes, reset);
+      // Another failed retry has nothing to add to the last publication.
+      if (reset || changed || changes.length > 0 || cursor !== page.cursor)
+        yield* publish(checkpointChange(page.cursor), changes, reset);
     }
     cursor = page.cursor;
     progress.state = 'ready';
-    const woke = yield* evidence.awaitChange(cursor).pipe(Effect.result);
+    const wait = evidence.awaitChange(cursor);
+    const woke = yield* (unread.size === 0 ? wait : wait.pipe(Effect.timeoutOption(unreadDelay))).pipe(Effect.result);
+    unreadDelay = Math.min(maxUnreadRetryMs, unreadDelay * 2);
     if (Result.isFailure(woke)) {
       if (!rejectedCursor(woke.failure)) return yield* Effect.fail(woke.failure);
       cursor = null;
@@ -312,7 +346,16 @@ export const synchronize = Effect.gen(function* () {
     }
   });
   workers.set(key, progress);
-  yield* run.pipe(Effect.ensuring(Effect.sync(() => {
+  // A failed claim must not stop the thread projection.
+  const land = Effect.gen(function* () {
+    while (true) {
+      const result = yield* Effect.scoped(keepLand).pipe(Effect.result);
+      if (Result.isFailure(result) && !transient(result.failure))
+        return yield* Effect.logWarning('Project land stopped', { projectKey: key });
+      yield* Effect.sleep('1 second');
+    }
+  });
+  yield* Effect.all([run, land], { concurrency: 'unbounded', discard: true }).pipe(Effect.ensuring(Effect.sync(() => {
     if (workers.get(key) === progress) workers.delete(key);
   })));
 });
@@ -489,6 +532,15 @@ const projectMap = implementFeatureOperation(projectSurvey, Effect.fn('TraceDeca
     .pipe(Effect.flatMap(decodeSurvey), Effect.filterOrFail(survey => repository === undefined || !survey.source),
       Effect.mapError(unavailableMap));
 }));
+const landReader = implementFeatureOperation(projectLand, Effect.fn('TraceDecay.projectLand')(function* ({ more }) {
+  const invocation = yield* FeatureServiceInvocation;
+  const { scope } = invocation;
+  if (scope.type !== 'project') return yield* unavailableMap();
+  const census = queryProjectEngine(invocation, undefined, {
+    survey: { directory: '', offset: 0, branches: false, environmentId: scope.environmentId },
+  }).pipe(Effect.flatMap(decodeSurvey), Effect.map(survey => survey.count), Effect.mapError(unavailableMap));
+  return yield* readLand(scope, !!more, census);
+}));
 // T3 resolves a repository ID it registered for this thread and rechecks it when the worker
 // returns. An unknown or withdrawn ID fails there. The plugin never receives or sends a path.
 const checkoutMap = implementFeatureOperation(threadSurvey, Effect.fn('TraceDecay.checkoutMap')(function* ({ repository, ...input }) {
@@ -554,10 +606,10 @@ export const featurePlugin = {
   projectStorage: [
     { declaration: collection, schema: Schema.Union([Checkpoint, ThreadSummary]), migrations: [] },
     { declaration: decisions, schema: Decision, migrations: [] },
-    hostedSummaryStorage, adoptionCollection, decisionFeedbackStorage, decisionReviewReceiptStorage,
+    hostedSummaryStorage, adoptionCollection, decisionFeedbackStorage, decisionReviewReceiptStorage, landStorage,
   ],
   projectWorkers: [{ declaration: worker, run: synchronize }],
-  activate: Effect.succeed([read, impact, orchard, inspectBoat, listProjectRepositories, projectMap, checkoutMap, projectWorldGraph, checkoutWorldGraph, projectDirectory, checkoutDirectory,
+  activate: Effect.succeed([read, impact, orchard, inspectBoat, listProjectRepositories, projectMap, landReader, checkoutMap, projectWorldGraph, checkoutWorldGraph, projectDirectory, checkoutDirectory,
     codeQuery, codeRepositories, codeLineage, delegationDiscovery, expandDelegation, decisionSearch, threadActivity, peerActivity, hostedSummaryReader, hostedSummarySource,
     hostedSummaryHistory, decisionCurationReader, modelReviewReader, modelChoices, adoptedDecisions, adoptedSummaries]),
 } satisfies ServerFeaturePlugin;

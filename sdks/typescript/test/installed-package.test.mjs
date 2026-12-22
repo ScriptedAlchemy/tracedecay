@@ -2,12 +2,14 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { copyFile, mkdir, mkdtemp, open, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 
 const sdk = resolve(import.meta.dirname, "..");
 const application = process.env.TD_STANDALONE_TARBALL;
@@ -15,7 +17,35 @@ const npmCli = process.env.TD_NPM_CLI ?? join(dirname(process.execPath), process
   ? "node_modules/npm/bin/npm-cli.js" : "../lib/node_modules/npm/bin/npm-cli.js");
 const dashboard = process.env.TD_DASHBOARD_TARBALL;
 
-test(dashboard ? "installed SDK and dashboard share cited decisions" :
+// Hold a read inside Git, after its first access check, and withdraw the checkout
+// before it can answer. Git opens info/exclude to list files, and opening a FIFO
+// waits for a writer. The access check itself lists nothing.
+async function withdrawDuring(read, server, commonDirectory, withdraw) {
+  const exclude = join(commonDirectory, "info", "exclude");
+  const plain = exclude + ".plain";
+  await mkdir(dirname(exclude), { recursive: true });
+  await writeFile(plain, "");
+  await rm(exclude, { force: true });
+  execFileSync("mkfifo", [exclude]);
+  let answered = false;
+  const answer = read().finally(() => { answered = true; });
+  const listing = () => execFileSync("ps", ["-A", "-o", "ppid=,args="], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 })
+    .split("\n").some(line => Number.parseInt(line, 10) === server.pid && /--exclude-standard|check-ignore/.test(line));
+  while (!listing()) {
+    assert.equal(answered, false, "The read answered before Git listed the checkout");
+    await sleep(20);
+  }
+  await withdraw();
+  assert.equal(answered, false, "The read answered before its access was withdrawn");
+  const writer = await open(exclude, constants.O_WRONLY);
+  // Later Git calls in the same read must find an ordinary file.
+  await rename(plain, exclude);
+  await writer.close();
+  return answer;
+}
+
+for (const linked of dashboard ? [false, true] : [false])
+test(dashboard ? "installed SDK and dashboard share cited decisions across " + (linked ? "linked worktrees" : "separate repositories") :
   "installed SDK shares CLI decisions and dashboard requires a separate install", async t => {
   assert.ok(application, "Set TD_STANDALONE_TARBALL to the packed standalone application");
   const home = await realpath(await mkdtemp(join(tmpdir(), "tracedecay-consumer-")));
@@ -63,7 +93,8 @@ test(dashboard ? "installed SDK and dashboard share cited decisions" :
   }
 
   const quiet = join(home, "quiet");
-  git("init", "-q", "-b", "quiet", "--template=", quiet);
+  if (linked) git("worktree", "add", "-q", "-b", "quiet", quiet);
+  else git("init", "-q", "-b", "quiet", "--template=", quiet);
   const quietSource = "pub fn quiet_target() {}\npub fn quiet_caller() { quiet_target(); }\n";
   const moduleSource = "export function beta() {}\n";
   await writeFile(join(quiet, "lib.rs"), quietSource);
@@ -113,7 +144,7 @@ test(dashboard ? "installed SDK and dashboard share cited decisions" :
   assert.deepEqual((await answer("projects", {})).map(row => row.label), ["checkout", "quiet"]);
   assert.equal(main.primary, true);
   assert.equal(other.primary, false);
-  assert.notEqual(main.projectId, other.projectId);
+  assert.equal(main.projectId === other.projectId, linked);
   assert.notEqual(main.checkoutId, other.checkoutId);
   const address = ({ projectId, checkoutId }) => ({ projectId, checkoutId });
   const directory = (row, next = { offset: 0 }) => ({ ...address(row), branches: false, directory: "", ...next });
@@ -157,7 +188,7 @@ test(dashboard ? "installed SDK and dashboard share cited decisions" :
   assert.equal((await answer("places", { ...excerpt, digest: "0".repeat(64) })).state, "stale");
   assert.equal((await answer("places", { ...room, head: mainHead })).state, "stale");
   assert.equal((await answer("places", { ...room, path: "foreign.rs" })).state, "unavailable");
-  assert.equal((await answer("places", { ...room, projectId: main.projectId }, 403)).state, "denied");
+  assert.equal((await answer("places", { ...room, projectId: linked ? "0".repeat(64) : main.projectId }, 403)).state, "denied");
   assert.equal((await answer("places", { ...room, environmentId: "foreign" }, 400)).state, "invalid-input");
   const opened = await answer("file", sourceInput);
   const primaryFile = await answer("file", { ...sourceInput, ...address(main), head: mainHead });
@@ -269,6 +300,17 @@ test(dashboard ? "installed SDK and dashboard share cited decisions" :
   const editedTarget = edited.symbols.find(row => row.qualifiedName.endsWith("quiet_target"));
   assert.equal(editedTarget.identity, callee.identity);
   assert.notEqual(editedTarget.id, callee.id);
+  if (process.platform !== "win32") {
+    const active = await readFile(registry);
+    const archived = JSON.stringify([{ ...grant, state: "archived" }]);
+    const common = join(linked ? root : quiet, ".git");
+    for (const [name, input] of [["directory", directory(other)], ["routes", routeQuery], ["file", sourceInput], ["places", room]]) {
+      assert.equal((await post(name, input)).status, 200, name);
+      const response = await withdrawDuring(() => post(name, input), server, common, () => writeFile(registry, archived));
+      assert.deepEqual([name, response.status, await response.json()], [name, 403, { state: "denied" }]);
+      await writeFile(registry, active);
+    }
+  }
   await writeFile(join(quiet, "new-door.txt"), "New\n");
   assert.deepEqual(await answer("directory", directory(other, page.next), 409), { state: "stale" });
   await writeFile(registry, JSON.stringify([{ ...grant, state: "archived" }]));

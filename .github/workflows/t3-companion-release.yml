@@ -1,0 +1,255 @@
+# Publish one qualified T3 companion to npm, one package per target.
+#
+# The input is a finished "TraceDecay T3 remotes" run, dispatched on master,
+# that built and qualified every target from one commit. A dry run does all of
+# the work except the publication, and prints the pin entry to commit. npm
+# never lets a published version change. Publishing accepts only the bytes that plugin/t3/companion-pins.json
+# on master already names. See plugin/t3/DISTRIBUTION.md.
+name: T3 companion release
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Full TraceDecay commit SHA the companion was built from
+        required: true
+        type: string
+      run_id:
+        description: ID of the successful TraceDecay T3 remotes run for that commit
+        required: true
+        type: string
+      mode:
+        description: publish makes the packages public and permanent
+        required: true
+        type: choice
+        options: [dry-run, publish]
+        default: dry-run
+
+permissions: {}
+
+# An explicit bash turns on pipefail, so a refusal piped to tee still fails.
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: t3-companion-release
+  cancel-in-progress: false
+
+jobs:
+  candidate:
+    name: Merge and check the qualified targets
+    if: github.repository == 'ScriptedAlchemy/tracedecay'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    permissions:
+      actions: read
+      contents: read
+    env:
+      COMMIT: ${{ inputs.commit }}
+      RUN_ID: ${{ inputs.run_id }}
+      MODE: ${{ inputs.mode }}
+      T3_ROOT: ${{ github.workspace }}/t3code
+    outputs:
+      t3_revision: ${{ steps.source.outputs.t3_revision }}
+      pin: ${{ steps.state.outputs.pin }}
+      previous: ${{ steps.state.outputs.previous }}
+      packages: ${{ steps.state.outputs.packages }}
+      artifact_id: ${{ steps.artifact.outputs.artifact-id }}
+    steps:
+      - name: Require one commit and its own successful master run
+        id: run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo '::error::commit must be a full lowercase SHA'; exit 1; }
+          [[ "$RUN_ID" =~ ^[1-9][0-9]*$ ]] || { echo '::error::run_id must be a number'; exit 1; }
+          if [[ "$MODE" == publish && "$GITHUB_REF" != refs/heads/master ]]; then
+            echo '::error::publish runs only from master, where the reviewed pins live'
+            exit 1
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/compare/$COMMIT...master" --jq .status > ancestry
+          grep -Eqx 'ahead|identical' ancestry || { echo '::error::the commit is not on master'; exit 1; }
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" > run.json
+          jq -e --arg commit "$COMMIT" --arg repository "$GITHUB_REPOSITORY" '
+            .path == ".github/workflows/td-remote-t3-bazel.yml" and .event == "workflow_dispatch"
+            and .head_branch == "master" and .head_repository.full_name == $repository
+            and .head_sha == $commit and .conclusion == "success"' run.json > /dev/null ||
+            { echo '::error::run_id is not a successful dispatched companion run for this commit'; exit 1; }
+          echo "attempt=$(jq -r .run_attempt run.json)" >> "$GITHUB_OUTPUT"
+
+      - name: Check out the built commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+
+      - name: Check out the reviewed pins
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .release-automation
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            plugin/t3/companion-pins.json
+            plugin/t3/companion-release.mjs
+            scripts/publish-npm-packages.mjs
+
+      - name: Read the T3 revision that commit was built with
+        id: source
+        run: |
+          test "$(git rev-parse HEAD)" = "$COMMIT"
+          t3_revision=$(sed -n 's/^  T3_PIN_SHA: //p' .github/workflows/td-remote-t3-bazel.yml)
+          [[ "$t3_revision" =~ ^[0-9a-f]{40}$ ]]
+          echo "t3_revision=$t3_revision" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ScriptedAlchemy/t3code
+          ref: ${{ steps.source.outputs.t3_revision }}
+          path: t3code
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: t3code/package.json
+          package-manager-cache: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: t3code/package.json
+
+      - name: Prepare the T3 artifact tooling
+        working-directory: t3code
+        run: |
+          pnpm install --frozen-lockfile --filter @t3tools/monorepo --filter t3... \
+            --filter @t3tools/web... --filter @t3tools/scripts... --filter @t3tools/plugin-thread-context...
+          node ../plugin/t3/build.mjs "$T3_ROOT" --prepare
+
+      - name: Download each target with its Node and Electron receipts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: companion-${{ steps.run.outputs.attempt }}-*
+          path: ${{ runner.temp }}/handoffs
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Merge the targets, check every receipt and pack the npm packages
+        env:
+          ATTEMPT: ${{ steps.run.outputs.attempt }}
+          T3_REVISION: ${{ steps.source.outputs.t3_revision }}
+        run: |
+          mkdir "$RUNNER_TEMP/inputs" "$RUNNER_TEMP/candidate" "$RUNNER_TEMP/release"
+          # Assembly refuses anything but exactly the advertised targets.
+          for handoff in "$RUNNER_TEMP"/handoffs/*/; do
+            name=$(basename "$handoff")
+            mv "$handoff" "$RUNNER_TEMP/inputs/${name#"companion-$ATTEMPT-"}"
+          done
+          # Assembly compares these with the source each producer recorded.
+          GITHUB_SHA="$COMMIT" GITHUB_RUN_ID="$RUN_ID" GITHUB_RUN_ATTEMPT="$ATTEMPT" T3_PIN_SHA="$T3_REVISION" \
+            node plugin/t3/release-candidate.mjs assemble "$T3_ROOT" "$RUNNER_TEMP/inputs" "$RUNNER_TEMP/candidate" \
+            > "$RUNNER_TEMP/assembled.json"
+          node plugin/t3/release-candidate.mjs pack "$(jq -er .directory "$RUNNER_TEMP/assembled.json")" \
+            "$RUNNER_TEMP/release" "$(jq -er .companionSha256 "$RUNNER_TEMP/assembled.json")"
+
+      - name: Compare with the reviewed pin and the registry
+        id: state
+        run: |
+          release="$RUNNER_TEMP/release"
+          node .release-automation/plugin/t3/companion-release.mjs compare "$release/pin.json" "$release" | tee state
+          cat state >> "$GITHUB_OUTPUT"
+          {
+            echo "Mode $MODE. Pin entry for plugin/t3/companion-pins.json:"
+            echo
+            sed 's/^/    /' "$release/pin.json"
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+          # Fails when npm already has one of these versions with other bytes.
+          read -ra packages <<< "$(sed -n 's/^packages=//p' state)"
+          NPM_CLI=$(npm root --global)/npm/bin/npm-cli.js \
+            node .release-automation/scripts/publish-npm-packages.mjs check "${packages[@]/#/$release/}"
+          if [[ "$MODE" == publish ]] && ! grep -qx 'pinned=true' state; then
+            echo '::error::master has no reviewed pin for this release; commit the entry in the summary first'
+            exit 1
+          fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: artifact
+        with:
+          name: companion-packages
+          path: ${{ runner.temp }}/release/
+          if-no-files-found: error
+          overwrite: true
+
+  rehearse:
+    name: Rehearse the packed companion
+    needs: candidate
+    permissions:
+      contents: read
+    uses: ./.github/workflows/t3-companion-rehearsal.yml
+    with:
+      commit: ${{ inputs.commit }}
+      t3_revision: ${{ needs.candidate.outputs.t3_revision }}
+      pin: ${{ needs.candidate.outputs.pin }}
+      previous: ${{ needs.candidate.outputs.previous }}
+
+  publish:
+    name: Publish to npm
+    needs: [candidate, rehearse]
+    if: inputs.mode == 'publish' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    # Add required reviewers to this environment to gate the job.
+    environment: t3-companion-release
+    # This job installs no dependencies. It runs two scripts from master and
+    # publishes only the packages that the reviewed pin names.
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            .github/actions/publish-npm
+            plugin/t3/companion-pins.json
+            plugin/t3/companion-release.mjs
+            scripts/publish-npm-packages.mjs
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.candidate.outputs.artifact_id }}
+          path: ${{ runner.temp }}/release
+          digest-mismatch: error
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26.15.1"
+          package-manager-cache: false
+
+      - name: Recheck the reviewed pin
+        run: |
+          node plugin/t3/companion-release.mjs compare "$RUNNER_TEMP/release/pin.json" "$RUNNER_TEMP/release" | tee state
+          grep -qx 'pinned=true' state
+
+      - uses: ./.github/actions/publish-npm
+        with:
+          directory: ${{ runner.temp }}/release
+          packages: ${{ needs.candidate.outputs.packages }}
+          environment: t3-companion-release
+
+  verify-published:
+    name: Verify the published bytes
+    needs: [candidate, publish]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/t3-companion-rehearsal.yml
+    with:
+      commit: ${{ inputs.commit }}
+      t3_revision: ${{ needs.candidate.outputs.t3_revision }}
+      pin: ${{ needs.candidate.outputs.pin }}
+      previous: ${{ needs.candidate.outputs.previous }}
+      published: true

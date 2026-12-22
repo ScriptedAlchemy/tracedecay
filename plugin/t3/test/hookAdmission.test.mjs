@@ -164,7 +164,7 @@ test('copies wait for a journaled write and report the committed native ID as st
   writer.exec('BEGIN EXCLUSIVE; UPDATE tracedecay_capture SET cursor=cursor+1');
   const event = { ...base, session_id: session.sessionId, turn_id: 'repeated', last_assistant_message: 'one response' };
   const pending = Promise.all(Array.from({ length: 4 }, () => deliver(event)));
-  await new Promise(done => setTimeout(done, 3_250));
+  await new Promise(done => setTimeout(done, 2_500));
   writer.exec('ROLLBACK');
   const copies = await pending;
   assert.deepEqual(copies.map(({ status }) => status).sort(), [0, 1, 1, 1], JSON.stringify(copies));
@@ -173,7 +173,7 @@ test('copies wait for a journaled write and report the committed native ID as st
   assert.deepEqual(recalled(conversation, session, event.last_assistant_message), ['Stop:id:repeated']);
 });
 
-test('a pending hook can follow several short writers past the first two waits', async t => {
+test('a pending hook can follow several short writers past its first wait', async t => {
   const { history, conversation, deliver, base } = await fixture(t);
   const session = { provider: 'codex', sessionId: 'busy-session' };
   const grant = conversation(session, 'capture-grant');
@@ -184,9 +184,9 @@ test('a pending hook can follow several short writers past the first two waits',
   writer.exec('PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; UPDATE tracedecay_capture SET cursor=cursor+1');
   const { turn_id, ...event } = base;
   const pending = deliver({ ...event, session_id: session.sessionId, last_assistant_message: 'after all handoffs' });
-  const timers = [1_250, 2_500, 3_750, 5_000].map(ms => setTimeout(() =>
+  const timers = [500, 1_000, 1_500, 2_000].map(ms => setTimeout(() =>
     writer.exec('COMMIT; BEGIN IMMEDIATE; UPDATE tracedecay_capture SET cursor=cursor+1'), ms));
-  timers.push(setTimeout(() => { writer.exec('COMMIT'); writer.close(); }, 6_250));
+  timers.push(setTimeout(() => { writer.exec('COMMIT'); writer.close(); }, 2_750));
   t.after(() => timers.forEach(clearTimeout));
 
   const result = await pending;
@@ -195,6 +195,34 @@ test('a pending hook can follow several short writers past the first two waits',
   assert.equal(result.receipt.cursor, grant.cursor + 6);
   assert.equal(conversation(session, 'capture-status').cursor, result.receipt.cursor);
   assert.deepEqual(recalled(conversation, session, 'after all handoffs'), [result.receipt.runId]);
+});
+
+test('a hook behind writers that never pause answers before its host kills it', async t => {
+  const { history, conversation, deliver, base } = await fixture(t);
+  const { hooks } = JSON.parse(await readFile(join(plugin, 'hooks/hooks-codex.json'), 'utf8'));
+  const [hook] = hooks.Stop[0].hooks;
+  assert.equal(hook.timeout, 5);
+  const session = { provider: 'codex', sessionId: 'endless-writers' };
+  conversation(session, 'capture-grant');
+  const event = { ...base, session_id: session.sessionId, last_assistant_message: 'behind every writer' };
+  const writer = new DatabaseSync(history);
+  t.after(() => writer.isOpen && writer.close());
+  writer.exec('PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; UPDATE tracedecay_capture SET cursor=cursor+1');
+  // Every commit is progress, which used to extend the wait to 16 seconds.
+  const commits = setInterval(() =>
+    writer.exec('COMMIT; BEGIN IMMEDIATE; UPDATE tracedecay_capture SET cursor=cursor+1'), 400);
+  t.after(() => clearInterval(commits));
+  const started = performance.now();
+  const [killable, reported] = await Promise.all([deliver(event, undefined, hook), deliver(event)]);
+  t.diagnostic('answered after ' + Math.round(performance.now() - started) + ' ms');
+  assert.equal(killable.status, 1, 'a killed hook has no exit status');
+  assert.deepEqual(reported, { status: 1, receipt: { state: 'conflict' } });
+  clearInterval(commits);
+  writer.exec('COMMIT');
+  writer.close();
+  const sent = await deliver(event);
+  assert.equal(sent.status, 0, 'neither refused delivery was recorded, so the event can be sent again');
+  assert.deepEqual(recalled(conversation, session, 'behind every writer'), [sent.receipt.runId]);
 });
 
 test('a pending hook follows writers that commit between journal checks', async t => {

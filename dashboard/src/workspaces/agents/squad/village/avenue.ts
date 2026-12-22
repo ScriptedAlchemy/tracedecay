@@ -5,6 +5,16 @@ export const quay = 6;
 export const laneSpacing = 20;
 export const firstLane = quay + laneSpacing / 2;
 export const avenuePeriod = 8;
+/**
+ * Side avenues repeat the coast avenue's contour this far apart, eastward.
+ * A seam halfway along the ridge between two of them decides which owns a point.
+ */
+export const avenuePitch = 72;
+const avenueSeam = 16;
+/** Side avenues begin behind the first band, clear of the harbor and its canal. */
+const inland = firstLane + laneSpacing * 8;
+export const avenueColumn = (x: number, z: number) =>
+  z < inland ? 0 : Math.max(0, Math.ceil((x - avenueSeam - avenueOffset(z)) / avenuePitch - .02));
 const landing = 2;
 
 function stretch(z: number) {

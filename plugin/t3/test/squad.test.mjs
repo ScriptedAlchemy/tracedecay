@@ -238,6 +238,39 @@ test('attests the same checkout before and after its first file change', async (
     { reason: 'stale' });
 });
 
+test('a running call names its file only from provider evidence in the thread’s own checkout', async () => {
+  const thread = appThread('lead', { worktreePath: workspaceRoot, branch: 'main' });
+  const running = { status: 'running', completedAt: null };
+  const claude = { driver: 'claudeAgent', nativeId: 'native', strength: 'strong' };
+  const read = (id, input, nativeItemRef = claude) =>
+    fileItem(id, id, { ...running, type: 'dynamic_tool', toolName: 'Read', input, nativeItemRef });
+  const items = [
+    fileItem('edit', 'edit', { ...running, changes: [{ operation: 'update', path: './src/index.ts' }] }),
+    fileItem('two', 'two', { ...running, changes: [{ operation: 'update', path: 'a.ts' }, { operation: 'update', path: 'b.ts' }] }),
+    fileItem('outside', 'outside', { ...running, changes: [{ operation: 'update', path: '/etc/private-absolute' }] }),
+    fileItem('placeholder', 'placeholder', { ...running, fileName: 'Write result', nativeItemRef: claude }),
+    read('read', { file_path: workspaceRoot + '/src/read.ts', limit: 5 }),
+    read('unknown', { file_path: 'src/read.ts', private: true }),
+    read('foreign', { file_path: 'src/read.ts' }, null),
+    fileItem('test', 'test', { ...running, type: 'command_execution', input: 'vitest run src/private.test.ts' }),
+  ];
+  const records = { thread: [thread], 'turn-item': items,
+    node: [executionNode('root', 'root_turn', null), ...items.map(item => executionNode(item.id, 'tool_call', 'root'))] };
+  const observe = async options => {
+    const summary = await Effect.runPromise(readThread(sourceFor(thread.id, records, false, false, options), thread.id));
+    const { operations, actors } = squadForProject('project', [summary], false);
+    return { targets: operations.flatMap(({ kind, target }) => target ? [[kind, target.path, target.at]] : []),
+      checkouts: new Set(operations.flatMap(({ target }) => target ? [target.checkoutId] : [])), actors, operations };
+  };
+  const { targets, checkouts, actors, operations } = await observe();
+  assert.deepEqual(targets, [['file_change', 'src/index.ts', timestamp], ['file_search', 'src/read.ts', timestamp]]);
+  assert.deepEqual([...checkouts], [actors[0].checkout.id]);
+  assert.equal(operations.length, items.length, 'Every concurrent call stays separate');
+  assert.doesNotMatch(JSON.stringify(operations), /private|Write result|vitest/);
+  // Without a continuous checkout history the same calls run nowhere in particular.
+  assert.deepEqual((await observe({ checkoutChanges: [] })).targets, []);
+});
+
 test('retains an oversized thread and resolves overlapping calls through its completed turn', async () => {
   const summary = await Effect.runPromise(readThread(sourceFor('lead', {
     node: [executionNode('root', 'root_turn', null), executionNode('a', 'tool_call', 'root'),
@@ -607,6 +640,90 @@ test('a transient read failure is retried with backoff and never publishes parti
   await store.run(['one'], undefined, { failures: { readChanges: ['unavailable', 'internal'] } });
   assert.equal(store.commits.length, 1);
   assert.deepEqual(threadKeys(store), ['thread/one']);
+});
+
+test('one unreadable thread leaves its siblings current and is read again after a restart', async () => {
+  const store = workerStore();
+  const ids = ['one', 'pi', 'two'];
+  await store.run(ids);
+  const change = threadId => ({ sequence: 1, subject: 'thread', eventType: 'message.updated', threadId, membership: 'present' });
+  let reason = 'internal';
+  const reads = [];
+  const threadSource = (id, archived) => {
+    reads.push(id);
+    const source = sourceFor(id, {}, archived, false, undefined);
+    return id === 'pi' && reason ? { ...source, readWorkspace: Effect.fail(new FeatureEvidenceError({ reason })) } : source;
+  };
+  const window = cursor => ({ cursor: 'checkpoint-2', completeness: 'complete',
+    items: cursor === 'checkpoint-1' ? ids.map(change) : [] });
+  let publications;
+  await store.run(ids, undefined, { threadSource, window, onReady: async () => {
+    publications ??= store.commits.length;
+    const page = await readSquadPage(store);
+    assert.equal(page.state, 'ready');
+    assert.deepEqual(page.threads.map(row => row.threadId), ids);
+    const [one, pi, two] = page.threads;
+    assert.doesNotMatch(two.gaps.join(' '), /could not be read/);
+    assert.equal(pi.actors.length, 1, 'the last known evidence stays visible');
+    assert.match(pi.gaps.join(' '), /could not be read/);
+    assert.doesNotMatch(one.gaps.join(' '), /could not be read/);
+    const { coverage } = squadForProject('project', page.threads, false);
+    assert.equal(coverage.actors, 'partial');
+    assert.match(coverage.reasons.join(' '), /could not be read/);
+    // Outlast two retries. A repeated failure must not publish anything.
+    if (reads.filter(id => id === 'pi').length < 3) await new Promise(done => setTimeout(done, 2_000));
+  } });
+  assert.deepEqual(reads, ['one', 'pi', 'two', 'pi', 'pi'], 'only the failed thread is retried');
+  assert.equal(store.commits.length, publications);
+  assert.deepEqual(checkpointOf(store).unread, ['pi']);
+  assert.equal(checkpointOf(store).cursor, 'checkpoint-2');
+
+  // A restart still owes the read although its change is behind the cursor.
+  reads.length = 0;
+  await store.run(ids, undefined, { threadSource, window });
+  assert.deepEqual(reads, ['pi']);
+  assert.deepEqual(checkpointOf(store).unread, ['pi']);
+  reason = undefined;
+  reads.length = 0;
+  await store.run(ids, undefined, { threadSource, window, onReady: async () => {
+    const { threads } = await readSquadPage(store);
+    assert.doesNotMatch(JSON.stringify(threads), /could not be read/);
+  } });
+  assert.deepEqual(reads, ['pi']);
+  assert.equal(checkpointOf(store).unread, undefined);
+});
+
+test('an unreadable new thread is named as incomplete, and a removed one is forgotten', async () => {
+  const store = workerStore();
+  const threadSource = (id, archived) => {
+    const source = sourceFor(id, {}, archived, false, undefined);
+    return id === 'pi' && !archived ? { ...source, readWorkspace: Effect.fail(new Error('undecodable')) } : source;
+  };
+  await store.run(['one', 'pi'], undefined, { threadSource, onReady: async () => {
+    const { threads } = await readSquadPage(store);
+    assert.deepEqual(threads.map(row => [row.threadId, row.actors.length]), [['one', 1], ['pi', 0]]);
+    assert.equal(squadForProject('project', threads, false).coverage.actors, 'partial');
+  } });
+  await store.run(['one', 'pi'], undefined, { threadSource, archived: ['pi'] });
+  assert.deepEqual(threadKeys(store), ['thread/one']);
+  assert.equal(checkpointOf(store).unread, undefined);
+});
+
+test('failures across many threads stop publication instead of hiding a failed source', async () => {
+  const store = workerStore();
+  const ids = Array.from({ length: 65 }, (_, i) => 'thread-' + i);
+  let failing = true;
+  let passes = 0;
+  await store.run(ids, undefined, {
+    onWindow: async () => { if (++passes === 2) failing = false; },
+    threadSource: (id, archived) => {
+      const source = sourceFor(id, {}, archived, false, undefined);
+      return failing ? { ...source, readWorkspace: Effect.fail(new FeatureEvidenceError({ reason: 'unavailable' })) } : source;
+    },
+  });
+  assert.equal(checkpointOf(store).cursor, 'checkpoint-1');
+  assert.equal(checkpointOf(store).unread, undefined);
+  assert.doesNotMatch(JSON.stringify([...store.records.values()]), /could not be read/);
 });
 
 test('an archived thread is removed on catch-up and on rebuild, and restored when unarchived', async () => {

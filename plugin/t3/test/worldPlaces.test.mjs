@@ -14,6 +14,7 @@ import * as Schema from 'effect/Schema';
 import { featurePlugin } from '../src/server.ts';
 import { traceDecayRelease } from '../src/release.ts';
 import { analyze } from '../../../dashboard/scripts/bramblewick-index/analyze.mjs';
+import { coverage } from '../../../dashboard/scripts/bramblewick-index/coverage.mjs';
 import { directoryFor, programSchema } from '../../../dashboard/src/workspaces/agents/squad/village/program.ts';
 import { createReader } from '../engine.mjs';
 import { Places } from '../src/core/survey.ts';
@@ -523,4 +524,47 @@ test('file impact shows verified importing modules separately from callers and t
   assert.deepEqual(impact.tests, []);
   await write('src/port.test.ts', 'export const text = "./port.ts";');
   assert.deepEqual((await inspect()).importers, [callerModule]);
+});
+
+test('checkout coverage counts only rooms the game can furnish and names the first gap of each kind', async t => {
+  const secret = ['sk', '-test-', '1234567890abcdef'].join('');
+  const { root, git, write } = await fixture(t, {
+    ...scripts,
+    'a/tally.ts': 'export function add(a: number) { return a + 1; }',
+    'b/tally.ts': 'export class Tally { count = 0; bump() { this.count++; } }',
+    'broken.ts': 'export const broken = ;',
+    'census.py': 'class Census:\n    def enroll(self):\n        return 1\n',
+    'filtered.ts': 'export function hidden() { return "' + secret + '"; }',
+    'notes.blah': 'Inventory notes',
+    'types.ts': 'export interface Shape { side: number }',
+    // A second survey page must not hide its doors.
+    ...Object.fromEntries(Array.from({ length: 14 }, (_, i) => [`many/${i}.txt`, 'plain'])),
+  });
+  await symlink('src/main.ts', join(root, 'alias.ts'));
+  git('add', 'alias.ts');
+  git('commit', '-qm', 'link');
+  await write('draft.ts', 'export function draft() {}');
+  await write('output/build.ts', 'export function built() {}');
+  await rm(join(root, 'many/13.txt'));
+  const report = await coverage(root, { addon: nativeAddon, jobs: 2 });
+  assert.equal(report.revision, git('rev-parse', 'HEAD').toString().trim());
+  assert.deepEqual(report.counts, {
+    trackedFiles: 24, fileDestinations: 23, enterableInteriors: 5, supportedSymbols: 7,
+    symbolsWithMachinery: 5,
+  });
+  const at = name => [report.categories[name].count, report.categories[name].first?.path];
+  assert.deepEqual(at('withoutDestination'), [1, 'many/13.txt']);
+  assert.deepEqual(at('unreadFolders'), [0, undefined]);
+  assert.deepEqual(at('refused'), [2, 'alias.ts']);
+  assert.deepEqual(at('failed'), [1, 'broken.ts']);
+  assert.match(report.categories.failed.first.reason, /^TS1109 L1/);
+  assert.deepEqual(at('unsupported'), [14, 'many/0.txt']);
+  assert.deepEqual(at('partial'), [1, 'census.py']);
+  assert.deepEqual(at('withoutDeclarations'), [1, 'types.ts']);
+  assert.deepEqual(at('brokenRooms'), [0, undefined]);
+  assert.deepEqual(at('symbolsWithoutMachinery'), [2, 'census.py']);
+  assert.equal(report.files.find(row => row.path === 'filtered.ts').status, 'refused');
+  assert.ok(!JSON.stringify(report).includes(secret));
+  assert.deepEqual(report.files.filter(row => row.path.endsWith('tally.ts')).map(row => [row.path, row.symbols]),
+    [['a/tally.ts', 1], ['b/tally.ts', 1]]);
 });

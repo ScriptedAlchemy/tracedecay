@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import childProcess, { execFileSync } from 'node:child_process';
 import { statSync, utimesSync, writeFileSync } from 'node:fs';
 import fsp from 'node:fs/promises';
-import { promisify } from 'node:util';
 import { mkdir, mkdtemp, realpath, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -20,19 +19,17 @@ fsp.open = async function (path, ...rest) {
   return original.call(this, path, ...rest);
 };
 // Allow a real save while the Git subprocess is checking a sampled checkout.
+// The engine's execFile is a live binding too, so this also stays installed.
 const execute = childProcess.execFile;
 let duringCheckout;
-function gitExec(...args) { return execute(...args); }
-gitExec[promisify.custom] = (...args) => {
-  const child = execute[promisify.custom](...args);
+function gitExec(...args) {
+  const child = execute(...args);
   if (args[0] === 'git' && args[1].includes('--show-toplevel')) duringCheckout?.();
   return child;
-};
+}
 childProcess.execFile = gitExec;
 syncBuiltinESMExports();
 const { createReader } = await import('../engine.mjs');
-childProcess.execFile = execute;
-syncBuiltinESMExports();
 
 const git = (root, ...args) => execFileSync('git', ['-C', root, '-c', 'user.name=t', '-c', 'user.email=t@example.test', ...args],
   { env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });

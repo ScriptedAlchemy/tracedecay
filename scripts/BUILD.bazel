@@ -164,7 +164,7 @@ exports_files(
         "test-check-release-artifacts.py",
         "generate-release-inventory.py",
         "test-generate-release-inventory.py",
-        "test-update-release-checksums.py",
+        "test-release-draft.py",
         "bazel/rust_test_environment_probe.txt",
         "check-dashboard-bundle.py",
         "check-github-hosted-runners.py",

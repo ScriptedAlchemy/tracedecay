@@ -6,7 +6,8 @@ import { useRegionWalk } from './RegionWalk.tsx';
 import { frameRoute } from './coastalScene.ts';
 import { GuidedWalk, type WalkBookmark } from './Walk.tsx';
 import type { Plot } from './useSurvey.ts';
-import { districtPlaces, districtRoute, placeTable, regionStreet, surveySize } from './coastalDistrict.ts';
+import { districtPlaces, districtRoute, regionStreet, surveySize } from './coastalDistrict.ts';
+import { landTable } from './landTable.testHelper.ts';
 import { warningsByPlot, worldMap } from './worldmap.ts';
 
 const entries = ['src/a.ts', 'tests/b.ts', 'modules/c.ts'].map(path => ({
@@ -122,7 +123,7 @@ it('finishes the last project step before key-up and holds that address through 
   const project = { id: 'harbor', label: 'Harbor', group: 'Team' };
   const gate = districtPlaces([project])[0]!;
   const charts = { path: 'charts', folder: true, files: 3, changed: 0, extension: '' };
-  const road = districtRoute(regionStreet(project, 'harbor-tree', [charts], placeTable([project]), 0)[0]!);
+  const road = districtRoute(regionStreet(project, 'harbor-tree', [charts], landTable([project.id]), 0)[0]!);
   const visit = vi.fn();
   const travel: ProjectTravel = {
     currentId: 'orchard', places: [project], title: 'Projects', picker: null, visit,
@@ -555,7 +556,7 @@ it('sleeps offscreen and resumes a guided gate return with the saved pose and le
     const finish = vi.fn();
     const follow = { name: 'Target', course: { to: road.path, arrival: { pose, route: road, look } },
       destination: road.path, path: road.path, phase: 'walking' as const, reason: 'Selected file',
-      problem: 'Route unavailable', explicit: false, target: undefined, room: undefined, cancel: vi.fn(), resume: vi.fn(), finish };
+      problem: 'Route unavailable', explicit: false, target: undefined, room: undefined, failure: undefined, cancel: vi.fn(), resume: vi.fn(), finish };
     rerender(<><GuidedWalk {...props} village={{ ...props.village, follow }} /><input /></>);
     step(100);
     step(200);
@@ -607,7 +608,7 @@ it('announces fast travel only during a long guided trip and lands immediately w
     const finish = vi.fn();
     const follow = { name: 'Target', course: { to }, destination: to, path: to,
       phase: 'walking' as const, reason: 'Selected file', problem: 'Route unavailable',
-      explicit: false, target: undefined, room: undefined, cancel: vi.fn(), resume: vi.fn(), finish };
+      explicit: false, target: undefined, room: undefined, failure: undefined, cancel: vi.fn(), resume: vi.fn(), finish };
     rerender(<><GuidedWalk {...props} village={{ ...props.village, follow }} /><input /></>);
     step(100);
     expect(screen.getByRole('status').textContent).toContain('Fast travel');

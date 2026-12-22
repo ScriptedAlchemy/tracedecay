@@ -3,6 +3,7 @@ import { AutomationRequest } from '../automation/control.ts';
 import { LlamaCppBinding } from '../automation/llamaCpp.ts';
 import { automationIntervalMs } from '../standaloneAutomation.ts';
 import { decisionRequest } from '../standaloneDecisions.ts';
+import { storedCredentialsRequest } from '../historyCredentials.ts';
 import { standaloneHistoryRequest } from '../standaloneHistory.ts';
 import { deadlineMs, defaultDeadlineMs } from './deadline.ts';
 import { clientMethods } from './standaloneClient.ts';
@@ -92,6 +93,13 @@ export const operations: readonly Operation[] = [
     replaces: [],
   },
   {
+    name: 'stored-credentials', flag: '--stored-credentials', usage: '--history <file> --stored-credentials <json>',
+    input: storedCredentialsRequest, inputFrom: 'argument',
+    summary: 'Report which saved exchanges, summaries and decisions contain a recognizable credential, without ' +
+      'printing it or changing the file. To replace the matches, pass operation "remove" with the scan value just reported.',
+    replaces: [],
+  },
+  {
     name: 'automation', flag: '--automation',
     usage: '[<checkout> --history <file>] --automation <json> --automation-store <file> --automation-config <file> --automation-output <directory>',
     input: AutomationRequest, inputFrom: 'argument',
@@ -106,9 +114,9 @@ export const operations: readonly Operation[] = [
     replaces: [],
   },
   {
-    name: 'dashboard', flag: '--dashboard', usage: '<checkout> --dashboard [--history <file>] [--dashboard-projects <file>]', input: null, inputFrom: 'none',
+    name: 'dashboard', flag: '--dashboard', usage: '<checkout> --dashboard [--history <file>] [--dashboard-map <file>|off] [--dashboard-projects <file>]', input: null, inputFrom: 'none',
     summary: 'Open the optional @tracedecay/dashboard package on loopback for this checkout. ' +
-      'Print its private URL. Supply --history to read and save decisions.',
+      'Print its private URL. Supply --history to read and save decisions. The positions of buildings on the map are saved without it.',
     replaces: [],
   },
   {
@@ -146,9 +154,14 @@ export const options: readonly Option[] = [
     summary: 'Directory for generated job files.',
   },
   {
-    name: 'history', flag: '--history', appliesTo: ['file-impact', 'decisions', 'conversation', 'hook', 'adopt-history', 'automation', 'mcp', 'dashboard'],
+    name: 'history', flag: '--history', appliesTo: ['file-impact', 'decisions', 'conversation', 'hook', 'adopt-history', 'stored-credentials', 'automation', 'mcp', 'dashboard'],
     value: Schema.String.check(Schema.isNonEmpty()),
-    summary: 'SQLite file, outside the checkout, that holds saved decisions and conversations.',
+    summary: 'SQLite file, outside the checkout, that holds saved decisions, conversations and a copy of the dashboard map.',
+  },
+  {
+    name: 'dashboard-map', flag: '--dashboard-map', appliesTo: ['dashboard'], value: Schema.NonEmptyString,
+    summary: 'SQLite file, outside every checkout, that keeps buildings in place after a restart, or "off" to save none. ' +
+      'Without this option it is dashboard-map.sqlite in your account\'s application state folder. It holds positions and digests only.',
   },
   {
     name: 'dashboard-projects', flag: '--dashboard-projects', appliesTo: ['dashboard'], value: Schema.NonEmptyString,

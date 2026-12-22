@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import childProcess, { execFileSync, spawnSync } from 'node:child_process';
 import { constants } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { lstat, mkdir, mkdtemp, open, readFile, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, open, readFile, realpath, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -20,7 +20,8 @@ const read = (root, signal) => Effect.runPromise(checkoutIdentity(root, signal))
 const refusal = root => Effect.runPromise(Effect.flip(checkoutIdentity(root)));
 
 async function scratch(t) {
-  const directory = await mkdtemp(join(tmpdir(), 'standalone-identity-'));
+  // macOS reaches its temporary folder through a symlink. Identities name the real path.
+  const directory = await realpath(await mkdtemp(join(tmpdir(), 'standalone-identity-')));
   t.after(() => rm(directory, { recursive: true, force: true }));
   return directory;
 }

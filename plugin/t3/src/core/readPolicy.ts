@@ -16,7 +16,7 @@ export type ReadClass = typeof ReadClass.Type;
 
 export class ReadPolicyError extends Schema.TaggedError<ReadPolicyError>()('FeatureProjectStorageError', {
   reason: Schema.Literals(['invalid-input', 'unavailable', 'conflict']),
-  policy: Schema.optional(Schema.Literals([...ReadClass.literals, 'too-large', 'changed'])),
+  policy: Schema.optional(Schema.Literals([...ReadClass.literals, 'too-large', 'changed', 'timeout'])),
 }) {}
 
 type Identity = { dev: bigint; ino: bigint };
@@ -42,10 +42,13 @@ const absent = (error: unknown) => code(error) === 'ENOENT' || code(error) === '
 const nofollow = constants.O_NOFOLLOW ?? 0;
 const validEditorPath = Schema.is(codePath);
 
-const refusal = (policy: ReadClass | 'too-large' | 'changed') => new ReadPolicyError({
-  reason: policy === 'missing' || policy === 'too-large' ? 'unavailable' : policy === 'changed' ? 'conflict' : 'invalid-input',
+const refusal = (policy: ReadClass | 'too-large' | 'changed' | 'timeout') => new ReadPolicyError({
+  reason: policy === 'missing' || policy === 'too-large' || policy === 'timeout' ? 'unavailable' : policy === 'changed' ? 'conflict' : 'invalid-input',
   policy,
 });
+// A slow Git process says nothing about the file.
+const gitFailure = (error: unknown) => error instanceof ReadPolicyError ? error
+  : code(error) === 'ETIMEDOUT' ? refusal('timeout') : unavailable();
 
 const components = (value: string) =>
   value.split(sep === '\\' ? /[\\/]/ : '/').filter(part => part !== '' && part !== '.');
@@ -187,7 +190,7 @@ export const makeReadPolicy = Effect.fn('TraceDecay.makeReadPolicy')(function* (
   const root = yield* fsTry(() => realpath(checkoutPath)).pipe(Effect.mapError(error =>
     absent(error) ? invalidInput() : unavailable()));
   const top = yield* git(root, ['rev-parse', '--path-format=absolute', '--show-toplevel']).pipe(Effect.mapError(error =>
-    code(error) === 128 ? invalidInput() : unavailable()));
+    code(error) === 128 ? invalidInput() : gitFailure(error)));
   const canonicalTop = yield* fsTry(() => realpath(top.trim())).pipe(Effect.mapError(unavailable));
   if (canonicalTop !== root) return yield* invalidInput();
 
@@ -202,8 +205,7 @@ export const makeReadPolicy = Effect.fn('TraceDecay.makeReadPolicy')(function* (
         error instanceof ReadPolicyError ? error : unavailable()));
     if (resolved.state === 'refused') return Object.freeze({ path, class: resolved.class }) as Inspection;
     if (resolved.state === 'new-editor-file') return yield* invalidInput();
-    const value = yield* gitClass(root, resolved.relative).pipe(Effect.mapError(error =>
-      error instanceof ReadPolicyError ? error : unavailable()));
+    const value = yield* gitClass(root, resolved.relative).pipe(Effect.mapError(gitFailure));
     const inspection: Inspection = Object.freeze({ path, class: value });
     if (readable(value)) issued.set(inspection, { absolute: resolved.absolute, identity: resolved.identity });
     return inspection;
@@ -221,8 +223,7 @@ export const makeReadPolicy = Effect.fn('TraceDecay.makeReadPolicy')(function* (
     const resolved = yield* resolveRequest(root, path.split('/'), true).pipe(Effect.mapError(error =>
       error instanceof ReadPolicyError ? error : unavailable()));
     if (resolved.state === 'refused') return yield* refusal(resolved.class);
-    const value = yield* gitClass(root, resolved.relative, resolved.state === 'new-editor-file').pipe(Effect.mapError(error =>
-      error instanceof ReadPolicyError ? error : unavailable()));
+    const value = yield* gitClass(root, resolved.relative, resolved.state === 'new-editor-file').pipe(Effect.mapError(gitFailure));
     if (!readable(value)) return yield* refusal(value);
   });
 

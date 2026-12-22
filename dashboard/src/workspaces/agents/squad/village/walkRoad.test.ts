@@ -1,3 +1,4 @@
+import { runPace } from './walkRoad.ts';
 import { expect, it } from 'vitest';
 import { advance, restorePose, walkZone, type WalkPose } from './walkRoad.ts';
 
@@ -36,4 +37,11 @@ it.each([-1, 1])('keeps diagonal steps inside the bridge and stops at both ends 
   expect(pose).toMatchObject({ distance: 0, facing: -1 });
   expect(Math.abs(pose.side)).toBe(0);
   expect(walkZone(road, pose.distance)).toBe('Market square');
+});
+
+it('runs only on a clear stretch of a held walk and arrives at walking pace', () => {
+  expect(runPace(1500, 20)).toBe(1);
+  expect(runPace(60_000, 20)).toBe(4);
+  expect(runPace(60_000, 0)).toBe(1);
+  expect(runPace(60_000, .75)).toBe(2.5);
 });

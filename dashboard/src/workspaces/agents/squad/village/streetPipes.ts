@@ -1,9 +1,10 @@
 import * as T from 'three';
-import { laneSpacing } from './avenue.ts';
+import { avenuePitch, laneSpacing } from './avenue.ts';
 import { avenueX } from './streetDistance.ts';
-import { laneBend, laneFloor, laneLift, rampCreases, streetHeight, type DistrictSite } from './coastalDistrict.ts';
+import { laneBend, laneFloor, laneLift, rampCreases, siteColumn, streetHeight, type DistrictSite } from './coastalDistrict.ts';
 import { ball, batch, beam, box, disc, group, shape, v } from './models.ts';
 import { busier, roadWear, stretch, type WornStretch } from './roadWear.ts';
+import { crossLane } from './worldPlan.ts';
 import { finishSurface } from './surfaces.ts';
 import type { WorldRoute } from './worldmap.ts';
 
@@ -161,11 +162,13 @@ export function conduits(parent: T.Group, sites: Iterable<DistrictSite>, links: 
     const route = group(parent);
     route.name = link.id;
     const bends = [v(a.x, a.y, a.z)];
+    const from = siteColumn(a), to = siteColumn(b);
+    const trunk = (site: DistrictSite) => avenueX(site.lane) + siteColumn(site) * avenuePitch;
     let gap: number | undefined;
     function along(site: DistrictSite, from: number, to: number) {
       // Snap intermediate samples to a common grid in lane coordinates.
       // All routes through a section then use exactly the same metalwork.
-      const junction = avenueX(site.lane);
+      const junction = trunk(site);
       const lift = laneLift(site);
       const columns = [from];
       const sign = Math.sign(to - from);
@@ -174,7 +177,8 @@ export function conduits(parent: T.Group, sites: Iterable<DistrictSite>, links: 
       for (let d = Math.floor(start + .0001) + 1; d < last - .0001; d++) columns.push(junction + d * sign);
       if (from !== to) columns.push(to);
       if (lift) {
-        for (const x of rampCreases(site.lane)) {
+        for (const crease of rampCreases(site.lane)) {
+          const x = crease + siteColumn(site) * avenuePitch;
           if ((x - from) * (x - to) < 0) columns.push(x);
         }
         columns.sort((a, b) => sign * (a - b));
@@ -182,18 +186,49 @@ export function conduits(parent: T.Group, sites: Iterable<DistrictSite>, links: 
       for (const x of columns)
         bends.push(v(x, laneFloor(x, site.lane, lift), site.lane + laneBend(x, site.lane)));
     }
-    if (a.lane !== b.lane) {
-      along(a, a.x, avenueX(a.lane));
+    if (a.lane !== b.lane || from !== to) {
+      along(a, a.x, trunk(a));
+      // Follow the streets between the two lanes. A side avenue is reached
+      // along the cross street of its band.
+      const legs: { size: number; at: (d: number) => T.Vector3 }[] = [];
+      function avenue(column: number, start: number, end: number) {
+        const direction = Math.sign(end - start);
+        legs.push({ size: Math.abs(end - start), at: d => {
+          const z = start + direction * d;
+          return v(avenueX(z) + column * avenuePitch, streetHeight(z), z);
+        } });
+      }
+      function cross(lane: number, start: number, end: number) {
+        const direction = Math.sign(end - start);
+        legs.push({ size: Math.abs(end - start) * avenuePitch, at: d => {
+          const x = avenueX(lane) + start * avenuePitch + direction * d;
+          return v(x, streetHeight(lane), lane + laneBend(x, lane));
+        } });
+      }
+      const turnA = from ? crossLane(a.lane) : a.lane, turnB = to ? crossLane(b.lane) : b.lane;
+      if (from === to && (!from || turnA === turnB)) avenue(from, a.lane, b.lane);
+      else {
+        // Doors of one band share its cross street. Others meet on the coast avenue.
+        const shared = turnA === turnB ? Math.min(from, to) : 0;
+        if (from) {
+          avenue(from, a.lane, turnA);
+          cross(turnA, from, shared);
+        }
+        avenue(0, turnA, turnB);
+        if (to) {
+          cross(turnB, shared, to);
+          avenue(to, turnB, b.lane);
+        }
+      }
       // A distant featured address may be millions of pages ahead. Draw
       // separate runs on each loaded bank instead of spanning unseen land.
-      const start = a.lane;
-      const direction = Math.sign(b.lane - start);
-      const span = Math.abs(b.lane - a.lane);
+      const span = legs.reduce((sum, leg) => sum + leg.size, 0);
       const reach = 6 * laneSpacing;
       function trace(from: number, to: number) {
-        for (let d = from; d < to; ++d) {
-          const z = start + direction * d;
-          bends.push(v(avenueX(z), streetHeight(z), z));
+        let before = 0;
+        for (const { size, at } of legs) {
+          for (let d = Math.max(from, before); d < Math.min(to, before + size); ++d) bends.push(at(d - before));
+          before += size;
         }
       }
       if (span <= 2 * reach) trace(1, span);
@@ -202,7 +237,7 @@ export function conduits(parent: T.Group, sites: Iterable<DistrictSite>, links: 
         gap = bends.length;
         trace(span - reach, span);
       }
-      along(b, avenueX(b.lane), b.x);
+      along(b, trunk(b), b.x);
     } else along(a, a.x, b.x);
     bends.push(v(b.x, b.y, b.z));
     const selected = link.traceFrom && link.origins?.includes(link.traceFrom);

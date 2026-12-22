@@ -43,6 +43,17 @@ export async function walkDashboard(chromium, url, checkoutId, registry, grant) 
     await gate(address).waitFor();
   };
   page.on("pageerror", error => errors.push(error.message));
+  // The page shows one message for a stale, unavailable or late answer. Keep what the server said.
+  const refusals = [];
+  page.on("response", async response => {
+    const { pathname } = new URL(response.url());
+    if (!pathname.startsWith("/api/")) return;
+    const answer = await response.json().catch(() => undefined);
+    if (response.ok() && !["stale", "unavailable"].includes(answer?.state)) return;
+    const { startTime, responseEnd } = response.request().timing();
+    refusals.push({ read: pathname, input: response.request().postDataJSON(), status: response.status(),
+      state: answer?.state, at: new Date(startTime).toISOString(), ms: Math.round(responseEnd) });
+  });
   try {
     await page.goto(url);
     await select();
@@ -125,6 +136,7 @@ export async function walkDashboard(chromium, url, checkoutId, registry, grant) 
     assert.deepEqual(errors, []);
     console.log("Installed Bramblewick source, gate, map, touch replay and withdrawal passed");
   } catch (error) {
+    console.error("Refused reads: " + JSON.stringify(refusals));
     console.error(errors, (await page.locator("body").innerText()).slice(-1500));
     throw error;
   } finally {

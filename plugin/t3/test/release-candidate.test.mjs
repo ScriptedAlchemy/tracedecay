@@ -2,20 +2,24 @@ import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
-import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:https';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
 import { gzipSync } from 'node:zlib';
 import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
 import { companionManifest, companionName, pinnedVariants, sha256, targetKey, workerResources } from '../distribution.mjs';
+import { advertisedTargets, checkedPins, packageFile, packageName, readPins, requirePinned, requireUnusedReleaseId, selectPin }
+  from '../companion-release.mjs';
 import { packageRelease } from '../package.mjs';
 import { expectedQuery, isolationCheck, receiptKind, requiredChecks } from '../qualification.mjs';
-import { advertisedTargets, stageImmutableCandidate, stageReviewedCandidate, verifyHostedCandidate }
+import { packCandidate, stageImmutableCandidate, stageReviewedCandidate, verifyHostedCandidate, verifyPackages }
   from '../release-candidate.mjs';
 import { traceDecayRelease } from '../src/release.ts';
+import { identity } from '../src/schema.ts';
 import { elf, machO, pe, syntheticBuild } from './syntheticTargets.mjs';
 
 const run = promisify(execFile);
@@ -353,6 +357,174 @@ test('hosted verification reviews provenance and the release ID before any HTTPS
   assert.equal(fetched.length, 1);
 });
 
+const integrity = letter => 'sha512-' + letter.repeat(86) + '==';
+const pinOfRelease = (number, change = {}) => ({ releaseId: `tracedecay-v${number}`, traceDecayRevision: 'a'.repeat(40),
+  companionSha256: 'b'.repeat(64), packages: Object.fromEntries(advertisedTargets.map(target => [target, integrity('c')])),
+  ...change });
+
+test('the pin file accepts only complete, increasing release pins', async () => {
+  assert.ok(await readPins());
+  const pins = (...releases) => ({ format: 1, releases });
+  const both = checkedPins(pins(pinOfRelease(40), pinOfRelease(41)));
+  assert.equal(selectPin(both, 'tracedecay-v41').previous.releaseId, 'tracedecay-v40');
+  assert.equal(selectPin(both, 'tracedecay-v40').previous, undefined);
+  assert.equal(selectPin(both, 'tracedecay-v42').previous.releaseId, 'tracedecay-v41');
+  for (const releases of [[pinOfRelease(40), pinOfRelease(40)], [pinOfRelease(41), pinOfRelease(40)]])
+    assert.throws(() => checkedPins(pins(...releases)), /must increase and never repeat/);
+  const { packages } = pinOfRelease(40);
+  const { 'win32-x64': _, ...partial } = packages;
+  for (const change of [{ companionSha256: 'B'.repeat(64) }, { packages: undefined }, { packages: partial },
+    { packages: { ...packages, 'linux-x64-musl': integrity('c') } }, { packages: { ...packages, 'win32-x64': 'sha1-c' } },
+    { traceDecayRevision: 'a' }, { releaseId: 'v40' }, { note: 'extra' }])
+    assert.throws(() => checkedPins(pins(pinOfRelease(40, change))), /A companion pin needs exactly/);
+  const built = pinOfRelease(41);
+  assert.equal(requirePinned(both, built).releaseId, 'tracedecay-v41');
+  assert.throws(() => requirePinned(both, { ...built, releaseId: 'tracedecay-v42' }), /No reviewed pin names tracedecay-v42/);
+  for (const [field, value] of [['companionSha256', 'd'.repeat(64)], ['traceDecayRevision', 'd'.repeat(40)]])
+    assert.throws(() => requirePinned(both, { ...built, [field]: value }), new RegExp(`names a different ${field}`));
+  assert.throws(() => requirePinned(both, { ...built, packages: { ...packages, 'win32-x64': integrity('d') } }),
+    /names a different win32-x64 package/);
+});
+
+test('contents that change under a published release ID need the next ID', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'tracedecay-release-id-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', ...args],
+    { cwd: root, encoding: 'utf8', env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } }).trim();
+  const write = async (path, text) => {
+    await mkdir(dirname(join(root, path)), { recursive: true });
+    await writeFile(join(root, path), text);
+  };
+  git('init', '-q');
+  await write('plugin/t3/engine.mjs', 'one');
+  git('add', '.');
+  git('commit', '-qm', 'publish');
+  const published = { format: 1, releases: [pinOfRelease(41, { traceDecayRevision: git('rev-parse', 'HEAD') })] };
+  const check = (releaseId, pins = published) => requireUnusedReleaseId(pins, releaseId, root);
+  await check('tracedecay-v41');
+  // Pins, tests, documentation and unrelated files are not part of a companion.
+  for (const path of ['plugin/t3/companion-pins.json', 'plugin/t3/test/a.test.mjs', 'plugin/t3/README.md', 'docs/a.md'])
+    await write(path, 'changed');
+  git('add', '.');
+  await check('tracedecay-v41');
+  for (const path of ['plugin/t3/engine.mjs', 'crates/a/src/lib.rs', 'dashboard/src/a.tsx']) {
+    await write(path, 'two');
+    git('add', '.');
+    await assert.rejects(check('tracedecay-v41'), /tracedecay-v41 is published with other contents\. Set releaseId .* to tracedecay-v42\./);
+    await check('tracedecay-v42');
+    // Before publication, commits may share an ID.
+    await check('tracedecay-v41', { format: 1, releases: [] });
+    git('reset', '-q', '--hard');
+  }
+  await assert.rejects(check('tracedecay-v40'), /older than the published tracedecay-v41/);
+  const missing = { format: 1, releases: [pinOfRelease(41)] };
+  await assert.rejects(check('tracedecay-v41', missing), /Cannot read the published commit/);
+});
+
+test('this checkout does not reuse a published release ID', async () => {
+  await requireUnusedReleaseId(await readPins(), identity.releaseId, join(import.meta.dirname, '../../..'));
+});
+
+test('a packed candidate has reproducible packages and is reviewed again after a registry download',
+  { timeout: 120_000 }, async t => {
+    const root = await fixture(t);
+    const { incoming, pin: companionSha256, releaseId, variants } = await candidate(root);
+    const outputs = [join(root, 'packed-1'), join(root, 'packed-2')];
+    for (const output of outputs) {
+      await mkdir(output);
+      await utimes(join(incoming, 'provenance.json'), new Date(), new Date(outputs.indexOf(output) * 1e6));
+      await packCandidate(incoming, output, companionSha256);
+    }
+    const pinFile = join(outputs[0], 'pin.json');
+    const pin = JSON.parse(await readFile(pinFile));
+    assert.deepEqual(pin, JSON.parse(await readFile(join(outputs[1], 'pin.json'))));
+    await assert.rejects(packCandidate(incoming, root, '0'.repeat(64)), /trusted SHA-256 pin/);
+
+    // Nobody downloads another target's files, and npm refuses other hosts.
+    const file = target => packageFile(releaseId, target);
+    for (const variant of variants) {
+      const target = targetKey(variant);
+      const { stdout } = await run('tar', ['-tzf', file(target)], { cwd: outputs[0] });
+      const inventory = `package/plugin-artifacts/installed/${variant.inventorySha256}`;
+      assert.deepEqual(stdout.trim().split('\n').sort(), ['package/federation-artifacts.json', 'package/package.json',
+        `${inventory}/files/node/mf-manifest.json`, `${inventory}/inventory.json`, 'package/provenance.json'].sort());
+      const manifest = JSON.parse((await run('tar', ['-xOzf', file(target), 'package/package.json'], { cwd: outputs[0] })).stdout);
+      assert.deepEqual([manifest.name, manifest.version, manifest.os, manifest.cpu, manifest.libc],
+        [packageName(target), releaseId.replace('tracedecay-v', '') + '.0.0', [variant.platform], [variant.architecture],
+          variant.libc && [variant.libc]]);
+    }
+
+    let fault;
+    const { server, cert, origin } = await selfSignedServer(root, async (req, res) => {
+      const target = advertisedTargets.find(name => req.url.startsWith(`/@tracedecay/t3-companion-${name}/-/`));
+      if (!target || fault === 'missing') return res.writeHead(404).end();
+      if (fault === 'redirect') return res.writeHead(302, { location: '/elsewhere' }).end();
+      const bytes = await readFile(join(outputs[0], file(target)));
+      if (fault === 'changed' && target === 'win32-x64') bytes[60] ^= 1;
+      res.end(fault === 'truncated' ? bytes.subarray(0, 512) : bytes);
+    });
+    t.after(() => { server.closeAllConnections(); server.close(); });
+    const output = join(root, 'opened');
+    const verify = async (source = origin + '/', change = {}) => {
+      const changed = join(root, 'pin-under-test.json');
+      await writeFile(changed, JSON.stringify({ ...pin, ...change }));
+      return run(process.execPath, [script, 'verify-packages', changed, output, source],
+        { env: { PATH: process.env.PATH, NODE_EXTRA_CA_CERTS: cert } });
+    };
+    for (const [failure, error] of [['missing', /HTTP 404/], ['redirect', /fetch failed/],
+      ['changed', /win32-x64 companion package differs/], ['truncated', /companion package differs from its pinned/]]) {
+      fault = failure;
+      await assert.rejects(verify(), error);
+      assert.equal(existsSync(output), false);
+    }
+    fault = undefined;
+    await assert.rejects(verify(undefined, { packages: { ...pin.packages, 'darwin-arm64': integrity('d') } }),
+      /darwin-arm64 companion package differs/);
+    await assert.rejects(verify(undefined, { companionSha256: '0'.repeat(64) }), /companion differs from the trusted/);
+    await assert.rejects(verify(undefined, { traceDecayRevision: 'f'.repeat(40) }), /belong to another release or commit/);
+    await assert.rejects(verify('http://127.0.0.1:1/'), /HTTPS registry without credentials/);
+    assert.equal(existsSync(output), false);
+    const opened = JSON.parse((await verify()).stdout);
+    assert.deepEqual([opened.releaseId, opened.companionSha256, opened.directory],
+      [releaseId, companionSha256, join(output, 'assets')]);
+    await stageReviewedCandidate(output, outputs[1], companionSha256);
+    await assert.rejects(verify(), /Choose a new directory/);
+    // A dry run opens its local packages with the same command.
+    await rm(output, { recursive: true });
+    assert.deepEqual(JSON.parse((await verify(outputs[0])).stdout), { ...opened, source: outputs[0] });
+    assert.deepEqual((await readdir(root)).filter(name => name.startsWith('.companion-')), []);
+
+    // The publishing job compares the packages it received with their pin.
+    const compare = directory => run(process.execPath,
+      [join(import.meta.dirname, '../companion-release.mjs'), 'compare', pinFile, directory]);
+    assert.match((await compare(outputs[0])).stdout, /^pinned=false\npin=\{.*\}\nprevious=\npackages=.*darwin-arm64.*win32-x64/);
+    await writeFile(join(outputs[1], file('linux-x64-glibc')), 'other bytes');
+    await assert.rejects(compare(outputs[1]), /linux-x64-glibc package differs from its pin/);
+  });
+
+// Targets merge only when they carry the same worker. macOS builds against an
+// SDK unpacked outside the checkout, the others against T3 sources inside it.
+test('the worker bundle does not depend on where the T3 packages were unpacked', { timeout: 120_000 }, async t => {
+  const root = await realpath(await fixture(t));
+  const checkout = join(import.meta.dirname, '../../..');
+  const copy = join(root, 'checkout');
+  const effect = await realpath(join(checkout, 'plugin/t3/node_modules/effect'));
+  for (const path of ['plugin/t3/src', 'plugin/t3/engine.mjs', 'plugin/t3/bundleWorker.mjs', 'dashboard/scripts', 'dashboard/package.json'])
+    await cp(join(checkout, path), join(copy, path), { recursive: true });
+  await symlink(await realpath(join(checkout, 'dashboard/node_modules')), join(copy, 'dashboard/node_modules'), 'junction');
+  await mkdir(join(copy, 'plugin/t3/node_modules'));
+  const { bundleWorker } = await import(pathToFileURL(join(copy, 'plugin/t3/bundleWorker.mjs')));
+  const digests = [];
+  for (const packages of [join(root, 'sdk'), join(copy, 't3code')]) {
+    await cp(effect, join(packages, 'effect'), { recursive: true });
+    const link = join(copy, 'plugin/t3/node_modules/effect');
+    await rm(link, { force: true });
+    await symlink(join(packages, 'effect'), link, 'junction');
+    digests.push(sha256(await bundleWorker()));
+  }
+  assert.equal(digests[0], digests[1]);
+});
+
 // The real merge needs the emitted remotes and worker helper, so this runs
 // where a native build exists, as in the macOS remotes job.
 const nativeBuild = existsSync(join(dist, 'native-build.json'));
@@ -399,6 +571,11 @@ test('assembly merges qualified handoffs, and a new run or attempt cannot restag
     assert.deepEqual(provenance.runtimes, t3Runtimes);
     assert.deepEqual(provenance.targets.map(item => item.build.target), advertisedTargets);
     assert.deepEqual(provenance.targets.map(item => item.build.companionSha256), advertisedTargets.map(target => pins[target]));
+    const packed = join(root, 'packed');
+    await mkdir(packed);
+    const pin = await packCandidate(assembled.directory, packed, assembled.companionSha256);
+    const opened = await verifyPackages(pin, packed, join(root, 'opened'));
+    assert.deepEqual([opened.releaseId, pin.traceDecayRevision], [assembled.releaseId, source.traceDecayRevision]);
     const staging = join(root, 'releases');
     await mkdir(staging);
     const staged = await stageReviewedCandidate(assembled.directory, staging, assembled.companionSha256);

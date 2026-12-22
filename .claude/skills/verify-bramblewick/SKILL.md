@@ -46,7 +46,7 @@ Use the [feature map](features/README.md) to choose one focused command or run f
 
 ## Evidence
 
-The first line names a fresh directory under `TMPDIR` (fallback `/tmp`). Set `BW_EVIDENCE_ROOT` to an existing absolute directory outside the checkout for durable runs. Keep `run.log`, travel screenshots and `travel/reads.json` when emitted, and world navigation screenshots. Rooms emits a log. Inspect failure artifacts even when the exit status is nonzero.
+The first line names a fresh directory under `TMPDIR` (fallback `/tmp`). Set `BW_EVIDENCE_ROOT` to an existing absolute directory outside the checkout for durable runs. Keep `run.log`, travel screenshots and each `travel/<case>/reads.json` when emitted, and world navigation screenshots. Rooms emits a log. Inspect failure artifacts even when the exit status is nonzero.
 
 Before recording in T3, match the inventory digest in the loaded web manifest URL (`/federation/installed/<digest>/web/mf-manifest.json`) to the plugin’s `inventorySha256` in the installed `lock.json`. Different builds can share a release name. Save the digest and the TraceDecay and T3 revisions with each clip. Mark any build changes when joining clips. Sample actor and camera state together from the same completed frame, for example in `onAfterRender`.
 
@@ -57,5 +57,7 @@ Record revisions, dirty inputs, mode, viewport or input method, exact route, exp
 The tests close their browsers and temporary hosts. The helper removes its own build and installation directory on exit, including failures. Confirm the printed evidence directory still contains the log. Leave shared dependencies, supplied builds and evidence intact. For a manual tour close only the profile and processes you started.
 
 ## Helpers
+
+`installedWorldWalk.test.mjs` walks every project by movement keys alone. Set `TOUCH=1` for a finger, or `TRACEDECAY_WALK_CHECKOUTS` to walk real checkouts read only.
 
 Run `"$walk" village`, `"$walk" touch`, `"$walk" rooms`, `"$walk" journey`, `"$walk" travel` or `"$walk" world`. The [runner](scripts/walk.sh) uses the repository canary checker to fail skipped or pending tests. In full mode an assertion failure is retained while the other groups run. Setup failures can stop the run early.

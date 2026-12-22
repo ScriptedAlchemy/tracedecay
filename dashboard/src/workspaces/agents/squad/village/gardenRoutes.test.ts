@@ -1,14 +1,16 @@
 import * as T from 'three';
 import { expect, it, vi } from 'vitest';
 import {
-  districtPlaces, districtRoute, placeTable, regionStreet, streetFork, streetStyle, surveySize, type DistrictSite,
+  districtPlaces, districtRoute, regionStreet, streetFork, streetStyle, surveySize, type DistrictSite,
 } from './coastalDistrict.ts';
 import { coastalStreets } from './coastalStreets.ts';
+import { landTable } from './landTable.testHelper.ts';
 import { geometryBytes } from './loadBuilding.testHelper.ts';
 import { dispose, v } from './models.ts';
 import { streetKit } from './streetKit.ts';
 import { walkCourse } from './threadTravel.ts';
 import { advance } from './walkRoad.ts';
+import { claimLand } from './worldPlan.ts';
 import { WALK_EYE_HEIGHT } from './walking.ts';
 
 const project = { id: 'lib', label: 'Library', group: 'Local' };
@@ -18,10 +20,13 @@ function file(path: string) {
 const root = { checkoutId: 'app', total: 1, entries: [file('index.ts')], largest: [] };
 const neighbors = [...root.entries, file('main.ts'), { ...file('src'), files: 1420, folder: true }, file('menu.ts')];
 const remote = [file('index.ts'), file('view.ts'), file('helpers.ts'), file('events.ts')];
+// Keep the coast short enough to mount whole: two estates and a gate on the lane between them.
+const table = { gates: new Map([[project.id, 8 * surveySize]]),
+  land: new Map(['app', project.id].map((id, band) => [id, [{ band, bands: 1, width: 1 }]])) };
 const sites = [
-  ...districtPlaces([project], { ...root, entries: neighbors, total: neighbors.length }),
-  ...regionStreet(project, 'library', remote.slice(0, 2), placeTable([project]), surveySize - 2),
-  ...regionStreet(project, 'library', remote.slice(2), placeTable([project]), surveySize),
+  ...districtPlaces([project], { ...root, entries: neighbors, total: neighbors.length }, 0, [], table, 'app'),
+  ...regionStreet(project, 'library', remote.slice(0, 2), table, surveySize - 2),
+  ...regionStreet(project, 'library', remote.slice(2), table, surveySize),
 ];
 
 it('walks between gates without a shortcut or a jump when the route changes at a garden junction', () => {
@@ -63,7 +68,7 @@ it('supports every gate on a one-file lane and on the same street after streamin
   const street = coastalStreets(scene, 117, paving, undefined, kit);
   try {
     expect(kit.current).toBeDefined();
-    const first = districtPlaces([], root)[0]!;
+    const first = districtPlaces([], root, 0, [], table, 'app')[0]!;
     const center = v(first.x, first.y, first.z);
     function render(plots: DistrictSite[]) {
       street.update(plots, []);

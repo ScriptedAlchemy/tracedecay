@@ -21,17 +21,21 @@ export class Reader {
   run() { return "read"; }
 }
 `;
+// Each cross-file import also carries one call.
+const imports = [['app/index.ts', 'src/consumer.ts'], ['src/consumer.ts', path]];
+const planted = { paths: [path, 'src/consumer.ts', 'app/index.ts'], links: imports, calls: imports };
 const sha256 = text => createHash('sha256').update(text).digest('hex');
 
-function activity(threadId, requestId) {
-  const runId = 'library-run';
-  const rootNodeId = 'library-turn';
+/** Builds the events of one running turn in a thread. */
+function turn(threadId, name) {
+  const runId = name + '-run';
+  const rootNodeId = name + '-turn';
   const start = DateTime.makeUnsafe('2026-12-12T08:00:00Z');
   const next = DateTime.add(start, { seconds: 5 });
   const decode = Schema.decodeUnknownSync(OrchestrationV2DomainEvent);
   let sequence = 0;
   const event = (type, payload, occurredAt) => decode({
-    id: 'library-event-' + ++sequence, threadId, runId, type, payload, occurredAt,
+    id: name + '-event-' + ++sequence, threadId, runId, type, payload, occurredAt,
   });
   const node = (id, parentNodeId, kind, status, startedAt, completedAt = null, runtimeRequestId = null) => event('node.updated', {
     id, threadId, runId, rootNodeId, parentNodeId, kind, status, countsForRun: true,
@@ -39,14 +43,15 @@ function activity(threadId, requestId) {
     runtimeRequestId,
     checkpointScopeId: null, startedAt, completedAt,
   }, completedAt ?? startedAt);
-  const delegate = (id, parentNodeId, title, status, at) => [
-    node(id, parentNodeId, 'subagent', status, at),
-    event('subagent.updated', {
-      id, threadId, runId, parentNodeId, origin: 'provider_native', createdBy: 'agent',
-      driver: 'codex', providerInstanceId: 'codex', providerThreadId: null, childThreadId: null,
-      nativeTaskRef: null, title, prompt: 'Check the library', model: null,
-      status, result: null, startedAt: at, completedAt: null, updatedAt: at,
-    }, at),
+  const began = [
+    event('run.created', {
+      id: runId, threadId, ordinal: 1, providerInstanceId: 'codex',
+      modelSelection: { instanceId: 'codex', model: 'default' },
+      providerThreadId: null, userMessageId: name + '-question', rootNodeId, activeAttemptId: null,
+      status: 'running', requestedAt: start, startedAt: start, completedAt: null,
+      checkpointId: null, contextHandoffId: null,
+    }, start),
+    node(rootNodeId, null, 'root_turn', 'running', start),
   ];
   const item = (id, owner, ordinal, status, startedAt, details) => {
     const nodeId = 'node-' + id;
@@ -61,6 +66,29 @@ function activity(threadId, requestId) {
       }, completedAt ?? startedAt),
     ];
   };
+  const edit = (id, ordinal, path) => item(id, rootNodeId, ordinal, 'running', next, {
+    type: 'file_change', fileName: path, changes: [{ operation: 'update', path }],
+  });
+  return { runId, rootNodeId, start, next, event, node, item, edit, began };
+}
+
+/** A thread at work on one file. */
+export function editing(threadId, path) {
+  const { began, edit } = turn(threadId, threadId);
+  return [...began, ...edit(threadId + '-edit', 1, path)];
+}
+
+function activity(threadId, requestId) {
+  const { runId, rootNodeId, start, next, event, node, item, edit, began } = turn(threadId, 'library');
+  const delegate = (id, parentNodeId, title, status, at) => [
+    node(id, parentNodeId, 'subagent', status, at),
+    event('subagent.updated', {
+      id, threadId, runId, parentNodeId, origin: 'provider_native', createdBy: 'agent',
+      driver: 'codex', providerInstanceId: 'codex', providerThreadId: null, childThreadId: null,
+      nativeTaskRef: null, title, prompt: 'Check the library', model: null,
+      status, result: null, startedAt: at, completedAt: null, updatedAt: at,
+    }, at),
+  ];
   const approval = (id, owner, ordinal, requestId, reason) => [
     ...item(id, owner, ordinal, 'waiting', next, {
       type: 'approval_request', requestId, requestKind: 'command', reason,
@@ -74,22 +102,13 @@ function activity(threadId, requestId) {
   const search = { type: 'file_search', pattern: 'Reader' };
   return {
     initial: [
-      event('run.created', {
-        id: runId, threadId, ordinal: 1, providerInstanceId: 'codex',
-        modelSelection: { instanceId: 'codex', model: 'default' },
-        providerThreadId: null, userMessageId: 'library-question', rootNodeId, activeAttemptId: null,
-        status: 'running', requestedAt: start, startedAt: start, completedAt: null,
-        checkpointId: null, contextHandoffId: null,
-      }, start),
-      node(rootNodeId, null, 'root_turn', 'running', start),
+      ...began,
       ...delegate('tester', rootNodeId, 'Tester', 'running', start),
       ...item('search', rootNodeId, 1, 'running', start, search),
     ],
     advanced: [
       ...item('search', rootNodeId, 1, 'completed', start, { ...search, results: [{ fileName: path }] }),
-      ...item('edit', rootNodeId, 2, 'running', next, {
-        type: 'file_change', fileName: path, changes: [{ operation: 'update', path }],
-      }),
+      ...edit('edit', 2, path),
       ...item('test', 'tester', 3, 'running', next, { type: 'command_execution', input: 'node --test' }),
       ...delegate('reviewer', 'tester', 'Reviewer', 'waiting', next),
       ...approval('build', rootNodeId, 4, 'build-first', 'Check the build'),
@@ -154,7 +173,7 @@ export async function withVillageHost(t, visit, links = {}) {
   const gitPath = (checkout, option) => git('-C', checkout, 'rev-parse', '--path-format=absolute', option);
   assert.equal(gitPath(otherRoot, '--git-common-dir'), gitPath(workspaceRoot, '--git-common-dir'));
   assert.notEqual(gitPath(otherRoot, '--show-toplevel'), gitPath(workspaceRoot, '--show-toplevel'));
-  for (const file of [path, 'src/consumer.ts', 'app/index.ts']) {
+  for (const file of planted.paths) {
     assert.deepEqual(await readFile(join(otherRoot, file)), await readFile(join(workspaceRoot, file)), file);
   }
   const target = {
@@ -242,7 +261,7 @@ export async function withVillageHost(t, visit, links = {}) {
       assert.deepEqual(analysis.symbols, [{ path, line: target.line, name: target.name, sha256: target.sha256 }]);
       return visit({
         scope, workspaceRoot, otherRoot, destination, release, entry: active, read, advance, expire,
-        target, request, requestStatus, readProjection, moveToLinkedWorktree, permissions: host.principal.scopes,
+        target, planted, request, requestStatus, readProjection, moveToLinkedWorktree, permissions: host.principal.scopes,
         readFileAt: input => execute(source.readFile(input)),
         membership: ids => execute(projection.getThreadLinkMetadata(ids)),
       });

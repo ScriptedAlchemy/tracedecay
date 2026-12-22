@@ -16,6 +16,7 @@ import { decisionReview, decisionReviewReceiptStorage, modelReviewReader } from 
 import {
   cancelReview, decisionReviewDomain, decisionReviewReceiptCollection, readModelReview, requestReview, ReviewReceipt,
 } from '../src/curation/assistDefinition.ts';
+import { receiptKey } from '../src/curation/reviewReceipt.ts';
 import { configureHostedSummary } from '../src/lcm/hostedDefinition.ts';
 import { decisionKey } from '../src/impactHost.ts';
 import { generationStorage } from './generationFixture.mjs';
@@ -61,7 +62,7 @@ function fixture() {
     assert.equal(key, decisionKey(path, binding.decisionRevision));
     if (collectionId === 'decisions') return {
       revision: live.exists ? 5 : 6, record: live.exists ? { key, schemaVersion: 1, value: {
-        path, worktree, digest, revision: 4, note, authoredAt: '2026-12-01T12:00Z', threadId: 'author',
+        path, worktree, digest, revision: 4, note: live.note ?? note, authoredAt: '2026-12-01T12:00Z', threadId: 'author',
       } } : null,
     };
     assert.equal(collectionId, 'decision-feedback');
@@ -255,7 +256,7 @@ test('an explicit request generates once in isolation and returns only a recomme
     const accepted = yield* host.request();
     assert.deepEqual(accepted.result, { state: 'pending' });
     assert.equal(accepted.jobs.length, 1);
-    assert.deepEqual(Object.keys(accepted.jobs[0].payload), ['key']);
+    assert.deepEqual(accepted.jobs[0].payload, { key: accepted.state.key, receipt: receiptKey(binding) });
     assert.ok(!JSON.stringify(accepted).includes(note));
     assert.deepEqual(yield* host.read(), { state: 'pending' });
     assert.equal(yield* host.request().pipe(Effect.flip), 'pending');
@@ -460,6 +461,29 @@ test('a complete echo of the note cannot persist in generated advice', () =>
     assert.equal(host.calls.length, 1);
   })));
 
+test('a credential in a saved note never reaches the review model, its receipt or its answer', () =>
+  Effect.runPromise(Effect.gen(function* () {
+    const bindings = [];
+    for (const secret of ['482913', '730264']) {
+      const app = fixture();
+      app.live.note = 'Use password=' + secret + ' for the adapter.';
+      app.live.generate = () => {
+        bindings.push(JSON.stringify([...app.receipts]));
+        return Effect.succeed({ ...recommendation, explanation: 'Remove password=' + secret + ' first.' });
+      };
+      app.live.onReceiptCommit = () => bindings.push(JSON.stringify([...app.receipts]));
+      const plan = yield* app.request();
+      const settled = yield* app.run(plan.jobs[0]);
+      const answer = yield* app.read();
+      assert.equal(answer.state, 'ready');
+      assert.match(answer.explanation, /^Remove \[TraceDecay redacted: credential assignment\] first\.$/);
+      assert.equal(app.calls.length, 1);
+      assert.match(app.calls[0].prompt, /for the adapter/);
+      const everything = JSON.stringify([app.calls, plan, settled, answer]) + bindings.join('');
+      assert.ok(!everything.includes(secret));
+    }
+  })));
+
 test('an expired request can be cleared before or after the queue drains without replay', () =>
   Effect.runPromise(Effect.gen(function* () {
     for (const drained of [false, true]) {
@@ -602,7 +626,8 @@ test('a request that replaces a pending review clears only the replaced attempt\
     const [settlement, next] = replaced.jobs;
     assert.equal(replaced.jobs.length, 2);
     assert.deepEqual(settlement.payload, { key: first.key, receipt: firstRecord });
-    assert.deepEqual(next.payload, { key: replaced.state.key });
+    assert.deepEqual(next.payload, { key: replaced.state.key, receipt: receiptKey(command) });
+    assert.notEqual(next.payload.receipt, firstRecord);
     assert.ok(![first.key, next.key].includes(settlement.key), 'the cancelled task stays cancelled');
     assert.deepEqual(new Set(replaced.jobs.map(job => job.serializationKey)), new Set(['decision-review']));
     other.live.generate = () => Effect.die('Settlement cannot send either note');
@@ -624,7 +649,7 @@ test('a request that replaces a pending review clears only the replaced attempt\
     const [cleanup, fresh] = renewed.jobs;
     assert.equal(renewed.jobs.length, 2);
     assert.deepEqual(cleanup.payload, { key: expired.key, receipt: recordKey });
-    assert.deepEqual(fresh.payload, { key: renewed.state.key });
+    assert.deepEqual(fresh.payload, { key: renewed.state.key, receipt: recordKey });
     yield* host.run(cleanup);
     assert.deepEqual([...host.receipts.values()], [{ attempt: expired.key, outcome: 'completed' }]);
     assert.equal(host.calls.length, 1);
@@ -636,6 +661,30 @@ test('a request that replaces a pending review clears only the replaced attempt\
     assert.equal((yield* host.run(cleanup)).projectWrites, undefined);
     assert.deepEqual([...host.receipts.values()], [{ attempt: fresh.key, outcome: 'completed' }]);
     assert.equal(host.calls.length, 2);
+  })));
+
+test('a review task whose request a retraction reset clears only its own saved answer', () =>
+  Effect.runPromise(Effect.gen(function* () {
+    const host = fixture();
+    host.live.loseReceiptReply = receipt => receipt.checkpoint !== undefined;
+    const { jobs: [job] } = yield* host.request();
+    assert.ok(Result.isFailure(yield* host.run(job).pipe(Effect.result)));
+    host.live.loseReceiptReply = undefined;
+    host.live.exists = false;
+    host.live.generate = () => Effect.die('A reset review cannot send');
+    // T3 resets the request on retraction and leaves the task to run again.
+    const retry = { claim: { scope, attempt: 2 }, snapshot: { pluginId: 'tracedecay/workspace',
+      domainId: decisionReviewDomain.localId, scope, stateVersion: 1, revision: -1, state: domain.initialState, relations: [] } };
+    const [[recordKey, saved]] = host.receipts;
+    const other = { ...saved, attempt: 'later-attempt' };
+    host.receipts.set(recordKey, other);
+    assert.equal((yield* host.run(job, retry)).projectWrites, undefined, 'another attempt keeps its answer');
+    assert.deepEqual([...host.receipts.values()], [other]);
+    host.receipts.set(recordKey, saved);
+    const settled = yield* host.run(job, retry);
+    assert.deepEqual(settled.state, domain.initialState);
+    assert.deepEqual([...host.receipts.values()], [{ attempt: job.key, outcome: 'completed' }]);
+    assert.equal(host.calls.length, 1);
   })));
 
 test('a refused retry retains the original unacknowledged attempt and requires its exact confirmation', () =>
