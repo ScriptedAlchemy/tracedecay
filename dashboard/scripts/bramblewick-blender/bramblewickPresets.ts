@@ -1,24 +1,23 @@
 import { Group, MeshLambertMaterial, RepeatWrapping, SRGBColorSpace } from 'three';
 import { activities, stations, type Activity, type RecordedActivity } from '../../src/workspaces/agents/squad/village/activity.ts';
 import { buildHome, type HomeStyle } from '../../src/workspaces/agents/squad/village/architecture.ts';
+import { folderCharacter } from '../../src/workspaces/agents/squad/village/buildingCharacter.ts';
 import { boatDesigns, gardenSpirit, riverboat } from '../../src/workspaces/agents/squad/village/crafts.ts';
 import { creature } from '../../src/workspaces/agents/squad/village/creatures.ts';
 import { folderLandmark } from '../../src/workspaces/agents/squad/village/estateLayout.ts';
-import { flag, folderBuilding } from '../../src/workspaces/agents/squad/village/fileStreet.ts';
+import { flag } from '../../src/workspaces/agents/squad/village/fileStreet.ts';
 import { operationBench, operationNames } from '../../src/workspaces/agents/squad/village/functionRoom.ts';
 import { houseNames } from '../../src/workspaces/agents/squad/village/history.ts';
-import { courier } from '../../src/workspaces/agents/squad/village/journeys.ts';
-import { landmark } from '../../src/workspaces/agents/squad/village/landscape.ts';
 import type { OperatorAction } from '../../src/workspaces/agents/squad/village/operator.ts';
 import { weather } from '../../src/workspaces/agents/squad/village/overgrowth.ts';
 import { parcel } from '../../src/workspaces/agents/squad/village/parcels.ts';
 import { region } from '../../src/workspaces/agents/squad/village/region.ts';
-import { appleTree, distress, requestLantern, traveller } from '../../src/workspaces/agents/squad/village/signals.ts';
+import { distress, traveller } from '../../src/workspaces/agents/squad/village/signals.ts';
 import { hangingSign } from '../../src/workspaces/agents/squad/village/springShopDetails.ts';
 import { importPlate, inlay, standpipe } from '../../src/workspaces/agents/squad/village/streetPipes.ts';
 import { finishSurface } from '../../src/workspaces/agents/squad/village/surfaces.ts';
 import { group, v } from '../../src/workspaces/agents/squad/village/models.ts';
-import { springKeeper, springTraveller } from '../../src/workspaces/agents/squad/village/springCast.ts';
+import { springTraveller } from '../../src/workspaces/agents/squad/village/springCast.ts';
 import { ridges, springGarden } from '../../src/workspaces/agents/squad/village/springGarden.ts';
 import { springFalls } from '../../src/workspaces/agents/squad/village/springFalls.ts';
 import { springLighthouse } from '../../src/workspaces/agents/squad/village/springLighthouse.ts';
@@ -31,6 +30,7 @@ import { foliage, post } from '../../src/workspaces/agents/squad/village/town.ts
 import { yard } from '../../src/workspaces/agents/squad/village/workshops.ts';
 import { paintPaving } from '../../src/workspaces/agents/squad/village/coastalTexturePaint.ts';
 import { readBuilding } from '../../src/workspaces/agents/squad/village/interiors.ts';
+import { streetKit } from '../../src/workspaces/agents/squad/village/streetKit.ts';
 import { streetTree } from '../../src/workspaces/agents/squad/village/streetTrees.ts';
 
 export interface Options {
@@ -59,8 +59,9 @@ for (const kind of Object.keys(operationNames) as (keyof typeof operationNames)[
   });
 }
 
-const styles = Object.keys(houseNames) as HomeStyle[];
-for (const style of styles) {
+// The other two styles reach the street only as Blender façades and landmarks.
+const homes = ['library', 'cottage', 'forge', 'mill'] as const satisfies readonly HomeStyle[];
+for (const style of homes) {
   add('Resident buildings', style, houseNames[style], (root, { seed, stage, verified, wear }) => {
     weather(buildHome(root, style, seed, stage, verified), wear, 'home');
   });
@@ -71,22 +72,17 @@ add('Building facades', 'building-facades', 'Six shipped building façades', asy
 add('Interiors', 'function-workshop', 'Shipped function workshop', async root => {
   root.add(await readBuilding('workshop', new AbortController().signal));
 });
-for (const style of styles) {
-  const name = style === 'mill' ? 'Windmill' : style === 'cottage' ? 'Round thatched hut' : houseNames[style];
-  add('District landmarks', 'landmark-' + style, name + ' at district scale', (root, { seed, wear }) => {
-    landmark(root, style, seed);
-    weather(root, wear, 'landmark');
-  });
-}
-
 function directoryEntry(path: string, files: number) {
   return { path, folder: true, files, changed: 0, extension: path.match(/\.[^./]+$/)?.[0] ?? '' };
 }
 
-function folder(root: Group, { path, files, seed }: Options) {
-  const design = folderLandmark(directoryEntry(path, files));
-  root.scale.setScalar(design.scale);
-  folderBuilding(root, design, seed);
+// A street folder is a shipped façade with bays and towers from its file count.
+async function folder(root: Group, { path, files }: Options) {
+  const entry = directoryEntry(path, files);
+  const facades = await streetKit().load();
+  if (!facades) throw new Error('The street façades could not be loaded');
+  root.add(facades(folderLandmark(entry).style));
+  folderCharacter(root, entry);
 }
 
 add('Directory buildings', 'folder', 'Folder by path and file count', folder);
@@ -162,9 +158,8 @@ for (const state of ['open', 'draft', 'approved', 'repair', 'merged', 'closed', 
     weather(riverboat(root, state, seed), wear, 'boat');
   });
 }
-add('Signals and deliveries', 'spirit', 'Issue garden spirit', (root, { seed }) => gardenSpirit(root, seed));
+add('Signals and deliveries', 'issue-flower', 'Issue flower', (root, { seed }) => gardenSpirit(root, seed, false));
 add('Signals and deliveries', 'parcel', 'Winged parcel', root => parcel(root));
-add('Signals and deliveries', 'courier', 'Mail courier', root => courier(root, '!#fff9a4'));
 add('Signals and deliveries', 'distress', 'Failed check pennant', root => distress(root, 0, 0, 0, 1));
 add('Signals and deliveries', 'flag', 'Changed file flag', (root, { files }) => flag(root, files));
 add('Lamps', 'post', 'Lantern post', root => post(root, 0, 0, 1.24));
@@ -193,9 +188,6 @@ for (const [id, title, incoming, outgoing] of [
   });
 }
 
-add('Signs', 'request-lantern', 'Pending request sign with lantern', requestLantern);
-
-add('Trees and gardens', 'tree', 'Apple tree', root => appleTree(root, 0, 0));
 for (const [tree, id] of ['oak', 'fir', 'willow'].entries()) {
   add('Trees and gardens', id, id + ' street tree', (root, { seed }) => {
     const land = region(seed);
@@ -220,8 +212,6 @@ add('Landmarks', 'spring-hall', 'Guild hall and banner', (root, { path, seed }) 
 add('Landmarks', 'spring-observatory', 'Observatory with telescope', springObservatory);
 add('Landmarks', 'spring-glasshouse', 'Glasshouse and plant beds', springGlasshouse);
 add('Operator actions', 'spring-traveller', 'Operator with satchel at reduced scale', root => springTraveller(root));
-add('Residents', 'spring-fox', 'Fox apprentice', root => springKeeper(root, 'fox'));
-add('Residents', 'spring-rabbit', 'Rabbit clerk', root => springKeeper(root, 'rabbit'));
 add('Bridges', 'spring-bridge', 'Arched stone bridge', (root, { seed }) => springBridge(root, seed));
 add('Lamps', 'spring-lantern', 'Quayside lantern post', root => glowPost(root, 0, 0, 0));
 add('Roads and paving', 'spring-promenade', 'Cobbles, banks and stairs', (root, { seed }) => {
