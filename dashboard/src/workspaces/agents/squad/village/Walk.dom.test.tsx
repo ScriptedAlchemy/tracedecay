@@ -680,10 +680,11 @@ it.each(['Overlook', 'Harbor'])('accepts one %s tap after a look drag with or wi
 it('sends the walker to the project’s gate when its street is taken away', () => {
   const { props, rerender, bookmark } = mount();
   fireEvent.click(screen.getByRole('button', { name: 'Go to gate' }));
-  const all = props.start(), stood = bookmark.pose!.path, gate = all.find(road => road.path !== stood)!;
+  const all = props.start(), stood = bookmark.pose!.path, gate = all.filter(road => road.path !== stood).at(-1)!;
   const region = { approach: vi.fn(), retreat: (path: string) => path === stood ? gate.path : undefined };
   rerender(<GuidedWalk {...props} start={() => all.filter(road => road.path !== stood)}
     village={{ ...props.village, region: region as never }} />);
+  expect(gate.path).not.toBe(all.find(road => road.path !== stood)!.path);
   expect(bookmark.pose).toMatchObject({ path: gate.path, distance: gate.length });
   expect(screen.getByRole('group', { name: 'Walk Bramblewick' }).dataset.zone).toBe('Gate');
 });

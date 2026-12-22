@@ -1087,7 +1087,7 @@ it('walks to the right project among duplicate names and withdraws access when a
     projectTravel={{ title: 'Projects', places: allowed, currentId: 'first', visit, picker: null }} />;
   const view = render(panel(places));
   const walk = await openWalk();
-  const label = 'Project · Team/Common · Team · second';
+  const label = 'Project · Team/Common (2)';
   const key = JSON.stringify(['project', 'second']);
   fireEvent.click(within(walk).getByRole('button', { name: 'Map overview' }));
   act(() => project({ level: 'home', detailed: 0, residents: 0, tags: [{ key: 'gate:' + key, x: 210, y: 135 }] }));
