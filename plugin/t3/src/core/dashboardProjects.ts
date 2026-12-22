@@ -23,6 +23,7 @@ const registryBytes = 65_536;
 
 // A checkout's identity includes its device number, which can change when the
 // computer restarts or a drive is mounted again. The saved map must outlast that.
+// Worktrees share the lots of their Git folder. Each has a place of its own.
 const placeIdentity = (root: string) => Effect.tryPromise({
   try: async () => {
     const { ino, birthtimeNs } = await lstat(root, { bigint: true });
@@ -91,7 +92,8 @@ export const openDashboardProjects = Effect.fn('TraceDecay.openDashboardProjects
     }, { concurrency: 4 });
     return checkouts.flat();
   });
-  const checkouts = yield* Effect.forEach(entries.values(), ({ identity: { root, checkoutId } }) =>
-    Effect.map(placeIdentity(root), placeId => ({ root, checkoutId, placeId })));
+  const checkouts = yield* Effect.forEach(entries.values(), ({ identity: { root, checkoutId, commonDirectory } }) =>
+    Effect.map(Effect.all([placeIdentity(root), placeIdentity(commonDirectory)]),
+      ([placeId, mapId]) => ({ root, checkoutId, placeId, mapId })));
   return { main, authorize, list, checkouts };
 });

@@ -6,6 +6,7 @@ plugin/t3/test/districtPlan.test.mjs
 plugin/t3/test/evidenceFreshnessNative.test.mjs
 plugin/t3/test/graphSelection.test.mjs
 plugin/t3/test/invocationDeadlineNative.test.mjs
+plugin/t3/test/lastingMap.test.mjs
 plugin/t3/test/lineageProof.test.mjs
 plugin/t3/test/mcpSurface.test.mjs
 plugin/t3/test/nativePlaceCalls.test.mjs

@@ -61,15 +61,21 @@ as the map file was in use.
 
 If the map cannot be saved, the dashboard still opens and prints one
 `map-not-saved` line with the file and the reason. It never replaces a file it
-cannot read. The file keeps the 1,024 most recently opened checkouts, and about
+cannot read. If a newer TraceDecay saved the map, the dashboard prints
+`map-refused` and does not open its streets, because planning them again would
+move every building. Update TraceDecay, or name another file.
+
+Worktrees of one repository share its file positions, so a branch keeps its
+buildings when it merges. A map file from a development build is brought over
+once. If its worktrees had different maps, the first checkout you name wins.
+The file keeps the 1,024 most recently opened checkouts, and about
 64 MB of file positions. Access still comes only from the command and
 `--dashboard-projects`; a saved place never opens a checkout.
 
 What stays in place:
 
 - A project keeps its place, a file keeps its lot, and a folder keeps its streets
-  and its hill, for as long as the map remembers it. Maps saved by development
-  builds are planned once more. From the first beta on, nothing moves.
+  and its hill, for as long as the map remembers it. From the first beta on, nothing moves.
 - A path that leaves the checkout keeps its lot reserved. Switch branches, stash,
   rebase or check out an old commit, and the path stands where it stood when it
   returns. New files are never built on a reserved lot.
@@ -79,8 +85,8 @@ What stays in place:
   of a file that is present is never given up.
 
 What counts as new: a renamed or moved file, and a checkout you move, copy or
-clone again. Each linked worktree is a checkout with its own place and lots. Two
-dashboards on the same checkout share one map.
+clone again. Each linked worktree has its own place on the coast, and the lots
+of its repository. Two dashboards on the same checkout share one map.
 
 To authorize additional checkouts for this listener, pass
 `--dashboard-projects /path/to/projects.json` at launch. Use absolute Git

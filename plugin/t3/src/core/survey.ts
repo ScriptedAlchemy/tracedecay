@@ -35,6 +35,8 @@ export const Survey = Schema.Struct({
   source: Schema.optionalKey(Schema.Literal('workspace')),
   directoryRevision: Schema.optionalKey(checkoutId),
   entrance: Schema.optionalKey(entrance),
+  /** Why the doors on this page are not saved and can move: storage failed, or the saved map cannot be replaced. */
+  unkept: Schema.optionalKey(Schema.Literals(['storage', 'newer', 'damaged', 'limit'])),
   hills: Schema.optionalKey(Schema.Array(Schema.Tuple([nonnegative, nonnegative, Schema.Finite])).check(Schema.isMaxLength(256))),
   neighbourhood: Schema.optionalKey(Schema.Struct({
     row: nonnegative, begins: Schema.Array(codePath), district: Schema.Union([Schema.Literal(''), codePath]), civic: Schema.Boolean,
@@ -166,6 +168,20 @@ export const workerSurveyInput = surveyFields
     standalone: Schema.optionalKey(Schema.Struct({ continuation: Schema.NullOr(checkoutId) })),
   }))
   .check(locateMode);
+/** What the host tells a reader about the saved maps of a project. */
+export const workerMapSelection = Schema.Struct({
+  revision: nonnegative,
+  /** The key of a repository inside the project. Empty is the project's own folder. Absent when T3 names no member. */
+  member: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^([a-f0-9]{64})?$/))),
+  unkept: Schema.optionalKey(Schema.Literals(['storage', 'newer', 'limit'])),
+});
+/** A reader's answer when the host has to act on the map before a page can be shown. */
+export const WorkerMapReply = Schema.Struct({
+  state: Schema.Literal('map'),
+  need: Schema.optionalKey(Schema.Literals(['maps', 'parts', 'save'])),
+  id: Schema.optionalKey(Schema.String), stamp: Schema.optionalKey(Schema.String),
+  refused: Schema.optionalKey(Schema.Literal('newer')),
+});
 const environment = { environmentId: Schema.NonEmptyString.check(Schema.isMaxLength(2048)) };
 export const workerGraphInput = Schema.fieldsAssign(environment)(graphInput);
 export const workerPlacesInput = placesInputFor(environment);

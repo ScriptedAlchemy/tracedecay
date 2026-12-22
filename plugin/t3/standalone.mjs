@@ -596,15 +596,17 @@ async function main() {
         history: history === undefined ? undefined : resolve(history),
       };
       const saved = (files.map ?? files.history) === undefined ? undefined : dashboardLand(files, projects.checkouts, (reason, role) => {
-        streams.stderr.write(JSON.stringify({ state: 'map-not-saved', file: files[role], reason,
+        streams.stderr.write(JSON.stringify(reason === 'newer' ? { state: 'map-refused', file: files[role], reason,
+          recovery: 'A newer TraceDecay saved this map. Update TraceDecay to open its streets. The file is unchanged. ' +
+            'Name another with --dashboard-map FILE to start a separate map.' } : { state: 'map-not-saved', file: files[role], reason,
           recovery: 'Buildings can move when this dashboard restarts. Keep this file private and writable, or name another ' +
             'outside every checkout with --dashboard-map FILE. Use --dashboard-map off to stop saving it.' }) + '\n');
       });
       const sessions = new Map();
-      for (const { root, placeId } of projects.checkouts) {
+      for (const { root, mapId } of projects.checkouts) {
         // Each project has its own queue, so a slow read in one never delays another.
         sessions.set(root, yield* openStandaloneQuerySession({
-          root, open: options => openStandaloneQueries({ ...options, ...(saved && { cache: { lots: saved.lots, checkout: placeId } }) }),
+          root, open: options => openStandaloneQueries({ ...options, ...(saved && { cache: { lots: saved.lots, map: mapId } }) }),
           reads: makeReads({ ...standaloneReads, deadlineMs: budget }),
         }));
       }

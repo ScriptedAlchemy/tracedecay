@@ -118,6 +118,8 @@ const roomFor = (rows, end) =>
 const reservation = 2;
 /** The most paths a survey remembers, so that its saved form stays within the reader's cache. */
 const memory = 160_000;
+/** How many paths may hold lots before the ones gone longest give theirs up. */
+export const lotLimit = peak => Math.min(reservation * peak, memory);
 
 /** The most a hill rises. Between two lanes it climbs a quarter of this. */
 const hillTop = 6;
@@ -143,8 +145,9 @@ export function districtPlan(paths) {
 /**
  * `key` names departed paths, which a saved survey knows only by digest. A
  * `keyed` previous survey uses it for the paths that were present too.
+ * `held` says which departed names still stand in another worktree. Their lots are never given up.
  */
-export function districtSurvey(paths, { previous, history = [], key = path => path } = {}) {
+export function districtSurvey(paths, { previous, history = [], key = path => path, held = () => false } = {}) {
   const parcels = new Map();
   const streets = new Map();
   const vacant = [];
@@ -187,13 +190,15 @@ export function districtSurvey(paths, { previous, history = [], key = path => pa
 
   /** Give up the lots gone longest once more are reserved than the town may keep. */
   function release() {
-    let excess = gone.size + present - Math.min(reservation * peak, memory);
+    let excess = gone.size + present - lotLimit(peak);
     if (excess <= 0) return;
     const owners = new Map();
     for (const street of [...streets.values(), ...closed.values()])
       for (const [from, to] of street.runs ?? []) for (let row = from; row < to; row++) owners.set(row, street);
     for (const [id, parcel] of gone) {
-      if (!excess--) break;
+      if (!excess) break;
+      if (held(id)) continue;
+      excess--;
       gone.delete(id);
       const street = owners.get(rowOf(parcel));
       if (street) (street.free ??= []).push(parcel);

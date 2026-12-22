@@ -1,5 +1,5 @@
 import {
-  FeatureProjectStorage, FeatureProjectStorageError, FeatureProjectStorageWriter,
+  FeatureProjectStorage, FeatureProjectStorageError, FeatureProjectStorageWriter, type FeatureProjectStorageJson,
 } from '@t3tools/plugin-api/feature-project-storage';
 import { FeatureProjectWorker } from '@t3tools/plugin-api/feature-project-workers';
 import * as Clock from 'effect/Clock';
@@ -10,33 +10,32 @@ import * as Queue from 'effect/Queue';
 import * as Schema from 'effect/Schema';
 import * as Semaphore from 'effect/Semaphore';
 import { landCoast, type LandClaim } from '../../../dashboard/src/workspaces/agents/squad/village/landClaims.ts';
-import { LandRecord } from './schema.ts';
+import { claimIn, claimOver, markIn, over } from './core/landFormat.ts';
 
 // Each project's own worker is the only writer of its place on the shared map.
 // T3 keeps no record that spans projects, so the workers of an environment
 // agree through this process and store the outcome with their own project. A
 // claim holds numbers only. Land of a project the viewer cannot open is a gap.
-const natural = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
-const positive = Schema.Int.check(Schema.isGreaterThan(0));
-const StoredLand = Schema.Struct({
-  claim: LandRecord,
-  /** The first gate and band no project had used, so a place this viewer cannot see is never assigned twice. */
-  coast: Schema.Struct({ gate: natural, band: positive }),
-});
+//
+// A record is `{ claim, coast }`. `coast` is the first gate and band no project
+// had used, so a place this viewer cannot see is never assigned twice.
 export const landCollection = { localId: 'land', schemaVersion: 1, minimumReaderVersion: 1, migrations: [] } as const;
-export const landStorage = { declaration: landCollection, schema: StoredLand, migrations: [] };
+// A stricter schema would hide a newer record, which must be told from a missing one.
+export const landStorage = { declaration: landCollection, schema: Schema.Json, migrations: [] };
 type Census = { files: number | undefined; more: boolean; reply: Deferred.Deferred<LandClaim, FeatureProjectStorageError> };
 type Coast = {
   land: ReturnType<typeof landCoast>;
   lock: Semaphore.Semaphore;
   adopted: number;
   workers: Map<string, Queue.Queue<Census | 'coast'>>;
+  /** Projects whose place was saved by a newer release. It is neither shown elsewhere nor replaced. */
+  newer: Set<string>;
 };
 const coasts = new Map<string, Coast>();
 function coastOf(environmentId: string) {
   let coast = coasts.get(environmentId);
   if (!coast) coasts.set(environmentId, coast = {
-    land: landCoast(), lock: Semaphore.makeUnsafe(1), adopted: 0, workers: new Map(),
+    land: landCoast(), lock: Semaphore.makeUnsafe(1), adopted: 0, workers: new Map(), newer: new Set(),
   });
   return coast;
 }
@@ -45,7 +44,6 @@ const key = 'place';
 /** Workers restore their claims together at startup. A new project waits for them. */
 const quietMillis = 1500;
 const unavailable = () => new FeatureProjectStorageError({ reason: 'unavailable' });
-const decode = Schema.decodeUnknownEffect(StoredLand);
 
 export const keepLand = Effect.gen(function* () {
   const { project: { environmentId, projectId }, generation } = yield* FeatureProjectWorker;
@@ -54,21 +52,25 @@ export const keepLand = Effect.gen(function* () {
   const coast = coastOf(environmentId);
   const { land } = coast;
   const saved = yield* storage.read(landCollection.localId, key);
-  // A record this release cannot read is lost. The project then settles again.
-  const stored = saved.record && (yield* decode(saved.record.value).pipe(Effect.orElseSucceed(() => null)));
   let revision = saved.revision;
-  let written = stored ?? undefined;
-  land.adopt(projectId, stored?.claim, stored?.coast);
+  let written = saved.record?.value as { readonly claim?: unknown; readonly coast?: unknown } | undefined;
+  const stored = claimIn(written?.claim), mark = markIn(written?.coast);
+  land.adopt(projectId, stored, mark);
   coast.adopted = yield* Clock.currentTimeMillis;
+  if (written !== undefined && (!stored || !mark)) {
+    yield* Effect.acquireRelease(Effect.sync(() => { coast.newer.add(projectId); }), () => Effect.sync(() => { coast.newer.delete(projectId); }));
+    yield* Effect.logWarning('A newer release saved the place of this project. It is left as it is.', { projectId });
+    return yield* Effect.never;
+  }
 
   const save = Effect.fn('TraceDecay.saveLand')(function* (claim: LandClaim, mark: ReturnType<typeof landCoast>['mark']) {
-    const value = { claim, coast: mark };
+    const value = { ...written, claim: claimOver(written?.claim, claim), coast: over(written?.coast, mark) } as FeatureProjectStorageJson;
     if (JSON.stringify(written) === JSON.stringify(value)) return;
     const committed = yield* writer.commit(landCollection.localId, {
       mutationId: `${generation}.land.${revision}`, expectedRevision: revision, changes: [{ type: 'put', key, value }],
     });
     revision = committed.revision;
-    written = value;
+    written = value as typeof written;
   });
   const settle = Effect.fn('TraceDecay.settleLand')(function* ({ files, more }: Census) {
     while (!land.get(projectId)) {
@@ -113,6 +115,7 @@ export const readLand = Effect.fn('TraceDecay.readLand')(function* <E, R>(
   scope: { environmentId: string; projectId: string }, more: boolean, census: Effect.Effect<number, E, R>,
 ) {
   const coast = coastOf(scope.environmentId);
+  if (coast.newer.has(scope.projectId)) return yield* new FeatureProjectStorageError({ reason: 'incompatible' });
   const held = coast.land.get(scope.projectId);
   if (held?.land.length && !more) return held;
   // A project whose files cannot be counted still has its gate.

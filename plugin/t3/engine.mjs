@@ -11,8 +11,9 @@ import * as Stream from 'effect/Stream';
 import * as Effect from 'effect/Effect';
 import * as Option from 'effect/Option';
 import * as Schema from 'effect/Schema';
-import { districtSurvey, inStreetOrder, neighbourhood } from '../../dashboard/scripts/bramblewick-index/districts.mjs';
-import { districtCache, landName } from './src/core/districtCache.mjs';
+import { inStreetOrder, neighbourhood } from '../../dashboard/scripts/bramblewick-index/districts.mjs';
+import { mustGiveUp, nameIn, placeOn } from './src/core/lastingMap.mjs';
+import { homeOf, MapAsk, mapDesk } from './src/core/mapDesk.mjs';
 import { drain, ownCodeEngines, rankedSources, retainedCheckouts, roster } from './src/core/codeEngines.mjs';
 import { readFrameLines, writeFrames } from './src/core/stdioFrames.ts';
 import { workerReads } from './src/core/readLimits.ts';
@@ -26,7 +27,7 @@ import { queryFrameBytes as frameBytes, queryResultBytes as resultBytes } from '
 import { readSourceRange } from './src/core/sourceRange.ts';
 import { surveyCursor } from './src/core/surveyCursor.mjs';
 import { maxProgramBytes, Places, PlaceSearchHit, placeSliceBytes, RepositoryGraph, StandaloneSurvey, Survey,
-  workerGraphInput, workerPlacesInput, workerSurveyInput } from './src/core/survey.ts';
+  workerGraphInput, workerMapSelection, workerPlacesInput, workerSurveyInput } from './src/core/survey.ts';
 import { verifyEngineAddon } from './src/core/verifyEngineAddon.mjs';
 
 const unavailable = Object.freeze({ state: 'unavailable' });
@@ -49,6 +50,7 @@ const validQuery = validates(ProjectCodeQuery);
 const validWorldGraph = validates(workerGraphInput);
 const validWorldPlaces = validates(workerPlacesInput);
 const validSurveyInput = validates(workerSurveyInput);
+const validMapSelection = validates(workerMapSelection);
 const validProjectCodeResult = validates(ProjectCodeQueryResult);
 const validGraph = validates(RepositoryGraph);
 const validPlaces = validates(Places);
@@ -174,10 +176,10 @@ function recentMoves(paths, working, history, search) {
   return { changed, partial, changes, additions, retired: [...addresses.keys()] };
 }
 
-function surveyLand(paths, untracked, { additions, retired }, previous, key) {
-  const admitted = path => logicalPath(path) && !path.includes('\uFFFD');
-  const current = [...paths].filter(admitted);
-  if (previous || (!additions.size && !untracked.size && !retired.length)) return districtSurvey(current, { previous, key });
+const admitted = path => logicalPath(path) && !path.includes('\uFFFD');
+/** The recent additions of a repository without a map, oldest first, so its next files are placed as if they arrived later. */
+function arrivals(current, untracked, { additions, retired }) {
+  if (!additions.size && !untracked.size && !retired.length) return [];
   const batches = new Map();
   for (const path of new Set([...current, ...retired])) {
     if (!admitted(path)) continue;
@@ -187,9 +189,17 @@ function surveyLand(paths, untracked, { additions, retired }, previous, key) {
     batch.push(path);
     batches.set(age, batch);
   }
-  const history = [...batches].sort(([a], [b]) => b - a).map(([, batch]) => batch);
-  return districtSurvey(current, { history, key });
+  return [...batches].sort(([a], [b]) => b - a).map(([, batch]) => batch);
 }
+
+/** Names that stand in the repository's other worktrees. One that cannot be read may hold any of them. */
+const heldElsewhere = Effect.fn('TraceDecay.heldElsewhere')(function* (worktrees, name) {
+  const listed = yield* Effect.forEach(worktrees, path => git(path, ['ls-files', '--cached', '--others', '--exclude-standard', '-z'])
+    .pipe(Effect.option), { concurrency: sample.concurrency });
+  if (!listed.every(Option.isSome)) return () => true;
+  const names = new Set(listed.flatMap(({ value }) => value.split('\0')).map(name));
+  return id => names.has(id);
+});
 
 /** A file has a lot. A folder has the entrance of its neighbourhood instead. */
 const standing = ({ path, folder }, plan) => folder ? plan.entrances.get(path)?.row : plan.parcels.get(path);
@@ -271,10 +281,26 @@ function directoryEntries(paths, directory, changed, search, offset, filesOnly, 
 // A directory census uses Git's index and visible paths, independent of the
 // bounded symbol sample. No file bodies or checkout paths go into a map frame.
 const survey = Effect.fn('TraceDecay.survey')(function* (
-  { root, physicalCheckoutId, checkoutPath, registeredRoot, workspaceRoot, land },
+  { root, commonDirectory, physicalCheckoutId, checkoutPath, registeredRoot, workspaceRoot, land, selection },
   { directory, offset, branches, environmentId, search = '', filesOnly = false, locate, standalone },
 ) {
   search = search.trim().toLowerCase();
+  /** The name that development builds saved this checkout's own map under. */
+  const checkoutName = id => digest(JSON.stringify([environmentId, land.projectId, id]));
+  const placed = !branches && !search && !filesOnly;
+  const home = homeOf(environmentId, land.projectId, commonDirectory);
+  // Ask first. A map that has to be fetched or cannot be read ends the survey before Git does any work.
+  const chart = placed ? yield* drain(signal => land.desk({ selection, home, checkouts: async () => {
+    // The project's own checkout, then its worktrees in Git's order.
+    const listed = (await Effect.runPromise(git(root, ['worktree', 'list', '--porcelain', '-z']), { signal })).split('\0')
+      .filter(line => line.startsWith('worktree ')).map(line => line.slice(9));
+    const found = [];
+    for (const path of new Set([registeredRoot, ...listed])) {
+      const checkout = await Effect.runPromise(repository(path).pipe(Effect.orElseSucceed(() => null)), { signal });
+      if (checkout?.commonDirectory === commonDirectory) found.push(checkoutName(checkout.checkoutId));
+    }
+    return [...new Set(found)];
+  } }, signal)) : undefined;
   if (!branches && directory) {
     const folder = join(root, directory);
     const valid = yield* Effect.tryPromise(async () =>
@@ -312,6 +338,7 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
   const baseline = base?.replace(/^refs\/(heads|remotes)\//, '') ?? null;
   const baseBranch = base?.replace(/^refs\/(heads\/|remotes\/origin\/)/, '') ?? null;
   const rows = [];
+  const elsewhere = [];
   const checked = new Set();
   for (const block of trees.split('\0\0')) {
     const [entry, ...info] = block.split('\0');
@@ -322,12 +349,14 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
     const rowRoot = resolve(path);
     const current = rowRoot === root;
     const suppliedPath = rowRoot === registeredRoot ? workspaceRoot : path;
+    const prunable = info.some((line) => line === 'prunable' || line.startsWith('prunable '));
+    if (!current && !prunable) elsewhere.push(path);
     rows.push({
       name,
       checkoutId: current ? checkoutId : id(suppliedPath),
       worktree: basename(path).slice(0, 255),
       current,
-      prunable: info.some((line) => line === 'prunable' || line.startsWith('prunable ')),
+      prunable,
     });
   }
   for (const name of local.keys()) {
@@ -443,18 +472,21 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
     const { changed } = recent;
     partial ||= recent.partial;
     changes.push(...recent.changes);
-    // The current census owns every name. Only physical lot numbers and the
-    // remaining frontage survive a worker restart or the relocation window.
-    if (!search && !filesOnly) {
+    // The current census owns every name. Only the lots come from the map,
+    // which outlives this process, this checkout and the relocation window.
+    if (chart) {
       const key = createHash('sha256').update(listed).update('\0').update(deleted).digest('hex');
-      const checkout = land.cache.checkout ?? digest(JSON.stringify([environmentId, land.projectId, physicalCheckoutId]));
-      const prior = land.current?.checkout === checkout ? land.current : undefined;
-      const previous = prior?.survey ?? (yield* Effect.tryPromise(() => land.cache.previous(checkout)).pipe(
-        Effect.orElseSucceed(() => { partial = true; return undefined; }),
-      ));
-      planned = prior?.key === key ? prior : {
-        key, checkout, survey: surveyLand(paths, untracked, recent, previous, landName(checkout)),
-      };
+      const prior = land.current?.home === home && land.current.root === root && land.current.map === chart.map ? land.current : undefined;
+      if (prior?.key === key) planned = { ...prior, chart };
+      else {
+        const current = [...paths].filter(admitted);
+        const { map, member } = chart, salt = map?.salt ?? chart.salt ?? digest(JSON.stringify([home, 'map']));
+        const name = nameIn(salt);
+        let held;
+        if (map && chart.shared && mustGiveUp(map, current, name)) held = yield* heldElsewhere(elsewhere, name);
+        planned = { key, home, root, chart, ...placeOn(map, current, { salt, member, held, name, home: chart.home,
+          history: arrivals(current, untracked, recent) }) };
+      }
     }
     const page = directoryEntries(paths, directory, changed, search, offset, filesOnly, locate, planned?.survey);
     if (!page) return unavailable;
@@ -708,7 +740,7 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
   const { engines, cache } = owner;
   const { catalog, rankBatch } = api;
   let languages, placePage;
-  const land = { cache, projectId };
+  const land = { desk: cache, projectId };
   const lookup = path => repository(path).pipe(Effect.orElseSucceed(() => null));
   const folder = folderBinding(workspaceRoot);
   const binding = selection ? Promise.resolve(selection) : owner.start(lookup(workspaceRoot));
@@ -732,7 +764,9 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
     land.current = land.pending = undefined;
     placePage = undefined;
   }
-  const query = Effect.fn('TraceDecay.workerQuery')(function* (worktreePath, input, replans = 8) {
+  const query = (worktreePath, input) => answer(worktreePath, input).pipe(
+    Effect.catchIf(error => error instanceof MapAsk, ({ reply }) => Effect.succeed(reply)));
+  const answer = Effect.fn('TraceDecay.workerQuery')(function* (worktreePath, input, replans = 8) {
     const graph = input?.worldGraph;
     if (graph !== undefined && !validWorldGraph(graph)) return unavailable;
     const absent = () => graph ? unavailableGraph(graph) : unavailable;
@@ -755,16 +789,20 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
       const valid = input.survey?.standalone ? validStandaloneSurvey : validSurvey;
       if (!valid(result)) return unavailable;
       const plan = land.pending;
-      if (plan && plan !== land.current) {
-        // Publish only after the final checkout and reply checks. A failed
-        // cache write costs restart continuity, never the current survey.
-        const saved = yield* drain(signal => cache.save(plan, signal)).pipe(Effect.orElseSucceed(() => { result.partial = true; }));
-        if (saved === false) {
+      if (plan) {
+        // Save only after the final checkout and reply checks. The host shows
+        // no door before it is saved, or the page says that it is not.
+        const kept = yield* drain(signal => plan.chart.keep(plan.map, signal)).pipe(Effect.catch(error => {
+          land.current = plan;
+          return Effect.fail(error);
+        }));
+        if (kept === false) {
           // Another dashboard placed this checkout's files first. Build on its lots.
           land.current = undefined;
-          return replans ? yield* query(worktreePath, input, replans - 1) : unavailable;
+          return replans ? yield* answer(worktreePath, input, replans - 1) : unavailable;
         }
         land.current = plan;
+        if (kept?.unkept) return { ...result, unkept: kept.unkept };
       }
     }
     return result;
@@ -772,7 +810,8 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
   const read = Effect.fn('TraceDecay.workerRead')(function* (worktreePath, input) {
     const places = input?.worldPlaces;
     if (places !== undefined && (!validWorldPlaces(places) || Object.keys(input).length !== 1)) return unavailable;
-    if (input?.survey !== undefined && (!validSurveyInput(input.survey) || Object.keys(input).length !== 1)) return unavailable;
+    if (input?.survey !== undefined && (!validSurveyInput(input.survey) || Object.keys(input).some(key => key !== 'survey' && key !== 'map') ||
+        (input.map !== undefined && !validMapSelection(input.map)))) return unavailable;
     // Only a caller that shows coverage limitations may ask for a partial search. Any other caller gets the timeout.
     const partial = input?.partial === true;
     if (input?.projectCode !== undefined && (!validQuery(input.projectCode) || Object.keys(input).length !== (partial ? 2 : 1))) return unavailable;
@@ -795,7 +834,7 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
     // and citations bound to the physical checkout, even through a symlink.
     const registered = yield* Effect.promise(() => binding);
     if (!registered) {
-      if (!folder || !input?.survey || Object.keys(input).length !== 1 ||
+      if (!folder || !input?.survey ||
           (worktreePath != null && worktreePath !== workspaceRoot)) return unavailable;
       return yield* drain(signal => workspacePage(workspaceRoot, folder, input.survey, signal))
         .pipe(Effect.orElseSucceed(() => unavailable));
@@ -840,7 +879,8 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
   const readCheckout = Effect.fn('TraceDecay.readCheckout')(function* (checkout, checkoutPath, input, confirmSample, registeredRoot) {
     if (input.survey) {
       return yield* survey({
-        root: checkout.root, physicalCheckoutId: checkout.checkoutId, checkoutPath, registeredRoot, workspaceRoot, land,
+        root: checkout.root, commonDirectory: checkout.commonDirectory, checkoutPath, registeredRoot, workspaceRoot, land,
+        selection: input.map, physicalCheckoutId: checkout.checkoutId,
       }, input.survey);
     }
     const { root } = checkout;
@@ -1115,7 +1155,7 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
 // The registered reader and each selected repository reader borrow from one
 // engine owner. Repository readers keep only their own survey and place state.
 export function createWorker(project, api, editorDocuments, cache, limits = workerReads) {
-  const owner = { ...codeEngineOwner(api, project.projectId, limits), cache: districtCache(cache) };
+  const owner = { ...codeEngineOwner(api, project.projectId, limits), cache: mapDesk(cache) };
   const reader = boundReader(project, api, owner, undefined, editorDocuments);
   const repositories = new Map();
   function close() {

@@ -14,6 +14,14 @@
   color: #f3f0e9;
 }
 
+.td-project-map-notice {
+  flex: none;
+  margin: 0;
+  padding: 0.5rem 0.75rem;
+  background: #4a3414;
+  font-size: 0.8125rem;
+}
+
 .td-project-navigation-content { overflow: auto; }
 .td-project-navigation-content > .td-project-world { height: auto; }
 
