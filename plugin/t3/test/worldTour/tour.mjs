@@ -22,8 +22,9 @@ export async function tour(world, { project, checkout, shard, pages = 1, output,
   let visits = 0, checkoutId;
   let stop = false;
   const halt = () => { stop = true; };
-  process.once('SIGINT', halt);
-  process.once('SIGTERM', halt);
+  // A terminal and the parent can both send the same stop.
+  process.on('SIGINT', halt);
+  process.on('SIGTERM', halt);
   const spent = () => stop || visits >= limit || Date.now() - started > 1000 * seconds;
 
   async function lane(id) {

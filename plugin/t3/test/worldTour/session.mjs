@@ -89,6 +89,8 @@ export async function openWorld({ projects, viewport = { width: 1200, height: 80
   const { pluginId, releaseId, hostApiVersion } = release;
   const identity = { pluginId, releaseId, hostApiVersion };
   const remote = dirname(join(store, '..', 'public', release.artifacts.web.entry));
+  // The game is the same on every platform. Only the engine beside it differs.
+  const web = releaseId + ' ' + createHash('sha256').update(await readFile(join(remote, 'mf-manifest.json'))).digest('hex').slice(0, 16);
   const cleanups = [];
   const t = { after: fn => cleanups.push(fn), diagnostic: () => {} };
   try {
@@ -145,8 +147,7 @@ export async function openWorld({ projects, viewport = { width: 1200, height: 80
             const opened = window.tourOpened = [];
             window.tourLog.mountAt = performance.now();
             return window.mount({ availability: () => ({ available: true }), commandAvailability: () => ({ available: false }), invoke },
-              { scope, activity: { subscribe(refresh) { window.tourRefresh = refresh; return () => {}; } },
-                actions: { openResource(resource) { opened.push({ ...resource, at: performance.now() }); return { status: 'completed' }; } },
+              { scope, actions: { async openRuntimeRequest(resource) { opened.push({ ...resource, at: performance.now() }); return { status: 'completed' }; } },
                 openPluginView: async () => false, projectNavigation: Object.freeze({ readProject, getSnapshot: () => listed,
                   subscribe: () => () => {}, openProject: async () => ({ status: 'refused', reason: 'unavailable' }) }) }, 'navigation.page');
           }, { identity, rows, scope: { environmentId, projectId: projects[0].id } });
@@ -164,7 +165,7 @@ export async function openWorld({ projects, viewport = { width: 1200, height: 80
           return info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : 'WebGL 2 unavailable';
         });
         return use({ first, open, another, invoke, environmentId, settledMs, renderer, processes,
-          chromium: browser.version(), release: createHash('sha256').update(JSON.stringify(release)).digest('hex') });
+          chromium: browser.version(), release: web });
       });
     }));
   } finally {

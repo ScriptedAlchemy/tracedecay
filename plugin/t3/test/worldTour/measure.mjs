@@ -10,15 +10,16 @@ const seconds = count => new Promise(resolve => setTimeout(resolve, 1000 * count
 /** Residents are synthetic. Their files, streets and checkout are the repository's own. */
 function squad(size, options) {
   const { threads, request } = population(size, options);
+  for (const thread of threads) thread.requests = [];
   let revision = 1, now = threads;
   return {
     request,
     read: ({ knownRevision }) => ({ ok: true, value: { revision, next: null,
       state: knownRevision === revision ? 'unchanged' : 'ready', threads: knownRevision === revision ? [] : now } }),
-    ask(pending) {
+    ask() {
       revision++;
       const last = threads.at(-1);
-      now = [...threads.slice(0, -1), { ...last, revision: String(revision), watermark: revision, requests: pending ? [request] : [] }];
+      now = [...threads.slice(0, -1), { ...last, revision: String(revision), watermark: revision, requests: [request] }];
     },
   };
 }
@@ -91,31 +92,40 @@ async function streets(play, paths, count) {
     failed: visits.filter(visit => visit.reason), readMs: play.readTimes(since) };
 }
 
-/** From a new request to a sign of it on screen, and the presses needed to open it. */
+/** Anything on screen that says an agent is waiting. The page reads its agents every five seconds. */
+const sign = (page, ms) => page.waitForFunction(() => {
+  const shown = node => {
+    if (!node.checkVisibility()) return false;
+    const { x, y, width, height } = node.getBoundingClientRect();
+    return node.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+  };
+  const what = [['lantern', '.td-town-request-landmark'], ['button', 'button[aria-label="Requests"][data-attention="true"]'], ['resident', '[data-character]']]
+    .flatMap(([kind, selector]) => [...document.querySelectorAll(selector)].filter(shown)
+      .filter(node => kind !== 'resident' || /\d request/.test(node.textContent)).map(node => {
+        const { width, height } = node.getBoundingClientRect();
+        return { kind, text: node.textContent.trim(), width: Math.round(width), height: Math.round(height) };
+      }));
+  return what.length && { at: performance.now(), what };
+}, undefined, { timeout: ms }).then(handle => handle.jsonValue(), () => undefined);
+
+/** Ask while the player is on foot. If nothing shows it, look at the map, then open the request. */
 async function request(play, squad) {
-  const { page } = play;
-  const button = page.getByRole('button', { name: 'Requests', exact: true });
-  const before = await button.textContent();
+  const { page, walk } = play, { requestId } = squad.request.owner;
   const eventAt = await page.evaluate(() => performance.now());
-  squad.ask(true);
-  await page.evaluate(() => window.tourRefresh?.());
-  const shown = await page.waitForFunction(before => {
-    const visible = node => {
-      if (!node?.checkVisibility()) return;
-      const { x, y, width, height } = node.getBoundingClientRect();
-      return node.contains(document.elementFromPoint(x + width / 2, y + height / 2)) && { width: Math.round(width), height: Math.round(height) };
-    };
-    const badge = [...document.querySelectorAll('button')].find(node => node.getAttribute('aria-label') === 'Requests');
-    const size = badge?.textContent !== before && visible(badge);
-    return size && { at: performance.now(), badge: { ...size, text: badge.textContent },
-      lanterns: [...document.querySelectorAll('.td-town-request-landmark')].filter(visible).length };
-  }, before, { timeout: 60_000 }).then(handle => handle.jsonValue());
-  await button.click();
-  const card = page.locator('.td-squad-request').filter({ has: page.getByText(squad.request.owner.requestId, { exact: true }) });
+  squad.ask();
+  const onFoot = await sign(page, 16_000);
+  await walk.focus();
+  await page.keyboard.press('m');
+  const mapAt = await page.evaluate(() => performance.now());
+  const onMap = await sign(page, 16_000);
+  const openingAt = await page.evaluate(() => performance.now());
+  await page.keyboard.press('m');
+  await walk.getByRole('button', { name: 'Requests', exact: true }).click();
+  const card = page.locator('.td-squad-request').filter({ has: page.getByText(requestId, { exact: true }) });
   await card.getByRole('button', { name: 'Open request', exact: true }).click();
   const [opened] = await page.waitForFunction(() => window.tourOpened.length && window.tourOpened).then(handle => handle.jsonValue());
-  return { seenMs: shown.at - eventAt, badge: shown.badge, lanternsInView: shown.lanterns, presses: 2, scriptedOpenMs: opened.at - eventAt,
-    right: opened.requestId === squad.request.owner.requestId };
+  return { onFootMs: onFoot ? onFoot.at - eventAt : null, onFoot: onFoot?.what ?? 'nothing in 16 s', mapToSignMs: onMap ? onMap.at - mapAt : null,
+    onMap: onMap?.what.slice(0, 6) ?? 'nothing in 16 s', scriptedOpenMs: opened.at - openingAt, right: opened.requestId === requestId };
 }
 
 /** Repeat one world's measurements and keep every run, with the machine's state around it. */
@@ -142,6 +152,7 @@ export async function measure(world, { project, checkout, runs, agents = 0, proj
     await part('opening', () => opening(play));
     await part('resting', () => resting(world, play, 8));
     await part('walking', () => walking(play, 8));
+    await part('restingInland', () => resting(world, play, 8));
     if (synthetic) await part('request', () => request(play, synthetic));
     else await part('streets', () => streets(play, checkout.paths, 8));
     await part('memory', async () => ({ ...await play.memory(), browserMiB: Math.round(residentBytes((await world.processes()).map(row => row.id)) / 2 ** 20) }));
@@ -156,10 +167,10 @@ export async function measure(world, { project, checkout, runs, agents = 0, proj
     firstFrameMs: across(row => row.opening?.firstFrameMs), firstAnswerMs: across(row => row.opening?.firstAnswerMs),
     clickToAnswerMs: across(row => row.opening?.clickToAnswerMs), streetReadyMs: across(row => row.opening?.streetReadyMs),
     walkingFrameP50: across(row => row.walking?.frameMs.p50), walkingFrameP95: across(row => row.walking?.frameMs.p95),
-    drawnPerSecond: across(row => row.walking?.drawnPerSecond), restingCores: across(row => row.resting?.cores),
+    drawnPerSecond: across(row => row.walking?.drawnPerSecond), restingCores: across(row => row.resting?.cores), restingInlandCores: across(row => row.restingInland?.cores),
     arriveFirstMs: across(row => row.streets?.arriveMs.first.p50), arriveAgainMs: across(row => row.streets?.arriveMs.again.p50),
     heapMiB: across(row => row.memory?.heapMiB), browserMiB: across(row => row.memory?.browserMiB),
-    requestSeenMs: across(row => row.request?.seenMs), failures: rows.reduce((sum, row) => sum + row.problems.length, 0),
+    requestOnFootMs: across(row => row.request?.onFootMs), requestOnMapMs: across(row => row.request?.mapToSignMs), failures: rows.reduce((sum, row) => sum + row.problems.length, 0),
   };
   const after = machine();
   // A busy machine measures its neighbours. This browser alone keeps the load below its share of the cores.

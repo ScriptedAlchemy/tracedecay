@@ -131,7 +131,10 @@ export function player({ page, reads, errors, cdp }) {
     await walk.waitFor({ timeout: 120_000 });
     // The first street has to be surveyed before a file can be found.
     await page.waitForFunction(() => [...document.querySelectorAll('[aria-label="Village footpath"] option')]
-      .some(option => option.value.startsWith('["path"')), undefined, { timeout: 180_000 });
+      .some(option => option.value.startsWith('["path"')), undefined, { timeout: 180_000 }).catch(error => {
+      throw new Error('No street in 180 s. Reads: ' + JSON.stringify(reads.slice(-12).map(({ operationId, ms, ok, code }) =>
+        [operationId, ms, ok ? 'ok' : code])), { cause: error });
+    });
     await walk.focus();
   }
 
