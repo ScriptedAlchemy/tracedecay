@@ -7,13 +7,25 @@ Keep paths with spaces in one argument.
 
 | Connection | Command | Behavior |
 | --- | --- | --- |
-| MCP | `tracedecay <checkout> --mcp` | Serves `tracedecay_project_code`, `tracedecay_code_source`, `tracedecay_file_impact`, and `tracedecay_survey` over stdio. |
+| MCP | `tracedecay <checkout> --mcp` | Serves `tracedecay_project_code`, `tracedecay_code_source`, `tracedecay_file_impact`, and `tracedecay_survey` over stdio. Add `--history <file>` for read-only `tracedecay_decisions` and `tracedecay_history`. |
 | LSP | `tracedecay <checkout> --lsp` | Provides definitions, references, hover, and document and workspace symbols. |
 | Native observation | `tracedecay <checkout> --hook <provider>` | Reads one JSON event on stdin. Requires a private history file and an active grant for the exact checkout, provider, and session. |
 
 These commands do not run the old daemon, install plugins, edit host profiles, or migrate stored data.
 The standalone CLI has no host registration manager. Use your host's own registration process.
 Keep old profiles intact. Do not point a hook at an old profile or run both writers on one store.
+
+## Shipped skills, agents and commands
+
+The bundle carries eight [skills](skills), three read-only [agents](agents), two
+[commands](commands) and one Cursor [rule](rules/tracedecay.mdc). Codex and Kimi Code
+load the skills. Kimi Code also loads the commands. Claude Code and Cursor load the
+skills, agents and commands. The [guidance check](../scripts/check-agent-guidance.mjs)
+fails when one of them names a tool or command the application does not provide.
+
+The checked-in MCP registrations start without `--history`. To let agents read saved
+decisions and captured conversations, add `--history` and an absolute path to a private
+file outside the checkout to the server's arguments.
 
 ## Enable observations for one session
 

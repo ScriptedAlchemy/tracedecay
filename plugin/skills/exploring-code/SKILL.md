@@ -1,33 +1,37 @@
 ---
 name: exploring-code
-description: Use when the user asks how a feature or flow works, where something is implemented, or to walk through code end to end. Skip when the user names the file to read or the text to find. Load this skill before the first tool call.
+description: Use when the user asks how a feature works, where something is implemented, or what a file or directory contains. Skip when the user names the file to read or the exact text to find. Load this skill before the first tool call.
 metadata:
   opencode/slash: "true"
 ---
 
 # Exploring code
 
-Choose the evidence the question needs. Literal text search finds strings and
-configuration keys; symbol lookup finds declarations; concept search helps when
-the implementation's name is unknown. Text matches do not establish call edges.
-Known identifiers make useful lexical anchors; preserve them when continuing a
-search instead of broadening an already specific question.
+1. Find the declaration with `tracedecay_project_code`. Use
+   `{"operation":"search","text":"total"}` when you know part of a name, or
+   `{"operation":"symbols","name":"greet"}` when you know all of it. Search
+   ignores case and matches parts of a name, so `total` finds `orderTotal`. With
+   several words, such as `order total`, names that contain them all come first and
+   partial matches follow. Use grep for strings, comments and configuration keys.
+2. Read its body with `tracedecay_code_source` and
+   `{"symbol":{"name":"greet","filePath":"src/a.ts"}}`. When the name is
+   `ambiguous`, add `filePath` and `line` from a returned candidate.
+3. Get an overview of one file with `tracedecay_file_impact` and
+   `{"path":"src/a.ts"}`. It returns the symbols, direct callers and reaching tests.
+4. List a directory with `tracedecay_survey` and
+   `{"directory":"src","offset":0,"branches":false}`. To continue, copy `offset`
+   and `continuation` from `next` into the same request.
+5. See what a file imports with
+   `{"operation":"dependencies","filePath":"src/a.ts","direction":"imports"}`, or
+   what imports it with `"direction":"imported-by"`.
 
-Resolve an ambiguous symbol to its file and node before reading its body or
-following relationships. An outline helps locate a body in an unfamiliar file;
-a direct bounded read is sufficient when the path and relevant region are known.
+Every answer describes the checkout the server was started in. To read another
+branch, start a server in a worktree of that branch.
 
-Read response freshness and coverage with the result. Missing or partial indexed
-coverage cannot prove absence. Generation-bound code navigation belongs to the
-exact project and worktree snapshot; do not substitute the active graph for an
-unavailable requested scope. Continuations retain the original lexical anchors,
-preferences, and opaque cursor; a typed mismatch means resolve the query again.
+The index is a bounded sample, so `coverage.state` is `partial` even for a good
+answer. Check `filesSkipped`, `filesUnsupported` and `limitations` before saying
+something does not exist. A `stale` result means a file was saved after indexing.
+Run the request again.
 
-For type/trait questions, see [types and traits](references/types-and-traits.md).
-For cross-branch reads, see [other branches](references/other-branches.md).
-Call relationships belong to `tracing-functions`; changed consumers and tests
-belong to `assessing-impact`.
-
-**Report:** the answer with the file and symbol behind each claim, plus the
-freshness line when it is not `fresh` and the coverage when it is partial. Do
-not claim absence from an empty or partial result.
+**Report:** the answer with the file and symbol behind each claim. Do not claim
+absence from an empty result.

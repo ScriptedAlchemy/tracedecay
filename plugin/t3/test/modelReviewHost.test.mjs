@@ -2,9 +2,13 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { installedTest } from './installedRestart.mjs';
 import { AuthOrchestrationOperateScope, TextGenerationError } from '@t3tools/contracts';
+import { FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
+import * as Clock from 'effect/Clock';
+import * as Context from 'effect/Context';
 import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
 import * as Fiber from 'effect/Fiber';
@@ -16,6 +20,43 @@ import { note, path, prepareCitation, reviewFixture } from './reviewFixture.mjs'
 import { exchange } from './summaryExchange.mjs';
 
 const test = installedTest(import.meta.filename);
+
+// Commit the first saved answer, then fail its write as if T3 lost the acknowledgment.
+async function loseFirstCheckpointReply() {
+  const { TaskRegistry } = await serverImports().load('plugins/TaskRegistry');
+  const injection = { lost: false };
+  injection.layer = infrastructure => Layer.effectContext(Effect.gen(function* () {
+    const context = yield* Layer.build(infrastructure);
+    const tasks = Context.get(context, TaskRegistry);
+    return Context.add(context, TaskRegistry, {
+      ...tasks,
+      register: (domain, services, evidence, storage) => tasks.register(domain, services, evidence,
+        storage && domain.domain.declaration.localId === 'decision-review' ? {
+          ...storage,
+          writer: {
+            ...storage.writer,
+            commit: (collection, input) => storage.writer.commit(collection, input).pipe(
+              Effect.tap(() => {
+                if (injection.lost || !input.changes.some(change => change.value?.checkpoint)) return Effect.void;
+                injection.lost = true;
+                return Effect.fail(new FeatureProjectStorageError({ reason: 'storage' }));
+              }),
+            ),
+          },
+        } : storage),
+    });
+  }));
+  return injection;
+}
+
+const storedReceipts = (host, projectId) => {
+  const db = new DatabaseSync(join(dirname(host.workspaceRoot), 'host.sqlite'), { readOnly: true });
+  try {
+    return db.prepare(`SELECT value_json FROM plugin_project_records
+      WHERE collection_id = 'decision-review-receipts' AND project_id = ?`).all(projectId)
+      .map(row => JSON.parse(row.value_json));
+  } finally { db.close(); }
+};
 
 test('assisted review sends one selected note through T3 and honors replay, withdrawal and cancellation',
   { skip: !process.env.T3_ROOT, timeout: 60000, phases: 4 }, async (t, { root, phase, previous: binding }) => {
@@ -75,7 +116,7 @@ test('assisted review sends one selected note through T3 and honors replay, with
         assert.equal(yield* drain, 0);
         yield* send('second');
         yield* write('cancel', 'decision-review', 'cancel-review', binding);
-        assert.equal(yield* drain, 0);
+        assert.equal(yield* drain, 1, 'only the storage-only settlement job runs');
         assert.deepEqual(yield* read('model-review', binding), { state: 'cancelled', beforeDispatch: true });
         const requestReview = (id, instanceId) => write(id, 'decision-review', 'request-review',
           { ...binding, modelSelection: { instanceId, model: 'fixture' } });
@@ -236,6 +277,162 @@ test('assisted review sends one selected note through T3 and honors replay, with
   });
 
 // Use the production T3 drivers with a disposable endpoint and no external credentials.
+test('T3 recovers an emitted review whose saved answer lost its write acknowledgment',
+  { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
+    const injection = await loseFirstCheckpointReply();
+    const projectId = 'review-checkpoint-recovery';
+    const host = await currentFixtureHost(t, projectId, undefined, injection.layer);
+    await prepareCitation(host);
+    const scope = { environmentId: host.environmentId, projectId, threadId: 'author' };
+    const { client, seed } = reviewFixture(host, scope);
+    const modelSelection = { instanceId: 'review-fixture', model: 'simulated' };
+    const output = { recommendation: 'revise', explanation: 'Name the storage owner.' };
+    let sends = 0;
+    const provider = await providerLayer(host.infrastructure, modelSelection, request => request.beforeDispatch.pipe(
+      Effect.andThen(Effect.sync(() => { sends++; return output; })),
+    ));
+    const services = host.Domain.layer.pipe(Layer.provideMerge(host.selected), Layer.provideMerge(provider));
+    const drain = await drainGeneration(Layer.empty);
+    await host.run(Effect.gen(function* () {
+      const binding = yield* seed;
+      const { read, write } = yield* client;
+      const [choice] = yield* read('generation-models', {});
+      const input = { ...binding, modelSelection: { ...choice, source: 'provider' } };
+      yield* write('review', 'decision-review', 'request-review', input);
+      assert.equal(yield* drain, 2, 'one attempt saves the answer and T3 retries settlement');
+      assert.equal(injection.lost, true);
+      assert.deepEqual(yield* read('model-review', binding), { state: 'ready', ...output });
+      assert.equal((yield* write('review', 'decision-review', 'request-review', input)).replayed, true);
+      assert.equal(yield* drain, 0);
+      assert.equal(sends, 1);
+    }), services);
+  });
+
+test('Stop after a lost checkpoint acknowledgment clears that saved answer across restart without sending',
+  { skip: !process.env.T3_ROOT, timeout: 60000, phases: 2 }, async (t, { root, phase, previous }) => {
+    const injection = await loseFirstCheckpointReply();
+    const projectId = 'review-stop-after-lost-checkpoint';
+    const host = await currentFixtureHost(t, projectId, root, phase === 0 ? injection.layer : undefined);
+    if (phase === 0) await prepareCitation(host);
+    const scope = { environmentId: host.environmentId, projectId, threadId: 'author' };
+    const { client, seed } = reviewFixture(host, scope);
+    const modelSelection = { instanceId: 'review-fixture', model: 'simulated' };
+    const output = { recommendation: 'revise', explanation: 'Name the storage owner.' };
+    let sends = 0;
+    const provider = await providerLayer(host.infrastructure, modelSelection, request => request.beforeDispatch.pipe(
+      Effect.andThen(Effect.sync(() => { sends++; return output; })),
+    ));
+    const services = host.Domain.layer.pipe(Layer.provideMerge(host.selected), Layer.provideMerge(provider));
+    const [drainOne, drain] = await Promise.all([drainGeneration(Layer.empty, 1), drainGeneration(Layer.empty)]);
+    const receipts = () => storedReceipts(host, projectId);
+    if (phase === 0) return host.run(Effect.gen(function* () {
+      const binding = yield* seed;
+      const { read, write } = yield* client;
+      const [choice] = yield* read('generation-models', {});
+      const request = { ...binding, modelSelection: { ...choice, source: 'provider' } };
+      yield* write('review', 'decision-review', 'request-review', request);
+      assert.equal(yield* drainOne, 1);
+      assert.equal(injection.lost, true);
+      const [{ attempt, checkpoint }] = receipts();
+      assert.deepEqual(checkpoint.output, output, 'the unacknowledged write saved the answer');
+      yield* write('stop', 'decision-review', 'cancel-review', binding);
+      assert.deepEqual(yield* read('model-review', binding), { state: 'no-recommendation' });
+      // A newer request replaces the stopped state before its settlement job runs.
+      yield* write('newer', 'decision-review', 'request-review', request);
+      assert.equal(yield* drainOne, 1, 'the settlement job runs first and never sends');
+      assert.deepEqual(receipts(), [{ attempt, outcome: 'completed' }]);
+      assert.deepEqual(yield* read('model-review', binding), { state: 'pending' });
+      assert.equal(sends, 1);
+      assert.equal(yield* drain, 1, 'the cancelled attempt is never resumed');
+      const [newer] = receipts();
+      assert.notEqual(newer.attempt, attempt);
+      assert.deepEqual(newer, { attempt: newer.attempt, outcome: 'completed' });
+      assert.deepEqual(yield* read('model-review', binding), { state: 'ready', ...output });
+      assert.equal(sends, 2);
+      return { binding, attempt: newer.attempt };
+    }), services);
+    await host.run(Effect.gen(function* () {
+      const { read } = yield* client;
+      assert.deepEqual(receipts(), [{ attempt: previous.attempt, outcome: 'completed' }]);
+      assert.equal(yield* drain, 0);
+      assert.deepEqual(yield* read('model-review', previous.binding), { state: 'ready', ...output });
+      assert.equal(sends, 0);
+    }), services);
+  });
+
+for (const replacement of ['another decision', 'the same decision after it expires']) {
+  test(`a request for ${replacement} clears the replaced attempt's lost-acknowledgment answer before it runs`,
+    { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
+      const injection = await loseFirstCheckpointReply();
+      const projectId = replacement === 'another decision' ? 'review-replaced-decision' : 'review-replaced-expiry';
+      const host = await currentFixtureHost(t, projectId, undefined, injection.layer);
+      await prepareCitation(host);
+      const scope = { environmentId: host.environmentId, projectId, threadId: 'author' };
+      const { client, seed } = reviewFixture(host, scope);
+      const modelSelection = { instanceId: 'review-fixture', model: 'simulated' };
+      const output = { recommendation: 'revise', explanation: 'Name the storage owner.' };
+      let sends = 0;
+      const provider = await providerLayer(host.infrastructure, modelSelection, request => request.beforeDispatch.pipe(
+        Effect.andThen(Effect.sync(() => { sends++; return output; })),
+      ));
+      const services = host.Domain.layer.pipe(Layer.provideMerge(host.selected), Layer.provideMerge(provider));
+      const [drainOne, drain] = await Promise.all([drainGeneration(Layer.empty, 1), drainGeneration(Layer.empty)]);
+      const receipts = () => storedReceipts(host, projectId);
+      // The replaced request expires 60 seconds after T3 accepts it.
+      const afterExpiry = effect => Effect.gen(function* () {
+        const clock = yield* Clock.Clock;
+        const shift = 61_000;
+        return yield* effect.pipe(Effect.provideService(Clock.Clock, Object.create(clock, {
+          currentTimeMillis: { value: Effect.map(clock.currentTimeMillis, now => now + shift) },
+          currentTimeMillisUnsafe: { value: () => clock.currentTimeMillisUnsafe() + shift },
+          currentTimeNanos: { value: Effect.map(clock.currentTimeNanos, now => now + BigInt(shift) * 1_000_000n) },
+          currentTimeNanosUnsafe: { value: () => clock.currentTimeNanosUnsafe() + BigInt(shift) * 1_000_000n },
+        })));
+      });
+      await host.run(Effect.gen(function* () {
+        const binding = yield* seed;
+        const { read, write } = yield* client;
+        const [choice] = yield* read('generation-models', {});
+        const selection = { ...choice, source: 'provider' };
+        yield* write('review', 'decision-review', 'request-review', { ...binding, modelSelection: selection });
+        assert.equal(yield* drainOne, 1);
+        assert.equal(injection.lost, true);
+        const [{ attempt, checkpoint }] = receipts();
+        assert.deepEqual(checkpoint.output, output, 'the unacknowledged write saved the answer');
+        assert.deepEqual(yield* read('model-review', binding), { state: 'pending' });
+        let next = binding;
+        if (replacement === 'another decision') {
+          const { worktree, digest } = binding;
+          yield* write('save-other', 'knowledge', 'remember',
+            { path, worktree, digest, projectRevision: 1, note: 'Keep the cache warm.' });
+          yield* write('vote-other', 'decision-curation', 'decision-feedback',
+            { path, worktree, digest, decisionRevision: 2, feedbackRevision: 1, verdict: 'unhelpful' });
+          next = { path, worktree, digest, decisionRevision: 2, feedbackRevision: 2 };
+        }
+        yield* (replacement === 'another decision' ? effect => effect : afterExpiry)(Effect.gen(function* () {
+          yield* write('replace', 'decision-review', 'request-review', { ...next, modelSelection: selection });
+          assert.deepEqual(yield* read('model-review', next), { state: 'pending' });
+          assert.equal(yield* drainOne, 1, 'the settlement job runs first and never sends');
+          assert.equal(sends, 1);
+          assert.deepEqual(receipts(), [{ attempt, outcome: 'completed' }]);
+          assert.equal(yield* drain, 1, 'the cancelled attempt is never resumed');
+          assert.equal(sends, 2, 'the new request sends once');
+          assert.deepEqual(yield* read('model-review', next), { state: 'ready', ...output });
+          const settled = receipts();
+          assert.ok(!JSON.stringify(settled).includes(output.explanation));
+          const newer = settled.filter(receipt => receipt.attempt !== attempt);
+          assert.equal(newer.length, 1);
+          assert.deepEqual(newer[0], { attempt: newer[0].attempt, outcome: 'completed' });
+          assert.deepEqual(settled.filter(receipt => receipt.attempt === attempt),
+            replacement === 'another decision' ? [{ attempt, outcome: 'completed' }] : [],
+            'the same decision shares one receipt');
+          assert.equal(yield* drain, 0);
+          assert.equal(sends, 2);
+        }));
+      }), services);
+    });
+}
+
 async function reviewEndpoint(t, output) {
   const requests = [];
   const started = Promise.withResolvers();
@@ -328,7 +525,8 @@ test('pending review can be cancelled across ' + (priorStore ? 'installed downgr
     yield* (yield* EffectOutboxV2).reconcileAfterProcessLoss;
     const { read, write } = yield* client;
     assert.equal((yield* write('queue', 'decision-review', 'request-review', input)).replayed, true);
-    assert.equal(yield* drain, 0);
+    // Only the current release queues a storage-only settlement job with Stop.
+    assert.equal(yield* drain, priorStore ? 0 : 1);
     assert.deepEqual(yield* read('model-review', binding), cancelled);
     yield* noDispatch;
   }), services);

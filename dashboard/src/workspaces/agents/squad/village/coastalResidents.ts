@@ -30,6 +30,20 @@ type Occupant = {
 // orientation and height, including for recorded work at a terraced address.
 const house = { x: 0, z: 0 };
 const at = { x: -.94, z: 3.7 };
+
+function placeYard(root: T.Group, gate: Gate) {
+  root.scale.setScalar(.32);
+  root.rotation.y = gate.facing + Math.PI;
+  root.position.copy(gate.at).add(v(1.08, 0, -1.03).applyQuaternion(root.quaternion));
+}
+
+export function stationAt(gate: Gate, activity: RecordedActivity) {
+  const root = new T.Group();
+  placeYard(root, gate);
+  const { x, z } = stations[activity];
+  return root.localToWorld(v(x, 0, z));
+}
+
 export function coastalResidents(parent: T.Group) {
   const mounted = new Map<string, Occupant>();
   const threads = new Map<string, string>();
@@ -139,13 +153,11 @@ export function coastalResidents(parent: T.Group) {
       let resident = mounted.get(id);
       if (!resident) {
         const root = group(parent);
-        root.scale.setScalar(.32);
         resident = { root, work: group(root), key: '' };
         mounted.set(id, resident);
       }
       const { root } = resident;
-      root.rotation.y = gate.facing + Math.PI;
-      root.position.copy(gate.at).add(v(1.08, 0, -1.03).applyQuaternion(root.quaternion));
+      placeYard(root, gate);
       const tasks = occupations(row);
       const benches = row.recorded ?? tasks.filter((task): task is RecordedActivity => Object.hasOwn(stations, task));
       const task = !row.recorded && benches.find(t => t === resident.task) || benches[0];

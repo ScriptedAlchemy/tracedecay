@@ -1,7 +1,8 @@
+import { bandRows } from '../../../../../scripts/bramblewick-index/districts.mjs';
 import { retainAssignments, squadHash } from '../layout.ts';
 import { firstLane, laneSpacing } from './avenue.ts';
 
-export const bandLanes = 8;
+export const bandLanes = bandRows;
 export const bandSpan = bandLanes + 1;
 const terraceDoors = 12;
 export const homeSlot = 0;

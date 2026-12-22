@@ -2,8 +2,8 @@ import { Box3, Group, Mesh, Vector3 } from 'three';
 import { expect, it } from 'vitest';
 import type { FileObservation, ToolObservation } from '../model.ts';
 import { stationApproach } from './activity.ts';
-import { addressOf, lots } from './geography.ts';
 import { reconstruct, timeline } from './playback.ts';
+import { replayAddress } from './replayAddresses.testHelper.ts';
 import { replayMotion } from './replayMotion.ts';
 import type { Resident } from './residents.ts';
 import { yard } from './workshops.ts';
@@ -40,16 +40,11 @@ function renderFrame(motion: Motion, second: number, still = false, scene = stre
   const moments = timeline(scene.flat());
   const index = moments.findIndex((moment) => moment.time === start + second * 1000);
   const rows = reconstruct(scene, moments, index).flat();
-  const centers = lots(Math.max(...rows.map((row) => row.lot!)) + 1);
-  motion.frame(rows.map((row) => {
-    const address = addressOf(row, centers[row.lot!]!);
-    return {
-      ...address,
-      direction: -Math.sign(address.angle),
-      id: row.actor.id,
-      ...(row.recorded && { tasks: row.recorded }),
-    };
-  }), still);
+  motion.frame(rows.map(row => ({
+    ...replayAddress(row),
+    id: row.actor.id,
+    ...(row.recorded && { tasks: row.recorded }),
+  })), still);
   return rows;
 }
 
@@ -118,11 +113,11 @@ it('keeps an idle resident at their own terminal when a checkout neighbor makes 
     recorded: ['file_change'], home: { area: 'ui' },
   });
   const idle = rows.find((row) => row.actor.id === 'idle')!;
-  const { house, angle } = addressOf(idle, lots(idle.lot! + 1)[idle.lot!]!);
+  const { house, direction } = replayAddress(idle);
   expect(motion.walking('idle')).toBe(false);
   const resting = motion.pose('idle', 1.2);
   expect(resting).toEqual({ ...terminal, busy: false });
-  expect(resting).toMatchObject(stationApproach('command', -Math.sign(angle), house));
+  expect(resting).toMatchObject(stationApproach('command', direction, house));
 });
 
 it('keeps an idle owner with their house when another resident moves its file', () => {
@@ -139,7 +134,7 @@ it('keeps an idle owner with their house when another resident moves its file', 
   const owner = renderFrame(motion, 1, false, scene).find((row) => row.actor.id === 'owner')!;
   expect(owner).toMatchObject({ recorded: [], home: { area: 'app' } });
   expect(owner.lot).not.toBe(before.lot);
-  const { at } = addressOf(owner, lots(owner.lot! + 1)[owner.lot!]!);
+  const { at } = replayAddress(owner);
   expect(motion.pose('owner', 1)).toMatchObject({ x: at.x, z: at.z, busy: false, step: 0 });
 });
 

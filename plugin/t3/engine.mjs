@@ -19,16 +19,22 @@ import { defaultDeadlineMs } from './src/core/deadline.ts';
 import { queryCheckout } from './src/core/standaloneIdentity.ts';
 import { acquireReader } from './src/core/standaloneQuerySession.ts';
 import { git } from './src/core/git.mjs';
-import { capture, digest, extensions, logicalPath, placeSuffix, readHead, readSource, sample, source,
+import { capture, digest, extensions, logicalPath, placeSuffix, readHead, readSource, sample, searchTerms, source,
   stillSample, testPath, verified } from './src/core/workerSources.mjs';
 import { ProjectCodeQuery, ProjectCodeQueryResult } from './src/core/projectCode.ts';
 import { queryFrameBytes as frameBytes, queryResultBytes as resultBytes } from './src/core/queryFrame.ts';
 import { readSourceRange } from './src/core/sourceRange.ts';
+import { surveyCursor } from './src/core/surveyCursor.mjs';
 import { maxProgramBytes, Places, PlaceSearchHit, placeSliceBytes, RepositoryGraph, StandaloneSurvey, Survey,
   workerGraphInput, workerPlacesInput, workerSurveyInput } from './src/core/survey.ts';
 import { verifyEngineAddon } from './src/core/verifyEngineAddon.mjs';
 
 const unavailable = Object.freeze({ state: 'unavailable' });
+// A Git or source-discovery deadline says nothing about the requested path or
+// symbol, so a code query reports it apart from an absent selector.
+const timedOut = Object.freeze({ state: 'unavailable', cause: 'timeout' });
+const timeoutFailure = cause => cause.reasons.some(reason => Cause.isFailReason(reason) &&
+  (Cause.isTimeoutError(reason.error) || reason.error?.code === 'ETIMEDOUT'));
 const staleSurvey = Object.freeze({ state: 'stale' });
 const importEvidence = new Set(['dependencies', 'references', 'impact', 'affected', 'dead-code']);
 const staticAuthorities = new Set(['syntax_exact', 'name_resolved', 'compiler_or_lsp_resolved']);
@@ -458,18 +464,17 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
       if (stat.isFile() && Number.isSafeInteger(stat.size)) entry.bytes = stat.size;
     }).pipe(Effect.ignore), { concurrency: sample.concurrency, discard: true });
   }
-  let next;
+  let next, generation;
   if (standalone) {
     const current = yield* (branches ? Effect.all([refsOf, treesOf], { concurrency: sample.concurrency }) : listPaths);
     if (inventory.some((snapshot, index) => snapshot !== current[index])) return staleSurvey;
     // A replacement checkout can have the same path, HEAD and visible entries.
-    const generation = digest(JSON.stringify([
+    generation = digest(JSON.stringify([
       'survey-v1', physicalCheckoutId, head, branch, directory, branches, search, filesOnly, inventory, ordering,
     ]));
-    const continuationAt = position => digest(JSON.stringify([generation, position]));
-    if (offset > 0 && standalone.continuation !== continuationAt(offset)) return staleSurvey;
+    if (offset > 0 && standalone.continuation !== surveyCursor(generation, offset).continuation) return staleSurvey;
     const nextOffset = pageOffset + (branches ? tips.length : entries.length);
-    next = nextOffset < total ? { offset: nextOffset, continuation: continuationAt(nextOffset) } : null;
+    next = nextOffset < total ? surveyCursor(generation, nextOffset) : null;
   }
   if (head !== (yield* readHead(root)) || branch !== (yield* branchOf)) return standalone ? staleSurvey : unavailable;
   const result = {
@@ -482,7 +487,7 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
     count,
     total,
     ...(revision !== undefined && { directoryRevision: revision }),
-    ...(next !== undefined && { next }),
+    ...(next !== undefined && { next, generation }),
     changes,
     partial,
     observedAt: yield* Clock.currentTimeMillis,
@@ -718,11 +723,11 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
     land.pending = undefined;
     const result = yield* read(worktreePath, input).pipe(Effect.catchCauseIf(
       cause => !Cause.hasInterrupts(cause) && Boolean(input?.projectCode || input?.codeLineage || graph || input?.worldPlaces),
-      () => Effect.succeed(absent()),
+      cause => Effect.succeed(input?.projectCode && timeoutFailure(cause) ? timedOut : absent()),
     ));
     if (graph) return validGraph(result) ? result : absent();
     if (input?.worldPlaces !== undefined) return validPlaces(result) ? result : unavailable;
-    if (input?.projectCode !== undefined) return validProjectCodeResult(result) ? result : unavailable;
+    if (input?.projectCode !== undefined) return result === timedOut || validProjectCodeResult(result) ? result : unavailable;
     if (input?.survey !== undefined) {
       if (input.survey?.standalone && result === staleSurvey) return result;
       const valid = input.survey?.standalone ? validStandaloneSurvey : validSurvey;
@@ -834,13 +839,16 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
     // For path-only impact, prioritize files mentioning the module in an import.
     const module = path && posix.basename(path, posix.extname(path));
     const imported = module && module !== 'index' ? '/' + module : undefined;
+    const words = code?.operation === 'search' ? searchTerms(code.text).terms : [];
+    // Files that declare the joined name are likely to define the match.
+    const joined = words.length > 1 ? [words.join(''), words.join('_')] : [];
     const terms = graph ? undefined : inspect ? retained?.terms : {
       literals: [
-        code?.text, !code?.filePath && code?.name, code?.symbol?.name, code?.from?.name, code?.to?.name,
+        ...words, !code?.filePath && code?.name, code?.symbol?.name, code?.from?.name, code?.to?.name,
         code ? (code.operation === 'affected' || code.direction === 'imported-by') && imported :
           input.symbol ?? imported,
       ].filter(value => typeof value === 'string' && value.trim() && !/[\0\n\r]/.test(value)),
-      identifiers: [code?.text, !code?.filePath && code?.name,
+      identifiers: [...words, ...joined, !code?.filePath && code?.name,
         ...[code?.symbol, code?.from, code?.to].map(selector => !selector?.filePath && selector?.name)]
         .filter(name => name && /^[A-Za-z_$][\w$]*$/.test(name)),
       search: code?.operation === 'search',
@@ -1702,8 +1710,9 @@ async function repositoryGraph(query, facts, snapshot, sourceWindows, unused) {
 function displaySymbol(row, file) {
   const span = file.declaration(row);
   if (!span || row.name.length > 512 || row.qualifiedName.length > 2048) return null;
-  const { id, name, qualifiedName, kind, path, startLine, endLine } = row;
+  const { id, identity, name, qualifiedName, kind, path, startLine, endLine } = row;
   return { id, name, qualifiedName, kind, language: file.language, path, startLine, endLine, ...span,
+    ...(identity !== undefined && { identity }),
     signature: row.signature?.length <= 2048 ? row.signature : null, isExported: row.visibility === 'public' };
 }
 
@@ -1873,6 +1882,27 @@ const unusedFunctions = Effect.fn('TraceDecay.unusedFunctions')(function* (root,
     limited: eligible.size < paths.length || candidates.length > batch.length };
 });
 
+// Scores a lowercase declaration name. With several words, a name that is
+// exactly one of them ranks high only when its qualified name has the rest.
+function nameScorer(terms) {
+  const words = terms.map(term => term.toLowerCase());
+  if (words.length === 1) {
+    const [text] = words;
+    return (name, qualified) => ({ covered: 1, score: name === text ? 4 : name.startsWith(text) ? 3 :
+      name.includes(text) ? 2 : qualified.includes(text) ? 1 : 0 });
+  }
+  const joined = words.join('');
+  return (name, qualified) => {
+    const compact = name.replace(/[\s_-]+/g, '');
+    const named = words.filter(word => name.includes(word)).length;
+    const covered = words.filter(word => name.includes(word) || qualified.includes(word)).length;
+    const every = covered === words.length;
+    const score = compact === joined ? 7 : every && words.includes(name) ? 6 : compact.startsWith(joined) ? 5 :
+      named === words.length ? 4 : words.includes(name) ? 3 : named ? 2 : covered ? 1 : 0;
+    return { score, covered };
+  };
+}
+
 function projectQuery(query, report, facts, snapshot, sourceWindows, unused) {
   const { operation } = query;
   const { limitations } = report.coverage;
@@ -2026,15 +2056,13 @@ function projectQuery(query, report, facts, snapshot, sourceWindows, unused) {
         for (const edge of incoming.get(row.id) ?? []) if (edge.kind === 'imports') connect(edge);
       }
     } else if (operation === 'search') {
-      const text = query.text.toLowerCase();
+      const scoreName = nameScorer(search.terms);
       const ranked = [];
       for (const row of declarations) {
-        const name = row.name.toLowerCase();
-        const score = name === text ? 4 : name.startsWith(text) ? 3 : name.includes(text) ? 2 :
-          row.qualifiedName.toLowerCase().includes(text) ? 1 : 0;
-        if (score) ranked.push({ id: row.id, score, test: Number(row.test || testPath(row.path)) });
+        const match = scoreName(row.name.toLowerCase(), row.qualifiedName.toLowerCase());
+        if (match.score) ranked.push({ id: row.id, ...match, test: Number(row.test || testPath(row.path)) });
       }
-      ranked.sort((a, b) => b.score - a.score || a.test - b.test);
+      ranked.sort((a, b) => b.score - a.score || b.covered - a.covered || a.test - b.test);
       if (ranked.length > limit) limited();
       for (const { id, score } of ranked.slice(0, limit)) {
         if (add(id)) result.matches.push({ symbol: symbol(id), score, highlights: [] });
@@ -2141,7 +2169,14 @@ function projectQuery(query, report, facts, snapshot, sourceWindows, unused) {
   if (operation === 'affected' || operation === 'impact') limitations.push(
     'Import edges indicate static dependencies. Only calls establish direct callers and test paths.');
   if (operation === 'dependencies') limitations.push('Dependencies include resolved imports and cross-file call or use candidates.');
-  if (operation === 'search') limitations.push('Search ranks exact names, prefixes, substrings and qualified names in that order.');
+  const search = operation === 'search' ? searchTerms(query.text) : undefined;
+  if (search) {
+    limitations.push(search.terms.length > 1
+      ? 'Search ranks names that join every word first, then names containing every word, then partial matches.'
+      : 'Search ranks exact names, prefixes, substrings and qualified names in that order.');
+    if (search.ignored) limitations.push(`Search used ${search.terms.length} of ${search.terms.length + search.ignored} distinct words. ` +
+      'Single characters and words past the limit were ignored.');
+  }
   let limit = query.limit ?? 50;
   // A dependency response includes the queried path. Preserve its file list
   // when only the extra declaration rows need to shrink to fit the frame.

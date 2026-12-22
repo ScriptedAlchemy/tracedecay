@@ -444,7 +444,7 @@ test('provider steps retain usage, citations and uncertainty through ' + recover
     await older.run(Effect.gen(function* () {
       assert.deepEqual(yield* invoke(older), { state: 'unavailable' });
       assert.deepEqual(yield* invoke(older, hostedSummaryHistoryDefinition, { runId: 'run-1' }), { state: 'unavailable' });
-      assert.equal((yield* dispatches).length, 4);
+      assert.equal((yield* dispatches).length, 7);
     }));
     return previous;
   }
@@ -457,7 +457,7 @@ test('provider steps retain usage, citations and uncertainty through ' + recover
   const { EffectOutboxV2 } = await load('orchestration-v2/EffectOutbox');
 
   let entered = 0;
-  let indeterminate = false;
+  let interruptedStep;
   const generate = ({ prompt, beforeDispatch }) => Effect.gen(function* () {
     yield* beforeDispatch;
     entered++;
@@ -465,7 +465,8 @@ test('provider steps retain usage, citations and uncertainty through ' + recover
     const reportUsage = yield* ReportUsage;
     yield* reportUsage({ usageStatus: 'complete', usageScope: 'main_agent', hasSubagents: false,
       inputTokens: 91 + entered, outputTokens: 7 });
-    if (indeterminate)
+    const step = rows[0].key ? 'leaf' : 'rollup';
+    if (step === interruptedStep)
       return yield* new TextGenerationError({ operation: 'generateFeature', detail: 'simulated reply lost' });
     const sourceKeys = [...new Set(rows.flatMap(row => row.key ?? row.statements.flatMap(statement => statement.sourceKeys)))];
     return { statements: [{ text: 'Keep the durable evidence.', sourceKeys }] };
@@ -491,20 +492,31 @@ test('provider steps retain usage, citations and uncertainty through ' + recover
     const cited = yield* invoke(current, hostedSummaryHistoryDefinition, { runId: 'run-1', step: 0, maxChars: 64 });
     assert.equal(cited.state, 'ready');
     assert.ok(cited.excerpts[0].text.startsWith('界'));
-    indeterminate = true;
+    interruptedStep = 'leaf';
     const next = exchange(scope.threadId, 2, turn.duplicate.occurredAt);
     yield* sink.write({ events: [next.started, ...next.terminal] });
     assert.equal(yield* drain, 1);
     assert.equal((yield* invoke(current)).generationIssue, 'interrupted');
+
+    interruptedStep = 'rollup';
+    const last = exchange(scope.threadId, 3, next.duplicate.occurredAt, {
+      input: { text: '葉'.repeat(4_500) }, replies: [{ text: '答'.repeat(4_500) }],
+    });
+    yield* sink.write({ events: [last.started, ...last.terminal] });
+    assert.equal(yield* drain, 3);
+    const interrupted = yield* invoke(current);
+    assert.equal(interrupted.generationIssue, 'interrupted');
+    assert.equal(interrupted.latestRun.runId, 'run-3');
+    assert.deepEqual(interrupted.summary, publication.summary);
     const receipts = yield* dispatches;
-    assert.equal(receipts.length, 4);
-    assert.equal(new Set(receipts.map(row => row.task_id)).size, 4);
-    assert.equal(new Set(receipts.map(row => row.dispatch_id)).size, 4);
-    assert.equal(receipts.filter(row => row.outcome === 'returned').length, 3);
-    assert.equal(receipts.filter(row => row.outcome === 'failed').length, 1);
-    assert.deepEqual(receipts.map(row => JSON.parse(row.usage_json).inputTokens).sort(), [92, 93, 94, 95]);
+    assert.equal(receipts.length, 7);
+    assert.equal(new Set(receipts.map(row => row.task_id)).size, 7);
+    assert.equal(new Set(receipts.map(row => row.dispatch_id)).size, 7);
+    assert.equal(receipts.filter(row => row.outcome === 'returned').length, 5);
+    assert.equal(receipts.filter(row => row.outcome === 'failed').length, 2);
+    assert.deepEqual(receipts.map(row => JSON.parse(row.usage_json).inputTokens).sort(), [92, 93, 94, 95, 96, 97, 98]);
     assert.ok(receipts.every(row => row.attempt_count === 1 && row.route_revision === choice.revision));
-    assert.equal(entered, 4);
+    assert.equal(entered, 7);
     return { publication, cited, receipts, startedAt: DateTime.formatIso(next.started.occurredAt) };
   }), services);
 
@@ -512,10 +524,12 @@ test('provider steps retain usage, citations and uncertainty through ' + recover
   const next = exchange(scope.threadId, 2, DateTime.makeUnsafe(before.startedAt));
   await current.run(Effect.gen(function* () {
     yield* (yield* EffectOutboxV2).reconcileAfterProcessLoss;
-    yield* (yield* current.Sink.EventSinkV2).write({ events: [next.duplicate] });
+    const last = exchange(scope.threadId, 3, next.duplicate.occurredAt);
+    yield* (yield* current.Sink.EventSinkV2).write({ events: [next.duplicate, last.duplicate] });
     assert.equal(yield* drain, 0);
     const after = yield* invoke(current);
     assert.equal(after.generationIssue, 'interrupted');
+    assert.equal(after.latestRun.runId, 'run-3');
     assert.deepEqual(after.summary, before.publication.summary);
     const expanded = yield* invoke(current, hostedSummaryHistoryDefinition, { runId: 'run-1', step: 0, maxChars: 64 });
     assert.deepEqual(expanded, before.cited);

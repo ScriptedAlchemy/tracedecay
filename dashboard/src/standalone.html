@@ -10,7 +10,31 @@
   <main>
     <header>TraceDecay <span>Local checkout</span></header>
     <h1>Source and impact</h1>
-    <form id="lookup">
+    <label>Checkout <select id="checkout"></select></label>
+    <button id="refresh" type="button">Refresh checkout</button>
+    <button id="explore" type="button" disabled>Explore Bramblewick</button>
+    <div id="browse" hidden>
+      <h2 id="directory"></h2>
+      <p id="directory-coverage"></p>
+      <button id="parent" type="button">Parent directory</button>
+      <ul id="entries"></ul>
+      <button id="next-directory" type="button" hidden>Next directory page</button>
+      <button id="read-routes" type="button" hidden>Read static routes</button>
+      <section id="route-reading" hidden>
+        <div><h2>Static routes</h2><p id="route-coverage"></p><ul id="routes"></ul></div>
+      </section>
+      <section id="file-reading" hidden>
+        <div>
+          <h2 id="file-location"></h2>
+          <pre id="file-source"></pre>
+          <small id="file-digest"></small>
+          <button id="walk-file" type="button" hidden>Walk to file</button>
+          <h2>Symbols</h2><p id="symbol-coverage"></p><ul id="symbols"></ul>
+          <button id="next-source" type="button" hidden>Next source page</button>
+        </div>
+      </section>
+    </div>
+    <form id="lookup" hidden>
       <label>File in checkout<input name="path" placeholder="src/main.ts" required></label>
       <label>Symbol<input name="symbol" required></label>
       <button>Inspect</button>
@@ -31,5 +55,6 @@
       </form>
     </article>
   </main>
+  <dialog id="bramblewick" aria-label="Bramblewick"></dialog>
 </body>
 </html>
