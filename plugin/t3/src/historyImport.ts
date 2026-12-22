@@ -17,7 +17,7 @@ const fail = (reason: ConversationError['reason']) => new ConversationError({ re
 // Erasing a revision is deterministic, so retries and replicas agree on the tombstone.
 const erasure = (scope: string, runId: string, revision: string) => hash([scope, runId, { previous: revision }]);
 
-const liveBody = Effect.fn('TraceDecay.liveHistoryBody')(function* (
+export const liveBody = Effect.fn('TraceDecay.liveHistoryBody')(function* (
   scope: string, runId: string, revision: string, record: string, reason: 'invalid-input' | 'invalid-record',
 ) {
   const body = yield* decodeHistoryBody(record).pipe(Effect.mapError(() => fail(reason)));
@@ -28,19 +28,21 @@ const liveBody = Effect.fn('TraceDecay.liveHistoryBody')(function* (
 // An archive can predate credential redaction. Its revisions cover the original
 // text, so verify them first, then store a redacted body under its own revision.
 // The same archive always yields the same revision, which keeps retries safe.
-const redactBody = Effect.fn('TraceDecay.redactHistoryBody')(function* (
+// The earlier revision covers the original text and could confirm a guess of a
+// short secret, so a redacted body starts a new chain.
+export const redactBody = Effect.fn('TraceDecay.redactHistoryBody')(function* (
   scope: string, runId: string, revision: string, body: Effect.Success<ReturnType<typeof liveBody>>,
 ) {
   const record = JSON.stringify(body);
   if ('gap' in body) return { revision, record, redacted: false };
   const safe = {
-    ...body, messages: body.messages.map(message => ({ ...message, text: redactCredentials(message.text) })),
+    previous: null, messages: body.messages.map(message => ({ ...message, text: redactCredentials(message.text) })),
     summary: body.summary === null ? null : redactCredentials(body.summary),
   };
-  if (JSON.stringify(safe) === record) return { revision, record, redacted: false };
+  if (JSON.stringify({ ...safe, previous: body.previous }) === record) return { revision, record, redacted: false };
   // A marker can outgrow the text limit. Withhold that run instead.
   const stored = yield* decodeHistoryBody(JSON.stringify(safe)).pipe(
-    Effect.orElseSucceed(() => ({ previous: body.previous, gap: 'source-withheld' } as const)));
+    Effect.orElseSucceed(() => ({ previous: null, gap: 'source-withheld' } as const)));
   return { revision: hash([scope, runId, stored]), record: JSON.stringify(stored), redacted: true };
 });
 

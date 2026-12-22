@@ -34,6 +34,7 @@ import { standaloneCommand } from './src/core/standaloneServerInfo.ts';
 import { checkEvidence, readFileBytes } from './src/core/evidenceFreshness.ts';
 import { redactCredentials } from './src/core/credentials.ts';
 import { historySql, openHistoryFile, readDecisionHistoryFile, requireStandaloneHistory } from './src/historyFile.ts';
+import { storedCredentials } from './src/historyCredentials.ts';
 import { conversationHistory, conversationFrameBytes, decodeHistoryFrame } from './src/standaloneHistory.ts';
 import { decisionHistory, retracted } from './src/standaloneDecisions.ts';
 
@@ -542,6 +543,10 @@ async function main() {
     return runCli(Effect.scoped(impact({ root, history, path, symbol, note }, reads).pipe(Effect.tap(result =>
       Effect.sync(() => result.credentialsRedacted && console.warn('The note appeared to contain a credential, so a ' +
         'redacted note was saved. To reword it, retract this decision and save a new one.'))))), streams);
+  }
+  if (operation.name === 'stored-credentials') {
+    if (positionals.length || !history) return usage('tracedecay ' + operation.usage);
+    return runCli(Effect.scoped(storedCredentials(history, values['stored-credentials'])), streams);
   }
   if (positionals.length !== 1) return usage('tracedecay ' + operation.usage);
   if (operation.name === 'hook') {
