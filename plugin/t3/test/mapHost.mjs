@@ -38,7 +38,7 @@ export function mapHost(records, directory, { projectId = 'p', environmentId = '
   const stopped = Effect.runPromise(provide(Effect.scoped(keepMaps)), { signal: controller.signal }).catch(() => {});
   return {
     /** A page of a worker, as the plugin's own operations read it. An absent member is a repository that a thread selected. */
-    page: (reader, survey, { member = '', worktree = null, root } = {}) => Effect.runPromise(provide(readPlaced({ environmentId, projectId }, member ?? undefined,
+    page: (reader, survey, { member = 'project', worktree = null, root } = {}) => Effect.runPromise(provide(readPlaced({ environmentId, projectId }, member ?? undefined,
       { environmentId, directory: '', offset: 0, branches: false, ...survey },
       input => Effect.tryPromise(() => reader.query({ worktreePath: worktree, ...(root && { repositoryRoot: root }), input }))))),
     async close() { controller.abort(); await stopped; },

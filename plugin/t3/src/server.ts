@@ -528,11 +528,9 @@ function queryProjectEngine(invocation: ProjectInvocation, repository: string | 
   return query ?? Effect.fail(new FeatureServiceError({ reason: 'unavailable' }));
 }
 
-/** T3 keeps the first half of an ID for as long as the repository stays at its path. The second half names the checkout. */
-const repositoryKey = (id: string) => id.slice(0, 64);
 /** A page of a project's streets. Its doors stand on the saved map of the selected repository. */
 const placedProject = (invocation: ProjectInvocation, repository: string | undefined, survey: typeof surveyInput.Type) =>
-  readPlaced(invocation.scope as ProjectScope, repository === undefined ? '' : repositoryKey(repository),
+  readPlaced(invocation.scope as ProjectScope, repository === undefined ? 'project' : 'repository',
     { ...survey, environmentId: invocation.scope.environmentId }, input => queryProjectEngine(invocation, repository, input))
     .pipe(Effect.flatMap(decodeSurvey));
 /** Only a map from a newer release has an answer that asking again cannot change. */
@@ -557,7 +555,7 @@ const checkoutMap = implementFeatureOperation(threadSurvey, Effect.fn('TraceDeca
   const { queryProjectWorker, scope } = yield* FeatureInvocation;
   if (!queryProjectWorker) return yield* unavailableMap();
   // A thread names a repository by an ID of its own, which says nothing about the member of the project.
-  return yield* readPlaced(scope, repository === undefined ? '' : undefined, { ...input, environmentId: scope.environmentId },
+  return yield* readPlaced(scope, repository === undefined ? 'project' : undefined, { ...input, environmentId: scope.environmentId },
     input => queryProjectWorker('project', 'engine', input, repository))
     .pipe(Effect.flatMap(decodeSurvey),
       // A registered repository has Git history. A folder page means the checkout is gone.

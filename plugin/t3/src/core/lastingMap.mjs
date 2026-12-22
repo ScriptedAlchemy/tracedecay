@@ -88,7 +88,7 @@ function withTurn(entry, turn) {
   return turn || rest.length ? [lot, turn, ...rest] : lot;
 }
 
-const known = ['format', 'layout', 'stamp', 'salt', 'home', 'members', 'next', 'peak', 'turn', 'hills', 'freed', 'files', 'streets'];
+const known = ['format', 'layout', 'stamp', 'salt', 'home', 'checkout', 'members', 'next', 'peak', 'turn', 'hills', 'freed', 'files', 'streets'];
 const unknownIn = head => Object.fromEntries(Object.entries(head).filter(([field]) => !known.includes(field)));
 
 /** Fail unless this release may read, extend and replace the record. */
@@ -120,9 +120,9 @@ function checked(map) {
 function sealed(map) {
   map.files.settle('files');
   map.streets.settle('streets');
-  const { salt, home, members, next, peak, turn, hills, freed, rest } = checked(map);
-  const body = { format: mapFormat, layout: map.layout, salt, ...(home !== undefined && { home }), members, next, peak, turn, hills, freed,
-    files: map.files.parts.map(part => part.stamp), streets: map.streets.parts.map(part => part.stamp), ...rest };
+  const { salt, home, checkout, members, next, peak, turn, hills, freed, rest } = checked(map);
+  const body = { format: mapFormat, layout: map.layout, salt, ...(home !== undefined && { home }), ...(checkout && { checkout }),
+    members, next, peak, turn, hills, freed, files: map.files.parts.map(part => part.stamp), streets: map.streets.parts.map(part => part.stamp), ...rest };
   return { ...map, stamp: stampOf(body), head: { ...body, stamp: stampOf(body) } };
 }
 
@@ -146,8 +146,8 @@ export function openMap(head, part) {
     found.parts.forEach(({ entries }, index) => { for (const name of entries.keys()) if (found.at(name) !== index) throw damaged(); });
     return found;
   }
-  const { layout, salt, home, members, next, peak, turn, hills, freed } = head;
-  return checked({ layout, salt, home, members, next, peak, turn, hills, freed, rest: unknownIn(head),
+  const { layout, salt, home, checkout, members, next, peak, turn, hills, freed } = head;
+  return checked({ layout, salt, home, checkout, members, next, peak, turn, hills, freed, rest: unknownIn(head),
     files: names('files'), streets: names('streets'), stamp, head });
 }
 
@@ -192,7 +192,7 @@ export function mustGiveUp(map, paths, name) {
  * which is `map` itself when no file, street or hill was added or given up. A
  * checkout that only shows fewer files changes nothing.
  */
-export function placeOn(map, paths, { salt, home, member, history, held, name = nameIn(map?.salt ?? salt) }) {
+export function placeOn(map, paths, { salt, home, checkout, member, history, held, name = nameIn(map?.salt ?? salt) }) {
   const survey = districtSurvey(paths, { ...(map ? { previous: previousOf(map) } : { history }), key: name, held });
   const files = (map?.files ?? new Names()).draft(), streets = (map?.streets ?? new Names()).draft();
   let changed = !map;
@@ -223,7 +223,7 @@ export function placeOn(map, paths, { salt, home, member, history, held, name = 
   }
   const { next, peak, hills, freed } = survey;
   const members = member === undefined || map?.members.includes(member) ? map?.members ?? [] : [...map?.members ?? [], member];
-  const moved = home !== undefined && home !== map?.home;
+  const moved = home !== undefined && home !== map?.home || checkout !== undefined && differs(checkout, map?.checkout);
   changed ||= next !== map.next || peak !== map.peak || differs(hills, map.hills) || differs(freed, map.freed) ||
     members !== map.members || moved;
   if (!changed) return { survey, map };
@@ -237,7 +237,7 @@ export function placeOn(map, paths, { salt, home, member, history, held, name = 
     const entry = files.get(id);
     if (turnOf(entry)) files.set(id, withTurn(entry, 0));
   }
-  return { survey, map: sealed({ layout: mapLayout, salt, rest: {}, ...map, ...(home !== undefined && { home }), members,
+  return { survey, map: sealed({ layout: mapLayout, salt, rest: {}, ...map, ...(home !== undefined && { home }), ...(checkout && { checkout }), members,
     next, peak, turn, hills, freed, files, streets }) };
 }
 

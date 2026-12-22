@@ -9,6 +9,7 @@ import { test } from 'node:test';
 import { districtSurvey, parcelLand } from '../../../dashboard/scripts/bramblewick-index/districts.mjs';
 import { createWorker } from '../engine.mjs';
 import { changesTo, nameIn, openMap, packMap, placeOn, stampOf, unpackMap } from '../src/core/lastingMap.mjs';
+import { memberKey } from '../src/core/repositoryMark.mjs';
 import { mapNotice, noteMap } from '../src/mapNotice.ts';
 import { mapHost, noRecords } from './mapHost.mjs';
 
@@ -356,23 +357,23 @@ test('repositories of one project keep maps of their own, also after one leaves 
   const { temp, git, add, repository, launch } = await world(t);
   const paths = files('src', 5), records = noRecords();
   const root = await repository('main', paths), inner = await repository('inner', paths);
-  const [one, two] = ['1'.repeat(64), '2'.repeat(64)];
+  const maps = () => [...records.rows.keys()].filter(key => key.startsWith('map:'));
   await add(inner, ['src/0.ts']);
   let t3 = await launch(root, records);
   const main = await t3.lots();
-  const first = await t3.lots('src', { member: one, root: inner });
+  const first = await t3.lots('src', { member: 'repository', root: inner });
   // The same paths in another repository. Neither adds to the other's map.
   await add(root, ['src/00.ts']);
   const grown = await t3.lots();
   assertKept(main, grown);
-  assert.deepEqual(await t3.lots('src', { member: one, root: inner }), first);
-  assert.deepEqual([...records.rows.keys()].filter(key => key.startsWith('map:')), ['map:place', 'map:place/' + one]);
+  assert.deepEqual(await t3.lots('src', { member: 'repository', root: inner }), first);
+  assert.deepEqual(maps(), ['map:place', 'map:place/' + memberKey(root, inner)]);
   // A thread selects the repository without naming the member, and gets the same map in its own worktree.
   const tree = join(temp, 'inner-tree');
   git(inner, 'worktree', 'add', '-q', '-b', 'topic', tree);
   await add(tree, ['src/topic.ts']);
   assertKept(first, await t3.lots('src', { member: null, root: tree }));
-  assert.equal([...records.rows.keys()].filter(key => key.startsWith('map:')).length, 2);
+  assert.equal(maps().length, 2);
   await t3.close();
 
   // It leaves the project. Another one joins with the same paths.
@@ -380,22 +381,74 @@ test('repositories of one project keep maps of their own, also after one leaves 
   t3 = await launch(root, records);
   assert.deepEqual(await t3.lots(), grown);
   const joined = await repository('joined', paths);
-  await t3.lots('src', { member: two, root: joined });
+  await t3.lots('src', { member: 'repository', root: joined });
   await t3.close();
   // It comes back, first by the same move and then as a fresh clone at its path.
   await rename(join(temp, 'away'), inner);
   t3 = await launch(root, records);
-  assert.deepEqual(await t3.lots('src', { member: one, root: inner }), first);
+  assert.deepEqual(await t3.lots('src', { member: 'repository', root: inner }), first);
   await t3.close();
+  const copy = join(temp, 'copy');
+  git(temp, 'clone', '-q', inner, copy);
   await rm(inner, { recursive: true });
-  await cp(joined, inner, { recursive: true });
+  await rename(copy, inner);
   t3 = await launch(root, records);
-  assertKept(first, await t3.lots('src', { member: one, root: inner }));
+  assertKept(first, await t3.lots('src', { member: 'repository', root: inner }));
   assert.deepEqual(await t3.lots(), grown);
   // A thread can meet a repository before the project lists it. The member then adopts that map.
   const early = await repository('early', paths);
   const seen = await t3.lots('src', { member: null, root: early });
-  assert.deepEqual(await t3.lots('src', { member: '3'.repeat(64), root: early }), seen);
-  assert.equal([...records.rows.keys()].filter(key => key.startsWith('map:')).length, 4);
+  assert.deepEqual(await t3.lots('src', { member: 'repository', root: early }), seen);
+  assert.equal(maps().length, 4);
   assert.deepEqual((await readdir(t3.directory)).filter(name => name.startsWith('map-changes')), []);
+});
+
+test('a repository keeps its map when the project moves, and another one at its place gets its own', async t => {
+  const { temp, git, add, commit, repository, launch } = await world(t);
+  const paths = files('src', 5), records = noRecords(), member = 'repository';
+  const maps = () => [...records.rows.keys()].filter(key => key.startsWith('map:')).length;
+  let root = await repository('main', paths), inner = join(root, 'inner');
+  await rename(await repository('inner', paths), inner);
+  await add(inner, ['src/0.ts']);
+  let t3 = await launch(root, records);
+  const main = await t3.lots(), first = await t3.lots('src', { member, root: inner });
+  await t3.close();
+
+  await rename(root, join(temp, 'moved'));
+  [root, inner] = [join(temp, 'moved'), join(temp, 'moved/inner')];
+  t3 = await launch(root, records);
+  assert.deepEqual(await t3.lots(), main);
+  assert.deepEqual(await t3.lots('src', { member, root: inner }), first);
+  await t3.close();
+  // A copy on another disk is another folder with the same history.
+  await cp(root, join(temp, 'copied'), { recursive: true });
+  t3 = await launch(join(temp, 'copied'), records);
+  assert.deepEqual(await t3.lots(), main);
+  assert.deepEqual(await t3.lots('src', { member, root: join(temp, 'copied/inner') }), first);
+  await t3.close();
+  assert.equal(maps(), 2);
+
+  // Another repository stands there for a while. Its files of the same names say nothing about the first ones.
+  await rename(inner, join(temp, 'away'));
+  await rename(await repository('stranger', ['src/z.ts', ...paths]), inner);
+  git(inner, 'commit', '-q', '--amend', '-m', 'a history of its own');
+  t3 = await launch(root, records);
+  const saved = new Map(records.rows);
+  const other = await t3.lots('src', { member, root: inner });
+  assert.equal(maps(), 3);
+  for (const [key, value] of saved) assert.deepEqual(records.rows.get(key), value, key);
+  assert.deepEqual(await t3.lots('src', { member, root: inner }), other);
+  await t3.close();
+  await rename(inner, join(temp, 'stranger'));
+  await rename(join(temp, 'away'), inner);
+  t3 = await launch(root, records);
+  assert.deepEqual(await t3.lots('src', { member, root: inner }), first);
+  assert.equal(maps(), 3);
+
+  // The project's own folder never loses its map, also when its history starts over.
+  await rm(join(root, '.git'), { recursive: true });
+  git(root, 'init', '-q', '-b', 'main');
+  commit(root, 'again');
+  assertKept(main, await t3.lots());
+  assert.equal(maps(), 3);
 });

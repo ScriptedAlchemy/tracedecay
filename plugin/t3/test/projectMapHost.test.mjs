@@ -8,6 +8,7 @@ import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { stampOf } from '../src/core/lastingMap.mjs';
+import { memberKey } from '../src/core/repositoryMark.mjs';
 
 // T3's own storage, worker cache and project events. Every session is a server process.
 const options = { skip: !process.env.T3_ROOT, timeout: 600_000, concurrency: true };
@@ -93,7 +94,7 @@ test('a map outlives restarts, a changed list of checkouts, nine worktrees and a
   const [inner, again] = await session([doors('alpha', { repository: other.id }), doors('alpha')]);
   assert.equal(Object.keys(inner.lots).length, 3);
   assert.deepEqual(again.lots, merged.lots);
-  assert.deepEqual(stored().map(row => row.record_key).filter(key => key.startsWith('map:')), ['map:place', 'map:place/' + other.id.slice(0, 64)]);
+  assert.deepEqual(stored().map(row => row.record_key).filter(key => key.startsWith('map:')), ['map:place', 'map:place/' + memberKey(root, extra)]);
   assert.ok(!JSON.stringify(stored()).includes('src'));
 
   // It leaves the project, and comes back where it was.

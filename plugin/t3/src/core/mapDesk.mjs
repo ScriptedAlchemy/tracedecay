@@ -1,5 +1,5 @@
 import { isAbsolute } from 'node:path';
-import { broughtMap, changesTo, MapRefused, openMap, requireReadable, stampOf } from './lastingMap.mjs';
+import { broughtMap, changesTo, mapFormat, MapRefused, openMap, requireReadable, stampOf } from './lastingMap.mjs';
 import { catalogueFile, changesFile, mapFile, readJson, writeJson } from './mapFiles.ts';
 import { digest } from './workerSources.mjs';
 
@@ -40,17 +40,42 @@ async function bring(directory, checkouts) {
 }
 
 /**
+ * The saved map of a repository: the one that names its Git folder, wherever that
+ * stands now, or else the one of its place in the project, if this is still the
+ * same repository. A copy or a new clone holds the commit saved with the map.
+ * Another repository at the same place gets a map of its own, and the first one
+ * finds its map when it returns. The project's own folder always keeps its map.
+ */
+async function findMap(heads, { home, member, checkout }) {
+  const claims = ([, head]) => Array.isArray(head?.members) && head.members.includes(member);
+  const own = member === '' && heads.find(claims);
+  if (own) return own;
+  const marked = heads.find(([, head]) => head?.checkout?.id === checkout.id);
+  if (marked) return marked;
+  for (const row of [...member === undefined ? [] : heads.filter(claims), ...heads.filter(([, head]) => head?.home === home)]) {
+    const { members, checkout: saved } = row[1];
+    if (!saved || Array.isArray(members) && members.includes('') || saved.commit && await checkout.holds(saved.commit)) return row;
+  }
+  for (const id of [member === undefined ? 'home/' + home : member ? 'place/' + member : 'place', 'home/' + home, 'home/' + stampOf([home, checkout.id])]) {
+    const taken = heads.find(([other]) => other === id);
+    // A later release may name its owner in another way. Leave it to refuse this one.
+    if (!taken || taken[1]?.format !== mapFormat) return taken ?? [id];
+  }
+  throw new MapRefused('damaged');
+}
+
+/**
  * T3's copy. `selection` is what the host says about this read: the catalogue
- * to use, the member of the project if it knows it, and why nothing can be saved.
+ * to use, and why nothing can be saved.
  */
 function hosted(directory, states) {
-  return async ({ selection, home, checkouts }) => {
-    const { revision, member, unkept } = selection;
+  return async ({ selection, home, member, checkout, checkouts }) => {
+    const { revision, unkept } = selection;
     const catalogue = await readJson(directory, catalogueFile(revision));
     if (!catalogue) throw new MapAsk({ need: 'maps' });
-    const claims = ([, head]) => Array.isArray(head?.members) && head.members.includes(member);
-    const [id, head] = (member !== undefined && catalogue.find(claims)) || catalogue.find(([, head]) => head?.home === home) ||
-      [member === undefined ? 'home/' + home : member ? 'place/' + member : 'place'];
+    const [id, head] = await findMap(catalogue, { home, member, checkout });
+    let mark = head?.checkout;
+    if (mark?.id !== checkout.id || !mark.commit) mark = { id: checkout.id, commit: await checkout.commit() };
     const state = remember(states, id);
     let reason = unkept;
     if (head && state.saved?.stamp !== head.stamp) {
@@ -75,7 +100,7 @@ function hosted(directory, states) {
     if (!head) state.saved = undefined;
     state.ahead ??= head ? undefined : await bring(directory, checkouts);
     return {
-      map: state.ahead ?? state.saved, member, home, shared: true,
+      map: state.ahead ?? state.saved, member, home, checkout: mark, shared: true,
       /** Doors that are not in storage yet are shown only when the host said that they cannot be. */
       async keep(map) {
         if (map === state.saved) return;

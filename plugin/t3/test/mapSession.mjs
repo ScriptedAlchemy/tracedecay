@@ -32,7 +32,7 @@ let requests = 0;
 const invoke = (scope, operationId, input) => Effect.gen(function* () {
   const runtime = yield* host.Runtime.FeatureRuntime;
   const { value } = yield* runtime.invoke({ ...identity, generation: runtime.catalog[0].generation, operationId, operationVersion: '1',
-    requestId: 'map-' + process.pid + '-' + ++requests, deadlineMs: 60_000, input,
+    requestId: 'map-' + process.pid + '-' + ++requests, deadlineMs: 30_000, input,
     scope: { environmentId: host.environmentId, ...scope } }, host.principal);
   return value;
 });

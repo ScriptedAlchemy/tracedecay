@@ -171,8 +171,8 @@ export const workerSurveyInput = surveyFields
 /** What the host tells a reader about the saved maps of a project. */
 export const workerMapSelection = Schema.Struct({
   revision: nonnegative,
-  /** The key of a repository inside the project. Empty is the project's own folder. Absent when T3 names no member. */
-  member: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^([a-f0-9]{64})?$/))),
+  /** Whether the read names a place in the project: its own folder, or a repository listed in it. The reader works out the key. */
+  member: Schema.optionalKey(Schema.Literals(['project', 'repository'])),
   unkept: Schema.optionalKey(Schema.Literals(['storage', 'newer', 'limit'])),
 });
 /** A reader's answer when the host has to act on the map before a page can be shown. */

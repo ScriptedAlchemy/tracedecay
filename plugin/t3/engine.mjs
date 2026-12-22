@@ -14,6 +14,7 @@ import * as Schema from 'effect/Schema';
 import { inStreetOrder, neighbourhood } from '../../dashboard/scripts/bramblewick-index/districts.mjs';
 import { mustGiveUp, nameIn, placeOn } from './src/core/lastingMap.mjs';
 import { homeOf, MapAsk, mapDesk } from './src/core/mapDesk.mjs';
+import { folderMark, holdsCommit, memberKey } from './src/core/repositoryMark.mjs';
 import { drain, ownCodeEngines, rankedSources, retainedCheckouts, roster } from './src/core/codeEngines.mjs';
 import { readFrameLines, writeFrames } from './src/core/stdioFrames.ts';
 import { workerReads } from './src/core/readLimits.ts';
@@ -289,8 +290,15 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
   const checkoutName = id => digest(JSON.stringify([environmentId, land.projectId, id]));
   const placed = !branches && !search && !filesOnly;
   const home = homeOf(environmentId, land.projectId, commonDirectory);
-  // Ask first. A map that has to be fetched or cannot be read ends the survey before Git does any work.
-  const chart = placed ? yield* drain(signal => land.desk({ selection, home, checkouts: async () => {
+  // The host says whether this read names a place in the project. A thread's own worktree does not.
+  const member = selection?.member === 'repository' ? memberKey(realpathSync.native(workspaceRoot), root) : selection?.member && '';
+  const checkout = placed && selection ? {
+    id: yield* folderMark(commonDirectory),
+    commit: () => Effect.runPromise(readHead(root).pipe(Effect.map(head => head ?? null))),
+    holds: commit => Effect.runPromise(holdsCommit(root, commit)),
+  } : undefined;
+  // Ask first. A map that has to be fetched or cannot be read ends the survey before Git lists anything.
+  const chart = placed ? yield* drain(signal => land.desk({ selection, home, member, checkout, checkouts: async () => {
     // The project's own checkout, then its worktrees in Git's order.
     const listed = (await Effect.runPromise(git(root, ['worktree', 'list', '--porcelain', '-z']), { signal })).split('\0')
       .filter(line => line.startsWith('worktree ')).map(line => line.slice(9));
@@ -484,7 +492,7 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
         const name = nameIn(salt);
         let held;
         if (map && chart.shared && mustGiveUp(map, current, name)) held = yield* heldElsewhere(elsewhere, name);
-        planned = { key, home, root, chart, ...placeOn(map, current, { salt, member, held, name, home: chart.home,
+        planned = { key, home, root, chart, ...placeOn(map, current, { salt, member, held, name, home: chart.home, checkout: chart.checkout,
           history: arrivals(current, untracked, recent) }) };
       }
     }

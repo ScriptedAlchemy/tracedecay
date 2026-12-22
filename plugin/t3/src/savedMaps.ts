@@ -211,12 +211,12 @@ const findDesk = Effect.fn('TraceDecay.findMapDesk')(function* (scope: { environ
 
 /**
  * Ask the project's reader for a page whose doors stand on the saved map of
- * its repository. `member` is the repository's key inside the project, empty
- * for the project's own folder. Leave it out when T3 names no member: the
- * reader then finds the map by the Git folder it belongs to.
+ * its repository. `member` says that the read names the project's own folder or
+ * a repository listed in the project. Leave it out for a repository that a
+ * thread selects: the reader then finds the map by the Git folder it belongs to.
  */
 export const readPlaced = Effect.fn('TraceDecay.readPlaced')(function* <E, R>(
-  scope: { environmentId: string; projectId: string }, member: string | undefined, survey: { readonly [key: string]: Json },
+  scope: { environmentId: string; projectId: string }, member: 'project' | 'repository' | undefined, survey: { readonly [key: string]: Json },
   query: (input: Json) => Effect.Effect<Json, E, R>,
 ) {
   let unkept: Unkept | undefined, laid: string | undefined;
