@@ -151,7 +151,7 @@ measuredTest('hosted, retained standalone and one-shot standalone readers over t
   }
   const row = { phase, repository, target: { ...target, declarationLine }, trials, node: process.version,
     platform: `${process.platform}-${process.arch}`, cpus: cpus().length, cpuModel: cpus()[0]?.model ?? null,
-    totalMemoryMiB: Math.round(totalmem() / 1048576), boundaries, revision: process.env.TRACEDECAY_FABRIC_REVISION,
+    totalMemoryMiB: Math.round(totalmem() / 1048576), boundaries, revision: git(import.meta.dirname, 'rev-parse', 'HEAD'),
     t3Revision: git(process.env.T3_ROOT, 'rev-parse', 'HEAD'), federationManifestSha256: process.env.TD_QUALIFY_SHA256 ?? null,
     selectionSha256: sha256(await readFile(join(process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE, 'selection.json'))),
     hostImportMs };
