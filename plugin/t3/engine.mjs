@@ -746,7 +746,9 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
     const places = input?.worldPlaces;
     if (places !== undefined && (!validWorldPlaces(places) || Object.keys(input).length !== 1)) return unavailable;
     if (input?.survey !== undefined && (!validSurveyInput(input.survey) || Object.keys(input).length !== 1)) return unavailable;
-    if (input?.projectCode !== undefined && (!validQuery(input.projectCode) || Object.keys(input).length !== 1)) return unavailable;
+    // Only a caller that shows coverage limitations may ask for a partial search. Any other caller gets the timeout.
+    const partial = input?.partial === true;
+    if (input?.projectCode !== undefined && (!validQuery(input.projectCode) || Object.keys(input).length !== (partial ? 2 : 1))) return unavailable;
     if (input?.worldGraph !== undefined && Object.keys(input).length !== 1) return unavailable;
     if (input?.codeLineage !== undefined && Object.keys(input).length !== 1) return unavailable;
     if (input?.memoryRank !== undefined) {
@@ -853,7 +855,7 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
         .filter(name => name && /^[A-Za-z_$][\w$]*$/.test(name)),
       search: code?.operation === 'search',
     };
-    const snapshot = yield* capture(root, path, { other, compare, partial: code?.operation === 'search', terms,
+    const snapshot = yield* capture(root, path, { other, compare, partial: code?.operation === 'search' && input.partial === true, terms,
       retained: graph && retained?.agent ? undefined : retained, visiblePaths: graph?.paths, editorDocuments });
     if (graph && snapshot && graph.head !== (snapshot.head ?? null)) return unavailableGraph(graph, 'stale');
     // A map may warm the engine before the first code query. Its visible
