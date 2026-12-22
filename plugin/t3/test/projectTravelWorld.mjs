@@ -41,6 +41,15 @@ export const builtInTour = {
 export const streetSize = 12;
 const dotted = path => path.split('/').at(-1).startsWith('.');
 
+/** The folder whose gate opens on this one. A folder without files of its own shares the first gate inside it. */
+export function gateOf(paths, folder) {
+  for (;;) {
+    const inside = paths.filter(path => path.startsWith(folder + '/')).map(path => path.slice(folder.length + 1));
+    if (inside.some(path => !path.includes('/'))) return folder;
+    folder += '/' + inside.map(path => path.split('/')[0]).sort()[0];
+  }
+}
+
 /** The first street of a directory as the map orders it: files, then folders, hidden names last. */
 export function street(paths, directory) {
   const prefix = directory ? directory + '/' : '';
