@@ -749,7 +749,9 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
     const places = input?.worldPlaces;
     if (places !== undefined && (!validWorldPlaces(places) || Object.keys(input).length !== 1)) return unavailable;
     if (input?.survey !== undefined && (!validSurveyInput(input.survey) || Object.keys(input).length !== 1)) return unavailable;
-    if (input?.projectCode !== undefined && (!validQuery(input.projectCode) || Object.keys(input).length !== 1)) return unavailable;
+    // Only a caller that shows coverage limitations may ask for a partial search. Any other caller gets the timeout.
+    const partial = input?.partial === true;
+    if (input?.projectCode !== undefined && (!validQuery(input.projectCode) || Object.keys(input).length !== (partial ? 2 : 1))) return unavailable;
     if (input?.worldGraph !== undefined && Object.keys(input).length !== 1) return unavailable;
     if (input?.codeLineage !== undefined && Object.keys(input).length !== 1) return unavailable;
     if (input?.memoryRank !== undefined) {
@@ -856,12 +858,14 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
         .filter(name => name && /^[A-Za-z_$][\w$]*$/.test(name)),
       search: code?.operation === 'search',
     };
-    const snapshot = yield* capture(root, path, { other, compare, terms,
+    const snapshot = yield* capture(root, path, { other, compare, partial: code?.operation === 'search' && input.partial === true, terms,
       retained: graph && retained?.agent ? undefined : retained, visiblePaths: graph?.paths, editorDocuments });
     if (graph && snapshot && graph.head !== (snapshot.head ?? null)) return unavailableGraph(graph, 'stale');
     // A map may warm the engine before the first code query. Its visible
     // paths are not a project code roster to compare against a wider sample.
-    if (compare) return snapshot && (yield* confirmSample(snapshot.head, snapshot.files))
+    // A search that ran out of time chose its files differently, so a different sample does not prove an edit.
+    const incomparable = compare && retained?.relevant?.timedOut && snapshot?.fingerprint !== retained.fingerprint;
+    if (compare) return snapshot && !incomparable && (yield* confirmSample(snapshot.head, snapshot.files))
       ? projectReport(checkoutPath, code.operation, languages, snapshot, retained?.agent ? retained : undefined) : unavailable;
     if (!snapshot || !snapshot.files.length || (other && !snapshot.files.some(file => file.path === other))) {
       return graph ? unavailableGraph(graph, 'unavailable', snapshot?.listed) : code ? unavailable : yield* unavailableImpact(root, path);
@@ -1375,6 +1379,8 @@ function projectReport(checkoutPath, operation, languages, snapshot, current) {
     '. Other tracked files may contribute nearby context.');
   if (relevant?.omitted) limitations.push(`${relevant.omitted} of ${relevant.matched} source files matching the query were not analyzed. ` +
     `Query matches are limited to ${sample.relevant.files} files, ${sample.relevant.bytes / 1024} KiB and ${sample.opens} opened candidates.`);
+  if (relevant?.timedOut) limitations.push('This search is incomplete. Time ran out while ranking the files that mention the query, ' +
+    'so better matches may be missing.');
   const filesIndexed = coverage?.filesIndexed ?? 0;
   const filesUnsupported = coverage?.filesUnsupported ?? 0;
   return {
