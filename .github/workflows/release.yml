@@ -1,14 +1,17 @@
 name: Release
 
-# Dispatched on `master` by release-please after it creates the immutable
-# tag. GitHub Actions caches are scoped by the workflow run ref: a run on a
+# Dispatched on `master` by release-please after it creates the tag and an
+# empty draft release. This workflow fills the draft and publishes it once. A
+# failed run leaves the draft unpublished; dispatch the tag again to finish it.
+#
+# GitHub Actions caches are scoped by the workflow run ref: a run on a
 # unique tag cannot restore the previous tag's cache, while master can reuse
 # the same target/profile dependency cache across releases.
 on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Stable release tag to build or recover"
+        description: "Stable release tag whose draft to finish"
         required: true
         type: string
 
@@ -30,7 +33,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
-      contents: read
+      # GitHub hides drafts from read-only tokens. Nothing here writes.
+      contents: write
       attestations: read
     outputs:
       dashboard_build_required: ${{ steps.release.outputs.dashboard_build_required }}
@@ -60,14 +64,8 @@ jobs:
             .github/release-targets.json
             scripts/check-release-artifacts.py
             scripts/plan-release-recovery.py
+            scripts/release-draft.py
             scripts/verify-retained-release-assets.sh
-
-      - name: Validate stable release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          test "$(gh release view "$RELEASE_TAG" --repo "${{ github.repository }}" --json isDraft,isPrerelease --jq '[.isPrerelease, .isDraft] | @tsv')" = $'false\tfalse'
 
       - name: Resolve release identity
         id: release
@@ -105,14 +103,16 @@ jobs:
             echo "version=${version}"
             echo "prerelease=false"
           } >> "$GITHUB_OUTPUT"
-          gh api "repos/${{ github.repository }}/releases/tags/${tag}" \
-            --jq '.assets[].name' > remote-asset-names
+          release_state="$(python3 .release-automation/scripts/release-draft.py state \
+            --repo "$GITHUB_REPOSITORY" --tag "$tag" --source-sha "$source_sha" --profile stable \
+            --asset-names remote-asset-names)"
           # Keep the tag's artifact roster; use this workflow's current runners.
           python3 .release-automation/scripts/plan-release-recovery.py \
             --manifest .github/release-targets.json \
             --execution-manifest .release-automation/.github/release-targets.json \
             --tag "$tag" \
             --profile stable \
+            --release-state "$release_state" \
             --asset-names remote-asset-names \
             --retained-output retained-asset-names \
             --github-output "$GITHUB_OUTPUT"
@@ -278,59 +278,18 @@ jobs:
         shell: bash
         run: bash .release-automation/.github/actions/setup-bazel/report_disk.sh
 
-  verify-release:
-    name: Verify immutable GitHub release
-    needs: [validate-release, build, build-dashboard]
-    # Both publishers (GitHub assets and the npm SDK) need this job, so a
-    # failed target stops them here.
+  publish-assets:
+    name: Publish release assets
+    needs: [validate-release, build, build-dashboard, build-typescript]
+    # Publish only a whole release (#3756). A failed target, dashboard or SDK
+    # build leaves the draft unpublished. Re-dispatching the tag rebuilds only
+    # what the draft lacks.
     if: >-
       always() &&
       needs.validate-release.result == 'success' &&
       (needs.build.result == 'success' || needs.build.result == 'skipped') &&
-      (needs.build-dashboard.result == 'success' || needs.validate-release.outputs.dashboard_build_required == 'false')
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          ref: ${{ needs.validate-release.outputs.source_sha }}
-          persist-credentials: false
-
-      - name: Revalidate release tag target
-        env:
-          TAG: ${{ needs.validate-release.outputs.tag }}
-          SOURCE_SHA: ${{ needs.validate-release.outputs.source_sha }}
-        run: |
-          set -euo pipefail
-          if git ls-remote --exit-code --tags origin "refs/tags/${TAG}" >/dev/null 2>&1; then
-            git fetch --force origin "refs/tags/${TAG}:refs/tags/${TAG}"
-            test "$(git rev-list -n 1 "$TAG")" = "$SOURCE_SHA"
-          fi
-
-      - name: Verify published tag and release target
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ needs.validate-release.outputs.tag }}
-          SOURCE_SHA: ${{ needs.validate-release.outputs.source_sha }}
-        run: |
-          set -euo pipefail
-          git fetch --force origin "refs/tags/${TAG}:refs/tags/${TAG}"
-          test "$(git rev-list -n 1 "$TAG")" = "$SOURCE_SHA"
-          gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null
-
-  publish-assets:
-    name: Publish release assets
-    needs: [validate-release, build, verify-release]
-    # Publish only a whole release (#3756): verify-release runs only when every
-    # target built or was already published, so a failed target withholds
-    # every asset. Re-dispatching the tag rebuilds only the missing targets.
-    if: >-
-      always() &&
-      needs.validate-release.result == 'success' &&
-      needs.verify-release.result == 'success'
+      (needs.build-dashboard.result == 'success' || needs.validate-release.outputs.dashboard_build_required == 'false') &&
+      needs.build-typescript.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -394,8 +353,8 @@ jobs:
             scripts/check-release-artifacts.py
             scripts/generate-release-inventory.py
             scripts/plan-release-recovery.py
+            scripts/release-draft.py
             scripts/release_package.py
-            scripts/update-release-checksums.py
             scripts/verify-retained-release-assets.sh
 
       - name: Read the locked npm component graph
@@ -451,114 +410,44 @@ jobs:
         with:
           subject-path: new-dashboard/*
 
-      - name: Upload validated artifacts to release
+      # The release source supplies `install.sh`, which README tells users to
+      # curl from a release.
+      - name: Upload to the draft and check the stored digests
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SOURCE_SHA: ${{ needs.validate-release.outputs.source_sha }}
+          TAG: ${{ needs.validate-release.outputs.tag }}
         run: |
-          set -euo pipefail
-          shopt -s nullglob
-          binaries=(binaries/tracedecay-*)
-          bundles=(mcpbs/*.mcpb)
-          inventories=(inventories/*.spdx.json)
-          dashboard_assets=(release-dashboard/*)
-          assets=("${binaries[@]}" "${bundles[@]}" "${inventories[@]}" "${dashboard_assets[@]}" SHA256SUMS install.sh)
-          TAG="${{ needs.validate-release.outputs.tag }}"
-          SOURCE_SHA="${{ needs.validate-release.outputs.source_sha }}"
-          git fetch --force origin "refs/tags/${TAG}:refs/tags/${TAG}"
-          test "$(git rev-list -n 1 "$TAG")" = "$SOURCE_SHA"
+          python3 .release-automation/scripts/release-draft.py upload \
+            --repo "$GITHUB_REPOSITORY" --tag "$TAG" --source-sha "$SOURCE_SHA" --profile stable \
+            --files binaries/* mcpbs/* inventories/* release-dashboard/* SHA256SUMS install.sh
 
-          gh api "repos/${{ github.repository }}/releases/tags/${TAG}" \
-            --jq '.assets[].name' > remote-asset-names
-          while IFS= read -r remote_name; do
-            [[ -z "$remote_name" ]] && continue
-            found=false
-            for asset in "${assets[@]}"; do
-              if [[ "$(basename "$asset")" == "$remote_name" ]]; then
-                found=true
-                break
-              fi
-            done
-            if [[ "$found" != true ]]; then
-              echo "::error::unexpected existing release asset: ${remote_name}"
-              exit 1
-            fi
-          done < remote-asset-names
-          for asset in "${assets[@]}"; do
-            name="$(basename "$asset")"
-            if grep -Fxq "$name" remote-asset-names; then
-              if [[ "$name" == SHA256SUMS ]]; then
-                python3 .release-automation/scripts/update-release-checksums.py \
-                  --tag "$TAG" --repo "${{ github.repository }}" --checksums "$asset"
-              elif [[ "$name" != tracedecay-* ]]; then
-                mkdir -p retained-metadata
-                gh release download "$TAG" --repo "${{ github.repository }}" \
-                  --pattern "$name" --dir retained-metadata
-                if ! cmp -s "$asset" "retained-metadata/$name"; then
-                  echo "::error::existing release metadata differs: ${name}"
-                  exit 1
-                fi
-              fi
-            else
-              gh release upload "$TAG" "$asset" --repo "${{ github.repository }}"
-            fi
-          done
-
-          # Verify by name, not by glob: a partial publish may have no .zip
-          # or no .tar.gz yet, and `gh release download --pattern` fails on
-          # an empty match.
-          mkdir -p remote-assets/{binaries,mcpbs,inventories,dashboard}
-          gh api "repos/${{ github.repository }}/releases/tags/${TAG}" \
-            --jq '.assets[].name' > remote-asset-names
-          while IFS= read -r name; do
-            case "$name" in
-              tracedecay-dashboard.tgz | tracedecay-dashboard.tgz.sha256 | tracedecay-dashboard.spdx.json)
-                gh release download "$TAG" --repo "${{ github.repository }}" \
-                  --pattern "$name" --dir remote-assets/dashboard ;;
-              tracedecay-"${TAG}"-*.mcpb)
-                gh release download "$TAG" --repo "${{ github.repository }}" \
-                  --pattern "$name" --dir remote-assets/mcpbs ;;
-              tracedecay-"${TAG}"-*.spdx.json)
-                gh release download "$TAG" --repo "${{ github.repository }}" \
-                  --pattern "$name" --dir remote-assets/inventories ;;
-              tracedecay-"${TAG}"-*.tar.gz | tracedecay-"${TAG}"-*.zip)
-                gh release download "$TAG" --repo "${{ github.repository }}" \
-                  --pattern "$name" --dir remote-assets/binaries ;;
-            esac
-          done < remote-asset-names
-          diff -qr release-dashboard remote-assets/dashboard
-          python3 .release-automation/scripts/check-release-artifacts.py \
-            --manifest .github/release-targets.json \
-            --tag "$TAG" \
-            --binaries remote-assets/binaries \
-            --mcpbs remote-assets/mcpbs \
-            --inventories remote-assets/inventories
-          for inventory in remote-assets/inventories/*.spdx.json; do
-            platform="${inventory#remote-assets/inventories/tracedecay-"${TAG}"-}"
-            platform="${platform%.spdx.json}"
-            archive_format="$(jq -r --arg platform "$platform" \
-              '.include[] | select(.name == $platform) | .archive' .github/release-targets.json)"
-            python3 .release-automation/scripts/generate-release-inventory.py verify \
-              --inventory "$inventory" \
-              --archive "remote-assets/binaries/tracedecay-${TAG}-${platform}.${archive_format}" \
-              --mcpb "remote-assets/mcpbs/tracedecay-${TAG}-${platform}.mcpb"
-          done
+      - name: Verify the build provenance of every file
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SOURCE_SHA: ${{ needs.validate-release.outputs.source_sha }}
+          TAG: ${{ needs.validate-release.outputs.tag }}
+        run: |
           .release-automation/scripts/verify-retained-release-assets.sh \
             --tag "$TAG" \
-            --repo "${{ github.repository }}" \
-            --signer-workflow "${{ github.repository }}/.github/workflows/release.yml" \
+            --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
             --source-digest "$SOURCE_SHA" \
             --signer-ref "refs/tags/${TAG}" \
             --signer-ref "refs/heads/master" \
-            --files remote-assets/binaries/* remote-assets/mcpbs/* remote-assets/inventories/* remote-assets/dashboard/*
+            --files binaries/* mcpbs/* inventories/* release-dashboard/*
 
-      - name: Mark stable release as latest
-        if: needs.validate-release.outputs.prerelease == 'false'
+      # The release becomes public here, once, with every file in place. A
+      # release that is already public is only compared.
+      - name: Publish the finished release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: >-
-          gh release edit "${{ needs.validate-release.outputs.tag }}"
-          --repo "${{ github.repository }}"
-          --latest
+          SOURCE_SHA: ${{ needs.validate-release.outputs.source_sha }}
+          TAG: ${{ needs.validate-release.outputs.tag }}
+        run: |
+          python3 .release-automation/scripts/release-draft.py publish \
+            --repo "$GITHUB_REPOSITORY" --tag "$TAG" --source-sha "$SOURCE_SHA" --profile stable \
+            --files binaries/* mcpbs/* inventories/* release-dashboard/* SHA256SUMS install.sh
 
   # Rewrites the MCP registry manifest (server.json) from the actual nonempty
   # platform MCPBs so version, URLs, and fileSha256 values describe uploaded
@@ -655,7 +544,8 @@ jobs:
   # --- TypeScript SDK npm publication ---
   #
   # GitHub Releases stay the application authority, and the TypeScript SDK
-  # publishes to npm on this same stable release trigger.
+  # publishes to npm on this same stable release trigger, once the GitHub
+  # release is public.
   #
   # The publisher verifies the exact SDK and npm archives tested by this read-only job.
   build-typescript:
@@ -768,8 +658,15 @@ jobs:
 
   publish-typescript:
     name: Publish @tracedecay/sdk to npm
-    needs: [validate-release, build-typescript, verify-release]
-    if: github.repository == 'ScriptedAlchemy/tracedecay'
+    needs: [validate-release, build-typescript, publish-assets]
+    # A rerun skips the builds its draft already holds, and a plain condition
+    # would skip this job with them.
+    if: >-
+      !cancelled() &&
+      github.repository == 'ScriptedAlchemy/tracedecay' &&
+      needs.validate-release.result == 'success' &&
+      needs.build-typescript.result == 'success' &&
+      needs.publish-assets.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: npm-tracedecay-sdk

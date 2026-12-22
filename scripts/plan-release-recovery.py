@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Plan release work without rebuilding already-published immutable artifacts."""
+"""Plan which release files a draft still needs, and which stored ones to keep."""
 
 from __future__ import annotations
 
@@ -19,6 +19,10 @@ def load_validator():
     validator = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(validator)
     return validator
+
+
+validator = load_validator()
+DASHBOARD_ARCHIVE = validator.DASHBOARD_ARCHIVE
 
 
 def execution_matrix(
@@ -61,22 +65,25 @@ def plan(
     profile: str,
     existing: set[str],
     dashboard_assets: set[str],
+    release_state: str,
 ) -> tuple[list[dict[str, str]], list[str]]:
-    expected_mutable = {
+    expected = {
         asset
         for target in targets
         for asset in target_assets(target, tag, profile)
     } | dashboard_assets
-    # Both profiles publish the installer beside the archives, so `install.sh`
-    # is immutable release metadata on a prerelease exactly as it is on a
-    # stable release. While it counted as unexpected under `beta`, uploading
-    # it to a prerelease would have made every later recovery run for that tag
-    # abort.
-    fixed = {"SHA256SUMS", "install.sh"}
-    unexpected = sorted(existing - expected_mutable - fixed)
+    # Every run regenerates these two, so a draft's copies are never kept.
+    metadata = {"SHA256SUMS", "install.sh"}
+    unexpected = sorted(existing - expected - metadata)
     if unexpected:
         raise SystemExit(
             "unexpected existing release assets: " + ", ".join(unexpected)
+        )
+    absent = sorted((expected | metadata) - existing)
+    if release_state == "published" and absent:
+        raise SystemExit(
+            f"{tag} is already public without {', '.join(absent)}; "
+            "public releases are final, so ship the next version"
         )
 
     missing_packages = {
@@ -99,16 +106,17 @@ def plan(
         if missing_packages[target["name"]]
         or target_assets(target, tag, profile)[2] not in existing
     ]
-    finalized = sorted(existing & fixed)
-    # Dashboard additions and repairs are checked against the published manifest
-    # during assembly, before either workflow uploads any assets.
-    if finalized and any(missing_packages[target["name"]] for target in missing_targets):
-        raise SystemExit(
-            "final release metadata exists before all immutable artifacts "
-            f"({', '.join(finalized)}); refusing destructive recovery"
-        )
-    retained = sorted(existing & expected_mutable)
-    return missing_targets, retained
+    # An archive, its MCPB and its inventory come from one build. If a partial
+    # upload left only some of them, the rebuild replaces the whole set.
+    replaced = {
+        asset
+        for target in targets
+        if missing_packages[target["name"]]
+        for asset in target_assets(target, tag, profile)
+    }
+    if DASHBOARD_ARCHIVE not in existing:
+        replaced |= dashboard_assets
+    return missing_targets, sorted((existing & expected) - replaced)
 
 
 def main() -> None:
@@ -122,12 +130,12 @@ def main() -> None:
     )
     parser.add_argument("--tag", required=True)
     parser.add_argument("--profile", choices=("stable", "beta"), default="stable")
+    parser.add_argument("--release-state", choices=("draft", "published"), required=True)
     parser.add_argument("--asset-names", type=Path, required=True)
     parser.add_argument("--retained-output", type=Path, required=True)
     parser.add_argument("--github-output", type=Path, required=True)
     arguments = parser.parse_args()
 
-    validator = load_validator()
     targets = validator.target_matrix(arguments.manifest)
     execution_targets = validator.target_matrix(arguments.execution_manifest)
     existing = {
@@ -136,7 +144,9 @@ def main() -> None:
         if line
     }
     dashboard_assets = validator.DASHBOARD_ASSETS
-    missing, retained = plan(targets, arguments.tag, arguments.profile, existing, dashboard_assets)
+    missing, retained = plan(
+        targets, arguments.tag, arguments.profile, existing, dashboard_assets, arguments.release_state
+    )
     missing = execution_matrix(missing, execution_targets)
     arguments.retained_output.write_text(
         "".join(f"{asset}\n" for asset in retained),
@@ -152,7 +162,7 @@ def main() -> None:
         output.write(
             f"package_build_required={'true' if package_build_required else 'false'}\n"
         )
-        dashboard_build_required = validator.DASHBOARD_ARCHIVE in dashboard_assets - existing
+        dashboard_build_required = DASHBOARD_ARCHIVE not in existing
         output.write(f"dashboard_build_required={'true' if dashboard_build_required else 'false'}\n")
 
 

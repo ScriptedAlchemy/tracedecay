@@ -23,8 +23,10 @@ STABLE_ASSET="tracedecay-${STABLE_TAG}-x86_64-linux.tar.gz"
 # A Rust CLI release: a flat archive without the standalone package.
 RUST_TAG=v9.8.6-beta.1
 RUST_ASSET="tracedecay-beta-${RUST_TAG}-x86_64-linux.tar.gz"
-# Newer prerelease that Release Please published before assets uploaded.
+# A newer prerelease that became public without assets, as beta.142 did.
 INCOMPLETE_TAG=v9.8.8-beta.1
+# A newer draft. Only a maintainer's token lists it, under a URL without its tag.
+DRAFT_TAG=v9.8.9-beta.1
 
 # stage_release VERSION ASSET SUMS [ADDON]: a release archive in the layout the
 # release workflows repack from the npm package.
@@ -55,12 +57,13 @@ tar -czf "$tmpdir/$RUST_ASSET" -C "$tmpdir/rust" tracedecay
 (cd "$tmpdir" && sha256sum "$RUST_ASSET" >RUST_SHA256SUMS)
 
 release_json() {
-  local tag=$1 asset=$2
+  local tag=$1 asset=$2 path=${3:-$1}
   printf '{"tag_name":"%s","prerelease":true,"assets":[' "$tag"
-  printf '{"browser_download_url":"https://github.com/ScriptedAlchemy/tracedecay/releases/download/%s/%s"},' "$tag" "$asset"
-  printf '{"browser_download_url":"https://github.com/ScriptedAlchemy/tracedecay/releases/download/%s/SHA256SUMS"}]}' "$tag"
+  printf '{"browser_download_url":"https://github.com/ScriptedAlchemy/tracedecay/releases/download/%s/%s"},' "$path" "$asset"
+  printf '{"browser_download_url":"https://github.com/ScriptedAlchemy/tracedecay/releases/download/%s/SHA256SUMS"}]}' "$path"
 }
-printf '[{"tag_name":"%s","prerelease":true,"assets":[]},%s,%s]\n' \
+printf '[%s,{"tag_name":"%s","prerelease":true,"assets":[]},%s,%s]\n' \
+  "$(release_json "$DRAFT_TAG" "tracedecay-beta-${DRAFT_TAG}-x86_64-linux.tar.gz" untagged-0a1b2c3d4e5f)" \
   "$INCOMPLETE_TAG" "$(release_json "$BETA_TAG" "$BETA_ASSET")" \
   "$(release_json "$STABLE_TAG" "$STABLE_ASSET")" >"$tmpdir/releases.json"
 
@@ -267,6 +270,13 @@ assert_stable_install_intact() {
 expect_failure "${RUST_ASSET} does not contain the standalone package" \
   env TRACEDECAY_VERSION="$RUST_TAG" "$INSTALLER"
 assert_stable_install_intact
+
+# Neither a draft nor an empty release has a public download, even by name.
+for tag in "$DRAFT_TAG" "$INCOMPLETE_TAG"; do
+  expect_failure "cannot download tracedecay-beta-${tag}-x86_64-linux.tar.gz from release ${tag}." \
+    env TRACEDECAY_VERSION="$tag" "$INSTALLER"
+  assert_stable_install_intact
+done
 
 # An engine Node cannot load (wrong libc or architecture) is caught before
 # the command moves.

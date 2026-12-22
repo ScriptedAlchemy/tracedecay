@@ -19,8 +19,15 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW_PATH = REPOSITORY_ROOT / ".github/workflows/release.yml"
 SOURCE_SHA_REF = "${{ needs.validate-release.outputs.source_sha }}"
 REPO_GUARD = "github.repository == 'ScriptedAlchemy/tracedecay'"
+RELEASE_JOB = "publish-assets"
 BUILD_JOB = "build-typescript"
 PUBLISH_JOB = "publish-typescript"
+# `!cancelled()` keeps a skipped platform build from skipping the publisher, so
+# the publisher names each result it relies on.
+PUBLISH_GUARD = " && ".join(
+    ("!cancelled()", REPO_GUARD,
+     *(f"needs.{job}.result == 'success'" for job in ("validate-release", BUILD_JOB, RELEASE_JOB)))
+)
 
 
 def fail(message: str) -> None:
@@ -76,11 +83,11 @@ def validate(workflow: dict[str, Any]) -> None:
             or release_tag.get("type") != "string"):
         fail("release dispatch must require a string release_tag input")
     jobs = workflow.get("jobs", {})
-    if not {"validate-release", "verify-release", BUILD_JOB, PUBLISH_JOB} <= jobs.keys():
-        fail("source validation, release verification, SDK build and publisher are required")
+    if not {"validate-release", RELEASE_JOB, BUILD_JOB, PUBLISH_JOB} <= jobs.keys():
+        fail("source validation, release publication, SDK build and publisher are required")
     build, publish = jobs[BUILD_JOB], jobs[PUBLISH_JOB]
-    for name, job in ((BUILD_JOB, build), (PUBLISH_JOB, publish)):
-        if " ".join(str(job.get("if", "")).split()) != REPO_GUARD or job.get("continue-on-error", False) is not False:
+    for name, job, guard in ((BUILD_JOB, build, REPO_GUARD), (PUBLISH_JOB, publish, PUBLISH_GUARD)):
+        if " ".join(str(job.get("if", "")).split()) != guard or job.get("continue-on-error", False) is not False:
             fail(f"{name} must require successful dependencies in the owning repository")
     if build.get("needs") != "validate-release" or build.get("permissions") != {"contents": "read"}:
         fail("SDK build must depend on source validation and have read-only permissions")
@@ -100,8 +107,8 @@ def validate(workflow: dict[str, Any]) -> None:
         fail("SDK checkout must place the validated source at the workspace root")
     check_build_credentials(build)
 
-    if set(publish.get("needs", [])) != {"validate-release", "verify-release", BUILD_JOB}:
-        fail("SDK publisher must depend on source validation, release verification and the SDK build")
+    if set(publish.get("needs", [])) != {"validate-release", RELEASE_JOB, BUILD_JOB}:
+        fail("SDK publisher must depend on source validation, release publication and the SDK build")
     if publish.get("environment") != "npm-tracedecay-sdk":
         fail("SDK publisher must use the protected npm-tracedecay-sdk environment")
     if publish.get("permissions") != {"contents": "read", "id-token": "write"}:

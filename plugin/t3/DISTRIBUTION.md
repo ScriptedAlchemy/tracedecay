@@ -404,10 +404,10 @@ same candidate always packs to the same bytes.
 Before the first publication, turn on immutable releases for the repository
 and set the Actions variable `T3_COMPANION_IMMUTABLE_RELEASES` to `true`. The
 setting applies to every release in the repository: assets can no longer be
-added after a release is published. `release-beta.yml` and `release.yml` upload
-assets to a published release, so they must publish from drafts first. Add
-required reviewers to the `t3-companion-release` environment, which GitHub
-otherwise creates without protection.
+added after a release is published. `release-beta.yml` and `release.yml` already
+fill a draft and publish it once. Add required reviewers to the
+`t3-companion-release` environment, which GitHub otherwise creates without
+protection.
 
 A rerun is safe. It resumes its own draft and leaves a matching published
 release alone. It stops if the release ID or tag holds other bytes, another
