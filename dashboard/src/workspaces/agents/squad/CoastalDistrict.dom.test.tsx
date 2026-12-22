@@ -727,7 +727,7 @@ it('uses a path match before putting a resident at a repository door', async () 
   walkTo(walk, 'ArrowDown');
   chooseFootpath(walk, 'guides');
   walkTo(walk, 'ArrowUp');
-  const gate = within(walk).getByRole('region', { name: 'Doorstep' });
+  const gate = within(walk).getByRole('region', { name: 'Neighbourhood entrance' });
   expect(gate.textContent).toContain('Contributor');
   expect(gate.textContent).toContain('guides/manual.md');
   expect(gate.textContent).not.toContain('Unrelated');
@@ -1124,7 +1124,7 @@ it('keeps separate directed file pairs inspectable on a shared folder route', as
   const link = await within(walk).findByText('tests · Code link');
   expect(link.closest('summary')?.textContent).toContain('Imports both ways');
   fireEvent.click(link);
-  const gate = within(walk).getByRole('region', { name: 'Doorstep' });
+  const gate = within(walk).getByRole('region', { name: 'Neighbourhood entrance' });
   expect(within(gate).getAllByRole('button', { name: /^Inspect source / })).toHaveLength(pairs.length);
   expect(within(gate).getAllByRole('button', { name: /^Inspect target / })).toHaveLength(pairs.length);
   for (const [source, target] of pairs) {
@@ -2509,7 +2509,7 @@ it('distinguishes standalone build reachability from incoming references on the 
   expect(within(walk).getByRole('option', { name: 'tests' })).toBeTruthy();
   fireEvent.click(within(walk).getByRole('button', { name: 'Find warning' }));
   expect(walk.dataset.zone).toBe('Gate');
-  const gate = within(walk).getByRole('region', { name: 'Doorstep' });
+  const gate = within(walk).getByRole('region', { name: 'Neighbourhood entrance' });
   fireEvent.click(within(gate).getByText(/1 unused candidate · 1 unmounted file/));
   expect(gate.textContent).toContain('No indexed incoming references. External or dynamic callers may be missing.');
   expect(gate.textContent).toContain('No static path from a declared build root · cargo · manual · Cargo.toml');

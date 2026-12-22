@@ -689,13 +689,14 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
     );
     const plot = stops.find(stop => stop.key === key)?.entry;
     const gateway = site?.gateway;
-    // A gate reads links for its whole folder. Every other door shares its street's sample.
-    const { map, graph, graphPending, sample } = gateway
+    // A gate on its own lane reads links for its whole folder. Every other door shares its street's sample.
+    const own = !!gateway && gateway.kind !== 'wayside';
+    const { map, graph, graphPending, sample } = own
       ? { map: beyond.world, graph: beyond.graph, graphPending: beyond.graphPending, sample: gateSample } : street;
     const connections = plot && graph && map.routes.filter(r => r.from === plot.path || r.to === plot.path);
     const unresolved = plot && map.unresolvedByPlot.get(plot.path);
-    const showGraph = plot && !workspace && projectWork?.readGraph && (!gateway || gateSample[0]?.path === plot.path);
-    const outsideSample = plot && !gateway && !sample.some(entry => entry.path === plot.path);
+    const showGraph = plot && !workspace && projectWork?.readGraph && (!own || gateSample[0]?.path === plot.path);
+    const outsideSample = plot && !own && !sample.some(entry => entry.path === plot.path);
     const restoreSample = plot && (plot.path === focusedPath ||
       outsideSample && entries.some(entry => entry.path === plot.path));
     if (!row && !showGraph && !gateway) return;
@@ -722,8 +723,8 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
             reachable={key => sites.some(site => site.key === key)} go={key => { follow?.cancel(); region.go(key); }} />
           {inside.length > 0 && <details>
             <summary>{inside.length} {inside.length === 1 ? 'agent' : 'agents'} last worked here</summary>
-            <div>{inside.map(({ actor }) => <button key={actor.id} type="button" onClick={() => visit(actor.id)}>
-              Visit {actorLabel(actor, discriminators)}</button>)}</div>
+            <div>{inside.map(row => <button key={row.actor.id} type="button" onClick={() => visit(row.actor.id)}>
+              Visit {actorLabel(row.actor, discriminators)} · {doorstepFile(row)}</button>)}</div>
           </details>}
         </>}
         {site?.profile && <small>{buildingDescription(site.profile)}</small>}
@@ -731,7 +732,7 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
         {showGraph && outsideSample
           ? <small>Outside this street’s graph sample.</small>
           : showGraph && (graphPending ? <small>Checking connections…</small>
-          : graph?.coverage.noCode && map.state !== 'stale' ? <small>{gateway ? 'No supported code here, so this folder has no code links.' : 'No supported code on this street, so its doors have no code links.'}</small>
+          : graph?.coverage.noCode && map.state !== 'stale' ? <small>{own ? 'No supported code here, so this folder has no code links.' : 'No supported code on this street, so its doors have no code links.'}</small>
           : !map.generation || !graph ? <>
               <small>{map.state === 'stale' ? 'Graph changed. Links hidden until refreshed.' : 'Graph unavailable. You can still explore.'}</small>
               {survey && <button type="button" disabled={survey.busy || rechecking} onClick={event => {
@@ -740,7 +741,7 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
               }}>Retry connections</button>}
             </>
           : <details>
-              <summary>{connections?.length ? 'Graph coverage' : gateway ? 'No verified link to the folders beside it' : 'No verified link in this view'}</summary>
+              <summary>{connections?.length ? 'Graph coverage' : own ? 'No verified link to the folders beside it' : 'No verified link in this view'}</summary>
               {!!connections?.length && <small>Blue lanterns show linked doorsteps in this sample, up to four.</small>}
               {connections?.some(route => route.importers.size) && <small>Gold arrows in the paving point toward the imported code. Imports can include types.</small>}
               {unresolved && <div>
