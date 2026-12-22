@@ -12,8 +12,7 @@
 //! ## Dependent crates
 //!
 //! Other crates own the product runtimes: the fact store
-//! and memory model in `tracedecay-session-memory`, privacy detection and
-//! sanitization in `tracedecay-privacy`, Work/Workflow topology projections in
+//! and memory model in `tracedecay-session-memory`, Work/Workflow topology projections in
 //! `tracedecay-application`, and the token-savings monitor ring in
 //! `tracedecay-session-memory`. Branch tracking (`branch`, `branch_meta`)
 //! remains here only because its consumers (`tracedecay-global-db`,

@@ -76,7 +76,7 @@ async function fixture(t, contents = files) {
       constructor() { this.rows = new Map(); exports.owners.push(this); }
       selectProjectCodeV1() { throw new Error('Graph reads use canonical facts'); }
       async index(changed) { this.rows = new Map(changed.map(row => [row.path, row]));
-        exports.indexes++; return { sourceWindows: exports.windows ?? [], coverage: exports.coverage ?? {}, partialPaths: exports.partialPaths }; }
+        exports.indexes++; return { coverage: exports.coverage ?? {}, partialPaths: exports.partialPaths }; }
       async indexRetained(changed, unchanged) {
         const rows = [...changed, ...unchanged.map(row => this.rows.get(row.path))];
         return this.index(rows);
@@ -186,25 +186,6 @@ test('conflicting native identities cannot redirect a relation or replace canoni
   assert.deepEqual(graph.edges, []);
   assert.ok(!graph.nodes.some(node => node.id === 'native:alpha' || node.id === 'file:src/a.ts'));
   assert.ok(graph.coverage.limitations.some(value => value.includes('Conflicting native node identities')));
-});
-
-test('source windows require both digests and withhold symbols in sanitized gaps', async t => {
-  const { api, query } = await fixture(t);
-  const sanitizedDigest = 'sha256:' + 'd'.repeat(64);
-  api.windows = [{ path: 'src/b.ts', checkoutDigest: 'sha256:' + hash(files['src/b.ts']), sanitizedDigest,
-    sanitizedBytes: Buffer.byteLength(files['src/b.ts']), prefixBytes: 0, suffixBytes: 0 }];
-  api.readFacts = rows => {
-    const facts = canonicalFacts(rows);
-    facts.files[1].digest = sanitizedDigest;
-    return facts;
-  };
-  const graph = decode(await query());
-  assert.equal(graph.coverage.filesIndexed, 2);
-  assert.deepEqual(graph.edges, []);
-  assert.deepEqual(graph.nodes.map(node => node.id), ['native:alpha']);
-  assert.ok(graph.coverage.limitations.some(value => value.includes('Sanitized source windows')));
-  api.windows[0].checkoutDigest = 'sha256:' + '0'.repeat(64);
-  assert.equal(decode(await query()).coverage.filesIndexed, 1);
 });
 
 test('closing a reader interrupts a pending graph and native failures return unavailable evidence', async t => {
@@ -431,21 +412,11 @@ test('native buildings retain verified structure beyond the map limit and count 
   assert.equal(after.buildings[0].imports, 0);
 });
 
-test('file shapes reject stale, unverified and hidden text, while admitting a verified suffix after a license', async t => {
+test('file shapes come only from files whose native digest matches the checkout', async t => {
   const file = 'src/b.ts';
-  const suffix = '*/\nexport type Value = string;\n';
-  const contents = { ...files, [file]: '/* omitted: async function hidden() {} ' + suffix };
+  const contents = { ...files, [file]: '/* license */\nexport type Value = string;\n' };
   const { api, query } = await fixture(t, contents);
   const view = () => query({ paths: Object.keys(files) }).then(decode);
-  const window = { path: file, checkoutDigest: 'sha256:' + hash(contents[file]),
-    sanitizedDigest: 'sha256:' + 'e'.repeat(64), sanitizedBytes: 2 + suffix.length,
-    prefixBytes: 2, suffixBytes: suffix.length };
-  api.windows = [window];
-  api.readFacts = rows => {
-    const facts = canonicalFacts(rows);
-    facts.files[1].digest = window.sanitizedDigest;
-    return facts;
-  };
   const valid = await view();
   const profile = valid.buildings.find(row => row.path === file);
   assert.deepEqual([profile.functions, profile.types, profile.exports], [0, 1, 1]);
@@ -454,9 +425,10 @@ test('file shapes reject stale, unverified and hidden text, while admitting a ve
   }
   assert.throws(() => decode({ ...valid, buildings: [profile, profile] }));
   assert.throws(() => decode({ ...valid, state: 'stale', nodes: [], edges: [] }));
-  window.suffixBytes = 1;
-  assert.deepEqual((await view()).buildings.map(row => row.path), ['src/a.ts']);
-  window.suffixBytes = suffix.length;
-  window.checkoutDigest = 'sha256:' + '0'.repeat(64);
+  api.readFacts = rows => {
+    const facts = canonicalFacts(rows);
+    facts.files[1].digest = 'sha256:' + '0'.repeat(64);
+    return facts;
+  };
   assert.deepEqual((await view()).buildings.map(row => row.path), ['src/a.ts']);
 });

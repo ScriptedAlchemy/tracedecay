@@ -134,9 +134,8 @@ test('sealed impact follows a saved worktree edit while HEAD stays fixed', async
   assert.equal(first.coverage.scope, 'supplied_files');
   assert.equal(first.coverage.relationSemantics, 'static_candidates');
   assert.equal(first.coverage.filesListed, 4);
-  assert.equal(first.coverage.filesIndexed, 2);
+  assert.equal(first.coverage.filesIndexed, 3);
   assert.equal(first.coverage.filesUnsupported, 1);
-  assert.equal(first.coverage.filesWithheld, 1);
   const impact = await engine.impact('src/lib.rs', 'target');
   assert.equal(impact.selection, 'symbol');
   assert.equal(impact.generation, first.generation);
@@ -147,7 +146,7 @@ test('sealed impact follows a saved worktree edit while HEAD stays fixed', async
   assert.deepEqual(await engine.impact('src/lib.rs', 'target'), impact);
   assert.deepEqual(JSON.parse(JSON.stringify(impact)), impact);
   assert.equal((await engine.impact('src/lib.rs', 'missing')).selection, 'symbol_not_found');
-  assert.equal((await engine.impact('src/broken.json')).selection, 'file_not_indexed');
+  assert.equal((await engine.impact('src/notes.unknown')).selection, 'file_not_indexed');
 
   writeFileSync(join(root, 'src/lib.rs'), 'mod consumer;\n' + original.replace('{ 1 }', '{ 7 }'));
   assert.equal(git('rev-parse', 'HEAD'), head);
@@ -463,7 +462,7 @@ test('sealed facts keep occurrence identities, byte spans and evidence tied to o
   assert.throws(() => engine.facts(), { code: 'Closing' });
 });
 
-test('retained facts and impact see sanitized symbols outside the verified checkout window', async t => {
+test('a line that holds a credential is indexed like any other and survives retention', async t => {
   const engine = new CodeEngine('fixture.windows', 'fixture.worktree');
   t.after(() => engine.close());
   const path = 'worker.ts';
@@ -483,12 +482,11 @@ test('retained facts and impact see sanitized symbols outside the verified check
   const outline = await engine.selectProjectCodeV1('symbols', 10, 1, path);
   assert.ok(facts.symbols.some(row => row.path === path && row.name === 'hidden'));
   assert.deepEqual(impact.symbols, [{ path, name: 'hidden', line: 2 }]);
-  assert.notEqual(impact.sourceDigest, digest(source));
-  assert.deepEqual(outline.symbols.map(row => row.name), ['lookup', 'invoke']);
+  assert.equal(impact.sourceDigest, digest(source));
+  assert.deepEqual(outline.symbols.map(row => row.name), ['lookup', 'hidden', 'invoke']);
   assert.equal(outline.truncated, false);
   const matches = await engine.selectProjectCodeV1('symbols', 10, 1, undefined, 'lookup');
   assert.deepEqual(matches.symbols.map(row => row.path), [path, 'ahead.ts']);
-  assert.ok(!JSON.stringify([facts, impact, outline, matches]).includes(marker));
 });
 
 test('Python imports survive call removal and rebind only to a current declaration', async t => {

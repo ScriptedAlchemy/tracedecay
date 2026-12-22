@@ -6,20 +6,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use napi::bindgen_prelude::{Array, JsObjectValue, Object};
 use napi::{JsString, Result};
 use napi_derive::napi;
-use serde_json::Value;
 use tracedecay_code_index::chunks::content_digest;
 use tracedecay_code_index::extract::{MAX_EXTRACTION_SOURCE_BYTES, import_statements};
 use tracedecay_code_index::languages::{LanguageRegistry, StaticLanguageRegistry};
 use tracedecay_code_index::production::CodeIndexCapturedFileV1;
 use tracedecay_domain::{
-    CommitId, ComponentVersion, ContentDigest, FileOccurrenceId, RepositoryId,
-    SanitizationReceiptId, SanitizedCodeFileV1, SanitizedCodeSnapshotV1, SanitizerDispositionV1,
-    SanitizerRevision, SensitivityLevelV1, SnapshotFileDispositionV1, SourceSpan, UtcMicros,
-    WorktreeId, canonical_sha256, validate_code_logical_path,
-};
-use tracedecay_privacy::{
-    CODE_SOURCE_SANITIZER_VERSION_V1, code_source_scan_batch, declared_code_source_shape,
-    sanitize_code_source_bytes, verify_sanitized_json_payload,
+    CommitId, ContentDigest, FileOccurrenceId, RepositoryId, SanitizationReceiptId,
+    SanitizedCodeFileV1, SanitizedCodeSnapshotV1, SanitizerRevision, SensitivityLevelV1,
+    SnapshotFileDispositionV1, SourceSpan, UtcMicros, WorktreeId, canonical_sha256,
+    validate_code_logical_path,
 };
 
 use crate::{Control, invalid_input, native_error};
@@ -27,6 +22,9 @@ use crate::{Control, invalid_input, native_error};
 pub(crate) const MAX_PATH_BYTES: usize = 4096;
 const MAX_FILES: u32 = 512;
 const MAX_SOURCE_BYTES: usize = 8 * 1024 * 1024;
+// The snapshot contract names a source policy and a receipt. This binding
+// indexes the supplied bytes unchanged.
+const SOURCE_POLICY: &str = "source.verbatim.v1";
 
 pub(crate) struct SourceFile {
     path: String,
@@ -44,9 +42,6 @@ pub(crate) struct PreparedFile {
     pub(crate) file: SanitizedCodeFileV1,
     pub(crate) rank: u32,
     pub(crate) captured: Option<CodeIndexCapturedFileV1>,
-    receipt: Option<SanitizationReceiptId>,
-    pub(crate) window: Option<SourceWindow>,
-    pub(crate) unchanged: bool,
     digest: ContentDigest,
     bytes: usize,
     statements: Arc<[SourceSpan]>,
@@ -70,55 +65,8 @@ impl PreparedFile {
     }
 }
 
-// The sanitizer can change byte offsets without changing line numbers. Attest
-// only complete identical lines outside the first and last changed lines.
-#[napi(object, object_from_js = false)]
-#[derive(Clone)]
-pub struct SourceWindow {
-    pub path: String,
-    pub checkout_digest: String,
-    pub sanitized_digest: String,
-    pub sanitized_bytes: u32,
-    pub prefix_bytes: u32,
-    pub suffix_bytes: u32,
-}
-
-fn source_window(
-    path: &str,
-    source: &str,
-    sanitized: &str,
-    digest: String,
-) -> Option<SourceWindow> {
-    let raw = source.split_inclusive('\n');
-    let clean = sanitized.split_inclusive('\n');
-    if raw.clone().count() != clean.clone().count() {
-        return None;
-    }
-    let prefix_bytes = raw
-        .clone()
-        .zip(clean.clone())
-        .take_while(|(a, b)| a == b)
-        .map(|(line, _)| line.len() as u32)
-        .sum::<u32>();
-    let suffix_bytes = raw
-        .rev()
-        .zip(clean.rev())
-        .take_while(|(a, b)| a == b)
-        .map(|(line, _)| line.len() as u32)
-        .sum::<u32>();
-    (prefix_bytes > 0 || suffix_bytes > 0).then(|| SourceWindow {
-        path: path.to_owned(),
-        checkout_digest: content_digest(source.as_bytes()).to_string(),
-        sanitized_digest: digest,
-        sanitized_bytes: sanitized.len() as u32,
-        prefix_bytes,
-        suffix_bytes,
-    })
-}
-
 pub(crate) struct Capture {
     pub snapshot: SanitizedCodeSnapshotV1,
-    pub source_windows: Vec<SourceWindow>,
     pub prepared: BTreeMap<String, PreparedFile>,
 }
 
@@ -204,12 +152,7 @@ pub(crate) fn capture(
         .map_err(native_error)?,
     );
     let registry = StaticLanguageRegistry::new();
-    let sanitizer_revision =
-        ComponentVersion::new(CODE_SOURCE_SANITIZER_VERSION_V1).map_err(native_error)?;
-    let _scan = code_source_scan_batch();
     let mut roster = Vec::with_capacity(files.len());
-    let mut source_windows = Vec::new();
-    let mut receipts = BTreeSet::<SanitizationReceiptId>::new();
     let mut prepared = BTreeMap::new();
     let mut total = 0;
     for (
@@ -224,14 +167,7 @@ pub(crate) fn capture(
         control.checkpoint()?;
         let rank = path_rank.unwrap_or(index as u32);
         let row = match input {
-            SourceInput::Read(source) => prepare(
-                &path,
-                &source,
-                rank,
-                &repository,
-                &registry,
-                &sanitizer_revision,
-            )?,
+            SourceInput::Read(source) => prepare(&path, source, rank, &repository, &registry)?,
             SourceInput::Retained(digest) => PreparedFile {
                 rank,
                 ..previous
@@ -248,153 +184,101 @@ pub(crate) fn capture(
             return Err(invalid_input("source exceeds the 8 MiB roster limit"));
         }
         roster.push(row.file.clone());
-        receipts.extend(row.receipt.clone());
-        source_windows.extend(row.window.clone());
         prepared.insert(path, row);
     }
     if !prepared.values().any(|row| row.captured.is_some()) {
         return Err(invalid_input("the source roster has no admissible files"));
     }
-    let receipts = receipts.into_iter().collect::<Vec<_>>();
-    let identity =
-        canonical_sha256(&("node.source-roster.v1", &roster, &receipts)).map_err(native_error)?;
+    let identity = canonical_sha256(&("node.source-roster.v2", &roster)).map_err(native_error)?;
     Ok(Capture {
         snapshot: SanitizedCodeSnapshotV1 {
             repository,
             worktree: Some(worktree),
             reference: None,
             source_revision: head_commit,
-            sanitizer_revision: SanitizerRevision::new(CODE_SOURCE_SANITIZER_VERSION_V1)
-                .map_err(native_error)?,
-            sanitization_receipts: receipts,
+            sanitizer_revision: SanitizerRevision::new(SOURCE_POLICY).map_err(native_error)?,
+            sanitization_receipts: vec![
+                SanitizationReceiptId::new(SOURCE_POLICY).map_err(native_error)?,
+            ],
             content_identity: content_digest(identity.as_str().as_bytes()),
             captured_at,
             files: roster,
             omitted_sources: Vec::new(),
         },
-        source_windows,
         prepared,
     })
 }
 
 fn prepare(
     path: &str,
-    source: &str,
+    source: String,
     rank: u32,
     repository: &RepositoryId,
     registry: &StaticLanguageRegistry,
-    sanitizer_revision: &ComponentVersion,
 ) -> Result<PreparedFile> {
-    let checkout_digest = content_digest(source.as_bytes());
+    let digest = content_digest(source.as_bytes());
+    let bytes = source.len();
     let extension = Path::new(path).extension().and_then(|ext| ext.to_str());
     let descriptor =
         extension.and_then(|ext| registry.descriptor_for_extension(&ext.to_ascii_lowercase()));
-    let sanitized = match descriptor {
-        Some(descriptor) => match sanitize_code_source_bytes(
-            source.as_bytes(),
-            declared_code_source_shape(&descriptor.language),
-        ) {
-            Ok(output) => Some((descriptor, output)),
-            Err(error) if error.is_quarantine_verdict() => None,
-            Err(error) => return Err(native_error(error)),
-        },
-        None => None,
-    };
-    if let Some((descriptor, output)) = sanitized {
-        let sensitivity_level = match output.receipt().disposition() {
-            SanitizerDispositionV1::Accepted => SensitivityLevelV1::Public,
-            SanitizerDispositionV1::Redacted => SensitivityLevelV1::Redacted,
-            _ => return Err(native_error("code sanitizer returned a withheld payload")),
-        };
-        let receipt_id = output.receipt().receipt().receipt_id().clone();
-        let (bytes, receipt) = output.into_parts();
-        let payload = Value::String(String::from_utf8(bytes).map_err(native_error)?);
-        verify_sanitized_json_payload(&payload, &receipt, sanitizer_revision)
-            .map_err(native_error)?;
-        let Value::String(text) = payload else {
-            return Err(native_error("invalid code sanitizer payload"));
-        };
-        let digest = content_digest(text.as_bytes());
-        let unchanged = text == source;
-        let window = if unchanged {
-            None
-        } else {
-            source_window(path, source, &text, digest.to_string())
-        };
-        let occurrence =
-            canonical_sha256(&("node.source.v1", repository, path, &digest, &receipt_id))
-                .map_err(native_error)?;
-        let file_occurrence_id =
-            FileOccurrenceId::new(occurrence.as_str()).map_err(native_error)?;
-        let file = SanitizedCodeFileV1 {
-            file_occurrence_id: file_occurrence_id.clone(),
-            logical_path: path.to_owned(),
-            language: Some(descriptor.language.clone()),
-            content_digest: digest,
-            disposition: SnapshotFileDispositionV1::Present,
-        };
-        // Parse only new, unredacted files. Digest reuse carries these offsets
-        // with the exact bytes, even when a different file changes resolution.
-        let statements = match extension {
-            Some(ext)
-                if unchanged
-                    && matches!(
-                        descriptor.language.as_str(),
-                        "typescript" | "tsx" | "javascript" | "python"
-                    )
-                    && text.contains("import") =>
-            {
-                import_statements(&text, ext).map_err(native_error)?.into()
-            }
-            _ => Arc::default(),
-        };
-        let captured = CodeIndexCapturedFileV1 {
-            file_occurrence_id,
-            sanitized_bytes: text.into_bytes().into(),
-            sensitivity_level,
-        };
-        Ok(PreparedFile {
-            file,
-            rank,
-            statements,
-            captured: Some(captured),
-            receipt: Some(receipt_id),
-            window,
-            unchanged,
-            digest: checkout_digest,
-            bytes: source.len(),
-        })
-    } else {
-        let disposition = if descriptor.is_some() {
-            SnapshotFileDispositionV1::Ignored
-        } else {
-            SnapshotFileDispositionV1::UnsupportedLanguage
-        };
+    let (Some(extension), Some(descriptor)) = (extension, descriptor) else {
+        let disposition = SnapshotFileDispositionV1::UnsupportedLanguage;
         let occurrence = canonical_sha256(&(
             "node.omitted-source.v1",
             repository,
             path,
-            &checkout_digest,
+            &digest,
             disposition,
         ))
         .map_err(native_error)?;
-        let file = SanitizedCodeFileV1 {
-            file_occurrence_id: FileOccurrenceId::new(occurrence.as_str()).map_err(native_error)?,
-            logical_path: path.to_owned(),
-            language: None,
-            content_digest: checkout_digest.clone(),
-            disposition,
-        };
-        Ok(PreparedFile {
-            file,
+        return Ok(PreparedFile {
+            file: SanitizedCodeFileV1 {
+                file_occurrence_id: FileOccurrenceId::new(occurrence.as_str())
+                    .map_err(native_error)?,
+                logical_path: path.to_owned(),
+                language: None,
+                content_digest: digest.clone(),
+                disposition,
+            },
             rank,
             statements: Arc::default(),
             captured: None,
-            receipt: None,
-            window: None,
-            unchanged: false,
-            digest: checkout_digest,
-            bytes: source.len(),
-        })
-    }
+            digest,
+            bytes,
+        });
+    };
+    let occurrence =
+        canonical_sha256(&("node.source.v2", repository, path, &digest)).map_err(native_error)?;
+    let file_occurrence_id = FileOccurrenceId::new(occurrence.as_str()).map_err(native_error)?;
+    // Parse only new files. Digest reuse carries these offsets with the exact
+    // bytes, even when a different file changes resolution.
+    let statements = if matches!(
+        descriptor.language.as_str(),
+        "typescript" | "tsx" | "javascript" | "python"
+    ) && source.contains("import")
+    {
+        import_statements(&source, extension)
+            .map_err(native_error)?
+            .into()
+    } else {
+        Arc::default()
+    };
+    Ok(PreparedFile {
+        file: SanitizedCodeFileV1 {
+            file_occurrence_id: file_occurrence_id.clone(),
+            logical_path: path.to_owned(),
+            language: Some(descriptor.language.clone()),
+            content_digest: digest.clone(),
+            disposition: SnapshotFileDispositionV1::Present,
+        },
+        rank,
+        statements,
+        captured: Some(CodeIndexCapturedFileV1 {
+            file_occurrence_id,
+            sanitized_bytes: source.into_bytes().into(),
+            sensitivity_level: SensitivityLevelV1::Public,
+        }),
+        digest,
+        bytes,
+    })
 }

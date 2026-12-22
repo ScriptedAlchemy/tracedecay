@@ -51,7 +51,7 @@ async function fixture(t) {
           });
         }
         this.indexed++;
-        return { sourceWindows: [] };
+        return {};
       }
       indexRetained() { return this.index(); }
       async impact() {

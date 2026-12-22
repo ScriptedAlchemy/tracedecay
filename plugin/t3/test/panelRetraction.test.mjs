@@ -34,7 +34,7 @@ test('emitted decision panel retracts one decision, retries the same command and
             digest: 'a'.repeat(64), worktree: 'b'.repeat(64), sourceDigest: 'sanitized', reused: false,
             omitted: 0, symbols: [], callers: [], tests: [], coverage: {
               state: 'partial', scope: 'supplied_files', relationSemantics: 'static_candidates',
-              filesListed: 1, filesIndexed: 1, filesUnsupported: 0, filesWithheld: 0, filesPartial: 0,
+              filesListed: 1, filesIndexed: 1, filesUnsupported: 0, filesPartial: 0,
               testAttributionLimited: false, testProviderState: 'ready', edgeAbstentions: 0, resultLimitReached: false,
             },
           } } };

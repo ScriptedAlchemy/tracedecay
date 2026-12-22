@@ -10,7 +10,6 @@ import { FeatureInvocation, implementFeatureOperation } from '@t3tools/plugin-ap
 import * as Effect from 'effect/Effect';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
-import { redactCredentials } from './core/credentials.ts';
 import { codeAnalysis, validateCitation } from './citation.ts';
 import { activeWorkspace, sameScope } from './workspaceScope.ts';
 import { decisionReviewDomain } from './curation/assistDefinition.ts';
@@ -67,8 +66,6 @@ const clearRetractedReview = defineFeatureTask({
 export const knowledge: FeatureDomainImplementation = {
   declaration: decisionDomain, initialState: {}, state: Schema.Struct({}), tasks: [clearRetractedReview], events: [],
   commands: [implementValidatedFeatureDomainCommand(remember, validateCitation, ({ command, snapshot, logicalTime }) => {
-    const note = redactCredentials(command.note);
-    if (note !== command.note) return Result.fail({ reason: 'credentials' as const, note: note.slice(0, 768) });
     const { projectRevision, ...citation } = command;
     const revision = projectRevision + 1;
     const value = { ...citation, threadId: snapshot.scope.threadId, authoredAt: logicalTime, revision };

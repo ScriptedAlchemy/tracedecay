@@ -249,11 +249,10 @@ test('real catalog discovery includes mixed languages beyond the graph sample an
   }
 });
 
-test('unsupported files, sanitized sources and unadmitted paths never provide fallback text or search hits', async t => {
-  const secret = ['sk', '-test-', '1234567890abcdef'].join('');
-  const hidden = 'export function hidden() { return "' + secret + '"; }';
+test('unsupported files and unadmitted paths never provide fallback text or search hits', async t => {
+  const hidden = 'export function hidden() {}';
   const { query, program, root, temp, write } = await fixture(t, {
-    '.gitignore': 'ignored.ts\n', 'unknown.blah': hidden, 'binary.ts': Buffer.from([0, 255]), 'filtered.ts': hidden, 'clean.ts': 'export function safe() {}',
+    '.gitignore': 'ignored.ts\n', 'unknown.blah': hidden, 'binary.ts': Buffer.from([0, 255]), 'clean.ts': 'export function safe() {}',
   });
   await write('ignored.ts', 'export function hidden() {}');
   await symlink(join(root, 'clean.ts'), join(root, 'alias.ts'));
@@ -266,78 +265,56 @@ test('unsupported files, sanitized sources and unadmitted paths never provide fa
   assert.deepEqual(binary.files.map(row => [row.path, row.status]), [['binary.ts', 'unsupported']]);
   const clean = await program({ path: 'clean.ts' });
   assert.deepEqual(clean.files.map(row => row.path), ['clean.ts']);
-  assert.ok(!JSON.stringify([clean, unknown]).includes(secret));
   assert.deepEqual((await query({ search: 'hidden' })).hits, []);
   for (const [path, text] of [
     ['ignored.ts', 'export function hidden() {}'],
     ['alias.ts', 'export function safe() {}'],
-    ['filtered.ts', hidden],
     ['unknown.blah', hidden],
   ]) {
     assert.notEqual((await query({ path, source: true, digest: hash(text), startLine: 1, endLine: 1 })).state, 'source');
   }
-  for (const path of ['ignored.ts', 'filtered.ts', 'alias.ts', 'outside/main/clean.ts', '../escape', '.git/config']) {
+  for (const path of ['ignored.ts', 'alias.ts', 'outside/main/clean.ts', '../escape', '.git/config']) {
     assert.deepEqual(await query({ path }), { state: 'unavailable' });
   }
 });
 
-test('a filtered opening comment preserves verified method lines and the checkout digest', async t => {
-  const marker = ['sk', '-test-', '1234567890abcdef'].join('');
-  const path = 'library.ts';
-  const source = ['/**', ' * ' + marker, ' */', 'export class Library {', '  run() { return 42; }', '}'].join('\n');
-  const { program, query } = await fixture(t, {
-    [path]: source,
-    'gap.ts': ['/**', ' */ const value = "' + marker + '";', '/*', ' */', 'export function other() {}'].join('\n'),
+// One shape from each group of rooms that the removed credential filter refused in Module
+// Federation core, TraceDecay and Rspack. Every value is synthetic.
+const formerlyRefused = {
+  'a credential name read from the environment': ['commit-gen.js', [
+    "import OpenAI from 'openai';", 'const client = new OpenAI({', '  apiKey: process.env.OPENAI_API_KEY,', '});',
+    'export function ask() { return client; }'], 'ask', 5],
+  'a password in plain text': ['login.ts', [
+    "const password = 'hunter-2-plain-words';", 'export function login() { return password; }'], 'login', 2],
+  'a provider key': ['key.ts', [
+    'export function key() { return "' + ['sk', '-test-', '1234567890abcdef'].join('') + '"; }'], 'key', 1],
+  'a long link in the first line': ['compare.ts', [
+    '// https://github.com/example/node-semver/blob/7d2f1b9c4e6a8053f1d2c3b4a5968778695a4b3c/functions/compare.js#L12-L48',
+    'export function compare() { return 0; }'], 'compare', 2],
+  'a long generated word': ['StartupHelpers.ts', [
+    "export const id = 'webpack/runtime/x7Kq2ZtWm9Lx4Rb8Vn3Yc6Pd1Hs5Jf0Ga';", 'export function start() { return id; }'], 'start', 2],
+  'a credential name in a native language': ['config.rs', [
+    'pub struct Config { pub api_key: String }', 'pub fn load() -> Config {',
+    '    Config { api_key: "abcdef0123456789abcdef".to_owned() }', '}'], 'load', 2],
+};
+for (const [group, [path, lines, name, line]] of Object.entries(formerlyRefused))
+  test('a room opens, is found and shows its lines despite ' + group, async t => {
+    const source = lines.join('\n') + '\n';
+    const { program, query } = await fixture(t, { [path]: source });
+    const index = await program({ path, digest: hash(source) });
+    const file = index.files.find(row => row.path === path);
+    assert.equal(file.digest, hash(source));
+    assert.ok(file.definitions.some(row => row.name === name && row.line === line), JSON.stringify(file));
+    assert.ok((await query({ search: name })).hits.some(hit => hit.path === path && hit.line === line));
+    const span = await query({ path, source: true, digest: hash(source), startLine: 1, endLine: lines.length });
+    assert.equal(span.text, source);
   });
-  const index = await program({ path, digest: hash(source) });
-  const file = index.files.find(row => row.path === path);
-  assert.equal(file.digest, hash(source));
-  assert.equal(file.status, 'partial');
-  assert.ok(file.limitations.some(reason => reason.includes('filtered opening comment')));
-  assert.ok(file.definitions.some(row => row.name === 'run' && row.line === 5));
-  assert.ok(!JSON.stringify(index).includes(marker));
-  assert.deepEqual((await query({ search: 'run' })).hits, []);
-  assert.deepEqual(await query({ path: 'gap.ts' }), { state: 'unavailable' });
-});
 
-test('direct native places keep only declarations in verified lines of a filtered file', async t => {
-  const marker = ['sk', '-test-', '1234567890abcdef'].join('');
-  const path = 'library.rs';
-  const source = [
-    'fn prefix() {}',
-    '',
-    'fn crossing() {',
-    '    let _value = "' + marker + '";',
-    '}',
-    '',
-    'fn suffix() { prefix(); }',
-    '',
-  ].join('\n');
-  const { program, query, write } = await fixture(t, {
-    [path]: source,
-    'filtered.rs': '// Unchanged header.\nfn hidden() { let _value = "' + marker + '"; }\n',
-  });
-  const digest = hash(source);
+test('deliberately broken JSON opens a room', async t => {
+  const path = 'tsconfig-extends/1/b.json';
+  const { program } = await fixture(t, { [path]: '{ "compilerOptions": { "strict": \n' });
   const index = await program({ path });
-  assert.equal(index.files.length, 1);
-  const [file] = index.files;
-  assert.equal(file.path, path);
-  assert.equal(file.digest, digest);
-  assert.equal(file.status, 'partial');
-  assert.ok(file.limitations.some(reason => reason.includes('filtered source')));
-  assert.deepEqual(file.definitions.map(({ name, line, endLine }) => [name, line, endLine]),
-    [['prefix', 1, 1], ['suffix', 7, 7]]);
-  assert.ok(file.definitions.every(def => def.blocks.length === 0));
-  assert.equal(file.nativeCalls, undefined);
-  assert.equal(file.diagnostics.length, 0);
-  assert.ok(!JSON.stringify(index).includes(marker));
-
-  assert.deepEqual(await query({ path: 'filtered.rs' }), { state: 'unavailable' });
-  assert.deepEqual(await query({ path, source: true, digest, startLine: 1, endLine: 1 }), { state: 'unavailable' });
-  assert.deepEqual((await query({ search: 'suffix' })).hits, []);
-  assert.deepEqual(await query({ path, checkoutId: hash('foreign') }), { state: 'unavailable' });
-  await write(path, source + '\n');
-  assert.deepEqual(await query({ path, digest }), { state: 'stale' });
+  assert.deepEqual(index.files.map(row => row.path), [path]);
 });
 
 test('repeat visits reuse the verified program but refresh after an edit or a new dependency', async t => {
@@ -527,14 +504,12 @@ test('file impact shows verified importing modules separately from callers and t
 });
 
 test('checkout coverage counts only rooms the game can furnish and names the first gap of each kind', async t => {
-  const secret = ['sk', '-test-', '1234567890abcdef'].join('');
   const { root, git, write } = await fixture(t, {
     ...scripts,
     'a/tally.ts': 'export function add(a: number) { return a + 1; }',
     'b/tally.ts': 'export class Tally { count = 0; bump() { this.count++; } }',
     'broken.ts': 'export const broken = ;',
     'census.py': 'class Census:\n    def enroll(self):\n        return 1\n',
-    'filtered.ts': 'export function hidden() { return "' + secret + '"; }',
     'notes.blah': 'Inventory notes',
     'types.ts': 'export interface Shape { side: number }',
     // A second survey page must not hide its doors.
@@ -549,13 +524,13 @@ test('checkout coverage counts only rooms the game can furnish and names the fir
   const report = await coverage(root, { addon: nativeAddon, jobs: 2 });
   assert.equal(report.revision, git('rev-parse', 'HEAD').toString().trim());
   assert.deepEqual(report.counts, {
-    trackedFiles: 24, fileDestinations: 23, enterableInteriors: 5, supportedSymbols: 7,
+    trackedFiles: 23, fileDestinations: 22, enterableInteriors: 5, supportedSymbols: 7,
     symbolsWithMachinery: 5,
   });
   const at = name => [report.categories[name].count, report.categories[name].first?.path];
   assert.deepEqual(at('withoutDestination'), [1, 'many/13.txt']);
   assert.deepEqual(at('unreadFolders'), [0, undefined]);
-  assert.deepEqual(at('refused'), [2, 'alias.ts']);
+  assert.deepEqual(at('refused'), [1, 'alias.ts']);
   assert.deepEqual(at('failed'), [1, 'broken.ts']);
   assert.match(report.categories.failed.first.reason, /^TS1109 L1/);
   assert.deepEqual(at('unsupported'), [14, 'many/0.txt']);
@@ -563,8 +538,6 @@ test('checkout coverage counts only rooms the game can furnish and names the fir
   assert.deepEqual(at('withoutDeclarations'), [1, 'types.ts']);
   assert.deepEqual(at('brokenRooms'), [0, undefined]);
   assert.deepEqual(at('symbolsWithoutMachinery'), [2, 'census.py']);
-  assert.equal(report.files.find(row => row.path === 'filtered.ts').status, 'refused');
-  assert.ok(!JSON.stringify(report).includes(secret));
   assert.deepEqual(report.files.filter(row => row.path.endsWith('tally.ts')).map(row => [row.path, row.symbols]),
     [['a/tally.ts', 1], ['b/tally.ts', 1]]);
 });

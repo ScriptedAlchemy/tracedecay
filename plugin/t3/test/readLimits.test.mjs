@@ -41,7 +41,7 @@ async function fixture(t) {
           exports.release = resolve;
           exports.started();
         });
-        return { sourceWindows: [] };
+        return {};
       }
       indexRetained() { return this.index(); }
       async impact() { return { sourceDigest: 'fixture', symbols: [], callers: [], tests: [] }; }

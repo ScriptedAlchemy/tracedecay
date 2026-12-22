@@ -212,12 +212,7 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
         setMessage(refreshed.value.decisions.some(item => item.revision === result.value.decisionRevision)
           ? saved : saved + ' This decision is unavailable in the current history.');
       } else if (result.uncertain || (pending && result.code === 'unavailable')) setMessage(uncertain);
-      else if (result.pluginError?.reason === 'credentials') {
-        setPending(undefined);
-        setNote(result.pluginError.note);
-        setMessage('Decision was not saved because the note appears to contain a credential. ' +
-          'The credential was removed from the draft below. Reword the note or save it as shown.');
-      } else {
+      else {
         setPending(undefined);
         setReport(undefined);
         setMessage('Decision was not saved. Inspect the latest snapshot before retrying.');

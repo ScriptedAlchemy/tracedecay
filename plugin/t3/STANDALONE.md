@@ -83,10 +83,7 @@ any decision already in the sequence when it reads the sequence. If another
 process saves a decision for the repository after that read, the command
 returns `conflict` and saves nothing.
 
-A credential in a decision note is replaced before the note is saved. The result
-carries `credentialsRedacted: true` and the CLI prints a warning. To reword the
-note, retract the decision and save a new one. A note that no longer fits its
-length limit after redaction returns `invalid-input` and is not saved.
+Notes are saved as written, including any password in them.
 Every worktree of one repository shares
 one decision sequence. The history key includes the canonical shared Git directory
 and its filesystem identity. Commits and branch changes preserve that key. A new
@@ -199,19 +196,12 @@ assistant messages and submits any later edits or redactions.
 Anyone with access to the file can read its contents. A publication is a
 caller-supplied summary of the whole exchange.
 
-Credentials in message text and summaries are replaced before they are written.
-A marker such as `[TraceDecay redacted: exact credential]` takes their place and
-the receipt carries `credentialsRedacted: true`. Revisions, citations and text
-offsets describe the stored text. Hooks, recorded exchanges, publications and
-imports use the same rules as native source indexing, plus lines rejoined where a
-token was wrapped. Detection is pattern based. It can miss a secret with no
-recognizable shape or label, such as a password in prose, and it can replace a
-harmless value that looks like one. A password in a connection URL such as
-`postgres://user:password@host` is recognized, except for obvious placeholders.
-A history recorded by an earlier release keeps its original text until
-you `redact` the exchange or `erase` the session. Importing its archive into a
-new file stores cleaned copies and counts them as `redacted`. To clean the
-file in place, see [Remove stored credentials](#remove-stored-credentials).
+Messages, summaries and imports are stored as written. TraceDecay does not look
+for passwords or keys, so one in a conversation is saved, recalled, exported and
+sent to a summary model like any other text. Use `redact` or `erase` to remove
+it. Earlier releases replaced such text with markers, for example
+`[TraceDecay redacted: exact credential]`. Those records still open. The original
+text was not kept and cannot be restored.
 
 The following example records an exchange, publishes a summary and reopens the
 citation in separate processes. It uses `jq` to carry revisions between requests.
@@ -297,47 +287,6 @@ profiles, foreign SQLite schemas and unsupported journals return `incompatible`
 with recovery guidance. An unreadable store returns `unavailable` with
 `diagnostic.format` set to `unreadable-store`. Leave the original intact and
 select a separate private history.
-
-### Remove stored credentials
-
-A history saved by an earlier release can hold credentials that newer captures
-replace. Scan the file first. The command takes no checkout, covers every session
-and decision in the file you name, and never runs by itself.
-
-```sh
-node plugin/t3/standalone.mjs --history "$HISTORY" --stored-credentials '{}'
-```
-
-The scan changes nothing. It reports counts by kind, the affected run IDs and
-decision paths, what it could not read and what it did not look at. It never
-prints a match. `scope` is a digest of the checkout, provider and session. Look
-for false positives, then remove the matches with the `scan` value it printed.
-
-```sh
-node plugin/t3/standalone.mjs --history "$HISTORY" --stored-credentials \
-  '{"operation":"remove","scan":"<value from the scan>"}'
-```
-
-If anything was saved since the scan, removal returns `stale` and writes nothing.
-Otherwise it puts the usual markers in messages, summaries and decision notes and
-rebuilds the file so that free space holds no old text. Run IDs, order, consent
-and erasures stay. A changed exchange gets a new revision, so older citations of
-it return `stale`. If markers make a text too long, the exchange becomes a
-`source-withheld` gap, or the decision is retracted. Import receipts for affected
-sessions are deleted.
-
-Run the same command again after an interruption. Until the rebuild finishes, a
-scan reports `removalUnfinished`. Rebuilding needs free disk space and memory
-for a copy of the file, and it locks the file, so hooks can return `conflict`
-while a large history is rebuilt. A result of `incomplete` lists what is left:
-damaged records, and run or message IDs that look like credentials. `erase`
-clears a damaged record but keeps its ID.
-
-Removal never asks a model for a new summary. The next automation tick bound to
-this history discards saved answers for affected sessions and parks their queued
-work. Use `restore-consent` to resume it. The command cannot reach backups,
-exports, filesystem snapshots, deleted disk blocks, or copies held by T3, the
-agent host or the provider. Replace any credential that was exposed.
 
 ### Hook delivery results
 

@@ -1,5 +1,5 @@
 //! Bounded read of the same sealed occurrences and relations used by impact.
-//! Byte spans refer exclusively to the sanitized file digest returned with them.
+//! Byte spans refer exclusively to the file digest returned with them.
 
 use std::collections::BTreeMap;
 

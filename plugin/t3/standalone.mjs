@@ -33,9 +33,7 @@ import { describeOperations, operations, options, usageText } from './src/core/c
 import { openEditorSources } from './src/core/lspSource.ts';
 import { standaloneCommand } from './src/core/standaloneServerInfo.ts';
 import { checkEvidence, readFileBytes } from './src/core/evidenceFreshness.ts';
-import { redactCredentials } from './src/core/credentials.ts';
 import { decisionTable, historySql, openHistoryFile, readDecisionHistoryFile, requireStandaloneHistory } from './src/historyFile.ts';
-import { storedCredentials } from './src/historyCredentials.ts';
 import { conversationHistory, conversationFrameBytes, decodeHistoryFrame } from './src/standaloneHistory.ts';
 import { decisionHistory, retracted } from './src/standaloneDecisions.ts';
 
@@ -342,9 +340,8 @@ const prepareImpact = Effect.fn('TraceDecay.prepareImpact')(function* ({ root, h
   if (expected && (expected.digest !== digest || expected.worktree !== worktree))
     return yield* new StandaloneError({ reason: 'stale' });
   if (expected && expected.projectRevision !== result.projectRevision) return yield* conflict();
-  const safeNote = redactCredentials(note);
   const input = yield* Schema.decodeUnknownEffect(RememberInput)({
-    path, digest, worktree, note: safeNote, projectRevision: result.projectRevision,
+    path, digest, worktree, note, projectRevision: result.projectRevision,
   }).pipe(Effect.mapError(invalidInput));
   const record = parseDecision({ ...input, revision: result.projectRevision + 1,
     threadId: null, authoredAt: new Date().toISOString() });
@@ -373,7 +370,7 @@ const prepareImpact = Effect.fn('TraceDecay.prepareImpact')(function* ({ root, h
     const recorded = yield* checkedRead(() => Effect.succeed(current));
     if (expected && recorded.decisions[0]?.source !== 'matching')
       return yield* new StandaloneError({ reason: 'stale' });
-    return { result: { ...recorded, ...(safeNote !== note && { credentialsRedacted: true }) }, transaction: db };
+    return { result: recorded, transaction: db };
   }).pipe(Effect.onError(() => rollback));
 });
 
@@ -553,13 +550,7 @@ async function main() {
   if (operation.name === 'file-impact') {
     if (positionals.length < 2 || positionals.length > 3 || (note !== undefined && !history))
       return usage('tracedecay <checkout> <file> [symbol] [--history file [--remember text]]');
-    return runCli(Effect.scoped(impact({ root, history, path, symbol, note }, reads).pipe(Effect.tap(result =>
-      Effect.sync(() => result.credentialsRedacted && console.warn('The note appeared to contain a credential, so a ' +
-        'redacted note was saved. To reword it, retract this decision and save a new one.'))))), streams);
-  }
-  if (operation.name === 'stored-credentials') {
-    if (positionals.length || !history) return usage('tracedecay ' + operation.usage);
-    return runCli(Effect.scoped(storedCredentials(history, values['stored-credentials'])), streams);
+    return runCli(Effect.scoped(impact({ root, history, path, symbol, note }, reads)), streams);
   }
   if (positionals.length !== 1) return usage('tracedecay ' + operation.usage);
   if (operation.name === 'hook') {

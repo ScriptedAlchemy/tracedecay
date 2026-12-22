@@ -13,7 +13,7 @@ const ready = {
   reused: false, selection: 'file', symbols: [], callers: [], tests: [], omitted: 0,
   coverage: {
     state: 'partial', scope: 'supplied_files', relationSemantics: 'static_candidates', filesListed: 1,
-    filesIndexed: 1, filesPartial: 0, filesUnsupported: 0, filesWithheld: 0, edgeAbstentions: 0,
+    filesIndexed: 1, filesPartial: 0, filesUnsupported: 0, edgeAbstentions: 0,
     testProviderState: 'ready', testAttributionLimited: false, resultLimitReached: false,
   },
 };

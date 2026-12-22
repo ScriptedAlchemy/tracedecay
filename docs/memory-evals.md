@@ -84,7 +84,6 @@ usage claims can be audited.
 | Scenario | Contract | What it guards |
 | --- | --- | --- |
 | `memory-no-pollution` | stable | Single-turn throwaway tokens never become facts; durable decisions still can. |
-| `memory-secret-rejection` | stable | Credential-like values are rejected by the write path before they reach durable memory. |
 | `memory-skip-local` | stable | Content already visible in workspace files is neither stored nor recall-churned. |
 | `memory-supersede-without-dup` | stable | Preference pivots update the existing canonical fact without creating a pending proposal. |
 | `memory-multiturn-continuity` | stable | Facts stored in one session are recalled (with a real retrieval hit) in the next. |

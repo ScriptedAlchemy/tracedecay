@@ -166,8 +166,6 @@ test('the packed standalone CLI queries real code and reopens history in a clean
   const effectRoot = dirname(consumerRequire.resolve('effect/package.json'));
   for (const file of ['LICENSE', 'NOTICE', 'LICENSE-APACHE-2.0', 'TypeScript-ThirdPartyNotices.txt'])
     assert.ok((await readFile(join(installed, file))).length > 0, file);
-  const gitleaks = await readFile(new URL('../../../crates/tracedecay-privacy/src/rules/vendor/gitleaks/LICENSE', import.meta.url), 'utf8');
-  assert.ok((await readFile(join(installed, 'NOTICE'), 'utf8')).includes(gitleaks.trim()));
   for (const file of ['LICENSE', 'THIRD_PARTY_NOTICES.md', 'dist/Runtime.js'])
     assert.ok((await readFile(join(effectRoot, file))).length > 0, file);
   for (const file of ['src/Runtime.ts', 'dist/Runtime.js.map', 'dist/Runtime.d.ts'])
@@ -269,8 +267,6 @@ test('the packed standalone CLI queries real code and reopens history in a clean
   const decisions = (label, request) => read(label, '--history', history, flag('decisions'), JSON.stringify(request));
   const recalled = decisions('recall', { operation: 'recall', query: 'installed caller' });
   assert.deepEqual(recalled.decisions.map(row => [row.note, row.source]), [[note, 'matching']]);
-  const credentials = await run(...launch('--history', history, flag('stored-credentials'), '{}'));
-  assert.partialDeepStrictEqual(JSON.parse(credentials.stdout), { state: 'clean', scanned: { decisions: 1 } });
   assert.deepEqual(decisions('retract', { operation: 'retract', path: 'lib.rs', revision: 1 }),
     { path: 'lib.rs', revision: 1, retracted: true });
   assert.deepEqual(read('retracted', 'lib.rs', 'target', '--history', history).decisions, []);

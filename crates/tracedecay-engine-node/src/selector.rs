@@ -13,7 +13,7 @@ use tracedecay_domain::{
     RelationEdgeKindV1, SnapshotFileDispositionV1, SourceSpan, SymbolOccurrenceId,
 };
 
-use crate::capture::{PreparedFile, SourceWindow};
+use crate::capture::PreparedFile;
 use crate::facts::{self, File, Reference, Relation, Symbol};
 use crate::traversal::{Direction, Edge, Evidence, Follow, Graph, Node};
 use crate::{Control, native_error};
@@ -73,7 +73,6 @@ pub struct Summary {
     pub files: u32,
     pub pending: u32,
     pub indexed_languages: Vec<String>,
-    pub unverified: bool,
 }
 
 #[napi(object, object_from_js = false)]
@@ -121,21 +120,10 @@ pub struct MemberCalls {
 struct Source<'a> {
     bytes: &'a [u8],
     lines: Vec<usize>,
-    window: Option<&'a SourceWindow>,
 }
 
 impl Source<'_> {
-    fn contains(&self, span: SourceSpan) -> bool {
-        self.window.is_none_or(|w| {
-            span.end_byte <= u64::from(w.prefix_bytes)
-                || (span.start_byte >= u64::from(w.sanitized_bytes - w.suffix_bytes)
-                    && span.end_byte <= u64::from(w.sanitized_bytes))
-        })
-    }
-
-    // A wholly unchanged source window has the same line and column in both
-    // texts. The worker later converts its offsets against the checkout bytes.
-    fn display(&self, row: &LineageSymbolRecordV1, span: SourceSpan) -> Option<Display> {
+    fn site(&self, row: &LineageSymbolRecordV1, span: SourceSpan) -> Option<Site> {
         let first = *self.lines.get(row.start_line as usize)?;
         let last = *self
             .lines
@@ -168,34 +156,29 @@ impl Source<'_> {
         {
             return None;
         }
-        Some(Display::Site { start, after_last })
+        Some(Site { start, after_last })
     }
 }
 
-// A sanitized span remains valid for facts and impact even when the checkout
-// changed there. Only unchanged windows can participate in project selection.
-enum Display {
-    OutsideWindow,
-    Unrenderable,
-    Site {
-        start: usize,
-        after_last: Option<usize>,
-    },
+struct Site {
+    start: usize,
+    after_last: Option<usize>,
 }
 
 struct AnchoredSymbol {
     file: usize,
     span: SourceSpan,
-    display: Display,
+    // Absent when the declaration cannot be rendered.
+    site: Option<Site>,
 }
 
 impl AnchoredSymbol {
     fn renderable(&self) -> bool {
-        matches!(self.display, Display::Site { .. })
+        self.site.is_some()
     }
 
     fn has_site(&self, span: SourceSpan) -> bool {
-        let Display::Site { start, after_last } = self.display else {
+        let Some(Site { start, after_last }) = self.site else {
             return false;
         };
         span.start_byte > self.span.start_byte
@@ -233,7 +216,6 @@ impl GenerationIndex {
         let mut sources = Vec::with_capacity(snapshot.len());
         let mut files = Vec::with_capacity(snapshot.len());
         let mut indexed_languages = BTreeSet::new();
-        let mut unverified = false;
         let mut present = 0;
         for (index, row) in snapshot.iter().enumerate() {
             control.checkpoint()?;
@@ -253,28 +235,20 @@ impl GenerationIndex {
                     &row.file_occurrence_id,
                     (index, is_test_file(&row.logical_path)),
                 );
-                unverified |= !view.unchanged;
-                let window = view.window.as_ref();
-                if view.unchanged || window.is_some() {
-                    let bytes = view
-                        .captured
-                        .as_ref()
-                        .ok_or_else(|| native_error("missing captured source"))?
-                        .sanitized_bytes
-                        .as_ref();
-                    let mut lines = vec![0];
-                    lines.extend(
-                        bytes
-                            .iter()
-                            .enumerate()
-                            .filter_map(|(i, b)| (*b == b'\n').then_some(i + 1)),
-                    );
-                    source = Some(Source {
-                        bytes,
-                        lines,
-                        window,
-                    });
-                }
+                let bytes = view
+                    .captured
+                    .as_ref()
+                    .ok_or_else(|| native_error("missing captured source"))?
+                    .sanitized_bytes
+                    .as_ref();
+                let mut lines = vec![0];
+                lines.extend(
+                    bytes
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, b)| (*b == b'\n').then_some(i + 1)),
+                );
+                source = Some(Source { bytes, lines });
             }
             files.push((view.rank, source.is_some()));
             sources.push(source);
@@ -305,16 +279,12 @@ impl GenerationIndex {
                 markers.insert(&symbol.occurrence);
             }
             anchors.push(spans.get(&symbol.occurrence).map(|&(file, span)| {
-                let display = match &sources[file] {
-                    Some(source) if source.contains(span) => source
-                        .display(symbol, span)
-                        .unwrap_or(Display::Unrenderable),
-                    _ => Display::OutsideWindow,
-                };
                 AnchoredSymbol {
                     file,
                     span,
-                    display,
+                    site: sources[file]
+                        .as_ref()
+                        .and_then(|source| source.site(symbol, span)),
                 }
             }));
         }
@@ -352,7 +322,6 @@ impl GenerationIndex {
             files: present,
             pending,
             indexed_languages: indexed_languages.into_iter().collect(),
-            unverified,
         };
         Ok(Self {
             limited_test_roots: Some(test_roots),
@@ -389,9 +358,7 @@ impl GenerationIndex {
     }
 
     fn selectable(&self, index: usize) -> Option<&AnchoredSymbol> {
-        self.anchors[index]
-            .as_ref()
-            .filter(|anchor| !matches!(anchor.display, Display::OutsideWindow))
+        self.anchors[index].as_ref()
     }
 
     pub(crate) fn unbound<'a>(
@@ -790,8 +757,7 @@ impl<'a> Render<'a> {
         )
     }
 
-    // An importing file is evidence of a dependency, never a caller. Redacted
-    // files cannot supply a binding's exact position.
+    // An importing file is evidence of a dependency, never a caller.
     fn add_imports(&mut self, graph: &mut Graph<'a>, modules: bool) -> Result<()> {
         let index = self.index;
         let files = index
@@ -800,13 +766,7 @@ impl<'a> Render<'a> {
             .files
             .iter()
             .enumerate()
-            .filter(|(id, row)| {
-                index.files[*id].1
-                    && self
-                        .prepared
-                        .get(&row.logical_path)
-                        .is_some_and(|file| file.window.is_none())
-            })
+            .filter(|(id, _)| index.files[*id].1)
             .map(|(id, row)| (row.logical_path.as_str(), id))
             .collect::<HashMap<_, _>>();
         let short = |name: &&str| name.encode_utf16().count() <= 512;
@@ -908,13 +868,7 @@ impl<'a> Render<'a> {
         let Some(anchor) = self.index.selectable(id) else {
             return Ok(());
         };
-        let path = &self.index.sealed.snapshot().files[anchor.file].logical_path;
-        if !contained
-            && self
-                .prepared
-                .get(path)
-                .is_some_and(|file| file.window.is_none())
-        {
+        if !contained {
             let edge = graph.insert(Edge {
                 source: Node::File(anchor.file),
                 target: Node::Symbol(id),
