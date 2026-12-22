@@ -10,6 +10,6 @@ change and a pause. Provider keys, nesting, statuses, and counter transitions ar
 preserved. Session and objective payload values are replaced with stable
 fixture-safe values.
 
-The [store projection test](../../../../crates/tracedecay-store/src/canonical_projection.rs)
-uses `thread_goal_updated.expected_envelope.json` to check that the goal
+The [retired store projection test](https://github.com/ScriptedAlchemy/tracedecay/blob/39910b1e620ac43bf0f8f60d4f6dd4b11760a72a/crates/tracedecay-store/src/canonical_projection.rs)
+used `thread_goal_updated.expected_envelope.json` to check that the goal
 appears as one system message with its original text and timestamp.
