@@ -9,6 +9,7 @@ import {
   hostedSummaryCollection, hostedSummaryDomain, hostedSummaryFinalization, hostedSummaryHistoryDefinition,
   hostedSummaryHistoryTool, hostedSummarySourceDefinition, readHostedSummary,
 } from './lcm/hostedDefinition.ts';
+import { declaredReads } from './hostReads.ts';
 import { landCollection } from './land.ts';
 import { comparePeerActivity, comparePeerActivityTool, readActivity, threadActivityTool } from './peerActivity.ts';
 import { readCode, readRepositories } from './codeQueryDefinition.ts';
@@ -17,7 +18,7 @@ import { discoverDelegationTool, readDelegationDiscovery } from './delegation/di
 import { readDelegation } from './delegation/expand.ts';
 import { readDecisions } from './decisionSearchDefinition.ts';
 import { boatChecks, decisionDomain, decisions, readImpact } from './impact.ts';
-import { generationModels, identity, openIssues, readSquad, projectRepositories, projectSurvey, projectLand, threadSurvey, projectGraph, threadGraph, projectPlaces, threadPlaces } from './schema.ts';
+import { generationModels, identity, openIssues, openPullRequests, readSquad, projectRepositories, projectWorktrees, projectSurvey, projectLand, threadSurvey, projectGraph, threadGraph, projectPlaces, threadPlaces } from './schema.ts';
 import { memoryPlanToken, summaryPlanToken, summaryReadToken } from './services.ts';
 import { backgroundConsumerInventoryToken, backgroundConsumerPlanToken } from './backgroundConsumer.ts';
 
@@ -43,7 +44,7 @@ export const worker = projectWorker(typeof __TRACEDECAY_RESOURCES__ === 'undefin
 export function traceDecayRelease(nodeEntry: string, webEntry: string, resources: readonly FeatureProjectWorkerResource[] = []): FeaturePluginRelease {
   return {
     ...identity, ...featureHostCompatibility, format: 29,
-    evidence: { version: '3', openIssues: true },
+    evidence: { version: '3', openIssues: true, ...declaredReads },
     projectWorkers: [projectWorker(resources)],
     projectStorage: [collection, decisions, hostedSummaryCollection, adoptionCollection.declaration, decisionFeedbackCollection,
       decisionReviewReceiptCollection, landCollection],
@@ -86,7 +87,7 @@ export function traceDecayRelease(nodeEntry: string, webEntry: string, resources
       description: 'Read the latest cited summary of this thread with empty input. Summaries require explicit opt-in. Check the state before using the result. This read never starts generation.',
     }, discoverDelegationTool, { ...hostedSummaryHistoryTool, descendantRead: true }, threadActivityTool, comparePeerActivityTool],
     operations: [
-      projectRepositories, projectSurvey, projectLand, threadSurvey, projectGraph, threadGraph, projectPlaces, threadPlaces, openIssues, boatChecks, readSquad, readImpact, readCode, readRepositories, readCodeLineage, readDelegationDiscovery, readDelegation, readDecisions,
+      projectRepositories, projectWorktrees, projectSurvey, projectLand, threadSurvey, projectGraph, threadGraph, projectPlaces, threadPlaces, openIssues, openPullRequests, boatChecks, readSquad, readImpact, readCode, readRepositories, readCodeLineage, readDelegationDiscovery, readDelegation, readDecisions,
       readActivity, comparePeerActivity, readHostedSummary, hostedSummarySourceDefinition,
       hostedSummaryHistoryDefinition, readDecisionCuration, readModelReview, generationModels,
       readAdoptedDecisions, readAdoptedSummaries,

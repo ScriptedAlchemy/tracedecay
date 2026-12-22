@@ -38,8 +38,13 @@ export interface PullRequest extends WorkIdentity {
     readonly updatedAt?: string;
     readonly rebaseRequired?: boolean;
     readonly linesChanged?: number;
+    readonly author?: string;
   } | null;
 }
+
+/** The project's own open pull requests. `incomplete` means some are missing, which never means closed. */
+export type OpenPullRequests = { readonly state: 'unsupported' } |
+  { readonly state: 'listed'; readonly incomplete: boolean; readonly pullRequests: readonly PullRequest[] };
 
 export type Issue = WorkIdentity & { readonly kind: 'issue'; readonly stateName?: string };
 export type LinkedWork = PullRequest | Issue;
@@ -87,6 +92,9 @@ export interface BranchTip {
   readonly ahead: number | null;
   readonly behind: number | null;
 }
+/** `missing` is a complete answer. `unknown` means the host could not read every worktree. */
+export type WorktreeSearch = { readonly state: 'missing' | 'unknown' | 'unsupported' } |
+  { readonly state: 'found'; readonly enter: () => void };
 export interface RepositoryEntry {
   readonly ordinal?: number;
   /** Physical slot in the checkout census, independent of query order. */
@@ -262,8 +270,11 @@ export interface ProjectWork {
     readonly path: string;
     readonly camera?: VillageViewpoint;
   };
-  /** Opaque ID of a repository explicitly selected in the thread's project folder. */
+  /** Opaque ID of a repository or linked worktree explicitly selected in the owner's project. */
   readonly selectedRepository?: string;
+  /** Set while the streets belong to a linked worktree. */
+  readonly worktree?: { readonly id: string; readonly leave: () => void };
+  findWorktree?: (tip: BranchTip, signal: AbortSignal) => Promise<WorktreeSearch>;
   readonly currentActorId?: string;
   readonly operator?: OperatorVisit;
   inspectPath?: (path: string, symbol?: string) => void;
@@ -273,6 +284,7 @@ export interface ProjectWork {
   readMap?: (query: MapQuery, signal: AbortSignal) => Promise<RepositorySurvey>;
   readGraph?: (query: GraphQuery, signal: AbortSignal) => Promise<RepositoryGraph>;
   readIssues?(signal: AbortSignal): Promise<OpenIssues>;
+  readPullRequests?(signal: AbortSignal): Promise<OpenPullRequests>;
   readChecks?: (item: PullRequest, signal: AbortSignal) => Promise<BoatReport>;
   linkedHere?: readonly string[];
 }
@@ -401,6 +413,10 @@ export interface ProjectTravel {
   readonly readRegion?: (id: string, query: MapQuery, signal: AbortSignal) => Promise<RepositorySurvey>;
   /** Reads another project's agents through that project's own authorization. */
   readonly readRegionSquad?: (id: string, knownRevision: number | undefined, signal: AbortSignal) => Promise<RegionSquad>;
+  /** Opens another listed project's file over the world. Absent when the host cannot. */
+  readonly openSource?: (projectId: string, actor: Actor, path: string) => Promise<void>;
+  /** Opens a request over the world, also one that another listed project owns. */
+  readonly openRequest?: (owner: RequestOwner) => Promise<void>;
   readonly title: string;
   readonly picker: ReactNode;
   readonly places?: readonly TravelPlace[];

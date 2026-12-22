@@ -3553,6 +3553,45 @@ it('walks to local and linked tips without rebinding files or guessing residents
   expect(readGraph).toHaveBeenCalledOnce();
 });
 
+it('walks from a landing into a linked worktree without leaving the spot, and back', async () => {
+  const main = { name: 'main', worktree: 'app', checkoutId: 'project', current: true, primary: true,
+    prunable: false, at: null, ahead: 0, behind: 0 };
+  const topic = { ...main, current: false, primary: false, checkoutId: 'linked', worktree: 'lib', name: 'topic' };
+  const home = { ...projectMap([entry('one.ts')]), tips: [main, topic] };
+  const away: RepositorySurvey = { ...projectMap([entry('two.ts')]), checkoutId: 'linked', branch: 'topic',
+    tips: [{ ...topic, current: true }, { ...main, current: false }] };
+  const readHome = vi.fn(async () => home), readAway = vi.fn(async () => away);
+  const leave = vi.fn(), enter = vi.fn();
+  let answer: 'missing' | 'found' = 'missing';
+  const findWorktree = vi.fn<NonNullable<ProjectWork['findWorktree']>>(async () =>
+    answer === 'found' ? { state: 'found', enter } : { state: 'missing' });
+  const model = { ...live, actors: [active] };
+  const page = (visiting: boolean) => squad({ findWorktree, readMap: visiting ? readAway : readHome,
+    ...(visiting && { selectedRepository: 'tree', worktree: { id: 'tree', leave } }) }, model);
+  const view = render(page(false));
+  const walk = await openWalk();
+  const ui = within(walk);
+  await ui.findByRole('option', { name: 'Linked worktree · topic · lib' });
+  chooseFootpath(walk, 'Linked worktree · topic · lib');
+  walkTo(walk, 'ArrowUp');
+  await ui.findByText(/T3 does not offer this worktree/);
+  answer = 'found';
+  fireEvent.click(ui.getByRole('button', { name: 'Check again' }));
+  fireEvent.click(await ui.findByRole('button', { name: 'Walk into worktree' }));
+  expect(enter).toHaveBeenCalledOnce();
+  expect(document.activeElement).toBe(walk);
+  const spot = walk.dataset.road;
+  view.rerender(page(true));
+  await ui.findByRole('option', { name: 'two.ts' });
+  expect(ui.queryByRole('option', { name: 'one.ts' })).toBeNull();
+  expect(walk.dataset.road).toBe(spot);
+  fireEvent.click(await ui.findByRole('button', { name: 'Return to the project’s checkout' }));
+  expect(leave).toHaveBeenCalledOnce();
+  view.rerender(page(false));
+  await ui.findByRole('option', { name: 'one.ts' });
+  expect(walk.dataset.road).toBe(spot);
+});
+
 it('rejects a branch page from another revision without withdrawing the directory', async () => {
   const readMap = async ({ branches }: MapQuery): Promise<RepositorySurvey> => branches
     ? { ...projectMap([]), head: 'stale', tips: [{ name: 'retired', checkoutId: null, worktree: null, current: false,

@@ -191,6 +191,22 @@ selection, and preserves the exact companion bytes and pin.
 node plugin/t3/distribution.mjs install "$T3_ROOT" "$OUT/installed" "$PIN" "$SOURCE"
 ```
 
+### Install on an older T3
+
+A release built with a newer T3 SDK declares `openPullRequests` and `projectWorktrees`.
+A T3 host without them refuses the whole manifest, including through `plugins feature
+enable` and the companion catalog. Every other file in the release works there.
+
+Run the `install` command above from a TraceDecay checkout prepared with that older T3.
+It verifies the published pin, removes only the reads that host does not know, and prints
+the SHA-256 of the manifest it wrote. Give T3 the new directory with that digest. The
+harbor then shows linked pull requests only, a landing offers no worktree visit, and
+another project's files open from its own workspace. After a T3 upgrade, enable the
+published release to get them. `merge` and the release review never rewrite a manifest.
+
+A URL or catalog entry needs a T3 that knows both reads. Keep the previous companion
+listed for older hosts.
+
 For a hosted source, use the [verified release process](#stage-a-verified-hosted-release).
 Give T3 the credential-free HTTPS manifest URL and the separately trusted pin.
 Choose the target T3 profile with `--base-dir`. Staging verifies the bytes without

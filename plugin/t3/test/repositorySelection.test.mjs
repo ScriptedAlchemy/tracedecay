@@ -15,6 +15,7 @@ import { createReader } from '../engine.mjs';
 import { createRepositorySelection, repositoryLabels } from '../src/repositorySelection.ts';
 import { projectGraph, projectPlaces, projectSurvey, threadGraph, threadPlaces, threadSurvey } from '../src/schema.ts';
 import { featurePlugin } from '../src/server.ts';
+import { threadLinkedWork } from '../src/threadWork.ts';
 import { nativeAddon } from './engineResources.mjs';
 
 const scope = { environmentId: 'local', projectId: 'project', threadId: 'thread' };
@@ -326,7 +327,7 @@ test('repositories are listed for a plain folder and chosen only by the user', a
 
   // Only a listed ID can be chosen, and only the thread readers for that choice carry it.
   selection.choose('/workspace/api');
-  assert.deepEqual(selection.getSnapshot(), { offered: [api, web], withdrawn: true });
+  assert.deepEqual(selection.getSnapshot(), { offered: [api, web], withdrawn: 'repository' });
   selection.choose(api.id);
   assert.deepEqual(selection.getSnapshot(), { offered: [api, web], selected: api.id, withdrawn: false });
   const address = { checkoutId: '2'.repeat(64), head: null };
@@ -363,7 +364,7 @@ test('a replacement with the same name is never selected in place of the reposit
   await assert.rejects(refused, { message: 'Repository map unavailable' });
   await settled();
   assert.equal(listings(), 2);
-  assert.deepEqual(selection.getSnapshot(), { offered: [replacement], withdrawn: true });
+  assert.deepEqual(selection.getSnapshot(), { offered: [replacement], withdrawn: 'repository' });
 
   // The world is back on the thread checkout. No read carries either ID until the user chooses.
   const folder = selection.readers(selection.getSnapshot().selected).readMap(root, signal);
@@ -485,7 +486,7 @@ test('a refused read relists once and a withdrawn repository returns the world t
   assert.deepEqual(await unavailable, { state: 'unavailable' });
   await settled();
   assert.equal(listings(), 5);
-  assert.deepEqual(selection.getSnapshot(), { offered: [web], withdrawn: true });
+  assert.deepEqual(selection.getSnapshot(), { offered: [web], withdrawn: 'repository' });
   selection.choose(undefined);
   assert.deepEqual(selection.getSnapshot(), { offered: [web], withdrawn: false });
 
@@ -494,7 +495,7 @@ test('a refused read relists once and a withdrawn repository returns the world t
   listing.current = () => ({ ok: false, code: 'forbidden', retryable: false });
   selection.refresh();
   await settled();
-  assert.deepEqual(selection.getSnapshot(), { offered: [], withdrawn: true });
+  assert.deepEqual(selection.getSnapshot(), { offered: [], withdrawn: 'repository' });
 });
 
 test('repositories that share a name stay distinguishable', () => {
@@ -509,4 +510,122 @@ test('generated labels leave real suffixes and the project folder label distinct
     ['a', 'api'], ['b', 'api (3)'], ['c', 'api (2)'], ['d', 'api (2) (2)'],
     ['e', 'Project folder (3)'], ['f', 'Project folder (2)'],
   ]);
+});
+
+const treeId = (name, seed = name) => [token(name), digest(['worktree', seed])].join('.');
+const tipOf = (survey, name) => survey.tips.find(tip => tip.name === name);
+
+test('a project reads the streets of a linked worktree only through its opaque ID', async t => {
+  const { temp, api, readers, queryProjectWorker, registered } = await repositories(t);
+  const path = join(temp, 'topic');
+  execFileSync('git', ['worktree', 'add', '-q', '-b', 'topic', path], { cwd: api.path });
+  await writeFile(join(path, 'extra.ts'), 'export function extra() { return 1; }\n');
+  execFileSync('git', ['add', '.'], { cwd: path });
+  execFileSync('git', ['-c', 'user.name=fixture', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'extra'], { cwd: path });
+  const id = treeId('topic');
+  registered.set(id, path);
+  let page = { worktrees: [{ id, repositoryId: token('api'), name: 'topic', branch: 'topic', head: null }], truncated: false, partial: false };
+  const host = {
+    scope: project,
+    queryProjectRoot: (worker, resource, input) => queryProjectWorker(worker, resource, input, api.id),
+    readProjectWorktrees: Effect.sync(() => ({ ...page, observedAt: '' })),
+    queryProjectWorktree: (...args) => queryProjectWorker(...args)
+      .pipe(Effect.mapError(() => new FeatureServiceError({ reason: 'unavailable' }))),
+  };
+  const invoke = await projectReads(host);
+  const home = await invoke('project-map', root);
+  const map = await invoke('project-map', { ...root, worktree: id });
+  assert.deepEqual([map.branch, map.checkoutId], ['topic', tipOf(home, 'topic').checkoutId]);
+  assert.deepEqual(map.entries.map(row => row.path), ['app.ts', 'extra.ts']);
+  assert.ok(!JSON.stringify([map, await invoke('project-worktrees', {})]).includes(temp));
+  const address = { checkoutId: map.checkoutId, head: map.head, worktree: id };
+  assert.equal((await invoke('project-places', { ...address, search: 'extra' })).hits[0].path, 'extra.ts');
+  assert.equal((await invoke('project-graph', { ...address, paths: ['extra.ts'] })).state, 'partial');
+  // One read names one checkout, and only by an ID.
+  await assert.rejects(invoke('project-map', { ...root, worktree: id, repository: token('api') }), unavailable);
+  for (const worktree of [path, 'topic', token('api')])
+    await assert.rejects(invoke('project-map', { ...root, worktree }), Schema.isSchemaError);
+  await assert.rejects(invoke('project-map', { ...root, worktree: treeId('other') }), unavailable);
+
+  for (const patch of [{ truncated: true }, { partial: true }]) {
+    page = { ...page, truncated: false, partial: false, ...patch };
+    assert.equal((await invoke('project-worktrees', {})).incomplete, true);
+  }
+  readers.get(path).close();
+  readers.delete(path);
+  await rm(path, { recursive: true });
+  await assert.rejects(invoke('project-map', { ...root, worktree: id }), unavailable);
+
+  const older = await projectReads({ scope: project, queryProjectRoot: host.queryProjectRoot });
+  assert.deepEqual(await older('project-worktrees', {}), { state: 'unsupported' });
+  assert.deepEqual(await older('open-pull-requests', {}), { state: 'unsupported' });
+  await assert.rejects(older('project-map', { ...root, worktree: id }), unavailable);
+});
+
+test('the project list and a thread link give one pull request one identity', async () => {
+  const row = { provider: 'github', host: 'github.com', repository: 'Example/App', number: 7, title: 'Open', state: 'open', isDraft: true,
+    author: 'ada', headBranch: 'topic', baseBranch: 'main', headSha: null, url: 'https://github.com/Example/App/pull/7',
+    updatedAt: '2026-12-01T00:00:00Z' };
+  let page = { pullRequests: [row], truncated: false, failures: [], observedAt: '2026-12-02T00:00:00Z' };
+  const invoke = await projectReads({ scope: project, readOpenPullRequests: Effect.suspend(() =>
+    page ? Effect.succeed(page) : Effect.fail(new FeatureServiceError({ reason: 'unavailable' }))) });
+  const listed = await invoke('open-pull-requests', {});
+  assert.equal(listed.incomplete, false);
+  const [linked] = threadLinkedWork({ pullRequests: [{ ...row, repository: 'example/app', source: 'manual', snapshot: null }] });
+  assert.equal(listed.pullRequests[0].id, linked.id);
+  assert.partialDeepStrictEqual(listed.pullRequests[0], { key: '#7', title: 'Open', snapshot: { state: 'open', draft: true, checks: null,
+    author: 'ada', headBranch: 'topic', baseBranch: 'main', syncedAt: page.observedAt } });
+  for (const patch of [{ truncated: true }, { failures: ['rate-limited'] }]) {
+    page = { ...page, truncated: false, failures: [], ...patch };
+    assert.equal((await invoke('open-pull-requests', {})).incomplete, true);
+  }
+  // A failed read is an error, never an empty list.
+  page = undefined;
+  await assert.rejects(invoke('open-pull-requests', {}), unavailable);
+});
+
+test('a landing opens only the worktree whose survey proves the same checkout, and leaves it once T3 stops listing it', async () => {
+  const survey = checkoutId => ({ checkoutId, branch: 'topic', head: null, tips: [], entries: [] });
+  const rows = [{ id: treeId('one'), name: 'lib', branch: 'topic' }, { id: treeId('two'), name: 'lib', branch: 'topic' }];
+  const checkouts = new Map([[rows[0].id, 'elsewhere'], [rows[1].id, 'linked']]);
+  let list = { ok: true, value: { state: 'listed', incomplete: false, worktrees: rows } };
+  const calls = [];
+  const client = { async invoke(_identity, operation, input, { scope }) {
+    calls.push([operation.localId, scope, input.worktree]);
+    if (operation.localId === 'project-worktrees') return list;
+    const checkoutId = input.worktree === undefined ? 'home' : checkouts.get(input.worktree);
+    return checkoutId ? { ok: true, value: survey(checkoutId) } : { ok: false, code: 'operation-error', retryable: false };
+  } };
+  const tip = { name: 'topic', worktree: 'lib', checkoutId: 'linked' };
+  const signal = new AbortController().signal;
+  const selection = createRepositorySelection(client, scope);
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  const found = await selection.findWorktree(tip, signal);
+  assert.equal(found.state, 'found');
+  assert.equal(selection.getSnapshot().worktree, undefined, 'Finding it does not enter it');
+  found.enter();
+  const { selected } = selection.getSnapshot();
+  assert.equal(selected, rows[1].id);
+  const readers = selection.readers(selected);
+  assert.equal((await readers.readMap(root, signal)).checkoutId, 'linked');
+  // A thread has no worktree read of its own. The project reads it.
+  assert.deepEqual(calls.at(-1), ['project-map', project, rows[1].id]);
+
+  checkouts.delete(rows[1].id);
+  for (const reply of [{ ok: true, value: { state: 'listed', incomplete: true, worktrees: [] } }, { ok: false, code: 'operation-error', retryable: false }]) {
+    list = reply;
+    await assert.rejects(readers.readMap(root, signal));
+    selection.refresh();
+    await settle();
+    assert.equal(selection.getSnapshot().selected, rows[1].id, 'An incomplete or failed list proves nothing');
+    assert.equal((await selection.findWorktree(tip, signal)).state, 'unknown');
+  }
+  list = { ok: true, value: { state: 'listed', incomplete: false, worktrees: [rows[0]] } };
+  selection.refresh();
+  await settle();
+  assert.deepEqual(selection.getSnapshot(), { offered: [], withdrawn: 'worktree' });
+  assert.equal(selection.isCurrent(readers), false);
+  assert.equal((await selection.findWorktree(tip, signal)).state, 'missing');
+  list = { ok: true, value: { state: 'unsupported' } };
+  assert.equal((await selection.findWorktree(tip, signal)).state, 'unsupported');
 });

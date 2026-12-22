@@ -6,6 +6,7 @@ import {
 } from '@t3tools/contracts';
 import { FeatureEvidenceError, type FeatureEvidence, type FeatureEvidenceWorkspace } from '@t3tools/plugin-api/feature-evidence';
 import * as Effect from 'effect/Effect';
+import type { HostPullRequest } from './hostReads.ts';
 import type { Checkout, LinkedWork, PullRequest } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 
 const digest = (identity: unknown) => createHash('sha256').update(JSON.stringify(identity)).digest('hex');
@@ -106,7 +107,7 @@ function pullRequestRepository(key: string) {
     .replace(/^(source\.tanstack\.com\/)(?:%40)?(.*?)(?:\.private)?$/, '$1$2');
 }
 
-function pullRequest(link: ThreadPullRequestLink) {
+function pullRequestIdentity(link: Pick<ThreadPullRequestLink, 'url' | 'host' | 'repository' | 'number'>) {
   const url = URL.parse(link.url);
   const web = url?.protocol === 'https:' || url?.protocol === 'http:' ? url : null;
   const storedHost = link.host.trim().toLowerCase();
@@ -118,14 +119,30 @@ function pullRequest(link: ThreadPullRequestLink) {
   const separator = identity.indexOf('/');
   const displayHost = identity.slice(0, separator);
   const displayRepository = identity === rawKey ? repository : identity.slice(separator + 1);
-  const scope = displayScope(displayHost, displayRepository);
+  return { identity, linkKey: host !== 'unknown' && { host, repository, number: link.number }, base: {
+    id: digest(['pr', identity, link.number]), kind: 'pr' as const,
+    scope: displayScope(displayHost, displayRepository), key: '#' + link.number,
+  } };
+}
+
+/** An open pull request from the project's own list. It shares its identity with a link to the same one. */
+export function openPullRequestWork(row: HostPullRequest, observedAt: string | null): PullRequest {
+  return {
+    ...pullRequestIdentity(row).base, title: row.title,
+    snapshot: {
+      state: 'open', draft: row.isDraft, checks: null, review: null, syncedAt: observedAt ?? row.updatedAt,
+      updatedAt: row.updatedAt, headBranch: row.headBranch, baseBranch: row.baseBranch,
+      ...(row.author !== null && { author: row.author }),
+    },
+  };
+}
+
+function pullRequest(link: ThreadPullRequestLink) {
+  const { identity, linkKey, base } = pullRequestIdentity(link);
   const { snapshot } = link;
   const work: PullRequest = {
-    id: digest(['pr', identity, link.number]),
-    kind: 'pr',
-    ...(host !== 'unknown' && { linkKey: { host, repository, number: link.number } }),
-    scope,
-    key: '#' + link.number,
+    ...base,
+    ...(linkKey && { linkKey }),
     title: snapshot?.title ?? null,
     snapshot: snapshot && {
       state: snapshot.state, draft: snapshot.isDraft, checks: snapshot.checksState ?? null,

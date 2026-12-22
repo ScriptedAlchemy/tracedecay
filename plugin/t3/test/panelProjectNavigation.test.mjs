@@ -50,13 +50,13 @@ async function load() {
       Object.defineProperty(globalThis, key, { value: key === 'window' ? dom.window : dom.window[key], configurable: true });
     globalThis.IS_REACT_ACT_ENVIRONMENT = true;
     const [{ act, createElement }, { createRoot }, { FeatureClientProvider }, { uiPlugin }, { decisionResultKey },
-      { ProjectNavigation, useProjectTravel }, { useRegionWalk }] = await Promise.all([
+      { ProjectNavigation, useProjectTravel }, { useRegionWalk }, { onSurface }] = await Promise.all([
       import('react'), import('react-dom/client'), import('@t3tools/plugin-api/feature-client'),
       import('../src/client.tsx'), import('../src/backgroundConsumerSearch.ts'), import('../src/ProjectNavigation.tsx'),
-      import('../../../dashboard/src/workspaces/agents/squad/village/RegionWalk.tsx'),
+      import('../../../dashboard/src/workspaces/agents/squad/village/RegionWalk.tsx'), import('./hostSurface.mjs'),
     ]);
     return { act, createElement, createRoot, FeatureClientProvider, uiPlugin, decisionResultKey, dom,
-      ProjectNavigation, useProjectTravel, useRegionWalk };
+      ProjectNavigation, useProjectTravel, useRegionWalk, onSurface };
   })();
   return loaded;
 }
@@ -80,7 +80,7 @@ function destinations(initial = projects, open = async () => ({ status: 'complet
 }
 
 async function mount(t, kind, props, read = async () => forbidden) {
-  const { act, createElement, createRoot, FeatureClientProvider, uiPlugin, dom } = await load();
+  const { act, createElement, createRoot, FeatureClientProvider, uiPlugin, dom, onSurface } = await load();
   const calls = [];
   const client = {
     availability: () => ({ available: false }),
@@ -103,7 +103,7 @@ async function mount(t, kind, props, read = async () => forbidden) {
   const settle = () => act(() => new Promise(done => setTimeout(done, 0)));
   const render = async (next, destination = kind) => {
     const { Component } = uiPlugin.contributions.find(contribution => contribution.kind === destination);
-    await act(() => view.render(createElement(FeatureClientProvider, { client }, createElement(Component, {
+    await act(() => view.render(createElement(FeatureClientProvider, { client }, createElement(onSurface(Component), {
       ...(destination === 'workspace.panel' && { activity, actions }), ...next,
     }))));
     await settle();
@@ -362,7 +362,7 @@ test('restoring the same controller after removal permits a fresh visit and igno
 
 test('a destination replaced under the same ID and title withdraws its streets and rooms before another read',
   { skip, timeout: 30000 }, async t => {
-    const { act, createElement, createRoot, ProjectNavigation, useProjectTravel, useRegionWalk } = await load();
+    const { act, createElement, createRoot, ProjectNavigation, useProjectTravel, useRegionWalk, onSurface } = await load();
     globalThis.__TRACEDECAY_HAS_ENGINE__ = true;
     t.after(() => { delete globalThis.__TRACEDECAY_HAS_ENGINE__; });
     const entries = [{ path: 'src/index.ts', folder: false, files: 1, changed: 0, extension: '.ts' }];
@@ -386,7 +386,7 @@ test('a destination replaced under the same ID and title withdraws its streets a
     const container = document.createElement('div');
     const view = createRoot(container);
     t.after(() => act(() => view.unmount()));
-    await act(() => view.render(createElement(ProjectNavigation, {
+    await act(() => view.render(createElement(onSurface(ProjectNavigation), {
       environmentId: origin.environmentId, projectId: origin.projectId, navigation: host.navigation,
     }, createElement(Region))));
     const visit = () => act(() => region.enter({ id: 'beta', label: 'Visited', group: origin.environmentId }));
@@ -416,7 +416,7 @@ test('a destination replaced under the same ID and title withdraws its streets a
 
 test('another project’s agents are read in its own scope, bounded, and refused as a denial',
   { skip, timeout: 30000 }, async t => {
-    const { act, createElement, createRoot, ProjectNavigation, useProjectTravel } = await load();
+    const { act, createElement, createRoot, ProjectNavigation, useProjectTravel, onSurface } = await load();
     globalThis.__TRACEDECAY_HAS_ENGINE__ = true;
     t.after(() => { delete globalThis.__TRACEDECAY_HAS_ENGINE__; });
     const thread = id => ({ type: 'thread', threadId: id, revision: 'r', watermark: 1, operations: [], requests: [], gaps: [],
@@ -434,7 +434,7 @@ test('another project’s agents are read in its own scope, bounded, and refused
     function Travel() { travel = useProjectTravel(); return null; }
     const view = createRoot(document.createElement('div'));
     t.after(() => act(() => view.unmount()));
-    const render = () => act(() => view.render(createElement(ProjectNavigation, {
+    const render = () => act(() => view.render(createElement(onSurface(ProjectNavigation), {
       environmentId: origin.environmentId, projectId: origin.projectId, navigation: host.navigation,
     }, createElement(Travel))));
     await render();

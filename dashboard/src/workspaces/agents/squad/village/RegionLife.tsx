@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { actorLabel, actorStatus, sessionDiscriminators, type AttentionRequest, type ProjectTravel, type RepositorySurvey,
+import { actorLabel, actorStatus, sessionDiscriminators, type Actor, type AttentionRequest, type ProjectTravel, type RepositoryEntry, type RepositorySurvey,
   type Squad, type TravelPlace } from '../model.ts';
 import { gateAddress, type DistrictSite } from './coastalDistrict.ts';
 import { currentHomes } from './history.ts';
@@ -136,9 +136,24 @@ export function RunningWork({ row }: { row: Resident }) {
 const urgency = (row: Resident) => row.requests ? 3 : row.actor.status === 'failed' ? 2 : working(row) ? 1 : 0;
 
 /** The agents of a visited project, at its gate or at one of its file doors. */
-export function RegionAgents({ life, project, door, walk, open }: {
+export function RegionAgents({ life, project, door, entry, walk, open, openSource, openRequest }: {
   life: RegionLife; project: TravelPlace; door: string; walk: (key: string) => void; open: ((id: string) => void) | undefined;
+  /** The file or folder behind this door. */
+  entry?: RepositoryEntry | undefined;
+  openSource?: ProjectTravel['openSource']; openRequest?: ProjectTravel['openRequest'];
 }) {
+  const [opening, setOpening] = useState<'pending' | 'failed'>();
+  // T3 shows the file or request over this world, and gives focus back to the button it was opened from.
+  async function over(show: () => Promise<void>) {
+    if (opening === 'pending') return;
+    setOpening('pending');
+    try {
+      await show();
+      setOpening(undefined);
+    } catch {
+      setOpening('failed');
+    }
+  }
   const near = life.projects.get(project.id);
   if (!near) return;
   const { roster, posts } = near;
@@ -151,25 +166,40 @@ export function RegionAgents({ life, project, door, walk, open }: {
   const names = sessionDiscriminators(squad.actors);
   const rows = people.filter(row => atGate ? !row.actor.retained : visits.get(row.actor.id)?.key === door)
     .sort((a, b) => urgency(b) - urgency(a) || (a.actor.id < b.actor.id ? -1 : 1));
-  const unattributed = atGate ? squad.requests.filter(row => !row.implicated).length : 0;
-  if (!rows.length && !unattributed) return atGate ? <small>No agents observed in this project.</small> : undefined;
-  const asks = (row: Resident) => pending(squad.requests, row.actor.id);
+  const unattributed = atGate ? squad.requests.filter(row => !row.implicated) : [];
+  const file = entry && !entry.folder ? entry.path : undefined;
+  // T3 opens a file through a thread that works in the same checkout.
+  const reads = ({ actor }: Resident) => !actor.retained && !!actor.threadId && !!actor.checkout?.digest &&
+    actor.checkout.id === near.survey.checkoutId;
+  const reader = file && openSource ? (rows.find(reads) ?? people.find(reads))?.actor : undefined;
+  if (!rows.length && !unattributed.length && !file) return atGate ? <small>No agents observed in this project.</small> : undefined;
+  const fileButton = (actor: Actor, path: string) => openSource && <button type="button" aria-disabled={opening === 'pending'}
+    onClick={() => void over(() => openSource(project.id, actor, path))}>Open {path}</button>;
+  const request = ({ owner, kind, reason }: AttentionRequest) => <div key={JSON.stringify([owner.threadId, owner.requestId])}>
+    <small>Pending {kind} · {reason ?? 'Reason unavailable'}</small>
+    {openRequest && <button type="button" aria-disabled={opening === 'pending'}
+      onClick={() => void over(() => openRequest(owner))}>Open request</button>}
+  </div>;
   return <div className="td-region-life" role="group" aria-label={'Agents in ' + project.label}>
+    {file && openSource && (reader ? fileButton(reader, file)
+      : <small>No thread works in this checkout, so T3 cannot open its files.</small>)}
     {rows.slice(0, rosterLimit).map(row => {
       const { actor } = row, visit = visits.get(actor.id), name = actorLabel(actor, names);
       return <div key={actor.id} role="group" aria-label={name}>
         <b>{name} · {actorStatus(actor)}</b>
         <small>{[actor.checkout?.branch, visit ? visit.reason + ' · ' + visit.path : 'Work location not shown here'].filter(Boolean).join(' · ')}</small>
         <RunningWork row={row} />
-        {asks(row).map(({ owner, kind, reason }) =>
-          <small key={owner.requestId}>Pending {kind} · {reason ?? 'Reason unavailable'}</small>)}
+        {pending(squad.requests, actor.id).map(request)}
         {visit && visit.key !== door && <button type="button" onClick={() => walk(visit.key)}>Walk to {visit.path}</button>}
+        {visit?.path && visit.path !== file && reads(row) && fileButton(actor, visit.path)}
       </div>;
     })}
     {rows.length > rosterLimit && <small>{rows.length - rosterLimit} more in this project’s workspace</small>}
-    {unattributed > 0 && <small>{unattributed} pending without a known agent</small>}
+    {unattributed.length > 0 && <small>{unattributed.length} pending without a known agent</small>}
+    {openRequest && unattributed.slice(0, rosterLimit).map(request)}
     {squad.coverage.actors !== 'complete' && <small>Partial roster</small>}
-    <small>T3 opens this project’s source and requests from its own workspace.</small>
-    {!atGate && open && <button type="button" onClick={() => open(project.id)}>Open workspace · {project.label}</button>}
+    {opening === 'failed' && <small role="alert">T3 could not open it. It may have changed or closed.</small>}
+    {!openSource && <small>T3 opens this project’s source and requests from its own workspace.</small>}
+    {!openSource && !atGate && open && <button type="button" onClick={() => open(project.id)}>Open workspace · {project.label}</button>}
   </div>;
 }

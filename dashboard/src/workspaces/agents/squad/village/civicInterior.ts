@@ -72,6 +72,8 @@ export type CivicAbilities = {
   /** The resident selected for the source viewer. */
   selectedId?: string | null | undefined;
   openSource?: boolean;
+  /** The host opens another project's files and requests over this world. */
+  opensElsewhere?: boolean;
   requests?: boolean;
   /** Plot keys the walker can reach on foot. */
   reachable?: ReadonlySet<string> | undefined;
@@ -278,7 +280,7 @@ export function civicPlan(source: CivicSource, abilities: CivicAbilities = {}): 
       if (!source.current && abilities.regionTravel)
         actions.push({ kind: 'enter-region', projectId: project.id, directory: '', label: 'Walk into ' + project.label });
       if (!source.current && abilities.projectVisit)
-        actions.push({ kind: 'visit-project', projectId: project.id, label: (abilities.regionTravel ? 'Open workspace · ' : 'Visit ') + project.label });
+        actions.push({ kind: 'visit-project', projectId: project.id, label: (abilities.regionTravel && !abilities.opensElsewhere ? 'Open workspace · ' : 'Visit ') + project.label });
       return {
         key: source.key, theme: 'gatehouse', title: project.label, subtitle: source.current ? 'Current project' : 'Project gatehouse',
         facts: [project.group, ...(streets.length ? [plural(streets.length, 'surveyed street door')] : [])],

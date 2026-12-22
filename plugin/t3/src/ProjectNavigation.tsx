@@ -2,7 +2,8 @@ import type { PluginProjectDestination, PluginProjectNavigation, WorkspaceAction
 import type { ProjectTravel } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import { createContext, useContext, useMemo, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 
-import { squadForProject } from './projection.ts';
+import { useHostActions } from './hostUi.ts';
+import { sourceOwner, squadForProject } from './projection.ts';
 import { readPages } from './readPages.ts';
 import { identity, projectGraph, projectPlaces, projectLand, projectSurvey, readSquad } from './schema.ts';
 
@@ -131,7 +132,29 @@ export function ProjectNavigation({ environmentId, projectId, navigation, childr
       if (!result.ok) throw new Error('Project land unavailable');
       return result.value;
     } : undefined, [read, environmentId]);
+  const actions = useHostActions();
+  function requireListed(id: string) {
+    if (!navigation?.getSnapshot().some(project => project.projectId === id))
+      throw new Error('This project is no longer available.');
+  }
+  const openSource = actions?.openSource;
   const travel: ProjectTravel | undefined = current ? {
+    ...(openSource && {
+      async openSource(id, actor, path) {
+        requireListed(id);
+        const owner = sourceOwner(actor);
+        if (!owner) throw new Error('This agent has no source in T3.');
+        const result = await openSource({ kind: 'workspace', environmentId, projectId: id, ...owner, path });
+        if (result.status !== 'completed') throw new Error('T3 could not open this file.');
+      },
+    }),
+    ...(actions && {
+      async openRequest({ environmentId, projectId: id, threadId, requestId }) {
+        requireListed(id);
+        const result = await actions.openRuntimeRequest({ kind: 'runtime-request', environmentId, projectId: id, threadId, requestId });
+        if (result.status !== 'completed') throw new Error('T3 could not open this request.');
+      },
+    }),
     title: current.label,
     currentId: projectId,
     places,

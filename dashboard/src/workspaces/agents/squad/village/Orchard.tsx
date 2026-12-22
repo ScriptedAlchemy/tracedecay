@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useScopedState } from '../scopedState.ts';
 import type { BoatReport, OpenIssues, ProjectWork, PullRequest } from '../model.ts';
-import { activitySummary, failedCI, workName, workScope, workStatus, type Destination } from './work.ts';
+import { activitySummary, failedCI, unlinkedWork, workName, workScope, workStatus, type Destination } from './work.ts';
 
 function useRead<T>(stale: boolean, onStale: 'retain' | 'clear', scope = '') {
   const [busy, setBusy] = useScopedState(scope, () => false);
@@ -51,7 +51,9 @@ export function Excursions({
   partialRoster,
   stale,
   explore,
+  harborState,
 }: {
+  harborState: string | undefined;
   explore: () => void;
   places: ReadonlyMap<string, Destination>;
   visit: (id: string) => void;
@@ -62,7 +64,7 @@ export function Excursions({
   partialRoster: boolean;
   stale: boolean;
 }) {
-  if (!places.size && !source?.readIssues) return null;
+  if (!places.size && !source?.readIssues && !harborState) return null;
   const list = [...places.values()];
   const failed = list.filter((d) => failedCI(d.item));
   const next = failed.length
@@ -72,13 +74,14 @@ export function Excursions({
   const open = page?.issues.length ?? 0;
   const linked = page?.issues.filter((i) => places.get(i.id)?.residents.length).length ?? 0;
   const pulls = list.filter((d) => d.item.kind === 'pr');
+  const owned = pulls.filter((d) => d.residents.length).length;
   const groups = [
     { title: 'Harbor · pull requests', entries: pulls },
     {
       title: 'Gardens · linked issues',
       entries: list.filter((d) => d.item.kind === 'issue' && d.residents.length),
     },
-    { title: 'Orchard · ' + unlinkedCaption, entries: list.filter((d) => !d.residents.length) },
+    { title: 'Orchard · ' + unlinkedCaption, entries: list.filter((d) => d.item.kind === 'issue' && !d.residents.length) },
   ];
   return (
     <nav className="td-town-work-nav" aria-label="Issues and pull requests">
@@ -106,9 +109,10 @@ export function Excursions({
             ({ title, entries }) =>
               entries.length > 0 && (
                 <optgroup key={title} label={title}>
-                  {entries.map(({ item }) => (
+                  {entries.map(({ item, residents }) => (
                     <option key={item.id} value={item.id}>
                       {failedCI(item) ? '✕ ' : ''}
+                      {item.kind === 'pr' && !residents.length ? unlinkedWork(partialRoster || stale) + ' · ' : ''}
                       {item.key} · {item.title ? item.title + ' · ' : ''}
                       {workScope(item)}
                     </option>
@@ -118,7 +122,9 @@ export function Excursions({
           )}
         </select>
       )}
-      <span>{pulls.length} linked {pulls.length === 1 ? 'PR' : 'PRs'} in loaded threads{partialRoster && ' · Partial roster'}</span>
+      <span>{owned} linked {owned === 1 ? 'PR' : 'PRs'} in loaded threads{partialRoster && ' · Partial roster'}
+        {pulls.length > owned && ` · ${pulls.length - owned} more open`}</span>
+      {harborState && <span role="status">{harborState}</span>}
       {source?.readIssues && (
         <button type="button" disabled={orchard.busy || stale} onClick={explore}>
           {orchard.busy ? 'Reading issues…' : page ? 'Refresh issues' : 'Explore open issues'}

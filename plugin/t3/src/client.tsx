@@ -18,7 +18,7 @@ import { sourceOwner, squadForProject, threadKey } from './projection.ts';
 import { readPages } from './readPages.ts';
 import { createRepositorySelection, projectFolderLabel, repositoryLabels } from './repositorySelection.ts';
 import { boatChecks } from './impact.ts';
-import { identity, openIssues, readSquad, type ThreadSummary } from './schema.ts';
+import { identity, openIssues, openPullRequests, readSquad, type ThreadSummary } from './schema.ts';
 import { backgroundComposerCodec } from './backgroundConsumerComposer.ts';
 import { DecisionSearchResult } from './backgroundConsumerResult.tsx';
 import { backgroundConsumerSearchSource } from './backgroundConsumerSearch.ts';
@@ -341,6 +341,8 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
 
   async function openRequest(owner: RequestOwner) {
     if (!currentChoice()) return;
+    // T3 shows another project's request over this world and gives focus back itself.
+    if (owner.projectId !== projectId && projectTravel?.openRequest) return projectTravel.openRequest(owner);
     const request: RequestIntent = { owner, completed: false };
     setReturning(undefined);
     rememberPanelValue(requests, panel, request);
@@ -419,16 +421,17 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
     }}>
     {!shown && (pageBridge || bridge.canvas || visit?.journey.switched) && <div className="td-crossing" ref={crossing} aria-hidden="true" />}
     {!shown && utilities}
-    {model && (repositoryChoice.offered.length > 0 || repositoryChoice.withdrawn) &&
+    {model && (repositoryChoice.offered.length > 0 || repositoryChoice.withdrawn || repositoryChoice.worktree) &&
       <div className="td-project-navigation-controls">
-        {repositoryChoice.offered.length > 0 && <label>Repository
+        {(repositoryChoice.offered.length > 0 || repositoryChoice.worktree) && <label>Repository
           <select value={repository ?? ''} onFocus={() => { if (currentChoice()) repositories.refresh(2000); }}
             onChange={event => { if (currentChoice()) repositories.choose(event.currentTarget.value || undefined); }}>
             <option value="">{projectFolderLabel}</option>
+            {repositoryChoice.worktree && <option value={repositoryChoice.worktree.id}>Worktree · {repositoryChoice.worktree.label}</option>}
             {repositoryChoice.offered.map(({ id }) => <option key={id} value={id}>{repositoryNames.get(id)}</option>)}
           </select>
         </label>}
-        {repositoryChoice.withdrawn && <p role="status">That repository is no longer available. Showing the project folder.</p>}
+        {repositoryChoice.withdrawn && <p role="status">That {repositoryChoice.withdrawn} is no longer available. Showing the project folder.</p>}
       </div>}
     {(notice || sourceError) && <p className="td-project-world-notice" role="status">{sourceError || notice}</p>}
     {shown && <SquadView
@@ -457,6 +460,15 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
         // A thread's roster names its checkout. Its readers wait for that, so its streets are read once.
         ...(__TRACEDECAY_HAS_ENGINE__ && { ...(!(arriving && workspace) && worldReaders), startOnFoot: !!projectTravel || !!visit }),
         ...(repository !== undefined && { selectedRepository: repository }),
+        ...(__TRACEDECAY_HAS_ENGINE__ && !refused && { findWorktree: repositories.findWorktree }),
+        ...(repositoryChoice.worktree && { worktree: { id: repositoryChoice.worktree.id, leave: () => repositories.choose(undefined) } }),
+        ...(!refused && { async readPullRequests(signal) {
+          const result = await client.invoke(identity, openPullRequests, {}, {
+            scope: { type: 'project', environmentId, projectId }, signal, deadlineMs: 45000,
+          });
+          if (!result.ok) throw new Error('Open pull requests unavailable');
+          return result.value;
+        } }),
         // The Tools drawer reads this thread's checkout. A path in a chosen repository is not a path there.
         ...(workspace && canInspect && !notice && !model?.coverage.stale && repository === undefined && {
           inspectPath: (path, symbol) => {

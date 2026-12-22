@@ -7,12 +7,12 @@ import { identity, projectGraph, projectPlaces, projectSurvey, threadGraph, thre
 export type WorldReaders = Required<Pick<ProjectWork, 'readMap' | 'readPlaces' | 'readGraph'>>;
 
 export function bindWorldReaders(
-  client: FeatureClient, scope: FeatureReadScope, repository?: string, onDenied?: () => void,
+  client: FeatureClient, scope: FeatureReadScope,
+  selected?: { readonly repository: string } | { readonly worktree: string }, onDenied?: () => void,
 ): WorldReaders {
   const operations = 'threadId' in scope
     ? { map: threadSurvey, places: threadPlaces, graph: threadGraph }
     : { map: projectSurvey, places: projectPlaces, graph: projectGraph };
-  const selected = repository === undefined ? undefined : { repository };
 
   async function invoke<Input, Output>(
     operation: FeatureOperation<Input, Output, FeatureProjectStorageError>, input: Input, signal: AbortSignal,

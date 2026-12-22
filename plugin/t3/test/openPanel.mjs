@@ -10,6 +10,7 @@ import { pathToFileURL } from 'node:url';
 export async function hostFixture(root, name) {
   const target = join(root, name);
   await copyFile(join(import.meta.dirname, name), target);
+  await copyFile(join(import.meta.dirname, 'hostSurface.mjs'), join(root, 'hostSurface.mjs'));
   return target;
 }
 
@@ -62,15 +63,17 @@ export async function openPanel(t, {
       const { Component } = uiPlugin.contributions.find(item => item.kind === 'workspace.panel');
       root.render(createElement(FeatureClientProvider, { client },
         createElement(HiddenThreadContext.Provider, { value: hidden },
-          ...panels.map(props => createElement(InstrumentedPanel, { Panel: Component, props, generation })))));
+          ...panels.map(props => createElement(InstrumentedPanel, { Panel: onSurface(Component), props, generation })))));
     };
   ` : '';
   const entry = join(root, 'host.mjs');
+  await hostFixture(root, 'hostSurface.mjs');
   await writeFile(entry, `
     import { createTestFederationHost } from ${JSON.stringify(join(web, 'test/federationHost.ts'))};
     import { loadHostRemote } from ${JSON.stringify(join(web, 'src/federation/host.ts'))};
     import { FeatureClientProvider } from '@t3tools/plugin-api/feature-client';
     import { createElement } from 'react';
+    import { onSurface } from './hostSurface.mjs';
     import { createRoot } from 'react-dom/client';
     ${presenceImports}
     const bounds = document.createElement('style');
@@ -82,7 +85,7 @@ export async function openPanel(t, {
     window.mount = async (client, props, kind = 'workspace.panel') => {
       const { uiPlugin } = await loadHostRemote({ entry: '/remote/mf-manifest.json', expose: './ui' });
       const { Component } = uiPlugin.contributions.find(item => item.kind === kind);
-      root.render(createElement(FeatureClientProvider, { client }, createElement(Component, props)));
+      root.render(createElement(FeatureClientProvider, { client }, createElement(onSurface(Component), props)));
     };
     window.unmount = () => root.render(null);
   `);

@@ -47,16 +47,16 @@ async function load() {
       Object.defineProperty(globalThis, key, { value: key === 'window' ? dom.window : dom.window[key], configurable: true });
     globalThis.IS_REACT_ACT_ENVIRONMENT = true;
     globalThis.__TRACEDECAY_HAS_ENGINE__ = true;
-    const [{ act, createElement, StrictMode }, { createRoot }, { FeatureClientProvider }, { uiPlugin }] = await Promise.all([
-      import('react'), import('react-dom/client'), import('@t3tools/plugin-api/feature-client'), import('../src/client.tsx'),
+    const [{ act, createElement, StrictMode }, { createRoot }, { FeatureClientProvider }, { uiPlugin }, { onSurface }] = await Promise.all([
+      import('react'), import('react-dom/client'), import('@t3tools/plugin-api/feature-client'), import('../src/client.tsx'), import('./hostSurface.mjs'),
     ]);
-    return { act, createElement, createRoot, FeatureClientProvider, StrictMode, uiPlugin, dom };
+    return { act, createElement, createRoot, FeatureClientProvider, StrictMode, uiPlugin, onSurface, dom };
   })();
   return loaded;
 }
 
 async function mount(t, kind, scope, host) {
-  const { act, createElement, createRoot, FeatureClientProvider, StrictMode, uiPlugin, dom } = await load();
+  const { act, createElement, createRoot, FeatureClientProvider, StrictMode, uiPlugin, onSurface, dom } = await load();
   const calls = [];
   const client = {
     availability: () => ({ available: false }),
@@ -83,7 +83,7 @@ async function mount(t, kind, scope, host) {
   async function render(next) {
     await act(() => view.render(createElement(StrictMode, null,
       createElement(FeatureClientProvider, { client },
-        createElement(Component, { scope: next, ...(kind === 'workspace.panel' ? { activity, actions } : {
+        createElement(onSurface(Component), { scope: next, ...(kind === 'workspace.panel' ? { activity, actions } : {
           projectNavigation: host.navigation, actions: host.actions,
         }) })))));
     await settle();
