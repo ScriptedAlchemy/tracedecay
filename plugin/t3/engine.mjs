@@ -282,7 +282,7 @@ function directoryEntries(paths, directory, changed, search, offset, filesOnly, 
 // A directory census uses Git's index and visible paths, independent of the
 // bounded symbol sample. No file bodies or checkout paths go into a map frame.
 const survey = Effect.fn('TraceDecay.survey')(function* (
-  { root, commonDirectory, physicalCheckoutId, checkoutPath, registeredRoot, workspaceRoot, land, selection },
+  { root, commonDirectory, physicalCheckoutId, checkoutPath, registeredRoot, workspaceRoot, projectFolder, land, selection },
   { directory, offset, branches, environmentId, search = '', filesOnly = false, locate, standalone },
 ) {
   search = search.trim().toLowerCase();
@@ -291,7 +291,7 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
   const placed = !branches && !search && !filesOnly;
   const home = homeOf(environmentId, land.projectId, commonDirectory);
   // The host says whether this read names a place in the project. A thread's own worktree does not.
-  const member = selection?.member === 'repository' ? memberKey(realpathSync.native(workspaceRoot), root) : selection?.member && '';
+  const member = selection?.member === 'repository' ? memberKey(realpathSync.native(projectFolder), root) : selection?.member && '';
   const checkout = placed && selection ? {
     id: yield* folderMark(commonDirectory),
     commit: () => Effect.runPromise(readHead(root).pipe(Effect.map(head => head ?? null))),
@@ -744,7 +744,7 @@ export function createReader(project, addon, editorDocuments, limits, cache) {
   };
 }
 
-function boundReader({ workspaceRoot, projectId }, api, owner, selection, editorDocuments) {
+function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }, api, owner, selection, editorDocuments) {
   const { engines, cache } = owner;
   const { catalog, rankBatch } = api;
   let languages, placePage;
@@ -888,7 +888,7 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
   const readCheckout = Effect.fn('TraceDecay.readCheckout')(function* (checkout, checkoutPath, input, confirmSample, registeredRoot) {
     if (input.survey) {
       return yield* survey({
-        root: checkout.root, commonDirectory: checkout.commonDirectory, checkoutPath, registeredRoot, workspaceRoot, land,
+        root: checkout.root, commonDirectory: checkout.commonDirectory, checkoutPath, registeredRoot, workspaceRoot, projectFolder, land,
         selection: input.map, physicalCheckoutId: checkout.checkoutId,
       }, input.survey);
     }
@@ -1192,7 +1192,7 @@ export function createWorker(project, api, editorDocuments, cache, limits = work
         repositories.get(oldest).reader.close();
         repositories.delete(oldest);
       }
-      entry = { checkout, reader: boundReader({ ...project, workspaceRoot: root }, api, owner, checkout) };
+      entry = { checkout, reader: boundReader({ ...project, projectFolder: project.workspaceRoot, workspaceRoot: root }, api, owner, checkout) };
     }
     repositories.set(root, entry);
     return yield* entry.reader.query(null, input);

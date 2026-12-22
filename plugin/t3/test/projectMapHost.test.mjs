@@ -29,8 +29,9 @@ async function world(t) {
   let sessions = 0;
   const session = async (steps, { crashAt } = {}) => {
     const output = join(temp, 'answers-' + ++sessions);
-    const child = spawn(process.execPath, [join(import.meta.dirname, 'mapSession.mjs')], { stdio: ['ignore', 'ignore', 'pipe'],
-      env: { ...process.env, NODE_TEST_CONTEXT: undefined, TD_MAP_SESSION: JSON.stringify({ data, output, steps, crashAt }) } });
+    const preload = crashAt ? ['--require', join(import.meta.dirname, 'mapCrash.cjs')] : [];
+    const child = spawn(process.execPath, [...preload, join(import.meta.dirname, 'mapSession.mjs')], { stdio: ['ignore', 'ignore', 'pipe'],
+      env: { ...process.env, NODE_TEST_CONTEXT: undefined, TD_MAP_SESSION: JSON.stringify({ data, output, steps }), TD_MAP_CRASH_AT: String(crashAt) } });
     let errors = '';
     child.stderr.on('data', chunk => { errors += chunk; });
     const [code, signal] = await once(child, 'close');

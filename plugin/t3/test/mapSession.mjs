@@ -1,30 +1,12 @@
 // One T3 server process on a data folder, for projectMapHost.test.mjs. It runs
 // the steps in TD_MAP_SESSION and writes their answers to the named file.
 import { writeFile } from 'node:fs/promises';
-import { DatabaseSync } from 'node:sqlite';
 import * as DateTime from 'effect/DateTime';
 import * as Effect from 'effect/Effect';
 import { identity } from '../src/schema.ts';
 import { fixtureHost } from './fixtureHost.mjs';
 
-const { data, output, steps, crashAt } = JSON.parse(process.env.TD_MAP_SESSION);
-if (crashAt) {
-  // The process dies inside T3's own transaction, at the nth commit of a map.
-  const { prepare } = DatabaseSync.prototype;
-  let commits = 0;
-  DatabaseSync.prototype.prepare = function (sql, ...rest) {
-    const statement = prepare.call(this, sql, ...rest);
-    if (!sql.includes('INSERT INTO plugin_project_commits')) return statement;
-    for (const name of ['run', 'all', 'get', 'iterate']) {
-      const work = statement[name];
-      statement[name] = function (...values) {
-        if (values.flat().includes('map') && ++commits === crashAt) process.kill(process.pid, 'SIGKILL');
-        return work.apply(this, values);
-      };
-    }
-    return statement;
-  };
-}
+const { data, output, steps } = JSON.parse(process.env.TD_MAP_SESSION);
 
 const host = await fixtureHost({ after() {} }, 'alpha', undefined, data);
 const at = DateTime.makeUnsafe('2026-12-02T00:00:00Z'), iso = DateTime.formatIso(at);

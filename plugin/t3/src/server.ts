@@ -44,6 +44,7 @@ import { hostedSummary, hostedSummaryReader, hostedSummarySource, hostedSummaryS
 import { hostedSummaryHistory } from './lcm/history.ts';
 import { peerActivity, threadActivity } from './peerActivity.ts';
 import { Checkpoint, ThreadSummary, generationModels, identity, openIssues, readSquad, projectRepositories, projectLand, projectSurvey, threadSurvey, Survey, projectGraph, threadGraph, RepositoryGraph, projectPlaces, threadPlaces, Places } from './schema.ts';
+import type { surveyInput } from './core/survey.ts';
 
 const PREFIX = 'thread/';
 const CHECKPOINT_KEY = 'checkpoint';

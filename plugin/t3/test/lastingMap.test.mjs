@@ -444,11 +444,14 @@ test('a repository keeps its map when the project moves, and another one at its 
   t3 = await launch(root, records);
   assert.deepEqual(await t3.lots('src', { member, root: inner }), first);
   assert.equal(maps(), 3);
+  await t3.close();
 
   // The project's own folder never loses its map, also when its history starts over.
+  // A running worker stays with the repository it started on, so this is a new one.
   await rm(join(root, '.git'), { recursive: true });
   git(root, 'init', '-q', '-b', 'main');
   commit(root, 'again');
+  t3 = await launch(root, records);
   assertKept(main, await t3.lots());
   assert.equal(maps(), 3);
 });

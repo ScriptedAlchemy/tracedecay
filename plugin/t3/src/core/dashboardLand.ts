@@ -149,7 +149,7 @@ export function dashboardLand(
   /** A busy file answers later. One that cannot be used never blocks the map. */
   const unlessUsable = <A, E extends { readonly reason: string }, B, F, R, S>(
     role: Role, effect: Effect.Effect<A, E, R>, fallback: Effect.Effect<B, F, S>,
-  ) => effect.pipe(Effect.catchIf(error => error.reason !== 'conflict' && error.reason !== 'stale', error => Effect.suspend(() => {
+  ) => effect.pipe(Effect.catchIf(error => error.reason !== 'conflict' && error.reason !== 'stale', error => Effect.suspend((): Effect.Effect<B, E | F, S> => {
     // The map file alone keeps every place, so a refused copy moves nothing.
     const only = role === 'map' || files.map === undefined;
     if (!failed.has(role) && only) unsaved(error.reason, role);
