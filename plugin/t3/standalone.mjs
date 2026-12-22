@@ -10,7 +10,6 @@ import * as Exit from 'effect/Exit';
 import * as Schema from 'effect/Schema';
 import * as Scope from 'effect/Scope';
 
-import { createReader } from './engine.mjs';
 import { runGit } from './src/core/git.mjs';
 import { Analysis, Decision, ImpactQuery, makeImpact, RememberInput } from './src/core/impact.ts';
 import { ProjectCodeQuery, ProjectCodeQueryResult, queryFrameBytes } from './src/core/projectCode.ts';
@@ -29,8 +28,6 @@ import { makeReadPolicy } from './src/core/readPolicy.ts';
 import { readSourceRange } from './src/core/sourceRange.ts';
 import { captureHook } from './src/core/providerHook.ts';
 import { describeOperations, operations, options, usageText } from './src/core/cliOperations.ts';
-import { makeMcpSurface, serveMcpStdio } from './src/core/mcpSurface.ts';
-import { serveLspStdio } from './src/core/lsp.ts';
 import { openEditorSources } from './src/core/lspSource.ts';
 import { standaloneCommand } from './src/core/standaloneServerInfo.ts';
 import { checkEvidence, readFileBytes } from './src/core/evidenceFreshness.ts';
@@ -55,6 +52,9 @@ const decodeRecord = Schema.decodeUnknownEffect(Schema.fromJsonString(Decision))
 
 const identity = root => createHash('sha256').update(root).digest('hex');
 const addon = resolve(import.meta.dirname, '../../bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node');
+const openReader = (project, documents) => Effect.tryPromise({
+  try: () => import(/* webpackIgnore: true */ './engine.mjs'), catch: unavailable,
+}).pipe(Effect.flatMap(({ createReader }) => acquireQueryReader(() => createReader(project, addon, documents), unavailable)));
 const strict = { onExcessProperty: 'error' };
 
 const decisionHistoryError = error => error.diagnostic ? error : new StandaloneError({ reason: error.reason });
@@ -100,7 +100,7 @@ export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries
   const evidence = checkEvidence({ checkoutPath: workspaceRoot, readFile: editorSources?.evidence(readFile) ?? readFile });
   const owner = yield* Effect.scope;
   const reader = yield* Effect.cached(Scope.provide(
-    acquireQueryReader(() => createReader({ workspaceRoot, projectId: checkoutId }, addon, editorSources?.documents), unavailable)
+    openReader({ workspaceRoot, projectId: checkoutId }, editorSources?.documents)
       .pipe(Effect.tap(() => verifyQueryCheckout(workspaceRoot, checkoutId))),
     owner,
   ));
@@ -293,7 +293,7 @@ const prepareImpact = Effect.fn('TraceDecay.prepareImpact')(function* ({ root, h
     }),
   };
   if (analysis === undefined) {
-    analysis = yield* acquireQueryReader(() => createReader({ workspaceRoot, projectId }, addon), unavailable).pipe(
+    analysis = yield* openReader({ workspaceRoot, projectId }).pipe(
       Effect.match({
         onFailure: () => () => Effect.succeed({ state: 'unavailable' }),
         onSuccess: readAnalysis,
@@ -619,7 +619,12 @@ async function main() {
           : useQueries(queries => editor && queries.checkoutId !== editor.checkoutId ? Effect.fail(unavailable()) : use(queries));
         return bounded(budget, stage, request);
       };
-      if (operation.name === 'lsp') return yield* serveLspStdio({ checkoutPath, withQueries }, stdio);
+      if (operation.name === 'lsp') {
+        const { serveLspStdio } = yield* Effect.promise(() => import(/* webpackMode: "eager" */ './src/core/lsp.ts'));
+        return yield* serveLspStdio({ checkoutPath, withQueries }, stdio);
+      }
+      const { makeMcpSurface, serveMcpStdio } = yield* Effect.promise(() =>
+        import(/* webpackMode: "eager" */ './src/core/mcpSurface.ts'));
       const read = (stage, method) => input => withQueries(stage, queries => queries[method](input));
       const surface = makeMcpSurface({ checkoutPath, queries: {
         source: read('source', 'source'), projectCode: read('project-code', 'projectCode'),
