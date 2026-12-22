@@ -69,6 +69,8 @@ export function installPresencePage(page) {
       async invoke(_identity, operation, _input, options) {
         if (operation.localId !== 'squad' || window.presenceState === 'denied')
           return { ok: false, code: 'forbidden', retryable: false };
+        if (window.presenceState === 'updating')
+          return { ok: true, value: { revision: window.presenceRevision, state: 'updating', next: null, threads: [] } };
         const threads = options.scope.projectId === harbor.projectId
           ? roster.harborThreads
           : window.presenceState === 'missing'

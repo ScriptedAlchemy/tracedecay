@@ -669,7 +669,14 @@
 }
 .td-squad:has(.td-squad-drawer) .td-town-caption { visibility: hidden; }
 
-.td-town-title .td-town-operator {
+.td-walk-action {
+  position: absolute;
+  z-index: 3;
+  top: 64px;
+  left: 50%;
+  transform: translateX(-50%);
+}
+.td-town-operator {
   pointer-events: none;
   display: block;
   max-width: min(210px, 52cqi);

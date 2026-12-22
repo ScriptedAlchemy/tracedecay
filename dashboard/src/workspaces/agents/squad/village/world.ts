@@ -2,7 +2,7 @@ import * as T from 'three';
 import { coastalMap } from './coastalMap.ts';
 import { streetKit } from './streetKit.ts';
 import { closeGraphics, drawResources } from './worldGraphics.ts';
-import type { Journey } from './threadTravel.ts';
+import type { Passage } from './threadTravel.ts';
 import type { PublicCoast } from './coastalScene.ts';
 
 export interface Tag {
@@ -23,7 +23,7 @@ export function mountWorld(
   visitWork: (id: string) => void,
   walk: (street: number, district: boolean) => void,
   seed: number,
-  bridge?: Journey['bridge'],
+  bridge?: Passage,
 ) {
   const doc = canvas.ownerDocument;
   const transfer = bridge?.take(canvas);
@@ -220,6 +220,11 @@ export function mountWorld(
     renderer.clear();
     graphics.trackSubmission(true);
   }
+  /** Take the last frame away until another is drawn. A hidden page draws nothing, but its pixels would still be there. */
+  function conceal() {
+    graphics.discardStaged();
+    hideFrame();
+  }
   return {
     update: map.update,
     presence: map.presence,
@@ -253,10 +258,11 @@ export function mountWorld(
             if (firstFrame) changed = true;
           } else {
             graphics.draw(scene, camera);
+            canvas.style.removeProperty('visibility');
             presented();
           }
         },
-        clearSoftwareFrame,
+        clearSoftwareFrame, conceal,
         get neutralFrame() { return neutral || !displayed || lost; },
         waitForPaint(ready: () => boolean) { paintReady = ready; },
         release(outdoors = false, retained?: PublicCoast) {

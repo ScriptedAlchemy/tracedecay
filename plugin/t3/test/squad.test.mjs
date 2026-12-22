@@ -12,6 +12,8 @@ import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 
 import { readThread } from '../src/evidence.ts';
+import { changeStages } from '../../../dashboard/src/workspaces/agents/squad/village/changeStages.ts';
+import { changeWitness } from '../../../dashboard/src/workspaces/agents/squad/village/changeWitness.ts';
 import { observedTravel } from '../../../dashboard/src/workspaces/agents/squad/village/travel.ts';
 import { squadForProject } from '../src/projection.ts';
 import { worker } from '../src/release.ts';
@@ -1514,6 +1516,37 @@ test('explicit non-execution and inconsistent file times do not become replay ac
   assert.deepEqual(summary.actors[0].files.map(file => file.path), ['valid.ts']);
   assert.equal(summary.actors[0].tools, undefined);
   assert.deepEqual(summary.gaps, ['Some file history records had inconsistent timestamps.']);
+});
+
+test('an edit that a person declined reaches the change view as rejected, and never as activity', async () => {
+  const declined = (id, details) => fileItem(id, 'tool', { toolNonExecutionKind: 'declined', status: 'failed', fileName: 'src/a.ts', ...details });
+  const records = { thread: [appThread('lead')],
+    node: [executionNode('root', 'root_turn', null), executionNode('tool', 'tool_call', 'root')],
+    'turn-item': [declined('codex'), declined('claude', { toolNonExecutionKind: 'user-rejected' }),
+      declined('stopped', { toolNonExecutionKind: 'interrupted' }), fileItem('done', 'root', { fileName: 'src/a.ts' })] };
+  const store = workerStore();
+  await store.run(['lead'], undefined, { records });
+  const [actor] = squadForProject('project', [store.records.get('thread/lead')], false).actors;
+  assert.equal(actor.files.length, 1);
+  assert.equal(actor.historyIncomplete, undefined);
+  assert.deepEqual(actor.refusals.map(row => [row.path, row.refused]), [['src/a.ts', true], ['src/a.ts', true]]);
+  const checkoutId = actor.refusals[0].checkoutId;
+  const witness = changeWitness([{ actor, active: [] }], new Map(), checkoutId, 'src/a.ts', undefined);
+  const change = { comparison: 'working', dirty: true, conflict: false, before: null, after: null, commit: null, committed: false, base: null, checkpoint: null };
+  const stages = changeStages({ ...witness, change, outdated: false });
+  assert.deepEqual(stages.slice(0, 2).map(stage => stage.standing), ['yes', 'yes']);
+  assert.match(stages[1].notes.join(), /2 edits declined before running/);
+
+  // A thread over its display budget keeps only the latest declined edits.
+  const busy = { thread: records.thread, node: records.node, 'turn-item': [
+    ...Array.from({ length: 12 }, (_, i) => declined('no-' + i)),
+    ...Array.from({ length: 180 }, (_, i) => fileItem('yes-' + i, 'root', { fileName: `src/${'long-name'.repeat(20)}-${i}.ts` })),
+  ] };
+  const full = workerStore();
+  await full.run(['lead'], undefined, { records: busy });
+  const summary = full.records.get('thread/lead');
+  assert.ok(Buffer.byteLength(JSON.stringify(summary)) <= 48000);
+  assert.equal(summary.actors[0].refusals.length, 8);
 });
 
 test('large saved work lists leave room for active delegates and pending requests', async () => {

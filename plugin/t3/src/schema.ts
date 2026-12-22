@@ -45,17 +45,18 @@ const visibleWork = Schema.Array(linkedWork).pipe(Schema.decode({
     });
   }),
 }));
+const fileObservation = Schema.Struct({
+  id: Schema.String, kind: Schema.Literals(['file_change', 'checkpoint']), path: Schema.String,
+  status: Schema.String, at: Schema.String, checkoutId: nullable,
+  previousPath: Schema.optionalKey(Schema.String), refused: Schema.optionalKey(Schema.Literal(true)),
+  revision: Schema.optionalKey(Schema.String), action: Schema.optionalKey(Schema.String),
+  additions: Schema.optionalKey(Schema.Int), deletions: Schema.optionalKey(Schema.Int),
+});
 const actor = Schema.Struct({
   childThreadId: Schema.optionalKey(Schema.String),
   settled: Schema.optionalKey(Schema.Boolean), quiet: Schema.optionalKey(Schema.Boolean),
   historyIncomplete: Schema.optionalKey(Schema.Literal(true)),
-  files: Schema.optionalKey(Schema.Array(Schema.Struct({
-    id: Schema.String, kind: Schema.Literals(['file_change', 'checkpoint']), path: Schema.String,
-    status: Schema.String, at: Schema.String, checkoutId: nullable,
-    previousPath: Schema.optionalKey(Schema.String),
-    revision: Schema.optionalKey(Schema.String), action: Schema.optionalKey(Schema.String),
-    additions: Schema.optionalKey(Schema.Int), deletions: Schema.optionalKey(Schema.Int),
-  }))),
+  files: Schema.optionalKey(Schema.Array(fileObservation)), refusals: Schema.optionalKey(Schema.Array(fileObservation)),
   tools: Schema.optionalKey(Schema.Array(Schema.Struct({
     id: Schema.String, at: Schema.String,
     kind: Schema.Literals(['command', 'test', 'file_search', 'web_search', 'message']),
