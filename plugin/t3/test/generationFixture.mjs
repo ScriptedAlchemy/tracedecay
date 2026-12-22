@@ -19,7 +19,7 @@ export function refusal(code) {
 
 // Only replace the provider. Dispatch, evidence, task fencing and publication use T3's real stores.
 // `refuse` ends a request before T3 runs the plugin's dispatch check.
-export async function generationWorker(instanceId, generate, refuse = Effect.void) {
+export async function generationWorker(instanceId, generate, refuse = Effect.void, options) {
   const { load } = serverImports();
   const { TextGenerators } = await load('textGeneration/TextGenerators');
   const generators = Layer.succeed(TextGenerators, {
@@ -27,10 +27,11 @@ export async function generationWorker(instanceId, generate, refuse = Effect.voi
       ? request => refuse.pipe(Effect.andThen(admit), Effect.andThen(beforeSend ?? Effect.void), Effect.andThen(Effect.suspend(() => generate(request))))
       : undefined),
   });
-  return drainGeneration(generators);
+  return drainGeneration(generators, options?.maxEffects, options?.beforeCommit);
 }
 
-export async function drainGeneration(generators, maxEffects = 4) {
+// `beforeCommit` runs after a task has finished and before T3 commits its result.
+export async function drainGeneration(generators, maxEffects = 4, beforeCommit) {
   const { load } = serverImports();
   const Worker = await load('orchestration-v2/EffectWorker');
   const Generation = await load('plugins/GenerationPort');
@@ -38,7 +39,8 @@ export async function drainGeneration(generators, maxEffects = 4) {
   const { DomainCommit } = await load('plugins/DomainCommit');
   const { FinalizationContributions } = await load('plugins/FinalizationContributions');
   return Effect.gen(function* () {
-    const commits = yield* DomainCommit;
+    const host = yield* DomainCommit;
+    const commits = beforeCommit ? { ...host, completeTask: input => Effect.andThen(beforeCommit(input), host.completeTask(input)) } : host;
     const finalizations = yield* FinalizationContributions;
     const providers = yield* Effect.serviceOption(FeatureProviders);
     const dependencies = Layer.mergeAll(Layer.succeedContext(yield* Effect.context()), generators,
