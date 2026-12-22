@@ -4,6 +4,7 @@ import * as Schema from 'effect/Schema';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { readCode } from './codeQueryDefinition.ts';
 import { codePath } from './core/path.ts';
+import { untracedTests } from './core/projectCode.ts';
 import { identity } from './schema.ts';
 import './FileRelationships.css';
 
@@ -11,7 +12,7 @@ type Result = typeof readCode.output.Type;
 type Symbol = Result['nodes'][number];
 type Scope = { environmentId: string; projectId: string; threadId: string };
 type Status = 'reading' | 'denied' | 'unavailable' | 'unindexed' | 'stale' | 'not-found' | 'ambiguous' | 'ready';
-type Reply = FeatureResult<Result, never>;
+type Reply = FeatureResult<Result, typeof readCode.error.Type>;
 
 const isRelativePath = Schema.is(codePath);
 const freshnessIntervalMs = 5000;
@@ -272,7 +273,9 @@ function Relationships({ scope, path, text, workspaceRevision }: {
     </p>}
     {status === 'ready' && selected && callers && tests && target && coverage && <>
       <List title="Callers" entries={directCallers(callers, target)} empty="No callers in this index." />
-      <List title="Tests that may reach this symbol" entries={reachingTests(tests, target)} empty="No reaching tests in this index." />
+      <List title="Tests that may reach this symbol" entries={reachingTests(tests, target)}
+        empty={tests.coverage.limitations.includes(untracedTests)
+          ? 'Tests were not looked up. This symbol may still have tests.' : 'No reaching tests in this index.'} />
       <p>Static candidates · {coverage.filesIndexed} of {coverage.filesListed} files indexed.
         {(coverage.resultLimitReached || tests.coverage.resultLimitReached || definitions?.coverage.resultLimitReached) && ' The result limit was reached, so some relationships may be missing.'}</p>
     </>}

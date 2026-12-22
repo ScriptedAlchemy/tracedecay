@@ -87,7 +87,7 @@ export function rowsNear(centre: Place, distance: number, estates: ReadonlyMap<s
     let left = distance, seen = 0;
     for (let i = step > 0 ? at : from > 0 ? at : at - 1; i >= 0 && i < blocks.length && left > 0; i += step) {
       const { id, first, rows } = blocks[i]!;
-      // A borrowed estate has no far edge. Stop well past any gap between streets.
+      // A borrowed estate has no upper limit. Stop well past any gap between streets.
       for (let row = i === at ? step > 0 ? from : from - 1 : step > 0 ? 0 : rows - 1;
         row >= 0 && row < rows && left > 0 && seen < 2 ** 16; row += step, seen++) {
         const own = first + row;

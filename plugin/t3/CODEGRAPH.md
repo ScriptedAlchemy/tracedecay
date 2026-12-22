@@ -66,10 +66,23 @@ Separate source reads follow all turns. Repeated reads check the retained
 generation and answer. A missing stale observation is null. Summaries report
 the median, range, and nearest-rank p95 of observed values.
 
-Use Linux `boundaries` to separate checkout setup, host imports, activation,
+Each answer also gets a verdict from the bytes on disk. `right` cites the saved
+digest and contains the new declaration. `stale` names the edited file as
+changed. `unknown` makes no claim. `wrong` presents old content as current, and
+fails the run. `firstAnswers` counts the first verdict after each save.
+
+Each timing carries the machine's one-minute `load`. Compare it with `cpus`
+before quoting a latency. Only an idle machine gives a release measurement.
+
+The delivery test holds a simulated provider for 0, 250 and 2,000 ms.
+`beforeProviderMs` and `afterReplyMs` are the host's and plugin's share.
+`providerMs` is the wait. No provider is contacted.
+
+Use `boundaries` to separate checkout setup, host imports, activation,
 npm installation, and cold queries. The driver hosts T3. Its live process
-tree excludes MCP, but Linux adds reaped children's I/O to their parent.
-Use the deltas around individual hosted calls. Totals across phases include
+tree excludes MCP. On macOS the counters cover memory, CPU time, processes and
+threads. File reads, writes and descriptors are null there. Linux adds reaped
+children's I/O to their parent. Use the deltas around individual hosted calls. Totals across phases include
 Git, npm, other readers, and the driver. A changed process tree can lose CPU
 samples. The shared checkout, queue, and different process lifetimes prevent
 a causal comparison of transport costs.

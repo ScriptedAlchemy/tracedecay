@@ -47,7 +47,7 @@ const reviewCheckpoints = {
 export const decisionReviewReceiptCollection = {
   localId: 'decision-review-receipts', schemaVersion: 2, minimumReaderVersion: 2, migrations: [reviewCheckpoints],
 } as const satisfies FeatureProjectCollectionDeclaration;
-// A settlement job names the cancelled attempt's receipt. A later request can replace its binding first.
+// Each job names its attempt's receipt. Stop, a later request or a retraction can replace the binding first.
 export const ReviewJob = exact({ key: FeatureDomainIdentifier, receipt: Schema.optionalKey(digest) });
 const settled = Schema.Literals(['cancelled', 'stale', 'unavailable']);
 const pending = {

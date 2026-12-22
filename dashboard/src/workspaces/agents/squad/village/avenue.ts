@@ -10,7 +10,7 @@ export const avenuePeriod = 8;
  * A seam halfway along the ridge between two of them decides which owns a point.
  */
 export const avenuePitch = 72;
-export const avenueSeam = 16;
+const avenueSeam = 16;
 /** Side avenues begin behind the first band, clear of the harbor and its canal. */
 const inland = firstLane + laneSpacing * 8;
 export const avenueColumn = (x: number, z: number) =>

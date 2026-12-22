@@ -22,7 +22,7 @@ export type ResidentPost = { row: Resident; visit: FileVisit };
 
 const isAddress = (key: string) => (addresses as readonly string[]).includes(key);
 
-export const visitedEntry = ({ entry, region }: Pick<DistrictSite, 'entry' | 'region'>) => entry ?? region?.entry;
+const visitedEntry = ({ entry, region }: Pick<DistrictSite, 'entry' | 'region'>) => entry ?? region?.entry;
 
 // A file visit proves only the last observed location. It says nothing about
 // the declaration being executed or the route the agent took to get there.
@@ -50,7 +50,7 @@ export function residentPosts(people: readonly Resident[], sites: readonly Distr
     const key = gates.get(latest.path);
     if (key) posts.push({ row, visit: { ...latest, path: latest.path, scope, key } });
   }
-  // A receipt names the recipient, not a place. Meet them where their own evidence puts them.
+  // A receipt names the recipient, not a place. Use the place in the recipient's own evidence.
   const known = new Set(sites.map(site => site.key));
   const at = new Map(posts.map(({ row, visit }) => [row.actor.id, visit.key]));
   for (const row of messengers) {

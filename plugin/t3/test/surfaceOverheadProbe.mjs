@@ -4,12 +4,13 @@ import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { readdirSync, readFileSync } from 'node:fs';
 import { readFile, rm } from 'node:fs/promises';
-import { availableParallelism, uptime } from 'node:os';
+import { availableParallelism, loadavg, uptime } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 
 export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const linux = process.platform === 'linux';
+const darwin = process.platform === 'darwin';
 const ticks = linux ? Number(execFileSync('getconf', ['CLK_TCK'], { encoding: 'utf8' })) : 0;
 
 function proc(pid, name) {
@@ -37,15 +38,56 @@ const countDirectory = path => {
   }
 };
 
-// Live descendants, so worker and Git subprocesses are counted with their owner.
-// Excluded PIDs (the standalone processes the test itself starts) and their subtrees are skipped.
-function descendants(root, exclude) {
-  const parents = new Map();
+// macOS has no /proc. `ps` gives memory and CPU time for the whole table in one call.
+// It cannot attribute file reads or writes, so those counters stay null there.
+function darwinTable() {
+  const table = new Map();
+  const seconds = text => text.split(/[-:]/).reverse()
+    .reduce((sum, part, index) => sum + Number(part) * [1, 60, 3600, 86400][index], 0);
+  const text = execFileSync('ps', ['-A', '-o', 'pid=,ppid=,rss=,time=,comm='], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+  for (const line of text.split('\n')) {
+    const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(line);
+    if (match) table.set(Number(match[1]), { ppid: Number(match[2]), name: match[5].split('/').at(-1),
+      rssKiB: Number(match[3]), cpuMs: seconds(match[4]) * 1000 });
+  }
+  return table;
+}
+
+function darwinSnapshot(pid, exclude) {
+  const table = darwinTable();
+  const self = table.get(pid);
+  if (!self) return null;
+  const threads = id => {
+    try {
+      return execFileSync('ps', ['-M', '-p', String(id)], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+        .trimEnd().split('\n').length - 1;
+    } catch {
+      return 0; // The process ended after the table was read.
+    }
+  };
+  const read = (id, { name, rssKiB, cpuMs }) => ({ pid: id, name, rssKiB, cpuMs, threads: threads(id) });
+  const children = descendants(pid, exclude, table).map(({ pid: id }) => read(id, table.get(id)));
+  const own = read(pid, self);
+  const sum = key => children.reduce((total, child) => total + child[key], own[key]);
+  const missing = Object.fromEntries(['openFiles', ...counters.filter(key => key !== 'cpuMs')].map(key => [key, null]));
+  return { ...own, ...missing, tree: { ...missing, processes: 1 + children.length,
+    rssKiB: sum('rssKiB'), threads: sum('threads'), cpuMs: sum('cpuMs') },
+  children: children.map(({ cpuMs, ...child }) => child) };
+}
+
+function linuxTable() {
+  const table = new Map();
   for (const entry of readdirSync('/proc')) {
     if (!/^\d+$/.test(entry)) continue;
     const stat = statFields(entry);
-    if (stat) parents.set(Number(entry), { ppid: Number(stat[1]), name: proc(entry, 'comm')?.trim() });
+    if (stat) table.set(Number(entry), { ppid: Number(stat[1]), name: proc(entry, 'comm')?.trim() });
   }
+  return table;
+}
+
+// Live descendants, so worker and Git subprocesses are counted with their owner.
+// Excluded PIDs (the standalone processes the test itself starts) and their subtrees are skipped.
+function descendants(root, exclude, parents = linuxTable()) {
   const found = [];
   const queue = [root];
   while (queue.length) {
@@ -79,6 +121,7 @@ const counters = ['cpuMs', 'readCalls', 'readChars', 'storageReadBytes', 'writeC
 // including npm, Git and the CLI. Take deltas around one operation at a time.
 // CPU excludes the root's reaped children. Live workers include their child CPU.
 export function processSnapshot(pid = process.pid, exclude = new Set()) {
+  if (darwin) return darwinSnapshot(pid, exclude);
   if (!linux) return null;
   const self = one(pid);
   if (!self) return null;
@@ -99,7 +142,7 @@ export function processSnapshot(pid = process.pid, exclude = new Set()) {
 export const delta = (before, after) => {
   if (!before || !after) return null;
   const pids = snapshot => snapshot.children.map(child => child.pid).join(',');
-  return { ...Object.fromEntries(counters.map(key => [key, after.tree[key] - before.tree[key]])),
+  return { ...Object.fromEntries(counters.map(key => [key, after.tree[key] === null ? null : after.tree[key] - before.tree[key]])),
     selfCpuMs: after.cpuMs - before.cpuMs, processesChanged: pids(before) !== pids(after) };
 };
 
@@ -161,7 +204,7 @@ export async function runStandalone(standalone, scratch, label, args, { expectFa
   } catch {
     value = undefined;
   }
-  return { value, completedAt, ms: completedAt - started, code, signal: killed,
+  return { value, completedAt, ms: completedAt - started, load: load(), code, signal: killed,
     stderr: stderr.slice(0, 2000), usage: await readExitUsage(usageFile) };
 }
 
@@ -198,7 +241,7 @@ export async function mcpSession(standalone, scratch, checkout) {
       const result = await ask('tools/call', { name, arguments: args });
       const completedAt = performance.now();
       assert.deepEqual(JSON.parse(result.content[0].text), result.structuredContent);
-      return { value: result.structuredContent, isError: result.isError === true, completedAt, ms: completedAt - start };
+      return { value: result.structuredContent, isError: result.isError === true, completedAt, ms: completedAt - start, load: load() };
     },
     snapshot: () => processSnapshot(child.pid),
     kill: () => child.exitCode === null && child.signalCode === null && child.kill('SIGKILL'),
@@ -221,8 +264,7 @@ export function distribution(values) {
     max: round(sorted.at(-1)) };
 }
 
-export function machine() {
-  if (!linux) return null;
-  return { loadavg: readFileSync('/proc/loadavg', 'utf8').trim(), uptimeSeconds: uptime(),
-    parallelism: availableParallelism() };
-}
+// Windows reports no load average. Record null there, since zero would read as an idle machine.
+export const load = () => process.platform === 'win32' ? null : Math.round(loadavg()[0] * 100) / 100;
+export const machine = () => ({ loadavg: process.platform === 'win32' ? null : loadavg(), uptimeSeconds: uptime(),
+  parallelism: availableParallelism() });

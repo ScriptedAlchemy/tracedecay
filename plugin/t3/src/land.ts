@@ -20,7 +20,7 @@ const natural = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 const positive = Schema.Int.check(Schema.isGreaterThan(0));
 const StoredLand = Schema.Struct({
   claim: LandRecord,
-  /** The first gate and band no project had used, so a place out of sight is never given away. */
+  /** The first gate and band no project had used, so a place this viewer cannot see is never assigned twice. */
   coast: Schema.Struct({ gate: natural, band: positive }),
 });
 export const landCollection = { localId: 'land', schemaVersion: 1, minimumReaderVersion: 1, migrations: [] } as const;

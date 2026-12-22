@@ -12,7 +12,7 @@ import * as Effect from 'effect/Effect';
 import * as Option from 'effect/Option';
 import * as Schema from 'effect/Schema';
 import { districtSurvey } from '../../dashboard/scripts/bramblewick-index/districts.mjs';
-import { districtCache } from './src/core/districtCache.mjs';
+import { districtCache, landName } from './src/core/districtCache.mjs';
 import { drain, ownCodeEngines, rankedSources, retainedCheckouts, roster } from './src/core/codeEngines.mjs';
 import { readFrameLines, writeFrames } from './src/core/stdioFrames.ts';
 import { workerReads } from './src/core/readLimits.ts';
@@ -21,7 +21,7 @@ import { acquireReader } from './src/core/standaloneQuerySession.ts';
 import { git } from './src/core/git.mjs';
 import { capture, digest, extensions, logicalPath, placeSuffix, readHead, readSource, sample, searchTerms, source,
   stillSample, testPath, verified } from './src/core/workerSources.mjs';
-import { ProjectCodeQuery, ProjectCodeQueryResult } from './src/core/projectCode.ts';
+import { ProjectCodeQuery, ProjectCodeQueryResult, untracedTests } from './src/core/projectCode.ts';
 import { queryFrameBytes as frameBytes, queryResultBytes as resultBytes } from './src/core/queryFrame.ts';
 import { readSourceRange } from './src/core/sourceRange.ts';
 import { surveyCursor } from './src/core/surveyCursor.mjs';
@@ -174,10 +174,10 @@ function recentMoves(paths, working, history, search) {
   return { changed, partial, changes, additions, retired: [...addresses.keys()] };
 }
 
-function surveyLand(paths, untracked, { additions, retired }, previous) {
+function surveyLand(paths, untracked, { additions, retired }, previous, key) {
   const admitted = path => logicalPath(path) && !path.includes('\uFFFD');
   const current = [...paths].filter(admitted);
-  if (previous || (!additions.size && !untracked.size && !retired.length)) return districtSurvey(current, { previous });
+  if (previous || (!additions.size && !untracked.size && !retired.length)) return districtSurvey(current, { previous, key });
   const batches = new Map();
   for (const path of new Set([...current, ...retired])) {
     if (!admitted(path)) continue;
@@ -188,7 +188,7 @@ function surveyLand(paths, untracked, { additions, retired }, previous) {
     batches.set(age, batch);
   }
   const history = [...batches].sort(([a], [b]) => b - a).map(([, batch]) => batch);
-  return districtSurvey(current, { history });
+  return districtSurvey(current, { history, key });
 }
 
 function directoryRevision(ordered, parcels) {
@@ -441,13 +441,13 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
     // remaining frontage survive a worker restart or the relocation window.
     if (!search && !filesOnly) {
       const key = createHash('sha256').update(listed).update('\0').update(deleted).digest('hex');
-      const checkout = digest(JSON.stringify([environmentId, land.projectId, physicalCheckoutId]));
+      const checkout = land.cache.checkout ?? digest(JSON.stringify([environmentId, land.projectId, physicalCheckoutId]));
       const prior = land.current?.checkout === checkout ? land.current : undefined;
       const previous = prior?.survey ?? (yield* Effect.tryPromise(() => land.cache.previous(checkout)).pipe(
         Effect.orElseSucceed(() => { partial = true; return undefined; }),
       ));
       planned = prior?.key === key ? prior : {
-        key, checkout, survey: surveyLand(paths, untracked, recent, previous),
+        key, checkout, survey: surveyLand(paths, untracked, recent, previous, landName(checkout)),
       };
     }
     const page = directoryEntries(paths, directory, changed, search, offset, filesOnly, locate, planned?.survey.parcels);
@@ -719,14 +719,20 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
     land.current = land.pending = undefined;
     placePage = undefined;
   }
-  const query = Effect.fn('TraceDecay.workerQuery')(function* (worktreePath, input) {
+  const query = Effect.fn('TraceDecay.workerQuery')(function* (worktreePath, input, replans = 8) {
     const graph = input?.worldGraph;
     if (graph !== undefined && !validWorldGraph(graph)) return unavailable;
     const absent = () => graph ? unavailableGraph(graph) : unavailable;
     land.pending = undefined;
     const result = yield* read(worktreePath, input).pipe(Effect.catchCauseIf(
       cause => !Cause.hasInterrupts(cause) && Boolean(input?.projectCode || input?.codeLineage || graph || input?.worldPlaces),
-      cause => Effect.succeed(input?.projectCode && timeoutFailure(cause) ? timedOut : absent()),
+      cause => Effect.sync(() => {
+        if (!timeoutFailure(cause) || input?.codeLineage) return absent();
+        if (!graph) return timedOut;
+        const result = absent();
+        result.coverage.limitations = ['Git did not finish reading this checkout in time.'];
+        return result;
+      }),
     ));
     if (graph) return validGraph(result) ? result : absent();
     if (input?.worldPlaces !== undefined) return validPlaces(result) ? result : unavailable;
@@ -739,7 +745,12 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
       if (plan && plan !== land.current) {
         // Publish only after the final checkout and reply checks. A failed
         // cache write costs restart continuity, never the current survey.
-        yield* drain(signal => cache.save(plan, signal)).pipe(Effect.orElseSucceed(() => { result.partial = true; }));
+        const saved = yield* drain(signal => cache.save(plan, signal)).pipe(Effect.orElseSucceed(() => { result.partial = true; }));
+        if (saved === false) {
+          // Another dashboard placed this checkout's files first. Build on its lots.
+          land.current = undefined;
+          return replans ? yield* query(worktreePath, input, replans - 1) : unavailable;
+        }
         land.current = plan;
       }
     }
@@ -749,7 +760,9 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
     const places = input?.worldPlaces;
     if (places !== undefined && (!validWorldPlaces(places) || Object.keys(input).length !== 1)) return unavailable;
     if (input?.survey !== undefined && (!validSurveyInput(input.survey) || Object.keys(input).length !== 1)) return unavailable;
-    if (input?.projectCode !== undefined && (!validQuery(input.projectCode) || Object.keys(input).length !== 1)) return unavailable;
+    // Only a caller that shows coverage limitations may ask for a partial search. Any other caller gets the timeout.
+    const partial = input?.partial === true;
+    if (input?.projectCode !== undefined && (!validQuery(input.projectCode) || Object.keys(input).length !== (partial ? 2 : 1))) return unavailable;
     if (input?.worldGraph !== undefined && Object.keys(input).length !== 1) return unavailable;
     if (input?.codeLineage !== undefined && Object.keys(input).length !== 1) return unavailable;
     if (input?.memoryRank !== undefined) {
@@ -856,12 +869,14 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
         .filter(name => name && /^[A-Za-z_$][\w$]*$/.test(name)),
       search: code?.operation === 'search',
     };
-    const snapshot = yield* capture(root, path, { other, compare, terms,
+    const snapshot = yield* capture(root, path, { other, compare, partial: code?.operation === 'search' && input.partial === true, terms,
       retained: graph && retained?.agent ? undefined : retained, visiblePaths: graph?.paths, editorDocuments });
     if (graph && snapshot && graph.head !== (snapshot.head ?? null)) return unavailableGraph(graph, 'stale');
     // A map may warm the engine before the first code query. Its visible
     // paths are not a project code roster to compare against a wider sample.
-    if (compare) return snapshot && (yield* confirmSample(snapshot.head, snapshot.files))
+    // A search that ran out of time chose its files differently, so a different sample does not prove an edit.
+    const incomparable = compare && retained?.relevant?.timedOut && snapshot?.fingerprint !== retained.fingerprint;
+    if (compare) return snapshot && !incomparable && (yield* confirmSample(snapshot.head, snapshot.files))
       ? projectReport(checkoutPath, code.operation, languages, snapshot, retained?.agent ? retained : undefined) : unavailable;
     if (!snapshot || !snapshot.files.length || (other && !snapshot.files.some(file => file.path === other))) {
       return graph ? unavailableGraph(graph, 'unavailable', snapshot?.listed, snapshot?.candidates === 0) : code ? unavailable : yield* unavailableImpact(root, path);
@@ -907,9 +922,12 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
         const filter = { line: clamp(selector.line),
           ranges: code.lineRanges?.map(({ start, end }) => ({ start: clamp(start), end: clamp(end) })),
           to: to && { path: to.filePath, name: to.name, line: clamp(to.line) } };
+        // The engine cannot trace tests in a sample this dense. Still resolve the symbol, and say that no test was looked for.
+        const untraced = code.operation === 'tests' && current.indexed.coverage.testAttributionLimited;
+        const operation = untraced ? 'callees' : code.operation;
         let member;
         const select = Effect.fn('TraceDecay.selectProjectCode')(function* (limit) {
-          const page = () => native(engine => engine.selectProjectCodeV1(code.operation, limit,
+          const page = () => native(engine => engine.selectProjectCodeV1(operation, limit,
             code.depth ?? walkDepths.get(code.operation), selector.filePath, selector.name, { ...filter, member }));
           let value = yield* page();
           if (!member && value.memberCalls) {
@@ -922,9 +940,11 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
         });
         let limit = code.limit ?? 50;
         let selection = yield* select(limit);
+        if (untraced && selection.state === 'matched') selection = { ...yield* select(limit = 1), truncated: true };
         const census = generationCensus(selection.summary, current.indexedAt);
         const report = projectReport(checkoutPath, code.operation, languages, snapshot, { ...current, ...census });
         if (selection.unresolvedImports) report.coverage.limitations.push(unresolvedImports);
+        if (untraced) report.coverage.limitations.push(untracedTests);
         if (code.operation === 'affected' || code.operation === 'impact') report.coverage.limitations.push(
           'Import edges indicate static dependencies. Only calls establish direct callers and test paths.');
         while (limit > 0) {
@@ -1377,6 +1397,8 @@ function projectReport(checkoutPath, operation, languages, snapshot, current) {
     '. Other tracked files may contribute nearby context.');
   if (relevant?.omitted) limitations.push(`${relevant.omitted} of ${relevant.matched} source files matching the query were not analyzed. ` +
     `Query matches are limited to ${sample.relevant.files} files, ${sample.relevant.bytes / 1024} KiB and ${sample.opens} opened candidates.`);
+  if (relevant?.timedOut) limitations.push('This search is incomplete. Time ran out while ranking the files that mention the query, ' +
+    'so better matches may be missing.');
   const filesIndexed = coverage?.filesIndexed ?? 0;
   const filesUnsupported = coverage?.filesUnsupported ?? 0;
   return {

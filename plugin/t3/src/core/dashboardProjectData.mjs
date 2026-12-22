@@ -3,7 +3,7 @@ import * as Effect from 'effect/Effect';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
 import * as Semaphore from 'effect/Semaphore';
-import { landCoast, landRows } from '../../../../dashboard/src/workspaces/agents/squad/village/landClaims.ts';
+import { estateEnd, landCoast, landRows } from '../../../../dashboard/src/workspaces/agents/squad/village/landClaims.ts';
 import { keepShown } from './dashboardLand.ts';
 import { DashboardProjectError } from './dashboardProjects.ts';
 import { git } from './git.mjs';
@@ -28,10 +28,13 @@ const landInput = Schema.Struct({ ...address, more: Schema.optionalKey(Schema.Bo
 
 const stale = () => new DashboardProjectError({ reason: 'stale' });
 const unavailable = () => new DashboardProjectError({ reason: 'unavailable' });
+const timeout = () => new DashboardProjectError({ reason: 'timeout' });
+// A timeout says nothing about the file, so it never reads as a changed one.
+const orTimeout = other => error => error.policy === 'timeout' ? timeout() : other(error);
 const hash = value => createHash('sha256').update(value).digest('hex');
 const headOf = root => git(root, ['rev-parse', '--verify', '--quiet', 'HEAD']).pipe(
   Effect.map(value => value.trim()), Effect.catchIf(error => error.code === 1, () => Effect.succeed(null)),
-  Effect.mapError(unavailable),
+  Effect.mapError(error => error.code === 'ETIMEDOUT' ? timeout() : unavailable()),
 );
 
 function candidateGraph(reader, query) {
@@ -56,6 +59,7 @@ export function dashboardProjectMethods(projects, useReader, run, invalidInput, 
 
   // Settle every authorized checkout together, in a fixed order, so each tab
   // and device of this listener reads one map. `store` keeps it for the next one.
+  const placeIds = new Map(projects.checkouts.map(({ checkoutId, placeId }) => [checkoutId, placeId]));
   let places = new Map(), loaded = !store;
   const settled = Semaphore.makeUnsafe(1);
   const census = root => useReader(root, reader => reader.survey({ directory: '', offset: 0, branches: false }))
@@ -70,33 +74,37 @@ export function dashboardProjectMethods(projects, useReader, run, invalidInput, 
         places = yield* store.places.pipe(Effect.mapError(unavailable));
         loaded = true;
       }
-      const held = places.get(checkoutId);
+      const held = places.get(placeIds.get(checkoutId));
       if (held && !more) return;
       const counts = new Map([[checkoutId, yield* census(root)]]);
       // One checkout that cannot be counted must not hold up the others. It is settled when it is asked for.
       if (!held) for (const row of yield* projects.list()) {
-        if (places.has(row.checkoutId) || counts.has(row.checkoutId)) continue;
+        if (places.has(placeIds.get(row.checkoutId)) || counts.has(row.checkoutId)) continue;
         const count = yield* Effect.option(Effect.flatMap(projects.authorize(row), identity => census(identity.root)));
         if (count._tag === 'Some') counts.set(row.checkoutId, count.value);
       }
       const plan = saved => {
         const known = keepShown(saved, places);
         const coast = landCoast();
-        for (const [id, claim] of known) coast.adopt(id, claim);
+        // Land of checkouts that need nothing new only has to stay clear.
+        const counted = new Set([...counts.keys()].map(id => placeIds.get(id)));
+        for (const [id, claim] of known) coast.adopt(id, counted.has(id) ? claim : undefined,
+          { gate: claim.gate + 1, band: estateEnd(claim.land) });
         const next = new Map(known);
-        for (const id of [...counts.keys()].sort()) {
+        for (const asked of [...counts.keys()].sort()) {
+          const id = placeIds.get(asked);
           const claim = known.get(id);
           // Another dashboard may already have added the annex this page needs.
-          const grow = !!more && id === checkoutId && landRows(claim?.land ?? []) <= landRows(held?.land ?? []);
+          const grow = !!more && asked === checkoutId && landRows(claim?.land ?? []) <= landRows(held?.land ?? []);
           if (claim && !grow) continue;
-          coast.adopt(id, coast.propose(id, counts.get(id), 0, grow));
+          coast.adopt(id, coast.propose(id, counts.get(asked), 0, grow));
           next.set(id, coast.get(id));
         }
-        return next.size === saved.size && [...next].every(([id, claim]) => saved.get(id) === claim) ? saved : next;
+        return next;
       };
-      places = store ? yield* store.settle(plan, places).pipe(Effect.mapError(unavailable)) : plan(places);
+      places = store ? yield* store.settle(plan).pipe(Effect.mapError(unavailable)) : plan(places);
     }));
-    const claim = places.get(checkoutId);
+    const claim = places.get(placeIds.get(checkoutId));
     if (!claim) return yield* unavailable();
     return { ...claim, ...selection };
   }));
@@ -119,8 +127,9 @@ export function dashboardProjectMethods(projects, useReader, run, invalidInput, 
     routes: read(addressed(route), (reader, query) => candidateGraph(reader, query)),
     places: read(placesInputFor({ projectId: sha256Hex }), (reader, query, root) => Effect.gen(function* () {
       if (query.path) {
-        const policy = yield* makeReadPolicy(root);
-        const entry = yield* policy.inspect(query.path);
+        const entry = yield* makeReadPolicy(root).pipe(Effect.flatMap(policy => policy.inspect(query.path)),
+          Effect.catchIf(error => error.policy === 'timeout', () => Effect.succeed(null)));
+        if (!entry) return { state: 'unavailable', cause: 'timeout' };
         if (entry.class !== 'tracked' && entry.class !== 'untracked') return { state: 'unavailable' };
       }
       return yield* reader.worldPlaces(query);
@@ -166,10 +175,10 @@ export function dashboardProjectMethods(projects, useReader, run, invalidInput, 
         const edge = graph.edges.find(row => row.id === via.edgeId);
         if (!edge || !graph.nodes.some(node => node.id === edge.target && node.path === range.path)) return yield* stale();
       }
-      const current = yield* readSourceRange(range, path => policy.readAllowed(path)).pipe(Effect.mapError(stale));
+      const current = yield* readSourceRange(range, path => policy.readAllowed(path)).pipe(Effect.mapError(orTimeout(stale)));
       if (body.digest !== current.digest || head !== (yield* headOf(root))) return yield* stale();
       return { state: 'source', ...body, head, generation: hash(JSON.stringify([reader.checkoutId, head, range.path, body.digest])),
         symbols, coverage };
-    })),
+    }).pipe(Effect.mapError(orTimeout(error => error)))),
   };
 }

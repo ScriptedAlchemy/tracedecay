@@ -28,10 +28,10 @@ export type LaneSite = { readonly lane: number; readonly column: number };
 export type RegionTable = {
   readonly gates: ReadonlyMap<string, number>;
   readonly land: ReadonlyMap<string, Estate>;
-  /** The host remembers these claims. A project without one has no land yet, and borrows none. */
+  /** The host remembers these claims. A project without one has no land yet and does not borrow any. */
   readonly shared?: boolean;
 };
-export const noRegions: RegionTable = { gates: new Map(), land: new Map() };
+const noRegions: RegionTable = { gates: new Map(), land: new Map() };
 
 const coastEnd = (land: Iterable<Estate>) => Math.max(1, ...[...land].map(estateEnd));
 
@@ -62,8 +62,8 @@ export function regionTable(ids: Iterable<string>, previous = noRegions): Region
 export function sharedRegions(claims: Iterable<readonly [string, LandClaim]>, refused: readonly string[] = []): RegionTable {
   const standing = standingClaims(claims);
   const gates = new Map([...standing].map(([id, { gate }]) => [id, gate]));
-  // A listed project whose place the host refuses to tell still needs a gate to
-  // meet that refusal. Lend it a lot from the far end of town, where claims come last.
+  // The host can fail to return a listed project's place. Give that project a temporary
+  // lot at the far end of town, which claims reach last, so its gate can show the error.
   const taken = new Set(gates.values());
   let lot = bandGates - 1;
   for (const id of [...refused].sort()) {

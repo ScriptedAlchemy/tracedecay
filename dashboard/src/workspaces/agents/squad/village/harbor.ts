@@ -33,7 +33,7 @@ export function pierOf(item: PullRequest) {
 export function harborManifest(people: readonly Resident[], checkout: Pick<Checkout, 'id' | 'branch'> | undefined): Vessel[] {
   const work = destinations([people]);
   const scale = boatScales(work.values());
-  // The first PR listed for a pier holds it. Newer PRs have higher numbers and wait their turn.
+  // The first PR listed for a pier holds it. Newer PRs have higher numbers and stay off the pier until it is free.
   const items = [...work.values()].filter(({ residents }) => residents.some(actor =>
     actor.threadId && (!checkout || actor.checkout?.id === checkout.id && actor.checkout.branch === checkout.branch))).map(d => d.item)
     .filter((item): item is PullRequest => item.kind === 'pr')
