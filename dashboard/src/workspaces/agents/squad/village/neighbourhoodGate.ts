@@ -222,8 +222,8 @@ function fingerpost(root: T.Group, site: DistrictSite, ways: readonly Way[], fur
   if (more > 0) {
     const paint = lettering([{ text: '+ ' + more + ' more', size: 130 }], .8, .24, '#33241f', '#d6aa6e');
     const note = group(root, 0, height - .34 - shown.length * .42, 0);
-    box(note, style.trim, 0, 0, 0, .05, .28, .86);
-    if (paint) for (const side of [-1, 1]) panel(note, paint, side * .03, 0, 0, .8, .24).rotation.y = side * Math.PI / 2;
+    box(note, style.trim, 0, 0, 0, .2, .28, .86);
+    if (paint) for (const side of [-1, 1]) panel(note, paint, side * .11, 0, 0, .8, .24).rotation.y = side * Math.PI / 2;
   }
   finishSurface(root, 'timber');
 }

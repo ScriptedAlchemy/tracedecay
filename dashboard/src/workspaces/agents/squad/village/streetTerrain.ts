@@ -200,7 +200,11 @@ function terraces(parent: T.Group, tile: Tile, fronts: ReadonlyMap<string, Front
         if (side === square?.side && at > square.left && at < square.right) continue;
         glowPost(parent, at, y, lane - start + laneBend(at + east, lane) + side * 1.94, 1.14);
         // A pennant on each post carries the district's colour down the lane.
-        if (look) box(parent, look.cloth, at, y + .98, lane - start + laneBend(at + east, lane) + side * 2.2, .3, .42, .03);
+        if (look) {
+          const flag = lane - start + laneBend(at + east, lane) + side * 2.24;
+          box(parent, '#efb551', at, y + 1.2, flag - side * .04, .035, .035, .46);
+          box(parent, look.cloth, at, y + .97, flag, .03, .44, .3);
+        }
       }
     }
   }
