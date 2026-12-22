@@ -231,6 +231,9 @@ export async function coverage(checkout, { addon, jobs = 1 }) {
   try {
     const { address, doors, unread } = await walkStreets(players, tracked);
     const rows = await players.ask(tracked.filter(path => doors.has(path)).map(path => ({ path, address })));
+    // Quick retries share the same busy moment. Ask again once the rush is over.
+    for (const [i, { path, status }] of rows.entries())
+      if (status === 'refused') [rows[i]] = await players.ask([{ path, address }]);
     const [last] = await players.ask([{ directory: '', offset: 0 }]);
     if (last.address?.head !== address.head || last.address.checkoutId !== address.checkoutId)
       throw new Error('The checkout changed during the report. Run it again.');
