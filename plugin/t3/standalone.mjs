@@ -15,7 +15,7 @@ import { Analysis, Decision, ImpactQuery, makeImpact, RememberInput } from './sr
 import { ProjectCodeQuery, ProjectCodeQueryResult, queryFrameBytes } from './src/core/projectCode.ts';
 import { clientMethods, ClientOptions } from './src/core/standaloneClient.ts';
 import { DashboardPackageError, startDashboard } from './src/core/dashboard.mjs';
-import { dashboardLand } from './src/core/dashboardLand.ts';
+import { dashboardLand, defaultMapFile } from './src/core/dashboardLand.ts';
 import { dashboardProjectMethods } from './src/core/dashboardProjectData.mjs';
 import { openDashboardProjects } from './src/core/dashboardProjects.ts';
 import { checkoutIdentity, verifyQueryCheckout } from './src/core/standaloneIdentity.ts';
@@ -518,7 +518,7 @@ async function main() {
   const operation = selected[0] ?? operations.find(op => op.flag === null);
   const [root, path, symbol] = positionals;
   const { history, remember: note } = values;
-  if (history === '' || history === ':memory:') return usage('tracedecay ' + operation.usage);
+  if ([history, values['dashboard-map']].some(file => file === '' || file === ':memory:')) return usage('tracedecay ' + operation.usage);
   const budget = values['deadline-ms'] === undefined ? standaloneReads.deadlineMs : Number(values['deadline-ms']);
   if (!/^\d+$/.test(values['deadline-ms'] ?? '1') || !Schema.is(deadlineMs)(budget))
     return usage('--deadline-ms takes an integer from 1 to 600000');
@@ -589,17 +589,22 @@ async function main() {
   }
   if (operation.name === 'dashboard') {
     const serve = Effect.gen(function* () {
-      const registry = values['dashboard-projects'];
+      const { 'dashboard-projects': registry, 'dashboard-map': mapFile } = values;
       const projects = yield* reads.within('checkout', openDashboardProjects(root, registry));
-      const saved = history === undefined ? undefined : dashboardLand(resolve(history), projects.roots, reason => {
-        streams.stderr.write(JSON.stringify({ state: 'map-not-saved', reason,
-          recovery: 'Doors can move when this dashboard restarts. Name a private, writable --history file outside every checkout.' }) + '\n');
+      const files = {
+        map: mapFile === 'off' ? undefined : mapFile === undefined ? defaultMapFile() : resolve(mapFile),
+        history: history === undefined ? undefined : resolve(history),
+      };
+      const saved = (files.map ?? files.history) === undefined ? undefined : dashboardLand(files, projects.checkouts, (reason, role) => {
+        streams.stderr.write(JSON.stringify({ state: 'map-not-saved', file: files[role], reason,
+          recovery: 'Buildings can move when this dashboard restarts. Keep this file private and writable, or name another ' +
+            'outside every checkout with --dashboard-map FILE. Use --dashboard-map off to stop saving it.' }) + '\n');
       });
       const sessions = new Map();
-      for (const root of projects.roots) {
+      for (const { root, placeId } of projects.checkouts) {
         // Each project has its own queue, so a slow read in one never delays another.
         sessions.set(root, yield* openStandaloneQuerySession({
-          root, open: options => openStandaloneQueries({ ...options, ...(saved && { cache: { lots: saved.lots } }) }),
+          root, open: options => openStandaloneQueries({ ...options, ...(saved && { cache: { lots: saved.lots, checkout: placeId } }) }),
           reads: makeReads({ ...standaloneReads, deadlineMs: budget }),
         }));
       }

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chmod, mkdir, mkdtemp, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import fs, { chmod, mkdir, mkdtemp, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -37,13 +38,13 @@ async function world(t, names) {
   const history = join(temp, 'history.sqlite');
   let launches = 0;
   /** A new process: nothing in memory, the same grants and the same file. */
-  async function launch(primary, others, { file = history } = {}) {
+  async function launch(primary, others, { files: saved = { history } } = {}) {
     // A running dashboard rereads its grants, so each one keeps its own list.
     const registry = join(temp, `projects-${++launches}.json`);
     await writeFile(registry, JSON.stringify(others.map(name => ({ root: roots.get(name), state: 'active' }))));
     const projects = await Effect.runPromise(openDashboardProjects(roots.get(primary), registry));
     const unsaved = [];
-    const store = file ? dashboardLand(file, projects.roots, reason => { unsaved.push(reason); }) : undefined;
+    const store = saved ? dashboardLand(saved, projects.checkouts, reason => { unsaved.push(reason); }) : undefined;
     const methods = dashboardProjectMethods(projects, (root, use) => use({ survey: () => files.has(root)
       ? Effect.succeed({ count: files.get(root) }) : Effect.fail(new Error('unreadable')) }), run, invalid, store);
     const rows = new Map((await methods.projects({})).map(({ label, projectId, checkoutId }) => [label, { projectId, checkoutId }]));
@@ -107,7 +108,7 @@ test('a restart keeps the lots inside a project after its history has moved on',
   /** A new reader, as after a restart. The lots it knows can only come from the store it is given. */
   const doors = async (file, roots = [root]) => {
     const unsaved = [];
-    const lots = file && dashboardLand(file, roots, reason => { unsaved.push(reason); }).lots;
+    const lots = file && dashboardLand({ history: file }, roots.map(root => ({ root, placeId: '' })), reason => { unsaved.push(reason); }).lots;
     const reader = createReader({ workspaceRoot: root, projectId: 'fixture' }, adapter, undefined, undefined, { lots: lots ?? { previous: async () => undefined, save: async () => {} } });
     try {
       const found = new Map();
@@ -152,6 +153,27 @@ test('two dashboards open at once share one map, and growth never moves a door',
   assert.deepEqual(await late.map(), { ...a, ...b, two: grown, four: other });
 });
 
+test('a drive that returns under another device number keeps its places', async t => {
+  const { launch } = await world(t, ['one', 'two']);
+  const before = await launch('one', ['two']);
+  const map = await before.map();
+  const lstat = fs.lstat;
+  t.mock.method(fs, 'lstat', async (...args) => {
+    const stat = await lstat(...args);
+    if (typeof stat.dev === 'bigint') stat.dev += 7n;
+    return stat;
+  });
+  syncBuiltinESMExports();
+  try {
+    const after = await launch('one', ['two']);
+    assert.notEqual(after.rows.get('one').checkoutId, before.rows.get('one').checkoutId);
+    assert.deepEqual(await after.map(), map);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+});
+
 test('decisions saved in the same file survive the map, and the credential scan ignores it', async t => {
   const { history, roots, launch } = await world(t, ['one']);
   const first = await launch('one', []);
@@ -167,12 +189,12 @@ test('decisions saved in the same file survive the map, and the credential scan 
 
 test('without a usable store the map still opens, says so and never touches a checkout', async t => {
   const { roots, history, launch } = await world(t, ['one', 'two', 'three']);
-  const memory = await launch('one', ['two'], { file: null });
+  const memory = await launch('one', ['two'], { files: null });
   assertApart(await memory.map());
   assert.deepEqual(memory.unsaved, []);
 
   const inside = join(roots.get('two'), 'history.sqlite');
-  const refused = await launch('one', ['two'], { file: inside });
+  const refused = await launch('one', ['two'], { files: { history: inside } });
   assertApart(await refused.map());
   assert.deepEqual(refused.unsaved, ['denied']);
   assert.deepEqual((await readdir(roots.get('two'))).sort(), ['.git', 'a.txt']);
@@ -184,7 +206,8 @@ test('without a usable store the map still opens, says so and never touches a ch
   const map = await readOnly.map();
   assert.deepEqual({ one: map.one, two: map.two }, saved);
   assertApart(map);
-  assert.deepEqual(readOnly.unsaved, ['unavailable']);
+  // Root ignores file modes, so nothing is refused there.
+  assert.deepEqual(readOnly.unsaved, process.getuid?.() === 0 ? [] : ['unavailable']);
   await chmod(history, 0o600);
 
   // Losing the file while a dashboard runs keeps its doors and saves them again.

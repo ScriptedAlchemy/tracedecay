@@ -12,7 +12,7 @@ import * as Effect from 'effect/Effect';
 import * as Option from 'effect/Option';
 import * as Schema from 'effect/Schema';
 import { districtSurvey } from '../../dashboard/scripts/bramblewick-index/districts.mjs';
-import { districtCache } from './src/core/districtCache.mjs';
+import { districtCache, landName } from './src/core/districtCache.mjs';
 import { drain, ownCodeEngines, rankedSources, retainedCheckouts, roster } from './src/core/codeEngines.mjs';
 import { readFrameLines, writeFrames } from './src/core/stdioFrames.ts';
 import { workerReads } from './src/core/readLimits.ts';
@@ -174,10 +174,10 @@ function recentMoves(paths, working, history, search) {
   return { changed, partial, changes, additions, retired: [...addresses.keys()] };
 }
 
-function surveyLand(paths, untracked, { additions, retired }, previous) {
+function surveyLand(paths, untracked, { additions, retired }, previous, key) {
   const admitted = path => logicalPath(path) && !path.includes('\uFFFD');
   const current = [...paths].filter(admitted);
-  if (previous || (!additions.size && !untracked.size && !retired.length)) return districtSurvey(current, { previous });
+  if (previous || (!additions.size && !untracked.size && !retired.length)) return districtSurvey(current, { previous, key });
   const batches = new Map();
   for (const path of new Set([...current, ...retired])) {
     if (!admitted(path)) continue;
@@ -188,7 +188,7 @@ function surveyLand(paths, untracked, { additions, retired }, previous) {
     batches.set(age, batch);
   }
   const history = [...batches].sort(([a], [b]) => b - a).map(([, batch]) => batch);
-  return districtSurvey(current, { history });
+  return districtSurvey(current, { history, key });
 }
 
 function directoryRevision(ordered, parcels) {
@@ -441,13 +441,13 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
     // remaining frontage survive a worker restart or the relocation window.
     if (!search && !filesOnly) {
       const key = createHash('sha256').update(listed).update('\0').update(deleted).digest('hex');
-      const checkout = digest(JSON.stringify([environmentId, land.projectId, physicalCheckoutId]));
+      const checkout = land.cache.checkout ?? digest(JSON.stringify([environmentId, land.projectId, physicalCheckoutId]));
       const prior = land.current?.checkout === checkout ? land.current : undefined;
       const previous = prior?.survey ?? (yield* Effect.tryPromise(() => land.cache.previous(checkout)).pipe(
         Effect.orElseSucceed(() => { partial = true; return undefined; }),
       ));
       planned = prior?.key === key ? prior : {
-        key, checkout, survey: surveyLand(paths, untracked, recent, previous),
+        key, checkout, survey: surveyLand(paths, untracked, recent, previous, landName(checkout)),
       };
     }
     const page = directoryEntries(paths, directory, changed, search, offset, filesOnly, locate, planned?.survey.parcels);
@@ -719,7 +719,7 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
     land.current = land.pending = undefined;
     placePage = undefined;
   }
-  const query = Effect.fn('TraceDecay.workerQuery')(function* (worktreePath, input) {
+  const query = Effect.fn('TraceDecay.workerQuery')(function* (worktreePath, input, replans = 8) {
     const graph = input?.worldGraph;
     if (graph !== undefined && !validWorldGraph(graph)) return unavailable;
     const absent = () => graph ? unavailableGraph(graph) : unavailable;
@@ -739,7 +739,12 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
       if (plan && plan !== land.current) {
         // Publish only after the final checkout and reply checks. A failed
         // cache write costs restart continuity, never the current survey.
-        yield* drain(signal => cache.save(plan, signal)).pipe(Effect.orElseSucceed(() => { result.partial = true; }));
+        const saved = yield* drain(signal => cache.save(plan, signal)).pipe(Effect.orElseSucceed(() => { result.partial = true; }));
+        if (saved === false) {
+          // Another dashboard placed this checkout's files first. Build on its lots.
+          land.current = undefined;
+          return replans ? yield* query(worktreePath, input, replans - 1) : unavailable;
+        }
         land.current = plan;
       }
     }
