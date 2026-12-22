@@ -5,6 +5,7 @@ import type { Actor, RequestOwner, Squad, ProjectWork, FileGate, VillageViewpoin
 import { useScopedState } from '../../../dashboard/src/workspaces/agents/squad/scopedState.ts';
 import { beginVisit, crossingFor, passage } from '../../../dashboard/src/workspaces/agents/squad/village/threadTravel.ts';
 import { operatorVisit } from '../../../dashboard/src/workspaces/agents/squad/village/operatorVisit.ts';
+import { useHeldVisit } from '../../../dashboard/src/workspaces/agents/squad/village/useHeldVisit.ts';
 import { ResidentEvidence } from './ResidentEvidence.tsx';
 import { readRecordedEdits } from './recordedEdits.ts';
 import { SquadView } from '../../../dashboard/src/workspaces/agents/squad/SquadView.tsx';
@@ -52,6 +53,8 @@ function restorePanelStates(): Map<string, PanelState> {
 }
 
 const panelStates = restorePanelStates();
+// An update that never finishes cannot keep old evidence on show for longer than this.
+const evidenceLifetimeMs = 60_000;
 const projectGates = new Map<string, FileGate>();
 
 type RequestIntent = { readonly owner: RequestOwner; completed: boolean; onComplete?: () => void };
@@ -132,12 +135,13 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
   const [loomOpen, setLoomOpen] = useScopedState(panel, () => false);
   const loomButton = useRef<HTMLButtonElement>(null);
   const [warning, setWarning] = useScopedState<string | null>(panel, () => 'Reading project evidence…');
-  const [paging, setPaging] = useScopedState(panel, () => false);
-  const notice = warning ?? (paging ? 'Refreshing project evidence…' : null);
+  // A read in progress keeps the last evidence. Only a warning withholds it.
+  const [progress, setProgress] = useScopedState<string | null>(panel, () => null);
+  const notice = warning;
   const current = workspace && model?.actors.find(actor => actor.id === threadKey(workspace.scope.threadId));
-  const operator = workspace && current && model && !notice && !model.coverage.stale
-    ? operatorVisit(current, model.actors, workspace.scope.threadId, workspace.operatorActivity, workspace.operatorPresence)
-    : undefined;
+  const operator = useHeldVisit(workspace && current && model && !notice && !model.coverage.stale
+    ? { owner: JSON.stringify([model.scope, current.id]), visit: operatorVisit(current, model.actors, workspace.scope.threadId, workspace.operatorActivity, workspace.operatorPresence) }
+    : undefined);
   const threadId = workspace?.scope.threadId;
   const repositories = useMemo(() => createRepositorySelection(client, threadId === undefined
     ? { type: 'project', environmentId, projectId }
@@ -227,6 +231,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
     let busy = false;
     let revision: number | undefined;
     let dirty = false;
+    let updatingSince: number | undefined;
     function schedule(delay: number) {
       if (abort.signal.aborted || document.hidden) return;
       if (busy) {
@@ -244,6 +249,12 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
       if (document.hidden || abort.signal.aborted) return;
       busy = true;
       dirty = false;
+      let waiting: string | undefined;
+      function waitForUpdate(message: string) {
+        waiting = message;
+        updatingSince ??= performance.now();
+        if (performance.now() - updatingSince > evidenceLifetimeMs) setWarning(message);
+      }
       const updating = 'Refreshing project evidence…';
       const offline = 'Project evidence is temporarily unavailable. Retrying…';
       const changed = 'Project evidence changed while loading. Reading the latest revision…';
@@ -252,11 +263,11 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
           signal: abort.signal,
           ...(revision !== undefined && { knownRevision: revision }),
           onRetry: ({ kind }) => {
-            if (!abort.signal.aborted) setWarning(kind === 'conflict' ? changed : offline);
+            if (!abort.signal.aborted) setProgress(kind === 'conflict' ? changed : offline);
           },
           readPage: async (input, signal) => {
             const result = await client.invoke(identity, readSquad, input, { scope, signal });
-            if (!signal.aborted && result.ok && result.value.next) setPaging(true);
+            if (!signal.aborted && result.ok && result.value.next) setProgress(updating);
             return result;
           },
         });
@@ -281,13 +292,16 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
             requests.delete(panel);
             savePanelState(panel, { selectedId: null });
             setWarning('Project evidence is unavailable for this project.');
-          } else setWarning(outcome.kind === 'conflict' ? changed : offline);
+          } else if (outcome.kind === 'conflict') waitForUpdate(changed);
+          else setWarning(offline);
           return;
         }
         setCanInspect(true);
         setRefused(false);
         if (outcome.status === 'busy') {
-          setWarning(outcome.state === 'retrying' ? 'Recovering project evidence…' : updating);
+          // While the server retries it may have missed events, so the last evidence is not current.
+          if (outcome.state === 'retrying') setWarning('Recovering project evidence…');
+          else waitForUpdate(updating);
           return;
         }
         if (outcome.status === 'complete') {
@@ -299,17 +313,22 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
           });
         }
         revision = outcome.revision;
+        updatingSince = undefined;
         setWarning(null);
       } catch {
         if (!abort.signal.aborted) setWarning(offline);
       } finally {
-        if (!abort.signal.aborted) setPaging(false);
+        if (!abort.signal.aborted) setProgress(waiting ?? null);
         busy = false;
         schedule(dirty ? 250 : 5000);
       }
     }
     const unsubscribe = activity?.subscribe(() => schedule(250));
-    const visibility = () => schedule(0);
+    const visibility = () => {
+      // Nobody reads while hidden, so that time does not count against an update.
+      updatingSince = undefined;
+      schedule(0);
+    };
     document.addEventListener('visibilitychange', visibility);
     schedule(0);
     return () => {
@@ -431,7 +450,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
         </label>}
         {repositoryChoice.withdrawn && <p role="status">That repository is no longer available. Showing the project folder.</p>}
       </div>}
-    {(notice || sourceError) && <p className="td-project-world-notice" role="status">{sourceError || notice}</p>}
+    {(progress || notice || sourceError) && <p className="td-project-world-notice" role="status">{sourceError || progress || notice}</p>}
     {shown && <SquadView
       model={model && warning ? { ...model, coverage: { ...model.coverage, stale: true } } : shown}
       selectedId={arriving ? null : selectedId}
