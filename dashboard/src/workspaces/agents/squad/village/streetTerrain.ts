@@ -123,6 +123,18 @@ type Tile = { column: number; start: number; seed: number; lanes: ReadonlyMap<nu
 /** The height of the avenue that owns a tile. */
 const roadHeight = ({ column, land }: Tile) => (z: number) => avenueHeight(z, land.rise(bandAt(z), column)?.height);
 
+/**
+ * Past the last garden a terrace falls or rises as a grass bank to meet the next one halfway,
+ * so a hill has no walls. Beside a creek it stays level and ends in the retaining wall.
+ */
+const bankStart = 7.5;
+const verge = (lane: number, dz: number) => {
+  const edge = lane + Math.sign(dz) * laneSpacing / 2;
+  return creeksBetween(edge, edge).length ? 0 : T.MathUtils.smoothstep(Math.abs(dz), bankStart, laneSpacing / 2);
+};
+const terraceTop = (height: (z: number) => number, lane: number, dz: number) =>
+  T.MathUtils.lerp(height(lane), height(lane + Math.sign(dz) * laneSpacing / 2), verge(lane, dz));
+
 function terraces(parent: T.Group, tile: Tile, fronts: ReadonlyMap<string, Front[]>,
   squares: ReadonlyMap<string, SquareGround>, quarters: ReadonlyMap<string, Neighbourhood>, seed: number,
   paving: (tint?: string) => T.Material, begin: number, end: number) {
@@ -163,9 +175,11 @@ function terraces(parent: T.Group, tile: Tile, fronts: ReadonlyMap<string, Front
       const px = rim ? westEdge + avenueOffset(lane + dz) : back ? eastEdge + avenueOffset(lane + dz) - avenuePitch
         : leftEdge + width / 2 + points.getX(i);
       const pz = rim || back ? dz : dz + terraceBend(px + east, lane, dz);
+      if (points.getY(i) > 0) points.setY(i, points.getY(i) + terraceTop(height, lane, dz) - y);
       points.setX(i, px);
       points.setZ(i, pz - shift);
-      if (base.getAttribute('normal').getY(i) > 0) {
+      // Read the face before it slopes. Only the top is grass.
+      if (base.getAttribute('normal').getY(i) > .5) {
         earth.lerpColors(grass, light, .4 + .35 * Math.cos(px * .87 + pz * 1.2 + lane));
         const inside = Math.min(px - leftEdge, laneSpacing / 2 - Math.abs(dz));
         earth.lerp(meadow(px + column * avenuePitch, lane + dz), 1 - T.MathUtils.smoothstep(inside, 0, 4));
@@ -178,7 +192,7 @@ function terraces(parent: T.Group, tile: Tile, fronts: ReadonlyMap<string, Front
     shape(parent, base, surface('earth', true), 0, (y - 1.36) / 2, lane - start + shift).layers.enable(walkableLayer);
     const square = squares.get(address), quarter = quarters.get(address), look = quarter && quarterStyle(quarter);
     if (quarter?.gate) neighbourhoodBorder(parent, quarter, planting ^ lane, leftEdge + 1.4, junction - .35,
-      x => new T.Vector3(x, y - .02, lane - start - borderDepth + terraceBend(x + east, lane, -borderDepth)));
+      x => new T.Vector3(x, terraceTop(height, lane, -borderDepth) - .02, lane - start - borderDepth + terraceBend(x + east, lane, -borderDepth)));
     streetRoad(parent, planting, paving(look?.stone.paving), start, lane, left, junction, fronts.get(address) ?? [], square, through, rise, east, look);
     for (let at = left + parcelSpacing / 2; at < junction - .7; at += parcelSpacing) {
       for (const side of [-1, 1]) {
@@ -227,14 +241,14 @@ function hillside(parent: T.Group, tile: Tile, seed: number) {
     const order = (z - firstLane) / laneSpacing % bandSpan;
     const pass = Math.min(order, bandSpan - order) * laneSpacing;
     return { row, z, lane, dz, wide: row < 0 ? 1 : land.columns(lane), offset: avenueOffset(z),
-      base: avenueHeight(z - laneSpacing / 2) - .12, terrace: avenueHeight(lane) - .15,
+      base: avenueHeight(z - laneSpacing / 2) - .12, terrace: terraceTop(avenueHeight, lane, dz) - .15,
       sway: Math.cos(z * 0.18 - phase), crest: T.MathUtils.smoothstep(laneSpacing / 2 - Math.abs(dz), 0, 6),
       divide: T.MathUtils.smoothstep(pass, 10, 17), east: T.MathUtils.smoothstep(z, mouth + 5, mouth + 15),
       creek: creeksBetween(z - creekHalfWidth, z + creekHalfWidth).length > 0,
       streets: [home - 1, home, home + 1].map(column => land.street(column, lane)),
       rises: [-2, -1, 0, 1, 2].map(step => land.rise(bandAt(z), home + step)),
       // Stay below the foundations on both sides, whichever way the hill slopes.
-      swell: Math.min(hillProfile(z - laneSpacing / 2), hillProfile(z + laneSpacing / 2)), level: hillProfile(lane) };
+      swell: Math.min(hillProfile(z - laneSpacing / 2), hillProfile(z + laneSpacing / 2)), level: terraceTop(hillProfile, lane, dz) };
   }
   function vertex({ row, z, lane, dz, wide, offset, base, terrace, sway, divide, east, creek, streets, rises, swell, level, ...line }: ReturnType<typeof contour>, col: number) {
     let column = home;

@@ -113,6 +113,29 @@ it('stands a hill under its own avenues, level with every cross street and creek
     expect(streetHeight(zc + dz, 6)).toBe(streetHeight(zc + dz));
 });
 
+it('joins the lanes of a hill with grass banks instead of walls', () => {
+  const sites = block();
+  const lower = sites.find(site => site.entry?.path === 'cell-1-0-0.ts')!.lane;
+  // Rows 0, 4 and 7 have streets. Give rows 1 to 3 one each, so every seam on the climb lies between two of them.
+  const between = [1, 2, 3].flatMap(row => [0, 11].map((door): RepositoryEntry => ({ path: `extra-${row}-${door}.ts`, extension: '.ts', files: 1,
+    changed: 0, folder: false, parcel: (bandLanes + row) * surveySize + door })));
+  const more = districtPlaces([], { checkoutId: 'tree', entries: between, total: 6, largest: [], hills }, 0, [], table, 'app');
+  const { focus, down } = mounted([...sites, ...more]);
+  for (const x of [-9.3, -21.1, -33]) {
+    let last: number | undefined;
+    for (let z = lower + 7.6; z < lower + 3 * laneSpacing + 12; z += .2) {
+      const px = avenueX(lower) + avenuePitch + x;
+      focus(v(px, 8, z));
+      const lane = lower + Math.round((z - lower) / laneSpacing) * laneSpacing, dz = z - lane;
+      if (Math.abs(dz) < 7.6) { last = undefined; continue; }
+      const y = down(px, z, walkableLayer)!.point.y;
+      // One in two is steep grass. A wall would jump by more than a metre.
+      if (last !== undefined) expect(Math.abs(y - last), `${x} ${z}`).toBeLessThan(.14);
+      last = y;
+    }
+  }
+});
+
 it('keeps every strip of a cross street’s terrace in order, however far its avenues swing', () => {
   const sites = block(), { scene, focus } = mounted(sites);
   for (const site of sites.filter(site => site.home && avenueColumn(site.x, site.lane) === 2)) {
