@@ -1,7 +1,8 @@
 import * as T from 'three';
 import { expect, it, vi } from 'vitest';
 import { districtPlan } from '../../../../../scripts/bramblewick-index/districts.mjs';
-import { districtPlaces, laneFloor, laneLift, laneSpacing, streetHeight, streetStyle } from './coastalDistrict.ts';
+import { districtPlaces, laneFloor, laneLift, laneSpacing, streetHeight, streetStyle, regionStreet } from './coastalDistrict.ts';
+import { landTable } from './landTable.testHelper.ts';
 import { coastalStreets } from './coastalStreets.ts';
 import { geometryBytes } from './loadBuilding.testHelper.ts';
 import { staticDetails } from './staticDetails.ts';
@@ -20,9 +21,10 @@ it('walks across the mounted creek deck and dry banks and rejects the submerged 
   const streets = coastalStreets(scene, 17, paving);
   const walking = streetWalking(scene);
   try {
-    const sites = districtPlaces([{ id: 'neighbour', label: 'Neighbour', group: 'Team' }]);
+    const file = { path: 'main.ts', parcel: 0, folder: false, files: 1, extension: '.ts', changed: 0 };
+    const sites = regionStreet({ id: 'neighbour', label: 'Neighbour', group: 'Team' }, 'tree', [file], landTable(['neighbour']), 0);
     const { lane } = sites[0]!;
-    const z = creeksBetween(lane - laneSpacing, lane)[0]!;
+    const z = creeksBetween(lane - 2 * laneSpacing, lane)[0]!;
     streets.update(sites, []);
     const focus = (at: number) => {
       if (streets.focus(v(avenueX(at), streetHeight(at), at), '')) walking.invalidate();

@@ -238,6 +238,39 @@ test('attests the same checkout before and after its first file change', async (
     { reason: 'stale' });
 });
 
+test('a running call names its file only from provider evidence in the thread’s own checkout', async () => {
+  const thread = appThread('lead', { worktreePath: workspaceRoot, branch: 'main' });
+  const running = { status: 'running', completedAt: null };
+  const claude = { driver: 'claudeAgent', nativeId: 'native', strength: 'strong' };
+  const read = (id, input, nativeItemRef = claude) =>
+    fileItem(id, id, { ...running, type: 'dynamic_tool', toolName: 'Read', input, nativeItemRef });
+  const items = [
+    fileItem('edit', 'edit', { ...running, changes: [{ operation: 'update', path: './src/index.ts' }] }),
+    fileItem('two', 'two', { ...running, changes: [{ operation: 'update', path: 'a.ts' }, { operation: 'update', path: 'b.ts' }] }),
+    fileItem('outside', 'outside', { ...running, changes: [{ operation: 'update', path: '/etc/private-absolute' }] }),
+    fileItem('placeholder', 'placeholder', { ...running, fileName: 'Write result', nativeItemRef: claude }),
+    read('read', { file_path: workspaceRoot + '/src/read.ts', limit: 5 }),
+    read('unknown', { file_path: 'src/read.ts', private: true }),
+    read('foreign', { file_path: 'src/read.ts' }, null),
+    fileItem('test', 'test', { ...running, type: 'command_execution', input: 'vitest run src/private.test.ts' }),
+  ];
+  const records = { thread: [thread], 'turn-item': items,
+    node: [executionNode('root', 'root_turn', null), ...items.map(item => executionNode(item.id, 'tool_call', 'root'))] };
+  const observe = async options => {
+    const summary = await Effect.runPromise(readThread(sourceFor(thread.id, records, false, false, options), thread.id));
+    const { operations, actors } = squadForProject('project', [summary], false);
+    return { targets: operations.flatMap(({ kind, target }) => target ? [[kind, target.path, target.at]] : []),
+      checkouts: new Set(operations.flatMap(({ target }) => target ? [target.checkoutId] : [])), actors, operations };
+  };
+  const { targets, checkouts, actors, operations } = await observe();
+  assert.deepEqual(targets, [['file_change', 'src/index.ts', timestamp], ['file_search', 'src/read.ts', timestamp]]);
+  assert.deepEqual([...checkouts], [actors[0].checkout.id]);
+  assert.equal(operations.length, items.length, 'Every concurrent call stays separate');
+  assert.doesNotMatch(JSON.stringify(operations), /private|Write result|vitest/);
+  // Without a continuous checkout history the same calls run nowhere in particular.
+  assert.deepEqual((await observe({ checkoutChanges: [] })).targets, []);
+});
+
 test('retains an oversized thread and resolves overlapping calls through its completed turn', async () => {
   const summary = await Effect.runPromise(readThread(sourceFor('lead', {
     node: [executionNode('root', 'root_turn', null), executionNode('a', 'tool_call', 'root'),

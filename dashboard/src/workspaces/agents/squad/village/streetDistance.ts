@@ -1,11 +1,14 @@
 import { MathUtils } from 'three';
 import { maximumLift, nestingRise, rampRun, terraceLift } from './worldPlan.ts';
-import { avenueHeight, avenueOffset, avenuePeriod, firstLane, laneSpacing } from './avenue.ts';
+import { avenueColumn, avenueHeight, avenueOffset, avenuePeriod, avenuePitch, firstLane, laneSpacing } from './avenue.ts';
 
 export const avenue = -.4;
 export function avenueX(z: number) {
   return avenue * MathUtils.smoothstep(z, 0, 4) + avenueOffset(z);
 }
+
+/** The centre of the avenue that owns a point, whichever column it stands in. */
+export const avenueAt = (x: number, z: number) => avenueX(z) + avenueColumn(x, z) * avenuePitch;
 
 // Parameterize travel by length along the surfaced geometry, including grade.
 // Use the same sample spacing as the two paving meshes. Binary search lets
@@ -59,8 +62,9 @@ export const firstParcel = -6.4;
 // Local +Z at the fitted study's stone step, with paving tucked beneath it.
 export const doorstep = { threshold: 1.5516, landing: .4884, underlap: .2, halfWidth: 1.11 };
 export function laneBend(x: number, lane: number) {
-  const run = Math.max(0, avenueX(lane) - x - 2.5);
-  return 1.48 * Math.sin(run * Math.PI / 13) * MathUtils.smoothstep(run, 0, 4);
+  const run = Math.max(0, avenueAt(x, lane) - x - 2.5);
+  // Straighten past the last garden, so a cross street meets the next avenue squarely.
+  return 1.48 * Math.sin(run * Math.PI / 13) * MathUtils.smoothstep(run, 0, 4) * (1 - MathUtils.smoothstep(run, 40, 49));
 }
 
 export const rampLip = .8;
@@ -69,5 +73,14 @@ export const rampHeight = (run: number, lift: number) => lift * MathUtils.clamp(
 const contours = Array.from({ length: 1 + Math.ceil(maximumLift / nestingRise) }, (_, depth) =>
   measure(6 * parcelSpacing + 1, .1, t => laneBend(avenueX(firstLane) - t, firstLane),
     t => rampHeight(t, terraceLift(depth))));
+
+// A cross street follows the lane it extends, from one avenue to the next.
+const crossing = measure(avenuePitch, .1, t => laneBend(avenueX(firstLane) - t, firstLane));
+export const crossStreet = {
+  length: crossing.distance(avenuePitch),
+  /** Walked from the western avenue, both as an x offset and as a distance. */
+  distance: (east: number) => crossing.distance(avenuePitch) - crossing.distance(avenuePitch - east),
+  east: (distance: number) => avenuePitch - crossing.parameter(crossing.distance(avenuePitch) - distance),
+};
 
 export const terrace = (lift: number) => contours[Math.round(Math.min(maximumLift, lift) / nestingRise)]!;

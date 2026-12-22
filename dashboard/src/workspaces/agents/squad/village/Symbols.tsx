@@ -5,8 +5,14 @@ import type { pickWorkshop } from './functionRoom.ts';
 import type { Loading } from './interiors.ts';
 import type { FileObservation, PlaceHit, PlaceResult, PlaceSourceSpan, ProjectWork } from '../model.ts';
 import { indexRecording } from './recording.ts';
+import { pause } from './useThreadTravel.ts';
 import { bays, FileFront, FileAddress, RoomFloors, type PickDeclaration } from './FileFront.tsx';
 import './Symbols.css';
+
+// A busy checkout can run out of time on one read and answer the next.
+const rereadDelay = 400;
+const unchecked = 'This source could not be checked. Try again, or reopen the file.';
+const timedOut = (result: PlaceResult) => result.state === 'unavailable' && result.cause === 'timeout';
 
 type Address = { id: string; block: number; operation: number; frame?: number; distance?: number };
 // A trip carries addresses only. The source is fetched from the occupied
@@ -64,7 +70,7 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
   const recording = trace?.recording;
   const [source, selectSource] = useState<string>();
   const [excerpt, setExcerpt] = useState<{
-    span: PlaceSourceSpan; page?: Extract<PlaceResult, { state: 'source' }> | undefined;
+    span: PlaceSourceSpan; page?: Extract<PlaceResult, { state: 'source' }> | undefined; failedLine?: number;
   }>();
   const [results, found] = useState<Extract<PlaceResult, { state: 'search' }>>();
   const [term, setTerm] = useState('');
@@ -275,7 +281,8 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
       const page = await readPlaces({ checkoutId, head: revision, search: text, offset }, controller.signal);
       controller.signal.throwIfAborted();
       if (page.state !== 'search' || page.checkoutId !== checkoutId || page.head !== revision) {
-        fail(page.state === 'stale' ? 'Checkout changed. Refresh the directory.' : 'Search unavailable for this checkout.');
+        fail(page.state === 'stale' ? 'Checkout changed. Refresh the directory.' :
+          timedOut(page) ? 'The search took too long. Try again.' : 'Search unavailable for this checkout.');
         return;
       }
       found({ ...page, hits: offset && results ? [...results.hits, ...page.hits] : page.hits });
@@ -380,10 +387,23 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
         scrollTop: panel.scrollTop };
     }
     setExcerpt({ span });
-    try {
+    const refuse = (message: string) => {
+      setExcerpt({ span, failedLine: startLine });
+      fail(message);
+    };
+    const read = async () => {
       const result = await readPlaces({ checkoutId, head: revision, path: span.path, digest: span.digest,
         source: true, startLine, endLine }, signal);
       signal.throwIfAborted();
+      return result;
+    };
+    try {
+      let result = await read();
+      if (timedOut(result)) {
+        await pause(rereadDelay, signal);
+        signal.throwIfAborted();
+        result = await read();
+      }
       if (result.state === 'stale') {
         clearDirectory();
         journey?.place(undefined);
@@ -397,10 +417,10 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
               result.endLine === result.startLine && result.nextLine === null)) {
         setExcerpt({ span, page: result });
       } else {
-        fail('Could not verify this source span.');
+        refuse(timedOut(result) ? 'Checking this source took too long. Try again.' : unchecked);
       }
     } catch {
-      if (!signal.aborted) fail('Could not verify this source span.');
+      if (!signal.aborted) refuse(unchecked);
     } finally {
       finishRequest(controller);
     }
@@ -599,6 +619,8 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
         </header>
         {busy && <p role="status">Verifying source…</p>}
         {error && <p role="alert">{error}</p>}
+        {excerpt.failedLine !== undefined && <button type="button"
+          onClick={() => void readExcerpt(excerpt.span, excerpt.failedLine)}>Try again</button>}
         {excerpt.page && <>
           <small>{excerpt.page.startLine === excerpt.page.endLine
             ? 'Verified line ' + excerpt.page.startLine

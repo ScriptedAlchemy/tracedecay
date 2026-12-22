@@ -140,6 +140,7 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
     if (request === 'fit') {
       bounds.getCenter(target);
       width = fit;
+      if (size.x > fit) target.x = bounds.min.x + fit * .45;
       if (size.z * aspect > fit) target.z = bounds.min.z + fit / aspect * .45;
     } else if (request === 'walker') {
       target.copy(walker);
@@ -478,6 +479,7 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
       here = visit;
       wake();
     },
+    standing: (id: string) => recording ? undefined : residents?.standing(id),
     get operator() { return here; },
     get view() { return transition ? 'moving' : active ? 'map' : 'walk'; },
     get frozen() { return paused || stale; },

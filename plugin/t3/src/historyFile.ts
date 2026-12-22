@@ -38,6 +38,12 @@ export const invalidationTable = `CREATE TABLE tracedecay_invalidations (
   kind TEXT NOT NULL CHECK(kind IN ('erase', 'redact', 'revoke'))
 ) STRICT`;
 export type HistoryInvalidation = { readonly sequence: number; readonly scope: string; readonly kind: 'erase' | 'redact' | 'revoke' };
+export const decisionTable = `CREATE TABLE IF NOT EXISTS tracedecay_decisions (
+  project TEXT NOT NULL, revision INTEGER NOT NULL, path TEXT NOT NULL, record TEXT NOT NULL,
+  PRIMARY KEY (project, revision)
+) STRICT`;
+// No project digest can equal this name. Its rows hold the dashboard map.
+export const landProject = 'dashboard-land';
 // One verdict per saved decision. Its revision fences each replacement.
 export const feedbackTable = `CREATE TABLE tracedecay_decision_feedback (
   project TEXT NOT NULL, revision INTEGER NOT NULL, verdict TEXT, feedbackRevision INTEGER NOT NULL,

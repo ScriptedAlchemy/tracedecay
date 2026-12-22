@@ -151,12 +151,18 @@ use `plugin/t3/dist`. A native build records the canonical descriptor in
 `release.json` and binds its digest, target, Node-API level and every emitted
 Node and web asset to `native-build.json`. The packager checks the copy it
 will ship, including both worker resources. Rebuild after any change, including
-a change to the release ID. A development build without `--engine` supports
-JS-only knowledge access and cannot produce a native companion.
+a change to the release ID. A development build without `--engine` can read
+saved decisions and summaries. It is not a release: `package.mjs` refuses to
+package it, and no JavaScript-only companion is shipped. The
+[JS-only test](test/jsOnlyRelease.test.mjs) assembles one with T3's artifact
+store to check that a native release's records stay readable without the engine.
 
 Keep the printed lock, target and **companion** SHA-256 with the build evidence.
-Keep each release and pin immutable. Give a changed build a new
-`identity.releaseId` in `src/schema.ts` before building every target. Per-target
+Keep each release and pin immutable. Commits share `identity.releaseId` in
+`src/schema.ts` until a pin publishes it. The first change after that to
+anything a companion is built from must set the next ID. The
+[release test](test/release-candidate.test.mjs) compares the checkout with the
+commit of the newest pin and fails until it does. Per-target
 bundles must agree on the release, worker helper and protocol. The addon,
 platform declarations, inventory and installed web entry can vary.
 
@@ -218,8 +224,9 @@ new directory and publishes it by rename after verification.
 - T3 allows 64 MiB per file and 512 MiB across installed companion inventories.
   A companion manifest is limited to 8 MiB. The expanded addon is limited to 192 MiB.
 - On a mismatch, check the execution host and the trusted release pin. Never
-  rewrite a manifest to fit a host. Use a matching release or the JS-only
-  build if the target is unavailable.
+  rewrite a manifest to fit a host. A host without a published target is not
+  supported. Run the T3 server on `darwin-arm64`, `linux-x64-glibc` or
+  `win32-x64`. Browsers and paired clients on other hosts can connect to it.
 - After an interrupted URL acquisition, repeat the same command. T3 reclaims
   the abandoned activation lock. A corrupt download
   cannot replace the selected release. Keep the previous installation selected
@@ -381,7 +388,7 @@ Each entry names the release ID, the TraceDecay commit, the companion SHA-256
 and the npm integrity of each package. An entry on `master` authorizes those
 bytes and no others. The registry is not a source of pins.
 
-Release `tracedecay-v40` is version `40.0.0` of these packages:
+Release `tracedecay-v41` is version `41.0.0` of these packages:
 
 | Host | Package |
 | --- | --- |
@@ -425,8 +432,8 @@ reviewed entry. Both forms below work with current T3.
 Unpack the package for the T3 server's platform and pass the directory:
 
 ```sh
-npm pack @tracedecay/t3-companion-darwin-arm64@40.0.0
-tar -xzf tracedecay-t3-companion-darwin-arm64-40.0.0.tgz
+npm pack @tracedecay/t3-companion-darwin-arm64@41.0.0
+tar -xzf tracedecay-t3-companion-darwin-arm64-41.0.0.tgz
 t3 plugins feature enable ./package --manifest-sha256 "$PIN"
 ```
 
@@ -435,7 +442,7 @@ without redirects. T3 checks every file against the pin, so the mirror cannot
 change what it installs, only fail to serve it:
 
 ```sh
-t3 plugins feature enable https://cdn.jsdelivr.net/npm/@tracedecay/t3-companion-darwin-arm64@40.0.0/ \
+t3 plugins feature enable https://cdn.jsdelivr.net/npm/@tracedecay/t3-companion-darwin-arm64@41.0.0/ \
   --manifest-sha256 "$PIN"
 ```
 
@@ -589,6 +596,21 @@ that supports both releases.
 T3_ROOT=/path/to/t3code TD_PREVIOUS_DISTRIBUTION=/path/to/previous-release \
   TD_PREVIOUS_SHA256="$PREVIOUS_PIN" node --test plugin/t3/test/package.test.mjs
 ```
+
+CI archives omit the `public/` tree. Unpack one, then use
+`distribution.mjs install` with its pin and point `TD_PREVIOUS_DISTRIBUTION` at
+the installed directory.
+
+No companion has been published, so CI has no earlier release to test against.
+On 2026-12-21 every case in the package test passed on macOS arm64, over two
+runs, upgrading from a retained CI build of `tracedecay-v36` (`2ed44e4b96`, pin
+`1247470409b6`) to `tracedecay-v40` and back. That artifact expires on 2027-01-02. To replace it, the first published
+release must keep these available:
+
+- its manifest and inventory files, unchanged, for each target
+- its manifest SHA-256, recorded apart from the files
+- the T3 revision it was built against
+- a release ID that no later build reuses
 
 The test refuses a reused release ID. It starts three processes with a shared
 temporary profile. The previous release saves a cited decision and delivers it

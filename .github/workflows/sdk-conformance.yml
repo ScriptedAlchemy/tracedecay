@@ -143,9 +143,13 @@ jobs:
           test -s "$RUNNER_TEMP/$filename"
           echo "path=$RUNNER_TEMP/$filename" >> "$GITHUB_OUTPUT"
 
-      - name: Test the SDK with the released package layout
+      - name: Install the Chromium build pinned by the dashboard
+        run: dashboard/node_modules/.bin/playwright install --only-shell chromium
+
+      - name: Test the SDK with the released package layout, and walk the dashboard in a browser
         working-directory: sdks/typescript
         env:
+          TD_STANDALONE_BROWSER: "1"
           TD_STANDALONE_TARBALL: ${{ steps.standalone.outputs.path }}
           TD_DASHBOARD_TARBALL: ${{ steps.dashboard.outputs.path }}
           TRACEDECAY_SDK_TARBALL: ${{ steps.sdk.outputs.path }}

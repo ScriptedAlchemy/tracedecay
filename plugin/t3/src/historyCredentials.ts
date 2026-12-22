@@ -6,7 +6,7 @@ import * as Schedule from 'effect/Schedule';
 import * as Schema from 'effect/Schema';
 import { inspectCredentials, redactCredentials, type CredentialKind } from './core/credentials.ts';
 import { Decision } from './core/impact.ts';
-import { historySql as sql, openHistoryFile, removalTable, requireStandaloneHistory, signalInvalidation, type HistoryFile } from './historyFile.ts';
+import { historySql as sql, landProject, openHistoryFile, removalTable, requireStandaloneHistory, signalInvalidation, type HistoryFile } from './historyFile.ts';
 import { liveBody, redactBody } from './historyImport.ts';
 import { ConversationError, conversationDigest } from './lcm/standaloneConversation.ts';
 import { retracted } from './standaloneDecisions.ts';
@@ -135,7 +135,7 @@ const inspect = Effect.fn('TraceDecay.inspectStoredCredentials')(function* ({ db
   let last: { project: string; revision: number } = { project: '', revision: -1 };
   while (yield* sql(() => hasTable(db, 'tracedecay_decisions'))) {
     const rows = yield* sql(() => db.prepare(`SELECT project, revision, path, record FROM tracedecay_decisions
-      WHERE (project, revision) > (?, ?) ORDER BY project, revision LIMIT 64`).all(last.project, last.revision));
+      WHERE (project, revision) > (?, ?) AND project<>? ORDER BY project, revision LIMIT 64`).all(last.project, last.revision, landProject));
     if (!rows.length) break;
     for (const row of rows) {
       yield* Effect.yieldNow;

@@ -1,3 +1,4 @@
+import type { LandClaim } from './village/landClaims.ts';
 import type { ReactNode } from 'react';
 import type { RoadBounds, WalkPose } from './village/walkRoad.ts';
 import type { Look } from './village/springRoutes.ts';
@@ -162,6 +163,8 @@ export interface RepositoryGraph {
     readonly filesIndexed: number;
     readonly unresolved: number;
     readonly truncated: boolean;
+    /** The requested paths hold no file the engine can read. */
+    readonly noCode?: true;
     readonly limitations: readonly string[];
   };
 }
@@ -223,7 +226,8 @@ export interface PlaceHit {
   line: number;
 }
 export type PlaceResult =
-  | { state: 'unavailable' | 'stale' }
+  | { state: 'stale' }
+  | { state: 'unavailable'; cause?: 'timeout' }
   | (CheckoutAddress & { state: 'search'; hits: readonly PlaceHit[]; next: number | null; limitations: readonly string[] })
   | (CheckoutAddress & PlaceSourceSpan & { state: 'source'; text: string; truncated: boolean; nextLine: number | null; eofLine?: number })
   | (CheckoutAddress & { state: 'page'; generation: string; gzip: boolean; data: string; offset: number; next: number | null });
@@ -322,6 +326,8 @@ export interface Operation {
   readonly kind: string;
   readonly label: string;
   readonly status: string;
+  /** The one file a running call names, in a checkout its owner verified. Most calls name none. */
+  readonly target?: { readonly path: string; readonly checkoutId: string; readonly at: string };
 }
 
 export interface RequestOwner {
@@ -372,13 +378,23 @@ export function actorOmissions(coverage: Squad['coverage']): string {
 
 // The host's opaque generation changes when a project ID gets a new root or incarnation.
 export type TravelPlace = { readonly id: string; readonly label: string; readonly group: string; readonly generation?: string };
+/** A revision identifies one roster of one project. Only `ready` and `unchanged` prove that the agents are live. */
+export type RegionSquad = { readonly state: 'ready'; readonly revision: number; readonly squad: Squad } |
+  { readonly state: 'unchanged' | 'waiting' | 'unavailable' | 'denied' };
 type LocatedGate = NonNullable<Awaited<ReturnType<typeof import('./village/threadTravel.ts').locateStreet>>> & { gate: FileGate };
 export interface ProjectTravel {
+  /**
+   * Where the host remembers a project's land. Every device reads the same claim.
+   * `more` reports that a verified page did not fit.
+   */
+  readonly readLand?: (id: string, query: { readonly more?: boolean }, signal: AbortSignal) => Promise<LandClaim>;
   readonly walkPicker?: (walk: (place: TravelPlace, destination?: LocatedGate) => void,
     home: RepositorySurvey | undefined, location: Pick<MapQuery, 'directory' | 'offset'>) => ReactNode;
   readonly regionPlaces?: (id: string) => NonNullable<ProjectWork['readPlaces']>;
   readonly readRegionGraph?: (id: string, query: GraphQuery, signal: AbortSignal) => Promise<RepositoryGraph>;
   readonly readRegion?: (id: string, query: MapQuery, signal: AbortSignal) => Promise<RepositorySurvey>;
+  /** Reads another project's agents through that project's own authorization. */
+  readonly readRegionSquad?: (id: string, knownRevision: number | undefined, signal: AbortSignal) => Promise<RegionSquad>;
   readonly title: string;
   readonly picker: ReactNode;
   readonly places?: readonly TravelPlace[];
