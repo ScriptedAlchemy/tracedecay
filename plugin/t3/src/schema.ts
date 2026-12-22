@@ -73,6 +73,7 @@ const actor = Schema.Struct({
 const operation = Schema.Struct({
   childThreadId: Schema.optionalKey(Schema.String),
   id: Schema.String, actorId: nullable, kind: Schema.String, label: Schema.String, status: Schema.String,
+  target: Schema.optionalKey(Schema.Struct({ path: Schema.String, checkoutId: Schema.String, at: Schema.String })),
 });
 const request = Schema.Struct({
   owner: Schema.Struct({

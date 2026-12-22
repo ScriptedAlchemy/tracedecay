@@ -323,6 +323,8 @@ export interface Operation {
   readonly kind: string;
   readonly label: string;
   readonly status: string;
+  /** The one file a running call names, in a checkout its owner verified. Most calls name none. */
+  readonly target?: { readonly path: string; readonly checkoutId: string; readonly at: string };
 }
 
 export interface RequestOwner {
@@ -373,6 +375,9 @@ export function actorOmissions(coverage: Squad['coverage']): string {
 
 // The host's opaque generation changes when a project ID gets a new root or incarnation.
 export type TravelPlace = { readonly id: string; readonly label: string; readonly group: string; readonly generation?: string };
+/** A revision identifies one roster of one project. Only `ready` and `unchanged` attest to live agents. */
+export type RegionSquad = { readonly state: 'ready'; readonly revision: number; readonly squad: Squad } |
+  { readonly state: 'unchanged' | 'waiting' | 'unavailable' | 'denied' };
 type LocatedGate = NonNullable<Awaited<ReturnType<typeof import('./village/threadTravel.ts').locateStreet>>> & { gate: FileGate };
 export interface ProjectTravel {
   /**
@@ -385,6 +390,8 @@ export interface ProjectTravel {
   readonly regionPlaces?: (id: string) => NonNullable<ProjectWork['readPlaces']>;
   readonly readRegionGraph?: (id: string, query: GraphQuery, signal: AbortSignal) => Promise<RepositoryGraph>;
   readonly readRegion?: (id: string, query: MapQuery, signal: AbortSignal) => Promise<RepositorySurvey>;
+  /** Reads another project's agents through that project's own authorization. */
+  readonly readRegionSquad?: (id: string, knownRevision: number | undefined, signal: AbortSignal) => Promise<RegionSquad>;
   readonly title: string;
   readonly picker: ReactNode;
   readonly places?: readonly TravelPlace[];

@@ -1,7 +1,7 @@
 import * as T from 'three';
 import { expect, it, vi } from 'vitest';
 import type { BranchTip, RepositoryGraph, RepositorySurvey } from '../model.ts';
-import { checkoutLandings } from './checkoutLandings.ts';
+import { checkoutLandings, worktreeDoor, worktreeLanding } from './checkoutLandings.ts';
 import { districtPlaces, districtRoute, streetFork, streetStyle } from './coastalDistrict.ts';
 import { coastalStreets, streetSigns } from './coastalStreets.ts';
 import * as interiors from './interiors.ts';
@@ -133,4 +133,22 @@ it('keeps the mounted checkout thresholds and walkable paving together across a 
     paving.dispose();
     read.mockRestore();
   }
+});
+
+it('opens a linked worktree only through a project whose survey proves the same checkout, and leads back to its landing', () => {
+  const project = { id: 'tree', label: 'app', group: 'env' };
+  const door = (checkoutId: string) => {
+    const [entry] = survey.entries;
+    const [site] = districtPlaces([], survey);
+    const { entry: _own, ...place } = site!;
+    return new Map([['door', { site: { ...place, key: 'door', region: { project, entry: entry! } }, survey: { ...survey, checkoutId } }]]);
+  };
+  const { tips } = checkoutLandings(survey, [], new Map());
+  const [landing] = [...tips].find(([, tip]) => tip === linked)!;
+  expect(worktreeDoor(linked, door('other'))).toEqual({ key: 'door', project });
+  expect(worktreeLanding(tips, { ...survey, checkoutId: 'other' })).toBe(landing);
+  // The same worktree name in another checkout proves nothing.
+  expect(worktreeDoor(linked, door('another'))).toBeUndefined();
+  expect(worktreeLanding(tips, { ...survey, checkoutId: 'another' })).toBeUndefined();
+  for (const tip of [local, current, { ...linked, prunable: true }]) expect(worktreeDoor(tip, door('other'))).toBeUndefined();
 });

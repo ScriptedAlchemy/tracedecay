@@ -230,5 +230,10 @@ export function coastalResidents(parent: T.Group) {
     }
     return !frozen && animate;
   }
-  return { update, draw, plant };
+  /** Where a thread's own body stood in the last live frame. A recorded pose is not a starting point. */
+  function standing(id: string) {
+    const rig = moment ? undefined : mounted.get(id)?.rig;
+    return rig?.root.getWorldPosition(v());
+  }
+  return { update, draw, plant, standing };
 }

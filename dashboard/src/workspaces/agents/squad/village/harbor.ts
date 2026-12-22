@@ -10,61 +10,62 @@ import { boatScales, boatState, destinations, workName, workScope } from './work
 
 export type Vessel = {
   id: string; state: ReturnType<typeof boatState>; label: string; scale: number;
-  wear?: Wear; layer?: number | undefined; berth?: number;
+  wear?: Wear; layer?: number | undefined; berth: number;
 };
 
 export const capacity = 3;
 export type Berth = { readonly position: Vector3; readonly yaw: number; readonly scale: number };
 
+const pullNumber = ({ key }: PullRequest) => Number(/\d+$/.exec(key)?.[0] ?? NaN);
+
+// An unsynced PR counts as open, so its first sync cannot swap the boats at a pier.
+const finished = ({ snapshot }: PullRequest) => !!snapshot && snapshot.state !== 'open';
+
+/**
+ * A PR's pier comes from its repository and number alone. No other PR, list
+ * order or earlier mount can move it. Consecutive PRs take neighboring piers.
+ */
+export function pierOf(item: PullRequest) {
+  const number = pullNumber(item);
+  return (Number.isSafeInteger(number) ? squadHash(item.scope.toLowerCase()) + number : squadHash(item.id)) % capacity;
+}
+
 export function harborManifest(people: readonly Resident[], checkout: Pick<Checkout, 'id' | 'branch'> | undefined): Vessel[] {
   const work = destinations([people]);
   const scale = boatScales(work.values());
+  // The first PR listed for a pier holds it. Newer PRs have higher numbers and wait their turn.
   const items = [...work.values()].filter(({ residents }) => residents.some(actor =>
     actor.threadId && (!checkout || actor.checkout?.id === checkout.id && actor.checkout.branch === checkout.branch))).map(d => d.item)
     .filter((item): item is PullRequest => item.kind === 'pr')
-    .sort((a, b) => Number(b.snapshot?.state === 'open') - Number(a.snapshot?.state === 'open') ||
-      (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    .sort((a, b) => Number(finished(a)) - Number(finished(b)) ||
+      (pullNumber(a) - pullNumber(b) || 0) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   const names = new Map<string, number>();
   for (const item of items) names.set(item.key, (names.get(item.key) ?? 0) + 1);
-  return items.map(item => ({ id: item.id, state: boatState(item), wear: boatWear(item).level,
+  return items.map(item => ({ id: item.id, state: boatState(item), wear: boatWear(item).level, berth: pierOf(item),
     layer: item.stack?.layers.find(l => l.id === item.id)?.position,
     label: names.get(item.key)! > 1 ? workName(item) + ' · ' + workScope(item) : workName(item),
     scale: scale(item.id) }));
 }
 
-export function assignBerths(moored: readonly (Vessel | undefined)[], boats: readonly Vessel[], visiting?: string) {
-  const placed = moored.map(boat => boat && boats.find(vessel => vessel.id === boat.id));
-  const requested = visiting && boats.find(boat => boat.id === visiting);
-  if (requested && placed.length && !placed.includes(requested)) {
-    const free = placed.indexOf(undefined);
-    placed[free === -1 ? placed.length - 1 : free] = requested;
-  }
-  for (const boat of boats) {
-    const free = placed.indexOf(undefined);
-    if (free === -1) break;
-    if (!placed.includes(boat)) placed[free] = boat;
-  }
-  return placed;
-}
-
+/** One boat per pier. PRs that share a pier stay in the manifest, and visiting one brings it in. */
 export function harborFleet(people: readonly Resident[], checkout: Pick<Checkout, 'id' | 'branch'> | undefined,
-  visiting?: string, moored: readonly (Vessel | undefined)[] = Array(capacity).fill(undefined)) {
+  visiting?: string) {
   const manifest = harborManifest(people, checkout);
-  const berths = assignBerths(moored, manifest, visiting);
-  const boats = berths.flatMap((boat, berth) => boat ? [{ ...boat, berth }] : []);
-  return { manifest, berths, boats };
+  const requested = manifest.find(boat => boat.id === visiting);
+  const boats = Array.from({ length: capacity }, (_, pier) =>
+    requested?.berth === pier ? requested : manifest.find(boat => boat.berth === pier)).filter(boat => boat !== undefined);
+  return { manifest, boats };
 }
 
+/** Builds the hull tied up at each given berth. */
 export function harbor(parent: Group, berths: readonly Berth[]) {
   let key: string | undefined;
   let flotilla: Group | undefined;
-  let moored = Array<Vessel | undefined>(berths.length).fill(undefined);
-  return (boats: readonly Vessel[]) => {
-    const placed = assignBerths(moored, boats);
+  return (moored: readonly (Vessel | undefined)[]) => {
+    const placed = berths.map((_, index) => moored[index]);
     const next = JSON.stringify(placed);
     if (next === key) return false;
     key = next;
-    moored = placed;
     const removed = !!flotilla;
     if (flotilla) dispose(flotilla);
     flotilla = undefined;

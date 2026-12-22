@@ -1,7 +1,7 @@
 import * as T from 'three';
 import { expect, it } from 'vitest';
 import type { Actor, PullRequest } from '../model.ts';
-import { harbor, harborFleet, harborManifest, type Berth } from './harbor.ts';
+import { capacity, harbor, harborFleet, harborManifest, pierOf, type Berth } from './harbor.ts';
 import { dispose } from './models.ts';
 import type { Resident } from './residents.ts';
 
@@ -27,55 +27,46 @@ function moored(root: T.Group) {
 function dock() {
   const root = new T.Group(), moor = harbor(root, berths);
   return { root, show(people: Resident[], visiting?: string) {
-    moor(harborFleet(people, checkout, visiting).boats);
+    const { boats } = harborFleet(people, checkout, visiting);
+    moor(berths.map((_, pier) => boats.find(boat => boat.berth === pier)));
     return moored(root);
   } };
 }
 
-it('keeps established vessels in their berths when the fleet reorders or changes state', () => {
-  const { root, show } = dock();
-  const first = show([resident('a', [pr('b'), pr('c')]), resident('z', [pr('d')])]);
-  expect(Object.keys(first).sort()).toEqual(['b', 'c', 'd']);
-  expect(show([resident('z', [pr('d')]), resident('a', [pr('c'), pr('b')])])).toEqual(first);
-  const changed = show([resident('a', [pr('b', 10, 'merged'), pr('c')]), resident('z', [pr('d')])]);
-  expect(changed).toEqual(first);
-  dispose(root);
+it('gives a PR the same pier on every fresh mount, whatever joins, leaves, closes or reorders', () => {
+  function mount(work: PullRequest[], visiting?: string) {
+    const { root, show } = dock();
+    const at = show([resident('a', work)], visiting);
+    dispose(root);
+    return at;
+  }
+  const work = ['20', '21', '22'].map(id => pr(id));
+  const before = mount(work);
+  expect(Object.values(before).sort()).toEqual([-5, 0, 5]);
+  expect(mount([...work].reverse())).toEqual(before);
+  // A newer PR waits for its pier. It never displaces an older one.
+  expect(mount([pr('23'), ...work, pr('24')])).toEqual(before);
+  expect(mount(work.slice(1))).toEqual({ 21: before[21], 22: before[22] });
+  expect(mount([work[0]!, pr('21', 10, 'merged'), work[2]!])).toEqual(before);
+  const visited = mount([...work, pr('23')], '23');
+  expect(visited).toEqual({ 23: before[20], 21: before[21], 22: before[22] });
 });
 
-it('keeps established vessels in place when a lower-ranked neighbor arrives or a neighbor leaves', () => {
-  const { root, show } = dock();
-  const before = show([resident('a', [pr('b'), pr('c')])]);
-  const inserted = show([resident('a', [pr('a'), pr('b'), pr('c')])]);
-  expect(inserted.b).toBe(before.b);
-  expect(inserted.c).toBe(before.c);
-  expect(Object.values(inserted).sort()).toEqual([-5, 0, 5]);
-  const removed = show([resident('a', [pr('b'), pr('c')])]);
-  expect(removed).toEqual({ b: inserted.b, c: inserted.c });
-  const gone = show([resident('a', [pr('c')])]);
-  expect(gone).toEqual({ c: inserted.c });
-  dispose(root);
+it('derives a pier from the repository and number, not from the display case or the saved snapshot', () => {
+  const item = pr('7');
+  expect(pierOf({ ...item, scope: 'Example/One', snapshot: null, title: null })).toBe(pierOf(item));
+  expect(new Set(['7', '8', '9'].map(id => pierOf(pr(id))))).toHaveLength(capacity);
 });
 
 it('lists all eligible choices and distinguishes same-number PRs from different repositories', () => {
   const people = [resident('a', [pr('1'), pr('2'), pr('3'), { ...pr('4'), key: '#1', scope: 'example/two' }])];
-  expect(harborManifest(people, checkout).map(item => item.label)).toEqual([
-    'PR #1 · example/one', 'PR #2', 'PR #3', 'PR #1 · example/two',
+  const { manifest, boats } = harborFleet(people, checkout, '4');
+  expect(harborManifest(people, checkout)).toEqual(manifest);
+  expect(manifest.map(item => item.label).sort()).toEqual([
+    'PR #1 · example/one', 'PR #1 · example/two', 'PR #2', 'PR #3',
   ]);
-  expect(harborFleet(people, checkout, '4').boats.map(item => item.id)).toEqual(['4', '1', '2']);
-});
-
-it('brings a visited overflow PR into only the berth it displaces', () => {
-  const { root, show } = dock();
-  const work = [pr('a'), pr('b'), pr('c'), pr('d')];
-  const before = show([resident('a', work)]);
-  expect(Object.keys(before).sort()).toEqual(['a', 'b', 'c']);
-  const visited = show([resident('a', work)], 'd');
-  expect(Object.keys(visited).sort()).toEqual(['a', 'b', 'd']);
-  expect(visited.a).toBe(before.a);
-  expect(visited.b).toBe(before.b);
-  expect(visited.d).toBe(before.c);
-  expect(show([resident('a', work)])).toEqual(before);
-  dispose(root);
+  expect(boats.map(item => item.id)).toContain('4');
+  expect(new Set(boats.map(item => item.berth))).toHaveLength(boats.length);
 });
 
 it('sizes vessels against every open PR the overview compares, including residents without a thread', () => {

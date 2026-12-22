@@ -479,6 +479,7 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
       here = visit;
       wake();
     },
+    standing: (id: string) => recording ? undefined : residents?.standing(id),
     get operator() { return here; },
     get view() { return transition ? 'moving' : active ? 'map' : 'walk'; },
     get frozen() { return paused || stale; },
