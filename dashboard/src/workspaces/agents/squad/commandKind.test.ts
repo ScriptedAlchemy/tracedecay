@@ -64,10 +64,17 @@ it.each([
   ['tests after an escaped variable', '/bin/zsh -lc "echo \\$HOME; pnpm test"', 'test'],
   ['a search with quotes inside single quotes', `/bin/zsh -lc 'cd a && rg '"'"'x'"'"' src'`, 'file_search'],
   ...['vitest --version', 'vitest list', 'vitest bench', 'pnpm test --help', 'playwright test --list', 'pytest --collect-only', 'cargo test --no-run',
-    'go test -c', 'node --test --help', 'jest --showConfig', 'bazel test --nobuild //x'].map(input => ['a runner that runs nothing: ' + input, input, 'command'] as const),
+    'go test -c', 'go test -n ./...', 'node --test --help', 'jest --showConfig', 'bazel test --nobuild //x', 'swift test list', 'swift test --list-tests',
+    'pytest --fixtures', 'pytest --markers', 'pytest --setup-plan', 'pytest -V', 'npm test --dry-run'].map(input => ['a runner that runs nothing: ' + input, input, 'command'] as const),
   ...['git status || pnpm test', 'git status || (cd a; pnpm test)', 'git status ||\n pnpm test', 'false && pnpm test', 'if false; then pnpm test; fi',
-    'if a; then b; else pnpm test; fi', 'case $x in a) pnpm test;; esac', 'while read -r x; do pnpm test; done', 'function f {\n pnpm test\n}']
+    'if a; then b; else pnpm test; fi', 'case $x in a) pnpm test;; esac', 'while read -r x; do pnpm test; done', 'function f {\n pnpm test\n}',
+    '[ -f a ] && pnpm test', 'git diff --quiet && pnpm test', 'tsc --noEmit && vitest run', 'sleep 600 && pnpm test', 'cd a && git pull && pnpm test',
+    '! cd a && pnpm test', 'a && (cd b; pnpm test)', '(a) && pnpm test', 'if a; then b; fi && pnpm test', 'exit 0; pnpm test', 'exit 0\npnpm test',
+    '[ -f a ] || exit 0; pnpm test', 'exec a; pnpm test']
     .map(input => ['tests that may not run: ' + input, input, 'command'] as const),
+  ...['cd a && export CI=1 && pnpm test', 'cd a || exit 1; pnpm test', 'cd a || { echo no; exit 1; }; pnpm test', 'git status; pnpm test', '(exit 0); pnpm test',
+    'exec > a.log 2>&1; pnpm test', 'set -e\ncd a\npnpm test', 'cd a && cat b | vitest run', 'cd a &&\n FOO=1 pnpm test']
+    .map(input => ['tests that run once setup is done: ' + input, input, 'test'] as const),
   ['tests named in a comment', 'echo a # b; pnpm test', 'command'],
   ['a search that deletes its matches', 'fd -Hx rm', 'command'],
   ['a filter that writes its second file', 'uniq a b', 'command'],

@@ -15,14 +15,21 @@ const testRunner = new RegExp(String.raw`^(?:(?:[\w.~$/@+-]*/)?\.?bin/)?(?:${pac
   String.raw`(?:npx(?:[ \t]+(?:--yes|-y|--no-install))*[ \t]+|bunx[ \t]+|uv[ \t]+run[ \t]+|${packageManager}[ \t]+(?:(?:exec|dlx)[ \t]+)?)?(?:vitest|jest|pytest|playwright[ \t]+test)|` +
   String.raw`node(?:[ \t]+(?:${nodeOption}))*[ \t]+--test|python3?[ \t]+-m[ \t]+(?:pytest|unittest))(?=[\s:]|$)`);
 /** A runner asked for its version, a list or a build runs no test. */
-const testless = /[ \t](?:--(?:version|help|list|listTests|collect-only|co|no-run|init|showConfig|clearCache|nobuild)|-h)(?=[\s=]|$)|\b(?:vitest|jest)[ \t]+(?:-v|list|init|bench)(?=\s|$)|^go[ \t]+test\b.*[ \t]-(?:c|list)(?=[\s=]|$)/s;
+const testless = /[ \t](?:--(?:version|help|list|listTests|list-tests|collect-only|co|fixtures|fixtures-per-test|markers|setup-plan|no-run|dry-run|init|showConfig|clearCache|nobuild)|-h)(?=[\s=]|$)|\b(?:vitest|jest)[ \t]+(?:-v|list|init|bench)(?=\s|$)|^go[ \t]+test\b.*[ \t]-(?:c|n|list)(?=[\s=]|$)|\bpytest\b.*[ \t]-V(?=\s|$)|^swift[ \t]+test[ \t]+(?:list|-l)(?=\s|$)/s;
 const prefix = /^(?:(?:if|elif|while|until|do|then|else|!|\{)[ \t]+|[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|[^\s"']*)[ \t]+|(?:time|command|nohup)[ \t]+|env[ \t]+(?:-u[ \t]*\w+[ \t]+)*|timeout[ \t]+(?:-\S+[ \t]+)*[\d.]+[smh]?[ \t]+|nice[ \t]+(?:-n[ \t]*\d+[ \t]+)?)/;
 const setup = /^(?:(?:cd|export|set|unset)(?:[ \t]|$)|[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|[^\s"']*)$)/;
 const lookup = /^(?:(?:rg|grep|git[ \t]+grep|find|fd|ls|cat|head|tail|nl|wc|sort|uniq|cut)(?:[ \t]|$)|sed[ \t]+-n[ \t]+(?:'[\d,$;p]+'|"[\d,$;p]+"|[\d,$p]+)(?:[ \t]|$))/;
 /** Lookup programs that write, start another program or wait for more. */
 const beyondLookup = /^(?:find\b.*[ \t]-(?:exec|execdir|ok|okdir|delete|fprint\w*|fls)\b|fd\b.*[ \t](?:-[A-Za-z]*[xX]|--exec)|sort\b.*[ \t](?:-o|--output)|rg\b.*[ \t]--pre\b|git[ \t]+grep\b.*[ \t](?:-O|--open-files)|uniq\b.*[ \t][^\s-]\S*[ \t]+[^\s-]|tail\b.*[ \t](?:-\w*[fF]|--follow))/s;
 
-/** `certain` is false where the script may skip the command, such as after `||` or in a branch. */
+/** Ends the script. Without a program, `exec` only redirects. */
+const leave = /^(?:(?:exit|return)(?=\s|$)|exec[ \t]+\S)/;
+function withoutPrefix(command: string) {
+  for (let match = prefix.exec(command); match; match = prefix.exec(command)) command = command.slice(match[0].length);
+  return command;
+}
+
+/** `certain` is false where the script may skip the command, such as after `||`, in a branch or once an earlier command fails. */
 type SimpleCommand = { text: string; writes: boolean; certain: boolean };
 const heredoc = /^<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([\w.-]+))/;
 const blockWord = /^(if|elif|then|else|fi|while|until|for|do|done|case|esac|function|\{|\})(?=\s|$)[ \t]*/;
@@ -35,11 +42,19 @@ const closing: Readonly<Record<string, string>> = { fi: 'if', done: 'loop', esac
  */
 function simpleCommands(script: string): { parts: SimpleCommand[]; whole: boolean } {
   const parts: SimpleCommand[] = [], bodies: { word: string; tabs: boolean }[] = [];
-  const blocks: { kind: string; skippable: boolean; each?: boolean }[] = [];
-  let text = '', writes = false, quote = '', whole = true, after = '';
-  const skippable = () => after === '||' || (after === '&&' && parts.at(-1)?.text === 'false') ||
+  const blocks: { kind: string; skippable: boolean; each?: boolean; guard?: boolean; left?: boolean }[] = [];
+  let text = '', writes = false, quote = '', whole = true, after = '', piped = false;
+  // `ready` holds while only setup has run since the last point that a failure cannot skip past. `left` follows a possible exit.
+  let ready = true, left = false;
+  const guarded = () => after === '||' && ready;
+  const skippable = () => after === '||' || (after === '&&' && !ready) || left ||
     blocks.some(block => block.skippable);
-  const close = (kind: string) => { if (blocks.at(-1)?.kind === kind) blocks.pop(); };
+  const close = (kind: string) => {
+    if (blocks.at(-1)?.kind !== kind) return;
+    const block = blocks.pop()!;
+    // An exit leaves only its own subshell.
+    if (kind === '(') left = !!block.left;
+  };
   function enter(command: string) {
     for (let match = blockWord.exec(command); match; match = blockWord.exec(command)) {
       const word = match[1]!, block = blocks.at(-1);
@@ -47,7 +62,7 @@ function simpleCommands(script: string): { parts: SimpleCommand[]; whole: boolea
       if (closing[word]) close(closing[word]);
       else if (word === 'then' || word === 'else' || word === 'elif') { if (block) block.skippable = true; }
       else if (word === 'do') { if (block && !block.each) block.skippable = true; }
-      else blocks.push({ kind: opening[word] ?? word, each: word === 'for',
+      else blocks.push({ kind: opening[word] ?? word, each: word === 'for', guard: guarded(),
         skippable: word === 'case' || word === 'function' || skippable() });
     }
   }
@@ -55,10 +70,14 @@ function simpleCommands(script: string): { parts: SimpleCommand[]; whole: boolea
     const command = text.trim();
     if (command) {
       enter(command);
-      parts.push({ text: command, writes, certain: !skippable() });
+      parts.push({ text: command, writes, certain: piped ? !!parts.at(-1)?.certain : !skippable() });
+      const bare = withoutPrefix(command);
+      // `cd a || exit` stops only where `cd a && …` would.
+      if (leave.test(bare) && !guarded() && !blocks.some(block => block.guard)) left = true;
+      if (!setup.test(bare) || command.startsWith('!')) ready = false;
     }
     text = '';
-    writes = false;
+    writes = piped = false;
   }
   for (let i = 0; i < script.length; i++) {
     const c = script[i]!, next = script[i + 1] ?? '';
@@ -88,8 +107,10 @@ function simpleCommands(script: string): { parts: SimpleCommand[]; whole: boolea
       // A subshell holds commands of its own. A function or an array holds something else.
       if (c === '(' && !/^\s*(?:(?:if|elif|while|until|do|then|else|!|\{)\s+)*$/.test(text)) return { parts, whole: false };
       end();
-      if (c === '(') blocks.push({ kind: '(', skippable: skippable() });
-      else close('(');
+      if (c === '(') {
+        blocks.push({ kind: '(', skippable: skippable(), guard: guarded(), left });
+        ready = true;
+      } else close('(');
       after = '';
     } else if (c === '<' && next === '<' && script[i + 2] !== '<') {
       const opening = heredoc.exec(script.slice(i));
@@ -110,7 +131,11 @@ function simpleCommands(script: string): { parts: SimpleCommand[]; whole: boolea
       if ((c === '|' || c === '&') && next === c) {
         after = c + c;
         i++;
-      } else if (c !== '|' && !continued) after = '';
+      } else if (c === '|') piped = true;
+      else if (!continued) {
+        after = '';
+        ready = true;
+      }
       // The bodies of this line's heredocs are data, whatever they say.
       if (c === '\n') for (const { word, tabs } of bodies.splice(0)) {
         for (;;) {
@@ -131,8 +156,7 @@ function scriptKind(script: string) {
   const { parts, whole } = simpleCommands(script);
   let looks = false, other = !whole;
   for (const { text, writes, certain } of parts) {
-    let command = text;
-    for (let match = prefix.exec(command); match; match = prefix.exec(command)) command = command.slice(match[0].length);
+    const command = withoutPrefix(text);
     if (certain && testRunner.test(command) && !testless.test(command)) return 'test';
     if (setup.test(command)) continue;
     if (lookup.test(command) && !writes && !beyondLookup.test(command)) looks = true;
