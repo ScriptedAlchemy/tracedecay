@@ -15,6 +15,7 @@ use tracedecay_domain::{
 };
 use tracedecay_process_resources::resident_memory::{
     ProcessResidentMemoryV1, detected_process_resident_memory_limit_v1,
+    release_process_allocator_memory_v1,
 };
 
 mod capture;
@@ -160,6 +161,20 @@ impl EngineState {
             memory,
             control,
         )
+    }
+}
+
+impl Drop for EngineState {
+    // The last owner runs this: `close()`, or the job it interrupted. glibc
+    // keeps freed index pages in per-thread arenas, so an idle host would hold
+    // its largest build until exit.
+    fn drop(&mut self) {
+        let indexed = self.runtime.take().is_some();
+        self.generation = None;
+        self.retained = None;
+        if indexed {
+            let _ = release_process_allocator_memory_v1();
+        }
     }
 }
 
