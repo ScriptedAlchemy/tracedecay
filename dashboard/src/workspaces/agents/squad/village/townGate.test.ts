@@ -61,6 +61,7 @@ it('raises a gate on the lot of every project and never a house', async () => {
     const stop = districtRoute(site).position({ path: site.key, distance: districtRoute(site).length, side: 0, facing: 1 }).at;
     expect([stop.x, stop.z]).toEqual([site.x, site.z]);
     expect(street.building(site.key)).toBe(lot);
+    expect(lot.getObjectByName('directory-sign-' + site.key)).toBeDefined();
   }
 });
 

@@ -159,7 +159,7 @@ function sign([px, py, pw, ph]: Patch, x: number, y: number, z: number, width: n
 const towerX = 1.86, towerTop = 4.55, nameY = 3.79, noticeY = 1.72;
 
 /** Raise a project's gate on its own lot. Every part keeps clear of the passage below `|x| < 1`. */
-export function townGate(parent: T.Object3D, parts: GateParts, id: string, name: string, facts: TownFacts | undefined) {
+export function townGate(parent: T.Object3D, parts: GateParts, key: string, id: string, name: string, facts: TownFacts | undefined) {
   const style = townStyle(id), root = group(parent);
   root.name = 'town-gate';
   const add = (surface: SurfaceKind | undefined, part: PartName, tint: string, x = 0, y = 0, z = 0) => {
@@ -213,14 +213,17 @@ export function townGate(parent: T.Object3D, parts: GateParts, id: string, name:
     tree.scale.setScalar(scale);
   }
   batch(root);
+  // Every address carries its sign under this name, whatever stands on the lot.
+  const board = group(root);
+  board.name = 'directory-sign-' + key;
   const paint = lettering(name, facts, style);
   if (paint) {
     const boards = [sign(nameAt, 0, nameY, 1.112, 3.2, .7), sign(nameAt, 0, nameY, -1.112, 3.2, .7, true),
       ...[-1, 1].flatMap((side, i) => [sign(noticeAt[i]!, side * towerX, noticeY, .985, .94, .58),
         ...[-1, 1].map(face => sign(bannerAt, side * 1.9, 2.63, face * 1.03, .62, 1.02, face < 0, .16))])];
     // The arms that carry the banners stand at one depth on each face.
-    shape(root, mergeGeometries(boards), paint, 0, 0, 0).name = 'town-lettering';
-    for (const board of boards) board.dispose();
+    shape(board, mergeGeometries(boards), paint, 0, 0, 0);
+    for (const face of boards) face.dispose();
   }
   return root;
 }

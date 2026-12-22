@@ -34,7 +34,7 @@ export function townLot(parent: T.Object3D, site: DistrictSite, seed: number, ki
   let parts: GateParts | undefined, gate: T.Group | undefined, closed = false;
   function build() {
     if (gate) dispose(gate);
-    gate = parts && townGate(lot, parts, site.project!.id, title ?? site.project!.label, site.town);
+    gate = parts && townGate(lot, parts, key, site.project!.id, title ?? site.project!.label, site.town);
   }
   void kit.gate().then(found => {
     if (closed || !found) return;
