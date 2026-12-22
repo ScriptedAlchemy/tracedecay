@@ -132,7 +132,7 @@ export function ProjectNavigation({ environmentId, projectId, navigation, childr
       return result.value;
     } : undefined, [read, environmentId]);
   const travel: ProjectTravel | undefined = current ? {
-    title: current.label,
+    title: names.get(projectId)!,
     currentId: projectId,
     places,
     ...(read && regionPlaces && readRegionGraph && readLand && __TRACEDECAY_HAS_ENGINE__ && {

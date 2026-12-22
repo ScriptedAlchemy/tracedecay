@@ -512,6 +512,7 @@ test('another project’s agents are read in its own scope, bounded, and refused
     }
     await render();
     assert.equal(travel.readRegionSquad, reader, 'A render does not restart the reads');
+    assert.equal(travel.title, 'Shared name (1)', 'The hall names the project as its gate does');
   });
 
 test('a selected decision can travel without forwarding its thread, result or source actions',
