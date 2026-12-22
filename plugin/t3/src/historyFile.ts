@@ -213,6 +213,8 @@ type OpenOptions = {
   readonly write: boolean;
   readonly busyTimeoutMs?: number;
   readonly expectedIdentity?: string | null;
+  // false: a history that needs recovery is refused as `conflict` instead.
+  readonly recover?: boolean;
 };
 
 export const openPrivateSqlite = Effect.fn('TraceDecay.openPrivateSqlite')(function* (
@@ -266,6 +268,7 @@ const checkJournal = Effect.fn('TraceDecay.checkHistoryJournal')(function* (file
     }
   });
   if (!hot) return;
+  if (options.recover === false) return yield* new ConversationError({ reason: 'conflict' });
   const location = pathToFileURL(file);
   location.searchParams.set('immutable', '1');
   const snapshot = yield* Effect.acquireRelease(

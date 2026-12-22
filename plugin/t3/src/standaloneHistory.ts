@@ -359,21 +359,33 @@ export const captureHistory = Effect.fn('TraceDecay.captureHistory')(function* <
     return yield* applyRequest(db, scope, input);
   }), { identity: expectedIdentity, retry });
   // Another delivery of the same event may have taken the lock and saved it.
-  // Then this one answers `stale`, as it would have with the lock. The check is
-  // one read that neither waits on a busy file nor takes the writer lock, with
-  // the same checks as a replay: same history file, capture still enabled and
-  // the same checkout. Its Git check ends at `answerBy` too.
+  // Then this one answers `stale`, as it would have with the lock. The check
+  // only reads: it neither waits on a busy file, nor takes the writer lock, nor
+  // recovers an interrupted write. It makes the same checks as a replay: same
+  // history file, capture still enabled and the same checkout, and it reads
+  // consent and the event again after Git. Its Git check ends at `answerBy` too.
   const savedElsewhere = (runId: string) => Effect.scoped(Effect.gen(function* () {
     const { db, identity, verifyIdentity } = yield* openHistoryFile(file, {
-      create: false, write: false, busyTimeoutMs: 0, expectedIdentity,
+      create: false, write: false, busyTimeoutMs: 0, expectedIdentity, recover: false,
     });
-    yield* database(() => db.exec('BEGIN'));
-    const row = yield* findRun(db, scope, runId);
-    if (!row) return false;
-    yield* enabledCapture(db, scope, session);
-    if (row.record !== null) yield* loadRun(scope, row);
-    yield* database(() => db.exec('COMMIT'));
-    return (yield* checkout) === project && (yield* verifyIdentity) === identity;
+    // `withdrawn` if capture is off, else the saved revision of the event, if any.
+    const read = Effect.gen(function* () {
+      yield* database(() => db.exec('BEGIN'));
+      const enabled = yield* enabledCapture(db, scope, session).pipe(Effect.as(true),
+        Effect.catchIf(error => error instanceof ConversationError && error.reason === 'denied',
+          () => Effect.succeed(false)));
+      if (!enabled) return 'withdrawn' as const;
+      const row = yield* findRun(db, scope, runId);
+      if (!row) return undefined;
+      if (row.record !== null) yield* loadRun(scope, row);
+      yield* database(() => db.exec('COMMIT'));
+      return row.revision as string;
+    });
+    const revision = yield* read;
+    if (revision === undefined || revision === 'withdrawn') return revision;
+    if ((yield* checkout) !== project || (yield* verifyIdentity) !== identity) return undefined;
+    const again = yield* read;
+    return again === 'withdrawn' ? again : again === revision ? 'saved' as const : undefined;
   }));
   return yield* Effect.scoped(attempt).pipe(
     Effect.retry({ while: error => retry(error), schedule: backoff }),
@@ -384,8 +396,10 @@ export const captureHistory = Effect.fn('TraceDecay.captureHistory')(function* <
       const left = saved!.answerBy - performance.now();
       if (left <= 0) return yield* Effect.fail(error);
       const found = yield* savedElsewhere(saved!.runId).pipe(
-        Effect.timeoutOption(left), Effect.map(Option.getOrElse(() => false)), Effect.orElseSucceed(() => false));
-      return yield* found ? stale() : Effect.fail(error);
+        Effect.timeoutOption(left), Effect.map(Option.getOrUndefined), Effect.orElseSucceed(() => undefined));
+      // Without consent a hook is denied, whether or not it has the lock.
+      if (found === 'withdrawn') return yield* new ConversationError({ reason: 'denied' });
+      return yield* found === 'saved' ? stale() : Effect.fail(error);
     })),
   );
 });

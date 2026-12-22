@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { once } from 'node:events';
 import { existsSync, readFileSync, renameSync, utimesSync, writeFileSync } from 'node:fs';
 import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -80,6 +82,29 @@ sqlite.DatabaseSync = class extends DatabaseSync {
 };
 child.execFile = (file, args, ...rest) => opened && file === 'git'
   ? execFile('sleep', ['30'], ...rest) : execFile(file, args, ...rest);
+syncBuiltinESMExports();
+`);
+
+// After the hook has given up on the lock (the stepped clock is at 4 s), its
+// next look at the history file waits for the file TD_GATE.
+const pauseAtGiveUp = 'data:text/javascript,' + encodeURIComponent(`
+import { existsSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const fs = process.getBuiltinModule('node:fs');
+const { lstatSync } = fs;
+const { TD_GATE: gate, TD_GATE_HISTORY: history } = process.env;
+let paused = false;
+fs.lstatSync = function (path, options) {
+  // Only the delivery's own look, not the file checks made while opening it.
+  if (!paused && path === history && options?.bigint && performance.now() >= 4_000 &&
+      new Error().stack.split('\\n')[2]?.includes('standaloneHistory.ts')) {
+    paused = true;
+    writeFileSync(gate + '.reached', '');
+    const sleep = new Int32Array(new SharedArrayBuffer(4));
+    while (!existsSync(gate)) Atomics.wait(sleep, 0, 0, 10);
+  }
+  return lstatSync.apply(this, arguments);
+};
 syncBuiltinESMExports();
 `);
 
@@ -215,10 +240,10 @@ test('a delivery that gives up answers stale only when its native event is alrea
   writer.exec('ROLLBACK; BEGIN EXCLUSIVE');
   assert.deepEqual(await deliver(event), { status: 1, receipt: { state: 'conflict' } });
   writer.exec('ROLLBACK');
-  // Revoked consent is not a saved event either.
+  // Without consent the copy is denied, as it would be with the lock.
   conversation(session, 'capture-revoke');
   writer.exec('BEGIN IMMEDIATE');
-  assert.deepEqual(await deliver(event), { status: 1, receipt: { state: 'conflict' } });
+  assert.deepEqual(await deliver(event), { status: 1, receipt: { state: 'denied' } });
   writer.exec('ROLLBACK');
   assert.equal(conversation(session, 'capture-status').cursor, grant.cursor + 1);
   assert.deepEqual(recalled(conversation, session, 'never saved'), []);
@@ -240,6 +265,71 @@ test('a hanging check for a saved event ends at its limit and answers conflict',
   assert.deepEqual(answer, { status: 1, receipt: { state: 'conflict' } });
   assert.ok(elapsed < 5_000, 'the host would have stopped the hook');
 });
+
+test('consent withdrawn or erased while the give-up check runs Git is denied, never stale', async t => {
+  const { root, history, conversation } = await fixture(t);
+  const { checkoutId } = await Effect.runPromise(checkoutIdentity(root));
+  for (const operation of ['capture-revoke', 'erase']) {
+    const session = { provider: 'codex', sessionId: 'withdrawn-' + operation };
+    conversation(session, 'capture-grant');
+    const record = ({ cursor, consentRevision }) => ({ ...session, operation: 'record', runId: 'Stop:id:saved',
+      revision: null, cursor, consentRevision, messages: [{ id: 'last_assistant_message', role: 'assistant', text: 'saved once' }] });
+    await Effect.runPromise(Effect.scoped(captureHistory(history, session, Effect.succeed(checkoutId), record)));
+    const writer = new DatabaseSync(history);
+    t.after(() => writer.isOpen && writer.close());
+    writer.exec('BEGIN IMMEDIATE');
+    // The first checkout read starts the delivery. The only other one is the
+    // check's Git step, during which the history changes.
+    let reads = 0;
+    const checkout = Effect.suspend(() => reads++ === 0 ? Effect.succeed(checkoutId) : Effect.promise(async () => {
+      writer.close();
+      await Effect.runPromise(Effect.scoped(conversationHistory(history, { ...session, operation }, Effect.succeed(checkoutId))));
+      return checkoutId;
+    }));
+    // The delivery's deadline has passed, so it gives up at its first busy attempt.
+    const answer = await Effect.runPromise(Effect.scoped(captureHistory(history, session, checkout, record, undefined,
+      performance.now(), { runId: 'Stop:id:saved', answerBy: performance.now() + 60_000 })).pipe(Effect.flip));
+    assert.equal(reads, 2, operation);
+    assert.equal(answer.reason, 'denied', operation);
+  }
+});
+
+test('the give-up check never recovers a write that was cut off, and answers conflict', { skip: process.platform === 'win32' },
+  async t => {
+    const { scratch, history, conversation, deliver, base } = await fixture(t);
+    const session = { provider: 'codex', sessionId: 'cut-off-writer' };
+    conversation(session, 'capture-grant');
+    const event = { ...base, session_id: session.sessionId, turn_id: 'saved', last_assistant_message: 'saved once' };
+    assert.equal((await deliver(event)).status, 0);
+    // A writer that has spilled changes into the file before committing.
+    const writer = spawn(process.execPath, ['--input-type=module', '-e', `
+      import { DatabaseSync } from 'node:sqlite';
+      const db = new DatabaseSync(process.argv[1]);
+      db.exec('PRAGMA cache_size = 2; BEGIN IMMEDIATE; CREATE TABLE spill(x)');
+      const insert = db.prepare('INSERT INTO spill VALUES (randomblob(4000))');
+      for (let i = 0; i < 64; i++) insert.run();
+      process.stdout.write('spilled\\n');
+      setInterval(() => {}, 1000);
+    `, history], { stdio: ['ignore', 'pipe', 'inherit'] });
+    t.after(() => writer.exitCode === null && writer.kill('SIGKILL'));
+    await once(writer.stdout, 'data');
+    const clock = hookClock(scratch);
+    const gate = join(scratch, 'gate');
+    const pending = deliver(event, undefined, undefined, clock.file,
+      { NODE_OPTIONS: '--import ' + pauseAtGiveUp, TD_GATE: gate, TD_GATE_HISTORY: history });
+    while (clock.opened(0).size === 0) await new Promise(done => setTimeout(done, 10));
+    // The hook gives up and pauses before its check. The writer dies, leaving
+    // its journal for the next writer to roll back.
+    clock.set(4_000);
+    while (!existsSync(gate + '.reached')) await new Promise(done => setTimeout(done, 10));
+    writer.kill('SIGKILL');
+    await once(writer, 'exit');
+    const files = () => [history, history + '-journal'].map(file => createHash('sha256').update(readFileSync(file)).digest('hex'));
+    const before = files();
+    writeFileSync(gate, '');
+    assert.deepEqual(await pending, { status: 1, receipt: { state: 'conflict' } });
+    assert.deepEqual(files(), before, 'the check changed the history or its journal');
+  });
 
 test('a delivery follows successive writers through an exclusive lock and a reserved lock', async t => {
   const { root, history, conversation } = await fixture(t);
