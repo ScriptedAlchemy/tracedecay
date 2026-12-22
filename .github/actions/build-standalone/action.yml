@@ -13,6 +13,9 @@ outputs:
   path:
     description: Path to the verified npm package that every release artifact repacks.
     value: ${{ steps.pack.outputs.path }}
+  npm:
+    description: Directory of the npm packages made from that package and tested through a loopback registry.
+    value: ${{ steps.pack.outputs.npm }}
 
 runs:
   using: composite
@@ -50,6 +53,8 @@ runs:
         filename=$(cd "$stage/package" && npm pack --ignore-scripts --offline --silent --pack-destination "$stage")
         [[ $filename =~ ^tracedecay-standalone-[0-9][0-9A-Za-z.+-]*\.tgz$ ]]
         mv "$stage/$filename" "$output/tracedecay-standalone.tgz"
+        rm -rf -- "$output/npm"
+        node plugin/t3/package-npm.mjs "$output/tracedecay-standalone.tgz" "$output/npm"
         # The package must come from the checked-out source alone.
         dirty=$(git status --porcelain --untracked-files=normal)
         if [[ -n $dirty ]]; then
@@ -57,10 +62,12 @@ runs:
           exit 1
         fi
         echo "path=$output/tracedecay-standalone.tgz" >> "$GITHUB_OUTPUT"
+        echo "npm=$output/npm" >> "$GITHUB_OUTPUT"
 
-    - name: Install and exercise the exact standalone package offline
+    - name: Install and exercise the exact packages offline
       shell: bash
       env:
         TD_STANDALONE_TARBALL: ${{ steps.pack.outputs.path }}
+        TD_NPM_PACKAGES: ${{ steps.pack.outputs.npm }}
         TD_STANDALONE_PLATFORM: ${{ inputs.platform }}
-      run: node --test plugin/t3/test/standalonePackage.test.mjs
+      run: node --test plugin/t3/test/standalonePackage.test.mjs plugin/t3/test/npmPackages.test.mjs

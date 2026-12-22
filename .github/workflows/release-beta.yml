@@ -247,6 +247,14 @@ jobs:
           path: tracedecay-beta-${{ env.RELEASE_TAG }}-${{ matrix.name }}.mcpb
           if-no-files-found: error
 
+      - name: Upload npm packages
+        if: matrix.inventory_only != true && steps.standalone.outputs.npm != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm-packages-${{ matrix.name }}
+          path: ${{ steps.standalone.outputs.npm }}
+          if-no-files-found: error
+
       - name: Upload binary archive artifact
         if: matrix.inventory_only != true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -295,6 +303,8 @@ jobs:
       contents: write
       id-token: write
       attestations: write
+    outputs:
+      npm_packages: ${{ steps.built.outputs.npm_packages }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -312,6 +322,12 @@ jobs:
           pattern: mcpb-beta-*
           path: new-mcpbs
           merge-multiple: true
+      - name: Download newly built npm packages
+        if: needs.validate.outputs.package_build_required == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: npm-packages-*
+          path: new-npm
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: needs.validate.outputs.build_required == 'true'
         with:
@@ -339,6 +355,7 @@ jobs:
             scripts/build-mcpb.py
             scripts/check-release-artifacts.py
             scripts/generate-release-inventory.py
+            scripts/npm-release-packages.py
             scripts/plan-release-recovery.py
             scripts/release-draft.py
             scripts/release_package.py
@@ -372,11 +389,13 @@ jobs:
           shopt -s nullglob
           archives=(new-binaries/tracedecay-beta-*)
           bundles=(new-mcpbs/*.mcpb)
+          npm_packages=(npm/*.tgz)
           inventories=(new-inventories/*.spdx.json)
           dashboard_assets=(new-dashboard/*)
           {
             echo "archives=${#archives[@]}"
             echo "bundles=${#bundles[@]}"
+            echo "npm_packages=${#npm_packages[@]}"
             echo "inventories=${#inventories[@]}"
             echo "dashboard_assets=${#dashboard_assets[@]}"
           } >>"$GITHUB_OUTPUT"
@@ -392,6 +411,13 @@ jobs:
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-path: new-mcpbs/*.mcpb
+
+      # Attesting a kept package again is harmless.
+      - name: Attest the npm packages
+        if: steps.built.outputs.npm_packages != '0'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: npm/*.tgz
 
       - name: Attest newly generated component inventories
         if: steps.built.outputs.inventories != '0'
@@ -413,9 +439,11 @@ jobs:
           SOURCE_SHA: ${{ needs.validate.outputs.source_sha }}
           TAG: ${{ env.RELEASE_TAG }}
         run: |
+          shopt -s nullglob
+          npm=(npm/*.tgz)
           python3 .release-automation/scripts/release-draft.py upload \
             --repo "$GITHUB_REPOSITORY" --tag "$TAG" --source-sha "$SOURCE_SHA" --profile beta \
-            --files binaries/* mcpbs/* inventories/* release-dashboard/* SHA256SUMS install.sh
+            --files binaries/* mcpbs/* "${npm[@]}" inventories/* release-dashboard/* SHA256SUMS install.sh
 
       - name: Verify the build provenance of every file
         env:
@@ -423,6 +451,8 @@ jobs:
           SOURCE_SHA: ${{ needs.validate.outputs.source_sha }}
           TAG: ${{ env.RELEASE_TAG }}
         run: |
+          shopt -s nullglob
+          npm=(npm/*.tgz)
           .release-automation/scripts/verify-retained-release-assets.sh \
             --tag "$TAG" \
             --repo "$GITHUB_REPOSITORY" \
@@ -430,7 +460,7 @@ jobs:
             --source-digest "$SOURCE_SHA" \
             --signer-ref "refs/tags/${TAG}" \
             --signer-ref "refs/heads/master" \
-            --files binaries/* mcpbs/* inventories/* release-dashboard/*
+            --files binaries/* mcpbs/* "${npm[@]}" inventories/* release-dashboard/*
 
       # The release becomes public here, once, with every file in place. A
       # release that is already public is only compared.
@@ -440,6 +470,24 @@ jobs:
           SOURCE_SHA: ${{ needs.validate.outputs.source_sha }}
           TAG: ${{ env.RELEASE_TAG }}
         run: |
+          shopt -s nullglob
+          npm=(npm/*.tgz)
           python3 .release-automation/scripts/release-draft.py publish \
             --repo "$GITHUB_REPOSITORY" --tag "$TAG" --source-sha "$SOURCE_SHA" --profile beta \
-            --files binaries/* mcpbs/* inventories/* release-dashboard/* SHA256SUMS install.sh
+            --files binaries/* mcpbs/* "${npm[@]}" inventories/* release-dashboard/* SHA256SUMS install.sh
+
+  publish-npm:
+    name: Start the npm release
+    needs: [validate, publish]
+    # A tag from before the npm packages has none to publish.
+    if: "!cancelled() && needs.publish.result == 'success' && needs.publish.outputs.npm_packages != '0'"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Dispatch the npm release of this tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ env.RELEASE_TAG }}
+        run: gh workflow run npm-release.yml --repo "$GITHUB_REPOSITORY" --ref master -f "release_tag=$TAG"

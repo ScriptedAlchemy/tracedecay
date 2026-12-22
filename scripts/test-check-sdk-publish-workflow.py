@@ -124,16 +124,41 @@ class SdkPublishBoundaryTests(unittest.TestCase):
             self.publish["env"] = {variable: "credential"}
             self.assert_rejected("tokenless")
         del self.publish["env"]
-        setup = CHECKER.actions(self.publish["steps"], "actions/setup-node")[0]
-        setup["with"]["registry-url"] = "https://registry.npmjs.org"
+        self.publish["steps"].insert(1, {"uses": "actions/setup-node@" + "a" * 40,
+                                         "with": {"registry-url": "https://registry.npmjs.org"}})
         self.assert_rejected("registry token")
 
     def test_publish_cannot_install_or_check_out_executable_sources(self) -> None:
-        self.publish["steps"].append({"run": "npm install extra-code"})
+        self.publish["steps"].insert(1, {"run": "npm install extra-code"})
         self.assert_rejected("install executable")
+        self.publish["steps"].pop(1)
+        self.publish["steps"].append({"uses": "other/action@" + "a" * 40})
+        self.assert_rejected("may only download")
         self.publish["steps"].pop()
         self.publish["steps"].append({"uses": "actions/checkout@" + "a" * 40})
-        self.assert_rejected("may only download")
+        self.assert_rejected("publishing scripts from the workflow revision")
+        self.publish["steps"].pop()
+        checkout = self.publish["steps"][0]["with"]
+        for field, value in (("ref", "master"), ("repository", "other/repository"), ("persist-credentials", True)):
+            original = dict(checkout)
+            checkout[field] = value
+            self.assert_rejected("publishing scripts from the workflow revision")
+            checkout.clear()
+            checkout.update(original)
+
+    def test_every_npm_publisher_follows_the_same_rules(self) -> None:
+        workflows = {path.name: yaml.safe_load(path.read_text())
+                     for path in (ROOT / ".github/workflows").glob("*.yml")}
+        CHECKER.check_sole_publishers(workflows)
+        for file, (name, environment, _) in CHECKER.PUBLISHERS.items():
+            changed = copy.deepcopy(workflows)
+            changed[file]["jobs"][name]["environment"] = "unprotected"
+            with self.assertRaisesRegex(ValueError, f"protected {environment} environment"):
+                CHECKER.check_sole_publishers(changed)
+        rogue = copy.deepcopy(workflows)
+        rogue["ci.yml"]["jobs"]["gates"]["steps"].append({"uses": CHECKER.PUBLISH_ACTION})
+        with self.assertRaisesRegex(ValueError, "ci.yml job gates may not publish to npm"):
+            CHECKER.check_sole_publishers(rogue)
 
     def test_substituted_artifact_id_and_cross_run_sources_are_rejected(self) -> None:
         download = CHECKER.actions(self.publish["steps"], "actions/download-artifact")[0]["with"]

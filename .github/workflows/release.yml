@@ -248,6 +248,14 @@ jobs:
           path: tracedecay-${{ needs.validate-release.outputs.tag }}-${{ matrix.name }}.mcpb
           if-no-files-found: error
 
+      - name: Upload npm packages
+        if: matrix.inventory_only != true && steps.standalone.outputs.npm != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm-packages-${{ matrix.name }}
+          path: ${{ steps.standalone.outputs.npm }}
+          if-no-files-found: error
+
       - name: Upload binary archive artifact
         if: matrix.inventory_only != true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -296,6 +304,8 @@ jobs:
       contents: write
       id-token: write
       attestations: write
+    outputs:
+      npm_packages: ${{ steps.built.outputs.npm_packages }}
     steps:
       - name: Checkout release source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -322,6 +332,13 @@ jobs:
           pattern: mcpb-*
           path: new-mcpbs
           merge-multiple: true
+
+      - name: Download newly built npm packages
+        if: needs.validate-release.outputs.package_build_required == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: npm-packages-*
+          path: new-npm
 
       - name: Download shipping component scopes
         if: needs.validate-release.outputs.build_required == 'true'
@@ -352,6 +369,7 @@ jobs:
             scripts/build-mcpb.py
             scripts/check-release-artifacts.py
             scripts/generate-release-inventory.py
+            scripts/npm-release-packages.py
             scripts/plan-release-recovery.py
             scripts/release-draft.py
             scripts/release_package.py
@@ -381,6 +399,8 @@ jobs:
           bundles=(new-mcpbs/*.mcpb)
           echo "archives=${#archives[@]}" >>"$GITHUB_OUTPUT"
           echo "bundles=${#bundles[@]}" >>"$GITHUB_OUTPUT"
+          npm_packages=(npm/*.tgz)
+          echo "npm_packages=${#npm_packages[@]}" >>"$GITHUB_OUTPUT"
           inventories=(new-inventories/*.spdx.json)
           echo "inventories=${#inventories[@]}" >>"$GITHUB_OUTPUT"
           dashboard_assets=(new-dashboard/*)
@@ -397,6 +417,13 @@ jobs:
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-path: new-mcpbs/*.mcpb
+
+      # Attesting a kept package again is harmless.
+      - name: Attest the npm packages
+        if: steps.built.outputs.npm_packages != '0'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: npm/*.tgz
 
       - name: Attest newly generated component inventories
         if: steps.built.outputs.inventories != '0'
@@ -418,9 +445,11 @@ jobs:
           SOURCE_SHA: ${{ needs.validate-release.outputs.source_sha }}
           TAG: ${{ needs.validate-release.outputs.tag }}
         run: |
+          shopt -s nullglob
+          npm=(npm/*.tgz)
           python3 .release-automation/scripts/release-draft.py upload \
             --repo "$GITHUB_REPOSITORY" --tag "$TAG" --source-sha "$SOURCE_SHA" --profile stable \
-            --files binaries/* mcpbs/* inventories/* release-dashboard/* SHA256SUMS install.sh
+            --files binaries/* mcpbs/* "${npm[@]}" inventories/* release-dashboard/* SHA256SUMS install.sh
 
       - name: Verify the build provenance of every file
         env:
@@ -428,6 +457,8 @@ jobs:
           SOURCE_SHA: ${{ needs.validate-release.outputs.source_sha }}
           TAG: ${{ needs.validate-release.outputs.tag }}
         run: |
+          shopt -s nullglob
+          npm=(npm/*.tgz)
           .release-automation/scripts/verify-retained-release-assets.sh \
             --tag "$TAG" \
             --repo "$GITHUB_REPOSITORY" \
@@ -435,7 +466,7 @@ jobs:
             --source-digest "$SOURCE_SHA" \
             --signer-ref "refs/tags/${TAG}" \
             --signer-ref "refs/heads/master" \
-            --files binaries/* mcpbs/* inventories/* release-dashboard/*
+            --files binaries/* mcpbs/* "${npm[@]}" inventories/* release-dashboard/*
 
       # The release becomes public here, once, with every file in place. A
       # release that is already public is only compared.
@@ -445,9 +476,27 @@ jobs:
           SOURCE_SHA: ${{ needs.validate-release.outputs.source_sha }}
           TAG: ${{ needs.validate-release.outputs.tag }}
         run: |
+          shopt -s nullglob
+          npm=(npm/*.tgz)
           python3 .release-automation/scripts/release-draft.py publish \
             --repo "$GITHUB_REPOSITORY" --tag "$TAG" --source-sha "$SOURCE_SHA" --profile stable \
-            --files binaries/* mcpbs/* inventories/* release-dashboard/* SHA256SUMS install.sh
+            --files binaries/* mcpbs/* "${npm[@]}" inventories/* release-dashboard/* SHA256SUMS install.sh
+
+  publish-npm:
+    name: Start the npm release
+    needs: [validate-release, publish-assets]
+    # A tag from before the npm packages has none to publish.
+    if: "!cancelled() && needs.publish-assets.result == 'success' && needs.publish-assets.outputs.npm_packages != '0'"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Dispatch the npm release of this tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.validate-release.outputs.tag }}
+        run: gh workflow run npm-release.yml --repo "$GITHUB_REPOSITORY" --ref master -f "release_tag=$TAG"
 
   # Rewrites the MCP registry manifest (server.json) from the actual nonempty
   # platform MCPBs so version, URLs, and fileSha256 values describe uploaded
@@ -604,14 +653,6 @@ jobs:
           test -s "$filename"
           echo "filename=$filename" >> "$GITHUB_OUTPUT"
 
-      - name: Stage the reviewed npm publish tool
-        working-directory: sdks/typescript
-        run: |
-          set -euo pipefail
-          npm pack npm@12.2.0 --ignore-scripts
-          echo "6666b48816b39b86c3febac7b51a4ee4de6c5ca589c382ad8004b6b113f86677  npm-12.2.0.tgz" \
-            | sha256sum -c -
-
       # The SDK conformance runs against the same standalone application and
       # dashboard package that the release ships.
       - name: Build the dashboard npm package
@@ -635,7 +676,6 @@ jobs:
           for tarball in tracedecay-sdk-*.tgz; do
             sha256sum -- "$tarball" > "$tarball.sha256"
           done
-          sha256sum -- npm-12.2.0.tgz > npm-12.2.0.tgz.sha256
 
       - id: sdk-artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -644,8 +684,6 @@ jobs:
           path: |
             sdks/typescript/tracedecay-sdk-*.tgz
             sdks/typescript/tracedecay-sdk-*.tgz.sha256
-            sdks/typescript/npm-12.2.0.tgz
-            sdks/typescript/npm-12.2.0.tgz.sha256
           if-no-files-found: error
           retention-days: 7
 
@@ -674,56 +712,36 @@ jobs:
       contents: read
       id-token: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            .github/actions/publish-npm
+            scripts/publish-npm-packages.mjs
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.build-typescript.outputs.artifact_id }}
-          path: artifact
+          path: ${{ runner.temp }}/sdk
           digest-mismatch: error
 
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "26.15.1"
-
-      # Prerelease SDK versions mirror the beta release convention: they take
-      # the beta dist-tag and never take latest. Recovery re-runs are
-      # byte-verified no-ops; a republished version with different bytes is a
-      # hard failure that requires an SDK version bump.
-      #
-      # Authentication is tokenless npm trusted publishing: the reviewed npm
-      # CLI (>= 11.5.1) exchanges this job's GitHub OIDC token itself, and npm
-      # attaches provenance automatically. No token, registry-url, or .npmrc
-      # auth may exist here. A configured token would shadow the OIDC path.
-      - name: Publish the exact conformance-tested tarball with reviewed npm
-        working-directory: artifact
+      - name: Select the conformance-tested tarball
+        id: sdk
         run: |
           set -euo pipefail
+          cd "$RUNNER_TEMP/sdk"
           sha256sum -c -- *.sha256
           shopt -s nullglob
           main=(tracedecay-sdk-[0-9]*.tgz)
           test "${#main[@]}" = 1
-          mkdir npm-cli
-          tar -xzf npm-12.2.0.tgz -C npm-cli
-          for tarball in "${main[@]}"; do
-            metadata="$(tar -xOf "$tarball" package/package.json)"
-            name="$(printf '%s' "$metadata" | node -e 'let s="";process.stdin.on("data",c=>s+=c);process.stdin.on("end",()=>console.log(JSON.parse(s).name))')"
-            version="$(printf '%s' "$metadata" | node -e 'let s="";process.stdin.on("data",c=>s+=c);process.stdin.on("end",()=>console.log(JSON.parse(s).version))')"
-            dist_tag=latest
-            if [[ "$version" == *-* ]]; then
-              dist_tag=beta
-            fi
-            local_integrity="sha512-$(openssl dgst -sha512 -binary "$tarball" | base64 -w0)"
-            if published_integrity="$(node npm-cli/package/bin/npm-cli.js view "${name}@${version}" dist.integrity 2>/dev/null)" \
-              && [[ -n "$published_integrity" ]]; then
-              if [[ "$published_integrity" != "$local_integrity" ]]; then
-                echo "::error::${name}@${version} is already published with different bytes; bump the SDK version"
-                exit 1
-              fi
-              echo "${name}@${version} already published with identical bytes"
-              continue
-            fi
-            if ! node npm-cli/package/bin/npm-cli.js \
-              publish "$tarball" --access public --tag "$dist_tag"; then
-              echo "::error title=npm trusted publishing failed::Configure the trusted publisher for ${name} (GitHub Actions: ScriptedAlchemy/tracedecay, workflow release.yml, environment npm-tracedecay-sdk), including its one-time first publish if npm requires it. See docs/RELEASE-AUTOMATION.md."
-              exit 1
-            fi
-          done
+          echo "package=${main[0]}" >> "$GITHUB_OUTPUT"
+
+      # A prerelease SDK takes the beta dist-tag and never latest. A rerun is a
+      # byte-verified no-op, and changed bytes need an SDK version bump.
+      - uses: ./.github/actions/publish-npm
+        with:
+          directory: ${{ runner.temp }}/sdk
+          packages: ${{ steps.sdk.outputs.package }}
+          environment: npm-tracedecay-sdk

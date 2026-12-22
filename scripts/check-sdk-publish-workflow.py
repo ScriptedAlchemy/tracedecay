@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Check the SDK release trust boundary, not the commands executed by its build.
+"""Check the npm release trust boundary, not the commands executed by its builds.
 
 Readiness is established by the build job's real checks and failure propagation.
 This check covers immutable source/actions, credentials, protected publication,
-and the immutable artifact ID connecting those two jobs.
+and the immutable artifact ID connecting those two jobs. Every job that can
+publish to npm follows one set of rules; see PUBLISHERS.
 """
 
 from __future__ import annotations
@@ -17,6 +18,13 @@ import yaml
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW_PATH = REPOSITORY_ROOT / ".github/workflows/release.yml"
+PUBLISH_ACTION = "./.github/actions/publish-npm"
+# workflow file: (publishing job, protected environment, job that built its artifact)
+PUBLISHERS = {
+    "release.yml": ("publish-typescript", "npm-tracedecay-sdk", "build-typescript"),
+    "npm-release.yml": ("publish", "npm-tracedecay-standalone", "packages"),
+    "t3-companion-release.yml": ("publish", "t3-companion-release", "candidate"),
+}
 SOURCE_SHA_REF = "${{ needs.validate-release.outputs.source_sha }}"
 REPO_GUARD = "github.repository == 'ScriptedAlchemy/tracedecay'"
 RELEASE_JOB = "publish-assets"
@@ -70,6 +78,63 @@ def reviewed_steps(job_steps: list[dict[str, Any]], parents: tuple[str, ...] = (
     return result
 
 
+def check_publisher(name: str, publish: dict[str, Any], environment: str, build: str) -> None:
+    """A publisher runs reviewed code on one build's artifact, and nothing else."""
+    if publish.get("environment") != environment:
+        fail(f"{name} must use the protected {environment} environment")
+    if publish.get("permissions") != {"contents": "read", "id-token": "write"}:
+        fail(f"{name} must grant only contents: read and id-token: write")
+    if any(token in str(publish) for token in ("secrets.", "NPM_TOKEN", "NODE_AUTH_TOKEN", "_authToken", ".npmrc")):
+        fail(f"{name} must remain tokenless for OIDC trusted publishing")
+    publish_steps = steps(publish)
+    for step in publish_steps:
+        uses = step.get("uses", "")
+        if uses and uses != PUBLISH_ACTION and not uses.startswith(
+                ("actions/download-artifact@", "actions/setup-node@", "actions/checkout@")):
+            fail(f"{name} may only download the verified artifact, set up Node and run the shared publisher")
+    checkouts = actions(publish_steps, "actions/checkout")
+    options = checkouts[0].get("with", {}) if checkouts else {}
+    if (len(checkouts) != 1 or checkouts[0] is not publish_steps[0] or checkouts[0].get("if")
+            or options.get("ref") != "${{ github.workflow_sha }}" or options.get("persist-credentials") is not False
+            or any(key in options for key in ("repository", "path")) or not options.get("sparse-checkout")):
+        fail(f"{name} must first check out only its publishing scripts from the workflow revision")
+    if [step.get("uses") for step in publish_steps].count(PUBLISH_ACTION) != 1 or publish_steps[-1].get("uses") != PUBLISH_ACTION:
+        fail(f"{name} must publish through {PUBLISH_ACTION} as its last step")
+    if publish_steps[-1].get("with", {}).get("environment") != environment:
+        fail(f"{name} must report its own environment to the shared publisher")
+    for step in reviewed_steps(publish_steps):
+        if "registry-url" in step.get("with", {}):
+            fail(f"{name} must not configure registry token authentication")
+        if re.search(r"\b(?:npm\s+(?:install|ci|i)|npx|pnpm)\b", step.get("run", "")):
+            fail(f"{name} must not install executable packages with publish authority")
+    downloaded = actions(publish_steps, "actions/download-artifact")
+    if len(downloaded) != 1:
+        fail(f"{name} must hand off one identified build artifact")
+    download = downloaded[0]
+    if download.get("if") or download.get("continue-on-error"):
+        fail(f"{name}: artifact handoff must propagate failure")
+    source = download.get("with", {})
+    if (source.get("artifact-ids") != "${{ needs." + build + ".outputs.artifact_id }}"
+            or any(key in source for key in ("name", "pattern", "repository", "run-id", "github-token"))
+            or source.get("digest-mismatch", "error") != "error"):
+        fail(f"{name} must download only this build's artifact ID and reject digest mismatch")
+
+
+def check_sole_publishers(workflows: dict[str, dict[str, Any]]) -> None:
+    """Only the listed jobs may run the publisher, and each follows the same rules."""
+    for file, workflow in workflows.items():
+        for name, job in workflow.get("jobs", {}).items():
+            publishes = any(step.get("uses") == PUBLISH_ACTION for step in steps(job))
+            expected = PUBLISHERS.get(file, (None,))[0] == name
+            if publishes and not expected:
+                fail(f"{file} job {name} may not publish to npm")
+            if expected:
+                check_publisher(f"{file} job {name}", job, *PUBLISHERS[file][1:])
+    missing = PUBLISHERS.keys() - workflows.keys()
+    if missing:
+        fail(f"missing publisher workflow: {', '.join(sorted(missing))}")
+
+
 def validate(workflow: dict[str, Any]) -> None:
     if workflow.get("permissions") != {"contents": "read"}:
         fail("workflow must grant contents: read only")
@@ -109,47 +174,28 @@ def validate(workflow: dict[str, Any]) -> None:
 
     if set(publish.get("needs", [])) != {"validate-release", RELEASE_JOB, BUILD_JOB}:
         fail("SDK publisher must depend on source validation, release publication and the SDK build")
-    if publish.get("environment") != "npm-tracedecay-sdk":
-        fail("SDK publisher must use the protected npm-tracedecay-sdk environment")
-    if publish.get("permissions") != {"contents": "read", "id-token": "write"}:
-        fail("SDK publisher must grant only contents: read and id-token: write")
-    if any(token in str(publish) for token in ("secrets.", "NPM_TOKEN", "NODE_AUTH_TOKEN", "_authToken", ".npmrc")):
-        fail("SDK publisher must remain tokenless for OIDC trusted publishing")
-    publish_steps = steps(publish)
-    for step in publish_steps:
-        uses = step.get("uses", "")
-        if uses and not uses.startswith(("actions/download-artifact@", "actions/setup-node@")):
-            fail("SDK publisher may only download the verified artifact and set up Node")
-        if "registry-url" in step.get("with", {}):
-            fail("SDK publisher must not configure registry token authentication")
-        if re.search(r"\b(?:npm\s+install|npx\s)", step.get("run", "")):
-            fail("SDK publisher must not install executable packages with publish authority")
-    reviewed_steps(publish_steps)
+    check_publisher("SDK publisher", publish, *PUBLISHERS["release.yml"][1:])
 
     uploaded = actions(steps(build), "actions/upload-artifact")
-    downloaded = actions(publish_steps, "actions/download-artifact")
-    if len(uploaded) != 1 or len(downloaded) != 1 or not uploaded[0].get("id"):
+    if len(uploaded) != 1 or not uploaded[0].get("id"):
         fail("SDK release must hand off one identified build artifact")
-    upload, download = uploaded[0], downloaded[0]
-    if any(step.get("if") or step.get("continue-on-error") for step in (upload, download)):
+    upload = uploaded[0]
+    if upload.get("if") or upload.get("continue-on-error"):
         fail("SDK artifact handoff must propagate failure")
     artifact_id = "${{ steps." + upload["id"] + ".outputs.artifact-id }}"
     if build.get("outputs", {}).get("artifact_id") != artifact_id:
         fail("SDK build must export the immutable upload artifact ID")
-    source = download.get("with", {})
-    if (source.get("artifact-ids") != "${{ needs.build-typescript.outputs.artifact_id }}"
-            or any(key in source for key in ("name", "pattern", "repository", "run-id", "github-token"))
-            or source.get("digest-mismatch", "error") != "error"):
-        fail("SDK publisher must download only this build's artifact ID and reject digest mismatch")
 
 
 def main() -> None:
     try:
         validate(yaml.safe_load(WORKFLOW_PATH.read_text(encoding="utf-8")))
+        check_sole_publishers({path.name: yaml.safe_load(path.read_text(encoding="utf-8"))
+                               for path in sorted(WORKFLOW_PATH.parent.glob("*.yml"))})
     except (ValueError, KeyError, TypeError, OSError) as error:
-        print(f"release.yml SDK publication policy violation: {error}", file=sys.stderr)
+        print(f"npm publication policy violation: {error}", file=sys.stderr)
         raise SystemExit(1) from error
-    print("SDK release source, publication authority and immutable artifact handoff are valid.")
+    print("npm release sources, publication authority and immutable artifact handoffs are valid.")
 
 
 if __name__ == "__main__":

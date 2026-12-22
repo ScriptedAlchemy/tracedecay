@@ -141,6 +141,29 @@ def dashboard_recovery_cases(root: Path, profile: str, native_assets: tuple[str,
     assert "dashboard_build_required=true\n" in (root / "github-output").read_text(encoding="utf-8")
 
 
+def npm_package_cases(root: Path) -> None:
+    """npm packages belong to the build of the target that lists them."""
+    targets = [{**TARGETS["include"][0], "npm": ["standalone-linux-x64", "standalone"]},
+               {**TARGETS["include"][1], "npm": ["standalone-win32-x64"]}]
+    for name in ("targets.json", "execution-targets.json"):
+        (root / name).write_text(json.dumps({"include": targets}), encoding="utf-8")
+    linux = ("tracedecay-v1.2.3-linux.tar.gz", "tracedecay-v1.2.3-linux.mcpb", "tracedecay-v1.2.3-linux.spdx.json",
+             "tracedecay-standalone-linux-x64-1.2.3.tgz", "tracedecay-standalone-1.2.3.tgz")
+    windows = ("tracedecay-v1.2.3-windows.zip", "tracedecay-v1.2.3-windows.mcpb", "tracedecay-v1.2.3-windows.spdx.json",
+               "tracedecay-standalone-win32-x64-1.2.3.tgz")
+    build_required, matrix, retained = run(root, (*linux, *windows))
+    assert (build_required, matrix, retained) == ("false", {"include": []}, sorted((*linux, *windows)))
+    for absent in linux[3:]:
+        build_required, matrix, retained = run(root, tuple(name for name in (*linux, *windows) if name != absent))
+        assert matrix == {"include": [targets[0]]}, "a lost package rebuilds its target"
+        assert retained == sorted(windows), "nothing of the replaced build is kept"
+    refuses(root, (*linux, *windows, "tracedecay-standalone-freebsd-x64-1.2.3.tgz"),
+            "unexpected existing release assets: tracedecay-standalone-freebsd-x64-1.2.3.tgz")
+    write = {"include": [{**targets[0], "npm": "standalone"}]}
+    (root / "targets.json").write_text(json.dumps(write), encoding="utf-8")
+    refuses(root, (), "release target lists invalid npm packages")
+
+
 def runner_authority_cases(root: Path) -> None:
     source = [
         {
@@ -363,6 +386,7 @@ def main() -> None:
         dashboard_recovery_cases(root, "stable", stable_assets)
         dashboard_recovery_cases(root, "beta", beta_assets)
         runner_authority_cases(root)
+        npm_package_cases(root)
 
     print("release recovery planner tests passed")
 

@@ -50,6 +50,9 @@ launcher="${install_dir}/tracedecay"
 previous=
 if [[ -e $launcher || -L $launcher ]]; then
   current=$(readlink "$launcher" 2>/dev/null || true)
+  if [[ $current == *node_modules/@tracedecay/standalone/* ]]; then
+    fail "npm installed ${launcher}. Update it with \`npm install --global @tracedecay/standalone\`, or run \`npm uninstall --global @tracedecay/standalone\` and rerun this installer."
+  fi
   previous=${current%/"$entry"}
   if [[ -d $launcher || $current != "$previous/$entry" ||
         ${previous%/*} != "$package_root" || ${previous##*/} != v*.?????? ]]; then
@@ -261,3 +264,9 @@ case ":${PATH}:" in
   *":${install_dir}:"*) ;;
   *) printf 'Add %s to PATH to run tracedecay.\n' "$install_dir" ;;
 esac
+# Another copy, such as an npm one, runs instead when its directory comes first.
+hash -r
+found=$(command -v tracedecay || true)
+if [[ -n $found && ! $found -ef $launcher ]]; then
+  printf 'tracedecay installer: WARNING: PATH finds %s before %s. Remove one of them.\n' "$found" "$launcher" >&2
+fi
