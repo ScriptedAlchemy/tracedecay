@@ -10,7 +10,7 @@ import { canopyTree, ivyCascade, meadowClump } from './vegetation.ts';
 // A project is a town, so its lot holds a gate and never a house. The road runs
 // under the arch. Local +z faces the street, as it does for every house.
 
-const partNames = ['drum', 'square', 'battlement', 'cone', 'hip', 'arch', 'cheeks', 'timber', 'wall', 'glass', 'gable',
+const partNames = ['drum', 'square', 'battlement', 'cone', 'hip', 'arch', 'cheeks', 'timber', 'glass', 'gable',
   'metal', 'glow', 'finial', 'pennant', 'leaf'] as const;
 type PartName = typeof partNames[number];
 export type GateParts = Readonly<Record<PartName, T.BufferGeometry>>;
@@ -181,8 +181,8 @@ export function townGate(parent: T.Object3D, parts: GateParts, key: string, id: 
     add('timber', 'leaf', '#8a4f2c', side * .95, 0, -.04);
   }
   add('stone', 'arch', style.stone);
-  add('timber', 'timber', '#7a4427');
-  add('plaster', 'wall', '#fbe7bd');
+  // The gallery's plaster and timber carry their own colours.
+  add('timber', 'timber', '#ffffff');
   add('terracotta', 'gable', style.roof);
   add('metal', 'finial', '#d99b3c', 0, 5.98).scale.setScalar(.62);
   add('metal', 'metal', '#b98945');

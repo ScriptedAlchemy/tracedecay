@@ -4,7 +4,7 @@ blender -b --factory-startup --disable-autoexec --python-exit-code 1 -P gate.py 
 
 Original geometry, with no source library. All coordinates are the game's (x, height,
 forward). The walker passes under the arch along z, through |x| < 1 and below 1.7.
-Paint holds light and wear only. The game tints each part from the project's identity,
+Paint holds light and wear, except on the gallery, which keeps its own colours. The game tints each other part from the project's identity,
 so every project shares these meshes.
 """
 from hashlib import sha256
@@ -26,6 +26,11 @@ tower_x, tower_r, tower_top = 1.86, .8, 4.55
 
 def pale(rng, low=.8, high=1.0):
     return f"{round(255 * rng.uniform(low, high)):02x}" * 3
+
+
+def oak(rng, low, high):
+    light = rng.uniform(low, high)
+    return "".join(f"{round(c * light):02x}" for c in (0x7a, 0x44, 0x27))
 
 
 class Part(Carving):
@@ -220,32 +225,33 @@ def arch(rng):
 
 
 def gallery(rng):
-    """The watch room over the arch, jettied forward on carved joists."""
-    timber, wall, glass = Part(), Part(), Part()
+    """The watch room over the arch, jettied forward on carved joists. Its plaster and timber
+    are one mesh in their own colours, because every separate part costs a draw at each gate."""
+    timber, glass = Part(), Part()
     low, high, depth = 3.56, 4.86, .82
-    wall.beam((-1.3, (low + high) / 2, 0), (1.3, (low + high) / 2, 0), high - low, "f6f0e6", 2 * depth - .06)
+    timber.beam((-1.3, (low + high) / 2, 0), (1.3, (low + high) / 2, 0), high - low, "fbe7bd", 2 * depth - .06)
     for side in both:
         z = side * depth
         for i in range(7):
             x = -1.2 + i * .4
-            timber.beam((x, low - .04, side * .6), (x, low - .04, side * 1.0), .1, pale(rng, .75, 1))
+            timber.beam((x, low - .04, side * .6), (x, low - .04, side * 1.0), .1, oak(rng, .75, 1))
         for y, w in ((low + .05, .14), (low + .52, .08), (high - .06, .15)):
-            timber.beam((-1.38, y, z), (1.38, y, z), w, pale(rng, .8, 1), .13)
+            timber.beam((-1.38, y, z), (1.38, y, z), w, oak(rng, .8, 1), .13)
         for i in range(4):
             x = -1.32 + i * .88
-            timber.beam((x, low, z), (x, high, z), .11, pale(rng, .8, 1), .12)
+            timber.beam((x, low, z), (x, high, z), .11, oak(rng, .8, 1), .12)
         for i in range(3):
             x = -.88 + i * .88
             for lean in both:
-                timber.beam((x - lean * .36, low + .1, z), (x + lean * .02, low + .48, z), .06, pale(rng, .7, .95), .1)
+                timber.beam((x - lean * .36, low + .1, z), (x + lean * .02, low + .48, z), .06, oak(rng, .7, .95), .1)
             # Lit casements, arched so they rhyme with the gate below.
             top = [(x + .25 * cos(j * pi / 6), high - .47 + .23 * sin(j * pi / 6)) for j in range(7)]
             outline = [(x - .25, low + .58), (x + .25, low + .58), *top]
             points = [(u, v, z + side * .012) for u, v in outline]
             glass.face("ffffff", *(points if side > 0 else reversed(points)))
-            timber.beam((x, low + .56, z + side * .02), (x, high - .22, z + side * .02), .03, "ffffff")
-            timber.beam((x - .25, low + .84, z + side * .02), (x + .25, low + .84, z + side * .02), .03, "ffffff")
-    return timber, wall, glass
+            timber.beam((x, low + .56, z + side * .02), (x, high - .22, z + side * .02), .03, "7a4427")
+            timber.beam((x - .25, low + .84, z + side * .02), (x + .25, low + .84, z + side * .02), .03, "7a4427")
+    return timber, glass
 
 
 def gable(rng):
@@ -355,11 +361,11 @@ def build(destination):
     bpy.ops.wm.read_factory_settings(use_empty=True)
     rng = Random(31218)
     material = bpy.data.materials.new("Tinted in the game")
-    timber, wall, glass = gallery(rng)
+    timber, glass = gallery(rng)
     metal, glow = fittings(rng)
     parts = {
         "drum": drum(rng), "square": square(rng), "battlement": battlement(rng), "cone": cone(rng), "hip": hip(rng),
-        "arch": arch(rng), "cheeks": cheeks(rng), "timber": timber, "wall": wall, "glass": glass, "gable": gable(rng),
+        "arch": arch(rng), "cheeks": cheeks(rng), "timber": timber, "glass": glass, "gable": gable(rng),
         "metal": metal, "glow": glow, "finial": finial(), "pennant": pennant(), "leaf": leaf(rng),
     }
     for name, part in parts.items():
@@ -377,7 +383,7 @@ def build(destination):
         assert obj.data.color_attributes and obj.data.uv_layers, name
         low = min(v.co.z for v in obj.data.vertices)
         # Head room: a part that spans the passage must clear the walker's camera.
-        if name in ("arch", "timber", "wall", "glass", "gable", "metal", "glow"):
+        if name in ("arch", "timber", "glass", "gable", "metal", "glow"):
             assert low >= 1.7, (name, low)
         # Lots stand 5.9 apart. A tower 1.86 off the middle must keep its roof on its own lot.
         assert name not in ("drum", "square", "battlement", "cone", "hip") or max(abs(v.co.x) for v in obj.data.vertices) < 1.09, name

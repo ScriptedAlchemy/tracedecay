@@ -61,7 +61,7 @@ Each `<style>_studies` node has a uniform scale of 0.459 and an offset of (0, 0,
 
 ## Town gate
 
-`gate.py` authors the project gate from original geometry, so it needs no downloaded library. Each named root is one part: two tower bodies, three crowns, the arch, the gallery and the fittings. Paint holds only light and wear. `townGate.ts` tints the parts and picks a tower, crown, tree and banner from the project's identifier. Keep |x| < 1 clear below 1.7, because the walker passes under the arch. The export fails if a part that spans the passage hangs lower.
+`gate.py` authors the project gate from original geometry, so it needs no downloaded library. Each named root is one part: two tower bodies, three crowns, the arch, the gallery and the fittings. Paint holds only light and wear, except on the gallery. `townGate.ts` tints the parts and picks a tower, crown, tree and banner from the project's identifier. Keep |x| < 1 clear below 1.7, because the walker passes under the arch. The export fails if a part that spans the passage hangs lower.
 
 ```sh
 "${BLENDER_BIN:-blender}" --background --factory-startup --disable-autoexec --python-exit-code 1 \
