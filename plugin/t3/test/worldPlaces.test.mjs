@@ -547,7 +547,7 @@ test('checkout coverage counts only rooms the game can furnish and names the fir
     'a/tally.ts': 'export function add(a: number) { return a + 1; }',
     'b/tally.ts': 'export class Tally { count = 0; bump() { this.count++; } }',
     'broken.ts': 'export const broken = ;',
-    'census.py': 'class Census:\n    def enroll(self):\n        return 1\n',
+    'census.py': 'LIMIT = 3\n\n\nclass Census:\n    def enroll(self):\n        return 1\n',
     'filtered.ts': 'export function hidden() { return "' + secret + '"; }',
     'notes.blah': 'Inventory notes',
     'types.ts': 'export interface Shape { side: number }',
@@ -563,7 +563,7 @@ test('checkout coverage counts only rooms the game can furnish and names the fir
   const report = await coverage(root, { addon: nativeAddon, jobs: 2 });
   assert.equal(report.revision, git('rev-parse', 'HEAD').toString().trim());
   assert.deepEqual(report.counts, {
-    trackedFiles: 24, fileDestinations: 23, enterableInteriors: 5, supportedSymbols: 8,
+    trackedFiles: 24, fileDestinations: 23, enterableInteriors: 5, supportedSymbols: 9,
     symbolsWithMachinery: 8,
   });
   const at = name => [report.categories[name].count, report.categories[name].first?.path];
@@ -576,7 +576,9 @@ test('checkout coverage counts only rooms the game can furnish and names the fir
   assert.deepEqual(at('partial'), [1, 'census.py']);
   assert.deepEqual(at('withoutDeclarations'), [1, 'types.ts']);
   assert.deepEqual(at('brokenRooms'), [0, undefined]);
-  assert.deepEqual(at('symbolsWithoutMachinery'), [0, undefined]);
+  assert.deepEqual(at('symbolsWithoutMachinery'), [1, 'census.py']);
+  assert.deepEqual(report.languages['.py'].signs,
+    { 'This runs as part of the code around it. Its steps are in that room.': { const: 1 } });
   assert.equal(report.files.find(row => row.path === 'filtered.ts').status, 'refused');
   assert.ok(!JSON.stringify(report).includes(secret));
   assert.deepEqual(report.files.filter(row => row.path.endsWith('tally.ts')).map(row => [row.path, row.symbols]),

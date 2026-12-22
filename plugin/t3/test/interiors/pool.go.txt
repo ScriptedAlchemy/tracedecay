@@ -193,3 +193,9 @@
   => return 1
 1:
   => end
+
+## Signs
+- pool (go_package) L1: This declaration has no body to run. Only its name and place are shown.
+- Pool (struct) L11: This declaration has no body to run. Only its name and place are shown.
+- mu (field) L12: This declaration has no body to run. Only its name and place are shown.
+- work (field) L13: This declaration has no body to run. Only its name and place are shown.

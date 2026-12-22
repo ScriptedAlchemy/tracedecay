@@ -177,3 +177,33 @@
   => throw 1
 1:
   => end
+
+## thread_local! (macro_invocation) L53
+0:
+  unknown L53 thread_local! { static SEEN: Cell<u32> = const { Cell::new(0) }; }
+  => unknown 1
+1:
+  => end
+! Macro expansion is an unresolved boundary.
+
+## crate::ids::declare! (macro_invocation) L57
+0:
+  unknown L57 crate::ids::declare!(First, Second)
+  => unknown 1
+1:
+  => end
+! Macro expansion is an unresolved boundary.
+
+## idle (function) L59
+0:
+  => return 1
+1:
+  => end
+! This body is empty. There is nothing to run.
+
+## Signs
+- Queue (struct) L3: This declaration has no body to run. Only its name and place are shown.
+- items (field) L4: This declaration has no body to run. Only its name and place are shown.
+- Queue (impl) L13: This declaration has no body to run. Only its name and place are shown.
+- SEEN (static) L54: This is written inside a macro that is not expanded. What it runs is unknown.
+- idle (function) L59: This body is empty. There is nothing to run.

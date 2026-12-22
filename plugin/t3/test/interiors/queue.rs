@@ -49,3 +49,11 @@ fn scale(value: u32) -> u32 {
     std::thread::spawn(move || sender.send(double(value)));
     receiver.recv().unwrap_or_else(|_| panic!("closed"))
 }
+
+thread_local! {
+    static SEEN: Cell<u32> = const { Cell::new(0) };
+}
+
+crate::ids::declare!(First, Second);
+
+fn idle() {}

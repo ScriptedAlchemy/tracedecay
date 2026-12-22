@@ -195,6 +195,12 @@ const rust = {
     if (node.kind === 'closure_expression') return { kind: 'closure', body };
     if (node.kind === 'async_block' || node.kind === 'gen_block')
       return { kind: node.kind.replace('_', ' '), body: node.children.find(child => child.kind === 'block') };
+    // A macro among the items can declare or run anything, so it gets a room that says so.
+    if (node.kind === 'macro_invocation') {
+      const holder = node.parent.kind === 'expression_statement' ? node.parent.parent : node.parent;
+      if (/^(source_file|declaration_list)$/.test(holder.kind))
+        return { kind: node.kind, name: node.child('macro').text + '!', at: node.child('macro'), body: node, closed: true };
+    }
     if ((node.kind === 'const_item' || node.kind === 'static_item') && value)
       return { kind: node.kind.slice(0, -5), name: name.text, at: name, body: value, closed: true };
   },
@@ -239,6 +245,7 @@ const rust = {
   ],
   enter(f, _node, at, spec) {
     const { node } = f.frame;
+    if (spec.kind === 'macro_invocation') { rustMacro(f, node, at, {}); return null; }
     const parameters = node.child('parameters')?.children ?? [];
     for (const parameter of parameters) if (parameter.kind !== 'attribute_item') f.emit(at, 'input', parameter);
     if (spec.kind === 'const' || spec.kind === 'static') {

@@ -1192,8 +1192,6 @@ const placeDirty = Effect.fn('TraceDecay.placeDirty')(function* (root, head, fil
     .update(`blob ${file.size}\0`).update(file.source).digest('hex'));
 });
 
-const signOnly = 'This declaration has no body to run. Only its name and place are shown.';
-
 function nativePlaces(file, view, symbols, relations, interiors) {
   const limitation = `TraceDecay ${view.language} symbols only. Statements, control flow and export status are unavailable.`;
   const definitions = [], limitations = [limitation];
@@ -1225,8 +1223,6 @@ function nativePlaces(file, view, symbols, relations, interiors) {
     declarations: definitions.map(definition => ({ definition, row: admitted.get(definition.id).row })) });
     limitations.splice(0, 1, ...gaps);
     definitions.push(...added);
-    for (const definition of definitions)
-      if (!definition.blocks.length && !definition.limitations.length) definition.limitations = [signOnly];
     // A drawn call carries its own target. List only the links no station shows.
     edges = edges.filter(edge => !drawn.has(edge));
   }
@@ -1276,9 +1272,13 @@ const readInteriors = Effect.fn('TraceDecay.readInteriors')(function* (runNative
     import('../../dashboard/scripts/bramblewick-index/syntaxFlow.mjs'));
   if (!interiorLanguages.includes(view.language)) return;
   const syntax = yield* runNative(engine => engine.syntax(file.path));
-  if (syntax.state !== 'rows') return () => ({ added: [], drawn: new Set(), limitations: [syntax.state === 'too-large' ?
-    'This file is too large to analyze. Its declarations are named without their operations.' :
-    'This file could not be analyzed in time. Its declarations are named without their operations.'] });
+  if (syntax.state !== 'rows') return ({ declarations }) => {
+    const limitations = [syntax.state === 'too-large' ?
+      'This file is too large to analyze. Its declarations are named without their operations.' :
+      'This file could not be analyzed in time. Its declarations are named without their operations.'];
+    for (const { definition } of declarations) definition.limitations = limitations;
+    return { added: [], drawn: new Set(), limitations };
+  };
   if (syntax.digest !== 'sha256:' + file.sha) return;
   return input => syntaxInteriors({ ...input, syntax, language: view.language });
 });

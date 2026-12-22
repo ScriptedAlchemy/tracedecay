@@ -52,5 +52,9 @@ def finish():
     RETRIES += 1
 
 
+class Closed(Exception):
+    """The store has gone."""
+
+
 if __name__ == "__main__":
     finish()

@@ -11,13 +11,15 @@
   closure L13 class Store(dict): -> Store
   closure L44 def check(rows): -> check
   closure L50 def finish(): -> finish
-  read L55 __name__ {unknown}
-  operation L55 "__main__"
-  operation L55 __name__ == "__main__"
-  branch L55 __name__ == "__main__"
+  read L55 Exception {unknown}
+  closure L55 class Closed(Exception): -> Closed
+  read L59 __name__ {unknown}
+  operation L59 "__main__"
+  operation L59 __name__ == "__main__"
+  branch L59 __name__ == "__main__"
   => true 1, false 2
 1:
-  call L56 finish() -> finish
+  call L60 finish() -> finish
   => next 3
 2:
   => next 3
@@ -274,3 +276,12 @@
   => return 1
 1:
   => end
+
+## Closed (class) L55
+0:
+  => end
+! This body is empty. There is nothing to run.
+
+## Signs
+- RETRIES (const) L5: This runs as part of the code around it. Its steps are in that room.
+- Closed (class) L55: This body is empty. There is nothing to run.

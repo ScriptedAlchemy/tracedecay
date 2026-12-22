@@ -33,8 +33,10 @@ async function interiors(path, text) {
   }
 }
 
-/** A room as a person would check it against the source. */
+/** A room as a person would check it against the source, then why the other declarations have none. */
 function draw({ file, byId }) {
+  const signs = file.definitions.filter(definition => !definition.blocks.some(block => block.operations.length))
+    .map(({ name, kind, line, limitations }) => `- ${name} (${kind}) L${line}: ${limitations.join(' ')}`);
   return file.definitions.filter(definition => definition.blocks.length).map(({ name, kind, line, blocks, limitations }) => {
     const number = new Map(blocks.map((block, i) => [block.id, i]));
     return [`## ${name} (${kind}) L${line}`, ...blocks.flatMap(({ operations, exits }, i) => [
@@ -44,7 +46,7 @@ function draw({ file, byId }) {
           (where ?? '') + (externalModule ? ' [' + externalModule + ']' : '') + (reference ? ' {' + reference + '}' : '');
       }), '  => ' + (exits.map(exit => exit.kind + ' ' + number.get(exit.to)).join(', ') || 'end'),
     ]), ...limitations.map(text => '! ' + text)].join('\n');
-  }).join('\n\n') + '\n';
+  }).join('\n\n') + '\n\n## Signs\n' + signs.join('\n') + '\n';
 }
 
 for (const path of ['queue.rs', 'jobs.py', 'pool.go']) {

@@ -135,6 +135,7 @@ function drawRoom(frame, shared) {
     const text = source.toString('utf8', syntax.start, end).trimEnd();
     if (!text) return;
     shared.spend(text.length);
+    shared.steps.push({ start: syntax.start, end: syntax.end, frame, macro: syntax.kind === 'macro_invocation' });
     return { text, line: lineAt(syntax.start), endLine: lineAt(syntax.start + Buffer.byteLength(text) - 1) };
   }
 
@@ -318,6 +319,31 @@ function drawRoom(frame, shared) {
   return definition;
 }
 
+/** Why each declaration without a station has none. */
+function explainSigns(declarations, steps) {
+  const macros = steps.filter(step => step.macro);
+  steps.sort((a, b) => a.start - b.start);
+  for (const { definition, row } of declarations) {
+    if (definition.limitations.length || definition.blocks.some(block => block.operations.length)) continue;
+    let low = 0, high = steps.length;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if (steps[middle].start < row.startByte) low = middle + 1;
+      else high = middle;
+    }
+    let runsOutside = false;
+    for (; !runsOutside && steps[low]?.start < row.endByte; low++) {
+      const { definition: room, node } = steps[low].frame;
+      runsOutside = room !== definition && node.start <= row.startByte && row.startByte < node.end;
+    }
+    definition.limitations = [definition.blocks.length ? 'This body is empty. There is nothing to run.' :
+      runsOutside ? 'This runs as part of the code around it. Its steps are in that room.' :
+      macros.some(({ start, end }) => start < row.startByte && row.endByte <= end) ?
+        'This is written inside a macro that is not expanded. What it runs is unknown.' :
+        'This declaration has no body to run. Only its name and place are shown.'];
+  }
+}
+
 /**
  * Give each executable declaration of one verified file its operation graph.
  * `declarations` pairs the reader's definitions with their native rows, and
@@ -332,7 +358,7 @@ export function syntaxInteriors({ path, source, language: id, syntax, declaratio
   let text = 0;
   const { rooms, file } = findRooms(root, language, path, declarations);
   const shared = {
-    language, source, rooms, file, lineAt: lineIndex(source), imports: language.imports(root), drawn: new Set(),
+    language, source, rooms, file, lineAt: lineIndex(source), imports: language.imports(root), drawn: new Set(), steps: [],
     calls: Map.groupBy(relations.filter(edge => edge.kind === 'calls'), edge => edge.startByte + ':' + edge.endByte),
     spend(bytes) { text += bytes; },
   };
@@ -357,6 +383,7 @@ export function syntaxInteriors({ path, source, language: id, syntax, declaratio
     }
     drawRoom(frame, shared);
   }
+  explainSigns(declarations, shared.steps);
   if (root.kind === 'ERROR' || syntax.names.includes('ERROR') || syntax.names.includes('MISSING'))
     limitations.add('The parser could not read part of this file. Unread syntax is an explicit boundary.');
   return { added, drawn: shared.drawn, limitations: [...limitations, ...language.limitations] };

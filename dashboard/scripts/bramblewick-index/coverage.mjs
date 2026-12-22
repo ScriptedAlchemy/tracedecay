@@ -113,8 +113,13 @@ async function visit(places, address, path) {
       }
       row.symbols++;
       if (hasMachine(definition)) row.machinery++;
-      else row.bare ??= { symbol, reason: definition.limitations[0] ?? (definition.blocks.some(block => block.operations.length)
-        ? 'Every operation is an explicit unsupported boundary.' : 'The declaration has no analyzed operations.') };
+      else {
+        const reason = definition.limitations[0] ?? (definition.blocks.some(block => block.operations.length)
+          ? 'Every operation is an explicit unsupported boundary.' : 'The declaration has no analyzed operations.');
+        row.bare ??= { symbol, reason };
+        const kinds = (row.signs ??= {})[reason] ??= {};
+        kinds[definition.kind] = (kinds[definition.kind] ?? 0) + 1;
+      }
     }
   } catch (error) {
     return { ...row, symbols: 0, machinery: 0, broken: error.message.slice(0, 200) };
@@ -189,11 +194,17 @@ function summarize({ tracked, doors, unread, rows }) {
   const languages = {};
   for (const row of rows) {
     const language = languages[extname(row.path).toLowerCase() || '(none)'] ??=
-      { files: 0, enterable: 0, symbols: 0, machinery: 0 };
+      { files: 0, enterable: 0, symbols: 0, machinery: 0, signs: {} };
     language.files++;
     language.enterable += Number(row.symbols > 0);
     language.symbols += row.symbols;
     language.machinery += row.machinery;
+    // Why each declaration has only a sign, and what kind of declaration it is.
+    for (const [reason, kinds] of Object.entries(row.signs ?? {}))
+      for (const [kind, count] of Object.entries(kinds)) {
+        const total = language.signs[reason] ??= {};
+        total[kind] = (total[kind] ?? 0) + count;
+      }
   }
   return {
     counts: {
