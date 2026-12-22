@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, open, readdir, readFile, rm, statfs, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { availableParallelism } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
@@ -24,36 +25,36 @@ test("Span places the check, and its own processes stay beside it", async t => {
   assert.equal((await placeCheck(s.worker, s.job, never)).reason, "gates,local,");
 });
 
-test("checks claim shares of the member's disk and wait for room", { timeout: 60_000 }, async t => {
+test("each check has its own CPUs and disk, and waits while its member is full", { timeout: 60_000 }, async t => {
   const s = await job(t, `
     const { writeFileSync, existsSync } = await import("node:fs");
     const [, , input, scratch] = process.argv, { merge, root } = JSON.parse(input);
     writeFileSync(root + "/" + merge, "");
     while (!existsSync(root + "/finish")) await new Promise(resolve => setTimeout(resolve, 10));
     if (merge === "killed") process.kill(process.pid, "SIGKILL");
-    console.log(JSON.stringify({ state: "passed", exit: 0, milliseconds: 1, reason: scratch }));`);
-  // Room for exactly two checks, whatever the size of this disk.
-  const disk = await statfs("/var/tmp");
-  process.env.SWEEP_CHECK_MIB = String(Math.floor(disk.blocks * disk.bsize / 2 ** 20 / 2));
-  t.after(() => { delete process.env.SWEEP_CHECK_MIB; });
+    const cpus = /^Cpus_allowed_list:\\s*(.*)$/m.exec((await import("node:fs")).readFileSync("/proc/self/status", "utf8"))[1];
+    console.log(JSON.stringify({ state: "passed", exit: 0, milliseconds: 1, reason: scratch + " " + cpus }));`);
+  process.env.SWEEP_ROOMS = "2";
+  process.env.SWEEP_CHECK_MIB = "1";
+  t.after(() => { delete process.env.SWEEP_ROOMS; delete process.env.SWEEP_CHECK_MIB; });
   const names = ["killed", "second", "third"], running = [];
   for (const merge of names) {
     await mkdir(join(s.root, "dir-" + merge));
     running.push(placeCheck(s.worker, { ...s.job, merge, dir: join(s.root, "dir-" + merge) }, never));
     if (merge !== "third") while (!(await readdir(s.root)).includes(merge)) await new Promise(resolve => setTimeout(resolve, 10));
   }
-  const claims = async () => (await readdir("/var/tmp")).filter(name => name.startsWith("sweep-check."));
   await new Promise(resolve => setTimeout(resolve, 1500));
-  assert.equal((await claims()).length, 2);
   assert.ok(!(await readdir(s.root)).includes("third"));
   await writeFile(join(s.root, "finish"), "");
   const [killed, second, third] = await Promise.all(running);
   assert.equal(killed.state, "unknown");
-  assert.match(second.reason, /^\/var\/tmp\/sweep-check\./);
-  assert.match(third.reason, /^\/var\/tmp\/sweep-check\./);
-  // Even a killed check gives its space back.
-  while ((await claims()).length) await new Promise(resolve => setTimeout(resolve, 10));
-  process.env.SWEEP_CHECK_MIB = String(Math.ceil(disk.blocks * disk.bsize / 2 ** 20 * 2));
+  const [scratch, cpus] = second.reason.split(" "), half = Math.floor(availableParallelism() / 2);
+  assert.match(scratch, /^\/var\/tmp\/sweep-check\./);
+  assert.equal(cpus, half === 1 ? "1" : `${half}-${2 * half - 1}`);
+  assert.equal(third.state, "passed");
+  // Even a killed check gives its files back.
+  while ((await readdir("/var/tmp")).some(name => name.startsWith("sweep-check."))) await new Promise(resolve => setTimeout(resolve, 10));
+  process.env.SWEEP_CHECK_MIB = "1000000000";
   const refused = await placeCheck(s.worker, s.job, never);
   assert.deepEqual([refused.state, /disk has \d+ MiB/.test(refused.reason)], ["unknown", true]);
 });

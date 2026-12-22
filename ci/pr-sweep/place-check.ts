@@ -8,32 +8,38 @@ import type { Recipe } from "./workflow.ts";
 export interface CheckJob { root: string; pull: Pull; merge: string; recipe: Recipe; dir: string; cache?: RemoteCache | null }
 
 // The workspace is served by the submitter and far too slow for a build, so a check works on its member's own disk.
-// Checks start together, so each one waits until it can claim its share of the disk. The claim is a
-// directory whose lock the check's process holds. It is removed when that process ends, however it ends.
+// Tests have time limits that hold on a GitHub runner, so each check gets at least that much for itself: 4 CPUs of its
+// own and 16 GiB. A check that starts while its member is full waits. The lock on a room is held until the check's
+// process has ended, however it ends, and its files are gone.
 // Span keeps an exec that names /span-local on the current member, so only this script may name it.
 // A 20 GiB work disk holds slightly less than 20 GiB, so ask for less than that.
-const share = 18432;
 const starter = `#!/bin/sh
 unset FABRIC_SPAN_COST
 export FABRIC_SPAN=local
 base=/span-local
 [ -d "$base" ] || base=/var/tmp
-share=\${SWEEP_CHECK_MIB:-${share}}
-size=$(stat -f -c '%b * %S' "$base") && size=$(($size >> 20)) || exit 126
-[ "$size" -ge "$share" ] || { echo "This member's disk has $size MiB and a check needs $share MiB" >&2; exit 126; }
-while :; do
-  claim=$(
-    flock 8 || exit
-    set -- "$base"/sweep-check.*
-    [ -d "$1" ] || shift
-    [ "$size" -ge $((($# + 1) * share)) ] && mktemp -d "$base/sweep-check.XXXXXX"
-  ) 8>"$base/sweep-claims.lock"
-  [ -z "$claim" ] || break
-  sleep 1
+share=\${SWEEP_CHECK_MIB:-18432}
+disk=$(stat -f -c '%b * %S' "$base") && disk=$(($disk >> 20)) || exit 126
+[ "$disk" -ge "$share" ] || { echo "This member's disk has $disk MiB and a check needs $share MiB" >&2; exit 126; }
+cpus=$(nproc)
+# The kernel keeps some of a guest's memory for itself.
+memory=$(awk '/^MemTotal:/ { print int($2 / 1024) + 1024 }' /proc/meminfo)
+rooms=$((disk / share))
+[ "$rooms" -le $((cpus / 4)) ] || rooms=$((cpus / 4))
+[ "$rooms" -le $((memory / 16384)) ] || rooms=$((memory / 16384))
+[ "$rooms" -ge 1 ] || rooms=1
+rooms=\${SWEEP_ROOMS:-$rooms}
+room=0
+while command exec 9>"$base/sweep-room.$room" || exit 126; ! flock -n 9; do
+  room=$(((room + 1) % rooms))
+  [ "$room" != 0 ] || sleep 1
 done
-command exec 9<"$claim" && flock -n 9 || exit 126
-setsid flock "$claim" rm -rf "$claim" </dev/null >/dev/null 2>&1 9<&- &
-exec "$@" "$claim"
+scratch=$(mktemp -d "$base/sweep-check.XXXXXX") && command exec 8<"$scratch" && flock -n 8 || exit 126
+setsid flock "$scratch" rm -rf "$scratch" </dev/null >/dev/null 2>&1 8<&- &
+own=$((cpus / rooms))
+[ "$own" -ge 1 ] || own=1
+first=$((room * own % cpus))
+exec taskset -c "$first-$((first + own - 1))" "$@" "$scratch"
 `;
 
 /**

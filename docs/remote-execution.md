@@ -124,16 +124,19 @@ pnpm run pr-speedrun --resume "$sweep_id" --retry 123-gates
 
 ### Prepare the submitter
 
-Use Node 26, the workspace pnpm version, and a Fabric SDK with
-`session({ resources: "available" })`, local release directories and
-`span.import()`. The installed SDK and the contract must resolve the same
-Fabric application package. With a managed Fabric installation, link its
-SDK into the development checkout once after installing dependencies.
+Use Node 26, the workspace pnpm version, and the Fabric build that the fleet
+runs. A Span on several machines refuses a client with another stream format,
+so `fabric status` must show the version that `ci/pr-sweep/pnpm-workspace.yaml`
+names. Link the SDK of that build into the development checkout:
 
 ```sh
 pnpm install --frozen-lockfile
-ln -s "$HOME/.local/lib/fabric-cli/app/node_modules/@fabric" node_modules/@fabric
+ln -s "$fabric_install/node_modules/@fabric" node_modules/@fabric
 ```
+
+The pinned build was never published. Copy its `application`, `client`,
+`contract` and `peer` packages to the ignored `ci/pr-sweep/fabric-packages`.
+The lockfile holds their checksums.
 
 Build a prepared image for each architecture from trusted files with Docker
 Buildx. Keep large image archives and Fabric work disks on a volume with room
@@ -148,7 +151,8 @@ for arch in arm64 amd64; do
     -t "tracedecay-speedrun:$arch" -f scripts/bazel/fabric-ci.Dockerfile -
 done
 digest() { docker image inspect "tracedecay-speedrun:$1" --format '{{.Id}}'; }
-scripts/dev --output sweep-release.tar ci/pr-sweep/prepare.sh \
+tar -C ci/pr-sweep -cf - fabric-packages | \
+  scripts/dev --stdin --output sweep-release.tar ci/pr-sweep/prepare.sh \
   "linux/arm64=$(digest arm64)" "linux/amd64=$(digest amd64)"
 ```
 
@@ -167,6 +171,9 @@ A submitter using an exported root filesystem can set
 and supply `sha256:$(shasum -a 256 "$TRACEDECAY_CI_ROOT" | cut -d' ' -f1)` as
 that platform's digest instead. The launcher checks the archive digest.
 Set these variables in the ignored `ci/pr-sweep/.env` to keep that choice.
+A provider keeps each image it has received. Send an image to a distant
+provider from a machine near it, because the first session otherwise uploads
+several GiB from the submitter to every provider.
 Rebuild the release when the image, sweep code, or trusted scope policy
 changes. Only install releases you built or verified.
 
@@ -200,14 +207,26 @@ TRACEDECAY_CI_REMOTE_CACHE=grpc://YOUR_PRIVATE_CACHE:50051/INSTANCE
 
 ### Execution and results
 
+The command reads `fabric status` and opens each session on the Linux machines
+that have 16 GiB of memory free. It never uses the submitting workstation or
+another Mac for checks. A provider too small for a check, such as one named
+`*-origin`, runs only the application. Losing any other machine then ends
+only the checks on it.
+
+A session takes all the memory that Fabric offers on those machines until it
+closes, so other Fabric jobs can wait for a long sweep.
+
 A Fabric session runs one architecture. The first session plans every check
 and runs those its architecture can. If the plan holds AMD64 checks, the
 command opens an AMD64 session for them while the first one works. The two
 sessions list the pull requests separately. Their results are joined only when
 both tested the same merge. Otherwise the pull request is stale.
 
-Each session owns its writable workspace, resident application, bare Git
-repository, pnpm store and Bazel caches. The application pins branch tips
+The session workspace carries plans, results and finished logs. Everything
+else stays on the machine that runs a check, because each small write to the
+workspace waits for the submitter. Every machine fetches the pinned commits
+from GitHub, repeats the test merge and stops if the result is not the planned
+commit. It also keeps its own pnpm store and Bazel caches. The application pins branch tips
 from Git, verifies the fetched heads and targets, and plans from deterministic
 test merges. A conflict blocks only that PR. The local runner includes
 drafts. It plans fork changes conservatively and refuses to execute them in
@@ -216,12 +235,13 @@ Each attempt has its own Git repository, which shares only the fetched objects.
 Its edits, Git settings, hooks and refs do not reach other checks, but this is
 no security boundary against malicious code.
 
-Each attempt gets a fresh checkout, home, temporary directory and Bazel
-output root. They are on the local disk of the machine that runs the check when
-that disk has room for 18 GiB per check. Other checks use the slower session
-workspace and say so in their log. A provider gives each guest an 8 GiB disk unless it was started with
-a larger `--work-disk-mib`. Allow 20480 for each check a machine should run
-locally at the same time. One machine runs all steps of a check, and
+Each attempt gets a fresh checkout, home, temporary directory and Bazel output
+root on its machine's own disk. It also gets at least what a GitHub runner has:
+4 CPUs that no other check uses, 16 GiB of memory and 18 GiB of disk. A check
+waits while its machine is full. Without that, tests with time limits fail on
+a busy machine. A machine whose disk is too small for one check reports it as
+`unknown`. The log names the machine by the boot ID that the command prints
+when the session opens. One machine runs all steps of a check, and
 different checks can run on different machines. Each step runs in its own PID namespace. When the step exits or is
 cancelled, everything it started ends too, including detached processes, so a
 later step cannot use a server that an earlier one left running. The disk cache
@@ -243,7 +263,9 @@ Press Ctrl-C once to cancel. Running checks stop, and the command saves their
 partial logs before it exits. A second Ctrl-C ends the command at once and
 can lose evidence that has not arrived.
 
-If the session is lost, the guest and its running checks are gone. Finished
+If Fabric loses a machine, the command names it and the checks that ran there
+are `unknown`. The other machines continue. Resume the sweep to run the lost
+checks again. If the session itself is lost, the guest and its running checks are gone. Finished
 attempts that already arrived stay on the submitter. The log of an attempt
 that was still running is lost, because logs are sent only after an attempt
 ends. The command never restarts a sweep by itself. When the plan was saved,
@@ -252,7 +274,9 @@ session.
 
 A step that fails while less than 1 GiB is free, on the workspace or on the
 local disk of the machine that ran it, is `unknown` instead of failed. The
-local disk is checked every second, so a shorter shortage can be missed.
+local disk is checked every second, so a shorter shortage can be missed. A step
+that fails while the kernel kills any process of the guest for memory is
+`unknown` too.
 
 A nonzero exit gets one fresh confirmation. If the second attempt passes, the
 check counts as passed, but the console and `summary.json` report it as
@@ -275,8 +299,9 @@ or trust status invalidates the verdict. A filtered run with no applicable
 checks cannot report a pass.
 
 Run the local adapter, Git, cancellation and evidence tests in the prepared
-Linux guest with `scripts/dev node --test 'ci/pr-sweep/*.test.ts'`. The
-guest needs Git, Node 26, Python and PyYAML. To exercise the sealed module
+Linux guest with `scripts/dev --root "$TRACEDECAY_CI_ROOT" node --test
+'ci/pr-sweep/*.test.ts'`. The guest needs Git, Node 26, Python and PyYAML, which
+the ordinary development image lacks. To exercise the sealed module
 independently of SDK admission, run `node ci/pr-sweep/verify-release.ts
 --check benchmark-harness` in the same disposable guest as preparation.
 
