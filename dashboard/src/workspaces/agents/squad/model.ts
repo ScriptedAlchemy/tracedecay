@@ -398,6 +398,7 @@ export interface ProjectTravel {
     home: RepositorySurvey | undefined, location: Pick<MapQuery, 'directory' | 'offset'>) => ReactNode;
   readonly regionPlaces?: (id: string) => NonNullable<ProjectWork['readPlaces']>;
   readonly readRegionGraph?: (id: string, query: GraphQuery, signal: AbortSignal) => Promise<RepositoryGraph>;
+  /** Rejects with `cause: 'refused'` when access ended or no retry can help. Any other failure may pass. */
   readonly readRegion?: (id: string, query: MapQuery, signal: AbortSignal) => Promise<RepositorySurvey>;
   /** Reads another project's agents through that project's own authorization. */
   readonly readRegionSquad?: (id: string, knownRevision: number | undefined, signal: AbortSignal) => Promise<RegionSquad>;

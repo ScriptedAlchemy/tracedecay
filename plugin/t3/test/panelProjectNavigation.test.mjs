@@ -15,6 +15,8 @@ const projects = [
 ];
 const forbidden = { ok: false, code: 'forbidden', retryable: false };
 let loaded;
+/** A failed node comparison would print the whole document and React's tree, which takes minutes. */
+const same = (actual, expected, message = 'The document shows another element') => assert.ok(actual === expected, message);
 
 async function load() {
   if (loaded) return loaded;
@@ -60,6 +62,9 @@ async function load() {
   })();
   return loaded;
 }
+
+// Transpiling the whole client can outlast one test's limit on a busy disk.
+if (!skip) await load();
 
 function destinations(initial = projects, open = async () => ({ status: 'completed' })) {
   let snapshot = initial;
@@ -126,12 +131,12 @@ async function mount(t, kind, props, read = async () => forbidden) {
 }
 
 for (const kind of ['navigation.page', 'workspace.panel']) {
-  test(`${kind} uses project IDs for duplicate names and keeps the current scope until the host remounts`,
+  test(`${kind} numbers duplicate names and keeps the current scope until the host remounts`,
     { skip, timeout: 30000 }, async t => {
       const host = destinations();
       const panel = await mount(t, kind, { scope: origin, projectNavigation: host.navigation });
       assert.deepEqual([...panel.selector().options].map(option => [option.value, option.textContent]), [
-        ['alpha', 'Shared name · alpha (current)'], ['beta', 'Shared name · beta'],
+        ['alpha', 'Shared name (1) (current)'], ['beta', 'Shared name (2)'],
       ]);
       assert.equal(panel.selector().value, 'alpha');
       assert.equal(panel.button().disabled, true);
@@ -165,7 +170,7 @@ for (const kind of ['navigation.page', 'workspace.panel']) {
       assert.ok(panel.selector());
       await panel.render({ scope: origin });
       assert.equal(panel.selector(), null);
-      assert.equal(panel.container.querySelector('.td-project-world'), world);
+      same(panel.container.querySelector('.td-project-world'), world);
       assert.equal(first.signal.aborted, false);
       assert.equal(panel.calls.length, 1, 'Capability changes do not restart current-project evidence');
       assert.equal(host.listeners.size, 0);
@@ -312,8 +317,58 @@ test('losing a project during a move takes its world away', { skip, timeout: 300
     refuse = true;
     await panel.render(at('beta'));
     await panel.settle();
-    assert.equal(panel.container.querySelector('.td-squad'), null);
+    same(panel.container.querySelector('.td-squad'), null, 'The refused project still shows a world');
     assert.match(panel.container.textContent, /Project evidence is unavailable for this project/);
+  });
+
+test('remembered doors go when access to their project ends', { skip, timeout: 30000 }, async t => {
+    globalThis.__TRACEDECAY_HAS_ENGINE__ = true;
+    t.after(() => { delete globalThis.__TRACEDECAY_HAS_ENGINE__; });
+    const { rememberGate, rememberedGate } = await import('../src/projectGates.ts');
+    const { environmentId } = origin;
+    const at = (projectId, environment = environmentId) => [environment, projectId, undefined, 'tree'];
+    const known = () => ['alpha', 'beta', 'gone'].filter(id => rememberedGate(at(id)));
+    for (const id of ['alpha', 'beta', 'gone']) rememberGate(at(id), { path: id });
+    rememberGate(at('gone', 'elsewhere'), { path: 'kept' });
+    let refuse = false;
+    const read = async operation => operation.localId !== 'squad' || refuse ? forbidden
+      : { ok: true, value: { revision: 1, state: 'ready', next: null, threads: [] } };
+    const host = destinations();
+    const panel = await mount(t, 'navigation.page', { scope: { environmentId, projectId: 'alpha' }, projectNavigation: host.navigation }, read);
+    assert.deepEqual(known(), ['alpha', 'beta'], 'A project that T3 no longer lists keeps no door');
+    assert.ok(rememberedGate(at('gone', 'elsewhere')), 'Another environment has its own list');
+    await panel.act(() => host.update([]));
+    assert.deepEqual(known(), ['alpha', 'beta'], 'An empty list says nothing about access');
+    refuse = true;
+    await panel.act(() => document.dispatchEvent(new window.Event('visibilitychange')));
+    await panel.settle();
+    assert.deepEqual(known(), ['beta'], 'A refused project keeps no door');
+  });
+
+test('a neighbour’s failed street says whether a retry can help', { skip, timeout: 30000 }, async t => {
+    const { act, createElement, createRoot, ProjectNavigation, useProjectTravel } = await load();
+    globalThis.__TRACEDECAY_HAS_ENGINE__ = true;
+    t.after(() => { delete globalThis.__TRACEDECAY_HAS_ENGINE__; });
+    const host = destinations();
+    let reply;
+    host.navigation.readProject = async () => reply;
+    let travel;
+    function Travel() { travel = useProjectTravel(); return null; }
+    const view = createRoot(document.createElement('div'));
+    t.after(() => act(() => view.unmount()));
+    await act(() => view.render(createElement(ProjectNavigation, {
+      environmentId: origin.environmentId, projectId: origin.projectId, navigation: host.navigation,
+    }, createElement(Travel))));
+    for (const [failure, cause] of [
+      [{ code: 'forbidden', retryable: false }, 'refused'], [{ code: 'invalid-scope', retryable: false }, 'refused'],
+      [{ code: 'deadline', retryable: false }, undefined], [{ code: 'cancelled', retryable: false }, undefined],
+      [{ code: 'unavailable', retryable: true }, undefined],
+      [{ code: 'plugin-error', retryable: false, pluginError: { reason: 'unavailable' } }, undefined],
+    ]) {
+      reply = { ok: false, ...failure };
+      await assert.rejects(travel.readRegion('beta', { directory: '', offset: 0, branches: false }, new AbortController().signal),
+        error => error.cause === cause, failure.code);
+    }
   });
 
 test('replacing the host’s shared identity ends the visit, and its late arrival does not',
@@ -328,11 +383,11 @@ test('replacing the host’s shared identity ends the visit, and its late arriva
       const world = panel.container.querySelector('.td-project-world');
       const presentation = Object.freeze({});
       await panel.render({ ...props, presentation });
-      assert.equal(panel.container.querySelector('.td-project-world'), world);
+      same(panel.container.querySelector('.td-project-world'), world);
       await panel.render(props);
-      assert.equal(panel.container.querySelector('.td-project-world'), world);
+      same(panel.container.querySelector('.td-project-world'), world);
       await panel.render({ ...props, presentation: Object.freeze({}) });
-      assert.notEqual(panel.container.querySelector('.td-project-world'), world);
+      assert.ok(panel.container.querySelector('.td-project-world') !== world, 'The replaced session keeps its world');
       await panel.unmount();
     }
   });

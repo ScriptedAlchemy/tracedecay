@@ -41,9 +41,10 @@ function waitForRetry(ms: number, signal: AbortSignal): Promise<boolean> {
   });
 }
 
-function classify(result: Extract<Result, { ok: false }>): Failure | 'cancelled' {
+export function classify(result: Extract<Result, { ok: false }>): Failure | 'cancelled' {
   switch (result.code) {
     case 'cancelled': return 'cancelled';
+    case 'deadline': return 'transient';
     case 'invalid-scope':
     case 'forbidden': return 'denied';
     case 'invalid-input':
