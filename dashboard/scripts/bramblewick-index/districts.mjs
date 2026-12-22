@@ -121,8 +121,8 @@ const memory = 160_000;
 /** How many paths may hold lots before the ones gone longest give theirs up. */
 export const lotLimit = peak => Math.min(reservation * peak, memory);
 
-/** The most a hill rises. Between two lanes it climbs a quarter of this. */
-const hillTop = 6;
+/** The most a hill rises. Its steepest road climbs one in five. */
+const hillTop = 12;
 /** A survey reply carries every hill. Ground past this many stays level. */
 const hillLimit = 255;
 

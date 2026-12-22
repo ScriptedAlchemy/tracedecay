@@ -354,11 +354,12 @@ export function streetCamera(site: DistrictSite, at: Vector3, yaw: number, aspec
   view.x += offset;
   if (site.gateway && site.gateway.kind !== 'wayside') {
     // Step back across the avenue as the walker stops, so the whole arch and its name are in view.
+    // A narrow panel has its buttons above the arch, so look up until the name hangs below them.
     const near = 1 - MathUtils.smoothstep(Math.hypot(at.x - site.x, at.z - site.z), .2, 2.2);
     view.x += (view.x - at.x) * .62 * near;
     view.z += (view.z - at.z) * .62 * near;
     view.y += .2 * near;
-    view.pitch += .16 * near;
+    view.pitch += (aspect < 1 ? .36 : .16) * near;
     view.fov += (aspect < 1 ? 14 : 9) * near;
   }
   if (!onTerrace(site, at)) return view;

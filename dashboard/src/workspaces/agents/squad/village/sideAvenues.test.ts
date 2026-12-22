@@ -13,7 +13,7 @@ import { bandLanes, crossLane, landShape, placeAt, terracePlace, type RegionTabl
 const table: RegionTable = { gates: new Map([['app', 0]]), land: new Map([['app', [{ band: 1, bands: 2, width: 3 }]]]) };
 const cells = 6;
 // One hill lies over the second and third avenue of the first band, another over the last of the second.
-const hills = [[1, 3, 6], [5, 6, 3.5]] as const;
+const hills = [[1, 3, 12], [5, 6, 7]] as const;
 /** One street in every cell of a two by three block, with homes along each cross street. */
 function block() {
   const entries = Array.from({ length: cells }, (_, cell) => [0, 4, 7].flatMap(row => [0, 1, 11].map((door): RepositoryEntry => ({
@@ -101,16 +101,16 @@ it.each(doors)('paves every step from the coast avenue to $door', ({ find }) => 
 it('stands a hill under its own avenues, level with every cross street and creek', () => {
   const sites = block(), door = (cell: number, row: number) => sites.find(site => site.entry?.path === `cell-${cell}-${row}-0.ts`)!;
   const level = streetHeight(door(0, 0).lane);
-  // The coast avenue stays in the valley. The crest lies past the middle of the block.
+  // The coast avenue stays in the valley. The crest is four lanes up, so the fifth is a little lower.
   expect([0, 4, 7].map(row => door(0, row).y - streetHeight(door(0, row).lane))).toEqual([0, 0, 0]);
-  for (const cell of [1, 2]) expect(door(cell, 4).y - level).toBeCloseTo(6, 6);
-  expect(door(5, 4).y - level).toBeCloseTo(3.5, 6);
+  for (const cell of [1, 2]) expect(door(cell, 4).y - level).toBeCloseTo(9.6, 6);
+  expect(door(5, 4).y - level).toBeCloseTo(5.6, 6);
   for (const site of sites) if (site.home) expect(site.y).toBe(streetHeight(site.lane));
-  // One lane to the next is a climb, never a wall.
-  for (let lane = door(1, 0).lane - laneSpacing; lane < door(1, 7).lane; lane += .5)
-    expect(Math.abs(streetHeight(lane + .5, 6) - streetHeight(lane, 6)) / .5).toBeLessThan(.12);
+  // The steepest road climbs one in five, down to the creek as well.
+  for (let lane = door(1, 0).lane - laneSpacing; lane < door(1, 7).lane + laneSpacing; lane += .25)
+    expect(Math.abs(streetHeight(lane + .25, 12) - streetHeight(lane, 12)) / .25, String(lane)).toBeLessThan(.2);
   for (const zc of creeksBetween(door(0, 0).lane, door(3, 7).lane + laneSpacing)) for (let dz = -3; dz <= 3; dz += .25)
-    expect(streetHeight(zc + dz, 6)).toBe(streetHeight(zc + dz));
+    expect(streetHeight(zc + dz, 12)).toBe(streetHeight(zc + dz));
 });
 
 it('keeps the hillside under a cross street where a hill begins beyond it', () => {
@@ -143,8 +143,8 @@ it('joins the lanes of a hill with grass banks instead of walls', () => {
       const lane = lower + Math.round((z - lower) / laneSpacing) * laneSpacing, dz = z - lane;
       if (Math.abs(dz) < 7.6) { last = undefined; continue; }
       const y = down(px, z, walkableLayer)!.point.y;
-      // One in two is steep grass. A wall would jump by more than a metre.
-      if (last !== undefined) expect(Math.abs(y - last), `${x} ${z}`).toBeLessThan(.14);
+      // One in one is steep grass. A wall would jump by more than a metre.
+      if (last !== undefined) expect(Math.abs(y - last), `${x} ${z}`).toBeLessThan(.2);
       last = y;
     }
   }

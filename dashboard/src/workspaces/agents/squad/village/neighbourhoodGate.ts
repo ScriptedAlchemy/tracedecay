@@ -200,11 +200,12 @@ export function neighbourhoodBorder(root: T.Object3D, quarter: Quarter, seed: nu
   hedgerow(root, quarterStyle(quarter), seed, pieces(from, to, 1.2).map(at));
 }
 
-const armLimit = 4;
+const armLimit = 3;
 /** Boards point along the road to the first few subfolders. The card lists the rest. */
 function fingerpost(root: T.Group, site: DistrictSite, ways: readonly Way[], further: number, style: { trim: string; cloth: string }) {
   const shown = ways.slice(0, armLimit), more = ways.length - shown.length + further;
   const height = 1.75 + .42 * shown.length;
+  root.name = 'fingerpost';
   disc(root, '#8d7a67', 0, .06, 0, .27, .2);
   disc(root, oak, 0, height / 2, 0, .075, height);
   finial(root, brass, 0, height, 0, .36);
@@ -238,7 +239,8 @@ export function neighbourhoodGate(root: T.Group, site: DistrictSite, title: stri
     for (const side of [-1, 1]) hedgerow(gate, own, seed ^ side, pieces(reach + .9, side < 0 ? borderDepth : 6.2, .9).map(z => new T.Vector3(0, 0, side * z)));
     style = own;
   }
-  if (ways.length) fingerpost(group(root, -.25, 0, kind === 'gate' ? 3.05 : 2.1), site, ways, further, style);
+  // On the right as the walker arrives. The panel covers the left of the picture.
+  if (ways.length) fingerpost(group(root, -.25, 0, kind === 'gate' ? -3.05 : -2.1), site, ways, further, style);
 }
 
 /** A folder whose streets have no surveyed place: two piers and a closed bar on its parent's street. */

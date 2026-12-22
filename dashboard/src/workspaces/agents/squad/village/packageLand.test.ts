@@ -317,7 +317,7 @@ it('raises one hill under each large part of a codebase and never reshapes groun
   const over = (survey: DistrictSurvey, path: string) => survey.hills.filter(([from, to]) => cellOf(survey, path) >= from && cellOf(survey, path) < to);
   expect(first.hills).toHaveLength(3);
   // A folder past the size of one hill still raises its own long street.
-  expect(over(first, 'huge/f0.txt')[0]![2]).toBe(6);
+  expect(over(first, 'huge/f0.txt')[0]![2]).toBe(12);
   // Size decides. Depth adds nothing, and the bigger part stands higher.
   expect(over(first, 'web/src/deep/er/still/f0.txt')).toEqual(over(first, 'web/src/f0.txt'));
   expect(over(first, 'web/src/f0.txt')[0]![2]).toBeGreaterThan(over(first, 'api/f0.txt')[0]![2]);

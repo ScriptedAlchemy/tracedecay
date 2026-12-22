@@ -109,8 +109,13 @@ it('leaves the road, the walker and the camera clear under every gate, both ways
         camera.updateMatrixWorld();
         const seen = board.clone().project(camera);
         expect(Math.abs(seen.x), path).toBeLessThan(.5);
-        expect(seen.y, path + ' ' + aspect).toBeLessThan(.86);
+        // On a phone the buttons take the top quarter of the picture.
+        expect(seen.y, path + ' ' + aspect).toBeLessThan(aspect < 1 ? .4 : .86);
         expect(seen.z).toBeLessThan(1);
+        // The panel covers the left of the picture, so signposts stand on the right.
+        const post = model.getObjectByName('fingerpost');
+        expect(!!post, path).toBe(gate.gateway!.ways.length > 0);
+        if (post) expect(post.getWorldPosition(v()).project(camera).x, path).toBeGreaterThan(.3);
       }
       camera.aspect = 1.6;
       // On free foot the walker passes under the arch without being stopped at its card.
