@@ -2,6 +2,7 @@ import { lstatSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import * as Data from 'effect/Data';
 import * as Effect from 'effect/Effect';
+import * as Option from 'effect/Option';
 import * as Schedule from 'effect/Schedule';
 import * as Schema from 'effect/Schema';
 import { hasRedaction, redactCredentials } from './core/credentials.ts';
@@ -314,6 +315,8 @@ export const captureHistory = Effect.fn('TraceDecay.captureHistory')(function* <
   checkout: Effect.Effect<string, E>, admit: CaptureAdmission, replayRunId?: string,
   // When to stop waiting for other writers, on this process's clock.
   deadline = performance.now() + 16_000,
+  // A native event ID to look for after giving up, and when to stop looking.
+  saved?: { readonly runId: string; readonly answerBy: number },
 ) {
   const project = yield* checkout;
   const stat = database(() => lstatSync(file, { bigint: true, throwIfNoEntry: false }));
@@ -355,10 +358,34 @@ export const captureHistory = Effect.fn('TraceDecay.captureHistory')(function* <
         (replayRunId !== undefined && input.runId !== replayRunId)) return yield* invalidInput();
     return yield* applyRequest(db, scope, input);
   }), { identity: expectedIdentity, retry });
+  // Another delivery of the same event may have taken the lock and saved it.
+  // Then this one answers `stale`, as it would have with the lock. The check is
+  // one read that neither waits on a busy file nor takes the writer lock, with
+  // the same checks as a replay: same history file, capture still enabled and
+  // the same checkout. Its Git check ends at `answerBy` too.
+  const savedElsewhere = (runId: string) => Effect.scoped(Effect.gen(function* () {
+    const { db, identity, verifyIdentity } = yield* openHistoryFile(file, {
+      create: false, write: false, busyTimeoutMs: 0, expectedIdentity,
+    });
+    yield* database(() => db.exec('BEGIN'));
+    const row = yield* findRun(db, scope, runId);
+    if (!row) return false;
+    yield* enabledCapture(db, scope, session);
+    if (row.record !== null) yield* loadRun(scope, row);
+    yield* database(() => db.exec('COMMIT'));
+    return (yield* checkout) === project && (yield* verifyIdentity) === identity;
+  }));
   return yield* Effect.scoped(attempt).pipe(
     Effect.retry({ while: error => retry(error), schedule: backoff }),
     // Consent, schema and input were accepted, so only the write itself failed.
     Effect.mapError(error => admitted && error instanceof ConversationError && error.reason === 'unavailable'
       ? storageFailed() : error),
+    Effect.catchIf(error => saved !== undefined && isConflict(error), error => Effect.gen(function* () {
+      const left = saved!.answerBy - performance.now();
+      if (left <= 0) return yield* Effect.fail(error);
+      const found = yield* savedElsewhere(saved!.runId).pipe(
+        Effect.timeoutOption(left), Effect.map(Option.getOrElse(() => false)), Effect.orElseSucceed(() => false));
+      return yield* found ? stale() : Effect.fail(error);
+    })),
   );
 });

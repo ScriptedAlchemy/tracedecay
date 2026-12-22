@@ -28,10 +28,10 @@ async function fixture(t) {
   const conversation = (session, operation, fields = {}) => runCli(installed, scratch, 'conversation',
     [root, '--history', history, '--conversation'], { input: JSON.stringify({ ...session, operation, ...fields }) });
   // Native hosts start one process per event and may run several at once.
-  const deliver = (event, signal, hook, clock) => new Promise((done, failed) => {
+  const deliver = (event, signal, hook, clock, env) => new Promise((done, failed) => {
     const args = hook ? hook.command.split(' ').slice(1) : [root, '--history', history, '--hook', 'codex'];
     const child = spawn(process.execPath, [...(clock ? ['--import', steppedClock] : []), installed.cli, ...args], {
-      cwd: root, env: { ...installed.env, TRACEDECAY_HOOK_HISTORY: history, ...(clock && { TD_HOOK_CLOCK: clock }) },
+      cwd: root, env: { ...installed.env, TRACEDECAY_HOOK_HISTORY: history, ...(clock && { TD_HOOK_CLOCK: clock }), ...env },
       signal, timeout: hook && hook.timeout * 1000,
     });
     let stdout = '';
@@ -60,6 +60,26 @@ sqlite.DatabaseSync = class extends DatabaseSync {
     appendFileSync(file + '.opened', process.pid + ' ' + performance.now() + '\\n');
   }
 };
+syncBuiltinESMExports();
+`);
+
+// Once a hook has opened the history, every Git command it starts hangs. A
+// hook that gives up on the lock runs Git again only to check a saved event.
+const gitHangsAfterOpen = 'data:text/javascript,' + encodeURIComponent(`
+import { syncBuiltinESMExports } from 'node:module';
+const sqlite = process.getBuiltinModule('node:sqlite');
+const child = process.getBuiltinModule('node:child_process');
+const { DatabaseSync } = sqlite;
+const { execFile } = child;
+let opened = false;
+sqlite.DatabaseSync = class extends DatabaseSync {
+  constructor(...args) {
+    super(...args);
+    opened = true;
+  }
+};
+child.execFile = (file, args, ...rest) => opened && file === 'git'
+  ? execFile('sleep', ['30'], ...rest) : execFile(file, args, ...rest);
 syncBuiltinESMExports();
 `);
 
@@ -167,6 +187,58 @@ test('a delivery waits for a short writer and gives up on a held lock without re
   assert.equal(redelivered.receipt.cursor, grant.cursor + 2);
   assert.deepEqual(recalled(conversation, session, 'retried marker'), [redelivered.receipt.runId]);
   assert.deepEqual(await deliver(next), { status: 1, receipt: { state: 'stale' } });
+});
+
+test('a delivery that gives up answers stale only when its native event is already saved', async t => {
+  const { history, conversation, deliver, base } = await fixture(t);
+  const session = { provider: 'codex', sessionId: 'saved-elsewhere' };
+  const grant = conversation(session, 'capture-grant');
+  const event = { ...base, session_id: session.sessionId, turn_id: 'saved', last_assistant_message: 'saved once' };
+  assert.equal((await deliver(event)).status, 0);
+  const writer = new DatabaseSync(history);
+  t.after(() => writer.isOpen && writer.close());
+
+  // Behind a writer that never finishes, each delivery gives up. A reader can
+  // still see what is saved, so only the copy of a saved event answers stale.
+  writer.exec('BEGIN IMMEDIATE');
+  const { turn_id, ...unnamed } = event;
+  const [copy, other, anonymous] = await Promise.all([
+    deliver(event),
+    deliver({ ...event, turn_id: 'not-saved', last_assistant_message: 'never saved' }),
+    deliver({ ...unnamed, last_assistant_message: 'saved once' }),
+  ]);
+  assert.deepEqual(copy, { status: 1, receipt: { state: 'stale' } });
+  assert.deepEqual(other, { status: 1, receipt: { state: 'conflict' } });
+  assert.deepEqual(anonymous, { status: 1, receipt: { state: 'conflict' } }, 'an event without a native ID is never looked up');
+  // A writer that keeps readers out leaves nothing to check, so even the saved
+  // event is reported busy rather than saved.
+  writer.exec('ROLLBACK; BEGIN EXCLUSIVE');
+  assert.deepEqual(await deliver(event), { status: 1, receipt: { state: 'conflict' } });
+  writer.exec('ROLLBACK');
+  // Revoked consent is not a saved event either.
+  conversation(session, 'capture-revoke');
+  writer.exec('BEGIN IMMEDIATE');
+  assert.deepEqual(await deliver(event), { status: 1, receipt: { state: 'conflict' } });
+  writer.exec('ROLLBACK');
+  assert.equal(conversation(session, 'capture-status').cursor, grant.cursor + 1);
+  assert.deepEqual(recalled(conversation, session, 'never saved'), []);
+});
+
+test('a hanging check for a saved event ends at its limit and answers conflict', async t => {
+  const { history, conversation, deliver, base } = await fixture(t);
+  const session = { provider: 'codex', sessionId: 'hanging-check' };
+  conversation(session, 'capture-grant');
+  const event = { ...base, session_id: session.sessionId, turn_id: 'saved', last_assistant_message: 'saved once' };
+  assert.equal((await deliver(event)).status, 0);
+  const writer = new DatabaseSync(history);
+  t.after(() => writer.isOpen && writer.close());
+  writer.exec('BEGIN IMMEDIATE');
+  const started = performance.now();
+  const answer = await deliver(event, undefined, undefined, undefined, { NODE_OPTIONS: '--import ' + gitHangsAfterOpen });
+  const elapsed = performance.now() - started;
+  t.diagnostic('answered after ' + Math.round(elapsed) + ' ms');
+  assert.deepEqual(answer, { status: 1, receipt: { state: 'conflict' } });
+  assert.ok(elapsed < 5_000, 'the host would have stopped the hook');
 });
 
 test('a delivery follows successive writers through an exclusive lock and a reserved lock', async t => {
