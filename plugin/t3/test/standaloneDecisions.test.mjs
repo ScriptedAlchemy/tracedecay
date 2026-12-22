@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
-import { copyFile, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { standaloneDecisions } from '../standalone.mjs';
 import { engineResourceDirectory, nativeAddon } from './engineResources.mjs';
 import { installStandalone, runCli } from './standaloneFixture.mjs';
@@ -310,4 +311,59 @@ test('decision requests refuse native profiles, foreign stores and malformed inp
   for (const request of [recall, { operation: 'retract', path: 'lib.rs', revision: 1 }])
     assert.equal((await standaloneDecisions({ root, history, request }).catch(error => error)).reason, 'incompatible');
   assert.deepEqual(await readFile(history), before);
+});
+
+test('a credential in a decision note reaches no stored byte, output or error, and the author is told', native, async t => {
+  const { scratch, installed, history, decisions, remember } = await fixture(t);
+  const { root } = await repository(scratch, 'main');
+  const ordinary = 'Ordinary note for commit be164d8dd9d787904fb15568328dea1041f90b04.';
+  const setup = remember('setup', root, ordinary);
+  assert.equal(setup.decisions[0].note, ordinary);
+  assert.equal('credentialsRedacted' in setup, false);
+  // A private history refuses a WAL. This includes any journal beside it.
+  const stored = async () => Buffer.concat(await Promise.all((await readdir(scratch))
+    .filter(name => name.startsWith('history.sqlite')).map(name => readFile(join(scratch, name)))));
+  const save = note => spawnSync(process.execPath, [installed.cli, root, 'lib.rs', '--history', history, '--remember', note],
+    { encoding: 'utf8', cwd: scratch, env: installed.env });
+  const secrets = ['482913', '730264', 'hunter-2', 'sk-' + 'proj4Zt9QmX2vLb7RwKc8NdYpHs3JfGa6Te1'];
+  const texts = ['Use password=482913 here.', 'Use password=730264 here.',
+    'Connect to postgres://app:hunter-2@db.example.test/main.', 'Try ' + secrets[3]];
+  const saved = [];
+  for (const text of texts) {
+    const { status, stdout, stderr } = save(text);
+    assert.equal(status, 0, stderr);
+    assert.match(stderr, /redacted note was saved/);
+    const result = JSON.parse(stdout);
+    assert.equal(result.credentialsRedacted, true);
+    assert.match(result.decisions[0].note, /\[TraceDecay redacted: /);
+    saved.push(result.decisions[0]);
+    for (const secret of secrets) assert.ok(!(stdout + stderr).includes(secret));
+  }
+  const { revision: _a, authoredAt: _b, ...first } = saved[0];
+  const { revision: _c, authoredAt: _d, ...second } = saved[1];
+  assert.deepEqual(first, second, 'two different secrets leave the same record');
+
+  const { createClient } = await import(pathToFileURL(installed.cli));
+  const client = await createClient({ root, history });
+  const { analysis: { path, digest, worktree }, projectRevision } = await client.fileImpact({ path: 'lib.rs' });
+  const input = { path, digest, worktree, projectRevision, note: 'Use password=482913 here.' };
+  const viaClient = await client.remember(input);
+  assert.equal(viaClient.credentialsRedacted, true);
+  await assert.rejects(client.remember(input), { reason: 'conflict' }, 'a repeated request never saves twice');
+  const plain = await client.remember({ ...input, projectRevision: projectRevision + 1,
+    note: 'Keep 123e4567-e89b-12d3-a456-426614174000.\nconst token = getToken();' });
+  assert.equal('credentialsRedacted' in plain, false);
+  assert.equal(plain.decisions[0].note, 'Keep 123e4567-e89b-12d3-a456-426614174000.\nconst token = getToken();');
+
+  // Markers can make a note too long to save. The refusal does not quote it.
+  const long = save('token=abcdef '.repeat(59));
+  assert.equal(long.status, 1);
+  assert.deepEqual(JSON.parse(long.stdout), { state: 'invalid-input' });
+  assert.equal(long.stderr, '');
+  const read = JSON.stringify([viaClient, plain, decisions('recall', root, { operation: 'recall', query: 'password postgres' })]);
+  const bytes = await stored();
+  for (const secret of [...secrets, 'abcdef ']) {
+    assert.ok(!read.includes(secret));
+    assert.ok(!bytes.includes(secret));
+  }
 });

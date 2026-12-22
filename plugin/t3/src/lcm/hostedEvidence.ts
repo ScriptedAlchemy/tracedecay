@@ -10,6 +10,7 @@ import {
 import * as DateTime from 'effect/DateTime';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
+import { applyRedactions, redactWithRanges, type Redaction } from '../core/credentials.ts';
 import { sanitizeMessage } from '../core/messageText.ts';
 import type { SummaryCitation } from './hostedDefinition.ts';
 import { workLedger } from './hostedWork.ts';
@@ -34,7 +35,12 @@ const stale = () => new FeatureEvidenceError({ reason: 'stale' });
 type Message = typeof OrchestrationV2ConversationMessageJson.Type;
 type Item = typeof OrchestrationV2TurnItemJson.Type;
 type MessageItem = Extract<Item, { type: 'user_message' | 'assistant_message' }>;
-export type Source = { readonly citation: typeof SummaryCitation.Type; readonly text: string };
+/** `text` never holds a recognized credential. `original` is present only when T3's message
+ * held one, and names the exact ranges replaced in it. Citation offsets address the original. */
+export type Source = {
+  readonly citation: typeof SummaryCitation.Type; readonly text: string;
+  readonly original?: { readonly text: string; readonly redactions: readonly Redaction[] };
+};
 type MessageCitation = Exclude<Source['citation'], { role: 'tool' }>;
 type Provenance<T = MessageCitation> = T extends MessageCitation ? Pick<T, 'role' | 'provenance' | 'senderThreadId'> : never;
 type Row = FeatureEvidencePage['items'][number];
@@ -46,6 +52,25 @@ export const citationKey = (source: CitationFields) => {
   return digest([messageId, itemId, runId, nodeId, ordinal, role, provenance, textDigest, start, end,
     ...(senderThreadId === undefined ? [] : [senderThreadId]), ...(source.role === 'tool' ? [source.itemType] : [])]);
 };
+// Every read verifies a whole run again. Keep only the ranges, by digest, never the text.
+const knownRedactions = new Map<string, readonly Redaction[]>();
+const maxKnownRedactions = 4_096;
+/** A source cites T3's own offsets. Its digest covers the redacted text, so a stored citation
+ * cannot confirm a guessed secret. Without a credential both texts are the same. */
+function sourceOf(fields: Omit<CitationFields, 'digest' | 'start' | 'end'>, original: string): Source {
+  const originalDigest = digest(original);
+  let redactions = knownRedactions.get(originalDigest);
+  if (!redactions) {
+    redactions = redactWithRanges(original).redactions;
+    const oldest = knownRedactions.keys().next();
+    if (knownRedactions.size >= maxKnownRedactions && !oldest.done) knownRedactions.delete(oldest.value);
+    knownRedactions.set(originalDigest, redactions);
+  }
+  const text = applyRedactions(original, redactions);
+  const cited = { ...fields, digest: digest(text), start: 0, end: original.length } as CitationFields;
+  return { citation: { key: citationKey(cited), ...cited } as Source['citation'], text,
+    ...(redactions.length && { original: { text: original, redactions } }) };
+}
 export const scopeKey = ({ environmentId, projectId, threadId }: PluginOperationScope) =>
   digest([environmentId, projectId, threadId]);
 export const checkoutKey = ({ workspaceRoot, cwd, worktreePath, branch }: FeatureEvidenceWorkspace) =>
@@ -267,9 +292,8 @@ export const readRunSources = Effect.fn('TraceDecay.summaryRunSources')(function
       const body = publicToolEvidence(item);
       if (body === null) continue;
       const fields = { itemId: item.id, runId, nodeId: item.nodeId, ordinal: item.ordinal,
-        role: 'tool' as const, provenance: 'provider' as const, itemType: body.type, digest: digest(body.text),
-        start: 0 as const, end: body.text.length };
-      sources.push({ citation: { key: citationKey(fields), ...fields }, text: body.text });
+        role: 'tool' as const, provenance: 'provider' as const, itemType: body.type };
+      sources.push(sourceOf(fields, body.text));
       continue;
     }
     if (items.has(item.messageId)) return yield* parseError();
@@ -305,9 +329,9 @@ export const readRunSources = Effect.fn('TraceDecay.summaryRunSources')(function
     if (text === null) return null;
     const fields = {
       messageId: message.id, itemId: item.id, runId, nodeId: message.nodeId, ordinal: item.ordinal,
-      ...provenance, digest: digest(text), start: 0 as const, end: text.length,
+      ...provenance,
     };
-    sources.push({ citation: { key: citationKey(fields), ...fields }, text });
+    sources.push(sourceOf(fields, text));
   }
   const finalAnswer = sources.reduce((ordinal, { citation }) =>
     citation.role === 'assistant' ? Math.max(ordinal, citation.ordinal) : ordinal, -1);

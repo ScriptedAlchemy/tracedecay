@@ -78,6 +78,11 @@ commands can write to it while the checkout is indexed. A save appends after
 any decision already in the sequence when it reads the sequence. If another
 process saves a decision for the repository after that read, the command
 returns `conflict` and saves nothing.
+
+A credential in a decision note is replaced before the note is saved. The result
+carries `credentialsRedacted: true` and the CLI prints a warning. To reword the
+note, retract the decision and save a new one. A note that no longer fits its
+length limit after redaction returns `invalid-input` and is not saved.
 Every worktree of one repository shares
 one decision sequence. The history key includes the canonical shared Git directory
 and its filesystem identity. Commits and branch changes preserve that key. A new
@@ -196,9 +201,10 @@ the receipt carries `credentialsRedacted: true`. Revisions, citations and text
 offsets describe the stored text. Hooks, recorded exchanges, publications and
 imports use the same rules as native source indexing, plus lines rejoined where a
 token was wrapped. Detection is pattern based. It can miss a secret with no
-recognizable shape or label, such as a password in prose or in a connection URL,
-and it can replace a harmless value that looks like one. Decision notes are not
-filtered. A history recorded by an earlier release keeps its original text until
+recognizable shape or label, such as a password in prose, and it can replace a
+harmless value that looks like one. A password in a connection URL such as
+`postgres://user:password@host` is recognized, except for obvious placeholders.
+A history recorded by an earlier release keeps its original text until
 you `redact` the exchange or `erase` the session. Importing its archive into a
 new file stores cleaned copies and counts them as `redacted`.
 

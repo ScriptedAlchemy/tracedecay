@@ -31,6 +31,7 @@ import { describeOperations, operations, options, usageText } from './src/core/c
 import { openEditorSources } from './src/core/lspSource.ts';
 import { standaloneCommand } from './src/core/standaloneServerInfo.ts';
 import { checkEvidence, readFileBytes } from './src/core/evidenceFreshness.ts';
+import { redactCredentials } from './src/core/credentials.ts';
 import { historySql, openHistoryFile, readDecisionHistoryFile, requireStandaloneHistory } from './src/historyFile.ts';
 import { conversationHistory, conversationFrameBytes, decodeHistoryFrame } from './src/standaloneHistory.ts';
 import { decisionHistory, retracted } from './src/standaloneDecisions.ts';
@@ -323,9 +324,10 @@ const prepareImpact = Effect.fn('TraceDecay.prepareImpact')(function* ({ root, h
   if (expected && (expected.digest !== digest || expected.worktree !== worktree))
     return yield* new StandaloneError({ reason: 'stale' });
   if (expected && expected.projectRevision !== result.projectRevision) return yield* conflict();
-  const input = Schema.decodeUnknownSync(RememberInput)({
-    path, digest, worktree, note, projectRevision: result.projectRevision,
-  });
+  const safeNote = redactCredentials(note);
+  const input = yield* Schema.decodeUnknownEffect(RememberInput)({
+    path, digest, worktree, note: safeNote, projectRevision: result.projectRevision,
+  }).pipe(Effect.mapError(invalidInput));
   const record = parseDecision({ ...input, revision: result.projectRevision + 1,
     threadId: null, authoredAt: new Date().toISOString() });
   // Reading the checkout can index it natively. Do that without the writer
@@ -356,7 +358,7 @@ const prepareImpact = Effect.fn('TraceDecay.prepareImpact')(function* ({ root, h
     const recorded = yield* checkedRead(() => Effect.succeed(current));
     if (expected && recorded.decisions[0]?.source !== 'matching')
       return yield* new StandaloneError({ reason: 'stale' });
-    return { result: recorded, transaction: db };
+    return { result: { ...recorded, ...(safeNote !== note && { credentialsRedacted: true }) }, transaction: db };
   }).pipe(Effect.onError(() => rollback));
 });
 
@@ -539,7 +541,9 @@ async function main() {
   if (operation.name === 'file-impact') {
     if (positionals.length < 2 || positionals.length > 3 || (note !== undefined && !history))
       return usage('tracedecay <checkout> <file> [symbol] [--history file [--remember text]]');
-    return runCli(Effect.scoped(impact({ root, history, path, symbol, note }, budget)), streams);
+    return runCli(Effect.scoped(impact({ root, history, path, symbol, note }, budget).pipe(Effect.tap(result =>
+      Effect.sync(() => result.credentialsRedacted && console.warn('The note appeared to contain a credential, so a ' +
+        'redacted note was saved. To reword it, retract this decision and save a new one.'))))), streams);
   }
   if (positionals.length !== 1) return usage('tracedecay ' + operation.usage);
   if (operation.name === 'hook') {
