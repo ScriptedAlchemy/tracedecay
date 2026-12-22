@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 export function comparable(answer) {
   const { index: { generation, indexedAt, ...index }, stats, nodes, edges, matches, selection,
     unresolvedReferences, symbolGroups, files, sourceDigests, ...rest } = answer;
-  const strip = ({ id, ...node }) => node;
+  // T3 and the CLI scope symbol identities to their own project.
+  const strip = ({ id, identity, ...node }) => node;
   const byId = new Map([...nodes, ...matches.map(row => row.symbol), ...selection.candidates].map(node => [node.id, node]));
   const address = id => {
     const node = byId.get(id);
