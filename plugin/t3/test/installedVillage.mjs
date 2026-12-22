@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -638,7 +639,7 @@ villageTest('the installed project page returns from a lead-owned request to its
 
 villageTest('installed village walks to a linked checkout and a local branch on the same survey', async t => {
   await withVillageHost(t, async host => {
-    await promisify(execFile)('git', ['branch', 'archive/read'], {
+    execFileSync('git', ['branch', 'archive/read'], {
       cwd: host.workspaceRoot,
       env: { PATH: process.env.PATH, HOME: host.workspaceRoot, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
     });
