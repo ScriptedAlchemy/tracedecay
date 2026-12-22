@@ -51,7 +51,7 @@ class CommitMsgHookTests(unittest.TestCase):
                               capture_output=True, text=True)
 
     def test_worktree_with_empty_node_modules_lints_from_the_primary_checkout(self):
-        # scripts/dev --live leaves empty node_modules mount points in the checkout.
+        # An empty node_modules directory is not an install.
         (self.worktree / "node_modules").mkdir()
         result = self.run_hook(self.worktree)
         self.assertEqual(result.returncode, 0, result.stderr)
