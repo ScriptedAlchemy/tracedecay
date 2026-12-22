@@ -11,4 +11,3 @@ description = "Deterministic MAP-C encoding and project-memory ranking"
 sha2.workspace = true
 thiserror.workspace = true
 tracedecay-domain = { path = "../tracedecay-domain" }
-tracedecay-store = { path = "../tracedecay-store" }
