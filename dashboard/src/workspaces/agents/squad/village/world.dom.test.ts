@@ -9,7 +9,7 @@ import type * as paint from './paint.ts';
 import type { Resident } from './residents.ts';
 import { geometryBytes } from './loadBuilding.testHelper.ts';
 import { departingLane, districtPlaces, districtRoute, laneBend, streetStyle, surveySize } from './coastalDistrict.ts';
-import { coastalScene } from './coastalScene.ts';
+import { coastalScene, raiseCoast } from './coastalScene.ts';
 import type { CoastalPaintReply } from './coastalPaint.worker.ts';
 import { coastalRoute } from './coastalRoutes.ts';
 import { summit } from './springRoutes.ts';
@@ -40,6 +40,7 @@ vi.mock('three', async (importOriginal) => {
       toneMapping = 0;
       toneMappingExposure = 1;
       outputColorSpace = three.SRGBColorSpace;
+      debug = { checkShaderErrors: true };
       canvas: HTMLCanvasElement;
       constructor({ canvas }: { canvas: HTMLCanvasElement }) {
         this.canvas = canvas;
@@ -1065,6 +1066,15 @@ it('keeps the in-flight GPU fence across remount without relinking the retained 
     canvas.remove();
     bridge.release();
   }
+});
+
+it('raises the coast in steps and retires what stands when the walk closes between them', () => {
+  const steps = raiseCoast(7, true, vi.fn());
+  for (let i = 0; i < 4; i++) expect(steps.next().done).toBe(false);
+  const retired = vi.spyOn(T.BufferGeometry.prototype, 'dispose').mockClear();
+  steps.return(undefined as never);
+  expect(retired).toHaveBeenCalled();
+  expect(steps.next()).toEqual({ done: true, value: undefined });
 });
 
 it('links the programs of the mirrored canal and of late paint before the first draw', () => {

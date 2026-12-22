@@ -39,6 +39,8 @@ export function mountWorld(
   let neutral = !!transfer;
   let coast = transfer?.coast;
   let departure = coast?.origin;
+  // Reading each program's log waits for the GPU even when it linked. The browser still reports a broken one.
+  renderer.debug.checkShaderErrors = false;
   renderer.toneMapping = T.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.12;
   let graphics = drawResources(renderer);
@@ -225,6 +227,9 @@ export function mountWorld(
     reset: map.reset,
     visit: map.visit,
     get departure() { return departure; },
+    seed, software, wake,
+    /** A retained coast needs no building. */
+    get raised() { return !!coast; },
     // One render loop owns every camera position, including the trip between views.
     streets(redraw: () => void) {
       graphics.discardStaged();
