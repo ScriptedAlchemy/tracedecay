@@ -396,8 +396,9 @@ test('impact caps displayed symbols without dropping their callers or counting d
 test('impact keeps symbol evidence when attribution exceeds the work budget', async t => {
   const engine = new CodeEngine('fixture.project', 'fixture.worktree');
   t.after(() => engine.close());
-  const source = ['pub fn target() {}', ...Array.from({ length: 520 }, (_, i) => (
-    'fn candidate_' + i + '() { target(); }'
+  // Each candidate also reaches every later one, so together they reach 180,900 occurrences.
+  const source = ['pub fn target() {}', ...Array.from({ length: 600 }, (_, i) => (
+    'fn candidate_' + i + '() { target(); ' + (i < 599 ? 'candidate_' + (i + 1) + '(); ' : '') + '}'
   ))].join('\n');
   const marked = { path: 'src/lib.rs', source: 'fn helper() {}\n#[test]\nfn marked() { helper(); }' };
   const indexed = await engine.index([{ path: 'tests/dense.rs', source }, marked]);
@@ -413,7 +414,7 @@ test('impact keeps symbol evidence when attribution exceeds the work budget', as
   assert.equal(impact.coverage.testAttributionLimited, true);
   assert.deepEqual(impact.tests, []);
   assert.equal((await engine.selectProjectCodeV1('tests', 50, 3, 'tests/dense.rs', 'target')).state, 'unavailable');
-  const expected = Array.from({ length: 520 }, (_, i) => 'candidate_' + i).sort().slice(0, 256);
+  const expected = Array.from({ length: 600 }, (_, i) => 'candidate_' + i).sort().slice(0, 256);
   assert.deepEqual(impact.callers.map(row => row.name), expected);
   assert.equal(impact.coverage.resultLimitReached, true);
 
@@ -422,6 +423,16 @@ test('impact keeps symbol evidence when attribution exceeds the work budget', as
   const restored = (await engine.facts()).symbols.find(row => row.name === 'marked');
   assert.equal(restored.test, true);
   assert.equal(restored.potentialTest, undefined);
+});
+
+test('a dense file of ordinary tests keeps full attribution', async t => {
+  const engine = new CodeEngine('fixture.project', 'fixture.worktree');
+  t.after(() => engine.close());
+  const source = 'pub fn target() {}\n' + Array.from({ length: 1200 }, (_, i) => 'fn case_' + i + '() { target(); }').join('\n');
+  const { coverage } = await engine.index([{ path: 'tests/dense.rs', source }]);
+  assert.equal(coverage.testAttributionLimited, false);
+  const { symbols } = await engine.facts();
+  assert.equal(symbols.filter(row => row.test && row.potentialTest === undefined).length, 1201);
 });
 
 test('sealed facts keep occurrence identities, byte spans and evidence tied to one generation', async t => {

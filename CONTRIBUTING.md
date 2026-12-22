@@ -6,13 +6,12 @@ This guide covers local setup, tests, and contribution requirements.
 
 Use Git, Node.js 26 or newer, and the pnpm version specified by
 `packageManager` in `package.json`. Run commands at the repository root.
-Use the [Fabric setup](docs/remote-execution.md) and [workspace
-instructions](AGENTS.md) for local verification.
+Follow the [workspace instructions](AGENTS.md) for local verification.
 
 ```sh
-fabric status
-scripts/dev bazel build //crates/tracedecay-engine-node:addon
-scripts/dev bazel test //crates/tracedecay-code-index:unit_test --test_output=errors
+pnpm install
+bazel build //crates/tracedecay-engine-node:addon
+bazel test //crates/tracedecay-code-index:unit_test --test_output=errors
 ```
 
 Bazel manages the Rust toolchain and dependencies from `rust-toolchain.toml`,
@@ -23,13 +22,13 @@ To add, remove, or bump a Rust dependency, edit the manifests and refresh the
 lockfile and generated Bazel targets:
 
 ```bash
-scripts/dev bazel fetch --repo_env=CARGO_BAZEL_REPIN=workspace --repo=@c
-scripts/dev bazel run //scripts:gen_builds
+bazel fetch --repo_env=CARGO_BAZEL_REPIN=workspace --repo=@c
+bazel run //scripts:gen_builds
 ```
 
 For a targeted dependency update, use `CARGO_BAZEL_REPIN=<crate>` instead.
 Review and commit `Cargo.lock` and any generated target changes together.
-Use `scripts/dev bazel run //scripts:gen_builds -- --check` to compare generated targets
+Use `bazel run //scripts:gen_builds -- --check` to compare generated targets
 without writing. The generator uses Bazel-declared Cargo and rustc matching
 `rust-toolchain.toml`. Git and network credentials remain host prerequisites.
 
@@ -56,8 +55,8 @@ a parser. Verify Rust changes with the owning test target and the workspace
 format and Clippy checks.
 
 ```sh
-scripts/dev bazel build //:rustfmt_check
-scripts/dev bazel build --config=clippy //crates/tracedecay-engine-node/...
+bazel build //:rustfmt_check
+bazel build --config=clippy //crates/tracedecay-engine-node/...
 ```
 
 ## Adding a new language extractor
@@ -79,10 +78,10 @@ Change the shared schema first. Regenerate the consumer types and check them
 before testing the installed packages together.
 
 ```sh
-scripts/dev pnpm --dir dashboard run contracts:generate
-scripts/dev pnpm --dir dashboard run contracts:check
-scripts/dev pnpm --dir sdks/typescript run build
-scripts/dev bazel build //dashboard:npm_package
+pnpm --dir dashboard run contracts:generate
+pnpm --dir dashboard run contracts:check
+pnpm --dir sdks/typescript run build
+bazel build //dashboard:npm_package
 ```
 
 ## Commit messages
