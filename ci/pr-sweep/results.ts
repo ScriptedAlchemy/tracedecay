@@ -4,10 +4,11 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { save, sweep } from "./sweep.ts";
-import type { Environment, Input, Verdict } from "./sweep.ts";
+import type { Environment, Input } from "./sweep.ts";
+import { overall } from "./verdict.ts";
+import type { State, Verdict } from "./verdict.ts";
 
 const valid = /^[a-zA-Z0-9_-]{1,80}$/;
-type State = "running" | "passed" | "planned" | "failed" | "cancelled" | "incomplete";
 type Start = Omit<Input, "previous"> & { previous?: Input["previous"] | null };
 interface Run {
   abort: AbortController;
@@ -47,10 +48,7 @@ export function controller(env: Environment, parent = new AbortController().sign
           const previous = input.previous ?? await prior(results, input.resume);
           run.summary = await execute({ ...input, previous }, env, signal, emit);
           signal.throwIfAborted();
-          const success = input.dryRun ? "planned" : "passed";
-          const states = run.summary.map(r => r.state);
-          state = states.includes("failed") ? "failed" :
-            states.includes(success) && states.every(s => s === success || s === "skipped") ? success : "incomplete";
+          state = overall(run.summary, input.dryRun);
         } catch (error) {
           state = signal.aborted ? "cancelled" : "incomplete";
           emit(String(error));

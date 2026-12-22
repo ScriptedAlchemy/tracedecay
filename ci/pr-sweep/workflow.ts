@@ -4,6 +4,8 @@ import type { Pull } from "./repository.ts";
 
 export const checks = ["benchmark-harness", "gates", "dashboard", "linux-test", "clippy", "grammar-profiles", "shipped-cli"] as const;
 export type Check = typeof checks[number];
+/** The process.arch a check must run on. Any Linux session can run the others. shipped() accepts only x86_64-linux. */
+export const needs: Partial<Record<Check, "x64">> = { "shipped-cli": "x64" };
 export interface Step {
   name: string;
   executable: string;
@@ -11,7 +13,7 @@ export interface Step {
   directory: string;
   prepare?: "package" | "exercise" | "dashboard" | "cargo";
 }
-export interface Recipe { name: Check; steps: Step[]; minutes: number }
+export interface Recipe { name: Check; steps: Step[]; minutes: number; arch?: "x64" }
 interface Action {
   name?: string;
   uses?: string;
@@ -193,7 +195,7 @@ export async function plan(p: Pull, scope: { bazel: boolean; grammar: boolean },
       else steps.push(command(action, env));
     }
     if (!steps.some(s => s.name !== "Install workspace")) throw Error("No required commands for " + name);
-    recipes.push({ name, minutes, steps });
+    recipes.push({ name, minutes, steps, ...(needs[name] && { arch: needs[name] }) });
   }
   return recipes;
 }

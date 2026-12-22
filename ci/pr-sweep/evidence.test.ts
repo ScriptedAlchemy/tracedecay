@@ -9,13 +9,14 @@ import { collect, follow, prior } from "./evidence.ts";
 import type { Cursor, Piece } from "./evidence.ts";
 import { controller } from "./results.ts";
 import { save } from "./sweep.ts";
-import type { Input, Verdict } from "./sweep.ts";
+import type { Input } from "./sweep.ts";
+import type { Verdict } from "./verdict.ts";
 
 type Finish = (value: Verdict[] | Error) => void;
 type Result = "passed" | "failed" | "unknown" | "cancelled";
 const input = (id: string): Input & { previous: [] } =>
   ({ id, prs: [], checks: [], resume: null, retry: [], dryRun: false, previous: [] });
-const passed = [{ number: 1, state: "passed", detail: "" }];
+const passed = [{ number: 1, state: "passed", detail: "", merge: "", checks: [] }];
 
 /** A guest whose sweep writes files on demand, and a submitter directory outside it. */
 async function sweeping(t: { after(fn: () => Promise<void>): void }, id = "s") {

@@ -1,6 +1,6 @@
 import { mkdir, open, readdir, readFile, rename, stat } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 const key = /^[1-9]\d*-[a-z-]+$/;
@@ -137,15 +137,17 @@ export async function collect(directory: string, start: (cursor: Cursor) => Asyn
   } finally { await current.output?.close(); }
 }
 
-/** Reads a saved sweep's records. They all travel in one message, which Fabric limits to 1 MiB, so long reasons are cut. */
+/** Reads a saved sweep's records, including those of its AMD64 session. They all travel in one message, which Fabric limits to 1 MiB, so long reasons are cut. */
 export async function prior(directory: string, id: string | null) {
   if (!id) return [];
   if (!/^[a-zA-Z0-9_-]{1,80}$/.test(id)) throw Error("Invalid resume ID");
   const root = join(directory, id);
   await readFile(join(root, "plan.json"));
-  const records = await Promise.all((await readdir(root)).filter(name => key.test(name)).map(async name => {
+  const names = [...await readdir(root), ...(await present(readdir(join(root, "amd64"))) ?? []).map(name => "amd64/" + name)];
+  const records = await Promise.all(names.filter(path => key.test(basename(path))).map(async path => {
+    const name = basename(path);
     // An interrupted sweep can leave a log whose record never arrived. That check has no outcome to resume.
-    const record = await present(readFile(join(root, name, "result.json"), "utf8"));
+    const record = await present(readFile(join(root, path, "result.json"), "utf8"));
     if (record === undefined) return [];
     const saved = JSON.parse(record);
     return [{ name, ...saved, attempts: saved.attempts.map((attempt: { reason: string }) => ({ ...attempt, reason: attempt.reason.slice(0, 256) })) }];

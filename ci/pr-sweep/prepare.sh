@@ -3,5 +3,5 @@
 set -euo pipefail
 cd ci/pr-sweep
 pnpm --ignore-workspace --config.block-exotic-subdeps=false install --frozen-lockfile --ignore-scripts
-node build.ts "${1:?provide the prepared image digest}"
+node build.ts "$@"
 tar -cf ../../sweep-release.tar dist release.json

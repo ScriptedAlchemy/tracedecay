@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { after, before, describe, test } from "node:test";
@@ -29,12 +29,17 @@ before(async () => {
   const jobs = Object.fromEntries(names.map(name => [name, { "runs-on": "ubuntu-latest", "timeout-minutes": 5,
     steps: [{ name: "Check", run: `bash ../../${name}.sh` }] }]));
   await mkdir(join(work, ".github/workflows"), { recursive: true });
-  await writeFile(join(work, ".github/workflows/ci.yml"), JSON.stringify({ jobs }));
+  // PR 2 is a release, so it also plans the workspace's own shipped CLI job.
+  const committed = new URL("../../.github/", import.meta.url);
+  const workflow = JSON.parse(execFileSync("python3", ["-I", "-c", "import json,sys,yaml; json.dump(yaml.safe_load(sys.stdin),sys.stdout)"],
+    { input: await readFile(new URL("workflows/ci.yml", committed)), encoding: "utf8" }));
+  await cp(new URL("actions/", committed), join(work, ".github/actions"), { recursive: true });
+  await writeFile(join(work, ".github/workflows/ci.yml"), JSON.stringify({ jobs: { ...jobs, "shipped-cli": workflow.jobs["shipped-cli"] } }));
   git("-C", work, "add", ".");
   git("-C", work, "commit", "--quiet", "-m", "base");
   git("-C", work, "push", "--quiet", remote, "HEAD:refs/heads/master");
   git("-C", work, "commit", "--quiet", "--allow-empty", "-m", "change");
-  git("-C", work, "push", "--quiet", remote, "HEAD:refs/pull/1/head");
+  git("-C", work, "push", "--quiet", remote, "HEAD:refs/pull/1/head", "HEAD:refs/pull/2/head");
   const head = git("-C", work, "rev-parse", "HEAD");
 
   await mkdir(bin);
@@ -42,8 +47,8 @@ before(async () => {
 exec "${execFileSync("which", ["git"], { encoding: "utf8" }).trim()}" -c "url.file://${remote}.insteadOf=https://github.com/ScriptedAlchemy/tracedecay.git" "$@"
 `);
   await chmod(join(bin, "git"), 0o755);
-  globalThis.fetch = async () => Response.json([{ number: 1, draft: false,
-    head: { sha: head, ref: "change", repo: { full_name: "ScriptedAlchemy/tracedecay" } }, base: { ref: "master" } }]);
+  globalThis.fetch = async () => Response.json(["change", "release-please--branches--master"].map((ref, i) => ({ number: i + 1, draft: false,
+    head: { sha: head, ref, repo: { full_name: "ScriptedAlchemy/tracedecay" } }, base: { ref: "master" } })));
   // repository.ts copies the environment when it loads.
   process.env.PATH = bin + delimiter + path;
   ({ controller } = await import("./results.ts"));
@@ -225,4 +230,18 @@ describe("resume", { concurrency: true, timeout: 120_000 }, () => {
     assert.deepEqual(await s.executed(), ["clippy"]);
     assert.equal((await s.record("changed", "clippy")).source, "changed");
   });
+});
+
+test("a check for another architecture is reported and never run", { timeout: 60_000 }, async t => {
+  t.mock.property(process, "arch", "arm64");
+  const s = await setup(t);
+  await s.script("clippy", "exit 0");
+  const extra = { prs: [2], checks: ["clippy", "shipped-cli"] };
+  const first = await s.run("first", [], extra);
+  assert.equal(first.state, "incomplete", first.messages.join("\n"));
+  assert.deepEqual(first.summary.map(v => [v.state, v.detail]), [["partial", "clippy=passed shipped-cli=not-run"]]);
+  assert.match(first.summary[0].merge, /^[0-9a-f]{40}$/);
+  assert.ok(first.messages.includes("2-shipped-cli not run, needs x64"));
+  await assert.rejects(readFile(join(s.env.root, "results/first/2-shipped-cli/result.json")), { code: "ENOENT" });
+  assert.equal((await s.run("planned", [], { ...extra, dryRun: true })).summary[0].detail, "clippy shipped-cli (x64)");
 });

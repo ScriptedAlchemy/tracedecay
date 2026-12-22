@@ -7,14 +7,15 @@ import { display } from "./cli.ts";
 import { collect, prior } from "./evidence.ts";
 import { controller } from "./results.ts";
 import { attemptCheck, identity, save } from "./sweep.ts";
-import type { Environment, Input, Verdict } from "./sweep.ts";
+import type { Environment, Input } from "./sweep.ts";
+import type { Verdict } from "./verdict.ts";
 import type { Attempt } from "./run-check.ts";
 import type { Recipe } from "./workflow.ts";
 
 type Execute = (input: Input, env: Environment, signal: AbortSignal, emit: (text: string) => void) => Promise<Verdict[]>;
 const input = (id: string, extra: Partial<Input> = {}): Input =>
   ({ id, prs: [], checks: [], resume: null, retry: [], dryRun: false, ...extra });
-const verdict = (number: number, state: string): Verdict => ({ number, state, detail: "" });
+const verdict = (number: number, state: string): Verdict => ({ number, state, detail: "", merge: "", checks: [] });
 
 async function environment(t: { after(fn: () => Promise<void>): void }): Promise<Environment> {
   const root = await mkdtemp(join(tmpdir(), "pr-sweep-results-"));
@@ -284,7 +285,7 @@ test("the parent signal and close cancel running sweeps and refuse new ones", as
 
 const recipe: Recipe = { name: "gates", minutes: 30, steps: [{ name: "Gates", executable: "make", args: ["gates"], directory: "." }] };
 
-test("evidence identity binds merge, recipe, runner and image", async t => {
+test("evidence identity binds merge, recipe, runner, image and architecture", async t => {
   const env = await environment(t);
   const merge = "a".repeat(40);
   const base = identity(merge, recipe, env);
@@ -294,6 +295,7 @@ test("evidence identity binds merge, recipe, runner and image", async t => {
     identity("b".repeat(40), recipe, env),
     identity(merge, { ...recipe, minutes: 31 }, env),
     identity(merge, { ...recipe, name: "clippy" }, env),
+    identity(merge, { ...recipe, arch: "x64" }, env),
     identity(merge, { ...recipe, steps: [{ ...recipe.steps[0], args: ["gates", "--all"] }] }, env),
     identity(merge, { ...recipe, steps: [{ ...recipe.steps[0], directory: "sub" }] }, env),
     identity(merge, { ...recipe, steps: [{ ...recipe.steps[0], prepare: "cargo" }] }, env),
@@ -301,6 +303,8 @@ test("evidence identity binds merge, recipe, runner and image", async t => {
     identity(merge, recipe, { ...env, image: "image@sha256:2" }),
   ];
   assert.equal(new Set([base, ...variants]).size, variants.length + 1);
+  t.mock.property(process, "arch", process.arch === "x64" ? "arm64" : "x64");
+  assert.ok(![base, ...variants].includes(identity(merge, recipe, env)));
 });
 
 test("save replaces a file atomically with formatted JSON", async t => {

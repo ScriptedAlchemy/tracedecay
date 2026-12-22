@@ -7,18 +7,23 @@ import { RELEASE_NAME_PLACEHOLDER as name } from "@fabric/client/release/bytes";
 import { sealRelease } from "@fabric/client/release/seal";
 import { CI } from "./contract.ts";
 
-const image = process.argv[2];
-if (!/^sha256:[0-9a-f]{64}$/.test(image)) throw Error("Supply the prepared image digest");
+// One release serves every architecture, so a check's identity changes only with its own image.
+const images = Object.fromEntries(process.argv.slice(2).map(argument => {
+  const [, platform, image] = /^(linux\/(?:arm64|amd64))=(sha256:[0-9a-f]{64})$/.exec(argument) ?? [];
+  if (!platform) throw Error("Supply each prepared image as linux/arm64=DIGEST or linux/amd64=DIGEST");
+  return [platform, image];
+}));
+if (!Object.keys(images).length) throw Error("Supply a prepared image digest");
 const root = import.meta.dirname;
 const directory = join(root, "dist");
 const hash = createHash("sha256");
 const policy = await readFile(join(root, "../../scripts/ci-change-scope.py"), "utf8");
 hash.update(policy);
-for (const file of ["build.ts", "package.json", "pnpm-lock.yaml", "contract.ts", "index.ts", "evidence.ts", "repository.ts", "workflow.ts", "results.ts", "sweep.ts", "run-check.ts"]) {
+for (const file of ["build.ts", "package.json", "pnpm-lock.yaml", "contract.ts", "index.ts", "evidence.ts", "repository.ts", "workflow.ts", "results.ts", "sweep.ts", "run-check.ts", "verdict.ts"]) {
   hash.update(await readFile(join(root, file)));
 }
 const build = await createRsbuild({ cwd: root, rsbuildConfig: {
-  source: { entry: {}, define: { __POLICY__: JSON.stringify(policy), __RUNNER__: JSON.stringify(hash.digest("hex")), __IMAGE__: JSON.stringify(image) } },
+  source: { entry: {}, define: { __POLICY__: JSON.stringify(policy), __RUNNER__: JSON.stringify(hash.digest("hex")), __IMAGES__: JSON.stringify(images) } },
   output: { cleanDistPath: true },
   environments: { node: {
     plugins: [pluginModuleFederation({
@@ -31,4 +36,4 @@ await build.build();
 const publisher = "SHA256:" + createHash("sha256").update("ScriptedAlchemy/tracedecay/pr-sweep").digest("hex");
 const { digest: artifactManifest } = await sealRelease(directory, { publisher, kernels: [],
   capabilities: { [CI.id]: { expose: "./ci", contract: CI.version, descriptor: CI.descriptor } } });
-await writeFile(join(root, "release.json"), JSON.stringify({ image, ci: { publisher, artifactManifest } }) + "\n");
+await writeFile(join(root, "release.json"), JSON.stringify({ images, ci: { publisher, artifactManifest } }) + "\n");

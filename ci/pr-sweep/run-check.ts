@@ -161,7 +161,6 @@ export async function runCheck(db: Repository, p: Pull, merge: string, recipe: R
   const work = await mkdtemp(join(root, "w-"));
   try {
     if (p.fork) throw Error("Fork requires isolated execution");
-    if (recipe.name === "shipped-cli" && process.arch !== "x64") throw Error("Shipped CLI requires Linux x86_64");
     const home = join(work, "home"), tmp = join(work, "t");
     await mkdir(join(home, "bin"), { recursive: true });
     await mkdir(tmp);

@@ -135,18 +135,24 @@ pnpm install --frozen-lockfile
 ln -s "$HOME/.local/lib/fabric-cli/app/node_modules/@fabric" node_modules/@fabric
 ```
 
-Build the prepared ARM64 image from trusted files with Docker Buildx.
-Keep large image archives and Fabric work disks on a volume with room for
-the toolchain and build caches. Set the Docker storage location before
-building. The current native Span needs ARM64. A shipped x86_64 CLI stays
-incomplete on this platform.
+Build a prepared image for each architecture from trusted files with Docker
+Buildx. Keep large image archives and Fabric work disks on a volume with room
+for the toolchain and build caches. Set the Docker storage location before
+building. Most checks run on either architecture and use ARM64 when its image
+is present. The shipped CLI check needs AMD64. Without an AMD64 image it is
+reported as `not-run`, and the pull request stays incomplete.
 
 ```sh
-git archive HEAD | docker buildx build --platform linux/arm64 --load \
-  -t tracedecay-speedrun -f scripts/bazel/fabric-ci.Dockerfile -
-image=$(docker image inspect tracedecay-speedrun --format '{{.Id}}')
-scripts/dev --output sweep-release.tar ci/pr-sweep/prepare.sh "$image"
+for arch in arm64 amd64; do
+  git archive HEAD | docker buildx build --platform "linux/$arch" --load \
+    -t "tracedecay-speedrun:$arch" -f scripts/bazel/fabric-ci.Dockerfile -
+done
+digest() { docker image inspect "tracedecay-speedrun:$1" --format '{{.Id}}'; }
+scripts/dev --output sweep-release.tar ci/pr-sweep/prepare.sh \
+  "linux/arm64=$(digest arm64)" "linux/amd64=$(digest amd64)"
 ```
+
+Leave out an architecture you have no image or provider for.
 
 The last command installs the isolated application dependencies in a
 disposable guest, builds the Node federation remote, and seals its manifest.
@@ -157,16 +163,22 @@ tar -xf "$artifact_directory/files/sweep-release.tar" -C ci/pr-sweep
 ```
 
 A submitter using an exported root filesystem can set
-`TRACEDECAY_CI_ROOT` to its absolute path and supply
-`image=sha256:$(shasum -a 256 "$TRACEDECAY_CI_ROOT" | cut -d' ' -f1)`
-to the preparation command instead. The launcher checks the archive digest.
-Set `TRACEDECAY_CI_ROOT` in the ignored `ci/pr-sweep/.env` to keep that choice.
+`TRACEDECAY_CI_ROOT` (ARM64) or `TRACEDECAY_CI_ROOT_AMD64` to its absolute path
+and supply `sha256:$(shasum -a 256 "$TRACEDECAY_CI_ROOT" | cut -d' ' -f1)` as
+that platform's digest instead. The launcher checks the archive digest.
+Set these variables in the ignored `ci/pr-sweep/.env` to keep that choice.
 Rebuild the release when the image, sweep code, or trusted scope policy
 changes. Only install releases you built or verified.
 
 ### Execution and results
 
-One session owns the writable workspace, resident application, bare Git
+A Fabric session runs one architecture. The first session plans every check
+and runs those its architecture can. If the plan holds AMD64 checks, the
+command opens an AMD64 session for them while the first one works. The two
+sessions list the pull requests separately. Their results are joined only when
+both tested the same merge. Otherwise the pull request is stale.
+
+Each session owns its writable workspace, resident application, bare Git
 repository, pnpm store and Bazel caches. The application pins branch tips
 from Git, verifies the fetched heads and targets, and plans from deterministic
 test merges. A conflict blocks only that PR. The local runner includes
@@ -186,7 +198,9 @@ files and warm caches.
 The submitter saves evidence under
 `~/.local/share/tracedecay/ci/results/<sweep-id>` while the sweep runs.
 The plan arrives first. Each attempt's log and updated result record follow
-when that attempt ends, and the summary arrives last. A file still in transfer
+when that attempt ends, and the summary arrives last. AMD64 evidence is in the
+`amd64` subdirectory. The top-level summary then holds the combined verdict,
+and `--resume` reads both. A file still in transfer
 ends in `.part`. After a dropped stream, the command continues at the last
 saved byte. It gives up after five consecutive failures. Every sweep
 writes a summary, which is empty when the sweep was cancelled or stopped by an

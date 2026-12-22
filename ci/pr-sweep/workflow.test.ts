@@ -77,6 +77,7 @@ describe("plan against the workspace workflow", () => {
     const expected = checks.filter(c => c !== "grammar-profiles" || jobs(committed)[c]);
     assert.deepEqual(recipes.map(r => r.name), expected);
     for (const r of recipes) assert.equal(r.minutes, jobs(committed)[r.name]["timeout-minutes"]);
+    assert.deepEqual(recipes.filter(r => r.arch).map(r => [r.name, r.arch]), [["shipped-cli", "x64"]]);
   });
 
   it("skips a missing grammar job and reads nothing for unselected checks", async () => {
