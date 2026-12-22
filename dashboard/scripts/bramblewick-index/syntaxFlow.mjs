@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { callBinding, reaches } from './callLink.mjs';
 import { flowGraph, TooLarge } from './graph.mjs';
 import { languages } from './languages.mjs';
 
@@ -167,17 +168,17 @@ function drawRoom(frame, shared) {
     return { reference: file.binds.has(name) ? 'module' : 'unknown' };
   }
 
-  /**
-   * Whether a bare callee can mean this declaration. The engine names only
-   * file-level functions and matches them across the whole file, so a
-   * parameter, a local, an import, a builtin or a method's name can share the
-   * spelling of one that the call never reaches.
-   */
-  function reaches({ text: name }, id) {
+  /** Whether a parameter, a local or an import between here and the file binds this name. */
+  function hidden(name) {
+    for (let at = frame; at.spec; at = at.outer)
+      if (at.binds !== file.binds && (at === frame || !at.spec.hidden) && at.binds.has(name)) return true;
+    return false;
+  }
+
+  /** Whether the file binds this name to the declaration, and to nothing but declarations. */
+  function declaredAs(name, id) {
     // Rust's `Self(…)` builds the type around it, which the engine has already found.
     if (name === language.ownType) return true;
-    for (let at = frame; at.spec; at = at.outer)
-      if (at.binds !== file.binds && (at === frame || !at.spec.hidden) && at.binds.has(name)) return false;
     const declarations = file.binds.get(name), row = shared.symbols.get(id);
     return Boolean(row && declarations?.every(Boolean)) && declarations.some(node => {
       const named = node.child('name');
@@ -205,19 +206,17 @@ function drawRoom(frame, shared) {
   }
 
   function binding(name, callee) {
-    let edges = calls.get(name.start + ':' + name.end);
-    if (edges && language.names.has(name.kind) && (name.row === callee?.row || name.parent.kind === 'generic_function')) {
-      // A refused edge is settled too, so no list offers it as a link.
-      for (const edge of edges) if (!reaches(name, edge.target)) shared.settled.add(edge);
-      edges = edges.filter(edge => !shared.settled.has(edge));
-    }
-    if (edges?.length) {
-      const targets = new Set(edges.map(edge => edge.target));
-      if (targets.size !== 1) return { binding: 'unresolved' };
-      for (const edge of edges) shared.settled.add(edge);
-      return { target: edges[0].target,
-        binding: edges.some(edge => staticAuthorities.has(edge.authority)) ? 'resolved' : 'candidate' };
-    }
+    const edges = calls.get(name.start + ':' + name.end) ?? [];
+    const bare = language.names.has(name.kind) && (name.row === callee?.row || name.parent.kind === 'generic_function');
+    const targets = [...Map.groupBy(edges, edge => edge.target)].map(([id, links]) => ({ id, links,
+      declared: declaredAs(name.text, id), proven: links.some(edge => staticAuthorities.has(edge.authority)) }));
+    const possible = targets.filter(target => reaches(bare, hidden(name.text), target.declared));
+    // A refused link is settled too, so no list offers it.
+    for (const target of targets)
+      if (possible.length === 1 || !possible.includes(target)) for (const edge of target.links) shared.settled.add(edge);
+    const link = callBinding(possible.length, possible[0]?.proven ?? false);
+    if (link !== 'unresolved') return { target: possible[0].id, binding: link };
+    if (possible.length) return { binding: link };
     const from = callee && origin(callee);
     const externalModule = from && language.external(from.module);
     return { binding: 'unresolved', ...(externalModule && { externalModule }) };
