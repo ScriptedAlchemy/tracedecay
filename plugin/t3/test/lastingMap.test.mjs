@@ -233,7 +233,7 @@ test('a save that stops half way leaves the map that was there, and its remains 
   await t3.close();
   const saved = new Map(records.rows);
   // Enough folders for a map of several commits. The process dies after the first one.
-  await add(root, Array.from({ length: 1500 }, (_, i) => `lib/d${i}/a.ts`));
+  await add(root, Array.from({ length: 2500 }, (_, i) => `lib/d${i}/a.ts`));
   let commits = 0;
   t3 = await launch(root, records, { before: () => commits++ ? 'undeclared' : undefined });
   await assert.rejects(t3.lots());

@@ -138,7 +138,7 @@ test('a server killed between and inside the commits of a map keeps the map it h
   const root = await repository('one', files('src', 5));
   const [, { lots }] = await session([create('alpha', root), doors('alpha')]);
   const saved = stored();
-  await add(root, Array.from({ length: 1500 }, (_, i) => `lib/d${i}/a.ts`));
+  await add(root, Array.from({ length: 2500 }, (_, i) => `lib/d${i}/a.ts`));
   // The first commit writes parts. The second one dies before T3 finishes it.
   await session([doors('alpha')], { crashAt: 2 });
   const torn = stored(), rows = new Map(torn.map(row => [row.record_key, row.value_json]));
