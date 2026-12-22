@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import { promisify } from 'node:util';
 import { gunzipSync } from 'node:zlib';
 import * as Effect from 'effect/Effect';
+import { untracedTests } from '../src/core/projectCode.ts';
 import { identity } from '../src/schema.ts';
 import { note, recordPrompt, providerJournal, recoveryHost, turnInput } from './deliveryRecoveryFixture.mjs';
 import { currentFixtureHost } from './fixtureHost.mjs';
@@ -293,14 +294,15 @@ measuredTest('hosted, retained standalone and one-shot standalone readers over t
       let baseline;
       for (const [name, input] of Object.entries(queries)) {
         const answers = await queryAll(input);
-        // The native worker withholds tests on a dense sample. Require the
-        // matching impact query to report that specific limitation first.
-        if (name === 'tests' && row.semantics.impact.testAttributionLimited && answers.hosted.error) {
-          row.semantics.tests = { refusals: refusals(answers, input, paths.main, 'unavailable'),
-            ms: Object.fromEntries(Object.entries(answers).map(([surface, answer]) => [surface, answer.ms])) };
-          continue;
+        // A sample too dense to trace still names the symbol, and must say that no test was looked for.
+        const untraced = name === 'tests' && row.semantics.impact.testAttributionLimited;
+        const samples = matched(answers, name, untraced ? { ...main, testPath: undefined } : main);
+        if (untraced) {
+          for (const { value } of Object.values(answers)) {
+            assert.ok(value.coverage.limitations.includes(untracedTests));
+            assert.deepEqual([value.edges, value.symbolGroups, value.coverage.resultLimitReached], [[], undefined, true]);
+          }
         }
-        const samples = matched(answers, name, main);
         const value = answers.hosted.value;
         for (const { path, digest } of value.sourceDigests) assert.equal(digest, await bytes(join(paths.main, path)));
         row.semantics[name] = {
@@ -308,6 +310,7 @@ measuredTest('hosted, retained standalone and one-shot standalone readers over t
           coverage: value.coverage.state, filesIndexed: value.coverage.filesIndexed,
           resultLimitReached: value.coverage.resultLimitReached,
           testAttributionLimited: value.coverage.limitations.includes('Native test attribution exceeded its work budget.'),
+          testsLookedUp: !untraced,
           testFound: value.nodes.some(node => node.path === target.testPath),
           ms: Object.fromEntries(Object.entries(samples).map(([surface, sample]) => [surface, sample.ms])),
         };

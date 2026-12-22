@@ -14,7 +14,8 @@ const providers = ['codex', 'claude'];
 const session = provider => ({ provider, sessionId: provider + '-session' });
 
 function rows(file, sql) {
-  const db = new DatabaseSync(file, { readOnly: true });
+  // The scheduler takes short write locks on the same file.
+  const db = new DatabaseSync(file, { readOnly: true, timeout: 5000 });
   try {
     return db.prepare(sql).all();
   } finally {
@@ -22,7 +23,8 @@ function rows(file, sql) {
   }
 }
 
-export async function standalone(t, { root, repo, env, phase, time }) {
+// `automation` replaces the default configuration, which refuses paid generation.
+export async function standalone(t, { root, repo, env, phase, time, automation: generation }) {
   const entry = await realpath(cli);
   const manifest = JSON.parse(await readFile(join(dirname(entry), '../../package.json'), 'utf8'));
   assert.equal(manifest.name, '@tracedecay/standalone');
@@ -80,18 +82,30 @@ export async function standalone(t, { root, repo, env, phase, time }) {
     assert.ok(inventory.operations.some(entry => entry.flag === flag), flag);
   if (!phase) {
     for (const provider of providers) assert.equal((await conversation(provider, 'capture-grant')).cursor, 0);
-    await writeFile(config, JSON.stringify({ version: 1, settings: {
-      enabled: true, backend: null, paidGeneration: 'refused',
-    }, jobs: [], summaryConsent: [] }));
-  } else {
+  }
+  if (generation || !phase) {
+    await writeFile(config, JSON.stringify({ version: 1, ...(generation?.config ?? {
+      settings: { enabled: true, backend: null, paidGeneration: 'refused' }, jobs: [], summaryConsent: [],
+    }) }));
+  }
+  if (phase) {
     for (const provider of providers) {
       const { cursor } = await conversation(provider, 'capture-status');
       const { entry } = await invoke(automation({ operation: 'observe-source', ...session(provider), newestSourceId: cursor }));
       assert.equal(entry.state, 'pending');
     }
   }
+  const schedule = () => {
+    const child = start([...automation({ operation: 'tick' }), '--automation-every-ms', '1000',
+      ...(generation ? ['--automation-provider', generation.config.settings.backend] : [])]);
+    // Keep the pipe empty. A long run could otherwise block the scheduler on its own output.
+    child.printed = '';
+    child.stdout.setEncoding('utf8').on('data', chunk => { child.printed = (child.printed + chunk).slice(-400); });
+    return child;
+  };
+  let scheduler;
   const servers = await time('standalone-start', async () => {
-    const scheduler = start([...automation({ operation: 'tick' }), '--automation-every-ms', '1000']);
+    scheduler = schedule();
     const mcp = start([...scope, '--mcp']);
     const lines = createInterface({ input: mcp.stdout })[Symbol.asyncIterator]();
     let id = 0;
@@ -126,9 +140,10 @@ export async function standalone(t, { root, repo, env, phase, time }) {
       headers: { origin, 'content-type': 'application/json', authorization: authorized ? 'Bearer ' + hash.slice(1) : '' },
     });
     assert.equal((await source({}, false)).status, 403);
-    return { mcp, rpc, tool, server, lsp, dashboard, source, scheduler };
+    return { mcp, rpc, tool, server, lsp, dashboard, source };
   });
-  const { mcp, tool, server, lsp, dashboard, source, scheduler } = servers;
+  const { mcp, tool, server, lsp, dashboard, source } = servers;
+  const roles = new Map([[mcp.pid, 'mcp'], [server.pid, 'lsp'], [dashboard.pid, 'dashboard'], [scheduler.pid, 'scheduler']]);
   const receipts = new Map();
   const verifyScheduler = () => Promise.race([
     scheduler.done.then(exit => assert.fail('Scheduler exited before convergence ' + JSON.stringify(exit))),
@@ -140,13 +155,14 @@ export async function standalone(t, { root, repo, env, phase, time }) {
       assert.ok(lease.owner.startsWith('standalone:' + scheduler.pid + ':'));
       assert.ok(lease.expiresAtMs > Date.now());
       assert.equal(lease.owners, 1);
-      assert.equal(lease.parked, phase ? providers.length : 0);
-    }),
+      assert.equal(lease.parked, phase && !generation ? providers.length : 0);
+    }, { timeout: 45_000 }),
   ]);
-  const validate = async items => {
+  // `recent` limits the exact reads. Every row is still counted.
+  const validate = async (items, recent = items) => {
     const stored = rows(history, 'SELECT runId, revision, record FROM tracedecay_exchanges');
     assert.equal(stored.length, items.length);
-    for (const item of items) {
+    for (const item of recent) {
       const row = stored.find(row => row.runId === 'Stop:id:' + item.id);
       assert.ok(row);
       assert.equal(JSON.parse(row.record).messages[0].text, item.text);
@@ -165,7 +181,41 @@ export async function standalone(t, { root, repo, env, phase, time }) {
     }
   };
   return {
-    roles: new Map([[mcp.pid, 'mcp'], [server.pid, 'lsp'], [dashboard.pid, 'dashboard'], [scheduler.pid, 'scheduler']]),
+    files: { history, jobs: store },
+    roles,
+    capture: provider => conversation(provider, 'capture-status'),
+    revision: id => receipts.get(id),
+    jobs: sql => rows(store, sql),
+    leaseOwner: () => rows(store, 'SELECT owner FROM automation_lease')[0].owner,
+    // An acknowledged event sent again must be refused.
+    async replay(item) {
+      const before = await conversation(item.provider, 'capture-status');
+      const { state } = await hook(item, 1);
+      assert.deepEqual(await conversation(item.provider, 'capture-status'), before);
+      return state;
+    },
+    // A second scheduler on the same store must stop, and the first must keep the lease.
+    async contend() {
+      const rival = schedule();
+      const timer = setTimeout(() => rival.kill('SIGKILL'), 10_000);
+      const { code, stderr } = await rival.done;
+      clearTimeout(timer);
+      await verifyScheduler();
+      return { code, refusal: (rival.printed + stderr).trim() };
+    },
+    // Kill the scheduler. Its successor waits for the lease to expire.
+    async replaceScheduler() {
+      const killed = performance.now();
+      roles.delete(scheduler.pid);
+      scheduler.kill('SIGKILL');
+      assert.equal((await scheduler.done).signal, 'SIGKILL');
+      const [{ expiresAtMs }] = rows(store, 'SELECT expiresAtMs FROM automation_lease');
+      await new Promise(done => setTimeout(done, Math.max(0, expiresAtMs - Date.now()) + 50));
+      scheduler = schedule();
+      roles.set(scheduler.pid, 'scheduler');
+      await verifyScheduler();
+      return performance.now() - killed;
+    },
     verifyScheduler,
     async ingest(items, width) {
       const queued = performance.now();
