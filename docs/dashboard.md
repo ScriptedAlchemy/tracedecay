@@ -92,7 +92,8 @@ repositories. Choose one in the **Checkout** picker, or open its entrance.
   its Git data names that folder. A link that leaves the folder is never followed.
 - A submodule that isn't checked out keeps an entrance that says so.
 - A repository that `ignoreRepositories` in the folder's `t3.json` names stays
-  closed. So does a bare repository, which has no files checked out.
+  closed, however the file spells its path. So does a bare repository, which has
+  no files checked out.
 - Files of the folder itself show names and sizes. There is no revision, so they
   have no source view or code links. Hidden files and `node_modules` are left out.
 - Up to 128 repositories and 20,000 loose files are listed, nearest the top first.

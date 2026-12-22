@@ -160,12 +160,9 @@ export const checkoutSessions = Effect.fn('TraceDecay.checkoutSessions')(functio
     const reads = makeReads({ ...standaloneReads, deadlineMs: budget });
     const scope = yield* Scope.fork(owner);
     const session = { checkoutId, scope, active: 0 };
-    if (git) session.use = yield* Scope.provide(openStandaloneQuerySession({
-      root, open: options => openStandaloneQueries({ ...options, projectFolder, ...(cache && { cache }) }), reads }), scope);
-    else {
-      const queries = yield* Effect.cached(Scope.provide(openFolderQueries({ root, checkoutId, cache, projectFolder }), scope));
-      session.use = use => reads.exclusive(Effect.flatMap(queries, use));
-    }
+    session.use = yield* Scope.provide(openStandaloneQuerySession({ root, reads, ...(git
+      ? { open: options => openStandaloneQueries({ ...options, projectFolder, ...(cache && { cache }) }) }
+      : { open: () => openFolderQueries({ root, checkoutId, cache, projectFolder }), verify: () => Effect.void }) }), scope);
     sessions.set(root, session);
     for (const [path, { active, scope }] of sessions) {
       if (sessions.size <= openSessions) break;

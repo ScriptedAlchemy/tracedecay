@@ -132,13 +132,13 @@ export const openDashboardProjects = Effect.fn('TraceDecay.openDashboardProjects
   });
 
   // Every checkout this listener has admitted, for the saved map.
-  const checkouts: { root: string; checkoutId: string; placeId: string; git: boolean; projectFolder: string }[] = [];
-  const remember = Effect.fn('TraceDecay.rememberDashboardPlace')(function* ({ root, checkoutId, git }: Place, projectFolder: string) {
+  const checkouts: { root: string; checkoutId: string; placeId: string; git: boolean; projectFolder: string; inner: boolean }[] = [];
+  const remember = Effect.fn('TraceDecay.rememberDashboardPlace')(function* ({ root, checkoutId, git }: Place, projectFolder: string, inner: boolean) {
     if (checkouts.some(row => row.checkoutId === checkoutId)) return;
     const placeId = yield* placeIdentity(root);
-    if (!checkouts.some(row => row.checkoutId === checkoutId)) checkouts.push({ root, checkoutId, placeId, git, projectFolder });
+    if (!checkouts.some(row => row.checkoutId === checkoutId)) checkouts.push({ root, checkoutId, placeId, git, projectFolder, inner });
   });
-  yield* Effect.forEach(granted, ({ place }) => remember(place, place.root), { discard: true });
+  yield* Effect.forEach(granted, ({ place }) => remember(place, place.root, false), { discard: true });
 
   // Repositories come and go inside a folder that is already granted, so they
   // are looked for on each listing. A new grant still needs a new launch.
@@ -168,7 +168,7 @@ export const openDashboardProjects = Effect.fn('TraceDecay.openDashboardProjects
         if (!checkout || seen.has(checkout.checkoutId) || room-- <= 0) continue;
         const place = { root: checkout.root, projectId: checkout.projectId, checkoutId: checkout.checkoutId, git: true };
         const entry = { place, grant: null, within, path, submodule: kind === 'submodule' };
-        const recorded = yield* remember(place, projectOf(within)).pipe(Effect.as(true), Effect.orElseSucceed(() => false));
+        const recorded = yield* remember(place, projectOf(within), true).pipe(Effect.as(true), Effect.orElseSucceed(() => false));
         if (!recorded) continue;
         entries.set(place.checkoutId, entry);
         admit(entry);

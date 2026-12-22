@@ -124,7 +124,8 @@ export function streetIndex() {
       settled = undefined;
       const next = address.offset + survey.entries.length;
       if (survey.entries.length && next < survey.total) expect({ directory: address.directory, offset: next });
-      for (const entry of survey.entries) if (entry.folder) expect({ directory: entry.path, offset: 0 });
+      // The streets behind another repository's entrance are read through that repository.
+      for (const entry of survey.entries) if (entry.folder && !entry.repository) expect({ directory: entry.path, offset: 0 });
     },
     settled: (row: number) => (settled ??= new Set([...pages.values()].flatMap(({ rows }) => [...rows]))).has(row),
     get complete() { return !frontier.size; },

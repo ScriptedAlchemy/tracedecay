@@ -80,10 +80,10 @@ export function dashboardProjectMethods(projects, useReader, run, invalidInput, 
       if (held && !more) return;
       const counts = new Map([[checkoutId, yield* census(root)]]);
       // One checkout that cannot be counted must not hold up the others. It is settled when it is asked for.
-      // Members are settled as they are asked for, nearest first. A project can hold many.
-      const inner = new Set();
-      if (!held) for (const row of yield* projects.list()) {
-        if (row.within) inner.add(row.checkoutId);
+      // Members are settled as they are asked for, nearest first. A project can hold many, and
+      // listing them starts several Git processes for each, so a member never asks for the list.
+      const inner = projects.checkouts.some(row => row.checkoutId === checkoutId && row.inner);
+      if (!held && !inner) for (const row of yield* projects.list()) {
         if (row.within || places.has(placeIds.get(row.checkoutId)) || counts.has(row.checkoutId)) continue;
         const count = yield* Effect.option(Effect.flatMap(projects.authorize(row), identity => census(identity.root)));
         if (count._tag === 'Some') counts.set(row.checkoutId, count.value);
@@ -101,7 +101,7 @@ export function dashboardProjectMethods(projects, useReader, run, invalidInput, 
           // Another dashboard may already have added the annex this page needs.
           const grow = !!more && asked === checkoutId && landRows(claim?.land ?? []) <= landRows(held?.land ?? []);
           if (claim && !grow) continue;
-          coast.adopt(id, coast.propose(id, counts.get(asked), 0, grow, inner.has(asked)));
+          coast.adopt(id, coast.propose(id, counts.get(asked), 0, grow, inner && asked === checkoutId));
           next.set(id, coast.get(id));
         }
         return next;

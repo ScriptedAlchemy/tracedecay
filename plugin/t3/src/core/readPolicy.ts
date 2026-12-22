@@ -4,6 +4,7 @@ import { isAbsolute, join, sep } from 'node:path';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { git } from './git.mjs';
+import { isBare, tracksInside } from './memberCheckouts.mjs';
 import { codePath } from './path.ts';
 
 
@@ -157,6 +158,20 @@ const gitClass = (root: string, relative: string, newEditorFile = false) => Effe
   return yield* unavailable();
 });
 
+// Git lists the files of a bare repository as untracked ones, but they are that
+// repository's own. One that this checkout tracks, as a test fixture, is a folder like any other.
+const inBareRepository = (root: string, relative: string) => Effect.gen(function* () {
+  for (let end = relative.lastIndexOf('/'); end > 0; end = relative.lastIndexOf('/', end - 1)) {
+    const folder = relative.slice(0, end);
+    if ((yield* isBare(join(root, folder))) && !(yield* tracksInside(root, folder))) return true;
+  }
+  return false;
+});
+const classOf = (root: string, relative: string, newEditorFile = false) => Effect.gen(function* () {
+  const value = yield* gitClass(root, relative, newEditorFile);
+  return value === 'untracked' && (yield* inBareRepository(root, relative)) ? 'outside' as const : value;
+}).pipe(Effect.mapError(gitFailure));
+
 const readable = (value: ReadClass) => value === 'tracked' || value === 'untracked';
 
 // Reads the inspected file through a descriptor that refuses a final symlink,
@@ -205,7 +220,7 @@ export const makeReadPolicy = Effect.fn('TraceDecay.makeReadPolicy')(function* (
         error instanceof ReadPolicyError ? error : unavailable()));
     if (resolved.state === 'refused') return Object.freeze({ path, class: resolved.class }) as Inspection;
     if (resolved.state === 'new-editor-file') return yield* invalidInput();
-    const value = yield* gitClass(root, resolved.relative).pipe(Effect.mapError(gitFailure));
+    const value = yield* classOf(root, resolved.relative);
     const inspection: Inspection = Object.freeze({ path, class: value });
     if (readable(value)) issued.set(inspection, { absolute: resolved.absolute, identity: resolved.identity });
     return inspection;
@@ -223,7 +238,7 @@ export const makeReadPolicy = Effect.fn('TraceDecay.makeReadPolicy')(function* (
     const resolved = yield* resolveRequest(root, path.split('/'), true).pipe(Effect.mapError(error =>
       error instanceof ReadPolicyError ? error : unavailable()));
     if (resolved.state === 'refused') return yield* refusal(resolved.class);
-    const value = yield* gitClass(root, resolved.relative, resolved.state === 'new-editor-file').pipe(Effect.mapError(gitFailure));
+    const value = yield* classOf(root, resolved.relative, resolved.state === 'new-editor-file');
     if (!readable(value)) return yield* refusal(value);
   });
 

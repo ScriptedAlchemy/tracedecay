@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cp, mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -15,6 +15,8 @@ import { createWorker } from '../engine.mjs';
 import { dashboardLand } from '../src/core/dashboardLand.ts';
 import { dashboardProjectMethods } from '../src/core/dashboardProjectData.mjs';
 import { openDashboardProjects } from '../src/core/dashboardProjects.ts';
+import { districtCache } from '../src/core/districtCache.mjs';
+import { makeReadPolicy } from '../src/core/readPolicy.ts';
 import { checkoutMembers, folderCensus, maxMembers, memberKey, proveMember, withheldCheckouts } from '../src/core/memberCheckouts.mjs';
 import { listMembers } from '../src/projectMembers.ts';
 import { checkoutSessions } from '../standalone.mjs';
@@ -355,6 +357,39 @@ test('a repository that t3.json ignores stays closed however it is found', async
   assert.deepEqual((await Effect.runPromise(checkoutMembers(root, withheld))).rows.filter(row => row.closed), []);
 });
 
+test('an ignored submodule stays closed however its path is spelled', async t => {
+  const temp = await scratch(t), library = await repository(join(temp, 'library'), 'library');
+  const root = await repository(join(temp, 'project'), 'project');
+  for (const path of ['vendor/plain', 'vendor/Priv\u00e9']) git(root, 'submodule', '--quiet', 'add', library, path);
+  await symlink('vendor', join(root, 'alias'));
+  await symlink(root, join(temp, 'linked'));
+  // Another case or Unicode form is the same folder only where the disk says so.
+  const same = async path => await realpath(join(root, path)).then(() => true, () => false);
+  const spellings = [['vendor/plain', 'alias/plain'], ['vendor/plain', join(temp, 'linked/vendor/plain')]];
+  if (await same('vendor/PLAIN')) spellings.push(['vendor/plain', 'Vendor/PLAIN']);
+  if (await same('vendor/Prive\u0301')) spellings.push(['vendor/Priv\u00e9', 'vendor/Prive\u0301']);
+  for (const project of [root, join(temp, 'linked')]) for (const [path, spelled] of spellings) {
+    await write(root, { 't3.json': JSON.stringify({ ignoreRepositories: [spelled] }) });
+    const { survey, members } = open(t, project);
+    assert.deepEqual((await members()).members.map(row => [row.path, row.closed]).filter(([, closed]) => closed), [[path, 'not-listed']], spelled);
+    assert.equal((await survey({}, { submodule: [path] })).state, 'unavailable', spelled);
+  }
+});
+
+test('a repository deep inside tracked folders keeps its names to itself', async t => {
+  const temp = await scratch(t), deep = 'one/two/three/four';
+  const root = await repository(join(temp, 'project'), 'project', { [deep + '/tracked.ts']: '', 'one/two/three/beside.ts': '' });
+  await repository(join(root, deep), 'nested', { 'later.ts': '' });
+  const { survey, members } = open(t, root);
+  for (const ignored of [[], [deep]]) {
+    await write(root, { 't3.json': JSON.stringify({ ignoreRepositories: ignored }) });
+    assert.deepEqual((await members()).members.map(row => [row.path, row.closed]), [[deep, ignored.length ? 'not-listed' : undefined]]);
+    for (const search of ['tracked', 'later']) assert.deepEqual((await survey({ search })).entries, [], search);
+    assert.equal((await survey({ directory: deep })).state, 'unavailable');
+    assert.deepEqual((await survey({ search: 'beside' })).entries.map(entry => entry.path), ['one/two/three/beside.ts']);
+  }
+});
+
 test('a tracked folder that becomes a repository belongs to that repository alone', async t => {
   const temp = await scratch(t);
   const root = await repository(join(temp, 'outer'), 'outer', { 'part/a.ts': 'export const partial = 1;\n', 'part/b/c.ts': '', 'z.ts': '', 'broken/kept.ts': '' });
@@ -392,6 +427,45 @@ test('a bare repository is one closed entrance', async t => {
   assert.deepEqual([...closed], [['a/b/c/mirror.git', 'bare']]);
   assert.ok(files.has('fixture.git/HEAD'));
   assert.ok(![...files.keys()].some(path => path.startsWith('a/')));
+
+  // Nor is code inside it found, or read by its path. What this checkout tracks is its own.
+  const hook = name => `export function ${name}() { return 1; }\n`, bare = 'a/b/c/mirror.git/hooks/deploy.ts', own = 'fixture.git/hooks/deploy.ts';
+  await write(checkout, { [bare]: hook('hidden'), [own]: hook('shown') });
+  git(checkout, 'add', own);
+  const { worker, survey } = open(t, checkout);
+  const page = await survey();
+  const places = request => worker.query({ input: { worldPlaces: { environmentId, checkoutId: page.checkoutId, head: page.head, ...request } } });
+  const code = async text => JSON.stringify((await worker.query({ input: { projectCode: { operation: 'search', text, limit: 10 } } })).nodes ?? []);
+  for (const [path, name, open] of [[bare, 'hidden', false], [own, 'shown', true]]) {
+    assert.equal((await places({ path })).state === 'page', open, path);
+    assert.equal(JSON.stringify(await places({ search: name })).includes(path), open, path);
+    assert.equal((await code(name)).includes(path), open, path);
+    const policy = await Effect.runPromise(makeReadPolicy(checkout));
+    assert.equal(await Effect.runPromise(policy.classify(path)), open ? 'tracked' : 'outside');
+  }
+});
+
+test('the doors of a project outlast every repository read after it', async t => {
+  const temp = await scratch(t), directory = join(temp, 'cache'), root = await repository(join(temp, 'project'), 'project');
+  const inner = await repository(join(root, 'inner'), 'inner');
+  await mkdir(directory);
+  const cache = { retention: 'derived', directory };
+  const { survey } = open(t, root, cache);
+  await survey();
+  await survey({}, { repositoryRoot: inner });
+  const rows = async () => JSON.parse(await readFile(join(directory, 'bramblewick-land-v3.json'), 'utf8'));
+  const [member, own] = await rows();
+  assert.deepEqual([member[3], own[3]], [undefined, 'own']);
+  const name = i => createHash('sha256').update('checkout ' + i).digest('hex');
+  const plan = { parcels: new Map(), streets: new Map(), gone: new Map(), closed: new Map(), freed: [], peak: 0, next: 0 };
+  const store = districtCache(cache);
+  await store.previous(own[0]);
+  for (let i = 0; i < maxMembers + 4; i++) await store.save({ checkout: name(i), survey: plan }, new AbortController().signal);
+  const again = districtCache(cache);
+  assert.ok(await again.previous(own[0]), 'The project itself is never the one to leave');
+  assert.ok(await again.previous(name(4)), 'As many repositories as T3 lists are kept');
+  assert.equal(await again.previous(name(3)), undefined);
+  assert.equal((await rows()).length, maxMembers + 1);
 });
 
 test('adding or removing a repository moves no door that already stands', async t => {
@@ -468,8 +542,9 @@ test('T3 decides which repositories belong, and equal names never join', async t
 });
 
 /** The standalone dashboard's own methods over real readers. */
-async function dashboard(t, root, temp, registry) {
-  const projects = await Effect.runPromise(openDashboardProjects(root, registry));
+async function dashboard(t, root, temp, registry, listing = () => {}) {
+  const opened = await Effect.runPromise(openDashboardProjects(root, registry));
+  const projects = { ...opened, list: () => { listing(); return opened.list(); } };
   const store = dashboardLand({ map: join(temp, 'map.sqlite') }, projects.checkouts, reason => assert.fail(reason));
   const scope = await Effect.runPromise(Scope.make());
   t.after(() => Effect.runPromise(Scope.close(scope, Exit.void)));
@@ -529,6 +604,38 @@ test('the standalone dashboard opens a folder of repositories and withdraws them
   await writeFile(registry, JSON.stringify([{ root, state: 'archived' }]));
   await assert.rejects(methods.directory({ ...address(apiRow), ...top }), { reason: 'denied' });
   assert.deepEqual((await methods.projects({})).map(row => row.label), ['home']);
+});
+
+test('land for a repository inside a project does not list the whole project again', async t => {
+  const temp = await scratch(t), root = join(temp, 'project');
+  for (const name of ['api', 'web']) await repository(join(root, name), name);
+  let listings = 0;
+  const methods = await dashboard(t, root, temp, undefined, () => { listings++; });
+  const [project, ...inner] = await methods.projects({});
+  const claims = [];
+  for (const { projectId, checkoutId } of [project, ...inner]) claims.push([checkoutId, await methods.land({ projectId, checkoutId })]);
+  assert.equal(listings, 2, 'Once for the page and once for the project');
+  assert.equal(sharedRegions(claims).land.size, 3);
+  assert.deepEqual(claims.map(([, { gate }]) => gate >= 2 ** 20), [false, true, true]);
+});
+
+test('a cancelled read leaves a folder without Git open for the next one', async t => {
+  const temp = await scratch(t), root = join(temp, 'folder');
+  await write(root, { 'notes.md': '' });
+  const checkouts = [{ root, projectFolder: root, git: false, checkoutId: createHash('sha256').update(root).digest('hex') }];
+  const scope = await Effect.runPromise(Scope.make());
+  t.after(() => Effect.runPromise(Scope.close(scope, Exit.void)));
+  const useReader = await Effect.runPromise(Scope.provide(checkoutSessions({ checkouts }, undefined, 20_000), scope));
+  const count = () => Effect.runPromise(useReader(root, reader => Effect.map(reader.survey({ directory: '', offset: 0, branches: false }), page => page.count)));
+  // Before the folder was ever opened, and while a read is under way.
+  await assert.rejects(Effect.runPromise(useReader(root, () => Effect.never), { signal: AbortSignal.timeout(1) }));
+  assert.equal(await count(), 1);
+  const stop = new AbortController();
+  await assert.rejects(Effect.runPromise(useReader(root, reader => Effect.suspend(() => {
+    setImmediate(() => stop.abort());
+    return Effect.andThen(reader.survey({ directory: '', offset: 0, branches: false }), Effect.never);
+  })), { signal: stop.signal }));
+  assert.equal(await count(), 1);
 });
 
 test('eight checkouts stay open, and the one read longest ago makes room unless it is in use', async t => {

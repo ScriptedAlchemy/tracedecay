@@ -11,6 +11,7 @@ plugin/t3/test/mcpSurface.test.mjs
 plugin/t3/test/nativePlaceCalls.test.mjs
 plugin/t3/test/portableHistory.test.mjs
 plugin/t3/test/projectCodeDigest.test.mjs
+plugin/t3/test/memberLand.test.mjs
 plugin/t3/test/projectMembers.test.mjs
 plugin/t3/test/readLimits.test.mjs
 plugin/t3/test/readTimeouts.test.mjs

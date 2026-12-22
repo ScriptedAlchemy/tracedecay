@@ -294,7 +294,7 @@ const memberIndex = (rows, environmentId) => new Map(rows.map(({ path, kind, che
 // A directory census uses Git's index and visible paths, independent of the
 // bounded symbol sample. No file bodies or checkout paths go into a map frame.
 const survey = Effect.fn('TraceDecay.survey')(function* (
-  { root, physicalCheckoutId, checkoutPath, registeredRoot, workspaceRoot, land, withheld },
+  { root, own, physicalCheckoutId, checkoutPath, registeredRoot, workspaceRoot, land, withheld },
   { directory, offset, branches, environmentId, search = '', filesOnly = false, locate, standalone },
 ) {
   search = search.trim().toLowerCase();
@@ -482,7 +482,7 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
         Effect.orElseSucceed(() => { partial = true; return undefined; }),
       ));
       planned = prior?.key === key ? prior : {
-        key, checkout, survey: surveyLand(paths, untracked, recent, previous, landName(checkout)),
+        key, checkout, own, survey: surveyLand(paths, untracked, recent, previous, landName(checkout)),
       };
     }
     const page = directoryEntries(paths, directory, changed, search, offset, filesOnly, locate, planned?.survey.parcels, members);
@@ -677,7 +677,7 @@ function folderBinding(root) {
 
 // Without Git there is no revision, ignore rule or change to report. The names
 // and sizes are the folder's own, and `partial` says that they prove no more.
-const workspacePage = Effect.fn('TraceDecay.workspacePage')(function* ({ root, identity, land, withheld }, query) {
+const workspacePage = Effect.fn('TraceDecay.workspacePage')(function* ({ root, own, identity, land, withheld }, query) {
   const { directory, offset, branches, environmentId, filesOnly = false, locate, standalone } = query;
   const search = (query.search ?? '').toLowerCase().trim();
   const visible = part => !part.startsWith('.') && part !== 'node_modules';
@@ -699,7 +699,7 @@ const workspacePage = Effect.fn('TraceDecay.workspacePage')(function* ({ root, i
     const previous = prior?.survey ?? (yield* Effect.tryPromise(() => land.cache.previous(checkout)).pipe(
       Effect.orElseSucceed(() => undefined)));
     planned = prior?.key === key ? prior
-      : { key, checkout, survey: districtSurvey([...paths], { previous, key: landName(checkout) }) };
+      : { key, checkout, own, survey: districtSurvey([...paths], { previous, key: landName(checkout) }) };
   }
   const page = directoryEntries(paths, directory, new Set(), search, offset, filesOnly, locate, planned?.survey.parcels, members);
   if (!page) return unavailable;
@@ -832,7 +832,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       if (!folder || !input?.survey || Object.keys(input).length !== 1 ||
           (worktreePath != null && worktreePath !== workspaceRoot)) return unavailable;
       return yield* withheldCheckouts(projectFolder).pipe(
-        Effect.flatMap(withheld => workspacePage({ root: workspaceRoot, identity: folder, land, withheld }, input.survey)),
+        Effect.flatMap(withheld => workspacePage({ root: workspaceRoot, own: projectFolder === workspaceRoot, identity: folder, land, withheld }, input.survey)),
         Effect.orElseSucceed(() => unavailable));
     }
     yield* engines.releaseWhere(({ current }) => !present(current.checkout));
@@ -879,7 +879,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     const own = files => ownSample(checkout.root, files, withheld);
     if (input.survey) {
       return yield* survey({
-        root: checkout.root, physicalCheckoutId: checkout.checkoutId, checkoutPath, registeredRoot, workspaceRoot, land, withheld,
+        root: checkout.root, own: projectFolder === workspaceRoot && checkout.root === registeredRoot, physicalCheckoutId: checkout.checkoutId, checkoutPath, registeredRoot, workspaceRoot, land, withheld,
       }, input.survey);
     }
     const { root } = checkout;

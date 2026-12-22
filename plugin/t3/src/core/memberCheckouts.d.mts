@@ -14,6 +14,8 @@ export function memberKey(project: string, root: string): string;
 export function checkoutMark(checkout: Pick<Checkout, 'root' | 'commonDirectory'>): Effect.Effect<CheckoutMark, Error>;
 export function holdsCommit(root: string, commit: string): Effect.Effect<boolean, Error>;
 export function proveMember(root: string, path: string): Effect.Effect<MemberProof, Error>;
+export function isBare(folder: string): Effect.Effect<boolean, Error>;
+export function tracksInside(root: string, directory: string): Effect.Effect<boolean, Error>;
 export function submodulePaths(root: string): Effect.Effect<ReadonlySet<string>, Error>;
 export function withheldCheckouts(project: string, base?: string): Effect.Effect<Withheld, Error>;
 export function submoduleCheckout(root: string, steps: readonly string[], withheld: Withheld): Effect.Effect<Checkout | null, Error>;

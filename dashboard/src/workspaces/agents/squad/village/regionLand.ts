@@ -40,7 +40,7 @@ export function useRegionLand(places: readonly TravelPlace[] | undefined, active
   const plan = useSyncExternalStore(watch, () => plans.get(scope));
   const known = useSyncExternalStore(watch, () => claims.get(scope)) ?? noClaims;
   const ids = JSON.stringify((places ?? []).map(place => place.id).sort());
-  const generations = JSON.stringify((places ?? []).map(place => [place.id, tenant(place)]).sort());
+  const generations = JSON.stringify((places ?? []).map(place => [place.id, tenant(place), !!place.closed]).sort());
   const listed = !!places?.some(place => place.id === activeId);
   // The projects whose place the host last failed to return, as one stable string.
   const [refused, setRefused] = useState('[]');
@@ -77,7 +77,9 @@ export function useRegionLand(places: readonly TravelPlace[] | undefined, active
     const settled = new Map(answered.current.scope === scope
       ? [...answered.current.ids].filter(([id, generation]) => listed.has(id) && listed.get(id) === generation) : []);
     answered.current = { scope, ids: settled };
-    const queue = [...listed.keys()].filter(id => !settled.has(id)).map(id => ({ id, more: false }));
+    // A closed entrance leads to no streets, so it needs no land.
+    const closed = new Set(placed.current?.flatMap(place => place.closed ? [place.id] : []));
+    const queue = [...listed.keys()].filter(id => !settled.has(id) && !closed.has(id)).map(id => ({ id, more: false }));
     // Request land for the active project first. On a new coast it then gets the place nearest the quay.
     // Checkouts inside a project come after every project.
     const inner = new Set(placed.current?.flatMap(place => place.within === undefined ? [] : [place.id]));

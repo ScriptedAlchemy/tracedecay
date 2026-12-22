@@ -9,7 +9,8 @@ import { digest } from './workerSources.mjs';
 // ones, but it cannot tell anyone what they were called.
 const limit = 16 * 1024 * 1024;
 const fileLimit = 4 * limit;
-const checkouts = 8;
+/** The project's own checkout and every repository T3 can list in it. */
+const checkouts = 129;
 const filename = 'bramblewick-land-v3.json';
 // Its plan predates side avenues. Every checkout is planned once more.
 const retired = 'bramblewick-land-v2.json';
@@ -97,17 +98,19 @@ export function districtCache(cache) {
       const row = state.rows.find(([id]) => id === checkout);
       return row && restore(row);
     },
-    async save({ checkout, survey }, signal) {
-      const row = snapshot(checkout, survey);
-      if (state.rows?.[0]?.[1] === row[1]) return;
-      const rows = (state.rows ?? []).filter(([id]) => id !== checkout);
-      rows.unshift(row);
-      rows.length = Math.min(rows.length, checkouts);
-      let text = JSON.stringify(rows);
-      while (text.length > fileLimit && rows.length > 1) {
-        rows.pop();
-        text = JSON.stringify(rows);
+    async save({ checkout, survey, own }, signal) {
+      const row = [...snapshot(checkout, survey), ...(own ? ['own'] : [])];
+      const [newest] = state.rows ?? [];
+      if (newest?.[1] === row[1] && newest.length === row.length) return;
+      const rows = [row, ...(state.rows ?? []).filter(([id]) => id !== checkout)];
+      const sizes = rows.map(row => JSON.stringify(row).length + 1);
+      let size = sizes.reduce((sum, size) => sum + size, 1);
+      // The ones opened longest ago leave first. The project's own checkout never does.
+      for (let i = rows.length - 1; i > 0 && (rows.length > checkouts || size > fileLimit); i--) if (rows[i][3] !== 'own') {
+        size -= sizes[i];
+        rows.splice(i, 1);
       }
+      const text = JSON.stringify(rows);
       if (text.length > fileLimit) throw new Error('District allocation exceeds cache capacity');
       if (directory) await publish(directory, text, signal);
       state.rows = rows;

@@ -44,6 +44,16 @@ it('asks again only for a place that is new or that another repository took over
   expect(asked()).toHaveLength(5);
 });
 
+it('asks for no land behind a closed entrance until it opens', async () => {
+  const places = [project('home'), { ...member('private', 'home'), closed: 'not-listed' as const }];
+  const { asked, settle, rerender } = mount(places);
+  await settle();
+  expect(asked()).toEqual(['home']);
+  rerender({ places: [places[0]!, member('private', 'home')] });
+  await settle();
+  expect(asked()).toEqual(['home', 'private']);
+});
+
 it('publishes the land of many checkouts together', async () => {
   const { settle, renders, result } = mount([project('home'), ...Array.from({ length: 12 }, (_, i) => member('m' + i, 'home'))]);
   await settle();
