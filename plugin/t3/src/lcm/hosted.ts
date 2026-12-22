@@ -126,11 +126,12 @@ const resumeJob = (scope: PluginOperationScope, run: PausedRun, cause: string | 
 // The longest a chain can hold T3's tasks. Before that, an unfinished run may still be in progress.
 const maxChainMs = maxSummarySteps * hostedSummaryTask.maxAttempts * hostedSummaryTask.timeoutMs;
 /** Threads with a request in progress. T3 discards an answer when another task commits this thread's
- * summary state first, so that task waits here until the answer is saved. T3 runs both in one process. */
-const flights = new Map<string, { readonly landed: Deferred.Deferred<void>; waiting: boolean }>();
-const waitForFlight = Effect.fn('TraceDecay.waitForSummaryRequest')(function* (scope: PluginOperationScope) {
+ * summary state first, so that task waits here until the answer is saved. T3 runs both in one process
+ * and never overlaps two tasks of one run. */
+const flights = new Map<string, { readonly runId: RunId; readonly landed: Deferred.Deferred<void>; waiting: boolean }>();
+const waitForFlight = Effect.fn('TraceDecay.waitForSummaryRequest')(function* (scope: PluginOperationScope, runId: RunId) {
   const flight = flights.get(scopeKey(scope));
-  if (!flight) return false;
+  if (!flight || flight.runId === runId) return false;
   flight.waiting = true;
   yield* Deferred.await(flight.landed);
   return true;
@@ -301,7 +302,7 @@ const summarizeCompletedRun = defineFeatureTask({
     const { configuration, enabledSince, optInRevision } = state;
     // The wait can outlast this task's view of the thread. A refreshed view cannot schedule work,
     // but the run that was waited for is still scheduled and continues with the next one.
-    const waited = yield* waitForFlight(scope);
+    const waited = yield* waitForFlight(scope, payload.runId);
     let threadRefreshed = waited && beginThreadRevalidation !== undefined && (yield* beginThreadRevalidation);
     const completedAt = Date.parse(payload.completedAt);
     if (payload.phase !== 'terminal' ||
@@ -649,8 +650,8 @@ const summarizeCompletedRun = defineFeatureTask({
     }).pipe(Effect.mapError(() => new FeatureGenerationError({ code: 'stale', retryable: false })));
     const request = { purpose: 'tracedecay.thread-summary', timeoutMs, prompt, output: SummaryOutput };
     if (source === 'provider' && !provider && !savedOutput) return yield* generatorUnavailable;
-    if (!savedOutput && (yield* waitForFlight(scope))) return yield* new FeatureEvidenceError({ reason: 'stale' });
-    const flight = { landed: Deferred.makeUnsafe<void>(), waiting: false };
+    if (!savedOutput && (yield* waitForFlight(scope, payload.runId))) return yield* new FeatureEvidenceError({ reason: 'stale' });
+    const flight = { runId: run.id, landed: Deferred.makeUnsafe<void>(), waiting: false };
     if (!savedOutput) flights.set(scopeKey(scope), flight);
     const outcome = yield* runHostedAutomationGeneration({
       ...(provider ? { route: 'provider' as const, request: { ...request, modelSelection: provider } }
@@ -743,7 +744,7 @@ const summarizeCompletedRun = defineFeatureTask({
     // Another task's request can start while this one works. Its answer must be saved before this commits.
     Effect.tap(() => Effect.gen(function* () {
       const { claim } = yield* FeatureTaskContext;
-      if ((yield* waitForFlight(claim.scope)) && claim.attempt < hostedSummaryTask.maxAttempts)
+      if ((yield* waitForFlight(claim.scope, payload.runId)) && claim.attempt < hostedSummaryTask.maxAttempts)
         return yield* new FeatureEvidenceError({ reason: 'stale' });
     })))),
 });
