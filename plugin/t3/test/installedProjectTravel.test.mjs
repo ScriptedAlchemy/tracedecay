@@ -559,10 +559,10 @@ test('a walk enters a new project at its root and returns to each checkout’s o
         assert.deepEqual(roster.scope, { type: 'project', environmentId, projectId: project.id });
       }
 
-      /** Reads outside the project on screen only survey streets near the walker, through T3's project navigation. */
+      /** Reads outside the project on screen only survey streets near the walker and their agents, through T3's project navigation. */
       function onlyReads(since, project) {
         const foreign = calls.slice(since).filter(call => call.scope.projectId !== project.id);
-        assert.deepEqual(foreign.filter(call => !['project-map', 'project-graph'].includes(call.operationId) ||
+        assert.deepEqual(foreign.filter(call => !['project-map', 'project-graph', 'squad'].includes(call.operationId) ||
           call.route !== 'project-navigation' || call.scope.threadId !== undefined)
           .map(call => [call.operationId, call.route, call.scope]), [], 'an unexpected read for another project after arriving in ' + project.id);
       }
@@ -952,6 +952,13 @@ test('a walk enters a new project at its root and returns to each checkout’s o
         await button('Walk back to gate', street$).tap();
         await gate.waitFor();
         assert.equal(await street$.getAttribute('data-road'), projectRoad(second));
+        if (second.resident) {
+          await gate.getByRole('group', { name: 'Agents in ' + second.label, exact: true })
+            .getByRole('group', { name: second.resident, exact: true }).waitFor();
+          assert.ok(calls.slice(beforeWalk).some(call => call.operationId === 'squad' && call.scope.projectId === second.id &&
+            call.route === 'project-navigation' && call.result?.ok));
+          await shot('second-agents-in-place');
+        }
         assert.equal(visits.length, opened, 'crossing a region never opens a page');
         assert.ok(await walker.evaluate(node => node.isConnected));
         const returned = await renderedGate({ address: projectRoad(second) });

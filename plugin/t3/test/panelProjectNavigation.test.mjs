@@ -306,6 +306,51 @@ test('a destination replaced under the same ID and title withdraws its streets a
     assert.deepEqual(reads.at(-2), ['project-map', 'beta']);
   });
 
+test('another project’s agents are read in its own scope, bounded, and refused as a denial',
+  { skip, timeout: 30000 }, async t => {
+    const { act, createElement, createRoot, ProjectNavigation, useProjectTravel } = await load();
+    globalThis.__TRACEDECAY_HAS_ENGINE__ = true;
+    t.after(() => { delete globalThis.__TRACEDECAY_HAS_ENGINE__; });
+    const thread = id => ({ type: 'thread', threadId: id, revision: 'r', watermark: 1, operations: [], requests: [], gaps: [],
+      actors: [{ id: JSON.stringify(['thread', id]), name: id, provider: 'codex', parentId: null, link: 'root',
+        status: 'running', startedAt: null, endedAt: null }] });
+    const reads = [];
+    let reply = input => ({ ok: true, value: { revision: 3, state: 'ready', threads: [thread('t' + (input.cursor?.afterKey ?? 0))],
+      next: { revision: 3, afterKey: String(Number(input.cursor?.afterKey ?? 0) + 1) } } });
+    const host = destinations();
+    host.navigation.readProject = async (_identity, operation, input, options) => {
+      reads.push([operation.localId, options.scope, input]);
+      return reply(input);
+    };
+    let travel;
+    function Travel() { travel = useProjectTravel(); return null; }
+    const view = createRoot(document.createElement('div'));
+    t.after(() => act(() => view.unmount()));
+    const render = () => act(() => view.render(createElement(ProjectNavigation, {
+      environmentId: origin.environmentId, projectId: origin.projectId, navigation: host.navigation,
+    }, createElement(Travel))));
+    await render();
+    const reader = travel.readRegionSquad;
+    const { signal } = new AbortController();
+    const ready = await reader('beta', undefined, signal);
+    assert.equal(ready.state, 'ready');
+    assert.equal(ready.revision, 3);
+    assert.deepEqual(ready.squad.actors.map(actor => actor.name), ['t0', 't1', 't2', 't3']);
+    assert.equal(ready.squad.coverage.actors, 'partial', 'An unread page is reported, not hidden');
+    assert.equal(reads.length, 4, 'A neighbor never reads its whole history');
+    assert.ok(reads.every(([id, scope]) => id === 'squad' && scope.type === 'project' && scope.projectId === 'beta' &&
+      scope.environmentId === origin.environmentId && !('threadId' in scope)));
+    reply = input => ({ ok: true, value: { revision: input.knownRevision, state: 'unchanged', threads: [], next: null } });
+    assert.deepEqual(await reader('beta', 3, signal), { state: 'unchanged' });
+    assert.deepEqual(reads.at(-1)[2], { knownRevision: 3 });
+    for (const [code, state] of [['forbidden', 'denied'], ['invalid-scope', 'denied'], ['incompatible', 'unavailable'], ['cancelled', 'waiting']]) {
+      reply = () => ({ ok: false, code, retryable: false });
+      assert.deepEqual(await reader('beta', 3, signal), { state }, code);
+    }
+    await render();
+    assert.equal(travel.readRegionSquad, reader, 'A render does not restart the reads');
+  });
+
 test('a selected decision can travel without forwarding its thread, result or source actions',
   { skip, timeout: 30000 }, async t => {
     const { decisionResultKey } = await load();

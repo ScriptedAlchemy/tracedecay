@@ -794,6 +794,8 @@
 .td-coast-fleet { width: auto; max-width: 94%; }
 .td-coast-card [aria-disabled="true"] { opacity: .66; cursor: default; }
 .td-coast-card > div { margin-top: .25rem; display: flex; flex-wrap: wrap; gap: .3rem; }
+.td-coast-card > .td-region-life { display: block; }
+.td-region-life > div { padding-block: .3rem; border-top: 1px solid #e7c27840; }
 .td-town-viewport .td-walk .td-coast-card button {
   touch-action: pan-y;
   font-size: .82rem;

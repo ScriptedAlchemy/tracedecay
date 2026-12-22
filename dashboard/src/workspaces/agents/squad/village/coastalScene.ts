@@ -230,7 +230,7 @@ export function coastalScene(
   const civic = addresses.map(coastalRoute);
   let roads: CoastalRoad[] = civic;
   let gates = new Map<string, ReturnType<CoastalRoad['position']> & { door: WalkPose }>();
-  let fileStreets = new Map<string, ReturnType<typeof districtRoute>>();
+  let routes: ReadonlyMap<string, CoastalRoad> = new Map();
   let districtSites: readonly DistrictSite[] | undefined;
   let connections: readonly WorldRoute[] | undefined;
   let addressesByResident: ReadonlyMap<string, string> | undefined;
@@ -332,7 +332,7 @@ export function coastalScene(
       streets.update(sites, links);
       const local = sites.map(districtRoute);
       roads = [...civic, ...local];
-      fileStreets = new Map(local.map(road => [road.path, road]));
+      routes = new Map(roads.map(road => [road.path, road]));
       gates = new Map(roads.filter(road => road.path !== 'departure').map(road => {
         const door = { path: road.path, distance: road.length, side: 0, facing: 1 as const };
         return [road.path, { ...road.position(door), door }];
@@ -577,7 +577,7 @@ export function coastalScene(
         actors.showLive(!map.replay);
         if (outdoors.firstPerson) player.actor.visible = false;
         if (actors.gate && !actors.gate.userData.visit) actors.gate.visible = gateVisible && !map.replay;
-        if (!map.replay) travelling = actors.advance(fileStreets, now, reduced.matches || map.frozen);
+        if (!map.replay) travelling = actors.advance(routes, now, reduced.matches || map.frozen, map.standing);
         const action = map.operator?.state ?? 'focused';
         player.action(action, reduced.matches || map.frozen ? 0 : now / 1000);
         presence.visible = !!map.operator;

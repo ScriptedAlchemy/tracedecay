@@ -3,7 +3,6 @@ import { squadHash } from '../layout.ts';
 import { creature } from './creatures.ts';
 import { dispose, v } from './models.ts';
 import { residentTravel, stepResident } from './residentTravel.ts';
-import type { districtRoute } from './coastalDistrict.ts';
 import type { springTraveller } from './springCast.ts';
 import type { WalkCharacter } from './walkPeople.ts';
 
@@ -97,13 +96,16 @@ export function walkCharacters(
     for (const guest of guests.values()) dispose(guest.actor);
     return changed || guests.size > 0;
   }
-  function advance(streets: ReadonlyMap<string, ReturnType<typeof districtRoute>>, now: number, still: boolean) {
+  /** `yard` reports where a thread was last drawn at home. */
+  function advance(streets: Parameters<ReturnType<typeof residentTravel>>[1], now: number, still: boolean,
+    yard?: (actorId: string) => T.Vector3 | undefined) {
     let moving = false;
     for (const figure of figures.values()) {
       const { actor } = figure;
-      const { visit, active, status } = actor.userData as WalkCharacter;
+      const { visit, active, status, actorId } = actor.userData as WalkCharacter;
       if (!visit) continue;
-      const point = (figure.travel ??= residentTravel())(visit, streets, now, still);
+      const home = figure.travel ? undefined : yard?.(actorId);
+      const point = (figure.travel ??= residentTravel())(visit, streets, now, still, home);
       actor.visible = !!point;
       if (!point) continue;
       actor.position.copy(point.at);
