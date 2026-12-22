@@ -122,6 +122,8 @@ export function GuidedWalk({
   // Interrupting a course replaces the frame effect while the pointer is still captured.
   const drag = useRef<{ id: number; x: number; y: number } | undefined>(undefined);
   const keys = useRef(new Map<string, Set<string | number>>());
+  // Streets that load ahead restart the frame effect. The held stride goes on.
+  const stride = useRef(0);
   const visible = useRef(true);
   const blurred = useRef(false);
   const buttonTap = useRef<{ id: number; x: number; y: number; button: HTMLButtonElement }>(undefined);
@@ -227,7 +229,6 @@ export function GuidedWalk({
       : !previous && bookmark.pose?.path === road.path ? bookmark.pose
       : { path: road.path, distance: 0, side: 0, facing: 1 };
     let last = 0,
-      stride = 0,
       frame: number | undefined,
       phase = 0,
       shown = '';
@@ -333,7 +334,7 @@ export function GuidedWalk({
     }
     function stop() {
       cancelFrame();
-      stride = 0;
+      stride.current = 0;
       pressed.clear();
       phase = 0;
       if (target.isConnected) paint();
@@ -386,8 +387,8 @@ export function GuidedWalk({
       // Drop older time after a stall and paint only the resulting pose.
       let next = pose;
       const elapsed = Math.min(320, now - last);
-      stride = forward && !right && !turnAt.current ? stride + elapsed : 0;
-      const pace = runPace(stride, forward > 0 ? road.length - pose.distance : pose.distance);
+      stride.current = forward && !right && !turnAt.current ? stride.current + elapsed : 0;
+      const pace = runPace(stride.current, forward > 0 ? road.length - pose.distance : pose.distance);
       for (let ms = elapsed * pace; ms > 0; ms -= 80) {
         next = advance(road, next, forward, right, ms / 1000);
       }
