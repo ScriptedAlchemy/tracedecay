@@ -1,8 +1,31 @@
-// A loopback npm registry for tests. It keeps packages in memory, accepts
+// npm for tests, and a loopback registry that keeps packages in memory, accepts
 // `npm publish`, and refuses to replace a version, as npm does.
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
+import { readdir, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+
+const run = promisify(execFile);
+
+// npm prints nothing while it unpacks. When a time limit stops it, report what
+// it wrote under its working directory, so a slow install and a stuck one differ.
+export async function runNpm(args, options) {
+  try {
+    return await run(process.execPath, args, options);
+  } catch (error) {
+    if (!error.killed) throw error;
+    const stopped = Date.now();
+    const entries = await readdir(options.cwd, { recursive: true, withFileTypes: true });
+    const times = await Promise.all(entries.filter(entry => entry.isFile())
+      .map(async entry => (await stat(join(entry.parentPath, entry.name))).mtimeMs));
+    error.message += `\nStopped after ${options.timeout} ms with ${times.length} files in ${options.cwd}. `
+      + `The last was written ${Math.round(stopped - Math.max(...times))} ms earlier.`;
+    throw error;
+  }
+}
 
 export async function startRegistry() {
   const registry = { packages: new Map(), requests: [], writes: [], fail: undefined, stale: new Map() };

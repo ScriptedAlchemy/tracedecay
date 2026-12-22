@@ -19,9 +19,9 @@ type NativeReader = ReaderLifetime & {
 };
 
 export const acquireQueryReader = Effect.fn('TraceDecay.acquireQueryReader')(function*<E>(
-  create: () => NativeReader, unavailable: () => E,
+  create: () => NativeReader, unavailable: () => E, unloadable = unavailable,
 ) {
-  const reader = yield* acquireReader(Effect.try({ try: create, catch: unavailable }));
+  const reader = yield* acquireReader(Effect.try({ try: create, catch: unloadable }));
   yield* Effect.tryPromise({ try: () => reader.ready, catch: unavailable });
   return (input: unknown) => reader.read(null, input).pipe(
     Effect.mapError(unavailable),

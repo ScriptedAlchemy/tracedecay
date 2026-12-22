@@ -46,6 +46,14 @@ class StandaloneError extends Schema.TaggedError()('FeatureProjectStorageError',
   })),
 }) {}
 
+// The packed application and a source checkout keep the engine at the same relative path.
+class EngineLoadError extends Schema.TaggedError()('EngineLoadError', { reason: Schema.Literal('unavailable') }) {}
+const unloadable = () => new EngineLoadError({ reason: 'unavailable' });
+const failed = error => error instanceof EngineLoadError ? 'engine' : undefined;
+const engineAdvice = 'The code engine could not be loaded, so the request was not checked. If you installed TraceDecay, reinstall it on ' +
+  'this machine. In a source checkout, run `bazel build //crates/tracedecay-engine-node:addon`, which writes ' +
+  'bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node.';
+
 const invalidInput = () => new StandaloneError({ reason: 'invalid-input' });
 const invalidRecord = () => new StandaloneError({ reason: 'invalid-record' });
 const unavailable = () => new StandaloneError({ reason: 'unavailable' });
@@ -57,8 +65,9 @@ const decodeRecord = Schema.decodeUnknownEffect(Schema.fromJsonString(Decision))
 const identity = root => createHash('sha256').update(root).digest('hex');
 const addon = resolve(import.meta.dirname, '../../bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node');
 const openReader = (project, documents, cache) => Effect.tryPromise({
-  try: () => import(/* webpackIgnore: true */ './engine.mjs'), catch: unavailable,
-}).pipe(Effect.flatMap(({ createReader }) => acquireQueryReader(() => createReader(project, addon, documents, undefined, cache), unavailable)));
+  try: () => import(/* webpackIgnore: true */ './engine.mjs'), catch: unloadable,
+}).pipe(Effect.flatMap(({ createReader }) => acquireQueryReader(() => createReader(project, addon, documents, undefined, cache),
+  unavailable, unloadable)));
 const strict = { onExcessProperty: 'error' };
 
 const decisionHistoryError = error => error.diagnostic ? error : new StandaloneError({ reason: error.reason });
@@ -110,11 +119,12 @@ export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries
   ));
   const query = input => Effect.flatMap(reader, execute => execute(input));
   const worldAddress = { environmentId: 'standalone', checkoutId: identity(JSON.stringify(['standalone', workspaceRoot])) };
+  const outOfTime = value => value?.state === 'unavailable' && value.cause === 'timeout';
   // A Git or discovery timeout is not evidence about the selector, so it never
   // gets path or symbol advice.
-  const unanswered = (request, timedOut = false) => new StandaloneError({ reason: 'unavailable', diagnostic: {
+  const unanswered = (request, why) => new StandaloneError({ reason: 'unavailable', diagnostic: {
     checkoutPath: workspaceRoot, query: request,
-    recovery: timedOut
+    recovery: why === 'engine' ? engineAdvice : why === 'timeout'
       ? `Git did not finish reading ${JSON.stringify(workspaceRoot)} in time, so the request was not checked. ` +
         'Retry the query once other Git work in the checkout has finished.'
       : request.operation === 'freshness' || request.operation === 'status'
@@ -129,8 +139,9 @@ export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries
     const projectCode = yield* decodeCodeQuery(input).pipe(Effect.mapError(invalidInput));
     const refusal = editorSources?.refusal(projectCode.filePath ?? projectCode.symbol?.filePath);
     if (refusal) return yield* refusal;
-    const value = yield* query({ projectCode, ...(partial && { partial }) }).pipe(Effect.mapError(() => unanswered(projectCode)));
-    if (value?.state === 'unavailable' && value.cause === 'timeout') return yield* unanswered(projectCode, true);
+    const value = yield* query({ projectCode, ...(partial && { partial }) })
+      .pipe(Effect.mapError(error => unanswered(projectCode, failed(error))));
+    if (outOfTime(value)) return yield* unanswered(projectCode, 'timeout');
     const result = yield* decodeCodeResult(value).pipe(Effect.mapError(() => unanswered(projectCode)));
     if (result.operation !== projectCode.operation || result.checkoutPath !== workspaceRoot)
       return yield* unanswered(projectCode);
@@ -171,10 +182,11 @@ export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries
         recovery: 'Restart the survey at offset 0 without a continuation. Copy next from the new page to continue.',
       } });
       if ((request.offset > 0) !== (continuation !== undefined)) return yield* refused('invalid-input');
-      const unverified = () => request.offset > 0 ? refused('unavailable') : unanswered(survey);
+      const unverified = error => request.offset > 0 && !failed(error) ? refused('unavailable') : unanswered(survey, failed(error));
       const value = yield* query({ survey: {
         ...request, environmentId: 'standalone', standalone: { continuation: continuation ?? null },
       } }).pipe(Effect.mapError(unverified));
+      if (outOfTime(value)) return yield* unanswered(survey, 'timeout');
       if (value?.state === 'stale') return yield* refused('stale');
       return yield* decodeSurvey(value).pipe(Effect.mapError(unverified));
     }),
