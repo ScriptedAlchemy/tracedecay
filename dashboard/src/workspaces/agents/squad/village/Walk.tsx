@@ -11,6 +11,8 @@ import type { Vessel } from './harbor.ts';
 import type { Look } from './springRoutes.ts';
 import { roadPosition, streetDoors, walkCourse, type Journey, type Street } from './threadTravel.ts';
 import type { useRegionWalk } from './RegionWalk.tsx';
+import { walkerLane } from './neighborhood.ts';
+import { laneIndex } from './worldPlan.ts';
 import type { useThreadTravel } from './useThreadTravel.ts';
 import type { ResidentPost } from './residentTravel.ts';
 import { residentStatusLabels, walkPeople, type WalkCharacter } from './walkPeople.ts';
@@ -58,6 +60,8 @@ type GuidedProps = {
     enterRegion?: (key: string) => { project: TravelPlace; directory: string } | undefined;
     follow?: ReturnType<typeof useThreadTravel>;
     graph: WorldMap;
+    /** The walker stopped at this door. */
+    settle?: (key: string) => void;
     symbols: (path?: string, road?: string, atGate?: boolean) => ReactNode;
     guide: (from: string, to: string) => { path: string; fork: number } | undefined;
     gate: (key: string, resident: Resident | undefined, guide: (path: string) => void) => ReactNode;
@@ -160,6 +164,10 @@ export function GuidedWalk({
   useLayoutEffect(() => {
     if (arrival) arrive.current(arrival);
   }, [arrival]);
+  const settled = !overview && !course && view.zone === 'Gate' ? view.path : undefined;
+  const settle = useRef(village.settle);
+  useLayoutEffect(() => { settle.current = village.settle; });
+  useLayoutEffect(() => { if (settled) settle.current?.(settled); }, [settled]);
   const canVisit = !course && !view.camera && view.zone === 'Gate' && selected?.entry &&
     (selected.entry.folder || (inspectable && selected.entry.path.trim() === selected.entry.path));
   useLayoutEffect(() => {
@@ -233,6 +241,12 @@ export function GuidedWalk({
       if (compass.current && typeof angle === 'number') {
         const bearing = Math.atan2(Math.sin(angle), Math.cos(angle));
         compass.current.style.transform = 'translateX(' + (-bearing * 200 / Math.PI) + '%)';
+      }
+      // The quay needs no streets. Read them once the player sets out.
+      if (!overview && !unavailable) {
+        const lane = bookmark.free ? Math.max(-1, laneIndex(bookmark.free.z))
+          : pose.distance ? walkerLane(pose, road.site) : undefined;
+        walking.current?.approach(lane, pose.path);
       }
       const zone = bookmark.free ? 'Free walk' : walkZone(road, pose.distance);
       const entry = road.site?.entry;

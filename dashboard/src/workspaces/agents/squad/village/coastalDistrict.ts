@@ -8,7 +8,7 @@ import { fileWorkshop } from './history.ts';
 import { coastalCamera } from './coastalRoutes.ts';
 import type { Look } from './springRoutes.ts';
 import { avenueHeight as streetHeight, firstLane, laneSpacing } from './avenue.ts';
-import { gateParcel, homeParcel, homeSlot, nestingDepth, rampRun, regionTable, shoreLane, terraceLane, terraceLift, type RegionTable } from './worldPlan.ts';
+import { activeSlot, gateParcel, homeParcel, nestingDepth, rampRun, regionTable, shoreLane, terraceLane, terraceLift, type RegionTable } from './worldPlan.ts';
 import { avenue, avenueDistance, avenuePosition, avenueX, firstParcel, laneBend, parcelSpacing, rampHeight, rampLip, terrace } from './streetDistance.ts';
 
 export { avenue, laneBend, laneSpacing, parcelSpacing, streetHeight };
@@ -106,24 +106,26 @@ export type HomeGate = { id: string; label: string; style: HomeStyle; slot: numb
 
 type Census = Pick<RepositorySurvey, 'entries' | 'checkoutId' | 'largest' | 'total'>;
 
+/** One door, one key, whether its project is active or being visited. */
 export function fileAddress(checkoutId: string, path: string) {
   return JSON.stringify(['path', checkoutId, path]);
 }
 
 /** Every caller that sees the same registry must agree on one region table. */
-export const placeTable = (projects: readonly Pick<TravelPlace, 'id'>[], current?: string, previous?: RegionTable) =>
-  regionTable(projects.map(project => project.id), current, previous);
+export const placeTable = (projects: readonly Pick<TravelPlace, 'id'>[], previous?: RegionTable) =>
+  regionTable(projects.map(project => project.id), previous);
 
 export function districtPlaces(projects: readonly TravelPlace[], census?: Census, offset = 0, homes: HomeGate[] = [],
-  table: RegionTable = placeTable(projects)) {
+  table: RegionTable = placeTable(projects), active?: string) {
   const places: DistrictSite[] = [];
+  const local = activeSlot(table, active);
   function place(slot: number, lane: number, key: string, label: string,
     source: { project: TravelPlace } | { entry: RepositoryEntry } | { home: HomeGate }, lift = 0) {
     const site = 'home' in source && source.home.kind === 'landing' ? { landing: source.home } : source;
     places.push({ key, label, ...site, ...plot(slot, lane, lift) });
   }
   if (census) {
-    const add = (entry: RepositoryEntry, slot: number) => place(slot, terraceLane(homeSlot, Math.floor(slot / surveySize)),
+    const add = (entry: RepositoryEntry, slot: number) => place(slot, terraceLane(local, Math.floor(slot / surveySize)),
       fileAddress(census.checkoutId, entry.path), entry.path, { entry }, entryLift(entry));
     census.entries.forEach((entry, i) => add(entry, address(entry, offset + i)));
     for (const entry of census.largest) {
@@ -145,13 +147,14 @@ export function districtPlaces(projects: readonly TravelPlace[], census?: Census
   }
   for (const home of homes) {
     const { chunk, parcel } = homeParcel(home.slot);
-    place(parcel, shoreLane(homeSlot, chunk), home.id, home.label, { home });
+    place(parcel, shoreLane(local, chunk), home.id, home.label, { home });
   }
   return places;
 }
 
-export function focusedGraphSample(census: Census, offset: number, path: string, table: RegionTable): readonly RepositoryEntry[] {
-  const sites = districtPlaces([], census, offset, [], table);
+export function focusedGraphSample(census: Census, offset: number, path: string, table: RegionTable,
+  active?: string): readonly RepositoryEntry[] {
+  const sites = districtPlaces([], census, offset, [], table, active);
   const gate = sites.find(site => site.entry?.path === path);
   if (!gate?.entry) return census.entries;
 
@@ -163,15 +166,15 @@ export function focusedGraphSample(census: Census, offset: number, path: string,
 }
 
 export function regionStreet(project: TravelPlace, checkoutId: string, entries: readonly RepositoryEntry[],
-  table: RegionTable, occupied: number): DistrictSite[] {
+  table: RegionTable, occupied: number, active = false): DistrictSite[] {
   // Survey pages are a transport boundary. A census parcel fixes the door;
   // older readers without one fill the next vacant doorstep of this region.
-  const region = table.slots.get(project.id);
+  const region = active ? activeSlot(table, project.id) : table.slots.get(project.id);
   if (region === undefined) return [];
   return entries.map((entry, index) => {
     const slot = address(entry, occupied + index);
-    return { key: JSON.stringify(['region', project.id, checkoutId, entry.path]),
-      label: project.label + ' · ' + entry.path, region: { project, entry },
+    return { key: fileAddress(checkoutId, entry.path),
+      ...(active ? { label: entry.path, entry } : { label: project.label + ' · ' + entry.path, region: { project, entry } }),
       ...plot(slot, terraceLane(region, Math.floor(slot / surveySize)), entryLift(entry)) };
   });
 }

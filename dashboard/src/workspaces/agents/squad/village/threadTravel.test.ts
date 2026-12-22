@@ -6,7 +6,7 @@ import { homeGates } from './coast.ts';
 import { departingLane, districtPlaces, districtRoute, streetFork, surveySize } from './coastalDistrict.ts';
 import { coastalRoute } from './coastalRoutes.ts';
 import type { Resident } from './residents.ts';
-import { beginVisit, crossing, locateStreet, observedDestination, roadPosition, streetDoors, walkCourse } from './threadTravel.ts';
+import { beginVisit, crossing, locateStreet, observedDestination, roadPosition, streetDoors, walkCourse, walkPeak } from './threadTravel.ts';
 
 const file = { id: 'changed', path: 'pkg/index.ts', checkoutId: 'work', kind: 'file_change', status: 'completed',
   at: '2026-12-14T00:00:01Z' } as const;
@@ -91,16 +91,16 @@ it('follows a continuous graded route via the project gate and settles at the ta
   expect(walkCourse(origin, roads, { to: 'unavailable' })).toBeUndefined();
 });
 
-it('walks both sides of a surveyed lane in physical order without skipping to another terrace', () => {
+it('walks both sides of a surveyed lane in physical order, then on to the next terrace', () => {
   const entries = Array.from({ length: surveySize + 1 }, (_, i) => ({ ...root.entries[0]!, path: i + '.ts' }));
   const sites = districtPlaces([], { ...root, entries, total: entries.length });
   const roads = sites.map(districtRoute);
   const doors = streetDoors([coastalRoute('hall'), districtRoute(departingLane(sites[0]!)), ...roads].reverse());
   expect([...doors.keys()]).toEqual(roads.map(r => r.path));
   expect(doors.get(roads[0]!.path)?.previous).toBeUndefined();
-  expect(doors.get(roads[surveySize - 1]!.path)?.next).toBeUndefined();
-  expect(doors.get(roads[surveySize]!.path)).toEqual({});
-  for (let i = 1; i < surveySize; i++) {
+  expect(roads[surveySize]!.site.lane).toBeGreaterThan(roads[surveySize - 1]!.site.lane);
+  expect(doors.get(roads[surveySize]!.path)).toEqual({ previous: roads[surveySize - 1]!.path });
+  for (let i = 1; i <= surveySize; i++) {
     const a = roads[i - 1]!, b = roads[i]!;
     expect(doors.get(a.path)?.next).toBe(b.path);
     expect(doors.get(b.path)?.previous).toBe(a.path);
@@ -110,7 +110,8 @@ it('walks both sides of a surveyed lane in physical order without skipping to an
     for (let ms = 0; ms <= 11000; ms += 20) {
       const { pose, done } = sample(ms);
       const at = (pose.path === a.path ? a : b).position(pose).at;
-      expect(at.distanceTo(previous)).toBeLessThan(.18);
+      // Crossing the avenue to the next terrace may use the full walking pace.
+      expect(at.distanceTo(previous)).toBeLessThan(i < surveySize ? .18 : walkPeak * 20);
       expect(pose.distance).toBeGreaterThanOrEqual(streetFork(a.site, b.site));
       previous = at;
       if (done) break;
@@ -169,7 +170,9 @@ it('takes the cleared canvas once, expiring abandoned GPU resources', () => {
 });
 
 it('walks from the cleared project street to the newly verified gate or back to the square', () => {
-  const [door, gate] = districtPlaces([{ id: 'other', label: 'Other', group: 'demo' }], root, 24).map(districtRoute);
+  const reservations = new Map([['app', 1], ['other', 2]]);
+  const [door, gate] = districtPlaces([{ id: 'other', label: 'Other', group: 'demo' }], root, 24, [],
+    { reservations, slots: reservations }, 'app').map(districtRoute);
   const departure = roadPosition({ path: gate!.path, distance: gate!.length, side: 0, facing: 1 }, gate!.site);
   const from = districtRoute(departure.lane!);
   const hall = coastalRoute('hall');

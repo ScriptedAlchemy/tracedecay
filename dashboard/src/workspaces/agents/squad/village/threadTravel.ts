@@ -163,8 +163,9 @@ type Leg = { path: string; from: number; to: number; start: number; end: number 
 export type Street = Road & { site?: DistrictSite };
 
 // From the avenue, visit both sides of each pair before continuing inland.
-// Only addresses on this survey count. A departing shell can occupy the same
-// footprint without becoming a second destination.
+// The last door of a lane leads along the avenue to the next lane, so the
+// movement keys alone reach every street. A departing shell can occupy the
+// same footprint without becoming a second destination.
 export function streetDoors(roads: readonly Street[]) {
   const seen = new Set<string>(), ambiguous = new Set<string>();
   const ordered: DistrictSite[] = [];
@@ -185,7 +186,7 @@ export function streetDoors(roads: readonly Street[]) {
   let last: DistrictSite | undefined;
   for (const site of ordered) {
     if (ambiguous.has(site.key)) continue;
-    if (last?.lane === site.lane) {
+    if (last) {
       doors.get(last.key)!.next = site.key;
       doors.set(site.key, { previous: last.key });
     } else doors.set(site.key, {});
@@ -197,7 +198,7 @@ export function streetDoors(roads: readonly Street[]) {
 // Follow the same curves, branch junctions and grades as the arrow keys.
 // Reaching a registered project gate is a waypoint, never a second host visit.
 /** Fastest unexpressed walking pace, in world units per millisecond. */
-const walkPeak = .03;
+export const walkPeak = .03;
 
 export function walkCourse(here: WalkPose, roads: Street[], course: Course) {
   const legs: Leg[] = [];

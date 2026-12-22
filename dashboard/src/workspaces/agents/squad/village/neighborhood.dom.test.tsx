@@ -1,0 +1,193 @@
+import { act, renderHook } from '@testing-library/react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { districtPlan } from '../../../../../scripts/bramblewick-index/districts.mjs';
+import type { MapQuery, ProjectTravel, RepositorySurvey, TravelPlace } from '../model.ts';
+import { districtPlaces, districtRoute, surveySize, type DistrictSite } from './coastalDistrict.ts';
+import { pageBudget, retention, rowsNear, streetIndex, pageRows } from './neighborhood.ts';
+import { useRegionWalk, type HomeStreets } from './RegionWalk.tsx';
+import { streetDoors, walkCourse } from './threadTravel.ts';
+import { laneIndex, laneOwner, terraceLane } from './worldPlan.ts';
+
+beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }); localStorage.clear(); });
+afterEach(() => { vi.useRealTimers(); });
+
+/** A checkout read page by page in the order the engine lists it, with its real census lots. */
+function checkout(id: string, paths: readonly string[]) {
+  const parcels = districtPlan(paths) as Map<string, number>;
+  const read = vi.fn(async ({ directory, offset }: MapQuery, _signal?: AbortSignal): Promise<RepositorySurvey> => {
+    const prefix = directory ? directory + '/' : '';
+    const children = new Map<string, number>();
+    for (const path of paths) {
+      if (!path.startsWith(prefix)) continue;
+      const child = prefix + path.slice(prefix.length).split('/')[0];
+      children.set(child, (children.get(child) ?? 0) + 1);
+    }
+    const rows = [...children].map(([path, files]) =>
+      ({ path, files, folder: !paths.includes(path), changed: 0, extension: '.ts', parcel: parcels.get(path)! }))
+      .sort((a, b) => Number(b.folder) - Number(a.folder) || a.path.localeCompare(b.path));
+    return { checkoutId: id + '-tree', branch: 'main', head: 'head', baseline: null, shallow: false, partial: false,
+      observedAt: 1, tips: [], largest: [], changes: [], count: rows.length, total: rows.length, directoryRevision: directory,
+      entries: rows.slice(offset, offset + surveySize) };
+  });
+  return { read, paths };
+}
+
+const group = 'host';
+const harbor = checkout('harbor', [
+  ...Array.from({ length: 15 }, (_, i) => 'boat-' + String(i).padStart(2, '0') + '.ts'),
+  'dock/pier.ts', 'dock/inner/lamp.ts',
+]);
+const orchard = checkout('orchard', ['README.md', 'src/app/main.ts', 'src/app/routes.ts', 'src/index.ts']);
+const worlds = new Map([['harbor', harbor], ['orchard', orchard]]);
+
+async function settle() {
+  for (let i = 0; i < 40; i++) await act(async () => { await vi.advanceTimersByTimeAsync(130); });
+}
+
+/** Drives the real region hook with the doors and road math that the movement keys use. */
+async function world(checkouts: ReadonlyMap<string, ReturnType<typeof checkout>>, currentId: string) {
+  const places: TravelPlace[] = [...checkouts.keys()].map(id => ({ id, label: id, group, generation: id }));
+  const readRegion: ProjectTravel['readRegion'] = (id, query, signal) => checkouts.get(id)!.read(query, signal);
+  const roots = new Map(await Promise.all([...checkouts].map(async ([id, { read }]) =>
+    [id, await read({ directory: '', offset: 0, branches: false })] as const)));
+  const readers = new Map([...checkouts].map(([id, { read }]) => [id, { read }]));
+  const view = renderHook(({ active }) => {
+    const home: HomeStreets = { reader: readers.get(active)!, page: roots.get(active) };
+    return useRegionWalk('panel-' + active, { title: active, picker: null, places, currentId: active, readRegion }, home);
+  }, { initialProps: { active: currentId } });
+  let active = currentId;
+  const sites = () => {
+    const base = districtPlaces(places, roots.get(active), 0, [], view.result.current.table, active);
+    const keys = new Set(base.map(site => site.key));
+    return base.concat(view.result.current.sites.filter(site => !keys.has(site.key)));
+  };
+  const adopt = () => act(() => view.result.current.adopt({ directory: '', offset: 0 }, roots.get(active)!));
+  adopt();
+  async function stand(key: string) {
+    act(() => view.result.current.approach(laneIndex(sites().find(site => site.key === key)!.lane), key));
+    await settle();
+  }
+  return { view, sites, stand,
+    activate(id: string) { active = id; view.rerender({ active: id }); adopt(); } };
+}
+const place = ({ x, y, z, lane, side }: DistrictSite) => ({ x, y, z, lane, side });
+const pathOf = (site: DistrictSite) => site.entry?.path ?? site.region?.entry.path;
+
+it('walks from the first file of one project to every door of both, using only the step-right key', async () => {
+  const { sites, stand } = await world(worlds, 'harbor');
+  const seen = new Map<string, ReturnType<typeof place>>();
+  const walked: string[] = [], paths = new Set<string>();
+  let here = [...sites()].sort((a, b) => a.lane - b.lane || b.x - a.x || a.side - b.side)[0]!.key;
+  for (let steps = 0; steps < 60; steps++) {
+    await stand(here);
+    for (const site of sites()) {
+      // A door met before must still answer to the same coordinates.
+      if (seen.has(site.key)) expect(place(site), site.key).toEqual(seen.get(site.key));
+      seen.set(site.key, place(site));
+      const path = pathOf(site);
+      if (site.key === here && path) paths.add(path);
+    }
+    walked.push(here);
+    const roads = sites().map(districtRoute);
+    const next = streetDoors(roads).get(here)!.next;
+    if (!next) break;
+    const from = roads.find(road => road.path === here)!;
+    const trip = walkCourse({ path: here, distance: from.length, side: 0, facing: 1 }, roads, { to: next })!;
+    let at = from.position({ path: here, distance: from.length, side: 0, facing: 1 }).at;
+    for (let ms = 0; ; ms += 10) {
+      const step = trip(ms);
+      const to = roads.find(road => road.path === step.pose.path)!.position(step.pose).at;
+      if (!step.express) expect(to.distanceTo(at)).toBeLessThan(.4);
+      at = to;
+      if (step.done) break;
+    }
+    here = next;
+  }
+  for (const { paths: files } of worlds.values()) for (const file of files) expect(paths.has(file), file).toBe(true);
+  expect(new Set(walked).size).toBe(walked.length);
+});
+
+it('keeps every key and coordinate when the active project changes', async () => {
+  const { sites, stand, activate } = await world(worlds, 'harbor');
+  const gate = (id: string) => sites().find(site => site.project?.id === id)!;
+  await stand(gate('orchard').key);
+  const door = sites().find(site => site.region?.entry.path === 'src/app/main.ts')!;
+  expect(door).toBeDefined();
+  const gates = ['harbor', 'orchard'].map(id => place(gate(id)));
+  activate('orchard');
+  await stand(gate('orchard').key);
+  const after = sites().find(site => site.key === door.key)!;
+  expect(after.entry?.path).toBe('src/app/main.ts');
+  expect(place(after)).toEqual(place(door));
+  expect(['harbor', 'orchard'].map(id => place(gate(id)))).toEqual(gates);
+  expect(new Set(sites().map(site => site.key)).size).toBe(sites().length);
+});
+
+it('streams a large project in and out within the page budget and restores the same doors', async () => {
+  const large = checkout('large', Array.from({ length: 60 }, (_, i) =>
+    Array.from({ length: 30 }, (_, j) => `pkg-${String(i).padStart(2, '0')}/file-${String(j).padStart(2, '0')}.ts`)).flat());
+  const { view, stand, sites } = await world(new Map([['large', large]]), 'large');
+  const streamed = () => view.result.current.homeStreets;
+  const first = sites().find(site => site.entry?.path === 'pkg-00')!.key;
+  await stand(first);
+  const near = new Map(streamed().flatMap(street => street.sites).map(site => [site.key, place(site)]));
+  expect(near.size).toBeGreaterThan(surveySize);
+  const slot = view.result.current.table.slots.get('large')!;
+  for (const row of [20, 60, 100]) {
+    act(() => view.result.current.approach(laneIndex(terraceLane(slot, row)), first));
+    await settle();
+    expect(streamed().length).toBeLessThanOrEqual(pageBudget);
+    const span = rowsNear(laneIndex(terraceLane(slot, row)), retention, owner => owner === slot ? Infinity : -1, [slot]).get(slot)!;
+    for (const { rows, sites } of streamed()) {
+      if (sites.some(site => site.key === first)) continue; // The road underfoot always stays.
+      expect([...rows!].some(r => r >= span.low && r <= span.high)).toBe(true);
+    }
+    expect(streamed().some(({ rows }) => rows!.has(row)), 'row ' + row).toBe(true);
+  }
+  const reads = large.read.mock.calls.length;
+  await settle();
+  expect(large.read).toHaveBeenCalledTimes(reads); // Standing still reads nothing.
+  await stand(first);
+  const back = new Map(streamed().flatMap(street => street.sites).map(site => [site.key, place(site)]));
+  for (const [key, at] of near) expect(back.get(key)).toEqual(at);
+});
+
+it('stops reading at the quay and keeps loaded doors after a failed read', async () => {
+  const flaky = checkout('flaky', ['a/one.ts', 'a/two.ts', 'b/three.ts']);
+  const { view, stand, sites } = await world(new Map([['harbor', harbor], ['flaky', flaky]]), 'harbor');
+  expect(flaky.read).toHaveBeenCalledTimes(1); // Only this test's own root read.
+  flaky.read.mockRejectedValue(new Error('refused'));
+  const gate = sites().find(site => site.project?.id === 'flaky')!.key;
+  const before = sites().map(site => site.key);
+  act(() => view.result.current.approach(laneIndex(sites().find(site => site.key === gate)!.lane), gate));
+  await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+  expect(view.result.current.notice).toContain('could not be read');
+  for (const key of before) expect(sites().map(site => site.key)).toContain(key);
+  act(() => view.result.current.approach(undefined, 'hall'));
+  const reads = flaky.read.mock.calls.length;
+  await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+  expect(flaky.read).toHaveBeenCalledTimes(reads);
+});
+
+it('counts only inhabited lanes, so vacant bands never hide the next street', () => {
+  // Project 1 has one terrace; project 7 begins several vacant bands further inland.
+  const extents = new Map([[1, 0], [7, 2]]);
+  const spans = rowsNear(laneIndex(terraceLane(1, 0)), 3, slot => extents.get(slot) ?? -1, extents.keys());
+  expect(laneIndex(terraceLane(7, 0)) - laneIndex(terraceLane(1, 0))).toBeGreaterThan(9);
+  expect(spans.get(1)).toEqual({ low: 0, high: 0 });
+  expect(spans.get(7)).toEqual({ low: 0, high: 1 });
+  expect(laneOwner(laneIndex(terraceLane(7, 2)))).toMatchObject({ slot: 7, row: 2 });
+});
+
+it('reports a project as finished only after every named page is read', async () => {
+  const index = streetIndex();
+  expect(index.extent).toBe(Infinity);
+  const queue = [{ directory: '', offset: 0 }];
+  for (let address; (address = queue.shift());) {
+    const page = await orchard.read({ ...address, branches: false });
+    index.record(address, page, pageRows(page)!);
+    for (const entry of page.entries) if (entry.folder) queue.push({ directory: entry.path, offset: 0 });
+  }
+  expect(index.extent).toBeLessThan(10);
+  expect(index.unread({ low: 0, high: 9 })).toBeUndefined();
+});

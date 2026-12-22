@@ -4,7 +4,6 @@ import { firstLane, laneSpacing } from './avenue.ts';
 export const bandLanes = 8;
 export const bandSpan = bandLanes + 1;
 const terraceDoors = 12;
-export const homeSlot = 0;
 export const gateParcel = 0;
 const shoreHomes = terraceDoors - 1;
 export function homeParcel(home: number) {
@@ -16,9 +15,11 @@ export type RegionTable = {
   readonly slots: ReadonlyMap<string, number>;
 };
 
-const visitingBands = 3;
+const boardBands = 3;
 
-export function regionTable(ids: Iterable<string>, current?: string, previous?: RegionTable): RegionTable {
+// Every project keeps one band whichever project is active. Selecting a
+// workspace changes what its doors can do, never where they stand.
+export function regionTable(ids: Iterable<string>, previous?: RegionTable): RegionTable {
   const projects = new Set(ids);
   const reservations = new Map(retainAssignments(projects, previous?.reservations ?? new Map()));
   const occupied = new Set(reservations.values());
@@ -26,28 +27,50 @@ export function regionTable(ids: Iterable<string>, current?: string, previous?: 
   let vacant = 1;
   for (const id of arrivals) {
     while (occupied.has(vacant)) vacant++;
-    const preferred = 1 + squadHash(id) % visitingBands;
+    const preferred = 1 + squadHash(id) % boardBands;
     const slot = occupied.has(preferred) ? vacant : preferred;
     reservations.set(id, slot);
     occupied.add(slot);
   }
-  const slots = new Map([...projects].map(id => [id, id === current ? homeSlot : reservations.get(id)!]));
-  return { reservations, slots };
+  return { reservations, slots: new Map([...projects].map(id => [id, reservations.get(id)!])) };
+}
+
+/** The active checkout's band. A checkout outside the registry takes land no listed project owns. */
+export function activeSlot({ slots }: RegionTable, project?: string) {
+  const reserved = project === undefined ? undefined : slots.get(project);
+  if (reserved !== undefined) return reserved;
+  const occupied = new Set(slots.values());
+  let vacant = 1;
+  while (occupied.has(vacant)) vacant++;
+  return vacant;
 }
 
 export const laneZ = (index: number) => firstLane + laneSpacing * index;
 
-// Each block starts with a coastal band and has three visiting bands.
-// Odd-numbered blocks serve the first three visitors, twice-odd blocks
-// the next six, and so on. Registry size never enters a lane coordinate.
+export const laneIndex = (z: number) => Math.round((z - firstLane) / laneSpacing);
+
+// Each block holds three bands. Odd-numbered blocks serve the first three
+// projects, twice-odd blocks the next six, and so on. Registry size never
+// enters a lane coordinate.
 function bandIndex(slot: number, chunk: number) {
-  const stride = visitingBands + 1;
-  if (slot === homeSlot) return stride * chunk;
-  const board = Math.floor((slot - 1) / visitingBands);
+  const board = Math.floor((slot - 1) / boardBands);
   const group = 2 ** Math.floor(Math.log2(board + 1));
   const within = board + 1 - group;
   const block = group * (2 * (chunk * group + within) + 1) - 1;
-  return stride * block + (slot - 1) % visitingBands + 1;
+  return boardBands * block + (slot - 1) % boardBands;
+}
+
+/** The band that owns a lane. `row` is absent on the shore, where only gates and homes stand. */
+export function laneOwner(index: number): { slot: number; chunk: number; row?: number } | undefined {
+  if (!Number.isSafeInteger(index) || index < 0) return;
+  const band = Math.floor(index / bandSpan), lane = index % bandSpan;
+  const block = Math.floor(band / boardBands) + 1;
+  let group = 1;
+  while (block % (group * 2) === 0) group *= 2;
+  const turn = (block / group - 1) / 2;
+  const chunk = Math.floor(turn / group);
+  const slot = (group - 1 + turn % group) * boardBands + band % boardBands + 1;
+  return { slot, chunk, ...(lane && { row: chunk * bandLanes + lane - 1 }) };
 }
 
 export function terraceLane(slot: number, row: number) {

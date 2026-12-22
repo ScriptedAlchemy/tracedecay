@@ -1,7 +1,7 @@
 import { act, renderHook } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import type { ProjectTravel, ProjectWork, RepositoryGraph, RepositorySurvey } from '../model.ts';
-import { surveySize } from './coastalDistrict.ts';
+import { laneLift, surveySize } from './coastalDistrict.ts';
 import { useRegionWalk } from './RegionWalk.tsx';
 
 const away = { id: 'away', label: 'Away', group: 'Projects' };
@@ -261,7 +261,8 @@ it('walks into a nested folder of one project, travels to another with the same 
       files: 1, changed: 0, extension: path === 'src' ? '' : '.ts' }));
     return { ...survey([]), entries, count: entries.length, total: entries.length };
   };
-  const readRegion = vi.fn<NonNullable<ProjectTravel['readRegion']>>(async (_id, { directory }) => page(directory));
+  const readRegion = vi.fn<NonNullable<ProjectTravel['readRegion']>>(async (id, { directory }) =>
+    ({ ...page(directory), checkoutId: id + '-tree' }));
   const travel: ProjectTravel = { title: 'Projects', picker: null, currentId: home.id, places: [home, away, other], readRegion };
   const { result } = renderHook(() => useRegionWalk('scope', travel));
   await act(() => result.current.enter(away));
@@ -278,7 +279,7 @@ it('walks into a nested folder of one project, travels to another with the same 
   const twin = result.current.sites.find(site => site.region?.project.id === other.id && site.region.entry.path === 'src/app/main.ts')!;
   expect(twin.key).not.toBe(door.key);
   expect([twin.x, twin.z]).not.toEqual([door.x, door.z]);
-  expect(twin.y).toBe(door.y);
+  expect(laneLift(twin)).toBeCloseTo(laneLift(door));
 
   // Returning addresses the very same door, terrace height and lane.
   act(() => result.current.go(door.key));
@@ -296,8 +297,8 @@ it('restores staggered band collisions on remount without restoring discarded st
   const last = places[3]!;
   const readRegion = vi.fn<NonNullable<ProjectTravel['readRegion']>>(async () =>
     survey(['src/nested/now.ts']));
-  const registry = (initialProps: typeof places, owner = scope) => renderHook(entries =>
-    useRegionWalk(owner, { title: 'Projects', places: entries, picker: null, readRegion }), { initialProps });
+  const registry = (initialProps: typeof places, group = scope) => renderHook(entries =>
+    useRegionWalk('panel', { title: 'Projects', places: entries.map(place => ({ ...place, group })), picker: null, readRegion }), { initialProps });
   const first = registry([last]);
   const slot = first.result.current.table.slots.get(last.id);
   await act(() => first.result.current.enter(last));
@@ -328,11 +329,11 @@ it('restores staggered band collisions on remount without restoring discarded st
 });
 
 it('keeps distinct project registries on the same panel local to their own coast', () => {
-  const registry = (ids: string[]) => renderHook(() => useRegionWalk('shared-panel', {
-    title: 'Projects', currentId: ids[0], picker: null, places: ids.map(id => ({ id, label: id, group: 'Projects' })),
+  const registry = (ids: string[], group: string) => renderHook(() => useRegionWalk('shared-panel', {
+    title: 'Projects', currentId: ids[0], picker: null, places: ids.map(id => ({ id, label: id, group })),
   }));
-  registry(['first', 'second', 'third']).unmount();
-  const { result } = registry(['home', 'away']);
+  registry(['first', 'second', 'third'], 'one-host').unmount();
+  const { result } = registry(['home', 'away'], 'another-host');
   expect(result.current.table.reservations.size).toBe(2);
   expect(result.current.table.slots.get('away')).toBeLessThanOrEqual(3);
 });
@@ -340,7 +341,8 @@ it('keeps distinct project registries on the same panel local to their own coast
 it('refuses corrupt band reservations and keeps mounted addresses if persistence is denied', () => {
   const scope = 'registry-denied';
   const key = 'tracedecay.bramblewick.regions';
-  localStorage.setItem(key, JSON.stringify([[JSON.stringify([scope, null]), [[away.id, 0], [other.id, 0]]]]));
+  const away = { id: 'away', label: 'Away', group: scope }, other = { id: 'other', label: 'Other', group: scope };
+  localStorage.setItem(key, JSON.stringify([[JSON.stringify([scope]), [[away.id, 0], [other.id, 0]]]]));
   const writes = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('Quota'); });
   try {
     const { result, rerender } = renderHook(places =>

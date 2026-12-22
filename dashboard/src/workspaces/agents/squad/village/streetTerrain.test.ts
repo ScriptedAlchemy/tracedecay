@@ -2,7 +2,7 @@ import * as T from 'three';
 import { expect, it, vi } from 'vitest';
 import { firstLane, quay } from './avenue.ts';
 import { avenueDistance, avenueX } from './streetDistance.ts';
-import { departingLane, districtPlaces, districtRoute, laneBend, laneSpacing, placeTable, setback, streetHeight, surveySize } from './coastalDistrict.ts';
+import { departingLane, districtPlaces, districtRoute, laneBend, laneSpacing, setback, streetHeight, surveySize } from './coastalDistrict.ts';
 import { coastalStreets } from './coastalStreets.ts';
 import { dispose, v, walkableLayer } from './models.ts';
 import { river } from './springRoutes.ts';
@@ -559,10 +559,11 @@ it('crosses each band boundary on a level bridge whose both ends land on walkabl
   const { scene, streets, focus, down, paving, close } = walk(0);
   try {
     const project = { id: 'neighbour', label: 'Neighbour', group: 'Team' };
-    const table = placeTable([project]);
+    const reservations = new Map([['local', 1], [project.id, 2]]);
+    const table = { reservations, slots: reservations };
     // The last terrace of the coastal band and the neighbour's gate across the creek.
     const last = { path: 'src/last.ts', parcel: (bandLanes - 1) * surveySize, folder: false, files: 1, extension: '.ts', changed: 0 };
-    const sites = districtPlaces([project], { checkoutId: 'local', entries: [last], total: 1, largest: [] }, 0, [], table);
+    const sites = districtPlaces([project], { checkoutId: 'local', entries: [last], total: 1, largest: [] }, 0, [], table, 'local');
     const gate = sites.find(site => site.project)!;
     const [zc] = creeksBetween(gate.lane - laneSpacing, gate.lane);
     expect(zc).toBe(gate.lane - laneSpacing / 2);

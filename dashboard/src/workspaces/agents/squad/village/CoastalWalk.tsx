@@ -5,6 +5,8 @@ import { landingResidents, tipKind } from './checkoutLandings.ts';
 import { useCheckoutLandings } from './useCheckoutLandings.tsx';
 import { tipLabel } from './wear.ts';
 import { useRegionWalk } from './RegionWalk.tsx';
+import { pageRows } from './neighborhood.ts';
+import { activeSlot, laneIndex, laneOwner } from './worldPlan.ts';
 import { useThreadTravel } from './useThreadTravel.ts';
 import { CandidateReview, ReviewToggle } from './CandidateReview.tsx';
 import { FolderScale } from './FolderScale.tsx';
@@ -230,12 +232,20 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
   const graphPage = useMemo(() => Symbol(), [graphAddress, value, readGraph]);
   const [focus, setFocus] = useState<{ page: symbol; path: string }>();
   const focusedPath = focus?.page === graphPage ? focus.path : undefined;
-  const region = useRegionWalk(scope, projectTravel);
+  const reader = survey?.nearby?.reader;
+  // A failed or foreign survey withdraws every street of this checkout, not just the focused one.
+  const admitted = reader && !survey?.error && !(surveyed && !matching) ? reader : undefined;
+  const streamed = useMemo(() => !!value && value.source !== 'indexed' && !!pageRows(value)?.size, [value]);
+  const region = useRegionWalk(scope, projectTravel, admitted && { reader: admitted, readGraph, page: streamed ? value : undefined,
+    pending: value ? undefined : { directory, offset } });
   const sample = useMemo(() => value && focusedPath
-    ? focusedGraphSample(value, offset, focusedPath, region.table) : entries,
-    [value, focusedPath, offset, entries, region.table]);
+    ? focusedGraphSample(value, offset, focusedPath, region.table, projectTravel?.currentId) : entries,
+    [value, focusedPath, offset, entries, region.table, projectTravel?.currentId]);
   const { world: map, graph, graphPending, review } = useWorldMap(scope, graphAddress, value, sample,
     replay ? noTraffic : people, readGraph);
+  useLayoutEffect(() => {
+    if (value && streamed && admitted && !rechecking) region.adopt({ directory, offset }, value, map.profiles);
+  }, [value, streamed, admitted, rechecking, map.profiles, region.adopt]);
   const projects = projectTravel?.visit && projectTravel.places;
   const housing = useMemo(() => homeGates(people, !replay && journey && owner ? [owner, ...neighbors] : people, discriminators),
     [replay, journey, owner, people, neighbors, discriminators]);
@@ -245,13 +255,16 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
     for (const route of map.routes) {
       for (const path of [route.from, route.to]) linked.set(path, (linked.get(path) ?? 0) + 1);
     }
-    return districtPlaces(projects ?? [], value, offset, [...housing.homes, ...landings.gates], region.table).map(site => {
+    const focused = districtPlaces(projects ?? [], value, offset, [...housing.homes, ...landings.gates], region.table,
+      projectTravel?.currentId).map(site => {
       if (!site.entry) return site;
       const path = site.entry.path;
       const profile = map.profiles.get(path);
       return { ...site, ...(profile && { profile }), warning: review.plots.has(path), linkedPlots: linked.get(path) ?? 0 };
-    }).concat(region.sites);
-  }, [projects, value, offset, housing, landings.gates, review.plots, map.routes, map.profiles, region.sites, region.table]);
+    });
+    const doors = new Set(focused.map(site => site.key));
+    return focused.concat(region.sites.filter(site => !doors.has(site.key)));
+  }, [projects, projectTravel?.currentId, value, offset, housing, landings.gates, review.plots, map.routes, map.profiles, region.sites, region.table]);
   // File searches and following a thread are mutually exclusive. Leaving the
   // street for a camera overview keeps the current instruction and position.
   type Request = NonNullable<typeof outing> & {
@@ -267,7 +280,6 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
   }, [obsolete]);
   const destination = request?.file;
   const following = request?.follow;
-  const reader = survey?.nearby?.reader;
   const pendingGate = useRef(returnGate);
   const [missedGate, setMissedGate] = useState(false);
   const [missedFolder, setMissedFolder] = useState(false);
@@ -285,6 +297,11 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
   }, [reader]);
   useLayoutEffect(() => {
     if (overview || !pendingGate.current || !value || !reader) return;
+    // Opening a project from its own land changes its doors' actions, not the walker's place.
+    if (departure?.lane && laneOwner(laneIndex(departure.lane.lane))?.slot === activeSlot(region.table, projectTravel?.currentId)) {
+      pendingGate.current = undefined;
+      return;
+    }
     const { bookmark } = location;
     const gate = pendingGate.current(value.checkoutId);
     if (!gate || bookmark.manual || destination || following || directory || offset || value.source) {
@@ -436,6 +453,28 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
     pending.walking = key;
     region.go(key, parent.arrival);
   }, [value, surveyed, survey?.error, rechecking, location, request, overview, sites, region.course, reader]);
+  // The road underfoot survives a project change without its label. Rejoin the
+  // same door once the new workspace's own survey admits one at that address.
+  useLayoutEffect(() => {
+    const { lane, bookmark } = location;
+    const { pose, route } = bookmark;
+    if (!lane || pose?.path !== lane.key || crossing.current || region.course || follow?.course) return;
+    const door = sites.find(site => site.lane === lane.lane && site.x === lane.x && site.side === lane.side && site.y === lane.y);
+    if (door) setLocation({ directory, offset, bookmark: { ...bookmark, pose: { ...pose, path: door.key },
+      ...(route && { route: { ...route, path: door.key } }) } });
+  }, [location, sites, region.course, follow?.course]);
+  // Graph, source and evidence belong to one verified page. Move that focus to
+  // the street where the player stops. No road, door or scene is replaced.
+  function settle(key: string) {
+    if (!value || crossing.current || value.entries.some(entry => fileAddress(value.checkoutId, entry.path) === key)) return;
+    const street = region.homeStreets.find(street => street.sites.some(site => site.key === key));
+    if (!street) return;
+    const parts = street.directory ? street.directory.split('/') : [];
+    trail.current = restoredTrail(parts.map((_, i) => ({ directory: parts.slice(0, i).join('/'), offset: 0 })),
+      street.survey, street.directory);
+    survey?.nearby?.adopt({ directory: street.directory, offset: street.offset, branches: false }, street.survey);
+    setLocation({ ...location, directory: street.directory, offset: street.offset });
+  }
   function travel(next: DistrictLocation, parent?: FolderGate) {
     setMissedGate(false);
     setMissedFolder(false);
@@ -449,8 +488,12 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
     const bookmark = start ? { pose: start.pose } : {};
     crossing.current = start && value ? { bookmark, revision: streetRevision(value), ...(parent && { parent }) } : undefined;
     setLocation({ ...next, bookmark, ...(start?.lane && { lane: start.lane }) });
-    if (query?.directory !== next.directory || query.offset !== next.offset)
-      survey?.go({ ...next, branches: false });
+    if (query?.directory === next.directory && query.offset === next.offset) return;
+    const address = { directory: next.directory, offset: next.offset, branches: false };
+    // Going back up re-reads the parent, because its gate may have moved or gone.
+    const loaded = !parent && region.homeStreets.find(street => street.directory === next.directory && street.offset === next.offset);
+    if (loaded) survey?.nearby?.adopt(address, loaded.survey);
+    else survey?.go(address);
   }
   function parentFolder(trigger: HTMLButtonElement) {
     const parent = directory ? trail.current.pop() : undefined;
@@ -795,9 +838,9 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
       {search}
       <ReviewToggle review={review} />
       {landings.navigation}
-      {offset > 0 && <button type="button" onClick={() => travel({ directory,
+      {!streamed && offset > 0 && <button type="button" onClick={() => travel({ directory,
         offset: Math.max(0, Math.min(offset - surveySize, lastStreetOffset)) })}>Previous street</button>}
-      {offset + surveySize < value.total && <button type="button" onClick={() => travel({ directory, offset: offset + surveySize })}>Next street</button>}
+      {!streamed && offset + surveySize < value.total && <button type="button" onClick={() => travel({ directory, offset: offset + surveySize })}>Next street</button>}
       {!entries.length && <small role="status">{offset ? 'This street is no longer available.' : 'No surveyed doors here.'}</small>}
       {!!entries.length && value.total > surveySize && <small>{offset + 1}–{offset + entries.length} of {value.total}</small>}
       {graphPending && <small>Reading links…</small>}
@@ -983,7 +1026,7 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
     <GuidedWalk unavailable={replay || !!(projectWork?.readMap && !reader)} overview={overview} review={review} plots={stops} graphics={graphics} start={start}
     operator={!journey && operator && operator.actorId === traveller?.actor.id ? operator.state : undefined}
     bookmark={location.bookmark} exit={exit} traveller={continuous || !actorsAvailable || replay ? undefined : traveller} boats={boats}
-    village={{ posts, workspace, projects: !!projectTravel, graph: map, journey, follow, region,
+    village={{ posts, workspace, projects: !!projectTravel, graph: map, journey, follow, region, settle,
       enterRegion,
       rememberGate: value && !value.source && projectWork?.rememberGate
         ? gate => {

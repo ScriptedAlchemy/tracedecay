@@ -3,7 +3,7 @@ import { districtPlan } from '../../../../../scripts/bramblewick-index/districts
 import type { RepositoryEntry, TravelPlace } from '../model.ts';
 import { districtPlaces, districtRoute, placeTable, regionStreet, surveySize, type DistrictSite } from './coastalDistrict.ts';
 import { laneSpacing, firstLane } from './avenue.ts';
-import { bandLanes, bandSpan, homeSlot, regionTable, shoreLane, terraceLane } from './worldPlan.ts';
+import { activeSlot, bandLanes, bandSpan, laneOwner, regionTable, shoreLane, terraceLane } from './worldPlan.ts';
 
 const laneIndex = (z: number) => Math.round((z - firstLane) / laneSpacing);
 const isShore = (z: number) => laneIndex(z) >= 0 && laneIndex(z) % bandSpan === 0;
@@ -39,7 +39,7 @@ const single = census(['main.go']);
 const worktree = census(['src/index.ts', 'src/a/b/c/deep.ts', 'docs/guide.md']);
 
 function region(project: TravelPlace, checkoutId: string, entries: readonly RepositoryEntry[],
-  table = placeTable(projects, 'home'), size = surveySize) {
+  table = placeTable(projects), size = surveySize) {
   let occupied = 0;
   return pages(entries, size).flatMap(page => {
     const sites = regionStreet(project, checkoutId, page, table, occupied);
@@ -52,9 +52,9 @@ const projects = ['home', 'library', 'service', 'single', 'tree-main', 'tree-nes
 
 describe('world plan', () => {
   it('gives unrelated layouts, a single-file repository and nested worktrees their own land', () => {
-    const table = placeTable(projects, 'home');
+    const table = placeTable(projects);
     const sites = [
-      ...districtPlaces(projects, { checkoutId: 'home-tree', entries: library, total: library.length, largest: [] }, 0, [], table),
+      ...districtPlaces(projects, { checkoutId: 'home-tree', entries: library, total: library.length, largest: [] }, 0, [], table, 'home'),
       ...region(projects[1]!, 'library-tree', library, table),
       ...region(projects[2]!, 'service-tree', service, table),
       ...region(projects[3]!, 'single-tree', single, table),
@@ -93,25 +93,34 @@ describe('world plan', () => {
     }
   });
 
-  it('keeps door, terrace and gate coordinates when the registry is reordered or the active project changes', () => {
-    const forward = placeTable(projects, 'home');
-    const backward = placeTable([...projects].reverse(), 'home');
+  it('keeps door, terrace and gate coordinates when the registry is reordered', () => {
+    const forward = placeTable(projects);
+    const backward = placeTable([...projects].reverse());
     expect([...backward.slots].sort()).toEqual([...forward.slots].sort());
     const visit = (table: ReturnType<typeof placeTable>) => positions([
       ...districtPlaces(projects.slice(1), undefined, 0, [], table), ...region(projects[1]!, 'library-tree', library, table),
       ...region(projects[2]!, 'service-tree', service, table)]);
     expect(visit(backward)).toEqual(visit(forward));
-    // Making another project active moves only the two projects that swap
-    // with the coastal band. Each keeps its reserved band while away.
-    const away = placeTable(projects, 'library');
-    for (const id of ['service', 'single', 'tree-main', 'tree-nested']) expect(away.slots.get(id)).toBe(forward.slots.get(id));
-    expect(away.slots.get('library')).toBe(homeSlot);
-    expect(regionTable(projects.map(p => p.id)).slots.get('home')).not.toBe(homeSlot);
-    expect(new Set(away.slots.values()).size).toBe(projects.length);
+  });
+
+  it('gives a door one key and one place whichever project is active', () => {
+    const table = placeTable(projects);
+    const lots = (sites: readonly DistrictSite[]) => sites.map(site => position(site)).sort();
+    const checkout = (id: string) => ({ checkoutId: id + '-tree', entries: library, total: library.length, largest: [] });
+    for (const project of projects) {
+      const active = districtPlaces(projects, checkout(project.id), 0, [], table, project.id);
+      const visited = [...districtPlaces(projects, undefined, 0, [], table, 'service'),
+        ...region(project, project.id + '-tree', library, table)];
+      expect(lots(active), project.id).toEqual(lots(visited));
+      expect(lots(regionStreet(project, project.id + '-tree', library, table, 0, true)))
+        .toEqual(lots(region(project, project.id + '-tree', library, table)));
+    }
+    // An unlisted checkout may not settle on a listed project's land.
+    expect([...table.slots.values()]).not.toContain(activeSlot(table, 'unlisted'));
   });
 
   it('keeps every visited door when a neighbour streams out and back, or pages arrive in sixes or twelves', () => {
-    const table = placeTable(projects, 'home');
+    const table = placeTable(projects);
     const twelves = region(projects[1]!, 'library-tree', library, table, 12);
     const sixes = region(projects[1]!, 'library-tree', library, table, 6);
     expect(positions(sixes)).toEqual(positions(twelves));
@@ -126,18 +135,19 @@ describe('world plan', () => {
   });
 
   it('keeps the checkout and other regions in place when residents arrive or leave', () => {
-    const table = placeTable(projects, 'home');
+    const table = placeTable(projects);
     const census = { checkoutId: 'home-tree', entries: library, total: library.length, largest: [] };
+    const home = table.slots.get('home')!;
     const homes = (count: number) => Array.from({ length: count }, (_, slot) =>
       ({ id: 'home-' + slot, label: 'Home ' + slot, style: 'cottage' as const, slot }));
-    const quiet = districtPlaces(projects.slice(1), census, 0, [], table);
-    const busy = districtPlaces(projects.slice(1), census, 0, homes(40), table);
+    const quiet = districtPlaces(projects.slice(1), census, 0, [], table, 'home');
+    const busy = districtPlaces(projects.slice(1), census, 0, homes(40), table, 'home');
     const kept = positions(busy);
     for (const site of quiet) expect(kept.get(site.key)).toBe(position(site));
     // Homes line the coastal band's shores and never enter another region.
     for (const site of busy.filter(site => site.home)) {
       expect(isShore(site.lane)).toBe(true);
-      expect(site.lane).toBe(shoreLane(homeSlot, Math.floor(site.home!.slot / (surveySize - 1))));
+      expect(site.lane).toBe(shoreLane(home, Math.floor(site.home!.slot / (surveySize - 1))));
     }
     expect(new Set(busy.map(site => [site.x, site.z].join())).size).toBe(busy.length);
   });
@@ -146,13 +156,13 @@ describe('world plan', () => {
     const ids = Array.from({ length: 70 }, (_, i) => 'project-' + i);
     const first = ids.slice(6, 26);
     const base = regionTable(first);
-    const grown = regionTable(ids, undefined, base);
-    const shrunk = regionTable(first.slice(1), undefined, grown);
-    const returned = regionTable(first, undefined, shrunk);
+    const grown = regionTable(ids, base);
+    const shrunk = regionTable(first.slice(1), grown);
+    const returned = regionTable(first, shrunk);
     const visit = (table: typeof base) => positions([
       ...districtPlaces(first.map(place), { checkoutId: 'home', entries: library, total: library.length, largest: [] },
-        0, [{ id: 'home', label: 'Home', style: 'cottage', slot: 47 }], table),
-      ...first.flatMap(id => region(place(id), id, service, table)),
+        0, [{ id: 'home', label: 'Home', style: 'cottage', slot: 47 }], table, first[1]),
+      ...first.filter(id => id !== first[1]).flatMap(id => region(place(id), id, service, table)),
     ]);
     expect(visit(grown)).toEqual(visit(base));
     expect(visit(returned)).toEqual(visit(base));
@@ -164,7 +174,7 @@ describe('world plan', () => {
   it('gives every project distinct bands beyond the initial board and keeps the coast compact', () => {
     const table = regionTable(Array.from({ length: 100 }, (_, i) => 'project-' + i));
     const shores = new Set<number>();
-    for (const slot of [homeSlot, ...table.slots.values()]) {
+    for (const slot of table.slots.values()) {
       let last = -Infinity;
       for (let chunk = 0; chunk < 24; chunk++) {
         const shore = shoreLane(slot, chunk);
@@ -174,13 +184,15 @@ describe('world plan', () => {
         shores.add(shore);
         last = terraceLane(slot, (chunk + 1) * bandLanes - 1);
         expect(last).toBe(shore + bandLanes * laneSpacing);
+        expect(laneOwner(laneIndex(shore))).toEqual({ slot, chunk });
+        expect(laneOwner(laneIndex(last))).toEqual({ slot, chunk, row: (chunk + 1) * bandLanes - 1 });
       }
     }
-    expect(shoreLane(homeSlot, 1000)).toBe(firstLane + 4000 * laneSpacing * bandSpan);
+    expect(shoreLane(1, 1000)).toBe(firstLane + 6000 * laneSpacing * bandSpan);
   });
 
   it('interleaves a large region band by band and keeps every terrace above its shore', () => {
-    const table = placeTable(projects, 'home');
+    const table = placeTable(projects);
     const slot = table.slots.get('library')!;
     const lanes = Array.from({ length: 3 * bandLanes }, (_, row) => terraceLane(slot, row));
     expect(new Set(lanes).size).toBe(lanes.length);
