@@ -2,7 +2,7 @@ import * as T from 'three';
 import { coastalMap } from './coastalMap.ts';
 import { streetKit } from './streetKit.ts';
 import { closeGraphics, drawResources } from './worldGraphics.ts';
-import type { Journey } from './threadTravel.ts';
+import type { Passage } from './threadTravel.ts';
 import type { PublicCoast } from './coastalScene.ts';
 
 export interface Tag {
@@ -23,7 +23,7 @@ export function mountWorld(
   visitWork: (id: string) => void,
   walk: (street: number, district: boolean) => void,
   seed: number,
-  bridge?: Journey['bridge'],
+  bridge?: Passage,
 ) {
   const doc = canvas.ownerDocument;
   const transfer = bridge?.take(canvas);

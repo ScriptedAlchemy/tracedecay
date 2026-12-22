@@ -4,6 +4,7 @@ import type { CSSProperties, ReactNode, RefObject } from 'react';
 import { assignSlots, mapSlots, SECTORS, slotPosition } from './layout.ts';
 import { actorLabel, actorOmissions, actorStatus, sessionDiscriminators, type Actor, type AttentionRequest, type DeliveryReceipt, type Operation, type Squad, type SquadViewProps } from './model.ts';
 import './SquadView.css';
+import { useScopedState } from './scopedState.ts';
 import { useSurvey } from './village/useSurvey.ts';
 import { currentHomes } from './village/history.ts';
 import { Village } from './village/Village.tsx';
@@ -289,10 +290,10 @@ function Paging({ index, count, label, onChange }: {
   );
 }
 
-function useRoster(agents: readonly AgentOnBoard[], discriminators: ReadonlyMap<string, string>) {
-  const [search, setSearch] = useState('');
-  const [exceptionsOnly, setExceptionsOnly] = useState(false);
-  const [page, setPage] = useState(0);
+function useRoster(scope: string, agents: readonly AgentOnBoard[], discriminators: ReadonlyMap<string, string>) {
+  const [search, setSearch] = useScopedState(scope, () => '');
+  const [exceptionsOnly, setExceptionsOnly] = useScopedState(scope, () => false);
+  const [page, setPage] = useScopedState(scope, () => 0);
   const filter = search.trim().toLowerCase();
   const exceptions = useMemo(() => agents.filter(({ actor, requests }) =>
     requests > 0 || actor.status === 'failed' || hasDelegationIssue(actor)), [agents]);
@@ -486,9 +487,12 @@ function supportsVillage() {
     && typeof ResizeObserver === 'function';
 }
 
-function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, onInspectFile, renderEvidence, slots, returnToRequest, utilityControls, projectTravel }: SquadViewProps & {
+function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, onInspectFile, renderEvidence, slots, stage, returnToRequest, utilityControls, projectTravel }: SquadViewProps & {
   slots: ReadonlyMap<string, number>;
+  /** Names the mounted scene. It outlives `model.scope` where the host keeps the world across projects. */
+  stage: string;
 }) {
+  const { scope } = model;
   const headingId = useId();
   const unavailableId = useId();
   const mapHeading = useRef<HTMLHeadingElement>(null);
@@ -502,7 +506,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
   const focusAfterClose = useRef<HTMLElement | null>(null);
   const focusAttentionOnOpen = useRef(false);
   const rosterPanel = useRef<HTMLElement>(null);
-  const [rosterOrigin, setRosterOrigin] = useState<string | null>(null);
+  const [rosterOrigin, setRosterOrigin] = useScopedState<string | null>(scope, () => null);
   const agentsControl = useRef<HTMLButtonElement>(null);
   const requestsControl = useRef<HTMLButtonElement>(null);
   const requestTriggerRef = useCallback((button: HTMLButtonElement | null) => {
@@ -517,14 +521,14 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
   }, []);
   const drawerId = useId();
   const returning = returnToRequest && requestKey(returnToRequest);
-  const [requestTarget, setRequestTarget] = useState(returning);
-  const [liveDrawer, setDrawer] = useState<'agents' | 'requests' | 'agent' | null>(() =>
+  const [requestTarget, setRequestTarget] = useScopedState(scope, () => returning);
+  const [liveDrawer, setDrawer] = useScopedState<'agents' | 'requests' | 'agent' | null>(scope, () =>
     returnToRequest ? 'requests'
       : selectedId === null || (onInspectFile && supportsVillage()) ? null : 'agent',
   );
-  const [replaying, setReplaying] = useState(false);
+  const [replaying, setReplaying] = useScopedState(scope, () => false);
   const drawer = replaying ? null : liveDrawer;
-  const [requestActor, setRequestActor] = useState<string>();
+  const [requestActor, setRequestActor] = useScopedState<string | undefined>(scope, () => undefined);
   if (liveDrawer !== 'requests' && requestActor !== undefined) setRequestActor(undefined);
   useLayoutEffect(() => {
     if (returning) {
@@ -555,9 +559,9 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
     (returnButton.current ?? attentionHeading.current)?.focus();
     setRequestTarget(undefined);
   }, [requestTarget, drawer]);
-  const [drilldown, setDrilldown] = useState<{ sector: number; page: number } | null>(null);
+  const [drilldown, setDrilldown] = useScopedState<{ sector: number; page: number } | null>(scope, () => null);
   const [villageAvailable, setVillageAvailable] = useState(supportsVillage);
-  const [followRequest, setFollowRequest] = useState<{ actorId: string }>();
+  const [followRequest, setFollowRequest] = useScopedState<{ actorId: string } | undefined>(scope, () => undefined);
   const { coverage } = model;
   const omissions = actorOmissions(coverage);
   const requestsBlocked = model.scope === 'codex-replay' || coverage.stale || coverage.requests === 'unavailable';
@@ -584,7 +588,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
     setDrilldown(position);
     mapHeading.current?.focus();
   }
-  const [districts, setDistricts] = useState<Districts>(() => new Map());
+  const [districts, setDistricts] = useScopedState<Districts>(scope, () => new Map());
   const fileKey = useMemo(() => JSON.stringify(model.actors.map(({ id, checkout, files }) =>
     [id, checkout?.id, checkout?.branch, files?.length, files?.at(-1)?.id, files?.at(-1)?.at])), [model.actors]);
   const currentActorId = projectWork?.currentActorId;
@@ -626,7 +630,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
     };
   }, [model, slots, planned, homes, snapshot, coverage.requests, deliveryIndex]);
 
-  const roster = useRoster(agents, discriminators);
+  const roster = useRoster(scope, agents, discriminators);
   const { matchIds } = roster;
   const residentCount = matchIds
     ? `${roster.matches.length}/${agents.length}${coverage.actors === 'complete' ? '' : '+'}`
@@ -783,6 +787,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
                 renderEvidence={liveDrawer ? undefined : renderEvidence}
                 onReplayChange={setReplaying}
                 scope={model.scope}
+                stage={stage}
                 survey={readMap ? survey : undefined}
                 actorsAvailable={coverage.actors !== 'unavailable'}
                 partialRoster={coverage.actors !== 'complete'}
@@ -998,5 +1003,12 @@ export function SquadView(props: SquadViewProps) {
     setHistory(next);
   }
 
-  return <SquadBoard key={model.scope} {...props} model={normalizedModel} slots={slots} />;
+  // One host page can outlive its project. Its scene stays, and every scoped state below starts again.
+  const [stage, setStage] = useState({ scope: model.scope, key: model.scope });
+  let { key } = stage;
+  if (stage.scope !== model.scope) {
+    if (!props.projectWork?.continuous) key = model.scope;
+    setStage({ scope: model.scope, key });
+  }
+  return <SquadBoard key={key} {...props} model={normalizedModel} slots={slots} stage={key} />;
 }

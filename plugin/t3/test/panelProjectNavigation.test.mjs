@@ -231,6 +231,112 @@ test('controller replacement and unmount ignore late project-navigation completi
     assert.deepEqual(current.calls, [['beta', pageId]]);
   });
 
+test('a page kept across projects starts every reading again and ignores the last project’s late replies',
+  { skip, timeout: 30000 }, async t => {
+    globalThis.__TRACEDECAY_HAS_ENGINE__ = true;
+    t.after(() => { delete globalThis.__TRACEDECAY_HAS_ENGINE__; });
+    const { uiPlugin } = await load();
+    assert.equal(uiPlugin.contributions.find(({ kind }) => kind === 'navigation.page').retainAcrossProjects, true);
+    const thread = id => ({ type: 'thread', threadId: id, revision: 'r', watermark: 1, operations: [], requests: [], gaps: [],
+      actors: [{ id: JSON.stringify(['thread', id]), name: id + ' resident', provider: 'codex', parentId: null, link: 'root',
+        status: 'running', startedAt: null, endedAt: null }] });
+    const roster = id => ({ ok: true, value: { revision: 1, state: 'ready', next: null, threads: [thread(id)] } });
+    const held = [];
+    let hold = false;
+    const read = async (operation, _input, { scope }) => operation.localId !== 'squad' ? forbidden
+      : hold ? new Promise(resolve => held.push(() => resolve(roster(scope.projectId)))) : roster(scope.projectId);
+    const at = projectId => ({ scope: { environmentId: origin.environmentId, projectId }, projectNavigation: destinations().navigation });
+    const panel = await mount(t, 'navigation.page', at('alpha'), read);
+    const board = panel.container.querySelector('.td-squad');
+    assert.match(panel.container.textContent, /alpha resident/);
+    hold = true;
+    await panel.render(at('beta'));
+    assert.equal(panel.container.querySelector('.td-squad'), board, 'The world stays mounted');
+    assert.doesNotMatch(panel.container.textContent, /alpha resident/);
+    assert.match(panel.container.textContent, /Reading project evidence/);
+    assert.equal(panel.selector().value, 'beta');
+    hold = false;
+    await panel.render(at('alpha'));
+    hold = true;
+    await panel.render(at('beta'));
+    await panel.act(() => held[0]());
+    assert.doesNotMatch(panel.container.textContent, /alpha resident|beta resident/, 'A reply from the first visit to beta is not this visit’s');
+    await panel.act(() => held.at(-1)());
+    await panel.settle();
+    assert.match(panel.container.textContent, /beta resident/);
+    assert.equal(panel.container.querySelector('.td-squad'), board);
+  });
+
+test('a surface shows the scene that the last one parks, before its own roster arrives',
+  { skip, timeout: 30000 }, async t => {
+    globalThis.__TRACEDECAY_HAS_ENGINE__ = true;
+    const { dom } = await load();
+    const { crossingFor } = await import('../../../dashboard/src/workspaces/agents/squad/village/threadTravel.ts');
+    class Observer { observe() {} disconnect() {} }
+    const browser = { WebGL2RenderingContext: class {}, IntersectionObserver: Observer, ResizeObserver: Observer };
+    Object.assign(globalThis, browser);
+    dom.window.matchMedia = () => Object.assign(new dom.window.EventTarget(), { matches: true });
+    t.after(() => { for (const key of ['__TRACEDECAY_HAS_ENGINE__', ...Object.keys(browser)]) delete globalThis[key]; });
+    const pending = async () => new Promise(() => {});
+    for (const [kind, followSession] of [['navigation.page'], ['workspace.panel'], ['workspace.panel', {}]]) {
+      const presentation = Object.freeze({});
+      const canvas = document.createElement('canvas');
+      const renderer = { domElement: canvas, renderLists: { dispose() {} }, dispose() {}, forceContextLoss() {},
+        getContext: () => ({ isContextLost: () => false }) };
+      crossingFor(presentation).park(renderer, { close() {} },
+        { origin: { pose: { path: 'hall', distance: 1, side: 0, facing: 1 } }, dispose() {} });
+      t.after(crossingFor(presentation).release);
+      // The stand-in renderer cannot draw, so the village gives the canvas up again soon after.
+      let adopted = false;
+      const watch = new MutationObserver(() => { adopted ||= !!canvas.closest('.td-town'); });
+      watch.observe(document.body, { childList: true, subtree: true });
+      const panel = await mount(t, kind, { scope: origin, presentation, ...(followSession && { followSession }),
+        projectNavigation: destinations().navigation }, pending);
+      assert.ok(panel.container.querySelector('.td-squad'), kind + ' shows its world at once');
+      watch.disconnect();
+      assert.ok(adopted, kind + ' adopts the parked canvas');
+      assert.doesNotMatch(panel.container.textContent, /Opening streets/);
+      await panel.unmount();
+    }
+  });
+
+test('losing a project during a move takes its world away', { skip, timeout: 30000 }, async t => {
+    globalThis.__TRACEDECAY_HAS_ENGINE__ = true;
+    t.after(() => { delete globalThis.__TRACEDECAY_HAS_ENGINE__; });
+    let refuse = false;
+    const read = async operation => operation.localId !== 'squad' || refuse ? forbidden
+      : { ok: true, value: { revision: 1, state: 'ready', next: null, threads: [] } };
+    const at = projectId => ({ scope: { environmentId: origin.environmentId, projectId }, projectNavigation: destinations().navigation });
+    const panel = await mount(t, 'navigation.page', at('alpha'), read);
+    assert.ok(panel.container.querySelector('.td-squad'));
+    refuse = true;
+    await panel.render(at('beta'));
+    await panel.settle();
+    assert.equal(panel.container.querySelector('.td-squad'), null);
+    assert.match(panel.container.textContent, /Project evidence is unavailable for this project/);
+  });
+
+test('replacing the host’s shared identity ends the visit, and its late arrival does not',
+  { skip, timeout: 30000 }, async t => {
+    globalThis.__TRACEDECAY_HAS_ENGINE__ = true;
+    t.after(() => { delete globalThis.__TRACEDECAY_HAS_ENGINE__; });
+    const read = async operation => operation.localId !== 'squad' ? forbidden
+      : { ok: true, value: { revision: 1, state: 'ready', next: null, threads: [] } };
+    for (const kind of ['navigation.page', 'workspace.panel']) {
+      const props = { scope: origin, projectNavigation: destinations().navigation };
+      const panel = await mount(t, kind, props, read);
+      const world = panel.container.querySelector('.td-project-world');
+      const presentation = Object.freeze({});
+      await panel.render({ ...props, presentation });
+      assert.equal(panel.container.querySelector('.td-project-world'), world);
+      await panel.render(props);
+      assert.equal(panel.container.querySelector('.td-project-world'), world);
+      await panel.render({ ...props, presentation: Object.freeze({}) });
+      assert.notEqual(panel.container.querySelector('.td-project-world'), world);
+      await panel.unmount();
+    }
+  });
+
 test('restoring the same controller after removal permits a fresh visit and ignores the old result',
   { skip, timeout: 30000 }, async t => {
     const pending = [];

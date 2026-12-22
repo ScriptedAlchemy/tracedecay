@@ -18,7 +18,7 @@ import { springFalls } from './springFalls.ts';
 import { bank, river, plunge, terrace, summit, type Look } from './springRoutes.ts';
 import { springWorkshop } from './springWorkshop.ts';
 import { staticDetails } from './staticDetails.ts';
-import { roadPosition } from './threadTravel.ts';
+import { roadPosition, type Stance, type Stride } from './threadTravel.ts';
 import { walkZone, type WalkPose } from './walkRoad.ts';
 import { laneBend, frameWalk, departingLane, districtRoute, onTerrace, streetCamera, type DistrictSite } from './coastalDistrict.ts';
 import type { mountWorld } from './world.ts';
@@ -139,6 +139,8 @@ export function frameFolder(camera: T.PerspectiveCamera, bounds: T.Box3, at: T.V
   camera.updateProjectionMatrix();
 }
 
+const samePlot = (a: DistrictSite, b: DistrictSite) => a.lane === b.lane && a.x === b.x && a.side === b.side;
+
 // Only public geometry and the anonymous player survive an in-page scope change.
 // No project labels, readers, callbacks or survey data belong to this layer.
 function publicCoast(seed: number, software: boolean, wake: () => void) {
@@ -169,7 +171,7 @@ function publicCoast(seed: number, software: boolean, wake: () => void) {
   return {
     scene, camera, light, haze, water, flow, paving, player, details,
     get painted() { return paint.ready; },
-    origin: undefined as ReturnType<typeof roadPosition> | undefined,
+    origin: undefined as Stance | undefined,
     dispose() {
       paint.stop();
       water.removeFromParent();
@@ -187,8 +189,9 @@ export function coastalScene(
   surface: ReturnType<ReturnType<typeof mountWorld>['streets']>,
   front: Frontage, wake: () => void, streetReady: (available: boolean) => void,
 ) {
-  const { renderer, seed, kit, software, map } = surface;
-  const coast = surface.coast ?? publicCoast(seed, software, surface.wake);
+  const { renderer, kit, software, map } = surface;
+  const coast = surface.coast ?? publicCoast(surface.seed, software, surface.wake);
+  const seed = coast.origin?.seed ?? surface.seed;
   if (!coast.painted) surface.waitForPaint(() => coast.painted);
   const { scene, camera, light, haze, water, paving, flow } = coast;
   const presentedCamera = software ? camera.clone() : camera;
@@ -202,7 +205,8 @@ export function coastalScene(
   map.attach(residents, scene);
   const foot = streetWalking(scene);
   let outdoors: { at: T.Vector3; path: string; retreat: number; firstPerson: boolean } | undefined;
-  let folderFrame: { path: string; bounds: T.Box3 | undefined } | undefined;
+  // Until the building is mounted, `framed` can be the outline carried from the last surface.
+  let folderFrame: { path: string; bounds: T.Box3 | undefined; framed: T.Box3 | undefined } | undefined;
   function redraw() {
     renderer.shadowMap.needsUpdate = true;
     wake();
@@ -482,12 +486,16 @@ export function coastalScene(
       if (camera.view?.enabled) camera.clearViewOffset();
       const { at, facing, angle } = free ? frameOnFoot(camera, free) : frameRoute(camera, road, pose, look);
       const defaultLook = !look || !!gate && !look.yaw && !look.pitch && look.view !== 'harbor';
-      if (!free && !overview && !departing && defaultLook && 'site' in road && (road.site.entry ?? road.site.region?.entry)?.folder) {
+      const carried = coast.origin?.frame && coast.origin.lane && 'site' in road && samePlot(road.site, coast.origin.lane)
+        ? coast.origin.frame : undefined;
+      if (!free && !overview && !departing && defaultLook && 'site' in road &&
+          ((road.site.entry ?? road.site.region?.entry)?.folder || carried && road.path === 'departure')) {
         const amount = gate ? 1 : 1 - T.MathUtils.smoothstep(road.length - pose.distance, 0, .14);
         if (amount) {
           const bounds = streets.folderBounds(road.path);
-          folderFrame = { path: road.path, bounds };
-          if (bounds) frameFolder(camera, bounds, at, amount);
+          const framed = bounds ?? carried;
+          folderFrame = { path: road.path, bounds, framed };
+          if (framed) frameFolder(camera, framed, at, amount);
         }
       }
       if (departing) {
@@ -527,11 +535,14 @@ export function coastalScene(
           resident.rotation.y = angle;
         }
       }
-      return folderFrame?.bounds ? -camera.rotation.y : angle;
+      return folderFrame?.framed ? -camera.rotation.y : angle;
     },
     // Only public scenery and the anonymous operator remain during admission.
-    depart(pose: WalkPose) {
+    // With a stride the next surface resumes this exact view, so the camera holds still.
+    depart(pose: WalkPose, stride?: Stride) {
       if (!coast.painted) return false;
+      const steady = stride && !interior;
+      const frame = folderFrame?.framed?.clone();
       this.room();
       this.cast([]);
       player.actor.visible = true;
@@ -539,7 +550,8 @@ export function coastalScene(
       this.moor([]);
       const road = roads.find(r => r.path === pose.path);
       if (!road) return false;
-      coast.origin = roadPosition(pose, 'site' in road ? road.site : undefined);
+      coast.origin = { ...roadPosition(pose, 'site' in road ? road.site : undefined), ...stride,
+        ...(stride && { seed }), ...(stride && frame && { frame }) };
       if (software) {
         surface.clearSoftwareFrame();
         return true;
@@ -552,7 +564,11 @@ export function coastalScene(
         if (part instanceof T.Mesh && part.material.userData?.scopeLabel) part.visible = false;
       });
       residents.visible = false;
-      this.position(pose, 0, undefined, false, true);
+      if (steady) {
+        player.actor.visible = !stride.free;
+        streets.focus(player.actor.position, 'departure');
+        gate = folderFrame = outdoors = undefined;
+      } else this.position(pose, 0, undefined, false, true);
       this.render();
       return true;
     },
