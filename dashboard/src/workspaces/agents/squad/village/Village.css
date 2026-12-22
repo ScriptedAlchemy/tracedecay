@@ -843,6 +843,8 @@
   .td-walk > .td-coast-card { max-height: min(100%, 40cqh); }
   /* The walker stands mid-road and an agent at its file stands to the right. The card keeps to the left of both. */
   .td-walk > .td-gate-card { justify-self: start; margin-left: 2%; width: 40%; max-height: min(100%, 56cqh); padding: .7rem; }
+  /* With a colleague on the left too, the card sits below everyone's feet and scrolls. */
+  .td-walk > .td-gate-card-low { justify-self: center; margin-left: 0; width: 96%; max-height: 18cqh; }
 }
 
 .td-town .td-town-gate {

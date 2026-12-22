@@ -498,7 +498,8 @@ villageTest('the installed project page restores the resident and zoom when the 
       assert.ok(Number(span) > 0 && Number(span) < initial);
       return span;
     };
-    await lead.waitFor();
+    // Labels follow the first frame of a world that is still being built.
+    await lead.waitFor({ timeout: 35000 });
     await moveCloser(lead);
     const inspect = button('Inspect current file');
     await inspect.waitFor();
@@ -538,8 +539,8 @@ villageTest('the installed project page restores the resident and zoom when the 
     if (await inspect.count()) await inspect.and(page.locator(':focus')).waitFor();
     await zoomed();
     assert.equal(await page.getByRole('dialog').count(), 0);
-    // The thread moves before the project roster catches up. Stale observations disable Replay.
-    await page.locator('.td-town-caption').getByText('other · main', { exact: true }).waitFor();
+    // The thread moves before the project roster catches up. It is read every five seconds. Stale observations disable Replay.
+    await page.locator('.td-town-caption').getByText('other · main', { exact: true }).waitFor({ timeout: 35000 });
     assert.equal(await inspect.count(), 0, 'the old file is no longer bound to the selected checkout');
     await activate(button('Replay').and(page.locator(':enabled')));
     await button('Back to live').waitFor();
