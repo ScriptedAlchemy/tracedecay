@@ -852,14 +852,14 @@ export function Village({
                   : subtitle
                     ? subtitle
                     : far
-                      ? areaCount + ' neighborhoods · ' + people.length + ' homes'
+                      ? areaCount + ' neighborhoods · ' + people.length + (partialRoster ? '+' : '') + ' homes'
                       : !people.length || spot?.residents.length === 0
                         ? 'The orchard'
                         : spot?.item.kind === 'pr'
                           ? 'The harbor'
                           : spot
                             ? 'Linked garden'
-                            : 'Street ' + (index + 1) + ' of ' + streets.length}
+                            : 'Street ' + (index + 1) + ' of ' + streets.length + (partialRoster ? '+' : '')}
             </span>}
           </div>
           <div className="td-town-tools">

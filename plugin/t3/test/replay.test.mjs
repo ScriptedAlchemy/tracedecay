@@ -46,7 +46,7 @@ for (const [adapter, driver, fixture] of [
       const observe = after => Effect.gen(function* () {
         let { outcome } = yield* readRoster();
         const deadline = performance.now() + 10000;
-        while (performance.now() < deadline && (outcome.status === 'busy' ||
+        while (performance.now() < deadline && (['busy', 'saved'].includes(outcome.status) ||
           (outcome.status === 'complete' && outcome.revision <= after))) {
           yield* Effect.sleep('35 millis');
           outcome = (yield* readRoster()).outcome;

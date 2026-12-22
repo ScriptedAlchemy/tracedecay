@@ -232,6 +232,8 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
     let revision: number | undefined;
     let dirty = false;
     let updatingSince: number | undefined;
+    // Whether this mount has read a current roster. Until then, saved threads are of unknown age.
+    let confirmed = false;
     function schedule(delay: number) {
       if (abort.signal.aborted || document.hidden) return;
       if (busy) {
@@ -280,6 +282,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
           if (outcome.kind === 'denied' || outcome.kind === 'terminal') {
             repositories.revoke();
             revision = undefined;
+            confirmed = false;
             setRefused(true);
             setSnapshot(null);
             setLoomOpen(false);
@@ -298,20 +301,25 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
         }
         setCanInspect(true);
         setRefused(false);
-        if (outcome.status === 'busy') {
-          // While the server retries it may have missed events, so the last evidence is not current.
-          if (outcome.state === 'retrying') setWarning('Recovering project evidence…');
-          else waitForUpdate(updating);
-          return;
-        }
-        if (outcome.status === 'complete') {
+        if (outcome.status === 'saved' || outcome.status === 'complete') {
+          const saved = outcome.status === 'saved';
           setCompaction(outcome.threads.find(thread => thread.threadId === threadId)?.compaction);
           setSnapshot({
-            squad: squadForProject(squadScope, outcome.threads,
-              outcome.truncated, outcome.actorCount, outcome.lastReplayGap),
+            squad: squadForProject(squadScope, outcome.threads, outcome.truncated,
+              saved ? undefined : outcome.actorCount, outcome.lastReplayGap, saved),
             threads: outcome.threads,
           });
         }
+        if (outcome.status === 'busy' || outcome.status === 'saved') {
+          // An unchanged answer must not leave saved threads in place of the current ones.
+          if (outcome.status === 'saved') revision = undefined;
+          // While the server retries it may have missed events, so the last evidence is not current.
+          if (outcome.state === 'retrying') setWarning('Recovering project evidence…');
+          else if (confirmed || outcome.status === 'busy') waitForUpdate(updating);
+          else setWarning(waiting = 'Showing saved activity while T3 catches up…');
+          return;
+        }
+        confirmed = true;
         revision = outcome.revision;
         updatingSince = undefined;
         setWarning(null);
