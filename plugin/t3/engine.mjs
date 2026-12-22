@@ -682,8 +682,8 @@ function codeEngineOwner(api, projectId, limits) {
   return ownCodeEngines({ limits, open: root => new api.CodeEngine(projectId, digest(root)) });
 }
 
-export function createReader(project, addon, editorDocuments, limits) {
-  const worker = createWorker(project, addon ? require(addon) : loadStagedEngine(), editorDocuments, undefined, limits);
+export function createReader(project, addon, editorDocuments, limits, cache) {
+  const worker = createWorker(project, addon ? require(addon) : loadStagedEngine(), editorDocuments, cache, limits);
   return {
     ready: worker.ready, close: worker.close,
     query: (worktreePath, input) => worker.query({ worktreePath, input }),

@@ -72,11 +72,19 @@ async function publish(directory, text, signal) {
   }
 }
 
-// Only the host's derived worker cache permits disk writes. Readers without
-// that grant share bounded, process-local allocation hints across reopenings.
+// Only the host's derived worker cache permits writing files. The standalone
+// dashboard supplies its own `lots` store. Readers with neither share bounded,
+// process-local allocation hints across reopenings.
 const local = { rows: [] };
 
 export function districtCache(cache) {
+  if (cache?.lots) return {
+    async previous(checkout) {
+      const row = await cache.lots.previous(checkout);
+      return row?.[1] === digest(checkout + row?.[2]) ? restore(row) : undefined;
+    },
+    save: ({ checkout, survey }, signal) => cache.lots.save(snapshot(checkout, survey), signal),
+  };
   const directory = cache?.retention === 'derived' && typeof cache.directory === 'string' && isAbsolute(cache.directory) ? cache.directory : undefined;
   const state = directory ? {} : local;
   return {
