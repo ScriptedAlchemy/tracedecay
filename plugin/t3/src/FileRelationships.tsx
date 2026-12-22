@@ -11,7 +11,7 @@ type Result = typeof readCode.output.Type;
 type Symbol = Result['nodes'][number];
 type Scope = { environmentId: string; projectId: string; threadId: string };
 type Status = 'reading' | 'denied' | 'unavailable' | 'unindexed' | 'stale' | 'not-found' | 'ambiguous' | 'ready';
-type Reply = FeatureResult<Result, never>;
+type Reply = FeatureResult<Result, typeof readCode.error.Type>;
 
 const isRelativePath = Schema.is(codePath);
 const freshnessIntervalMs = 5000;

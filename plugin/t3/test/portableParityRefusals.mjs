@@ -30,22 +30,21 @@ export const refuseParity = Effect.fn('refuseParity')(function* ({ checkout, scr
     ['a path above the checkout', symbols('../outside.ts'), 'invalid-input'],
     ['a selector without a symbol', { operation: 'callers' }, 'invalid-input'],
     ['another checkout named in the query', { ...symbols(path), worktreePath: scratch }, 'invalid-input'],
-    // The applications still name different reasons here, so check only that both refuse.
-    ['a removed worktree', symbols(path), undefined, removed],
+    ['a removed worktree', symbols(path), 'invalid-input', removed],
   ];
   try {
     const answers = [];
     for (const [label, input, reason, owner] of refusals) {
       const error = yield* hosted(input, { owner }).pipe(Effect.flip);
       const answer = local(input, { owner, status: 1 });
-      answers.push({ label, hosted: error.code, standalone: answer.state, reason });
+      // T3 reports the plugin's own reason beside a generic code.
+      answers.push({ label, hosted: error.pluginError?.reason ?? error.code, standalone: answer.state, reason });
       assert.doesNotMatch(JSON.stringify([error, answer]), new RegExp(secret), label);
       assert.equal(answer.index, undefined, label);
       assert.equal(JSON.stringify(error).includes(scratch), false, label);
     }
-    const named = answers.filter(row => row.reason);
-    assert.deepEqual(named.map(({ label, hosted, standalone }) => [label, hosted, standalone]),
-      named.map(({ label, reason }) => [label, reason, reason]));
+    assert.deepEqual(answers.map(({ label, hosted, standalone }) => [label, hosted, standalone]),
+      answers.map(({ label, reason }) => [label, reason, reason]));
     // A search cannot list what a direct read refuses.
     const search = { operation: 'search', text: secret, limit: 10 };
     for (const found of [yield* hosted(search), local(search)]) {
