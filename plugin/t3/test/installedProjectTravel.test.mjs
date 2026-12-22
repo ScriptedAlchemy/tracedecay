@@ -644,7 +644,7 @@ async function travel(t, id) {
               outside: Math.abs(across) > 1 || Math.abs(up) > 1 };
           });
         }, role);
-        assert.ok(by.length && by.every(point => !point.covered && !point.outside), `${place} — ${role} ${JSON.stringify(by)}`);
+        assert.ok(by.length && by.every(point => !point.covered && !point.outside), `${place}, ${role} ${JSON.stringify(by)}`);
       }
 
       const hallGate = street$.getByRole('region', { name: 'Project travel' });

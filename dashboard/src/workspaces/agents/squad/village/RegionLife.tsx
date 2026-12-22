@@ -11,7 +11,7 @@ import type { useRegionWalk } from './RegionWalk.tsx';
 export const lifeInterval = 10_000;
 const waitingInterval = 2_000, refusedInterval = 60_000, rosterLimit = 8;
 
-export function squadResidents({ actors, operations, requests }: Squad): Resident[] {
+function squadResidents({ actors, operations, requests }: Squad): Resident[] {
   const homes = currentHomes(actors);
   return actors.map(actor => ({
     actor, home: homes.get(actor.id)!, place: 0,

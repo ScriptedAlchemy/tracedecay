@@ -105,10 +105,10 @@ function meadowTint(seed: number) {
 type Street = { left: number; through: boolean };
 type Land = {
   street(column: number, lane: number): Street | undefined;
-  /** How many avenues the ground carries at a lane. */
+  /** How many avenues have ground at a lane. */
   columns(lane: number): number;
 };
-/** Terrain is built in the coordinates of the coast avenue and set down on its own. */
+/** Terrain is built in the coordinates of the coast avenue, then moved to its own avenue. */
 type Tile = { column: number; start: number; seed: number; lanes: ReadonlyMap<number, Street>; land: Land };
 
 function terraces(parent: T.Group, { column, start, seed: planting, lanes, land }: Tile, fronts: ReadonlyMap<string, Front[]>,

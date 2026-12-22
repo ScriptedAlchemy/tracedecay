@@ -62,13 +62,13 @@ it('gives two devices one map through any order of reads, growth, removal and re
         }
         history.set(id, claim);
         for (const band of bandsOf(claim)) {
-          // Not even land of a project removed long ago is given away.
+          // Land of a removed project is never assigned to another one.
           expect(everUsed.get(band) ?? id, `seed ${seed} band ${band}`).toBe(id);
           everUsed.set(band, id);
         }
       }
       if (random() < .15) {
-        // Any surviving record remembers the whole coast. With none, nothing is left to protect.
+        // Any one record holds every claimed place. If none survives, planning starts over.
         if (!server.records.size) everUsed.clear();
         server.restart(shuffled([...server.records.keys()], random));
       }
