@@ -742,7 +742,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
 
   return (
     <section className="td-squad" aria-labelledby={headingId} data-display={villageAvailable ? 'village' : 'fallback'}
-      {...press}
+      {...press.handlers}
       onKeyDownCapture={event => {
         if (drawer && event.key === 'Escape') {
           event.preventDefault();

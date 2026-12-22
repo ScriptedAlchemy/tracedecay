@@ -53,11 +53,13 @@ vi.mock('three', async (importOriginal) => {
         ALREADY_SIGNALED: 0x911a,
         CONDITION_SATISFIED: 0x911c,
         SYNC_GPU_COMMANDS_COMPLETE: 0x9117,
+        LINK_STATUS: 0x8b82,
         isContextLost: () => false,
         getExtension: (name: string) => name === 'KHR_parallel_shader_compile'
           ? parallel ? { COMPLETION_STATUS_KHR: completion } : null
           : adapter ? { UNMASKED_RENDERER_WEBGL: 0x9246 } : null,
-        getProgramParameter: vi.fn(() => false),
+        // Programs link. Their parallel compilation finishes when a test says so.
+        getProgramParameter: vi.fn((_program: object, name: number) => name === 0x8b82),
         getParameter: () => adapter,
         fenceSync: () => ({ id: Symbol() }), clientWaitSync: () => 0x911a, deleteSync() {},
         flush() {},
@@ -1111,7 +1113,7 @@ it('keeps the in-flight GPU fence across remount without relinking the retained 
     expect(retire).toHaveBeenCalledWith(departure);
     expect(draw).toHaveBeenCalledTimes(2);
     expect(renderer.compile).toHaveBeenCalledTimes(passes);
-    expect(gl.getProgramParameter).toHaveBeenCalledTimes(passes);
+    expect(vi.mocked(gl.getProgramParameter).mock.calls.filter(([, name]) => name === completion)).toHaveLength(passes);
 
     // A fresh street on this renderer owns different materials.
     next.release(true);
@@ -1124,6 +1126,38 @@ it('keeps the in-flight GPU fence across remount without relinking the retained 
     canvas.remove();
     bridge.release();
   }
+});
+
+it('reports a shader that failed to link, with its material, once its driver has finished', () => {
+  parallel = true;
+  const { scene: world } = mount();
+  const surface = world.streets(vi.fn());
+  surface.prepare(new T.Scene(), new T.PerspectiveCamera());
+  const { renderer } = surface;
+  const gl = renderer.getContext() as WebGL2RenderingContext;
+  const failure = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const road = { id: 'road' }, slow = { id: 'slow' };
+  let finished = false;
+  vi.mocked(gl.getProgramParameter).mockReturnValue(true);
+  firstFrame();
+  expect(failure).not.toHaveBeenCalled();
+  (renderer.info.programs as unknown[]).push({ program: road, name: 'broken-road', type: 'ShaderMaterial' }, { program: slow, name: '', type: 'MeshBasicMaterial' });
+  gl.getProgramInfoLog = () => "ERROR: 0:57: 'nope'";
+  vi.mocked(gl.getProgramParameter).mockImplementation((program, name) =>
+    name === completion ? program !== slow || finished : program !== road);
+  surface.wake();
+  step(4);
+  expect(failure.mock.calls).toEqual([[`Shader for ShaderMaterial "broken-road" failed to link. ERROR: 0:57: 'nope'`]]);
+  // An unfinished program is asked again on later frames, never waited for.
+  expect(gl.getProgramParameter).not.toHaveBeenCalledWith(slow, gl.LINK_STATUS);
+  finished = true;
+  step(4);
+  expect(gl.getProgramParameter).toHaveBeenCalledWith(slow, gl.LINK_STATUS);
+  expect(failure).toHaveBeenCalledOnce();
+  vi.mocked(gl.getProgramParameter).mockClear();
+  surface.wake();
+  step(4);
+  expect(gl.getProgramParameter).not.toHaveBeenCalled();
 });
 
 it('raises the coast in steps and retires what stands when the walk closes between them', () => {
@@ -1155,6 +1189,8 @@ it('links the programs of the mirrored canal and of late paint before the first 
   vi.mocked(renderer.compile).mockImplementation((...args) => { targets.push(target); return compile(...args); });
   // A removed shadow type is replaced at the first draw, which links every prepared program again.
   expect(renderer.shadowMap.type).toBe(T.PCFShadowMap);
+  // Three's own check reads every program's log and waits for the GPU.
+  expect(renderer.debug.checkShaderErrors).toBe(false);
   vi.mocked(gl.getProgramParameter).mockReturnValue(true);
   firstFrame();
   expect(targets).toEqual([null, expect.any(T.WebGLRenderTarget)]);

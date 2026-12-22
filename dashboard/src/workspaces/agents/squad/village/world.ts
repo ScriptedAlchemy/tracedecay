@@ -39,7 +39,7 @@ export function mountWorld(
   let neutral = !!transfer;
   let coast = transfer?.coast;
   let departure = coast?.origin;
-  // Reading each program's log waits for the GPU even when it linked. The browser still reports a broken one.
+  // Three reads each program's log and waits for the GPU even when it linked. `verify` reports the broken ones.
   renderer.debug.checkShaderErrors = false;
   renderer.toneMapping = T.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.12;
@@ -115,7 +115,9 @@ export function mountWorld(
         return;
       }
     }
-    if (!streetView || !changed) return;
+    if (!streetView) return;
+    if (displayed && !graphics.verify()) schedule();
+    if (!changed) return;
     if (software) resizeBuffer();
     if (software && (!canvas.width || !canvas.height)) return;
     if (warmup) {
