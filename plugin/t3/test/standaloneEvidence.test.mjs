@@ -160,6 +160,32 @@ test('a Git timeout gets retry advice instead of path or symbol advice', { skip:
   assert.deepEqual(recovered.value.sourceDigests, current.value.sourceDigests);
 });
 
+test('tests in a sample too dense to trace names the symbol and says no test was looked for', async t => {
+  const { repository, run } = await scratch(t);
+  // Every declaration in a test file is a possible test. 520 of them times 521 symbols passes the engine's limit of 262,144.
+  const dense = 'import { greet } from "./defs";\n' +
+    Array.from({ length: 520 }, (_, i) => `export function case${i}() { return greet(); }`).join('\n') + '\n';
+  const root = await repository('a', { 'defs.ts': definition, 'defs.test.ts': dense });
+  const tests = symbol => run(root, '--project-code', JSON.stringify({ operation: 'tests', symbol }));
+  const { status, stderr, value } = tests(greet);
+  assert.equal(status, 0, stderr + JSON.stringify(value));
+  assert.equal(value.operation, 'tests');
+  assert.equal(value.selection.state, 'matched');
+  assert.deepEqual(value.nodes.map(node => node.name), ['greet']);
+  assert.deepEqual(value.edges, []);
+  assert.equal(value.coverage.resultLimitReached, true);
+  assert.ok(value.coverage.limitations.includes(
+    'Tests were not looked up. The files read for this query declare too much in test files to trace. ' +
+    'This does not mean the symbol has no tests. Use callers or impact for this symbol, or search the test files by name.'));
+  assert.deepEqual(value.sourceDigests.map(row => row.path), ['defs.ts']);
+
+  const absent = tests({ name: 'absent', filePath: 'defs.ts' });
+  assert.equal(absent.value.selection.state, 'not-found');
+  const missing = tests({ name: 'greet', filePath: 'missing.ts' });
+  assert.equal(missing.status, 1);
+  assert.match(missing.value.diagnostic.recovery, /^Check that the requested path or symbol exists/);
+});
+
 test('the CLI binds one repository: another repository\'s file is not found and its subdirectory is refused', async t => {
   const { directory, repository, run } = await scratch(t);
   const a = await repository('a', { 'defs.ts': definition, 'caller.ts': caller });
