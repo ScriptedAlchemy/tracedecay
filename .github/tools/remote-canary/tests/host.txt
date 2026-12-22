@@ -6,6 +6,7 @@ plugin/t3/test/host.test.mjs
 plugin/t3/test/hostCode.test.mjs
 plugin/t3/test/hostDelegation.test.mjs
 plugin/t3/test/hostEditLineage.test.mjs
+plugin/t3/test/leftoverAnswers.test.mjs
 plugin/t3/test/projectLand.test.mjs
 plugin/t3/test/providerAccounting.test.mjs
 plugin/t3/test/sdk.test.mjs

@@ -1,0 +1,179 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { readFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { test } from 'node:test';
+import * as Effect from 'effect/Effect';
+import { decisionKey } from '../src/impactHost.ts';
+import { blankAnswer, receiptKey } from '../src/curation/reviewReceipt.ts';
+import { identity } from '../src/schema.ts';
+import { fixtureHost } from './fixtureHost.mjs';
+
+const projectId = 'leftovers';
+const collections = {
+  decisions: [1, 1, []],
+  'decision-feedback': [1, 1, []],
+  'decision-review-receipts': [2, 2, [{ id: 'review-checkpoints', fromVersion: 1, toVersion: 2,
+    checksum: '359e2cfaa1b1f94ed928fa1d14024ab7ae078e8dcbce16b2b18ec61838d90459' }]],
+};
+const note = 'Use a persistent store.';
+const citation = { path: 'src/cited.ts', worktree: 'a'.repeat(64), digest: 'b'.repeat(64) };
+const explain = revision => `Leftover ${revision}: name the "owner"\n— naïve 🔒 plan.`;
+
+async function open(t, root) {
+  const host = await fixtureHost(t, projectId, undefined, root);
+  const file = join(dirname(host.workspaceRoot), 'host.sqlite');
+  const sql = work => {
+    const db = new DatabaseSync(file, { timeout: 5000 });
+    try { return work(db); } finally { db.close(); }
+  };
+  const stored = () => sql(db => ({
+    revisions: db.prepare(`SELECT collection_id AS id, revision FROM plugin_project_collections
+      WHERE collection_id LIKE 'decision%' ORDER BY id`).all().map(row => ({ ...row })),
+    receipts: Object.fromEntries(db.prepare(`SELECT record_key AS key, value_json AS value FROM plugin_project_records
+      WHERE collection_id = 'decision-review-receipts'`).all().map(row => [row.key, JSON.parse(row.value)])),
+  }));
+  return { host, file, sql, stored };
+}
+
+const receipt = (revision, explanation = explain(revision)) => ({ attempt: 'attempt-' + revision, outcome: 'completed',
+  checkpoint: { binding: 'c'.repeat(64), output: { recommendation: 'revise', explanation } } });
+const cleared = revision => ({ attempt: 'attempt-' + revision, outcome: 'completed' });
+const keyOf = revision => receiptKey({ ...citation, decisionRevision: revision });
+
+// The rows an earlier release leaves. A row without `live` had its decision retracted.
+function seed({ sql }, rows, revision) {
+  sql(db => {
+    db.exec('BEGIN');
+    for (const [id, [schema, reader, migrations]] of Object.entries(collections))
+      db.prepare('INSERT INTO plugin_project_collections VALUES (?,?,?,?,?,?,?)')
+        .run(identity.pluginId, id, projectId, revision, schema, reader, JSON.stringify(migrations));
+    const put = (id, key, value) => db.prepare('INSERT INTO plugin_project_records VALUES (?,?,?,?,?,?)')
+      .run(identity.pluginId, id, projectId, key, collections[id][0], JSON.stringify(value));
+    for (const { revision: decisionRevision, live, vote = true, value = receipt(decisionRevision) } of rows) {
+      const key = decisionKey(citation.path, decisionRevision);
+      if (live) put('decisions', key, { ...citation, note, threadId: 'author', authoredAt: '2026-12-20T00:00:00.000Z', revision: decisionRevision });
+      if (vote) put('decision-feedback', key, { ...citation, decisionRevision, verdict: 'unhelpful', feedbackRevision: 1 });
+      if (value) put('decision-review-receipts', keyOf(decisionRevision), value);
+    }
+    db.exec('COMMIT');
+  });
+}
+
+const until = check => Effect.gen(function* () {
+  const deadline = performance.now() + 45_000;
+  while (performance.now() < deadline) {
+    if (check()) return;
+    yield* Effect.sleep('50 millis');
+  }
+  assert.fail('The project worker did not finish the cleanup.');
+});
+const settled = Effect.sleep('2 seconds');
+const answered = ({ receipts }) => Object.values(receipts).filter(value => value.checkpoint).length;
+
+async function rawText(file) {
+  const parts = await Promise.all(['', '-wal'].map(suffix => readFile(file + suffix).catch(() => Buffer.alloc(0))));
+  return Buffer.concat(parts).toString('latin1');
+}
+
+test('filler has the stored length of the answer it replaces', () => {
+  for (const explanation of ['x', 'plain text', 'a "quoted" \\ line\nand\ttab', 'naïve — 漢字 🔒🔒', 'bell\u0007here', 'lone \ud800 half', '🔒'.repeat(180)]) {
+    const checkpoint = receipt(1, explanation).checkpoint;
+    const blank = blankAnswer(checkpoint);
+    const bytes = value => Buffer.byteLength(JSON.stringify(value));
+    assert.equal(bytes(blank), bytes(checkpoint));
+    assert.equal(blank.output.explanation.length, explanation.length);
+    assert.equal(blank.output.explanation.trim(), blank.output.explanation);
+    assert.deepEqual(blankAnswer(blank), blank);
+  }
+});
+
+const hosted = { skip: !process.env.T3_ROOT, timeout: 120000 };
+
+test('an upgrade clears answers left for retracted decisions and nothing else', hosted, async t => {
+  const f = await open(t);
+  const { host, stored } = f;
+  await host.run(host.createProject, host.infrastructure);
+  const dispatched = { attempt: 'attempt-5', outcome: 'dispatched' };
+  seed(f, [
+    { revision: 1 },
+    // The same note saved again, still live, with a review that has not settled.
+    { revision: 2, live: true },
+    // No vote names this answer's decision.
+    { revision: 3, vote: false },
+    // An earlier run stopped after writing the filler.
+    { revision: 4, value: { ...cleared(4), checkpoint: blankAnswer(receipt(4).checkpoint) } },
+    { revision: 5, value: dispatched },
+    // This decision was never saved, so its absence is not a retraction.
+    { revision: 99 },
+  ], 6);
+  const before = stored();
+  const logged = [];
+  for (const method of ['log', 'warn', 'error', 'info', 'debug']) t.mock.method(console, method, (...args) => { logged.push(args); });
+  await host.run(Effect.gen(function* () {
+    yield* until(() => !stored().receipts[keyOf(1)].checkpoint && !stored().receipts[keyOf(4)].checkpoint);
+    yield* settled;
+  }));
+  const after = stored();
+  assert.deepEqual(after.receipts, { ...before.receipts, [keyOf(1)]: cleared(1), [keyOf(4)]: cleared(4) });
+  const revision = ({ revisions }, id) => revisions.find(row => row.id === id).revision;
+  for (const id of ['decisions', 'decision-feedback']) assert.equal(revision(after, id), revision(before, id));
+  assert.equal(revision(after, 'decision-review-receipts'), 9, 'two writes for a whole answer, one for a prepared one');
+  assert.ok(!JSON.stringify(logged).includes('Leftover'));
+  assert.equal(f.sql(db => db.prepare('SELECT count(*) AS n FROM t3_feature_provider_dispatches').get().n), 0);
+
+  await host.run(settled);
+  assert.deepEqual(stored(), after, 'a second start changes nothing');
+});
+
+test('a cleared answer leaves no bytes in the database file or its log', hosted, async t => {
+  const f = await open(t);
+  await f.host.run(f.host.createProject, f.host.infrastructure);
+  // Later writes reuse part of any space the answer frees. Every fragment must be gone.
+  seed(f, [{ revision: 1, value: receipt(1, 'ZEBRA'.repeat(72)) }], 1);
+  assert.ok((await rawText(f.file)).includes('ZEBRA'));
+  await f.host.run(until(() => answered(f.stored()) === 0));
+  assert.deepEqual(f.stored().receipts, { [keyOf(1)]: cleared(1) });
+  assert.ok(!(await rawText(f.file)).includes('ZEBRA'));
+});
+
+test('a killed server resumes without repeating finished work', hosted, async t => {
+  const f = await open(t);
+  await f.host.run(f.host.createProject, f.host.infrastructure);
+  const leftovers = Array.from({ length: 100 }, (_, index) => index + 1);
+  seed(f, leftovers.map(revision => ({ revision })), 100);
+  const child = spawn(process.execPath,
+    [join(import.meta.dirname, 'leftoverAnswersChild.mjs'), projectId, dirname(f.host.workspaceRoot)], { stdio: 'ignore' });
+  const exited = once(child, 'exit');
+  t.after(() => child.kill('SIGKILL'));
+  while (child.exitCode === null && answered(f.stored()) === leftovers.length) await new Promise(resolve => setTimeout(resolve, 5));
+  child.kill('SIGKILL');
+  assert.equal((await exited)[1], 'SIGKILL');
+  const left = answered(f.stored());
+  assert.ok(left > 0 && left < leftovers.length, `the kill landed with ${left} answers left`);
+  await f.host.run(until(() => answered(f.stored()) === 0));
+  const { receipts, revisions } = f.stored();
+  for (const revision of leftovers) assert.deepEqual(receipts[keyOf(revision)], cleared(revision));
+  assert.equal(revisions.find(row => row.id === 'decision-review-receipts').revision, 100 + 2 * leftovers.length);
+});
+
+test('two servers and many votes clear each leftover once', hosted, async t => {
+  const f = await open(t);
+  await f.host.run(f.host.createProject, f.host.infrastructure);
+  const kept = [40, 150];
+  const leftovers = [1, 64, 65, 129, 199];
+  seed(f, Array.from({ length: 200 }, (_, index) => index + 1).map(revision => ({ revision,
+    live: kept.includes(revision), ...(!kept.includes(revision) && !leftovers.includes(revision) && { value: null }) })), 200);
+  const other = await open(t, dirname(f.host.workspaceRoot));
+  const both = Effect.gen(function* () {
+    yield* until(() => answered(f.stored()) === kept.length);
+    yield* settled;
+  });
+  await Promise.all([f.host.run(both), other.host.run(both)]);
+  const { receipts, revisions } = f.stored();
+  for (const revision of leftovers) assert.deepEqual(receipts[keyOf(revision)], cleared(revision));
+  for (const revision of kept) assert.deepEqual(receipts[keyOf(revision)], receipt(revision));
+  assert.equal(revisions.find(row => row.id === 'decision-review-receipts').revision, 200 + 2 * leftovers.length);
+});
