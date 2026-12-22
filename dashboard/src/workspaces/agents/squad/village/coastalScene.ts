@@ -24,12 +24,12 @@ import { laneBend, frameWalk, departingLane, districtRoute, onTerrace, streetCam
 import type { mountWorld } from './world.ts';
 import { coastalStreets } from './coastalStreets.ts';
 import { functionRoom, pickWorkshop } from './functionRoom.ts';
+import { gateBoard } from './townGate.ts';
 import { interiors, type Loading } from './interiors.ts';
 import { fitRoom, frameRoom } from './streetRooms.ts';
 import { fileHouse } from './fileHouse.ts';
 import { civicBuilding } from './civicInterior.ts';
 import { civicHouse } from './civicHouse.ts';
-import { gateBoard } from './townGate.ts';
 import type { LandWidth } from './streetTerrain.ts';
 import type { InteriorView } from './program.ts';
 import type { WorldRoute } from './worldmap.ts';

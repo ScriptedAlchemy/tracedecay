@@ -1,6 +1,7 @@
 import * as T from 'three';
-import { ball, beam, box, disc, group, shape, v } from './models.ts';
+import { beam, box, disc, group, shape, v } from './models.ts';
 import { finishSurface, surface } from './surfaces.ts';
+import { markFloorDetail } from './walking.ts';
 
 // Verified links run in glazed runnels set into the street's own stone. A link
 // keeps to the right of its direction, as traffic does, so a street with both
@@ -104,6 +105,8 @@ class Ribbon {
     const mesh = shape(parent, geometry, material, 0, 0, 0);
     mesh.castShadow = false;
     mesh.name = name;
+    // One mesh runs the length of a street. Its bounds would wall off a slope.
+    markFloorDetail(mesh);
   }
 }
 
@@ -210,8 +213,7 @@ export function risers(parent: T.Group, site: { key: string }, rail: T.Object3D,
     const px = foot.x + (i - (count - 1) / 2) * .125, pz = z + .16;
     beam(pipes, clay, v(px, .2, pz), v(px, y - .13, pz), .046);
     beam(pipes, clay, v(px, y - .14, pz), v(px, y - .02, z + .08), .046);
-    ball(pipes, clay, px, y - .135, pz, .05);
-    for (const h of [.28, .74, y - .24]) disc(pipes, collar, px, h, pz, .057, .035);
+    for (const h of [.28, .74, y - .24, y - .135]) disc(pipes, collar, px, h, pz, .057, .035);
   }
   finishSurface(pipes, 'terracotta');
   mount.updateMatrix();

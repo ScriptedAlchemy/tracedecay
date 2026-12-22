@@ -173,9 +173,9 @@ it('joins real lamp rails to inlaid gate runs without obstructing the turn, thre
       return face!.normal.clone().transformDirection(matrix).x * -site.side < 0;
     });
     expect(climbs).toHaveLength(linked);
-    expect(new T.Raycaster(rail.localToWorld(v(side * .2, .02, .08)), down, 0, .12).intersectObject(pipes).length).toBeGreaterThan(0);
+    expect(new T.Raycaster(rail.localToWorld(v(side * .2 - (linked - 1) * .0625, .02, .08)), down, 0, .12).intersectObject(pipes).length).toBeGreaterThan(0);
     for (const point of [foot, foot.clone().lerp(gate(site), .5), gate(site)]) {
-      const hit = new T.Raycaster(point.clone().add(v(0, .18, 0)), down, 0, .18).intersectObject(pipes);
+      const hit = new T.Raycaster(point.clone().add(v(0, .3, 0)), down, 0, .3).intersectObject(pipes);
       expect(hit.length).toBeGreaterThan(0);
     }
     const route = districtRoute(site);

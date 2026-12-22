@@ -197,9 +197,10 @@ export function conduits(parent: T.Group, sites: Iterable<DistrictSite>, links: 
     const door = v(site.x, site.y, site.z), side = Math.sign(foot.x - site.x);
     ends.push({ from: door.clone().add(v(-side * verge, 0, 0)), to: foot.setY(site.y), links: own, selected: !!inspection });
   }
-  runnels(parent, courses, ends);
   finishSurface(parent, 'metal', mesh => mesh.parent?.name === 'import-plate');
   batch(parent);
+  // Batching would replace the meshes that the walker is told to ignore.
+  runnels(parent, courses, ends);
   roadWear(parent, laid.values());
   if (inspection) return illuminate(parent, inspection);
 }

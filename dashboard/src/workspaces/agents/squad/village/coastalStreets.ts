@@ -5,13 +5,13 @@ import { streetStyle, type DistrictSite } from './coastalDistrict.ts';
 import type { WorldRoute } from './worldmap.ts';
 import { ball, batch, box, dispose, group, panel, point, shape } from './models.ts';
 import { streetKit, type Facades, type StreetKit } from './streetKit.ts';
+import { townLot } from './townLot.ts';
 import { brush } from './paint.ts';
 import { meadowClump } from './vegetation.ts';
 import { flag } from './fileStreet.ts';
 import { nameParts } from './fileName.ts';
 import { conduits } from './streetPipes.ts';
 import { doorstep } from './streetDistance.ts';
-import { townGate, type GateParts } from './townGate.ts';
 import { streetTerrain, type LandWidth, type MapBounds } from './streetTerrain.ts';
 
 const graphemes = typeof Intl.Segmenter === 'function' && new Intl.Segmenter();
@@ -189,7 +189,7 @@ function frontage(house: T.Group, site: DistrictSite) {
   }
 }
 
-function parcel(parent: T.Object3D, site: DistrictSite, seed: number, kit: StreetKit, title?: string) {
+function parcel(parent: T.Object3D, site: DistrictSite, seed: number, title?: string) {
   const { key, x, y, z, side } = site;
   const stamp = seed ^ squadHash(key);
   const house = group(parent, x, y, z);
@@ -223,10 +223,6 @@ function parcel(parent: T.Object3D, site: DistrictSite, seed: number, kit: Stree
   function decorate() {
     bounds = undefined;
     const trim = group(house);
-    if (site.project) {
-      if (gate) townGate(trim, gate, site.project.id, title ?? site.project.label, site.town);
-      return trim;
-    }
     if (title !== undefined) parcelSign(trim, key, title, !!site.warning);
     frontage(trim, site);
     const entry = site.entry ?? site.region?.entry;
@@ -246,22 +242,12 @@ function parcel(parent: T.Object3D, site: DistrictSite, seed: number, kit: Stree
     if (site.entry?.changed) batch(flag(trim, site.entry.changed, { x: 1.24, z: 2.26, scale: 0.78 }));
     return trim;
   }
-  let gate: GateParts | undefined;
   let trim = decorate();
   // The visitor owns its overlays and workshop buffers. Detach them before
   // a streamed parcel retires the rest of its street furniture.
   const fittings = group(house);
   let building: T.Object3D | undefined;
-  let closed = false;
   return {
-    async raise(changed: () => void) {
-      const parts = site.project && await kit.gate();
-      if (!parts || closed) return;
-      gate = parts;
-      dispose(trim);
-      trim = decorate();
-      changed();
-    },
     get site() { return site; },
     get rail() { return trim.getObjectByName('code-lanterns'); },
     fittings,
@@ -297,14 +283,11 @@ function parcel(parent: T.Object3D, site: DistrictSite, seed: number, kit: Stree
     },
     furnish(facades: Facades) {
       bounds = undefined;
-      // A project is entered through a gate. It never borrows a file's house.
-      if (site.project) return;
       building = facades(style);
       house.add(building);
     },
     close() {
       fittings.clear();
-      closed = true;
       building?.removeFromParent();
       dispose(house);
     },
@@ -313,7 +296,7 @@ function parcel(parent: T.Object3D, site: DistrictSite, seed: number, kit: Stree
 
 export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material, ready?: (available: boolean) => void,
   shared?: StreetKit) {
-  const homes = new Map<string, ReturnType<typeof parcel>>();
+  const homes = new Map<string, ReturnType<typeof parcel> | ReturnType<typeof townLot>>();
   const kit = shared ?? streetKit();
   let facades = kit.current;
   let loading = false;
@@ -428,9 +411,9 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
             for (const site of rows.get(row) ?? []) {
               if (homes.has(site.key) || site.facade && path !== site.key) continue;
               if (Math.hypot(at.x - site.x, at.z - site.z) >= mountRadius && !mapped(site)) continue;
-              const home = parcel(scene, site, seed, kit, signs.get(site.key));
+              const home = site.project ? townLot(scene, site, seed, kit, signs.get(site.key), () => facades && ready?.(true))
+                : parcel(scene, site, seed, signs.get(site.key));
               homes.set(site.key, home);
-              if (site.project) void home.raise(() => ready?.(true));
               if (facades) home.furnish(facades);
               else if (!loading) void load();
               changed = true;

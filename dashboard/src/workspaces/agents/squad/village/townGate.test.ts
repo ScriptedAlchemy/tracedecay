@@ -49,8 +49,8 @@ it('raises a gate on the lot of every project and never a house', async () => {
   const { scene, street, show } = await mount();
   const sites = districtPlaces(projects.slice(0, 6), { checkoutId: 'c', total: 1, largest: [],
     entries: [{ path: 'main.ts', folder: false, files: 1, changed: 0, extension: '.ts' }] });
-  await show(sites);
   const gates = sites.filter(site => site.project);
+  await show(sites, gates[0]);
   expect(gates).toHaveLength(6);
   for (const site of gates) {
     const { lot, bounds } = footprint(scene, site.key);

@@ -176,11 +176,11 @@ export function townGate(parent: T.Object3D, parts: GateParts, id: string, name:
     const tip = towerTop + { battlement: .5, cone: 2.72, hip: 2.0 }[style.crown];
     add('metal', 'finial', '#d99b3c', side * towerX, tip);
     add('fabric', 'pennant', cloth, side * towerX, tip + .82).rotation.y = side < 0 ? Math.PI : 0;
+    add('stone', 'cheeks', style.stone).rotation.y = side < 0 ? Math.PI : 0;
     // The open leaves lie along the passage walls.
     add('timber', 'leaf', '#8a4f2c', side * .95, 0, -.04);
   }
   add('stone', 'arch', style.stone);
-  add('stone', 'cheeks', style.stone);
   add('timber', 'timber', '#7a4427');
   add('plaster', 'wall', '#fbe7bd');
   add('terracotta', 'gable', style.roof);

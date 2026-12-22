@@ -3,12 +3,12 @@ import { parcelLand, type PackageSquare } from '../../../../../scripts/bramblewi
 import type { Checkout, RepositoryEntry, RepositorySurvey, TravelPlace } from '../model.ts';
 import type { HomeStyle } from './architecture.ts';
 import type { WalkPose } from './walkRoad.ts';
-import type { TownFacts } from './townFacts.ts';
 import { folderLandmark } from './estateLayout.ts';
 import { profileStyle, type BuildingProfile } from './buildingProfile.ts';
 import { fileWorkshop } from './history.ts';
 import { coastalCamera } from './coastalRoutes.ts';
 import type { Look } from './springRoutes.ts';
+import type { TownFacts } from './townFacts.ts';
 import { avenueColumn, avenueHeight as streetHeight, avenuePitch, firstLane, laneSpacing } from './avenue.ts';
 import { crossLane, estateOf, gateLot, homeParcel, laneOwner, nestingDepth, placeAt, rampRun, regionTable, shoreLane, terraceLane, terraceLift,
   type LaneSite, type RegionTable } from './worldPlan.ts';

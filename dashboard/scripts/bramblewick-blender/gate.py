@@ -331,12 +331,12 @@ def pennant():
 
 
 def cheeks(rng):
-    """Low walls that carry the towers down to the paving and stop at the lot's edge."""
+    """The piers on one side of the passage. The game walks by each part's bounds, so a part
+    that spanned both sides would close the arch."""
     trim = Part()
-    for side in both:
-        for z in both:
-            trim.beam((side * 1.05, .1, z * .62), (side * 1.05, 1.74, z * .62), .16, pale(rng, .85, 1), .3)
-            trim.beam((side * 1.05, 1.66, z * .62), (side * 1.05, 1.78, z * .62), .22, "ffffff", .36)
+    for z in both:
+        trim.beam((1.05, .1, z * .62), (1.05, 1.74, z * .62), .16, pale(rng, .85, 1), .3)
+        trim.beam((1.05, 1.66, z * .62), (1.05, 1.78, z * .62), .22, "ffffff", .36)
     return trim
 
 
@@ -379,6 +379,8 @@ def build(destination):
         # Head room: a part that spans the passage must clear the walker's camera.
         if name in ("arch", "timber", "wall", "glass", "gable", "metal", "glow"):
             assert low >= 1.7, (name, low)
+        side = min(abs(v.co.x) for v in obj.data.vertices)
+        assert name != "cheeks" or side >= .9, (name, side)
         print(name, sum(len(p.vertices) - 2 for p in obj.data.polygons), "triangles")
     print("gate.glb", sha256(glb.read_bytes()).hexdigest())
 
