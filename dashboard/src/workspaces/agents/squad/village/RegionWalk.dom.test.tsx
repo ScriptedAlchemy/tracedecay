@@ -1,7 +1,7 @@
 import { act, renderHook } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import type { ProjectTravel, ProjectWork, RepositoryGraph, RepositorySurvey } from '../model.ts';
-import { laneLift, surveySize } from './coastalDistrict.ts';
+import { surveySize } from './coastalDistrict.ts';
 import { useRegionWalk } from './RegionWalk.tsx';
 
 const away = { id: 'away', label: 'Away', group: 'Projects' };
@@ -112,7 +112,7 @@ it('retires graph reads for a replaced page and the rest of a withdrawn checkout
 it('withdraws renamed project gates during paging and reads each visited page once', async () => {
   const total = surveySize * 2 + 1;
   const doors = Array.from({ length: total }, (_, parcel) => ({
-    path: 'folder-' + parcel, folder: true, parcel, extension: '.ts', files: 1, changed: 0,
+    path: 'file-' + parcel, folder: false, parcel, extension: '.ts', files: 1, changed: 0,
   }));
   let directoryRevision = 'a'.repeat(64);
   const readRegion = vi.fn<NonNullable<ProjectTravel['readRegion']>>(async (_id, { directory, offset }) => ({
@@ -130,28 +130,28 @@ it('withdraws renamed project gates during paging and reads each visited page on
 
   await enter();
   const oldDoor = result.current.course!.to;
-  expect(destination()).toBe('folder-0');
-  await enter(0, 'folder-0');
-  expect(destination()).toBe('folder-0/child');
+  expect(destination()).toBe('file-0');
+  await enter(0, 'file-0');
+  expect(destination()).toBe('file-0/child');
   await enter(surveySize);
-  expect(destination()).toBe('folder-' + surveySize);
-  expect(reads()).toEqual([['', 0], ['folder-0', 0], ['', surveySize]]);
+  expect(destination()).toBe('file-' + surveySize);
+  expect(reads()).toEqual([['', 0], ['file-0', 0], ['', surveySize]]);
 
-  doors[0] = { ...doors[0]!, path: 'folder-0-renamed' };
+  doors[0] = { ...doors[0]!, path: 'file-0-renamed' };
   directoryRevision = 'c'.repeat(64);
   await enter(surveySize * 2);
   expect(result.current.directories.has(oldDoor)).toBe(false);
   expect(result.current.sites).toHaveLength(0);
   expect(result.current.course).toBeUndefined();
 
-  expect(reads()).toEqual([['', 0], ['folder-0', 0], ['', surveySize], ['', surveySize * 2]]);
+  expect(reads()).toEqual([['', 0], ['file-0', 0], ['', surveySize], ['', surveySize * 2]]);
 
   readRegion.mockClear();
   await enter();
-  expect(destination()).toBe('folder-0-renamed');
+  expect(destination()).toBe('file-0-renamed');
   await enter(surveySize);
   await enter(surveySize * 2);
-  expect(destination()).toBe('folder-' + surveySize * 2);
+  expect(destination()).toBe('file-' + surveySize * 2);
   expect(result.current.sites).toHaveLength(total);
   expect(reads()).toEqual([['', 0], ['', surveySize], ['', surveySize * 2]]);
 });
@@ -252,14 +252,16 @@ it.each(['removal', 'generation', 'scope', 'room reader', 'graph reader', 'legac
   },
 );
 
-it('walks into a nested folder of one project, travels to another with the same file names and returns to the same raised door', async () => {
+it('walks into a nested folder of one project, travels to another with the same file names and returns to the same door', async () => {
   const home = { id: 'home', label: 'Home', group: 'Projects' };
   // Both projects contain src/app/main.ts; each census gives it the same parcel.
   const page = (directory: string) => {
     const paths = directory ? ['src/app/main.ts', 'src/app/view.ts'] : ['README.md', 'src'];
-    const entries = paths.map((path, i) => ({ path, parcel: (directory ? 24 : 0) + i, folder: path === 'src',
-      files: 1, changed: 0, extension: path === 'src' ? '' : '.ts' }));
-    return { ...survey([]), entries, count: entries.length, total: entries.length };
+    const entries = paths.map((path, i) => ({ path, folder: path === 'src', files: 1, changed: 0, extension: path === 'src' ? '' : '.ts',
+      ...(path === 'src' ? { entrance: { path: 'src/app', row: 2 } } : { parcel: (directory ? 24 : 0) + i }) }));
+    return { ...survey([]), entries, count: entries.length, total: entries.length,
+      ...(directory && { entrance: { path: directory, row: 2 }, neighbourhood: { row: 2, begins: ['src', 'src/app'], district: '', civic: false,
+        ways: [], further: 0, beside: [], files: 2, changed: 0, extension: '.ts' } }) };
   };
   const readRegion = vi.fn<NonNullable<ProjectTravel['readRegion']>>(async (id, { directory }) =>
     ({ ...page(directory), checkoutId: id + '-tree' }));
@@ -268,10 +270,10 @@ it('walks into a nested folder of one project, travels to another with the same 
   await act(() => result.current.enter(away));
   await act(() => result.current.enter(away, 'src/app'));
   const door = result.current.sites.find(site => site.region?.project.id === away.id && site.region.entry.path === 'src/app/main.ts')!;
-  expect(result.current.course?.to).toBe(door.key);
-  // Directory nesting raised the folder's terrace above its project's root.
-  const root = result.current.sites.find(site => site.region?.project.id === away.id && site.region.entry.path === 'src')!;
-  expect(door.y).toBeGreaterThan(root.y);
+  // The visit ends at the folder's gate, which src shares because it holds no files.
+  const root = result.current.sites.find(site => site.region?.project.id === away.id && site.region.entry.path === 'src/app')!;
+  expect(result.current.course?.to).toBe(root.key);
+  expect(root).toMatchObject({ lane: door.lane, gateway: { kind: 'gate', begins: ['src', 'src/app'] } });
   const kept = { ...door };
 
   await act(() => result.current.enter(other));
@@ -279,7 +281,6 @@ it('walks into a nested folder of one project, travels to another with the same 
   const twin = result.current.sites.find(site => site.region?.project.id === other.id && site.region.entry.path === 'src/app/main.ts')!;
   expect(twin.key).not.toBe(door.key);
   expect([twin.x, twin.z]).not.toEqual([door.x, door.z]);
-  expect(laneLift(twin)).toBeCloseTo(laneLift(door));
 
   // Returning addresses the very same door, terrace height and lane.
   act(() => result.current.go(door.key));

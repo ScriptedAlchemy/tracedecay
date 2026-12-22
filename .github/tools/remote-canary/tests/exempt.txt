@@ -1,3 +1,2 @@
 # Plugin tests that no CI job runs: a path, then the reason.
-plugin/t3/test/prLens.test.mjs Needs a T3 host with ScriptedAlchemy/t3code#418. The pinned host opens a diff without rechecking the index. Remove this when T3_PIN_SHA includes it.
 plugin/t3/test/surfaceOverhead.test.mjs Measures latency and memory for a report. It needs an installed companion, a standalone package and a quiet machine.

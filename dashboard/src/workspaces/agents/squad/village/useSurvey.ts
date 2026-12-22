@@ -1,10 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Checkout, MapQuery, ProjectWork, RepositoryEntry, RepositorySurvey } from '../model.ts';
+import type { Gateway } from './quarter.ts';
 
 export interface Plot {
   key: string;
   label: string;
   entry?: RepositoryEntry;
+  /** Set on a folder's gate. */
+  gateway?: Gateway;
 }
 
 const root: MapQuery = { directory: '', offset: 0, branches: false };

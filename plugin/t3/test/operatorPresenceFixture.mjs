@@ -66,11 +66,17 @@ export function installPresencePage(page) {
     window.presenceRevision = 1;
     const client = {
       commandAvailability: () => ({ available: false }),
-      async invoke(_identity, operation, _input, options) {
+      async invoke(_identity, operation, input, options) {
         if (operation.localId !== 'squad' || window.presenceState === 'denied')
           return { ok: false, code: 'forbidden', retryable: false };
         if (window.presenceState === 'updating')
           return { ok: true, value: { revision: window.presenceRevision, state: 'updating', next: null, threads: [] } };
+        // The roster saved before T3 archived resident 5.
+        if (window.presenceState === 'saved')
+          return { ok: true, value: { revision: window.presenceRevision, state: 'updating', next: null,
+            threads: roster.actors.filter((_, index) => index !== 5) } };
+        if (window.presenceState === 'unchanged' && input.knownRevision === window.presenceRevision)
+          return { ok: true, value: { revision: window.presenceRevision, state: 'unchanged', next: null, threads: [] } };
         const threads = options.scope.projectId === harbor.projectId
           ? roster.harborThreads
           : window.presenceState === 'missing'
@@ -85,9 +91,9 @@ export function installPresencePage(page) {
       window.mountPresence(client, scopes.map(scope => ({ scope, activity, actions })), generation, hidden);
     window.presenceShowAbsent = (scope = first) =>
       window.mount(client, { scope, activity, actions }, 'workspace.panel');
-    window.presenceEvidence = state => {
+    window.presenceEvidence = (state, sameRevision = false) => {
       window.presenceState = state;
-      window.presenceRevision += 1;
+      if (!sameRevision) window.presenceRevision += 1;
       for (const refresh of subscribers) refresh();
     };
   }, presenceRoster());

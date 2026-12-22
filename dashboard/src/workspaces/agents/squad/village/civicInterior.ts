@@ -1,12 +1,10 @@
 import { actorLabel, type FileObservation, type RepositoryEntry, type RepositorySurvey, type ToolObservation,
   type TravelPlace } from '../model.ts';
-import { buildingDescription, type BuildingProfile } from './buildingProfile.ts';
 import { tipKind } from './checkoutLandings.ts';
 import { doorstepFile } from './coast.ts';
 import type { HomeGate } from './coastalDistrict.ts';
 import type { Address } from './coastalRoutes.ts';
 import { working, type Resident } from './residents.ts';
-import type { WorldRoute } from './worldmap.ts';
 
 // A civic interior furnishes a non-file building with what the world already
 // knows about that address: its surveyed entry, the agent threads housed or
@@ -15,7 +13,7 @@ import type { WorldRoute } from './worldmap.ts';
 // occupants or infers activity. An empty building says so.
 
 /** The architectural theme picks furniture only. It carries no claim about code. */
-export type CivicTheme = 'archive' | 'gatehouse' | 'home' | 'hall' | 'workshop' |
+export type CivicTheme = 'gatehouse' | 'home' | 'hall' | 'workshop' |
   'library' | 'observatory' | 'glasshouse' | 'forge' | 'mill' | 'cottage';
 
 export type CivicAction =
@@ -24,7 +22,6 @@ export type CivicAction =
   | { kind: 'open-source'; actorId: string; path: string; label: string }
   | { kind: 'inspect'; checkoutId: string; path: string; label: string }
   | { kind: 'walk-to'; key: string; label: string }
-  | { kind: 'enter-folder'; key: string; label: string }
   | { kind: 'enter-region'; projectId: string; directory: string; label: string }
   | { kind: 'visit-project'; projectId: string; label: string }
   | { kind: 'parent-folder'; label: string };
@@ -35,8 +32,6 @@ export type CivicRoom = RoomBase & (
   | { kind: 'change'; additions?: number; deletions?: number; removed: boolean }
   | { kind: 'tool'; outcome: ToolObservation['status']; test: boolean }
   | { kind: 'ledger'; files: number; changed: number }
-  | { kind: 'structure'; profile: Pick<BuildingProfile, 'functions' | 'classes' | 'methods' | 'types' | 'calls' | 'imports'> }
-  | { kind: 'link'; edges: number }
   | { kind: 'branch'; current: boolean; ahead: number | null; behind: number | null }
   | { kind: 'move'; removed: boolean }
   | { kind: 'street'; folder: boolean }
@@ -81,10 +76,6 @@ export type CivicAbilities = {
 };
 
 export type CivicSource =
-  | { kind: 'folder'; key: string; entry: RepositoryEntry; survey: RepositorySurvey; residents: readonly Resident[];
-    routes: readonly WorldRoute[]; sites: ReadonlyMap<string, string>; warnings: number; profile?: BuildingProfile | undefined }
-  | { kind: 'region'; key: string; project: TravelPlace; entry: RepositoryEntry; survey?: RepositorySurvey | undefined;
-    profile?: BuildingProfile | undefined }
   | { kind: 'project'; key: string; project: TravelPlace; current: boolean; streets: readonly { key: string; entry: RepositoryEntry }[] }
   | { kind: 'home'; key: string; home: HomeGate; residents: readonly Resident[] }
   | { kind: 'civic'; key: Address; label: string; residents: readonly Resident[]; survey?: RepositorySurvey | undefined;
@@ -125,7 +116,7 @@ function currentPath(row: Resident, item: FileObservation) {
   return resolved === undefined ? item.path : resolved;
 }
 
-function changeRooms(rows: readonly Resident[], abilities: CivicAbilities, within?: (path: string) => boolean) {
+function changeRooms(rows: readonly Resident[], abilities: CivicAbilities) {
   const latest = new Map<string, { item: FileObservation; row: Resident; path: string | null }>();
   for (const row of rows) {
     const checkout = row.actor.checkout?.id;
@@ -134,7 +125,6 @@ function changeRooms(rows: readonly Resident[], abilities: CivicAbilities, withi
       // Only this resident's own checkout. A record without a checkout cannot be placed.
       if (item.checkoutId !== checkout || !Number.isFinite(Date.parse(item.at))) continue;
       const path = currentPath(row, item);
-      if (within && !within(path ?? item.path)) continue;
       const key = JSON.stringify([checkout, path ?? item.path]);
       const prior = latest.get(key);
       if (!prior || prior.item.at < item.at) latest.set(key, { item, row, path });
@@ -201,71 +191,10 @@ function surveyProvenance(survey: RepositorySurvey | undefined) {
 
 const residentProvenance = 'Residents and records come from T3 thread activity in each resident’s own checkout.';
 
-const structureProvenance = 'Structure counts come from the admitted static graph sample. They never imply execution.';
-
-// The static graph sample behind this address, when one was admitted.
-function structureRoom(path: string, profile: BuildingProfile | undefined): CivicRoom[] {
-  const description = profile && buildingDescription(profile);
-  if (!profile || !description) return [];
-  const { functions, classes, methods, types, calls, imports } = profile;
-  return [{ id: 'structure:' + path, kind: 'structure', title: 'Structure · ' + path, detail: description,
-    profile: { functions, classes, methods, types, calls, imports }, actions: [] }];
-}
-
-function within(folder: string) {
-  return (path: string) => path.startsWith(folder + '/');
-}
 
 export function civicPlan(source: CivicSource, abilities: CivicAbilities = {}): CivicPlan {
   const reach = (key: string) => abilities.reachable?.has(key) ?? false;
   switch (source.kind) {
-    case 'folder': {
-      const { entry, survey } = source;
-      const residents = source.residents.map(row => residentRoom(row, abilities, doorstepFile(row)));
-      const links = source.routes.map((route): CivicRoom => {
-        const other = route.from === entry.path ? route.to : route.from;
-        const key = source.sites.get(other);
-        const actions: CivicAction[] = key && reach(key) ? [{ kind: 'walk-to', key, label: 'Walk to ' + other }] : [];
-        return { id: 'link:' + route.id, kind: 'link', title: other, edges: route.edges.length, actions,
-          detail: [plural(route.edges.length, 'verified edge'),
-            route.origins?.includes(entry.path) ? 'Outgoing' : '',
-            route.origins?.includes(other) ? 'Incoming' : ''].filter(Boolean).join(' · ') };
-      });
-      const changes = changeRooms(source.residents, abilities, within(entry.path));
-      const ledger: CivicRoom = { id: 'ledger:' + entry.path, kind: 'ledger', title: entry.path,
-        files: entry.files, changed: entry.changed, actions: [],
-        detail: plural(entry.files, 'file') + ' · ' + entry.changed + ' changed' };
-      const structure = structureRoom(entry.path, source.profile);
-      const { rooms, omitted } = bound([ledger, ...structure, ...residents, ...changes, ...links]);
-      return {
-        key: source.key, theme: 'archive', title: entry.path, subtitle: 'Folder archive',
-        facts: [plural(entry.files, 'file'), entry.changed + ' changed',
-          ...(source.warnings ? [plural(source.warnings, 'review warning')] : []),
-          ...(links.length ? [plural(links.length, 'verified link')] : []),
-          ...(structure.length ? [plural(source.profile!.declarations, 'declaration')] : [])],
-        rooms, omitted,
-        actions: reach(source.key) ? [{ kind: 'enter-folder', key: source.key, label: 'Enter folder' }] : [],
-        provenance: [...surveyProvenance(survey), residentProvenance, ...(structure.length ? [structureProvenance] : []),
-          'Links are verified code relationships in this street’s graph sample. Missing links don’t mean code is unused.'],
-        empty: 'No resident thread works in this folder.',
-      };
-    }
-    case 'region': {
-      const { project, entry, survey } = source;
-      const ledger: CivicRoom = { id: 'ledger:' + entry.path, kind: 'ledger', title: entry.path,
-        files: entry.files, changed: entry.changed, actions: [],
-        detail: plural(entry.files, 'file') + ' · ' + entry.changed + ' changed' };
-      return {
-        key: source.key, theme: 'archive', title: project.label + ' · ' + entry.path, subtitle: 'Visiting folder archive',
-        facts: [plural(entry.files, 'file'), entry.changed + ' changed'],
-        rooms: [ledger, ...structureRoom(entry.path, source.profile)], omitted: 0,
-        actions: abilities.regionTravel ? [{ kind: 'enter-region', projectId: project.id, directory: entry.path, label: 'Walk into folder' }] : [],
-        provenance: [project.group + ' · ' + project.id, ...surveyProvenance(survey),
-          ...(source.profile ? [structureProvenance] : []),
-          'A visiting project never joins this checkout’s graph or file actions.'],
-        empty: '',
-      };
-    }
     case 'project': {
       const { project } = source;
       const streets = source.streets.map(({ key, entry }): CivicRoom => ({

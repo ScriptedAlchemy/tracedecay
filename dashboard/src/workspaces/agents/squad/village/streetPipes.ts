@@ -1,7 +1,7 @@
 import * as T from 'three';
 import { avenuePitch, laneSpacing } from './avenue.ts';
 import { avenueX } from './streetDistance.ts';
-import { laneBend, laneFloor, laneLift, rampCreases, siteColumn, streetHeight, type DistrictSite } from './coastalDistrict.ts';
+import { laneBend, siteColumn, streetHeight, type DistrictSite } from './coastalDistrict.ts';
 import { ball, batch, beam, box, disc, group, shape, v } from './models.ts';
 import { busier, roadWear, stretch, type WornStretch } from './roadWear.ts';
 import { crossLane } from './worldPlan.ts';
@@ -142,7 +142,9 @@ function illuminate(parent: T.Group, points: T.Vector3[]) {
 export function conduits(parent: T.Group, sites: Iterable<DistrictSite>, links: readonly WorldRoute[],
   homes: ReadonlyMap<string, { rail: T.Object3D | undefined }>) {
   const byPath = new Map<string, DistrictSite>();
-  for (const site of sites) if (site.entry) byPath.set(site.entry.path, site);
+  // A gate stands for every folder that begins there.
+  for (const site of sites) if (site.entry)
+    for (const path of site.gateway?.begins.length ? site.gateway.begins : [site.entry.path]) byPath.set(path, site);
   const taps = new Set<DistrictSite>();
   const incoming = new Set<DistrictSite>(), outgoing = new Set<DistrictSite>();
   let inspection: T.Vector3[] | undefined;
@@ -169,33 +171,25 @@ export function conduits(parent: T.Group, sites: Iterable<DistrictSite>, links: 
       // Snap intermediate samples to a common grid in lane coordinates.
       // All routes through a section then use exactly the same metalwork.
       const junction = trunk(site);
-      const lift = laneLift(site);
       const columns = [from];
       const sign = Math.sign(to - from);
       const start = (from - junction) * sign;
       const last = (to - junction) * sign;
       for (let d = Math.floor(start + .0001) + 1; d < last - .0001; d++) columns.push(junction + d * sign);
       if (from !== to) columns.push(to);
-      if (lift) {
-        for (const crease of rampCreases(site.lane)) {
-          const x = crease + siteColumn(site) * avenuePitch;
-          if ((x - from) * (x - to) < 0) columns.push(x);
-        }
-        columns.sort((a, b) => sign * (a - b));
-      }
       for (const x of columns)
-        bends.push(v(x, laneFloor(x, site.lane, lift), site.lane + laneBend(x, site.lane)));
+        bends.push(v(x, streetHeight(site.lane, site.rise), site.lane + laneBend(x, site.lane)));
     }
     if (a.lane !== b.lane || from !== to) {
       along(a, a.x, trunk(a));
       // Follow the streets between the two lanes. A side avenue is reached
       // along the cross street of its band.
       const legs: { size: number; at: (d: number) => T.Vector3 }[] = [];
-      function avenue(column: number, start: number, end: number) {
+      function avenue(column: number, start: number, end: number, rise?: number) {
         const direction = Math.sign(end - start);
         legs.push({ size: Math.abs(end - start), at: d => {
           const z = start + direction * d;
-          return v(avenueX(z) + column * avenuePitch, streetHeight(z), z);
+          return v(avenueX(z) + column * avenuePitch, streetHeight(z, rise), z);
         } });
       }
       function cross(lane: number, start: number, end: number) {
@@ -206,18 +200,18 @@ export function conduits(parent: T.Group, sites: Iterable<DistrictSite>, links: 
         } });
       }
       const turnA = from ? crossLane(a.lane) : a.lane, turnB = to ? crossLane(b.lane) : b.lane;
-      if (from === to && (!from || turnA === turnB)) avenue(from, a.lane, b.lane);
+      if (from === to && (!from || turnA === turnB)) avenue(from, a.lane, b.lane, a.rise);
       else {
         // Doors of one band share its cross street. Others meet on the coast avenue.
         const shared = turnA === turnB ? Math.min(from, to) : 0;
         if (from) {
-          avenue(from, a.lane, turnA);
+          avenue(from, a.lane, turnA, a.rise);
           cross(turnA, from, shared);
         }
         avenue(0, turnA, turnB);
         if (to) {
           cross(turnB, shared, to);
-          avenue(to, turnB, b.lane);
+          avenue(to, turnB, b.lane, b.rise);
         }
       }
       // A distant featured address may be millions of pages ahead. Draw
