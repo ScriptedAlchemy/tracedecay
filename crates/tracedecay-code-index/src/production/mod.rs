@@ -664,7 +664,6 @@ fn emit_cold_capability(
     base: usize,
     intake: &SnapshotCodeIntake<StaticLanguageRegistry>,
     manifest: &CodeGenerationManifestV1,
-    snapshot: &CodeSnapshotV1,
     coverage: CoverageSummaryV1,
 ) -> Result<CodeIndexCapabilityManifestV1, CodeIndexProductionErrorV1> {
     // Intake already owns the exact snapshot-scoped registry. Rebuilding the
@@ -675,8 +674,7 @@ fn emit_cold_capability(
         .saturating_mul(std::mem::size_of::<&tracedecay_domain::LanguageDescriptorV1>());
     memory.resize(base.saturating_add(handles) as u64)?;
     let descriptors = intake.registry().descriptors();
-    let workspace =
-        resident_bytes::capability_construction_workspace(&descriptors, snapshot, manifest);
+    let workspace = resident_bytes::capability_construction_workspace(&descriptors, manifest);
     let length = partitioned_codec::encoded_json_rows_length(&(
         manifest,
         &descriptors,
@@ -3091,7 +3089,6 @@ where
             projection_base,
             intake,
             &manifest,
-            snapshot,
             resolved.coverage,
         )?;
         let capability_bytes = resident_bytes::capability_heap_bytes(&capability);

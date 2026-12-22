@@ -476,7 +476,6 @@ impl SparseBuildV1<'_> {
 struct EditedChunkChangesV1 {
     set: ChangedCodeChunkSetV1,
     chunk_count: u64,
-    carried_chunks: u64,
 }
 
 fn edited_chunk_changes(
@@ -563,11 +562,7 @@ fn edited_chunk_changes(
     ));
     retain_changes(count(changed_bytes)?)?;
     set.seal().map_err(|error| contract(&error.to_string()))?;
-    Ok(EditedChunkChangesV1 {
-        set,
-        chunk_count,
-        carried_chunks,
-    })
+    Ok(EditedChunkChangesV1 { set, chunk_count })
 }
 
 /// Lineage of the edited files' symbols against their parent symbols, in

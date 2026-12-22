@@ -400,7 +400,6 @@ pub(super) fn projection_receipt_heap_bound(
 /// from those descriptors; no complete compiled registry is reconstructed.
 pub(super) fn capability_construction_workspace(
     descriptors: &[&tracedecay_domain::LanguageDescriptorV1],
-    snapshot: &tracedecay_domain::CodeSnapshotV1,
     manifest: &tracedecay_domain::CodeGenerationManifestV1,
 ) -> usize {
     let mut descriptor_heap = 0_usize;
