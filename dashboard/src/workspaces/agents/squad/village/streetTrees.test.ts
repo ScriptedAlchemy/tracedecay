@@ -1,8 +1,7 @@
 import * as T from 'three';
-import { expect, it, vi } from 'vitest';
+import { expect, it } from 'vitest';
 import { batch, dispose, v } from './models.ts';
-import { appleTree } from './signals.ts';
-import { orchardTree, streetTree } from './streetTrees.ts';
+import { streetTree } from './streetTrees.ts';
 
 const colors = ['#294b31', '#3f6837', '#648c3d', '#94ad4a', '#c0c66c'];
 
@@ -68,45 +67,10 @@ it.each([0, 1, 2])('keeps detailed street species %i grounded, bounded and inexp
   }
 });
 
-it('repeats seeded detail and keeps the orchard anchor and named fruit', () => {
+it('repeats seeded detail', () => {
   const a = streetTree(new T.Group(), 0, 42, colors), b = streetTree(new T.Group(), 0, 42, colors);
   const c = streetTree(new T.Group(), 0, 517, colors);
   expect(inspect(a).points).toEqual(inspect(b).points);
   expect(inspect(a).points).not.toEqual(inspect(c).points);
-  const orchard = new T.Group();
-  appleTree(orchard, -4.2, 1.03);
-  expect(orchard.children[0]!.position.toArray()).toEqual([-4.2, 0, 1.03]);
-  const fruit = orchard.children[0]!.children.filter(part => part.name === 'apple');
-  expect(fruit).toHaveLength(9);
-  for (const [i, part] of fruit.entries()) expect(part.position.toArray()).toEqual([
-    1.01 * Math.sin(i * 2.4), 1.98 + 0.48 * Math.cos(i * 2.4), 0.85 + 0.13 * Math.sin(i),
-  ]);
-  for (const root of [a, b, c, orchard]) dispose(root);
-});
-
-it('keeps the orchard envelope and releases per-tree buffers without invalidating live shared profiles', () => {
-  const parent = new T.Group(), first = orchardTree(parent), second = orchardTree(parent);
-  const before = inspect(first);
-  expect(new T.Box3(v(-1.520001, -1e-6, -1.080001), v(1.520001, 3.440001, 1.130001))
-    .containsBox(before.bounds)).toBe(true);
-  expect(before.triangles).toBeLessThanOrEqual(5000);
-  batch(first); batch(second);
-  expect(inspect(first).draws).toBeLessThanOrEqual(5);
-  const profiles = new Set<T.BufferGeometry>(), buffers: T.InstancedMesh[] = [];
-  first.traverse(part => {
-    if (!(part instanceof T.InstancedMesh)) return;
-    profiles.add(part.geometry); buffers.push(part);
-  });
-  const retained = [...profiles].map(profile => vi.spyOn(profile, 'dispose'));
-  const released = buffers.map(buffer => vi.spyOn(buffer, 'dispose'));
-  try {
-    dispose(first);
-    for (const spy of retained) expect(spy).not.toHaveBeenCalled();
-    for (const spy of released) expect(spy).toHaveBeenCalledOnce();
-    expect(inspect(second).bounds.min.distanceTo(before.bounds.min)).toBeLessThan(1e-6);
-    expect(inspect(second).bounds.max.distanceTo(before.bounds.max)).toBeLessThan(1e-6);
-  } finally {
-    for (const spy of [...retained, ...released]) spy.mockRestore();
-    dispose(second);
-  }
+  for (const root of [a, b, c]) dispose(root);
 });

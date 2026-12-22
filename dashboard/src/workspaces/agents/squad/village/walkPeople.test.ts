@@ -1,7 +1,6 @@
 import { Group, Scene } from 'three';
 import { expect, it } from 'vitest';
 import { coastalResidents } from './coastalResidents.ts';
-import { journeys } from './journeys.ts';
 import { dispose, group, v } from './models.ts';
 import type { Resident } from './residents.ts';
 import { walkCharacters } from './walkCharacters.ts';
@@ -155,27 +154,5 @@ it('keeps one operator rig through activity changes and clears its identity when
   expect(scene.getObjectByName('actor')).toBe(player);
   expect(player.userData).toEqual({});
   expect(player.getObjectByName('foldout-map')!.visible).toBe(false);
-  dispose(scene);
-});
-
-it('renders an ordinary flower when an issue loses its sole verified gardener', () => {
-  const scene = new Scene();
-  const port = journeys(scene);
-  const item = { kind: 'issue' as const, id: 'issue', key: '#1', scope: 'project', title: 'Garden' };
-  const gardener = row('a', 'thread-a').actor;
-  function garden(residents: typeof gardener[]) {
-    const work = new Map([[item.id, { item, residents }]]);
-    const homes = new Map(residents.map(actor => [actor.id, v()]));
-    return port.update(work, null, null, homes, [v()], 0, true).get(item.id)!.root;
-  }
-  const linked = garden([gardener]);
-  expect(linked.getObjectByName('garden-spirit')).toBeDefined();
-  expect(linked.userData.threadId).toBe('thread-a');
-  for (const owners of [[row('a').actor], [gardener, row('b', 'thread-b').actor], []]) {
-    const flower = garden(owners);
-    expect(flower.getObjectByName('blossom')).toBeDefined();
-    expect(flower.getObjectByName('garden-spirit')).toBeUndefined();
-    expect(flower.userData.threadId).toBeUndefined();
-  }
   dispose(scene);
 });

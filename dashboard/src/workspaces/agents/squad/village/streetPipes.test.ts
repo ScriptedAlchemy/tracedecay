@@ -7,8 +7,9 @@ import { avenueHeight } from './avenue.ts';
 import { avenueX } from './streetDistance.ts';
 import { coastalStreets } from './coastalStreets.ts';
 import { geometryBytes } from './loadBuilding.testHelper.ts';
-import { dispose, v } from './models.ts';
+import { dispose, v, walkableLayer } from './models.ts';
 import { streetKit } from './streetKit.ts';
+import type { RouteTravel, TravelSummary } from './travel.ts';
 import { worldMap } from './worldmap.ts';
 
 async function mount() {
@@ -27,11 +28,16 @@ async function mount() {
   return { scene, street };
 }
 
-function survey(imports: number[] = []) {
+function survey(imports: number[] = [], journeys: readonly RouteTravel[] = []) {
   const entries = ['lib', 'main.ts', 'tests', 'shared.ts'].map(path => ({
     path, files: path.includes('.') ? 1 : 2048, folder: !path.includes('.'), changed: 1, extension: '',
   }));
   const identity = { checkoutId: 'home', head: 'rev' };
+  const travel: TravelSummary = {
+    scope: 'town', checkoutId: identity.checkoutId, routes: journeys, visits: new Map(), observations: 0,
+    actions: { read: 0, search: 0, edit: 0 }, coverage: 'partial', unplaced: 0, ambiguous: 0, unqualified: 0,
+    firstObservedAt: null, lastObservedAt: null,
+  };
   const { routes } = worldMap(entries, identity, {
     ...identity, state: 'partial', observedAt: 100, generation: 'current',
     nodes: entries.map(entry => ({ id: entry.path, path: entry.path, kind: 'file' })),
@@ -39,7 +45,7 @@ function survey(imports: number[] = []) {
       .map(([source, target], i) => ({ source: source!, target: target!, id: 'edge-' + i,
         authority: 'name_resolved', kind: imports.includes(i) ? 'imports' : 'calls' })),
     coverage: { filesIndexed: entries.length, filesListed: entries.length, unresolved: 0, truncated: false, limitations: [] },
-  });
+  }, travel, 'town');
   const places = (offset: number) => districtPlaces([], { ...identity, entries, total: offset + entries.length, largest: [] }, offset)
     .map(site => ({ ...site, linkedPlots: routes.filter(r => r.from === site.label || r.to === site.label).length }));
   return { routes, places };
@@ -289,4 +295,102 @@ it('walks a selected cross-lane pipe up and down the actual nested street ramp',
     const ray = new T.Raycaster(start, v(0, -1, 0), 0, .18);
     expect(ray.intersectObject(pipes).length, String(distance)).toBeGreaterThan(0);
   }
+});
+
+const trips = (from: string, to: string, count: number): RouteTravel =>
+  ({ from, to, count, actions: { read: count, search: 0, edit: 0 } });
+
+function drawn(root: T.Object3D | undefined) {
+  const meshes: T.InstancedMesh[] = [];
+  root?.traverse(part => { if (part instanceof T.InstancedMesh) meshes.push(part); });
+  return meshes;
+}
+const placed = (mesh: T.InstancedMesh) =>
+  [mesh.geometry.uuid, mesh.count, ...mesh.matrixWorld.elements, ...mesh.instanceMatrix.array];
+
+// Measure the paved width across the straight gate lead, from the actual mesh.
+function paved(scene: T.Scene, site: DistrictSite) {
+  const wear = scene.getObjectByName('road-wear');
+  let width = 0;
+  if (wear) for (let x = -1; x <= 1; x += .02) {
+    const from = v(site.x + x, site.y + .2, site.z - site.side * .8);
+    if (new T.Raycaster(from, v(0, -1, 0), 0, .3).intersectObject(wear).length) width += .02;
+  }
+  return width;
+}
+
+it.each([false, true])('repaves a verified link by recorded journeys without moving anything (overview: %s)', async map => {
+  const { scene, street } = await mount();
+  const looks: { grade: string; width: number; colors: string }[] = [];
+  let geometry: unknown;
+  for (const count of [0, 3, 8, 24]) {
+    const { places, routes } = survey([0], [trips('main.ts', 'lib', count), trips('tests', 'lib', count),
+      trips('tests', 'shared.ts', count)].filter(trip => trip.count));
+    const sites = places(0), lib = sites[0]!;
+    street.update(sites, routes);
+    street.focus(gate(lib), lib.key, map ? { center: gate(lib), radius: 36 } : undefined);
+    scene.updateMatrixWorld(true);
+    const wear = scene.getObjectByName('road-wear')!, pipes = wear.parent!;
+    const beds = drawn(wear);
+    // One batch of earth or stone, and one for the flat kerb.
+    expect(beds.length).toBeLessThanOrEqual(2);
+    for (const bed of beds) expect(bed.layers.isEnabled(walkableLayer)).toBe(false);
+    const ground: unknown[] = [];
+    scene.traverse(part => {
+      if (part instanceof T.InstancedMesh && part.layers.isEnabled(walkableLayer)) ground.push(placed(part));
+    });
+    const walking = streetWalking(scene), route = districtRoute(lib);
+    const steps: unknown[] = [];
+    for (let i = 0; i <= 40; i++) {
+      const { at } = route.position({ path: lib.key, distance: route.length - i * .05 / 16, side: 0, facing: 1 });
+      steps.push(at.toArray(), walking.start(at, 0));
+    }
+    let pose = walking.start(v(lib.x, lib.y, lib.z - lib.side * 1.9), lib.side > 0 ? Math.PI : 0)!;
+    for (let i = 0; i < 12; i++) steps.push(pose = walking.step(pose, 1, 0, .1)!);
+    const now = {
+      sites, steps, ground, links: routes.map(({ id, from, to, edges }) => [id, from, to, edges.length]),
+      homes: sites.map(site => scene.getObjectByName(site.key)?.matrixWorld.elements.slice()),
+      conduits: drawn(pipes).filter(mesh => !beds.includes(mesh)).map(placed),
+    };
+    expect(ground.length).toBeGreaterThan(0);
+    geometry ??= now;
+    expect(now, `${count} journeys`).toEqual(geometry);
+    looks.push({ grade: routes[0]!.grade, width: paved(scene, lib),
+      colors: beds.map(bed => Array.from(bed.instanceColor!.array.slice(0, 30)).join()).join(';') });
+  }
+  expect(looks.map(look => look.grade)).toEqual(['rural', 'track', 'cobbled', 'avenue']);
+  expect(looks[0]!.width).toBe(0);
+  for (let i = 1; i < looks.length; i++) expect(looks[i]!.width).toBeGreaterThan(looks[i - 1]!.width + .15);
+  expect(new Set(looks.map(look => look.colors)).size).toBe(4);
+});
+
+it('never paves a link the graph has not verified', async () => {
+  const { scene, street } = await mount();
+  // Heavy traffic runs between two addresses with no path of code links.
+  const { places, routes } = survey([], [trips('main.ts', 'unlinked.ts', 99)]);
+  const sites = places(0), lib = sites[0]!;
+  expect(routes.map(route => route.grade)).toEqual(['rural', 'rural', 'rural']);
+  street.update(sites, routes);
+  street.focus(gate(lib), lib.key);
+  expect(drawn(scene.getObjectByName('road-wear'))).toHaveLength(0);
+  street.update(sites, []);
+  street.focus(gate(lib), lib.key);
+  expect(scene.getObjectByName('road-wear')).toBeUndefined();
+});
+
+it('shows the busiest link on a shared stretch in either order and keeps a quiet gate quiet', async () => {
+  const { scene, street } = await mount();
+  const { places, routes } = survey([], [trips('main.ts', 'lib', 24)]);
+  const sites = places(0);
+  const [lib, main, tests] = sites as [DistrictSite, DistrictSite, DistrictSite];
+  const widths = [routes, [...routes].reverse()].map(links => {
+    street.update(sites, links);
+    street.focus(gate(lib), lib.key);
+    scene.updateMatrixWorld(true);
+    return [lib, main, tests].map(site => paved(scene, site));
+  });
+  expect(widths[0]![0]).toBeGreaterThan(1);
+  expect(widths[0]![1]).toBeGreaterThan(1);
+  expect(widths[0]![2]).toBe(0);
+  expect(widths[1]).toEqual(widths[0]);
 });

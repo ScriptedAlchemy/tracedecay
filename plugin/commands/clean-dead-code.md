@@ -1,16 +1,18 @@
 ---
-description: Find and safely remove dead code, unused imports, and duplication with TraceDecay and compiler diagnostics.
-argument-hint: "[path]"
+description: Find unused functions with TraceDecay, confirm them, and remove them safely.
+argument-hint: "[file or directory]"
 ---
 
 # Clean dead code
 
-Clean the whole repository, or `$ARGUMENTS` when it names a directory. Use dead
-code, unmounted-file, and compiler or language-server evidence to find
-candidates. Confirm callers, references, runtime loaders, generated paths, and
-external consumers as applicable before removing code; public symbols need
-evidence beyond an empty indexed caller set.
+Interpret `$ARGUMENTS` as a file or directory. If absent, ask for one.
 
-Apply the smallest anchored edits, then run the native build or typecheck and
-the relevant behavioral tests. Retained diagnostics do not recompile edits.
-Report what was removed or consolidated and the verification that exercised it.
+1. For a directory, list its files with `tracedecay_survey` and
+   `{"directory":"src","offset":0,"branches":false,"filesOnly":true}`.
+2. For each source file, call `tracedecay_project_code` with
+   `{"operation":"dead-code","filePath":"src/a.ts"}`. The results are review hints.
+3. Before removing anything, grep for the name and check dynamic loading, generated
+   code, configuration and public exports. An empty caller list is not enough.
+4. Remove the confirmed code, then run the project's build and relevant tests.
+
+Report what you removed, the hints you rejected and why, and the checks that ran.

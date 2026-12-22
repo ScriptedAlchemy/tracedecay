@@ -4,7 +4,7 @@ import { ball, beam, box, point, v } from './models.ts';
 import { finishSurface } from './surfaces.ts';
 import type { Wear } from './wear.ts';
 
-type Kind = 'boat' | 'home' | 'landmark';
+type Kind = 'boat' | 'home';
 
 const moss = new Color('#59604b');
 const leaves = ['#355938', '#698841', '#a4b83e'] as const;
@@ -60,12 +60,10 @@ function surface(structure: Group, solids: Mesh[], lamp: Box3): Site {
 
 const front = v(0, 0, -1),
   down = v(0, -1, 0);
-// Homes keep growth below the pennant that distress() raises at y 2.1 beside
-// the door; landmarks hold their pennant far above the wall.
-const ivyTop = { home: 1.9, landmark: 2.4, boat: 0 } as const;
-// Roof moss stays inside the lot's height and under a landmark's request and
-// activity lamps.
-const growthTop = { home: 5.4, landmark: 4, boat: 0 } as const;
+// Homes keep growth below the pennant that distress() raises beside the door.
+const ivyTop = { home: 1.9, boat: 0 } as const;
+// Roof moss stays inside the lot's height.
+const growthTop = { home: 5.4, boat: 0 } as const;
 
 function mossFacade(root: Group, site: Site, kind: Kind) {
   for (let x = -1.6; x <= 1.6; x += 0.4) {
@@ -122,12 +120,12 @@ function disrepairFacade(root: Group, site: Site, kind: Kind) {
     if (at && at.y + 0.17 < growthTop[kind])
       ball(root, leaves[2], at.x, at.y + 0.04, at.z, 0.42, 0.13, 0.38);
   }
-  const yard = kind === 'landmark' ? 2.35 : 2.15;
+  const yard = 2.15;
   box(root, plank, -1.15, 0.06, yard, 1.25, 0.1, 0.17).rotation.y = 0.28;
   box(root, '#ac8050', 1.2, 0.05, yard + 0.05, 0.95, 0.09, 0.15).rotation.y = -0.4;
   for (let j = 0; j < 5; j++)
     ball(root, '#62584c', 0.05 + j * 0.27, 0.1, yard - 0.12 + (j % 2) * 0.16, 0.13, 0.1, 0.12);
-  const tree = kind === 'landmark' ? v(-1.95, 0.02, -1.4) : v(-2.05, 0.02, -1.7);
+  const tree = v(-2.05, 0.02, -1.7);
   beam(root, '#6a4a32', tree, tree.clone().add(v(0.18, 2.2, 0)), 0.09);
   ball(root, leaves[1], tree.x + 0.2, 2.5, tree.z, 0.55, 0.5, 0.5);
   ball(root, leaves[0], tree.x + 0.05, 2.1, tree.z, 0.4);

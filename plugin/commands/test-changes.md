@@ -1,16 +1,19 @@
 ---
-description: Test current changes with relevant checks and map failures back to source.
+description: Select the tests that reach the current changes, run them, and trace failures to source.
+argument-hint: "[changed paths]"
 ---
 
 # Test changes
 
-Interpret `$ARGUMENTS` as changed paths; if absent, use the working tree. Follow
-the bundled `assessing-impact` skill to select relevant tests, then execute the
-supported Rust selection with `tracedecay_run_affected_tests`. Respect the
-host's approval and run mode. Map captured compiler failures with
-`tracedecay_diagnose`; retained diagnostics do not run a fresh check.
+Interpret `$ARGUMENTS` as changed paths. If absent, use the working tree.
 
-Confirm that the selection executed a nonzero test count. Structural coverage
-can miss integration tests, configuration, I/O, generated code, and external
-consumers, so add the native or host journey that exercises those boundaries
-when relevant. Report results, mapped failures, and material coverage gaps.
+1. Get the changed files and line ranges from `git diff`.
+2. For each file, call `tracedecay_project_code` with
+   `{"operation":"affected","filePath":"src/a.ts","lineRanges":[{"start":2,"end":4}]}`
+   and collect the reaching tests.
+3. Run them with the project's own test runner. Confirm that a nonzero number of
+   tests ran.
+4. Add the integration tests the graph cannot connect, such as those that go through
+   I/O, configuration, subprocesses or generated code.
+
+Report the results, the source behind each failure and any coverage gaps.
