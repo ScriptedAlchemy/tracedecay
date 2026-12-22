@@ -16,6 +16,7 @@ import { SummaryPanel } from './SummaryPanel.tsx';
 import { ProjectNavigation, useProjectsSettling, useProjectTravel } from './ProjectNavigation.tsx';
 import { sourceOwner, squadForProject, threadKey } from './projection.ts';
 import { readPages } from './readPages.ts';
+import { forgetGates, rememberGate, rememberedGate } from './projectGates.ts';
 import { createRepositorySelection, projectFolderLabel, repositoryLabels } from './repositorySelection.ts';
 import { boatChecks } from './impact.ts';
 import { identity, openIssues, readSquad, type ThreadSummary } from './schema.ts';
@@ -51,7 +52,6 @@ function restorePanelStates(): Map<string, PanelState> {
 }
 
 const panelStates = restorePanelStates();
-const projectGates = new Map<string, FileGate>();
 
 type RequestIntent = { readonly owner: RequestOwner; completed: boolean; onComplete?: () => void };
 const requests = new Map<string, RequestIntent>();
@@ -119,6 +119,10 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
   const projectTravel = useProjectTravel();
   const settling = useProjectsSettling() && bridge.shared;
   const squadScope = JSON.stringify([environmentId, projectId]);
+  const listed = projectTravel?.places;
+  useEffect(() => {
+    if (listed) forgetGates(environmentId, id => !listed.some(place => place.id === id));
+  }, [listed, environmentId]);
   const activity = workspace?.activity;
   const inspect = useRef<NonNullable<ProjectWork['inspectPath']> | null>(null);
   const tools = useRef<HTMLDetailsElement | null>(null);
@@ -146,7 +150,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
   const repository = repositoryChoice.selected;
   const worldReaders = repositories.readers(repository);
   const currentChoice = () => repositories.isCurrent(worldReaders);
-  const gateKey = (checkoutId: string) => JSON.stringify([environmentId, projectId, repository, checkoutId]);
+  const gateAt = (checkoutId: string) => [environmentId, projectId, repository, checkoutId] as const;
   const actorActions = workspace !== undefined || repository === undefined;
   const repositoryNames = useMemo(() => repositoryLabels(repositoryChoice.offered), [repositoryChoice.offered]);
   const [sourceError, setSourceError] = useScopedState<string | null>(panel, () => null);
@@ -267,6 +271,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
         if (outcome.status === 'failed') {
           if (outcome.kind === 'denied' || outcome.kind === 'terminal') {
             repositories.revoke();
+            forgetGates(environmentId, id => id === projectId);
             revision = undefined;
             setRefused(true);
             setSnapshot(null);
@@ -448,11 +453,11 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
         ...(actorActions && sourceReturn && sourceAction && { sourceReturn: sourceReturn.origin }),
         ...(projectTravel && model && !notice && !model.coverage.stale && {
           rememberGate: (gate: FileGate) => {
-            if (currentChoice()) rememberPanelValue(projectGates, gateKey(gate.checkoutId), gate);
+            if (currentChoice()) rememberGate(gateAt(gate.checkoutId), gate);
           },
         }),
         ...(!workspace && (arriving || projectTravel) && (arriving || (!notice && !model?.coverage.stale)) && {
-          returnGate: (checkoutId: string) => currentChoice() ? projectGates.get(gateKey(checkoutId)) : undefined,
+          returnGate: (checkoutId: string) => currentChoice() ? rememberedGate(gateAt(checkoutId)) : undefined,
         }),
         // A thread's roster names its checkout. Its readers wait for that, so its streets are read once.
         ...(__TRACEDECAY_HAS_ENGINE__ && { ...(!(arriving && workspace) && worldReaders), startOnFoot: !!projectTravel || !!visit }),
