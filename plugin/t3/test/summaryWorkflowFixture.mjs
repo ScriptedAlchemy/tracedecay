@@ -56,7 +56,7 @@ export function fixture(t, { toolCount = 8, textRepeats = 500, texts, prepare, g
   let readFailure;
   let capabilityFailure;
   let brokenRun;
-  let working = false;
+  let working = [];
   // T3 refuses with `code` once `after` requests were sent, before the plugin's dispatch check.
   // `claimed` models the late switch-off that leaves T3's own ledger row for the task behind.
   const policy = { code: undefined, after: 0, claimed: false, retriesAfterRefusal: false, readsFailAfterRefusal: false };
@@ -78,7 +78,7 @@ export function fixture(t, { toolCount = 8, textRepeats = 500, texts, prepare, g
   const runs = [];
   const messages = [];
   const items = [];
-  function addRun(ordinal = 1, { tools = toolCount, repeats = textRepeats, status = 'completed', texts } = {}) {
+  function addRun(ordinal = 1, { tools = toolCount, repeats = textRepeats, status = 'completed', texts, intent = 'turn_start' } = {}) {
     const suffix = ordinal === 1 ? '' : '-' + ordinal;
     const run = {
       id: 'run' + suffix, threadId: scope.threadId, ordinal, providerInstanceId: 'fixture', modelSelection,
@@ -97,7 +97,7 @@ export function fixture(t, { toolCount = 8, textRepeats = 500, texts, prepare, g
     messages.push(...own);
     items.push(
       { ...common, id: 'user-item' + suffix, messageId: own[0].id, ordinal: 0, type: 'user_message', text: own[0].text,
-        createdBy: 'user', creationSource: 'web', attachments: [], inputIntent: 'turn_start' },
+        createdBy: 'user', creationSource: 'web', attachments: [], inputIntent: intent },
       ...Array.from({ length: tools }, (_, index) => ({
         ...common, id: 'tool-' + index + suffix, ordinal: index + 1, type: 'command_execution', input: 'pnpm test',
         output: texts?.outputs[index] ?? `Public test ${index} passed. `.repeat(repeats), exitCode: 0,
@@ -145,7 +145,8 @@ export function fixture(t, { toolCount = 8, textRepeats = 500, texts, prepare, g
     readWorkspace: Effect.suspend(() => refusedAttempt && policy.readsFailAfterRefusal
       ? Effect.fail(new FeatureEvidenceError({ reason: 'unavailable' })) : Effect.sync(workspace)),
     query: ({ kind, runId, revision, activeOnly }) => activeOnly ? Effect.sync(() => ({
-      revision, watermark: 1, nextCursor: null, completeness: 'complete', items: working ? [{ id: 'next', runId: 'next', characters: 2 }] : [],
+      revision, watermark: 1, nextCursor: null, completeness: 'complete',
+      items: (kind === 'run' ? working : working.filter(run => run.asking)).map(({ id }) => ({ id, runId: id, characters: 2 })),
     })) : readFailure ? Effect.suspend(() => {
       const error = readFailure;
       readFailure = undefined;
@@ -161,7 +162,7 @@ export function fixture(t, { toolCount = 8, textRepeats = 500, texts, prepare, g
     readRecord: ({ kind, id, revision, offset, limit }) => Effect.try({ catch: error => error, try: () => {
       if (kind === 'run' && id === brokenRun) throw new FeatureEvidenceError({ reason: 'not-found' });
       onRead?.(kind);
-      const row = (kind === 'run' ? runs : kind === 'message' ? messages : items).find(row => row.id === id);
+      const row = (kind === 'run' ? [...runs, ...working.map(({ asking: _asking, ...run }) => ({ ...runs[0], ...run }))] : kind === 'message' ? messages : items).find(row => row.id === id);
       assert.ok(row);
       const chars = [...JSON.stringify(row)];
       const end = Math.min(chars.length, offset + limit);
@@ -280,8 +281,11 @@ export function fixture(t, { toolCount = 8, textRepeats = 500, texts, prepare, g
     recorded: () => ledger.size,
     state: () => state,
     setRunStatus: (id, status) => { runs.find(run => run.id === id).status = status; evidenceRevision += 'x'; },
-    // The next run starts or ends. Both move the thread.
-    occupy: active => { working = active; evidenceRevision += 'x'; },
+    // Other runs of the thread, each with a status. `asking` waits for the user's approval. Every change moves the thread.
+    occupy: (...others) => {
+      working = others.filter(Boolean).map((run, index) => ({ id: 'other-' + index, status: 'running', ...(run === true ? {} : run) }));
+      evidenceRevision += 'x';
+    },
     breakRun: id => { brokenRun = id; },
     failNextRead: error => { readFailure = error; },
     failCapabilities: code => { capabilityFailure = code; },

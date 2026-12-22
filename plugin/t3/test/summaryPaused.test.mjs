@@ -212,7 +212,6 @@ for (const status of ['completed', 'interrupted', 'failed', 'cancelled']) for (c
     await app.work(first);
     assert.deepEqual([app.requests.length, app.recorded()], [sent, sent], 'nothing is asked of T3 while it would refuse');
     assert.deepEqual(await paused(app), { reason: 'thread-busy', resuming: false, runs: 1, savedSteps: sent, dropped: 0, nextCalls: sent ? steps - sent + 1 : 16 });
-    assert.equal(app.resume(), 'already-resuming');
     app.occupy(false);
     await app.work(app.addRun(2, { ...small, status }));
     const own = status === 'completed' ? 1 : 0;
@@ -222,18 +221,103 @@ for (const status of ['completed', 'interrupted', 'failed', 'cancelled']) for (c
   });
 }
 
-test('every run of a conversation without a pause gets its own summary once it is quiet', async t => {
+// What the thread does while one run waits: whether its end is certain, so Continue can wait for it, whether a
+// click starts the run, and how many waiting runs start when a stopped run ends and the thread stays like this.
+for (const [name, others, { certain, click, stopped }] of [
+  ['nothing', [], { certain: false, click: true, stopped: 2 }],
+  ['a run works', [true], { certain: true, click: false, stopped: 0 }],
+  ['a run is about to work', [{ status: 'starting' }], { certain: true, click: false, stopped: 0 }],
+  ['a run waits for approval', [{ asking: true }], { certain: false, click: true, stopped: 0 }],
+  ['a run waits for its background work', [{ status: 'waiting' }], { certain: false, click: true, stopped: 0 }],
+  ['a queued message has not started', [{ status: 'queued' }], { certain: false, click: true, stopped: 0 }],
+  ['Stop held one message', [{ status: 'queued', queueHeld: true }], { certain: false, click: true, stopped: 0 }],
+  ['Stop held several messages', Array(3).fill({ status: 'queued', queueHeld: true }), { certain: false, click: true, stopped: 0 }],
+  ['a run works behind held messages', [...Array(3).fill({ status: 'queued', queueHeld: true }), true], { certain: true, click: false, stopped: 0 }],
+]) test(`a waiting summary can always continue while ${name}`, async t => {
+  const start = async () => {
+    const app = enabledFixture(t);
+    app.occupy(true);
+    await app.work({ ...first, key: 'one' });
+    await app.work(app.addRun(2, small));
+    app.occupy(...others);
+    return app;
+  };
+  const app = await start();
+  const report = await paused(app);
+  assert.deepEqual([report.reason, report.runs, report.resuming], [certain ? 'thread-busy' : 'waiting', 2, false]);
+  await app.work(...app.resume());
+  assert.deepEqual([app.requests.length, (await paused(app)).runs], click ? [1, 1] : [0, 2]);
+  assert.equal(app.recorded(), app.requests.length, 'a click that cannot start anything costs nothing');
+
+  const after = await start();
+  await after.work(after.addRun(3, { ...small, status: 'interrupted' }));
+  assert.equal(after.requests.length, stopped === 2 ? steps + 1 : 0);
+  // Whatever happened, the next run that completes in a quiet thread gets its summary, and so does one more.
+  after.occupy();
+  await after.work(after.addRun(4, small));
+  assert.equal((await after.read()).summary.runId, 'run-4');
+  assert.equal((await paused(after))?.runs ?? 0, stopped === 2 ? 0 : 1);
+});
+
+const full = { tools: 14, repeats: 720 };
+for (const count of [1, 2, 3, 8]) for (const [size, each] of [[small, 1], [full, 15]]) for (const status of ['interrupted', 'completed']) {
+  test(`${count} runs of ${each} calls that finish in a busy thread start at most two when it is quiet after a ${status} run`, async t => {
+    const app = enabledFixture(t, { toolCount: size.tools, textRepeats: size.repeats });
+    const event = async act => {
+      const [calls, counted] = [app.requests.length, app.recorded()];
+      await act();
+      const used = app.requests.length - calls;
+      assert.ok(used <= 30 && app.recorded() - counted <= 32, `one event used ${used} calls`);
+      return used;
+    };
+    app.occupy(true);
+    for (let ordinal = 1; ordinal <= count; ordinal++) await app.work(ordinal === 1 ? first : app.addRun(ordinal, size));
+    assert.deepEqual([app.requests.length, (await paused(app)).runs, (await paused(app)).reason], [0, count, 'thread-busy']);
+
+    app.occupy(false);
+    const own = status === 'completed' ? 1 : 0;
+    let waiting = Math.max(0, count - (2 - own));
+    assert.equal(await event(() => app.work(app.addRun(count + 1, { ...size, status }))), (own + count - waiting) * each);
+    const report = await paused(app);
+    assert.deepEqual([report?.runs ?? 0, report?.dropped ?? 0, report?.reason], [waiting, 0, waiting ? 'waiting' : undefined]);
+    assert.deepEqual([(await app.read()).stopped, (await app.read()).summary.runId], [undefined, count + own === 1 ? 'run' : `run-${count + own}`]);
+
+    if (waiting) {
+      assert.equal(await event(() => app.work(...app.resume())), each, 'a click starts one run');
+      waiting--;
+    }
+    app.occupy(true);
+    await app.work(app.addRun(count + 2, size));
+    app.occupy(false);
+    assert.equal(await event(() => app.work(app.addRun(count + 3, size))), 2 * each, 'the thread is quiet again');
+    assert.equal((await paused(app))?.runs ?? 0, waiting);
+    while (waiting-- > 0) await event(() => app.work(...app.resume()));
+    paidOnce(app);
+    assert.equal(await paused(app), undefined);
+    const summarized = Array.from({ length: count + 3 }, (_, index) => count + 3 - index).filter(ordinal => own || ordinal !== count + 1);
+    assert.deepEqual([app.state().publication, ...app.state().previousPublications].map(({ ordinal }) => ordinal), summarized);
+  });
+}
+
+test('a run that waits after its first answer shows only the calls it still needs', async t => {
+  let app;
+  app = enabledFixture(t, { generate: output => Effect.sync(() => { app.occupy(true); return output; }) });
+  await app.work(first);
+  assert.deepEqual(await paused(app), { reason: 'thread-busy', resuming: false, runs: 1, savedSteps: 1, dropped: 0, nextCalls: steps });
+});
+
+for (const event of ['a stopped run', 'a completed run', 'a click']) test(`waiting runs that cannot be summarized do not use up what ${event} may start`, async t => {
   const app = enabledFixture(t);
   app.occupy(true);
   await app.work({ ...first, key: 'one' });
-  for (let ordinal = 2; ordinal <= 5; ordinal++) await app.work(app.addRun(ordinal, small));
-  assert.deepEqual([app.requests.length, (await paused(app)).runs], [0, 5]);
-  app.occupy(false);
-  await app.work(app.addRun(6, small));
-  assert.equal(app.requests.length, steps + 5);
-  paidOnce(app);
+  // T3 marks a message sent during a run as queued, and only a message that starts a turn is summarized.
+  for (let ordinal = 2; ordinal <= 5; ordinal++) await app.work(app.addRun(ordinal, { ...small, intent: 'queued_turn' }));
+  assert.equal((await paused(app)).runs, 5);
+  app.occupy();
+  await app.work(...event === 'a click' ? app.resume() : [app.addRun(6, { ...small, status: event === 'a stopped run' ? 'interrupted' : 'completed' })]);
+  assert.equal(app.requests.length, steps + (event === 'a completed run' ? 1 : 0));
   assert.equal(await paused(app), undefined);
-  assert.deepEqual([app.state().publication, ...app.state().previousPublications].map(({ ordinal }) => ordinal), [6, 5, 4, 3, 2, 1]);
+  assert.equal((await app.history({ runId: 'run' })).state, 'ready');
 });
 
 test('a refusal while runs wait for their turn still pauses all of them', async t => {
@@ -283,7 +367,7 @@ test('a turn kept for a T3 retry that never comes is given up', async t => {
 
 test('a newly completed run follows the work it overlaps', () => {
   const run = ordinal => ({ runId: 'run-' + ordinal, ordinal, completedAt: first.payload.completedAt, step: 1, saved: 1 });
-  const active = ordinal => ({ ...run(ordinal), at: first.payload.completedAt, ticket: 'a'.repeat(64) });
+  const active = ordinal => ({ ...run(ordinal), at: first.payload.completedAt, ticket: 'a'.repeat(64), more: 1 });
   const queue = (...runs) => ({ reason: 'waiting', runs });
   for (const [name, state, unfinished, live, expected] of [
     ['nothing else to do', {}, null, false, undefined],

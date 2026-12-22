@@ -45,11 +45,6 @@ const PausedRun = Schema.Struct({
   step: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: maxSummarySteps - 1 })), saved: Position,
   // Requests a saved plan still needs. Absent until the run has one.
   calls: Schema.optionalKey(Position),
-  // This run continues without the user: it completed while another was being worked on, or it waits for
-  // an active run to end. It may then resume one waiting run if that allowance is still unused.
-  turn: Schema.optionalKey(Schema.Literals(['own', 'own-then-resume'])),
-  // Fresh tasks its action already used for steps T3 counted but did not send.
-  tries: Schema.optionalKey(Schema.Int),
   // The user chose to start this run again. Its new records carry the same value.
   restart: Schema.optionalKey(Digest),
   // The user chose to request a step again after its answer was lost. The new step carries the same value.
@@ -81,7 +76,9 @@ export const HostedSummaryState = Schema.Struct({
   generationIssue, latestRun, paused: Schema.optionalKey(PausedSummaries),
   // The one run being worked on, from the queue or on its own turn, and its last progress. The others
   // wait for another action. Only the task that carries `ticket` may send for it.
-  active: Schema.optionalKey(Schema.Struct({ ...PausedRun.fields, at: Schema.String, ticket: Digest })),
+  active: Schema.optionalKey(Schema.Struct({ ...PausedRun.fields, at: Schema.String, ticket: Digest,
+    // Waiting runs that the event which started this one still allows.
+    more: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 2 })) })),
   stopped: Schema.optionalKey(Schema.Array(StoppedRun).check(Schema.isMaxLength(maxPausedRuns))),
   // Stopped runs that no longer fit in the list.
   unlisted: Schema.optionalKey(Position),
