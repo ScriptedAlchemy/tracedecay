@@ -1,3 +1,4 @@
+import { PLUGIN_OPERATION_MAX_DEADLINE_MS } from '@t3tools/contracts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire, registerHooks } from 'node:module';
@@ -62,7 +63,9 @@ async function mount(t, kind, scope, host) {
     availability: () => ({ available: false }),
     commandAvailability: () => ({ available: false }),
     command() { throw new Error('Choosing a repository must not issue a feature command'); },
-    async invoke(_identity, operation, input, { scope, signal }) {
+    async invoke(_identity, operation, input, { scope, signal, deadlineMs }) {
+      // T3 refuses a longer read before it leaves the browser.
+      assert.ok(!(deadlineMs > PLUGIN_OPERATION_MAX_DEADLINE_MS), operation.localId + ' asks for ' + deadlineMs + ' ms');
       calls.push({ operation: operation.localId, input, scope });
       if (operation.localId === 'squad' && !host.squad) return { ok: true, value: { revision: 1, state: 'ready', threads: [], next: null } };
       return host[operation.localId]?.(input, signal) ?? forbidden;
@@ -353,3 +356,25 @@ test('an opened project with no threads owns its repository choice, gates and in
     assert.match(panel.container.textContent, /evidence is unavailable/);
     await assert.rejects(last.readMap(page, signal), { name: 'AbortError' });
   });
+
+test('a project page reads its open pull requests, and enters and leaves a linked worktree', { skip, timeout: 30000 }, async t => {
+  const project = { environmentId: thread.environmentId, projectId: thread.projectId };
+  const id = ['a', 'b', 'c'].map(letter => letter.repeat(64)).join('.');
+  const open = { state: 'listed', incomplete: true, pullRequests: [] };
+  const panel = await mount(t, 'navigation.page', project, {
+    'open-pull-requests': () => ({ ok: true, value: open }),
+    'project-worktrees': () => ({ ok: true, value: { state: 'listed', incomplete: false, worktrees: [{ id, name: 'topic', branch: 'topic' }] } }),
+    'project-map': input => ({ ok: true, value: survey(input.worktree ? 'linked' : 'home') }),
+  });
+  assert.deepEqual((await panel.read(world => world.readPullRequests(panel.signal))).value, open);
+  const { act } = await load();
+  const tip = { name: 'topic', worktree: 'topic', checkoutId: 'linked' };
+  const found = (await panel.read(world => world.findWorktree(tip, panel.signal))).value;
+  await act(async () => found.enter());
+  assert.deepEqual([globalThis.tdWorld.selectedRepository, globalThis.tdWorld.worktree.id], [id, id]);
+  assert.equal((await panel.read(world => world.readMap(page, panel.signal))).value.checkoutId, 'linked');
+  assert.equal(panel.control().selectedOptions[0].textContent, 'Worktree · topic · topic');
+  await act(async () => globalThis.tdWorld.worktree.leave());
+  assert.equal(globalThis.tdWorld.worktree, undefined);
+  assert.equal((await panel.read(world => world.readMap(page, panel.signal))).value.checkoutId, 'home');
+});

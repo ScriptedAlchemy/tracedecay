@@ -464,7 +464,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
         ...(repositoryChoice.worktree && { worktree: { id: repositoryChoice.worktree.id, leave: () => repositories.choose(undefined) } }),
         ...(!refused && { async readPullRequests(signal) {
           const result = await client.invoke(identity, openPullRequests, {}, {
-            scope: { type: 'project', environmentId, projectId }, signal, deadlineMs: 45000,
+            scope: { type: 'project', environmentId, projectId }, signal, deadlineMs: 30000,
           });
           if (!result.ok) throw new Error('Open pull requests unavailable');
           return result.value;
