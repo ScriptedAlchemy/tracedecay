@@ -131,7 +131,7 @@ def battlement(rng):
     trim.lathe(0, 0, [(-.04, .93, "d0c9bf"), (.3, .95, "f0e9de"), (.33, 1.02, "ffffff"), (.42, 1.02, "f4eee2"), (.43, .1, "a9a298")], 16)
     for i in range(8):
         a = i * tau / 8
-        x, z = cos(a) * .88, sin(a) * .88
+        x, z = cos(a) * .82, sin(a) * .82
         trim.beam((x, .4, z), (x, .92, z), .36, pale(rng, .84, 1), .3)
         trim.beam((x, .92, z), (x, .99, z), .43, "ffffff", .37)
     return trim
@@ -155,20 +155,20 @@ def tiles(trim, rng, at, rows, count):
 
 def cone(rng):
     trim = Part()
-    eave, height = 1.16, 2.75
+    eave, height = 1.05, 2.75
 
     def at(u, t):
         # A slight bell at the eave. The witch's-hat line is what reads from the map.
         r = eave * (1 - t) ** 1.18
         return Vector((r * cos(u * tau), height * t, -r * sin(u * tau)))
     tiles(trim, rng, at, 11, 14)
-    trim.lathe(0, 0, [(-.05, .9, "777777"), (-.02, 1.13, "777777"), (.03, 1.13, "999999")], 14)
+    trim.lathe(0, 0, [(-.05, .9, "777777"), (-.02, 1.03, "777777"), (.03, 1.03, "999999")], 14)
     return trim
 
 
 def hip(rng):
     trim = Part()
-    eave, height = 1.14, 2.0
+    eave, height = 1.05, 2.0
     corners = [(-1, 1), (1, 1), (1, -1), (-1, -1)]
 
     def at(u, t):
@@ -177,9 +177,9 @@ def hip(rng):
         k = eave * (1 - t)
         return Vector(((a[0] + (b[0] - a[0]) * along) * k, height * t, (a[1] + (b[1] - a[1]) * along) * k))
     tiles(trim, rng, at, 9, 20)
-    trim.beam((-1.08, -.02, 0), (1.08, -.02, 0), .07, "888888", 2.16)
+    trim.beam((-1, -.02, 0), (1, -.02, 0), .07, "888888", 2)
     for x, z in corners:
-        trim.beam((x * 1.14, .04, z * 1.14), (0, height, 0), .09, "e6e6e6")
+        trim.beam((x * 1.03, .04, z * 1.03), (0, height, 0), .09, "e6e6e6")
     return trim
 
 
@@ -379,6 +379,8 @@ def build(destination):
         # Head room: a part that spans the passage must clear the walker's camera.
         if name in ("arch", "timber", "wall", "glass", "gable", "metal", "glow"):
             assert low >= 1.7, (name, low)
+        # Lots stand 5.9 apart. A tower 1.86 off the middle must keep its roof on its own lot.
+        assert name not in ("drum", "square", "battlement", "cone", "hip") or max(abs(v.co.x) for v in obj.data.vertices) < 1.09, name
         side = min(abs(v.co.x) for v in obj.data.vertices)
         assert name != "cheeks" or side >= .9, (name, side)
         print(name, sum(len(p.vertices) - 2 for p in obj.data.polygons), "triangles")

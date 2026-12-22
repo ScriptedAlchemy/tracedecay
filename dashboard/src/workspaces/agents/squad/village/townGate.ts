@@ -207,11 +207,14 @@ export function townGate(parent: T.Object3D, parts: GateParts, key: string, id: 
       (i - 1.5) * .46 + shift * .5, -.01, 1.3 - row * .44, .43, .05, .41);
   }
   finishSurface(paving, 'stone');
+  const grove = group(root);
+  grove.name = 'town-trees';
   for (const [side, z, scale] of [[-1, -1.75, 3.1], [1, -2.05, 3.6]] as const) {
-    const tree = canopyTree(root, seedOf(id + side), style.tree);
+    const tree = canopyTree(grove, seedOf(id + side), style.tree);
     tree.position.set(side * 2.15, 0, z);
     tree.scale.setScalar(scale);
   }
+  batch(grove);
   batch(root);
   // Every address carries its sign under this name, whatever stands on the lot.
   const board = group(root);
