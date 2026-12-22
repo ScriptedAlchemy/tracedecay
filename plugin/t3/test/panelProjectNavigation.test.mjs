@@ -558,4 +558,13 @@ test('the project page restores the lead request once when the host confirms foc
     const changed = await visit();
     assert.notEqual(document.activeElement, button(changed.container),
       'A round trip to another repository cancels the pending return');
+    // A page that stays mounted returns to the request only once its roster names it.
+    focus = Promise.withResolvers();
+    if (!card(changed.container)) await changed.act(() => changed.container.querySelector('[aria-label="Requests"]').click());
+    await changed.act(() => button(changed.container).click());
+    await changed.render({ ...props, scope: { ...scope, projectId: 'elsewhere' } });
+    await changed.act(async () => focus.resolve({ status: 'completed' }));
+    await changed.render(props);
+    await changed.settle();
+    assert.ok(document.activeElement === button(changed.container), 'The kept page returns to its request');
   });

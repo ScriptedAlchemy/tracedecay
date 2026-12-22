@@ -493,7 +493,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
       {...(inspectSelected && actorActions && !notice && !model?.coverage.stale && {
         onInspectFile: (actor: Actor, path: string, camera?: VillageViewpoint) => { if (currentChoice() && actor.id === selectedId) void inspectSelected(path, camera); },
       })}
-      {...(returning && { returnToRequest: returning })}
+      {...(returning && !arriving && { returnToRequest: returning })}
       onSelect={id => {
         if (!currentChoice()) return;
         const next = selectedId === id ? null : id;

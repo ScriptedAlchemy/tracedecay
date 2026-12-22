@@ -590,6 +590,8 @@ export function Village({
       if (!frame && !spot && streets.length > 1 && anchor && anchor === projectWork?.currentActorId)
         loaded.visit(index);
     }
+    // The resident to return to arrives with the roster.
+    if (projectWork?.arriving) return;
     const origin = sourceReturn.current;
     sourceReturn.current = undefined;
     if (origin && !stale && origin.actorId === frame && sourceButton.current &&
