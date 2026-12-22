@@ -28,6 +28,26 @@ it.each([
   ['redirected numbered read', 'nl -ba fixture.ts > fixture.out', 'command'],
   ['command appended to read', "sed -n '1,20p' fixture.ts; echo done", 'command'],
   ['unrelated command', 'git status --short', 'command'],
+  // The remaining shapes follow commands recorded in real T3 threads, with their names and paths replaced.
+  ['tests after changing directory', 'cd /work/repo && pnpm test fixture.test.ts 2>&1 | tail -20', 'test'],
+  ['tests in a named package', 'cd /work/repo && pnpm --dir dashboard exec vitest run src/a.test.ts', 'test'],
+  ['tests with a bounded time and variables', 'cd /work/repo\nexport CI=1\nFOO="a b" timeout 300 node --test --test-reporter=spec a.test.mjs > /tmp/a.log 2>&1; tail -5 /tmp/a.log', 'test'],
+  ['reads after changing directory', "cd /work/repo && sed -n '1,80p' src/a.ts && cat src/b.ts | head -40", 'file_search'],
+  ['a search across lines', '# where is it used\ncd /work/repo\ngrep -rn "a|b && c" src 2>/dev/null | sort | uniq -c', 'file_search'],
+  ['only a change of directory', 'cd /work/repo', 'command'],
+  ['a search that runs another program', 'cd /work && find . -name a.ts -exec touch {} +', 'command'],
+  ['a search saved to a file', 'cd /work && grep -rn needle src > found.txt', 'command'],
+  ['a read followed by a write', 'cat src/a.ts && rm src/a.ts', 'command'],
+  ['a file written from a heredoc', "cat > a.ts <<'E'\npnpm test\nE", 'command'],
+  ['tests after a patch written inline', "cd /work\npython3 - <<'E'\nopen('a').write('x')\nE\nnode --test a.test.mjs", 'test'],
+  ['tests in a background subshell', 'cd /work; (timeout 100 node --test a.test.mjs > a.log 2>&1) & wait', 'test'],
+  ['tests repeated in a loop', 'for i in 1 2 3; do node --test a.test.mjs; done', 'test'],
+  ['tests after reading a substitution', 'cd /work && T=$(mktemp -d) && vitest run a.test.ts', 'test'],
+  ['a read that includes a substitution', 'cat $(git diff --name-only)', 'command'],
+  ['an unterminated heredoc', "cat <<E\npnpm test", 'command'],
+  ['a test command quoted in a message', 'git commit -m "run pnpm test && vitest"', 'command'],
+  ['a loop over files', 'for f in *.ts; do cat $f; done', 'command'],
+  ['a package script with a similar name', 'cd /work && pnpm testing', 'command'],
 ] as const)('classifies %s', (_label, input, expected) => {
   expect(commandKind(input)).toBe(expected);
 });
