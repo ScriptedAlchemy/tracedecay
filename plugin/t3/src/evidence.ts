@@ -2,7 +2,7 @@ import { toolActivity } from './toolActivity.ts';
 import {
   OrchestrationV2AppThreadJson, OrchestrationV2ExecutionNodeJson,
   OrchestrationV2ProviderThreadJson, OrchestrationV2RunJson, OrchestrationV2RuntimeRequestJson,
-  OrchestrationV2SubagentJson, RunId, ThreadId, TurnItemId,
+  OrchestrationV2SubagentJson, RunId, ThreadId, TurnItemId, type OrchestrationV2Run,
 } from '@t3tools/contracts';
 import {
   FeatureEvidenceError, type FeatureEvidence, type FeatureEvidenceKind,
@@ -121,37 +121,44 @@ const runOutcomes = new Set(['completed', 'failed', 'cancelled', 'interrupted'])
 const decodeRun = Schema.decodeUnknownResult(Schema.fromJsonString(OrchestrationV2RunJson));
 
 /**
- * How an idle thread's last run ended. T3 lists runs by ID, and an ID ends in the run's ordinal. The record
- * must repeat that ordinal. A list that is longer than this reads, or an ID of another form, proves no last run.
+ * How an idle thread's last run ended. T3 renumbers a queued run that starts after newer ones and keeps its ID, so
+ * only the records tell which run is last. A run cancelled before it started ended nothing. A list that is longer
+ * than this reads, or a record that cannot be read whole, proves no last run.
  */
 const readLastRun = Effect.fn('TraceDecay.readLastRun')(function* (
   source: FeatureEvidence['Service'], threadId: ThreadId, revision: string,
 ) {
-  let last: { id: string; ordinal: number } | undefined;
+  const ids: string[] = [];
   let cursor: string | null = null;
   for (let i = 0; i < maxRunPages; i++) {
     const page: FeatureEvidencePage = yield* source.query({ kind: 'run', revision, limit: 100, ...(cursor !== null && { cursor }) });
     if (page.revision !== revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
-    for (const { id } of page.items) {
-      const ordinal = Number(/:ordinal:(\d+)$/.exec(id)?.[1] ?? NaN);
-      if (!Number.isSafeInteger(ordinal) || ordinal === last?.ordinal) return;
-      if (!last || ordinal > last.ordinal) last = { id, ordinal };
-    }
+    ids.push(...page.items.map(({ id }) => id));
     cursor = page.nextCursor;
     if (cursor === null) break;
   }
-  if (!last || cursor !== null) return;
-  const body = yield* source.readRecord({ kind: 'run', id: last.id, revision, offset: 0, limit: 8192 })
-    .pipe(Effect.catch(error => error.reason === 'not-found' ? Effect.succeed(null) : Effect.fail(error)));
-  if (body === null) return;
-  if (body.revision !== revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
-  if (body.nextOffset !== null) return;
-  const decoded = decodeRun(body.json);
-  if (Result.isFailure(decoded)) return;
-  const run = decoded.success;
-  if (run.id !== last.id || run.threadId !== threadId || run.ordinal !== last.ordinal ||
-      !runOutcomes.has(run.status) || run.completedAt === null) return;
-  return { status: run.status as NonNullable<Actor['lastRun']>['status'], at: DateTime.formatIso(run.completedAt) };
+  if (cursor !== null) return;
+  let last: OrchestrationV2Run | undefined, tied = false;
+  for (const id of ids) {
+    const body = yield* source.readRecord({ kind: 'run', id, revision, offset: 0, limit: 8192 })
+      .pipe(Effect.catch(error => error.reason === 'not-found' ? Effect.succeed(null) : Effect.fail(error)));
+    if (body === null) return;
+    if (body.revision !== revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
+    if (body.nextOffset !== null) return;
+    const decoded = decodeRun(body.json);
+    if (Result.isFailure(decoded)) return;
+    const run = decoded.success;
+    if (run.id !== id || run.threadId !== threadId) return;
+    // T3 itself passes over these, except for a prepared continuation of another run.
+    if (run.status === 'cancelled' && run.startedAt === null && run.restartContinuationOfRunId === undefined) continue;
+    if (last && run.ordinal <= last.ordinal) tied ||= run.ordinal === last.ordinal;
+    else {
+      last = run;
+      tied = false;
+    }
+  }
+  if (!last || tied || !runOutcomes.has(last.status) || last.completedAt === null) return;
+  return { status: last.status as NonNullable<Actor['lastRun']>['status'], at: DateTime.formatIso(last.completedAt) };
 });
 
 const readDeliveries = Effect.fn('TraceDecay.readDeliveries')(function* (

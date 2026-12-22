@@ -2244,12 +2244,23 @@ test('shows thinking, and proves how an idle thread’s newest run ended from T3
   const open = [executionNode('list', 'todo_list', 'root')];
   for (const status of ['completed', 'failed', 'cancelled', 'interrupted'])
     assert.deepEqual((await observe({ run: [run(10, status), ...runs], node: open })).actor.lastRun, { status, at: timestamp });
-  for (const last of [run(10, 'running'), run(10, 'rolled_back'), run(10, 'failed', { ordinal: 4 }), run(10, 'failed', { threadId: 'other' }),
-    run(10, 'failed', { completedAt: null }), { ...run(10, 'failed'), id: 'another-form' }])
+  for (const last of [run(10, 'running'), run(10, 'rolled_back'), run(10, 'failed', { ordinal: 9 }), run(10, 'failed', { threadId: 'other' }),
+    run(10, 'failed', { completedAt: null })])
     assert.equal((await observe({ run: [...runs, last] }, { queryPage: ({ kind }, page) => kind !== 'run' ? page : { ...page,
       items: [...runs, last].map(row => ({ id: row.id, runId: null, characters: 1 })) } })).actor.lastRun, undefined, last.id + last.status);
   const many = Array.from({ length: 450 }, (_, i) => run(i + 1, 'completed'));
   assert.equal((await observe({ run: many })).actor.lastRun, undefined, 'a longer list than was read proves no last run');
+  // T3 gives a queued run that starts after newer ones the next ordinal, and it keeps its ID.
+  for (const [before, after] of [['completed', 'failed'], ['failed', 'completed']]) {
+    assert.equal((await observe({ run: [run(1, 'completed'), run(3, before), run(2, after, { ordinal: 4 })] })).actor.lastRun?.status, after);
+    assert.equal((await observe({ run: [run(1, before), run(2, after, { ordinal: 3 })] })).actor.lastRun?.status, after, 'the newest ID was renumbered');
+  }
+  // A queued message withdrawn before it started leaves the earlier ending in place. A stopped run does not.
+  const withdrawn = run(2, 'cancelled', { startedAt: null });
+  assert.equal((await observe({ run: [run(1, 'completed'), withdrawn] })).actor.lastRun?.status, 'completed');
+  assert.equal((await observe({ run: [withdrawn] })).actor.lastRun, undefined);
+  assert.equal((await observe({ run: [run(1, 'completed'), run(2, 'cancelled')] })).actor.lastRun?.status, 'cancelled');
+  assert.equal((await observe({ run: [run(1, 'completed'), { ...withdrawn, restartContinuationOfRunId: run(1).id }] })).actor.lastRun?.status, 'cancelled');
 });
 
 test('projects only T3 compaction metadata, including terminal failure and interruption', async () => {
