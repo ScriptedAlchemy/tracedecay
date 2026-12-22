@@ -725,7 +725,8 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
     const absent = () => graph ? unavailableGraph(graph) : unavailable;
     land.pending = undefined;
     const result = yield* read(worktreePath, input).pipe(Effect.catchCauseIf(
-      cause => !Cause.hasInterrupts(cause) && Boolean(input?.projectCode || input?.codeLineage || graph || input?.worldPlaces),
+      cause => !Cause.hasInterrupts(cause) && (Boolean(input?.projectCode || input?.codeLineage || graph || input?.worldPlaces) ||
+        input?.survey !== undefined && timeoutFailure(cause)),
       cause => Effect.sync(() => {
         if (!timeoutFailure(cause) || input?.codeLineage) return absent();
         if (!graph) return timedOut;
@@ -738,7 +739,7 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
     if (input?.worldPlaces !== undefined) return validPlaces(result) ? result : unavailable;
     if (input?.projectCode !== undefined) return result === timedOut || validProjectCodeResult(result) ? result : unavailable;
     if (input?.survey !== undefined) {
-      if (input.survey?.standalone && result === staleSurvey) return result;
+      if (result === timedOut || (input.survey?.standalone && result === staleSurvey)) return result;
       const valid = input.survey?.standalone ? validStandaloneSurvey : validSurvey;
       if (!valid(result)) return unavailable;
       const plan = land.pending;
@@ -922,7 +923,7 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
         const filter = { line: clamp(selector.line),
           ranges: code.lineRanges?.map(({ start, end }) => ({ start: clamp(start), end: clamp(end) })),
           to: to && { path: to.filePath, name: to.name, line: clamp(to.line) } };
-        // The engine cannot trace tests in a sample this dense. Still resolve the symbol, and say that no test was looked for.
+        // The engine does not trace tests that together reach too much. Still resolve the symbol, and say that no test was looked for.
         const untraced = code.operation === 'tests' && current.indexed.coverage.testAttributionLimited;
         const operation = untraced ? 'callees' : code.operation;
         let member;
