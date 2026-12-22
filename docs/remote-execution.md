@@ -203,6 +203,10 @@ ends. The command never restarts a sweep by itself. When the plan was saved,
 it prints the ID to pass to `--resume`, which starts a new sweep in a new
 session.
 
+A step that fails while less than 1 GiB is free, on the workspace or on the
+local disk of the machine that ran it, is `unknown` instead of failed. The
+local disk is checked every second, so a shorter shortage can be missed.
+
 A nonzero exit gets one fresh confirmation. If the second attempt passes, the
 check counts as passed, but the console and `summary.json` report it as
 `passed-after-failure`, also after a resume. Resume keeps only passes and

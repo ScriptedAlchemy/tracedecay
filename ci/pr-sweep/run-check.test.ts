@@ -180,6 +180,20 @@ test("waiting for output that never closes is bounded", { timeout: 60_000 }, asy
   assert.ok(Date.now() - start < 10_000);
 });
 
+test("a failure on full local storage is unconfirmed", { timeout: 60_000 }, async t => {
+  const s = await steps(t);
+  // The shared files stay visible beside a small disk of the launcher's own.
+  const small = (size: string) => ["unshare", "--mount", "sh", "-c", `mount --bind "$0" /mnt && mount -t tmpfs -o mode=1777,size=${size} tmpfs /var/tmp &&
+    mkdir "$0" && mount --bind /mnt "$0" && cd "$0" && exec "$@"`, s.root];
+  await assert.rejects(s.run('head -c 32M /dev/zero >"$TMPDIR/data"', undefined, small("8m")), /Unconfirmed process exit 126/);
+  assert.match(await s.output(), /Local scratch unavailable: less than 1 GiB/);
+  assert.equal(await s.run("exit 0", undefined, small("8m")), 0);
+  assert.equal(await s.run("exit 7", undefined, small("1100m")), 7);
+  // Bazel deletes a failed action's sandbox, so space can be back before the step exits.
+  await assert.rejects(s.run('fallocate -l 200M "$TMPDIR/data"; sleep 2.5; rm "$TMPDIR/data"; exit 7', undefined, small("1100m")),
+    /Unconfirmed process exit 126/);
+});
+
 test("a resume ID cannot leave the results directory", async () => {
   await assert.rejects(prior(tmpdir(), ".."), /Invalid resume ID/);
 });

@@ -64,11 +64,12 @@ export async function execute(step: Step, cwd: string, env: NodeJS.ProcessEnv, s
 // The session workspace and a Span's /tmp are 9P exports, which refuse Unix sockets, and a Span's root is read-only.
 // Each member has its own writable /span-local disk, and Span keeps any exec that names it on the current member.
 // This script therefore picks the directory after Span has placed the step. An ordinary guest uses /var/tmp.
-// Exit 126 reports missing local storage as an unconfirmed attempt, not a failed check.
+// Exit 126 reports missing or full local storage as an unconfirmed attempt, not a failed check.
 const launcher = `#!/bin/sh
 fail() { echo "Local scratch unavailable: $1" >&2; exit 126; }
 base=/span-local
 [ -d "$base" ] || base=/var/tmp
+room() { free=$(stat -f -c '%a * %S' "$base") && [ $(($free >> 20)) -ge 1024 ]; }
 
 # Bazel and pnpm lock and write their caches, so give each member one writable copy of the image's.
 # Copying again after an interrupted copy replaces any partial file.
@@ -95,12 +96,20 @@ printf '%s\\n' "common --repository_cache=$cache/bazel" "common --repo_contents_
   fail "cannot write to $HOME"
 # pnpm locks a path in /tmp whatever TMPDIR says, and a Span's /tmp can belong to another user.
 unshare --mount mount --bind "$scratch/t" /tmp || fail "cannot mount a private /tmp"
+# A step can free the space it ran out of before it exits, as Bazel does with a failed sandbox. So watch while it runs.
+# The loop ends by itself only after space was low.
+(while room; do sleep 1; done) </dev/null >/dev/null 2>&1 9<&- &
+watch=$!
 # The kernel kills everything in the PID namespace, detached processes included, when its first process ends or this
 # script is killed. That process is a shell: it reaps orphans, and the step keeps normal signal handling.
 TMPDIR=$scratch/t unshare --mount --pid --fork --kill-child --mount-proc \\
   sh -c 'mount --bind "$TMPDIR" /tmp || exit 126; "$@"; exit "$?"' sh "$@" 9<&-
 code=$?
+kill "$watch" 2>/dev/null
+low=
+[ "$code" = 0 ] || { room && ! wait "$watch"; } || low=1
 rm -rf "$scratch"
+[ -z "$low" ] || fail "less than 1 GiB was free on $base while the step failed"
 exit "$code"
 `;
 
