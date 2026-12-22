@@ -495,7 +495,8 @@ test('a search that runs out of time is reported as incomplete or as a timeout',
     const result = await Effect.runPromise(Effect.gen(function* () {
       const fiber = yield* Effect.forkChild(read);
       if (passes.length) {
-        yield* Effect.promise(() => waiting);
+        // A read that ends early never starts its passes. Let its own result fail the test.
+        yield* Effect.race(Effect.promise(() => waiting), Fiber.await(fiber));
         yield* TestClock.adjust(10_000);
       }
       return yield* Fiber.join(fiber);
