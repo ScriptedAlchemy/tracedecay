@@ -13,4 +13,4 @@ pass, fail, and error separately. The archived fact-store and tool-argument
 corpora depended on the retired daemon API.
 
 Run the offline scorer and scorecard tests through
-`scripts/dev bazel test //evals/hermetic:score_test //evals/hermetic:scorecard_test`.
+`bazel test //evals/hermetic:score_test //evals/hermetic:scorecard_test`.
