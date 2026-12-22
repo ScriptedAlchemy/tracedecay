@@ -770,7 +770,7 @@ export function GuidedWalk({
     >
       {village.symbols(view.zone === 'Gate' && !selected?.entry?.folder ? selected?.entry?.path : undefined, view.path, view.zone === 'Gate')}
       <div className="td-walk-sign" role="status">
-        Bramblewick
+        <span className="td-walk-caption">Bramblewick</span>
         {blocked && <small>Footing unavailable here.</small>}
         {view.zone === square ? (
           <label className="td-walk-footpath">
@@ -779,11 +779,11 @@ export function GuidedWalk({
               {plots.map(plot => <option key={plot.key} value={plot.key}>{sign(plot)}</option>)}
             </select>
           </label>
-        ) : <strong title={selected?.key}>{selected && sign(selected)}</strong>}
-        <small>{paused && !follow ? 'Walk paused' : view.zone} · {routeCount} footpaths
+        ) : <strong className="td-walk-caption" title={selected?.key}>{selected && sign(selected)}</strong>}
+        <small className={paused && !follow ? undefined : 'td-walk-caption'}>{paused && !follow ? 'Walk paused' : view.zone} · {routeCount} footpaths
           {!!changed && ` · ${changed} ${changed === 1 ? 'file' : 'files'} changed`}
         </small>
-        {selected?.gateway && view.zone === 'Gate' && <small>{selected.gateway.kind === 'signpost' ? selected.gateway.begins.length ? 'The folder’s own street' : 'The project’s own street'
+        {selected?.gateway && view.zone === 'Gate' && <small className="td-walk-caption">{selected.gateway.kind === 'signpost' ? selected.gateway.begins.length ? 'The folder’s own street' : 'The project’s own street'
           : 'Entrance to the ' + selected.label.split('/').at(-1) + ' neighbourhood'}</small>}
         {course && view.express && <small>Fast travel · following the road</small>}
         {follow && <div className="td-coast-pages">
