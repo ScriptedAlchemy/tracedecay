@@ -2223,6 +2223,35 @@ test('distinguishes a quiet thread from explicit settlement, missing evidence an
 });
 
 
+test('shows thinking, and proves how an idle thread’s newest run ended from T3’s own record', async () => {
+  const run = (ordinal, status, fields = {}) => ({ id: 'run:thread:lead:ordinal:' + ordinal, threadId: 'lead', ordinal,
+    providerInstanceId: 'claudeAgent', modelSelection: { instanceId: 'claudeAgent', model: 'model' }, providerThreadId: null,
+    userMessageId: 'message-' + ordinal, rootNodeId: 'root-' + ordinal, activeAttemptId: null, status, requestedAt: timestamp,
+    startedAt: timestamp, completedAt: status === 'running' ? null : timestamp, checkpointId: null, contextHandoffId: null, ...fields });
+  const observe = async (records, options) => {
+    const summary = await Effect.runPromise(readThread(sourceFor('lead', { thread: [appThread('lead')], ...records }, false, false, options), 'lead'));
+    const [actor] = squadForProject('project', [Schema.decodeUnknownSync(ThreadSummary)(structuredClone(summary))], false).actors;
+    return { actor, operations: summary.operations };
+  };
+  const thinking = await observe({ run: [run(1, 'running')], node: [
+    { ...executionNode('root', 'root_turn', null), status: 'running', completedAt: null },
+    executionNode('thought', 'reasoning', 'root'), { ...executionNode('earlier', 'reasoning', 'root'), status: 'completed' }] });
+  assert.deepEqual(thinking.operations.map(({ kind, label, actorId }) => [kind, label, actorId]),
+    [['thinking', 'Thinking', '["thread","lead"]']]);
+  assert.equal(thinking.actor.lastRun, undefined);
+  // The tenth run follows the ninth, although its ID sorts before the second. T3 left a to-do list open.
+  const runs = Array.from({ length: 9 }, (_, i) => run(i + 1, 'completed'));
+  const open = [executionNode('list', 'todo_list', 'root')];
+  for (const status of ['completed', 'failed', 'cancelled', 'interrupted'])
+    assert.deepEqual((await observe({ run: [run(10, status), ...runs], node: open })).actor.lastRun, { status, at: timestamp });
+  for (const last of [run(10, 'running'), run(10, 'rolled_back'), run(10, 'failed', { ordinal: 4 }), run(10, 'failed', { threadId: 'other' }),
+    run(10, 'failed', { completedAt: null }), { ...run(10, 'failed'), id: 'another-form' }])
+    assert.equal((await observe({ run: [...runs, last] }, { queryPage: ({ kind }, page) => kind !== 'run' ? page : { ...page,
+      items: [...runs, last].map(row => ({ id: row.id, runId: null, characters: 1 })) } })).actor.lastRun, undefined, last.id + last.status);
+  const many = Array.from({ length: 450 }, (_, i) => run(i + 1, 'completed'));
+  assert.equal((await observe({ run: many })).actor.lastRun, undefined, 'a longer list than was read proves no last run');
+});
+
 test('projects only T3 compaction metadata, including terminal failure and interruption', async () => {
   const item = (status, updatedAt = timestamp, id = 'first') => ({
     id, type: 'compaction', status, updatedAt, summary: 'private native summary',

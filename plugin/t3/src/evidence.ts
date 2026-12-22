@@ -1,7 +1,7 @@
 import { toolActivity } from './toolActivity.ts';
 import {
   OrchestrationV2AppThreadJson, OrchestrationV2ExecutionNodeJson,
-  OrchestrationV2ProviderThreadJson, OrchestrationV2RuntimeRequestJson,
+  OrchestrationV2ProviderThreadJson, OrchestrationV2RunJson, OrchestrationV2RuntimeRequestJson,
   OrchestrationV2SubagentJson, RunId, ThreadId, TurnItemId,
 } from '@t3tools/contracts';
 import {
@@ -13,7 +13,7 @@ import * as Effect from 'effect/Effect';
 import * as Option from 'effect/Option';
 import * as Schema from 'effect/Schema';
 import * as Result from 'effect/Result';
-import type { DeliveryReceipt, FileObservation, ToolObservation } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
+import type { Actor, DeliveryReceipt, FileObservation, ToolObservation } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import { decodeFileItem, fileObservations, turnItemType, workspacePath, type FileItem } from './fileEvidence.ts';
 import type { ThreadSummary } from './schema.ts';
 import { deliveryOrder, fileOrder, sameDelivery, threadKey, toolOrder } from './projection.ts';
@@ -114,6 +114,44 @@ const latestCompaction = Effect.fn('TraceDecay.latestCompaction')(function* (
     } else if (Date.parse(latest.updatedAt) === Date.parse(updatedAt) && latest.status !== status) ambiguous = true;
   }
   return ambiguous ? incomplete() : latest;
+});
+
+const maxRunPages = 4;
+const runOutcomes = new Set(['completed', 'failed', 'cancelled', 'interrupted']);
+const decodeRun = Schema.decodeUnknownResult(Schema.fromJsonString(OrchestrationV2RunJson));
+
+/**
+ * How an idle thread's last run ended. T3 lists runs by ID, and an ID ends in the run's ordinal. The record
+ * must repeat that ordinal. A list that is longer than this reads, or an ID of another form, proves no last run.
+ */
+const readLastRun = Effect.fn('TraceDecay.readLastRun')(function* (
+  source: FeatureEvidence['Service'], threadId: ThreadId, revision: string,
+) {
+  let last: { id: string; ordinal: number } | undefined;
+  let cursor: string | null = null;
+  for (let i = 0; i < maxRunPages; i++) {
+    const page: FeatureEvidencePage = yield* source.query({ kind: 'run', revision, limit: 100, ...(cursor !== null && { cursor }) });
+    if (page.revision !== revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
+    for (const { id } of page.items) {
+      const ordinal = Number(/:ordinal:(\d+)$/.exec(id)?.[1] ?? NaN);
+      if (!Number.isSafeInteger(ordinal) || ordinal === last?.ordinal) return;
+      if (!last || ordinal > last.ordinal) last = { id, ordinal };
+    }
+    cursor = page.nextCursor;
+    if (cursor === null) break;
+  }
+  if (!last || cursor !== null) return;
+  const body = yield* source.readRecord({ kind: 'run', id: last.id, revision, offset: 0, limit: 8192 })
+    .pipe(Effect.catch(error => error.reason === 'not-found' ? Effect.succeed(null) : Effect.fail(error)));
+  if (body === null) return;
+  if (body.revision !== revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
+  if (body.nextOffset !== null) return;
+  const decoded = decodeRun(body.json);
+  if (Result.isFailure(decoded)) return;
+  const run = decoded.success;
+  if (run.id !== last.id || run.threadId !== threadId || run.ordinal !== last.ordinal ||
+      !runOutcomes.has(run.status) || run.completedAt === null) return;
+  return { status: run.status as NonNullable<Actor['lastRun']>['status'], at: DateTime.formatIso(run.completedAt) };
 });
 
 const readDeliveries = Effect.fn('TraceDecay.readDeliveries')(function* (
@@ -519,6 +557,8 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     if (page.revision !== revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
     quiet = page.items.length === 0 && page.completeness === 'complete' && page.nextCursor === null;
   }
+  // T3 can leave a node such as a to-do list open after its run. The newest run's own record settles it.
+  const lastRun = thread && current.length === 0 && pending.length === 0 ? yield* readLastRun(source, threadId, revision) : undefined;
   const checkout = threadCheckout(workspace);
   const binding = yield* Effect.cached(checkout ? checkoutHistory(source, workspace).pipe(
     Effect.catch(error => ['undeclared', 'invalid-input', 'unavailable'].includes(error.reason)
@@ -609,7 +649,7 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     id: root, name: threadTitle.slice(0, 120) || threadId, provider: thread?.providerInstanceId ?? 'Unknown provider',
     parentId: rootParent === null ? null : threadKey(rootParent),
     link: rootParent === null ? 'root' : 'linked',
-    ...(thread?.settledOverride === 'settled' && { settled: true }), ...(quiet && { quiet }),
+    ...(thread?.settledOverride === 'settled' && { settled: true }), ...(quiet && { quiet }), ...(lastRun && { lastRun }),
     status: current.length === 1 ? current[0]!.status : null,
     startedAt: current.length === 1 ? stamp(current[0]!.startedAt) : null, endedAt: null,
   }];
@@ -635,6 +675,11 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     }
   }
   for (const node of nodes) {
+    if (node.kind === 'reasoning' && node.status === 'running') {
+      operations.push({ id: JSON.stringify([threadId, 'thought', node.id]), actorId: owner(node.parentNodeId),
+        kind: 'thinking', label: 'Thinking', status: node.status });
+      continue;
+    }
     if (node.kind !== 'tool_call' && node.kind !== 'hook') continue;
     const actorId = owner(node.parentNodeId);
     const { file, ...running } = activity.get(node.id) ?? { kind: node.kind, label: node.kind === 'hook' ? 'Hook' : 'Tool call' };
