@@ -318,7 +318,7 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
       released = true;
       if (pipes) dispose(pipes);
       clear();
-      ground.clear();
+      ground.release();
       if (!shared) kit.close();
       paving.userData.shared = false;
     },

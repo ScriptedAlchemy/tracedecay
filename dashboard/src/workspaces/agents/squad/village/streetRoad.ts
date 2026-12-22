@@ -2,6 +2,7 @@ import * as T from 'three';
 import { type DistrictSite, laneBend, parcelSpacing, setback, type SquareGround, streetHeight } from './coastalDistrict.ts';
 import { box, shape, walkableLayer } from './models.ts';
 import { brush } from './paint.ts';
+import type { QuarterStyle } from './quarter.ts';
 import { frontGarden } from './streetGarden.ts';
 import { squareDetails, squareReach } from './streetSquare.ts';
 import { doorstep } from './streetDistance.ts';
@@ -15,7 +16,7 @@ const edging = ['#c7a47f', '#ba9271', '#a18d79', '#ddbd91'];
 // Build one surface in terrace-local coordinates. Each path starts at the
 // actual sampled edge of the lane, with no buried rectangle or raised seam.
 export function streetRoad(parent: T.Group, seed: number, paving: T.Material, start: number,
-  lane: number, left: number, right: number, fronts: readonly Front[], square?: SquareGround, through = false, rise = 0, east = 0) {
+  lane: number, left: number, right: number, fronts: readonly Front[], square?: SquareGround, through = false, rise = 0, east = 0, look?: QuarterStyle) {
   const y = streetHeight(lane, rise), middle = lane - start;
   const stamp = seed ^ Math.imul(lane, 0x45d9f3b);
   const phase = brush(stamp)() * Math.PI * 2;
@@ -55,7 +56,8 @@ export function streetRoad(parent: T.Group, seed: number, paving: T.Material, st
   function stone(a: Point, b: Point, random: () => number, slim = false) {
     const dx = b.x - a.x, dz = b.z - a.z;
     const length = Math.hypot(dx, dz);
-    const tint = edging[Math.floor(random() * edging.length)]!;
+    const tints = look?.stone.edging ?? edging;
+    const tint = tints[Math.floor(random() * tints.length)]!;
     const block = box(parent, tint, a.x + dx / 2, y, a.z + dz / 2,
       length - .021, .07 + random() * .05, slim ? .115 : .139 + random() * .044);
     block.rotation.y = -Math.atan2(dz, dx);
@@ -89,7 +91,7 @@ export function streetRoad(parent: T.Group, seed: number, paving: T.Material, st
       // The street lights already occupy the midpoints between parcels.
       if (Math.abs((x - left) % parcelSpacing - parcelSpacing / 2) < .69) continue;
       const z = center(x) + side * (1.55 + random() * .35);
-      const shrub = shape(parent, canopyMass, random() < .5 ? '#628739' : '#8ba644',
+      const shrub = shape(parent, canopyMass, random() < .5 ? '#628739' : look && random() < .5 ? look.bloom : '#8ba644',
         x, y, z + side * .24, .35 + random() * .3, .16 + random() * .21, .4);
       shrub.rotation.y = random() * Math.PI;
       const flowers = meadowClump(parent, Math.floor(random() * 0x100000000), random() < .78);

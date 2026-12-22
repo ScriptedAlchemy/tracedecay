@@ -70,14 +70,12 @@ export type QuarterStyle = ReturnType<typeof quarterStyle>;
 export function quarterStyle({ folder, district }: Quarter) {
   const family = squadHash(district || folder.split('/')[0]!), own = squadHash(folder + '/');
   return {
-    ...paints[family % paints.length]!, stone: stones[own % stones.length]!, stoneIndex: own % stones.length,
+    ...paints[family % paints.length]!, stone: stones[own % stones.length]!,
     lamp: lamps[(own >>> 4) % lamps.length]!, gate: gates[(own >>> 8) % gates.length]!, hedge: hedges[(own >>> 12) % hedges.length]!,
     /** How many folders lie between this one and its district's gate. */
     depth: folder.split('/').length - (district ? district.split('/').length : 1),
   };
 }
-export const pavingTints = stones.map(({ paving }) => paving);
-
 /** Facts for the gate, the map and the card. A count of zero means the reader did not count. */
 export function folderFacts({ files, changed }: Pick<RepositoryEntry, 'files' | 'changed'>) {
   return [files ? files + (files === 1 ? ' file' : ' files') : '', changed ? changed + ' changed' : ''].filter(Boolean);

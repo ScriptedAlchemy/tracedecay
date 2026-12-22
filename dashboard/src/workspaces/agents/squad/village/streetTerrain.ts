@@ -1,7 +1,7 @@
 import * as T from 'three';
 import { avenue, type DistrictSite, laneBend, parcelSpacing, squareGround, type SquareGround, streetClearance, terraceBend } from './coastalDistrict.ts';
 import { avenueColumn, avenueHeight, avenueOffset, avenuePitch, bandAt, firstLane, hillProfile, laneSpacing, quay } from './avenue.ts';
-import { batch, dispose, group, shape, walkableLayer } from './models.ts';
+import { batch, box, dispose, group, shape, walkableLayer } from './models.ts';
 import { brush } from './paint.ts';
 import { region } from './region.ts';
 import { glowPost } from './springRiver.ts';
@@ -9,6 +9,8 @@ import { river } from './springRoutes.ts';
 import { flowerFields, streetEnd, streetOrchard } from './streetOrchard.ts';
 import { type Front, streetRoad } from './streetRoad.ts';
 import { streetPlanting } from './streetPlanting.ts';
+import { borderDepth, neighbourhoodBorder } from './neighbourhoodGate.ts';
+import { quarterStyle, type Quarter } from './quarter.ts';
 import { surface } from './surfaces.ts';
 import { bandSpan, crossLane, laneIndex, type LandShape, type Rise } from './worldPlan.ts';
 import { avenueBridge, bridgeHalfSpan, creek, creekCut, creekHalfWidth, creeksBetween, seaFloor, terraceSetback, water } from './streetCreeks.ts';
@@ -105,6 +107,8 @@ function meadowTint(seed: number) {
 }
 
 type Street = { left: number; through: boolean };
+/** The folder that lives on a lane, and whether its gate stands there. */
+type Neighbourhood = Quarter & { gate?: boolean };
 type Land = {
   street(column: number, lane: number): Street | undefined;
   /** How many avenues have ground at a lane. */
@@ -117,12 +121,13 @@ type Tile = { column: number; start: number; seed: number; lanes: ReadonlyMap<nu
 const roadHeight = ({ column, land }: Tile) => (z: number) => avenueHeight(z, land.rise(bandAt(z), column)?.height);
 
 function terraces(parent: T.Group, tile: Tile, fronts: ReadonlyMap<string, Front[]>,
-  squares: ReadonlyMap<string, SquareGround>, seed: number, paving: T.Material, begin: number, end: number) {
+  squares: ReadonlyMap<string, SquareGround>, quarters: ReadonlyMap<string, Neighbourhood>, seed: number,
+  paving: (tint?: string) => T.Material, begin: number, end: number) {
   const { column, start, seed: planting, lanes, land } = tile, height = roadHeight(tile), east = column * avenuePitch;
   const crossings: number[] = [];
   for (let lane = start + laneOrigin; lane < start + span; lane += laneSpacing)
     if (land.street(column + 1, lane)?.through) crossings.push(lane);
-  avenueRamp(parent, paving, start, begin, end, crossings, height);
+  avenueRamp(parent, paving(), start, begin, end, crossings, height);
   for (const zc of creeksBetween(start, start + span)) {
     if (zc === start + span || land.columns(zc + laneSpacing / 2) <= column) continue;
     const onward = land.columns(zc + laneSpacing / 2) > column + 1;
@@ -168,13 +173,17 @@ function terraces(parent: T.Group, tile: Tile, fronts: ReadonlyMap<string, Front
     base.setAttribute('color', new T.Float32BufferAttribute(colors, 3));
     base.computeVertexNormals();
     shape(parent, base, surface('earth', true), 0, (y - 1.36) / 2, lane - start + shift).layers.enable(walkableLayer);
-    const square = squares.get(address);
-    streetRoad(parent, planting, paving, start, lane, left, junction, fronts.get(address) ?? [], square, through, rise, east);
+    const square = squares.get(address), quarter = quarters.get(address), look = quarter && quarterStyle(quarter);
+    if (quarter?.gate) neighbourhoodBorder(parent, quarter, planting ^ lane, leftEdge + 1.4, junction - .35,
+      x => new T.Vector3(x, y - .02, lane - start - borderDepth + terraceBend(x + east, lane, -borderDepth)));
+    streetRoad(parent, planting, paving(look?.stone.paving), start, lane, left, junction, fronts.get(address) ?? [], square, through, rise, east, look);
     for (let at = left + parcelSpacing / 2; at < junction - .7; at += parcelSpacing) {
       for (const side of [-1, 1]) {
         // Lamps mark the corners of a square, never its open front.
         if (side === square?.side && at > square.left && at < square.right) continue;
         glowPost(parent, at, y, lane - start + laneBend(at + east, lane) + side * 1.94, 1.14);
+        // A pennant on each post carries the district's colour down the lane.
+        if (look) box(parent, look.cloth, at, y + .98, lane - start + laneBend(at + east, lane) + side * 2.2, .3, .42, .03);
       }
     }
   }
@@ -349,6 +358,20 @@ export function streetTerrain(scene: T.Scene, seed: number, paving: T.Material) 
   let streets = new Map<string, Map<number, Street>>();
   let fronts = new Map<string, Front[]>();
   let squares = new Map<string, SquareGround>();
+  let quarters = new Map<string, Neighbourhood>();
+  // Neighbourhoods tint the same painted stones. The few tints share one texture.
+  const tinted = new Map<string, T.Material>();
+  function pavers(tint?: string) {
+    if (!tint || tint === '#ffffff' || !('color' in paving)) return paving;
+    let material = tinted.get(tint);
+    if (!material) {
+      material = paving.clone();
+      (material as T.MeshLambertMaterial).color.set(tint);
+      material.userData.shared = 'world';
+      tinted.set(tint, material);
+    }
+    return material;
+  }
   // The paved stretch of each avenue. A side avenue starts at its first loaded cross street.
   let avenues = new Map<number, { begin: number; end: number }>();
   let widths = new Map<number, number>();
@@ -382,6 +405,7 @@ export function streetTerrain(scene: T.Scene, seed: number, paving: T.Material) 
     streets.clear();
     fronts.clear();
     squares.clear();
+    quarters.clear();
     avenues.clear();
     widths.clear();
     current = undefined;
@@ -397,12 +421,17 @@ export function streetTerrain(scene: T.Scene, seed: number, paving: T.Material) 
       const own = section(lane) === index && siteKey(column, lane);
       parts.push(land.street(column, lane), land.street(column + 1, lane)?.through, Math.min(land.columns(lane), column + 2),
         [-1, 0, 1].map(step => land.rise(bandAt(lane), column + step)),
-        own && fronts.get(own), own && squares.get(own));
+        own && fronts.get(own), own && squares.get(own), own && quarters.get(own));
     }
     return JSON.stringify(parts);
   }
   return {
     clear,
+    release() {
+      clear();
+      for (const material of tinted.values()) material.dispose();
+      tinted.clear();
+    },
     get settling() {
       return unplanted.size > 0;
     },
@@ -413,6 +442,7 @@ export function streetTerrain(scene: T.Scene, seed: number, paving: T.Material) 
       streets = new Map();
       fronts = new Map();
       squares = new Map();
+      quarters = new Map();
       avenues = new Map([[0, { begin: quay, end: quay }]]);
       widths = new Map();
       function pave(column: number, from: number, to: number) {
@@ -439,6 +469,8 @@ export function streetTerrain(scene: T.Scene, seed: number, paving: T.Material) 
           left = Math.min(left, square.outer);
         }
         open(column, lane, left);
+        const gate = site.gateway?.kind === 'gate' && !site.gateway.glimpse;
+        if (site.quarter) quarters.set(key, { ...site.quarter, ...((gate || quarters.get(key)?.gate) && { gate: true }) });
         const row = fronts.get(key) ?? [];
         // A gate is part of the lane and a fingerpost of its verge. Neither has a garden.
         if (!site.gateway || site.gateway.kind === 'wayside') row.push({ x, side, ...(home && { workbench: true }) });
@@ -501,7 +533,7 @@ export function streetTerrain(scene: T.Scene, seed: number, paving: T.Material) 
         const lanes = streets.get(key) ?? new Map<number, Street>();
         const tile: Tile = { column, start, seed: seed ^ Math.imul(column, 0x2f6b43), lanes, land };
         const paved = avenues.get(column) ?? { begin: start, end: start };
-        terraces(ground, tile, fronts, squares, seed, paving, Math.max(start, Math.min(paved.begin, start + span)),
+        terraces(ground, tile, fronts, squares, quarters, seed, pavers, Math.max(start, Math.min(paved.begin, start + span)),
           Math.min(paved.end, start + span));
         batch(ground);
         const plant = hillside(ground, tile, seed);

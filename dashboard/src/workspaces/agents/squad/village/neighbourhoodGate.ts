@@ -3,7 +3,7 @@ import type { DistrictSite } from './coastalDistrict.ts';
 import { flag } from './fileStreet.ts';
 import { ball, box, disc, group, panel, point, shape } from './models.ts';
 import { brush } from './paint.ts';
-import { folderRole, quarterStyle, roleNames, type QuarterStyle, type Way } from './quarter.ts';
+import { folderRole, quarterStyle, roleNames, type Quarter, type QuarterStyle, type Way } from './quarter.ts';
 import { finial, tone } from './springJoinery.ts';
 import { finishSurface } from './surfaces.ts';
 import { canopyMass, meadowClump } from './vegetation.ts';
@@ -163,30 +163,36 @@ function arch(root: T.Group, site: DistrictSite, title: string) {
   return style;
 }
 
-/** A low edge along the avenue, so a neighbourhood reads as an enclosed place from the road and from above. */
-function edge(root: T.Group, style: QuarterStyle, seed: number, length: number, from: number) {
-  const random = brush(seed);
-  const steps = Math.floor((length - from) / .62);
-  for (const side of [-1, 1]) {
-    const run = group(root, 0, 0, side * from);
-    for (let i = 0; i < steps; i++) {
-      const z = side * (i + .5) * .62, tint = style.stone.edging[Math.floor(random() * 4)]!;
-      if (style.hedge === 'fence') {
-        box(run, oak, 0, .3, z, .09, .74, .09);
-        for (const y of [.24, .5]) box(run, style.cloth, 0, y, z, .05, .08, .64);
-      } else {
-        box(run, tint, 0, .14, z, .34, .5, .6);
-        if (style.hedge === 'wall') box(run, tone(tint, .07), 0, .42, z, .44, .09, .64);
-        else shape(run, canopyMass, random() < .5 ? '#527c39' : '#83a346', 0, .5, z, .32, .27, .42);
-      }
-      if (style.hedge !== 'fence' && i % 3 === 1) shape(run, canopyMass, style.bloom, .06, .62, z + .1, .13, .1, .13);
-      if (i % 4 === 2) {
-        const flowers = meadowClump(run, Math.floor(random() * 0x100000000));
-        flowers.position.set(.34, 0, z);
-      }
+/** A low wall, fence or planted kerb along a line of points, so a neighbourhood reads as an enclosed place. */
+function hedgerow(root: T.Object3D, style: QuarterStyle, seed: number, line: readonly T.Vector3[]) {
+  const random = brush(seed), run = group(root);
+  run.name = 'neighbourhood-edge';
+  for (let i = 1; i < line.length; i++) {
+    const a = line[i - 1]!, b = line[i]!, dx = b.x - a.x, dz = b.z - a.z, length = Math.hypot(dx, dz);
+    const part = group(run, a.x + dx / 2, a.y, a.z + dz / 2);
+    part.rotation.y = -Math.atan2(dz, dx);
+    const tint = style.stone.edging[Math.floor(random() * 4)]!;
+    if (style.hedge === 'fence') {
+      box(part, oak, -length / 2, .3, 0, .09, .74, .09);
+      for (const y of [.24, .5]) box(part, style.cloth, 0, y, 0, length, .08, .05);
+    } else {
+      box(part, tint, 0, .14, 0, length - .02, .5, .34);
+      if (style.hedge === 'wall') box(part, tone(tint, .07), 0, .42, 0, length, .09, .44);
+      else shape(part, canopyMass, random() < .5 ? '#527c39' : '#83a346', 0, .5, 0, length * .62, .27, .34);
+      if (i % 3 === 1) shape(part, canopyMass, style.bloom, .1, .64, .04, .15, .11, .15);
     }
-    finishSurface(run, style.hedge === 'fence' ? 'timber' : 'stone', mesh => mesh.geometry !== canopyMass);
+    if (i % 5 === 2) meadowClump(part, Math.floor(random() * 0x100000000)).position.set(0, 0, .36);
   }
+  finishSurface(run, style.hedge === 'fence' ? 'timber' : 'stone', mesh => mesh.geometry !== canopyMass);
+}
+const pieces = (from: number, to: number, size: number) => {
+  const count = Math.max(1, Math.ceil(Math.abs(to - from) / size));
+  return Array.from({ length: count + 1 }, (_, i) => from + (to - from) * i / count);
+};
+/** Behind the last garden of a neighbourhood's first lane, up to the corner by its gate. */
+export const borderDepth = 8.3;
+export function neighbourhoodBorder(root: T.Object3D, quarter: Quarter, seed: number, from: number, to: number, at: (x: number) => T.Vector3) {
+  hedgerow(root, quarterStyle(quarter), seed, pieces(from, to, 1.2).map(at));
 }
 
 const armLimit = 4;
@@ -224,7 +230,7 @@ export function neighbourhoodGate(root: T.Group, site: DistrictSite, title: stri
   if (kind === 'gate') {
     const gate = group(root, -1.15);
     const own = arch(gate, site, title);
-    edge(group(root, -1.15), own, seed, 6.6, reach + .9);
+    for (const side of [-1, 1]) hedgerow(gate, own, seed ^ side, pieces(reach + .9, side < 0 ? borderDepth : 6.2, .9).map(z => new T.Vector3(0, 0, side * z)));
     style = own;
   }
   if (ways.length) fingerpost(group(root, -.25, 0, kind === 'gate' ? 3.05 : 2.1), site, ways, further, style);
