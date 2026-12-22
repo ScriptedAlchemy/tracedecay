@@ -114,7 +114,7 @@ test('a restart keeps the lots inside a project after its history has moved on',
       for (let offset = 0, total = 1; offset < total; offset += 12) {
         const page = await reader.query(null, { survey: { directory: '', offset, branches: false, environmentId: 'standalone' } });
         total = page.total;
-        for (const { path, parcel } of page.entries) found.set(path, parcel);
+        for (const { path, parcel, entrance } of page.entries) found.set(path, parcel ?? 'row ' + entrance.row);
       }
       return { found, unsaved };
     } finally { await reader.close(); }

@@ -20,7 +20,7 @@ import { springWorkshop } from './springWorkshop.ts';
 import { staticDetails } from './staticDetails.ts';
 import { roadPosition, type Stance, type Stride } from './threadTravel.ts';
 import { walkZone, type WalkPose } from './walkRoad.ts';
-import { laneBend, frameWalk, departingLane, districtRoute, onTerrace, streetCamera, type DistrictSite } from './coastalDistrict.ts';
+import { laneBend, frameWalk, departingLane, districtRoute, onLane, onTerrace, streetCamera, type DistrictSite } from './coastalDistrict.ts';
 import type { mountWorld } from './world.ts';
 import { coastalStreets } from './coastalStreets.ts';
 import { functionRoom, pickWorkshop } from './functionRoom.ts';
@@ -30,7 +30,7 @@ import { changeBoard } from './changeBoard.ts';
 import { fileHouse } from './fileHouse.ts';
 import { civicBuilding } from './civicInterior.ts';
 import { civicHouse } from './civicHouse.ts';
-import type { LandWidth } from './streetTerrain.ts';
+import type { LandShape } from './worldPlan.ts';
 import type { InteriorView } from './program.ts';
 import type { WorldRoute } from './worldmap.ts';
 
@@ -122,37 +122,6 @@ export function frameRoute(camera: T.PerspectiveCamera, road: CoastalRoad, pose:
   return { at, facing, angle: ground.angle };
 }
 
-export function frameFolder(camera: T.PerspectiveCamera, bounds: T.Box3, at: T.Vector3, amount = 1) {
-  const landmarks = [at, at.clone().add(new T.Vector3(0, 1.3, 0))];
-  for (const x of [bounds.min.x, bounds.max.x]) {
-    for (const y of [bounds.min.y, bounds.max.y]) {
-      for (const z of [bounds.min.z, bounds.max.z]) landmarks.push(new T.Vector3(x, y, z));
-    }
-  }
-  const probe = new T.Vector3();
-  const margin = .88;
-  camera.updateMatrixWorld();
-  if (landmarks.every(point => {
-    probe.copy(point).project(camera);
-    return probe.z < 1 && Math.max(Math.abs(probe.x), Math.abs(probe.y)) <= margin;
-  })) return;
-  const rotation = camera.quaternion.clone();
-  camera.lookAt(bounds.getCenter(probe));
-  camera.updateMatrixWorld();
-  let tangent = Math.tan(T.MathUtils.degToRad(camera.fov / 2));
-  for (const point of landmarks) {
-    probe.copy(point).applyMatrix4(camera.matrixWorldInverse);
-    if (probe.z < -camera.near)
-      tangent = Math.max(tangent, Math.max(Math.abs(probe.x) / camera.aspect, Math.abs(probe.y)) / (-probe.z * margin));
-  }
-  const fitted = Math.min(122, T.MathUtils.radToDeg(2 * Math.atan(tangent)));
-  camera.fov = T.MathUtils.lerp(camera.fov, fitted, amount);
-  camera.quaternion.slerp(rotation, 1 - amount);
-  camera.updateProjectionMatrix();
-}
-
-const samePlot = (a: DistrictSite, b: DistrictSite) => a.lane === b.lane && a.x === b.x && a.side === b.side;
-
 // Only public geometry and the anonymous player survive an in-page scope change.
 // No project labels, readers, callbacks or survey data belong to this layer.
 // Building it takes seconds on a slow device. Each step leaves room for a click.
@@ -235,8 +204,6 @@ export function coastalScene(
   map.attach(residents, scene);
   const foot = streetWalking(scene);
   let outdoors: { at: T.Vector3; path: string; retreat: number; firstPerson: boolean } | undefined;
-  // Until the building is mounted, `framed` can be the outline carried from the last surface.
-  let folderFrame: { path: string; bounds: T.Box3 | undefined; framed: T.Box3 | undefined } | undefined;
   function redraw() {
     renderer.shadowMap.needsUpdate = true;
     wake();
@@ -263,11 +230,11 @@ export function coastalScene(
   }
   const civic = addresses.map(coastalRoute);
   let roads: CoastalRoad[] = civic;
-  let gates = new Map<string, ReturnType<CoastalRoad['position']> & { door: WalkPose }>();
+  let gates = new Map<string, ReturnType<CoastalRoad['position']> & { door: WalkPose; passage: boolean; distant: boolean }>();
   let routes: ReadonlyMap<string, CoastalRoad> = new Map();
   let districtSites: readonly DistrictSite[] | undefined;
   let connections: readonly WorldRoute[] | undefined;
-  let breadth: LandWidth | undefined;
+  let shape: LandShape | undefined;
   let addressesByResident: ReadonlyMap<string, string> | undefined;
   let gateVisible = false;
   const port = coastalHarbor(town);
@@ -353,7 +320,7 @@ export function coastalScene(
   renderer.shadowMap.needsUpdate = true;
   return {
     updateDistrict(sites: readonly DistrictSite[], links: readonly WorldRoute[], next: Frontage,
-      doors: ReadonlyMap<string, string>, width?: LandWidth) {
+      doors: ReadonlyMap<string, string>, land?: LandShape) {
       if (next.workshop !== front.workshop || next.hall !== front.hall || next.growth !== front.growth) {
         const previous = frontage;
         front = next;
@@ -364,19 +331,20 @@ export function coastalScene(
         foot.invalidate();
         dispose(previous);
       }
-      if (districtSites === sites && connections === links && addressesByResident === doors && breadth === width) return roads;
-      breadth = width;
+      if (districtSites === sites && connections === links && addressesByResident === doors && shape === land) return roads;
+      shape = land;
       districtSites = sites;
       connections = links;
       addressesByResident = doors;
       foot.invalidate();
-      streets.update(sites, links, width);
+      streets.update(sites, links, land);
       const local = sites.map(districtRoute);
       roads = [...civic, ...local];
       routes = new Map(roads.map(road => [road.path, road]));
       gates = new Map(roads.filter(road => road.path !== 'departure').map(road => {
         const door = { path: road.path, distance: road.length, side: 0, facing: 1 as const };
-        return [road.path, { ...road.position(door), door }];
+        const site = 'site' in road ? road.site : undefined;
+        return [road.path, { ...road.position(door), door, passage: !!site && onLane(site), distant: !!site?.gateway?.glimpse }];
       }));
       map.plan(gates, doors);
       renderer.shadowMap.needsUpdate = true;
@@ -475,8 +443,9 @@ export function coastalScene(
       const point = foot.step(from, forward, turn, seconds);
       if (!point) return;
       if (forward) {
-        for (const { at, door } of gates.values()) {
-          if (at.distanceToSquared(point) <= .09 && at.distanceToSquared(from) > .09) return { point, door };
+        for (const { at, door, passage } of gates.values()) {
+          // A free walker goes on through a neighbourhood's gate.
+          if (!passage && at.distanceToSquared(point) <= .09 && at.distanceToSquared(from) > .09) return { point, door };
         }
       }
       return { point };
@@ -486,7 +455,6 @@ export function coastalScene(
       camera.aspect = canvasAspect();
       const road = roads.find(r => r.path === pose.path);
       gate = !departing && !free && road && walkZone(road, pose.distance) === 'Gate' ? road.path : undefined;
-      folderFrame = undefined;
       if (!road) return;
       if (interior) {
         const { view, group: root } = interior;
@@ -520,19 +488,6 @@ export function coastalScene(
       }
       if (camera.view?.enabled) camera.clearViewOffset();
       const { at, facing, angle } = free ? frameOnFoot(camera, free) : frameRoute(camera, road, pose, look);
-      const defaultLook = !look || !!gate && !look.yaw && !look.pitch && look.view !== 'harbor';
-      const carried = coast.origin?.frame && coast.origin.lane && 'site' in road && samePlot(road.site, coast.origin.lane)
-        ? coast.origin.frame : undefined;
-      if (!free && !overview && !departing && defaultLook && 'site' in road &&
-          ((road.site.entry ?? road.site.region?.entry)?.folder || carried && road.path === 'departure')) {
-        const amount = gate ? 1 : 1 - T.MathUtils.smoothstep(road.length - pose.distance, 0, .14);
-        if (amount) {
-          const bounds = streets.folderBounds(road.path);
-          const framed = bounds ?? carried;
-          folderFrame = { path: road.path, bounds, framed };
-          if (framed) frameFolder(camera, framed, at, amount);
-        }
-      }
       if (departing) {
         streets.focus(at, 'departure');
         outdoors = undefined;
@@ -570,14 +525,13 @@ export function coastalScene(
           resident.rotation.y = angle;
         }
       }
-      return folderFrame?.framed ? -camera.rotation.y : angle;
+      return angle;
     },
     // Only public scenery and the anonymous operator remain during admission.
     // With a stride the next surface resumes this exact view, so the camera holds still.
     depart(pose: WalkPose, stride?: Stride) {
       if (!coast.painted) return false;
       const steady = stride && !interior;
-      const frame = folderFrame?.framed?.clone();
       this.room();
       this.cast([]);
       player.actor.visible = true;
@@ -585,8 +539,7 @@ export function coastalScene(
       this.moor([]);
       const road = roads.find(r => r.path === pose.path);
       if (!road) return false;
-      coast.origin = { ...roadPosition(pose, 'site' in road ? road.site : undefined), ...stride,
-        ...(stride && { seed }), ...(stride && frame && { frame }) };
+      coast.origin = { ...roadPosition(pose, 'site' in road ? road.site : undefined), ...stride, ...(stride && { seed }) };
       if (software) {
         surface.clearSoftwareFrame();
         return true;
@@ -594,7 +547,7 @@ export function coastalScene(
       // An untouched or already cleared canvas has no scoped pixels. A
       // departure during startup must not force a synchronous first draw.
       if (surface.neutralFrame) return true;
-      streets.update('site' in road ? [departingLane(road.site)] : [], [], breadth);
+      streets.update('site' in road ? [departingLane(road.site)] : [], [], shape);
       scene.traverse(part => {
         if (part instanceof T.Mesh && part.material.userData?.scopeLabel) part.visible = false;
       });
@@ -602,7 +555,7 @@ export function coastalScene(
       if (steady) {
         player.actor.visible = !stride.free;
         streets.focus(player.actor.position, 'departure');
-        gate = folderFrame = outdoors = undefined;
+        gate = outdoors = undefined;
       } else this.position(pose, 0, undefined, false, true);
       this.render();
       return true;
@@ -639,13 +592,9 @@ export function coastalScene(
         presence.material.color.setHex(action === 'composing' ? 0x8cf6ff : 0xffe28d);
         const overview = map.frame(camera, path, now, reduced.matches, actors.positions, port.positions);
         presence.scale.setScalar(overview ? Math.max(1, overview.radius / 18) : 1);
-        if (streets.focus(at, path, overview, camera.position)) {
+        if (streets.focus(at, path, overview)) {
           foot.invalidate();
           renderer.shadowMap.needsUpdate = true;
-        }
-        if (folderFrame && streets.folderBounds(folderFrame.path) !== folderFrame.bounds) {
-          wake();
-          return true;
         }
         travelling = streets.trace(now, reduced.matches || map.frozen) || travelling;
         const distance = camera.position.distanceTo(at);

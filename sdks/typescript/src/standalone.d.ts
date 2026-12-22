@@ -285,28 +285,79 @@ export type SurveyResult = {
     checkoutId: string;
     count: number;
     directoryRevision?: string | undefined;
+    entrance?: {
+        path: "" | string;
+        post?: boolean | undefined;
+        row: number;
+    } | undefined;
     entries: Array<{
         bytes?: number | undefined;
         changed: number;
+        entrance?: {
+            path: "" | string;
+            post?: boolean | undefined;
+            row: number;
+        } | undefined;
         extension: string;
         files: number;
         folder: boolean;
         ordinal?: number | undefined;
         parcel?: number | undefined;
         path: string;
+        repository?: boolean | undefined;
     }>;
     generation: string;
     head: string | null;
+    hills?: Array<Array<unknown>> | undefined;
     largest: Array<{
         bytes?: number | undefined;
         changed: number;
+        entrance?: {
+            path: "" | string;
+            post?: boolean | undefined;
+            row: number;
+        } | undefined;
         extension: string;
         files: number;
         folder: boolean;
         ordinal?: number | undefined;
         parcel?: number | undefined;
         path: string;
+        repository?: boolean | undefined;
     }>;
+    neighbourhood?: {
+        begins: Array<string>;
+        beside: Array<{
+            folder: boolean;
+            path: string;
+        }>;
+        changed: number;
+        civic: boolean;
+        district: "" | string;
+        extension: string;
+        files: number;
+        further: number;
+        next?: {
+            path: "" | string;
+            post?: boolean | undefined;
+            row: number;
+        } | undefined;
+        post?: boolean | undefined;
+        previous?: {
+            path: "" | string;
+            post?: boolean | undefined;
+            row: number;
+        } | undefined;
+        row: number;
+        ways: Array<{
+            entrance: {
+                path: "" | string;
+                post?: boolean | undefined;
+                row: number;
+            };
+            path: string;
+        }>;
+    } | undefined;
     next: {
         continuation: string;
         offset: number;

@@ -1,6 +1,6 @@
 # Blender assets for the playable town
 
-Bramblewick loads two self-contained GLBs. The street kit supplies six building styles, shared by file and folder streets and the nearby resident homes. Each building has six open study bays built into its front. A workshop holds the selected declaration. The game mounts source labels, operation benches and controls using the current checkout and file digest. Keep repository data out of the asset files.
+Bramblewick loads two self-contained GLBs. The street kit supplies six building styles, shared by file streets and the nearby resident homes. Each building has six open study bays built into its front. A workshop holds the selected declaration. The game mounts source labels, operation benches and controls using the current checkout and file digest. Keep repository data out of the asset files.
 
 ## Browse the models in Blender
 

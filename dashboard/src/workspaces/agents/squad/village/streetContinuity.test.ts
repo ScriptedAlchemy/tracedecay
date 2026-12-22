@@ -15,9 +15,9 @@ it('supports both sides of the approach and every turn to a mounted doorway acro
   const scene = new T.Scene(), kit = streetKit(), paving = new T.MeshBasicMaterial();
   await kit.load();
   const street = coastalStreets(scene, 17, paving, undefined, kit);
-  const paths = ['src', 'tests', 'main.ts', 'logo.png', 'styles.css', 'Cargo.toml',
-    'docs', 'index.tsx', 'build.rs', 'index.d.ts', 'tools', 'worker.js'];
-  const entries = paths.map(path => ({ path, folder: !path.includes('.'), files: 1, extension: '', changed: 0 }));
+  const paths = ['src.go', 'lib.test.ts', 'main.ts', 'logo.png', 'styles.css', 'Cargo.toml',
+    'docs.md', 'index.tsx', 'build.rs', 'index.d.ts', 'tools.py', 'worker.js'];
+  const entries = paths.map(path => ({ path, folder: false, files: 1, extension: '', changed: 0 }));
   try {
     expect(kit.current).toBeDefined();
     for (const page of [0, 5, 1_000_000]) {

@@ -1,11 +1,10 @@
 import { Group, MeshLambertMaterial, RepeatWrapping, SRGBColorSpace } from 'three';
 import { activities, stations, type Activity, type RecordedActivity } from '../../src/workspaces/agents/squad/village/activity.ts';
 import { buildHome, type HomeStyle } from '../../src/workspaces/agents/squad/village/architecture.ts';
-import { folderCharacter } from '../../src/workspaces/agents/squad/village/buildingCharacter.ts';
 import { boatDesigns, gardenSpirit, riverboat } from '../../src/workspaces/agents/squad/village/crafts.ts';
 import { creature } from '../../src/workspaces/agents/squad/village/creatures.ts';
-import { folderLandmark } from '../../src/workspaces/agents/squad/village/estateLayout.ts';
 import { flag } from '../../src/workspaces/agents/squad/village/fileStreet.ts';
+import { neighbourhoodGate, waysideGate } from '../../src/workspaces/agents/squad/village/neighbourhoodGate.ts';
 import { operationBench, operationNames } from '../../src/workspaces/agents/squad/village/functionRoom.ts';
 import { houseNames } from '../../src/workspaces/agents/squad/village/history.ts';
 import type { OperatorAction } from '../../src/workspaces/agents/squad/village/operator.ts';
@@ -72,23 +71,20 @@ add('Building facades', 'building-facades', 'Six shipped building façades', asy
 add('Interiors', 'function-workshop', 'Shipped function workshop', async root => {
   root.add(await readBuilding('workshop', new AbortController().signal));
 });
-function directoryEntry(path: string, files: number) {
-  return { path, folder: true, files, changed: 0, extension: path.match(/\.[^./]+$/)?.[0] ?? '' };
+/** A gate as a street mounts it, for a folder with two subfolders further inland. */
+function gate(kind: 'gate' | 'wayside', civic = false): Builder {
+  return (root, { path, files, seed }) => {
+    const way = (name: string, z: number) => ({ path: path + '/' + name, key: name, entrance: { path: path + '/' + name, row: 1 }, x: 0, z });
+    const site = { key: path, label: path, x: 0, y: 0, z: 0, lane: 0, side: 1, quarter: { folder: path, district: civic ? path : '' },
+      entry: { path, folder: true, files, changed: 0, extension: '' },
+      gateway: { kind, begins: [path], civic, ways: kind === 'gate' ? [way('api', 20), way('web', 40)] : [], further: 0, beside: [] } };
+    if (kind === 'gate') neighbourhoodGate(root, site, path.split('/').at(-1)!, seed);
+    else waysideGate(root, site, path.split('/').at(-1)!);
+  };
 }
-
-// A street folder is a shipped façade with bays and towers from its file count.
-async function folder(root: Group, { path, files }: Options) {
-  const entry = directoryEntry(path, files);
-  const facades = await streetKit().load();
-  if (!facades) throw new Error('The street façades could not be loaded');
-  root.add(facades(folderLandmark(entry).style));
-  folderCharacter(root, entry);
-}
-
-add('Directory buildings', 'folder', 'Folder by path and file count', folder);
-for (const path of ['src', 'tests', 'docs', 'config', 'assets', 'generated']) {
-  add('Directory buildings', 'folder-' + path, 'Directory building: ' + path, (root, options) => folder(root, { ...options, path }));
-}
+add('Neighbourhood gates', 'gate', 'Neighbourhood gate by path and file count', gate('gate'));
+add('Neighbourhood gates', 'gate-package', 'Package gate with banners', gate('gate', true));
+add('Neighbourhood gates', 'gate-wayside', 'Gate of a folder without surveyed streets', gate('wayside'));
 function resident(index: number | undefined, pose = 'active'): Builder {
   return (root, { seed }) => {
     const actor = creature(index ?? seed % 4, seed);

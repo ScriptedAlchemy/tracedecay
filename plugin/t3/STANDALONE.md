@@ -422,6 +422,7 @@ source path and span.
 | `tracedecay_impact` | `--project-code` operation `impact`, or `tracedecay_project_code` |
 | `tracedecay_test_map` | `--project-code` operation `tests`, or `tracedecay_project_code` |
 | `tracedecay_dead_code` | `--project-code` operation `dead-code` with `filePath`, or the same request to `tracedecay_project_code` |
+| `tracedecay_pr_context` | None. Standalone pull request context was removed. Compare the branches with Git, then use `--project-code` operations `impact` and `tests` for each changed symbol. In T3, pass `linkedPullRequest` to the [impact tool](README.md) |
 
 The old names have no aliases.
 

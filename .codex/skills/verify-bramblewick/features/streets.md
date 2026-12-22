@@ -6,7 +6,7 @@ Walking, file gates, map fallback and restoring focus after a request.
 
 ## How to get to it (user POV)
 
-Open the thread panel, choose Walk Bramblewick and focus the walk. Pick a Village footpath at Market square. Hold Up through the approach, release at the gate and enter a folder. Inspect the file, close it and check where focus returns. Repeat with the touch arrows. Also enter from the project page.
+Open the thread panel, choose Walk Bramblewick and focus the walk. Pick a Village footpath at Market square. Hold Up through the approach, release at the gate and walk on past a folder's entrance. Its card opens without a click. Inspect the file, close it and check where focus returns. Repeat with the touch arrows. Also enter from the project page.
 
 ## Driving it with Playwright
 

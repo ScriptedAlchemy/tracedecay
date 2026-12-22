@@ -1,5 +1,5 @@
 import type { PublicCoast } from './coastalScene.ts';
-import type { Box3, WebGLRenderer } from 'three';
+import type { WebGLRenderer } from 'three';
 import type { StreetKit } from './streetKit.ts';
 import { closeGraphics, type WorldGraphics } from './worldGraphics.ts';
 import type { FileGate, ProjectWork, RepositorySurvey, VillageViewpoint } from '../model.ts';
@@ -25,8 +25,8 @@ export type Stride = {
   /** The map view, when the walker was not on foot. */
   overview?: VillageViewpoint;
 };
-/** `frame` is the outline of the building that the camera held in view. `seed` keeps every building's trim. */
-export type Stance = Position & Stride & { frame?: Box3; seed?: number };
+/** `seed` keeps every building's trim. */
+export type Stance = Position & Stride & { seed?: number };
 // A page may retain its public coast alongside the cleared renderer and street kit.
 export function crossing() {
   let held: WorldGraphics | undefined;
@@ -187,30 +187,26 @@ function uniquePathIndex(rows: readonly { path: string }[], path: string) {
 
 export async function locateStreet(
   path: string, root: RepositorySurvey, read: NonNullable<ProjectWork['readMap']>, signal: AbortSignal,
-  kind: 'file' | 'folder' = 'file',
 ) {
   if (path.length > 360 || !validPath(path)) return;
-  const parts = path.split('/');
-  const directory = parts.slice(0, -1).join('/');
+  const directory = path.slice(0, Math.max(0, path.lastIndexOf('/')));
   const page = await read({ directory, locate: path, branches: false, offset: 0 }, signal);
   signal.throwIfAborted();
   if (!matchesCheckout(page, { id: root.checkoutId, branch: root.branch }) ||
       page.head !== root.head || page.source !== root.source) return;
   if (root.source === 'indexed' && (page.source !== 'indexed' ||
-      root.projectId !== page.projectId || (kind === 'file' && root.generation !== page.generation))) return;
+      root.projectId !== page.projectId || root.generation !== page.generation)) return;
   const index = uniquePathIndex(page.entries, path);
   const entry = page.entries[index];
-  if (!entry || entry.folder !== (kind === 'folder')) return;
+  // A nested repository has a gate on this street, so it is found like a file.
+  if (!entry || entry.folder && !entry.repository) return;
   const ordinal = entry.ordinal;
   if (ordinal === undefined || !Number.isSafeInteger(ordinal) || ordinal < 0 || ordinal >= page.total ||
       ordinal % surveySize !== index) return;
   const offset = ordinal - index;
   if (!Number.isSafeInteger(page.total) || page.entries.length !== Math.min(surveySize, page.total - offset)) return;
   if (page.largest.some(item => item.path === path && (item.folder !== entry.folder || item.ordinal !== ordinal || item.parcel !== entry.parcel))) return;
-  return {
-    page, query: { directory, offset, branches: false },
-    parents: parts.slice(0, -1).map((_, i) => ({ directory: parts.slice(0, i).join('/'), offset: 0 })),
-  };
+  return { page, query: { directory, offset, branches: false } };
 }
 
 export type Course = { via?: string; to: string; arrival?: 'square' | Pick<FileGate, 'pose' | 'route' | 'look'> };
@@ -227,7 +223,8 @@ export function streetDoors(roads: readonly Street[]) {
   for (const { path, site } of roads) {
     if (seen.has(path)) ambiguous.add(path);
     seen.add(path);
-    if (site && site.key === path && !site.facade && path !== 'departure') ordered.push(site);
+    // The street in front of a glimpsed gate is still loading. Walking on must not skip it.
+    if (site && site.key === path && !site.facade && !site.gateway?.glimpse && path !== 'departure') ordered.push(site);
   }
   // Each avenue of a band is walked to its last lane before the next begins.
   const order = new Map(ordered.map(site => {

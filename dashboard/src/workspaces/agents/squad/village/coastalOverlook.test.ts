@@ -14,9 +14,9 @@ import { streetKit } from './streetKit.ts';
 
 afterEach(() => vi.unstubAllGlobals());
 
-const entries = ['worker.ts', 'crates', 'docs', 'project.toml', 'tests', 'app.tsx']
+const entries = ['worker.ts', 'lib.rs', 'guide.md', 'project.toml', 'worker.test.ts', 'app.tsx']
   .flatMap(path => [path, 'pkg/' + path])
-  .map(path => ({ path, folder: !path.includes('.'), files: 1, extension: '', changed: 0 }));
+  .map(path => ({ path, folder: false, files: 1, extension: '', changed: 0 }));
 const sites = districtPlaces([], { checkoutId: 'local', total: 120, entries, largest: [] }, 108);
 const overlook = { view: 'overlook', yaw: 0, pitch: 0 } as const;
 
