@@ -19,7 +19,9 @@ const edited = 'src/parcel.ts';
 const before = 'export function weigh(kilos: number) {\n  return kilos;\n}\n\nexport function price(kilos: number) {\n  return weigh(kilos) * 2;\n}\n';
 const after = before.replace('  return kilos;', '  return Math.ceil(kilos);');
 const diff = path => `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1,3 +1,3 @@\n export function weigh(kilos: number) {\n-  return kilos;\n+  return Math.ceil(kilos);\n }\n`;
-const files = ['asks', 'checks', 'commands', 'edits', 'fails', 'leads', 'parcel', 'reads', 'searches', 'stops', 'tests', 'thinks'];
+const files = ['asks', 'checks', 'commands', 'edits', 'fails', 'leads', 'looks', 'parcel', 'reads', 'searches', 'shared', 'stops', 'tests', 'thinks'];
+// Three threads whose latest edit is in one file.
+const crowd = ['crowda', 'crowdb', 'crowdc'];
 const pathOf = name => `src/${name}.ts`;
 
 function threads(root) {
@@ -33,7 +35,16 @@ function threads(root) {
   const { run: fails, start: f } = settled('fails'), { run: stops, start: s } = settled('stops');
   const { run: leads, start: l } = settled('leads'), { run: searches, start: g } = settled('searches', { driver: 'opencode' });
   const reads = recordedRun('reads'), edits = recordedRun('edits', { driver: 'codex' }), parcel = recordedRun('parcel');
+  const { run: looks, start: o } = settled('looks');
+  const [testing, thinking, checking] = crowd.map(threadId => {
+    const run = recordedRun(threadId);
+    return { run, start: [...run.begin(), ...run.edit(join(root, pathOf('shared')), diff(pathOf('shared')), 1, 2)] };
+  });
   return {
+    crowda: [...testing.start, ...testing.run.command('pnpm test shared', 3)],
+    crowdb: [...thinking.start, ...thinking.run.think(3)],
+    crowdc: [...checking.start, ...checking.run.command('git status --short', 3)],
+    looks: [...o, ...looks.command(`cd ${root} && rg kilos src`, 3)],
     tests: [...t, ...tests.delegate('task-parcel', 'Agent parcel', 0, { childThreadId: 'parcel', end: 5 }), ...tests.command(`cd ${root} && pnpm test parcel 2>&1 | tail -20`, 3)],
     checks: [...h, ...checks.command(`cd ${root} && pnpm test parcel 2>&1 | tail -20`, 3)],
     commands: [...c, ...commands.command(`cd ${root} && git status --short`, 3)],
@@ -53,6 +64,7 @@ const expected = {
   parcel: ['work-finished', 'Completed', 'Last edit in weigh'],
   checks: ['work-testing', 'Running tests', 'Last edit was here'],
   commands: ['work-command', 'Running a command', 'Last edit was here'],
+  looks: ['work-searching', 'Searching files', 'Last edit was here'],
   thinks: ['work-thinking', 'Thinking', 'Last edit was here'], asks: ['work-asking', 'Waiting for you'],
   fails: ['work-failed', 'Failed'], stops: ['work-interrupted', 'Interrupted'], leads: ['work-delegating', 'Waiting for 2 agents'],
   searches: ['work-working', 'Working', '3 files matched'], reads: ['work-reading', 'Reading reads.ts'], edits: ['work-editing', 'Editing edits.ts'],
@@ -157,6 +169,7 @@ test(`each recorded activity plays at its thread’s last known file at ${width}
           return key?.startsWith('["path"') && JSON.parse(key)[2] === path;
         }, path, { timeout: 120_000 });
       };
+      const apart = (a, b) => Math.hypot(...a.map((n, i) => n - b[i]));
       for (const [thread, [prop, ...lines]] of Object.entries(expected)) {
         await visit(pathOf(thread));
         const label = walk.locator('[data-character][title*="Agent ' + thread + '"]');
@@ -171,6 +184,21 @@ test(`each recorded activity plays at its thread’s last known file at ${width}
         if (evidence) await page.screenshot({ path: join(evidence, `${width}-${thread}.png`) });
       }
       assert.equal(await page.evaluate(() => window.signs()), 3, 'one sign at each matched door, and the searcher at its own');
+
+      // Three threads and the player share one door. Every body has its own place and every label can be read.
+      await visit(pathOf('shared'));
+      await page.waitForFunction(ids => ids.every(id => window.workers()[id]), crowd);
+      await page.waitForTimeout(500);
+      const places = await page.evaluate(ids => ids.map(id => window.workers()[id].at), crowd);
+      for (const [i, a] of places.entries()) for (const b of places.slice(i + 1)) assert.ok(apart(a, b) > .8, 'two threads stand in one place');
+      const labels = await walk.locator('[data-character]:visible').evaluateAll(all => all.map(label => {
+        const { left, right, top, bottom } = label.getBoundingClientRect();
+        return { name: label.innerText, left, right, top, bottom };
+      }));
+      assert.ok(crowd.every(id => labels.some(({ name }) => name.includes('Agent ' + id))) && labels.some(({ name }) => name.includes('Agent tests')));
+      for (const [i, a] of labels.entries()) for (const b of labels.slice(i + 1))
+        assert.ok(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top, `“${a.name}” covers “${b.name}”`);
+      if (evidence) await page.screenshot({ path: join(evidence, `${width}-shared.png`) });
 
       // The proven edit puts its author at that declaration's bench and at no other.
       await visit(edited);
@@ -199,7 +227,7 @@ test(`each recorded activity plays at its thread’s last known file at ${width}
       const steps = await page.waitForFunction(path => window.workers().edits?.file === path &&
         window.workers().edits.props.includes('work-editing') && window.steps.length > 4 && window.steps, pathOf('leads'), { timeout: 90_000 })
         .then(handle => handle.jsonValue());
-      const apart = (a, b) => Math.hypot(...a.map((n, i) => n - b[i])), whole = apart(steps[0], steps.at(-1));
+      const whole = apart(steps[0], steps.at(-1));
       assert.ok(whole > 1 && steps.slice(1).every((at, i) => apart(at, steps[i]) < whole), 'it passes through the street between its two files');
       assert.deepEqual(errors, []);
     });
