@@ -6,7 +6,13 @@ import { avenuePitch, laneSpacing } from './avenue.ts';
 // these rules, so every device lays out the same map.
 
 /** Consecutive bands, each `width` avenues wide. Terraces fill one avenue of a band, then the next. */
-export type Run = { readonly band: number; readonly bands: number; readonly width: number };
+export type Run = {
+  readonly band: number; readonly bands: number; readonly width: number;
+  /** The rules that shape this land: its bends, hills and avenues. Land without one was claimed under the first. */
+  readonly layout?: number;
+};
+/** New land follows these rules. Land that is claimed keeps its own. */
+export const layout = 1;
 export type Estate = readonly Run[];
 export type LandClaim = {
   readonly gate: number;
@@ -33,18 +39,18 @@ export function nextRun(held: Estate, rows: number, band: number): Run | undefin
   if (missing <= 0) return;
   const cells = Math.max(missing, Math.ceil(owned / 4));
   const width = Math.max(1, Math.round(blockShape * Math.sqrt(cells)));
-  return { band, bands: Math.ceil(cells / width), width };
+  return { band, bands: Math.ceil(cells / width), width, layout };
 }
 
 /** Terraces to claim for a checkout with this many files. Surveyed repositories need 0.15 to 0.7 per file. */
 export function censusRows(files: number) {
-  const rows = Math.ceil(files * .35);
+  const rows = Math.ceil(files * .27);
   return rows + Math.min(rows, 24) + bandRows;
 }
 
 const natural = (value: number) => Number.isSafeInteger(value) && value >= 0;
-const validRun = ({ band, bands, width }: Run) =>
-  natural(band) && band > 0 && natural(bands) && bands > 0 && natural(width) && width > 0;
+const validRun = ({ band, bands, width, layout = 1 }: Run) =>
+  natural(layout) && layout > 0 && natural(band) && band > 0 && natural(bands) && bands > 0 && natural(width) && width > 0;
 const overlap = (a: Run, b: Run) => a.band < b.band + b.bands && b.band < a.band + a.bands;
 const conflict = (a: LandClaim, b: LandClaim) =>
   a.gate === b.gate || a.land.some(run => b.land.some(other => overlap(run, other)));
