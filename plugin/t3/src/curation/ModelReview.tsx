@@ -150,7 +150,7 @@ export function ModelReview({ scope, target, note, disabled, onLock, invalidateI
           void write({ id: crypto.randomUUID(), kind: 'request', input });
         }}>
           <p>When you request a review, T3 sends the note below and your Unhelpful rating to the
-            model you select. T3 leaves out the file path, contents, and chat history.
+            model you select. Recognized credentials are removed first. T3 leaves out the file path, contents, and chat history.
             The selected provider may charge for this. Nothing changes automatically.</p>
           <blockquote style={{ whiteSpace: 'pre-wrap' }}>{note}</blockquote>
           <code>{target.path}</code>

@@ -175,11 +175,40 @@ function findings(text: string) {
   return found.sort((a, b) => a.start - b.start || markers[b.kind][0] - markers[a.kind][0] || b.end - a.end);
 }
 
-/** Replaces each credential with a marker. The result contains no further match. */
-export function redactCredentials(text: string): string {
+/** One replaced range of the original text. */
+export type Redaction = { readonly start: number; readonly end: number; readonly marker: string };
+
+/** Applies ranges that lie inside `text`. */
+export function applyRedactions(text: string, redactions: readonly Redaction[]) {
+  let result = '';
+  let cursor = 0;
+  for (const { start, end, marker } of redactions) {
+    result += text.slice(cursor, start) + marker;
+    cursor = end;
+  }
+  return result + text.slice(cursor);
+}
+
+// A position inside a marker names the edge of the range that the marker replaced.
+function originalOffset(redactions: readonly Redaction[], at: number, edge: 'start' | 'end') {
+  let shift = 0;
+  for (const redaction of redactions) {
+    const start = redaction.start - shift;
+    if (at <= start) break;
+    if (at < start + redaction.marker.length) return redaction[edge];
+    shift += redaction.end - redaction.start - redaction.marker.length;
+  }
+  return at + shift;
+}
+
+/** Replaces each credential with a marker and names the exact ranges of `text` that were
+ * replaced, in order. The redacted text contains no further match. */
+export function redactWithRanges(text: string): { readonly text: string; readonly redactions: readonly Redaction[] } {
+  let redactions: Redaction[] = [];
+  let safe = text;
   for (let pass = 0; pass < 4; pass++) {
     const merged: Finding[] = [];
-    for (const finding of findings(text)) {
+    for (const finding of findings(safe)) {
       const previous = merged.at(-1);
       if (!previous || finding.start >= previous.end) merged.push(finding);
       else merged[merged.length - 1] = {
@@ -188,16 +217,17 @@ export function redactCredentials(text: string): string {
       };
     }
     if (!merged.length) break;
-    let result = '';
-    let cursor = 0;
-    for (const { start, end, kind } of merged) {
-      result += text.slice(cursor, start) + markers[kind][1];
-      cursor = end;
-    }
-    text = result + text.slice(cursor);
+    const found = merged.map(({ start, end, kind }) => ({
+      start: originalOffset(redactions, start, 'start'), end: originalOffset(redactions, end, 'end'), marker: markers[kind][1],
+    }));
+    const kept = redactions.filter(old => !found.some(({ start, end }) => old.start < end && old.end > start));
+    redactions = [...kept, ...found].sort((a, b) => a.start - b.start);
+    safe = applyRedactions(text, redactions);
   }
-  return text;
+  return { text: safe, redactions };
 }
+
+export const redactCredentials = (text: string) => redactWithRanges(text).text;
 
 const marker = new RegExp(Object.values(markers).map(([, text]) => text.replace(/[[\]]/gu, '\\$&')).join('|'), 'u');
 export const hasRedaction = (text: string) => marker.test(text);

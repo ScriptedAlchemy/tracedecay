@@ -405,11 +405,79 @@ export type RememberInput = {
     projectRevision: number;
     worktree: string;
 };
+export type RememberResult = {
+    analysis: {
+        state: "changed" | "invalid-path" | "missing" | "unavailable" | "unindexed";
+    } | {
+        callers: Array<{
+            line: number;
+            name: string;
+            path: string;
+            sha256?: string | undefined;
+        }>;
+        coverage: {
+            edgeAbstentions: number;
+            filesIndexed: number;
+            filesListed: number;
+            filesPartial: number;
+            filesUnsupported: number;
+            filesWithheld: number;
+            relationSemantics: "static_candidates";
+            resultLimitReached: boolean;
+            scope: "supplied_files";
+            state: "partial";
+            testAttributionLimited: boolean;
+            testProviderState: string;
+        };
+        digest: string;
+        generation: string;
+        head: string | null;
+        importers?: Array<{
+            line: number;
+            path: string;
+            sha256: string;
+        }> | undefined;
+        omitted: number;
+        path: string;
+        reused: boolean;
+        selection: "file" | "symbol" | "symbol_ambiguous" | "symbol_not_found";
+        sourceDigest: string;
+        state: "ready";
+        symbols: Array<{
+            line: number;
+            name: string;
+            path: string;
+            qualifiedName?: string | undefined;
+            sha256?: string | undefined;
+        }>;
+        tests: Array<{
+            line: number;
+            name: string;
+            path: string;
+            sha256?: string | undefined;
+        }>;
+        worktree: string;
+    };
+    credentialsRedacted?: boolean | undefined;
+    decisions: Array<{
+        authoredAt: string;
+        checkoutRevision?: number | undefined;
+        digest: string;
+        note: string;
+        path: string;
+        revision: number;
+        source: "changed" | "matching" | "other-worktree" | "unavailable";
+        threadId: string | null;
+        worktree: string;
+    }>;
+    more: boolean;
+    projectRevision: number;
+};
 export interface Client {
     source(input: SourceInput, signal?: AbortSignal): Promise<SourceResult>;
     projectCode(input: ProjectCodeInput, signal?: AbortSignal): Promise<ProjectCodeResult>;
     survey(input: SurveyInput, signal?: AbortSignal): Promise<SurveyResult>;
     fileImpact(input: FileImpactInput, signal?: AbortSignal): Promise<FileImpactResult>;
-    remember(input: RememberInput, signal?: AbortSignal): Promise<FileImpactResult>;
+    remember(input: RememberInput, signal?: AbortSignal): Promise<RememberResult>;
 }
 export declare function createClient(options: ClientOptions): Promise<Client>;

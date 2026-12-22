@@ -73,6 +73,17 @@ test('ordinary code, hashes and identifiers are stored unchanged', () => {
   ]) assert.equal(redactCredentials(text), text);
 });
 
+test('passwords in connection URLs match the fixture shared with the privacy crate', async () => {
+  const fixture = resolve(import.meta.dirname, '../../../crates/tracedecay-privacy/tests/fixtures/url-passwords.json');
+  const { redacted, unchanged } = JSON.parse(await readFile(fixture, 'utf8'));
+  assert.ok(redacted.length && unchanged.length);
+  for (const { name, text, redacted: expected } of redacted) {
+    assert.equal(redactCredentials(text), expected, name);
+    assert.equal(redactCredentials(expected), expected, name + ' is stable');
+  }
+  for (const text of unchanged) assert.equal(redactCredentials(text), text);
+});
+
 async function fixture(t) {
   const scratch = await realpath(await mkdtemp(join(tmpdir(), 'td-credentials-')));
   t.after(() => rm(scratch, { recursive: true, force: true }));

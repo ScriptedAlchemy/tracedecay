@@ -9,6 +9,7 @@ import { test } from 'node:test';
 import * as Effect from 'effect/Effect';
 import * as TestClock from 'effect/testing/TestClock';
 import { standaloneAutomation as projectAutomation } from '../standalone.mjs';
+import { hash } from '../src/lcm/standaloneConversation.ts';
 import { GenerationFailure } from '../src/automation/contracts.ts';
 import { makeRunLedger } from '../src/automation/runLedger.ts';
 import { runCli } from '../src/core/exitStatus.ts';
@@ -699,6 +700,31 @@ test('a retried generation preserves both usage receipts and publishes once acro
   const { receipts } = await s.call({ ...key, operation: 'summary-receipts' });
   assert.deepEqual(receipts.map(r => [r.disposition, r.usage.inputTokens]), [['failed', 3], ['published', 4]]);
   assert.equal((await call({ ...run, operation: 'plan' })).published, true);
+});
+
+test('a history recorded before redaction sends no credential to the summary model', async t => {
+  const s = scratch(t);
+  const { history, add } = historyFixture(s, 'claude');
+  const { key, target } = await add('legacy');
+  // An earlier release stored message text as it arrived.
+  const db = new DatabaseSync(history.file);
+  const row = db.prepare('SELECT scope, record FROM tracedecay_exchanges WHERE runId=?').get(target.runId);
+  const body = JSON.parse(row.record);
+  body.messages[0].text = 'Use password=482913 for the adapter.';
+  const revision = hash([row.scope, target.runId, body]);
+  db.prepare('UPDATE tracedecay_exchanges SET revision=?, record=? WHERE runId=?').run(revision, JSON.stringify(body), target.runId);
+  db.close();
+  s.configure({ jobs: [], summaryConsent: [key], summaryTargets: [{ ...target, revision }] });
+  const prompts = [];
+  const generators = { codex: { summary: async ({ prompt, sourceIds }, { beforeDispatch }) => {
+    await beforeDispatch();
+    prompts.push(prompt);
+    return { sourceIds, text: 'Verified', billing: 'charged' };
+  } } };
+  await s.call({ operation: 'tick' }, { history, generators });
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0], /Use \[TraceDecay redacted: credential assignment\] for the adapter/);
+  assert.ok(!prompts[0].includes('482913'));
 });
 
 for (const phase of ['admission', 'publication']) test(`two concurrent commits during ${phase} defer the work without losing approval or resending`, async t => {

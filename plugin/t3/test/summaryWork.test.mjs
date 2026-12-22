@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as Schema from 'effect/Schema';
 import { HostedSummaryRecord, SummaryWork, summaryPolicyVersion } from '../src/lcm/hostedDefinition.ts';
+import { redactCredentials, redactWithRanges } from '../src/core/credentials.ts';
 import { citationKey, digest } from '../src/lcm/hostedEvidence.ts';
 import { revalidateSummarySources, selectSummarySources } from '../src/lcm/hostedSelection.ts';
 import { workLedger } from '../src/lcm/hostedWork.ts';
@@ -114,6 +115,62 @@ test('a verified publication offers the ledger only when every message is whole 
 
   const delegated = verify(evidence({ sources: [source(1, 'agent', 'Investigate'), source(2, 'assistant', 'Answer')] }));
   assert.equal(delegated.handoff, null);
+});
+
+test('a redacted source keeps offsets into the original message and reports the redaction', () => {
+  const secret = 'hunter-2';
+  const original = '🌱 Connect to postgres://app:' + secret + '@db.example.test and keep the decision. ' + 'More detail. '.repeat(30);
+  const from = original.indexOf('postgres'), to = original.indexOf('db.example');
+  const { text, redactions } = redactWithRanges(original);
+  assert.deepEqual(redactions.map(({ start, end }) => [start, end]), [[from, to]]);
+  const redacted = () => {
+    const { key: _key, ...fields } = source(1, 'user', text).citation;
+    const cited = { ...fields, end: original.length };
+    return { citation: { key: citationKey(cited), ...cited }, text, original: { text: original, redactions } };
+  };
+  const current = evidence({ sources: [redacted(), source(2, 'assistant', 'Answer')] });
+  const whole = verify(current);
+  assert.equal(whole.coverage.redactedMessages, 1);
+  assert.equal(whole.handoff, null, 'a handoff cannot replace text the model never saw');
+  assert.equal(whole.sources[0].citation.end, original.length);
+  let clippedBefore = 0, clippedAfter = 0;
+  for (let budget = 250; budget < 740; budget++) {
+    const selected = selectSummarySources(current, budget);
+    if (!selected) continue;
+    const [{ citation, text: shown }] = selected.sources;
+    assert.ok(citation.end <= from || citation.end >= to, 'an excerpt never ends inside the credential');
+    assert.equal(shown, redactCredentials(original.slice(0, citation.end)));
+    assert.equal(selected.coverage.redactedMessages, citation.end >= to ? 1 : undefined);
+    if (citation.end === from) clippedBefore++;
+    else if (citation.end >= to && citation.end < original.length) clippedAfter++;
+    const again = revalidateSummarySources(current, selected.sources.map(item => item.citation), selected.coverage);
+    assert.equal(again.sources[0].text, shown);
+  }
+  assert.ok(clippedBefore > 1 && clippedAfter > 1);
+});
+
+test('a summary saved before redaction stays valid and shows only redacted excerpts', () => {
+  const secret = 'hunter-2';
+  const original = 'Connect to postgres://app:' + secret + '@db.example.test and keep the decision.';
+  const before = evidence({ sources: [source(1, 'user', original), source(2, 'assistant', 'Answer')] });
+  const { text, redactions } = redactWithRanges(original);
+  const { key: _key, ...fields } = source(1, 'user', text).citation;
+  const cited = { ...fields, end: original.length };
+  const now = evidence({ sources: [
+    { citation: { key: citationKey(cited), ...cited }, text, original: { text: original, redactions } }, source(2, 'assistant', 'Answer')] });
+  for (const budget of [65_536, 500, 520, 540]) {
+    const saved = selectSummarySources(before, budget);
+    assert.ok(saved);
+    const citations = saved.sources.map(({ citation }) => citation);
+    const valid = revalidateSummarySources(now, citations, saved.coverage);
+    assert.ok(valid, 'budget ' + budget);
+    assert.deepEqual(valid.sources.map(({ citation }) => citation), citations);
+    assert.deepEqual(valid.coverage, saved.coverage);
+    assert.ok(!JSON.stringify(valid).includes(secret));
+  }
+  const { sources, coverage } = selectSummarySources(before, 65_536);
+  const edited = evidence({ sources: [source(1, 'user', original + ' Edited.'), source(2, 'assistant', 'Answer')] });
+  assert.equal(revalidateSummarySources(edited, sources.map(({ citation }) => citation), coverage), null);
 });
 
 test('the publication boundary rejects missing coverage even for a complete exchange', () => {
