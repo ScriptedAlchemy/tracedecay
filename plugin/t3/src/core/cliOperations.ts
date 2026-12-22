@@ -106,7 +106,7 @@ export const operations: readonly Operation[] = [
     replaces: [],
   },
   {
-    name: 'dashboard', flag: '--dashboard', usage: '<checkout> --dashboard [--history <file>]', input: null, inputFrom: 'none',
+    name: 'dashboard', flag: '--dashboard', usage: '<checkout> --dashboard [--history <file>] [--dashboard-projects <file>]', input: null, inputFrom: 'none',
     summary: 'Open the optional @tracedecay/dashboard package on loopback for this checkout. ' +
       'Print its private URL. Supply --history to read and save decisions.',
     replaces: [],
@@ -149,6 +149,10 @@ export const options: readonly Option[] = [
     name: 'history', flag: '--history', appliesTo: ['file-impact', 'decisions', 'conversation', 'hook', 'adopt-history', 'automation', 'mcp', 'dashboard'],
     value: Schema.String.check(Schema.isNonEmpty()),
     summary: 'SQLite file, outside the checkout, that holds saved decisions and conversations.',
+  },
+  {
+    name: 'dashboard-projects', flag: '--dashboard-projects', appliesTo: ['dashboard'], value: Schema.NonEmptyString,
+    summary: 'Operator JSON file listing additional checkouts for read-only dashboard access.',
   },
   {
     name: 'remember', flag: '--remember', appliesTo: ['file-impact'], value: Schema.String.check(Schema.isNonEmpty()),

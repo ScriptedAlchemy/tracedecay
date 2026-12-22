@@ -24,7 +24,9 @@ const sortEvidence = values => values.toSorted((a, b) => JSON.stringify(a).local
 function affectedEvidence({ index, stats, nodes, edges, files, sourceDigests, symbolGroups, ...answer }) {
   const { generation, indexedAt, ...captured } = index;
   const { lastUpdated, ...counts } = stats;
-  const byId = new Map(nodes.map(({ id, ...node }) => [id, node]));
+  // Native symbol identities are scoped to the owning repository, and the
+  // isolated standalone checkout and selected host intentionally differ.
+  const byId = new Map(nodes.map(({ id, identity, ...node }) => [id, node]));
   const address = id => {
     const node = byId.get(id);
     assert.ok(node, `Missing node for ${id}`);
@@ -216,9 +218,12 @@ test('isolated standalone and selected host agree on bounded graph, changes and 
     assert.notEqual(localMap.checkoutId, hostedMap.checkoutId);
     assert.equal(localMap.checkoutId, hash(JSON.stringify(['standalone', checkout])));
     assert.equal(hostedMap.checkoutId, hash(JSON.stringify([scope.environmentId, checkout])));
-    const { next, ...localEvidence } = localMap;
+    const { generation: localGeneration, next, ...localEvidence } = localMap;
+    assert.match(localGeneration, /^[0-9a-f]{64}$/);
     assert.equal(next, null);
     assert.deepEqual(mapEvidence(localEvidence), mapEvidence(hostedMap));
+    const differentEntries = localEvidence.entries.map(entry => ({ ...entry, changed: entry.changed + 1 }));
+    assert.notDeepEqual(mapEvidence({ ...localEvidence, entries: differentEntries }), mapEvidence(hostedMap));
     assert.deepEqual(localMap.entries.map(({ path, changed }) => [path, changed]), [[path, 1]]);
     assertHistory(inspect(main, 'history-after'), yield* currentImpact(), 'changed', checkout, revised);
     for (const [i, owner] of linked.entries()) {

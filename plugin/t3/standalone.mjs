@@ -16,6 +16,8 @@ import { Analysis, Decision, ImpactQuery, makeImpact, RememberInput } from './sr
 import { ProjectCodeQuery, ProjectCodeQueryResult, queryFrameBytes } from './src/core/projectCode.ts';
 import { clientMethods, ClientOptions } from './src/core/standaloneClient.ts';
 import { DashboardPackageError, startDashboard } from './src/core/dashboard.mjs';
+import { dashboardProjectMethods } from './src/core/dashboardProjectData.mjs';
+import { openDashboardProjects } from './src/core/dashboardProjects.ts';
 import { checkoutIdentity, verifyQueryCheckout } from './src/core/standaloneIdentity.ts';
 import { acquireQueryReader, openStandaloneQuerySession } from './src/core/standaloneQuerySession.ts';
 import { deadlineMs, defaultDeadlineMs, InvocationDeadline, layerInvocationDeadline } from './src/core/deadline.ts';
@@ -145,6 +147,9 @@ export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries
       const { operation, changed, unverified } = checked;
       return { state: 'stale', checkoutPath: workspaceRoot, operation, changed, unverified };
     }),
+    worldGraph: ({ head, paths }) => query({ worldGraph: {
+      paths, head, environmentId: 'standalone', checkoutId: identity(JSON.stringify(['standalone', workspaceRoot])),
+    } }),
     survey: input => Effect.gen(function* () {
       const survey = yield* decodeSurveyInput(input).pipe(Effect.mapError(invalidInput));
       const { continuation, ...request } = survey;
@@ -570,13 +575,25 @@ async function main() {
   }
   if (operation.name === 'dashboard') {
     const serve = Effect.gen(function* () {
-      const session = yield* openStandaloneQuerySession({ root, open: openStandaloneQueries });
+      const registry = values['dashboard-projects'];
+      const projects = yield* bounded(budget, 'checkout', openDashboardProjects(root, registry));
+      const sessions = new Map();
+      for (const root of projects.roots) {
+        sessions.set(root, yield* openStandaloneQuerySession({ root, open: openStandaloneQueries }));
+      }
+      const useReader = (checkout, use) => sessions.get(checkout)(use);
       const { source, projectCode, fileImpact, remember } = yield* openClient(
-        { root, ...(history !== undefined && { history }), deadlineMs: budget }, session,
+        { root, ...(history !== undefined && { history }), deadlineMs: budget },
+        use => useReader(projects.main.root, use),
       );
+      const run = operation => {
+        const invoke = asPromise(({ input }) => bounded(budget, 'dashboard', operation(input)));
+        return (input, signal) => invoke({ input, signal });
+      };
+      const data = dashboardProjectMethods(projects, useReader, run, invalidInput);
       const dashboard = yield* Effect.acquireRelease(
         Effect.tryPromise({
-          try: () => startDashboard({ source, projectCode, fileImpact, remember }, history !== undefined),
+          try: () => startDashboard({ source, projectCode, fileImpact, remember, ...data }, history !== undefined),
           catch: error => error instanceof DashboardPackageError ? new StandaloneError({ reason: error.reason }) : unavailable(),
         }),
         server => Effect.promise(() => server.close()),

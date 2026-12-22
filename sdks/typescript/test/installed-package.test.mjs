@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -28,6 +29,7 @@ test(dashboard ? "installed SDK and dashboard share cited decisions" :
     CODEX_HOME: home, XDG_CONFIG_HOME: home, TMPDIR: home, TEMP: home, TMP: home,
     npm_config_cache: join(home, ".npm"), npm_config_userconfig: join(home, "npmrc"),
     GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null", GIT_CONFIG_NOSYSTEM: "1",
+    GIT_AUTHOR_DATE: "2026-01-01T00:00:00Z", GIT_COMMITTER_DATE: "2026-01-01T00:00:00Z",
   };
   const run = (command, args, cwd = home) => execFileSync(command, args, { cwd, env, encoding: "utf8" });
   const npm = (...args) => run(process.execPath,
@@ -60,7 +62,22 @@ test(dashboard ? "installed SDK and dashboard share cited decisions" :
     return;
   }
 
-  const server = spawn(process.execPath, [cli, root, "--dashboard", "--history", history], { cwd: home, env });
+  const quiet = join(home, "quiet");
+  git("init", "-q", "-b", "quiet", "--template=", quiet);
+  const quietSource = "pub fn quiet_target() {}\npub fn quiet_caller() { quiet_target(); }\n";
+  const moduleSource = "export function beta() {}\n";
+  await writeFile(join(quiet, "lib.rs"), quietSource);
+  await writeFile(join(quiet, "alpha.ts"), 'import { beta } from "./beta";\nexport function alpha() { beta(); }\n');
+  await writeFile(join(quiet, "beta.ts"), moduleSource);
+  git("-C", quiet, "add", "lib.rs", "alpha.ts", "beta.ts");
+  git("-C", quiet, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "quiet fixture");
+  await writeFile(join(quiet, "broken.bin"), Buffer.from([0, 255, 0]));
+  await symlink(file, join(quiet, "foreign.rs"), "file");
+  await Promise.all(Array.from({ length: 11 }, (_, index) => writeFile(join(quiet, "note-" + index + ".txt"), "Quiet\n")));
+  const registry = join(home, "projects.json");
+  const grant = { root: quiet, state: "active" };
+  await writeFile(registry, JSON.stringify([grant, { root: join(home, "archived"), state: "archived" }]));
+  const server = spawn(process.execPath, [cli, root, "--dashboard", "--history", history, "--dashboard-projects", registry], { cwd: home, env });
   const closed = once(server, "close");
   t.after(async () => { server.kill(); await closed; });
   server.stderr.pipe(process.stderr);
@@ -86,20 +103,160 @@ test(dashboard ? "installed SDK and dashboard share cited decisions" :
   assert.equal((await post("survey", {})).status, 404);
   assert.equal((await post("fileImpact", { path: "../foreign" })).status, 400);
 
+  const answer = async (name, input, code = 200) => {
+    const response = await post(name, input);
+    const body = await response.json();
+    assert.equal(response.status, code, JSON.stringify(body));
+    return body;
+  };
+  const [main, other] = await answer("projects", {});
+  assert.deepEqual((await answer("projects", {})).map(row => row.label), ["checkout", "quiet"]);
+  assert.equal(main.primary, true);
+  assert.equal(other.primary, false);
+  assert.notEqual(main.projectId, other.projectId);
+  assert.notEqual(main.checkoutId, other.checkoutId);
+  const address = ({ projectId, checkoutId }) => ({ projectId, checkoutId });
+  const directory = (row, next = { offset: 0 }) => ({ ...address(row), branches: false, directory: "", ...next });
+  const page = await answer("directory", directory(other));
+  assert.deepEqual(address(page), address(other));
+  const mainHead = git("rev-parse", "HEAD").trim();
+  assert.equal(page.head, git("-C", quiet, "rev-parse", "HEAD").trim());
+  assert.notEqual(page.head, mainHead);
+  t.diagnostic("Fixture revisions: " + mainHead + " (checkout), " + page.head + " (quiet)");
+  assert.equal(page.branch, "quiet");
+  assert.match(page.generation, /^[a-f0-9]{64}$/);
+  assert.equal(page.entries.length, 12);
+  assert.equal(page.coverage.files, 16);
+  const nextPage = await answer("directory", directory(other, page.next));
+  assert.equal(nextPage.generation, page.generation);
+  assert.equal(nextPage.entries.length, 4);
+  assert.equal(nextPage.next, null);
+  assert.deepEqual(await answer("directory", directory(main, page.next), 409), { state: "stale" });
+  const routeQuery = { ...address(other), head: page.head, paths: ["lib.rs"] };
+  assert.deepEqual(await answer("routes", { ...routeQuery, head: mainHead }, 409), { state: "stale" });
+  assert.deepEqual(await answer("routes", { ...routeQuery, paths: ["note-1.txt"] }, 409), { state: "unavailable" });
+  assert.deepEqual(await answer("routes", { ...routeQuery, projectId: "0".repeat(64) }, 403), { state: "denied" });
+  assert.deepEqual(await answer("routes", { ...routeQuery, paths: Array(13).fill("lib.rs") }, 400), { state: "invalid-input" });
+  const route = await answer("routes", routeQuery);
+  const sourceInput = { ...address(other), head: page.head, path: "lib.rs", startLine: 1, endLine: 2 };
+  const opened = await answer("file", sourceInput);
+  const primaryFile = await answer("file", { ...sourceInput, ...address(main), head: mainHead });
+  assert.equal(primaryFile.text, declaration + "pub fn caller() { target(); }\n");
+  assert.equal(opened.text, quietSource);
+  assert.equal(opened.digest, createHash("sha256").update(quietSource).digest("hex"));
+  assert.equal(opened.coverage.state, "indexed");
+  const [callee, caller] = ["quiet_target", "quiet_caller"].map(name => opened.symbols.find(row => row.qualifiedName.endsWith(name)));
+  assert.match(callee.identity, /^(sha256:)?[a-f0-9]{64}$/);
+  assert.deepEqual([callee.startLine, callee.endLine, caller.startLine, caller.endLine], [1, 1, 2, 2]);
+  const edge = route.edges.find(row => row.source === caller.id && row.target === callee.id && row.kind === "calls");
+  assert.ok(edge, JSON.stringify(route));
+  assert.match(edge.authority, /^(syntax_exact|name_resolved|compiler_or_lsp_resolved)$/);
+  assert.equal(route.edges.some(row => row.source === callee.id && row.target === caller.id), false);
+  assert.match(route.coverage.limitations.join(" "), /Partial native graph/);
+  const routeProof = { head: page.head, paths: routeQuery.paths, generation: route.generation, edgeId: edge.id };
+  assert.equal((await answer("file", { ...sourceInput, route: routeProof })).digest, opened.digest);
+  assert.deepEqual(await answer("file", { ...sourceInput, route: { ...routeProof, edgeId: "0".repeat(64) } }, 409), { state: "stale" });
+  const paths = ["alpha.ts", "beta.ts"];
+  const cross = await answer("routes", { ...routeQuery, paths });
+  const endpoints = new Map(cross.nodes.map(node => [node.id, node.path]));
+  const relation = cross.edges.find(row => row.kind === "imports" &&
+    endpoints.get(row.source) === "alpha.ts" && endpoints.get(row.target) === "beta.ts");
+  assert.ok(relation, JSON.stringify(cross));
+  const connection = { head: page.head, paths, generation: cross.generation, edgeId: relation.id };
+  assert.equal((await answer("file", { ...sourceInput, path: "beta.ts", route: connection })).text, moduleSource);
+  assert.deepEqual(await answer("file", { ...sourceInput, path: "alpha.ts", route: connection }, 409), { state: "stale" });
+  assert.deepEqual(await answer("file", { ...sourceInput, path: "foreign.rs" }), {
+    ...address(other), state: "boundary", reason: "outside", path: "foreign.rs", head: page.head,
+  });
+  assert.equal((await answer("file", { ...sourceInput, path: "broken.bin" })).reason, "binary");
+  assert.equal((await answer("file", { ...sourceInput, path: "note-1.txt" })).coverage.state, "unsupported");
+
   const require = createRequire(resolve(sdk, "../../dashboard/package.json"));
   const { JSDOM } = require("jsdom");
+  const delivered = Promise.withResolvers();
+  const delayed = Promise.withResolvers();
+  let intercept = true;
   const dom = await JSDOM.fromURL(url.href, {
     resources: "usable", runScripts: "dangerously",
     beforeParse(window) {
-      window.fetch = (path, options) => fetch(new URL(path, url), {
-        ...options, headers: { ...options.headers, Origin: window.location.origin },
-      });
+      window.AbortController = AbortController;
+      window.fetch = async (path, options) => {
+        const response = await fetch(new URL(path, url), {
+          ...options, headers: { ...options.headers, Origin: window.location.origin },
+        });
+        if (path === "/api/file" && intercept) {
+          intercept = false;
+          delivered.resolve();
+          await delayed.promise;
+        }
+        return response;
+      };
     },
   });
   t.after(() => dom.window.close());
   const { document } = dom.window;
   if (document.readyState !== "complete") await once(dom.window, "load");
   const element = id => document.getElementById(id);
+  const rendered = predicate => new Promise((resolve, reject) => {
+    const stop = () => { observer.disconnect(); clearTimeout(timeout); };
+    const check = () => { if (predicate()) { stop(); resolve(); } };
+    const observer = new dom.window.MutationObserver(check);
+    const timeout = setTimeout(() => { stop(); reject(new Error(element("status").textContent)); }, 15_000);
+    observer.observe(document.body, { childList: true, attributes: true, subtree: true });
+    check();
+  });
+  const switchTo = row => {
+    element("checkout").value = row.checkoutId;
+    element("checkout").dispatchEvent(new dom.window.Event("change"));
+  };
+  const door = name => [...element("entries").querySelectorAll("button")].find(button => button.textContent === name);
+  await rendered(() => !element("browse").hidden && !!door("lib.rs"));
+  switchTo(other);
+  await rendered(() => !element("browse").hidden && !!door("lib.rs"));
+  const previous = door("lib.rs").onclick();
+  await Promise.race([delivered.promise, previous.then(() => assert.fail("File response was not intercepted"))]);
+  switchTo(main);
+  assert.equal(element("entries").childElementCount, 0);
+  assert.equal(element("directory").textContent, "");
+  await rendered(() => !element("browse").hidden && !!door("lib.rs"));
+  delayed.resolve();
+  await previous;
+  assert.equal(element("file-reading").hidden, true);
+  assert.equal(element("file-source").textContent, "");
+  await door("lib.rs").onclick();
+  assert.match(element("file-source").textContent, /fn target/);
+  assert.doesNotMatch(element("file-source").textContent, /quiet_target/);
+  switchTo(other);
+  await rendered(() => !element("browse").hidden && !!door("lib.rs"));
+  await element("read-routes").onclick();
+  const destination = [...element("routes").querySelectorAll("button")].find(button =>
+    /alpha\.ts \[.* → beta\.ts \[.* · imports/.test(button.textContent));
+  assert.ok(destination, element("route-coverage").textContent);
+  await destination.onclick();
+  assert.equal(element("file-source").textContent, moduleSource);
+  await writeFile(join(quiet, "lib.rs"), "pub fn quiet_target() {}\npub fn quiet_caller() { }\n");
+  assert.deepEqual(await answer("routes", { ...routeQuery, generation: route.generation }, 409), { state: "stale" });
+  assert.deepEqual(await answer("file", { ...sourceInput, digest: opened.digest }, 409), { state: "stale" });
+  const updated = await answer("routes", routeQuery);
+  assert.notEqual(updated.generation, route.generation);
+  assert.equal(updated.edges.some(row => row.kind === "calls"), false);
+  const edited = await answer("file", sourceInput);
+  assert.notEqual(edited.digest, opened.digest);
+  const editedTarget = edited.symbols.find(row => row.qualifiedName.endsWith("quiet_target"));
+  assert.equal(editedTarget.identity, callee.identity);
+  assert.notEqual(editedTarget.id, callee.id);
+  await writeFile(join(quiet, "new-door.txt"), "New\n");
+  assert.deepEqual(await answer("directory", directory(other, page.next), 409), { state: "stale" });
+  await writeFile(registry, JSON.stringify([{ ...grant, state: "archived" }]));
+  assert.deepEqual(await answer("routes", routeQuery, 403), { state: "denied" });
+  assert.deepEqual(await answer("file", sourceInput, 403), { state: "denied" });
+  await door("lib.rs").onclick();
+  assert.equal(element("checkout").value, main.checkoutId);
+  assert.equal(element("file-reading").hidden, true);
+  assert.equal(element("file-source").textContent, "");
+  await writeFile(registry, "[]");
+  assert.deepEqual(await answer("directory", directory(other), 403), { state: "denied" });
+  assert.deepEqual(await answer("projects", {}), [main]);
   const submit = async id => {
     const form = element(id);
     const button = form.querySelector("button");
@@ -144,9 +301,9 @@ test(dashboard ? "installed SDK and dashboard share cited decisions" :
       child.kill();
     }
   };
-  const page = await (await fetch(url.origin)).text();
+  const servedPage = await (await fetch(url.origin)).text();
   await writeFile(join(assets, "index.html"), "<title>replaced</title>");
-  assert.equal(await (await fetch(url.origin)).text(), page);
+  assert.equal(await (await fetch(url.origin)).text(), servedPage);
   await refuseBeforeListen("invalid-record");
   const metadata = join(modules, "dashboard", "package.json");
   const installed = JSON.parse(await readFile(metadata, "utf8"));

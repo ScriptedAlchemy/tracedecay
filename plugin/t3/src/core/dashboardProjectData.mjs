@@ -1,0 +1,107 @@
+import { createHash } from 'node:crypto';
+import * as Effect from 'effect/Effect';
+import * as Result from 'effect/Result';
+import * as Schema from 'effect/Schema';
+import { DashboardProjectError } from './dashboardProjects.ts';
+import { git } from './git.mjs';
+import { gitHead, sha256Hex } from './hex.ts';
+import { codePath } from './path.ts';
+import { makeReadPolicy } from './readPolicy.ts';
+import { readSourceRange, SourceRangeQuery } from './sourceRange.ts';
+import { graphInput, standaloneSurveyInput } from './survey.ts';
+
+const address = { projectId: sha256Hex, checkoutId: sha256Hex };
+const addressed = schema => schema.mapFields(fields => ({ ...fields, ...address }), { unsafePreserveChecks: true });
+const route = graphInput.mapFields(({ checkoutId, reviewUnused, ...fields }) => ({
+  ...fields, generation: Schema.optionalKey(sha256Hex),
+}));
+const source = SourceRangeQuery.mapFields(fields => ({
+  ...fields, head: gitHead, digest: Schema.optionalKey(sha256Hex),
+  route: Schema.optionalKey(route.mapFields(fields => ({ ...fields, generation: sha256Hex, edgeId: sha256Hex }))),
+}), { unsafePreserveChecks: true });
+
+const stale = () => new DashboardProjectError({ reason: 'stale' });
+const unavailable = () => new DashboardProjectError({ reason: 'unavailable' });
+const hash = value => createHash('sha256').update(value).digest('hex');
+const headOf = root => git(root, ['rev-parse', '--verify', '--quiet', 'HEAD']).pipe(
+  Effect.map(value => value.trim()), Effect.catchIf(error => error.code === 1, () => Effect.succeed(null)),
+  Effect.mapError(unavailable),
+);
+
+function candidateGraph(reader, query) {
+  return reader.worldGraph({ paths: query.paths, head: query.head }).pipe(Effect.flatMap(graph => {
+    if (graph.state === 'stale' || (query.generation !== undefined && graph.generation !== query.generation))
+      return Effect.fail(stale());
+    return graph.state === 'partial' ? Effect.succeed(graph) : Effect.fail(unavailable());
+  }));
+}
+
+export function dashboardProjectMethods(projects, useReader, run, invalidInput) {
+  const read = (schema, operation) => run((input) => Effect.gen(function* () {
+    const { projectId, checkoutId, ...query } = yield* Schema.decodeUnknownEffect(addressed(schema),
+      { onExcessProperty: 'error' })(input).pipe(Effect.mapError(invalidInput));
+    const selection = { projectId, checkoutId };
+    const { root } = yield* projects.authorize(selection);
+    const answer = yield* Effect.result(useReader(root, reader => reader.checkoutId === checkoutId
+      ? operation(reader, query, root) : Effect.fail(unavailable())));
+    yield* projects.authorize(selection);
+    return { ...(yield* Effect.fromResult(answer)), ...selection };
+  }));
+
+  return {
+    projects: run(input => Object.keys(input ?? {}).length === 0 && input !== null && typeof input === 'object' && !Array.isArray(input)
+      ? projects.list() : Effect.fail(invalidInput())),
+    directory: read(standaloneSurveyInput, (reader, input) => Effect.map(reader.survey(input), page => {
+      const { head, generation, branch, count, total, entries, next, partial, observedAt } = page;
+      return { directory: input.directory, head, generation, branch, entries, next, observedAt,
+        coverage: { files: count, entries: total, partial } };
+    })),
+    routes: read(route, (reader, query) => candidateGraph(reader, query)),
+    file: read(source, (reader, query, root) => Effect.gen(function* () {
+      const { head, digest, route: via, ...range } = query;
+      if (head !== (yield* headOf(root)) || (via && via.head !== head)) return yield* stale();
+      const policy = yield* makeReadPolicy(root);
+      const entry = yield* policy.inspect(range.path);
+      if (entry.class !== 'tracked' && entry.class !== 'untracked') {
+        if (digest !== undefined || via) return yield* stale();
+        return { state: 'boundary', path: range.path, head, reason: entry.class };
+      }
+      const result = yield* Effect.result(readSourceRange(range, () => policy.read(entry)));
+      if (Result.isFailure(result)) {
+        if (digest !== undefined || via) return yield* stale();
+        const error = result.failure;
+        if (error.reason !== 'binary' && error.reason !== 'out-of-range' && error.policy !== 'too-large') return yield* error;
+        return { state: 'unsupported', path: range.path, head, reason: error.policy ?? error.reason,
+          ...(error.totalLines !== undefined && { totalLines: error.totalLines }) };
+      }
+      const body = result.success;
+      if (digest !== undefined && body.digest !== digest) return yield* stale();
+      const answer = yield* Effect.option(reader.projectCode({ operation: 'symbols', filePath: range.path, limit: 100 }));
+      let symbols = [], coverage = { state: 'unsupported', limited: false, unresolved: 0 };
+      if (answer._tag === 'Some') {
+        const data = answer.value;
+        if (data.state === 'stale') return yield* stale();
+        if (data.index.headCommit !== head) return yield* stale();
+        const citation = data.sourceDigests.find(row => row.path === range.path && row.verified);
+        if (citation && citation.digest !== body.digest) return yield* stale();
+        if (citation) {
+          symbols = data.nodes.filter(row => row.path === range.path && row.startLine <= row.endLine && row.endLine <= body.totalLines)
+            .map(({ id, identity, qualifiedName, kind, startLine, endLine }) => ({
+              id, identity, qualifiedName, kind, startLine, endLine,
+            }));
+          coverage = { state: 'indexed', limited: data.coverage.resultLimitReached || symbols.length < data.nodes.length,
+            unresolved: data.coverage.pendingReferences };
+        }
+      }
+      if (via) {
+        const graph = yield* candidateGraph(reader, via);
+        const edge = graph.edges.find(row => row.id === via.edgeId);
+        if (!edge || !graph.nodes.some(node => node.id === edge.target && node.path === range.path)) return yield* stale();
+      }
+      const current = yield* readSourceRange(range, path => policy.readAllowed(path)).pipe(Effect.mapError(stale));
+      if (body.digest !== current.digest || head !== (yield* headOf(root))) return yield* stale();
+      return { state: 'source', ...body, head, generation: hash(JSON.stringify([reader.checkoutId, head, range.path, body.digest])),
+        symbols, coverage };
+    })),
+  };
+}

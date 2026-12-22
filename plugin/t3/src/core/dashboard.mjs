@@ -100,7 +100,8 @@ export async function startDashboard(client, history) {
     } catch (error) {
       const deadline = deadlineState(error);
       if (deadline) return reply(408, deadline);
-      if (error.reason) return reply(error.reason === 'invalid-input' ? 400 : 409, { state: error.reason });
+      if (error.reason) return reply(error.reason === 'invalid-input' ? 400 : error.reason === 'denied' ? 403 : 409,
+        { state: error.reason });
       reply(500, { state: 'internal-error' });
     }
   });
