@@ -1,0 +1,110 @@
+// Measure warm project reads against a real checkout. CI does not run this.
+// T3_ROOT=<host> TRACEDECAY_BENCH_REPO=<checkout> TRACEDECAY_BENCH_PATH=<file> \
+//   node --test plugin/t3/test/hostCodeBenchmark.mjs
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { readFile, realpath } from 'node:fs/promises';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import * as Effect from 'effect/Effect';
+import { hostCode } from './hostCodeFixture.mjs';
+
+for (const name of ['T3_ROOT', 'TRACEDECAY_BENCH_REPO', 'TRACEDECAY_BENCH_PATH'])
+  assert.ok(process.env[name], `Set ${name} to measure warm project reads.`);
+
+const unavailable = result => result.coverage.state === 'unavailable';
+const percentile = (values, fraction) => {
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * fraction))];
+};
+const round = value => Math.round(value * 10) / 10;
+
+test('benchmark repeated warm project reads against a real checkout',
+  { timeout: 600000 }, async t => {
+    const benchRoot = await realpath(process.env.TRACEDECAY_BENCH_REPO);
+    const { host, query } = await hostCode(t, benchRoot);
+    const probePath = process.env.TRACEDECAY_BENCH_PATH;
+    const repetitions = Number(process.env.TRACEDECAY_BENCH_READS ?? 40);
+    const sample = () => ({ rss: process.memoryUsage().rss, cpu: process.cpuUsage() });
+    assert.ok(Number.isSafeInteger(repetitions) && repetitions > 0);
+    // Filter to this test process's Node worker. Counting ps itself would inflate RSS.
+    const childrenRss = () => execFileSync('ps', ['-axo', 'ppid=,rss=,comm='], { encoding: 'utf8' })
+      .split('\n').map(row => row.trim().split(/\s+/))
+      .filter(([ppid, , command]) => ppid === String(process.pid) && /(^|\/)node$/.test(command))
+      .reduce((sum, [, rss]) => sum + Number(rss), 0) * 1024 || null;
+    const measured = await host.run(Effect.gen(function* () {
+      const input = { operation: 'status' };
+      const coldStart = performance.now();
+      const cold = yield* query(input);
+      const coldMs = performance.now() - coldStart;
+      const warm = [];
+      for (let index = 0; index < repetitions; index++) {
+        const start = performance.now();
+        const result = yield* query(input);
+        warm.push(performance.now() - start);
+        assert.equal(unavailable(result), false);
+        assert.equal(result.index.generation, cold.index.generation);
+      }
+      // Sample a separate read so running ps does not perturb the warm latencies.
+      let workerRssDuringRead = childrenRss();
+      const sampler = setInterval(() => {
+        const rss = childrenRss();
+        if (rss) workerRssDuringRead = Math.max(workerRssDuringRead ?? 0, rss);
+      }, 100);
+      try {
+        yield* query(input);
+      } finally {
+        clearInterval(sampler);
+      }
+      const probeStart = performance.now();
+      const symbols = yield* query({ operation: 'symbols', filePath: probePath });
+      const probeMs = performance.now() - probeStart;
+      // Steady state: let post-query work finish, then observe consecutive windows in which no
+      // query is in flight. Each window is reported; none is discarded.
+      yield* Effect.sleep('1000 millis');
+      const idle = [];
+      for (let index = 0; index < 3; index++) {
+        const childrenStart = childrenRss();
+        const start = sample();
+        yield* Effect.sleep('2000 millis');
+        const end = sample();
+        const childrenEnd = childrenRss();
+        idle.push({ windowMs: 2000, hostRssDeltaBytes: end.rss - start.rss,
+          workerRssDeltaBytes: childrenStart && childrenEnd ? childrenEnd - childrenStart : null,
+          hostCpuMs: (end.cpu.user - start.cpu.user + end.cpu.system - start.cpu.system) / 1000 });
+      }
+      return { cold, coldMs, warm, symbols, probeMs, rss: process.memoryUsage().rss, childrenRss: childrenRss(),
+        workerRssDuringRead, idle };
+    }));
+    const coverage = measured.cold.coverage;
+    t.diagnostic(JSON.stringify({
+      repository: benchRoot,
+      reads: { cold: { ms: round(measured.coldMs), state: coverage.state },
+        warm: { count: measured.warm.length, medianMs: round(percentile(measured.warm, 0.5)),
+          p95Ms: round(percentile(measured.warm, 0.95)), maxMs: round(Math.max(...measured.warm)) } },
+      coverage: { state: coverage.state, filesListed: coverage.filesListed,
+        filesIndexed: coverage.filesIndexed, filesSkipped: coverage.filesSkipped,
+        filesUnsupported: coverage.filesUnsupported, filesFailed: coverage.filesFailed,
+        pendingReferences: coverage.pendingReferences, indexedLanguages: coverage.indexedLanguages,
+        resultLimitReached: coverage.resultLimitReached },
+      index: measured.cold.index,
+      stats: measured.cold.stats,
+      process: { hostRssBytes: measured.rss, workerRssBytes: measured.childrenRss,
+        workerRssDuringReadBytes: measured.workerRssDuringRead,
+        idle: measured.idle.map(window => ({ windowMs: window.windowMs,
+          hostRssDeltaBytes: window.hostRssDeltaBytes, workerRssDeltaBytes: window.workerRssDeltaBytes,
+          hostCpuMs: round(window.hostCpuMs) })) },
+      symbolProbe: { path: probePath, ms: round(measured.probeMs), nodes: measured.symbols.nodes.length,
+        filesIndexed: measured.symbols.coverage.filesIndexed, generation: measured.symbols.index.generation,
+        coverage: measured.symbols.coverage.state,
+        limitations: measured.symbols.coverage.limitations },
+    }, null, 1));
+    assert.equal(unavailable(measured.cold), false, 'the real checkout must be answered by the worker');
+    assert.equal(measured.warm.length, repetitions);
+    // An explicit file query must focus and analyze the requested source.
+    assert.equal(unavailable(measured.symbols), false, probePath + ' must be answered by the worker');
+    const cited = measured.symbols.sourceDigests.find(row => row.path === probePath);
+    assert.equal(cited?.verified, true);
+    assert.equal(cited.digest, createHash('sha256').update(await readFile(join(benchRoot, probePath))).digest('hex'));
+  });
