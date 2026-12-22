@@ -218,6 +218,11 @@ export function mountWorld(
     renderer.clear();
     graphics.trackSubmission(true);
   }
+  /** Take the last frame away until another is drawn. A hidden page draws nothing, but its pixels would still be there. */
+  function conceal() {
+    graphics.discardStaged();
+    hideFrame();
+  }
   return {
     update: map.update,
     presence: map.presence,
@@ -251,10 +256,11 @@ export function mountWorld(
             if (firstFrame) changed = true;
           } else {
             graphics.draw(scene, camera);
+            canvas.style.removeProperty('visibility');
             presented();
           }
         },
-        clearSoftwareFrame,
+        clearSoftwareFrame, conceal,
         get neutralFrame() { return neutral || !displayed || lost; },
         waitForPaint(ready: () => boolean) { paintReady = ready; },
         release(outdoors = false, retained?: PublicCoast) {

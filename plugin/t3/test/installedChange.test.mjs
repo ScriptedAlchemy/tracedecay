@@ -163,6 +163,23 @@ test('a changed file shows its lines inside its building, a caller and the way b
         await lines.waitFor();
         await shot('back');
 
+        // A page shown again holds its lines back until the checkout answers for this reader.
+        const hide = hidden => page.evaluate(hidden => {
+          if (hidden) Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+          else delete document.hidden;
+          document.dispatchEvent(new Event('visibilitychange'));
+        }, hidden);
+        const scene = await page.locator('canvas[data-scene="file"]').elementHandle();
+        await hide(true);
+        await lines.waitFor({ state: 'hidden' });
+        // The scene draws nothing now, so its last frame has to go too.
+        await page.waitForFunction(canvas => getComputedStyle(canvas).visibility === 'hidden', scene);
+        await shot('hidden');
+        await hide(false);
+        await lines.waitFor();
+        await page.locator('canvas[data-scene="file"]').waitFor();
+        await shot('shown-again');
+
         // An edit under the reader leaves the lines alone and says so.
         await writeFile(join(root, 'src/price.ts'), after.replace('- 1', '- 2'));
         await page.getByText('changed while it was open.', { exact: false }).waitFor();

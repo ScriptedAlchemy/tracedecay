@@ -81,6 +81,8 @@ const signs: Record<Address, string> = {
   pier: 'Wharf · Harbor steps', library: 'Library · West lane', cottage: 'Cottage · Stone bridge',
 };
 
+const pinned = (view?: InteriorView) => !!view && 'file' in view && !!view.board;
+
 type World = ReturnType<typeof mountWorld>;
 type Scene = ReturnType<typeof coastalScene>;
 const civicRoads = addresses.map(coastalRoute);
@@ -140,6 +142,8 @@ function streetGraphics(ready: (available: boolean) => void, continuous: boolean
       }
     },
     room(view?: InteriorView, status?: (value: Loading) => void) {
+      // A board taken down on a hidden page may show lines that this reader can no longer read.
+      if (document.hidden && pinned(interior) && !pinned(view)) surface?.conceal();
       interior = view;
       feedback = status;
       scene?.room(view, status);
