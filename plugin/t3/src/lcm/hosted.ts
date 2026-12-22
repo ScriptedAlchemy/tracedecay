@@ -77,9 +77,12 @@ const enqueueRun = (paused: Queue | undefined, run: PausedRun): Queue => {
 type StopReason = NonNullable<State['stopped']>[number]['reason'];
 type TaskContext = FeatureTaskContext['Service'];
 const withoutTurn = ({ turn: _turn, tries: _tries, ...run }: PausedRun): PausedRun => run;
-const onOwnTurn = (run: PausedRun): PausedRun => ({ turn: 'own', ...run });
+const withTurn = (runs: readonly PausedRun[], runId: RunId) => runs.map((run): PausedRun => run.runId === runId ? { turn: 'own', ...run } : run);
+// An active run writes often enough to move the thread between two reads.
+const whileMoving = { times: 4, while: (error: { readonly reason: string }) => error.reason === 'stale' };
 /**
- * What one action may still start when a run ends. Runs that wait for their own turn go first. A completed run may then resume the newest waiting run. A resumed run starts nothing more.
+ * What one action may still start when a run ends. Runs that wait for their own turn go first. A
+ * completed run may then resume the newest waiting run. A resumed run starts nothing more.
  */
 const nextRun = ({ active }: State, paused: Paused, runId: RunId, scope: PluginOperationScope, now: number) => {
   const entry = paused.runs.find(run => run.runId === runId);
@@ -115,7 +118,7 @@ const finishRun = (state: State, runId: RunId, { claim, logicalTime }: Pick<Task
   if (busy) return { ...plan, state: pausedState(settled, rest, state.paused) };
   const details = { ...state.paused, reason: 'waiting' } as const;
   if (next !== undefined && occupied) return { ...plan,
-    state: pausedState(idle, rest.map(run => run === next || run.runId === next.runId ? onOwnTurn(run) : run), { ...details, reason: 'thread-busy' }) };
+    state: pausedState(idle, withTurn(rest, next.runId), { ...details, reason: 'thread-busy' }) };
   if (next === undefined || threadRefreshed) return { ...plan, state: pausedState(idle, rest.map(withoutTurn), details) };
   const job = resumeJob(claim.scope, next, claim.taskId, next.turn && next.tries);
   return { ...plan, state: activate(pausedState(idle, rest, details), next, job, logicalTime), jobs: [job] };
@@ -348,10 +351,10 @@ const summarizeCompletedRun = defineFeatureTask({
       ? beginThreadRevalidation.pipe(Effect.tap(done => Effect.sync(() => { threadRefreshed = done; }))) : Effect.succeed(false));
     const finish = (plan: FeatureDomainPlan) =>
       finishRun(state, payload.runId, { claim, logicalTime }, plan, threadRefreshed, occupied);
-    const settled = queued ? finish(unchanged) : unchanged;
+    const settled = () => queued ? finish(unchanged) : unchanged;
     // Only saved output or the next unclaimed step can make progress on a replay.
     const recovered = before.value?.status === 'reserved' ? before.value : undefined;
-    if (before.value !== null && recovered === undefined) return settled;
+    if (before.value !== null && recovered === undefined) return settled();
     // Every send commits its reservation first. An earlier attempt that left none sent nothing and
     // may start over, unless it already settled this run.
     if (before.value === null && !queued && state.latestRun?.runId === payload.runId) return unchanged;
@@ -404,11 +407,10 @@ const summarizeCompletedRun = defineFeatureTask({
       const spent = previousDispatch.outcome === undefined ? 'interrupted' : 'no-publication';
       return endRun(recovered.ordinal, spent, previousDispatch.outcome === 'not-dispatched' ? {} : { issue: spent });
     }
-    // An active run writes often enough to move the thread between these reads.
     const view = yield* Effect.gen(function* () {
       const workspace = yield* workspaceFor(scope);
       return { workspace, run: yield* readSummaryRun(workspace, payload.runId), occupied: yield* threadOccupied(workspace) };
-    }).pipe(Effect.retry({ times: 4, while: error => error.reason === 'stale' }));
+    }).pipe(Effect.retry(whileMoving));
     const { workspace, run } = view;
     occupied = view.occupied;
     if (run.completedAt === null || run.status !== payload.status ||
@@ -416,7 +418,7 @@ const summarizeCompletedRun = defineFeatureTask({
         DateTime.toEpochMillis(run.completedAt) !== completedAt ||
         run.ordinal === state.publication?.ordinal ||
         // A waiting run, or one with paid steps, joins the history behind a newer publication.
-        (run.ordinal < (state.publication?.ordinal ?? 0) && !queued && !recovered)) return settled;
+        (run.ordinal < (state.publication?.ordinal ?? 0) && !queued && !recovered)) return settled();
 
     const runPointer = { runId: run.id, ordinal: run.ordinal };
     const skipped = (reason: SkipReason, issue?: State['generationIssue']) => endRun(run.ordinal, reason, { ...(issue && { issue }) });
@@ -444,7 +446,7 @@ const summarizeCompletedRun = defineFeatureTask({
       if (ahead.working) return emptyPlan(joined);
       if (occupied) {
         const { active: _active, ...idle } = joined;
-        return emptyPlan(pausedState(idle, runs.map(run => run.runId === ahead.run.runId ? onOwnTurn(run) : run), { ...paused, ...counts, reason: 'thread-busy' }));
+        return emptyPlan(pausedState(idle, withTurn(runs, ahead.run.runId), { ...paused, ...counts, reason: 'thread-busy' }));
       }
       const job = resumeJob(scope, ahead.run, claim.taskId);
       return { ...emptyPlan(activate(joined, ahead.run, job, logicalTime)), jobs: [job] };
@@ -456,7 +458,7 @@ const summarizeCompletedRun = defineFeatureTask({
       const current = yield* Effect.gen(function* () {
         const workspace = yield* workspaceFor(scope);
         return { workspace, occupied: !refused && (yield* threadOccupied(workspace)) };
-      }).pipe(Effect.retry({ times: 4, while: error => error.reason === 'stale' }));
+      }).pipe(Effect.retry(whileMoving));
       const moved = !sameWorkspace(workspace, current.workspace);
       if ((moved || current.occupied) && !(yield* refresh)) return yield* new FeatureEvidenceError({ reason: 'stale' });
       const { runs, ...counts } = enqueueRun(state.paused, { ...pausedRun(stepIndex, stepIndex + (answered ? 1 : 0)),
