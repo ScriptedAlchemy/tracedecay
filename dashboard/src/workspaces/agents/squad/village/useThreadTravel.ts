@@ -90,9 +90,17 @@ export function useThreadTravel({ destination, following, thread, followDigest, 
   const lastWork = owner && observedDestination(owner, value?.head);
   // The tab displaced on arrival is a starting point. Newer observed work
   // takes precedence, even if the old file is still open behind the game.
-  const [visit, setVisit] = useState<Visit | undefined>(() => {
+  function displaced(): Visit | undefined {
     if (work?.followFile && owner) return { actor: owner.actor.id, file: work.followFile, at: lastWork?.at };
-  });
+  }
+  const [visit, setVisit] = useState(displaced);
+  // Until the first roster arrives there is no resident to start from.
+  const arriving = !!work?.arriving;
+  const [waiting, wait] = useState(arriving);
+  if (waiting && !arriving) {
+    wait(false);
+    setVisit(displaced());
+  }
   const [paused, pause] = useState(false);
   const [guidance, guide] = useState<Guidance>();
   const [attempt, retry] = useState(0);
@@ -142,6 +150,7 @@ export function useThreadTravel({ destination, following, thread, followDigest, 
   const targetId = JSON.stringify([following, followDigest, actor?.id, actor?.threadId, actor?.checkout?.id, actor?.checkout?.branch,
     path, destination, deniedLocation, path ? undefined : home, withoutMap && local, attempt]);
   const initial = useRef(targetId);
+  if (waiting) initial.current = targetId;
   const automatic = !!(explicit || destination || journey?.switched || visit || initial.current !== targetId || attempt);
   // A refresh may replace the checkout or remove a working file without a new observation.
   // Revalidate an existing course without turning the initial survey into an automatic visit.

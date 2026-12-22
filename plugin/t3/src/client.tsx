@@ -2,7 +2,8 @@ import { useFeatureClient } from '@t3tools/plugin-api/feature-client';
 import type { PluginPageProps, UiPlugin, WorkspacePanelProps } from '@t3tools/plugin-api/ui';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { Actor, RequestOwner, Squad, ProjectWork, FileGate, VillageViewpoint } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
-import { beginVisit, crossing as pageCrossing } from '../../../dashboard/src/workspaces/agents/squad/village/threadTravel.ts';
+import { useScopedState } from '../../../dashboard/src/workspaces/agents/squad/scopedState.ts';
+import { beginVisit, crossingFor, passage } from '../../../dashboard/src/workspaces/agents/squad/village/threadTravel.ts';
 import { operatorVisit } from '../../../dashboard/src/workspaces/agents/squad/village/operatorVisit.ts';
 import { ResidentEvidence } from './ResidentEvidence.tsx';
 import { SquadView } from '../../../dashboard/src/workspaces/agents/squad/SquadView.tsx';
@@ -12,7 +13,7 @@ import { ThreadLoom } from './loom/ThreadLoom.tsx';
 import type { ProjectSnapshot } from './loom/project.ts';
 import { ImpactPanel } from './ImpactPanel.tsx';
 import { SummaryPanel } from './SummaryPanel.tsx';
-import { ProjectNavigation, useProjectTravel } from './ProjectNavigation.tsx';
+import { ProjectNavigation, useProjectsSettling, useProjectTravel } from './ProjectNavigation.tsx';
 import { sourceOwner, squadForProject, threadKey } from './projection.ts';
 import { readPages } from './readPages.ts';
 import { createRepositorySelection, projectFolderLabel, repositoryLabels } from './repositorySelection.ts';
@@ -75,26 +76,62 @@ function savePanelState(panel: string, state: PanelState) {
   }
 }
 
-function ProjectPanel({ environmentId, projectId, workspace, pageActions, pageBridge }: {
+type Passage = ReturnType<typeof passage>;
+// Newer hosts give the panels and pages of one release a shared identity. The pinned SDK predates it.
+type Presented = { readonly presentation?: object | undefined };
+
+/** The scene that this surface shows, and a key that ends its visit when the host replaces the identity. */
+function useScene(presentation: object | undefined, own?: object) {
+  function open() {
+    const bridge = passage(own && crossingFor(own));
+    if (presentation) bridge.share(crossingFor(presentation));
+    return { bridge, presentation, session: 0 };
+  }
+  const [scene, save] = useState(open);
+  let held = scene;
+  if (presentation && scene.presentation !== presentation) {
+    if (scene.presentation) held = { ...open(), session: scene.session + 1 };
+    else {
+      // The host resolves its session after the first render. The mounted scene joins without a rebuild.
+      scene.bridge.share(crossingFor(presentation));
+      held = { ...scene, presentation };
+    }
+    save(held);
+  }
+  return held;
+}
+
+/** The world before a project's first roster. It observes nobody and claims nothing about them. */
+function unreadSquad(scope: string): Squad {
+  return { scope, actors: [], operations: [], requests: [], coverage: {
+    actors: 'unavailable', operations: 'unavailable', requests: 'unavailable', stale: false, reasons: [] } };
+}
+
+function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge, pageBridge }: {
   environmentId: string;
   projectId: string;
   workspace?: WorkspacePanelProps;
   pageActions?: PluginPageProps['actions'];
-  pageBridge?: ProjectWork['pageBridge'];
+  bridge: Passage;
+  pageBridge?: Passage | undefined;
 }) {
   const client = useFeatureClient();
   const projectTravel = useProjectTravel();
+  const settling = useProjectsSettling() && bridge.shared;
+  const squadScope = JSON.stringify([environmentId, projectId]);
   const activity = workspace?.activity;
   const inspect = useRef<NonNullable<ProjectWork['inspectPath']> | null>(null);
   const tools = useRef<HTMLDetailsElement | null>(null);
   const inspectionOrigin = useRef<HTMLElement | null>(null);
-  const [compaction, setCompaction] = useState<ThreadSummary['compaction']>();
-  const [snapshot, setSnapshot] = useState<ProjectSnapshot | null>(null);
+  const panel = JSON.stringify([environmentId, projectId, workspace?.scope.threadId]);
+  // T3 can keep this page mounted for another project. Every reading below belongs to one stay in one project.
+  const [compaction, setCompaction] = useScopedState<ThreadSummary['compaction']>(panel, () => undefined);
+  const [snapshot, setSnapshot] = useScopedState<ProjectSnapshot | null>(panel, () => null);
   const model: Squad | undefined = snapshot?.squad;
-  const [loomOpen, setLoomOpen] = useState(false);
+  const [loomOpen, setLoomOpen] = useScopedState(panel, () => false);
   const loomButton = useRef<HTMLButtonElement>(null);
-  const [warning, setWarning] = useState<string | null>('Reading project evidence…');
-  const [paging, setPaging] = useState(false);
+  const [warning, setWarning] = useScopedState<string | null>(panel, () => 'Reading project evidence…');
+  const [paging, setPaging] = useScopedState(panel, () => false);
   const notice = warning ?? (paging ? 'Refreshing project evidence…' : null);
   const current = workspace && model?.actors.find(actor => actor.id === threadKey(workspace.scope.threadId));
   const operator = workspace && current && model && !notice && !model.coverage.stale
@@ -112,25 +149,33 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, pageBr
   const gateKey = (checkoutId: string) => JSON.stringify([environmentId, projectId, repository, checkoutId]);
   const actorActions = workspace !== undefined || repository === undefined;
   const repositoryNames = useMemo(() => repositoryLabels(repositoryChoice.offered), [repositoryChoice.offered]);
-  const [sourceError, setSourceError] = useState<string | null>(null);
-  const [canInspect, setCanInspect] = useState(false);
-  const panel = JSON.stringify([environmentId, projectId, workspace?.scope.threadId]);
+  const [sourceError, setSourceError] = useScopedState<string | null>(panel, () => null);
+  const [canInspect, setCanInspect] = useScopedState(panel, () => false);
+  const [refused, setRefused] = useScopedState(panel, () => false);
   const [visit] = useState(() => {
     const token = workspace?.followSession;
     if (token && threadId)
-      return beginVisit(token, environmentId, projectId, panel);
+      return beginVisit(token, environmentId, projectId, panel, bridge);
   });
   useLayoutEffect(() => { visit?.activate(); }, [visit]);
+  const [sourceReturn, setSourceReturn] = useScopedState(panel, () => panelStates.get(panel)?.source);
+  const [inspection, setInspection] = useScopedState(panel, () => sourceReturn);
+  const [returning, setReturning] = useScopedState<RequestOwner | undefined>(panel, () => undefined);
+  const [selectedId, select] = useScopedState<string | null>(panel, () => panelStates.get(panel)?.selectedId ?? null);
+  // The walk goes on while this project's first roster is read. An explicit return waits for its resident instead.
+  const staged = useRef(false);
+  const arriving = !model && !refused && (staged.current || (!!bridge.stance && !sourceReturn && !returning && !requests.has(panel)));
+  const shown = model ?? (arriving ? unreadSquad(squadScope) : undefined);
+  useLayoutEffect(() => { staged.current = !!shown; });
+  // The surface that this one replaces parks its scene after this first render. Look again before painting.
+  const [, lookAgain] = useState(false);
+  useLayoutEffect(() => { if (bridge.shared) lookAgain(true); }, [bridge]);
   const crossing = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const canvas = pageBridge?.canvas ?? visit?.journey.bridge?.canvas;
-    if (!model && canvas && crossing.current)
+    const { canvas } = bridge;
+    if (!shown && canvas && crossing.current)
       crossing.current.replaceChildren(canvas);
-  }, [model, visit, pageBridge]);
-  const [sourceReturn, setSourceReturn] = useState(() => panelStates.get(panel)?.source);
-  const [inspection, setInspection] = useState(sourceReturn);
-  const [returning, setReturning] = useState<RequestOwner>();
-  const [selectedId, select] = useState<string | null>(() => panelStates.get(panel)?.selectedId ?? null);
+  }, [!shown, bridge]);
   useLayoutEffect(() => {
     if (!inspection) return;
     let active = true;
@@ -223,6 +268,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, pageBr
           if (outcome.kind === 'denied' || outcome.kind === 'terminal') {
             repositories.revoke();
             revision = undefined;
+            setRefused(true);
             setSnapshot(null);
             setLoomOpen(false);
             setCanInspect(false);
@@ -238,6 +284,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, pageBr
           return;
         }
         setCanInspect(true);
+        setRefused(false);
         if (outcome.status === 'busy') {
           setWarning(outcome.state === 'retrying' ? 'Recovering project evidence…' : updating);
           return;
@@ -245,7 +292,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, pageBr
         if (outcome.status === 'complete') {
           setCompaction(outcome.threads.find(thread => thread.threadId === threadId)?.compaction);
           setSnapshot({
-            squad: squadForProject(JSON.stringify([environmentId, projectId]), outcome.threads,
+            squad: squadForProject(squadScope, outcome.threads,
               outcome.truncated, outcome.actorCount, outcome.lastReplayGap),
             threads: outcome.threads,
           });
@@ -356,7 +403,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, pageBr
     {toolsDrawer}
   </>;
 
-  return <div className={`td-project-world${model ? '' : ' td-project-world-loading'}`}
+  return <div className={`td-project-world${shown ? '' : ' td-project-world-loading'}`}
     onClickCapture={event => {
       if (tools.current?.open && event.target instanceof Element && event.target.closest('.td-symbol-open')) {
         inspectionOrigin.current = null;
@@ -370,8 +417,8 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, pageBr
       tools.current.open = false;
       tools.current.querySelector<HTMLElement>(':scope > summary')?.focus();
     }}>
-    {!model && (pageBridge || visit?.journey.switched) && <div className="td-crossing" ref={crossing} aria-hidden="true" />}
-    {!model && utilities}
+    {!shown && (pageBridge || bridge.canvas || visit?.journey.switched) && <div className="td-crossing" ref={crossing} aria-hidden="true" />}
+    {!shown && utilities}
     {model && (repositoryChoice.offered.length > 0 || repositoryChoice.withdrawn) &&
       <div className="td-project-navigation-controls">
         {repositoryChoice.offered.length > 0 && <label>Repository
@@ -384,28 +431,34 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, pageBr
         {repositoryChoice.withdrawn && <p role="status">That repository is no longer available. Showing the project folder.</p>}
       </div>}
     {(notice || sourceError) && <p className="td-project-world-notice" role="status">{sourceError || notice}</p>}
-    {model && <SquadView
-      model={warning ? { ...model, coverage: { ...model.coverage, stale: true } } : model}
-      selectedId={selectedId}
+    {shown && <SquadView
+      model={model && warning ? { ...model, coverage: { ...model.coverage, stale: true } } : shown}
+      selectedId={arriving ? null : selectedId}
       utilityControls={utilities}
       projectTravel={projectTravel}
-      {...(workspace && canInspect && {
+      {...(workspace && canInspect && model && {
         renderEvidence: (actor: Actor) => <ResidentEvidence key={actor.id} scope={workspace.scope}
           actor={actor} stale={!!notice || model.coverage.stale} />,
       })}
       projectWork={{
-        pageBridge,
+        pageBridge: pageBridge ?? (bridge.shared ? bridge : undefined),
+        ...(!workspace && { continuous: true }),
+        ...(settling && { settling }),
+        ...(arriving && { arriving, ...(workspace && { currentActorId: threadKey(workspace.scope.threadId) }) }),
         ...(actorActions && sourceReturn && sourceAction && { sourceReturn: sourceReturn.origin }),
-        ...(projectTravel && !notice && !model.coverage.stale && {
+        ...(projectTravel && model && !notice && !model.coverage.stale && {
           rememberGate: (gate: FileGate) => {
             if (currentChoice()) rememberPanelValue(projectGates, gateKey(gate.checkoutId), gate);
           },
-          ...(!workspace && { returnGate: (checkoutId: string) => currentChoice() ? projectGates.get(gateKey(checkoutId)) : undefined }),
         }),
-        ...(__TRACEDECAY_HAS_ENGINE__ && { ...worldReaders, startOnFoot: !!projectTravel || !!visit }),
+        ...(!workspace && (arriving || projectTravel) && (arriving || (!notice && !model?.coverage.stale)) && {
+          returnGate: (checkoutId: string) => currentChoice() ? projectGates.get(gateKey(checkoutId)) : undefined,
+        }),
+        // A thread's roster names its checkout. Its readers wait for that, so its streets are read once.
+        ...(__TRACEDECAY_HAS_ENGINE__ && { ...(!(arriving && workspace) && worldReaders), startOnFoot: !!projectTravel || !!visit }),
         ...(repository !== undefined && { selectedRepository: repository }),
         // The Tools drawer reads this thread's checkout. A path in a chosen repository is not a path there.
-        ...(workspace && canInspect && !notice && !model.coverage.stale && repository === undefined && {
+        ...(workspace && canInspect && !notice && !model?.coverage.stale && repository === undefined && {
           inspectPath: (path, symbol) => {
             if (currentChoice()) inspectPath(path, symbol);
           },
@@ -421,7 +474,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, pageBr
         },
         ...(workspace && current && {
           currentActorId: current.id,
-          ...(visit && !notice && !model.coverage.stale && repository === undefined && {
+          ...(visit && !notice && !model?.coverage.stale && repository === undefined && {
             journey: visit.journey,
             ...(typeof workspace.followFile === 'string' && { followFile: workspace.followFile }),
           }),
@@ -437,10 +490,10 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, pageBr
           },
         }),
       }}
-      {...(inspectSelected && actorActions && !notice && !model.coverage.stale && {
+      {...(inspectSelected && actorActions && !notice && !model?.coverage.stale && {
         onInspectFile: (actor: Actor, path: string, camera?: VillageViewpoint) => { if (currentChoice() && actor.id === selectedId) void inspectSelected(path, camera); },
       })}
-      {...(returning && { returnToRequest: returning })}
+      {...(returning && !arriving && { returnToRequest: returning })}
       onSelect={id => {
         if (!currentChoice()) return;
         const next = selectedId === id ? null : id;
@@ -452,7 +505,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, pageBr
         setInspection(undefined);
         select(next);
       }}
-      {...(actorActions && (workspace || pageActions?.openRuntimeRequest) && !notice && !model.coverage.stale && { onOpenRequest: openRequest })}
+      {...(actorActions && (workspace || pageActions?.openRuntimeRequest) && !notice && !model?.coverage.stale && { onOpenRequest: openRequest })}
     />}
     {snapshot && loomOpen && <ThreadLoom snapshot={snapshot} notice={notice} currentId={current?.id}
       onClose={() => {
@@ -462,43 +515,39 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, pageBr
   </div>;
 }
 
-function Panel(props: WorkspacePanelProps) {
+function Panel(props: WorkspacePanelProps & Presented) {
   const { environmentId, projectId } = props.scope;
-  return <ProjectNavigation key={JSON.stringify([environmentId, projectId, props.scope.threadId])}
+  const { bridge, session } = useScene(props.presentation);
+  return <ProjectNavigation key={JSON.stringify([environmentId, projectId, props.scope.threadId, session])}
     environmentId={environmentId} projectId={projectId} {...(props.projectNavigation && { navigation: props.projectNavigation })}>
-    <ProjectPanel environmentId={environmentId} projectId={projectId} workspace={props} />
+    <ProjectPanel environmentId={environmentId} projectId={projectId} workspace={props} bridge={bridge} />
   </ProjectNavigation>;
 }
 
-// The host remounts its feature client and all descendants for each owner.
-// A page identity can recover only the cleared renderer and anonymous coast.
-const crossings = new WeakMap<object, ReturnType<typeof pageCrossing>>();
-
-function ProjectPage({ pageInstance, scope: { environmentId, projectId, threadId }, resultKey, actions, projectNavigation }: PluginPageProps) {
-  const playable = !!environmentId && !!projectId && !!projectNavigation && !resultKey?.startsWith('decision:');
-  const bridge = useMemo(() => {
-    if (!playable) return;
-    return (pageInstance && crossings.get(pageInstance)) ?? pageCrossing();
-  }, [pageInstance, environmentId, playable]);
-  useLayoutEffect(() => {
-    if (pageInstance && bridge) crossings.set(pageInstance, bridge);
-  }, [pageInstance, bridge]);
+// A host identity can recover only the cleared renderer, the anonymous coast and where the walker stood.
+// An older host remounts this page for each project, and its page identity carries the same things.
+function ProjectPage({ pageInstance, presentation, scope: { environmentId, projectId, threadId }, resultKey, actions, projectNavigation }: PluginPageProps & Presented) {
+  const { bridge, session } = useScene(presentation, pageInstance);
   if (!environmentId || !projectId) return <p role="status">Select a project to see its agents.</p>;
-  return <ProjectNavigation key={JSON.stringify([environmentId, projectId])}
+  return <ProjectNavigation key={JSON.stringify([environmentId, session])}
     environmentId={environmentId} projectId={projectId} {...(projectNavigation && { navigation: projectNavigation })}>
     {resultKey?.startsWith('decision:') ? threadId
       ? <DecisionSearchResult key={JSON.stringify([environmentId, projectId, threadId, resultKey])}
         scope={{ environmentId, projectId, threadId }} resultKey={resultKey} actions={actions} />
       : <p role="status">Open this decision from a thread.</p>
-      : <ProjectPanel environmentId={environmentId} projectId={projectId} pageActions={actions} pageBridge={bridge} />}
+      : <ProjectPanel environmentId={environmentId} projectId={projectId} pageActions={actions} bridge={bridge}
+        pageBridge={projectNavigation ? bridge : undefined} />}
   </ProjectNavigation>;
 }
+// Newer hosts keep this page across projects and give it the next one in a single update. Older hosts ignore the flag.
+const projectPage = { kind: 'navigation.page', localId: squadPageLocalId, Component: ProjectPage, retainAcrossProjects: true } as const;
+
 export const uiPlugin = {
   ...identity, target: 'web',
   contributions: [
     { kind: 'workspace.panel', localId: 'agents', Component: Panel, followActiveThread: true },
     { kind: 'view.contribution', surface: 'file.preview.actions', localId: 'file-relationships', Component: FileRelationships },
-    { kind: 'navigation.page', localId: squadPageLocalId, Component: ProjectPage },
+    projectPage,
     backgroundConsumerSearchSource,
     { localId: 'background-context', kind: 'composer.context.codec', codec: backgroundComposerCodec },
   ],

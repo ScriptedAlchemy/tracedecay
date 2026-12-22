@@ -246,7 +246,13 @@ export interface ProjectWork {
   /** The host is opening the playable village, with its own project or thread checkout. */
   readonly startOnFoot?: boolean;
   readonly startFile?: string;
-  readonly pageBridge?: import('./village/threadTravel.ts').Journey['bridge'];
+  /** The host keeps this page mounted when its project changes, so the scene and the walker stay. */
+  readonly continuous?: boolean;
+  /** The host is replacing its project list. What it leaves out is not yet withdrawn. */
+  readonly settling?: boolean;
+  /** The walk is already underway while this scope's first roster is read. */
+  readonly arriving?: boolean;
+  readonly pageBridge?: import('./village/threadTravel.ts').Passage | undefined;
   readonly journey?: import('./village/threadTravel.ts').Journey;
   readonly followFile?: string;
   readonly source?: 'indexed';
