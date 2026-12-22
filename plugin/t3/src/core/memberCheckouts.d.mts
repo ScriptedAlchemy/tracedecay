@@ -13,6 +13,8 @@ export type CheckoutMark = { readonly id: string; readonly commit: string | null
 export function memberKey(project: string, root: string): string;
 export function checkoutMark(checkout: Pick<Checkout, 'root' | 'commonDirectory'>): Effect.Effect<CheckoutMark, Error>;
 export function holdsCommit(root: string, commit: string): Effect.Effect<boolean, Error>;
+/** `unsure` when part of the project could not be looked through. */
+export function seekCheckout(project: string, id: string): Effect.Effect<'here' | 'gone' | 'unsure', Error>;
 export function proveMember(root: string, path: string): Effect.Effect<MemberProof, Error>;
 export function isBare(folder: string): Effect.Effect<boolean, Error>;
 export function tracksInside(root: string, directory: string): Effect.Effect<boolean, Error>;

@@ -24,7 +24,7 @@ import { capture, digest, extensions, logicalPath, placeSuffix, readHead, readSo
 import { ProjectCodeQuery, ProjectCodeQueryResult, untracedTests } from './src/core/projectCode.ts';
 import { queryFrameBytes as frameBytes, queryResultBytes as resultBytes } from './src/core/queryFrame.ts';
 import { readSourceRange } from './src/core/sourceRange.ts';
-import { checkoutMark, checkoutMembers, dropMemberFiles, insideMember, folderCensus, holdsCommit, maxFolderFiles, maxMembers, memberKey, ownSample,
+import { checkoutMark, checkoutMembers, dropMemberFiles, insideMember, folderCensus, holdsCommit, maxFolderFiles, maxMembers, memberKey, ownSample, seekCheckout,
   submoduleCheckout, withheldCheckouts } from './src/core/memberCheckouts.mjs';
 import { surveyCursor } from './src/core/surveyCursor.mjs';
 import { maxProgramBytes, Places, PlaceSearchHit, placeSliceBytes, RepositoryGraph, StandaloneSurvey, Survey,
@@ -1168,13 +1168,16 @@ export function createWorker(project, api, editorDocuments, cache, limits = work
   const projectFolder = project.projectFolder ?? project.workspaceRoot;
   const projectRoot = Effect.sync(() => realpathSync.native(projectFolder));
   const readWithheld = withheldCheckouts(projectFolder);
-  const identifyMember = Effect.fn('TraceDecay.identifyMember')(function* (root, { environmentId, holds }) {
+  const identifyMember = Effect.fn('TraceDecay.identifyMember')(function* (root, { environmentId, original }) {
     const checkout = yield* repository(root).pipe(Effect.orElseSucceed(() => null));
     if (!checkout && !folderBinding(root)) return unavailable;
     const answer = { checkoutId: checkoutAddress(environmentId, root), key: memberKey(yield* projectRoot, checkout?.root ?? root) };
     if (!checkout) return answer;
     answer.checkout = yield* checkoutMark(checkout);
-    if (holds !== undefined) answer.holds = yield* holdsCommit(checkout.root, holds);
+    if (original) {
+      answer.holds = yield* holdsCommit(checkout.root, original.commit);
+      if (answer.holds) answer.original = yield* seekCheckout(yield* projectRoot, original.id);
+    }
     return sameCheckout(checkout, yield* repository(root).pipe(Effect.orElseSucceed(() => null))) ? answer : unavailable;
   });
   const listMembers = Effect.fn('TraceDecay.listMembers')(function* (root, { environmentId }) {

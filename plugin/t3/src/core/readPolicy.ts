@@ -4,7 +4,7 @@ import { isAbsolute, join, sep } from 'node:path';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { git } from './git.mjs';
-import { isBare, tracksInside } from './memberCheckouts.mjs';
+import { isBare, tracksInside, withheldCheckouts } from './memberCheckouts.mjs';
 import { codePath } from './path.ts';
 
 
@@ -158,21 +158,22 @@ const gitClass = (root: string, relative: string, newEditorFile = false) => Effe
   return yield* unavailable();
 });
 
+const readable = (value: ReadClass) => value === 'tracked' || value === 'untracked';
+
 // Git lists the files of a bare repository as untracked ones, but they are that
-// repository's own. One that this checkout tracks, as a test fixture, is a folder like any other.
-const inBareRepository = (root: string, relative: string) => Effect.gen(function* () {
+// repository's own. One that this checkout tracks, as a test fixture, is a folder like any other
+// unless the project's `t3.json` ignores it.
+const inBareRepository = (root: string, project: string, relative: string) => Effect.gen(function* () {
   for (let end = relative.lastIndexOf('/'); end > 0; end = relative.lastIndexOf('/', end - 1)) {
     const folder = relative.slice(0, end);
-    if ((yield* isBare(join(root, folder))) && !(yield* tracksInside(root, folder))) return true;
+    if ((yield* isBare(join(root, folder))) && ((yield* withheldCheckouts(project))(join(root, folder)) || !(yield* tracksInside(root, folder)))) return true;
   }
   return false;
 });
-const classOf = (root: string, relative: string, newEditorFile = false) => Effect.gen(function* () {
+const classOf = (root: string, project: string, relative: string, newEditorFile = false) => Effect.gen(function* () {
   const value = yield* gitClass(root, relative, newEditorFile);
-  return value === 'untracked' && (yield* inBareRepository(root, relative)) ? 'outside' as const : value;
+  return readable(value) && (yield* inBareRepository(root, project, relative)) ? 'outside' as const : value;
 }).pipe(Effect.mapError(gitFailure));
-
-const readable = (value: ReadClass) => value === 'tracked' || value === 'untracked';
 
 // Reads the inspected file through a descriptor that refuses a final symlink,
 // then confirms the descriptor still names the inspected inode. A file swapped
@@ -199,7 +200,8 @@ const readPinned = (absolute: string, identity: Identity) => Effect.acquireUseRe
   handle => Effect.promise(() => handle.close()),
 );
 
-export const makeReadPolicy = Effect.fn('TraceDecay.makeReadPolicy')(function* (checkoutPath: string) {
+/** `projectFolder` holds the `t3.json` that applies, when the checkout is one of several in a project. */
+export const makeReadPolicy = Effect.fn('TraceDecay.makeReadPolicy')(function* (checkoutPath: string, projectFolder?: string) {
   if (typeof checkoutPath !== 'string' || !checkoutPath || checkoutPath.includes('\0')
     || Buffer.byteLength(checkoutPath) > maxPathBytes) return yield* invalidInput();
   const root = yield* fsTry(() => realpath(checkoutPath)).pipe(Effect.mapError(error =>
@@ -220,7 +222,7 @@ export const makeReadPolicy = Effect.fn('TraceDecay.makeReadPolicy')(function* (
         error instanceof ReadPolicyError ? error : unavailable()));
     if (resolved.state === 'refused') return Object.freeze({ path, class: resolved.class }) as Inspection;
     if (resolved.state === 'new-editor-file') return yield* invalidInput();
-    const value = yield* classOf(root, resolved.relative);
+    const value = yield* classOf(root, projectFolder ?? root, resolved.relative);
     const inspection: Inspection = Object.freeze({ path, class: value });
     if (readable(value)) issued.set(inspection, { absolute: resolved.absolute, identity: resolved.identity });
     return inspection;
@@ -238,7 +240,7 @@ export const makeReadPolicy = Effect.fn('TraceDecay.makeReadPolicy')(function* (
     const resolved = yield* resolveRequest(root, path.split('/'), true).pipe(Effect.mapError(error =>
       error instanceof ReadPolicyError ? error : unavailable()));
     if (resolved.state === 'refused') return yield* refusal(resolved.class);
-    const value = yield* classOf(root, resolved.relative, resolved.state === 'new-editor-file');
+    const value = yield* classOf(root, projectFolder ?? root, resolved.relative, resolved.state === 'new-editor-file');
     if (!readable(value)) return yield* refusal(value);
   });
 

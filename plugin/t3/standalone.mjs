@@ -224,7 +224,7 @@ export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries
     readFile: editorSources ? path => editorSources.read(path, () => readCheckoutSource(path)) : readCheckoutSource,
   });
   const readRangeFile = editorSources?.range ?? (path =>
-    Effect.flatMap(makeReadPolicy(workspaceRoot), policy => policy.readAllowed(path)));
+    Effect.flatMap(makeReadPolicy(workspaceRoot, options.projectFolder), policy => policy.readAllowed(path)));
   return {
     checkoutId,
     analysis: readAnalysis(query),

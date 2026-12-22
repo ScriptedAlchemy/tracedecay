@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cp, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, cp, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -84,8 +84,8 @@ function open(t, workspaceRoot, cache) {
     }
     return found;
   }
-  const member = (at = {}, holds) => worker.query({ repositoryRoot: at.repositoryRoot, input: {
-    member: { environmentId, ...(holds && { holds }) }, ...(at.submodule && { submodule: at.submodule }) } });
+  const member = (at = {}, original) => worker.query({ repositoryRoot: at.repositoryRoot, input: {
+    member: { environmentId, ...(original && { original }) }, ...(at.submodule && { submodule: at.submodule }) } });
   return { worker, survey, members, member, walk };
 }
 
@@ -167,15 +167,45 @@ test('a checkout keeps its key when the project moves or records it, and another
   await cp(at.repositoryRoot, join(temp, 'copy'), { recursive: true });
   await rename(at.repositoryRoot, join(temp, 'gone'));
   await rename(join(temp, 'copy'), at.repositoryRoot);
-  const copy = await open(t, moved).member(at, first.checkout.commit);
+  const copy = await open(t, moved).member(at, first.checkout);
   assert.notEqual(copy.checkout.id, first.checkout.id);
-  assert.deepEqual([copy.key, copy.holds], [first.key, true]);
+  assert.deepEqual([copy.key, copy.holds, copy.original], [first.key, true, 'gone']);
   await rename(at.repositoryRoot, join(temp, 'copy'));
   await repository(at.repositoryRoot, 'stranger');
-  const stranger = await open(t, moved).member(at, first.checkout.commit);
+  const stranger = await open(t, moved).member(at, first.checkout);
   assert.notEqual(stranger.checkout.id, first.checkout.id);
-  assert.deepEqual([stranger.key, stranger.holds], [first.key, false]);
+  assert.deepEqual([stranger.key, stranger.holds, stranger.original], [first.key, false, undefined]);
   assert.ok(!JSON.stringify([first, stranger]).includes(temp));
+});
+
+test('an original is found wherever it stands in the project, and one that may be hidden is not called gone', async t => {
+  const temp = await scratch(t), root = await repository(join(temp, 'project'), 'project', { '.gitignore': 'build/\n' });
+  const library = await repository(join(temp, 'library'), 'library');
+  git(root, 'submodule', '--quiet', 'add', library, 'sub');
+  const { member } = open(t, root), first = await repository(join(root, 'first'), 'first');
+  const original = (await member({ repositoryRoot: first })).checkout, submodule = (await member({ submodule: ['sub'] })).checkout;
+  const copy = join(root, 'copy');
+  await cp(first, copy, { recursive: true });
+  const ask = async mark => (await member({ repositoryRoot: copy }, mark)).original;
+  await write(root, { 't3.json': '{ "ignoreRepositories": ["hidden", "sub"] }' });
+  // Closed, ignored by Git, deeper than entrances go, and inside another repository.
+  for (const place of ['hidden', 'build/a/b/c/d', '.cache/one', 'copy/inside']) {
+    await mkdir(dirname(join(root, place)), { recursive: true });
+    await rename(first, join(root, place));
+    assert.equal(await ask(original), 'here', place);
+    await rename(join(root, place), first);
+  }
+  // A submodule's folder only points at its Git folder.
+  git(copy, 'fetch', '-q', library, 'main');
+  assert.equal(await ask(submodule), 'here');
+  await rename(first, join(temp, 'gone'));
+  assert.equal(await ask(original), 'gone');
+  if (process.getuid?.() !== 0 && process.platform !== 'win32') {
+    await mkdir(join(root, 'locked'));
+    await chmod(join(root, 'locked'), 0);
+    assert.equal(await ask(original), 'unsure');
+    await chmod(join(root, 'locked'), 0o700);
+  }
 });
 
 test('a repository outside the project folder is known by its full path', async t => {
@@ -442,6 +472,37 @@ test('a bare repository is one closed entrance', async t => {
     assert.equal((await code(name)).includes(path), open, path);
     const policy = await Effect.runPromise(makeReadPolicy(checkout));
     assert.equal(await Effect.runPromise(policy.classify(path)), open ? 'tracked' : 'outside');
+  }
+});
+
+test('an ignored bare repository stays closed on every route, even where the project tracks it', async t => {
+  const temp = await scratch(t), root = await repository(join(temp, 'home'), 'home');
+  const bare = ['fixture.git', 'a/b/c/fixture.git'], hook = 'export function hooked() { return 1; }\n';
+  for (const path of bare) {
+    git(root, 'init', '-q', '--bare', path);
+    await write(root, { [path + '/hooks/deploy.ts']: hook });
+  }
+  git(root, 'add', '-A');
+  git(root, 'commit', '-qm', 'fixtures');
+  const methods = await dashboard(t, root, temp), [{ projectId, checkoutId }] = await methods.projects({});
+  const { survey, members, worker } = open(t, root);
+  for (const ignored of [false, true]) {
+    await write(root, { 't3.json': JSON.stringify({ ignoreRepositories: ignored ? bare : [] }) });
+    const page = await survey();
+    assert.equal((await survey({ search: 'deploy' })).entries.length, ignored ? 0 : 2);
+    assert.deepEqual((await members()).members.map(row => [row.path, row.closed]), ignored ? [...bare].sort().map(path => [path, 'not-listed']) : []);
+    const code = JSON.stringify((await worker.query({ input: { projectCode: { operation: 'search', text: 'hooked', limit: 10 } } })).nodes ?? []);
+    const { head } = await methods.directory({ projectId, checkoutId, directory: '', offset: 0, branches: false });
+    for (const path of bare) {
+      const file = path + '/hooks/deploy.ts';
+      assert.equal(code.includes(file), !ignored, file);
+      const read = await methods.file({ projectId, checkoutId, path: file, head, startLine: 1, endLine: 1 });
+      assert.equal(read.state, ignored ? 'boundary' : 'source', file);
+      assert.equal((await methods.places({ projectId, checkoutId, head, path: file })).state, ignored ? 'unavailable' : 'page', file);
+      const place = await worker.query({ input: { worldPlaces: { environmentId, checkoutId: page.checkoutId, head: page.head, path: file } } });
+      assert.equal(place.state, ignored ? 'unavailable' : 'page', file);
+      assert.equal((await survey({ directory: path })).state, ignored ? 'unavailable' : undefined, path);
+    }
   }
 });
 

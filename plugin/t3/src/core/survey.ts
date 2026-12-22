@@ -165,8 +165,11 @@ export const workerSurveyInput = surveyFields
 const environment = { environmentId: Schema.NonEmptyString.check(Schema.isMaxLength(2048)) };
 export const workerMembersInput = Schema.Struct(environment);
 const commit = Schema.String.check(Schema.isPattern(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/));
-/** Asks which member the selected checkout is and, with `holds`, whether it has that commit. */
-export const workerMemberInput = Schema.Struct({ ...environment, holds: Schema.optionalKey(commit) });
+/**
+ * Asks which member the selected checkout is. With `original`, a saved mark, it
+ * also asks whether this one holds its commit and, if so, where that one is now.
+ */
+export const workerMemberInput = Schema.Struct({ ...environment, original: Schema.optionalKey(Schema.Struct({ id: checkoutId, commit })) });
 /** Where a checkout stands in its project, as `memberKey` computes it. '' is the project's own folder. */
 export const memberKey = Schema.String.check(Schema.isPattern(/^(?:[a-f0-9]{64})?$/));
 /** Saved beside a key, to notice another repository at the same place. */
@@ -175,6 +178,8 @@ export const MemberIdentity = Schema.Struct({
   checkoutId, key: memberKey,
   /** Absent for a folder without Git. */
   checkout: Schema.optionalKey(CheckoutMark), holds: Schema.optionalKey(Schema.Boolean),
+  /** Whether the original still stands in the project's folder. */
+  original: Schema.optionalKey(Schema.Literals(['here', 'gone', 'unsure'])),
 });
 /** Submodule paths, outermost first. Each is relative to the checkout that records it. */
 export const submoduleSteps = Schema.Array(codePath).check(Schema.isMinLength(1), Schema.isMaxLength(8));

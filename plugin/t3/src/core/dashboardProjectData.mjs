@@ -46,6 +46,7 @@ function candidateGraph(reader, query) {
 }
 
 export function dashboardProjectMethods(projects, useReader, run, invalidInput, store) {
+  const policyOf = root => makeReadPolicy(root, projects.checkouts.findLast(row => row.root === root)?.projectFolder);
   const read = (schema, operation, folders = false) => run((input) => Effect.gen(function* () {
     const { projectId, checkoutId, ...query } = yield* Schema.decodeUnknownEffect(schema,
       { onExcessProperty: 'error' })(input).pipe(Effect.mapError(invalidInput));
@@ -131,7 +132,7 @@ export function dashboardProjectMethods(projects, useReader, run, invalidInput, 
     routes: read(addressed(route), (reader, query) => candidateGraph(reader, query)),
     places: read(placesInputFor({ projectId: sha256Hex }), (reader, query, root) => Effect.gen(function* () {
       if (query.path) {
-        const entry = yield* makeReadPolicy(root).pipe(Effect.flatMap(policy => policy.inspect(query.path)),
+        const entry = yield* policyOf(root).pipe(Effect.flatMap(policy => policy.inspect(query.path)),
           Effect.catchIf(error => error.policy === 'timeout', () => Effect.succeed(null)));
         if (!entry) return { state: 'unavailable', cause: 'timeout' };
         if (entry.class !== 'tracked' && entry.class !== 'untracked') return { state: 'unavailable' };
@@ -141,7 +142,7 @@ export function dashboardProjectMethods(projects, useReader, run, invalidInput, 
     file: read(addressed(source), (reader, query, root) => Effect.gen(function* () {
       const { head, digest, route: via, ...range } = query;
       if (head !== (yield* headOf(root)) || (via && via.head !== head)) return yield* stale();
-      const policy = yield* makeReadPolicy(root);
+      const policy = yield* policyOf(root);
       const entry = yield* policy.inspect(range.path);
       if (entry.class !== 'tracked' && entry.class !== 'untracked') {
         if (digest !== undefined || via) return yield* stale();

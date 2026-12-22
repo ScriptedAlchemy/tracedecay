@@ -552,8 +552,8 @@ const projectMap = implementFeatureOperation(projectSurvey, Effect.fn('TraceDeca
 }));
 const decodeIdentity = Schema.decodeUnknownEffect(MemberIdentity);
 /** Which member of the project a selection is. The worker computes the key, so it never comes from T3's repository ID. */
-const readMember = (invocation: ProjectInvocation, selection: MemberSelection, holds?: string) =>
-  queryProjectEngine(invocation, selection, { member: { environmentId: invocation.scope.environmentId, ...(holds !== undefined && { holds }) } })
+const readMember = (invocation: ProjectInvocation, selection: MemberSelection, original?: { readonly id: string; readonly commit: string }) =>
+  queryProjectEngine(invocation, selection, { member: { environmentId: invocation.scope.environmentId, ...(original && { original }) } })
     .pipe(Effect.flatMap(decodeIdentity), Effect.mapError(unavailableMap));
 const landReader = implementFeatureOperation(projectLand, Effect.fn('TraceDecay.projectLand')(function* ({ more, ...selection }) {
   const invocation = yield* FeatureServiceInvocation;
@@ -567,10 +567,19 @@ const landReader = implementFeatureOperation(projectLand, Effect.fn('TraceDecay.
   if (!key) return yield* readLand(scope, !!more, census);
   // A member is always a checkout. Without its mark nothing could tell a later one apart.
   if (!checkout) return yield* unavailableMap();
-  return yield* readLand(scope, !!more, census, { key, checkout, holds: commit =>
-    readMember(invocation, selected, commit).pipe(Effect.flatMap(now =>
-      // The answer counts only for the checkout that is being settled.
-      now.holds === undefined || now.checkout?.id !== checkout.id ? unavailableMap() : Effect.succeed(now.holds))) });
+  return yield* readLand(scope, !!more, census, { key, checkout, replaces: Effect.fn('TraceDecay.replacesOriginal')(function* (original) {
+    const now = yield* readMember(invocation, selected, original);
+    // The answer counts only for the checkout that is being settled.
+    if (now.holds === undefined || now.checkout?.id !== checkout.id) return yield* unavailableMap();
+    if (!now.holds || now.original !== 'gone') return false;
+    // T3 can also list repositories outside the project's folder. One that does not answer may be the original.
+    const selection = projectSelection(invocation);
+    const listed = selection ? yield* selection.readProjectRepositories.pipe(Effect.mapError(unavailableMap)) : [];
+    const others = yield* Effect.forEach(listed.filter(({ id }) => id !== selected.repository), ({ id }) =>
+      readMember(invocation, { repository: id }).pipe(Effect.map(({ checkout }) => checkout?.id !== original.id), Effect.orElseSucceed(() => false)),
+      { concurrency: 4 });
+    return others.every(Boolean);
+  }) });
 }));
 // T3 resolves a repository ID it registered for this thread and rechecks it when the worker
 // returns. An unknown or withdrawn ID fails there. The plugin never receives or sends a path.

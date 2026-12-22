@@ -52,9 +52,47 @@ export const checkoutMark = Effect.fn('TraceDecay.checkoutMark')(function* ({ ro
   // The device number is left out. It can change when a drive is mounted again.
   const linked = (yield* entryAt(join(root, '.git')))?.isFile();
   const folder = linked ? (yield* git(root, ['rev-parse', '--path-format=absolute', '--absolute-git-dir'])).trim() : commonDirectory;
-  const { ino, birthtimeNs } = yield* attempt(() => lstat(folder, { bigint: true }));
-  return { id: digest(JSON.stringify(['checkout', String(ino), String(birthtimeNs)])), commit: (yield* readHead(root)) ?? null };
+  return { id: yield* attempt(() => folderId(folder)), commit: (yield* readHead(root)) ?? null };
 });
+async function folderId(folder) {
+  const { ino, birthtimeNs } = await lstat(folder, { bigint: true });
+  return digest(JSON.stringify(['checkout', String(ino), String(birthtimeNs)]));
+}
+
+const maxPointerBytes = 8192, maxSoughtEntries = 200_000;
+/** The mark of whatever a folder's `.git` leads to, without asking Git about it. */
+async function pointedId(folder) {
+  const pointer = join(folder, '.git'), info = await stat(pointer);
+  if (info.isDirectory()) return folderId(await realpath(pointer));
+  if (!info.isFile() || info.size > maxPointerBytes) return null;
+  const [, target] = /^gitdir: (.+?)\s*$/.exec(await readFile(pointer, 'utf8')) ?? [];
+  return target ? folderId(await realpath(resolve(folder, target))) : null;
+}
+async function seek(root, id, signal) {
+  const budget = { entries: maxSoughtEntries };
+  let level = [''], unsure = false;
+  while (level.length) {
+    const listings = await readLevel(root, level, budget, signal), next = [];
+    unsure ||= listings.length < level.length || budget.entries <= 0;
+    for (const { directory, children } of listings) {
+      if (children.some(child => child.name === '.git')) {
+        const found = await pointedId(join(root, directory)).catch(error => {
+          unsure ||= error.code !== 'ENOENT' && error.code !== 'ENOTDIR';
+        });
+        if (found === id) return 'here';
+      }
+      for (const child of children) if (child.isDirectory() && child.name !== '.git' && child.name !== 'node_modules') next.push(below(directory, child.name));
+    }
+    level = next;
+  }
+  return unsure ? 'unsure' : 'gone';
+}
+/**
+ * Whether the repository with this mark still stands anywhere in the project's
+ * folder, open or closed. A copy takes over the land of its original only when
+ * that is certainly gone. A folder that cannot be read leaves it unsure.
+ */
+export const seekCheckout = (project, id) => drain(signal => seek(project, id, signal));
 
 /** Whether a repository holds a commit. Only a clear answer counts: a slow or failed read is an error. */
 export const holdsCommit = (root, commit) => git(root, ['rev-parse', '--quiet', '--verify', '--end-of-options', commit + '^{commit}']).pipe(
@@ -104,10 +142,14 @@ export const withheldCheckouts = Effect.fn('TraceDecay.withheldCheckouts')(funct
   return path => inside(path) || inside(physical(path));
 });
 
-export const isBare = Effect.fn('TraceDecay.isBareRepository')(function* (folder) {
-  const [head, objects, refs] = yield* Effect.all(['HEAD', 'objects', 'refs'].map(name => entryAt(join(folder, name))));
+async function holdsBare(folder) {
+  const [head, objects, refs] = await Promise.all(['HEAD', 'objects', 'refs'].map(name => lstat(join(folder, name)).catch(error => {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
+    throw error;
+  })));
   return !!(head && !head.isDirectory() && objects?.isDirectory() && refs?.isDirectory());
-});
+}
+export const isBare = folder => attempt(() => holdsBare(folder));
 
 /** The checkout at `path` below a canonical `root`, or the reason it stays closed. */
 export const proveMember = Effect.fn('TraceDecay.proveMember')(function* (root, path) {
@@ -213,8 +255,9 @@ async function scanRepositories(root, signal) {
  * Folders that Git looks through although they hold a repository of their own.
  * It does so once it tracks a file inside, however deep the folder stands. Git
  * examines every one of these files itself, so one more look per folder is little.
+ * A bare repository that is tracked belongs to this checkout, unless it is ignored.
  */
-async function trackedRepositories(root, paths, signal) {
+async function trackedRepositories(root, paths, withheld, signal) {
   const folders = new Set();
   for (const path of paths)
     for (let end = path.lastIndexOf('/'); end > 0; end = path.lastIndexOf('/', end - 1)) {
@@ -229,7 +272,7 @@ async function trackedRepositories(root, paths, signal) {
       if (await lstat(join(root, folder, '.git')).then(() => true, error => {
         if (error.code === 'ENOENT' || error.code === 'ENOTDIR' || error.code === 'EACCES') return false;
         throw error;
-      })) found.push(folder);
+      }) || (withheld(join(root, folder)) && await holdsBare(join(root, folder)))) found.push(folder);
     }
   }));
   return found;
@@ -254,7 +297,7 @@ export const checkoutMembers = Effect.fn('TraceDecay.checkoutMembers')(function*
   }
   const { modules, tracked } = yield* readIndex(root);
   const { found, partial } = yield* drain(signal => scanRepositories(root, signal));
-  found.push(...yield* drain(signal => trackedRepositories(root, [...tracked, ...untracked.filter(path => !path.endsWith('/'))], signal)));
+  found.push(...yield* drain(signal => trackedRepositories(root, [...tracked, ...untracked.filter(path => !path.endsWith('/'))], withheld, signal)));
   const outer = [...modules, ...nested, ...found];
   const inside = path => outer.some(other => path !== other && path.startsWith(other + '/'));
   const rows = yield* prove(root, [...nested, ...found].filter(path => !inside(path)).map(path => [path, 'repository'])

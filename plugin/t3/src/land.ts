@@ -28,7 +28,7 @@ export const landCollection = { localId: 'land', schemaVersion: 1, minimumReader
 export const landStorage = { declaration: landCollection, schema: Schema.Json, migrations: [] };
 type Mark = typeof CheckoutMark.Type;
 type Member = { readonly key: string; readonly checkout: Mark };
-/** The saved marks, by ID, that were compared with the checkout, and whether it is the same repository. */
+/** The saved marks, by ID, that were compared with the checkout, and whether it replaces that repository. */
 type Verdicts = ReadonlyMap<string, boolean>;
 type Refusal = 'unavailable' | 'incompatible';
 /** `compare` asks the reader to compare that mark first. */
@@ -69,22 +69,24 @@ const unavailable = () => new FeatureProjectStorageError({ reason: 'unavailable'
 const markOf = Schema.decodeUnknownOption(CheckoutMark);
 type Saved = { readonly claim?: unknown; readonly coast?: unknown; readonly checkout?: unknown; readonly place?: unknown };
 const heldIn = (record: string, saved: Saved, readable: boolean): Held => ({
-  place: typeof saved.place === 'string' ? saved.place : record.split('/')[1]!, checkout: Option.getOrUndefined(markOf(saved.checkout)), readable,
+  place: typeof saved.place === 'string' ? saved.place : record.split('/')[1]!, checkout: Option.getOrUndefined(markOf(saved.checkout)),
+  readable: readable && Option.isSome(markOf(saved.checkout)),
 });
 
 /**
  * The record of a checkout inside the project: the one that names its Git
  * folder, wherever that stands now, or else the one last seen at its place, if
- * this is still the same repository. A copy or a new clone holds the commit
- * saved with the record. Another repository at the same place gets a record of
- * its own, and the first one finds its land when it returns. A saved map is
- * found in the same way, but copies can share a map and never land.
+ * this one replaces it: it holds the commit saved with the record, and the
+ * original is certainly gone from the project. Any other repository at the same
+ * place gets a record of its own, whichever is read first, and the first one
+ * finds its land when it returns.
  */
 function findRecord(places: Places, { key: place, checkout }: Member, verdicts: Verdicts): { readonly record: string } | { readonly compare: Mark } {
   for (const [record, held] of places) if (held.checkout?.id === checkout.id) return { record };
   // A repository that has moved on still owns its land, so only its last place counts.
   for (const [record, held] of places) if (held.place === place) {
     const saved = held.checkout;
+    // A record that cannot say whose it is belongs to a newer release.
     if (!saved || verdicts.get(saved.id)) return { record };
     // One that had no commit yet leaves nothing to recognise it by.
     if (saved.commit && !verdicts.has(saved.id)) return { compare: saved };
@@ -190,7 +192,9 @@ export const keepLand = Effect.gen(function* () {
 /** Answer from the settled place, or have the project's worker settle one for this census. */
 export const readLand = Effect.fn('TraceDecay.readLand')(function* <E, R>(
   scope: { environmentId: string; projectId: string }, more: boolean, census: Effect.Effect<number, E, R>,
-  member?: Member & { readonly holds: (commit: string) => Effect.Effect<boolean, FeatureProjectStorageError> },
+  member?: Member & {
+    /** Whether this checkout stands in for one that is certainly gone. It fails while that cannot be told, and is asked again. */
+    readonly replaces: (original: { readonly id: string; readonly commit: string }) => Effect.Effect<boolean, FeatureProjectStorageError> },
 ) {
   const coast = coastOf(scope.environmentId);
   const refuse = (reason: Refusal) => new FeatureProjectStorageError({ reason });
@@ -214,7 +218,7 @@ export const readLand = Effect.fn('TraceDecay.readLand')(function* <E, R>(
     if ('claim' in settled) return settled.claim;
     if ('refused' in settled) return yield* refuse(settled.refused);
     const { id, commit } = settled.compare;
-    verdicts.set(id, !!commit && !!member && (yield* member.holds(commit)));
+    verdicts.set(id, !!commit && !!member && (yield* member.replaces({ id, commit })));
   }
   return yield* unavailable();
 });

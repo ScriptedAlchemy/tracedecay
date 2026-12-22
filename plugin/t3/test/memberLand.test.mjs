@@ -35,9 +35,10 @@ async function start(t, store) {
     files === null ? Effect.fail(new Error('uncounted')) : Effect.succeed(files), member));
   return { read, stop, worker };
 }
-/** A repository at a path. `history` holds the commits it can show. */
-const at = (path, folder, head = folder, history = [head]) => ({ key: sha(path), checkout: { id: sha(folder), commit: commit(head) },
-  holds: asked => Effect.succeed(history.map(commit).includes(asked)) });
+/** A repository at a path. `history` holds the commits it can show. `present` names the others in the project, or is null when nobody can tell. */
+const at = (path, folder, head = folder, history = [head], present = []) => ({ key: sha(path), checkout: { id: sha(folder), commit: commit(head) },
+  replaces: original => !history.map(commit).includes(original.commit) ? Effect.succeed(false)
+    : present ? Effect.succeed(!present.map(sha).includes(original.id)) : Effect.fail(Object.assign(new Error('slow'), { reason: 'unavailable' })) });
 const recordOf = path => 'place/' + sha(path);
 
 test('land follows a repository out of its place and back, and to another place, across restarts', async t => {
@@ -64,6 +65,25 @@ test('land follows a repository out of its place and back, and to another place,
   assert.deepEqual(await host.read(at('moved/api', 'clone', 'later')), first);
 });
 
+test('a copy never takes the land of an original that is still in the project, whichever is read first', async t => {
+  const store = empty();
+  let host = await start(t, store);
+  await host.read();
+  const land = await host.read(at('p', 'original', 'one'));
+  // The original moves to q. Before anyone looks at q, a copy of it is read at p.
+  const copyOf = present => at('p', 'copy', 'one', ['one'], present);
+  await assert.rejects(host.read(copyOf(null)), { reason: 'unavailable' });
+  assert.equal(store.rows.size, 2, 'Nothing is settled while nobody can tell');
+  const second = await host.read(copyOf(['original']));
+  assert.equal(sharedRegions([['original', land], ['copy', second]]).land.size, 2);
+  await host.stop();
+  host = await start(t, store);
+  assert.deepEqual(await host.read(at('q', 'original', 'one')), land);
+  assert.deepEqual(await host.read(copyOf([])), second, 'It keeps the land it has');
+  // Once the original is certainly gone, a new copy at its place stands in for it.
+  assert.deepEqual(await host.read(at('q', 'clone', 'one', ['one'], ['copy'])), land);
+});
+
 test('saved land that this release cannot read is never replaced, and unknown fields are kept', async t => {
   const store = empty();
   let host = await start(t, store);
@@ -85,6 +105,13 @@ test('saved land that this release cannot read is never replaced, and unknown fi
   for (const member of [at('web', 'web'), at('elsewhere', 'web'), at('web', 'copy', 'web')])
     await assert.rejects(host.read(member, { more: true }), { reason: 'incompatible' });
   assert.deepEqual(store.rows.get(recordOf('web')), newer);
+  // A record that cannot say whose it is belongs to a newer release too.
+  const unnamed = { ...store.rows.get(recordOf('api')), checkout: { format: 2 } };
+  store.rows.set(recordOf('api'), unnamed);
+  await host.stop();
+  host = await start(t, store);
+  await assert.rejects(host.read(at('api', 'api')), { reason: 'incompatible' });
+  assert.deepEqual(store.rows.get(recordOf('api')), unnamed);
   // Another repository there is not the owner of that record.
   assert.ok((await host.read(at('web', 'other'))).land.length);
   assert.deepEqual(store.rows.get(recordOf('web')), newer);

@@ -241,5 +241,14 @@ test('a member keeps its land when the project moves or records it, and a strang
       const claims = [['old', before.steady.land], ['alpha', after.alpha], ['inner', after.inner.land], ['new', after.steady.land]];
       assert.equal(sharedRegions(claims).land.size, 4, 'The stranger stands on free land');
       assert.deepEqual(yield* look, after);
+      // It moves aside, and a copy at its old place is read before it is.
+      yield* Effect.promise(async () => {
+        await rename(join(moved, 'steady'), join(moved, 'zz'));
+        await cp(join(moved, 'zz'), join(moved, 'steady'), { recursive: true });
+      });
+      const both = yield* look;
+      assert.deepEqual(both.zz.land, after.steady.land, 'The original keeps its land');
+      assert.equal(sharedRegions([...claims, ['copy', both.steady.land]]).land.size, 5);
+      assert.deepEqual(yield* look, both);
     }));
   });
