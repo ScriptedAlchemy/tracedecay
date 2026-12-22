@@ -647,7 +647,8 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
     if (site?.region) {
       const landing = worktreeLanding(landings.tips, region.directories.get(key)?.survey);
       return region.gate(site, <>{agents(site.region.project)}
-        {landing && <button type="button" onClick={() => region.go(landing)}>Walk back to worktree landing</button>}</>);
+        {landing && <button type="button" onClick={() => region.go(landing)}>Walk back to worktree landing</button>}</>,
+        life.posts.some(({ visit }) => visit.key === key && visit.path === undefined));
     }
     const tip = landings.tips.get(key);
     if (tip && landings.shown) {
