@@ -177,8 +177,11 @@ Its edits, Git settings, hooks and refs do not reach other checks, but this is
 no security boundary against malicious code.
 
 Each attempt gets a fresh checkout, home, temporary directory and Bazel
-output root. The disk cache reuses action outputs across worktrees. Closing
-the session discards the working files and warm caches.
+output root. Each step runs in its own PID namespace. When the step exits or is
+cancelled, everything it started ends too, including detached processes, so a
+later step cannot use a server that an earlier one left running. The disk cache
+reuses action outputs across checkouts. Closing the session discards the working
+files and warm caches.
 
 The submitter saves evidence under
 `~/.local/share/tracedecay/ci/results/<sweep-id>` while the sweep runs.

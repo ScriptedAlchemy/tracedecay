@@ -14,12 +14,18 @@ export interface Attempt {
   milliseconds: number;
 }
 
+// Killing a step closes its output at once unless a process escaped or cannot die.
+const closing = 5000;
+
 export async function execute(step: Step, cwd: string, env: NodeJS.ProcessEnv, signal: AbortSignal, log: number) {
   signal.throwIfAborted();
   const child = spawn(step.executable, step.args, {
     cwd: join(cwd, step.directory), detached: true, env, shell: false, stdio: ["ignore", "pipe", "pipe"],
   });
+  let expire!: (reason: unknown) => void, timer: NodeJS.Timeout | undefined;
+  const expired = new Promise<never>((_, reject) => { expire = reject; });
   function stop() {
+    timer ??= setTimeout(() => expire(signal.aborted ? signal.reason : Error("Step output stayed open after it exited")), closing);
     if (child.pid) {
       try { process.kill(-child.pid, "SIGKILL"); }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
@@ -39,7 +45,7 @@ export async function execute(step: Step, cwd: string, env: NodeJS.ProcessEnv, s
         while (offset < data.length) offset += writeSync(log, data, offset);
       }
     }
-    const [exit] = await Promise.all([result, drain(child.stdout), drain(child.stderr)]);
+    const [exit] = await Promise.race([Promise.all([result, drain(child.stdout), drain(child.stderr)]), expired]);
     signal.throwIfAborted();
     if (exit === null || exit >= 128 || exit === 126 || exit === 127) throw Error("Unconfirmed process exit " + exit);
     return exit;
@@ -48,6 +54,10 @@ export async function execute(step: Step, cwd: string, env: NodeJS.ProcessEnv, s
     throw error;
   } finally {
     signal.removeEventListener("abort", stop);
+    clearTimeout(timer);
+    child.stdout.destroy();
+    child.stderr.destroy();
+    child.unref();
   }
 }
 
@@ -85,15 +95,18 @@ printf '%s\\n' "common --repository_cache=$cache/bazel" "common --repo_contents_
   fail "cannot write to $HOME"
 # pnpm locks a path in /tmp whatever TMPDIR says, and a Span's /tmp can belong to another user.
 unshare --mount mount --bind "$scratch/t" /tmp || fail "cannot mount a private /tmp"
-TMPDIR=$scratch/t unshare --mount sh -c 'mount --bind "$TMPDIR" /tmp || exit 126; exec "$@"' sh "$@" 9<&-
+# The kernel kills everything in the PID namespace, detached processes included, when its first process ends or this
+# script is killed. That process is a shell: it reaps orphans, and the step keeps normal signal handling.
+TMPDIR=$scratch/t unshare --mount --pid --fork --kill-child --mount-proc \\
+  sh -c 'mount --bind "$TMPDIR" /tmp || exit 126; "$@"; exit "$?"' sh "$@" 9<&-
 code=$?
 rm -rf "$scratch"
 exit "$code"
 `;
 
 /**
- * Runs steps with a private TMPDIR and /tmp and writable caches on the member that executes them. `home` must be the
- * steps' HOME and outside /tmp. Steps find the pnpm store in PNPM_STORE.
+ * Runs steps with a private TMPDIR, /tmp and PID namespace and writable caches on the member that executes them. `home`
+ * must be the steps' HOME and outside /tmp. Steps find the pnpm store in PNPM_STORE.
  */
 export async function localScratch(home: string) {
   const script = join(home, "local-scratch.sh");

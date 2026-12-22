@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { access, mkdir, mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, open, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -110,6 +110,74 @@ test("each step gets local scratch and caches on a sealed root", { timeout: 300_
   await writeFile(join(bin, "python3"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
   await assert.rejects(start("", "unsupported", undefined, { PATH: bin + ":" + process.env.PATH }), /Unconfirmed process exit 126/);
   assert.match(await readFile(join(root, "log"), "utf8"), /Local scratch unavailable/);
+});
+
+/** Runs shell scripts as steps with local scratch. The launcher replaces /tmp, so the files they share live elsewhere. */
+async function steps(t: { after(fn: () => Promise<void>): void }) {
+  const root = await mkdtemp("/var/tmp/steps-");
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const log = await open(join(root, "log"), "wx");
+  t.after(() => log.close());
+  const scratch = await localScratch(root);
+  return {
+    root, output: () => readFile(join(root, "log"), "utf8"),
+    run(script: string, signal = new AbortController().signal, wrap: string[] = []) {
+      const step = scratch({ name: "test", directory: ".", executable: "bash", args: ["-e", "-c", script] });
+      const [executable, ...args] = [...wrap, step.executable, ...step.args];
+      return execute({ ...step, executable, args }, root, { ...process.env, HOME: root }, signal, log.fd);
+    },
+  };
+}
+async function running(command: string) {
+  const lines = await Promise.all((await readdir("/proc")).filter(name => /^\d+$/.test(name))
+    .map(pid => readFile(`/proc/${pid}/cmdline`, "utf8").catch(() => "")));
+  return lines.filter(line => line === command.replaceAll(" ", "\0") + "\0").length;
+}
+
+test("a step's detached processes end with it and cannot delay its result", { timeout: 60_000 }, async t => {
+  const s = await steps(t);
+  assert.equal(await s.run("true"), 0);
+  // The cancellation comes long after the step has passed, but before its child would exit.
+  let start = Date.now();
+  assert.equal(await s.run("setsid sleep 20.31 & sleep 0.5; exit 0", AbortSignal.timeout(6000)), 0);
+  assert.ok(Date.now() - start < 5000);
+  assert.equal(await running("sleep 20.31"), 0);
+
+  const stop = new AbortController();
+  const held = s.run("setsid sleep 20.32 & sleep 20.33", stop.signal);
+  held.catch(() => {});
+  while (!await running("sleep 20.32") || !await running("sleep 20.33")) await new Promise(resolve => setTimeout(resolve, 20));
+  start = Date.now();
+  stop.abort();
+  await assert.rejects(held, { name: "AbortError" });
+  assert.ok(Date.now() - start < 3000);
+  assert.deepEqual([await running("sleep 20.32"), await running("sleep 20.33")], [0, 0]);
+});
+
+test("a step keeps its exit status, signals and complete output", { timeout: 60_000 }, async t => {
+  const s = await steps(t);
+  assert.equal(await s.run("head -c 200000 /dev/zero | tr '\\0' a; head -c 200000 /dev/zero | tr '\\0' b >&2; exit 7"), 7);
+  const body = await s.output();
+  assert.equal(body.replaceAll("a", ""), "b".repeat(200000));
+  assert.equal(body.length, 400000);
+  // As PID 1 the step would ignore this signal and report a pass.
+  await assert.rejects(s.run("kill -TERM $$; exit 0"), /Unconfirmed process exit 143/);
+});
+
+test("waiting for output that never closes is bounded", { timeout: 60_000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), "sweep-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const log = await open(join(root, "log"), "wx");
+  t.after(() => log.close());
+  // Without the launcher nothing contains a detached child.
+  const run = (script: string, signal: AbortSignal) =>
+    execute({ name: "test", directory: ".", executable: "sh", args: ["-c", script] }, root, process.env, signal, log.fd);
+  const start = Date.now();
+  await Promise.all([
+    assert.rejects(run("setsid sleep 20 & sleep 0.1; exit 0", new AbortController().signal), /output stayed open/),
+    assert.rejects(run("setsid sleep 20 & sleep 20", AbortSignal.timeout(500)), { name: "TimeoutError" }),
+  ]);
+  assert.ok(Date.now() - start < 10_000);
 });
 
 test("a resume ID cannot leave the results directory", async () => {
