@@ -801,6 +801,8 @@ export function Village({
               }} inspect={inspect}
               requests={onShowRequests} discriminators={discriminators} />
           </Suspense>}
+          {onFoot && ready && (action === 'sent' || action === 'approved') && targetActor &&
+            <span className="td-town-operator td-walk-action" role="status">{operatorLabels[action]} · {actorLabel(targetActor, discriminators)}</span>}
           {!onFoot && <>
           {!ready && (
             <span className="td-town-loading" role="status">

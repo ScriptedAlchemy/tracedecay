@@ -124,6 +124,28 @@ test('the 32-resident consumer renders scoped presence through remount and rapid
   await marker.waitFor({ state: 'detached' });
   assert.equal(await zoom.evaluate(element => element === document.activeElement), true);
 
+  await composer.click();
+  await page.getByText('You’re here · Orchard resident 31', { exact: true }).waitFor();
+  await canvas.and(page.locator('[data-operator="focused"]')).waitFor();
+  const drawing = await canvas.elementHandle();
+  await page.evaluate(() => window.presenceEvidence('updating'));
+  await page.getByText('Refreshing project evidence…').waitFor();
+  assert.equal(await marker.count(), 1, 'a refresh keeps the operator');
+  assert.equal(await page.getByText('Showing stale observations').count(), 0);
+  assert.equal(await drawing.evaluate(node => node.isConnected && node.dataset.operator), 'focused',
+    'a refresh keeps the drawn world');
+  // The same update is still unfinished a minute later.
+  await page.evaluate(() => {
+    const now = performance.now.bind(performance);
+    performance.now = () => now() + 61_000;
+    window.presenceEvidence('updating');
+  });
+  await marker.waitFor({ state: 'detached' });
+  await page.evaluate(() => window.presenceEvidence('complete'));
+  await page.getByText('Refreshing project evidence…').waitFor({ state: 'hidden' });
+  await composer.click();
+  await page.getByText('You’re here · Orchard resident 31', { exact: true }).waitFor();
+
   await page.evaluate(() => window.presenceEvidence('stale'));
   await marker.waitFor({ state: 'detached' });
   await page.evaluate(() => window.presenceEvidence('missing'));
@@ -245,6 +267,11 @@ test('successful host actions remain visible while the composer is still active'
       }));
     }, kind);
     await t.waitFor(async () => assert.equal(await marker.textContent(), label + ' · Orchard resident 31'));
+    // The action stays readable for two seconds, even when typing ends the host's signal sooner.
+    await composer.press('a');
+    await page.clock.runFor(1500);
+    assert.equal(await marker.textContent(), label + ' · Orchard resident 31');
+    await page.clock.runFor(600);
   }
   assert.equal(await composer.evaluate(editor => editor === document.activeElement), true);
 });
