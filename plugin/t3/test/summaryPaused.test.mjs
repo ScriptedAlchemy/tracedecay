@@ -299,6 +299,13 @@ for (const count of [1, 2, 3, 8]) for (const [size, each] of [[small, 1], [full,
   });
 }
 
+test('a run that waits after its first answer shows only the calls it still needs', async t => {
+  let app;
+  app = enabledFixture(t, { generate: output => Effect.sync(() => { app.occupy(true); return output; }) });
+  await app.work(first);
+  assert.deepEqual(await paused(app), { reason: 'thread-busy', resuming: false, runs: 1, savedSteps: 1, dropped: 0, nextCalls: steps });
+});
+
 for (const event of ['a stopped run', 'a completed run', 'a click']) test(`waiting runs that cannot be summarized do not use up what ${event} may start`, async t => {
   const app = enabledFixture(t);
   app.occupy(true);

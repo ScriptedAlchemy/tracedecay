@@ -453,6 +453,8 @@ const summarizeCompletedRun = defineFeatureTask({
       return { ...emptyPlan(activate(idle, ahead.run, job, logicalTime, 1)), jobs: [job] };
     }
     let answered = savedOutput !== undefined;
+    // The plan of a run whose first answer was just saved is known before its record names it.
+    let stepsPlanned = planned;
     // Keep the run and its finished steps without scheduling anything. The current workspace may have
     // moved while T3 prepared the request, and this outcome depends only on the run.
     const pause = Effect.fn('TraceDecay.pauseSummary')(function* (reason: Paused['reason'], refused = true) {
@@ -462,7 +464,7 @@ const summarizeCompletedRun = defineFeatureTask({
       }).pipe(Effect.retry(whileMoving));
       const moved = !sameWorkspace(workspace, current.workspace);
       if ((moved || current.occupied) && !(yield* refresh)) return yield* new FeatureEvidenceError({ reason: 'stale' });
-      const { runs, ...counts } = enqueueRun(state.paused, { ...pausedRun(stepIndex, stepIndex + (answered ? 1 : 0)),
+      const { runs, ...counts } = enqueueRun(state.paused, { ...pausedRun(stepIndex, stepIndex + (answered ? 1 : 0), answered ? stepsPlanned : planned),
         ...(restart !== undefined && !recovered && !answered && { restart }), ...(resend !== undefined && !answered && { resend }) });
       const { latestRun, generationIssue, active: _active, ...rest } = state;
       const base = { ...rest, ...(latestRun && latestRun.ordinal > run.ordinal && { latestRun, ...(generationIssue && { generationIssue }) }) };
@@ -553,6 +555,7 @@ const summarizeCompletedRun = defineFeatureTask({
     const first = nodes?.[0];
     if (!nodes || !first || (nodes.length > 1 && workflowOutputBytes(promptLimit) <= 0)) return skipped('prompt-limit');
     const plannedNodes = [first, ...nodes.slice(1)] as const;
+    stepsPlanned = nodes.length;
     const workflow = recovered?.workflow ??
       (configuration.multiStep ? { current: 0, nodes: plannedNodes, promptLimit } : undefined);
     const node = nodes[stepIndex];
