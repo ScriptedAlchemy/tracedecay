@@ -1,6 +1,7 @@
 import * as T from 'three';
 import { squadHash } from '../layout.ts';
 import { creature } from './creatures.ts';
+import { labelRises } from './labelStack.ts';
 import { dispose, v } from './models.ts';
 import { residentTravel, stepResident } from './residentTravel.ts';
 import type { springTraveller } from './springCast.ts';
@@ -18,6 +19,8 @@ type Figure = {
 };
 /** Work farther from the camera than this keeps its pose and prop without moving. */
 const livelyRange = 22;
+/** A sphere of this size around the middle of a body holds its props too. */
+const workReach = 1.4;
 
 export function walkCharacters(
   scene: T.Scene,
@@ -25,7 +28,7 @@ export function walkCharacters(
   gateScale: number,
   shop?: T.Group,
 ) {
-  const figures = new Map<Role, Figure>(), here = v();
+  const figures = new Map<Role, Figure>(), here = v(), reach = new T.Sphere();
   function place(guest: Figure, role: Role) {
     const { actor } = guest;
     if (role === 'gate' || role.startsWith('file-')) {
@@ -46,15 +49,15 @@ export function walkCharacters(
       }
     }
   }
-  let busy = false;
-  /** Draws one frame of a figure's work. Returns true while it needs another at once. Work at one spot is only `busy`. */
+  let busy: Figure[] = [];
+  /** Draws one frame of a figure's work. Returns true while it needs another at once. Work at one spot only makes the figure `busy`. */
   function perform(figure: Figure, now: number, still: boolean, walking: boolean, near: boolean) {
     const { active, status, work } = figure.actor.userData as WalkCharacter;
     const { scene, pose } = figure;
     if (!scene || !pose) return false;
     const pending = scene.follow(work, now, { still, away: walking });
     const working = !still && near && !walking && lively(scene.kind);
-    busy ||= working;
+    if (working) busy.push(figure);
     const seconds = working || (walking && !still) ? now / 1000 : 0;
     pose(seconds, active, false, status === 'failed' ? 'failed' : status === 'request', false,
       walking ? active : scene.kind === 'working');
@@ -121,7 +124,7 @@ export function walkCharacters(
   function advance(streets: Parameters<ReturnType<typeof residentTravel>>[1], now: number, still: boolean,
     yard?: (actorId: string) => T.Vector3 | undefined, eye?: T.Vector3) {
     let moving = false;
-    busy = false;
+    busy = [];
     for (const figure of figures.values()) {
       const { actor } = figure;
       const { visit, actorId } = actor.userData as WalkCharacter;
@@ -156,7 +159,7 @@ export function walkCharacters(
     return guest?.actor.visible ? guest.actor : undefined;
   }
   function labels(canvas: HTMLCanvasElement, camera: T.Camera, inspecting = false) {
-    const point = v();
+    const point = v(), shown: { button: HTMLElement; x: number; y: number }[] = [];
     for (const [role, { actor, height, walking, scene }] of figures) {
       const button = (canvas.closest('.td-town-viewport') ?? canvas.parentElement)?.querySelector<HTMLElement>('[data-character="' + role + '"]');
       if (!button) continue;
@@ -167,9 +170,17 @@ export function walkCharacters(
       if (!visible) continue;
       const inferred = button.querySelector<HTMLElement>('[data-inferred]');
       if (inferred) inferred.style.display = walking ? 'block' : 'none';
-      button.style.setProperty('--character-x', (point.x + 1) * 50 + 'cqi');
-      button.style.top = (1 - point.y) * 50 + '%';
+      shown.push({ button, x: (point.x + 1) / 2, y: (1 - point.y) / 2 });
     }
+    // Threads at one door stand close together. Read every size before moving any label.
+    const rises = shown.length < 2 ? [] : labelRises(shown.map(({ button, x, y }) => {
+      const { offsetWidth: width, offsetHeight: height } = button, frame = button.offsetParent ?? canvas;
+      return { left: Math.min(Math.max(0, x * frame.clientWidth - width / 2), frame.clientWidth - width), bottom: y * frame.clientHeight, width, height };
+    }));
+    shown.forEach(({ button, x, y }, i) => {
+      button.style.setProperty('--character-x', x * 100 + 'cqi');
+      button.style.top = rises[i] ? `calc(${y * 100}% - ${rises[i]}px)` : y * 100 + '%';
+    });
   }
   return {
     update, labels, advance, enter,
@@ -191,8 +202,9 @@ export function walkCharacters(
       player.actor.visible = live;
       for (const { actor } of figures.values()) actor.visible = live;
     },
-    /** Someone near the camera is at work. Its motion can keep the slow pace of the water. */
-    get busy() { return busy; },
+    /** Someone near the camera and inside its view is at work. Its motion can keep the slow pace of the water. */
+    busy: (view: T.Frustum) => busy.some(({ actor, height }) =>
+      view.intersectsSphere(reach.set(actor.localToWorld(here.set(0, height / 2, 0)), workReach))),
     get gate() { return figures.get('gate')?.actor; },
   };
 }

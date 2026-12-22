@@ -1,4 +1,4 @@
-import { Group, Mesh, Scene } from 'three';
+import { Frustum, Group, Mesh, PerspectiveCamera, Scene, type Vector3 } from 'three';
 import { expect, it } from 'vitest';
 import type { Operation } from '../model.ts';
 import { districtPlaces, districtRoute } from './coastalDistrict.ts';
@@ -69,21 +69,31 @@ function worker(id: string, active: Operation[] = [], path = paths[0]!, at = '20
     files: [{ id: 'edit-' + id, path, checkoutId: 'work', kind: 'file_change', status: 'completed', revision: 'tip', at }] } };
 }
 const tests: Operation = { id: 'run', actorId: 'a', kind: 'test', label: 'Running tests', status: 'running' };
+function view(from: Vector3, to: { x: number; y: number; z: number }) {
+  const camera = new PerspectiveCamera(50, 1.6, .1, 500);
+  camera.position.copy(from);
+  camera.lookAt(to.x, to.y, to.z);
+  camera.updateMatrixWorld();
+  return new Frustum().setFromProjectionMatrix(camera.projectionMatrix.clone().multiply(camera.matrixWorldInverse));
+}
 const people = (...rows: Resident[]) => walkPeople(undefined, [], [], undefined, residentPosts(rows, sites, survey, 'project'));
 
 it('runs tests where the thread was last seen, says that no file is recorded, and puts the bench away to walk', () => {
   const scene = new Scene(), cast = walkCharacters(scene, springTraveller(group(scene)), .32);
-  const row = worker('a', [tests]), eye = v(sites[0]!.x, 2, sites[0]!.z);
+  const row = worker('a', [tests]), eye = v(sites[0]!.x, 2, sites[0]!.z + 6);
   expect(people(row)[0]).toMatchObject({ work: 'testing', doing: ['Running tests'], placed: false, visit: { path: paths[0], reason: 'Last edit' } });
   cast.update(people(row));
+  const facing = view(eye, sites[0]!), away = view(eye, { x: 2 * eye.x - sites[0]!.x, y: 2, z: eye.z + 10 });
   // Work at one spot keeps the slow pace of the water. It never asks for the next frame at once.
   expect(cast.advance(roads, 0, false, undefined, eye)).toBe(false);
-  expect(cast.busy).toBe(true);
+  expect(cast.busy(facing)).toBe(true);
+  // Nobody sees the same work behind the camera.
+  expect(cast.busy(away)).toBe(false);
   expect(scene.getObjectByName('work-testing')).toBeDefined();
   // The same work far from the camera, or with reduced motion, needs no more frames.
   for (const [still, from] of [[false, v(500, 0, 500)], [true, eye]] as const) {
     expect(cast.advance(roads, 10, still, undefined, from)).toBe(false);
-    expect(cast.busy).toBe(false);
+    expect(cast.busy(facing)).toBe(false);
   }
   expect(scene.getObjectByName('work-testing')).toBeDefined();
   cast.update(people(worker('a', [], paths[1], '2026-12-14T00:00:09Z')));

@@ -30,3 +30,27 @@ it('projects an actionable gate label next to the persistent canvas slot and hid
   expect(label.hidden).toBe(false);
   dispose(scene);
 });
+
+it('raises the label of the thread behind when two stand at one door', () => {
+  const viewport = document.createElement('div'), canvas = document.createElement('canvas');
+  viewport.className = 'td-town-viewport';
+  viewport.append(canvas);
+  Object.defineProperties(canvas, { clientWidth: { value: 1000 }, clientHeight: { value: 800 } });
+  const labels = (['gate', 'file-0'] as const).map(role => {
+    const label = document.createElement('button');
+    label.dataset.character = role;
+    Object.defineProperties(label, { offsetWidth: { value: 120 }, offsetHeight: { value: 50 } });
+    viewport.append(label);
+    return label;
+  });
+  const scene = new Scene(), cast = walkCharacters(scene, springTraveller(group(scene)), .32);
+  const visit = { key: 'door', path: 'a.ts', scope: 'work', at: 1, reason: 'Last edit' };
+  cast.update((['gate', 'file-0'] as const).map(role => ({ role, name: role, actorId: role, threadId: role, active: true, status: 'active', requests: 0, visit })));
+  const [front, behind] = scene.children.filter(part => part.userData.visit);
+  front!.position.set(0, 0, -3);
+  behind!.position.set(.3, .2, -4);
+  cast.labels(canvas, new OrthographicCamera(-5, 5, 5, -5, .1, 10));
+  expect(labels[0]!.style.top).not.toContain('calc');
+  expect(labels[1]!.style.top).toMatch(/^calc\(.*% - \d.*px\)$/);
+  dispose(scene);
+});
