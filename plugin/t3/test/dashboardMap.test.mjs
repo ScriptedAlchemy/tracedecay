@@ -6,13 +6,14 @@ import { chmod, cp, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } 
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { after, before, test } from 'node:test';
+import { after, before, describe, test } from 'node:test';
 import * as Effect from 'effect/Effect';
 import { dashboardLand, defaultMapFile } from '../src/core/dashboardLand.ts';
 import { installDashboard, installStandalone, isolatedHome, openDashboard } from './standaloneFixture.mjs';
 
-const posixOnly = process.platform === 'win32' && 'Windows has no POSIX modes or file size limits.';
-const root = process.getuid?.() === 0 && 'Root ignores file modes.';
+const posix = process.platform !== 'win32';
+// Root ignores file modes.
+const modes = posix && process.getuid() !== 0;
 const real = defaultMapFile();
 const realState = () => existsSync(real) ? statSync(real).mtimeMs : null;
 const realBefore = realState();
@@ -112,220 +113,223 @@ test('the default file follows each platform', () => {
   assert.equal(at('win32', {}, 'C:\\Users\\a'), 'C:\\Users\\a\\AppData\\Local\\tracedecay\\dashboard-map.sqlite');
 });
 
-test('a restart with no flags moves nothing after a checkout is added and 18 commits', async t => {
-  const { home, roots, file, commit, launch } = await world(t, ['one', 'two', 'three']);
-  const seen = await session(launch('one', ['two']), async dashboard => {
-    const map = await dashboard.map();
-    assert.match(await dashboard.page(), /data-history="disabled"/);
-    const impact = (await dashboard.request('fileImpact', { path: 'm.ts' })).body;
-    assert.equal(impact.projectRevision, 0);
-    const refused = await dashboard.request('remember', { path: 'm.ts', digest: 'a'.repeat(64), worktree: 'a'.repeat(64), note: 'Private note', projectRevision: 0 });
-    assert.notEqual(refused.status, 200);
-    assert.deepEqual(dashboard.notices(), []);
-    return map;
-  });
-  // The reader reconstructs lots from the last 16 commits. These sort before the existing files.
-  for (let i = 0; i < 18; i++) await commit('one', [`a-${i}.ts`]);
-  const now = await session(launch('three', ['two', 'one']));
-  assertKept(seen, now);
-  assert.equal(new Set(Object.values(now).map(({ gate }) => gate)).size, 3);
-  assert.deepEqual(await session(launch('one', ['three', 'two'])), now);
-
-  if (!posixOnly) {
-    assert.equal(statSync(file).mode & 0o777, 0o600);
-    assert.equal(statSync(dirname(file)).mode & 0o777, 0o700);
-  }
-  const rows = records(file);
-  assert.deepEqual(new Set(rows.map(row => row.project)), new Set(['dashboard-land']));
-  assert.equal(rows.length, 4);
-  const bytes = (await readFile(file)).toString('latin1');
-  for (const text of [...Object.values(roots), home, 'a-3.ts', 'm.ts', 'secretBody', 'Private note', 'Fixture'])
-    assert.ok(!bytes.includes(text), text);
-  assert.deepEqual((await session(launch('one'), dashboard => dashboard.map())).one, now.one);
-});
-
-test('two dashboards on the default file agree, and new files keep the lots seen first', async t => {
-  const { roots, launch } = await world(t, ['one', 'two', 'three']);
-  const [a, b, c] = await Promise.all([launch('one', ['two']), launch('one'), launch('three')]);
-  const [left, same, other] = await Promise.all([a.map(), b.map(), c.map()]);
-  assert.deepEqual(same.one, left.one);
-  assert.equal(new Set([left.one, left.two, other.three].map(({ gate }) => gate)).size, 3);
-  const bands = [left.one, left.two, other.three].flatMap(({ land }) => land.flatMap(({ band, bands }) => Array.from({ length: bands }, (_, i) => band + i)));
-  assert.equal(new Set(bands).size, bands.length);
-
-  // A name picks its side of the street, so several files are needed to compete for one lot.
-  const write = letter => Promise.all([1, 2, 3, 4].map(i => writeFile(join(roots.one, `${letter}${i}.ts`), '')));
-  // The first dashboard sees z, then y. The second sees both at once and would place y first.
-  await write('z');
-  const first = await a.files('one');
-  await write('y');
-  const second = await b.files('one');
-  for (const [path, lot] of Object.entries(first)) assert.equal(second[path], lot, path);
-  assert.deepEqual(await a.files('one'), second);
-  await write('x');
-  const [together, again] = await Promise.all([a.files('one'), b.files('one')]);
-  assert.deepEqual(together, again);
-  await Promise.all([a.close(), b.close(), c.close()]);
-  const next = await session(launch('two', ['three', 'one']));
-  assert.deepEqual(next.one.files, together);
-  assertKept({ ...left, ...other }, next);
-});
-
-test('adding --history and dropping it again moves nothing, even when it held another map', async t => {
-  const { temp, file, commit, launch } = await world(t, ['one', 'two', 'three', 'four']);
-  const history = ['--history', join(temp, 'review.sqlite')];
-  // This history learned its map while nothing else was saved.
-  const apart = await session(launch('two', ['one'], [...history, '--dashboard-map', 'off']));
-  assert.equal(existsSync(file), false);
-  await commit('one', ['a.ts', 'b.ts']);
-  const plain = await session(launch('one'));
-  assert.notDeepEqual(plain.one.files, apart.one.files);
-
-  const added = await session(launch('one', ['two', 'three'], history));
-  assertKept(plain, added);
-  await commit('three', ['a.ts']);
-  const dropped = await session(launch('four', ['three', 'two', 'one']));
-  assertKept(added, dropped);
-  const back = await session(launch('one', ['two', 'three', 'four'], history));
-  assert.deepEqual(back, dropped);
-  // Each file holds the whole map, so losing either one moves nothing.
-  await rm(file);
-  assert.deepEqual(await session(launch('one', ['two', 'three', 'four'], history)), back);
-  assert.deepEqual(await session(launch('one', ['two', 'three', 'four'])), back);
-});
-
-test('--dashboard-map names another file or turns saving off', async t => {
-  const { temp, roots, file, launch } = await world(t, ['one', 'two']);
-  const off = await session(launch('one', [], ['--dashboard-map', 'off']), async dashboard => {
-    await dashboard.map();
-    return dashboard.notices();
-  });
-  assert.deepEqual(off, []);
-  const named = join(temp, 'maps', 'mine.sqlite');
-  const seen = await session(launch('two', ['one'], ['--dashboard-map', named]));
-  assert.deepEqual(await session(launch('one', ['two'], ['--dashboard-map', named])), seen);
-  // One file may be both.
-  assert.deepEqual(await session(launch('one', ['two'], ['--dashboard-map', named, '--history', join(temp, 'maps/../maps/mine.sqlite')])), seen);
-  const inside = join(roots.two, 'state', 'map.sqlite');
-  const notices = await session(launch('one', ['two'], ['--dashboard-map', inside]), async dashboard => {
-    await dashboard.map();
-    return dashboard.notices();
-  });
-  assert.deepEqual(notices.map(({ state, reason, file }) => ({ state, reason, file })), [{ state: 'map-not-saved', reason: 'denied', file: inside }]);
-  assert.equal(existsSync(dirname(inside)), false);
-  assert.equal(existsSync(file), false);
-});
-
-test('a file that cannot be used leaves the map open, says so once and stays as it was', async t => {
-  const { temp, home, file, launch, commit } = await world(t, ['one', 'two']);
-  const seen = await session(launch('one'));
-  const good = join(temp, 'good.sqlite');
-  await cp(file, good);
-  const sql = text => async () => {
-    const db = new DatabaseSync(file);
-    try { db.exec(text); } finally { db.close(); }
-  };
-  const damageLots = async () => {
-    const db = new DatabaseSync(file);
-    try {
-      const { record } = db.prepare("SELECT record FROM tracedecay_decisions WHERE path<>''").get();
-      const lots = JSON.parse(record);
-      lots[2] = lots[2].replace('[', '[ ');
-      db.prepare("UPDATE tracedecay_decisions SET record=? WHERE path<>''").run(JSON.stringify(lots));
-    } finally { db.close(); }
-  };
-  await commit('one', ['a.ts']);
-  const cases = {
-    'later places': [sql(`UPDATE tracedecay_decisions SET record='{"format":2}' WHERE path=''`), 'invalid-record'],
-    'later table': [sql('CREATE TABLE tracedecay_later (a)'), 'incompatible'],
-    // Only the damaged record is out of use. The places beside it are still saved.
-    'damaged lots': [damageLots, 'invalid-record', false, { only: 1 }],
-    'damaged file': [() => writeFile(file, 'not a database'.repeat(400), { mode: 0o600 }), 'unavailable'],
-    ...(!posixOnly && {
-      ...(!root && { 'read-only': [() => chmod(file, 0o400), 'unavailable', true] }),
-      'readable by others': [() => chmod(file, 0o644), 'denied'],
-      'full disk': [() => {}, 'unavailable', true, { shell: 'ulimit -f 1' }],
-    }),
-  };
-  for (const [name, [arrange, reason, kept, options]] of Object.entries(cases)) await t.test(name, async t => {
-    await rm(file, { force: true });
-    await cp(good, file);
-    await chmod(file, 0o600);
-    await arrange();
-    const content = options?.only ? () => JSON.stringify(records(file)[options.only]) : () => digest(file);
-    const before = await content();
-    await session(launch('one', ['two'], [], options), async dashboard => {
+// Every case has its own home, so slow launches can overlap.
+describe('the saved map', { concurrency: 3 }, () => {
+  test('a restart with no flags moves nothing after a checkout is added and 18 commits', async t => {
+    const { home, roots, file, commit, launch } = await world(t, ['one', 'two', 'three']);
+    const seen = await session(launch('one', ['two']), async dashboard => {
       const map = await dashboard.map();
-      assert.notEqual(map.one.gate, map.two.gate);
-      if (kept) assertKept(seen, map);
-      assert.deepEqual(await dashboard.map(), map);
-      const notices = dashboard.notices();
-      assert.deepEqual(notices.map(({ state, reason }) => ({ state, reason })), [{ state: 'map-not-saved', reason }]);
-      assert.equal(notices[0].file, file);
+      assert.match(await dashboard.page(), /data-history="disabled"/);
+      const impact = (await dashboard.request('fileImpact', { path: 'm.ts' })).body;
+      assert.equal(impact.projectRevision, 0);
+      const refused = await dashboard.request('remember', { path: 'm.ts', digest: 'a'.repeat(64), worktree: 'a'.repeat(64), note: 'Private note', projectRevision: 0 });
+      assert.notEqual(refused.status, 200);
+      assert.deepEqual(dashboard.notices(), []);
+      return map;
     });
-    assert.equal(await content(), before);
+    // The reader reconstructs lots from the last 16 commits. These sort before the existing files.
+    for (let i = 0; i < 18; i++) await commit('one', [`a-${i}.ts`]);
+    const now = await session(launch('three', ['two', 'one']));
+    assertKept(seen, now);
+    assert.equal(new Set(Object.values(now).map(({ gate }) => gate)).size, 3);
+    assert.deepEqual(await session(launch('one', ['three', 'two'])), now);
+
+    if (posix) {
+      assert.equal(statSync(file).mode & 0o777, 0o600);
+      assert.equal(statSync(dirname(file)).mode & 0o777, 0o700);
+    }
+    const rows = records(file);
+    assert.deepEqual(new Set(rows.map(row => row.project)), new Set(['dashboard-land']));
+    assert.equal(rows.length, 4);
+    const bytes = (await readFile(file)).toString('latin1');
+    for (const text of [...Object.values(roots), home, 'a-3.ts', 'm.ts', 'secretBody', 'Private note', 'Fixture'])
+      assert.ok(!bytes.includes(text), text);
+    assert.deepEqual((await session(launch('one'), dashboard => dashboard.map())).one, now.one);
   });
-  await t.test('a missing file is saved again', async () => {
-    await rm(dirname(file), { recursive: true });
-    const map = await session(launch('one', ['two']));
-    assert.deepEqual(await session(launch('one', ['two'])), map);
+
+  test('two dashboards on the default file agree, and new files keep the lots seen first', async t => {
+    const { roots, launch } = await world(t, ['one', 'two', 'three']);
+    const [a, b, c] = await Promise.all([launch('one', ['two']), launch('one'), launch('three')]);
+    const [left, same, other] = await Promise.all([a.map(), b.map(), c.map()]);
+    assert.deepEqual(same.one, left.one);
+    assert.equal(new Set([left.one, left.two, other.three].map(({ gate }) => gate)).size, 3);
+    const bands = [left.one, left.two, other.three].flatMap(({ land }) => land.flatMap(({ band, bands }) => Array.from({ length: bands }, (_, i) => band + i)));
+    assert.equal(new Set(bands).size, bands.length);
+
+    // A name picks its side of the street, so several files are needed to compete for one lot.
+    const write = letter => Promise.all([1, 2, 3, 4].map(i => writeFile(join(roots.one, `${letter}${i}.ts`), '')));
+    // The first dashboard sees z, then y. The second sees both at once and would place y first.
+    await write('z');
+    const first = await a.files('one');
+    await write('y');
+    const second = await b.files('one');
+    for (const [path, lot] of Object.entries(first)) assert.equal(second[path], lot, path);
+    assert.deepEqual(await a.files('one'), second);
+    await write('x');
+    const [together, again] = await Promise.all([a.files('one'), b.files('one')]);
+    assert.deepEqual(together, again);
+    await Promise.all([a.close(), b.close(), c.close()]);
+    const next = await session(launch('two', ['three', 'one']));
+    assert.deepEqual(next.one.files, together);
+    assertKept({ ...left, ...other }, next);
   });
-  await t.test('a home that cannot be written', { skip: posixOnly || root }, async () => {
-    await rename(home, home + '-old');
-    await mkdir(home, { mode: 0o500 });
-    await session(launch('one', ['two']), async dashboard => {
+
+  test('adding --history and dropping it again moves nothing, even when it held another map', async t => {
+    const { temp, file, commit, launch } = await world(t, ['one', 'two', 'three', 'four']);
+    const history = ['--history', join(temp, 'review.sqlite')];
+    // This history learned its map while nothing else was saved.
+    const apart = await session(launch('two', ['one'], [...history, '--dashboard-map', 'off']));
+    assert.equal(existsSync(file), false);
+    await commit('one', ['a.ts', 'b.ts']);
+    const plain = await session(launch('one'));
+    assert.notDeepEqual(plain.one.files, apart.one.files);
+
+    const added = await session(launch('one', ['two', 'three'], history));
+    assertKept(plain, added);
+    await commit('three', ['a.ts']);
+    const dropped = await session(launch('four', ['three', 'two', 'one']));
+    assertKept(added, dropped);
+    const back = await session(launch('one', ['two', 'three', 'four'], history));
+    assert.deepEqual(back, dropped);
+    // Each file holds the whole map, so losing either one moves nothing.
+    await rm(file);
+    assert.deepEqual(await session(launch('one', ['two', 'three', 'four'], history)), back);
+    assert.deepEqual(await session(launch('one', ['two', 'three', 'four'])), back);
+  });
+
+  test('--dashboard-map names another file or turns saving off', async t => {
+    const { temp, roots, file, launch } = await world(t, ['one', 'two']);
+    const off = await session(launch('one', [], ['--dashboard-map', 'off']), async dashboard => {
       await dashboard.map();
-      assert.deepEqual(dashboard.notices().map(({ reason }) => reason), ['unavailable']);
+      return dashboard.notices();
     });
+    assert.deepEqual(off, []);
+    const named = join(temp, 'maps', 'mine.sqlite');
+    const seen = await session(launch('two', ['one'], ['--dashboard-map', named]));
+    assert.deepEqual(await session(launch('one', ['two'], ['--dashboard-map', named])), seen);
+    // One file may be both.
+    assert.deepEqual(await session(launch('one', ['two'], ['--dashboard-map', named, '--history', join(temp, 'maps/../maps/mine.sqlite')])), seen);
+    const inside = join(roots.two, 'state', 'map.sqlite');
+    const notices = await session(launch('one', ['two'], ['--dashboard-map', inside]), async dashboard => {
+      await dashboard.map();
+      return dashboard.notices();
+    });
+    assert.deepEqual(notices.map(({ state, reason, file }) => ({ state, reason, file })), [{ state: 'map-not-saved', reason: 'denied', file: inside }]);
+    assert.equal(existsSync(dirname(inside)), false);
     assert.equal(existsSync(file), false);
   });
-});
 
-test('a removed or revoked checkout is not listed because its place was saved', async t => {
-  const { roots, launch } = await world(t, ['one', 'two', 'three']);
-  const seen = await session(launch('one', ['two', 'three']), async dashboard => {
-    const map = await dashboard.map();
-    await dashboard.grant({ two: 'archived', three: 'active' });
-    assert.deepEqual(Object.keys(await dashboard.projects()), ['one', 'three']);
-    assert.equal((await dashboard.request('land', dashboard.rows.two)).status, 403);
-    return { map, revoked: dashboard.rows.two };
+  test('a file that cannot be used leaves the map open, says so once and stays as it was', async t => {
+    const { temp, home, file, launch, commit } = await world(t, ['one', 'two']);
+    const seen = await session(launch('one'));
+    const good = join(temp, 'good.sqlite');
+    await cp(file, good);
+    const sql = text => async () => {
+      const db = new DatabaseSync(file);
+      try { db.exec(text); } finally { db.close(); }
+    };
+    const damageLots = async () => {
+      const db = new DatabaseSync(file);
+      try {
+        const { record } = db.prepare("SELECT record FROM tracedecay_decisions WHERE path<>''").get();
+        const lots = JSON.parse(record);
+        lots[2] = lots[2].replace('[', '[ ');
+        db.prepare("UPDATE tracedecay_decisions SET record=? WHERE path<>''").run(JSON.stringify(lots));
+      } finally { db.close(); }
+    };
+    await commit('one', ['a.ts']);
+    const cases = {
+      'later places': [sql(`UPDATE tracedecay_decisions SET record='{"format":2}' WHERE path=''`), 'invalid-record'],
+      'later table': [sql('CREATE TABLE tracedecay_later (a)'), 'incompatible'],
+      // Only the damaged record is out of use. The places beside it are still saved.
+      'damaged lots': [damageLots, 'invalid-record', false, { only: 1 }],
+      'damaged file': [() => writeFile(file, 'not a database'.repeat(400), { mode: 0o600 }), 'unavailable'],
+      ...(posix && {
+        ...(modes && { 'read-only': [() => chmod(file, 0o400), 'unavailable', true] }),
+        'readable by others': [() => chmod(file, 0o644), 'denied'],
+        'full disk': [() => {}, 'unavailable', true, { shell: 'ulimit -f 1' }],
+      }),
+    };
+    for (const [name, [arrange, reason, kept, options]] of Object.entries(cases)) await t.test(name, async t => {
+      await rm(file, { force: true });
+      await cp(good, file);
+      await chmod(file, 0o600);
+      await arrange();
+      const content = options?.only ? () => JSON.stringify(records(file)[options.only]) : () => digest(file);
+      const before = await content();
+      await session(launch('one', ['two'], [], options), async dashboard => {
+        const map = await dashboard.map();
+        assert.notEqual(map.one.gate, map.two.gate);
+        if (kept) assertKept(seen, map);
+        assert.deepEqual(await dashboard.map(), map);
+        const notices = dashboard.notices();
+        assert.deepEqual(notices.map(({ state, reason }) => ({ state, reason })), [{ state: 'map-not-saved', reason }]);
+        assert.equal(notices[0].file, file);
+      });
+      assert.equal(await content(), before);
+    });
+    await t.test('a missing file is saved again', async () => {
+      await rm(dirname(file), { recursive: true });
+      const map = await session(launch('one', ['two']));
+      assert.deepEqual(await session(launch('one', ['two'])), map);
+    });
+    if (modes) await t.test('a home that cannot be written', async () => {
+      await rename(home, home + '-old');
+      await mkdir(home, { mode: 0o500 });
+      await session(launch('one', ['two']), async dashboard => {
+        await dashboard.map();
+        assert.deepEqual(dashboard.notices().map(({ reason }) => reason), ['unavailable']);
+      });
+      assert.equal(existsSync(file), false);
+    });
   });
-  await session(launch('one', ['three']), async dashboard => {
-    assert.deepEqual(Object.keys(await dashboard.projects()), ['one', 'three']);
-    const refused = await dashboard.request('land', seen.revoked);
-    assert.deepEqual([refused.status, refused.body], [403, { state: 'denied' }]);
-    await rm(roots.three, { recursive: true });
-    assert.deepEqual(Object.keys(await dashboard.projects()), ['one']);
-    assert.equal((await dashboard.request('land', dashboard.rows.three)).status, 403);
+
+  test('a removed or revoked checkout is not listed because its place was saved', async t => {
+    const { roots, launch } = await world(t, ['one', 'two', 'three']);
+    const seen = await session(launch('one', ['two', 'three']), async dashboard => {
+      const map = await dashboard.map();
+      await dashboard.grant({ two: 'archived', three: 'active' });
+      assert.deepEqual(Object.keys(await dashboard.projects()), ['one', 'three']);
+      assert.equal((await dashboard.request('land', dashboard.rows.two)).status, 403);
+      return { map, revoked: dashboard.rows.two };
+    });
+    await session(launch('one', ['three']), async dashboard => {
+      assert.deepEqual(Object.keys(await dashboard.projects()), ['one', 'three']);
+      const refused = await dashboard.request('land', seen.revoked);
+      assert.deepEqual([refused.status, refused.body], [403, { state: 'denied' }]);
+      await rm(roots.three, { recursive: true });
+      assert.deepEqual(Object.keys(await dashboard.projects()), ['one']);
+      assert.equal((await dashboard.request('land', dashboard.rows.three)).status, 403);
+    });
+    // Access returns on a later launch, at the same address.
+    assertKept({ two: seen.map.two }, await session(launch('one', ['two'])));
   });
-  // Access returns on a later launch, at the same address.
-  assertKept({ two: seen.map.two }, await session(launch('one', ['two'])));
-});
 
-test('the file forgets the checkouts opened longest ago before it grows past its limits', async () => {
-  const file = join(await mkdtemp(join(scratch, 'growth-')), 'map.sqlite');
-  const id = text => createHash('sha256').update(String(text)).digest('hex');
-  const open = ids => dashboardLand({ map: file }, ids.map(placeId => ({ root: file, placeId })), reason => assert.fail(reason));
-  const add = names => saved => {
-    let next = Math.max(0, ...[...saved.values()].map(({ gate }) => gate + 1));
-    return new Map([...saved, ...names.filter(name => !saved.has(name)).map(name => [name, { gate: next, land: [{ band: ++next, bands: 1, width: 1 }], settled: 0 }])]);
-  };
-  const mine = [id('mine')];
-  const first = await Effect.runPromise(open(mine).settle(add(mine)));
-  await Effect.runPromise(open([]).settle(add(Array.from({ length: 900 }, (_, i) => id(i)))));
-  await Effect.runPromise(open(mine).places);
-  const after = await Effect.runPromise(open([]).settle(add(Array.from({ length: 600 }, (_, i) => id('later' + i)))));
-  assert.equal(after.size, 1024);
-  assert.deepEqual(after.get(mine[0]), first.get(mine[0]), 'a checkout in use stays');
-  assert.equal(after.has(id(0)), false);
+  test('the file forgets the checkouts opened longest ago before it grows past its limits', async () => {
+    const file = join(await mkdtemp(join(scratch, 'growth-')), 'map.sqlite');
+    const id = text => createHash('sha256').update(String(text)).digest('hex');
+    const open = ids => dashboardLand({ map: file }, ids.map(placeId => ({ root: file, placeId })), reason => assert.fail(reason));
+    const add = names => saved => {
+      let next = Math.max(0, ...[...saved.values()].map(({ gate }) => gate + 1));
+      return new Map([...saved, ...names.filter(name => !saved.has(name)).map(name => [name, { gate: next, land: [{ band: ++next, bands: 1, width: 1 }], settled: 0 }])]);
+    };
+    const mine = [id('mine')];
+    const first = await Effect.runPromise(open(mine).settle(add(mine)));
+    await Effect.runPromise(open([]).settle(add(Array.from({ length: 900 }, (_, i) => id(i)))));
+    await Effect.runPromise(open(mine).places);
+    const after = await Effect.runPromise(open([]).settle(add(Array.from({ length: 600 }, (_, i) => id('later' + i)))));
+    assert.equal(after.size, 1024);
+    assert.deepEqual(after.get(mine[0]), first.get(mine[0]), 'a checkout in use stays');
+    assert.equal(after.has(id(0)), false);
 
-  const text = 'x'.repeat(8 * 1024 * 1024);
-  const signal = new AbortController().signal;
-  for (let i = 0; i < 12; i++) assert.equal(await open([]).lots.save([id(i), id(id(i) + text), text], signal), true);
-  const kept = records(file).filter(row => row.path);
-  assert.deepEqual(kept.map(row => row.path), Array.from({ length: 7 }, (_, i) => id(i + 5)));
-  const { size } = statSync(file);
-  assert.ok(size < 80 * 1024 * 1024, String(size));
-  for (let i = 0; i < 3; i++) await open([]).lots.save([id(i), id(id(i) + text), text], signal);
-  assert.ok(statSync(file).size <= size * 1.02);
+    const text = 'x'.repeat(8 * 1024 * 1024);
+    const signal = new AbortController().signal;
+    for (let i = 0; i < 12; i++) assert.equal(await open([]).lots.save([id(i), id(id(i) + text), text], signal), true);
+    const kept = records(file).filter(row => row.path);
+    assert.deepEqual(kept.map(row => row.path), Array.from({ length: 7 }, (_, i) => id(i + 5)));
+    const { size } = statSync(file);
+    assert.ok(size < 80 * 1024 * 1024, String(size));
+    for (let i = 0; i < 3; i++) await open([]).lots.save([id(i), id(id(i) + text), text], signal);
+    assert.ok(statSync(file).size <= size * 1.02);
+  });
 });

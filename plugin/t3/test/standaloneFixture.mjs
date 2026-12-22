@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { readFileSync } from 'node:fs';
+import { constants, readFileSync } from 'node:fs';
 import { copyFile, cp, mkdir, realpath, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -80,7 +80,7 @@ export async function installStandalone(scratch, { withAddon = true } = {}) {
     stageEffectRuntime(require.resolve('effect/package.json'), join(modules, 'effect')),
     withAddon && (resources
       ? stageFixtureAddon(resources, addon)
-      : copyFile(nativeAddon, addon)),
+      : copyFile(nativeAddon, addon, constants.COPYFILE_FICLONE)),
   ]);
   const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
     ...isolatedHome(home), TMPDIR: tmpdir(),

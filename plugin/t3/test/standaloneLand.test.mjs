@@ -206,7 +206,8 @@ test('without a usable store the map still opens, says so and never touches a ch
   const map = await readOnly.map();
   assert.deepEqual({ one: map.one, two: map.two }, saved);
   assertApart(map);
-  assert.deepEqual(readOnly.unsaved, ['unavailable']);
+  // Root ignores file modes, so nothing is refused there.
+  assert.deepEqual(readOnly.unsaved, process.getuid?.() === 0 ? [] : ['unavailable']);
   await chmod(history, 0o600);
 
   // Losing the file while a dashboard runs keeps its doors and saves them again.
