@@ -67,10 +67,10 @@ export function useRegionLand(places: readonly TravelPlace[] | undefined, active
     const controller = new AbortController();
     const { signal } = controller;
     const queue: { id: string; more: boolean }[] = JSON.parse(ids).map((id: string) => ({ id, more: false }));
-    // Settle the project underfoot first.
+    // Settle the project underfoot before any other asks. On a new coast it then stands nearest the quay.
     queue.sort((a, b) => Number(b.id === activeId) - Number(a.id === activeId));
     const missed = new Set<string>();
-    let running = 0, timer: ReturnType<typeof setTimeout> | undefined;
+    let running = 0, limit = 1, timer: ReturnType<typeof setTimeout> | undefined;
     async function next() {
       const request = queue.shift();
       if (!request) return;
@@ -92,12 +92,13 @@ export function useRegionLand(places: readonly TravelPlace[] | undefined, active
         }, retryDelay);
       } finally {
         running--;
+        limit = readers;
       }
       setRefused(JSON.stringify([...missed].sort()));
       pump();
     }
     function pump() {
-      while (queue.length && running < readers) void next();
+      while (queue.length && running < limit) void next();
     }
     ask.current = id => {
       if (queue.some(request => request.id === id)) return;
