@@ -13,7 +13,8 @@ const markers = {
   known_credential: [2, '[TraceDecay redacted: exact credential]'],
   high_entropy: [1, '[TraceDecay redacted: high-entropy token]'],
 } as const;
-type Kind = keyof typeof markers;
+export type CredentialKind = keyof typeof markers;
+type Kind = CredentialKind;
 type Finding = { readonly start: number; readonly end: number; readonly kind: Kind };
 
 const compiled = new Map<RuleRegex, RegExp>();
@@ -175,8 +176,9 @@ function findings(text: string) {
   return found.sort((a, b) => a.start - b.start || markers[b.kind][0] - markers[a.kind][0] || b.end - a.end);
 }
 
-/** Replaces each credential with a marker. The result contains no further match. */
-export function redactCredentials(text: string): string {
+/** The text with each credential replaced by a marker, and the kinds replaced. */
+export function inspectCredentials(text: string): { readonly text: string; readonly kinds: ReadonlySet<CredentialKind> } {
+  const kinds = new Set<Kind>();
   for (let pass = 0; pass < 4; pass++) {
     const merged: Finding[] = [];
     for (const finding of findings(text)) {
@@ -192,12 +194,16 @@ export function redactCredentials(text: string): string {
     let cursor = 0;
     for (const { start, end, kind } of merged) {
       result += text.slice(cursor, start) + markers[kind][1];
+      kinds.add(kind);
       cursor = end;
     }
     text = result + text.slice(cursor);
   }
-  return text;
+  return { text, kinds };
 }
+
+/** Replaces each credential with a marker. The result contains no further match. */
+export const redactCredentials = (text: string) => inspectCredentials(text).text;
 
 const marker = new RegExp(Object.values(markers).map(([, text]) => text.replace(/[[\]]/gu, '\\$&')).join('|'), 'u');
 export const hasRedaction = (text: string) => marker.test(text);
