@@ -140,6 +140,7 @@ const readChecks = Effect.fn('TraceDecay.readChecks')(function* (
       attention.push({ name: check.name.slice(0, 160), status: check.status });
     counts.set(check.status, (counts.get(check.status) ?? 0) + 1);
   }
+  const checksHidden = checksValue?.checks.some(check => check.placeholder) ?? false;
   const activity = activityValue ? {
     commentCount: activityValue.commentCount, commentsShown: activityValue.comments.length,
     commentsTruncated: activityValue.commentsTruncated,
@@ -172,11 +173,12 @@ const readChecks = Effect.fn('TraceDecay.readChecks')(function* (
     checksCommit, checksBase,
     checksTargetCommit: compare(localCommit, checksCommit), checksMatchHead,
     counts: [...counts].map(([status, count]) => ({ status, count })),
+    checksHidden,
     attention: attention.slice(0, 8),
     approvals: checksValue?.workflowApprovalsRequired ?? detail?.workflowApprovalsRequired ?? null,
     activity,
     incomplete: attention.length > 8 || checksMatchHead !== 'same' ||
-      (checksValue?.checks.some(check => check.placeholder) ?? false) ||
+      checksHidden ||
       parts.some(part => part.state === 'unavailable') ||
       activity?.commentsTruncated === true || activity?.reviewThreadsTruncated === true ||
       (activity !== null && activity.commitCount > activity.commits.length),

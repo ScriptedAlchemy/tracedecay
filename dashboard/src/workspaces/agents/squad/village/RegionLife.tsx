@@ -38,9 +38,10 @@ export type RegionLife = ReturnType<typeof useRegionLife>;
 /**
  * Agents of the projects whose streets are loaded around the walker. Losing a
  * street, a project or its authorization drops the agents and the pending read.
+ * Hidden agents are still read, because a denied read is what withdraws a project's streets.
  */
 export function useRegionLife(read: Reader | undefined, region: Pick<ReturnType<typeof useRegionWalk>, 'directories' | 'withdraw'>,
-  enabled: boolean) {
+  shown: boolean) {
   const { directories } = region;
   const neighbors = useMemo(() => {
     const found = new Map<string, Neighbor>();
@@ -69,7 +70,7 @@ export function useRegionLife(read: Reader | undefined, region: Pick<ReturnType<
     // Nothing about a project outlives its streets or the reader that disclosed it.
     const kept = held.read === read ? [...rosters.current].filter(([key]) => near.has(key)) : [];
     if (kept.length !== rosters.current.size || held.read !== read) publish(new Map(kept));
-    if (!read || !enabled || !places.length) return;
+    if (!read || !places.length) return;
     const controller = new AbortController();
     const { signal } = controller;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -112,19 +113,19 @@ export function useRegionLife(read: Reader | undefined, region: Pick<ReturnType<
       clearTimeout(timer);
       document.removeEventListener('visibilitychange', resume);
     };
-  }, [read, enabled, visited]);
+  }, [read, visited]);
 
   return useMemo(() => {
     const posts: ResidentPost[] = [];
     const projects = new Map<string, Neighbor & { roster: Held | undefined; posts: ResidentPost[] }>();
-    if (read && enabled) for (const [id, neighbor] of neighbors) {
+    if (read && shown) for (const [id, neighbor] of neighbors) {
       const roster = held.read === read ? held.rosters.get(neighbor.key) : undefined;
       const own = roster && roster !== 'unavailable' && roster.live ? residentPosts(roster.people, neighbor.sites, neighbor.survey, id) : [];
       posts.push(...own);
       projects.set(id, { ...neighbor, roster, posts: own });
     }
     return { posts, projects };
-  }, [read, enabled, neighbors, held]);
+  }, [read, shown, neighbors, held]);
 }
 
 /** Each running call on its own line. A call that names no file is never given a place. */

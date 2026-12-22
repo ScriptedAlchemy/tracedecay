@@ -17,6 +17,9 @@ const npmCli = process.env.TD_NPM_CLI ?? join(dirname(process.execPath), process
   ? "node_modules/npm/bin/npm-cli.js" : "../lib/node_modules/npm/bin/npm-cli.js");
 const dashboard = process.env.TD_DASHBOARD_TARBALL;
 
+// The server closes idle connections. A kept one can close just as the next request takes it.
+const fetch = (url, options) => globalThis.fetch(url, { ...options, headers: { ...options?.headers, Connection: "close" } });
+
 // Hold a read inside Git, after its first access check, and withdraw the checkout
 // before it can answer. Git opens info/exclude to list files, and opening a FIFO
 // waits for a writer. The access check itself lists nothing.

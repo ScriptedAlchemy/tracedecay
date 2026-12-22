@@ -16,6 +16,10 @@ export default defineConfig({
         target: "web",
         assetPrefix: "auto",
         distPath: { root: "./dist/web" },
+        // Rspack's provisional chunk hashes include the checkout path. The minifier picks names by
+        // letter frequency, so hashes listed in remoteEntry.js change its code. T3 serves each
+        // release under its own SHA-256, so file names need no hash.
+        filename: { js: "[name].js", css: "[name].css" },
         autoExternal: false,
         minify: true,
       },

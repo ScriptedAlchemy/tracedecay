@@ -358,7 +358,8 @@ async function travel(t, id) {
       const street$ = page.getByRole('group', { name: 'Walk Bramblewick' });
       const footpath = street$.getByRole('combobox', { name: 'Village footpath' });
       const sign = street$.locator('.td-walk-sign strong');
-      const zone = name => page.locator('.td-walk[data-zone="' + name + '"]');
+      // The walk is disabled until its coast stands. Keys pressed before that are dropped.
+      const zone = name => page.locator('.td-walk[data-zone="' + name + '"]:not([aria-disabled="true"])');
       const button = (name, parent = page) => parent.getByRole('button', { name, exact: true });
       const town = page.locator('.td-town[data-ready=true]');
       const streetSizeInPixels = () => town.locator('canvas[data-view="walk"]').evaluate(canvas =>
@@ -699,8 +700,8 @@ async function travel(t, id) {
         await reachable('square', toggle);
         const before = await page.waitForFunction(() => {
           const { ready, presented, size } = window.squareFrame();
-          // The canvas follows a new viewport a few frames later.
-          return ready && size[0] === innerWidth && Math.abs(presented.matrix[14]) < .001 && { ...presented, size };
+          // The canvas follows a new viewport a few frames later, and its drawing buffer after that.
+          return ready && size[0] === innerWidth && Math.abs(size[2] / size[3] - size[0] / size[1]) < .01 && Math.abs(presented.matrix[14]) < .001 && { ...presented, size };
         });
         const start = await before.jsonValue();
         record.start = start;
@@ -1009,7 +1010,9 @@ async function travel(t, id) {
           await street$.focus();
           await page.keyboard.down('ArrowUp');
           try {
-            await street$.locator('[aria-label="Project street"]').waitFor();
+            const forward = Date.now();
+            await street$.locator('[aria-label="Project street"]').waitFor({ timeout: strideMs });
+            t.diagnostic('project-street ' + (Date.now() - forward) + ' ms');
           } finally {
             await page.keyboard.up('ArrowUp');
           }
@@ -1042,7 +1045,9 @@ async function travel(t, id) {
             assert.deepEqual(back[key], across[key], key + ' returns exactly from Overlook');
           t.diagnostic('overlook-return ' + JSON.stringify({ address, across, above, back }));
           await button('Walk back to gate', street$).tap();
+          const backward = Date.now();
           await gate.waitFor({ timeout: strideMs });
+          t.diagnostic('project-gate ' + (Date.now() - backward) + ' ms');
           assert.equal(await street$.getAttribute('data-road'), projectRoad(second));
           if (second.resident) {
             await gate.getByRole('group', { name: 'Agents in ' + second.label, exact: true })

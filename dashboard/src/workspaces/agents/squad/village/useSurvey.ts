@@ -10,9 +10,9 @@ export interface Plot {
 const root: MapQuery = { directory: '', offset: 0, branches: false };
 type SurveyReader = { read: NonNullable<ProjectWork['readMap']> };
 type SurveyResult = { reader: SurveyReader; value: RepositorySurvey };
-export function useSurvey(read: ProjectWork['readMap'], stale: boolean, files: string, checkout?: Checkout, actorId?: string) {
-  const reader = useMemo<SurveyReader | undefined>(() => read && !stale ? { read } : undefined,
-    [read, stale, actorId, checkout?.id, checkout?.branch, checkout?.digest]);
+export function useSurvey(read: ProjectWork['readMap'], files: string, checkout?: Checkout, actorId?: string) {
+  const reader = useMemo<SurveyReader | undefined>(() => read ? { read } : undefined,
+    [read, actorId, checkout?.id, checkout?.branch, checkout?.digest]);
   const [query, go] = useState(root);
   const adopted = useRef<MapQuery | null>(null);
   const cancel = useRef<() => void>(undefined);

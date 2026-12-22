@@ -18,14 +18,15 @@ import { springFalls } from './springFalls.ts';
 import { bank, river, plunge, terrace, summit, type Look } from './springRoutes.ts';
 import { springWorkshop } from './springWorkshop.ts';
 import { staticDetails } from './staticDetails.ts';
-import { roadPosition } from './threadTravel.ts';
+import { roadPosition, type Stance, type Stride } from './threadTravel.ts';
 import { walkZone, type WalkPose } from './walkRoad.ts';
 import { laneBend, frameWalk, departingLane, districtRoute, onTerrace, streetCamera, type DistrictSite } from './coastalDistrict.ts';
 import type { mountWorld } from './world.ts';
 import { coastalStreets } from './coastalStreets.ts';
 import { functionRoom, pickWorkshop } from './functionRoom.ts';
 import { interiors, type Loading } from './interiors.ts';
-import { fitRoom, frameRoom } from './streetRooms.ts';
+import { fitRoom, frameRoom, indoors, pace } from './streetRooms.ts';
+import { changeBoard } from './changeBoard.ts';
 import { fileHouse } from './fileHouse.ts';
 import { civicBuilding } from './civicInterior.ts';
 import { civicHouse } from './civicHouse.ts';
@@ -58,24 +59,35 @@ function landmark(parent: T.Group, key: Address, depth: number, offset = 0) {
   return parent;
 }
 
-function landscape(scene: T.Scene, seed: number, paving: T.Material) {
+function* landscape(scene: T.Scene, seed: number, paving: T.Material) {
   const town = group(scene);
   promenade(town, seed, paving);
+  yield;
   upperSteps(town, seed, paving);
+  yield;
   springBridge(town, seed);
   springGarden(town, seed);
+  yield;
   ridges(town, seed);
+  yield;
   const flow = springFalls(group(town, plunge.x, river.water, plunge.z), seed);
+  yield;
   springPier(group(town, bank(-5.7), 0, -5.7), seed);
+  yield;
   springObservatory(landmark(group(town, 13.84, 0, -13.6), 'observatory', 2.13));
+  yield;
   springGlasshouse(landmark(group(town, 5.7, 0, -15.95), 'glasshouse', 1.65));
+  yield;
   const library = group(town, -5.45, 0, -8.05);
   library.rotation.y = Math.PI / 2;
   buildHome(landmark(library, 'library', 1.51), 'library', seed, 1, false);
+  yield;
   const cottage = group(town, 15, 0, -7.7);
   cottage.rotation.y = -Math.PI / 2;
   buildHome(landmark(cottage, 'cottage', 1.51), 'cottage', seed, 0, false);
+  yield;
   lamplight(town, undefined, 1);
+  yield;
   batch(town, 12);
   return { flow, town };
 }
@@ -139,9 +151,12 @@ export function frameFolder(camera: T.PerspectiveCamera, bounds: T.Box3, at: T.V
   camera.updateProjectionMatrix();
 }
 
+const samePlot = (a: DistrictSite, b: DistrictSite) => a.lane === b.lane && a.x === b.x && a.side === b.side;
+
 // Only public geometry and the anonymous player survive an in-page scope change.
 // No project labels, readers, callbacks or survey data belong to this layer.
-function publicCoast(seed: number, software: boolean, wake: () => void) {
+// Building it takes seconds on a slow device. Each step leaves room for a click.
+export function* raiseCoast(seed: number, software: boolean, wake: () => void) {
   const paint = coastalPaint(seed, wake);
   const { sky, paving } = paint;
   const scene = new T.Scene();
@@ -161,34 +176,52 @@ function publicCoast(seed: number, software: boolean, wake: () => void) {
   scene.background = sky;
   const water = canal(!software);
   scene.add(water);
-  const { flow, town } = landscape(scene, seed, paving);
-  const details = software ? staticDetails(town) : undefined;
-  const player = springTraveller(group(scene));
-  player.actor.traverse(part => (part.castShadow = false));
-  footShadow(player.actor, 1);
-  return {
-    scene, camera, light, haze, water, flow, paving, player, details,
-    get painted() { return paint.ready; },
-    origin: undefined as ReturnType<typeof roadPosition> | undefined,
-    dispose() {
-      paint.stop();
-      water.removeFromParent();
-      water.geometry.dispose();
-      water.dispose();
-      dispose(scene);
-      sky.dispose();
-      light.shadow.dispose();
-    },
-  };
+  function retire() {
+    paint.stop();
+    water.removeFromParent();
+    water.geometry.dispose();
+    water.dispose();
+    dispose(scene);
+    sky.dispose();
+    light.shadow.dispose();
+  }
+  let raised = false;
+  try {
+    yield;
+    const { flow, town } = yield* landscape(scene, seed, paving);
+    yield;
+    const details = software ? staticDetails(town) : undefined;
+    const player = springTraveller(group(scene));
+    player.actor.traverse(part => (part.castShadow = false));
+    footShadow(player.actor, 1);
+    raised = true;
+    return {
+      scene, camera, light, haze, water, flow, paving, player, details,
+      get painted() { return paint.ready; },
+      origin: undefined as Stance | undefined,
+      dispose: retire,
+    };
+  } finally {
+    // The walk can close between two steps.
+    if (!raised) retire();
+  }
 }
-export type PublicCoast = ReturnType<typeof publicCoast>;
+export type PublicCoast = Extract<ReturnType<ReturnType<typeof raiseCoast>['next']>, { done: true }>['value'];
+
+function raiseNow(steps: ReturnType<typeof raiseCoast>) {
+  for (;;) {
+    const step = steps.next();
+    if (step.done) return step.value;
+  }
+}
 
 export function coastalScene(
   surface: ReturnType<ReturnType<typeof mountWorld>['streets']>,
-  front: Frontage, wake: () => void, streetReady: (available: boolean) => void,
+  front: Frontage, wake: () => void, streetReady: (available: boolean) => void, raised?: PublicCoast,
 ) {
-  const { renderer, seed, kit, software, map } = surface;
-  const coast = surface.coast ?? publicCoast(seed, software, surface.wake);
+  const { renderer, kit, software, map } = surface;
+  const coast = surface.coast ?? raised ?? raiseNow(raiseCoast(surface.seed, software, surface.wake));
+  const seed = coast.origin?.seed ?? surface.seed;
   if (!coast.painted) surface.waitForPaint(() => coast.painted);
   const { scene, camera, light, haze, water, paving, flow } = coast;
   const presentedCamera = software ? camera.clone() : camera;
@@ -202,7 +235,8 @@ export function coastalScene(
   map.attach(residents, scene);
   const foot = streetWalking(scene);
   let outdoors: { at: T.Vector3; path: string; retreat: number; firstPerson: boolean } | undefined;
-  let folderFrame: { path: string; bounds: T.Box3 | undefined } | undefined;
+  // Until the building is mounted, `framed` can be the outline carried from the last surface.
+  let folderFrame: { path: string; bounds: T.Box3 | undefined; framed: T.Box3 | undefined } | undefined;
   function redraw() {
     renderer.shadowMap.needsUpdate = true;
     wake();
@@ -283,15 +317,20 @@ export function coastalScene(
     restorePlayer = undefined;
     renderer.shadowMap.needsUpdate = true;
     // The planar canal reflector extends beneath the terraces. Cull it indoors.
-    water.visible = !view || !anchor || !('definition' in view);
+    water.visible = !view || !anchor || !indoors(view);
     // The far wall is within three world units. Skip distant street geometry
     // when the camera is entirely underground.
     camera.far = water.visible ? 145 : 3;
     if (!view || !anchor) return;
     const workshop = group(anchor);
-    fitRoom(workshop, !('definition' in view));
+    fitRoom(workshop, !indoors(view));
     if ('file' in view) {
-      fileHouse(workshop, view.file, view.definitions);
+      if (view.board) {
+        anchor.add(buildings.stage);
+        fitRoom(buildings.stage, false);
+        changeBoard(workshop, view.board);
+      }
+      else fileHouse(workshop, view.file, view.definitions);
     } else if ('civic' in view) {
       civicHouse(workshop, view);
     } else {
@@ -369,7 +408,7 @@ export function coastalScene(
         };
         return;
       }
-      if (!('definition' in view) || !mount()) {
+      if (!indoors(view) || !mount()) {
         buildings.hide();
         const anchor = mount();
         furnish(view, anchor);
@@ -456,7 +495,7 @@ export function coastalScene(
           const actor = player.actor;
           const guest = actors.enter('file' in view && !map.replay ? gate : undefined);
           actor.rotation.y = anchor.parent.rotation.y + Math.PI;
-          if (!('definition' in view)) {
+          if (!indoors(view)) {
             // Leave the selectable bays clear but keep the traveller in shot.
             actor.position.copy(anchor.localToWorld(new T.Vector3(-1.36, 0, 2.53)));
             // Do not cover the right side of the open studies with the guest.
@@ -470,8 +509,8 @@ export function coastalScene(
               restorePlayer = () => { actor.scale.copy(scale); };
               actor.scale.multiplyScalar(root.scale.x);
             }
-            actor.position.copy(root.localToWorld(new T.Vector3(-.67, 0, 3 - view.distance)));
-            player.step(reduced.matches ? 0 : view.distance * 5, () => actor.position.y);
+            actor.position.copy(root.localToWorld(new T.Vector3(-.67, 0, 3 - pace(view))));
+            player.step(reduced.matches ? 0 : pace(view) * 5, () => actor.position.y);
           }
           frameRoom(camera, view, root, Math.max(1, canvas.clientWidth), Math.max(1, canvas.clientHeight));
           return;
@@ -482,12 +521,16 @@ export function coastalScene(
       if (camera.view?.enabled) camera.clearViewOffset();
       const { at, facing, angle } = free ? frameOnFoot(camera, free) : frameRoute(camera, road, pose, look);
       const defaultLook = !look || !!gate && !look.yaw && !look.pitch && look.view !== 'harbor';
-      if (!free && !overview && !departing && defaultLook && 'site' in road && (road.site.entry ?? road.site.region?.entry)?.folder) {
+      const carried = coast.origin?.frame && coast.origin.lane && 'site' in road && samePlot(road.site, coast.origin.lane)
+        ? coast.origin.frame : undefined;
+      if (!free && !overview && !departing && defaultLook && 'site' in road &&
+          ((road.site.entry ?? road.site.region?.entry)?.folder || carried && road.path === 'departure')) {
         const amount = gate ? 1 : 1 - T.MathUtils.smoothstep(road.length - pose.distance, 0, .14);
         if (amount) {
           const bounds = streets.folderBounds(road.path);
-          folderFrame = { path: road.path, bounds };
-          if (bounds) frameFolder(camera, bounds, at, amount);
+          const framed = bounds ?? carried;
+          folderFrame = { path: road.path, bounds, framed };
+          if (framed) frameFolder(camera, framed, at, amount);
         }
       }
       if (departing) {
@@ -527,11 +570,14 @@ export function coastalScene(
           resident.rotation.y = angle;
         }
       }
-      return folderFrame?.bounds ? -camera.rotation.y : angle;
+      return folderFrame?.framed ? -camera.rotation.y : angle;
     },
     // Only public scenery and the anonymous operator remain during admission.
-    depart(pose: WalkPose) {
+    // With a stride the next surface resumes this exact view, so the camera holds still.
+    depart(pose: WalkPose, stride?: Stride) {
       if (!coast.painted) return false;
+      const steady = stride && !interior;
+      const frame = folderFrame?.framed?.clone();
       this.room();
       this.cast([]);
       player.actor.visible = true;
@@ -539,7 +585,8 @@ export function coastalScene(
       this.moor([]);
       const road = roads.find(r => r.path === pose.path);
       if (!road) return false;
-      coast.origin = roadPosition(pose, 'site' in road ? road.site : undefined);
+      coast.origin = { ...roadPosition(pose, 'site' in road ? road.site : undefined), ...stride,
+        ...(stride && { seed }), ...(stride && frame && { frame }) };
       if (software) {
         surface.clearSoftwareFrame();
         return true;
@@ -552,7 +599,11 @@ export function coastalScene(
         if (part instanceof T.Mesh && part.material.userData?.scopeLabel) part.visible = false;
       });
       residents.visible = false;
-      this.position(pose, 0, undefined, false, true);
+      if (steady) {
+        player.actor.visible = !stride.free;
+        streets.focus(player.actor.position, 'departure');
+        gate = folderFrame = outdoors = undefined;
+      } else this.position(pose, 0, undefined, false, true);
       this.render();
       return true;
     },
