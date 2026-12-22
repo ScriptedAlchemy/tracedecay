@@ -287,8 +287,8 @@ export function coastalScene(
   // Inside a declaration's room, its bench has a guest only by proof that the thread edited that declaration.
   function atBench(view: InteriorView) {
     if (!attending || !('definition' in view)) return;
-    return attending.path === view.path && attending.name === view.definition.name &&
-      attending.line === view.definition.line && attending.endLine === view.definition.endLine ? attending : undefined;
+    // The building and the proof share a digest, so the lines identify the declaration.
+    return attending.path === view.path && attending.line === view.definition.line && attending.endLine === view.definition.endLine ? attending : undefined;
   }
   let drawn: InteriorView | undefined;
   function pointerRay(x: number, y: number, active: T.Camera) {

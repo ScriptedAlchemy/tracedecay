@@ -313,8 +313,10 @@ export function walkCourse(here: WalkPose, roads: Street[], course: Course) {
     const leg = legs.find(step => step.end > at);
     if (!leg) return { pose: end, lift: 0, at: total, done: true, express: false };
     const facing = leg.to > leg.from ? 1 : -1;
-    const pose: WalkPose = { path: leg.path, distance: leg.from + facing * (at - leg.start),
-      facing, side: here.side * Math.max(0, 1 - at * 10) + end.side * Math.max(0, 1 - (total - at) * 10) };
+    // Leave one side and take the other near the ends. A few steps along one doorstep have no middle to walk in.
+    const side = total < .1 ? here.side + (end.side - here.side) * at / total
+      : here.side * Math.max(0, 1 - at * 10) + end.side * Math.max(0, 1 - (total - at) * 10);
+    const pose: WalkPose = { path: leg.path, distance: leg.from + facing * (at - leg.start), facing, side };
     // At a civic door the canopy overhangs the first turn. Limit the
     // departure and arrival lift by actual distance along the path, not
     // just elapsed time. One road unit is sixteen world units.

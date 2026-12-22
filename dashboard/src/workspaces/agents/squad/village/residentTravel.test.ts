@@ -1,8 +1,9 @@
-import { Scene } from 'three';
+import { Box3, PerspectiveCamera, Scene, Vector3 } from 'three';
 import { expect, it } from 'vitest';
 import type { RepositorySurvey } from '../model.ts';
 import { districtPlaces, districtRoute } from './coastalDistrict.ts';
 import { coastalRoute } from './coastalRoutes.ts';
+import { frameRoute } from './coastalScene.ts';
 import { dispose, group } from './models.ts';
 import { placedAt, residentPosts, residentTravel } from './residentTravel.ts';
 import type { Resident } from './residents.ts';
@@ -118,6 +119,35 @@ it('redirects from the drawn pose and cancels on stale roads, changed authority 
   expect(move(second, roads, 620, false)?.walking).toBe(false);
   expect(move({ ...third, scope: 'new' }, roads, 700, false)?.walking).toBe(false);
   expect(move(third, new Map(), 800, false)).toBeUndefined();
+});
+
+it('walks to its new place in the line at one door', () => {
+  const move = residentTravel();
+  const behind = move({ ...first, rank: 1 }, roads, 0, false)!.at.clone(), ahead = residentTravel()(first, roads, 0, false)!.at;
+  expect(ahead.distanceTo(behind)).toBeGreaterThan(.8);
+  const leaving = move(first, roads, 10, false)!;
+  expect(leaving.walking).toBe(true);
+  expect(leaving.at.distanceTo(behind)).toBeLessThan(.05);
+  expect(move(first, roads, 9000, false)).toMatchObject({ walking: false, at: ahead });
+});
+
+it('keeps the bench beside the body and nearer the camera at doors on both sides of a street', () => {
+  const doors = [sites.find(({ side }) => side > 0)!, sites.find(({ side }) => side < 0)!];
+  for (const site of doors) for (const aspect of [1.6, .51]) {
+    const scene = new Scene(), cast = walkCharacters(scene, springTraveller(group(scene)), .32);
+    cast.update([{ role: 'gate', name: 'Agent', actorId: 'one', threadId: 'thread', active: true, status: 'active', requests: 0,
+      work: 'testing', visit: { ...first, key: site.key, path: site.entry!.path } }]);
+    cast.advance(roads, 0, false);
+    const road = roads.get(site.key)!, camera = new PerspectiveCamera(50, aspect, .055, 145);
+    frameRoute(camera, road, { path: road.path, distance: road.length, side: 0, facing: 1 });
+    camera.updateMatrixWorld();
+    scene.updateMatrixWorld(true);
+    const bench = new Box3().setFromObject(cast.gate!.getObjectByName('work-testing')!).getCenter(new Vector3());
+    const body = cast.gate!.position.clone().add(new Vector3(0, .4, 0));
+    expect(bench.distanceTo(camera.position)).toBeLessThan(body.distanceTo(camera.position));
+    expect(bench.project(camera).x - body.project(camera).x).toBeGreaterThan(.05);
+    dispose(scene);
+  }
 });
 
 it('avoids stacking aliases and gives requests priority among several visitors to the same landing', () => {
