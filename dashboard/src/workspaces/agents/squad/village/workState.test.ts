@@ -72,7 +72,7 @@ it('marks the files of the latest search and only while no later work replaces i
     person({ tools: [found], files: [{ ...edit, at: '2026-12-22T00:00:03Z' }] }),
     person({ tools: [{ ...found, status: 'failed' }] }), person({ tools: [{ ...found, checkoutId: 'other' }] }),
     person({ tools: [{ ...found, fileAccess: { kind: 'search', paths: ['src/a.ts'] } }] }),
-    person({ tools: [found], retained: true }), person({ tools: [found] }, [op('file_change', 'Editing files', 'src/b.ts')]),
+    person({ tools: [found], retained: true }), person({ tools: [found], historyIncomplete: true }), person({ tools: [found] }, [op('file_change', 'Editing files', 'src/b.ts')]),
   ]) expect(searchMatches(row)).toBeUndefined();
   expect(searchSigns([person({ tools: [found], checkout: { ...checkout, branch: 'other' } })], sites, survey)).toEqual([]);
   expect(searchSigns([searched], sites, undefined)).toEqual([]);

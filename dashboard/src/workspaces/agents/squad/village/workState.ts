@@ -83,9 +83,12 @@ export function workLines(row: Resident, kind: WorkKind | undefined): string[] {
 export const placed = (row: Resident, kind: WorkKind | undefined) =>
   row.active.some(op => op.target && operationKind(op) === kind);
 
-/** The files of a thread's latest search, for as long as no later work has been recorded. One match is a place, not a list. */
+/**
+ * The files of a thread's latest search, for as long as no later work has been recorded. One match is a place, not a list.
+ * A partial history cannot prove which search was the latest.
+ */
 export function searchMatches({ actor, active, recorded }: Resident): readonly string[] | undefined {
-  if (recorded || actor.retained || !actor.checkout || active.some(op => op.target)) return;
+  if (recorded || actor.retained || actor.historyIncomplete || !actor.checkout || active.some(op => op.target)) return;
   const tools = actor.tools ?? [];
   let latest = tools[0];
   for (const tool of tools) if (Date.parse(tool.at) >= Date.parse(latest!.at)) latest = tool;
