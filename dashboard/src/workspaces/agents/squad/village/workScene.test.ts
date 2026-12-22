@@ -1,0 +1,134 @@
+import { Group, Mesh, Scene } from 'three';
+import { expect, it } from 'vitest';
+import type { Operation } from '../model.ts';
+import { districtPlaces, districtRoute } from './coastalDistrict.ts';
+import { coastalResidents } from './coastalResidents.ts';
+import { creature } from './creatures.ts';
+import { dispose, group, v } from './models.ts';
+import { residentPosts } from './residentTravel.ts';
+import type { Resident } from './residents.ts';
+import { springTraveller } from './springCast.ts';
+import { walkCharacters } from './walkCharacters.ts';
+import { walkPeople } from './walkPeople.ts';
+import { workHold, workScene } from './workScene.ts';
+import { workLabels, type WorkKind } from './workState.ts';
+
+const kinds = Object.keys(workLabels) as WorkKind[];
+function meshes(root: Group) {
+  let count = 0;
+  root.traverse(part => { if (part instanceof Mesh) count++; });
+  return count;
+}
+
+it('gives every activity a pose or a prop of its own', () => {
+  const looks = new Map<string, WorkKind>();
+  for (const kind of kinds) {
+    const { root, pose } = creature(0, 0), work = workScene(root);
+    work.follow(kind, 0, { still: true });
+    pose(0, true, false, kind === 'failed' ? 'failed' : kind === 'asking', false, kind === 'working');
+    work.pose(0);
+    const part = (name: string) => root.children.find(child => child.name === name)!;
+    const look = JSON.stringify([root.children.filter(child => child.visible).map(child => child.name),
+      part('head').rotation.toArray(), part('paws').rotation.toArray()]);
+    expect(looks.get(look), kind).toBeUndefined();
+    looks.set(look, kind);
+    dispose(root);
+  }
+  expect(looks.size).toBe(kinds.length);
+});
+
+it('holds each shown activity through a burst, then shows the newest, and leaves nothing behind', () => {
+  const { root } = creature(1, 3), bare = meshes(root), work = workScene(root);
+  expect(work.follow('testing', 1000)).toBe(false);
+  const shown = new Set<string | undefined>();
+  const burst: WorkKind[] = ['command', 'reading', 'editing', 'searching'];
+  for (let i = 0; i < 40; i++) {
+    expect(work.follow(burst[i % 4], 1000 + i * 20)).toBe(true);
+    shown.add(work.kind);
+  }
+  expect([...shown]).toEqual(['testing']);
+  expect(work.follow('editing', 1000 + workHold)).toBe(false);
+  expect(work.kind).toBe('editing');
+  // Reduced motion and a paused view draw no later frame, so they take the present state at once.
+  expect(work.follow('failed', 1000 + workHold + 1, { still: true })).toBe(false);
+  expect(work.kind).toBe('failed');
+  work.follow(undefined, 1e6);
+  expect(meshes(root)).toBe(bare);
+  dispose(root);
+});
+
+const paths = ['src/start.ts', 'src/end.ts'];
+const survey = { checkoutId: 'work', head: 'tip', branch: 'main', total: 2, observedAt: 1, count: 2, shallow: false, baseline: null,
+  partial: false, changes: [], tips: [], largest: [],
+  entries: paths.map((path, ordinal) => ({ path, folder: false, ordinal, extension: '.ts', changed: 1, files: 1 })) };
+const sites = districtPlaces([], survey, 0);
+const roads = new Map(sites.map(site => [site.key, districtRoute(site)]));
+function worker(id: string, active: Operation[] = [], path = paths[0]!, at = '2026-12-14T00:00:01Z'): Resident {
+  return { place: 0, requests: 0, active, actor: { id, name: id, threadId: 't-' + id, provider: 'test', status: 'running', parentId: null,
+    link: 'root', startedAt: null, endedAt: null, checkout: { name: 'test', id: 'work', branch: 'main' },
+    files: [{ id: 'edit-' + id, path, checkoutId: 'work', kind: 'file_change', status: 'completed', revision: 'tip', at }] } };
+}
+const tests: Operation = { id: 'run', actorId: 'a', kind: 'test', label: 'Running tests', status: 'running' };
+const people = (...rows: Resident[]) => walkPeople(undefined, [], [], undefined, residentPosts(rows, sites, survey, 'project'));
+
+it('runs tests where the thread was last seen, says that no file is recorded, and puts the bench away to walk', () => {
+  const scene = new Scene(), cast = walkCharacters(scene, springTraveller(group(scene)), .32);
+  const row = worker('a', [tests]), eye = v(sites[0]!.x, 2, sites[0]!.z);
+  expect(people(row)[0]).toMatchObject({ work: 'testing', doing: ['Running tests'], placed: false, visit: { path: paths[0], reason: 'Last edit' } });
+  cast.update(people(row));
+  const moving = cast.advance(roads, 0, false, undefined, eye);
+  expect(moving).toBe(true);
+  expect(scene.getObjectByName('work-testing')).toBeDefined();
+  // The same work far from the camera, or with reduced motion, needs no more frames.
+  expect(cast.advance(roads, 10, false, undefined, v(500, 0, 500))).toBe(false);
+  expect(cast.advance(roads, 20, true, undefined, eye)).toBe(false);
+  expect(scene.getObjectByName('work-testing')).toBeDefined();
+  cast.update(people(worker('a', [], paths[1], '2026-12-14T00:00:09Z')));
+  expect(cast.advance(roads, 2000, false, undefined, eye)).toBe(true);
+  expect(scene.getObjectByName('work-testing')).toBeUndefined();
+  cast.update([]);
+  dispose(scene);
+});
+
+it('stands several threads apart at one file, counts the rest, and keeps each in its place', () => {
+  const rows = ['d', 'b', 'a', 'c', 'e'].map(id => worker(id));
+  const cast = people(...rows);
+  expect(cast.map(({ visit }) => visit?.rank ?? 0).sort()).toEqual([0, 1, 2]);
+  expect(cast.map(({ others }) => others)).toEqual([2, undefined, undefined]);
+  const scene = new Scene(), figures = walkCharacters(scene, springTraveller(group(scene)), .32);
+  figures.update(cast);
+  figures.advance(roads, 0, false);
+  const at = figures.positions, bodies = [...at.values()];
+  for (const [i, a] of bodies.entries()) for (const b of bodies.slice(i + 1)) expect(a.distanceTo(b)).toBeGreaterThan(.8);
+  const before = new Map([...at].map(([id, point]) => [id, point.clone()]));
+  // One of them now needs attention. Nobody trades places.
+  const drawn = rows.filter(row => at.has(row.actor.id));
+  figures.update(people({ ...drawn[2]!, requests: 1 }, drawn[0]!, drawn[1]!));
+  figures.advance(roads, 5000, false);
+  for (const [id, point] of figures.positions) expect(point.distanceTo(before.get(id)!)).toBeLessThan(1e-6);
+  dispose(scene);
+});
+
+it('shows work without a file at home, without a second bench, and stays out of a replay', () => {
+  const parent = new Group(), residents = coastalResidents(parent);
+  const gates = new Map([['a', { at: v(), facing: 0 }]]);
+  const draw = (row: Resident) => {
+    residents.update([row], new Map(), null, false, false);
+    residents.draw([row], gates, new Map(), null, new Set(), 10, false);
+    residents.draw([row], gates, new Map(), null, new Set(), 10, false);
+  };
+  const home = (active: Operation[], actor: Partial<Resident['actor']> = {}) => {
+    const row = worker('a', active);
+    return { ...row, actor: { ...row.actor, files: [], ...actor } };
+  };
+  draw(home([{ ...tests, kind: 'thinking', label: 'Thinking' }]));
+  expect(parent.getObjectByName('work-thinking')).toBeDefined();
+  draw(home([tests]));
+  expect(parent.getObjectByName('work-thinking')).toBeUndefined();
+  expect(parent.getObjectByName('work-testing')).toBeUndefined();
+  draw(home([], { status: null, lastRun: { status: 'interrupted', at: '2026-12-14T00:00:01Z' } }));
+  expect(parent.getObjectByName('work-interrupted')).toBeDefined();
+  draw({ ...home([]), recorded: ['test'] });
+  expect(parent.getObjectByName('work-interrupted')).toBeUndefined();
+  dispose(parent);
+});

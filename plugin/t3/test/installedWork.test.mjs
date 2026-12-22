@@ -1,0 +1,192 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { test } from 'node:test';
+import * as Effect from 'effect/Effect';
+import { fixtureHost, serverImports } from './fixtureHost.mjs';
+import { openPanel } from './openPanel.mjs';
+import { navigationHost } from './projectNavigationHost.mjs';
+import { recordedRun } from './recordedWork.mjs';
+
+// Real: the installed web remote and its WebGL world, T3's runtime, event sink, project worker and storage, the native
+// engine and Git. The events carry the shapes of recorded threads. T3's page shell is reduced to its project list.
+const evidence = process.env.TRACEDECAY_TOUR_EVIDENCE;
+const skip = !(process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE && process.env.T3_ROOT) &&
+  'Requires an installed TraceDecay distribution and T3_ROOT.';
+const edited = 'src/parcel.ts';
+const before = 'export function weigh(kilos: number) {\n  return kilos;\n}\n\nexport function price(kilos: number) {\n  return weigh(kilos) * 2;\n}\n';
+const after = before.replace('  return kilos;', '  return Math.ceil(kilos);');
+const diff = path => `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1,3 +1,3 @@\n export function weigh(kilos: number) {\n-  return kilos;\n+  return Math.ceil(kilos);\n }\n`;
+const files = ['asks', 'checks', 'commands', 'edits', 'fails', 'leads', 'parcel', 'reads', 'searches', 'stops', 'tests', 'thinks'];
+const pathOf = name => `src/${name}.ts`;
+
+function threads(root) {
+  const settled = (threadId, options) => {
+    const run = recordedRun(threadId, options);
+    return { run, start: [...run.begin(), ...run.edit(join(root, pathOf(threadId)), diff(pathOf(threadId)), 1, 2)] };
+  };
+  const { run: tests, start: t } = settled('tests'), { run: commands, start: c } = settled('commands');
+  const { run: checks, start: h } = settled('checks');
+  const { run: thinks, start: k } = settled('thinks'), { run: asks, start: a } = settled('asks');
+  const { run: fails, start: f } = settled('fails'), { run: stops, start: s } = settled('stops');
+  const { run: leads, start: l } = settled('leads'), { run: searches, start: g } = settled('searches', { driver: 'opencode' });
+  const reads = recordedRun('reads'), edits = recordedRun('edits', { driver: 'codex' }), parcel = recordedRun('parcel');
+  return {
+    tests: [...t, ...tests.delegate('task-parcel', 'Agent parcel', 0, { childThreadId: 'parcel', end: 5 }), ...tests.command(`cd ${root} && pnpm test parcel 2>&1 | tail -20`, 3)],
+    checks: [...h, ...checks.command(`cd ${root} && pnpm test parcel 2>&1 | tail -20`, 3)],
+    commands: [...c, ...commands.command(`cd ${root} && git status --short`, 3)],
+    thinks: [...k, ...thinks.think(3)],
+    asks: [...a, ...asks.ask('release', 3)],
+    fails: [...f, ...fails.end('failed', 4)],
+    stops: [...s, ...stops.end('interrupted', 4)],
+    leads: [...l, ...leads.delegate('review-a', 'Review a', 3), ...leads.delegate('review-b', 'Review b', 3)],
+    searches: [...g, ...searches.search('kilos', ['reads', 'edits', 'parcel'].map((name, i) =>
+      ({ fileName: join(root, pathOf(name)), line: i + 1, preview: 'kilos' })), 3, 4)],
+    reads: [...reads.begin(), ...reads.read(join(root, pathOf('reads')), 1)],
+    edits: [...edits.begin(), ...edits.edit(pathOf('edits'), diff(pathOf('edits')), 1)],
+    parcel: [...parcel.begin(), ...parcel.edit(join(root, edited), diff(edited), 1, 2), ...parcel.end('completed', 5)],
+  };
+}
+const expected = {
+  parcel: ['work-finished', 'Completed', 'Last edit in weigh'],
+  checks: ['work-testing', 'Running tests', 'Last edit was here'],
+  commands: ['work-command', 'Running a command', 'Last edit was here'],
+  thinks: ['work-thinking', 'Thinking', 'Last edit was here'], asks: ['work-asking', 'Waiting for you'],
+  fails: ['work-failed', 'Failed'], stops: ['work-interrupted', 'Interrupted'], leads: ['work-delegating', 'Waiting for 2 agents'],
+  searches: ['work-working', 'Working', '3 files matched'], reads: ['work-reading', 'Reading reads.ts'], edits: ['work-editing', 'Editing edits.ts'],
+};
+
+// T3 admits one plugin host per process. Set TOUCH=1 for the phone view.
+const width = process.env.TOUCH ? 460 : 1280;
+// The panel's own thread, `tests`, is the player. Every other thread is a resident.
+test(`each recorded activity plays at its thread’s last known file at ${width} px`, { skip, timeout: 420_000 }, async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'td-work-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  for (const name of files) {
+    await mkdir(dirname(join(root, pathOf(name))), { recursive: true });
+    await writeFile(join(root, pathOf(name)), name === 'parcel' ? after : before);
+  }
+  for (const args of [['init', '-q', '-b', 'main', '--template='], ['add', '.'],
+    ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'start']])
+    execFileSync('git', args, { cwd: root, env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
+
+  const store = process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE;
+  const { environment } = JSON.parse(await readFile(join(store, 'selection.json'), 'utf8'));
+  const { release } = JSON.parse(environment.T3CODE_FEATURE_PLUGINS).plugins.find(row => row.release.pluginId === 'tracedecay/workspace');
+  const { pluginId, releaseId, hostApiVersion } = release, identity = { pluginId, releaseId, hostApiVersion };
+  const projectId = 'work', host = await fixtureHost(t, projectId, release), { environmentId } = host;
+  const work = threads(root);
+  await host.run(Effect.gen(function* () {
+    yield* host.createProjectAt(projectId, root);
+    const sink = yield* host.Sink.EventSinkV2;
+    for (const [threadId, events] of Object.entries(work))
+      yield* sink.write({ events: [host.threadCreated({ projectId, threadId }, { title: 'Agent ' + threadId,
+        // T3 lets a panel read the edits of its own thread and of the work it delegated.
+        ...(threadId === 'parcel' && { createdBy: 'agent', creationSource: 'mcp', forkedFrom: { type: 'node', nodeId: 'task-parcel' },
+          lineage: { parentThreadId: 'tests', relationshipToParent: 'subagent', rootThreadId: 'tests' } }) }), ...events] });
+  }), host.infrastructure);
+
+  const page = await openPanel(t, { remote: dirname(join(store, '..', 'public', release.artifacts.web.entry)),
+    configureHost: navigationHost(join(import.meta.dirname, 'projectTravelWeb.mjs')), pageOptions: { viewport: { width, height: width === 460 ? 900 : 800 } } });
+  page.setDefaultTimeout(40_000);
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  if (evidence) await mkdir(evidence, { recursive: true });
+  const { load } = serverImports(), { ProjectStoreV2 } = await load('orchestration-v2/ProjectStore');
+  await host.run(Effect.gen(function* () {
+    const runtime = yield* host.Runtime.FeatureRuntime, sink = yield* host.Sink.EventSinkV2, projects = yield* ProjectStoreV2;
+    const execute = Effect.runPromiseWith(yield* Effect.context());
+    let reads = 0;
+    yield* Effect.promise(async () => {
+      await page.exposeFunction('workInvoke', async (operationId, operationVersion, input, scope, deadlineMs) => execute(runtime.invoke({ ...identity,
+        generation: runtime.catalog[0].generation, scope, operationId, operationVersion, input, requestId: 'work-' + ++reads, deadlineMs: deadlineMs ?? 30_000,
+      }, host.principal).pipe(Effect.map(({ value }) => ({ ok: true, value })),
+        Effect.catch(error => Effect.succeed({ ok: false, code: error.code ?? 'unavailable', retryable: !!error.retryable }))))
+        .catch(() => ({ ok: false, code: 'unavailable', retryable: false })));
+      await t.waitFor(async () => {
+        const { outcome } = await execute(host.readRoster());
+        assert.equal(outcome.threads?.length, Object.keys(work).length);
+      }, { timeout: 60_000 });
+      const rows = (await execute(projects.listShells())).map(row => ({ environmentId, id: row.id, title: row.id, archivedAt: null,
+        isScratch: false, workspaceRoot: row.workspaceRoot, createdAt: row.createdAt }));
+      await page.evaluate(({ identity, scope, rows }) => {
+        let scene, lens;
+        window.__THREE_DEVTOOLS__ = new EventTarget();
+        window.__THREE_DEVTOOLS__.addEventListener('observe', ({ detail }) => {
+          if (!detail.isScene) return;
+          const drawn = detail.onAfterRender;
+          detail.onAfterRender = function (renderer, world, camera) {
+            drawn.call(this, renderer, world, camera);
+            if (camera.isPerspectiveCamera && renderer.domElement.isConnected) { scene = detail; lens = camera; }
+          };
+        });
+        /** The props and position that the last frame drew for each thread. */
+        window.workers = () => {
+          const found = {};
+          scene?.traverse(part => {
+            const { threadId, visit } = part.userData;
+            if (threadId && visit && part.visible) found[threadId] = { props: part.children.filter(child => child.name.startsWith('work-')).map(child => child.name),
+              clipboard: part.children.some(child => child.name === 'task' && child.visible), file: visit.path, at: part.position.toArray(),
+              distance: part.position.distanceTo(lens.position) };
+          });
+          return found;
+        };
+        window.signs = () => scene?.getObjectsByProperty('name', 'search-sign').length ?? 0;
+        const invoke = (_plugin, operation, input, options) => window.workInvoke(operation.localId, operation.version, input, options.scope, options.deadlineMs);
+        const readProject = window.tourProjectReads({ environmentId: scope.environmentId, rows, isCurrent: () => true, invoke,
+          entry: { id: identity.pluginId + '/squad', pluginId: identity.pluginId, releaseId: identity.releaseId, instanceId: 'work' } });
+        const listed = Object.freeze(rows.map(row => ({ projectId: row.id, label: row.title })));
+        return window.mount({ availability: () => ({ available: true }), commandAvailability: () => ({ available: false }), invoke }, { scope, actions: {},
+          projectNavigation: Object.freeze({ readProject, getSnapshot: () => listed, subscribe: () => () => {},
+            openProject: async () => ({ status: 'refused', reason: 'unavailable' }) }) });
+      }, { identity, rows, scope: { environmentId, projectId, threadId: 'tests' } });
+
+      const walk = page.getByRole('group', { name: 'Walk Bramblewick' });
+      await walk.waitFor();
+      const visit = async path => {
+        const find = walk.getByRole('textbox', { name: 'Project file path' });
+        if (!await find.isVisible()) await walk.getByText('Find file', { exact: true }).click();
+        await find.fill(path);
+        await walk.getByRole('button', { name: 'Walk to file' }).click();
+        await page.waitForFunction(path => {
+          const key = document.querySelector('.td-walk[data-zone="Gate"]:not([data-follow="walking"])')?.dataset.road;
+          return key?.startsWith('["path"') && JSON.parse(key)[2] === path;
+        }, path, { timeout: 60_000 });
+      };
+      for (const [thread, [prop, ...lines]] of Object.entries(expected)) {
+        await visit(pathOf(thread));
+        const label = walk.locator('[data-character][title*="Agent ' + thread + '"]');
+        for (const line of lines) await label.getByText(line, { exact: true }).waitFor({ state: 'attached' }).catch(async error => {
+          throw new Error(`${thread}: no “${line}” in “${await label.innerText().catch(() => 'no label')}”`, { cause: error });
+        });
+        const worker = await page.waitForFunction(id => window.workers()[id]?.distance < 12 && window.workers()[id], thread).then(handle => handle.jsonValue());
+        assert.equal(worker.file, pathOf(thread));
+        if (prop === 'work-working') assert.equal(worker.clipboard, true);
+        else assert.deepEqual(worker.props, [prop], thread);
+        await page.waitForTimeout(500);
+        if (evidence) await page.screenshot({ path: join(evidence, `${width}-${thread}.png`) });
+      }
+      assert.equal(await page.evaluate(() => window.signs()), 3, 'one sign at each matched door, and the searcher at its own');
+
+      // The proven edit puts its author at that declaration's bench and at no other.
+      await visit(edited);
+      await walk.getByRole('button', { name: 'Enter building', exact: true }).click();
+      const room = name => page.locator('.td-symbols').getByRole('button', { name: new RegExp('^' + name + '\\b') }).first();
+      await room('weigh').click();
+      await walk.getByRole('status').filter({ hasText: 'last edited weigh' }).waitFor();
+      await page.waitForFunction(() => window.workers().parcel);
+      await page.waitForTimeout(700);
+      if (evidence) await page.screenshot({ path: join(evidence, `${width}-bench-weigh.png`) });
+
+      // A live change arrives through T3's own store. The thread walks to its next file.
+      const next = recordedRun('reads', { ordinal: 1 });
+      next.begin(); next.read('', 0);
+      await page.keyboard.press('Escape');
+      await execute(sink.write({ events: next.edit(join(root, pathOf('leads')), diff(pathOf('leads')), 20) }));
+      await page.waitForFunction(path => window.workers().reads?.file === path, pathOf('leads'), { timeout: 60_000 });
+      assert.deepEqual(errors, []);
+    });
+  }), host.selected ?? undefined);
+});

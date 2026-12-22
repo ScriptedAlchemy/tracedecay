@@ -5,6 +5,7 @@ import { dispose, v } from './models.ts';
 import { residentTravel, stepResident } from './residentTravel.ts';
 import type { springTraveller } from './springCast.ts';
 import type { WalkCharacter } from './walkPeople.ts';
+import { lively, signHeight, workScene } from './workScene.ts';
 
 type Role = WalkCharacter['role'];
 type Figure = {
@@ -13,7 +14,10 @@ type Figure = {
   travel?: ReturnType<typeof residentTravel>;
   walking?: boolean;
   pose?: ReturnType<typeof creature>['pose'];
+  scene?: ReturnType<typeof workScene>;
 };
+/** Work farther from the camera than this keeps its pose and prop without moving. */
+const livelyRange = 22;
 
 export function walkCharacters(
   scene: T.Scene,
@@ -21,7 +25,7 @@ export function walkCharacters(
   gateScale: number,
   shop?: T.Group,
 ) {
-  const figures = new Map<Role, Figure>();
+  const figures = new Map<Role, Figure>(), here = v();
   function place(guest: Figure, role: Role) {
     const { actor } = guest;
     if (role === 'gate' || role.startsWith('file-')) {
@@ -41,6 +45,19 @@ export function walkCharacters(
         actor.scale.setScalar(.365 * .93);
       }
     }
+  }
+  /** Draws one frame of a figure's work. Returns true while it needs another. */
+  function perform(figure: Figure, now: number, still: boolean, walking: boolean, near: boolean) {
+    const { active, status, work } = figure.actor.userData as WalkCharacter;
+    const { scene, pose } = figure;
+    if (!scene || !pose) return false;
+    const pending = scene.follow(work, now, { still, away: walking });
+    const moving = !still && near && (walking || lively(scene.kind));
+    const seconds = moving ? now / 1000 : 0;
+    pose(seconds, active, false, status === 'failed' ? 'failed' : status === 'request', false,
+      walking ? active : scene.kind === 'working');
+    scene.pose(seconds, { away: walking });
+    return moving || pending;
   }
   function update(people: readonly WalkCharacter[]) {
     let changed = false;
@@ -71,7 +88,7 @@ export function walkCharacters(
           const seed = squadHash(actorId);
           const rig = creature(seed % 4, seed);
           rig.root.traverse(part => (part.castShadow = false));
-          figure = { actor: rig.root, pose: rig.pose, height: 2.45 };
+          figure = { actor: rig.root, pose: rig.pose, scene: workScene(rig.root), height: 2.45 };
         }
         if (figure.actor.userData.role !== role) place(figure, role);
       }
@@ -81,14 +98,16 @@ export function walkCharacters(
           before.name !== person.name || before.requests !== person.requests ||
           before.visit?.key !== person.visit?.key || before.visit?.scope !== person.visit?.scope ||
           before.visit?.at !== person.visit?.at || before.visit?.reason !== person.visit?.reason ||
-          before.visit?.path !== person.visit?.path) {
+          before.visit?.path !== person.visit?.path || before.visit?.rank !== person.visit?.rank || before.work !== person.work) {
         if (figure.travel && !person.visit) {
           delete figure.travel;
           delete figure.walking;
           stepResident(figure.actor, 0);
         }
-        figure.pose?.(0, active, false, status === 'failed' ? 'failed' : status === 'request');
+        const first = !before.actorId;
         figure.actor.userData = { ...person };
+        // The next frame holds a quick change. A body that has just appeared, or has no visit to draw, starts at once.
+        if (first || !person.visit) perform(figure, 0, true, false, false);
         changed = true;
       }
       figures.set(role, figure);
@@ -98,12 +117,16 @@ export function walkCharacters(
   }
   /** `yard` reports where a thread was last drawn at home. */
   function advance(streets: Parameters<ReturnType<typeof residentTravel>>[1], now: number, still: boolean,
-    yard?: (actorId: string) => T.Vector3 | undefined) {
+    yard?: (actorId: string) => T.Vector3 | undefined, eye?: T.Vector3) {
     let moving = false;
     for (const figure of figures.values()) {
       const { actor } = figure;
-      const { visit, active, status, actorId } = actor.userData as WalkCharacter;
-      if (!visit) continue;
+      const { visit, actorId } = actor.userData as WalkCharacter;
+      const near = () => !eye || actor.getWorldPosition(here).distanceToSquared(eye) <= livelyRange ** 2;
+      if (!visit) {
+        if (actor.visible && perform(figure, now, still, false, near())) moving = true;
+        continue;
+      }
       const home = figure.travel ? undefined : yard?.(actorId);
       const point = (figure.travel ??= residentTravel())(visit, streets, now, still, home);
       actor.visible = !!point;
@@ -112,29 +135,29 @@ export function walkCharacters(
       actor.rotation.y = point.angle;
       actor.position.y += .105 * gateScale * Math.abs(point.stride);
       stepResident(actor, point.stride);
-      figure.pose?.(point.walking ? now / 1000 : 0, active, false, status === 'failed' ? 'failed' : status === 'request');
       figure.walking = point.walking;
-      moving ||= point.walking;
+      if (perform(figure, now, still, point.walking, point.walking || near())) moving = true;
     }
     return moving;
   }
   // Only an arrived resident at this exact file can appear in the entrance.
-  // No file-level observation establishes attendance at a function bench.
-  function enter(key?: string) {
+  // No file-level observation establishes attendance at a function bench. `actorId` names a thread with that proof.
+  function enter(key?: string, actorId?: string) {
     const guest = figures.get('gate');
     for (const [role, figure] of figures) {
       if (role === 'gate' || role.startsWith('file-')) {
-        figure.actor.visible = role === 'gate' && !!key && !figure.walking && figure.actor.userData.visit?.key === key;
+        figure.actor.visible = role === 'gate' && !!key && !figure.walking && figure.actor.userData.visit?.key === key &&
+          (actorId === undefined || figure.actor.userData.actorId === actorId);
       }
     }
     return guest?.actor.visible ? guest.actor : undefined;
   }
   function labels(canvas: HTMLCanvasElement, camera: T.Camera, inspecting = false) {
     const point = v();
-    for (const [role, { actor, height, walking }] of figures) {
+    for (const [role, { actor, height, walking, scene }] of figures) {
       const button = (canvas.closest('.td-town-viewport') ?? canvas.parentElement)?.querySelector<HTMLElement>('[data-character="' + role + '"]');
       if (!button) continue;
-      actor.localToWorld(point.set(0, height, 0)).project(camera);
+      actor.localToWorld(point.set(0, height + (walking ? 0 : signHeight(scene?.kind)), 0)).project(camera);
       const visible = !inspecting && actor.visible && (!role.startsWith('file-') ||
         actor.position.distanceToSquared(camera.position) <= 100) && Math.abs(point.x) < 1 && Math.abs(point.y) < .94 && Math.abs(point.z) < 1;
       button.hidden = !visible;

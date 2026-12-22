@@ -15,6 +15,8 @@ export type FileVisit = {
   scope: string;
   at: number;
   reason: string;
+  /** Its place in the line of threads at one file, counted from the door. */
+  rank?: number;
   /** The thread's own door. Set only for evidence that arrived while it was at home. */
   home?: string;
 };
@@ -83,9 +85,10 @@ function sameGate(a: Street, b: Street) {
   return a.path === b.path && p?.x === q?.x && p?.y === q?.y && p?.z === q?.z && p?.side === q?.side && p?.lane === q?.lane;
 }
 
-function arrival(road: Street, { path }: FileVisit): WalkPose {
+const linePitch = 1.15 / 16;
+function arrival(road: Street, { path, rank = 0 }: FileVisit): WalkPose {
   // Reserve the center of the apron for the player, as on civic visits. A caller takes the other side.
-  return { path: road.path, distance: road.length, side: (path === undefined ? -.84 : .84) / 16, facing: 1 };
+  return { path: road.path, distance: Math.max(0, road.length - rank * linePitch), side: (path === undefined ? -.84 : .84) / 16, facing: 1 };
 }
 
 export function stepResident(body: Group, stride: number) {
@@ -132,6 +135,7 @@ export function residentTravel() {
         Object.assign(state, depart(current, before.pose));
     } else {
       state = before;
+      if ((before.visit.rank ?? 0) !== (visit.rank ?? 0) && !before.transit) state = { visit, road, pose: end, ...depart(road, before.pose) };
       state.visit = visit;
     }
     const trip = state.transit;
@@ -155,7 +159,8 @@ export function residentTravel() {
     const { at, facing } = (streets.get(pose.path) ?? road).position(pose);
     if (offset) at.add(offset);
     const walking = !!state.transit;
-    const angle = walking || !road.site ? facing + (pose.facing < 0 ? Math.PI : 0) : road.site.side > 0 ? 2.1 : -.9;
+    // Turn toward the walker at the door on either side, so the work beside the body stays in view.
+    const angle = walking || !road.site ? facing + (pose.facing < 0 ? Math.PI : 0) : road.site.side > 0 ? 2.1 : -.1;
     return { at, angle, stride, walking };
   };
 }

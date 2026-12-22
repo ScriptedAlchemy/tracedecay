@@ -55,7 +55,7 @@ vi.mock('./village/coastalScene.ts', () => ({
       status?.('ready');
     },
     pickDefinition: house.pick,
-    position, explore, cast() {},
+    position, explore, cast() {}, signs() {}, attend() {},
     moor: harborScene?.harbor.moor ?? (() => false),
     sail: harborScene?.harbor.sail,
     close,

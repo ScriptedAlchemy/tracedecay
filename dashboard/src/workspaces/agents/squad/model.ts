@@ -176,6 +176,17 @@ export interface GraphQuery extends CheckoutAddress {
   readonly projectId?: string;
   readonly generation?: string;
 }
+/**
+ * The one declaration that a thread's latest edit of a file is inside. The edit's saved text still matches the
+ * file with this digest, line for line.
+ */
+export interface SymbolBench {
+  readonly path: string;
+  readonly digest: string;
+  readonly name: string;
+  readonly line: number;
+  readonly endLine: number;
+}
 export interface OperatorVisit {
   readonly actorId: string;
   readonly state: OperatorAction;
@@ -271,6 +282,7 @@ export interface ProjectWork {
   readSource?: (query: IndexedAddress & { path: string }, signal: AbortSignal) => Promise<VerifiedSource>;
   readPlaces?: (query: PlaceQuery, signal: AbortSignal) => Promise<PlaceResult>;
   readMap?: (query: MapQuery, signal: AbortSignal) => Promise<RepositorySurvey>;
+  readBench?: (actor: Actor, path: string, signal: AbortSignal) => Promise<SymbolBench | undefined>;
   readGraph?: (query: GraphQuery, signal: AbortSignal) => Promise<RepositoryGraph>;
   readIssues?(signal: AbortSignal): Promise<OpenIssues>;
   readChecks?: (item: PullRequest, signal: AbortSignal) => Promise<BoatReport>;
@@ -311,6 +323,8 @@ export interface Actor {
   readonly quiet?: boolean;
   /** Known missing ordering evidence inside the retained observation window. */
   readonly historyIncomplete?: true;
+  /** How the thread's last run ended. Absent during a run and where no last run is proven. */
+  readonly lastRun?: { readonly status: 'completed' | 'failed' | 'cancelled' | 'interrupted'; readonly at: string };
   readonly files?: readonly FileObservation[];
   readonly tools?: readonly ToolObservation[];
   readonly checkout?: Checkout;

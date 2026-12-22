@@ -13,7 +13,7 @@ const wood = '#83432f',
 export const seal = { delivered: '#f6f1d8', setback: '!#d34231' } as const;
 const sealBar = new T.BoxGeometry();
 
-function workbench(parent: T.Group, width: number, depth: number, top: number) {
+export function workbench(parent: T.Group, width: number, depth: number, top: number) {
   const legX = width / 2 - 0.18, legZ = depth / 2 - 0.1;
   for (const side of [-1, 1]) {
     for (const end of [-1, 1]) {
@@ -33,7 +33,7 @@ function workbench(parent: T.Group, width: number, depth: number, top: number) {
   }
 }
 
-function finishWorkbench(root: T.Group) {
+export function finishWorkbench(root: T.Group) {
   finishSurface(root, 'timber', part => [wood, '#d58346', '#c78a50', '#bc7544', '#d49a60', '#a56a40', '#8f5d39', '#704632'].includes(part.userData.tint));
   finishSurface(root, 'metal', part => part.userData.tint === brass);
 }
@@ -146,7 +146,7 @@ function outcomeMark(station: T.Group, outcome: Outcome | undefined) {
   for (const d of [-1, 1]) shape(mark, sealBar, seal.setback, 0, 0, 0, 0.19, 0.042, 0.03).rotation.z = d * 0.785;
 }
 
-function workshopProp(shelf: T.Group, r: ReturnType<typeof brush>, activity: Activity, direction: number) {
+export function workshopProp(shelf: T.Group, r: ReturnType<typeof brush>, activity: Activity, direction: number) {
   if (activity === 'command') {
     const console_ = group(shelf, -0.5, 1.2, 0.1);
     console_.name = 'terminal';

@@ -15,6 +15,8 @@ import { quayPlace } from './neighborhood.ts';
 import { placeAt } from './worldPlan.ts';
 import { routeFailures, type useThreadTravel } from './useThreadTravel.ts';
 import type { ResidentPost } from './residentTravel.ts';
+import type { SearchSign } from './searchSigns.ts';
+import type { Attendance } from './useSymbolBench.ts';
 import { residentStatusLabels, walkPeople, type WalkCharacter } from './walkPeople.ts';
 import { advance, restorePose, runPace, square, walkZone, type RoadBounds, type WalkPose } from './walkRoad.ts';
 
@@ -55,6 +57,13 @@ type GuidedProps = {
   review: Review;
   village: {
     posts?: readonly ResidentPost[];
+    /** Doors that a latest search matched. */
+    matched?: readonly SearchSign[];
+    /** The declaration that the guest at this door last edited. */
+    bench?: Attendance | undefined;
+    attending?: Attendance | undefined;
+    /** The door the walker stands at, or nothing on the way. */
+    stand?: (key: string | undefined) => void;
     workspace: boolean;
     projects: boolean;
     requests?: ReactNode;
@@ -177,6 +186,12 @@ export function GuidedWalk({
   const settle = useRef(village.settle);
   useLayoutEffect(() => { settle.current = village.settle; });
   useLayoutEffect(() => { if (settled) settle.current?.(settled); }, [settled]);
+  const stand = useRef(village.stand);
+  useLayoutEffect(() => { stand.current = village.stand; });
+  useLayoutEffect(() => { stand.current?.(settled); }, [settled]);
+  const matchedHere = settled === undefined ? undefined : village.matched?.find(sign => sign.key === settled);
+  const nameOf = (id: string) => characters.find(person => person.actorId === id)?.name ??
+    village.posts?.find(({ row }) => row.actor.id === id)?.row.actor.name;
   const canVisit = !course && !view.camera && view.zone === 'Gate' && selected?.entry &&
     (selected.entry.folder || (inspectable && selected.entry.path.trim() === selected.entry.path));
   useLayoutEffect(() => {
@@ -846,21 +861,33 @@ export function GuidedWalk({
         <div ref={compass}>{['E', 'S', 'W', 'N', 'E', 'S', 'W'].map((name, i) =>
           <b key={i} style={{ left: (i - 3) * 100 + '%' }}>{name}</b>)}</div>
       </div>
-      {characters.map(({ role, actorId, name, threadId, requests, action, status, visit, doing = [] }) => (
+      {characters.map(({ role, actorId, name, threadId, requests, action, status, visit, doing = [], placed, matches, others }) => (
         <button key={actorId} type="button" data-character={role} data-status={status}
           aria-description={residentStatusLabels[status]}
           title={(visit ? [visit.reason, visit.path, ''].filter(part => part !== undefined).join(' · ') : '') +
-            (action ? operatorLabels[action] + ' · ' : '') + [name, residentStatusLabels[status], ...doing, threadId].join(' · ')}
+            (action ? operatorLabels[action] + ' · ' : '') + [name, residentStatusLabels[status], ...doing, threadId].join(' · ') +
+              (matches ? ` · Last search matched ${matches} files. A sign marks each one on the loaded streets.` : '')}
           aria-label={'Visit ' + name + ' · ' + (!role.startsWith('file-') ? role : visit?.path === undefined ? 'doorstep' : 'file gate') + ' · ' + threadId}
           onClick={() => visitResident(actorId)}>
           {action && 'You · '}{name}
           {visit && <small data-inferred style={{ display: 'none' }}>Inferred travel</small>}
-          {status !== 'unknown' && <small>{requests > 0 ? requests + (requests === 1 ? ' request' : ' requests') :
+          {status !== 'unknown' && !(status === 'active' && doing.length) && <small>{requests > 0 ? requests + (requests === 1 ? ' request' : ' requests') :
             residentStatusLabels[status]}</small>}
-          {doing.length > 1 && doing.slice(0, 3).map((label, i) => <small key={i}>{label}</small>)}
+          {doing.slice(0, 3).map(line => (status === 'active' || line !== residentStatusLabels[status]) && <small key={line} data-work>{line}</small>)}
+          {visit?.path !== undefined && doing.length > 0 && status !== 'complete' && !placed && <small>{visit.reason} was here</small>}
+          {village.bench?.actorId === actorId && <small>Last edit in {village.bench.name}</small>}
+          {matches !== undefined && <small>{matches} files matched</small>}
+          {others !== undefined && <small>+{others} more at this file</small>}
         </button>
       ))}
       <div className="td-walk-actions">{village.requests}</div>
+      {village.attending && <p className="td-walk-work td-walk-attending" role="status">
+        {nameOf(village.attending.actorId) ?? 'An agent'} last edited {village.attending.name} · L{village.attending.line}–{village.attending.endLine}
+      </p>}
+      {!village.attending && matchedHere && !course && !view.camera && <p className="td-walk-work" role="status">
+        {matchedHere.actors.length === 1 ? `Matched by the last search of ${nameOf(matchedHere.actors[0]!) ?? 'an agent elsewhere'}`
+          : `Matched by the last searches of ${matchedHere.actors.length} agents`}
+      </p>}
       {view.camera === 'harbor' && village.harbor}
       {!course && !view.camera && view.zone === 'Gate' && village.gate(view.path, present, to => {
         if (!to || !selected?.entry) return;

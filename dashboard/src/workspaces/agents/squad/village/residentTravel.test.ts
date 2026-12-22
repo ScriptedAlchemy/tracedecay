@@ -125,7 +125,7 @@ it('avoids stacking aliases and gives requests priority among several visitors t
   const guest = person({ id: 'third', threadId: 'third', tools: [read] });
   const alias = person({ id: 'fourth', threadId: 'third' });
   const roster = walkPeople(undefined, [worker], [], undefined, posts(worker, pending, guest, alias));
-  expect(roster.map(row => row.actorId)).toEqual(['second', 'third']);
+  expect(roster.map(row => row.actorId)).toEqual(['second', 'third', 'one']);
   expect(roster[0]!.status).toBe('request');
   expect(new Set(roster.map(row => row.visit!.key))).toHaveLength(2);
 });
@@ -136,7 +136,7 @@ it('stands a thread at the one file its running call names and lists concurrent 
   const test = { id: 'test', actorId: 'one', kind: 'test', label: 'Running tests', status: 'running' };
   const busy: Resident = { ...reader, active: [test, call] };
   expect(posts(busy)[0]?.visit).toMatchObject({ key: c!.path, reason: 'Editing now' });
-  expect(walkPeople(undefined, [], [], undefined, posts(busy))[0]?.doing).toEqual(['Running tests', 'Editing files']);
+  expect(walkPeople(undefined, [], [], undefined, posts(busy))[0]?.doing).toEqual(['Running tests', 'Editing other.ts']);
   // A test names no file, so the thread stays at its last located work.
   expect(posts({ ...reader, active: [test] })[0]?.visit).toEqual(second);
   expect(posts({ ...worker, active: [call, { ...call, id: 'both', target: { ...target, path: paths[1]! } }] })).toEqual([]);

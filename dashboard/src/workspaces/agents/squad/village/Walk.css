@@ -108,6 +108,25 @@
 .td-walk [data-character][data-status='active'] small { color: #abf7da; }
 .td-walk [data-character][data-status='failed'] small { color: #ffac9c; }
 .td-walk [data-character][data-status='request'] small { color: #ffdb75; }
+.td-walk [data-character][data-status='stopped'] small { color: #ffc98a; }
+.td-walk button[data-character] small[data-work] { color: #fff3d6; }
+.td-walk-work {
+  position: absolute;
+  top: 74px;
+  left: 50%;
+  translate: -50% 0;
+  max-width: min(72cqi, 420px);
+  margin: 0;
+  padding: 5px 12px;
+  border: 1px solid #ffe1a486;
+  border-radius: 8px;
+  background: #2c2030d9;
+  color: #fff3d6;
+  font: 600 13px/1.25 Georgia, serif;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.td-walk > .td-walk-attending { top: 12px; left: 12px; translate: none; text-align: left; }
 .td-town-viewport .td-walk button[data-character][hidden] { display: none; }
 .td-walk-actions b {
   display: inline-grid;
@@ -200,6 +219,8 @@
 }
 @container street (max-width: 675px) {
   .td-walk { --door-width: 8.25rem; }
+  /* The title and the street controls fill both upper corners. */
+  .td-walk-work { top: 262px; font-size: 12px; }
   .td-walk-compass, .td-walk-look, .td-walk-hint, .td-walk-dock kbd { display: none; }
   .td-walk-actions { flex-direction: column; align-items: flex-end; max-width: 42%; }
   .td-walk-actions button { max-width: 100%; }
