@@ -137,7 +137,7 @@ describe('civic house', () => {
     const plan = civicPlan({ kind: 'folder', key: 'k', entry: folder, survey, residents: [resident('a'), resident('b')],
       routes: [], sites: new Map(), warnings: 0, profile });
     const root = new T.Group();
-    civicHouse(root, civicPage(plan, 0, 6), 'archive');
+    civicHouse(root, civicPage(plan, 0, 6), 'library');
     const rooms: string[] = [];
     root.traverse(part => { if (typeof part.userData.civicRoom === 'string') rooms.push(part.userData.civicRoom); });
     expect(rooms).toEqual(plan.rooms.map(room => room.id));
