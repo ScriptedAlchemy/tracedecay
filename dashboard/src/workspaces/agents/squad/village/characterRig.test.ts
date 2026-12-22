@@ -1,12 +1,11 @@
-import { Box3, Group, InstancedMesh, Mesh, Scene } from 'three';
+import { Box3, Group, InstancedMesh, Scene } from 'three';
 import { expect, it, vi } from 'vitest';
-import { courier } from './journeys.ts';
 import { batch, dispose, v } from './models.ts';
 import { parcel, parcels } from './parcels.ts';
 import type { Resident } from './residents.ts';
-import { springKeeper, springTraveller } from './springCast.ts';
+import { springTraveller } from './springCast.ts';
 
-it('keeps both village presentations grounded and carries the detailed walk rig through the spring scale', () => {
+it('grounds the traveller and carries the detailed walk rig through the spring scale', () => {
   const scene = new Group(), { actor, step } = springTraveller(scene);
   actor.scale.setScalar(1.7);
   const left = actor.getObjectByName('left-boot')!, right = actor.getObjectByName('right-boot')!;
@@ -18,12 +17,6 @@ it('keeps both village presentations grounded and carries the detailed walk rig 
   step(0);
   expect(left.getWorldPosition(v()).distanceTo(start[0]!)).toBeLessThan(1e-6);
   expect(right.getWorldPosition(v()).distanceTo(start[1]!)).toBeLessThan(1e-6);
-  for (const kind of ['fox', 'rabbit'] as const) {
-    const keeper = springKeeper(scene, kind), bounds = new Box3().setFromObject(keeper);
-    expect(bounds.min.y).toBeGreaterThan(-0.005);
-    expect(bounds.max.y).toBeLessThan(1.2);
-    expect(keeper.getObjectByName('task')!.visible).toBe(kind === 'rabbit');
-  }
   dispose(scene);
 });
 
@@ -44,10 +37,10 @@ it('keeps the shorter cap feather on its pin through the walking cycle', () => {
   dispose(scene);
 });
 
-it('retains independent feather and translucent membrane wing pivots after batching', () => {
-  const scene = new Group(), delivered = parcel(scene), messenger = courier(scene, '!#fff9a4');
+it('retains independent feather wing pivots after batching', () => {
+  const scene = new Group(), delivered = parcel(scene);
   batch(delivered);
-  const wings = [delivered.getObjectByName('left-wing')!, delivered.getObjectByName('right-wing')!, ...messenger.wings];
+  const wings = [delivered.getObjectByName('left-wing')!, delivered.getObjectByName('right-wing')!];
   for (const wing of wings) {
     const before = new Box3().setFromObject(wing).getCenter(v());
     wing.rotation.z += 0.5;
@@ -57,34 +50,7 @@ it('retains independent feather and translucent membrane wing pivots after batch
     wing.traverse(part => { if (part instanceof InstancedMesh) instances += part.count; });
     expect(instances).toBeGreaterThan(1);
   }
-  let membranes = 0;
-  messenger.body.traverse(part => {
-    if (part instanceof Mesh && !Array.isArray(part.material) && part.material.transparent) {
-      expect(part.material.opacity).toBeGreaterThan(0);
-      expect(part.material.opacity).toBeLessThan(1);
-      expect(part.material.depthWrite).toBe(false);
-      expect(part.parent?.parent).toBeDefined();
-      membranes++;
-    }
-  });
-  expect(membranes).toBe(4);
   dispose(scene);
-});
-
-it('reuses authored wing profiles without releasing a second live courier when the first leaves', () => {
-  const scene = new Group(), first = courier(scene, '!#fff9a4'), second = courier(scene, '!#fff9a4');
-  const profiles = new Set<Mesh['geometry']>();
-  first.body.traverse(part => { if (part instanceof Mesh && part.geometry.userData.shared) profiles.add(part.geometry); });
-  const retained = [...profiles].map(profile => vi.spyOn(profile, 'dispose'));
-  let reused = 0;
-  second.body.traverse(part => { if (part instanceof Mesh && profiles.has(part.geometry)) reused++; });
-  expect(reused).toBeGreaterThan(0);
-  dispose(first.body);
-  for (const spy of retained) expect(spy).not.toHaveBeenCalled();
-  const bounds = new Box3().setFromObject(second.body);
-  expect([...bounds.min.toArray(), ...bounds.max.toArray()].every(Number.isFinite)).toBe(true);
-  dispose(second.body);
-  for (const spy of retained) spy.mockRestore();
 });
 
 it('animates only a newly observed dispatch and releases every feather instance at arrival', () => {

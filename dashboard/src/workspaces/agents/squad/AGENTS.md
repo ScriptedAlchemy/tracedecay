@@ -104,7 +104,7 @@ Seed models may handle only the clearly nonvisual part.
   Sweep the full boat and rigging through the bridge and back. Check motion
   and reduced motion. A still image cannot prove clearance or travel.
   Use the focused checks in `village/worldmap.test.ts`, `village/coast.test.ts`,
-  `village/streetClearance.test.ts`, `village/harborContinuity.test.ts` and
+  `village/parcelClearance.test.ts`, `village/harborContinuity.test.ts` and
   `CoastalDistrict.dom.test.tsx` for the affected behavior.
 - Walk by default for people and agents. Animate intermediate positions and
   turns. Allow manual interruption. Report blocked travel and retain position.
