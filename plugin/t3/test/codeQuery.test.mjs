@@ -239,8 +239,8 @@ test('a damaged neighbor cannot suppress a healthy file or supply its own dead-c
 test('dead-code can exclude test roots without computing transitive test reachability', async t => {
   const { read, workspace } = await fixture(t);
   const dense = 'dense.test.ts';
-  await writeFile(join(workspace.cwd, dense), Array.from({ length: 520 }, (_, i) =>
-    'function testRoot' + i + '() {}').join('\n'));
+  await writeFile(join(workspace.cwd, dense), Array.from({ length: 600 }, (_, i) =>
+    'function testRoot' + i + '() { ' + (i < 599 ? 'testRoot' + (i + 1) + '();' : '') + ' }').join('\n'));
   const filePath = 'lib.rs';
   await writeFile(join(workspace.cwd, filePath), [
     '#[test]', 'fn registered() {}', 'fn orphan() {}', 'fn live() {}', 'pub fn run() { live(); }',
