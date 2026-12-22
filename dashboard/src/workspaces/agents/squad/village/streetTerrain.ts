@@ -178,12 +178,16 @@ function terraces(parent: T.Group, tile: Tile, fronts: ReadonlyMap<string, Front
       if (points.getY(i) > 0) points.setY(i, points.getY(i) + terraceTop(height, lane, dz) - y);
       points.setX(i, px);
       points.setZ(i, pz - shift);
-      // Read the face before it slopes. Only the top is grass.
+      // Read the face before it slopes. Grass covers the top and the low lip above an empty lane.
+      const facing = base.getAttribute('normal').getZ(i);
       if (base.getAttribute('normal').getY(i) > .5) {
         earth.lerpColors(grass, light, .4 + .35 * Math.cos(px * .87 + pz * 1.2 + lane));
         const inside = Math.min(px - leftEdge, laneSpacing / 2 - Math.abs(dz));
         earth.lerp(meadow(px + column * avenuePitch, lane + dz), 1 - T.MathUtils.smoothstep(inside, 0, 4));
         uv.setXY(i, px / 4, (lane - start + dz) / 4);
+      } else if (facing && !(facing < 0 ? low : high)) {
+        earth.copy(meadow(px + column * avenuePitch, lane + dz));
+        uv.setXY(i, px / 4, points.getY(i) / 4);
       } else earth.set('#8e8058');
       colors.push(earth.r, earth.g, earth.b);
     }
