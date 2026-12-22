@@ -1,4 +1,4 @@
-import { type DOMAttributes, type ReactNode, useLayoutEffect, useRef, useState } from 'react';
+import { type DOMAttributes, type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from 'react';
 import type { FileGate, TravelPlace } from '../model.ts';
 import type { WalkPose as FootPosition } from './walking.ts';
 import type { WorldMap } from './worldmap.ts';
@@ -42,6 +42,10 @@ type GuidedProps = {
   };
   start: () => Street[];
   bookmark: WalkBookmark;
+  /** Movement keys now down. The walk around this one reads them when its project changes. */
+  held?: RefObject<Map<string, Set<string | number>>>;
+  /** Keys that were down when the last surface closed. */
+  carried?: readonly string[] | undefined;
   exit: () => void;
   visit: (plot: Plot) => void;
   operator?: OperatorAction | undefined;
@@ -88,7 +92,7 @@ const editing = 'input, textarea, select, [contenteditable]';
 
 export function GuidedWalk({
   start, village, plots, graphics, bookmark, exit, visit, inspectable, hasRooms, review, overview = false,
-  traveller, operator, boats, residents, visitResident, unavailable = false, opening = false,
+  traveller, operator, boats, residents, visitResident, unavailable = false, opening = false, held, carried,
 }: GuidedProps) {
   const root = useRef<HTMLDivElement>(null);
   const wasOverview = useRef(overview);
@@ -124,7 +128,10 @@ export function GuidedWalk({
   const interrupt = useRef<() => void>(() => {});
   // Interrupting a course replaces the frame effect while the pointer is still captured.
   const drag = useRef<{ id: number; x: number; y: number } | undefined>(undefined);
-  const keys = useRef(new Map<string, Set<string | number>>());
+  const ownKeys = useRef(new Map<string, Set<string | number>>());
+  const keys = held ?? ownKeys;
+  // Only the keyboard's own repeat proves that a key is still down after the page around it was replaced.
+  const resumable = useRef(new Set(carried));
   // Streets that load ahead restart the frame effect. The held stride goes on.
   const stride = useRef(0);
   const visible = useRef(true);
@@ -735,7 +742,8 @@ export function GuidedWalk({
           event.preventDefault();
           // Doorstep controls unmount on the first step away. Keep held
           // movement and its keyup on the walk after a source return.
-          if (!event.repeat) {
+          const resumed = !opening && resumable.current.delete(event.key) && !keys.current.has(event.key);
+          if (!event.repeat || resumed) {
             event.currentTarget.focus({ preventScroll: true });
             move.current(event.key, true, event.code || event.key);
           }
@@ -764,6 +772,7 @@ export function GuidedWalk({
         }
       }}
       onKeyUp={(event) => {
+        resumable.current.delete(event.key);
         if (arrows.some(([key]) => key === event.key)) move.current(event.key, false, event.code || event.key);
       }}
       onPointerDown={(e) => {

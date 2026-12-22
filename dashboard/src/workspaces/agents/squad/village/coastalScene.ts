@@ -18,14 +18,15 @@ import { springFalls } from './springFalls.ts';
 import { bank, river, plunge, terrace, summit, type Look } from './springRoutes.ts';
 import { springWorkshop } from './springWorkshop.ts';
 import { staticDetails } from './staticDetails.ts';
-import { roadPosition } from './threadTravel.ts';
+import { roadPosition, type Stance, type Stride } from './threadTravel.ts';
 import { walkZone, type WalkPose } from './walkRoad.ts';
-import { laneBend, frameWalk, departingLane, districtRoute, onTerrace, streetCamera, type DistrictSite } from './coastalDistrict.ts';
+import { laneBend, frameWalk, departingLane, districtRoute, onLane, onTerrace, streetCamera, type DistrictSite } from './coastalDistrict.ts';
 import type { mountWorld } from './world.ts';
 import { coastalStreets } from './coastalStreets.ts';
 import { functionRoom, pickWorkshop } from './functionRoom.ts';
 import { interiors, type Loading } from './interiors.ts';
-import { fitRoom, frameRoom } from './streetRooms.ts';
+import { fitRoom, frameRoom, indoors, pace } from './streetRooms.ts';
+import { changeBoard } from './changeBoard.ts';
 import { fileHouse } from './fileHouse.ts';
 import { civicBuilding } from './civicInterior.ts';
 import { civicHouse } from './civicHouse.ts';
@@ -166,7 +167,7 @@ export function* raiseCoast(seed: number, software: boolean, wake: () => void) {
     return {
       scene, camera, light, haze, water, flow, paving, player, details,
       get painted() { return paint.ready; },
-      origin: undefined as ReturnType<typeof roadPosition> | undefined,
+      origin: undefined as Stance | undefined,
       dispose: retire,
     };
   } finally {
@@ -187,8 +188,9 @@ export function coastalScene(
   surface: ReturnType<ReturnType<typeof mountWorld>['streets']>,
   front: Frontage, wake: () => void, streetReady: (available: boolean) => void, raised?: PublicCoast,
 ) {
-  const { renderer, seed, kit, software, map } = surface;
-  const coast = surface.coast ?? raised ?? raiseNow(raiseCoast(seed, software, surface.wake));
+  const { renderer, kit, software, map } = surface;
+  const coast = surface.coast ?? raised ?? raiseNow(raiseCoast(surface.seed, software, surface.wake));
+  const seed = coast.origin?.seed ?? surface.seed;
   if (!coast.painted) surface.waitForPaint(() => coast.painted);
   const { scene, camera, light, haze, water, paving, flow } = coast;
   const presentedCamera = software ? camera.clone() : camera;
@@ -282,15 +284,20 @@ export function coastalScene(
     restorePlayer = undefined;
     renderer.shadowMap.needsUpdate = true;
     // The planar canal reflector extends beneath the terraces. Cull it indoors.
-    water.visible = !view || !anchor || !('definition' in view);
+    water.visible = !view || !anchor || !indoors(view);
     // The far wall is within three world units. Skip distant street geometry
     // when the camera is entirely underground.
     camera.far = water.visible ? 145 : 3;
     if (!view || !anchor) return;
     const workshop = group(anchor);
-    fitRoom(workshop, !('definition' in view));
+    fitRoom(workshop, !indoors(view));
     if ('file' in view) {
-      fileHouse(workshop, view.file, view.definitions);
+      if (view.board) {
+        anchor.add(buildings.stage);
+        fitRoom(buildings.stage, false);
+        changeBoard(workshop, view.board);
+      }
+      else fileHouse(workshop, view.file, view.definitions);
     } else if ('civic' in view) {
       civicHouse(workshop, view);
     } else {
@@ -336,8 +343,8 @@ export function coastalScene(
       routes = new Map(roads.map(road => [road.path, road]));
       gates = new Map(roads.filter(road => road.path !== 'departure').map(road => {
         const door = { path: road.path, distance: road.length, side: 0, facing: 1 as const };
-        const gateway = 'site' in road ? road.site.gateway : undefined;
-        return [road.path, { ...road.position(door), door, passage: !!gateway && gateway.kind !== 'wayside', distant: !!gateway?.glimpse }];
+        const site = 'site' in road ? road.site : undefined;
+        return [road.path, { ...road.position(door), door, passage: !!site && onLane(site), distant: !!site?.gateway?.glimpse }];
       }));
       map.plan(gates, doors);
       renderer.shadowMap.needsUpdate = true;
@@ -369,7 +376,7 @@ export function coastalScene(
         };
         return;
       }
-      if (!('definition' in view) || !mount()) {
+      if (!indoors(view) || !mount()) {
         buildings.hide();
         const anchor = mount();
         furnish(view, anchor);
@@ -456,7 +463,7 @@ export function coastalScene(
           const actor = player.actor;
           const guest = actors.enter('file' in view && !map.replay ? gate : undefined);
           actor.rotation.y = anchor.parent.rotation.y + Math.PI;
-          if (!('definition' in view)) {
+          if (!indoors(view)) {
             // Leave the selectable bays clear but keep the traveller in shot.
             actor.position.copy(anchor.localToWorld(new T.Vector3(-1.36, 0, 2.53)));
             // Do not cover the right side of the open studies with the guest.
@@ -470,8 +477,8 @@ export function coastalScene(
               restorePlayer = () => { actor.scale.copy(scale); };
               actor.scale.multiplyScalar(root.scale.x);
             }
-            actor.position.copy(root.localToWorld(new T.Vector3(-.67, 0, 3 - view.distance)));
-            player.step(reduced.matches ? 0 : view.distance * 5, () => actor.position.y);
+            actor.position.copy(root.localToWorld(new T.Vector3(-.67, 0, 3 - pace(view))));
+            player.step(reduced.matches ? 0 : pace(view) * 5, () => actor.position.y);
           }
           frameRoom(camera, view, root, Math.max(1, canvas.clientWidth), Math.max(1, canvas.clientHeight));
           return;
@@ -521,8 +528,10 @@ export function coastalScene(
       return angle;
     },
     // Only public scenery and the anonymous operator remain during admission.
-    depart(pose: WalkPose) {
+    // With a stride the next surface resumes this exact view, so the camera holds still.
+    depart(pose: WalkPose, stride?: Stride) {
       if (!coast.painted) return false;
+      const steady = stride && !interior;
       this.room();
       this.cast([]);
       player.actor.visible = true;
@@ -530,7 +539,7 @@ export function coastalScene(
       this.moor([]);
       const road = roads.find(r => r.path === pose.path);
       if (!road) return false;
-      coast.origin = roadPosition(pose, 'site' in road ? road.site : undefined);
+      coast.origin = { ...roadPosition(pose, 'site' in road ? road.site : undefined), ...stride, ...(stride && { seed }) };
       if (software) {
         surface.clearSoftwareFrame();
         return true;
@@ -543,7 +552,11 @@ export function coastalScene(
         if (part instanceof T.Mesh && part.material.userData?.scopeLabel) part.visible = false;
       });
       residents.visible = false;
-      this.position(pose, 0, undefined, false, true);
+      if (steady) {
+        player.actor.visible = !stride.free;
+        streets.focus(player.actor.position, 'departure');
+        gate = outdoors = undefined;
+      } else this.position(pose, 0, undefined, false, true);
       this.render();
       return true;
     },

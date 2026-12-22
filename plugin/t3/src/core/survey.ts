@@ -147,14 +147,32 @@ const placeSourceInput = Schema.Struct({
   ...sourceSpan, source: Schema.Literal(true), search: absent, generation: absent, offset: absent,
 }).check(Schema.makeFilter(({ startLine, endLine }) => endLine >= startLine && endLine - startLine < 100));
 
+const changeInput = { ...address, path: codePath, change: Schema.Literal(true),
+  against: Schema.optionalKey(Schema.Literals(['working', 'commit'])),
+  search: absent, source: absent, digest: absent, generation: absent };
+const objectId = Schema.String.check(Schema.isPattern(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/));
+const proposalInput = { ...address, path: codePath, proposal: objectId, base: Schema.NullOr(objectId),
+  baseRef: Schema.NullOr(Schema.String.check(Schema.isMaxLength(255), Schema.isPattern(/^\w[\w./+-]*$/))),
+  search: absent, source: absent, digest: absent, generation: absent, offset: absent, change: absent, reach: absent };
+const reachInput = { ...address, path: codePath, digest: checkoutId,
+  reach: Schema.NonEmptyString.check(Schema.isMaxLength(256), Schema.isTrimmed()),
+  search: absent, source: absent, generation: absent, offset: absent };
+
 export function placesInputFor<const Scope extends Schema.Struct.Fields>(scope: Scope) {
   const scoped = { ...scope, ...address };
-  const page = { ...scoped, path: codePath, digest: Schema.optionalKey(checkoutId), search: absent, source: absent };
+  const page = { ...scoped, path: codePath, digest: Schema.optionalKey(checkoutId), search: absent, source: absent,
+    change: absent, reach: absent, proposal: absent };
   return Schema.Union([
     Schema.Struct({ ...page, generation: absent, offset: Schema.optionalKey(Schema.Literal(0)) }),
     Schema.Struct({ ...page, generation: checkoutId, offset: continuation }),
     Schema.Struct({ ...scoped, search, offset, path: absent, generation: absent, digest: absent, source: absent }),
     placeSourceInput.mapFields(fields => ({ ...scope, ...fields }), { unsafePreserveChecks: true }),
+    // `known` asks only whether an earlier answer still holds. `revision` continues that same answer.
+    Schema.Struct({ ...scope, ...changeInput, known: Schema.optionalKey(checkoutId), revision: absent, offset: absent }),
+    Schema.Struct({ ...scope, ...changeInput, known: absent, revision: checkoutId, offset: nonnegative }),
+    Schema.Struct({ ...scope, ...reachInput }),
+    // Whether one linked pull request changed this path.
+    Schema.Struct({ ...scope, ...proposalInput }),
   ]);
 }
 export const placesInput = placesInputFor({});
@@ -176,7 +194,48 @@ export const PlaceSearchHit = Schema.Struct({
   line: sourceLine,
 });
 
+const changeSide = Schema.NullOr(Schema.Struct({
+  path: codePath, blob: Schema.NullOr(objectId), size: nonnegative, digest: Schema.optionalKey(checkoutId),
+}));
+const changedLine = Schema.Struct({
+  hunk: nonnegative, kind: Schema.Literals([' ', '+', '-']), text: Schema.String,
+  old: Schema.optionalKey(sourceLine), new: Schema.optionalKey(sourceLine), cut: Schema.optionalKey(Schema.Literal(true)),
+});
+const changedDeclaration = Schema.Struct({
+  change: Schema.Literals(['added', 'removed', 'changed']), name: Schema.String, owner: Schema.String, kind: Schema.String,
+  line: sourceLine, endLine: sourceLine, added: nonnegative, removed: nonnegative, uncertain: Schema.optionalKey(Schema.Literal(true)),
+});
+/** One file's change between two exact contents. A state is claimed only for the `after` content. */
+export const FileChange = Schema.Struct({
+  ...address, state: Schema.Literal('change'), path: codePath, revision: checkoutId,
+  comparison: Schema.Literals(['working', 'commit']), dirty: Schema.NullOr(Schema.Boolean), conflict: Schema.Boolean,
+  before: changeSide, after: changeSide,
+  commit: Schema.NullOr(Schema.Struct({ oid: objectId, parent: Schema.NullOr(objectId), at: Schema.Int })),
+  committed: Schema.Boolean,
+  base: Schema.NullOr(Schema.Struct({ name: Schema.String, commit: objectId, remote: Schema.Boolean,
+    standing: Schema.NullOr(Schema.Literals(['landed', 'already', 'undone', 'replaced', 'changed', 'absent'])) })),
+  checkpoint: Schema.NullOr(Schema.Struct({ commit: objectId, at: Schema.Int })),
+  shape: Schema.Literals(['text', 'binary', 'large', 'filtered', 'special', 'withheld']),
+  added: Schema.NullOr(nonnegative), removed: Schema.NullOr(nonnegative), endings: Schema.Boolean,
+  rows: Schema.Array(changedLine), total: nonnegative, hunks: nonnegative, offset: nonnegative, next: Schema.NullOr(nonnegative),
+  declarations: Schema.NullOr(Schema.Array(changedDeclaration).check(Schema.isMaxLength(64))), declarationsOmitted: nonnegative,
+  outside: Schema.NullOr(Schema.Struct({ added: nonnegative, removed: nonnegative })),
+}).check(Schema.makeFilter(change => change.shape === 'text' || (!change.rows.length && change.declarations === null) ||
+  'Only a released text comparison can carry source.'));
+const reached = Schema.Struct({ path: codePath, name: Schema.String.check(Schema.isMaxLength(512)), line: sourceLine,
+  digest: Schema.optionalKey(checkoutId) });
+export const FileReach = Schema.Struct({
+  ...address, state: Schema.Literal('reach'), path: codePath, digest: checkoutId, symbol: Schema.String,
+  selection: Schema.Literals(['file', 'symbol', 'symbol_not_found', 'symbol_ambiguous']),
+  callers: Schema.Array(reached).check(Schema.isMaxLength(64)), tests: Schema.Array(reached).check(Schema.isMaxLength(64)),
+  limited: Schema.Boolean,
+});
+
 export const Places = Schema.Union([
+  FileChange, FileReach,
+  Schema.Struct({ ...address, state: Schema.Literal('proposal'), path: codePath, proposal: objectId,
+    touches: Schema.NullOr(Schema.Boolean) }),
+  Schema.Struct({ ...address, state: Schema.Literal('unchanged'), path: codePath, revision: checkoutId }),
   Schema.Struct({ state: Schema.Literal('stale') }),
   Schema.Struct({ state: Schema.Literal('unavailable'), cause: Schema.optionalKey(Schema.Literal('timeout')) }),
   Schema.Struct({ ...sourceSpan, state: Schema.Literal('source'), text: Schema.String, truncated: Schema.Boolean,

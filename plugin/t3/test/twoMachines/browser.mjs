@@ -81,14 +81,14 @@ try {
   await folder.waitFor({ state: 'attached' });
   await footpath.selectOption(await folder.getAttribute('value'));
   await button('Go to gate', walk).click();
-  await button('Enter folder', walk).click({ timeout: 40_000 });
-  await button('Enter building', walk).waitFor({ timeout: 40_000 });
+  // The folder's files stand past its gate. No button is needed to go in.
   const sign = walk.locator('.td-walk-sign strong');
   if ((await sign.first().textContent()).trim() !== path) {
-    await walk.getByRole('combobox', { name: 'Walk to another door' }).selectOption({ label: path });
+    await walk.getByRole('combobox', { name: 'Walk to another door' }).selectOption({ label: path }, { timeout: 40_000 });
     await sign.filter({ hasText: path }).first().waitFor({ timeout: 40_000 });
     await page.locator('.td-walk[data-zone="Gate"]').waitFor({ timeout: 40_000 });
   }
+  await button('Enter building', walk).waitFor({ timeout: 40_000 });
   await shot('file-gate');
   await button('Enter building', walk).click();
   const room = walk.getByRole('region', { name: 'Symbol directory' });

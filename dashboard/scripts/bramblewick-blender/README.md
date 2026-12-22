@@ -43,7 +43,7 @@ node scripts/bramblewick-blender/catalog.cjs crossing harbor-source 17
 node scripts/bramblewick-blender/catalog.cjs verify bridge-deck
 ```
 
-Set `BRAMBLEWICK_JOBS_DIR` to use a disposable jobs directory. Omit the part to export the whole model. Use the IDs in `source.json` to distinguish parts with repeated names. Isolated exports keep the named ancestor pivots and omit siblings. `three.json` marks ancestors retained only for their transforms with `pivotOnly`. Packed buildings have fixed geometry. Use a seeded procedural building such as the mill to inspect growth and weathering variants.
+Set `BRAMBLEWICK_JOBS_DIR` to use a disposable jobs directory. Omit the part to export the whole model. Use the IDs in `source.json` to distinguish parts with repeated names. Isolated exports keep the named ancestor pivots and omit siblings. `three.json` marks ancestors retained only for their transforms with `pivotOnly`. Packed buildings have fixed geometry. They take their colors from vertex paint, so `edit_model` refuses to tint them. Change a color in the generator that paints it. Use a seeded procedural building such as the mill to inspect growth and weathering variants.
 
 Run `agent.py` with the virtual environment's Python as a local stdio MCP server. Call `inspect_model` for an editable Blend file, use `find_parts` to resolve a part, and call `edit_model` to create an independent edit job. Run `catalog.cjs verify` on the edit job to reload the GLB in Three.js. Compare part IDs, parent IDs, bounds, transforms and materials. Call `check_crossing` with the crossing job and repeat with a 1.5-unit lift to confirm that the sweep detects a collision.
 

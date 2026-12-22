@@ -38,6 +38,7 @@ export type HomeStreets = {
   pending?: PageAddress | undefined;
 };
 const root: PageAddress = { directory: '', offset: 0 };
+const noStreets: Street[] = [];
 const settleDelay = 120, retryDelay = 10_000, freshFor = 120_000;
 const addresses = (page: RepositorySurvey) =>
   JSON.stringify([page.neighbourhood?.row, page.entries.map(({ path, folder, parcel, entrance }) => [path, folder, parcel ?? entrance?.row])]);
@@ -69,7 +70,9 @@ function overlapping(all: readonly DistrictSite[]) {
     new Set(sites.map(s => [s.lane, s.x, s.side].join(','))).size !== sites.length;
 }
 
-export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, home?: HomeStreets, homeRows = 0) {
+export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, home?: HomeStreets, homeRows = 0,
+  /** The host has not listed yet what the page's new owner can read. */
+  holding = false) {
   const { places, currentId, readRegion, readRegionGraph: readGraph, regionPlaces } = travel ?? {};
   const canRead = !!readRegion;
   const activeId = currentId ?? '';
@@ -78,8 +81,8 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
   const homeReader = home?.reader;
   const claim = (project: TravelPlace, address: PageAddress, survey: RepositorySurvey, first: number) =>
     land.claim(project.id, landNeeded(address, survey, first));
+  const current = places?.find(place => place.id === currentId);
   const { projects, registry, scopeKey, activeProject } = useMemo(() => {
-    const current = places?.find(place => place.id === currentId);
     const ordered = (places ?? []).filter(place => place.id !== currentId)
       .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
     return {
@@ -93,7 +96,8 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
   const pending = useRef(new Map<Street, AbortController>());
   const [world, setWorld] = useState<{
     scopeKey: string; registry: string; readGraph: typeof readGraph; regionPlaces: typeof regionPlaces; streets: Street[];
-  }>({ scopeKey, registry, readGraph, regionPlaces, streets: [] });
+    canRead: boolean; waiting: boolean;
+  }>({ scopeKey, registry, readGraph, regionPlaces, canRead, waiting: holding, streets: [] });
   const [course, walk] = useState<Course>();
   const [notice, tell] = useState('');
   const streets = world.streets;
@@ -104,19 +108,29 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
     held.current = next;
     setWorld(previous => ({ ...previous, streets: next }));
   }
-  const sites = useMemo(() => withoutGlimpses(streets.flatMap(street => street.sites)), [streets]);
+  const open = holding ? noStreets : streets;
+  const sites = useMemo(() => withoutGlimpses(open.flatMap(street => street.sites)), [open]);
   // T3 recreates readRegion on render. Its graph and room readers follow the host read capability.
   const sameAuthority = scopeKey === world.scopeKey && readGraph === world.readGraph && regionPlaces === world.regionPlaces;
-  if (!sameAuthority || registry !== world.registry) {
-    const retained = sameAuthority ? streets.flatMap(street => {
+  // Travel changes which project's doors open, not what stands in the world. The new owner's own list
+  // says which projects it can read. Hosts name generations per visit, so every kept street is read again.
+  const travelled = world.waiting && !!current && canRead && world.canRead;
+  if (holding) {
+    if (!world.waiting) setWorld({ ...world, waiting: true });
+  } else if (world.waiting || !sameAuthority || registry !== world.registry) {
+    const retained = sameAuthority || travelled ? streets.flatMap(street => {
       const active = street.project.id === activeId;
       const project = active ? activeProject : projects.get(street.project.id);
-      if (!project || !active && !project.generation || project.generation !== street.project.generation) return [];
+      if (!project || (travelled ? project.label !== street.project.label
+        : !active && !project.generation || project.generation !== street.project.generation)) return [];
+      // Only a census fixes a door for good. Streets without one belong to the visit that read them.
+      if (travelled && !street.rows) return [];
       const sites = decorated(regionStreet(project, street.survey.checkoutId, street.survey.entries,
         table, street.occupied, active, street.survey, street.offset), () => undefined, street.sites);
-      return [{ ...street, project, sites }];
+      return [{ ...street, project, sites,
+        ...(travelled && { readAt: 0, read: active || street.survey.source === 'workspace' ? undefined : regionPlaces?.(project.id) }) }];
     }) : [];
-    setWorld({ scopeKey, registry, readGraph, regionPlaces, streets: retained });
+    setWorld({ scopeKey, registry, readGraph, regionPlaces, canRead, waiting: false, streets: retained });
     // The walk samples geometry per course. Replan if its door still exists.
     walk(course && retained.some(street => street.sites.some(site => site.key === course.to)) ? { ...course } : undefined);
     tell('');
@@ -366,7 +380,12 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
       stream.current();
     };
   });
-  useLayoutEffect(() => () => {
+  const authority = useRef({ homeReader, activeId });
+  useLayoutEffect(() => {
+    const before = authority.current;
+    authority.current = { homeReader, activeId };
+    // Travel has already kept the streets that its new owner can read.
+    if (before.homeReader === homeReader || before.activeId !== activeId) return;
     job.current?.controller.abort();
     job.current = undefined;
     resting.current.delete(activeId);
@@ -495,12 +514,12 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
     </section>;
   }
   // Each page repeats its project's hills. The latest reading holds every earlier one.
-  const hills = useMemo(() => new Map(streets.flatMap(({ project, survey }) => survey.hills ? [[project.id, survey.hills] as const] : [])), [streets]);
-  const homeStreets = useMemo(() => streets.filter(street => street.project.id === activeId), [streets, activeId]);
+  const hills = useMemo(() => new Map(open.flatMap(({ project, survey }) => survey.hills ? [[project.id, survey.hills] as const] : [])), [open]);
+  const homeStreets = useMemo(() => open.filter(street => street.project.id === activeId), [open, activeId]);
   // A gate's own page comes last, so it replaces a glimpse of the same gate.
-  const directories = useMemo(() => new Map([true, false].flatMap(glimpse => streets.filter(street => street.project.id !== activeId)
+  const directories = useMemo(() => new Map([true, false].flatMap(glimpse => open.filter(street => street.project.id !== activeId)
     .flatMap(street => street.sites.filter(site => !!site.gateway?.glimpse === glimpse)
-      .map(site => [site.key, { site, street, survey: street.survey, read: street.read }] as const)))), [streets, activeId]);
+      .map(site => [site.key, { site, street, survey: street.survey, read: street.read }] as const)))), [open, activeId]);
   return { approach, adopt, homeStreets, sites, hills, gate, enter, notice, course, cancel, go, directories, table, withdraw, settled: land.settled, landFailed: land.failed,
     finish(success: boolean) {
       walk(undefined);

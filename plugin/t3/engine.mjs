@@ -19,6 +19,7 @@ import { workerReads } from './src/core/readLimits.ts';
 import { queryCheckout } from './src/core/standaloneIdentity.ts';
 import { acquireReader } from './src/core/standaloneQuerySession.ts';
 import { git } from './src/core/git.mjs';
+import { readFileChange, readProposal } from './src/core/fileChange.mjs';
 import { capture, digest, extensions, logicalPath, placeSuffix, readHead, readSource, sample, searchTerms, source,
   stillSample, testPath, verified } from './src/core/workerSources.mjs';
 import { ProjectCodeQuery, ProjectCodeQueryResult, untracedTests } from './src/core/projectCode.ts';
@@ -1030,11 +1031,58 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
     }));
   });
 
+  // Screen one text the way a source read does. Null means that no native analyzer covers the file.
+  const inspectDeclarations = Effect.fn('TraceDecay.inspectDeclarations')(function* (root, file, head) {
+    const suffixes = new Set(catalog().languages.flatMap(row => row.extensions));
+    if (!suffixes.has(placeSuffix(file.path))) return null;
+    return yield* engines.temporary(root, native => Effect.gen(function* () {
+      const { path } = file;
+      const { sourceWindows } = yield* native(engine => engine.index([
+        { path, source: file.source.toString('utf8'), pathRank: 0 }], head ?? undefined));
+      const facts = yield* native(engine => engine.facts(false));
+      const { indexed, windows } = sourceEvidence(facts.files, { files: [file] }, sourceWindows);
+      const view = indexed.get(path);
+      if (!view || windows.has(path)) return { released: false, definitions: null };
+      return { released: true, definitions: nativePlaces(file, view, facts.symbols).definitions };
+    }));
+  });
+
+  // The callers and tests that impact names, from a sample that leaves the agent's retained index alone.
+  const readReach = Effect.fn('TraceDecay.readReach')(function* (root, request, confirmSample) {
+    const { checkoutId, head, path, digest: sha, reach: symbol } = request;
+    const name = symbol.split('::').at(-1);
+    const snapshot = yield* capture(root, path, { terms: { literals: [name], identifiers: /^[A-Za-z_$][\w$]*$/.test(name) ? [name] : [] } });
+    if (!snapshot) return unavailable;
+    if (head !== (snapshot.head ?? null) || snapshot.files[0]?.sha !== sha) return stalePlaces;
+    const impact = yield* engines.temporary(root, native => Effect.gen(function* () {
+      yield* native(engine => engine.index(rankedSources(snapshot.files).map(
+        ({ path, source, pathRank }) => ({ path, source, pathRank })), snapshot.head));
+      return yield* native(engine => engine.impact(path, symbol));
+    }));
+    if (!impact.sourceDigest) return unavailable;
+    if (!(yield* verified(root, snapshot, confirmSample))) return stalePlaces;
+    const digests = new Map(snapshot.files.map(file => [file.path, file.sha]));
+    const rows = list => list.slice(0, 64).map(({ path, name, line }) => ({ path, name, line, digest: digests.get(path) }));
+    return { state: 'reach', checkoutId, head, path, digest: sha, symbol, selection: impact.selection,
+      callers: rows(impact.callers), tests: rows(impact.tests),
+      limited: impact.coverage.resultLimitReached || impact.coverage.testAttributionLimited ||
+        snapshot.omitted > 0 || impact.callers.length > 64 || impact.tests.length > 64 };
+  });
+
   const readPlaces = Effect.fn('TraceDecay.readPlaces')(function* (checkout, checkoutPath, request, confirmSample) {
     const { root } = checkout;
     const { environmentId, checkoutId, head, path, search, generation, offset = 0 } = request;
     if (checkoutId !== digest(JSON.stringify([environmentId, checkoutPath]))) return unavailable;
     if (head !== ((yield* readHead(root)) ?? null)) return stalePlaces;
+
+    if (request.change) {
+      const inspect = (bytes, sha) => inspectDeclarations(root, { path, source: bytes, sha }, head);
+      return (yield* readFileChange(root, head, request, {
+        inspect, confirm: files => confirmSample(head ?? undefined, files),
+      })) ?? unavailable;
+    }
+    if (request.reach) return yield* readReach(root, request, confirmSample);
+    if (request.proposal) return yield* readProposal(root, head, request);
 
     if (request.source) {
       const { startLine, endLine } = request;
