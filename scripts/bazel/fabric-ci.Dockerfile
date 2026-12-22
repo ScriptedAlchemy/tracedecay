@@ -15,6 +15,7 @@ RUN set -eu; case "$TARGETARCH" in \
 WORKDIR /workspace
 
 FROM tools AS ready
+COPY --chmod=755 scripts/bazel/ci-linux-test /usr/local/bin/ci-linux-test
 RUN --mount=type=bind,target=/workspace,rw \
     bazel --batch --output_user_root=/tmp/bazel fetch --repository_cache=/opt/bazel-repo-cache //... && \
     pnpm fetch --frozen-lockfile --store-dir=/opt/pnpm-store && \
