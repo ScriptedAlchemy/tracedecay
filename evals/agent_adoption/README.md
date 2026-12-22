@@ -12,16 +12,16 @@ installs the tarball offline in a temporary directory. It prints both agent
 commands by default. Use `--live` to execute them and incur model usage.
 
 ```sh
-scripts/dev python3 evals/agent_adoption/run.py --host claude --list
-scripts/dev python3 evals/agent_adoption/run.py --host claude --model sonnet \
+python3 evals/agent_adoption/run.py --host claude --list
+python3 evals/agent_adoption/run.py --host claude --model sonnet \
   --standalone-package "$TD_STANDALONE_TARBALL" --scenario impact_compute_total
-scripts/dev python3 evals/agent_adoption/run.py --host claude --model sonnet \
+python3 evals/agent_adoption/run.py --host claude --model sonnet \
   --standalone-package "$TD_STANDALONE_TARBALL" --scenario impact_compute_total \
   --live --out ./impact-eval
 ```
 
-For a live run, make the tarball available in your Fabric workspace and put the
-named host executable on the guest PATH. Supply the credential in the guest.
+For a live run, put the named host executable on PATH and supply its
+credential in the environment.
 Claude Code reads `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, or
 `CLAUDE_CODE_OAUTH_TOKEN`. Codex reads `CODEX_API_KEY`. Each host receives a
 disposable home and an explicit MCP configuration. The install and fixtures are
@@ -37,13 +37,13 @@ edit unverified.
 
 ## Replay first calls offline
 
-Use a locally packed standalone tarball in the Fabric workspace. The replay
+Use a locally packed standalone tarball. The replay
 installs the tarball offline, reads the CLI's `--list-operations` catalog, and
 requests MCP `tools/list` in a disposable Git checkout with and without
 `--history`.
 
 ```sh
-scripts/dev --network isolated python3 evals/agent_adoption/discovery_replay.py \
+python3 evals/agent_adoption/discovery_replay.py \
   --standalone-package "$TD_STANDALONE_TARBALL" \
   --filter tracedecay_code_source > discovery.json
 ```
@@ -98,5 +98,5 @@ scheduler-driven learned-skill generation. Those scenarios and existing
 transcripts remain available for historical analysis with `grade.py`.
 
 Run the offline grader tests through
-`scripts/dev bazel test //evals/agent_adoption:selftest`. The hermetic eval
+`bazel test //evals/agent_adoption:selftest`. The hermetic eval
 workflow also runs the stock-edit oracle against valid and destructive edits.
