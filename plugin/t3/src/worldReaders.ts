@@ -32,7 +32,8 @@ export function bindWorldReaders(
     },
     async readPlaces(query, signal) {
       const result = await invoke(operations.places, { ...query, ...selected }, signal);
-      return result.ok ? result.value : { state: 'unavailable' };
+      return result.ok ? result.value
+        : { state: 'unavailable', ...(result.code === 'deadline' && { cause: 'timeout' as const }) };
     },
     async readGraph(query, signal) {
       const result = await invoke(operations.graph, { ...query, ...selected }, signal);

@@ -28,10 +28,13 @@ const landInput = Schema.Struct({ ...address, more: Schema.optionalKey(Schema.Bo
 
 const stale = () => new DashboardProjectError({ reason: 'stale' });
 const unavailable = () => new DashboardProjectError({ reason: 'unavailable' });
+const timeout = () => new DashboardProjectError({ reason: 'timeout' });
+// A timeout says nothing about the file, so it never reads as a changed one.
+const orTimeout = other => error => error.policy === 'timeout' ? timeout() : other(error);
 const hash = value => createHash('sha256').update(value).digest('hex');
 const headOf = root => git(root, ['rev-parse', '--verify', '--quiet', 'HEAD']).pipe(
   Effect.map(value => value.trim()), Effect.catchIf(error => error.code === 1, () => Effect.succeed(null)),
-  Effect.mapError(unavailable),
+  Effect.mapError(error => error.code === 'ETIMEDOUT' ? timeout() : unavailable()),
 );
 
 function candidateGraph(reader, query) {
@@ -119,8 +122,9 @@ export function dashboardProjectMethods(projects, useReader, run, invalidInput, 
     routes: read(addressed(route), (reader, query) => candidateGraph(reader, query)),
     places: read(placesInputFor({ projectId: sha256Hex }), (reader, query, root) => Effect.gen(function* () {
       if (query.path) {
-        const policy = yield* makeReadPolicy(root);
-        const entry = yield* policy.inspect(query.path);
+        const entry = yield* makeReadPolicy(root).pipe(Effect.flatMap(policy => policy.inspect(query.path)),
+          Effect.catchIf(error => error.policy === 'timeout', () => Effect.succeed(null)));
+        if (!entry) return { state: 'unavailable', cause: 'timeout' };
         if (entry.class !== 'tracked' && entry.class !== 'untracked') return { state: 'unavailable' };
       }
       return yield* reader.worldPlaces(query);
@@ -166,10 +170,10 @@ export function dashboardProjectMethods(projects, useReader, run, invalidInput, 
         const edge = graph.edges.find(row => row.id === via.edgeId);
         if (!edge || !graph.nodes.some(node => node.id === edge.target && node.path === range.path)) return yield* stale();
       }
-      const current = yield* readSourceRange(range, path => policy.readAllowed(path)).pipe(Effect.mapError(stale));
+      const current = yield* readSourceRange(range, path => policy.readAllowed(path)).pipe(Effect.mapError(orTimeout(stale)));
       if (body.digest !== current.digest || head !== (yield* headOf(root))) return yield* stale();
       return { state: 'source', ...body, head, generation: hash(JSON.stringify([reader.checkoutId, head, range.path, body.digest])),
         symbols, coverage };
-    })),
+    }).pipe(Effect.mapError(orTimeout(error => error)))),
   };
 }

@@ -69,7 +69,12 @@ export function checkoutReaders({ projectId, checkoutId }: Address, query: Query
   };
   const readPlaces: NonNullable<ProjectWork['readPlaces']> = async (input, signal) => {
     if (input.checkoutId !== checkoutId) throw new Error('unavailable');
-    return read<PlaceResult>('places', input, signal);
+    try {
+      return await read<PlaceResult>('places', input, signal);
+    } catch (error) {
+      if (error instanceof Error && error.message === 'deadline-exceeded') return { state: 'unavailable', cause: 'timeout' };
+      throw error;
+    }
   };
   const readLand = async (input: { readonly more?: boolean }, signal: AbortSignal) => {
     const { gate, land, settled } = await read<LandClaim>('land', input, signal);

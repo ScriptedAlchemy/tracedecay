@@ -13,7 +13,7 @@ const registry = Schema.fromJsonString(Schema.Array(Schema.Struct({
 const decode = Schema.decodeUnknownEffect(registry, { onExcessProperty: 'error' });
 
 export class DashboardProjectError extends Schema.TaggedError<DashboardProjectError>()('DashboardProjectError', {
-  reason: Schema.Literals(['denied', 'invalid-record', 'stale', 'unavailable']),
+  reason: Schema.Literals(['denied', 'invalid-record', 'stale', 'timeout', 'unavailable']),
 }) {}
 
 export type DashboardCheckout = Pick<CheckoutIdentity, 'projectId' | 'checkoutId'>;

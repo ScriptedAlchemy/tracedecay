@@ -726,7 +726,13 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
     land.pending = undefined;
     const result = yield* read(worktreePath, input).pipe(Effect.catchCauseIf(
       cause => !Cause.hasInterrupts(cause) && Boolean(input?.projectCode || input?.codeLineage || graph || input?.worldPlaces),
-      cause => Effect.succeed(input?.projectCode && timeoutFailure(cause) ? timedOut : absent()),
+      cause => Effect.sync(() => {
+        if (!timeoutFailure(cause) || input?.codeLineage) return absent();
+        if (!graph) return timedOut;
+        const result = absent();
+        result.coverage.limitations = ['Git did not finish reading this checkout in time.'];
+        return result;
+      }),
     ));
     if (graph) return validGraph(result) ? result : absent();
     if (input?.worldPlaces !== undefined) return validPlaces(result) ? result : unavailable;
