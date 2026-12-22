@@ -352,6 +352,15 @@ export function streetCamera(site: DistrictSite, at: Vector3, yaw: number, aspec
   const offset = at.z > firstLane ? at.x : 0;
   const view = coastalCamera(offset ? new Vector3(0, at.y, at.z) : at, yaw, aspect, look);
   view.x += offset;
+  if (site.gateway && site.gateway.kind !== 'wayside') {
+    // Step back across the avenue as the walker stops, so the whole arch and its name are in view.
+    const near = 1 - MathUtils.smoothstep(Math.hypot(at.x - site.x, at.z - site.z), .2, 2.2);
+    view.x += (view.x - at.x) * .62 * near;
+    view.z += (view.z - at.z) * .62 * near;
+    view.y += .2 * near;
+    view.pitch += .16 * near;
+    view.fov += (aspect < 1 ? 14 : 9) * near;
+  }
   if (!onTerrace(site, at)) return view;
   const laneEdge = avenueX(at.z) + siteColumn(site) * avenuePitch - .8;
   // Off-center walkers cross a small step from the avenue to the flat lane.

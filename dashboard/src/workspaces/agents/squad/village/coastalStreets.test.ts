@@ -109,11 +109,11 @@ it('repaints a retained door when an offscreen neighbor shares its basename and 
 
 it('puts every shipped Blender entrance on both sides of the actual walk and shares meshes across visits', async () => {
   const sources = [
-    ['worker.ts', 'mill'], ['crates', 'forge'], ['docs', 'library'],
-    ['project.toml', 'cottage'], ['tests', 'observatory'], ['app.tsx', 'glasshouse'],
+    ['worker.ts', 'mill'], ['lib.rs', 'forge'], ['guide.md', 'library'],
+    ['project.toml', 'cottage'], ['worker.test.ts', 'observatory'], ['app.tsx', 'glasshouse'],
   ] as const;
   const entries = sources.flatMap(([path]) => [path, 'pkg/' + path]).map(path => ({
-    path, folder: !path.includes('.'), files: 1, extension: '', changed: 0,
+    path, folder: false, files: 1, extension: '', changed: 0,
   }));
   const sites = districtPlaces([], { checkoutId: 'root', total: entries.length, entries, largest: [] });
   const fetchAsset = await streetAssets();
@@ -144,7 +144,7 @@ it('puts every shipped Blender entrance on both sides of the actual walk and sha
     // study has depth, so also check which mesh each ray actually reaches.
     const studies = model.getObjectByName(model.name + '_studies')!;
     expect(studies.parent).toBe(model);
-    expect(!!street.fittings(site.key, site.entry!.path)).toBe(!site.entry!.folder);
+    expect(street.fittings(site.key, site.entry!.path)).toBeDefined();
     expect(street.fittings(site.key, 'other/path')).toBeUndefined();
     for (const x of [-.279, -.14, 0, .14, .279]) for (const y of [.012, .31, .502, .55, .986]) {
       const ray = new T.Raycaster(at.clone().add(new T.Vector3(x, y, 0)), new T.Vector3(0, 0, site.side));

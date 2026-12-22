@@ -99,6 +99,19 @@ it('leaves the road, the walker and the camera clear under every gate, both ways
         ray.ray.direction.normalize();
         expect(ray.intersectObject(model, true)[0]?.point.toArray(), `${path} ${d} hides the walker`).toBeUndefined();
       }
+      // At the stop the name over the arch is in the picture, on a wide panel and on a phone.
+      const stop = { path: gate.key, distance: road.length, side: 0, facing: 1 as const };
+      const board = v(gate.x - 1.15, gate.y + 4.1, gate.z);
+      for (const aspect of [1.6, .5]) {
+        camera.aspect = aspect;
+        frameRoute(camera, road, stop);
+        camera.updateMatrixWorld();
+        const seen = board.clone().project(camera);
+        expect(Math.abs(seen.x), path).toBeLessThan(.5);
+        expect(seen.y, path + ' ' + aspect).toBeLessThan(.86);
+        expect(seen.z).toBeLessThan(1);
+      }
+      camera.aspect = 1.6;
       // On free foot the walker passes under the arch without being stopped at its card.
       const foot = streetWalking(scene);
       street.focus(v(gate.x, gate.y, gate.z), gate.key);

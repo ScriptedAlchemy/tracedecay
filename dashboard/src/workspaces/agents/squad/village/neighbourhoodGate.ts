@@ -70,7 +70,7 @@ function emblem(parent: T.Group, role: keyof typeof roleNames, tint: string) {
       break;
     case 'source':
       for (const side of [-1, 1]) for (const tilt of [-1, 1])
-        box(parent, brass, side * .1, tilt * .045, 0, .13, .04, .05).rotation.z = side * tilt * .75;
+        box(parent, brass, side * .1, tilt * .045, 0, .13, .04, .05).rotation.z = -side * tilt * .75;
   }
 }
 
@@ -135,24 +135,27 @@ function arch(root: T.Group, site: DistrictSite, title: string) {
   finishSurface(frame, masonry ? 'stone' : material === 'iron' ? 'metal' : 'timber', mesh => mesh.geometry !== canopyMass);
 
   // The name hangs where both directions can read it.
-  const crown = masonry ? top + reach * .42 + .2 : material === 'hedge' ? top + .62 : top + .1;
-  const board = group(root, 0, crown + .34, 0);
-  const wide = Math.min(3.5, 2.5 + (civic ? .7 : 0)), tall = civic ? .86 : .72;
-  box(board, style.trim, 0, 0, 0, .1, tall + .12, wide + .14);
-  for (const side of [-1, 1]) finial(board, brass, 0, tall / 2 + .04, side * (wide / 2 + .02), .26);
+  // It covers the head of the arch, so a walker who stops below can still see it.
+  const wide = civic ? 3.3 : 2.8, tall = civic ? .86 : .74, proud = (masonry ? thick * .43 : .2) + .08;
+  const board = group(root, 0, top + tall / 2 - .12, 0);
+  for (const side of [-1, 1]) {
+    box(board, style.trim, side * proud, 0, 0, .1, tall + .12, wide + .14);
+    finial(board, brass, side * proud, tall / 2 + .04, side * (wide / 2 + .02), .26);
+  }
   finishSurface(board, 'timber');
   const paint = lettering([{ text: title, size: 150 },
     ...(entry.files ? [{ text: entry.files + (entry.files === 1 ? ' file' : ' files'), size: 72, color: '#ffd690' }] : [])],
     wide, tall, '#33241f', brass);
-  if (paint) for (const side of [-1, 1]) panel(board, paint, side * .06, 0, 0, wide, tall).rotation.y = side * Math.PI / 2;
+  if (paint) for (const side of [-1, 1]) panel(board, paint, side * (proud + .06), 0, 0, wide, tall).rotation.y = side * Math.PI / 2;
+  // One crest over the name, on both faces.
   for (const side of [-1, 1]) {
-    const badge = group(root, .08 + thick / 2, 1.75, side * (reach + thick / 2 - .1));
-    badge.rotation.y = Math.PI / 2;
-    disc(badge, style.cloth, 0, 0, 0, .21, .05).rotation.x = Math.PI / 2;
-    const mark = group(badge, 0, 0, .05);
-    mark.scale.setScalar(.8);
+    const crest = group(root, side * (proud + .08), top + tall + .16, 0);
+    crest.rotation.y = side * Math.PI / 2;
+    disc(crest, style.cloth, 0, 0, 0, .25, .05).rotation.x = Math.PI / 2;
+    const mark = group(crest, 0, 0, .05);
     emblem(mark, role, style.bloom);
-    if (!civic) continue;
+  }
+  if (civic) for (const side of [-1, 1]) {
     // A package flies its district's colours from both piers.
     const cloth = group(root, thick / 2 + .05, top - .72, side * (reach + thick / 2 - .1));
     box(cloth, brass, 0, .5, 0, .06, .05, .62);
