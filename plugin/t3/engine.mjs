@@ -1192,7 +1192,9 @@ const placeDirty = Effect.fn('TraceDecay.placeDirty')(function* (root, head, fil
     .update(`blob ${file.size}\0`).update(file.source).digest('hex'));
 });
 
-function nativePlaces(file, view, symbols, relations) {
+const signOnly = 'This declaration has no body to run. Only its name and place are shown.';
+
+function nativePlaces(file, view, symbols, relations, interiors) {
   const limitation = `TraceDecay ${view.language} symbols only. Statements, control flow and export status are unavailable.`;
   const definitions = [], limitations = [limitation];
   const admitted = new Map();
@@ -1213,14 +1215,26 @@ function nativePlaces(file, view, symbols, relations) {
     const owner = qualifiedName.startsWith(prefix) && qualifiedName.endsWith(suffix)
       ? qualifiedName.slice(prefix.length, -suffix.length) : '';
     definitions.push({ id, name, kind, owner, line: startLine, endLine, exported: false,
-      blocks: [], limitations: [limitation] });
+      blocks: [], limitations: interiors ? [] : [limitation] });
     admitted.set(id, { row, node });
+  }
+  let edges = relations ?? [];
+  if (interiors) {
+    const { added, drawn, limitations: gaps } = interiors({ path: file.path, source: file.source, relations: edges
+      .filter(edge => admitted.has(edge.source) && admitted.has(edge.target)),
+    declarations: definitions.map(definition => ({ definition, row: admitted.get(definition.id).row })) });
+    limitations.splice(0, 1, ...gaps);
+    definitions.push(...added);
+    for (const definition of definitions)
+      if (!definition.blocks.length && !definition.limitations.length) definition.limitations = [signOnly];
+    // A drawn call carries its own target. List only the links no station shows.
+    edges = edges.filter(edge => !drawn.has(edge));
   }
   definitions.sort((a, b) => a.line - b.line || a.endLine - b.endLine);
   // These are native relationships within this one verified file. Preserve
   // them without fabricating statement order or using a separate map sample.
   const links = new Map();
-  for (const edge of relations ?? []) {
+  for (const edge of edges) {
     const { source, target, authority, startByte, endByte } = edge;
     const from = admitted.get(source);
     if (edge.kind !== 'calls' || !staticAuthorities.has(authority) || !from || !admitted.has(target) ||
@@ -1254,6 +1268,20 @@ function afterFilteredHeader(source, window) {
   const lines = source.subarray(0, newline + 1).toString().match(/\r\n|[\r\n\u2028\u2029]/g);
   return '\n'.repeat(lines.length) + source.subarray(newline + 1).toString('utf8');
 }
+
+// The engine's own tree supplies statement order. Its digest must name the
+// bytes the spans are read from, and a refused tree leaves the signs in place.
+const readInteriors = Effect.fn('TraceDecay.readInteriors')(function* (runNative, file, view) {
+  const { interiorLanguages, syntaxInteriors } = yield* Effect.tryPromise(() =>
+    import('../../dashboard/scripts/bramblewick-index/syntaxFlow.mjs'));
+  if (!interiorLanguages.includes(view.language)) return;
+  const syntax = yield* runNative(engine => engine.syntax(file.path));
+  if (syntax.state !== 'rows') return () => ({ added: [], drawn: new Set(), limitations: [syntax.state === 'too-large' ?
+    'This file is too large to analyze. Its declarations are named without their operations.' :
+    'This file could not be analyzed in time. Its declarations are named without their operations.'] });
+  if (syntax.digest !== 'sha256:' + file.sha) return;
+  return input => syntaxInteriors({ ...input, syntax, language: view.language });
+});
 
 const collectPlaces = Effect.fn('TraceDecay.collectPlaces')(function* (root, snapshot, runNative, { revision, scripts, suffixes }, request) {
   const { files, head } = snapshot;
@@ -1294,7 +1322,11 @@ const collectPlaces = Effect.fn('TraceDecay.collectPlaces')(function* (root, sna
         continue;
       }
       if (script) entries.push({ path: file.path, text: file.source.toString('utf8') });
-      else native.push(nativePlaces(file, view, symbols.get(file.path) ?? [], request.search ? undefined : facts.relations));
+      else {
+        const opened = !request.search && file.path === request.path;
+        native.push(nativePlaces(file, view, symbols.get(file.path) ?? [], request.search ? undefined : facts.relations,
+          opened ? yield* readInteriors(runNative, file, view) : undefined));
+      }
     }
   }
   if (entries.length + native.length < files.length || snapshot.failed) {
@@ -1307,7 +1339,8 @@ const collectPlaces = Effect.fn('TraceDecay.collectPlaces')(function* (root, sna
   if (!entries.length) {
     if (request.search) return searchPlaces(native, request);
     return Buffer.from(JSON.stringify({ format: 'bramblewick.program/1', ...metadata, files: native,
-      analyzer: 'TraceDecay ' + revision, configuration: 'Native symbol extraction from verified working files.' }));
+      analyzer: 'TraceDecay ' + revision, configuration: 'Native symbols, call edges and syntax from verified working files. ' +
+        'Operations are possible static flow.' }));
   }
   const { analyze } = yield* Effect.tryPromise(() => import('../../dashboard/scripts/bramblewick-index/analyze.mjs'));
   const entryPath = request.path && snapshot.omitted ? request.path : undefined;

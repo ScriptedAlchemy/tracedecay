@@ -1,0 +1,276 @@
+## <module> (init_block) L5
+0:
+  operation L5 3
+  write L5 RETRIES = 3 {module}
+  operation L8 8
+  call/memo L8 remember(maxsize=8) [functools]
+  read L9 RETRIES {module}
+  closure L9 def price(item, rate=RETRIES): -> price
+  call L8 @remember(maxsize=8)
+  read L13 dict {unknown}
+  closure L13 class Store(dict): -> Store
+  closure L44 def check(rows): -> check
+  closure L50 def finish(): -> finish
+  read L55 __name__ {unknown}
+  operation L55 "__main__"
+  operation L55 __name__ == "__main__"
+  branch L55 __name__ == "__main__"
+  => true 1, false 2
+1:
+  call L56 finish() -> finish
+  => next 3
+2:
+  => next 3
+3:
+  => end
+
+## price (function) L9
+0:
+  input L9 item
+  input L9 rate=RETRIES
+  read L10 item {local}
+  read L10 rate {local}
+  operation L10 item * rate
+  return L10 return item * rate
+  => return 1
+1:
+  => end
+
+## Store (class) L13
+0:
+  call/lock L14 Lock() [threading]
+  write L14 guard = Lock() {local}
+  closure L16 def load(self, path): -> load
+  closure L31 async def watch(self, feed): -> watch
+  => end
+
+## load (method) L16
+0:
+  input L16 self
+  input L16 path
+  read L17 path {local}
+  call L17 open(path)
+  operation L17 open(path) as handle
+  write L17 open(path) as handle {local}
+  read L18 handle {local}
+  => next 1
+1:
+  loop L18 for row in handle
+  => true 2, false 3
+2:
+  write L18 row {local}
+  read L18 row {local}
+  branch L18 if row
+  => true 4, false 5
+3:
+  operation L18 [price(row) for row in handle if row]
+  write L18 rows = [price(row) for row in handle if row] {local}
+  => next 11
+4:
+  read L18 row {local}
+  call L18 price(row) -> price
+  => next 6, throw 7
+5:
+  => next 8
+6:
+  => next 8
+7:
+  branch L17 with open(path) as handle:
+  => true 9, throw 10
+8:
+  => repeat 1
+9:
+  => next 11
+10:
+  => end
+11:
+  => next 12
+12:
+  read L20 rows {local}
+  call L20 check(rows) -> check
+  => next 13, throw 14
+13:
+  read L26 rows {local}
+  operation L26 0
+  call L26 rows.append(0)
+  => next 15, throw 16
+14:
+  read L21 ValueError {unknown}
+  read L21 KeyError {unknown}
+  operation L21 (ValueError, KeyError)
+  branch L21 except (ValueError, KeyError) as error:
+  => true 17, false 18
+15:
+  operation L28 True
+  read L28 self {local}
+  write L28 self.closed = True {member}
+  read L29 rows {local}
+  return L29 return rows
+  => return 24
+16:
+  operation L28 True
+  read L28 self {local}
+  write L28 self.closed = True {member}
+  => throw 10
+17:
+  write L21 error {local}
+  read L22 path {local}
+  call L22 RuntimeError(path)
+  => next 19, throw 16
+18:
+  read L23 OSError {unknown}
+  branch L23 except OSError:
+  => true 20, false 21
+19:
+  read L22 error {local}
+  throw L22 raise RuntimeError(path) from error
+  => throw 16
+20:
+  operation L24 None
+  return L24 return None
+  => return 22
+21:
+  => next 23
+22:
+  operation L28 True
+  read L28 self {local}
+  write L28 self.closed = True {member}
+  => return 24
+23:
+  => throw 16
+24:
+  => end
+! A context manager also exits on return and normal completion. Only its exception path is drawn.
+
+## watch (method) L31
+0:
+  input L31 self
+  input L31 feed
+  read L32 feed {local}
+  => next 1
+1:
+  await L32 async for
+  => resolve 2, reject 3
+2:
+  loop L32 async for event in feed:
+  => true 4, false 5
+3:
+  => end
+4:
+  write L32 event {local}
+  read L33 event {local}
+  branch L34 case {"kind": "stop"}:
+  => true 6, false 7
+5:
+  call L41 finish() -> finish
+  => next 17
+6:
+  operation L35 break
+  => next 8
+7:
+  branch L36 case [first, *rest] if first:
+  => true 9, false 10
+8:
+  => next 17
+9:
+  write L36 [first, *rest] {unknown}
+  read L36 first {local}
+  branch L36 first
+  => true 11, false 12
+10:
+  branch L38 case _:
+  => true 14
+11:
+  read L37 asyncio [asyncio] {module}
+  read L37 self {local}
+  read L37 first {local}
+  call L37 self.send(first)
+  call/task L37 asyncio.create_task(self.send(first)) [asyncio]
+  await L37 await asyncio.create_task(self.send(first))
+  => resolve 13, reject 3
+12:
+  => next 10
+13:
+  => next 16
+14:
+  read L39 event {local}
+  await L39 yield event
+  => resolve 15, reject 3
+15:
+  => next 16
+16:
+  => repeat 1
+17:
+  => return 18
+18:
+  => end
+
+## check (function) L44
+0:
+  input L44 rows
+  read L45 rows {local}
+  branch L45 rows
+  => true 1, false 2
+1:
+  read L46 rows {local}
+  closure L46 (row for row in rows if row > 1) -> <generator>
+  call L46 sum(row for row in rows if row > 1)
+  write L46 total = sum(row for row in rows if row > 1) {local}
+  read L47 total {local}
+  branch L47 total
+  => true 4, false 5
+2:
+  operation L45 "empty"
+  throw L45 assert rows, "empty"
+  => throw 3
+3:
+  => end
+4:
+  read L47 total {local}
+  => next 6
+5:
+  operation L47 1
+  operation L47 -1
+  => next 6
+6:
+  return L47 return total if total else -1
+  => return 7
+7:
+  => end
+
+## <generator> (generator) L46
+0:
+  => next 1
+1:
+  loop L46 for row in rows
+  => true 2, false 3
+2:
+  write L46 row {local}
+  read L46 row {local}
+  operation L46 1
+  operation L46 row > 1
+  branch L46 if row > 1
+  => true 4, false 5
+3:
+  => return 8
+4:
+  read L46 row {local}
+  await L46 row
+  => resolve 6
+5:
+  => next 7
+6:
+  => next 7
+7:
+  => repeat 1
+8:
+  => end
+
+## finish (function) L50
+0:
+  read L52 RETRIES {module}
+  operation L52 1
+  write L52 RETRIES += 1 {module}
+  => return 1
+1:
+  => end

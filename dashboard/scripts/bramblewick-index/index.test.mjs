@@ -615,3 +615,55 @@ test('verifies the actual Node module against the CLI snapshot and exposes track
   git('add', 'memo.mjs');
   assert.equal((await index()).dirty, true);
 });
+
+test('names state holders from their imports, with the values that rerun them', () => {
+  const program = analyze([
+    { path: 'panel.jsx', text: `import React, { useState as hold, useEffect, useMemo, useCallback } from 'react';
+import { watch } from 'vue';
+import { useQuery } from 'some-query-library';
+import { useStore, useless } from './store.js';
+function useState() { return []; }
+export function Panel({ id }) {
+  const [n, set] = hold(0);
+  useState();
+  useEffect(() => set(id), [id, n]);
+  useEffect(() => set(1));
+  useMemo(() => n, []);
+  useCallback(() => n, listed);
+  React.useContext(Theme);
+  watch([id], () => {});
+  useQuery();
+  useless();
+  return useStore(id);
+}` },
+    { path: 'store.js', text: `import { useSyncExternalStore } from 'react';
+export function useStore(id) { return useShared(id); }
+function useShared(id) { return useSyncExternalStore(id, id); }
+export function useless() { return 1; }
+export function read() { return useShared(1); }
+export function caller() { return read(); }` },
+  ]);
+  const calls = name => program.files.flatMap(file => file.definitions).find(row => row.name === name).blocks
+    .flatMap(block => block.operations).filter(operation => operation.kind === 'call')
+    .map(({ text, role, dependencies }) => [text.split('(')[0], role, dependencies]);
+  assert.deepEqual(calls('Panel'), [
+    ['hold', 'state', undefined], ['useState', undefined, undefined],
+    ['useEffect', 'effect', ['id', 'n']], ['useEffect', 'effect', 'always'],
+    ['useMemo', 'memo', []], ['useCallback', 'memo', 'dynamic'], ['React.useContext', 'context', undefined],
+    ['watch', 'effect', ['id']], ['useQuery', undefined, undefined], ['useless', undefined, undefined],
+    ['useStore', 'custom', undefined],
+  ]);
+  assert.deepEqual(calls('useStore'), [['useShared', 'custom', undefined]]);
+  assert.deepEqual(calls('read'), [['useShared', 'custom', undefined]]);
+  // `read` reaches a hook, but nothing says it is one.
+  assert.deepEqual(calls('caller'), [['read', undefined, undefined]]);
+});
+
+test('leaves an oversized body empty with its reason instead of drawing part of it', () => {
+  const nested = Array.from({ length: 16 }).reduce(body => `try { a(); if (b) return c; } finally { ${body} }`, 'd()');
+  const program = analyze([{ path: 'deep.js', text: `export function deep() { ${nested} }\nexport function fine() { return deep(); }` }]);
+  const [deep, fine] = program.files[0].definitions;
+  assert.deepEqual(deep.blocks, []);
+  assert.match(deep.limitations[0], /exceeds 20000/);
+  assert.equal(fine.blocks[0].operations.find(row => row.kind === 'call').target, deep.id);
+});

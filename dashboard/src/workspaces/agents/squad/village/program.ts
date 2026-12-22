@@ -11,6 +11,10 @@ const operation = z.object({
   kind: z.enum(['input', 'operation', 'branch', 'loop', 'call', 'read', 'write', 'await', 'return', 'throw', 'closure', 'unknown']),
   reference: z.enum(['local', 'captured', 'member', 'module', 'unknown']).optional(),
   externalModule: text.optional(),
+  // What the operation holds or starts, when its import or syntax proves it.
+  role: z.enum(['state', 'ref', 'effect', 'context', 'memo', 'custom', 'lock', 'channel', 'task', 'deferred']).optional(),
+  // When a hook runs again: its listed values, on every pass, or by a list the analyzer cannot read.
+  dependencies: z.union([z.array(text), z.enum(['always', 'dynamic'])]).optional(),
   target: text.optional(), binding: z.enum(['resolved', 'candidate', 'unresolved']).optional(),
 });
 const block = z.object({
@@ -138,7 +142,7 @@ export function directoryFor(program: Program, generation?: string) {
     }
     for (const link of file.nativeCalls ?? []) {
       const from = definitions.get(link.source), to = definitions.get(link.target);
-      if (from?.file !== file || to?.file !== file || from.definition.blocks.length || to.definition.blocks.length ||
+      if (from?.file !== file || to?.file !== file ||
           (link.line !== undefined && (link.line < from.definition.line || link.line > from.definition.endLine)))
         throw new Error('Unverified native call address.');
     }

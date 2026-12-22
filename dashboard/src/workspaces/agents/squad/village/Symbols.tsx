@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent
 import { directoryFor, readPlace, readProgram, type Definition, type InteriorView, type SourceFile } from './program.ts';
 import type { Journey, RoomAddress } from './threadTravel.ts';
 import type { pickWorkshop } from './functionRoom.ts';
+import { rerun } from './operationLabel.ts';
 import type { Loading } from './interiors.ts';
 import type { FileObservation, PlaceHit, PlaceResult, PlaceSourceSpan, ProjectWork } from '../model.ts';
 import { indexRecording } from './recording.ts';
@@ -793,6 +794,7 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
               onClick={() => enter(current.id, current.block, i, true)}>{op.kind} · L{op.line}{event && (observed?.has(op.id)
                 ? ' · Observed' : probes?.has(op.id) ? ' · No event yet' : ' · No probe')}</button>
           </li>)}</ol>
+          {operation?.role && <small>Holds · {operation.role}{operation.dependencies && ' · Runs again ' + rerun(operation)}</small>}
           {operation?.reference && <small>Reference · {operation.reference}</small>}
           {operation?.binding && <small>Binding · {operation.binding}
             {operation.binding === 'candidate' && ' · Overrides not enumerated'}

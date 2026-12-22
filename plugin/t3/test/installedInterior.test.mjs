@@ -42,6 +42,21 @@ const bump = `export function fold(amount) { return amount * 2; }
 import { basename } from 'node:path';
 export function label(path) { return basename(path); }
 `;
+const panel = `import { useEffect, useState } from 'react';
+export function useCount(start) {
+  const [count, setCount] = useState(start);
+  useEffect(() => setCount(start), [start]);
+  return count;
+}
+export function report(start) { return useCount(start); }
+`;
+// One building per language: the room to open, and a station with its exact source.
+const languageRooms = [
+  ['queue.rs', 'Queue.drain', 'branch · L19', 'open(&source)?'],
+  ['jobs.py', 'Store.load', 'loop · L18', 'for row in handle'],
+  ['pool.go', 'Run', 'call · L18', 'defer cancel()'],
+  ['panel.jsx', 'useCount', 'call · L4', 'useEffect(() => setCount(start), [start])'],
+];
 const digest = text => createHash('sha256').update(text).digest('hex');
 
 // Run only the disposable module written by this test. The hosted inspector
@@ -102,6 +117,10 @@ test('installed rooms follow calls, replay local probes and reject changed sourc
   for (const [path, newline] of eofFiles)
     await writeFile(join(root, path), ['export function incomplete() {', '  return 1;', ''].join(newline));
   await writeFile(join(root, 'census.py'), 'class Census:\n    def enroll(self):\n        return 1\n');
+  await writeFile(join(root, 'census.lua'), 'function enroll()\n  return 1\nend\n');
+  await mkdir(join(root, 'languages'));
+  for (const [name] of languageRooms) await writeFile(join(root, 'languages', name),
+    name === 'panel.jsx' ? panel : await readFile(join(import.meta.dirname, 'interiors', name)));
   git('add', '.');
   git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'Inventory');
   const revision = git('rev-parse', 'HEAD');
@@ -515,6 +534,12 @@ test('installed rooms follow calls, replay local probes and reject changed sourc
         await enter('census.py');
         await button(/^Census.enroll census/).click();
         await street.getByText('census.py · L2–3').waitFor();
+        await button('return · L3').click();
+        assert.equal(await operationCode.innerText(), 'return 1');
+        await button('Street').click();
+        await button('Return to square').click();
+        await enter('census.lua');
+        await button(/^enroll census/).click();
         await street.getByText(/Declaration only/).waitFor();
         assert.equal(await street.getByLabel('Block').count(), 0);
         await button('Street').click();
@@ -547,11 +572,29 @@ test('installed rooms follow calls, replay local probes and reject changed sourc
           await button('Street').click();
         }
         await street.getByText('Find file', { exact: true }).click();
-        await street.getByLabel('Project file path').fill(twin);
-        await button('Walk to file').click();
-        await street.getByRole('status').getByText(twin, { exact: true }).waitFor();
-        await button('Enter building').click();
-        await ready('file');
+        async function find(path) {
+          await street.getByLabel('Project file path').fill(path);
+          await button('Walk to file').click();
+          await street.getByRole('status').getByText(path, { exact: true }).waitFor();
+          await button('Enter building').click();
+          await ready('file');
+        }
+        for (const [name, room, station, source] of languageRooms) {
+          const path = 'languages/' + name;
+          await find(path);
+          await frame(name + '-file', 'file');
+          await button(new RegExp('^' + room.replace('.', '\\.') + ' ')).click();
+          await ready('function');
+          const { definitions } = (await received(path)).files.get(path);
+          const drawn = definitions.find(row => room === [row.owner, row.name].filter(Boolean).join('.'));
+          const block = drawn.blocks.findIndex(({ operations }) => operations.some(op => op.text === source));
+          await street.getByLabel('Block').selectOption(String(block));
+          await button(station).last().click();
+          assert.equal(await operationCode.innerText(), source);
+          await frame(name + '-station', 'function');
+          await button('Street').click();
+        }
+        await find(twin);
         await room.locator('header').getByText(twin, { exact: true }).waitFor();
         assert.equal(await button(/^measure tally/).count(), 0);
         await button(/^opposite twins/).click();

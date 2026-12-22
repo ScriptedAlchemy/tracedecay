@@ -1,0 +1,181 @@
+## limit (static) L9
+0:
+  operation L9 4
+  call L9 double(4) -> double
+  write L9 limit = double(4) {module}
+  => end
+
+## Run (struct_method) L16
+0:
+  input L16 p *Pool
+  input L16 ctx context.Context
+  input L16 tasks []int
+  read L17 context [context] {module}
+  read L17 ctx {local}
+  call/context L17 context.WithCancel(ctx) [context]
+  write L17 ctx, cancel := context.WithCancel(ctx) {local}
+  call/deferred L18 defer cancel()
+  call/channel L19 make(chan int)
+  write L19 results := make(chan int) {local}
+  closure L20 func() { for _, task := range tasks { results <- double(task) } close(re -> <closure>
+  call/task L20 go func() { for _, task := range tasks { results <- double(task) } close
+  operation L26 0
+  write L26 total := 0 {local}
+  => next 1
+1:
+  => next 2
+2:
+  loop L28 for
+  => next 3
+3:
+  read L30 results {local}
+  read L35 ctx {local}
+  call L35 ctx.Done()
+  await/channel L29 select {
+  => resolve 4, resolve 8
+4:
+  write L30 value, ok := <-results {local}
+  read L31 ok {local}
+  operation L31 !ok
+  branch L31 !ok
+  => true 5, false 6
+5:
+  operation L32 break outer
+  => next 7
+6:
+  read L34 total {local}
+  read L34 value {local}
+  write L34 total += value {local}
+  => repeat 2
+7:
+  read L40 total {local}
+  read L40 limit {module}
+  operation L40 total > limit
+  branch L40 total > limit
+  => true 10, false 13
+8:
+  read/channel L35 <-ctx.Done() {unknown}
+  read L36 total {local}
+  read L36 ctx {local}
+  call L36 ctx.Err()
+  return L36 return total, ctx.Err()
+  => return 9
+9:
+  => end
+10:
+  read L41 limit {module}
+  write L41 total = limit {local}
+  operation L42 fallthrough
+  => next 11
+11:
+  read L44 fmt [fmt] {module}
+  operation L44 "edge"
+  call L44 fmt.Println("edge") [fmt]
+  => next 15
+12:
+  read L46 total {local}
+  call L46 check(total) -> check
+  => next 15
+13:
+  read L43 total {local}
+  operation L43 0
+  operation L43 total == 0
+  branch L43 total == 0
+  => true 11, false 14
+14:
+  => next 12
+15:
+  read L48 total {local}
+  operation L48 nil
+  return L48 return total, nil
+  => return 9
+! Deferred calls run as the function leaves, last first. They are shown where they are registered.
+
+## <closure> (closure) L20
+0:
+  read L21 tasks {captured}
+  => next 1
+1:
+  loop L21 for _, task := range tasks
+  => true 2, false 3
+2:
+  write L21 _, task {local}
+  read L22 results {captured}
+  read L22 task {local}
+  call L22 double(task) -> double
+  write/channel L22 results <- double(task) {captured}
+  => repeat 1
+3:
+  read L24 results {captured}
+  call L24 close(results)
+  => return 4
+4:
+  => end
+
+## double (function) L51
+0:
+  input L51 n int
+  read L51 n {local}
+  operation L51 2
+  operation L51 n * 2
+  return L51 return n * 2
+  => return 1
+1:
+  => end
+
+## check (function) L53
+0:
+  input L53 n int
+  read L54 n {local}
+  operation L54 0
+  operation L54 n < 0
+  branch L54 n < 0 && n != -1
+  => true 1, false 2
+1:
+  read L54 n {local}
+  operation L54 1
+  operation L54 -1
+  operation L54 n != -1
+  => next 3
+2:
+  => next 3
+3:
+  branch L54 n < 0 && n != -1
+  => true 4, false 5
+4:
+  operation L55 "negative"
+  throw L55 panic("negative")
+  => throw 6
+5:
+  operation L57 0
+  write L57 i := 0 {local}
+  => next 7
+6:
+  => end
+7:
+  read L57 i {local}
+  read L57 n {local}
+  operation L57 i < n
+  loop L57 for i := 0; i < n; i++
+  => true 9, false 10
+8:
+  read L57 i {local}
+  write L57 i++ {local}
+  => repeat 7
+9:
+  read L58 i {local}
+  operation L58 2
+  operation L58 i%2
+  operation L58 0
+  operation L58 i%2 == 0
+  branch L58 i%2 == 0
+  => true 11, false 12
+10:
+  => return 13
+11:
+  operation L59 continue
+  => repeat 8
+12:
+  => next 8
+13:
+  => end

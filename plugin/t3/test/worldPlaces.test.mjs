@@ -216,7 +216,7 @@ test('on a large checkout only the selected module and reachable imports need in
   assert.equal(listed.callers.get(helper.id).length, 1);
 });
 
-test('real catalog discovery includes mixed languages beyond the graph sample and native places expose only declarations', async t => {
+test('real catalog discovery includes mixed languages beyond the graph sample and native places open the bodies they can read', async t => {
   const contents = {
     '.gitattributes': '*.ts filter=check diff=check\n',
     'main.rs': 'struct Worker;\nimpl Worker {\n    pub fn gather(&self) {}\n}\n',
@@ -234,19 +234,27 @@ test('real catalog discovery includes mixed languages beyond the graph sample an
   assert.deepEqual(search.hits.map(hit => hit.path).sort(), ['main.rs', 'other.ts', 'pkg/job.py', 'z.lua']);
   await program({ path: 'other.ts' });
   for (const name of ['ran-clean', 'ran-textconv']) await assert.rejects(access(join(root, name)), { code: 'ENOENT' });
-  for (const [path, owner, line, endLine] of [['main.rs', 'Worker', 3, 3], ['pkg/job.py', 'Reader', 2, 3]]) {
+  for (const [path, owner, line, endLine, operations] of [
+    ['main.rs', 'Worker', 3, 3, ['input &self']],
+    ['pkg/job.py', 'Reader', 2, 3, ['input self', 'operation None', 'return return None']],
+  ]) {
     const hit = search.hits.find(item => item.path === path);
     assert.equal(hit.digest, hash(contents[path]));
     const result = await program({ path, digest: hit.digest });
     assert.match(result.analyzer, /TraceDecay/);
     const file = result.files.find(item => item.path === path);
     assert.equal(file.status, 'partial');
-    assert.match(file.limitations.join(' '), /TraceDecay.*Statements.*unavailable/);
+    assert.doesNotMatch(file.limitations.join(' '), /unavailable/);
     const def = file.definitions.find(item => item.name === 'gather');
     assert.equal(def.kind, 'method');
     assert.match(def.id, /^symbol\./);
-    assert.deepEqual([def.owner, def.line, def.endLine, def.exported, def.blocks], [owner, line, endLine, false, []]);
+    assert.deepEqual([def.owner, def.line, def.endLine, def.exported], [owner, line, endLine, false]);
+    assert.deepEqual(def.blocks.flatMap(block => block.operations).map(row => row.kind + ' ' + row.text), operations);
   }
+  // A language without a flow table keeps its signs and says why they are bare.
+  const [lua] = (await program({ path: 'z.lua' })).files;
+  assert.match(lua.limitations.join(' '), /TraceDecay.*Statements.*unavailable/);
+  assert.deepEqual(lua.definitions.map(row => [row.name, row.blocks]), [['gather', []]]);
 });
 
 test('unsupported files, sanitized sources and unadmitted paths never provide fallback text or search hits', async t => {
@@ -422,7 +430,9 @@ test('oversized context can be omitted without leaving dangling calls or emittin
   const path = 'small.ts';
   const { program, query } = await fixture(t, {
     [path]: 'import { large } from "./large"; export function start() { large(1); }',
-    'large.ts': 'export function large(a: number) {\n' + 'a++;\n'.repeat(36_000) + '}\n',
+    'large.ts': Array.from({ length: 6 }, (_, i) => `export function ${i ? 'large' + i : 'large'}(a: number) {\n` +
+      'a++;\n'.repeat(6_000) + '}\n').join(''),
+    'body.ts': 'export function body(a: number) {\n' + 'a++;\n'.repeat(36_000) + '}\n',
   });
   const result = await program({ path });
   assert.deepEqual(result.files.map(file => file.path), [path]);
@@ -430,6 +440,10 @@ test('oversized context can be omitted without leaving dangling calls or emittin
   assert.equal(call.binding, 'unresolved');
   assert.equal(call.target, undefined);
   assert.deepEqual(await query({ path: 'large.ts' }), { state: 'unavailable' });
+  // One body past its own limit costs only that room.
+  const [body] = (await program({ path: 'body.ts' })).files.find(file => file.path === 'body.ts').definitions;
+  assert.deepEqual(body.blocks, []);
+  assert.match(body.limitations[0], /None are shown/);
 });
 
 test('different map samples and file visits preserve the active agent index and recheck uncommitted edits', async t => {
@@ -549,8 +563,8 @@ test('checkout coverage counts only rooms the game can furnish and names the fir
   const report = await coverage(root, { addon: nativeAddon, jobs: 2 });
   assert.equal(report.revision, git('rev-parse', 'HEAD').toString().trim());
   assert.deepEqual(report.counts, {
-    trackedFiles: 24, fileDestinations: 23, enterableInteriors: 5, supportedSymbols: 7,
-    symbolsWithMachinery: 5,
+    trackedFiles: 24, fileDestinations: 23, enterableInteriors: 5, supportedSymbols: 8,
+    symbolsWithMachinery: 8,
   });
   const at = name => [report.categories[name].count, report.categories[name].first?.path];
   assert.deepEqual(at('withoutDestination'), [1, 'many/13.txt']);
@@ -562,7 +576,7 @@ test('checkout coverage counts only rooms the game can furnish and names the fir
   assert.deepEqual(at('partial'), [1, 'census.py']);
   assert.deepEqual(at('withoutDeclarations'), [1, 'types.ts']);
   assert.deepEqual(at('brokenRooms'), [0, undefined]);
-  assert.deepEqual(at('symbolsWithoutMachinery'), [2, 'census.py']);
+  assert.deepEqual(at('symbolsWithoutMachinery'), [0, undefined]);
   assert.equal(report.files.find(row => row.path === 'filtered.ts').status, 'refused');
   assert.ok(!JSON.stringify(report).includes(secret));
   assert.deepEqual(report.files.filter(row => row.path.endsWith('tally.ts')).map(row => [row.path, row.symbols]),

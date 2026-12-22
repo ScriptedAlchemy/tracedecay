@@ -1,6 +1,39 @@
 import type { Operation } from './program.ts';
 
-export type BenchOperation = Pick<Operation, 'id' | 'kind' | 'binding' | 'reference'> & Partial<Pick<Operation, 'text' | 'line'>>;
+export type BenchOperation = Pick<Operation, 'id' | 'kind' | 'binding' | 'reference' | 'role' | 'dependencies'> &
+  Partial<Pick<Operation, 'text' | 'line'>>;
+
+// State holders reuse the shop's machines. The caption and the machine together
+// tell them from an ordinary call.
+const stations: Record<NonNullable<Operation['role']>, readonly [string, Operation['kind']]> = {
+  state: ['State', 'write'], ref: ['Ref', 'read'], effect: ['Effect', 'await'], context: ['Context', 'input'],
+  memo: ['Memo', 'closure'], custom: ['Hook', 'call'], lock: ['Lock', 'throw'], channel: ['Channel', 'call'],
+  task: ['Task', 'loop'], deferred: ['Deferred', 'await'],
+};
+
+/** What a station is called, and the machine that stands on it. */
+export function station({ kind, role, reference }: BenchOperation) {
+  if (role) {
+    const [name, machine] = stations[role];
+    // A receive or send keeps its own machine. Only a call is recast.
+    return { name, machine: kind === 'call' ? machine : kind };
+  }
+  const local = reference === 'local' && (kind === 'read' || kind === 'write');
+  return { name: (local ? 'Local ' : '') + kind, machine: kind };
+}
+
+/** The short sign over a station in the file's house. */
+export function stationSign(operation: Operation) {
+  return (operation.role ? station(operation).name.toLowerCase() : operation.kind) + ' · L' + operation.line;
+}
+
+/** When a hook runs again, as its source states it. */
+export function rerun({ dependencies }: BenchOperation) {
+  if (!dependencies) return;
+  if (dependencies === 'always') return 'every pass';
+  if (dependencies === 'dynamic') return 'unread list';
+  return dependencies.length ? 'on ' + shorten(dependencies.join(', '), 18) : 'once';
+}
 
 export function shorten(name: string, limit: number) {
   const letters = Array.from(name);

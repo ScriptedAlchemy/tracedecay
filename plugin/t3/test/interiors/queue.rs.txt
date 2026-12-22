@@ -1,0 +1,179 @@
+## LIMIT (const) L7
+0:
+  operation L7 4
+  call L7 capacity(4) -> capacity
+  write L7 const LIMIT: usize = capacity(4); {module}
+  => end
+
+## capacity (function) L9
+0:
+  input L9 factor: usize
+  read L10 factor {local}
+  operation L10 2
+  operation L10 factor * 2
+  return L10 factor * 2
+  => return 1
+1:
+  => end
+
+## new (method) L14
+0:
+  call L15 Vec::new()
+  call/lock L15 Lock::new(Vec::new()) [std::sync]
+  operation L15 Self { items: Lock::new(Vec::new()) }
+  return L15 Self { items: Lock::new(Vec::new()) }
+  => return 1
+1:
+  => end
+
+## drain (method) L18
+0:
+  input L18 &self
+  input L18 source: Source
+  read L19 source {local}
+  operation L19 &source
+  call L19 open(&source) -> open
+  branch L19 open(&source)?
+  => resolve 1, return 2
+1:
+  write L19 let first = open(&source)?; {local}
+  operation L20 0
+  write L20 let mut total = 0; {local}
+  => next 3
+2:
+  => end
+3:
+  read L21 source {local}
+  call L21 source.next()
+  await L21 source.next().await
+  => resolve 4
+4:
+  loop L21 while let Some(next) = source.next().await
+  => true 5, false 6
+5:
+  write L21 Some(next) {local}
+  read L22 next {local}
+  operation L22 0
+  operation L22 next == 0
+  branch L22 next == 0
+  => true 7, false 8
+6:
+  read L27 total {local}
+  branch L28 0
+  => true 9, false 10
+7:
+  operation L23 continue
+  => repeat 3
+8:
+  read L25 total {local}
+  read L25 next {local}
+  call L25 scale(next) -> scale
+  write L25 total += scale(next) {local}
+  => repeat 3
+9:
+  read L28 Error::Empty {unknown}
+  operation L28 Err(Error::Empty)
+  return L28 Err(Error::Empty)
+  => return 2
+10:
+  branch L29 n
+  => true 11, false 12
+11:
+  write L29 n {local}
+  read L29 n {local}
+  operation L29 100
+  operation L29 n > 100
+  branch L29 n > 100
+  => true 13, false 14
+12:
+  branch L30 n
+  => true 15
+13:
+  operation L29 100
+  operation L29 Ok(100)
+  return L29 Ok(100)
+  => return 2
+14:
+  => next 12
+15:
+  write L30 n {local}
+  read L30 n {local}
+  read L30 first {local}
+  operation L30 n + first
+  operation L30 Ok(n + first)
+  return L30 Ok(n + first)
+  => return 2
+
+## open (function) L35
+0:
+  input L35 source: &Source
+  read L36 source {local}
+  call L36 source.peek()
+  branch L36 let Some(value) = source.peek() else
+  => true 1, false 2
+1:
+  write L36 Some(value) {local}
+  unknown L39 trace!("opened")
+  => unknown 4
+2:
+  read L37 Error::Closed {unknown}
+  operation L37 Err(Error::Closed)
+  return L37 return Err(Error::Closed)
+  => return 3
+3:
+  => end
+4:
+  unknown L40 println!("{}", scale(value))
+  read L41 value {local}
+  operation L41 Ok(value)
+  return L41 Ok(value)
+  => return 3
+! Macro expansion is an unresolved boundary.
+! Arguments of standard macros are shown as written. Calls and exits inside them are not expanded.
+
+## scale (function) L44
+0:
+  input L44 value: u32
+  closure L45 |n: u32| n * 2 -> double
+  write L45 let double = |n: u32| n * 2; {local}
+  call/channel L46 mpsc::channel() [std::sync]
+  write L46 let (sender, receiver) = mpsc::channel(); {local}
+  closure L47 move || sender.send(double(value)) -> <callback spawn #1>
+  call/task L47 std::thread::spawn(move || sender.send(double(value))) [std::thread]
+  read L48 receiver {local}
+  call L48 receiver.recv()
+  closure L48 |_| panic!("closed") -> <callback unwrap_or_else #1>
+  call L48 receiver.recv().unwrap_or_else(|_| panic!("closed"))
+  return L48 receiver.recv().unwrap_or_else(|_| panic!("closed"))
+  => return 1
+1:
+  => end
+
+## double (closure) L45
+0:
+  input L45 n: u32
+  read L45 n {local}
+  operation L45 2
+  operation L45 n * 2
+  return L45 n * 2
+  => return 1
+1:
+  => end
+
+## <callback spawn #1> (callback) L47
+0:
+  read L47 sender {captured}
+  read L47 value {captured}
+  call L47 double(value)
+  call L47 sender.send(double(value))
+  return L47 sender.send(double(value))
+  => return 1
+1:
+  => end
+
+## <callback unwrap_or_else #1> (callback) L48
+0:
+  throw L48 panic!("closed")
+  => throw 1
+1:
+  => end
