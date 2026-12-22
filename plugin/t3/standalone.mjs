@@ -18,7 +18,8 @@ import { clientMethods, ClientOptions } from './src/core/standaloneClient.ts';
 import { DashboardPackageError, startDashboard } from './src/core/dashboard.mjs';
 import { checkoutIdentity, verifyQueryCheckout } from './src/core/standaloneIdentity.ts';
 import { acquireQueryReader, openStandaloneQuerySession } from './src/core/standaloneQuerySession.ts';
-import { deadlineMs, defaultDeadlineMs, InvocationDeadline, layerInvocationDeadline } from './src/core/deadline.ts';
+import { deadlineMs } from './src/core/deadline.ts';
+import { makeReads, standaloneReads } from './src/core/readLimits.ts';
 import { runCli, UsageError } from './src/core/exitStatus.ts';
 import { AutomationError } from './src/automation/contracts.ts';
 import { standaloneAutomationCli, standaloneAutomationProgram } from './src/standaloneAutomation.ts';
@@ -349,35 +350,31 @@ const prepareImpact = Effect.fn('TraceDecay.prepareImpact')(function* ({ root, h
   }).pipe(Effect.onError(() => rollback));
 });
 
-const bounded = (budget, stage, effect) => Effect.gen(function* () {
-  const deadline = yield* InvocationDeadline;
-  return yield* deadline.within(stage, effect);
-}).pipe(Effect.provide(layerInvocationDeadline(budget)));
-
 const finishImpact = Effect.fn('TraceDecay.finishImpact')(function* ({ result, transaction }) {
   if (transaction) yield* historyOperation(() => transaction.exec('COMMIT'));
   return result;
 });
 
-const impact = (input, budget) => {
+const impact = (input, reads) => {
   const read = prepareImpact(input);
-  return Effect.flatMap(budget === undefined ? read : bounded(budget, 'file-impact', read), finishImpact);
+  return Effect.flatMap(reads ? reads.within('file-impact', read) : read, finishImpact);
 };
 
 export const standalone = asPromise(({ root, history, path, symbol, note, signal }) =>
   impact({ root, history, path, symbol, note, signal }));
 
 const openClient = Effect.fn('TraceDecay.openClient')(function* (options, session) {
-  const { root, history, deadlineMs = defaultDeadlineMs } = yield* Schema.decodeUnknownEffect(ClientOptions, strict)(options)
+  const { root, history, deadlineMs = standaloneReads.deadlineMs } = yield* Schema.decodeUnknownEffect(ClientOptions, strict)(options)
     .pipe(Effect.mapError(invalidInput));
-  const checkout = yield* bounded(deadlineMs, 'checkout', checkoutIdentity(root));
+  const reads = makeReads({ ...standaloneReads, deadlineMs });
+  const checkout = yield* reads.within('checkout', checkoutIdentity(root));
   if (history === ':memory:' || history?.includes('\0')) return yield* invalidInput();
   const store = history === undefined ? undefined : resolve(history);
   const invoke = asPromise(({ method, input, signal }) => Effect.gen(function* () {
     const request = yield* Schema.decodeUnknownEffect(clientMethods[method].input, strict)(input)
       .pipe(Effect.mapError(invalidInput));
     if (method === 'remember' && history === undefined) return yield* invalidInput();
-    const useQueries = session ?? (yield* openStandaloneQuerySession({ root: checkout.root, open: openStandaloneQueries }));
+    const useQueries = session ?? (yield* openStandaloneQuerySession({ root: checkout.root, open: openStandaloneQueries, reads }));
     if (method === 'fileImpact' || method === 'remember') {
       const owner = yield* Effect.scope;
       const read = useQueries(reader => {
@@ -387,9 +384,9 @@ const openClient = Effect.fn('TraceDecay.openClient')(function* (options, sessio
           note: request.note, expected: method === 'remember' ? request : undefined, analysis: reader.analysis, signal,
         }), owner);
       });
-      return yield* finishImpact(yield* bounded(deadlineMs, method, read));
+      return yield* finishImpact(yield* reads.within(method, read));
     }
-    const answer = yield* bounded(deadlineMs, method, useQueries(reader =>
+    const answer = yield* reads.within(method, useQueries(reader =>
       reader.checkoutId === checkout.checkoutId ? reader[method](request) : Effect.fail(unavailable())));
     if (method === 'projectCode' && answer.state === 'stale')
       return yield* Effect.fail({ ...answer, reason: 'stale' });
@@ -507,9 +504,10 @@ async function main() {
   const [root, path, symbol] = positionals;
   const { history, remember: note } = values;
   if (history === '' || history === ':memory:') return usage('tracedecay ' + operation.usage);
-  const budget = values['deadline-ms'] === undefined ? defaultDeadlineMs : Number(values['deadline-ms']);
+  const budget = values['deadline-ms'] === undefined ? standaloneReads.deadlineMs : Number(values['deadline-ms']);
   if (!/^\d+$/.test(values['deadline-ms'] ?? '1') || !Schema.is(deadlineMs)(budget))
     return usage('--deadline-ms takes an integer from 1 to 600000');
+  const reads = makeReads({ ...standaloneReads, deadlineMs: budget });
   for (const option of options) {
     if (values[option.name] === undefined || option.appliesTo === 'all' || option.appliesTo.includes(operation.name)) continue;
     return usage('tracedecay ' + operation.usage);
@@ -528,7 +526,7 @@ async function main() {
   if (operation.name === 'file-impact') {
     if (positionals.length < 2 || positionals.length > 3 || (note !== undefined && !history))
       return usage('tracedecay <checkout> <file> [symbol] [--history file [--remember text]]');
-    return runCli(Effect.scoped(impact({ root, history, path, symbol, note }, budget)), streams);
+    return runCli(Effect.scoped(impact({ root, history, path, symbol, note }, reads)), streams);
   }
   if (positionals.length !== 1) return usage('tracedecay ' + operation.usage);
   if (operation.name === 'hook') {
@@ -570,7 +568,7 @@ async function main() {
   }
   if (operation.name === 'dashboard') {
     const serve = Effect.gen(function* () {
-      const session = yield* openStandaloneQuerySession({ root, open: openStandaloneQueries });
+      const session = yield* openStandaloneQuerySession({ root, open: openStandaloneQueries, reads });
       const { source, projectCode, fileImpact, remember } = yield* openClient(
         { root, ...(history !== undefined && { history }), deadlineMs: budget }, session,
       );
@@ -590,7 +588,7 @@ async function main() {
     const stdio = { input: process.stdin, output: process.stdout };
     const checkoutPath = resolve(root);
     const serve = Effect.scoped(Effect.gen(function* () {
-      const useQueries = yield* openStandaloneQuerySession({ root, open: openStandaloneQueries });
+      const useQueries = yield* openStandaloneQuerySession({ root, open: openStandaloneQueries, reads });
       const withQueries = (stage, use, editor) => {
         const request = editor?.documents.size
           ? Effect.scoped(Effect.gen(function* () {
@@ -600,7 +598,7 @@ async function main() {
               return result;
             }))
           : useQueries(queries => editor && queries.checkoutId !== editor.checkoutId ? Effect.fail(unavailable()) : use(queries));
-        return bounded(budget, stage, request);
+        return reads.within(stage, request);
       };
       if (operation.name === 'lsp') return yield* serveLspStdio({ checkoutPath, withQueries }, stdio);
       const read = (stage, method) => input => withQueries(stage, queries => queries[method](input));
@@ -640,7 +638,7 @@ async function main() {
     }
     return answer;
   });
-  return runCli(bounded(budget, operation.name, Effect.scoped(read)), streams);
+  return runCli(reads.within(operation.name, Effect.scoped(read)), streams);
 }
 
 if (import.meta.main) {

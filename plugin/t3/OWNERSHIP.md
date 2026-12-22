@@ -21,6 +21,13 @@ Rust builds the [Node-API addon](../../crates/tracedecay-engine-node).
 Both hosts use an Effect scope per reader. The scope admits one read at a
 time and retains at most two physical checkout generations. Git has a bounded
 subprocess timeout and retries a failed spawn once on resource exhaustion.
+[One module](src/core/readLimits.ts) sets how long a read may run and how many
+may wait. Each host supplies its own values. The hosted worker allows 120
+seconds and refuses an overlapping read. T3 cannot change that value yet,
+because its worker envelope has no field for it. Standalone reads wait their
+turn within `--deadline-ms`, which also defaults to 120 seconds. An
+interrupted read keeps its turn until its native work settles, so two reads
+never index at once through one reader.
 The reader releases file handles and waits for interrupted native work to
 settle before releasing its engine. Each host chooses its own storage and
 generation bindings. A standalone invocation cannot discover or inherit a
