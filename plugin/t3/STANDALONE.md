@@ -350,7 +350,7 @@ nor its recovery text quotes the event.
 | `denied`, `invalid-input` | No consent for this session and checkout, or an event this provider does not send | No |
 
 Hosts kill most hooks after five seconds. A hook stops waiting for other writers
-3.5 seconds after it starts so it can still report the result.
+4 seconds after it starts so it can still report the result.
 
 ### Session reads
 
