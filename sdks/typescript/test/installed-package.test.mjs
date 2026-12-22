@@ -17,6 +17,9 @@ const npmCli = process.env.TD_NPM_CLI ?? join(dirname(process.execPath), process
   ? "node_modules/npm/bin/npm-cli.js" : "../lib/node_modules/npm/bin/npm-cli.js");
 const dashboard = process.env.TD_DASHBOARD_TARBALL;
 
+// The server closes idle connections. A kept one can close just as the next request takes it.
+const fetch = (url, options) => globalThis.fetch(url, { ...options, headers: { ...options?.headers, Connection: "close" } });
+
 // Hold a read inside Git, after its first access check, and withdraw the checkout
 // before it can answer. Git opens info/exclude to list files, and opening a FIFO
 // waits for a writer. The access check itself lists nothing.
@@ -187,7 +190,10 @@ test(dashboard ? "installed SDK and dashboard share cited decisions across " + (
   assert.equal((await answer("places", excerpt)).text, "export function alpha() { beta(); }\n");
   assert.equal((await answer("places", { ...excerpt, digest: "0".repeat(64) })).state, "stale");
   assert.equal((await answer("places", { ...room, head: mainHead })).state, "stale");
-  assert.equal((await answer("places", { ...room, path: "foreign.rs" })).state, "unavailable");
+  // The room names the link and never opens its target.
+  const [link] = JSON.parse(Buffer.from((await answer("places", { ...room, path: "foreign.rs" })).data, "base64")).files;
+  assert.match(link.limitations[0], /^This is a symbolic link to .+ The link is not followed\.$/);
+  assert.deepEqual([link.read, link.definitions], [false, []]);
   assert.equal((await answer("places", { ...room, projectId: linked ? "0".repeat(64) : main.projectId }, 403)).state, "denied");
   assert.equal((await answer("places", { ...room, environmentId: "foreign" }, 400)).state, "invalid-input");
   const opened = await answer("file", sourceInput);

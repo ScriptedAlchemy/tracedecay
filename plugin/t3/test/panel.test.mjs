@@ -270,7 +270,8 @@ test('emitted workspace panel retries an uncertain decision with its original co
     assert.equal(await tools.evaluate(element => element.open), false, 'Escape returns from Tools to the world');
     if (await hasEngine(remote)) {
       const walk = page.locator('.td-walk');
-      const zone = name => page.locator('.td-walk[data-zone="' + name + '"]');
+      // The walk is disabled until its coast stands. Keys pressed before that are dropped.
+      const zone = name => page.locator('.td-walk[data-zone="' + name + '"]:not([aria-disabled="true"])');
       const address = async () => JSON.parse(await walk.locator('.td-walk-sign strong').getAttribute('title'));
       const footpath = walk.getByLabel('Village footpath');
       async function walkTo(path) {

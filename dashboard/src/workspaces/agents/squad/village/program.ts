@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { CheckoutAddress, ProjectWork } from '../model.ts';
+import type { ChangeBoard } from './changeBoard.ts';
 import type { CivicView } from './civicInterior.ts';
 
 const line = z.int().positive();
@@ -26,6 +27,8 @@ const definition = z.object({
 const file = z.object({
   path, digest: text, status: z.enum(['analyzed', 'unsupported', 'failed', 'partial']),
   definitions: z.array(definition), limitations: z.array(text),
+  // Present when only the file's details were checked.
+  read: z.literal(false).optional(),
   nativeCalls: z.array(z.object({
     source: text, target: text, line: line.optional(),
     authority: z.enum(['syntax_exact', 'name_resolved', 'compiler_or_lsp_resolved']),
@@ -46,6 +49,8 @@ export type Operation = z.infer<typeof operation>;
 export type FileView = {
   file: Pick<SourceFile, 'path' | 'digest' | 'nativeCalls'>;
   definitions: readonly (Pick<Definition, 'id' | 'name' | 'kind' | 'line'> & { owner?: string; blocks?: Block[] })[];
+  /** The change pinned up in place of the rooms. */
+  board?: ChangeBoard;
 };
 // A non-file building furnishes the same house shell from its civic plan.
 export type InteriorView = RoomView | FileView | CivicView;

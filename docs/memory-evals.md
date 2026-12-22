@@ -44,8 +44,8 @@ Each scenario runs up to two phases:
 
 - **Well-behaved phase**, the tool sequence a hygienic agent would issue must
   leave a compliant end-state (all assertions pass).
-- **Violation phase**, a misbehaving sequence (storing the secret, adding the
-  duplicate, skipping recall) is replayed against a fresh fixture. Depending
+- **Violation phase**, a misbehaving sequence (adding the duplicate,
+  skipping recall) is replayed against a fresh fixture. Depending
   on the scenario's `expectation`:
   - `detect`, at least one assertion must fail, proving the assertion set
     can catch a misbehaving agent (instrument self-check).

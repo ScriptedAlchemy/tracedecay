@@ -201,7 +201,8 @@ for passwords or keys, so one in a conversation is saved, recalled, exported and
 sent to a summary model like any other text. Use `redact` or `erase` to remove
 it. Earlier releases replaced such text with markers, for example
 `[TraceDecay redacted: exact credential]`. Those records still open. The original
-text was not kept and cannot be restored.
+text was not kept and cannot be restored. Importing an older archive that still
+holds it keeps the stored copy, counts that run as `masked` and imports the rest.
 
 The following example records an exchange, publishes a summary and reopens the
 citation in separate processes. It uses `jq` to carry revisions between requests.

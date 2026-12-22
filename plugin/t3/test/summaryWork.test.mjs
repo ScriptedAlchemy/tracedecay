@@ -92,7 +92,7 @@ const evidence = (change = {}) => ({
 function verify(current, budget = 65_536) {
   const selected = selectSummarySources(current, budget);
   assert.ok(selected);
-  return revalidateSummarySources(current, selected.sources.map(({ citation }) => citation), selected.coverage);
+  return revalidateSummarySources(current, selected.sources.map(({ citation }) => citation), selected.coverage, true);
 }
 
 test('a verified publication offers the ledger only when every message is whole and the user is direct', () => {
@@ -125,7 +125,7 @@ test('a summary that an earlier release redacted stays valid until its messages 
   const answer = source(2, 'assistant', 'Answer');
   const citations = [{ key: citationKey(cited), ...cited }, answer.citation];
   const coverage = { omittedMessages: 0, clippedMessages: 0, excludedMessages: 0, otherItems: 3, redactedMessages: 1 };
-  const check = (sources, saved = coverage) => revalidateSummarySources(evidence({ sources }), citations, saved);
+  const check = (sources, saved = coverage) => revalidateSummarySources(evidence({ sources }), citations, saved, false);
   const valid = check([source(1, 'user', original), answer]);
   assert.deepEqual(valid.sources.map(row => row.citation), citations);
   assert.equal(valid.sources[0].text, original);
@@ -135,6 +135,45 @@ test('a summary that an earlier release redacted stays valid until its messages 
   assert.equal(check([source(1, 'user', original), source(2, 'assistant', 'Edited')]), null, 'only the redacted source may differ');
   const { redactedMessages: _count, ...unmarked } = coverage;
   assert.equal(check([source(1, 'user', original), answer], unmarked), null);
+});
+
+test('an earlier summary that was cut before a masked secret stays valid, and a current one never tolerates a change', () => {
+  const original = 'Keep the decision. '.repeat(60) + 'postgres://app:hunter-2@db.example.test/main';
+  const masked = original.replace('postgres://app:hunter-2@', '[TraceDecay redacted: exact credential]');
+  const end = 300, answer = source(2, 'assistant', 'Answer');
+  const cite = text => {
+    const { key: _key, ...fields } = source(1, 'user', text).citation;
+    const cited = { ...fields, end };
+    return { key: citationKey(cited), ...cited };
+  };
+  // The mask lies past the cut, so that release did not count it.
+  const coverage = { omittedMessages: 0, clippedMessages: 1, excludedMessages: 0, otherItems: 3 };
+  const check = (question, reply, saved, verbatim) =>
+    revalidateSummarySources(evidence({ sources: [source(1, 'user', question), reply] }), [cite(saved), answer.citation], coverage, verbatim);
+  const valid = check(original, answer, masked, false);
+  assert.equal(valid.sources[0].text, original.slice(0, end));
+  assert.equal(valid.handoff, null);
+  assert.equal(check(original, source(2, 'assistant', 'Edited'), masked, false), null, 'a whole message still has to match');
+  assert.equal(check(original.slice(0, end), answer, masked, false), null, 'the message no longer reaches past the cut');
+  assert.ok(check(original, answer, original, true));
+  assert.equal(check(original + ' Edited.', answer, original, true), null);
+  assert.equal(check(original, answer, masked, true), null);
+});
+
+test('an earlier summary ignores a tool result that quotes a marker, and a current one counts it', () => {
+  const tool = { ...source(2, 'tool', 'log: header [redacted] by server') };
+  const { key: _key, ...fields } = tool.citation;
+  const typed = { ...fields, itemType: 'command_execution' };
+  tool.citation = { key: citationKey(typed), ...typed };
+  const question = source(1, 'user', 'Question'), answer = source(3, 'assistant', 'Answer');
+  const current = evidence({ sources: [question, tool, answer] });
+  const citations = [question.citation, answer.citation];
+  const { coverage } = selectSummarySources(evidence({ sources: [question, answer] }), 65_536);
+  assert.ok(revalidateSummarySources(current, citations, coverage, false));
+  assert.equal(revalidateSummarySources(current, citations, coverage, true), null);
+  assert.equal(revalidateSummarySources(evidence({ sources: [question, tool, source(3, 'assistant', 'Edited')] }), citations, coverage, false), null);
+  const added = { ...tool, text: 'log: another result' };
+  assert.equal(revalidateSummarySources(evidence({ sources: [question, added, answer] }), citations, coverage, false), null);
 });
 
 test('the publication boundary rejects missing coverage even for a complete exchange', () => {
@@ -149,6 +188,7 @@ test('the publication boundary rejects missing coverage even for a complete exch
       statements: [{ text: 'Answer', sourceKeys: [sources[1].citation.key] }],
     };
     assert.equal(publication({ ...row, coverage }), true);
+    assert.equal(publication({ ...row, coverage, verbatim: true }), true);
     assert.equal(publication(row), false);
   }
 });
@@ -157,7 +197,7 @@ test('a changed count of excluded messages or other items retires the publicatio
   const current = evidence();
   const { sources, coverage } = selectSummarySources(current, 65_536);
   const citations = sources.map(({ citation }) => citation);
-  assert.ok(revalidateSummarySources(current, citations, coverage));
-  assert.equal(revalidateSummarySources(evidence({ otherItems: 4 }), citations, coverage), null);
-  assert.equal(revalidateSummarySources(evidence({ excludedMessages: 1 }), citations, coverage), null);
+  assert.ok(revalidateSummarySources(current, citations, coverage, true));
+  assert.equal(revalidateSummarySources(evidence({ otherItems: 4 }), citations, coverage, true), null);
+  assert.equal(revalidateSummarySources(evidence({ excludedMessages: 1 }), citations, coverage, true), null);
 });

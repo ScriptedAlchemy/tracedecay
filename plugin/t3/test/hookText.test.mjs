@@ -102,6 +102,54 @@ test('a history that an earlier release redacted still opens, reads and grows', 
   assert.equal(JSON.parse(archive.entries[2].record).messages[0].text, texts[0]);
 });
 
+test('an archive imports around runs that an earlier release masked', async t => {
+  const { history, checkoutId, request } = await fixture(t);
+  const session = { provider: 'codex', sessionId: 'restored' };
+  await request({ ...session, operation: 'capture-grant' });
+  const scope = hash([checkoutId, session.provider, session.sessionId]);
+  const entry = (runId, body) => ({ runId, revision: hash([scope, runId, body]), record: JSON.stringify(body) });
+  const said = text => [{ id: 'prompt', role: 'user', text }];
+  const mark = '[TraceDecay redacted: credential assignment]';
+  const rows = {
+    first: [{ previous: null, messages: said('Use password=482913 now.'), summary: 'Uses password=482913.' },
+      { previous: null, messages: said('Use ' + mark + ' now.'), summary: 'Uses ' + mark + '.' }],
+    // The markers outgrew the text limit, so that release kept a gap.
+    long: [{ previous: null, messages: said('password=1 '.repeat(2000)), summary: null }, { previous: null, gap: 'source-withheld' }],
+    later: [{ previous: null, messages: said('Nothing to mask.'), summary: null }],
+  };
+  const store = (runId, body) => {
+    const db = new DatabaseSync(history), row = entry(runId, body);
+    db.prepare('INSERT INTO tracedecay_exchanges(scope, runId, revision, record) VALUES (?,?,?,?)').run(scope, runId, row.revision, row.record);
+    db.close();
+  };
+  store('first', rows.first[1]);
+  store('long', rows.long[1]);
+  const archive = side => ({ version: 1, scope, entries: Object.entries(rows).map(([id, bodies]) => entry(id, bodies[side] ?? bodies[0])) });
+  const load = side => request({ ...session, operation: 'import', archive: archive(side) });
+  const exported = async () => (await request({ ...session, operation: 'export' })).archive.entries;
+  // The masked rows stay as they are, are counted, and do not hold back the new run.
+  assert.deepEqual(await load(0), { inserted: 1, tombstoned: 0, unchanged: 0, suppressed: 0, masked: 2 });
+  assert.deepEqual(await exported(), archive(1).entries);
+  assert.deepEqual(await load(0), { inserted: 0, tombstoned: 0, unchanged: 1, suppressed: 0, masked: 2 });
+  assert.deepEqual(await load(1), { inserted: 0, tombstoned: 0, unchanged: 3, suppressed: 0 });
+
+  // The other way round: a masked archive never replaces the original text.
+  const kept = entry('kept', rows.first[0]);
+  store('kept', rows.first[0]);
+  const masked = { version: 1, scope, entries: [entry('kept', rows.first[1])] };
+  assert.deepEqual(await request({ ...session, operation: 'import', archive: masked }), { inserted: 0, tombstoned: 0, unchanged: 1, suppressed: 0 });
+  assert.ok((await exported()).some(row => row.record === kept.record));
+
+  // Different words, or a summary written here since, are a real conflict and stay.
+  for (const [runId, body] of [['words', { previous: null, messages: said('Never ' + mark + ' now.'), summary: null }],
+    ['summary', { previous: 'a'.repeat(64), messages: said('Use ' + mark + ' now.'), summary: 'Written after the upgrade.' }]]) {
+    store(runId, body);
+    const original = entry(runId, { previous: null, messages: said('Use password=482913 now.'), summary: null });
+    await assert.rejects(request({ ...session, operation: 'import', archive: { version: 1, scope, entries: [original] } }), { reason: 'conflict' });
+    assert.ok((await exported()).some(row => row.record === JSON.stringify(body)));
+  }
+});
+
 test('a truncated frame, a refused frame and a failed write are told apart', async t => {
   const { root, history, checkoutId, request, hook } = await fixture(t);
   const session = { provider: 'codex', sessionId: 'frames' };

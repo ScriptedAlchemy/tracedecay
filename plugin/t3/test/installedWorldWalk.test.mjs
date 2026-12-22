@@ -196,6 +196,8 @@ for (const mode of [process.env.TOUCH ? 'touch' : 'keyboard']) {
         // Choose the first file road from the square, with the arrow keys the player has.
         await page.waitForFunction(() => [...document.querySelectorAll('[aria-label="Village footpath"] option')]
           .some(option => option.value.startsWith('["path"')), undefined, { timeout: 60_000 });
+        // The walk is disabled until its coast stands. Keys pressed before that are dropped.
+        await page.locator('.td-walk:not([aria-disabled="true"])').waitFor();
         await walk.focus();
         await page.waitForTimeout(1500);
         await shot('square');
