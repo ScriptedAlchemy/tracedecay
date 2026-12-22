@@ -45,7 +45,7 @@ try {
     } finally {
       // Every command can succeed although a member was lost, so the report is the only complete account.
       const report = await span.close();
-      for (const member of report.members) if (member.warning) console.error(platform, member.provider.name, member.warning);
+      for (const member of report.members) if (member.warning) console.error(platform, member.warning.split("\n", 1)[0]);
       if (report.error) console.error(platform, "session ended with", report.error);
     }
   }, platforms, { ...input, previous }, output);
