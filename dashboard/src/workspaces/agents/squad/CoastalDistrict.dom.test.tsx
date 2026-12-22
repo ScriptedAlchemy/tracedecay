@@ -23,6 +23,7 @@ const close = vi.hoisted(() => vi.fn());
 const plan = vi.hoisted(() => vi.fn());
 const depart = vi.hoisted(() => vi.fn(() => true));
 const clearFrame = vi.hoisted(() => vi.fn());
+const coast = vi.hoisted(() => ({ building: false, begin: vi.fn(), end: vi.fn() }));
 let project: (view: WorldView) => void;
 let departure: ReturnType<typeof roadPosition> | undefined;
 let harborScene: { harbor: ReturnType<typeof coastalHarbor>; town: Group } | undefined;
@@ -43,7 +44,10 @@ const house = vi.hoisted(() => ({
   pick: vi.fn<() => string | undefined>(),
 }));
 vi.mock('./village/coastalScene.ts', () => ({
-  *raiseCoast() {},
+  *raiseCoast() {
+    coast.begin();
+    try { while (coast.building) yield; } finally { coast.end(); }
+  },
   coastalScene: () => ({
     updateDistrict(sites: DistrictSite[]) {
       plan(sites);
@@ -84,6 +88,9 @@ afterEach(() => {
   plan.mockClear();
   depart.mockClear();
   clearFrame.mockClear();
+  coast.building = false;
+  coast.begin.mockClear();
+  coast.end.mockClear();
   vi.mocked(mountWorld).mockClear();
   if (harborScene) {
     dispose(harborScene.town);
@@ -1339,6 +1346,40 @@ it('keeps one scene, both streets and a held key when the host moves the page to
   expect(ui.container.querySelector('canvas')).toBe(canvas);
   expect(mountWorld).toHaveBeenCalledOnce();
   expect(close).not.toHaveBeenCalled();
+});
+
+it.each([
+  { moves: ['away'], label: 'away.ts' },
+  { moves: ['away', 'home'], label: 'home.ts' },
+  { moves: ['away', 'home', 'away'], label: 'away.ts' },
+])('finishes one half-built coast for the project it moved to ($moves)', async ({ moves, label }) => {
+  coast.building = true;
+  const places = ['home', 'away'].map(id => ({ id, label: id, group: 'half-built' }));
+  const page = (id: string) => projectMap([{ ...entry(id + '.ts'), parcel: 0 }], 0, { checkoutId: id + '-tree', branch: 'main' });
+  const readers = new Map(places.map(({ id }) => [id, async () => page(id)]));
+  const view = (id: string, visit: number, listed = places) => <SquadView model={{ ...live, scope: id }} selectedId={null} onSelect={vi.fn()}
+    projectWork={{ readMap: readers.get(id)!, startOnFoot: true, continuous: true, returnGate: () => undefined, ...(!listed.length && { settling: true }) }}
+    projectTravel={listed.length ? { title: id, currentId: id, visit: vi.fn(), picker: null, readRegion: async other => page(other),
+      places: listed.map(place => ({ ...place, generation: place.id + visit })) } : undefined} />;
+  const ui = render(view('home', 0));
+  await waitFor(() => expect(coast.begin).toHaveBeenCalled());
+  const canvas = ui.container.querySelector('canvas');
+  for (const [i, id] of moves.entries()) {
+    ui.rerender(view(id, i + 1, []));
+    ui.rerender(view(id, i + 1));
+    await act(async () => { await new Promise(done => setTimeout(done, 20)); });
+  }
+  expect(plan).not.toHaveBeenCalled();
+  coast.building = false;
+  await waitFor(() => expect((plan.mock.lastCall?.[0] as DistrictSite[] | undefined)?.some(site => site.label === label)).toBe(true));
+  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  await within(walk).findByRole('option', { name: label });
+  expect(within(walk).queryByRole('option', { name: label === 'away.ts' ? 'home.ts' : 'away.ts' })).toBeNull();
+  expect(coast.begin).toHaveBeenCalledOnce();
+  expect(coast.end).toHaveBeenCalledOnce();
+  expect(mountWorld).toHaveBeenCalledOnce();
+  expect(close).not.toHaveBeenCalled();
+  expect(ui.container.querySelector('canvas')).toBe(canvas);
 });
 
 it('goes on from the last surface at its exact step and lens, and takes up a key only while it repeats', async () => {
