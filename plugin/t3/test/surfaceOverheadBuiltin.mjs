@@ -112,7 +112,7 @@ test('T3 main and TraceDecay readers converge on the same saves', { timeout: 1_8
             sinceMs: performance.now() - start, ms: answer.ms, peakRssKiB: answer.peakRssKiB, cpuMs: answer.cpuMs });
           if (name === 'tracedecay') assert.notEqual(answers.at(-1).verdict, 'wrong', 'TraceDecay presented old content as current');
           if (answers.at(-1).verdict === 'right') return { first: answers[0], correctMs: answers.at(-1).sinceMs,
-            answers: answers.length, peakRssKiB: Math.max(...answers.map(sample => sample.peakRssKiB)), load: load() };
+            answers: answers.length, outlineRows: answer.value.nodes.length, peakRssKiB: Math.max(...answers.map(sample => sample.peakRssKiB)), load: load() };
           assert.ok(performance.now() - start < 600_000, name + ' never answered from the saved bytes: ' +
             JSON.stringify({ answer: answers.at(-1), index: answer.value?.index, nodes: answer.value?.nodes.length }));
           await sleep(100);
