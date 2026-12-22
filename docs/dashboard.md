@@ -31,6 +31,44 @@ access to the listener can read its authorized checkouts. Keep it out of logs
 and chat. Omit `--history` to disable decision access. Press Ctrl+C to
 close the listener.
 
+### Where buildings are saved
+
+The dashboard remembers where each project and file stands in Bramblewick, so
+they are in the same place the next time you open it. It saves this map by
+default in one private file for your account:
+
+| Platform | File |
+| --- | --- |
+| macOS | `~/Library/Application Support/tracedecay/dashboard-map.sqlite` |
+| Linux | `$XDG_STATE_HOME/tracedecay/dashboard-map.sqlite`, or `~/.local/state/tracedecay/dashboard-map.sqlite` when that is unset |
+| Windows | `%LOCALAPPDATA%\tracedecay\dashboard-map.sqlite` |
+
+The file holds positions, and SHA-256 digests in place of checkout and file
+names. It has no source text, readable paths, decisions, conversations, prompts
+or tool output. Someone who can read the file and already guesses a full path
+could confirm the guess, so it is readable only by you.
+
+- Pass `--dashboard-map /path/to/map.sqlite` to keep it somewhere else, outside
+  every checkout you open. The dashboard creates missing folders.
+- Pass `--dashboard-map off` to save nothing. Buildings can then move after a restart.
+- To forget the map, close every dashboard and delete the file. Delete the
+  `--history` file's copy too, if you use one, or the map returns from there.
+
+With `--history`, that file also gets a complete copy of the map. If the two
+disagree, the map file wins, and the copy only supplies places the map file
+lacks. You can add, change or drop `--history` without moving anything, as long
+as the map file was in use.
+
+If the map cannot be saved, the dashboard still opens and prints one
+`map-not-saved` line with the file and the reason. It never replaces a file it
+cannot read. The file keeps the 1,024 most recently opened checkouts, and about
+64 MB of file positions. Access still comes only from the command and
+`--dashboard-projects`; a saved place never opens a checkout.
+
+A checkout has a new place if you move, copy or clone it again. A file that
+leaves the checkout, for example when you switch branches, can get a different
+lot when it returns.
+
 To authorize additional checkouts for this listener, pass
 `--dashboard-projects /path/to/projects.json` at launch. Use absolute Git
 worktree roots in the operator-owned JSON file. For example:

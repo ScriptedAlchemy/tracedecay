@@ -73,15 +73,16 @@ async function publish(directory, text, signal) {
 }
 
 // Only the host's derived worker cache permits writing files. The standalone
-// dashboard supplies its own `lots` store. Readers with neither share bounded,
+// dashboard supplies its own `lots` store and the name of its checkout there. Readers with neither share bounded,
 // process-local allocation hints across reopenings.
 const local = { rows: [] };
 
 export function districtCache(cache) {
   if (cache?.lots) return {
+    checkout: cache.checkout,
     async previous(checkout) {
       const row = await cache.lots.previous(checkout);
-      return row?.[1] === digest(checkout + row?.[2]) ? restore(row) : undefined;
+      return row && restore(row);
     },
     save: ({ checkout, survey }, signal) => cache.lots.save(snapshot(checkout, survey), signal),
   };

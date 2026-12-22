@@ -78,6 +78,12 @@ For longer-lived queries, use [MCP or LSP](../plugin/t3/STANDALONE.md#mcp-over-s
 Register [external hosts](../plugin/README-host-bundles.md) manually.
 You can also install the [dashboard](dashboard.md) or [SDK](../sdks/typescript/README.md).
 
+The dashboard saves where its buildings stand in a private file for your
+account, without `--history`. It holds positions and digests, no source text or
+decisions. Use `--dashboard-map off` to save none, or delete the file while no
+dashboard is open. See [where buildings are saved](dashboard.md#where-buildings-are-saved)
+for its location on each platform.
+
 ## Save and recall decisions
 
 Choose a private file outside the checkout. Its parent directory must exist.

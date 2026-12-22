@@ -1,13 +1,17 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
-import { copyFile, cp, mkdir, realpath } from 'node:fs/promises';
+import { copyFile, cp, mkdir, realpath, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
+import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import { checkoutAddon, engineResourceDirectory, nativeAddon, stageFixtureAddon } from './engineResources.mjs';
 import { stageEffectRuntime } from '../stageEffectRuntime.mjs';
+import { defaultMapFile } from '../src/core/dashboardLand.ts';
 
 const source = resolve(import.meta.dirname, '..');
 const require = createRequire(import.meta.url);
@@ -41,6 +45,14 @@ process.on('exit', () => {
 `;
 const boundaryHookUrl = 'data:text/javascript;base64,' + Buffer.from(boundaryHook).toString('base64');
 
+// Every place an application may keep per-user files, on each platform. A
+// process started with this environment cannot reach the developer's own.
+export const isolatedHome = home => ({
+  HOME: home, USERPROFILE: home, APPDATA: join(home, 'AppData', 'Roaming'), LOCALAPPDATA: join(home, 'AppData', 'Local'),
+  CODEX_HOME: home, XDG_CONFIG_HOME: home, XDG_DATA_HOME: join(home, '.local', 'share'),
+  XDG_STATE_HOME: join(home, '.local', 'state'), XDG_CACHE_HOME: join(home, '.cache'),
+});
+
 export async function installStandalone(scratch, { withAddon = true } = {}) {
   const resources = withAddon && engineResourceDirectory();
   const root = join(scratch, 'standalone');
@@ -71,9 +83,9 @@ export async function installStandalone(scratch, { withAddon = true } = {}) {
       : copyFile(nativeAddon, addon)),
   ]);
   const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
-    HOME: home, CODEX_HOME: home, XDG_CONFIG_HOME: home, TMPDIR: tmpdir(),
+    ...isolatedHome(home), TMPDIR: tmpdir(),
     NODE_NO_WARNINGS: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
-  return { cli, env, root: await realpath(root) };
+  return { cli, env, home, root: await realpath(root) };
 }
 
 export function runCli({ cli, env, root }, scratch, label, args, { input, status = 0 } = {}) {
@@ -97,4 +109,45 @@ export function runCli({ cli, env, root }, scratch, label, args, { input, status
     `${label} attempted an import outside the standalone installation`,
   );
   return JSON.parse(result.stdout);
+}
+
+/** The smallest bundle the listener serves. These tests call its API and never draw the world. */
+export async function installDashboard({ root }) {
+  const directory = join(root, 'plugin/t3/node_modules/@tracedecay/dashboard');
+  const files = ['index.html', 'standalone.css', 'standalone.js', 'streets.glb.pack', 'workshop.glb.pack'];
+  await mkdir(join(directory, 'app-dist'), { recursive: true });
+  const digest = createHash('sha256').update('tracedecay-dashboard-bundle-v1\0');
+  for (const name of files) {
+    const bytes = Buffer.from(name === 'index.html' ? '<body data-history="disabled">' : name);
+    const size = Buffer.alloc(8);
+    size.writeBigUInt64LE(BigInt(bytes.length));
+    digest.update(name + '\0').update(size).update(bytes);
+    await writeFile(join(directory, 'app-dist', name), bytes);
+  }
+  await writeFile(join(directory, 'app-dist/asset-manifest.json'), JSON.stringify({ allFiles: files, gzip: {} }));
+  await writeFile(join(directory, 'package.json'), JSON.stringify({ name: '@tracedecay/dashboard', version: '0.0.0',
+    tracedecayDashboard: { formatVersion: 1, bundleSha256: digest.digest('hex') } }));
+}
+
+/** Start the real dashboard command. It refuses an environment whose default map is outside `scratch`. */
+export async function openDashboard(t, { cli, env }, scratch, args, { shell } = {}) {
+  assert.ok(defaultMapFile(process.platform, env, env.HOME).startsWith(scratch + sep), 'A test dashboard needs a temporary home');
+  const command = [process.execPath, cli, ...args];
+  const child = shell ? spawn('/bin/sh', ['-c', shell + '; exec "$@"', 'sh', ...command], { cwd: scratch, env })
+    : spawn(command[0], command.slice(1), { cwd: scratch, env });
+  const closed = once(child, 'close');
+  let stderr = '';
+  child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+  const close = async () => { child.kill(); await closed; };
+  t.after(close);
+  const [line] = await Promise.race([once(createInterface({ input: child.stdout }), 'line'),
+    closed.then(() => assert.fail('The dashboard did not open: ' + stderr))]);
+  const url = new URL(JSON.parse(line).url);
+  const request = async (name, input) => {
+    const response = await fetch(url.origin + '/api/' + name, { method: 'POST', body: JSON.stringify(input),
+      headers: { Origin: url.origin, Authorization: 'Bearer ' + url.hash.slice(1), 'Content-Type': 'application/json' } });
+    return { status: response.status, body: await response.json() };
+  };
+  return { request, close, page: () => fetch(url.origin).then(response => response.text()),
+    notices: () => stderr.split('\n').filter(Boolean).map(row => JSON.parse(row)) };
 }

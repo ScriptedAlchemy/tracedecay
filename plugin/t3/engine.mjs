@@ -441,7 +441,7 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
     // remaining frontage survive a worker restart or the relocation window.
     if (!search && !filesOnly) {
       const key = createHash('sha256').update(listed).update('\0').update(deleted).digest('hex');
-      const checkout = digest(JSON.stringify([environmentId, land.projectId, physicalCheckoutId]));
+      const checkout = land.cache.checkout ?? digest(JSON.stringify([environmentId, land.projectId, physicalCheckoutId]));
       const prior = land.current?.checkout === checkout ? land.current : undefined;
       const previous = prior?.survey ?? (yield* Effect.tryPromise(() => land.cache.previous(checkout)).pipe(
         Effect.orElseSucceed(() => { partial = true; return undefined; }),
@@ -719,7 +719,7 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
     land.current = land.pending = undefined;
     placePage = undefined;
   }
-  const query = Effect.fn('TraceDecay.workerQuery')(function* (worktreePath, input) {
+  const query = Effect.fn('TraceDecay.workerQuery')(function* (worktreePath, input, replans = 8) {
     const graph = input?.worldGraph;
     if (graph !== undefined && !validWorldGraph(graph)) return unavailable;
     const absent = () => graph ? unavailableGraph(graph) : unavailable;
@@ -739,7 +739,12 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
       if (plan && plan !== land.current) {
         // Publish only after the final checkout and reply checks. A failed
         // cache write costs restart continuity, never the current survey.
-        yield* drain(signal => cache.save(plan, signal)).pipe(Effect.orElseSucceed(() => { result.partial = true; }));
+        const saved = yield* drain(signal => cache.save(plan, signal)).pipe(Effect.orElseSucceed(() => { result.partial = true; }));
+        if (saved === false) {
+          // Another dashboard placed this checkout's files first. Build on its lots.
+          land.current = undefined;
+          return replans ? yield* query(worktreePath, input, replans - 1) : unavailable;
+        }
         land.current = plan;
       }
     }
