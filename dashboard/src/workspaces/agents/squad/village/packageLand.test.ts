@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { bandRows, districtSurvey, neighbourhood, parcelLand, streetDoors, type DistrictSurvey } from '../../../../../scripts/bramblewick-index/districts.mjs';
+import { bandRows, districtSurvey, inStreetOrder, neighbourhood, parcelLand, streetDoors, type DistrictSurvey } from '../../../../../scripts/bramblewick-index/districts.mjs';
 import { brush } from './paint.ts';
 
 const files = (folder: string, count: number, type = '.txt') =>
@@ -225,6 +225,16 @@ it('stands hidden files and folders after the ones a visitor looks for', () => {
   const survey = districtSurvey(['.gitignore', 'README', 'src/a', 'src/.env', 'src/.cache/x', 'src/lib/y', '.github/ci/z', '.github/w', 'zeta/v', 'package.json']);
   expect([...new Set(survey.entrances.values())].sort((a, b) => a.row - b.row).map(({ path }) => path))
     .toEqual(['', 'src', 'src/lib', 'src/.cache', 'zeta', '.github', '.github/ci']);
+});
+
+it('lists a folder in the order its doors stand, so the first page belongs to the lane at its gate', () => {
+  const names = Array.from({ length: 40 }, (_, i) => 'src/' + (i % 2 ? 'Zed' : 'alpha') + i);
+  const survey = districtSurvey([...names, 'src/lib/x']);
+  const listed = inStreetOrder(survey, [{ path: 'src/lib', folder: true }, ...names.map(path => ({ path, folder: false }))]);
+  const rows = listed.map(({ path, folder }) => folder ? survey.entrances.get(path)!.row : row(survey, path));
+  expect(rows).toEqual([...rows].sort((a, b) => a - b));
+  expect(rows[0]).toBe(survey.entrances.get('src')!.row);
+  expect(listed.at(-1)!.path).toBe('src/lib');
 });
 
 it('keeps a neighbourhood for a folder that empties and returns', () => {

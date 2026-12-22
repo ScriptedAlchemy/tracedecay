@@ -11,7 +11,7 @@ import * as Stream from 'effect/Stream';
 import * as Effect from 'effect/Effect';
 import * as Option from 'effect/Option';
 import * as Schema from 'effect/Schema';
-import { districtSurvey, neighbourhood } from '../../dashboard/scripts/bramblewick-index/districts.mjs';
+import { districtSurvey, inStreetOrder, neighbourhood } from '../../dashboard/scripts/bramblewick-index/districts.mjs';
 import { districtCache, landName } from './src/core/districtCache.mjs';
 import { drain, ownCodeEngines, rankedSources, retainedCheckouts, roster } from './src/core/codeEngines.mjs';
 import { readFrameLines, writeFrames } from './src/core/stdioFrames.ts';
@@ -242,13 +242,7 @@ function directoryEntries(paths, directory, changed, search, offset, filesOnly, 
     }));
     return { partial, count: files.length, total: files.length, largest: [], entries, offset, orderedFiles: files };
   }
-  const ordered = [...children.values()].sort(
-    (a, b) =>
-      // In walking order. A folder's own files stand before its subfolders.
-      Number(a.folder) - Number(b.folder) ||
-      Number(basename(a.path).startsWith('.')) - Number(basename(b.path).startsWith('.')) ||
-      a.path.localeCompare(b.path),
-  );
+  const ordered = inStreetOrder(plan, [...children.values()]);
   const commonest = types => [...types].sort((a, b) => b[1] - a[1])[0][0];
   const entry = ({ types, ...item }) => ({
     ...item, ...(item.folder ? { entrance: plan.entrances.get(item.path) } : { parcel: plan.parcels.get(item.path) }),

@@ -415,6 +415,12 @@ function entrancesOf(live, streets) {
   return entrances;
 }
 
+/** A folder's entries in the order their doors stand, own files first, so a page is a stretch of street. */
+export function inStreetOrder({ parcels, entrances }, entries) {
+  const at = ({ path, folder }) => folder ? entrances.get(path).row : parcels.get(path) % squareUnit;
+  return entries.sort((a, b) => Number(a.folder) - Number(b.folder) || at(a) - at(b) || (a.path < b.path ? -1 : 1));
+}
+
 const folderOf = path => path.slice(0, Math.max(0, path.lastIndexOf('/')));
 /** Subfolders a gate names, and entries beside a folder that its links can lead to. */
 const wayLimit = 12, besideLimit = 11;

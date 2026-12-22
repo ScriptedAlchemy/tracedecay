@@ -52,6 +52,7 @@ export function districtSurvey(paths: Iterable<string>, options?: {
   /** Names a departed path. It must stay the same for as long as the survey is retained. */
   key?: (path: string) => string;
 }): DistrictSurvey;
+export function inStreetOrder<E extends { readonly path: string; readonly folder: boolean }>(survey: DistrictSurvey, entries: E[]): E[];
 export function neighbourhood(survey: DistrictSurvey, directory: string): {
   readonly row: number; readonly begins: readonly string[]; readonly district: string; readonly civic: boolean;
   readonly ways: readonly { readonly path: string; readonly entrance: Entrance }[]; readonly further: number;

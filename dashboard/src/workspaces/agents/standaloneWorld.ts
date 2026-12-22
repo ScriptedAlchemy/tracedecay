@@ -12,7 +12,7 @@ import type {
 } from './squad/model.ts';
 import { SourceVerificationError } from './squad/model.ts';
 import { standaloneReview } from './standaloneReview.ts';
-import { districtSurvey, neighbourhood, type DistrictSurvey } from '../../../scripts/bramblewick-index/districts.mjs';
+import { districtSurvey, inStreetOrder, neighbourhood, type DistrictSurvey } from '../../../scripts/bramblewick-index/districts.mjs';
 import { surveySize } from './squad/village/coastalDistrict.ts';
 
 const directoryRoute = '/api/plugins/graph/verified-directory';
@@ -258,7 +258,6 @@ export function makeStandaloneProjectWork(scope: DashboardScope) {
         signal.throwIfAborted();
         const entries = indexedEntries([...catalog.files.keys()]);
         const { count, matching } = surveyEntries(entries, query);
-        const offset = pageOffset(matching, query);
         const revision = JSON.stringify([catalog.identity.worktree_id, catalog.identity.revision, catalog.identity.graph_generation]);
         if (reading !== request) throw new Error('Directory read superseded.');
         if (!query.directory) {
@@ -270,6 +269,8 @@ export function makeStandaloneProjectWork(scope: DashboardScope) {
         // global lots from one subtree or mix two generations on a street.
         const land = !query.filesOnly && !query.search && plan?.revision === revision &&
           matching.every(({ folder, path }) => (folder ? plan!.survey.entrances : plan!.survey.parcels).has(path)) ? plan.survey : undefined;
+        if (land) inStreetOrder(land, matching);
+        const offset = pageOffset(matching, query);
         const quarter = land && neighbourhood(land, query.directory);
         const survey: IndexedSurvey = {
           source: 'indexed', projectId: scope.projectId, generation: catalog.identity.graph_generation,
