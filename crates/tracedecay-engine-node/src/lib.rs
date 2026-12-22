@@ -22,11 +22,12 @@ mod facts;
 mod generation;
 mod ranking;
 mod selector;
+mod traversal;
 
 use capture::{MAX_PATH_BYTES, SourceFile, owned_string, source_files, validate_path};
 use facts::Facts;
 use generation::{Generation, Impact, Indexed, build_generation};
-use selector::{Operation, Query, Selection};
+use selector::{Operation, Query, Selection, Selector};
 
 const RUNNING: u8 = 0;
 const CANCELLED: u8 = 1;
@@ -273,7 +274,10 @@ impl CodeEngine {
         )))
     }
 
-    #[napi(js_name = "selectProjectCodeV1")]
+    #[napi(
+        js_name = "selectProjectCodeV1",
+        ts_args_type = "operation: string, limit: number, depth: number, path?: string, name?: string, filter?: { line?: number; member?: { exact: string; suffix: string }; ranges?: Array<{ start: number; end: number }>; to?: { path?: string; name: string; line?: number } }"
+    )]
     pub fn select_project_code_v1(
         &self,
         operation: JsString<'_>,
@@ -287,18 +291,37 @@ impl CodeEngine {
             "status" => Operation::Status,
             "symbols" => Operation::Symbols,
             "callers" => Operation::Callers,
+            "callees" => Operation::Callees,
+            "references" => Operation::References,
+            "impact" => Operation::Impact,
+            "tests" => Operation::Tests,
+            "affected" => Operation::Affected,
+            "path" => Operation::Path,
             _ => return Err(invalid_input("unsupported project-code selection")),
         };
-        let path = path
-            .map(|value| owned_string(value, MAX_PATH_BYTES))
-            .transpose()?;
-        if let Some(path) = &path {
-            validate_path(path)?;
-        }
-        let name = name.map(|value| owned_string(value, 1536)).transpose()?;
-        let (line, member) = if let Some(filter) = filter {
-            let line = filter.get_named_property::<Option<u32>>("line")?;
-            let member = filter
+        let mut query = Query {
+            operation,
+            selector: selector(path, name, None)?,
+            to: None,
+            ranges: None,
+            member: None,
+            limit: limit as usize,
+            depth,
+        };
+        if let Some(filter) = filter {
+            query.selector.line = filter.get_named_property("line")?;
+            query.ranges = filter.get_named_property("ranges")?;
+            query.to = filter
+                .get_named_property::<Option<Object<'_>>>("to")?
+                .map(|to| {
+                    selector(
+                        to.get_named_property("path")?,
+                        to.get_named_property("name")?,
+                        to.get_named_property("line")?,
+                    )
+                })
+                .transpose()?;
+            query.member = filter
                 .get_named_property::<Option<Object<'_>>>("member")?
                 .map(|pattern| -> Result<_> {
                     Ok((
@@ -307,35 +330,13 @@ impl CodeEngine {
                     ))
                 })
                 .transpose()?;
-            (line, member)
-        } else {
-            (None, None)
-        };
-        if !(1..=200).contains(&limit)
-            || member.is_some() && operation != Operation::Callers
-            || !(1..=4).contains(&depth)
-            || name
-                .as_ref()
-                .is_some_and(|value| value.is_empty() || value.encode_utf16().count() > 512)
-            || operation == Operation::Callers && name.is_none()
-            || operation != Operation::Status && path.is_none() && name.is_none()
-            || operation == Operation::Status
-                && (path.is_some() || name.is_some() || line.is_some())
-            || line == Some(0)
-        {
+        }
+        if !valid_query(&query) {
             return Err(invalid_input("invalid bounded project-code selector"));
         }
         Ok(AsyncTask::new(SelectJob {
             job: self.start()?,
-            query: Query {
-                operation,
-                path,
-                name,
-                line,
-                member,
-                limit: limit as usize,
-                depth,
-            },
+            query,
         }))
     }
 
@@ -501,6 +502,63 @@ impl Task for FactsJob {
     }
 }
 
+fn selector(
+    path: Option<JsString<'_>>,
+    name: Option<JsString<'_>>,
+    line: Option<u32>,
+) -> Result<Selector> {
+    let path = path
+        .map(|value| owned_string(value, MAX_PATH_BYTES))
+        .transpose()?;
+    if let Some(path) = &path {
+        validate_path(path)?;
+    }
+    let name = name.map(|value| owned_string(value, 1536)).transpose()?;
+    Ok(Selector { path, name, line })
+}
+
+fn valid_query(query: &Query) -> bool {
+    let Query {
+        operation,
+        selector,
+        to,
+        ranges,
+        member,
+        limit,
+        depth,
+    } = query;
+    let valid = |selector: &Selector| {
+        selector.line != Some(0)
+            && selector
+                .name
+                .as_ref()
+                .is_none_or(|name| !name.is_empty() && name.encode_utf16().count() <= 512)
+    };
+    let named = |selector: &Selector| selector.name.is_some();
+    let shape = match operation {
+        Operation::Status => {
+            selector.path.is_none() && selector.name.is_none() && selector.line.is_none()
+        }
+        Operation::Symbols => selector.path.is_some() || named(selector),
+        Operation::Affected => {
+            selector.path.is_some() && selector.name.is_none() && selector.line.is_none()
+        }
+        _ => named(selector),
+    };
+    let deepest = if *operation == Operation::Path { 8 } else { 4 };
+    shape
+        && valid(selector)
+        && to.as_ref().is_none_or(|to| valid(to) && named(to))
+        && to.is_some() == (*operation == Operation::Path)
+        && (ranges.is_none() || *operation == Operation::Affected)
+        && ranges.as_ref().is_none_or(|rows| {
+            rows.len() <= 200 && rows.iter().all(|row| 0 < row.start && row.start <= row.end)
+        })
+        && (member.is_none() || matches!(operation, Operation::Callers | Operation::References))
+        && (1..=200).contains(limit)
+        && (1..=deepest).contains(depth)
+}
+
 pub struct SelectJob {
     job: Job,
     query: Query,
@@ -512,7 +570,7 @@ impl Task for SelectJob {
 
     fn compute(&mut self) -> Result<Self::Output> {
         self.job
-            .read(|generation, control| generation.index.select(&self.query, control))
+            .read(|generation, control| generation.select(&self.query, control))
     }
 
     fn resolve(&mut self, _: Env, output: Self::Output) -> Result<Self::JsValue> {

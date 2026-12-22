@@ -303,6 +303,50 @@ test('bounded native caller reads return unresolved member sites without classif
   assert.ok(result.unresolved.length <= 201);
 });
 
+test('one native walk serves impact and every graph selection with verified calls', async t => {
+  const engine = new CodeEngine('fixture.project', 'fixture.worktree');
+  t.after(() => engine.close());
+  const path = 'src/lib.rs';
+  await engine.index([{ path, source: [
+    'pub struct Item;', 'pub fn inner() {}', 'pub fn outer() { inner(); }',
+    '#[test]', 'fn mentions_item() -> Option<Item> { None }',
+    '#[test]', 'fn calls_outer() { outer(); }',
+  ].join('\n') }]);
+  const byId = new Map((await engine.facts()).symbols.map(row => [row.id, row.name]));
+  const select = async (operation, name, filter, depth = 3) => {
+    const value = await engine.selectProjectCodeV1(operation, 50, depth, path, name, filter);
+    return { ...value, names: value.nodes.map(id => byId.get(id)) };
+  };
+  // The mention is a real dependency edge, but it does not call anything.
+  const mentions = (await engine.facts()).relations.filter(row => byId.get(row.target) === 'Item');
+  assert.deepEqual(mentions.map(row => [byId.get(row.source), row.kind]), [['mentions_item', 'returns']]);
+  assert.deepEqual((await engine.impact(path, 'Item')).tests, []);
+  assert.deepEqual((await engine.impact(path, 'inner')).tests.map(row => row.name), ['calls_outer']);
+  const tests = await select('tests', 'inner');
+  assert.deepEqual(tests.symbolGroups.map(group => group.tests.map(id => byId.get(id))), [['calls_outer']]);
+  assert.deepEqual(tests.names, ['inner', 'outer', 'calls_outer']);
+  assert.deepEqual((await select('callers', 'inner', undefined, 1)).names, ['inner', 'outer']);
+  assert.deepEqual((await select('callees', 'outer', undefined, 1)).names, ['outer', 'inner']);
+  const route = await select('path', 'calls_outer', { to: { path, name: 'inner' } }, 8);
+  assert.equal(route.pathSearch.found, true);
+  assert.deepEqual(route.names, ['calls_outer', 'outer', 'inner']);
+  const affected = await select('affected', undefined, { ranges: [{ start: 2, end: 2 }] });
+  assert.deepEqual(affected.symbolGroups.map(group => group.callers.map(id => byId.get(id))), [['outer']]);
+  const missing = await select('path', 'inner', { to: { name: 'absent' } });
+  assert.deepEqual([missing.state, missing.pathSearch.unresolvedEndpoint, missing.names], ['not-found', 'to', []]);
+
+  const rejected = [
+    ['path', 50, 6, path, 'inner'], ['path', 50, 9, path, 'inner', { to: { name: 'outer' } }],
+    ['callers', 50, 1, path, 'inner', { to: { name: 'outer' } }], ['impact', 50, 5, path, 'inner'],
+    ['tests', 50, 3, path], ['affected', 50, 3], ['affected', 50, 3, path, undefined, { ranges: [{ start: 3, end: 2 }] }],
+    ['callees', 50, 1, path, 'inner', { member: { exact: 'a.b', suffix: '_a.b' } }],
+    ['symbols', 50, 1, path, undefined, { ranges: [{ start: 1, end: 1 }] }],
+  ];
+  for (const args of rejected) {
+    assert.throws(() => engine.selectProjectCodeV1(...args), { code: 'InvalidArg' }, JSON.stringify(args));
+  }
+});
+
 test('impact caps displayed symbols without dropping their callers or counting duplicate sites', async t => {
   const engine = new CodeEngine('fixture.project', 'fixture.worktree');
   t.after(() => engine.close());
@@ -346,6 +390,7 @@ test('impact keeps symbol evidence when attribution exceeds the work budget', as
   assert.deepEqual(impact.symbols, [{ path: 'tests/dense.rs', name: 'target', line: 1 }]);
   assert.equal(impact.coverage.testAttributionLimited, true);
   assert.deepEqual(impact.tests, []);
+  assert.equal((await engine.selectProjectCodeV1('tests', 50, 3, 'tests/dense.rs', 'target')).state, 'unavailable');
   const expected = Array.from({ length: 520 }, (_, i) => 'candidate_' + i).sort().slice(0, 256);
   assert.deepEqual(impact.callers.map(row => row.name), expected);
   assert.equal(impact.coverage.resultLimitReached, true);
