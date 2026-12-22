@@ -61,7 +61,36 @@ its same-name count. The shared reader decides whether to request receiver
 sites and supplies the name filter. Callers and references use the same filter
 to display possible receivers beside the verified edges.
 The operation counts above establish how much data crosses the addon boundary.
-Comparative end-to-end timings for native ranking and graph joins remain open.
+
+### Native work against JavaScript
+
+[The timing script](../../scripts/bench-native-engine.mjs) runs each query
+through the addon and through JavaScript that returns the same answer. It
+compares every answer before timing. Each time runs from the call in
+JavaScript to the result in JavaScript. Two runs used the release build, two
+source samples of this repository (61 and 17 files, about 500 KB each) and
+commit messages as decisions. They ran on 22 December 2026 in Linux arm64
+Fabric guests with 4 CPUs. Other guests shared the machine, so the arms ran in
+rotation. Ranges cover both samples and both runs.
+
+| Work | Median | 95th percentile | Main thread, median | Peak memory |
+| --- | --- | --- | --- | --- |
+| Graph query, native | 1.2 to 1.8 ms | 3.3 to 4.9 ms | 0.1 to 0.2 ms | 153 to 172 MiB |
+| Graph query, JavaScript copying the graph each time | 9.3 to 19.3 ms | 13.5 to 33.0 ms | 6.0 to 16.5 ms | 287 to 323 MiB |
+| Graph query, JavaScript keeping one copy | 0.10 to 0.19 ms | 0.35 to 0.67 ms | 0.10 to 0.19 ms | 167 to 208 MiB |
+| Rank up to 128 decisions, native | 151 to 174 ms | 193 ms | 0.8 to 0.9 ms | 117 to 139 MiB |
+| Rank up to 128 decisions, JavaScript | 2,346 to 2,598 ms | 3,134 to 3,295 ms | 2,346 to 2,598 ms | 198 to 229 MiB |
+
+Ranking belongs in Rust: it is about 15 times faster and leaves the main
+thread free. The native walk is 8 to 12 times faster than copying the graph for
+each query, which the reader did before.
+
+The native walk does not beat JavaScript that keeps the graph. After 11 to
+24 ms of preparation for each generation, those queries are 9 to 12 times
+faster and hold 2 to 4 MiB more. The native walk stays because it avoids a
+second copy to invalidate and a second set of traversal rules. A saving of 1 to
+2 ms per query is small beside the second it takes to index either sample.
+Parsing needs the addon in every case.
 
 ### Crates that remain
 
