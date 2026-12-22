@@ -55,6 +55,7 @@ pub struct File {
 #[napi(object, object_from_js = false)]
 pub struct Symbol {
     pub id: String,
+    pub identity: String,
     pub name: String,
     pub qualified_name: String,
     pub kind: String,
@@ -133,6 +134,7 @@ pub(crate) fn symbol(
 ) -> Symbol {
     Symbol {
         id: row.occurrence.to_string(),
+        identity: row.identity.to_string(),
         name: row.simple_name.clone(),
         qualified_name: row.qualified_name.clone(),
         kind: row.kind.clone(),

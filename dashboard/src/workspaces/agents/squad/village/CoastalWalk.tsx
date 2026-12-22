@@ -65,6 +65,7 @@ function restoredTrail(parents: DistrictLocation[], page: RepositorySurvey, dire
 }
 
 const noEntries: readonly RepositoryEntry[] = [];
+const noTraffic: readonly Resident[] = [];
 
 const signs: Record<Address, string> = {
   hall: 'Guild hall · High steps', workshop: 'Workshop · Market square',
@@ -233,10 +234,11 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
   const sample = useMemo(() => value && focusedPath
     ? focusedGraphSample(value, offset, focusedPath, region.table) : entries,
     [value, focusedPath, offset, entries, region.table]);
-  const { world: map, graph, graphPending, review } = useWorldMap(scope, graphAddress, value, sample, people, readGraph);
+  const { world: map, graph, graphPending, review } = useWorldMap(scope, graphAddress, value, sample,
+    replay ? noTraffic : people, readGraph);
   const projects = projectTravel?.visit && projectTravel.places;
-  const housing = useMemo(() => homeGates(people, journey && owner ? [owner, ...neighbors] : people, discriminators),
-    [journey, owner, people, neighbors, discriminators]);
+  const housing = useMemo(() => homeGates(people, !replay && journey && owner ? [owner, ...neighbors] : people, discriminators),
+    [replay, journey, owner, people, neighbors, discriminators]);
   const landings = useCheckoutLandings(rechecking || survey?.error ? undefined : value, projectWork?.readMap, housing.homes);
   const sites = useMemo(() => {
     const linked = new Map<string, number>();
@@ -474,10 +476,10 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
       travel({ directory: entry.path, offset: 0 });
     } else inspectPath?.(entry.path);
   }
-  const operator = projectWork?.operator;
+  const operator = replay ? undefined : projectWork?.operator;
   const traveller = [owner, ...neighbors].find(r => r && r.actor.id === (operator?.actorId ?? travellerId));
 
-  const file = owner && doorstepFile(owner);
+  const file = !replay && owner ? doorstepFile(owner) : undefined;
   const team = file ? neighbors.filter(row => doorstepFile(row) === file) : [];
   const workshop = file?.split('/').at(-1) || 'Workshop';
   const hall = projectTravel?.title || checkout?.name || 'Bramblewick';
@@ -485,13 +487,13 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
   // of one file do not build out the skyline or move the street addresses.
   const growth = useMemo(() => {
     const files = new Set<string>(), areas = new Set<string>();
-    for (const row of [owner, ...neighbors]) {
+    for (const row of replay ? people : [owner, ...neighbors]) {
       if (!row?.home) continue;
       for (const path of row.home.paths) files.add(path);
       for (const area of row.home.areas) areas.add(area);
     }
     return areas.size > 1 ? 3 : files.size > 1 ? 2 : files.size ? 1 : 0;
-  }, [owner, neighbors]);
+  }, [replay, people, owner, neighbors]);
   const [streetReady, setStreetReady] = useState<boolean>();
   const page = !!projectWork?.pageBridge;
   const continuous = !!journey?.bridge || page;
@@ -610,7 +612,17 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
     if (key === 'hall' && (projectTravel || value || directory)) return (
       <section className="td-coast-card" aria-label={projectTravel ? 'Project travel' : 'Current directory'}>
         <strong>{projectTravel?.title ?? (value ? directory || 'Project root' : 'Guild hall')}</strong>
-        {projectTravel?.picker}
+        {projectTravel?.walkPicker?.((place, destination) => {
+          follow?.cancel();
+          setRequest(null);
+          if (place.id !== projectTravel.currentId) return void region.enter(place);
+          if (!destination) return region.go(JSON.stringify(['project', place.id]));
+          const { gate, query, page, parents } = destination;
+          trail.current = parents;
+          survey?.nearby?.adopt(query, page);
+          setLocation({ ...location, directory: query.directory, offset: query.offset });
+          region.go(gate.pose.path, gate);
+        }, value, location) ?? projectTravel?.picker}
         {projectTravel && directory && <small>{directory}</small>}
         {missedFolder && <small role="status">The previous folder gate could not be verified.</small>}
         {directory && <div><button type="button" onClick={event => parentFolder(event.currentTarget)}>Parent folder</button></div>}
@@ -974,8 +986,14 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
     village={{ posts, workspace, projects: !!projectTravel, graph: map, journey, follow, region,
       enterRegion,
       rememberGate: value && !value.source && projectWork?.rememberGate
-        ? gate => projectWork.rememberGate?.({ ...gate,
-          checkoutId: value.checkoutId, head: value.head, branch: value.branch }) : undefined,
+        ? gate => {
+          const index = value.entries.findIndex(entry => !entry.folder && entry.path === gate.path);
+          const entry = value.entries[index];
+          projectWork.rememberGate?.({ ...gate, checkoutId: value.checkoutId, head: value.head, branch: value.branch,
+            ...(projectTravel?.walkPicker && entry && { street: {
+              ordinal: offset + index, parcel: entry.parcel, directoryRevision: value.directoryRevision,
+            } }) });
+        } : undefined,
       requests: <>{agentsControl}
         {requests && <button type="button" onClick={event => requests(event.currentTarget)}>Requests</button>}
       </>,

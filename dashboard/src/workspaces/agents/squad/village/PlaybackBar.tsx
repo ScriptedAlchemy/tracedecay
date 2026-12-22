@@ -1,6 +1,7 @@
+import { useId, useMemo } from 'react';
 import { actorLabel, type Actor, type ToolObservation } from '../model.ts';
 import { lineCounts } from './history.ts';
-import { signature, type Replay, type Shot } from './playback.ts';
+import { signature, type Moment, type Replay, type Shot } from './playback.ts';
 
 const toolNames: Record<ToolObservation['kind'], string> = {
   command: 'Command',
@@ -10,6 +11,23 @@ const toolNames: Record<ToolObservation['kind'], string> = {
   message: 'Message',
 };
 
+function SelectedObservation({ moment, index }: { moment: Moment; index: number }) {
+  const selected = moment.records[index]!;
+  const evidence = selected.kind === 'file' ? selected.file : selected.tool;
+  const place = selected.kind === 'file' ? selected.file.path : selected.tool.fileAccess?.paths.join(', ');
+  const checkouts = new Set(moment.records.flatMap(record => {
+    if (record.actor !== selected.actor) return [];
+    const item = record.kind === 'file' ? record.file : record.tool;
+    return item.checkoutId ? [item.checkoutId] : [];
+  }));
+  const action = selected.kind === 'file' ? selected.file.action ?? 'File change' : toolNames[selected.tool.kind];
+  return <small role="status" aria-label="Selected observation">
+    {index + 1} of {moment.records.length} · {action} · {evidence.status} · {place || 'No file recorded'}
+    {evidence.checkoutId ? ' · Checkout ' + evidence.checkoutId : ' · Checkout unknown'}
+    {checkouts.size > 1 && ' · Multiple checkouts at this time. Resident location unknown.'}
+  </small>;
+}
+
 export function PlaybackBar({
   replay,
   speed,
@@ -17,7 +35,7 @@ export function PlaybackBar({
   notice,
   live,
   seek,
-  focusActor,
+  focusRecord,
   toggleReplay,
   replayDisabled,
   watching,
@@ -34,7 +52,7 @@ export function PlaybackBar({
   notice: string | null;
   live: boolean;
   seek: (index: number | null) => void;
-  focusActor: (actor: string) => void;
+  focusRecord: (index: number) => void;
   toggleReplay: () => void;
   replayDisabled: boolean;
   watching: boolean;
@@ -46,7 +64,20 @@ export function PlaybackBar({
   available: boolean;
 }) {
   const moment = replay?.moments[replay.index];
-  const multipleActors = moment?.records.some((record) => record.actor !== replay?.actor);
+  const concurrent = moment && moment.records.length > 1;
+  const id = useId();
+  const gaps = useMemo(() => {
+    let untimed = 0, incomplete = 0;
+    for (const actor of actors.values()) {
+      if (actor.historyIncomplete) incomplete++;
+      for (const file of actor.files ?? []) if (!Number.isFinite(Date.parse(file.at))) untimed++;
+      for (const tool of actor.tools ?? []) if (!Number.isFinite(Date.parse(tool.at))) untimed++;
+    }
+    return <>
+      {incomplete > 0 && <small>Incomplete history for {incomplete} {incomplete === 1 ? 'resident' : 'residents'}.</small>}
+      {untimed > 0 && <small>{untimed} observation{untimed === 1 ? '' : 's'} without a reliable time omitted.</small>}
+    </>;
+  }, [actors]);
   const name = (id: string) => actorLabel(actors.get(id)!, discriminators);
   return (
     <div className="td-town-playback">
@@ -119,42 +150,55 @@ export function PlaybackBar({
               </select>
             </label>
           </div>
-          <time dateTime={new Date(moment.time).toISOString()}>{new Date(moment.time).toLocaleString()}</time>
-          <ul aria-live="polite">
-            {moment.records.map((record, index) => (
-              <li key={signature(record)}>
-                {multipleActors && moment.records[index - 1]?.actor !== record.actor ? (
-                  <button
-                    type="button"
-                    aria-label={`Focus ${name(record.actor)} in replay`}
-                    aria-pressed={replay.actor === record.actor}
-                    onClick={() => focusActor(record.actor)}
-                  >
-                    {name(record.actor)}
-                  </button>
-                ) : <strong>{name(record.actor)}</strong>}{' · '}
-                {record.kind === 'file' ? (
-                  <>
-                    {record.file.kind === 'checkpoint' ? 'Checkpoint' : (record.file.action ?? 'File change')} ·{' '}
-                    {record.file.status}
-                    <code>
-                      {record.file.previousPath && record.file.previousPath + ' → '}
-                      {record.file.path} {lineCounts(record.file)}
-                    </code>
-                    {record.file.revision && <code>{record.file.revision}</code>}
-                  </>
-                ) : (
-                  <>
-                    {toolNames[record.tool.kind]} · {record.tool.status}
-                    {record.tool.exitCode !== undefined && ` · Exit code ${record.tool.exitCode}`}
-                  </>
-                )}
-              </li>
-            ))}
+          <time dateTime={new Date(moment.time).toISOString()}>{new Date(moment.time).toLocaleString()}
+            {concurrent && ` · ${moment.records.length} observations at this time`}
+          </time>
+          {concurrent && <SelectedObservation moment={moment} index={replay.selectedRecord} />}
+          <ul key={moment.time} aria-live="polite">
+            {moment.records.map((record, index) => {
+              const checkout = record.kind === 'file' ? record.file.checkoutId : record.tool.checkoutId;
+              const label = name(record.actor);
+              const first = moment.records[index - 1]?.actor !== record.actor;
+              return (
+                <li key={signature(record)}>
+                  {concurrent ? (
+                    <button
+                      type="button"
+                      aria-label={first ? `Focus ${label} in replay` : `Focus ${label} in replay · observation ${index + 1}`}
+                      aria-describedby={id + index}
+                      aria-pressed={replay.selectedRecord === index}
+                      onClick={() => focusRecord(index)}
+                    >
+                      {label}
+                    </button>
+                  ) : <strong>{label}</strong>}{' · '}
+                  <span id={id + index}>
+                    {record.kind === 'file' ? (
+                      <>
+                        {record.file.kind === 'checkpoint' ? 'Checkpoint' : (record.file.action ?? 'File change')} ·{' '}
+                        {record.file.status}
+                        <code>
+                          {record.file.previousPath && record.file.previousPath + ' → '}
+                          {record.file.path} {lineCounts(record.file)}
+                        </code>
+                        {record.file.revision && <code>{record.file.revision}</code>}
+                      </>
+                    ) : (
+                      <>
+                        {toolNames[record.tool.kind]} · {record.tool.status}
+                        {record.tool.exitCode !== undefined && ` · Exit code ${record.tool.exitCode}`}
+                      </>
+                    )}
+                    {checkout && <small>Checkout · {checkout}</small>}
+                  </span>
+                </li>
+              );
+            })}
           </ul>
           <small>Recorded activity may have gaps.{live && ' Return to live to view current requests.'}</small>
         </>
       )}
+      {(replay || !available) && gaps}
     </div>
   );
 }

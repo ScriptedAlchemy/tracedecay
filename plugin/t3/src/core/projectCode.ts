@@ -41,6 +41,7 @@ export const ProjectCodeQuery = projectCodeQuerySchema({});
 
 const symbol = Schema.Struct({
   id: text, name, qualifiedName: text, kind: name, language: name, path: relativePath,
+  identity: Schema.optionalKey(text),
   startLine: positive, endLine: positive, startColumn: count, endColumn: count,
   signature: Schema.NullOr(Schema.String.check(Schema.isMaxLength(2048))), isExported: Schema.Boolean,
 });

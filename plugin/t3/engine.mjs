@@ -24,6 +24,7 @@ import { capture, digest, extensions, logicalPath, placeSuffix, readHead, readSo
 import { ProjectCodeQuery, ProjectCodeQueryResult } from './src/core/projectCode.ts';
 import { queryFrameBytes as frameBytes, queryResultBytes as resultBytes } from './src/core/queryFrame.ts';
 import { readSourceRange } from './src/core/sourceRange.ts';
+import { surveyCursor } from './src/core/surveyCursor.mjs';
 import { maxProgramBytes, Places, PlaceSearchHit, placeSliceBytes, RepositoryGraph, StandaloneSurvey, Survey,
   workerGraphInput, workerPlacesInput, workerSurveyInput } from './src/core/survey.ts';
 import { verifyEngineAddon } from './src/core/verifyEngineAddon.mjs';
@@ -458,18 +459,17 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
       if (stat.isFile() && Number.isSafeInteger(stat.size)) entry.bytes = stat.size;
     }).pipe(Effect.ignore), { concurrency: sample.concurrency, discard: true });
   }
-  let next;
+  let next, generation;
   if (standalone) {
     const current = yield* (branches ? Effect.all([refsOf, treesOf], { concurrency: sample.concurrency }) : listPaths);
     if (inventory.some((snapshot, index) => snapshot !== current[index])) return staleSurvey;
     // A replacement checkout can have the same path, HEAD and visible entries.
-    const generation = digest(JSON.stringify([
+    generation = digest(JSON.stringify([
       'survey-v1', physicalCheckoutId, head, branch, directory, branches, search, filesOnly, inventory, ordering,
     ]));
-    const continuationAt = position => digest(JSON.stringify([generation, position]));
-    if (offset > 0 && standalone.continuation !== continuationAt(offset)) return staleSurvey;
+    if (offset > 0 && standalone.continuation !== surveyCursor(generation, offset).continuation) return staleSurvey;
     const nextOffset = pageOffset + (branches ? tips.length : entries.length);
-    next = nextOffset < total ? { offset: nextOffset, continuation: continuationAt(nextOffset) } : null;
+    next = nextOffset < total ? surveyCursor(generation, nextOffset) : null;
   }
   if (head !== (yield* readHead(root)) || branch !== (yield* branchOf)) return standalone ? staleSurvey : unavailable;
   const result = {
@@ -482,7 +482,7 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
     count,
     total,
     ...(revision !== undefined && { directoryRevision: revision }),
-    ...(next !== undefined && { next }),
+    ...(next !== undefined && { next, generation }),
     changes,
     partial,
     observedAt: yield* Clock.currentTimeMillis,
@@ -1702,8 +1702,9 @@ async function repositoryGraph(query, facts, snapshot, sourceWindows, unused) {
 function displaySymbol(row, file) {
   const span = file.declaration(row);
   if (!span || row.name.length > 512 || row.qualifiedName.length > 2048) return null;
-  const { id, name, qualifiedName, kind, path, startLine, endLine } = row;
+  const { id, identity, name, qualifiedName, kind, path, startLine, endLine } = row;
   return { id, name, qualifiedName, kind, language: file.language, path, startLine, endLine, ...span,
+    ...(identity !== undefined && { identity }),
     signature: row.signature?.length <= 2048 ? row.signature : null, isExported: row.visibility === 'public' };
 }
 
