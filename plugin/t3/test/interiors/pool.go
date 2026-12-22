@@ -60,3 +60,7 @@ func check(n int) {
 		}
 	}
 }
+
+func tally(counts map[int]int, n int) {
+	counts[double(n)] += 1
+}

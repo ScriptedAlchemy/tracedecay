@@ -760,9 +760,12 @@ function goPlace(f, left, at, context) {
 
 function goAssign(f, node, at, context) {
   const left = node.child('left'), right = node.child('right'), operator = node.child('operator')?.kind;
-  if (operator && operator !== '=') at = f.visit(left, at, context);
-  at = goPlace(f, left, f.visit(right, at, context), context);
-  return f.write(at, node, left, upTo(node, right));
+  // A compound assignment reads its target, which already runs the target's own operands.
+  const compound = operator && operator !== '=';
+  at = f.visit(right, compound ? f.visit(left, at, context) : at, context);
+  if (!compound) at = goPlace(f, left, at, context);
+  const targets = goList(left);
+  return f.write(at, node, targets.length === 1 ? targets[0] : left, upTo(node, right));
 }
 
 function goSpec(f, node, at, context) {

@@ -179,3 +179,17 @@
   => next 8
 13:
   => end
+
+## tally (function) L64
+0:
+  input L64 counts map[int]int
+  input L64 n int
+  read L65 counts {local}
+  read L65 n {local}
+  call L65 double(n) -> double
+  read L65 counts[double(n)] {member}
+  operation L65 1
+  write L65 counts[double(n)] += 1 {member}
+  => return 1
+1:
+  => end
