@@ -193,7 +193,7 @@ export function runnels(parent: T.Group, courses: readonly Course[],
 }
 
 const clay = '#b9643f', collar = '#7c3c28';
-/** One clay pipe for each linked door, up to four, climbing from a stone basin to the lamps they light. */
+/** One clay pipe for each link drawn to this door, up to four, climbing from a stone basin to the lamps they light. */
 export function risers(parent: T.Group, site: { key: string }, rail: T.Object3D, links: number) {
   const house = rail.parent!;
   const mount = group(parent);

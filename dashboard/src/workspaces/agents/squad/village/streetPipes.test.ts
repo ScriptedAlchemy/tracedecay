@@ -163,16 +163,13 @@ it('joins real lamp rails to inlaid gate runs without obstructing the turn, thre
     const house = scene.getObjectByName(site.key)!;
     const rail = house.getObjectByName('code-lanterns')!;
     const side = Math.sign(rail.position.x);
-    const linked = Math.min(4, site.linkedPlots);
+    const linked = routes.filter(route => [route.from, route.to].includes(site.label) &&
+      [route.from, route.to].includes(sites[0]!.label)).length;
     const foot = house.localToWorld(v(side * 1.94, 0, 2.14));
-    // One pipe climbs to the lamps for each linked door.
-    const row = new T.Raycaster(house.localToWorld(v(side * 1.94 - .5, .9, 2.10)), v(1, 0, 0).applyQuaternion(house.quaternion), 0, 1);
-    const climbs = row.intersectObject(pipes).filter(({ face, object, instanceId }) => {
-      const mesh = object as T.InstancedMesh, matrix = new T.Matrix4();
-      mesh.getMatrixAt(instanceId!, matrix);
-      return face!.normal.clone().transformDirection(matrix).x * -site.side < 0;
-    });
-    expect(climbs).toHaveLength(linked);
+    // One pipe climbs to the lamps for each link drawn from the focused door.
+    const row = new T.Raycaster(house.localToWorld(v(side * 1.94 - .5, .9, 2.11)), v(1, 0, 0).applyQuaternion(house.quaternion), 0, 1);
+    const climbs = new Set(row.intersectObject(pipes).map(({ instanceId }) => instanceId));
+    expect(climbs.size).toBe(linked);
     expect(new T.Raycaster(rail.localToWorld(v(side * .2 - (linked - 1) * .0625, .02, .08)), down, 0, .12).intersectObject(pipes).length).toBeGreaterThan(0);
     for (const point of [foot, foot.clone().lerp(gate(site), .5), gate(site)]) {
       const hit = new T.Raycaster(point.clone().add(v(0, .3, 0)), down, 0, .3).intersectObject(pipes);
