@@ -60,7 +60,7 @@ it('shows how a long file name starts, where it differs and what kind of file it
   expect(sign(['ChatMarkdown.browser.test.tsx', 'ChatMarkdown.permissions.test.tsx', 'ChatMarkdown.tsx']))
     .toEqual(['ChatM…browser.test.tsx', 'Cha…permissi….test.tsx', 'ChatMarkdown.tsx']);
   expect(sign(['environment.component.test.tsx', 'environment.composer.test.tsx', 'environment.component.tsx']))
-    .toEqual(['environ…nent.test.tsx', 'environ…oser.test.tsx', 'environment.comp….tsx']);
+    .toEqual(['environm…nent.test.tsx', 'environme…ser.test.tsx', 'environment.compo….tsx']);
 });
 
 it('keeps duplicate project names readable when one identifier prefixes another', () => {
