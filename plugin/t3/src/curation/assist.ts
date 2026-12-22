@@ -329,10 +329,9 @@ const settlementJob = (current: State, key: string | undefined) =>
   }] : [];
 
 export const decisionReviewReceiptStorage = {
-  // T3 fails a whole page if this schema rejects one record. `storedReceipt` checks each record instead.
+  // T3 fails a whole page if this schema or migration rejects one record. `storedReceipt` checks each record instead.
   declaration: decisionReviewReceiptCollection, schema: Schema.Json,
-  migrations: [{ ...decisionReviewReceiptCollection.migrations[0], migrate: value =>
-    Schema.is(Schema.Struct({ checkpoint: Schema.optionalKey(Schema.Never) }))(value) ? Result.succeed(value) : Result.fail(unavailable) }],
+  migrations: [{ ...decisionReviewReceiptCollection.migrations[0], migrate: value => Result.succeed(value) }],
 } satisfies FeatureProjectCollectionImplementation;
 
 export const decisionReview = {

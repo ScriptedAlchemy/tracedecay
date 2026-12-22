@@ -712,6 +712,28 @@ test('a refused retry retains the original unacknowledged attempt and requires i
     assert.equal(host.calls.length, 1);
   })));
 
+test('a malformed vote or receipt stops a review request', () =>
+  Effect.runPromise(Effect.gen(function* () {
+    const host = fixture();
+    host.live.verdict = 7;
+    assert.equal(yield* host.validate().pipe(Effect.flip), 'unavailable');
+    host.live.verdict = 'unhelpful';
+    host.receipts.set(receiptKey(binding), { attempt: 'earlier', outcome: 'completed', checkpoint: 'damaged' });
+    assert.equal(yield* host.validate().pipe(Effect.flip), 'unavailable');
+  })));
+
+test('a new review pads over an answer an earlier attempt left', () =>
+  Effect.runPromise(Effect.gen(function* () {
+    const host = fixture();
+    host.receipts.set(receiptKey(binding), { attempt: 'earlier', outcome: 'completed',
+      checkpoint: { binding: digest, output: recommendation } });
+    const { jobs: [job] } = yield* host.request();
+    // The fixture's writer checks the stored length whenever an answer is replaced.
+    yield* host.run(job);
+    assert.equal(host.calls.length, 1);
+    assert.deepEqual(yield* host.read(), { state: 'ready', ...recommendation });
+  })));
+
 test('a host without a transport admission hook cannot receive a review note', () =>
   Effect.runPromise(Effect.gen(function* () {
     const host = fixture();
@@ -735,7 +757,6 @@ test('the host preserves v1 review receipts and fences old readers after a v2 ch
     const outcomes = ['dispatched', 'not-dispatched', 'completed'];
     const receipts = outcomes.map(outcome => ({ type: 'put', key: outcome, value: { attempt: 'old-' + outcome, outcome } }));
     const checkpoint = { attempt: 'new', outcome: 'completed', checkpoint: { binding: digest, output: recommendation } };
-    assert.ok(Result.isFailure(decisionReviewReceiptStorage.migrations[0].migrate(checkpoint)));
     await runHost(Effect.gen(function* () {
       const old = bind(yield* Storage.FeatureProjectStorageStore, legacy);
       yield* old.writer.commit(localId, { mutationId: 'old-review', expectedRevision: 0, changes: receipts });

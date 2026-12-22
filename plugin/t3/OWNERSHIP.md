@@ -93,16 +93,20 @@ worker looks for such answers when it starts and clears those whose decision
 was retracted. It asks for no confirmation, because the retraction already
 did, and it makes no model call. The record that a review ran stays. An
 answer is kept if its decision still exists or cannot be identified. A
-record that cannot be read is skipped with a warning. The worker does not
-run for an archived project until it is restored.
+record with unexpected contents is skipped with a warning. T3 cannot list
+records past one that is not valid JSON, so such a record stops the cleanup
+until it is repaired. The worker does not run for an archived project until
+it is restored.
 
 An answer is replaced by filler of the same length, so SQLite overwrites the
-stored copy in the database file. T3's write-ahead log can hold an older copy
-until T3 reuses that space or closes. SQLite may have made other copies earlier,
-while moving records between pages. Only rebuilding the file clears those,
-and a plugin cannot rebuild T3's database. `t3 doctor` rebuilds it when it
-offers to reclaim database space. Backups and filesystem snapshots are not
-changed. The standalone history file has never held review answers.
+stored copy in the database file. That happens when SQLite next copies its
+write-ahead log into the file. Until then the file still holds the answer, and
+the log can hold an older copy until T3 reuses that space or closes. SQLite may
+have made other copies earlier, while moving records between pages. Only
+rebuilding the file clears those, and a plugin cannot rebuild T3's database.
+`t3 doctor` rebuilds it when it offers to reclaim database space. Backups and
+filesystem snapshots are not changed. The standalone history file has never
+held review answers.
 
 ### Existing installations
 

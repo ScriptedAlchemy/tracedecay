@@ -50,13 +50,13 @@ function seed({ sql }, rows, revision) {
     for (const [id, [schema, reader, migrations]] of Object.entries(collections))
       db.prepare('INSERT INTO plugin_project_collections VALUES (?,?,?,?,?,?,?)')
         .run(identity.pluginId, id, projectId, revision, schema, reader, JSON.stringify(migrations));
-    const put = (id, key, value) => db.prepare('INSERT INTO plugin_project_records VALUES (?,?,?,?,?,?)')
-      .run(identity.pluginId, id, projectId, key, collections[id][0], JSON.stringify(value));
-    for (const { revision: decisionRevision, live, vote = true, voted, value = receipt(decisionRevision) } of rows) {
+    const put = (id, key, value, version = collections[id][0]) => db.prepare('INSERT INTO plugin_project_records VALUES (?,?,?,?,?,?)')
+      .run(identity.pluginId, id, projectId, key, version, JSON.stringify(value));
+    for (const { revision: decisionRevision, live, vote = true, voted, value = receipt(decisionRevision), version } of rows) {
       const key = decisionKey(citation.path, decisionRevision);
       if (live) put('decisions', key, { ...citation, note, threadId: 'author', authoredAt: '2026-12-20T00:00:00.000Z', revision: decisionRevision, ...live });
       if (vote) put('decision-feedback', key, { ...citation, decisionRevision, verdict: 'unhelpful', feedbackRevision: 1, ...voted });
-      if (value) put('decision-review-receipts', keyOf(decisionRevision), value);
+      if (value) put('decision-review-receipts', keyOf(decisionRevision), value, version);
     }
     db.exec('COMMIT');
   });
@@ -112,19 +112,22 @@ test('an upgrade clears answers left for retracted decisions and nothing else', 
     { revision: 5, value: dispatched },
     // This decision was never saved, so its absence is not a retraction.
     { revision: 99 },
-  ], 8);
+    // Version 1 receipts never held an answer, but one that does must not stop the others.
+    { revision: 9, version: 1 },
+    { revision: 10, version: 1, value: 'Leftover 10: damaged' },
+  ], 10);
   const before = stored();
   const logged = [];
   for (const method of ['log', 'warn', 'error', 'info', 'debug']) t.mock.method(console, method, (...args) => { logged.push(args); });
   await host.run(Effect.gen(function* () {
-    yield* until(() => !stored().receipts[keyOf(1)].checkpoint && !stored().receipts[keyOf(8)].checkpoint);
+    yield* until(() => [1, 8, 9].every(revision => !stored().receipts[keyOf(revision)].checkpoint));
     yield* settled;
   }));
   const after = stored();
-  assert.deepEqual(after.receipts, { ...before.receipts, [keyOf(1)]: cleared(1), [keyOf(8)]: cleared(8) });
+  assert.deepEqual(after.receipts, { ...before.receipts, [keyOf(1)]: cleared(1), [keyOf(8)]: cleared(8), [keyOf(9)]: cleared(9) });
   const revision = ({ revisions }, id) => revisions.find(row => row.id === id).revision;
   for (const id of ['decisions', 'decision-feedback']) assert.equal(revision(after, id), revision(before, id));
-  assert.equal(revision(after, 'decision-review-receipts'), 10, 'one write for each cleared answer');
+  assert.equal(revision(after, 'decision-review-receipts'), 13, 'one write for each cleared answer');
   const log = JSON.stringify(logged);
   assert.ok(!log.includes('Leftover'));
   assert.match(log, /skipped unreadable records/);
@@ -155,7 +158,8 @@ test('a killed server resumes without repeating finished work', hosted, async t 
     [join(import.meta.dirname, 'leftoverAnswersChild.mjs'), projectId, dirname(f.host.workspaceRoot)], { stdio: 'ignore' });
   const exited = once(child, 'exit');
   t.after(() => child.kill('SIGKILL'));
-  while (child.exitCode === null && answered(f.stored()) === leftovers.length) await new Promise(resolve => setTimeout(resolve, 5));
+  const deadline = performance.now() + 60_000;
+  while (child.exitCode === null && performance.now() < deadline && answered(f.stored()) === leftovers.length) await new Promise(resolve => setTimeout(resolve, 5));
   child.kill('SIGKILL');
   assert.equal((await exited)[1], 'SIGKILL');
   const left = answered(f.stored());
