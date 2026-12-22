@@ -241,7 +241,7 @@ fn build_generation(
     let mut files = Vec::with_capacity(sources.len());
     let mut captured_files = Vec::with_capacity(sources.len());
     let mut identity = Sha256::new();
-    for (index, source) in sources.iter().enumerate() {
+    for source in sources {
         let occurrence = id::<FileOccurrenceId>(&format!(
             "file.partitioned-codec.{}",
             &hex::encode(Sha256::digest(source.logical_path.as_bytes()))[..32]
