@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
+import { ProjectCodeQueryResult } from '@t3tools/contracts';
 import { FeatureEvidence } from '@t3tools/plugin-api/feature-evidence';
 import { FeatureInvocation } from '@t3tools/plugin-api/feature-server';
 import * as Effect from 'effect/Effect';
@@ -82,6 +83,17 @@ test('the read preserves uncertain selection, limits, and unresolved path endpoi
   assert.equal(route.pathSearch.found, false);
   assert.equal(route.pathSearch.maxDepth, 8);
   assert.equal(route.coverage.relationSemantics, 'static-candidates');
+});
+
+test('hosted answers hold only fields that T3 publishes, so strict clients can read them', async t => {
+  const { read } = await fixture(t);
+  const strict = Schema.decodeUnknownSync(ProjectCodeQueryResult, { onExcessProperty: 'error' });
+  const found = strict(await read({ operation: 'search', text: 'load' }));
+  assert.ok(found.matches.length > 0);
+  const listed = strict(await read({ operation: 'symbols', filePath: symbol.filePath }));
+  assert.ok(listed.nodes.length > 0);
+  const callers = strict(await read({ operation: 'callers', symbol: { name: 'load' } }));
+  assert.equal(callers.selection.candidates.length, 2);
 });
 
 test('a worker cannot return evidence from another checkout, operation or invalid frame', async t => {
