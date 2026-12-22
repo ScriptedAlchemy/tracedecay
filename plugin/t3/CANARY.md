@@ -38,6 +38,8 @@ T3_ROOT="$T3_ROOT" TD_CANARY_ARCHIVE="$(ls "$DOWNLOAD"/*.tgz)" TD_CANDIDATE_SHA2
 
 With the pkg.pr.new GitHub App installed for this repository and the repository variable `TD_PKG_PR_NEW=true`, non-draft same-repository pull requests also upload the tested tarball and include the URL in the run summary. The package publisher is locked under `.github/tools/remote-canary`. The default artifact path works independently of that service. No beta tag, npm publication or PR comment is required.
 
+The **SDK conformance** workflow uploads previews of `@tracedecay/standalone` and the SDK under the same setting. The CLI preview runs on Linux x64 with glibc only, because that run builds no other engine.
+
 To use the URL instead of downloading the workflow artifact, download the tarball into an empty directory. Compare its SHA-256 with the run summary before installing. Use the manifest pin from that same run. A moving PR URL may already refer to a newer archive.
 
 ## Check summary rollback

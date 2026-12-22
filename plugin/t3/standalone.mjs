@@ -681,10 +681,13 @@ async function main() {
   return runCli(reads.within(operation.name, Effect.scoped(read)), streams);
 }
 
-if (import.meta.main) {
+// The npm launcher runs this from its own entry point.
+export async function runCommand() {
   const code = await main();
   // runCli has flushed its output. A second signal can leave a stuck finalizer
   // holding the event loop open even though the operator asked to stop now.
   if (code >= 128) process.exit(code);
   process.exitCode = code;
 }
+
+if (import.meta.main) await runCommand();

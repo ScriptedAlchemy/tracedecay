@@ -15,8 +15,23 @@ with the old installation. Stop its service and remove old host registrations
 before removing that CLI. The new application leaves old profiles intact
 and cannot manage them. See [data ownership](../plugin/t3/OWNERSHIP.md#existing-installations).
 
-On Linux and Apple silicon macOS, use the installer from the matching
-release. Run it with the signed-in GitHub CLI available to check the
+Install with npm. It is the same command on macOS with Apple silicon, Linux on
+x64 or arm64 with glibc, and Windows on x64.
+
+```sh
+npm install --global @tracedecay/standalone@beta
+npx @tracedecay/standalone@beta --help   # run it once without installing
+```
+
+`@beta` is the newest prerelease. Leave it out after the first stable release.
+npm downloads one engine for your machine and runs no install scripts. Repeat
+the command to update, then restart running CLI, MCP and LSP sessions. In a
+project, do not install with `--omit=optional`, which leaves out the engine.
+To check who built the packages, install them in a project and run
+`npm audit signatures`.
+
+Without npm, on Linux and Apple silicon macOS, use `install.sh` from the
+matching release. Run it with the signed-in GitHub CLI available to check the
 build-provenance attestation. The installer verifies and loads the engine,
 then switches the executable link under `~/.local/bin` to the new package
 under `~/.local/lib/tracedecay`. It refuses to replace a command it does
@@ -24,6 +39,13 @@ not own. Set `TRACEDECAY_INSTALL_DIR` and `TRACEDECAY_PACKAGE_DIR` to choose
 other locations. Stop running CLI, MCP and LSP sessions before updating.
 Rerun the installer to update, then restart the sessions. The installer removes
 the previously linked package once the new command is active.
+
+Keep one of the two. They install separate copies, and the first directory on
+`PATH` decides which one runs. `which -a tracedecay` lists both. Neither replaces
+the other's command: npm stops with `EEXIST`, and `install.sh` tells you to
+update or uninstall the npm copy. Your saved history files work with either. To
+switch to npm, remove the `~/.local/bin/tracedecay` link and
+`~/.local/lib/tracedecay`, then install with npm.
 
 For a manual install, download the archive and checksums from the same
 [release](https://github.com/ScriptedAlchemy/tracedecay/releases). Verify

@@ -18,6 +18,9 @@ export async function bundleWorker({ externalEffect = false, resources } = {}) {
         target: "node",
         devtool: false,
         ...(externalEffect && { externalsType: "module", externals: ["effect", /^effect\//] }),
+        // rspack writes modules in path order. Following links would sort Effect by
+        // where the T3 packages were unpacked, and give each platform another worker.
+        resolve: { symlinks: false },
         experiments: { outputModule: true },
         module: {
           parser: { javascript: { importMeta: false, url: false, dynamicImportMode: "eager" } },

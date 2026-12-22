@@ -26,10 +26,12 @@ authority:
    - Updates the in-repository `server.json` MCP registry manifest.
    - Builds, conformance-tests, and publishes the TypeScript SDK
      (`@tracedecay/sdk`) to npm after the GitHub release is public.
+3. `npm release` runs when either release workflow has published its GitHub
+   release. It publishes the application to npm from that release's files.
 
-Release packaging decision (owner, 2026-08-07): the application ships through
-GitHub Release assets; the TypeScript SDK ships through npm on the same release
-trigger; crates.io publication waits until crate naming and structure are
+Release packaging decision (owner, 2026-08-07, extended to npm 2026-12-21): the
+application ships through GitHub Release assets and npm; the TypeScript SDK
+ships through npm on the stable release trigger; crates.io publication waits until crate naming and structure are
 settled. Neither workflow runs `cargo publish`, and no crates.io publish step
 may be added before that decision.
 
@@ -54,7 +56,7 @@ Add these repository secrets:
   draft exists.
 
 npm publication is tokenless: no npm secret exists anywhere in the repository
-or its workflows. The publish job authenticates through npm trusted publishing
+or its workflows. Every publish job authenticates through npm trusted publishing
 (OIDC), it holds `id-token: write`, and the pinned npm CLI (12.2.0, above the
 11.5.1 trusted-publishing floor; Node 26, above the 22.14.0 floor)
 exchanges the GitHub OIDC token for a short-lived publish credential itself.
@@ -62,30 +64,63 @@ Provenance is attached automatically by trusted publishing. No
 `NPM_TOKEN`/`NODE_AUTH_TOKEN`, `registry-url`, or `.npmrc` auth may be added
 to the publish job: a configured token shadows the OIDC exchange.
 
-## One-time npm trusted publisher setup (owner, before the first release)
+## First npm publication (owner)
 
-npm's trusted publisher is configured in the settings of an existing package,
-so each brand-new package needs a one-time manual seed publish (an interactive
-`npm publish` by a maintainer with 2FA) before its trusted publisher can be
-added. Use the reviewed SDK tarball from the release build. On npmjs.com under
-Package → Settings → Trusted publishing, add a GitHub Actions publisher with
-exactly:
+A trusted publisher can only be added to a package that exists, and it expires
+if no publication uses it within two days. A maintainer therefore creates each
+name once by hand and connects it just before its first release. npm always gives
+the first version of a package the `latest` tag, so the placeholder below says
+where to find the beta. No release ever moves `latest` to a prerelease.
 
-- Organization or user: `ScriptedAlchemy`
-- Repository: `tracedecay`
-- Workflow filename: `release.yml` (filename only, extension included)
-- Environment name: `npm-tracedecay-sdk`
-- Allowed actions: `npm publish`
+| Packages | Workflow | Environment |
+| --- | --- | --- |
+| `standalone`, `standalone-darwin-arm64`, `standalone-linux-x64`, `standalone-linux-arm64`, `standalone-win32-x64` | `npm-release.yml` | `npm-tracedecay-standalone` |
+| `t3-companion-darwin-arm64`, `t3-companion-linux-x64-glibc`, `t3-companion-win32-x64` | `t3-companion-release.yml` | `t3-companion-release` |
+| `sdk` (exists) | `release.yml` | `npm-tracedecay-sdk` |
 
-All fields are case-sensitive and unvalidated at save time; mismatches only
-surface as `ENEEDAUTH`/404 at publish time, the publish job names this
-configuration in its failure message. Only GitHub-hosted runners are
-supported (the job uses `ubuntu-latest`). After the first successful OIDC
-publish, set Package → Settings → Publishing access to "Require two-factor
-authentication and disallow tokens" so trusted publishing is the only publish
-path. On the GitHub side, create the `npm-tracedecay-sdk` environment with
-required reviewers if release-time approval is wanted; the environment gates
-review, while authentication itself is the OIDC workflow identity.
+1. In the repository settings, create the environments `npm-tracedecay-standalone`
+   and `t3-companion-release`. Limit them to `master` and add yourself as a
+   required reviewer to approve each publication.
+2. Use npm 11.15 or newer and sign in with `npm login` to an account that can
+   publish to `@tracedecay` and has two-factor authentication.
+3. Create the names. **This makes empty `0.0.0` packages public for good.**
+
+   ```sh
+   cd "$(mktemp -d)"
+   for name in standalone-darwin-arm64 standalone-linux-x64 standalone-linux-arm64 standalone-win32-x64 standalone \
+     t3-companion-darwin-arm64 t3-companion-linux-x64-glibc t3-companion-win32-x64; do
+     mkdir "$name"
+     cat > "$name/package.json" <<JSON
+   {"name":"@tracedecay/$name","version":"0.0.0","license":"MIT","description":"Placeholder. Releases follow.","repository":{"type":"git","url":"git+https://github.com/ScriptedAlchemy/tracedecay.git"}}
+   JSON
+     (cd "$name" && npm publish --access public)
+   done
+   npm deprecate @tracedecay/standalone@0.0.0 "No stable release yet. Install @tracedecay/standalone@beta."
+   ```
+
+4. Within two days before the first release of each group, connect it. This
+   publishes nothing. The companion names use `--file t3-companion-release.yml
+   --env t3-companion-release` instead.
+
+   ```sh
+   for name in standalone-darwin-arm64 standalone-linux-x64 standalone-linux-arm64 standalone-win32-x64 standalone; do
+     npm trust github "@tracedecay/$name" --repo ScriptedAlchemy/tracedecay \
+       --file npm-release.yml --env npm-tracedecay-standalone --allow-publish --yes
+     sleep 2
+   done
+   ```
+
+5. Release a beta. Approve the `npm-tracedecay-standalone` job. **This makes the
+   application public on npm under `beta`.** If a connection expired first, npm
+   refuses the publication. Run `npm trust list` and `npm trust revoke` for that
+   name, repeat step 4 and rerun the workflow.
+6. After the first successful run, set Settings → Publishing access of each
+   package to "Require two-factor authentication and disallow tokens".
+
+`@tracedecay/sdk` 0.1.0 has no provenance, so no workflow has published it yet.
+Check its trusted publisher before the next stable release and recreate it if
+it has expired. npm does not check these fields when you save them. A mistake
+shows up as `ENEEDAUTH` or 404 when the job publishes.
 
 Release PRs may modify only `.release-please-manifest.json`, `CHANGELOG.md`,
 `Cargo.lock`, `Cargo.toml`, `server.json`, and `version.txt`. The
@@ -134,6 +169,35 @@ SDK conformance stays attached to the npm tarball.
 Host install, update, and uninstall journeys, and recorded native host
 events as historical-ingestion evidence, stay product contracts. They do
 not block a beta or stable asset upload.
+
+## npm packages of the application
+
+`build-standalone` turns the tested tarball into two npm packages: the platform
+package with the same files, and the small `@tracedecay/standalone` that depends
+on every platform package at its exact version. It installs both from a loopback
+registry and queries a real checkout. `.github/release-targets.json` lists which
+packages each target ships. The Linux x64 build supplies the main package. The
+other builds test their own copy of the same sources.
+
+The packages are release files like the archives. Before the release becomes
+public, assembly checks that each platform package equals its archive except for
+`package.json`, and that the main package pins all of them. `npm-release.yml`
+then downloads them from the public release, verifies their attestations and
+publishes those bytes: platform packages first, the main package last. A
+prerelease takes the `beta` tag, a stable version takes `latest`.
+
+`scripts/publish-npm-packages.mjs` does every npm publication, including the SDK
+and the T3 companion. It compares all versions before publishing any, skips a
+version that already has the same bytes, and stops if one has other bytes, if a
+package name does not exist yet, or if a newer version already holds the tag. If
+npm fails part way, repeat the workflow:
+
+```sh
+gh workflow run npm-release.yml --ref master -f release_tag=vX.Y.Z-beta.N
+```
+
+npm provenance names `npm-release.yml` on `master`, which published the package.
+The attestation of the release file names the workflow that built it.
 
 ## SDK release boundary
 
@@ -219,8 +283,8 @@ build. In that case, also check `RELEASE_PLZ_TOKEN` and the `actions: write`
 job permission.
 
 A rerun verifies the provenance of each stored file it keeps and builds the
-rest. An archive and its MCPB always come from one build, so if either is
-missing, both are replaced. If the source itself is broken, ship the next
+rest. An archive, its MCPB and its npm packages always come from one build, so
+if any is missing, all are replaced. If the source itself is broken, ship the next
 version. Leave the draft and its tag alone until then, because the version drift
 check looks for them.
 

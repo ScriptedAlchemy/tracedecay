@@ -1,0 +1,127 @@
+# Publish the standalone application to npm from a finished GitHub release.
+#
+# release.yml and release-beta.yml put the tested npm packages in the release
+# and dispatch this workflow once the release is public. One workflow serves
+# both channels, because each npm package names the workflow that may publish
+# it and npm drops a trusted publisher that stays unused for two days.
+#
+# Every run is safe to repeat. Finish a partial publication with:
+#   gh workflow run npm-release.yml --ref master -f release_tag=vX.Y.Z
+name: npm release
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Public release whose npm packages to publish
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# GitHub drops all but one queued run of a group, so each tag has its own. The
+# publisher refuses to move a dist-tag back to an older version.
+concurrency:
+  group: npm-release-${{ inputs.release_tag }}
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: ${{ inputs.release_tag }}
+
+jobs:
+  packages:
+    name: Read the released packages
+    if: github.repository == 'ScriptedAlchemy/tracedecay' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      attestations: read
+    outputs:
+      artifact_id: ${{ steps.artifact.outputs.artifact-id }}
+      packages: ${{ steps.packages.outputs.packages }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Checkout release helpers
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .release-automation
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            scripts/check-release-artifacts.py
+            scripts/npm-release-packages.py
+            scripts/release_package.py
+            scripts/verify-retained-release-assets.sh
+
+      - name: Download the packages and verify who built them
+        id: packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$ ]]
+          source_sha=$(git rev-parse HEAD)
+          test "$(git rev-list -n 1 "refs/tags/$RELEASE_TAG")" = "$source_sha"
+          git merge-base --is-ancestor "$source_sha" "$GITHUB_SHA"
+          workflow=release.yml
+          [[ "$RELEASE_TAG" != *-* ]] || workflow=release-beta.yml
+          test "$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = false
+          python3 .release-automation/scripts/npm-release-packages.py names \
+            --manifest .github/release-targets.json --tag "$RELEASE_TAG" > package-names
+          mkdir npm
+          .release-automation/scripts/verify-retained-release-assets.sh \
+            --tag "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/$workflow" \
+            --source-digest "$source_sha" \
+            --signer-ref "refs/tags/$RELEASE_TAG" --signer-ref refs/heads/master \
+            --asset-names package-names --download-dir npm
+          echo "packages=$(paste -sd ' ' package-names)" >> "$GITHUB_OUTPUT"
+
+      - id: artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm-packages
+          path: npm/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish @tracedecay/standalone to npm
+    needs: packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    # Add required reviewers to this environment to gate the job.
+    environment: npm-tracedecay-standalone
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            .github/actions/publish-npm
+            scripts/publish-npm-packages.mjs
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.packages.outputs.artifact_id }}
+          path: ${{ runner.temp }}/npm
+          digest-mismatch: error
+
+      # The names list every platform package before the main package.
+      - uses: ./.github/actions/publish-npm
+        with:
+          directory: ${{ runner.temp }}/npm
+          packages: ${{ needs.packages.outputs.packages }}
+          environment: npm-tracedecay-standalone

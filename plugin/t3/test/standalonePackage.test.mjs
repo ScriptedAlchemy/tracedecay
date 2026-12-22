@@ -268,6 +268,8 @@ test('the packed standalone CLI queries real code and reopens history in a clean
   const decisions = (label, request) => read(label, '--history', history, flag('decisions'), JSON.stringify(request));
   const recalled = decisions('recall', { operation: 'recall', query: 'installed caller' });
   assert.deepEqual(recalled.decisions.map(row => [row.note, row.source]), [[note, 'matching']]);
+  const credentials = await run(...launch('--history', history, flag('stored-credentials'), '{}'));
+  assert.partialDeepStrictEqual(JSON.parse(credentials.stdout), { state: 'clean', scanned: { decisions: 1 } });
   assert.deepEqual(decisions('retract', { operation: 'retract', path: 'lib.rs', revision: 1 }),
     { path: 'lib.rs', revision: 1, retracted: true });
   assert.deepEqual(read('retracted', 'lib.rs', 'target', '--history', history).decisions, []);

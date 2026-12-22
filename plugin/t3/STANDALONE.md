@@ -26,7 +26,11 @@ process. Conversation operations require no addon, daemon or provider.
 
 Each GitHub release carries this package, built once per platform. The
 platform archive holds its files under `package/`, and the MCPB holds the same
-files under `server/`. On Linux and Apple silicon macOS, `install.sh` verifies
+files under `server/`. On npm, `@tracedecay/standalone-<os>-<cpu>` holds the same
+files, and `@tracedecay/standalone` is a small launcher that depends on all four
+at its exact version. npm installs the one that matches. The launcher runs it in
+process, or names the missing or unsupported platform. `package-npm.mjs` makes
+both from the tested tarball. On Linux and Apple silicon macOS, `install.sh` verifies
 the archive and links `tracedecay` to the unpacked package; see the
 [user guide](../../docs/USER-GUIDE.md#installing-tracedecay). An MCPB host
 asks for the Git checkout to serve and runs

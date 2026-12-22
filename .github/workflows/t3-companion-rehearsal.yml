@@ -1,6 +1,6 @@
-# Install, upgrade, restart and roll back one companion archive. The release
-# workflow calls this on the packed archive before publication and on the
-# public URL afterwards, so both runs use the same commands.
+# Install, upgrade, restart and roll back one companion release. The release
+# workflow calls this on the packed npm packages before publication and on the
+# registry's copies afterwards, so both runs use the same commands.
 name: T3 companion rehearsal
 
 on:
@@ -12,26 +12,18 @@ on:
       t3_revision:
         required: true
         type: string
-      url:
-        description: Published archive. Empty reads the companion-archive artifact of this run.
-        type: string
-        default: ""
-      archive_sha256:
+      pin:
+        description: Pin entry of the release, as JSON
         required: true
         type: string
-      companion_sha256:
-        required: true
-        type: string
-      previous_url:
-        description: Previous published companion. Empty for the first release.
+      previous:
+        description: Pin entry of the previous published companion. Empty for the first release.
         type: string
         default: ""
-      previous_archive_sha256:
-        type: string
-        default: ""
-      previous_companion_sha256:
-        type: string
-        default: ""
+      published:
+        description: Read the packages from npm instead of this run's artifact
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -43,7 +35,6 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
-      attestations: read
     defaults:
       run:
         shell: bash
@@ -56,12 +47,9 @@ jobs:
           - { target: win32-x64, runner: '"windows-latest"' }
     env:
       T3_ROOT: ${{ github.workspace }}/t3code
-      URL: ${{ inputs.url }}
-      ARCHIVE_SHA256: ${{ inputs.archive_sha256 }}
-      COMPANION_SHA256: ${{ inputs.companion_sha256 }}
-      PREVIOUS_URL: ${{ inputs.previous_url }}
-      PREVIOUS_ARCHIVE_SHA256: ${{ inputs.previous_archive_sha256 }}
-      PREVIOUS_COMPANION_SHA256: ${{ inputs.previous_companion_sha256 }}
+      PIN: ${{ inputs.pin }}
+      PREVIOUS: ${{ inputs.previous }}
+      PUBLISHED: ${{ inputs.published }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -95,39 +83,54 @@ jobs:
           node ../plugin/t3/build.mjs "$T3_ROOT" --prepare
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: inputs.url == ''
+        if: ${{ !inputs.published }}
         with:
-          name: companion-archive
+          name: companion-packages
           path: ${{ runner.temp }}/release
 
-      - name: Verify the build provenance of the published archive
-        if: inputs.url != '' && matrix.target == 'linux-x64-glibc'
+      - name: Write the pins
+        run: |
+          printf '%s' "$PIN" > "$RUNNER_TEMP/pin.json"
+          printf '%s' "$PREVIOUS" > "$RUNNER_TEMP/previous.json"
+          echo "COMPANION_SHA256=$(jq -r .companionSha256 "$RUNNER_TEMP/pin.json")" >> "$GITHUB_ENV"
+
+      - name: Verify the npm provenance of the published packages
+        if: inputs.published && matrix.target == 'linux-x64-glibc'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
-            --output "$RUNNER_TEMP/published.tar" "$URL"
-          echo "$ARCHIVE_SHA256  $RUNNER_TEMP/published.tar" | sha256sum --check
-          gh attestation verify "$RUNNER_TEMP/published.tar" --repo "$GITHUB_REPOSITORY" --source-ref refs/heads/master \
-            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/t3-companion-release.yml" --deny-self-hosted-runners
+          version="$(jq -r .releaseId "$RUNNER_TEMP/pin.json" | sed 's/^tracedecay-v//').0.0"
+          for target in $(jq -r '.packages | keys[]' "$RUNNER_TEMP/pin.json"); do
+            name="t3-companion-$target"
+            curl --proto '=https' --fail --silent --show-error --output "$RUNNER_TEMP/$target.tgz" \
+              "https://registry.npmjs.org/@tracedecay/$name/-/$name-$version.tgz"
+            curl --proto '=https' --fail --silent --show-error --retry 5 --retry-all-errors \
+              "https://registry.npmjs.org/-/npm/v1/attestations/@tracedecay%2f$name@$version" |
+              jq -ce '.attestations[] | select(.predicateType == "https://slsa.dev/provenance/v1") | .bundle' \
+              > "$RUNNER_TEMP/$target.jsonl"
+            gh attestation verify "$RUNNER_TEMP/$target.tgz" --bundle "$RUNNER_TEMP/$target.jsonl" --digest-alg sha512 \
+              --repo "$GITHUB_REPOSITORY" --source-ref refs/heads/master --deny-self-hosted-runners \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/t3-companion-release.yml"
+          done
 
       - name: Verify the bytes, install them and query the native worker
         run: |
-          source=${URL:-$(ls "$RUNNER_TEMP"/release/*.tar)}
-          node plugin/t3/release-candidate.mjs verify-hosted "$source" "$ARCHIVE_SHA256" "$COMPANION_SHA256" "$RUNNER_TEMP/candidate"
+          source=()
+          [[ "$PUBLISHED" == true ]] || source=("$RUNNER_TEMP/release")
+          node plugin/t3/release-candidate.mjs verify-packages "$RUNNER_TEMP/pin.json" "$RUNNER_TEMP/candidate" "${source[@]}"
           node plugin/t3/distribution.mjs install "$T3_ROOT" "$RUNNER_TEMP/installed" "$COMPANION_SHA256" "$RUNNER_TEMP/candidate/assets"
           node plugin/t3/qualification.mjs smoke "$RUNNER_TEMP/installed" "$COMPANION_SHA256"
-          if [[ -n "$PREVIOUS_URL" ]]; then
-            node plugin/t3/release-candidate.mjs verify-hosted "$PREVIOUS_URL" "$PREVIOUS_ARCHIVE_SHA256" \
-              "$PREVIOUS_COMPANION_SHA256" "$RUNNER_TEMP/previous"
+          if [[ -n "$PREVIOUS" ]]; then
+            node plugin/t3/release-candidate.mjs verify-packages "$RUNNER_TEMP/previous.json" "$RUNNER_TEMP/previous"
           fi
 
       - name: Rehearse failed verification, upgrade, offline restart and rollback through T3
         # The installer rehearsal drives POSIX signals and OpenSSL.
         if: runner.os != 'Windows'
         run: |
-          if [[ -n "$PREVIOUS_URL" ]]; then
-            export TD_PREVIOUS_DISTRIBUTION="$RUNNER_TEMP/previous/assets" TD_PREVIOUS_SHA256="$PREVIOUS_COMPANION_SHA256"
+          if [[ -n "$PREVIOUS" ]]; then
+            TD_PREVIOUS_SHA256=$(jq -r .companionSha256 "$RUNNER_TEMP/previous.json")
+            export TD_PREVIOUS_SHA256 TD_PREVIOUS_DISTRIBUTION="$RUNNER_TEMP/previous/assets"
           else
             echo 'First release: there is no earlier companion to upgrade from or roll back to.' >> "$GITHUB_STEP_SUMMARY"
           fi

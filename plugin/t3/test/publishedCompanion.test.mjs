@@ -1,6 +1,6 @@
-// Rehearse a companion opened by `release-candidate.mjs verify-hosted`. The T3
-// CLI installs those exact bytes from a loopback HTTPS origin, because T3 needs
-// a directory of files and GitHub serves one archive.
+// Rehearse a companion opened by `release-candidate.mjs verify-packages`. The
+// T3 CLI installs those exact bytes from a loopback HTTPS origin, laid out as an
+// npm file CDN serves them.
 import { test } from 'node:test';
 import { pinnedFirstInstall, pinnedFirstRefusals, pinnedRefusals, pinnedUpgrade } from './pinnedInstall.mjs';
 

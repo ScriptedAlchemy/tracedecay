@@ -13,7 +13,7 @@ esac
 test "$(git rev-parse HEAD)" = "$source_sha"
 retained_dir="$(mktemp -d)"
 trap 'rm -rf -- "$retained_dir"' EXIT
-mkdir binaries mcpbs inventories new-inventories release-dashboard new-dashboard
+mkdir binaries mcpbs npm inventories new-inventories release-dashboard new-dashboard
 
 release_state="$(python3 .release-automation/scripts/release-draft.py state \
   --repo "$repo" --tag "$tag" --source-sha "$source_sha" --profile "$profile" \
@@ -33,6 +33,7 @@ while IFS= read -r asset; do
   [[ -z "$asset" ]] && continue
   case "$asset" in
     tracedecay-dashboard.tgz | tracedecay-dashboard.tgz.sha256 | tracedecay-dashboard.spdx.json) ;;
+    tracedecay-standalone*.tgz) cp "$retained_dir/assets/$asset" "npm/$asset" ;;
     *.mcpb) cp "$retained_dir/assets/$asset" "mcpbs/$asset" ;;
     *.spdx.json) cp "$retained_dir/assets/$asset" "inventories/$asset" ;;
     *) cp "$retained_dir/assets/$asset" "binaries/$asset" ;;
@@ -48,6 +49,13 @@ if [[ "$build_required" == true ]]; then
     destination="mcpbs/$(basename "$artifact")"
     [[ -e "$destination" ]] || cp "$artifact" "$destination"
   done
+  # Every target packs the main package, but only the listed one ships it.
+  jq -r --arg version "${tag#v}" \
+    '.include[] | . as $target | (.npm // [])[] | "\($target.name) tracedecay-\(.)-\($version).tgz"' \
+    .github/release-targets.json > "$retained_dir/npm-names"
+  while read -r platform package; do
+    [[ -e "npm/$package" || ! -d "new-npm/npm-packages-$platform" ]] || cp "new-npm/npm-packages-$platform/$package" "npm/$package"
+  done < "$retained_dir/npm-names"
   for scope in new-inventory-scopes/*.json; do
     [[ -f "$scope" ]] || continue
     platform="$(jq -r '.platform' "$scope")"
@@ -97,7 +105,11 @@ for artifact in release-dashboard/*; do
 done
 python3 .release-automation/scripts/check-release-artifacts.py \
   --manifest .github/release-targets.json --tag "$tag" --profile "$profile" \
-  --binaries binaries --mcpbs mcpbs --inventories inventories --dashboard release-dashboard
+  --binaries binaries --mcpbs mcpbs --npm npm --inventories inventories --dashboard release-dashboard
+if [[ -n "$(ls npm)" ]]; then
+  python3 .release-automation/scripts/npm-release-packages.py verify \
+    --manifest .github/release-targets.json --tag "$tag" --prefix "$prefix" --npm npm --archives binaries
+fi
 for bundle in mcpbs/*.mcpb; do
   platform="${bundle#mcpbs/"${prefix}-${tag}-"}"
   platform="${platform%.mcpb}"
@@ -117,5 +129,8 @@ done
 
 (cd binaries && sha256sum -- "$prefix"-*) > SHA256SUMS
 (cd mcpbs && sha256sum -- *.mcpb) >> SHA256SUMS
+if [[ -n "$(ls npm)" ]]; then
+  (cd npm && sha256sum -- *.tgz) >> SHA256SUMS
+fi
 (cd inventories && sha256sum -- *.spdx.json) >> SHA256SUMS
 (cd release-dashboard && sha256sum -- *) >> SHA256SUMS
