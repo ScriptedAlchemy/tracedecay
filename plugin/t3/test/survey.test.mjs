@@ -50,7 +50,7 @@ test('a registered folder has visible doors without Git history, source or graph
   assert.equal(page.source, 'workspace');
   assert.equal(page.partial, true);
   assert.deepEqual([page.head, page.branch, page.baseline, page.tips, page.changes], [null, null, null, [], []]);
-  assert.deepEqual(page.entries.map(e => [e.path, e.folder]), [['garden', true], ['map.txt', false]]);
+  assert.deepEqual(page.entries.map(e => [e.path, e.folder]), [['map.txt', false], ['garden', true]]);
   assert.equal(page.total, 2);
   assert.deepEqual((await read({ filesOnly: true })).entries.map(e => e.path), ['map.txt']);
   assert.deepEqual((await read({ search: 'GARD' })).entries.map(e => e.path), ['garden']);

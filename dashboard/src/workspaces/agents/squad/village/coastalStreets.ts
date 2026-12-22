@@ -1,5 +1,5 @@
 import * as T from 'three';
-import { buildingCharacter, folderCharacter } from './buildingCharacter.ts';
+import { buildingCharacter } from './buildingCharacter.ts';
 import { squadHash } from '../layout.ts';
 import { streetStyle, type DistrictSite } from './coastalDistrict.ts';
 import type { WorldRoute } from './worldmap.ts';
@@ -8,10 +8,12 @@ import { streetKit, type Facades, type StreetKit } from './streetKit.ts';
 import { brush } from './paint.ts';
 import { meadowClump } from './vegetation.ts';
 import { flag } from './fileStreet.ts';
+import { neighbourhoodGate, waysideGate } from './neighbourhoodGate.ts';
 import { nameParts } from './fileName.ts';
 import { conduits } from './streetPipes.ts';
 import { doorstep } from './streetDistance.ts';
-import { streetTerrain, type LandWidth, type MapBounds } from './streetTerrain.ts';
+import type { LandShape } from './worldPlan.ts';
+import { streetTerrain, type MapBounds } from './streetTerrain.ts';
 
 const graphemes = typeof Intl.Segmenter === 'function' && new Intl.Segmenter();
 function letters(text: string) {
@@ -135,43 +137,17 @@ function parcelSign(parent: T.Group, site: string, label: string, warning: boole
   panel(plaque, new T.MeshBasicMaterial({ map: paint }), 0, 0, 0.03, 1.68, 0.378);
 }
 
-const leaf = new T.OctahedronGeometry(1);
-leaf.userData.shared = true;
-
-// Grow flowering trellises above the existing planters, inside the parcel.
-// A folder's surveyed size sets their height. Only scoped code links light lamps.
+// Only scoped code links light lamps.
 function frontage(house: T.Group, site: DistrictSite) {
   const entry = site.entry ?? site.region?.entry;
   if (!entry) return;
-  const tiers = entry.folder ? Math.min(5, 1 + Math.floor(Math.log2(Math.max(1, entry.files)) / 2)) : 0;
   const lamps = site.entry ? Math.min(4, site.linkedPlots ?? 0) : 0;
   for (const side of [-1, 1]) {
     const count = Math.floor((lamps + Number(side > 0)) / 2);
-    if (!tiers && !count) continue;
-    const x = side * 1.74;
-    const height = Math.max(.64 + tiers * .27, count ? 1.45 : 0);
-    box(house, '#68412c', x, height / 2, 1.86, .072, height, .072);
-    for (let i = 0; i < tiers; i++) {
-      const y = .64 + i * .27;
-      box(house, '#955930', x, y, 1.86, .76, .05, .06);
-      for (let j = -2; j <= 2; j++) {
-        const xx = x + .15 * j;
-        const top = y + .05 * Math.sin(i * 4 + j);
-        for (const tilt of [-1, 1]) {
-          const blade = shape(house, leaf, tilt < 0 ? '#356839' : '#81a53c',
-            xx + .06 * tilt, top + .04, 1.92, .126, .055, .067);
-          blade.rotation.z = tilt * (.6 + .24 * Math.sin(i + j));
-        }
-        if ((i + j) % 2) continue;
-        for (let k = 0; k < 7; k++) {
-          const width = .065 - .006 * k;
-          shape(house, leaf, ['#fff1e7', '#dc8fca', '#b55898'][k % 3]!,
-            xx + Math.cos(k * 2.4) * width, top - .029 * k, 2.01 + Math.sin(k * 2.4) * width,
-            width, .052, width);
-        }
-      }
-    }
     if (!count) continue;
+    const x = side * 1.74;
+    const height = 1.45;
+    box(house, '#68412c', x, height / 2, 1.86, .072, height, .072);
     const rail = group(house, x, height, 1.94);
     rail.name = 'code-lanterns';
     box(rail, '#51342a', 0, 0, 0, .84, .07, .27);
@@ -186,6 +162,36 @@ function frontage(house: T.Group, site: DistrictSite) {
       ball(lamp, '#e59c44', 0, .29, 0, .038);
     }
   }
+}
+
+/** A gate on the lane itself. It has no shell to furnish and no room to enter. */
+function gateway(parent: T.Object3D, site: DistrictSite, seed: number, title = site.label) {
+  const root = group(parent, site.x, site.y, site.z);
+  root.name = site.key;
+  function build() {
+    const gate = group(root);
+    neighbourhoodGate(gate, site, title, seed ^ squadHash(site.key));
+    batch(gate);
+    return gate;
+  }
+  let gate = build();
+  return {
+    get site() { return site; },
+    rail: undefined,
+    fittings: root,
+    refresh(next: DistrictSite, _facades: Facades | undefined, label = next.label) {
+      if (next.x !== site.x || next.y !== site.y || next.z !== site.z || next.gateway?.kind !== site.gateway?.kind) return false;
+      if (label !== title || JSON.stringify(next) !== JSON.stringify(site)) {
+        site = next;
+        title = label;
+        dispose(gate);
+        gate = build();
+      }
+      return true;
+    },
+    furnish() {},
+    close() { dispose(root); },
+  };
 }
 
 function parcel(parent: T.Object3D, site: DistrictSite, seed: number, title?: string) {
@@ -215,29 +221,20 @@ function parcel(parent: T.Object3D, site: DistrictSite, seed: number, title?: st
     }
   }
   batch(house);
-  let folderDetails: T.Group | undefined;
-  let bounds: T.Box3 | undefined;
   // Survey refreshes can briefly withdraw the graph and then return it.
   // Keep the foundation and its occupied rooms while the trim and roof change.
   function decorate() {
-    bounds = undefined;
     const trim = group(house);
+    if (site.gateway) {
+      waysideGate(trim, site, title ?? site.label);
+      batch(trim);
+      return trim;
+    }
     if (title !== undefined) parcelSign(trim, key, title, !!site.warning);
     frontage(trim, site);
     const entry = site.entry ?? site.region?.entry;
-    folderDetails = undefined;
-    if (entry?.folder) {
-      const details = new T.Group();
-      folderCharacter(trim, entry, details);
-      if (details.children.length) folderDetails = details;
-    } else buildingCharacter(trim, site.profile, stamp, entry?.bytes);
+    buildingCharacter(trim, site.profile, stamp, entry?.bytes);
     batch(trim);
-    if (folderDetails) {
-      batch(folderDetails);
-      folderDetails.name = 'folder-windows';
-      folderDetails.visible = false;
-      trim.add(folderDetails);
-    }
     if (site.entry?.changed) batch(flag(trim, site.entry.changed, { x: 1.24, z: 2.26, scale: 0.78 }));
     return trim;
   }
@@ -250,18 +247,6 @@ function parcel(parent: T.Object3D, site: DistrictSite, seed: number, title?: st
     get site() { return site; },
     get rail() { return trim.getObjectByName('code-lanterns'); },
     fittings,
-    folderBounds() {
-      if (building && (site.entry ?? site.region?.entry)?.folder)
-        return bounds ??= new T.Box3().setFromObject(house);
-    },
-    detail(camera: T.Vector3) {
-      if (!folderDetails) return false;
-      const reach = folderDetails.visible ? 22 : 18;
-      const nearby = (camera.x - x) ** 2 + (camera.y - y - 4) ** 2 + (camera.z - z) ** 2 < reach ** 2;
-      if (folderDetails.visible === nearby) return false;
-      folderDetails.visible = nearby;
-      return true;
-    },
     refresh(next: DistrictSite, facades: Facades | undefined, label?: string) {
       if (next.x !== x || next.y !== y || next.z !== z || next.lane !== site.lane || next.side !== side ||
           next.entry?.path !== site.entry?.path || next.entry?.folder !== site.entry?.folder ||
@@ -281,7 +266,8 @@ function parcel(parent: T.Object3D, site: DistrictSite, seed: number, title?: st
       return true;
     },
     furnish(facades: Facades) {
-      bounds = undefined;
+      // A folder is never a building, even where its streets are unknown.
+      if (site.gateway) return;
       building = facades(style);
       house.add(building);
     },
@@ -295,7 +281,8 @@ function parcel(parent: T.Object3D, site: DistrictSite, seed: number, title?: st
 
 export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material, ready?: (available: boolean) => void,
   shared?: StreetKit) {
-  const homes = new Map<string, ReturnType<typeof parcel>>();
+  const homes = new Map<string, ReturnType<typeof parcel> | ReturnType<typeof gateway>>();
+  const onLane = (site: DistrictSite) => !!site.gateway && site.gateway.kind !== 'wayside';
   const kit = shared ?? streetKit();
   let facades = kit.current;
   let loading = false;
@@ -323,7 +310,7 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
   let surveyView = false;
   let routes: readonly WorldRoute[] = [];
   let layout = '', visible = '';
-  let breadth: LandWidth | undefined;
+  let shape: LandShape | undefined;
   let focus: string | undefined;
   paving.userData.shared = 'world';
   return {
@@ -335,10 +322,10 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
       if (!shared) kit.close();
       paving.userData.shared = false;
     },
-    update(sites: readonly DistrictSite[], links: readonly WorldRoute[], width?: LandWidth) {
+    update(sites: readonly DistrictSite[], links: readonly WorldRoute[], land?: LandShape) {
       const next = JSON.stringify(sites);
-      if (next !== layout || width !== breadth) {
-        breadth = width;
+      if (next !== layout || land !== shape) {
+        shape = land;
         layout = next;
         plots.clear();
         for (const site of sites) {
@@ -359,11 +346,11 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
         // mounted neighbors, but retire withdrawn or changed signs immediately.
         for (const [key, home] of homes) {
           const nextSite = plots.get(key);
-          if (nextSite && home.refresh(nextSite, facades, signs.get(key))) continue;
+          if (nextSite && !!nextSite.gateway === !!home.site.gateway && home.refresh(nextSite, facades, signs.get(key))) continue;
           home.close();
           homes.delete(key);
         }
-        ground.update(plots.values(), width);
+        ground.update(plots.values(), land);
         visible = '';
       }
       routes = links;
@@ -372,11 +359,10 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
     building(key: string) {
       return facades ? homes.get(key)?.fittings.parent : undefined;
     },
-    folderBounds: (key: string) => homes.get(key)?.folderBounds(),
     civic(key: string) {
       const home = homes.get(key);
       const site = home?.site;
-      if (facades && site && (site.project || site.home || site.entry?.folder || site.region?.entry.folder))
+      if (facades && site && (site.project || site.home))
         return home!.fittings;
     },
     fittings(key: string, path: string) {
@@ -389,7 +375,7 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
       // Request another frame until the stopped neighborhood is fully planted.
       return !!advance || ground.settling;
     },
-    focus(at: T.Vector3, path: string, overview?: MapBounds, camera = at) {
+    focus(at: T.Vector3, path: string, overview?: MapBounds) {
       let changed = ground.focus(at, overview);
       const cell = [Math.round(at.x / 2), Math.round(at.z / 2),
         overview?.center.x, overview?.center.z, overview?.radius].join(',');
@@ -410,7 +396,7 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
             for (const site of rows.get(row) ?? []) {
               if (homes.has(site.key) || site.facade && path !== site.key) continue;
               if (Math.hypot(at.x - site.x, at.z - site.z) >= mountRadius && !mapped(site)) continue;
-              const home = parcel(scene, site, seed, signs.get(site.key));
+              const home = onLane(site) ? gateway(scene, site, seed, signs.get(site.key)) : parcel(scene, site, seed, signs.get(site.key));
               homes.set(site.key, home);
               if (facades) home.furnish(facades);
               else if (!loading) void load();
@@ -438,9 +424,6 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
         pipes = links.length ? group(scene) : undefined;
         advance = pipes && conduits(pipes, plots.values(), links, homes);
         changed = true;
-      }
-      for (const home of homes.values()) {
-        if (home.detail(camera)) changed = true;
       }
       return changed;
     },

@@ -12,6 +12,7 @@ import { dispose } from './village/models.ts';
 import { districtPlaces, districtRoute, placeTable, type DistrictSite } from './village/coastalDistrict.ts';
 import { addresses, coastalRoute } from './village/coastalRoutes.ts';
 import { streetKit } from './village/streetKit.ts';
+import { surveyPages } from './village/surveyPage.testHelper.ts';
 import { crossing, roadPosition } from './village/threadTravel.ts';
 import { mountWorld, type WorldView } from './village/world.ts';
 import './village/CoastalWalk.tsx';
@@ -1490,335 +1491,122 @@ it('retries the exact street after a failed census without leaving the current f
   expect(readMap.mock.calls.filter(([query]) => query.directory === 'garden')).toHaveLength(2);
 });
 
-const gardenParcel = projectMap([{ ...entry('garden', true), ordinal: 0, parcel: 24 }]);
-const roseParcel = projectMap([{ ...entry('garden/rose.ts'), ordinal: 0, parcel: 25 }]);
-
-it.each(['hall', 'interior'])('walks back from the %s to the original folder gate without reselecting it', async source => {
-  const readMap = vi.fn(async ({ directory }: MapQuery) => directory ? roseParcel : gardenParcel);
-  render(squad({ readMap }));
-  const walk = await openWalk();
-  const ui = within(walk);
-  await ui.findByRole('option', { name: 'garden' });
-  const address = chooseFootpath(walk, 'garden');
+// A checkout with real lots: a folder with a subfolder, and a chain that holds no files on the way.
+const garden = surveyPages('garden', ['README.ts', 'garden/rose.ts', 'garden/shed/spade.ts', 'maps/old/north/sea.ts']);
+const gardenDoor = (path: string) => JSON.stringify(['path', 'garden-tree', path]);
+const gardenPages = () => vi.fn(async ({ directory, offset, locate }: MapQuery) => {
+  const page = garden.page(directory, offset);
+  return locate ? { ...page, entries: page.entries.map((entry, ordinal) => ({ ...entry, ordinal })) } : page;
+});
+async function openGarden(readMap: NonNullable<ProjectWork['readMap']>, extra: Partial<ProjectWork> = {}) {
+  render(squad({ startOnFoot: true, readMap, ...extra }));
+  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  await within(walk).findByRole('option', { name: 'README.ts' });
+  await waitFor(() => expect(position).toHaveBeenCalled());
+  return walk;
+}
+/** Stand at a door and let the streets around it load. */
+async function standAt(walk: HTMLElement, path: string) {
+  await within(walk).findByRole('option', { name: path });
+  chooseFootpath(walk, path, gardenDoor(path));
   walkTo(walk, 'ArrowUp');
-  fireEvent.keyDown(walk, { key: 'ArrowDown' });
-  fireEvent.keyUp(walk, { key: 'ArrowDown' });
-  const [pose, , look] = position.mock.lastCall!;
-  expect(pose).toMatchObject({ path: address, facing: -1 });
-  fireEvent.keyDown(walk, { key: 'Enter' });
-  await waitFor(() => expect(walk.dataset.follow).toBe('walking'));
+  await act(() => new Promise(resolve => setTimeout(resolve, 200)));
+}
+
+it('names a folder’s gate, keeps its card for the keyboard, and needs no button to go in', async () => {
+  const walk = await openGarden(gardenPages()), ui = within(walk);
+  await standAt(walk, 'garden');
+  expect(ui.getByRole('status').textContent).toContain('Entrance to the garden neighbourhood');
+  const card = await ui.findByRole('region', { name: 'Neighbourhood entrance' });
+  await waitFor(() => expect(card.textContent).toContain('2 files · No changes'));
+  expect(ui.queryByRole('button', { name: 'Enter folder' })).toBeNull();
+  expect(ui.queryByRole('button', { name: 'Look inside' })).toBeNull();
+  // The next step to the right is the folder's own file, and the one after that its subfolder.
+  for (const path of ['garden/rose.ts', 'garden/shed', 'garden/shed/spade.ts', 'maps/old/north']) {
+    fireEvent.keyDown(walk, { key: 'ArrowRight' });
+    fireEvent.keyUp(walk, { key: 'ArrowRight' });
+    runFrames(3);
+    expect(walk.dataset.road).toBe(gardenDoor(path));
+    await act(() => new Promise(resolve => setTimeout(resolve, 300)));
+  }
+  // One gate stands for the whole chain, and says so.
+  await waitFor(() => expect(ui.getByRole('region', { name: 'Neighbourhood entrance' }).textContent).toContain('Also begins here: maps · maps/old'));
+});
+
+it('leads from a gate to its subfolders by keyboard', async () => {
+  const user = userEvent.setup();
+  const walk = await openGarden(gardenPages()), ui = within(walk);
+  await standAt(walk, 'garden');
+  const list = await ui.findByText('1 subfolder from here');
+  list.focus();
+  fireEvent.click(list);
+  const button = ui.getByRole('button', { name: 'Walk to garden/shed' });
+  button.focus();
+  await user.keyboard('{Enter}');
   runFrames(3);
+  expect(walk.dataset.road).toBe(gardenDoor('garden/shed'));
   expect(walk.dataset.zone).toBe('Gate');
+});
+
+it.each(['hall', 'interior'])('walks from the %s to the gate of the enclosing folder', async source => {
+  const walk = await openGarden(gardenPages()), ui = within(walk);
+  await standAt(walk, 'garden');
+  await standAtLoaded(walk, 'garden/shed/spade.ts');
   walkTo(walk, 'ArrowDown');
-  chooseFootpath(walk, 'Guild hall · garden');
+  chooseFootpath(walk, 'Guild hall · garden/shed');
   walkTo(walk, 'ArrowUp');
   if (source === 'interior') fireEvent.keyDown(walk, { key: 'Enter' });
   const panel = source === 'interior' ? walk.querySelector<HTMLElement>('.td-civic-interior')! : walk;
-  const parent = within(panel).getByRole('button', { name: 'Parent folder' });
-  parent.focus();
-  fireEvent.click(parent);
-  expect.soft(walk.dataset.road).toBe('hall');
-  expect.soft(walk.dataset.zone).toBe('Gate');
+  fireEvent.click(within(panel).getByRole('button', { name: 'Parent folder' }));
   await waitFor(() => expect(walk.dataset.follow).toBe('walking'));
   runFrames(3);
-  expect(walk.dataset.road).toBe(address);
+  expect(walk.dataset.road).toBe(gardenDoor('garden'));
   expect(walk.dataset.zone).toBe('Gate');
-  expect(position).toHaveBeenLastCalledWith(pose, 0, look, false);
   expect(document.activeElement).toBe(walk);
-  expect(ui.getByRole('button', { name: 'Enter folder' })).toBeTruthy();
+  expect(ui.queryByText('That folder’s gate could not be verified.')).toBeNull();
 });
-
-async function enterParcelFolder(readMap: NonNullable<ProjectWork['readMap']>) {
-  const user = userEvent.setup();
-  render(squad({ startOnFoot: true, readMap }));
-  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
-  const ui = within(walk);
-  await ui.findByRole('option', { name: 'garden' });
-  chooseFootpath(walk, 'garden');
-  await user.click(ui.getByRole('button', { name: 'Go to gate' }));
-  ui.getByRole('button', { name: 'Enter folder' }).focus();
-  await user.keyboard('{Enter}');
-  expect(walk.dataset.road).toBe('departure');
-  expect(walk.dataset.zone).toBe('Gate');
-  return { user, walk, ui };
+async function standAtLoaded(walk: HTMLElement, path: string) {
+  walkTo(walk, 'ArrowDown');
+  await standAt(walk, path);
 }
 
-function returnFromHall(walk: HTMLElement) {
-  walkTo(walk, 'ArrowDown');
-  chooseFootpath(walk, 'Guild hall · garden');
-  walkTo(walk, 'ArrowUp');
-  fireEvent.click(within(walk).getByRole('button', { name: 'Parent folder' }));
-}
-
-it.each(['first', 'later', 'foreign', 'manual'])('reacquires the parent after a file remount on a %s street', async street => {
-  const path = 'garden/rose.ts', key = JSON.stringify(['path', 'project', path]);
-  const gate = {
-    checkoutId: 'project', branch: 'main', head: 'head', path,
-    pose: { path: key, facing: 1 as const, distance: 1, side: 0 },
-    route: { path: key, length: 1, near: 1, far: 1 },
-  };
-  const entries = Array.from({ length: 14 }, (_, ordinal) =>
-    ({ ...entry(ordinal === 13 ? 'garden' : 'album-' + ordinal, true), ordinal, parcel: ordinal + 11 }));
-  let finish!: (result: RepositorySurvey) => void;
-  const located = new Promise<RepositorySurvey>(resolve => { finish = resolve; });
-  const readMap = vi.fn(async ({ directory, locate, offset }: MapQuery) => {
-    if (directory) return roseParcel;
-    if (street === 'first') return gardenParcel;
-    if (locate) return located;
-    return { ...projectMap(entries, offset), largest: entries.slice(0, 6) };
-  });
-  render(squad({ startOnFoot: true, readMap, returnGate: () => gate }));
-  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
-  await waitFor(() => expect(walk.dataset.zone).toBe('Gate'));
-  expect(walk.dataset.road).toBe(key);
-  returnFromHall(walk);
-  if (street !== 'first') {
-    await waitFor(() => expect(readMap.mock.lastCall?.[0].locate).toBe('garden'));
-    if (street === 'manual') fireEvent.click(within(walk).getByText('Return to square'));
-    await act(async () => finish({ ...projectMap(entries, 12), largest: [],
-      ...(street === 'foreign' && { checkoutId: 'other' }) }));
-    if (street === 'manual' || street === 'foreign') {
-      runFrames(3);
-      expect(walk.dataset.road).toBe('hall');
-      expect(walk.dataset.zone).toBe(street === 'manual' ? 'Market square' : 'Gate');
-      expect(!!within(walk).queryByText('The previous folder gate could not be verified.')).toBe(street === 'foreign');
-      return;
-    }
-    fireEvent(document, new Event('visibilitychange'));
-    await waitFor(() => expect(readMap).toHaveBeenCalledWith({ directory: '', offset: 12, branches: false }, expect.anything()));
-  }
-  await waitFor(() => expect(walk.dataset.follow).toBe('walking'));
-  runFrames(3);
-  expect(walk.dataset.road).toBe(JSON.stringify(['path', 'project', 'garden']));
-  expect(walk.dataset.zone).toBe('Gate');
-  expect(document.activeElement).toBe(walk);
-  expect(within(walk).getByRole('button', { name: 'Enter folder' })).toBeTruthy();
-});
-
-it.each(['blur', 'overview', 'manual'])('keeps a normal-motion parent return safe across %s and reindexing', async interrupt => {
-  vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: false }));
-  let generation = 'old';
-  const readMap = vi.fn(async ({ directory }: MapQuery) => ({
-    ...(directory ? roseParcel : gardenParcel), source: 'indexed' as const, projectId: 'index', generation,
-  }));
-  render(squad({ readMap }));
-  let walk = await openWalk();
-  await within(walk).findByRole('option', { name: 'garden' });
-  const address = chooseFootpath(walk, 'garden');
-  walkTo(walk, 'ArrowUp');
-  const [pose, , look] = position.mock.lastCall!;
-  fireEvent.keyDown(walk, { key: 'Enter' });
-  await waitFor(() => expect(walk.dataset.follow).toBe('walking'));
-  runFrames(250);
-  generation = 'fresh';
-  returnFromHall(walk);
-  await waitFor(() => expect(walk.dataset.follow).toBe('walking'));
-  runFrames(5);
-  expect(walk.dataset.road).toBe('hall');
-  if (interrupt === 'blur') {
-    fireEvent(window, new Event('blur'));
-    const paused = position.mock.lastCall![0];
-    runFrames(250);
-    expect(position.mock.lastCall![0]).toEqual(paused);
-    fireEvent(window, new Event('focus'));
-  } else if (interrupt === 'overview') {
-    fireEvent.keyDown(walk, { key: 'm' });
-    runFrames(5);
-    walk = await openWalk();
-  } else {
-    fireEvent.keyDown(walk, { key: 'ArrowDown' });
-    fireEvent.keyUp(walk, { key: 'ArrowDown' });
-    fireEvent(document, new Event('visibilitychange'));
-    await waitFor(() => expect(readMap).toHaveBeenCalledTimes(4));
-  }
-  runFrames(250);
-  expect(walk.dataset.follow).toBeUndefined();
-  expect(within(walk).queryByText('The previous folder gate could not be verified.')).toBeNull();
-  if (interrupt === 'manual') expect(walk.dataset.road).toBe('hall');
-  else {
-    expect(walk.dataset.road).toBe(address);
-    expect(walk.dataset.zone).toBe('Gate');
-    expect(position).toHaveBeenLastCalledWith(pose, 0, look, false);
-  }
-});
-
-it('returns to a later street through a refresh, keeping the chosen parcel and manual look', async () => {
-  const plots = Array.from({ length: 14 }, (_, ordinal) =>
-    ({ ...entry('garden-' + ordinal, true), ordinal, parcel: 24 + ordinal }));
-  const readMap = vi.fn(async ({ directory, offset }: MapQuery) => directory
-    ? projectMap([{ ...entry(directory + '/rose.ts'), parcel: 60 + Number(directory.split('-')[1]) }])
-    : { ...projectMap(plots, offset), largest: plots.slice(0, 6), observedAt: Date.now() });
-  render(squad({ readMap }));
-  const walk = await openWalk();
-  const ui = within(walk);
-  await ui.findByRole('option', { name: 'garden-0' });
-  // The second page arrives because the player walks up to the first one.
-  chooseFootpath(walk, 'garden-0');
-  walkTo(walk, 'ArrowUp');
-  await ui.findAllByRole('option', { name: 'garden-13' });
-  walkTo(walk, 'ArrowDown');
-  const key = chooseFootpath(walk, 'garden-13');
-  walkTo(walk, 'ArrowUp');
-  walk.setPointerCapture = vi.fn();
-  for (const [type, x] of [['pointerdown', 100], ['pointermove', 140], ['lostpointercapture', 140]] as const) {
-    const event = new MouseEvent(type, { clientX: x, bubbles: true });
-    Object.defineProperty(event, 'pointerId', { value: 3 });
-    fireEvent(walk, event);
-  }
-  const [pose, , look] = position.mock.lastCall!;
-  expect(look.yaw).toBe(-.16);
-  fireEvent.click(ui.getByText('Enter folder'));
-  await waitFor(() => expect(walk.dataset.follow).toBe('walking'));
-  runFrames(3);
-  fireEvent.click(ui.getByText('Return to square'));
-  chooseFootpath(walk, 'Guild hall · garden-13');
-  walkTo(walk, 'ArrowUp');
-  fireEvent.click(ui.getByText('Parent folder'));
-  await waitFor(() => expect(walk.dataset.follow).toBe('walking'));
-  fireEvent(document, new Event('visibilitychange'));
-  await act(async () => {});
-  runFrames(3);
-  expect(walk.dataset.road).toBe(key);
-  expect(position).toHaveBeenLastCalledWith(pose, 0, look, false);
-  expect(document.activeElement).toBe(walk);
-});
-
-it.each(['removed', 'moved', 'revision', 'denied', 'manual'])('does not take over after a %s parent return', async reason => {
-  let finish!: (page: RepositorySurvey) => void;
+it.each(['revision', 'denied', 'manual'])('stays put after a %s look-up of a folder’s gate', async reason => {
+  const read = gardenPages();
+  let finish!: (page: RepositorySurvey) => void, returning = false;
   const pending = new Promise<RepositorySurvey>(resolve => { finish = resolve; });
-  let returned = false;
-  const parents = vi.fn(async () => {
-    if (!returned) return gardenParcel;
-    if (parents.mock.calls.length > 2) return gardenParcel;
-    if (reason === 'denied') throw new Error('Unavailable');
-    return pending;
-  });
-  const readMap: NonNullable<ProjectWork['readMap']> = async ({ directory }) => directory ? roseParcel : parents();
-  const { walk, ui } = await enterParcelFolder(readMap);
-  await waitFor(() => expect(walk.dataset.follow).toBe('walking'));
-  runFrames(3);
-  fireEvent.click(ui.getByText('Return to square'));
+  const walk = await openGarden(async (query, signal) => {
+    if (returning && !query.directory && reason === 'denied') throw new Error('Unavailable');
+    return returning && !query.directory ? pending : read(query);
+  }), ui = within(walk);
+  await standAt(walk, 'garden');
+  await standAtLoaded(walk, 'garden/rose.ts');
+  walkTo(walk, 'ArrowDown');
   chooseFootpath(walk, 'Guild hall · garden');
   walkTo(walk, 'ArrowUp');
-  returned = true;
-  fireEvent.click(ui.getByText('Parent folder'));
+  returning = true;
+  fireEvent.click(ui.getByRole('button', { name: 'Parent folder' }));
   if (reason === 'manual') fireEvent.click(ui.getByText('Return to square'));
-  await waitFor(() => expect(parents).toHaveBeenCalledTimes(2));
-  if (reason === 'denied') {
-    fireEvent.click(await ui.findByText('Retry directory'));
-    await waitFor(() => expect(parents).toHaveBeenCalledTimes(3));
-  } else {
-    await act(async () => finish(reason === 'removed' ? projectMap([{ ...entry('other', true), parcel: 24 }])
-      : reason === 'moved' ? projectMap([{ ...entry('garden', true), parcel: 48 }])
-      : reason === 'revision' ? { ...gardenParcel, head: 'next' } : gardenParcel));
-  }
+  await act(async () => finish(reason === 'revision' ? { ...garden.page(''), head: 'next' } : garden.page('')));
   runFrames(3);
   expect(walk.dataset.follow).toBeUndefined();
   expect(walk.dataset.road).toBe('hall');
-  expect(walk.dataset.zone).toBe(reason === 'manual' ? 'Market square' : 'Gate');
-  expect(!!ui.queryByText('The previous folder gate could not be verified.')).toBe(reason !== 'manual');
-  expect(document.activeElement).toBe(walk);
+  expect(!!ui.queryByText('That folder’s gate could not be verified.')).toBe(reason !== 'manual');
 });
 
-it.each(['before', 'after'])('honors a Map gate selected %s a delayed parent survey resolves', async when => {
-  let finish!: (page: RepositorySurvey) => void;
-  const pending = new Promise<RepositorySurvey>(resolve => { finish = resolve; });
-  const readMap = vi.fn<NonNullable<ProjectWork['readMap']>>()
-    .mockResolvedValueOnce(gardenParcel)
-    .mockResolvedValueOnce(roseParcel)
-    .mockReturnValueOnce(pending)
-    .mockResolvedValue(gardenParcel);
-  const { walk } = await enterParcelFolder(readMap);
-  await waitFor(() => expect(walk.dataset.follow).toBe('walking'));
-  runFrames(3);
-  returnFromHall(walk);
-  await waitFor(() => expect(readMap).toHaveBeenCalledTimes(3));
-  fireEvent.keyDown(walk, { key: 'm' });
-  if (when === 'after') await act(async () => finish(gardenParcel));
-  act(() => project({ level: 'home', detailed: 0, residents: 0, tags: [{ key: 'gate:library', x: 200, y: 130 }] }));
-  fireEvent.click(screen.getByRole('button', { name: 'Walk to Library · West lane' }));
-  if (when === 'before') await act(async () => finish(gardenParcel));
-  runFrames(3);
-  expect(walk.dataset.road).toBe('library');
-  expect(walk.dataset.zone).toBe('Gate');
-  expect(walk.dataset.follow).toBeUndefined();
-  expect(document.activeElement).toBe(walk);
-  expect(within(walk).queryByText('The previous folder gate could not be verified.')).toBeNull();
-});
-
-it('reports a stalled parcel folder read at the gate and retries there by keyboard', async () => {
-  let fail!: (error: Error) => void;
-  const pending = new Promise<RepositorySurvey>((_, reject) => { fail = reject; });
-  let finish!: (value: RepositorySurvey) => void;
-  const retry = new Promise<RepositorySurvey>(resolve => { finish = resolve; });
-  const readMap = vi.fn<NonNullable<ProjectWork['readMap']>>()
-    .mockResolvedValueOnce(gardenParcel)
-    .mockReturnValueOnce(pending)
-    .mockReturnValueOnce(retry);
-
-  const { user, walk, ui } = await enterParcelFolder(readMap);
-  await waitFor(() => expect(readMap).toHaveBeenCalledTimes(2));
-  expect.soft(ui.queryByText('Reading directory…')).not.toBeNull();
-  expect(ui.queryByText('garden')).toBeNull();
+it('shows a submodule as a closed gate on its street and says what can’t be read', async () => {
+  const pages = surveyPages('garden', ['README.ts', 'vendor/library']);
+  const readMap = async ({ directory }: MapQuery) => {
+    const page = pages.page(directory);
+    return { ...page, entries: page.entries.map(entry => entry.path === 'vendor/library'
+      ? { ...entry, folder: true, repository: true, files: 0 } : entry) };
+  };
+  const walk = await openGarden(readMap), ui = within(walk);
+  await standAt(walk, 'vendor');
+  await standAtLoaded(walk, 'vendor/library');
+  const card = ui.getByRole('region', { name: 'Neighbourhood entrance' });
+  expect(card.textContent).toContain('Entrance to a separate Git repository');
+  expect(card.textContent).toContain('this survey can’t read them');
   expect(ui.queryByRole('button', { name: 'Enter folder' })).toBeNull();
-  expect(ui.queryByRole('button', { name: 'Retry directory' })).toBeNull();
-  await act(async () => fail(new Error('Directory read timed out')));
-  expect.soft(ui.queryByText('Directory unavailable')).not.toBeNull();
-  expect(document.activeElement).toBe(walk);
-  await user.tab();
-  await user.tab();
-  expect(document.activeElement).toBe(ui.getByRole('button', { name: 'Retry directory' }));
-  await user.keyboard('{Enter}');
-  expect(document.activeElement).toBe(walk);
-  await ui.findByText('Reading directory…');
-  expect(ui.queryByText('Directory unavailable')).toBeNull();
-  expect(ui.queryByRole('button', { name: 'Enter folder' })).toBeNull();
-  expect(ui.queryByRole('button', { name: 'Retry directory' })).toBeNull();
-
-  await act(async () => finish(roseParcel));
-  await waitFor(() => expect(walk.dataset.follow).toBe('walking'));
-  runFrames(3);
-  expect(walk.dataset.zone).toBe('Gate');
-  expect(ui.getByRole('status').textContent).toContain('garden/rose.ts');
-  expect(document.activeElement).toBe(walk);
-  expect(readMap.mock.calls.filter(([query]) => query.directory === 'garden')).toHaveLength(2);
-});
-
-it('walks automatically into the parcel folder when its first read succeeds', async () => {
-  const readMap = vi.fn<NonNullable<ProjectWork['readMap']>>()
-    .mockResolvedValueOnce(gardenParcel)
-    .mockResolvedValueOnce(roseParcel);
-  const { walk, ui } = await enterParcelFolder(readMap);
-  await waitFor(() => expect(walk.dataset.follow).toBe('walking'));
-  runFrames(3);
-  expect(walk.dataset.zone).toBe('Gate');
-  expect(ui.getByRole('status').textContent).toContain('garden/rose.ts');
-  expect(document.activeElement).toBe(walk);
-});
-
-it('returns from a stalled parcel folder gate by keyboard and ignores a late automatic arrival', async () => {
-  let finish!: (value: RepositorySurvey) => void;
-  const pending = new Promise<RepositorySurvey>(resolve => { finish = resolve; });
-  const readMap = vi.fn<NonNullable<ProjectWork['readMap']>>()
-    .mockResolvedValueOnce(gardenParcel)
-    .mockReturnValueOnce(pending);
-
-  const { user, walk, ui } = await enterParcelFolder(readMap);
-  await waitFor(() => expect(readMap).toHaveBeenCalledTimes(2));
-  await user.tab();
-  await user.tab();
-  expect(document.activeElement).toBe(ui.getByRole('button', { name: 'Return to square' }));
-  await user.keyboard('{Enter}');
-  expect(walk.dataset.zone).toBe('Market square');
-  expect(document.activeElement).toBe(walk);
-
-  await act(async () => finish(roseParcel));
-  await ui.findByRole('option', { name: 'garden/rose.ts' });
-  runFrames(3);
-  expect(walk.dataset.zone).toBe('Market square');
-  expect(walk.dataset.follow).toBeUndefined();
-  expect(ui.queryByText('Reading directory…')).toBeNull();
-  expect(document.activeElement).toBe(walk);
 });
 
 const active: Actor = {

@@ -87,13 +87,42 @@ export interface BranchTip {
   readonly ahead: number | null;
   readonly behind: number | null;
 }
+/** The row of lanes where a neighbourhood is entered, and the folder whose files stand there. */
+export type Entrance = { readonly path: string; readonly row: number };
+/** What stands at the entrance of a directory's own streets. The checkout's root has streets but no gate. */
+export interface Neighbourhood {
+  readonly row: number;
+  /** Folders entered here, outermost first. More than one when the outer ones hold no files of their own. */
+  readonly begins: readonly string[];
+  /** The package it belongs to, or nothing outside every nested package. */
+  readonly district: string;
+  /** A package's first street, beside its square. */
+  readonly civic: boolean;
+  /** Subfolders to point at, in walking order, and how many more there are. */
+  readonly ways: readonly { readonly path: string; readonly entrance: Entrance }[];
+  readonly further: number;
+  /** Neighbours of this folder that its code links can lead to. */
+  readonly beside: readonly { readonly path: string; readonly folder: boolean }[];
+  /** The streets before and after this one. */
+  readonly previous?: Entrance;
+  readonly next?: Entrance;
+  readonly files: number;
+  readonly changed: number;
+  readonly extension: string;
+}
 export interface RepositoryEntry {
   readonly ordinal?: number;
-  /** Physical slot in the checkout census, independent of query order. */
+  /** Physical slot of a file in the checkout census, independent of query order. */
   readonly parcel?: number;
+  /** Where a surveyed folder is entered. Readers without a census leave it out. */
+  readonly entrance?: Entrance;
   readonly bytes?: number;
   readonly path: string;
+  /** A folder is never a building. It is entered through a gate. */
   readonly folder: boolean;
+  /** A submodule, or a repository inside a plain folder. Its own files are not counted here. */
+  readonly repository?: boolean;
+  /** Zero when a reader lists a folder without counting it. */
   readonly files: number;
   readonly changed: number;
   readonly extension: string;
@@ -108,6 +137,11 @@ export type RepositorySurvey = {
   readonly total: number;
   readonly partial: boolean;
   readonly observedAt: number;
+  /** Where the surveyed directory is entered. Another folder's gate if it holds no files of its own. */
+  readonly entrance?: Entrance;
+  readonly neighbourhood?: Neighbourhood;
+  /** Raised ground in this checkout, as [first block, past the last, how far it rises]. */
+  readonly hills?: readonly (readonly [number, number, number])[];
   readonly tips: readonly BranchTip[];
   readonly entries: readonly RepositoryEntry[];
   readonly largest: readonly RepositoryEntry[];

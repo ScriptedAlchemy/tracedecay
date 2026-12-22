@@ -412,11 +412,11 @@ it('keeps the lens clear of tall bays and spires on the way to the next door in 
   }
 });
 
-it('fills neighboring doors across folder reads while keeping each visiting checkout on its own streets', async () => {
+it('fills neighboring doors across directory reads while keeping each visiting checkout on its own streets', async () => {
   const project = { id: 'east', label: 'Same', group: 'Team' };
   const west = { ...project, id: 'west' };
-  const folders = ['packages', 'packages/api', 'packages/api/src'].map(path => ({
-    path, folder: true, files: 24, changed: 0, extension: '',
+  const folders = ['packages.md', 'packages/api.md', 'packages/api/src.md'].map(path => ({
+    path, folder: false, files: 1, changed: 0, extension: '',
   }));
   const files = Array.from({ length: surveySize }, (_, i) => ({
     path: 'packages/api/src/' + i + '.ts', folder: false, files: 1, changed: 0, extension: '.ts',

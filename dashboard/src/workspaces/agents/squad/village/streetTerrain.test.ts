@@ -3,12 +3,12 @@ import { expect, it, vi } from 'vitest';
 import { firstLane, quay } from './avenue.ts';
 import { avenueDistance, avenueX } from './streetDistance.ts';
 import { landTable } from './landTable.testHelper.ts';
-import { departingLane, districtPlaces, districtRoute, regionStreet, laneBend, laneSpacing, setback, streetHeight, surveySize } from './coastalDistrict.ts';
+import { departingLane, districtPlaces, districtRoute, regionStreet, laneBend, laneSpacing, setback, streetHeight, surveySize, terraceBend } from './coastalDistrict.ts';
 import { coastalStreets } from './coastalStreets.ts';
 import { dispose, v, walkableLayer } from './models.ts';
 import { river } from './springRoutes.ts';
 import { advance } from './walkRoad.ts';
-import { bandLanes, bandSpan, laneZ, maximumLift, nestingRise, rampRun } from './worldPlan.ts';
+import { bandLanes, bandSpan, laneIndex, laneZ } from './worldPlan.ts';
 import { creekHalfWidth, creeksBetween, creekWater } from './streetCreeks.ts';
 
 function distantSite(page: number) {
@@ -219,7 +219,9 @@ it('keeps the harbor open and streams continuous planted ground even on a sparse
         if (x >= site.x && x <= avenueX(site.lane + dz)) {
           expect(soil!.point.y).toBeLessThan(site.y);
           // A band boundary's creek cuts its channel below the street corridor.
-          const z = site.lane + dz;
+          // The channel bends with the lanes on either side of it.
+          const near = laneZ(laneIndex(site.lane + dz));
+          const z = site.lane + dz - (x < avenueX(near) - 2 ? terraceBend(x, near, site.lane + dz - near) : 0);
           if (creeksBetween(z - creekHalfWidth * .45, z + creekHalfWidth * .45).length)
             expect(soil!.point.y).toBeLessThan(creekWater(z));
           else if (!creeksBetween(z - creekHalfWidth, z + creekHalfWidth).length)
@@ -440,34 +442,25 @@ it('streams distant map terrain alongside the retained walk without filling the 
   }
 });
 
-it('raises each terrace by its directory nesting and carries the walker up one continuous ramp', () => {
-  const { scene, streets, focus, down, paving, close } = walk(0);
+it('stands nested folders on the ground they share, however deep they lie', () => {
+  const { streets, focus, down, paving, close } = walk(0);
   try {
     const entries = ['index.ts', 'src/a/b/deep.ts', 'src/a/b/c/d/e/f/deeper.ts'].map((path, parcel) => ({
       path, parcel: parcel * surveySize, folder: false, files: 1, extension: '.ts', changed: 0,
     }));
     const sites = districtPlaces([], { checkoutId: 'local', entries, total: entries.length, largest: [] });
-    const lift = sites.map(site => site.y - streetHeight(site.lane));
-    expect(lift[0]).toBe(0);
-    expect(lift[1]).toBeCloseTo(3 * nestingRise, 9);
-    expect(lift[2]).toBeCloseTo(maximumLift, 9);
+    expect(sites.map(site => site.y)).toEqual(sites.map(site => streetHeight(site.lane)));
     streets.update(sites, []);
     for (const site of sites) {
       const route = districtRoute(site);
-      let previous: T.Vector3 | undefined;
       for (let d = avenueDistance(site.lane) - 1; d <= route.length * 16; d += .1) {
         const { at } = route.position({ path: site.key, side: 0, distance: d / 16, facing: 1 });
         focus(at.z);
         const hit = down(at.x, at.z);
         expect(hit?.point.y, site.label + ' ' + at.toArray().join(', ')).toBeCloseTo(at.y, 3);
         expect((hit?.object as T.Mesh).material).toBe(paving);
-        // A raised terrace has no step: each tenth of a metre climbs at most the ramp's grade.
-        if (previous) expect(Math.abs(at.y - previous.y)).toBeLessThan(.1 * (maximumLift / rampRun) + .02);
-        previous = at;
       }
-      expect(previous!.y).toBeCloseTo(site.y, 9);
     }
-    scene.updateMatrixWorld(true);
   } finally {
     close();
   }

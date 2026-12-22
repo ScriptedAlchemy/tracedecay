@@ -20,11 +20,12 @@ Seed models may handle only the clearly nonvisual part.
   no active agents, including files with no known edges.
 - Ownership anchors geography. A package or application forms a district, a
   folder forms a street or courtyard, and one file gets one addressed building.
-  A large file can grow connected wings. Keep tests and generated files with
+  A folder is never a building and holds no lot. It is entered on foot, through
+  a gate over its first lane. A large file can grow connected wings. Keep tests and generated files with
   their owners. Civic landmarks provide access to services across the world.
 - Derive layout from the real hierarchy and verified module and symbol graph.
-  Use file counts to allocate land, directory depth to shape terraces and
-  bounded declaration counts to size buildings. Use verified relationships
+  Use file counts to allocate land and raise hills, and bounded declaration
+  counts to size buildings. Directory depth never raises the ground. Use verified relationships
   to place connections and ports between owners. Coupling can suggest a move.
   Only a confirmed move changes the address.
   A filename alone cannot establish an entry point, generated file or role.
@@ -114,8 +115,8 @@ Seed models may handle only the clearly nonvisual part.
   Compare the overview and on-foot view at matching addresses. Walk from the
   coast through nested inland streets to an arbitrary file and function, inspect
   source, then return. Check keyboard and touch, thread changes and restoration.
-  With the graph card open on a phone, verify that Enter folder and Jump to
-  square each respond to a tap without blocking the other.
+  With a gate’s card open on a phone, verify that Walk to a subfolder and
+  Return to square each respond to a tap without blocking the other.
   Exercise the agent controller with compact route results and optional
   frames or short clips. For whole-world acceptance cover active projects and
   replay real T3 Code, Rspack and Module Federation journeys. Report
@@ -136,7 +137,7 @@ Seed models may handle only the clearly nonvisual part.
 | Carry an active game into the next authorized thread without keeping old actions. Keep the composer usable during travel. | T3 owns the opt-in `followActiveThread` session and revokes the old panel. `ProjectNavigation.browser.test.tsx` covers the transfer, closed panels and stale visits. `CoastalDistrict.dom.test.tsx` covers focus, cancellation and a newer destination. |
 | Find an observed file on its actual directory page. Reject changed checkout or revision evidence. | The worker's `locate` query uses the same ordering as manual paging. `survey.test.mjs` compares both routes. `threadTravel.test.ts` rejects foreign, ambiguous and stale destinations. |
 | Keep a single walker and an unobstructed camera between doors. Remove the old sign before the new thread loads. | `walkCourse` follows the manual routes. `coastalStreets.test.ts` checks sight lines against the shipped meshes. `coast.test.ts` sweeps both directions through the hillside gardens. `threadTravel.test.ts` covers separate resident doors and expiry of unused graphics. |
-| Give each package and folder one run of rows, and never move a door in a retained survey. Growth uses lots and rows given up long ago, the folder's spare lots, the package's spare rows, then an annex. A departed path keeps its lot and returns to it; a rename is a new path. Present and departed paths hold at most twice the most paths ever present, and 160,000. Past that the lots gone longest are given up, never one in use. Only losing the retained survey and the 16-commit history window replans a checkout. | `districts.mjs` owns the plan for both hosts. `packageLand.test.ts` checks seeded repositories, departures and the limit; `districtPlan.test.mjs` runs branch switches, stashes, a rebase and failed surveys through the Git reader. |
+| Give each package and folder one run of rows, its own files first, and never move a door in a retained survey. The next beta is the first release that saves positions, so this promise binds from then on. Maps of earlier development builds are planned once more. Growth uses lots and rows given up long ago, the folder's spare lots, the package's spare rows, then an annex. A departed file keeps its lot and returns to it; a rename is a new path. Present and departed paths hold at most twice the most paths ever present, and 160,000. Past that the lots gone longest are given up, never one in use. Only losing the retained survey and the 16-commit history window replans a checkout. | `districts.mjs` owns the plan for both hosts. `packageLand.test.ts` checks seeded repositories, departures and the limit; `districtPlan.test.mjs` runs branch switches, stashes, a rebase and failed surveys through the Git reader. |
 | Lay a package square from the reservation its street's doors carry. Terrain, paving, walking and picking share `squareGround`. | `streetSquare.test.ts` casts onto the mounted ground and walks into the square. |
 | Give each project one gate and one unbroken block of bands and side avenues, whichever project is active. A place is settled from the first census and can only gain an annex. There is no replan. | `landClaims.ts` owns the rules and `worldPlan.ts` draws them. `worldPlan.test.ts` and `landClaims.test.ts` check growth, removal, readmission and two devices over seeded registries. |
 | Every device reads one shared map. The host remembers each place; the browser saves none. A claim holds numbers only, so land of a project the viewer cannot open is an unnamed gap. | Each project's worker is the only writer of its place in `plugin/t3/src/land.ts`. `projectLand.test.mjs` runs two devices, a restart and a late project on T3's storage. |
@@ -147,3 +148,8 @@ Seed models may handle only the clearly nonvisual part.
 | A press activates only the control it began on, even when the view changes under the finger. | `pressGuard.ts` covers the whole squad view. `CoastalDistrict.dom.test.tsx` checks touch, mouse and keyboard on every control that appears when a walk ends. |
 | Leave room for input while the world is built. Raise the coast one step per task and link shaders before the first draw, for the direct view and the canal's mirror. | `raiseCoast` yields between landmarks. `world.dom.test.ts` checks both passes and a walk closed between steps. |
 | Load streets as the walker approaches and release them behind, within `pageBudget`. A door keeps one key and one place. | `RegionWalk` streams and `neighborhood.ts` finds the next page. `neighborhood.dom.test.tsx` walks two projects with the step-right key alone. |
+| Only files have lots and buildings. Every folder has one entrance, at the first row its files took. Folders without files share the first entrance inside them, so no gate opens on an empty street. | `districts.mjs` plans entrances for both hosts. `packageLand.test.ts` checks chains, folders of folders and folders that return. `neighbourhoodGate.test.ts` checks the pages, the walk order and clearance under every kind of gate. |
+| A page describes its own neighbourhood and names the streets before and after it. A gate known only from another page is a glimpse: it can be walked to, but the arrow keys wait for the street in front of it. | `coastalDistrict.ts` builds both. `neighborhood.dom.test.tsx` walks two projects through chains and folders of folders with the step-right key alone. |
+| A large neighbourhood stands on one hill. Its share of the checkout decides. The ground is shaped once, when it is first built on, and never raised or lowered later. The coast avenue, cross streets, creeks and bridges keep their level. | `raise` in `districts.mjs` and `hillProfile` in `avenue.ts`. `packageLand.test.ts` checks growth and removal. `sideAvenues.test.ts` casts onto every step of raised and level avenues. |
+| The bend of a lane follows from where it stands, never from the survey, so the map and the street always agree. | `streetDistance.ts` owns the bends. Pass a tile's own avenue when you draw in its coordinates. `sideAvenues.test.ts` covers three avenues with different bends. |
+| A repository inside a checkout or a plain folder has a closed gate on its parent's street. Say what can't be read. | `districtPlan.test.mjs` covers a submodule and a folder of repositories. |

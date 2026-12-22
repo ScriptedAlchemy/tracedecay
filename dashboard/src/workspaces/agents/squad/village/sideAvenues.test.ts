@@ -8,19 +8,21 @@ import { creekWater, creeksBetween } from './streetCreeks.ts';
 import { avenueX } from './streetDistance.ts';
 import { streetWalking } from './streetWalking.ts';
 import { dispose, v, walkableLayer } from './models.ts';
-import { bandLanes, crossLane, landWidth, placeAt, terracePlace, type RegionTable } from './worldPlan.ts';
+import { bandLanes, crossLane, landShape, placeAt, terracePlace, type RegionTable } from './worldPlan.ts';
 
 const table: RegionTable = { gates: new Map([['app', 0]]), land: new Map([['app', [{ band: 1, bands: 2, width: 3 }]]]) };
 const cells = 6;
+// One hill lies over the second and third avenue of the first band, another over the last of the second.
+const hills = [[1, 3, 6], [5, 6, 3.5]] as const;
 /** One street in every cell of a two by three block, with homes along each cross street. */
 function block() {
-  const entries = Array.from({ length: cells }, (_, cell) => [0, 7].flatMap(row => [0, 1, 11].map((door): RepositoryEntry => ({
-    path: `${'deep/'.repeat(cell % 4)}cell-${cell}-${row}-${door}.ts`, extension: '.ts', files: 1, changed: 0, folder: false,
+  const entries = Array.from({ length: cells }, (_, cell) => [0, 4, 7].flatMap(row => [0, 1, 11].map((door): RepositoryEntry => ({
+    path: `cell-${cell}-${row}-${door}.ts`, extension: '.ts', files: 1, changed: 0, folder: false,
     parcel: (cell * bandLanes + row) * surveySize + door,
   })))).flat();
   const homes = Array.from({ length: cells * 11 }, (_, slot) =>
     ({ id: 'home-' + slot, label: 'Home ' + slot, style: 'cottage' as const, slot }));
-  return districtPlaces([], { checkoutId: 'tree', entries, total: entries.length, largest: [] }, 0, homes, table, 'app');
+  return districtPlaces([], { checkoutId: 'tree', entries, total: entries.length, largest: [], hills }, 0, homes, table, 'app');
 }
 
 const closing: (() => void)[] = [];
@@ -28,7 +30,7 @@ afterEach(() => { for (const close of closing.splice(0)) close(); });
 function mounted(sites: readonly DistrictSite[]) {
   const scene = new T.Scene(), paving = new T.MeshBasicMaterial();
   const streets = coastalStreets(scene, 17, paving);
-  streets.update(sites, [], landWidth(table));
+  streets.update(sites, [], landShape(table, new Map([['app', hills]])));
   closing.push(() => { streets.release(); dispose(scene); paving.dispose(); });
   const ray = new T.Raycaster(v(), v(0, -1, 0));
   // Skip meshes that cannot be under the ray. The scene only changes on focus.
@@ -74,7 +76,7 @@ it('stands every door of a block on its own avenue, clear of the cross streets',
 });
 
 const doors = [
-  ...[1, 2, 4, 5].map(cell => ({ door: `a file on cell ${cell}`, find: (site: DistrictSite) => !!site.entry?.path.includes(`cell-${cell}-7-11`) })),
+  ...[1, 2, 4, 5].map(cell => ({ door: `a file on cell ${cell}`, find: (site: DistrictSite) => !!site.entry?.path.includes(`cell-${cell}-${cell % 2 ? 4 : 7}-11`) })),
   ...[12, 21, 33, 43].map(slot => ({ door: `home ${slot}`, find: (site: DistrictSite) => site.home?.slot === slot })),
 ];
 it.each(doors)('paves every step from the coast avenue to $door', ({ find }) => {
@@ -94,6 +96,21 @@ it.each(doors)('paves every step from the coast avenue to $door', ({ find }) => 
     expect((hit?.object as T.Mesh | undefined)?.material === paving, label).toBe(true);
     expect(Math.abs(hit!.point.y - at.y), label).toBeLessThan(.02);
   }
+});
+
+it('stands a hill under its own avenues, level with every cross street and creek', () => {
+  const sites = block(), door = (cell: number, row: number) => sites.find(site => site.entry?.path === `cell-${cell}-${row}-0.ts`)!;
+  const level = streetHeight(door(0, 0).lane);
+  // The coast avenue stays in the valley. The crest lies past the middle of the block.
+  expect([0, 4, 7].map(row => door(0, row).y - streetHeight(door(0, row).lane))).toEqual([0, 0, 0]);
+  for (const cell of [1, 2]) expect(door(cell, 4).y - level).toBeCloseTo(6, 6);
+  expect(door(5, 4).y - level).toBeCloseTo(3.5, 6);
+  for (const site of sites) if (site.home) expect(site.y).toBe(streetHeight(site.lane));
+  // One lane to the next is a climb, never a wall.
+  for (let lane = door(1, 0).lane - laneSpacing; lane < door(1, 7).lane; lane += .5)
+    expect(Math.abs(streetHeight(lane + .5, 6) - streetHeight(lane, 6)) / .5).toBeLessThan(.12);
+  for (const zc of creeksBetween(door(0, 0).lane, door(3, 7).lane + laneSpacing)) for (let dz = -3; dz <= 3; dz += .25)
+    expect(streetHeight(zc + dz, 6)).toBe(streetHeight(zc + dz));
 });
 
 it('leaves no hole in the ground between avenues and carries each creek past them all', () => {

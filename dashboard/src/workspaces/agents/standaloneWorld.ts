@@ -12,7 +12,7 @@ import type {
 } from './squad/model.ts';
 import { SourceVerificationError } from './squad/model.ts';
 import { standaloneReview } from './standaloneReview.ts';
-import { districtSurvey, type DistrictSurvey } from '../../../scripts/bramblewick-index/districts.mjs';
+import { districtSurvey, neighbourhood, type DistrictSurvey } from '../../../scripts/bramblewick-index/districts.mjs';
 import { surveySize } from './squad/village/coastalDistrict.ts';
 
 const directoryRoute = '/api/plugins/graph/verified-directory';
@@ -101,7 +101,8 @@ function surveyEntries(entries: ReadonlyMap<string, RepositoryEntry>, { director
     if (!needle && !filesOnly && entry.path.slice(prefix.length).includes('/')) continue;
     matching.push(entry);
   }
-  matching.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+  // Files first. Without permanent lots the page order is also the order of the doors.
+  matching.sort((a, b) => Number(a.folder) - Number(b.folder) || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   return { count, matching };
 }
 
@@ -267,8 +268,9 @@ export function makeStandaloneProjectWork(scope: DashboardScope) {
         }
         // A truncated catalog can still supply deep searches. Never invent
         // global lots from one subtree or mix two generations on a street.
-        const parcels = !query.filesOnly && !query.search && plan?.revision === revision &&
-          matching.every(item => plan!.survey.parcels.has(item.path)) ? plan.survey.parcels : undefined;
+        const land = !query.filesOnly && !query.search && plan?.revision === revision &&
+          matching.every(({ folder, path }) => (folder ? plan!.survey.entrances : plan!.survey.parcels).has(path)) ? plan.survey : undefined;
+        const quarter = land && neighbourhood(land, query.directory);
         const survey: IndexedSurvey = {
           source: 'indexed', projectId: scope.projectId, generation: catalog.identity.graph_generation,
           checkoutId: catalog.identity.worktree_id, head: catalog.identity.revision,
@@ -276,7 +278,10 @@ export function makeStandaloneProjectWork(scope: DashboardScope) {
           baseline: null, shallow: false, partial: true, count, total: matching.length,
           ...(catalog.omitted > 0 && { omitted: catalog.omitted }),
           entries: matching.slice(offset, offset + surveySize).map((entry, index) => ({ ...entry, ordinal: offset + index,
-            ...(parcels && { parcel: parcels.get(entry.path) }) })),
+            ...(land && (entry.folder ? { entrance: land.entrances.get(entry.path)! } : { parcel: land.parcels.get(entry.path)! })) })),
+          ...(land?.entrances.has(query.directory) && { entrance: land.entrances.get(query.directory)! }),
+          ...(land && { hills: land.hills }),
+          ...(quarter && { neighbourhood: { ...quarter, files: count, changed: 0, extension: '' } }),
           largest: [], tips: [], changes: [],
         };
         current = catalog;

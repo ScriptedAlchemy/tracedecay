@@ -1,34 +1,46 @@
 export type PackageSquare = { readonly lots: number; readonly side: number };
+/** The row where a folder is entered, and the folder whose files stand there. */
+export type Entrance = { readonly path: string; readonly row: number };
+/** A folder without files of its own has no rows. It may still hold a package's land. */
 export type DistrictStreet = {
-  readonly row: number;
+  readonly row?: number;
   /** First row past this folder's own run. */
-  readonly limit: number;
-  readonly end: readonly number[];
-  /** The square on a package's first street. */
+  readonly limit?: number;
+  readonly end?: readonly number[];
+  /** The first row this folder's files took, where its entrance stands. */
+  readonly gate?: number;
+  /** The entrance a folder of folders shares. */
+  readonly via?: number;
+  /** The square of a package, on its first street. */
   readonly square?: { readonly row: number; readonly code: number };
   /** Spare rows held by a package, on the street of its root folder. */
   readonly land?: readonly number[];
   /** Every run of rows this folder's doors may use, as [first, past the last]. */
   readonly runs?: readonly (readonly number[])[];
-  /** Lots wider than one door, as [slot, width]. */
-  readonly wide?: readonly (readonly number[])[];
   /** Lots of long departed files that the folder's next files take first. */
   readonly free?: readonly number[];
 };
+/** Blocks of `bandRows` rows, as [first, past the last, how far they rise]. */
+export type Hill = readonly [first: number, end: number, rise: number];
 export type DistrictSurvey = {
+  /** One lot for every file. */
   readonly parcels: ReadonlyMap<string, number>;
   readonly streets: ReadonlyMap<string, DistrictStreet>;
+  /** One entrance for every folder. Folders that begin on the same street share it. */
+  readonly entrances: ReadonlyMap<string, Entrance>;
+  /** Raised ground. A block keeps the height it was first built at. */
+  readonly hills: readonly Hill[];
   readonly next: number;
   /** Lots and streets kept for departed paths, longest gone first, by `key`. */
   readonly gone: ReadonlyMap<string, number>;
   readonly closed: ReadonlyMap<string, DistrictStreet>;
   /** Runs of rows that were given up and are built on before the town grows. */
   readonly freed: readonly (readonly number[])[];
-  /** The most paths ever present together. It bounds `gone`. */
+  /** The most files ever present together. It bounds `gone`. */
   readonly peak: number;
 };
-/** A survey read back from storage, which names every path by its `key`. Earlier releases saved no departures. */
-export type SavedDistrictSurvey = Pick<DistrictSurvey, 'parcels' | 'streets' | 'next'> & Partial<DistrictSurvey> & { readonly keyed: true };
+/** A survey read back from storage, which names every path by its `key` and leaves entrances to be found again. */
+export type SavedDistrictSurvey = Omit<DistrictSurvey, 'entrances'> & { readonly keyed: true };
 
 export const streetDoors: number;
 export const bandRows: number;
@@ -40,3 +52,9 @@ export function districtSurvey(paths: Iterable<string>, options?: {
   /** Names a departed path. It must stay the same for as long as the survey is retained. */
   key?: (path: string) => string;
 }): DistrictSurvey;
+export function neighbourhood(survey: DistrictSurvey, directory: string): {
+  readonly row: number; readonly begins: readonly string[]; readonly district: string; readonly civic: boolean;
+  readonly ways: readonly { readonly path: string; readonly entrance: Entrance }[]; readonly further: number;
+  readonly beside: readonly { readonly path: string; readonly folder: boolean }[];
+  readonly previous?: Entrance; readonly next?: Entrance;
+} | undefined;

@@ -67,8 +67,9 @@ cannot read. The file keeps the 1,024 most recently opened checkouts, and about
 
 What stays in place:
 
-- A project keeps its place, and a file or folder keeps its lot, for as long as
-  the map remembers it.
+- A project keeps its place, a file keeps its lot, and a folder keeps its streets
+  and its hill, for as long as the map remembers it. Maps saved by development
+  builds are planned once more. From the first beta on, nothing moves.
 - A path that leaves the checkout keeps its lot reserved. Switch branches, stash,
   rebase or check out an old commit, and the path stands where it stood when it
   returns. New files are never built on a reserved lot.

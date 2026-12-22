@@ -41,7 +41,7 @@ export const builtInTour = {
 export const streetSize = 12;
 const dotted = path => path.split('/').at(-1).startsWith('.');
 
-/** The first street of a directory as the map orders it: folders, then files, hidden names last. */
+/** The first street of a directory as the map orders it: files, then folders, hidden names last. */
 export function street(paths, directory) {
   const prefix = directory ? directory + '/' : '';
   const children = new Map();
@@ -53,7 +53,7 @@ export function street(paths, directory) {
     children.set(key, child);
   }
   const all = [...children.values()].sort((a, b) =>
-    Number(b.folder) - Number(a.folder) || Number(dotted(a.path)) - Number(dotted(b.path)) || a.path.localeCompare(b.path));
+    Number(a.folder) - Number(b.folder) || Number(dotted(a.path)) - Number(dotted(b.path)) || a.path.localeCompare(b.path));
   return { all, first: all.slice(0, streetSize) };
 }
 

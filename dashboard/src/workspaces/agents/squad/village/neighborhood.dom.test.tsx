@@ -1,8 +1,9 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { districtPlan, parcelLand } from '../../../../../scripts/bramblewick-index/districts.mjs';
-import type { MapQuery, ProjectTravel, RepositorySurvey, TravelPlace } from '../model.ts';
-import { districtPlaces, districtRoute, surveySize, type DistrictSite } from './coastalDistrict.ts';
+import type { MapQuery, ProjectTravel, TravelPlace } from '../model.ts';
+import { districtPlaces, districtRoute, surveySize, withoutGlimpses, type DistrictSite } from './coastalDistrict.ts';
+import { surveyPages } from './surveyPage.testHelper.ts';
 import { landNeeded, pageBudget, reach, rowsNear, streetIndex, pageRows } from './neighborhood.ts';
 import { useRegionWalk, type HomeStreets } from './RegionWalk.tsx';
 import { streetDoors, walkCourse } from './threadTravel.ts';
@@ -15,22 +16,8 @@ afterEach(() => { vi.useRealTimers(); });
 
 /** A checkout read page by page in the order the engine lists it, with its real census lots. */
 function checkout(id: string, paths: readonly string[]) {
-  const parcels = districtPlan(paths) as Map<string, number>;
-  const read = vi.fn(async ({ directory, offset }: MapQuery, _signal?: AbortSignal): Promise<RepositorySurvey> => {
-    const prefix = directory ? directory + '/' : '';
-    const children = new Map<string, number>();
-    for (const path of paths) {
-      if (!path.startsWith(prefix)) continue;
-      const child = prefix + path.slice(prefix.length).split('/')[0];
-      children.set(child, (children.get(child) ?? 0) + 1);
-    }
-    const rows = [...children].map(([path, files]) =>
-      ({ path, files, folder: !paths.includes(path), changed: 0, extension: '.ts', parcel: parcels.get(path)! }))
-      .sort((a, b) => Number(b.folder) - Number(a.folder) || a.path.localeCompare(b.path));
-    return { checkoutId: id + '-tree', branch: 'main', head: 'head', baseline: null, shallow: false, partial: false,
-      observedAt: 1, tips: [], largest: [], changes: [], count: paths.filter(path => path.startsWith(prefix)).length, total: rows.length, directoryRevision: directory,
-      entries: rows.slice(offset, offset + surveySize) };
-  });
+  const { page } = surveyPages(id, paths);
+  const read = vi.fn(async ({ directory, offset }: MapQuery, _signal?: AbortSignal) => page(directory, offset));
   return { read, paths };
 }
 
@@ -39,7 +26,9 @@ const harbor = checkout('harbor', [
   ...Array.from({ length: 15 }, (_, i) => 'boat-' + String(i).padStart(2, '0') + '.ts'),
   'dock/pier.ts', 'dock/inner/lamp.ts',
 ]);
-const orchard = checkout('orchard', ['README.md', 'src/app/main.ts', 'src/app/routes.ts', 'src/index.ts']);
+const orchard = checkout('orchard', ['README.md', 'src/app/main.ts', 'src/app/routes.ts', 'src/index.ts',
+  // A chain and a folder of folders, none of which holds a file itself.
+  'lib/main/java/com/example/App.java', 'lib/main/java/com/example/util/Text.java', 'tools/one/run.ts', 'tools/two/run.ts']);
 const worlds = new Map([['harbor', harbor], ['orchard', orchard]]);
 
 async function settle() {
@@ -60,9 +49,7 @@ async function world(checkouts: ReadonlyMap<string, ReturnType<typeof checkout>>
   }, { initialProps: { active: currentId } });
   let active = currentId;
   const sites = () => {
-    const base = districtPlaces(places, roots.get(active), 0, [], view.result.current.table, active);
-    const keys = new Set(base.map(site => site.key));
-    return base.concat(view.result.current.sites.filter(site => !keys.has(site.key)));
+    return withoutGlimpses(districtPlaces(places, roots.get(active), 0, [], view.result.current.table, active).concat(view.result.current.sites));
   };
   const adopt = () => act(() => view.result.current.adopt({ directory: '', offset: 0 }, roots.get(active)!));
   adopt();
@@ -110,6 +97,11 @@ it('walks from the first file of one project to every door of both, using only t
   }
   for (const { paths: files } of worlds.values()) for (const file of files) expect(paths.has(file), file).toBe(true);
   expect(new Set(walked).size).toBe(walked.length);
+  // Every gate on the way opens onto files. None of them is passed twice or leads to an empty street.
+  const gates = walked.filter(key => sites().find(site => site.key === key)?.gateway);
+  expect(gates.map(key => pathOf(sites().find(site => site.key === key)!)).sort()).toEqual(
+    expect.arrayContaining(['lib/main/java/com/example', 'lib/main/java/com/example/util', 'tools/one', 'tools/two']));
+  for (const path of ['lib', 'lib/main', 'tools']) expect(paths.has(path), path).toBe(false);
 });
 
 it('keeps every key and coordinate when the active project changes', async () => {
@@ -195,12 +187,14 @@ it('counts only inhabited lanes, so spare land never hides the next project', ()
 it('reports a project as finished only after every named page is read', async () => {
   const index = streetIndex();
   expect(index.complete).toBe(false);
-  const queue = [{ directory: '', offset: 0 }];
-  for (let address; (address = queue.shift());) {
-    const page = await orchard.read({ ...address, branches: false });
-    index.record(address, page, pageRows(page)!);
-    for (const entry of page.entries) if (entry.folder) queue.push({ directory: entry.path, offset: 0 });
+  const order: string[] = [];
+  for (let address; (address = index.unread({ low: 0, high: 99 }));) {
+    const page = await orchard.read({ directory: address.directory, offset: address.offset, branches: false });
+    index.record(address, page, pageRows(page, address.offset)!);
+    order.push(address.directory);
   }
+  // Each street names the next, so they are read in the order they stand.
+  expect(order).toEqual(['', 'lib/main/java/com/example', 'lib/main/java/com/example/util', 'src', 'src/app', 'tools/one', 'tools/two']);
   expect(index.complete).toBe(true);
   expect(index.settled(0)).toBe(true);
   expect(index.unread({ low: 0, high: 9 })).toBeUndefined();
