@@ -36,6 +36,7 @@ function Coverage({ coverage, includeTools }: { coverage: typeof SummaryCoverage
   const details = [
     coverage.omittedMessages && `${coverage.omittedMessages} eligible ${sources} omitted`,
     coverage.clippedMessages && `${coverage.clippedMessages} ${sources} excerpted`,
+    coverage.redactedMessages && `${coverage.redactedMessages} sources had credentials removed`,
     coverage.excludedMessages && `${coverage.excludedMessages} messages outside the summary policy`,
     coverage.otherItems && `${coverage.otherItems} other timeline items excluded`,
   ].filter(Boolean);

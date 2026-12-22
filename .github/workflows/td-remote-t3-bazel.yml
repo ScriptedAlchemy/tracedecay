@@ -153,8 +153,8 @@ jobs:
             plugin/t3/test/standalonePortable.test.mjs plugin/t3/test/hostedStartup.test.mjs \
             plugin/t3/test/peerActivityPaired.test.mjs \
             plugin/t3/test/standalone{Conversation,Decisions,HistoryCommands}.test.mjs \
-            plugin/t3/test/providerHook.test.mjs plugin/t3/test/automation*.test.mjs \
-            plugin/t3/test/codegraph.test.mjs
+            plugin/t3/test/providerHook.test.mjs plugin/t3/test/hook{Admission,Credentials}.test.mjs plugin/t3/test/openCodeHook.test.mjs \
+            plugin/t3/test/automation*.test.mjs plugin/t3/test/codegraph.test.mjs
 
       - name: Exercise editor snapshots, MCP, cancellation and worker teardown
         run: |
@@ -353,6 +353,10 @@ jobs:
         run: bash .github/tools/remote-canary/node-test.sh crates/tracedecay-engine-node/tests/*.cjs
 
       - uses: ./.github/actions/setup-pnpm
+
+      - name: Verify one indexer per generation and reader descriptors
+        if: runner.os == 'Linux'
+        run: bash .github/tools/remote-canary/node-test.sh plugin/t3/test/workerOwnership.test.mjs
 
       - name: Select the package manager from the T3 checkout
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115

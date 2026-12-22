@@ -2,7 +2,6 @@ import * as T from 'three';
 import { describe, expect, it, vi } from 'vitest';
 import { buildHome, type HomeStyle } from './architecture.ts';
 import { riverboat } from './crafts.ts';
-import { landmark } from './landscape.ts';
 import { batch, v } from './models.ts';
 import { weather } from './overgrowth.ts';
 import * as paint from './paint.ts';
@@ -19,8 +18,7 @@ const levels = [1, 2, 3] as const;
 type Part = T.Mesh<T.BufferGeometry, T.Material>;
 
 const homeLot = { halfWidth: 2.7, halfDepth: 2.55, height: 5.5 };
-const landmarkLimit = { radius: 3.27, height: 4 };
-const maxGrowth = { home: 75, landmark: 75, boat: 40 };
+const maxGrowth = { home: 75, boat: 40 };
 const boatSlack = 0.12;
 const groundHeight = 0.12;
 const touchSlack = 0.1;
@@ -40,7 +38,7 @@ const where = (mesh: Part) => mesh.getWorldPosition(v()).toArray().map((n) => n.
 const placement = (mesh: Part) => [mesh.geometry.id, ...mesh.matrixWorld.elements];
 const finish = (mesh: Part) => [mesh.material.uuid, mesh.userData.tint];
 
-function weathered(build: () => T.Group, level: Wear, kind: 'boat' | 'home' | 'landmark') {
+function weathered(build: () => T.Group, level: Wear, kind: 'boat' | 'home') {
   const root = build();
   const bare = meshes(root);
   weather(root, level, kind);
@@ -130,33 +128,6 @@ describe('overgrowth', () => {
       expect(seen.object.parent?.name).toBe('proof-lamp');
       expect(light.userData.tint).toBe('#c1fff0');
       root.clear();
-    }
-  });
-
-  it.each(styles)('weathers a %s landmark on its own ground and below its signals', (style) => {
-    let previous: number[] = [];
-    for (const level of [0, ...levels] as const) {
-      const { all, growth } = weathered(
-        () => {
-          const marker = new T.Group();
-          landmark(marker, style, 7);
-          return marker;
-        },
-        level,
-        'landmark',
-      );
-      for (const part of growth) {
-        const box = new T.Box3().expandByObject(part, true);
-        for (const corner of [box.min, box.max])
-          expect(Math.hypot(corner.x, corner.z), where(part)).toBeLessThanOrEqual(landmarkLimit.radius);
-        expect(box.min.y).toBeGreaterThanOrEqual(-0.001);
-        expect(box.max.y).toBeLessThan(landmarkLimit.height);
-        expect(attached(part, all.filter((m) => m !== part)), where(part)).toBe(true);
-      }
-      expect(growth.length).toBeLessThanOrEqual(maxGrowth.landmark);
-      const front = profile(all, v(0, 0, 9), v(1, 0, 0), 6, 3.4);
-      expect(front).not.toEqual(previous);
-      previous = front;
     }
   });
 

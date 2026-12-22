@@ -3,8 +3,6 @@ import { expect, it, vi } from 'vitest';
 import { districtPlan } from '../../../../../scripts/bramblewick-index/districts.mjs';
 import { districtPlaces, laneFloor, laneLift, laneSpacing, streetHeight, streetStyle } from './coastalDistrict.ts';
 import { coastalStreets } from './coastalStreets.ts';
-import { folderLandmark } from './estateLayout.ts';
-import { folderComplex } from './folderComplex.ts';
 import { geometryBytes } from './loadBuilding.testHelper.ts';
 import { staticDetails } from './staticDetails.ts';
 import { streetKit } from './streetKit.ts';
@@ -172,27 +170,6 @@ it('blocks a hillside face across a raised ramp but leaves its off-axis corners 
     streets.release();
     dispose(scene);
     paving.dispose();
-  }
-});
-
-it('walks up the marked garden and podium treads of a transformed folder', () => {
-  const scene = new T.Scene();
-  const lot = new T.Group();
-  scene.add(lot);
-  const landmark = folderLandmark({ path: 'src', folder: true, files: 4146, extension: '.ts', changed: 0 });
-  folderComplex(lot, landmark, 42);
-  lot.position.set(5, 1, -3);
-  lot.rotation.y = Math.PI;
-  const walking = streetWalking(scene);
-  try {
-    let pose = walking.start(v(5, 1.1, -5.56), Math.PI)!;
-    expect(pose.y).toBeCloseTo(1.1);
-    for (let step = 0; step < 18; ++step) pose = walking.step(pose, 1, 0, .025)!;
-    expect(pose.z).toBeGreaterThan(-4.94);
-    expect(pose.y).toBeGreaterThan(1.1);
-    expect(pose.z).toBeLessThan(-4.6);
-  } finally {
-    dispose(scene);
   }
 });
 

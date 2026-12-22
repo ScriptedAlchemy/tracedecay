@@ -8,7 +8,7 @@ import { dispose, v } from './models.ts';
 import { streetKit } from './streetKit.ts';
 
 // Bound the entire mounted parcel, including baked overhangs, signs, flags,
-// lamps and the instanced planters. A clear box pair guarantees clear meshes.
+// lamps and the instanced planters. The entries fly the widest change flag. A clear box pair guarantees clear meshes.
 function collisions(houses: T.Object3D[]) {
   const bounds = houses.map(house => {
     house.updateWorldMatrix(true, true);
@@ -38,7 +38,7 @@ it('keeps furnished neighbors, opposite doors and back-to-back terraces clear an
   });
   const entries = ['worker.ts', 'lib.rs', 'main.tsx', 'settings.toml', 'README.md', 'main.test.ts']
     .flatMap(name => ['east/' + name, 'west/' + name])
-    .map(path => ({ path, extension: '', folder: false, changed: 1, files: 1 }));
+    .map(path => ({ path, extension: '', folder: false, changed: 15, files: 1 }));
   const homes = entries.map(({ path }, slot) => ({
     id: 'resident-' + slot, style: fileWorkshop(path), label: path, slot,
   }));

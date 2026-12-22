@@ -1,8 +1,9 @@
 import * as T from 'three';
-import { type DistrictSite, laneBend, laneFloor, parcelSpacing, rampCreases, setback, streetHeight } from './coastalDistrict.ts';
+import { type DistrictSite, laneBend, laneFloor, parcelSpacing, rampCreases, setback, type SquareGround, streetHeight } from './coastalDistrict.ts';
 import { box, shape, walkableLayer } from './models.ts';
 import { brush } from './paint.ts';
 import { frontGarden } from './streetGarden.ts';
+import { squareDetails, squareReach } from './streetSquare.ts';
 import { doorstep } from './streetDistance.ts';
 import { canopyMass, meadowClump } from './vegetation.ts';
 
@@ -16,17 +17,19 @@ const edging = ['#c7a47f', '#ba9271', '#a18d79', '#ddbd91'];
 // Build one surface in terrace-local coordinates. Each path starts at the
 // actual sampled edge of the lane, with no buried rectangle or raised seam.
 export function streetRoad(parent: T.Group, seed: number, paving: T.Material, start: number,
-  lane: number, left: number, right: number, fronts: readonly Front[]) {
+  lane: number, left: number, right: number, fronts: readonly Front[], square?: SquareGround) {
   const lift = frontLift(fronts);
   const y = streetHeight(lane) + lift, middle = lane - start;
   const floor = (x: number) => laneFloor(x, lane, lift);
   const stamp = seed ^ Math.imul(lane, 0x45d9f3b);
   const phase = brush(stamp)() * Math.PI * 2;
   const cap = 1.68;
+  // A square on the last lot carries the lane out to its own far edge.
+  const west = square ? Math.min(left, square.left + cap) : left;
   const center = (x: number) => middle + laneBend(x, lane);
   function bank(x: number, side: number) {
     const wave = Math.sin(x * 1.48 + side * phase) * .091 + Math.sin(x * 4.3 - phase) * .031;
-    const end = Math.max(-1, Math.min(0, x - left) / cap);
+    const end = Math.max(-1, Math.min(0, x - west) / cap);
     const width = (.99 + wave + .4 * T.MathUtils.smoothstep(x, right - 1.5, right))
       * Math.sqrt(Math.max(0, 1 - end * end));
     return center(x) + side * width;
@@ -64,11 +67,11 @@ export function streetRoad(parent: T.Group, seed: number, paving: T.Material, st
   // the terrace, clear of the rounded stones around the turning space.
   const fenceLine = (x: number, side: number) => bank(Math.max(left, x), side);
   const banks = new Map<number, Point[]>();
-  const steps = Math.ceil((right - left + cap) * 10);
-  const samples = Array.from({ length: steps + 1 }, (_, i) => T.MathUtils.lerp(left - cap, right, i / steps));
+  const steps = Math.ceil((right - west + cap) * 10);
+  const samples = Array.from({ length: steps + 1 }, (_, i) => T.MathUtils.lerp(west - cap, right, i / steps));
   // Both sides share one sample list, so the creases of a ramp stay on vertices.
   if (lift > 0) for (const crease of rampCreases(lane)) {
-    if (crease > left - cap && crease < right && !samples.includes(crease)) samples.push(crease);
+    if (crease > west - cap && crease < right && !samples.includes(crease)) samples.push(crease);
   }
   samples.sort((a, b) => a - b);
   for (const side of [-1, 1]) {
@@ -78,15 +81,16 @@ export function streetRoad(parent: T.Group, seed: number, paving: T.Material, st
     if (side < 0) for (const point of edge) vertex(point);
     else row(edge, 1);
     const doors = fronts.filter(front => front.side === side);
+    const open = (x: number, room = 0) => square?.side === side && x > square.left - room && x < square.right + room;
     let prev = edge[0]!;
     for (const p of edge) {
       if (Math.hypot(p.x - prev.x, p.z - prev.z) < .33) continue;
       // A dropped curb at each opening. No rail or stone crosses the turn.
-      if (!doors.some(d => p.x >= d.x - 1 && prev.x <= d.x + 1) && random() < .84) stone(prev, p, random);
+      if (!doors.some(d => p.x >= d.x - 1 && prev.x <= d.x + 1) && !open((p.x + prev.x) / 2) && random() < .84) stone(prev, p, random);
       prev = p;
     }
     for (let x = right - .84; x > left - 2.15; x -= .76 + random() * .54) {
-      if (doors.some(front => Math.abs(front.x - x) < 2.58)) continue;
+      if (open(x, .7) || doors.some(front => Math.abs(front.x - x) < 2.58)) continue;
       // The street lights already occupy the midpoints between parcels.
       if (Math.abs((x - left) % parcelSpacing - parcelSpacing / 2) < .69) continue;
       const z = center(x) + side * (1.55 + random() * .35);
@@ -97,6 +101,18 @@ export function streetRoad(parent: T.Group, seed: number, paving: T.Material, st
       flowers.scale.setScalar(1.1 + random() * .4);
       flowers.position.set(x, floor(x) - .04, z);
     }
+  }
+
+  if (square) {
+    // Continue the lane's own bank outward, so the square has no seam or step.
+    const { side } = square;
+    const join = banks.get(side)!.filter(p => p.x >= square.left && p.x <= square.right);
+    for (const point of join) vertex(point, true);
+    const steps = 8;
+    for (let i = 1; i <= steps; i++) {
+      row(join.map(({ x, z }) => ({ x, z: T.MathUtils.lerp(z, center(x) + side * squareReach(square, x), i / steps) })), side, true);
+    }
+    squareDetails(parent, stamp, square, y, center);
   }
 
   for (const front of fronts) {

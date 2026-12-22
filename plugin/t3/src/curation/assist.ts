@@ -17,6 +17,7 @@ import * as Clock from 'effect/Clock';
 import * as Effect from 'effect/Effect';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
+import { redactCredentials } from '../core/credentials.ts';
 import { runHostedAutomationGeneration } from '../automation/hostedGeneration.ts';
 import { validateCitation } from '../citation.ts';
 import { configuredModel, sameGenerationConsent, storeModel } from '../generationModel.ts';
@@ -27,6 +28,7 @@ import {
   ReviewBinding, ReviewJob, ReviewProviderOutput, ReviewReceipt, ReviewRecommendation, ReviewState,
 } from './assistDefinition.ts';
 import { DecisionFeedback, decisionFeedbackCollection } from './definition.ts';
+import { summaryExcerpt } from '../lcm/hostedSelection.ts';
 
 type Binding = typeof ReviewBinding.Type;
 type State = typeof ReviewState.Type;
@@ -119,7 +121,12 @@ const readCurrentDecision = Effect.fn('TraceDecay.readCurrentReviewDecision')(fu
         (yield* read(decisionFeedbackCollection.localId, key)).revision !== feedback.revision)
       return yield* Effect.fail(conflict);
   });
-  return { saved, recheck };
+  // Notes saved before credentials were refused can still hold one. The review, its stored
+  // binding and its answer only ever use the redacted note.
+  return { saved: { ...saved, note: redactCredentials(saved.note) }, recheck };
+});
+const withoutCredentials = (answer: Recommendation): Recommendation => ({
+  ...answer, explanation: summaryExcerpt(redactCredentials(answer.explanation), 360).trim(),
 });
 
 const admittedCheckout = Effect.fn('TraceDecay.reviewCheckout')(function* (scope: PluginOperationScope) {
@@ -285,7 +292,7 @@ const reviewTask = defineFeatureTask({
         accepts: (value: Recommendation) => Result.isSuccess(decodeRecommendation(value)) &&
           !value.explanation.includes(before.saved.note),
         checkpoint: (output: Recommendation) => Effect.gen(function* () {
-          yield* saveOutcome('completed', output);
+          yield* saveOutcome('completed', withoutCredentials(output));
           publishing = true;
         }),
       });
@@ -303,8 +310,9 @@ const reviewTask = defineFeatureTask({
         if ((yield* readBinding.pipe(Effect.orElseSucceed(() => null))) !== fingerprint)
           return yield* settle(staleEvidence ? stalePlan : unavailablePlan);
       }
-      return yield* settle(plan({ state: 'ready', binding, checkoutBinding: before.checkout.binding, ...result.output }),
-        { binding: fingerprint, output: result.output });
+      const output = withoutCredentials(result.output);
+      return yield* settle(plan({ state: 'ready', binding, checkoutBinding: before.checkout.binding, ...output }),
+        { binding: fingerprint, output });
     }).pipe(
       Effect.ensuring(Effect.sync(() => { if (active) activeAttempts.delete(key); })),
       Effect.catch(reason => typeof reason === 'string'

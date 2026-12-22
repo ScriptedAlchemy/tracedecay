@@ -48,8 +48,8 @@ use super::structured::{
 };
 
 // Retained generations must not reuse content admitted before key and BOM
-// inspection. The receipt shape and identity domain remain V1.
-pub const CODE_SOURCE_SANITIZER_VERSION_V1: &str = "privacy.code-source.v1.structured-keys.2";
+// inspection or before passwords in URLs were detected. The receipt shape and identity domain remain V1.
+pub const CODE_SOURCE_SANITIZER_VERSION_V1: &str = "privacy.code-source.v1.url-passwords.3";
 const CODE_SOURCE_RECEIPT_DOMAIN_V1: &[u8] = b"tracedecay.privacy.code-source.receipt.v1\0";
 pub const LCM_PAYLOAD_SANITIZER_VERSION_V1: &str = "privacy.lcm-payload.v1";
 const LCM_PAYLOAD_RECEIPT_DOMAIN_V1: &[u8] = b"tracedecay.privacy.lcm-payload.receipt.v1\0";

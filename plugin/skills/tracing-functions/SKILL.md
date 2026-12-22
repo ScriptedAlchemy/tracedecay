@@ -1,27 +1,28 @@
 ---
 name: tracing-functions
-description: Use when the user asks who calls a function, what it calls, or how one function reaches another. Skip when the user wants occurrences of a string rather than call relationships. Load this skill before the first tool call.
+description: Use when the user asks who calls a function, what it calls, or how one function reaches another. Skip when the user wants occurrences of a string. Load this skill before the first tool call.
 metadata:
   opencode/slash: "true"
 ---
 
 # Tracing functions
 
-Resolve ambiguous names to exact symbols before following edges. Caller/callee
-queries answer relationships; a text occurrence is not a call edge. Begin with
-one direction and bounded depth, widening only when the question needs a longer
-chain. Batch independent known nodes when the operation supports it.
+Send one of these requests to `tracedecay_project_code`.
 
-Inspect trait-dispatch attribution and implementation bodies when the call passes
-through an interface. Indexed resolution is not universal runtime coverage:
-macros, dynamic dispatch, string-keyed calls, and public users outside the index
-may need source or runtime evidence.
+| Question | Request |
+| --- | --- |
+| Who calls it? | `{"operation":"callers","symbol":{"name":"greet","filePath":"src/a.ts"}}` |
+| What does it call? | `{"operation":"callees","symbol":{"name":"greet","filePath":"src/a.ts"}}` |
+| Where is it referenced, including unresolved names? | `{"operation":"references","symbol":{"name":"greet","filePath":"src/a.ts"}}` |
+| How does one function reach another? | `{"operation":"path","from":{"name":"main"},"to":{"name":"greet"}}` |
 
-Call chains connect specified endpoints; rename preview provides broader
-reference evidence for a proposed rename without applying it. Hand actual
-mutations to `editing-safely`, and test/blast-radius questions to
-`assessing-impact`. Keep returned node identities for scoped follow-up.
+Callers and callees go one call deep by default. Set `depth` from 1 to 4 to go
+further. A path search accepts up to 8. When `selection.state` is `ambiguous`,
+repeat the request with `filePath` and `line` from the candidate you mean.
 
-**Report:** the callers or callees with their files, the depth searched, and the
-coverage gap (macros, dynamic dispatch, users outside the index). Do not call an
-empty result proof that nothing calls the symbol.
+Every edge is a static candidate. `heuristic-candidate` marks a match by name
+only, so read the call site before relying on it. Dynamic dispatch, macros,
+string-keyed calls and callers outside the checkout can be missing.
+
+**Report:** the callers, callees or path with their files, the depth searched and
+the gaps that matter. Do not call an empty result proof that nothing calls it.

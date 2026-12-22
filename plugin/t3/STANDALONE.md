@@ -78,6 +78,11 @@ commands can write to it while the checkout is indexed. A save appends after
 any decision already in the sequence when it reads the sequence. If another
 process saves a decision for the repository after that read, the command
 returns `conflict` and saves nothing.
+
+A credential in a decision note is replaced before the note is saved. The result
+carries `credentialsRedacted: true` and the CLI prints a warning. To reword the
+note, retract the decision and save a new one. A note that no longer fits its
+length limit after redaction returns `invalid-input` and is not saved.
 Every worktree of one repository shares
 one decision sequence. The history key includes the canonical shared Git directory
 and its filesystem identity. Commits and branch changes preserve that key. A new
@@ -185,10 +190,23 @@ session. The grant returns a consent revision and cursor. Recording requires bot
 values and advances the cursor in the same transaction as the exchange. Use
 `capture-status` to recover the current cursor after an interrupted request.
 `capture-revoke` stops further recording under that grant. Granting again issues a
-new consent revision and preserves the cursor. The caller supplies already
-sanitized user and assistant messages and submits any later edits or redactions.
+new consent revision and preserves the cursor. The caller supplies user and
+assistant messages and submits any later edits or redactions.
 Anyone with access to the file can read its contents. A publication is a
 caller-supplied summary of the whole exchange.
+
+Credentials in message text and summaries are replaced before they are written.
+A marker such as `[TraceDecay redacted: exact credential]` takes their place and
+the receipt carries `credentialsRedacted: true`. Revisions, citations and text
+offsets describe the stored text. Hooks, recorded exchanges, publications and
+imports use the same rules as native source indexing, plus lines rejoined where a
+token was wrapped. Detection is pattern based. It can miss a secret with no
+recognizable shape or label, such as a password in prose, and it can replace a
+harmless value that looks like one. A password in a connection URL such as
+`postgres://user:password@host` is recognized, except for obvious placeholders.
+A history recorded by an earlier release keeps its original text until
+you `redact` the exchange or `erase` the session. Importing its archive into a
+new file stores cleaned copies and counts them as `redacted`.
 
 The following example records an exchange, publishes a summary and reopens the
 citation in separate processes. It uses `jq` to carry revisions between requests.
@@ -275,6 +293,23 @@ with recovery guidance. An unreadable store returns `unavailable` with
 `diagnostic.format` set to `unreadable-store`. Leave the original intact and
 select a separate private history.
 
+### Hook delivery results
+
+A hook that fails prints one JSON `state` and saves nothing. Neither the state
+nor its recovery text quotes the event.
+
+| State | Meaning | Send the same event again? |
+| --- | --- | --- |
+| `incomplete-input` | The host closed the input before the event ended | Yes |
+| `conflict` | Another writer held the history until the wait ended | Yes |
+| `storage-failed` | The accepted event could not be written | Yes, after checking free space and file access |
+| `cancelled` | The host stopped the hook | Yes. `stale` then means it had already committed |
+| `stale` | The event is already recorded, or the history changed meanwhile | Check `capture-status` first |
+| `denied`, `invalid-input` | No consent for this session and checkout, or an event this provider does not send | No |
+
+Hosts kill most hooks after five seconds. A hook stops waiting for other writers
+3.5 seconds after it starts so it can still report the result.
+
 ### Session reads
 
 For session reads omit `runId`. Both operations consider the latest 24
@@ -293,7 +328,8 @@ Conversation failures print a JSON `state` and exit nonzero. An unknown run in
 the selected scope returns `denied`. Missing storage or no visible runs returns
 `unavailable`. Replaced or redacted evidence returns `stale`. A busy writer
 returns `conflict`. Invalid input and damaged evidence return `invalid-input`
-and `invalid-record` respectively. An invalid expansion cursor returns
+and `invalid-record` respectively. Input that ends early returns
+`incomplete-input`. An invalid expansion cursor returns
 `invalid-cursor`. Interrupting
 a pending write rolls it back. After `cancelled`, check the current revision
 before retrying because the commit may already have completed.

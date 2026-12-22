@@ -11,7 +11,7 @@ function located(type: string, sessionID: string, directory: string) {
 }
 
 function boundary(sessionID: string, type = "session.execution.succeeded") {
-  return { type, data: { sessionID } }
+  return { id: "event", type, data: { sessionID } }
 }
 
 test("each installed module's setup registers its OpenCode surface", async () => {
@@ -49,18 +49,18 @@ test("each installed module's setup registers its OpenCode surface", async () =>
 test("only the owning location dispatches an unlocated execution boundary", () => {
   const sessions = new SessionLocations(HERE)
 
-  assert.equal(sessions.isSessionBoundary(boundary("ses_unseen")), false)
+  assert.equal(sessions.observe(boundary("ses_unseen")), undefined)
 
   sessions.observe(located("session.created", "ses_here", HERE))
   sessions.observe(located("session.tool.success", "ses_there", ELSEWHERE))
-  assert.equal(sessions.isSessionBoundary(boundary("ses_here")), true)
-  assert.equal(sessions.isSessionBoundary(boundary("ses_here", "session.execution.failed")), true)
-  assert.equal(sessions.isSessionBoundary(boundary("ses_here", "session.execution.interrupted")), true)
-  assert.equal(sessions.isSessionBoundary(boundary("ses_there")), false)
-  assert.equal(sessions.isSessionBoundary(boundary("ses_here", "session.execution.started")), false)
+  assert.equal(sessions.observe(boundary("ses_here")), "ses_here")
+  assert.equal(sessions.observe(boundary("ses_here", "session.execution.failed")), "ses_here")
+  assert.equal(sessions.observe(boundary("ses_here", "session.execution.interrupted")), "ses_here")
+  assert.equal(sessions.observe(boundary("ses_there")), undefined)
+  assert.equal(sessions.observe(boundary("ses_here", "session.execution.started")), undefined)
 
   sessions.observe({ type: "session.deleted", data: { sessionID: "ses_here" } })
-  assert.equal(sessions.isSessionBoundary(boundary("ses_here")), false)
+  assert.equal(sessions.observe(boundary("ses_here")), undefined)
 })
 
 test("session moves transfer execution boundaries to the new location only", () => {
@@ -70,7 +70,7 @@ test("session moves transfer execution boundaries to the new location only", () 
     const event = located("session.step.started", "ses_moving", directory)
     here.observe(event)
     elsewhere.observe(event)
-    assert.equal(here.isSessionBoundary(boundary("ses_moving")), directory === HERE)
-    assert.equal(elsewhere.isSessionBoundary(boundary("ses_moving")), directory === ELSEWHERE)
+    assert.equal(here.observe(boundary("ses_moving")), directory === HERE ? "ses_moving" : undefined)
+    assert.equal(elsewhere.observe(boundary("ses_moving")), directory === ELSEWHERE ? "ses_moving" : undefined)
   }
 })

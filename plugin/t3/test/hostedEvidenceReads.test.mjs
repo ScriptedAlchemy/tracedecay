@@ -77,13 +77,8 @@ function observeWorker(samples, state) {
                 Effect.tapError(error => log('wake', cursor, { reason: error.reason })),
               ),
               thread: threadId => observe('thread', threadId, Effect.gen(function* () {
-                if (projectId === project && threadId === failing && state.failure) {
-                  const failure = state.failure;
-                  state.failure = undefined;
-                  yield* Deferred.succeed(failure.seen, undefined);
-                  yield* Deferred.await(failure.release);
-                  return yield* new FeatureEvidenceError({ reason: 'unavailable' });
-                }
+                if (projectId === project && threadId === failing && state.failing)
+                  return yield* new FeatureEvidenceError({ reason: 'internal' });
                 return yield* source.thread(threadId);
               }).pipe(Effect.map(thread => ({
                 ...thread,
@@ -327,26 +322,30 @@ test('the hosted worker bounds thread reads to changed membership and waits afte
         .every(row => !row.threadId && (row.method !== 'commit' || row.writes.length === 0)));
       assert.deepEqual(busyRow(yield* roster()), changed);
 
+      // One failing thread cannot hold back its siblings. It stays visible as
+      // incomplete, and the worker keeps retrying it without publishing again.
       const failureOffset = samples.length;
-      const seen = yield* Deferred.make();
-      const release = yield* Deferred.make();
-      state.failure = { seen, release };
+      state.failing = true;
       yield* write([message(busy, 'a-failure'), message(failing, 'failed-read'), message(peer, 'healthy-sibling')]);
-      yield* Deferred.await(seen).pipe(Effect.timeout('20 seconds'));
-      assert.ok(!samples.slice(failureOffset).some(row => row.projectId === project && row.method === 'commit'));
-      assert.deepEqual((yield* host.readRoster()).outcome, { status: 'busy', state: 'updating' });
-      yield* Deferred.succeed(release, undefined);
       yield* waitFor(failureOffset, project, cursor => cursor !== updated.cursor);
-      const recovery = samples.slice(failureOffset).filter(row => row.projectId === project);
-      const failed = recovery.findIndex(row => row.method === 'thread' && row.reason === 'unavailable');
-      assert.ok(failed >= 0);
-      const replayed = recovery.slice(failed + 1).find(row => row.method === 'projectChanges');
-      assert.equal(replayed.request.cursor, recovery.find(row => row.method === 'projectChanges').request.cursor);
-      const recoveredKeys = [busy, failing, peer].map(id => 'thread/' + id).sort();
-      assert.deepEqual(totals(recovery).publications.map(writes => writes.toSorted()), [recoveredKeys]);
-      const recovered = yield* roster();
-      assert.notEqual(busyRow(recovered).revision, changed.revision);
-      assert.deepEqual(busyRow(recovered), yield* readThread(evidence, busy, scope(project, busy)));
+      const isolated = yield* roster();
+      assert.notEqual(busyRow(isolated).revision, changed.revision);
+      assert.deepEqual(busyRow(isolated), yield* readThread(evidence, busy, scope(project, busy)));
+      const unread = row => row.gaps.some(gap => gap.includes('could not be read'));
+      assert.deepEqual(isolated.threads.filter(unread).map(row => row.threadId), [failing]);
+      yield* Effect.sleep('500 millis');
+      const keys = [busy, failing, peer].map(id => 'thread/' + id).sort();
+      const held = samples.slice(failureOffset).filter(row => row.projectId === project);
+      assert.ok(held.filter(row => row.method === 'thread' && row.reason === 'internal').length >= 2);
+      assert.deepEqual(totals(held).publications.map(writes => writes.toSorted()), [keys]);
+      assert.deepEqual(totals(held).threadReads.filter(id => id !== failing).sort(), [busy, peer]);
+      const recoveryOffset = samples.length;
+      state.failing = false;
+      yield* waitFor(recoveryOffset, project);
+      const recovery = samples.slice(recoveryOffset).filter(row => row.projectId === project);
+      assert.deepEqual(totals(recovery).threadReads.filter(id => id !== failing), []);
+      assert.deepEqual(totals(recovery).publications, [['thread/' + failing]]);
+      assert.ok(!(yield* roster()).threads.some(unread));
       report('failure and retry', recovery);
 
       const raceOffset = samples.length;
