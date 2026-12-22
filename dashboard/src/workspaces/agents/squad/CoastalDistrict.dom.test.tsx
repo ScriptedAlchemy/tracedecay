@@ -39,6 +39,7 @@ const house = vi.hoisted(() => ({
   pick: vi.fn<() => string | undefined>(),
 }));
 vi.mock('./village/coastalScene.ts', () => ({
+  *raiseCoast() {},
   coastalScene: () => ({
     updateDistrict: (sites: DistrictSite[]) => [...addresses.map(coastalRoute), ...sites.map(districtRoute)],
     room(view?: unknown, status?: (state: string) => void) {
@@ -646,7 +647,79 @@ it.each([
   expect(onInspectFile).toHaveBeenCalledWith(resident, 'src/own.ts', { x: 0, y: 0, z: 0, width: 10 });
   expect(inspectPath).not.toHaveBeenCalled();
   view.rerender(squad(projectWork, { ...model, coverage: { ...model.coverage, stale: true } }, resident.id));
-  expect(screen.queryByRole('group', { name: 'Walk Bramblewick' })).toBeNull();
+  expect(screen.getByRole('group', { name: 'Walk Bramblewick' })).toBe(walk);
+  expect(within(walk).queryByRole('button', { name: 'Open source' })).toBeNull();
+  expect(within(walk).queryByRole('button', { name: 'Visit resident' })).toBeNull();
+});
+
+it('keeps a held walk going while the roster is reread, without its agents', async () => {
+  const readMap = vi.fn(async () => projectMap([entry('docs', true)]));
+  const work = { readIssues: vi.fn(), readMap };
+  const view = render(squad(work, live));
+  const walk = await openWalk();
+  await within(walk).findByRole('option', { name: 'docs' });
+  chooseFootpath(walk, 'docs');
+  walk.focus();
+  fireEvent.keyDown(walk, { key: 'ArrowUp' });
+  runFrames(4);
+  expect(walk.dataset.zone).toBe('Approach');
+  view.rerender(squad(work, { ...live, coverage: { ...live.coverage, stale: true } }));
+  expect(screen.getByRole('group', { name: 'Walk Bramblewick' })).toBe(walk);
+  expect(screen.queryByRole('button', { name: 'Replay' })).toBeNull();
+  runFrames(3000);
+  expect(walk.dataset.zone).toBe('Gate');
+  view.rerender(squad(work, live));
+  expect(walk.dataset.zone).toBe('Gate');
+  fireEvent.keyUp(walk, { key: 'ArrowUp' });
+});
+
+it('keeps the mounted coast when the roster takes the follow data away', async () => {
+  const { journey, ...withheld } = followWork(vi.fn(async () => projectMap([entry('docs', true)])));
+  const bridge = { take() {}, park() {} } as unknown as NonNullable<NonNullable<ProjectWork['journey']>['bridge']>;
+  const work: ProjectWork = { ...withheld, journey: { ...journey, switched: false, bridge } };
+  const model = { ...live, actors: [active] };
+  const view = render(squad(work, model));
+  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  await within(walk).findByRole('option', { name: 'docs' });
+  await waitFor(() => expect(walk.getAttribute('aria-disabled')).toBeNull());
+  close.mockClear();
+  view.rerender(squad(withheld, { ...model, coverage: { ...model.coverage, stale: true } }));
+  view.rerender(squad(work, model));
+  await act(() => vi.dynamicImportSettled());
+  expect(screen.getByRole('group', { name: 'Walk Bramblewick' })).toBe(walk);
+  expect(walk.getAttribute('aria-disabled')).toBeNull();
+  expect(close).not.toHaveBeenCalled();
+});
+
+it.each(['touch', 'mouse'])('never hands a %s press to a control that appears under it', async pointerType => {
+  render(squad({ readIssues: vi.fn() }, { ...live, actors: [active] }));
+  const walk = await openWalk();
+  const forward = within(walk).getByRole('button', { name: 'Walk forward' });
+  forward.setPointerCapture = vi.fn();
+  const press = { pointerId: 7, pointerType, isPrimary: true, button: 0 };
+  fireEvent.pointerDown(forward, press);
+  fireEvent.keyDown(walk, { key: 'm' });
+  const release = (control: HTMLElement) => {
+    fireEvent.pointerUp(control, press);
+    fireEvent.click(control, { detail: 1 });
+  };
+  release(await screen.findByRole('button', { name: 'Replay' }));
+  expect(screen.queryByText(/^Replay · /)).toBeNull();
+  const clicks = vi.fn();
+  for (const name of ['Replay', 'Watch', 'Explore', 'Zoom in', 'Reset view', 'Delegation links', 'Walk Bramblewick']) {
+    const control = screen.getByRole('button', { name });
+    control.addEventListener('click', clicks);
+    fireEvent.pointerDown(document.querySelector('.td-town-title')!, press);
+    release(control);
+    expect(clicks, name).not.toHaveBeenCalled();
+  }
+  // A press that begins on the control works, and so do the keyboard and assistive technology.
+  const explore = screen.getByRole('button', { name: 'Explore' });
+  fireEvent.pointerDown(explore, press);
+  release(explore);
+  fireEvent.click(explore);
+  fireEvent.click(explore, { detail: 1 });
+  expect(clicks).toHaveBeenCalledTimes(3);
 });
 
 it('uses a path match before putting a resident at a repository door', async () => {
@@ -1339,53 +1412,45 @@ it('opens requests from the first street and returns focus without leaving the w
   expect(walk.dataset.zone).toBe('Market square');
 });
 
-it('accepts walking and host controls before graphics mount, then draws the latest pose without taking focus', async () => {
+it('keeps host controls usable but holds the walker before graphics mount, without taking focus', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   try {
     const reload = vi.fn();
-    const changeScope = vi.fn();
     render(<SquadView model={live} selectedId={null} onSelect={vi.fn()} projectWork={{ startOnFoot: true }}
       utilityControls={<button type="button" onClick={reload}>Reload</button>}
-      projectTravel={{ title: 'Project travel', picker: <select aria-label="Scope" defaultValue="example-project"
-        onChange={event => changeScope(event.currentTarget.value)}>
-        <option value="example-project">Current project</option><option value="neighbor">Neighbor</option>
-      </select> }} />);
+      projectTravel={{ title: 'Project travel', picker: null }} />);
     await act(() => vi.dynamicImportSettled());
     const walk = screen.getByRole('group', { name: 'Walk Bramblewick' });
     const street = within(walk);
     expect(mountWorld).not.toHaveBeenCalled();
+    expect(walk.getAttribute('aria-disabled')).toBe('true');
 
-    chooseFootpath(walk, 'Guild hall · Projects');
-    walkTo(walk, 'ArrowUp');
+    walk.focus();
+    fireEvent.keyDown(walk, { key: 'ArrowUp' });
+    fireEvent.keyUp(walk, { key: 'ArrowUp' });
+    fireEvent.click(street.getByRole('button', { name: 'Go to gate' }));
+    expect(frames.size).toBe(0);
+    expect(walk.dataset.zone).toBe('Market square');
+
     const requests = street.getByRole('button', { name: 'Requests' });
     fireEvent.click(requests);
     const drawer = screen.getByRole('complementary', { name: 'Requests' });
     fireEvent.click(within(drawer).getByRole('button', { name: 'Close details' }));
     expect(document.activeElement).toBe(requests);
-
-    const back = street.getByRole('button', { name: 'Walk back' });
-    back.setPointerCapture = vi.fn();
-    fireEvent.pointerDown(back, { button: 0, pointerId: 1 });
-    fireEvent.pointerUp(back, { pointerId: 1 });
-    expect(walk.dataset.zone).toBe('Approach');
-    expect(back.setPointerCapture).toHaveBeenCalledWith(1);
-    expect(frames.size).toBe(0);
-    fireEvent.click(street.getByRole('button', { name: 'Go to gate' }));
-
     fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
     expect(reload).toHaveBeenCalledOnce();
-    const scope = street.getByRole('combobox', { name: 'Scope' });
-    scope.focus();
-    fireEvent.change(scope, { target: { value: 'neighbor' } });
-    expect(changeScope).toHaveBeenCalledWith('neighbor');
     expect(position).not.toHaveBeenCalled();
 
     await act(() => vi.advanceTimersByTimeAsync(0));
     await act(() => vi.dynamicImportSettled());
     await act(() => vi.advanceTimersByTimeAsync(0));
     expect(mountWorld).toHaveBeenCalledOnce();
+    expect(position.mock.lastCall?.[0]).toMatchObject({ distance: 0 });
+    expect(document.activeElement).toBe(requests);
+    expect(walk.getAttribute('aria-disabled')).toBeNull();
+    chooseFootpath(walk, 'Guild hall · Projects');
+    walkTo(walk, 'ArrowUp');
     expect(position.mock.lastCall?.[0]).toMatchObject({ path: 'hall', distance: coastalRoute('hall').length });
-    expect(document.activeElement).toBe(scope);
   } finally {
     vi.useRealTimers();
   }
@@ -2036,7 +2101,7 @@ it.each(['partial', 'stale', 'replay'])('keeps the chosen boat through a tempora
     expect(harbor.positions.has(id)).toBe(false);
     refresh(work);
   }
-  if (absence !== 'partial') await openWalk();
+  if (absence === 'replay') await openWalk();
   const returned = await openHarbor();
   expect(returned.getByRole('combobox')).toHaveProperty('value', id);
   expect(returned.getByRole('button', { name: 'PR #4' })).toBeTruthy();

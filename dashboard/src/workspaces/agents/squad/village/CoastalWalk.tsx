@@ -22,7 +22,7 @@ import { CivicDoor } from './CivicInterior.tsx';
 import { CivicLabels } from './CivicLabels.tsx';
 import { civicBuilding, civicPlan, type CivicAction, type CivicSource } from './civicInterior.ts';
 import { GuidedWalk, type WalkBookmark } from './Walk.tsx';
-import type { coastalScene } from './coastalScene.ts';
+import type { coastalScene, PublicCoast, raiseCoast } from './coastalScene.ts';
 import { addresses, coastalRoute, type Address } from './coastalRoutes.ts';
 import { RegionAgents, RunningWork, useRegionLife } from './RegionLife.tsx';
 import { useResidentPosts } from './useResidentPosts.ts';
@@ -103,8 +103,8 @@ function streetGraphics(ready: (available: boolean) => void, continuous: boolean
       district = next;
       scene?.updateDistrict(...next);
     },
-    mount(world: World, createScene: typeof coastalScene) {
-      if (!district) return;
+    mount(world: World, createScene: typeof coastalScene, raised?: PublicCoast) {
+      if (!district) return raised?.dispose();
       surface = world.streets(() => {
         if (!scene || !last) return;
         if (scene.resized()) scene.position(...last);
@@ -118,7 +118,7 @@ function streetGraphics(ready: (available: boolean) => void, continuous: boolean
         if (scene.flowing) ripple = setTimeout(() => surface?.wake(), 85);
       });
       // An asynchronously completed room can change the camera without a step.
-      scene = createScene(surface, district[2], position, ready);
+      scene = createScene(surface, district[2], position, ready, raised);
       scene.updateDistrict(...district);
       scene.moor(vessels);
       scene.cast(occupants);
@@ -179,10 +179,11 @@ function shortName(label: string) {
   return <><span>{start}</span>{ending && <span className="td-town-gate-ending">{ending}</span>}</>;
 }
 
-export default function CoastalWalk({ world, outing, returnGate, overview, mapTags, resume, pullRequestVisit, replay,
+export default function CoastalWalk({ world, bridge, outing, returnGate, overview, mapTags, resume, pullRequestVisit, replay,
   people, actorsAvailable, partialRoster, ownerId, travellerId, exit, visit, inspect, selectedId, arrive,
   agentsControl, requests, visitBoat, discriminators, survey, projectWork, projectTravel, scope, unavailable }: {
   world: World | null;
+  bridge?: ProjectWork['pageBridge'];
   unavailable: () => void;
   outing: CoastalOuting | null;
   agentsControl?: ReactNode;
@@ -553,7 +554,8 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
   const [namedKey, setNamed] = useState<string>();
   const [streetReady, setStreetReady] = useState<boolean>();
   const page = !!projectWork?.pageBridge;
-  const continuous = !!journey?.bridge || page;
+  // Fixed with the scene. Follow data comes and goes with the roster and must not rebuild the coast.
+  const continuous = !!bridge;
   const graphics = useMemo(() => streetGraphics(setStreetReady, continuous, page), [continuous, page]);
   const [underway, setSailing] = useState<string>();
   const district = useMemo(() => location.lane ? [...sites, location.lane] : sites, [sites, location.lane]);
@@ -574,24 +576,35 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
     graphics.updateDistrict(district, pipes, { workshop, hall, growth }, housing.doors, breadth);
     return roads;
   }, [graphics, district, pipes, workshop, hall, growth, housing.doors, breadth, roads]);
+  const [built, setBuilt] = useState<{ graphics: typeof graphics; world: World }>();
+  const opening = !world || built?.graphics !== graphics || built.world !== world;
   useLayoutEffect(() => {
     if (!world) return;
     let cancelled = false;
     let construction: ReturnType<typeof setTimeout> | undefined;
-    void import('./coastalScene.ts').then(({ coastalScene }) => {
+    let steps: ReturnType<typeof raiseCoast> | undefined;
+    void import('./coastalScene.ts').then(({ coastalScene, raiseCoast }) => {
       if (cancelled) return;
+      if (!world.raised) steps = raiseCoast(world.seed, world.software, world.wake);
       // Give the committed walk and browser input a task before constructing its coast.
-      construction = setTimeout(() => {
+      const build = () => {
         try {
-          graphics.mount(world, coastalScene);
+          const step = steps?.next();
+          if (step && !step.done) construction = setTimeout(build, 0);
+          else {
+            graphics.mount(world, coastalScene, step?.value);
+            setBuilt({ graphics, world });
+          }
         } catch {
           unavailable();
         }
-      }, 0);
+      };
+      construction = setTimeout(build, 0);
     }, () => { if (!cancelled) unavailable(); });
     return () => {
       cancelled = true;
       clearTimeout(construction);
+      steps?.return(undefined as never);
     };
   }, [graphics, world, unavailable]);
   const [choice, chooseBerth] = useState<string>();
@@ -714,7 +727,7 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
           <strong>{path ?? name}</strong>
           <small>{[name, checkout?.branch, row.requests ? row.requests + ' pending' : ''].filter(Boolean).join(' · ')}</small>
           <RunningWork row={row} />
-          <div>
+          <div data-subject={row.actor.id}>
             {path && selectedId === row.actor.id && inspect && <button type="button" onClick={() => inspect(row.actor, path, world?.viewpoint())}>Open source</button>}
             {!!row.requests && requests && <button type="button" onClick={event => requests(event.currentTarget, row.actor.id)}>Show requests</button>}
             <button type="button" onClick={() => visit(row.actor.id)}>Visit resident</button>
@@ -1056,7 +1069,8 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
     })}
     {namedPlot && <span className="td-town-gate-path" aria-hidden="true"
       style={{ '--gate-x': named!.x + 'px', '--gate-y': named!.y + 'px' } as CSSProperties}>{namedPlot.label}</span>}
-    <GuidedWalk unavailable={replay || !!(projectWork?.readMap && !reader)} overview={overview} review={review} plots={stops} graphics={graphics} start={start}
+    {!overview && world && opening && <span className="td-town-loading" role="status">Opening streets…</span>}
+    <GuidedWalk opening={opening} unavailable={replay || !!(projectWork?.readMap && !reader)} overview={overview} review={review} plots={stops} graphics={graphics} start={start}
     operator={!journey && operator && operator.actorId === traveller?.actor.id ? operator.state : undefined}
     bookmark={location.bookmark} exit={exit} traveller={continuous || !actorsAvailable || replay ? undefined : traveller} boats={boats}
     village={{ posts: everyone, workspace, projects: !!projectTravel, graph: map, journey, follow, region, settle,

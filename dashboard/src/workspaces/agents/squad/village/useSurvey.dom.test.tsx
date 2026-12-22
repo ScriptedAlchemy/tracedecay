@@ -34,7 +34,7 @@ it.each([
     const committed: ReturnType<typeof useSurvey>[] = [];
     const { result, rerender } = renderHook(({ checkout, actorId }) => {
       const files = JSON.stringify([[actorId, checkout.id, checkout.branch, null, null, null]]);
-      const survey = useSurvey(read, false, files, checkout, actorId);
+      const survey = useSurvey(read, files, checkout, actorId);
       useLayoutEffect(() => { committed.push(survey); });
       return survey;
     }, { initialProps: { checkout: original, actorId: 'thread' } });

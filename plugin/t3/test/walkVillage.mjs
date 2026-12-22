@@ -24,7 +24,8 @@ export async function walkVillage(t, page, { target, touch, advance, checkSource
   const walk = page.locator('.td-walk');
   const sign = walk.locator('.td-walk-sign strong');
   const footpath = walk.getByLabel('Village footpath');
-  const zone = name => page.locator('.td-walk[data-zone="' + name + '"]');
+  // The walk is disabled until its coast stands. Keys pressed before that are dropped.
+  const zone = name => page.locator('.td-walk[data-zone="' + name + '"]:not([aria-disabled="true"])');
   const fallback = page.locator('.td-squad[data-display="fallback"] .td-squad-fallback');
   const importer = 'src/consumer.ts';
   const folder = 'src';
@@ -247,11 +248,14 @@ export async function walkVillage(t, page, { target, touch, advance, checkSource
   await hold('ArrowUp', 'Gate');
   if (touch) await button('Enter building', walk).tap();
   const hall = touch ? walk.locator('[data-interior="civic"]') : walk;
+  // Going up surveys the parent street with Git. That read has twenty seconds of its own.
   await activate(button('Parent folder', hall));
+  const upward = Date.now();
   await page.waitForFunction(key => {
     const stopped = document.querySelector('.td-walk[data-zone="Gate"]:not([data-follow="walking"])');
     return stopped?.dataset.road === key && document.querySelector('.td-town canvas')?.dataset.gate === key;
-  }, folderGate);
+  }, folderGate, { timeout: 20000 });
+  console.log('Waited for the parent street', Date.now() - upward, 'ms');
   assert.equal(await address(), folder);
   assert.ok(await walk.evaluate(node => node === document.activeElement));
   await capture('08-folder-return');
