@@ -33,7 +33,7 @@ export const first = { key: 'first-task', payload: {
   resultText: '', resultTruncated: false, resultOmitted: true,
 } };
 
-export function fixture(t, { toolCount = 8, textRepeats = 500, texts, prepare, generate, implementation = hostedSummary } = {}) {
+export function fixture(t, { toolCount = 8, textRepeats = 500, texts, prepare, generate, onRead, onWrite, implementation = hostedSummary } = {}) {
   const [task] = implementation.tasks;
   const directory = mkdtempSync(join(tmpdir(), 'summary-workflow-'));
   const file = join(directory, 'project.sqlite');
@@ -129,6 +129,7 @@ export function fixture(t, { toolCount = 8, textRepeats = 500, texts, prepare, g
       db.exec('UPDATE metadata SET revision = revision + 1; COMMIT');
     } catch (error) { db.exec('ROLLBACK'); throw error; }
     writes.push(input);
+    onWrite?.(input);
     return { revision: revision(), replayed: false };
   });
   const evidence = {
@@ -148,6 +149,7 @@ export function fixture(t, { toolCount = 8, textRepeats = 500, texts, prepare, g
     })),
     readRecord: ({ kind, id, revision, offset, limit }) => Effect.try({ catch: error => error, try: () => {
       if (kind === 'run' && id === brokenRun) throw new FeatureEvidenceError({ reason: 'not-found' });
+      onRead?.(kind);
       const row = (kind === 'run' ? runs : kind === 'message' ? messages : items).find(row => row.id === id);
       assert.ok(row);
       const chars = [...JSON.stringify(row)];

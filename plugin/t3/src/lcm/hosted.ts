@@ -351,7 +351,9 @@ const summarizeCompletedRun = defineFeatureTask({
       const job = resumeJob(scope, next, claim.taskId, payload.tries);
       return { ...emptyPlan(pausedState(state, waiting.map(run => run === entry ? next : run), { ...state.paused, ...activeFor(job, logicalTime) })), jobs: [job] };
     }
-    const step = recovered?.workflow === undefined ? undefined : (yield* loadStep(recovered.interval, stepIndex)).value;
+    const marker = recovered?.workflow === undefined ? undefined : (yield* loadStep(recovered.interval, stepIndex)).value;
+    // The thread moved after this step was reserved and before it was sent, so the step is still open.
+    const step = marker?.outcome === 'not-dispatched' ? null : marker;
     const previousDispatch = recovered?.workflow === undefined ? recovered : step;
     const savedOutput = previousDispatch?.outcome === 'completed' ? previousDispatch.output : undefined;
     // The user accepted that this one request may be charged again. That covers the lost request only.
@@ -596,7 +598,7 @@ const summarizeCompletedRun = defineFeatureTask({
         if (workflow) {
           const previous = yield* loadStep(interval, stepIndex);
           if (current.revision !== previous.revision) continue;
-          if (previous.value !== null && !(replacing && previous.value.output === undefined && previous.value.resend !== resend)) return false;
+          if (previous.value !== null && previous.value.outcome !== 'not-dispatched' && !(replacing && previous.value.output === undefined && previous.value.resend !== resend)) return false;
         }
         const changes: FeatureProjectStorageCommit['changes'][number][] = [];
         if (!recovered) {
@@ -644,7 +646,6 @@ const summarizeCompletedRun = defineFeatureTask({
 
     let refreshed = workspace;
     let publishing = savedOutput !== undefined;
-    let retryContinuation = false;
     let sourcesChanged = false;
     const binding = digest([snapshot.revision, interval, modelSelection, stepIndex, prompt]);
     // T3 fences this task's original domain revision (including the selected
@@ -653,17 +654,18 @@ const summarizeCompletedRun = defineFeatureTask({
     const readBinding = Effect.gen(function* () {
       const current = yield* workspaceFor(scope);
       if (!sameWorkspace(workspace, current)) {
-        if (!publishing || checkoutKey(current) !== checkout) return null;
+        if (checkoutKey(current) !== checkout) sourcesChanged = true;
+        if (!publishing || sourcesChanged) return null;
         const starts = state.paused && nextRun(state.paused, run.id, scope, now).next !== undefined && claim.attempt < hostedSummaryTask.maxAttempts;
-        if (workflow && stepIndex < nodes.length - 1 || starts) {
-          // A refreshed task cannot enqueue work. Replay from the saved answer.
-          retryContinuation = true;
-          return null;
-        }
+        // A refreshed task cannot enqueue work. Replay from the saved answer.
+        if (workflow && stepIndex < nodes.length - 1 || starts) return null;
         if (!beginThreadRevalidation || !(yield* beginThreadRevalidation)) return null;
         threadRefreshed = true;
         refreshed = yield* workspaceFor(scope);
-        if (checkoutKey(refreshed) !== checkout) return null;
+        if (checkoutKey(refreshed) !== checkout) {
+          sourcesChanged = true;
+          return null;
+        }
       }
       const freshRun = yield* readSummaryRun(refreshed, run.id);
       if (freshRun.ordinal !== run.ordinal || freshRun.completedAt === null ||
@@ -706,7 +708,7 @@ const summarizeCompletedRun = defineFeatureTask({
       : stepIndex > 0 ? keepSteps('answer-lost', run.ordinal) : failedGeneration('interrupted');
     if (outcome.state === 'unavailable' || (outcome.state === 'stale' && !outcome.dispatched)) {
       if (ownsDispatch) yield* complete('not-dispatched');
-      else if (outcome.state === 'stale' && !sourcesChanged) {
+      if (outcome.state === 'stale' && !sourcesChanged && (workflow || !ownsDispatch)) {
         // T3 or the workspace check saw the thread move. Retry with a current view of it.
         if (claim.attempt < hostedSummaryTask.maxAttempts) return yield* new FeatureEvidenceError({ reason: 'stale' });
         return yield* handOver;
@@ -715,7 +717,8 @@ const summarizeCompletedRun = defineFeatureTask({
       return ownsDispatch ? failedGeneration('generator-unavailable') : yield* generatorUnavailable;
     }
     if (outcome.state === 'stale') {
-      if (retryContinuation) return claim.attempt < hostedSummaryTask.maxAttempts
+      // The answer is saved. If only the thread moved, a retry can still use it.
+      if (!sourcesChanged) return claim.attempt < hostedSummaryTask.maxAttempts
         ? yield* new FeatureEvidenceError({ reason: 'stale' }) : yield* pause('thread-changed', false);
       return skipped('sources-changed', 'no-publication');
     }

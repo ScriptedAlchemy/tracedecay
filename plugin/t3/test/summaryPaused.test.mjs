@@ -175,6 +175,29 @@ test('a thread that moves before a later step is sent continues without the user
   assert.deepEqual([(await app.read()).state, await paused(app)], ['ready', undefined]);
 });
 
+for (const [moment, options] of [
+  ['while a saved answer is checked', app => {
+    let armed = false;
+    return { generate: (output, { index }) => Effect.sync(() => { armed = index === 2 || index === steps - 1; return output; }),
+      onRead: () => { if (armed) { armed = false; app().advanceCore(); } } };
+  }],
+  ['after a step is reserved', app => {
+    let armed = true;
+    return { onWrite: ({ changes: [{ value }] }) => {
+      if (armed && value.status === 'summary-step' && value.index === 2 && value.outcome === undefined) { armed = false; app().advanceCore(); }
+    } };
+  }],
+]) test(`a thread that moves ${moment} never ends the summary or repeats a step`, async t => {
+  let app;
+  app = fixture(t, options(() => app));
+  app.configure(true);
+  await app.work(first);
+  const { state, stopped, latestRun } = await app.read();
+  assert.deepEqual([state, await paused(app), stopped, latestRun], ['ready', undefined, undefined, undefined]);
+  assert.equal(app.requests.length, steps);
+  paidOnce(app);
+});
+
 test('a thread that never stops moving uses a bounded number of tasks and keeps the finished steps', async t => {
   let app;
   let moving = true;
