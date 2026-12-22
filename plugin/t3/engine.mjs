@@ -922,7 +922,7 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
         const filter = { line: clamp(selector.line),
           ranges: code.lineRanges?.map(({ start, end }) => ({ start: clamp(start), end: clamp(end) })),
           to: to && { path: to.filePath, name: to.name, line: clamp(to.line) } };
-        // The engine cannot trace tests in a sample this dense. Still resolve the symbol, and say that no test was looked for.
+        // The engine does not trace tests that together reach too much. Still resolve the symbol, and say that no test was looked for.
         const untraced = code.operation === 'tests' && current.indexed.coverage.testAttributionLimited;
         const operation = untraced ? 'callees' : code.operation;
         let member;

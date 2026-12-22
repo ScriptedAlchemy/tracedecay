@@ -70,7 +70,7 @@ const index = Schema.Struct({
 });
 
 /** The limitation on a `tests` answer that names the symbol but could not look for its tests. */
-export const untracedTests = 'Tests were not looked up. The files read for this query declare too much in test files to trace. ' +
+export const untracedTests = 'Tests were not looked up. The tests in the files read for this query reach too much code to trace. ' +
   'This does not mean the symbol has no tests. Use callers or impact for this symbol, or search the test files by name.';
 
 export const ProjectCodeQueryResult = Schema.Struct({
