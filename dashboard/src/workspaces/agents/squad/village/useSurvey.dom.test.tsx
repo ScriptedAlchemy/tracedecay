@@ -66,3 +66,23 @@ it.each([
     vi.useRealTimers();
   }
 });
+
+it('reads the first street of a resumed walk at once, and settles every later change first', async () => {
+  vi.useFakeTimers();
+  try {
+    const read = vi.fn(async (_query: MapQuery, _signal: AbortSignal) => map(original, 'a.ts'));
+    const { rerender, result } = renderHook(({ files, resumed }) => useSurvey(read, files, original, 'thread', resumed),
+      { initialProps: { files: 'one', resumed: true } });
+    const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    await pass(0);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(result.current.value?.entries[0]?.path).toBe('a.ts');
+    rerender({ files: 'two', resumed: true });
+    await pass(299);
+    expect(read).toHaveBeenCalledTimes(1);
+    await pass(1);
+    expect(read).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
