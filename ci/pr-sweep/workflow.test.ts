@@ -92,7 +92,7 @@ describe("plan against the workspace workflow", () => {
     const names = gates.steps.map(s => s.name);
     assert.equal(names[0], "Install workspace");
     assert.deepEqual(gates.steps[0], { name: "Install workspace", directory: ".", executable: "bash",
-      args: ["--noprofile", "--norc", "-eo", "pipefail", "-c", "pnpm install --frozen-lockfile --store-dir=/opt/pnpm-store"] });
+      args: ["--noprofile", "--norc", "-eo", "pipefail", "-c", "pnpm install --frozen-lockfile --store-dir=\"$PNPM_STORE\""] });
     for (const s of jobs(committed).gates.steps.filter((s: any) => s.run && !s["continue-on-error"]))
       assert.ok(names.includes(s.name), "dropped " + s.name);
     assert.ok(!names.includes("Report final build disk usage"));

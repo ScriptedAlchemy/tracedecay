@@ -177,18 +177,44 @@ boundary against malicious code.
 
 Each attempt gets a fresh checkout, home, temporary directory and Bazel
 output root. The disk cache reuses action outputs across worktrees. Closing
-the session discards the working files and warm caches. The host collects
-the plan, summary, per-check result records and logs under
-`~/.local/share/tracedecay/ci/results/<sweep-id>` before closing.
-A disconnect before collection can lose guest evidence.
+the session discards the working files and warm caches.
 
-A confirmed nonzero exit gets one fresh confirmation. An interrupted or
-unknown attempt stays inconclusive. Resume retains prior outcomes only for
-matching merge, recipe, runner, image, Node and platform identities. Keep
+The submitter saves evidence under
+`~/.local/share/tracedecay/ci/results/<sweep-id>` while the sweep runs.
+The plan arrives first. Each attempt's log and updated result record follow
+when that attempt ends, and the summary arrives last. A file still in transfer
+ends in `.part`. After a dropped stream, the command continues at the last
+saved byte. It gives up after five consecutive failures. It reports a verdict
+only after all evidence has arrived.
+
+Press Ctrl-C once to cancel. Running checks stop, and the command saves their
+partial logs before it exits. A second Ctrl-C ends the command at once and
+can lose evidence that has not arrived.
+
+If the session is lost, the guest and its running checks are gone. Finished
+attempts that already arrived stay on the submitter. The log of an attempt
+that was still running is lost, because logs are sent only after an attempt
+ends. The command never restarts a sweep by itself. When the plan was saved,
+it prints the ID to pass to `--resume`, which starts a new sweep in a new
+session.
+
+A nonzero exit gets one fresh confirmation. Resume keeps only passes and
+confirmed failures whose merge, recipe, runner, image, Node and platform
+identities match. It runs unknown, cancelled and interrupted checks again
+from their first attempt. An earlier single failure does not count toward the
+new confirmation. A check without a saved record also runs again. Resume reads
+only the named sweep. If a resumed sweep is interrupted before its retained
+records arrive, resume the earlier sweep instead to keep those results. Keep
 the source sweep for retained logs. Explicit retries require a matching
-confirmed failure. GitHub and Git are checked again at completion. A changed
-head, target, draft or trust status invalidates the verdict. A filtered run
-with no applicable checks cannot report a pass.
+confirmed failure.
+
+Resume sends all prior records in one message, which Fabric limits to 1 MiB.
+Reasons are cut to 256 characters for that message, which leaves room for
+at least 100 pull requests with every check. The saved files keep the full text.
+
+GitHub and Git are checked again at completion. A changed head, target, draft
+or trust status invalidates the verdict. A filtered run with no applicable
+checks cannot report a pass.
 
 Run the local adapter, Git, cancellation and evidence tests in the prepared
 Linux guest with `scripts/dev node --test 'ci/pr-sweep/*.test.ts'`. The

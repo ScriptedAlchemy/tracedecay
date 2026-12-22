@@ -85,20 +85,23 @@ export async function sweep(input: Input, env: Environment, signal: AbortSignal,
   const states = new Map<string, string>();
   const settled = await Promise.allSettled(pending.map(async ({ pull, merge, recipe, key }) => {
     const folder = join(dir, key);
-    await mkdir(folder);
     const file = join(folder, "result.json");
     const evidence: Evidence = { identity: identity(merge, recipe, env), source: input.id, attempts: [], state: "unknown" };
-    if (input.resume) {
-      const old = input.previous?.find(record => record.name === key);
-      if (old && !validRecord(old)) throw Error("Inconsistent prior attempts");
-      if (old?.identity === evidence.identity && !input.retry.includes(key)) {
-        await save(file, { identity: old.identity, source: old.source, state: old.state, attempts: old.attempts });
-        states.set(key, old.state);
-        emit(key + " retained " + old.state);
+    const old = input.resume ? input.previous?.find(record => record.name === key) : undefined;
+    const retry = input.retry.includes(key);
+    if (old && !validRecord(old)) throw Error("Inconsistent prior attempts");
+    const match = old?.identity === evidence.identity ? old : undefined;
+    if (retry && match?.state !== "failed") throw Error("Retry needs a matching confirmed failure");
+    await mkdir(folder);
+    if (match && !retry) {
+      // Only a pass or a twice-seen failure is a result. The earlier sweep keeps its inconclusive evidence.
+      if (match.state === "passed" || match.state === "failed") {
+        await save(file, { identity: match.identity, source: match.source, state: match.state, attempts: match.attempts });
+        states.set(key, match.state);
+        emit(key + " retained " + match.state);
         return;
       }
-      if (input.retry.includes(key) && (old?.identity !== evidence.identity || old.state !== "failed"))
-        throw Error("Retry needs a matching confirmed failure");
+      emit(key + " rerunning " + match.state);
     }
     await save(file, evidence);
     await attemptCheck(evidence, () => save(file, evidence), async n => {

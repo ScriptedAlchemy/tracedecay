@@ -1,4 +1,5 @@
-import { evidence, prior } from "./evidence.ts";
+import { ledger, prior } from "./evidence.ts";
+import type { Cursor, Piece } from "./evidence.ts";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -7,11 +8,13 @@ import type { Environment, Input, Verdict } from "./sweep.ts";
 
 const valid = /^[a-zA-Z0-9_-]{1,80}$/;
 type State = "running" | "passed" | "planned" | "failed" | "cancelled" | "incomplete";
+type Start = Omit<Input, "previous"> & { previous?: Input["previous"] | null };
 interface Run {
   abort: AbortController;
   messages: string[];
   state: State;
   summary: Verdict[];
+  evidence?: ReturnType<typeof ledger>;
   done: Promise<void>;
 }
 
@@ -24,7 +27,7 @@ export function controller(env: Environment, parent = new AbortController().sign
     return run;
   }
   return {
-    startSweep(input: Input) {
+    startSweep(input: Start) {
       parent.throwIfAborted();
       if (closed || !valid.test(input.id) || (input.resume !== null && !valid.test(input.resume))) throw Error("Invalid sweep");
       if (runs.has(input.id) || [...runs.values()].some(r => r.state === "running")) throw Error("Duplicate or active sweep");
@@ -37,9 +40,11 @@ export function controller(env: Environment, parent = new AbortController().sign
         try {
           const results = join(env.root, "results");
           await mkdir(results, { recursive: true });
-          await mkdir(join(results, input.id));
-          if (input.resume && !input.previous?.length) input = { ...input, previous: await prior(results, input.resume) };
-          run.summary = await execute(input, env, signal, emit);
+          const directory = join(results, input.id);
+          await mkdir(directory);
+          run.evidence = ledger(directory);
+          const previous = input.previous ?? await prior(results, input.resume);
+          run.summary = await execute({ ...input, previous }, env, signal, emit);
           signal.throwIfAborted();
           const success = input.dryRun ? "planned" : "passed";
           const states = run.summary.map(r => r.state);
@@ -70,9 +75,19 @@ export function controller(env: Environment, parent = new AbortController().sign
       const { state, summary } = lookup(id);
       return { state, summary };
     },
-    evidence({ id }: { id: string }) {
-      if (lookup(id).state === "running") throw Error("Sweep still running");
-      return evidence(join(env.root, "results", id));
+    async *evidence({ id, file, offset }: { id: string } & Cursor, options?: { signal?: AbortSignal }): AsyncGenerator<Piece> {
+      const run = lookup(id);
+      if (![file, offset].every(n => Number.isSafeInteger(n) && n >= 0) || file > (run.evidence?.files.length ?? 0)) throw Error("Invalid evidence cursor");
+      while (true) {
+        options?.signal?.throwIfAborted();
+        // Read the state before scanning: files saved after a scan of a running sweep need another one.
+        const final = run.state !== "running";
+        await run.evidence?.refresh(final);
+        for (; file < (run.evidence?.files.length ?? 0); file++, offset = 0) yield* run.evidence!.read({ file, offset });
+        if (final) return;
+        await sleep(1000, undefined, { signal: options?.signal });
+        yield { file, offset, path: "", data: "", last: false };
+      }
     },
     cancel({ id }: { id: string }) {
       lookup(id).abort.abort();

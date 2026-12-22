@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { display } from "./cli.ts";
+import { collect, prior } from "./evidence.ts";
 import { controller } from "./results.ts";
 import { attemptCheck, identity, save } from "./sweep.ts";
 import type { Environment, Input, Verdict } from "./sweep.ts";
@@ -112,7 +113,55 @@ test("resume needs the earlier sweep's plan", async t => {
   assert.equal(calls, 1);
 });
 
+test("a sweep without check records resumes in another session", async t => {
+  const first = await environment(t);
+  const dry = controller(first, undefined, async input => {
+    await writeFile(join(first.root, "results", input.id, "plan.json"), "{}");
+    return [verdict(1, "planned")];
+  });
+  const cache = await environment(t);
+  const second = await environment(t);
+  dry.startSweep(input("planned", { dryRun: true }));
+  await collect(join(cache.root, "planned"), cursor => dry.evidence({ id: "planned", ...cursor }));
+  const previous = await prior(cache.root, "planned");
+  assert.deepEqual(previous, []);
+
+  const seen: Input[] = [];
+  const ci = controller(second, undefined, async input => { seen.push(input); return [verdict(1, "passed")]; });
+  ci.startSweep(input("next", { resume: "planned", previous }));
+  await finished(ci, "next");
+  assert.equal(ci.result({ id: "next" }).state, "passed");
+  assert.deepEqual(seen.map(i => [i.resume, i.previous]), [["planned", []]]);
+
+  // Without supplied records the session must hold the earlier sweep itself.
+  ci.startSweep({ ...input("absent", { resume: "planned" }), previous: null });
+  const events = await finished(ci, "absent");
+  assert.equal(ci.result({ id: "absent" }).state, "incomplete");
+  assert.match(events[0].message, /ENOENT/);
+  assert.equal(seen.length, 1);
+});
+
+test("resume in the same session reads its records and supplied records win", async t => {
+  const env = await environment(t);
+  const record = { identity: "i", source: "old", state: "passed" as const,
+    attempts: [{ state: "passed" as const, exit: 0, reason: "", milliseconds: 1 }] };
+  const folder = join(env.root, "results", "old", "1-gates");
+  await mkdir(folder, { recursive: true });
+  await writeFile(join(env.root, "results", "old", "plan.json"), "{}");
+  await save(join(folder, "result.json"), record);
+  const seen: Input["previous"][] = [];
+  const ci = controller(env, undefined, async input => { seen.push(input.previous); return [verdict(1, "passed")]; });
+  const supplied = [{ name: "2-gates", ...record }];
+  for (const [id, previous] of [["local", null], ["given", supplied], ["empty", []]] as const) {
+    ci.startSweep({ ...input(id, { resume: "old" }), previous });
+    await finished(ci, id);
+    assert.equal(ci.result({ id }).state, "passed");
+  }
+  assert.deepEqual(seen, [[{ name: "1-gates", ...record }], supplied, []]);
+});
+
 test("the local command reports a quiet sweep without printing every heartbeat", async t => {
+  const env = await environment(t);
   const previous = process.exitCode;
   t.after(() => { process.exitCode = previous; });
   let now = 0;
@@ -126,9 +175,10 @@ test("the local command reports a quiet sweep without printing every heartbeat",
       for (now of [1000, 60_000, 61_000]) yield { sequence: 1, message: "", heartbeat: true };
     },
     async result() { return { state: "passed" as const, summary: [] }; },
+    async *evidence() {},
     async cancel() { return null; },
   };
-  await display(client, { ...input("quiet"), previous: [] });
+  await display(client, { ...input("quiet"), previous: [] }, join(env.root, "quiet"));
   assert.deepEqual(messages, [["Sweep", "quiet"], [1, "Fetching"],
     ["Sweep quiet still responding after 60s, last event 1"]]);
 });

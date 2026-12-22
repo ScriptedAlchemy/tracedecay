@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { collect, prior } from "./evidence.ts";
+import { prior } from "./evidence.ts";
 import { readFile, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,15 +21,13 @@ try {
   try {
     const client = await app.create({ name: "sweep", contract: CI, release: ci.artifactManifest, placement: { host: "linux" }, resources: { workspace: "workspace" } });
     const { display, selection } = await import("./cli.ts");
-    const input = { ...selection(), previous: [] };
-    const first = await display(client, input);
-    await collect(join(cache, input.id), client.evidence({ id: input.id }));
+    const input = { ...selection(), previous: null };
+    const first = await display(client, input, join(cache, input.id));
     if (first.state === "passed" && !input.resume) {
       const previous = await prior(cache, input.id);
       const next = { ...selection(), resume: input.id, previous };
-      const again = await display(client, next);
+      const again = await display(client, next, join(cache, next.id));
       assert.deepEqual(again, first);
-      await collect(join(cache, next.id), client.evidence({ id: next.id }));
       const records = await prior(cache, next.id);
       assert.ok(records.length && records.every(record => record.source === input.id));
     }

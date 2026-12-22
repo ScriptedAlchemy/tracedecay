@@ -8,13 +8,16 @@ const prior = struct({
 const ref = struct({ id: String });
 export const CI = capability("tracedecay.pr-sweep", 1, {
   startSweep: unary(struct({
-    id: String, previous: array(prior), prs: array(Int), checks: array(String), resume: nullable(String), retry: array(String), dryRun: Boolean,
+    // Null reads the resumed sweep from this session. A list, even an empty one, came from the caller.
+    id: String, previous: nullable(array(prior)), prs: array(Int), checks: array(String), resume: nullable(String), retry: array(String), dryRun: Boolean,
   }), ref),
   events: stream(struct({ id: String, after: Int }), struct({ sequence: Int, heartbeat: Boolean, message: String })),
   result: unary(ref, struct({
     state: enumeration(["running", "passed", "planned", "failed", "cancelled", "incomplete"]),
     summary: array(struct({ number: Int, state: String, detail: String })),
   })),
-  evidence: stream(ref, struct({ path: String, data: String })),
+  // Files arrive as they settle. Reopening with the next file and offset continues an interrupted read.
+  evidence: stream(struct({ id: String, file: Int, offset: Int }),
+    struct({ file: Int, offset: Int, path: String, data: String, last: Boolean })),
   cancel: unary(ref, Null),
 });

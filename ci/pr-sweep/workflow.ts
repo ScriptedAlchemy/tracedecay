@@ -117,7 +117,7 @@ async function install(composite: Composite) {
   const [setup, run] = steps;
   if (steps.length !== 2 || !setup.uses?.startsWith("pnpm/action-setup@") || run.run?.trim() !== "pnpm install --frozen-lockfile")
     throw Error("Unsupported pnpm setup");
-  return command({ ...run, name: "Install workspace", run: "pnpm install --frozen-lockfile --store-dir=/opt/pnpm-store" }, {});
+  return command({ ...run, name: "Install workspace", run: 'pnpm install --frozen-lockfile --store-dir="$PNPM_STORE"' }, {});
 }
 
 async function dashboard(action: Action, earlier: Action[], composite: Composite): Promise<Step[]> {

@@ -1,0 +1,208 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
+import { after, before, describe, test } from "node:test";
+import type { controller as Controller } from "./results.ts";
+import type { Environment, Input } from "./sweep.ts";
+
+// Real sweeps against a local origin: only the GitHub listing and the origin URL are replaced.
+const names = ["benchmark-harness", "clippy", "grammar-profiles"] as const;
+type Name = typeof names[number];
+const key = (name: Name) => "1-" + name;
+const path = process.env.PATH;
+const request = globalThis.fetch;
+let fixture: string;
+let controller: typeof Controller;
+
+before(async () => {
+  fixture = await mkdtemp(join(tmpdir(), "sweep-origin-"));
+  const remote = join(fixture, "remote.git"), work = join(fixture, "work"), bin = join(fixture, "bin");
+  const env = { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_"))),
+    GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_AUTHOR_NAME: "A", GIT_AUTHOR_EMAIL: "a@example.com", GIT_COMMITTER_NAME: "A", GIT_COMMITTER_EMAIL: "a@example.com" };
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: fixture, env, encoding: "utf8" }).trim();
+  git("init", "--quiet", "--bare", remote);
+  git("init", "--quiet", "--initial-branch=master", work);
+  // Each check runs the script its test wrote beside the worktree, so outcomes change while the recipe stays the same.
+  const jobs = Object.fromEntries(names.map(name => [name, { "runs-on": "ubuntu-latest", "timeout-minutes": 5,
+    steps: [{ name: "Check", run: `bash ../../${name}.sh` }] }]));
+  await mkdir(join(work, ".github/workflows"), { recursive: true });
+  await writeFile(join(work, ".github/workflows/ci.yml"), JSON.stringify({ jobs }));
+  git("-C", work, "add", ".");
+  git("-C", work, "commit", "--quiet", "-m", "base");
+  git("-C", work, "push", "--quiet", remote, "HEAD:refs/heads/master");
+  git("-C", work, "commit", "--quiet", "--allow-empty", "-m", "change");
+  git("-C", work, "push", "--quiet", remote, "HEAD:refs/pull/1/head");
+  const head = git("-C", work, "rev-parse", "HEAD");
+
+  await mkdir(bin);
+  await writeFile(join(bin, "git"), `#!/bin/sh
+exec "${execFileSync("which", ["git"], { encoding: "utf8" }).trim()}" -c "url.file://${remote}.insteadOf=https://github.com/ScriptedAlchemy/tracedecay.git" "$@"
+`);
+  await chmod(join(bin, "git"), 0o755);
+  globalThis.fetch = async () => Response.json([{ number: 1, draft: false,
+    head: { sha: head, ref: "change", repo: { full_name: "ScriptedAlchemy/tracedecay" } }, base: { ref: "master" } }]);
+  // repository.ts copies the environment when it loads.
+  process.env.PATH = bin + delimiter + path;
+  ({ controller } = await import("./results.ts"));
+});
+after(async () => {
+  process.env.PATH = path;
+  globalThis.fetch = request;
+  await rm(fixture, { recursive: true, force: true });
+});
+
+async function setup(t: { after(fn: () => Promise<void>): void }) {
+  // Each step gets a private /tmp, so files it shares with the test must live elsewhere.
+  const root = await mkdtemp("/var/tmp/sweep-test-");
+  const env: Environment = { root, policy: join(root, "policy.py"), runner: "runner-1", image: "image-1" };
+  let ci = controller(env);
+  t.after(async () => { await ci.close(); await rm(root, { recursive: true, force: true }); });
+  const ran = join(root, "ran");
+  await writeFile(ran, "");
+  const file = (id: string, name: Name) => join(root, "results", id, key(name), "result.json");
+  const start = (id: string, checks: readonly Name[], extra: Partial<Input> = {}) =>
+    ci.startSweep({ id, prs: [1], checks, resume: null, retry: [], dryRun: false, ...extra });
+  return {
+    env, file, start,
+    cancel: (id: string) => ci.cancel({ id }),
+    /** Replaces a check's behavior. Every execution is logged. */
+    script: (name: Name, body: string) => writeFile(join(root, name + ".sh"), `echo ${name} >> "${ran}"\n${body}\n`),
+    async executed() {
+      const list = (await readFile(ran, "utf8")).split("\n").filter(Boolean).sort();
+      await writeFile(ran, "");
+      return list;
+    },
+    started: async () => (await readFile(ran, "utf8")).length > 0,
+    record: async (id: string, name: Name) => JSON.parse(await readFile(file(id, name), "utf8")),
+    async finish(id: string) {
+      while (ci.result({ id }).state === "running") await new Promise(resolve => setTimeout(resolve, 10));
+      const messages: string[] = [];
+      for await (const event of ci.events({ id, after: 0 })) messages.push(event.message);
+      return { ...ci.result({ id }), messages };
+    },
+    async run(id: string, checks: readonly Name[], extra: Partial<Input> = {}) {
+      start(id, checks, extra);
+      return this.finish(id);
+    },
+    image(image: string) { ci = controller({ ...env, image }); },
+  };
+}
+const outcomes = (record: { attempts: { state: string }[] }) => record.attempts.map(a => a.state);
+
+// Every test owns its root, so the slow sweeps overlap.
+describe("resume", { concurrency: true, timeout: 120_000 }, () => {
+  test("resume keeps confirmed results and reruns an unknown one", async t => {
+    const s = await setup(t);
+    const checks = ["benchmark-harness", "clippy", "grammar-profiles"] as const;
+    await s.script("benchmark-harness", "exit 0");
+    await s.script("clippy", "exit 1");
+    await s.script("grammar-profiles", "exit 127");
+    const first = await s.run("first", checks);
+    assert.equal(first.state, "failed", first.messages.join("\n"));
+    assert.deepEqual(await s.executed(), ["benchmark-harness", "clippy", "clippy", "grammar-profiles"]);
+    const old = await Promise.all(checks.map(name => s.record("first", name)));
+    assert.deepEqual(old.map(r => r.state), ["passed", "failed", "unknown"]);
+
+    // Everything would pass now, but only the inconclusive check may run.
+    for (const name of checks) await s.script(name, "exit 0");
+    const second = await s.run("second", checks, { resume: "first" });
+    assert.deepEqual(await s.executed(), ["grammar-profiles"]);
+    assert.equal(second.state, "failed");
+    assert.equal(second.summary[0].detail, "benchmark-harness=passed clippy=failed grammar-profiles=passed");
+    assert.ok(second.messages.includes("1-grammar-profiles rerunning unknown"));
+    assert.deepEqual(await s.record("second", "benchmark-harness"), old[0]);
+    assert.deepEqual(await s.record("second", "clippy"), old[1]);
+    const rerun = await s.record("second", "grammar-profiles");
+    assert.deepEqual([rerun.identity, rerun.source, rerun.state, outcomes(rerun)], [old[2].identity, "second", "passed", ["passed"]]);
+    assert.deepEqual(await s.record("first", "grammar-profiles"), old[2]);
+
+    // A retained record still names the sweep that produced it after another resume.
+    const third = await s.run("third", checks, { resume: "second", retry: [key("clippy")] });
+    assert.equal(third.state, "passed");
+    assert.deepEqual(await s.executed(), ["clippy"]);
+    assert.equal((await s.record("third", "benchmark-harness")).source, "first");
+    assert.equal((await s.record("third", "grammar-profiles")).source, "second");
+    assert.equal((await s.record("third", "clippy")).source, "third");
+  });
+
+  test("resume reruns a cancelled check", async t => {
+    const s = await setup(t);
+    await s.script("clippy", "sleep 60");
+    s.start("first", ["clippy"]);
+    while (!await s.started()) {
+      t.signal.throwIfAborted();
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    s.cancel("first");
+    assert.equal((await s.finish("first")).state, "cancelled");
+    assert.equal((await s.record("first", "clippy")).state, "cancelled");
+    await s.executed();
+
+    await s.script("clippy", "exit 0");
+    assert.equal((await s.run("second", ["clippy"], { resume: "first" })).state, "passed");
+    assert.deepEqual(await s.executed(), ["clippy"]);
+  });
+
+  test("resume starts over after an interruption, even one that followed a failure", async t => {
+    const s = await setup(t);
+    const checks = ["benchmark-harness", "clippy"] as const;
+    for (const name of checks) await s.script(name, "exit 1");
+    await s.run("first", checks);
+    await s.executed();
+    // The files a stopped session leaves: one saved before any attempt, one after the first failure.
+    for (const [name, kept] of [["benchmark-harness", 0], ["clippy", 1]] as const) {
+      const record = await s.record("first", name);
+      await writeFile(s.file("first", name), JSON.stringify({ ...record, state: "unknown", attempts: record.attempts.slice(0, kept) }));
+    }
+    const second = await s.run("second", checks, { resume: "first" });
+    assert.equal(second.state, "failed");
+    assert.deepEqual(await s.executed(), ["benchmark-harness", "benchmark-harness", "clippy", "clippy"]);
+    // The earlier single failure does not count toward confirming the new one.
+    for (const name of checks) assert.deepEqual(outcomes(await s.record("second", name)), ["failed", "failed"]);
+    assert.deepEqual(outcomes(await s.record("first", "clippy")), ["failed"]);
+  });
+
+  test("retry accepts only a matching confirmed failure and leaves the sweep resumable", async t => {
+    const s = await setup(t);
+    const checks = ["benchmark-harness", "clippy", "grammar-profiles"] as const;
+    await s.script("benchmark-harness", "exit 0");
+    await s.script("clippy", "exit 127");
+    await s.script("grammar-profiles", "exit 1");
+    await s.run("first", checks);
+    await s.executed();
+    const second = await s.run("second", checks, { resume: "first", retry: checks.map(key) });
+    assert.deepEqual(await s.executed(), ["grammar-profiles", "grammar-profiles"]);
+    assert.equal(second.summary[0].detail, "benchmark-harness=unknown clippy=unknown grammar-profiles=failed");
+    for (const name of ["benchmark-harness", "clippy"] as const)
+      assert.ok(second.messages.includes(key(name) + " incomplete Error: Retry needs a matching confirmed failure"));
+
+    for (const name of checks) await s.script(name, "exit 0");
+    const third = await s.run("third", checks, { resume: "second" });
+    assert.deepEqual(await s.executed(), ["benchmark-harness", "clippy"]);
+    assert.equal(third.summary[0].detail, "benchmark-harness=passed clippy=passed grammar-profiles=failed");
+  });
+
+  test("records are reused only by an explicit resume with the same identity", async t => {
+    const s = await setup(t);
+    await s.script("clippy", "exit 0");
+    await s.run("first", ["clippy"]);
+    await s.executed();
+    const previous = [{ name: key("clippy"), ...await s.record("first", "clippy") }];
+    await s.run("separate", ["clippy"], { previous });
+    assert.deepEqual(await s.executed(), ["clippy"]);
+    assert.equal((await s.record("separate", "clippy")).source, "separate");
+
+    const refused = await s.run("inconsistent", ["clippy"], { resume: "first", previous: [{ ...previous[0], state: "failed" }] });
+    assert.equal(refused.state, "incomplete");
+    assert.ok(refused.messages.includes("1-clippy incomplete Error: Inconsistent prior attempts"));
+    assert.deepEqual(await s.executed(), []);
+
+    s.image("image-2");
+    await s.run("changed", ["clippy"], { resume: "first" });
+    assert.deepEqual(await s.executed(), ["clippy"]);
+    assert.equal((await s.record("changed", "clippy")).source, "changed");
+  });
+});

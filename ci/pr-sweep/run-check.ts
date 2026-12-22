@@ -51,6 +51,56 @@ export async function execute(step: Step, cwd: string, env: NodeJS.ProcessEnv, s
   }
 }
 
+// The session workspace and a Span's /tmp are 9P exports, which refuse Unix sockets, and a Span's root is read-only.
+// Each member has its own writable /span-local disk, and Span keeps any exec that names it on the current member.
+// This script therefore picks the directory after Span has placed the step. An ordinary guest uses /var/tmp.
+// Exit 126 reports missing local storage as an unconfirmed attempt, not a failed check.
+const launcher = `#!/bin/sh
+fail() { echo "Local scratch unavailable: $1" >&2; exit 126; }
+base=/span-local
+[ -d "$base" ] || base=/var/tmp
+
+# Bazel and pnpm lock and write their caches, so give each member one writable copy of the image's.
+# Copying again after an interrupted copy replaces any partial file.
+export PNPM_STORE="$base/pr-sweep-cache/pnpm-store"
+cache=$base/pr-sweep-cache
+mkdir -p "$cache/bazel/content_addressable" "$PNPM_STORE" || fail "cannot write to $base"
+(
+  flock 8 || exit
+  [ -e "$cache/ready" ] || {
+    cp -R /opt/bazel-repo-cache/content_addressable/. "$cache/bazel/content_addressable/" &&
+      cp -R /opt/pnpm-store/. "$PNPM_STORE/" && : >"$cache/ready"
+  }
+) 8>"$cache/lock" || fail "cannot copy the image's caches to $cache"
+
+scratch=$(mktemp -d "$base/sweep.XXXXXX") || fail "cannot create a directory in $base"
+command exec 9<"$scratch" && flock -n 9 || fail "cannot lock $scratch"
+# A cancelled step is killed with its process group. This waits outside it for the lock, then removes only this directory.
+setsid flock "$scratch" rm -rf "$scratch" </dev/null >/dev/null 2>&1 9<&- &
+mkdir -m 1777 "$scratch/t" && mkdir "$scratch/b" &&
+  python3 -I -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$scratch/socket" ||
+  fail "$base does not support Unix sockets"
+printf '%s\\n' "common --repository_cache=$cache/bazel" "common --repo_contents_cache=" \\
+  "build --sandbox_base=$scratch/b" "build --sandbox_writable_path=$scratch/t" >"$HOME/scratch.bazelrc" ||
+  fail "cannot write to $HOME"
+# pnpm locks a path in /tmp whatever TMPDIR says, and a Span's /tmp can belong to another user.
+unshare --mount mount --bind "$scratch/t" /tmp || fail "cannot mount a private /tmp"
+TMPDIR=$scratch/t unshare --mount sh -c 'mount --bind "$TMPDIR" /tmp || exit 126; exec "$@"' sh "$@" 9<&-
+code=$?
+rm -rf "$scratch"
+exit "$code"
+`;
+
+/**
+ * Runs steps with a private TMPDIR and /tmp and writable caches on the member that executes them. `home` must be the
+ * steps' HOME and outside /tmp. Steps find the pnpm store in PNPM_STORE.
+ */
+export async function localScratch(home: string) {
+  const script = join(home, "local-scratch.sh");
+  await writeFile(script, launcher);
+  return (step: Step): Step => ({ ...step, executable: "/bin/sh", args: [script, step.executable, ...step.args] });
+}
+
 async function digest(path: string) {
   const hash = createHash("sha256");
   for await (const bytes of createReadStream(path)) hash.update(bytes);
@@ -86,7 +136,6 @@ export async function runCheck(db: Repository, p: Pull, merge: string, recipe: R
   const signal = AbortSignal.any([cancel, AbortSignal.timeout(recipe.minutes * 60000)]);
   const file = join(dir, "log");
   const log = await open(file, "wx");
-  // Leave room for deeply nested Unix socket paths in benchmark fixtures.
   const work = await mkdtemp(join(root, "w-"));
   try {
     if (p.fork) throw Error("Fork requires isolated execution");
@@ -97,7 +146,7 @@ export async function runCheck(db: Repository, p: Pull, merge: string, recipe: R
     const exit = await db.worktree(work, p, merge, async cwd => {
       const env: NodeJS.ProcessEnv = {
         GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "safe.directory", GIT_CONFIG_VALUE_0: cwd,
-        PATH: join(home, "bin") + ":" + process.env.PATH, HOME: home, TMPDIR: tmp, CI: "true",
+        PATH: join(home, "bin") + ":" + process.env.PATH, HOME: home, CI: "true",
         RUNNER_TEMP: tmp, RUNNER_OS: "Linux", GITHUB_WORKSPACE: cwd, GITHUB_OUTPUT: join(tmp, "outputs"),
         GITHUB_STEP_SUMMARY: join(tmp, "summary"), BASE_SHA: p.target, HEAD_SHA: p.head,
         EVENT_NAME: "pull_request", DEFAULT_BRANCH: "master", CARGO_BAZEL_TIMEOUT: "3600", CARGO_TERM_COLOR: "always", SHARD: "fleet",
@@ -106,12 +155,13 @@ export async function runCheck(db: Repository, p: Pull, merge: string, recipe: R
       if (recipe.name === "gates") await symlink(await first("/usr/local/lib/node_modules/pnpm/node_modules/@pnpm/exe.linux-*/pnpm"), join(home, "bin/pnpm"));
       else env.TRACEDECAY_FABRIC_REVISION = merge;
       const rc = ["startup --batch", "startup --output_user_root=" + join(work, "bazel"),
-        "common --repository_cache=/opt/bazel-repo-cache", "build --disk_cache=" + join(root, "actions")];
+        "build --disk_cache=" + join(root, "actions"), "import " + join(home, "scratch.bazelrc")];
       if (recipe.name === "linux-test") {
         await first("/usr/local/bin/ci-linux-test");
         rc.push('test:ci --run_under="/usr/bin/setpriv --bounding-set=-dac_override,-dac_read_search"');
       }
       await writeFile(join(home, ".bazelrc"), rc.join("\n") + "\n");
+      const scratch = await localScratch(home);
       let artifact: string | undefined;
       async function output(key: string) {
         const lines = (await readFile(env.GITHUB_OUTPUT!, "utf8")).split("\n").filter(line => line.startsWith(key + "="));
@@ -140,7 +190,7 @@ export async function runCheck(db: Repository, p: Pull, merge: string, recipe: R
         }
         const command = recipe.name === "linux-test" ? { ...step, executable: "unshare",
           args: ["--mount", "--pid", "--fork", "--kill-child", "--mount-proc", "ci-linux-test", step.executable, ...step.args] } : step;
-        const code = await execute(command, cwd, env, signal, log.fd);
+        const code = await execute(scratch(command), cwd, env, signal, log.fd);
         if (code) {
           const disk = await statfs(cwd);
           if (disk.bavail * disk.bsize < 2 ** 30) throw Error("Low disk space");
