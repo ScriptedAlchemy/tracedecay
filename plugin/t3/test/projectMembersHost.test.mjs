@@ -252,3 +252,30 @@ test('a member keeps its land when the project moves or records it, and a strang
       assert.deepEqual(yield* look, both);
     }));
   });
+
+test('a copy takes no land from an original that stands in a folder added from outside the project',
+  { skip: !process.env.T3_ROOT, timeout: 170000 }, async t => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'td-members-outside-')));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const host = await fixtureHost(t, 'alpha', undefined, join(root, 'host'));
+    const folder = host.workspaceRoot, outside = join(root, 'outside');
+    await repository(folder, 'town');
+    await repository(join(folder, 'steady'), 'steady');
+    const { invoke, patient, listing } = client(host);
+    await host.run(host.createProjectAt('alpha', folder, [{ path: outside, name: 'Beside' }]), host.infrastructure);
+    await host.run(Effect.gen(function* () {
+      const land = find => Effect.gen(function* () {
+        return yield* patient(invoke('project-land', select((yield* listing).members.find(find))));
+      });
+      const steady = row => row.path === 'steady', beside = row => row.name === 'Beside';
+      const town = yield* patient(invoke('project-land')), before = yield* land(steady);
+      // The original leaves the project's folder for the added one, and its copy is read first.
+      yield* Effect.promise(async () => {
+        await rename(join(folder, 'steady'), outside);
+        await cp(outside, join(folder, 'steady'), { recursive: true });
+      });
+      const copy = yield* land(steady);
+      assert.equal(sharedRegions([['town', town], ['original', before], ['copy', copy]]).land.size, 3);
+      assert.deepEqual(yield* land(beside), before, 'The original keeps its land');
+    }));
+  });
