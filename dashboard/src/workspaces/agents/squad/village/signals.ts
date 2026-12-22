@@ -1,41 +1,7 @@
 import type { Object3D } from 'three';
-import { orchardTree } from './streetTrees.ts';
-import { ball, box, group } from './models.ts';
-import { cagedLantern, clothFlag, curledSheet, ironRing, turned } from './craftedProps.ts';
+import { box, group } from './models.ts';
+import { clothFlag, ironRing, turned } from './craftedProps.ts';
 import { finishSurface } from './surfaces.ts';
-
-// A bright, outlined lantern stays readable at the folded street and district scales.
-export function requestLantern(parent: Object3D) {
-  const lantern = group(parent, -2.12, 4.7, 1.53);
-  lantern.name = 'request-lantern';
-  const pole = turned(lantern, '#5d3026', [[0, 0], [0.11, 0], [0.11, 0.035],
-    [0.078, 0.06], [0.078, 0.88], [0.105, 0.9], [0.105, 0.97], [0.07, 1], [0, 1]], 12);
-  pole.position.y = -4.7;
-  pole.scale.y = 4.7;
-  finishSurface(pole, 'timber');
-  const face = group(lantern);
-  face.rotation.x = -0.86;
-  for (const [color, size, z] of [
-    ['!#492439', 2.24, 0],
-    ['!#ffe69a', 1.96, 0.09],
-    ['!#b82f20', 1.65, 0.18],
-  ] as const) {
-    const enamel = curledSheet(face, color, 0, 0, z, size, size);
-    enamel.scale.z = 0.5;
-    enamel.rotation.z = Math.PI / 4;
-  }
-  const rim = group(face);
-  rim.rotation.z = Math.PI / 4;
-  for (const side of [-1, 1]) {
-    box(rim, '#987047', side * 1.095, 0, 0.035, 0.035, 2.21, 0.025);
-    box(rim, '#987047', 0, side * 1.095, 0.035, 2.21, 0.035, 0.025);
-    for (const end of [-1, 1]) ball(rim, '#e6bc6e', side * 1.055, end * 1.055, 0.057, 0.025);
-  }
-  finishSurface(rim, 'metal');
-  box(face, '!#fff6d3', 0, 0.27, 0.29, 0.32, 0.89, 0.13);
-  ball(face, '!#fff6d3', 0, -0.52, 0.29, 0.19);
-  cagedLantern(face, 0.4, true, '#492439').position.set(0, 1.2, -0.02);
-}
 
 // A crossed pennant remains legible at street distance, even without its red paint.
 export function distress(parent: Object3D, x: number, y: number, z: number, scale: number) {
@@ -66,10 +32,6 @@ export function distress(parent: Object3D, x: number, y: number, z: number, scal
   }
   for (const d of [-1, 1]) box(cloth, '!#fff5c8', 0, 0, 0.12, 0.134, 0.84, 0.05).rotation.z = d * 0.785;
   flag.rotation.x = -0.54;
-}
-
-export function appleTree(parent: Object3D, x: number, z: number) {
-  orchardTree(parent).position.set(x, 0, z);
 }
 
 export { traveller } from './operator.ts';

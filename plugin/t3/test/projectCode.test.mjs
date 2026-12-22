@@ -417,6 +417,45 @@ test('name-only search prioritizes the matching filename in a small checkout', a
   assert.ok(search.coverage.filesSkipped > 0);
 });
 
+test('multiword search ranks joined names, then names with every word, then partial matches', async t => {
+  const { root, run } = await fixture(t);
+  await writeFile(join(root, 'src/bundle.ts'), ['release', 'bundleCache', 'signedBundleRelease', 'bundleReleaseStore',
+    'bundle_release', 'unrelated'].map(name => 'export function ' + name + '() {}\n').join(''));
+  await writeFile(join(root, 'src/lock.ts'), 'export function release() {}\n');
+  const ranked = result => result.matches.map(({ symbol, score }) => [symbol.path, symbol.name, score]);
+
+  const search = await run({ operation: 'search', text: ' Bundle  release ' });
+  assert.deepEqual(ranked(search), [
+    ['src/bundle.ts', 'bundle_release', 7],
+    ['src/bundle.ts', 'release', 6],
+    ['src/bundle.ts', 'bundleReleaseStore', 5],
+    ['src/bundle.ts', 'signedBundleRelease', 4],
+    ['src/lock.ts', 'release', 3],
+    ['src/bundle.ts', 'bundleCache', 2],
+    ['src/bundle.ts', 'unrelated', 1],
+  ]);
+  assert.deepEqual(ranked(await run({ operation: 'search', text: 'release bundle' })).map(row => row[1]).sort(),
+    ranked(search).map(row => row[1]).sort());
+  assert.ok(!search.coverage.limitations.some(text => text.startsWith('Search used')));
+
+  const limited = await run({ operation: 'search', text: 'a bundle b c d1 d2 d3 d4 d5 d6 d7 release' });
+  assert.ok(limited.coverage.limitations.some(text => text.startsWith('Search used 8 of 12 distinct words.')));
+  assert.deepEqual(ranked(await run({ operation: 'search', text: 'release' })).map(row => row[2]), [4, 4, 2, 2, 2]);
+});
+
+test('multiword search samples a late file with every word before files that declare one', async t => {
+  const { root, run } = await fixture(t);
+  await Promise.all(Array.from({ length: 260 }, (_, i) =>
+    writeFile(join(root, 'a' + i + '.ts'), 'export const bundle = ' + i + ';\n')));
+  await writeFile(join(root, 'zz.ts'), 'export class SignedBundleRelease {}\n');
+
+  const search = await run({ operation: 'search', text: 'bundle release', limit: 20 });
+  assert.deepEqual([search.matches[0].symbol.path, search.matches[0].symbol.name], ['zz.ts', 'SignedBundleRelease']);
+  assert.equal(search.coverage.filesIndexed, 256);
+  assert.equal(search.coverage.resultLimitReached, true);
+  assert.ok(search.coverage.limitations.some(text => text.startsWith('5 of 261 source files matching the query')));
+});
+
 test('name-only queries extract a late declaration when earlier mentions fill the sample', async t => {
   const { root, run } = await fixture(t);
   await Promise.all(Array.from({ length: 64 }, (_, i) =>

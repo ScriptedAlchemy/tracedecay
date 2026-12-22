@@ -3,6 +3,7 @@ import { laneSpacing } from './avenue.ts';
 import { avenueX } from './streetDistance.ts';
 import { laneBend, laneFloor, laneLift, rampCreases, streetHeight, type DistrictSite } from './coastalDistrict.ts';
 import { ball, batch, beam, box, disc, group, shape, v } from './models.ts';
+import { busier, roadWear, stretch, type WornStretch } from './roadWear.ts';
 import { finishSurface } from './surfaces.ts';
 import type { WorldRoute } from './worldmap.ts';
 
@@ -90,11 +91,8 @@ export function importPlate(parent: T.Group, site: Pick<DistrictSite, 'x' | 'y' 
 // inspection window and direction markers sit above grade (< 6 cm). Adjacent
 // links may share a trunk. A crossing is never a new graph junction.
 export function inlay(root: T.Object3D, a: T.Vector3, b: T.Vector3, glass: string, collar: boolean) {
-  const size = a.distanceTo(b);
-  if (size < .001) return;
-  const at = v().lerpVectors(a, b, .5);
-  const run = group(root, at.x, at.y, at.z);
-  run.rotation.set(-Math.asin((b.y - a.y) / size), Math.atan2(b.x - a.x, b.z - a.z), 0, 'YXZ');
+  if (a.distanceTo(b) < .001) return;
+  const { run, size } = stretch(root, a, b);
   box(run, iron, 0, .003, 0, .266, .028, size + .018);
   box(run, glass, 0, .021, 0, .148, .012, size + .006);
   for (const side of [-1, 1]) beam(run, copper, v(side * .103, .021, -size / 2), v(side * .103, .021, size / 2), .026);
@@ -147,7 +145,7 @@ export function conduits(parent: T.Group, sites: Iterable<DistrictSite>, links: 
   const taps = new Set<DistrictSite>();
   const incoming = new Set<DistrictSite>(), outgoing = new Set<DistrictSite>();
   let inspection: T.Vector3[] | undefined;
-  const laid = new Set<string>();
+  const laid = new Map<string, WornStretch>();
   const marks = new Set<string>();
   const pointKey = (p: T.Vector3) => Math.round(p.x * 1000) + ',' + Math.round(p.z * 1000);
   for (const link of links) {
@@ -217,10 +215,9 @@ export function conduits(parent: T.Group, sites: Iterable<DistrictSite>, links: 
       const prev = bends[i - 1]!;
       const p = pointKey(prev), q = pointKey(end);
       const segment = p < q ? p + ':' + q : q + ':' + p;
-      if (!laid.has(segment)) {
-        inlay(route, prev, end, glass, i % 3 === 1);
-        laid.add(segment);
-      }
+      const shared = laid.get(segment);
+      if (!shared) inlay(route, prev, end, glass, i % 3 === 1);
+      laid.set(segment, { a: prev, b: end, grade: busier(shared?.grade, link.grade) });
       if (i !== 1 && i !== bends.length - 1) continue;
       const mid = prev.clone().lerp(end, .5);
       const facing = Math.sign(end.z - prev.z);
@@ -252,5 +249,6 @@ export function conduits(parent: T.Group, sites: Iterable<DistrictSite>, links: 
   }
   finishSurface(parent, 'metal');
   batch(parent);
+  roadWear(parent, laid.values());
   if (inspection) return illuminate(parent, inspection);
 }

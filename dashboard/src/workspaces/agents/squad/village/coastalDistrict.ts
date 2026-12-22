@@ -1,4 +1,5 @@
 import { MathUtils, type PerspectiveCamera, Vector3 } from 'three';
+import { parcelLand, type PackageSquare } from '../../../../../scripts/bramblewick-index/districts.mjs';
 import type { Checkout, RepositoryEntry, RepositorySurvey, TravelPlace } from '../model.ts';
 import type { HomeStyle } from './architecture.ts';
 import type { WalkPose } from './walkRoad.ts';
@@ -35,6 +36,8 @@ export type DistrictSite = {
   facade?: HomeStyle;
   warning?: boolean;
   linkedPlots?: number;
+  /** The package square reserved on this door's street. */
+  square?: PackageSquare;
   profile?: BuildingProfile;
 };
 
@@ -54,8 +57,8 @@ export const surveySize = 12;
 // Older readers issue page-local ordinals. New readers reserve a stable
 // lot for every authorized path, including a folder before it is entered.
 function address(entry: RepositoryEntry, fallback: number) {
-  const slot = entry.parcel;
-  return slot !== undefined && Number.isSafeInteger(slot) && slot >= 0 ? slot : fallback;
+  const parcel = entry.parcel;
+  return parcel !== undefined && Number.isSafeInteger(parcel) && parcel >= 0 ? parcelLand(parcel) : { slot: fallback };
 }
 
 const parcelX = (slot: number) => firstParcel - parcelSpacing * Math.floor(slot % surveySize / 2);
@@ -90,6 +93,18 @@ export function rampCreases(lane: number) {
   return [lip - rampRun, lip] as const;
 }
 
+export type SquareGround = PackageSquare & { left: number; right: number; depth: number; outer: number };
+/**
+ * The level ground of a package square, in world x. It opens off the lane
+ * between the foot of the ramp and the garden of the next occupied lot.
+ * Terrain, paving, walking and picking all take their extent from here.
+ */
+export function squareGround(lane: number, square: PackageSquare): SquareGround {
+  const outer = avenueX(lane) - avenue + parcelX(2 * (square.lots - 1));
+  return { ...square, outer, left: outer - parcelSpacing / 2 + .35,
+    right: rampCreases(lane)[0] - .15, depth: 7.2 };
+}
+
 export function streetClearance(x: number, z: number) {
   const distance = Math.max(parcelX(surveySize - 1) - x, x - avenue, firstLane - z);
   return 1 - MathUtils.smoothstep(distance, laneSpacing * 0.75, laneSpacing * 1.65);
@@ -118,18 +133,21 @@ export function districtPlaces(projects: readonly TravelPlace[], census?: Census
   table: RegionTable = placeTable(projects)) {
   const places: DistrictSite[] = [];
   function place(slot: number, lane: number, key: string, label: string,
-    source: { project: TravelPlace } | { entry: RepositoryEntry } | { home: HomeGate }, lift = 0) {
+    source: { project: TravelPlace } | { entry: RepositoryEntry } | { home: HomeGate }, lift = 0, square?: PackageSquare) {
     const site = 'home' in source && source.home.kind === 'landing' ? { landing: source.home } : source;
-    places.push({ key, label, ...site, ...plot(slot, lane, lift) });
+    places.push({ key, label, ...site, ...plot(slot, lane, lift), ...(square && { square }) });
   }
   if (census) {
-    const add = (entry: RepositoryEntry, slot: number) => place(slot, terraceLane(homeSlot, Math.floor(slot / surveySize)),
-      fileAddress(census.checkoutId, entry.path), entry.path, { entry }, entryLift(entry));
-    census.entries.forEach((entry, i) => add(entry, address(entry, offset + i)));
+    const add = (entry: RepositoryEntry, fallback: number) => {
+      const { slot, square } = address(entry, fallback);
+      place(slot, terraceLane(homeSlot, Math.floor(slot / surveySize)),
+        fileAddress(census.checkoutId, entry.path), entry.path, { entry }, entryLift(entry), square);
+    };
+    census.entries.forEach((entry, i) => add(entry, offset + i));
     for (const entry of census.largest) {
       const slot = entry.ordinal;
       if (slot === undefined || slot < 0 || slot >= census.total || slot >= offset && slot < offset + census.entries.length) continue;
-      add(entry, address(entry, slot));
+      add(entry, slot);
     }
   }
   const names = new Set<string>(), duplicates = new Set<string>();
@@ -169,10 +187,10 @@ export function regionStreet(project: TravelPlace, checkoutId: string, entries: 
   const region = table.slots.get(project.id);
   if (region === undefined) return [];
   return entries.map((entry, index) => {
-    const slot = address(entry, occupied + index);
+    const { slot, square } = address(entry, occupied + index);
     return { key: JSON.stringify(['region', project.id, checkoutId, entry.path]),
       label: project.label + ' · ' + entry.path, region: { project, entry },
-      ...plot(slot, terraceLane(region, Math.floor(slot / surveySize)), entryLift(entry)) };
+      ...plot(slot, terraceLane(region, Math.floor(slot / surveySize)), entryLift(entry)), ...(square && { square }) };
   });
 }
 

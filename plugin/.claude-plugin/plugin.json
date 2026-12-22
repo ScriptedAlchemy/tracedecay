@@ -14,8 +14,6 @@
     "code-graph",
     "mcp",
     "code-search",
-    "token-savings",
-    "call-graph",
-    "code-health"
+    "call-graph"
   ]
 }

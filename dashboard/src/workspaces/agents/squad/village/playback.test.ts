@@ -2,9 +2,9 @@ import { Group, Mesh, Scene, Vector3 } from 'three';
 import { expect, it } from 'vitest';
 import type { Actor, FileObservation, ToolObservation } from '../model.ts';
 import { occupations, stations, type RecordedActivity } from './activity.ts';
-import { addressOf, lots } from './geography.ts';
 import { parcels } from './parcels.ts';
 import { pauseReplay, playReplay, reconstruct, replayFrame, retained, timeline } from './playback.ts';
+import { replayAddress } from './replayAddresses.testHelper.ts';
 import { replayMotion } from './replayMotion.ts';
 import type { Resident } from './residents.ts';
 import { yard } from './workshops.ts';
@@ -396,11 +396,9 @@ it('leaves an empty replay stopped and can play a single recorded event', () => 
 
 it('moves residents from home to distinct furnished stations and poses there without motion', () => {
   const activities: RecordedActivity[] = ['file_change', 'command', 'test', 'file_search', 'web_search', 'message'];
-  const [center] = lots(1);
   for (const place of [0, 1]) {
     const row = { ...resident('lead', {}), place };
-    const { at, house, angle } = addressOf(row, center!);
-    const direction = -Math.sign(angle);
+    const { at, house, direction } = replayAddress(row);
     const lot = new Group();
     yard(lot, 10, 'unknown', [], direction, activities);
     const furniture = new Set<Group>();

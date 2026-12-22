@@ -49,7 +49,29 @@ if (process.platform === 'linux') {
       samples.closed.push(closed.length);
       assert.deepEqual(closed, before);
     }
-    t.diagnostic(JSON.stringify({ workers: samples, processPeakRssKiB: process.resourceUsage().maxRSS }));
+    t.diagnostic(JSON.stringify({ workers: samples }));
+  });
+
+  // Forty cycles on Linux x64 peaked 94 to 109 MiB above the loaded addon and
+  // kept 3 to 16 MiB after close. Without the allocator release, later cycles
+  // peaked as high as 166 MiB and close kept 88 to 164 MiB.
+  test('a full sample stays within its memory bound and close returns its memory and handles', t => {
+    const probe = join(__dirname, 'support/resources.cjs');
+    const report = JSON.parse(execFileSync(process.execPath, ['--expose-gc', probe, '2'], { encoding: 'utf8' }));
+    assert.equal(report.sourceBytes, 1024 * 1024);
+    const [{ baselineKiB }] = report.samples;
+    const growth = report.samples.map(sample => ({
+      peakMiB: (sample.baselineKiB + sample.peakKiB - baselineKiB) / 1024,
+      closedMiB: (sample.closedKiB - baselineKiB) / 1024,
+    }));
+    t.diagnostic(JSON.stringify({ baselineKiB, growth, closeMs: report.samples.map(sample => sample.closeMs) }));
+    for (const [cycle, sample] of report.samples.entries()) {
+      assert.equal(sample.openWorkers, 1);
+      assert.equal(sample.closedWorkers, 0);
+      assert.deepEqual(sample.closedDescriptors, report.before);
+      assert.ok(growth[cycle].peakMiB < 144, JSON.stringify(growth));
+      assert.ok(growth[cycle].closedMiB < 48, JSON.stringify(growth));
+    }
   });
 }
 
