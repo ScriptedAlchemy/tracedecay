@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { renameSync, utimesSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, utimesSync, writeFileSync } from 'node:fs';
 import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -28,10 +28,11 @@ async function fixture(t) {
   const conversation = (session, operation, fields = {}) => runCli(installed, scratch, 'conversation',
     [root, '--history', history, '--conversation'], { input: JSON.stringify({ ...session, operation, ...fields }) });
   // Native hosts start one process per event and may run several at once.
-  const deliver = (event, signal, hook) => new Promise((done, failed) => {
+  const deliver = (event, signal, hook, clock) => new Promise((done, failed) => {
     const args = hook ? hook.command.split(' ').slice(1) : [root, '--history', history, '--hook', 'codex'];
-    const child = spawn(process.execPath, [installed.cli, ...args], {
-      cwd: root, env: { ...installed.env, TRACEDECAY_HOOK_HISTORY: history }, signal, timeout: hook && hook.timeout * 1000,
+    const child = spawn(process.execPath, [...(clock ? ['--import', steppedClock] : []), installed.cli, ...args], {
+      cwd: root, env: { ...installed.env, TRACEDECAY_HOOK_HISTORY: history, ...(clock && { TD_HOOK_CLOCK: clock }) },
+      signal, timeout: hook && hook.timeout * 1000,
     });
     let stdout = '';
     child.stdout.setEncoding('utf8').on('data', chunk => stdout += chunk);
@@ -40,6 +41,44 @@ async function fixture(t) {
     child.stdin.end(JSON.stringify(event));
   });
   return { scratch, root, history, conversation, deliver, base: { ...await stopEvent(), cwd: root } };
+}
+
+// A hook measures its waits on its own process clock, so how long it took to
+// start decides which state of the history it sees when a wait ends. This
+// clock instead reads the time from TD_HOOK_CLOCK, which the test sets, and
+// logs every connection the hook opens with the time at which it opened it.
+const steppedClock = 'data:text/javascript,' + encodeURIComponent(`
+import { appendFileSync, readFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const file = process.env.TD_HOOK_CLOCK;
+performance.now = () => Number(readFileSync(file, 'utf8'));
+const sqlite = process.getBuiltinModule('node:sqlite');
+const { DatabaseSync } = sqlite;
+sqlite.DatabaseSync = class extends DatabaseSync {
+  constructor(...args) {
+    super(...args);
+    appendFileSync(file + '.opened', process.pid + ' ' + performance.now() + '\\n');
+  }
+};
+syncBuiltinESMExports();
+`);
+
+function hookClock(scratch) {
+  const file = join(scratch, 'hook-clock');
+  const set = ms => {
+    writeFileSync(file + '.next', String(ms));
+    renameSync(file + '.next', file);
+  };
+  set(0);
+  // Connections each hook opened at or after `since`, by process ID.
+  const opened = since => {
+    const counts = new Map();
+    const log = existsSync(file + '.opened') ? readFileSync(file + '.opened', 'utf8') : '';
+    for (const [pid, at] of log.trim().split('\n').filter(Boolean).map(line => line.split(' ').map(Number)))
+      if (at >= since) counts.set(pid, (counts.get(pid) ?? 0) + 1);
+    return counts;
+  };
+  return { file, set, opened };
 }
 
 const recalled = (conversation, session, query) =>
@@ -156,15 +195,34 @@ test('a delivery follows successive writers through an exclusive lock and a rese
 });
 
 test('copies wait for a journaled write and report the committed native ID as stale', async t => {
-  const { history, conversation, deliver, base } = await fixture(t);
+  const { scratch, history, conversation, deliver, base } = await fixture(t);
   const session = { provider: 'codex', sessionId: 'busy-replay' };
   const grant = conversation(session, 'capture-grant');
   const writer = new DatabaseSync(history);
   t.after(() => writer.close());
   writer.exec('BEGIN EXCLUSIVE; UPDATE tracedecay_capture SET cursor=cursor+1');
+  const clock = hookClock(scratch);
   const event = { ...base, session_id: session.sessionId, turn_id: 'repeated', last_assistant_message: 'one response' };
-  const pending = Promise.all(Array.from({ length: 4 }, () => deliver(event)));
-  await new Promise(done => setTimeout(done, 2_500));
+  const answered = [];
+  const pending = Promise.all(Array.from({ length: 4 }, () =>
+    deliver(event, undefined, undefined, clock.file).then(copy => (answered.push(copy), copy))));
+  const reach = async condition => {
+    while (!condition()) {
+      assert.deepEqual(answered, [], 'no copy answers while the writer holds the history');
+      await new Promise(done => setTimeout(done, 10));
+    }
+  };
+  // Every copy has started its first two-second wait.
+  await reach(() => clock.opened(0).size === 4);
+  // End that wait while the writer's rollback journal is on disk. Behind the
+  // exclusive lock each attempt opens the history and fails, so a copy that
+  // opens it twice more has decided to keep waiting instead of answering. The
+  // clock then stays put, so the four-second limit cannot end the wait.
+  clock.set(2_000);
+  await reach(() => {
+    const opened = clock.opened(2_000);
+    return opened.size === 4 && [...opened.values()].every(count => count >= 2);
+  });
   writer.exec('ROLLBACK');
   const copies = await pending;
   assert.deepEqual(copies.map(({ status }) => status).sort(), [0, 1, 1, 1], JSON.stringify(copies));
