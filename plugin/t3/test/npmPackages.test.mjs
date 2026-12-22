@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
-import { npmEnvironment, startRegistry } from '../../../scripts/npm-registry-fixture.mjs';
+import { npmEnvironment, runNpm, startRegistry } from '../../../scripts/npm-registry-fixture.mjs';
 
 const run = promisify(execFile);
 const packages = process.env.TD_NPM_PACKAGES;
@@ -35,8 +35,8 @@ async function fixture(t) {
     ...npmEnvironment(registry, home), npm_config_prefix: join(scratch, 'global'),
   };
   const options = { cwd: scratch, env, timeout: 60_000 };
-  const npm = (...args) => run(process.execPath, [join(npmRoot, 'npm-cli.js'), ...args], options);
-  const npx = (...args) => run(process.execPath, [join(npmRoot, 'npx-cli.js'), '--yes', ...args], options);
+  const npm = (...args) => runNpm([join(npmRoot, 'npm-cli.js'), ...args], options);
+  const npx = (...args) => runNpm([join(npmRoot, 'npx-cli.js'), '--yes', ...args], options);
   for (const file of await readdir(packages)) {
     const bytes = await readFile(join(packages, file));
     const { stdout } = await run('tar', ['-xOzf', file, 'package/package.json'], { cwd: resolve(packages) });

@@ -232,6 +232,9 @@ Current evidence on `master`:
   refusal before any request leaves, cancellation, revocation of a read in
   flight, re-pairing and refusal without local fallback after disconnect.
   Both endpoints run on one machine, so it does not qualify two hosts.
+- [The two-machine check](../plugin/t3/test/twoMachines/README.md) runs those
+  cases between a Linux host and a macOS client, then with installed
+  companions. Repeat it by hand after a release.
 - [`test-remote-brain-retirement-check.py`](../scripts/test-remote-brain-retirement-check.py)
   covers the readiness verdicts and exit codes.
 
