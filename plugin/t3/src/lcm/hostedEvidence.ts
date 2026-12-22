@@ -252,7 +252,7 @@ function publicToolEvidence(item: Item) {
 
 /** What the thread is doing. `working`: a run writes to it, so T3 would refuse a request, and T3 records the
  * end of that run even after a crash. `pending`: a run waits for an approval, or a queued one has not
- * started. It can stay like that for any time. `held`: Stop left messages in the queue for the user. */
+ * started. It can stay like that for any time. Messages that T3 holds for the user do not count. */
 export const threadActivity = Effect.fn('TraceDecay.threadActivity')(function* (workspace: FeatureEvidenceWorkspace) {
   const evidence = yield* FeatureEvidence;
   const { revision } = workspace;
@@ -260,7 +260,7 @@ export const threadActivity = Effect.fn('TraceDecay.threadActivity')(function* (
     const page = yield* evidence.query({ kind, activeOnly: true, limit: 100, revision, ...(cursor !== undefined && { cursor }) });
     return page.revision === revision ? page : yield* stale();
   });
-  let activity: 'working' | 'pending' | 'held' | 'quiet' = 'quiet';
+  let activity: 'working' | 'pending' | 'quiet' = 'quiet';
   let cursor: string | undefined;
   for (let pageIndex = 0; pageIndex < maxPages; pageIndex++) {
     const page = yield* active('run', cursor);
@@ -272,9 +272,7 @@ export const threadActivity = Effect.fn('TraceDecay.threadActivity')(function* (
         const asking = (yield* active('runtime-request')).items.length > 0;
         if (!asking) return 'working' as const;
         activity = 'pending';
-      } else if (run.status === 'queued' && run.queueHeld === true) {
-        if (activity === 'quiet') activity = 'held';
-      } else activity = 'pending';
+      } else if (run.status !== 'queued' || run.queueHeld !== true) activity = 'pending';
     }
     if (page.nextCursor === null) return activity;
     cursor = page.nextCursor;

@@ -205,7 +205,7 @@ test('a thread that never stops moving uses a bounded number of tasks and keeps 
 });
 
 for (const status of ['completed', 'interrupted', 'failed', 'cancelled']) for (const sent of [0, 4]) {
-  test(`a summary with ${sent} finished steps waits for the active run and continues when it is ${status}`, async t => {
+  test(`a summary with ${sent} finished steps waits for the active run and ${status === 'completed' || status === 'failed' ? 'continues' : 'then for the user'} when it is ${status}`, async t => {
     let app;
     app = enabledFixture(t, { generate: (output, { index }) => Effect.sync(() => { if (index === sent - 1) app.occupy(true); return output; }) });
     if (sent === 0) app.occupy(true);
@@ -215,6 +215,13 @@ for (const status of ['completed', 'interrupted', 'failed', 'cancelled']) for (c
     app.occupy(false);
     await app.work(app.addRun(2, { ...small, status }));
     const own = status === 'completed' ? 1 : 0;
+    if (status === 'interrupted' || status === 'cancelled') {
+      // The user stopped it, or a restart ended it. Neither may start paid work.
+      assert.deepEqual([app.requests.length, app.recorded()], [sent, sent]);
+      const { reason, resuming, savedSteps } = await paused(app);
+      assert.deepEqual([reason, resuming, savedSteps], ['waiting', false, sent]);
+      await app.work(...app.resume());
+    }
     assert.deepEqual([app.requests.length, app.recorded(), await paused(app)], [steps + own, steps + own, undefined]);
     paidOnce(app);
     assert.equal((await app.history({ runId: 'run' })).state, 'ready');
@@ -222,17 +229,17 @@ for (const status of ['completed', 'interrupted', 'failed', 'cancelled']) for (c
 }
 
 // What the thread does while one run waits: whether its end is certain, so Continue can wait for it, whether a
-// click starts the run, and how many waiting runs start when a stopped run ends and the thread stays like this.
-for (const [name, others, { certain, click, stopped }] of [
-  ['nothing', [], { certain: false, click: true, stopped: 2 }],
-  ['a run works', [true], { certain: true, click: false, stopped: 0 }],
-  ['a run is about to work', [{ status: 'starting' }], { certain: true, click: false, stopped: 0 }],
-  ['a run waits for approval', [{ asking: true }], { certain: false, click: true, stopped: 0 }],
-  ['a run waits for its background work', [{ status: 'waiting' }], { certain: false, click: true, stopped: 0 }],
-  ['a queued message has not started', [{ status: 'queued' }], { certain: false, click: true, stopped: 0 }],
-  ['Stop held one message', [{ status: 'queued', queueHeld: true }], { certain: false, click: true, stopped: 0 }],
-  ['Stop held several messages', Array(3).fill({ status: 'queued', queueHeld: true }), { certain: false, click: true, stopped: 0 }],
-  ['a run works behind held messages', [...Array(3).fill({ status: 'queued', queueHeld: true }), true], { certain: true, click: false, stopped: 0 }],
+// click starts the run, and how many waiting runs start when a run fails and the thread stays like this.
+for (const [name, others, { certain, click, failed }] of [
+  ['nothing', [], { certain: false, click: true, failed: 2 }],
+  ['a run works', [true], { certain: true, click: false, failed: 0 }],
+  ['a run is about to work', [{ status: 'starting' }], { certain: true, click: false, failed: 0 }],
+  ['a run waits for approval', [{ asking: true }], { certain: false, click: true, failed: 0 }],
+  ['a run waits for its background work', [{ status: 'waiting' }], { certain: false, click: true, failed: 0 }],
+  ['a queued message has not started', [{ status: 'queued' }], { certain: false, click: true, failed: 0 }],
+  ['T3 holds one message', [{ status: 'queued', queueHeld: true }], { certain: false, click: true, failed: 2 }],
+  ['T3 holds several messages', Array(3).fill({ status: 'queued', queueHeld: true }), { certain: false, click: true, failed: 2 }],
+  ['a run works behind held messages', [...Array(3).fill({ status: 'queued', queueHeld: true }), true], { certain: true, click: false, failed: 0 }],
 ]) test(`a waiting summary can always continue while ${name}`, async t => {
   const start = async () => {
     const app = enabledFixture(t);
@@ -249,18 +256,21 @@ for (const [name, others, { certain, click, stopped }] of [
   assert.deepEqual([app.requests.length, (await paused(app)).runs], click ? [1, 1] : [0, 2]);
   assert.equal(app.recorded(), app.requests.length, 'a click that cannot start anything costs nothing');
 
-  const after = await start();
-  await after.work(after.addRun(3, { ...small, status: 'interrupted' }));
-  assert.equal(after.requests.length, stopped === 2 ? steps + 1 : 0);
-  // Whatever happened, the next run that completes in a quiet thread gets its summary, and so does one more.
-  after.occupy();
-  await after.work(after.addRun(4, small));
-  assert.equal((await after.read()).summary.runId, 'run-4');
-  assert.equal((await paused(after))?.runs ?? 0, stopped === 2 ? 0 : 1);
+  for (const status of ['interrupted', 'cancelled', 'failed']) {
+    const starts = status === 'failed' ? failed : 0;
+    const after = await start();
+    await after.work(after.addRun(3, { ...small, status }));
+    assert.equal(after.requests.length, starts === 2 ? steps + 1 : 0, status);
+    // Whatever happened, the next run that completes in a quiet thread gets its summary, and so does one more.
+    after.occupy();
+    await after.work(after.addRun(4, small));
+    assert.equal((await after.read()).summary.runId, 'run-4');
+    assert.equal((await paused(after))?.runs ?? 0, starts === 2 ? 0 : 1);
+  }
 });
 
 const full = { tools: 14, repeats: 720 };
-for (const count of [1, 2, 3, 8]) for (const [size, each] of [[small, 1], [full, 15]]) for (const status of ['interrupted', 'completed']) {
+for (const count of [1, 2, 3, 8]) for (const [size, each] of [[small, 1], [full, 15]]) for (const status of ['failed', 'completed']) {
   test(`${count} runs of ${each} calls that finish in a busy thread start at most two when it is quiet after a ${status} run`, async t => {
     const app = enabledFixture(t, { toolCount: size.tools, textRepeats: size.repeats });
     const event = async act => {
@@ -299,6 +309,105 @@ for (const count of [1, 2, 3, 8]) for (const [size, each] of [[small, 1], [full,
   });
 }
 
+for (const status of ['interrupted', 'cancelled']) test(`a summary between two requests waits for the user after another run is ${status}`, async t => {
+  const app = enabledFixture(t);
+  const { jobs: [next] } = await app.execute();
+  await app.work(app.addRun(2, { ...small, status }));
+  assert.deepEqual(await paused(app), { reason: 'waiting', resuming: false, runs: 1, savedSteps: 1, dropped: 0, nextCalls: steps });
+  await app.work(next);
+  assert.deepEqual([app.requests.length, app.recorded()], [1, 1], 'the task that was already scheduled sends nothing');
+  await app.work(...app.resume());
+  assert.equal(app.requests.length, steps);
+  paidOnce(app);
+  assert.equal(await paused(app), undefined);
+  assert.deepEqual([(await app.read()).state, (await app.read()).latestRun.status], ['ready', status]);
+});
+
+test('a stopped run keeps the reason why summaries are paused', async t => {
+  const app = enabledFixture(t);
+  Object.assign(app.policy, { code: 'daily-limit', after: 3 });
+  await app.work(first);
+  await app.work(app.addRun(2, { ...small, status: 'interrupted' }));
+  assert.equal((await paused(app)).reason, 'daily-limit');
+});
+
+test('a replay after a crash still ends the wait of the runs behind it', async t => {
+  let crash = true;
+  const app = enabledFixture(t, { generate: output => crash ? Effect.die('crashed') : Effect.succeed(output) });
+  app.occupy(true);
+  await app.work({ ...first, key: 'one' });
+  app.occupy();
+  const job = app.addRun(2, small);
+  await assert.rejects(app.execute(job, 1));
+  crash = false;
+  assert.deepEqual([(await paused(app)).reason, (await paused(app)).resuming], ['waiting', false], 'Continue is available before the replay');
+  await app.work(job);
+  // The replay never repeats its own request, and the event still allows one waiting run.
+  assert.equal(app.requests.length, 1 + steps);
+  assert.equal(await paused(app), undefined);
+  assert.equal((await app.history({ runId: 'run' })).state, 'ready');
+  assert.equal((await app.read()).generationIssue ?? 'interrupted', 'interrupted');
+});
+
+test('a summary task that Stop cancelled leaves the runs behind it able to continue', async t => {
+  const app = enabledFixture(t);
+  app.occupy(true);
+  await app.work({ ...first, key: 'one' });
+  app.occupy();
+  app.addRun(2, small); // T3 cancelled its task, so it never runs.
+  assert.deepEqual([(await paused(app)).reason, (await paused(app)).resuming, app.requests.length], ['waiting', false, 0]);
+  await app.work(...app.resume());
+  assert.equal(app.requests.length, steps);
+  assert.equal(await paused(app), undefined);
+});
+
+for (const [name, choice, most] of [['Continue', {}, 1], ['Request the missing step', { resend: 'run' }, steps - 4], ['Start again', { restart: 'run' }, steps]]) {
+  test(`one click on ${name} sends the chosen run and no other of eight`, async t => {
+    let lose = name !== 'Continue';
+    const app = enabledFixture(t, { generate: (output, { index }) => lose && index === 4
+      ? Effect.fail(new FeatureGenerationError({ code: 'deadline', retryable: true })) : Effect.succeed(output) });
+    if (name !== 'Continue') await app.work(first);
+    if (name === 'Start again') app.setState({ ...app.state(), stopped: app.state().stopped.map(run => ({ ...run, reason: 'text-changed' })) });
+    lose = false;
+    app.occupy(true);
+    for (let ordinal = 2; ordinal <= 9; ordinal++) await app.work(app.addRun(ordinal, small));
+    app.occupy();
+    const before = app.requests.length;
+    if (name !== 'Continue') {
+      // The chosen run needs a place in the queue. One click on Continue makes room.
+      assert.equal(app.resume(undefined, choice), 'queue-full');
+      await app.work(...app.resume());
+      assert.equal(app.requests.length - before, 1);
+    }
+    const [from, counted] = [app.requests.length, app.recorded()];
+    const waiting = (await paused(app)).runs;
+    await app.work(...app.resume(undefined, choice));
+    assert.deepEqual([app.requests.length - from, app.recorded() - counted], [most, most]);
+    assert.equal((await paused(app)).runs, name === 'Continue' ? waiting - 1 : waiting);
+  });
+}
+
+// T3 can drop a task that never started, for example after Stop. The state then still names its run.
+for (const [name, waitingRuns] of [['alone', 0], ['before another waiting run', 1]]) test(`a run whose next task T3 dropped, ${name}, can continue after 30 seconds`, async t => {
+  const app = enabledFixture(t);
+  const { jobs: [dropped] } = await app.execute();
+  if (waitingRuns) await app.work(app.addRun(2, small));
+  const at = Date.parse(app.state().active.at);
+  assert.equal(app.resume(at + 29_000), 'already-resuming');
+  const report = await paused(app);
+  assert.deepEqual([report.reason, report.resuming, report.runs, report.savedSteps], ['stalled', false, 1 + waitingRuns, 1]);
+  await app.work(...app.resume(at + 31_000));
+  // The task was only late after all. Its ticket is outdated, so it sends nothing.
+  const calls = app.requests.length;
+  await app.work({ ...dropped, key: 'late' });
+  assert.equal(app.requests.length, calls);
+  if (waitingRuns) await app.work(...app.resume());
+  assert.equal(app.requests.length, steps + waitingRuns);
+  paidOnce(app);
+  assert.equal(await paused(app), undefined);
+  assert.equal((await app.history({ runId: 'run' })).state, 'ready');
+});
+
 test('a run that waits after its first answer shows only the calls it still needs', async t => {
   let app;
   app = enabledFixture(t, { generate: output => Effect.sync(() => { app.occupy(true); return output; }) });
@@ -306,7 +415,7 @@ test('a run that waits after its first answer shows only the calls it still need
   assert.deepEqual(await paused(app), { reason: 'thread-busy', resuming: false, runs: 1, savedSteps: 1, dropped: 0, nextCalls: steps });
 });
 
-for (const event of ['a stopped run', 'a completed run', 'a click']) test(`waiting runs that cannot be summarized do not use up what ${event} may start`, async t => {
+for (const event of ['a failed run', 'a completed run', 'a click']) test(`waiting runs that cannot be summarized do not use up what ${event} may start`, async t => {
   const app = enabledFixture(t);
   app.occupy(true);
   await app.work({ ...first, key: 'one' });
@@ -314,7 +423,7 @@ for (const event of ['a stopped run', 'a completed run', 'a click']) test(`waiti
   for (let ordinal = 2; ordinal <= 5; ordinal++) await app.work(app.addRun(ordinal, { ...small, intent: 'queued_turn' }));
   assert.equal((await paused(app)).runs, 5);
   app.occupy();
-  await app.work(...event === 'a click' ? app.resume() : [app.addRun(6, { ...small, status: event === 'a stopped run' ? 'interrupted' : 'completed' })]);
+  await app.work(...event === 'a click' ? app.resume() : [app.addRun(6, { ...small, status: event === 'a failed run' ? 'failed' : 'completed' })]);
   assert.equal(app.requests.length, steps + (event === 'a completed run' ? 1 : 0));
   assert.equal(await paused(app), undefined);
   assert.equal((await app.history({ runId: 'run' })).state, 'ready');
@@ -624,9 +733,9 @@ test('a second request to continue is refused while one is running and allowed o
   app.policy.code = 'background-off';
   await app.work(first);
   allow(app);
-  const minutes = count => Date.now() - count * 60_000;
-  assert.equal(app.resume(minutes(10)).length, 1);
-  assert.equal(app.resume(minutes(9)), 'already-resuming');
+  const seconds = count => Date.now() - count * 1_000;
+  assert.equal(app.resume(seconds(60)).length, 1);
+  assert.equal(app.resume(seconds(31)), 'already-resuming');
   assert.deepEqual(await paused(app), { reason: 'stalled', resuming: false, runs: 1, savedSteps: 0, dropped: 0, nextCalls: 16 });
   const jobs = app.resume();
   assert.equal((await paused(app)).resuming, true);
@@ -657,14 +766,12 @@ for (const trigger of ['the next completed run', 'the user']) {
       app.policy.readsFailAfterRefusal = false;
       app.beforeSettlement(() => {});
       app.restart();
-      const { unfinished, ...shown } = await paused(app);
-      assert.deepEqual(shown, { reason: 'stalled', resuming: false, runs: 1, savedSteps: sent, dropped: 0, nextCalls: sent === steps ? 0 : steps - sent + 1 });
-      assert.deepEqual([unfinished.runId, unfinished.step], ['run', sent]);
+      assert.deepEqual(await paused(app), { reason: 'stalled', resuming: false, runs: 1, savedSteps: sent, dropped: 0, nextCalls: sent === steps ? 0 : steps - sent + 1 });
+      const { active } = app.state();
+      assert.deepEqual([active.runId, active.step], ['run', sent]);
       allow(app);
       if (trigger === 'the user') {
-        assert.equal(app.resume(Date.parse(unfinished.completedAt) + 60_000, { unfinished }), 'already-resuming',
-          'a chain that may still be running is left alone');
-        await app.work(...app.resume(undefined, { unfinished }));
+        await app.work(...app.resume());
       } else await app.work(app.addRun(2, small));
       assert.equal(app.requests.length, steps + (trigger === 'the user' ? 0 : 1));
       paidOnce(app);
@@ -680,7 +787,12 @@ test('a request to continue from an outdated view follows the records and never 
   app.beforeSettlement(plan => { if (plan.state.paused) throw new FeatureEvidenceError({ reason: 'stale' }); });
   await app.work(first);
   app.beforeSettlement(() => {});
+  // Without the active run in the state, only the records show the unfinished one.
+  const { active: _active, ...state } = app.state();
+  app.setState(state);
   const { unfinished } = await paused(app);
+  assert.equal(app.resume(Date.parse(unfinished.completedAt) + 60_000, { unfinished }), 'already-resuming',
+    'a run whose tasks may still be running is left alone');
   allow(app);
   await app.work(...app.resume(undefined, { unfinished: { ...unfinished, step: 2, saved: 2 } }));
   assert.equal(app.requests.length, steps);

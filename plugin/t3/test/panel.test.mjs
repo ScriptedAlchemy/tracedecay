@@ -753,13 +753,13 @@ test('the emitted summary panel explains each pause and continues it without tou
       ['not-started', 'T3 did not start the next request. TraceDecay has no record of sending it.'],
       ['thread-changed', 'this thread changed while T3 was starting the next request. T3 did not send it.'],
       ['model-unavailable', 'T3 could not use the selected model for the next step.'],
-      ['stalled', 'A summary stopped before it finished, and T3 recorded no reason.'],
+      ['stalled', 'A summary made no progress, and T3 recorded no reason.'],
       ['waiting', 'Some runs in this thread still need a summary.'],
     ]) {
       const text = await show(reason, 'empty', { ...waiting, reason, savedSteps: reason === 'model-unavailable' ? 4 : 0 });
       assert.ok(text.includes(cause), text);
       assert.match(text, /1 run is waiting for a summary\./);
-      assert.match(text, /a run that ends and leaves this thread quiet starts at most two summaries, newest first\. Other runs wait until you continue them or another run completes\. Your opt-in and saved summaries are unchanged\./i);
+      assert.match(text, /a run that completes or fails and leaves this thread quiet starts at most two summaries, newest first\. Stopping a run starts none\. Other runs wait until you continue them or another run completes\. Your opt-in and saved summaries are unchanged\./i);
       assert.match(text, /One click resumes one run and can use up to 16 model calls\. T3 may count one call toward the daily limit without sending it\./);
       assert.doesNotMatch(text, advice);
       assert.doesNotMatch(text, /No summary yet/);

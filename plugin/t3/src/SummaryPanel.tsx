@@ -63,7 +63,7 @@ const pauseCauses: Record<Paused['reason'], string> = {
   'thread-busy': 'Summaries wait while this thread is working.',
   'thread-changed': 'Summaries are paused because this thread changed while T3 was starting the next request. T3 did not send it.',
   'model-unavailable': 'Summaries are paused because T3 could not use the selected model for the next step. T3 did not send the request.',
-  stalled: 'A summary stopped before it finished, and T3 recorded no reason.',
+  stalled: 'A summary made no progress, and T3 recorded no reason.',
   waiting: 'Some runs in this thread still need a summary.',
 };
 const pauseResumes: Partial<Record<Paused['reason'], string>> = {
@@ -91,8 +91,8 @@ function PausedStatus({ paused: { reason, resuming, runs, savedSteps, dropped } 
     {(runs > 0 || dropped > 0) && <p>{runs > 0 && `${count(runs, 'run is', 'runs are')} waiting for a summary.`}
       {savedSteps > 0 && ` ${count(savedSteps, 'finished step is', 'finished steps are')} saved and won’t be requested again.`}
       {dropped > 0 && ` ${count(dropped, 'older run was', 'older runs were')} left out because at most ${maxPausedRuns} can wait.`}</p>}
-    {runs > 0 && <p>{pauseResumes[reason] ?? 'A'} run that ends and leaves this thread quiet starts at most two summaries, newest first.
-      Other runs wait until you continue them or another run completes. Your opt-in and saved summaries are unchanged.</p>}
+    {runs > 0 && <p>{pauseResumes[reason] ?? 'A'} run that completes or fails and leaves this thread quiet starts at most two summaries,
+      newest first. Stopping a run starts none. Other runs wait until you continue them or another run completes. Your opt-in and saved summaries are unchanged.</p>}
   </>;
 }
 
