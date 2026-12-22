@@ -1,6 +1,6 @@
 import { PullRequestCheckStatus, PullRequestState, ThreadPullRequestKey } from '@t3tools/contracts';
 import { defineFeatureOperation } from '@t3tools/plugin-api/feature';
-import { defineFeatureCommand } from '@t3tools/plugin-api/feature-domain';
+import { defineFeatureCommand, type FeatureTaskDeclaration } from '@t3tools/plugin-api/feature-domain';
 import { FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
 import * as Schema from 'effect/Schema';
 import { Decision, ImpactQuery, ImpactResult, makeImpact, RememberInput } from './core/impact.ts';
@@ -26,11 +26,17 @@ export const retract = defineFeatureCommand({
   output: Schema.Struct({ projectRevision }),
   error: Schema.Never,
 });
+// Retraction resets a pending model review without cancelling its task. This
+// storage-only job removes any answer that review saved for the erased decision.
+export const retractedReviewTask = {
+  localId: 'clear-retracted-review', version: 1, lane: 'maintenance', recovery: 'replay-safe',
+  maxAttempts: 3, timeoutMs: 30_000, retryDelayMs: 0,
+} as const satisfies FeatureTaskDeclaration;
 export const decisionDomain = {
   localId: 'knowledge', stateVersion: 1,
   commands: [
     { localId: remember.localId, version: remember.version }, { localId: retract.localId, version: retract.version },
-  ], events: [], tasks: [],
+  ], events: [], tasks: [retractedReviewTask],
 } as const;
 export const decisions = {
   localId: 'decisions', schemaVersion: 1, minimumReaderVersion: 1, migrations: [],

@@ -1,7 +1,8 @@
 import type { PullRequestCheckStatus, ThreadPullRequestKey } from '@t3tools/contracts';
 import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
 import {
-  implementValidatedFeatureDomainCommand, type FeatureDomainImplementation, type FeatureDomainValidationInput,
+  defineFeatureTask, implementValidatedFeatureDomainCommand, type FeatureDomainImplementation,
+  type FeatureDomainPlan, type FeatureDomainValidationInput,
 } from '@t3tools/plugin-api/feature-domain';
 import { FeatureEvidence, FeatureEvidenceError, type FeatureEvidenceWorkspace, type FeatureLinkedPullRequest } from '@t3tools/plugin-api/feature-evidence';
 import { FeatureProjectStorage, FeatureProjectStorageError, type FeatureProjectStoragePage } from '@t3tools/plugin-api/feature-project-storage';
@@ -12,8 +13,11 @@ import * as Schema from 'effect/Schema';
 import { codeAnalysis, validateCitation } from './citation.ts';
 import { activeWorkspace, sameScope } from './workspaceScope.ts';
 import { decisionReviewDomain } from './curation/assistDefinition.ts';
+import { DecisionFeedback, decisionFeedbackCollection } from './curation/definition.ts';
+import { clearCheckpoint, receiptKey, storedReceipt } from './curation/reviewReceipt.ts';
 import {
   boatChecks, CodeAnalysis, Decision, DecisionHistory, decisionDomain, decisions, inspect, readImpact, remember, retract,
+  retractedReviewTask,
 } from './impact.ts';
 
 export const prefix = (path: string) => `${path.length}/${path}/`;
@@ -31,9 +35,36 @@ const validateRetraction = Effect.fn('TraceDecay.validateRetraction')(function* 
 });
 
 const replayableAcknowledgements = [{ localId: remember.localId, version: remember.version }];
+const RetractedDecision = Schema.Struct({
+  path: Decision.fields.path, revision: Decision.fields.revision.check(Schema.isGreaterThan(0)),
+});
+const decodeFeedback = Schema.decodeUnknownEffect(DecisionFeedback);
+
+// The review state no longer names the erased decision, but its vote does. Every review
+// request requires that vote, and nothing can change it once the decision is gone.
+const clearRetractedReview = defineFeatureTask({
+  ...retractedReviewTask, payload: RetractedDecision, error: FeatureProjectStorageError,
+  run: Effect.fn('TraceDecay.clearRetractedReview')(function* ({ path, revision }) {
+    const storage = yield* FeatureProjectStorage;
+    const settled: FeatureDomainPlan = { state: {}, result: null, events: [], jobs: [], intents: [] };
+    const invalid = () => new FeatureProjectStorageError({ reason: 'unavailable' });
+    const key = decisionKey(path, revision);
+    const vote = (yield* storage.read(decisionFeedbackCollection.localId, key)).record;
+    if ((yield* storage.read(decisions.localId, key)).record !== null || vote === null) return settled;
+    const voted = yield* decodeFeedback(vote.value).pipe(Effect.mapError(invalid));
+    const { worktree, digest, decisionRevision } = voted;
+    if (vote.key !== key || voted.path !== path || decisionRevision !== revision) return yield* invalid();
+    const recordKey = receiptKey({ path, worktree, digest, decisionRevision });
+    const { revision: receiptRevision, receipt } = yield* storedReceipt(
+      (id, record) => storage.read(id, record).pipe(Effect.mapError(() => 'unavailable' as const)), recordKey,
+    ).pipe(Effect.mapError(invalid));
+    // Any answer under this receipt belongs to the erased decision. A dispatch receipt holds no answer.
+    return receipt?.checkpoint ? { ...settled, projectWrites: [clearCheckpoint(receiptRevision, recordKey, receipt)] } : settled;
+  }),
+});
 
 export const knowledge: FeatureDomainImplementation = {
-  declaration: decisionDomain, initialState: {}, state: Schema.Struct({}), tasks: [], events: [],
+  declaration: decisionDomain, initialState: {}, state: Schema.Struct({}), tasks: [clearRetractedReview], events: [],
   commands: [implementValidatedFeatureDomainCommand(remember, validateCitation, ({ command, snapshot, logicalTime }) => {
     const { projectRevision, ...citation } = command;
     const revision = projectRevision + 1;
@@ -46,8 +77,12 @@ export const knowledge: FeatureDomainImplementation = {
         changes: [{ type: 'put', key, value }],
       }],
     });
-  }), implementValidatedFeatureDomainCommand(retract, validateRetraction, ({ command }) => Result.succeed({
-    state: {}, events: [], jobs: [], result: { projectRevision: command.projectRevision + 1 },
+  }), implementValidatedFeatureDomainCommand(retract, validateRetraction, ({ command, allocatedIds: [job] }) => Result.succeed({
+    state: {}, events: [], result: { projectRevision: command.projectRevision + 1 },
+    jobs: job === undefined ? [] : [{
+      localId: retractedReviewTask.localId, version: retractedReviewTask.version, key: job,
+      serializationKey: retractedReviewTask.localId, payload: { path: command.path, revision: command.revision },
+    }],
     intents: [
       { type: 'receipt.erase', collectionId: decisions.localId, revision: command.revision,
         retainResultFor: replayableAcknowledgements },
