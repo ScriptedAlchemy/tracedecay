@@ -180,6 +180,32 @@ touch "$ASSET_PREFIX-$PLATFORM.$ARCHIVE_FORMAT"
         with self.assertRaises(ValueError):
             run()
 
+    def test_package_installs_never_compete_for_the_runner(self):
+        action = ci.yaml.safe_load((ci.ROOT / ".github/actions/build-standalone/action.yml").read_text())
+        exercise = [step for step in action["runs"]["steps"] if "run" in step][-1]
+        tests = self.repo / "plugin/t3/test"
+        tests.mkdir(parents=True)
+        # Each file waits for the other, so files that may run together always do.
+        for name, other in (("standalonePackage", "npmPackages"), ("npmPackages", "standalonePackage")):
+            (tests / f"{name}.test.mjs").write_text(f"""
+import {{ existsSync, rmSync, writeFileSync }} from 'node:fs';
+import {{ test }} from 'node:test';
+import {{ setTimeout }} from 'node:timers/promises';
+test('install', async () => {{
+  writeFileSync('{name}.running', '');
+  for (let i = 0; i < 40 && !existsSync('{other}.running'); i++) await setTimeout(50);
+  if (existsSync('{other}.running')) writeFileSync('together', '');
+  await setTimeout(200);
+  rmSync('{name}.running');
+  writeFileSync('{name}.done', '');
+}});
+""")
+        result = subprocess.run(["bash", "-eo", "pipefail", "-c", exercise["run"]],
+                                cwd=self.repo, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(all((self.repo / f"{name}.done").exists() for name in ("standalonePackage", "npmPackages")))
+        self.assertFalse((self.repo / "together").exists(), "Two package installs ran at the same time")
+
     def test_success_cannot_survive_a_base_change(self):
         prs = {42: dict(head=self.head, base="parent", base_sha=self.base, checks=["gates"])}
         tips = {"refs/heads/parent": self.base, "refs/pull/42/head": self.head}

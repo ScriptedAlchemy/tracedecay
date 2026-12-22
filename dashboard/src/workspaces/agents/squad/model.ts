@@ -226,7 +226,8 @@ export interface PlaceHit {
   line: number;
 }
 export type PlaceResult =
-  | { state: 'unavailable' | 'stale' }
+  | { state: 'stale' }
+  | { state: 'unavailable'; cause?: 'timeout' }
   | (CheckoutAddress & { state: 'search'; hits: readonly PlaceHit[]; next: number | null; limitations: readonly string[] })
   | (CheckoutAddress & PlaceSourceSpan & { state: 'source'; text: string; truncated: boolean; nextLine: number | null; eofLine?: number })
   | (CheckoutAddress & { state: 'page'; generation: string; gzip: boolean; data: string; offset: number; next: number | null });
@@ -377,7 +378,7 @@ export function actorOmissions(coverage: Squad['coverage']): string {
 
 // The host's opaque generation changes when a project ID gets a new root or incarnation.
 export type TravelPlace = { readonly id: string; readonly label: string; readonly group: string; readonly generation?: string };
-/** A revision identifies one roster of one project. Only `ready` and `unchanged` attest to live agents. */
+/** A revision identifies one roster of one project. Only `ready` and `unchanged` prove that the agents are live. */
 export type RegionSquad = { readonly state: 'ready'; readonly revision: number; readonly squad: Squad } |
   { readonly state: 'unchanged' | 'waiting' | 'unavailable' | 'denied' };
 type LocatedGate = NonNullable<Awaited<ReturnType<typeof import('./village/threadTravel.ts').locateStreet>>> & { gate: FileGate };

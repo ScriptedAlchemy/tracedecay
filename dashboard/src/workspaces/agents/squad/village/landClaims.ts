@@ -16,7 +16,7 @@ export type LandClaim = {
   readonly settled: number;
 };
 /** The first gate and band that no claim has ever used, including claims of projects no longer listed. */
-export type CoastMark = { readonly gate: number; readonly band: number };
+type CoastMark = { readonly gate: number; readonly band: number };
 
 const cellsIn = (estate: Estate) => estate.reduce((sum, { bands, width }) => sum + bands * width, 0);
 export const landRows = (estate: Estate) => cellsIn(estate) * bandRows;

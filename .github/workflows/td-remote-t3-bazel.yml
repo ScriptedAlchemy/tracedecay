@@ -103,7 +103,8 @@ jobs:
           test "pnpm@$(pnpm --version)" = "$(node -p 'require("./package.json").packageManager')"
           test "$(node -p 'process.versions.node')" = "$(node -p 'require("./package.json").engines.node')"
           pnpm install --frozen-lockfile --filter @t3tools/monorepo --filter t3... \
-            --filter @t3tools/web... --filter @t3tools/scripts... --filter @t3tools/plugin-thread-context...
+            --filter @t3tools/web... --filter @t3tools/scripts... --filter @t3tools/plugin-thread-context... \
+            --filter @t3tools/desktop
 
       - name: Pack the portable feature SDK and build only from its archive
         working-directory: t3code
@@ -265,6 +266,7 @@ jobs:
           !github.event.pull_request.draft &&
           github.event.pull_request.head.repo.full_name == github.repository
         run: |
+          npm ci --prefix .github/tools/remote-canary --ignore-scripts --no-audit --no-fund
           .github/tools/remote-canary/node_modules/.bin/pkg-pr-new publish \
             --no-compact --comment=off --json "$RUNNER_TEMP/preview.json" \
             "$RUNNER_TEMP"/canary/*.tgz "$RUNNER_TEMP"/feature-sdk-archive/*.tgz
@@ -375,7 +377,8 @@ jobs:
           test "pnpm@$(pnpm --version)" = "$(node -p 'require("./package.json").packageManager')"
           test "$(node -p 'process.versions.node')" = "$(node -p 'require("./package.json").engines.node')"
           pnpm install --frozen-lockfile --filter @t3tools/monorepo --filter t3... \
-            --filter @t3tools/web... --filter @t3tools/scripts... --filter @t3tools/plugin-thread-context...
+            --filter @t3tools/web... --filter @t3tools/scripts... --filter @t3tools/plugin-thread-context... \
+            --filter @t3tools/desktop
 
       - name: Build the remotes around the pinned engine
         run: |

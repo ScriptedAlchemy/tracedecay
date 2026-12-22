@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFile, realpath, writeFile } from 'node:fs/promises';
+import { readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { AuthOrchestrationReadScope } from '@t3tools/contracts';
@@ -100,6 +100,32 @@ test('a thread bound to a linked worktree reads that checkout, never the main ge
     assert.equal(result.mainAgain.checkoutPath, workspaceRoot);
     assert.deepEqual(names(result.mainAgain), ['greet', 'separate']);
     assert.equal(digest(result.mainAgain), digest(result.main));
+  });
+
+test('a failed worker and a removed worktree keep the reasons that other reads and the CLI give',
+  hostTest, async t => {
+    const { host, workspaceRoot, scratch, git, scope, query, createThread } = await hostCode(t);
+    const linked = join(scratch, 'linked');
+    git(workspaceRoot, 'worktree', 'add', '--quiet', '-b', 'linked', linked);
+    const other = { ...scope, threadId: 'linked-thread' };
+    await host.run(createThread(other, { worktreePath: linked, branch: 'linked' }), host.infrastructure);
+    await host.run(Effect.gen(function* () {
+      const outline = { operation: 'symbols', filePath: symbol.filePath };
+      assert.deepEqual(names(yield* query(outline, { scope: other })), ['greet', 'separate']);
+      // The directory stays, but it is no longer a checkout.
+      yield* Effect.promise(() => rm(join(linked, '.git')));
+      const failed = yield* query(outline, { scope: other }).pipe(Effect.flip);
+      assert.deepEqual([failed.code, failed.pluginError], ['unavailable', undefined]);
+      yield* Effect.promise(() => rm(linked, { recursive: true }));
+      const removed = yield* query(outline, { scope: other }).pipe(Effect.flip);
+      assert.deepEqual([removed.code, removed.pluginError?.reason], ['plugin-error', 'invalid-input']);
+      assert.equal(JSON.stringify(removed).includes(scratch), false);
+      // Without file access the caller learns nothing about the checkout.
+      const denied = yield* query(outline, { scope: other,
+        principal: { ...host.principal, scopes: [AuthOrchestrationReadScope] } }).pipe(Effect.flip);
+      assert.deepEqual([denied.code, denied.pluginError], ['unavailable', undefined]);
+      assert.deepEqual(names(yield* query(outline)), ['greet', 'separate']);
+    }));
   });
 
 test('status publishes once and reuses the same generation on the selected worker',

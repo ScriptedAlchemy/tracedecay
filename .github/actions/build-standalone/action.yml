@@ -70,4 +70,6 @@ runs:
         TD_STANDALONE_TARBALL: ${{ steps.pack.outputs.path }}
         TD_NPM_PACKAGES: ${{ steps.pack.outputs.npm }}
         TD_STANDALONE_PLATFORM: ${{ inputs.platform }}
-      run: node --test plugin/t3/test/standalonePackage.test.mjs plugin/t3/test/npmPackages.test.mjs
+      # Both files install the whole package. Side by side on a Windows runner,
+      # the installs slow each other past the time limit of one npm command.
+      run: node --test --test-concurrency=1 plugin/t3/test/standalonePackage.test.mjs plugin/t3/test/npmPackages.test.mjs

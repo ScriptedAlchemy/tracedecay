@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
-import { npmEnvironment, startRegistry } from './npm-registry-fixture.mjs';
+import { npmEnvironment, runNpm, startRegistry } from './npm-registry-fixture.mjs';
 
 const run = promisify(execFile);
 const script = join(import.meta.dirname, 'publish-npm-packages.mjs');
@@ -97,4 +97,14 @@ test('a stale registry answer neither republishes a version nor releases its dep
   registry.fail = name => { if (name === engine) registry.stale.clear(); return false; };
   await publish(files);
   assert.deepEqual(registry.writes, [`${engine}@1.0.0-beta.2`, `${main}@1.0.0-beta.2`]);
+});
+
+test('a stopped npm command says how much it wrote and how recently', async t => {
+  const cwd = await mkdtemp(join(tmpdir(), 'td-npm-stopped-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const stuck = "require('fs').writeFileSync('unpacked', ''); setInterval(() => {}, 1000);";
+  await assert.rejects(runNpm(['-e', stuck], { cwd, timeout: 5000 }), error => error.signal === 'SIGTERM'
+    && /Stopped after 5000 ms with 1 files in .*\. The last was written \d+ ms earlier\./.test(error.message));
+  await assert.rejects(runNpm(['-e', 'process.exit(3)'], { cwd, timeout: 60_000 }),
+    error => error.code === 3 && !error.message.includes('Stopped after'));
 });

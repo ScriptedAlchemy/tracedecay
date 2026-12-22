@@ -416,7 +416,7 @@ test('a decision retracted while native ranking is paused never reaches the call
   } });
   await started;
   const { projectWrites: [write] } = knowledge.commands[1].decideValidated({
-    command: { path, revision: 1, projectRevision: store.revision },
+    command: { path, revision: 1, projectRevision: store.revision }, allocatedIds: ['retraction-job'],
   }).success;
   assert.equal(write.expectedRevision, store.revision);
   store.records = store.records.filter(record =>

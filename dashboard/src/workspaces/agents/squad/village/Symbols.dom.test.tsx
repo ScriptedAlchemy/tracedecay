@@ -135,6 +135,65 @@ it('clears the interior when its operation source changed', async () => {
   expect(button('Retry src/shared.ts')).toBeTruthy();
 });
 
+async function openExcerpt(...answers: (PlaceResult | Error)[]) {
+  const source: PlaceResult = { ...address, ...file, state: 'source', startLine: 3, endLine: 3,
+    text: '  const value = nested();\n', nextLine: null, truncated: false };
+  let reads = 0;
+  const readPlaces = vi.fn<NonNullable<ProjectWork['readPlaces']>>(async input => {
+    if (!('source' in input)) return placePage(program);
+    const answer = answers[reads++] ?? source;
+    if (answer instanceof Error) throw answer;
+    return answer;
+  });
+  render(<Symbols path={file.path} checkoutId={address.checkoutId} revision={address.head} readPlaces={readPlaces} show={vi.fn()} />);
+  fireEvent.click(button('Enter building'));
+  fireEvent.click(await screen.findByRole('button', { name: /^main src/ }));
+  fireEvent.click(button('Open operation source'));
+  return () => reads;
+}
+const timeout: PlaceResult = { state: 'unavailable', cause: 'timeout' };
+
+it('reads a source span again after one timeout', async () => {
+  const reads = await openExcerpt(timeout);
+  await screen.findByText('const value = nested();', {}, { timeout: 4000 });
+  expect(reads()).toBe(2);
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
+it.each([
+  ['a repeated timeout', [timeout, timeout], 'Checking this source took too long. Try again.'],
+  ['another failure', [{ state: 'unavailable' }], 'This source could not be checked. Try again, or reopen the file.'],
+  ['a lost connection', [new Error('/private/checkout')], 'This source could not be checked. Try again, or reopen the file.'],
+  ['a span from another file', [{ ...address, state: 'source', path: 'other.ts', digest: file.digest, startLine: 3, endLine: 3,
+    text: 'unverified', nextLine: null, truncated: false }], 'This source could not be checked. Try again, or reopen the file.'],
+] satisfies [string, (PlaceResult | Error)[], string][])('says why a source span failed and retries on request after %s', async (_, answers, message) => {
+  const reads = await openExcerpt(...answers);
+  expect((await screen.findByRole('alert', {}, { timeout: 4000 })).textContent).toBe(message);
+  expect(screen.queryByText('unverified')).toBeNull();
+  expect(reads()).toBe(answers.length);
+  fireEvent.click(button('Try again'));
+  await screen.findByText('const value = nested();');
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+});
+
+it('offers no retry for a source that changed', async () => {
+  const reads = await openExcerpt({ state: 'stale' });
+  expect((await screen.findByRole('alert')).textContent).toBe('Source changed. Reopen the file before inspecting this span.');
+  expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+  expect(reads()).toBe(1);
+});
+
+it('names a timeout while opening a file or searching', async () => {
+  render(<Symbols path={file.path} checkoutId={address.checkoutId} revision={address.head}
+    readPlaces={async () => timeout} show={vi.fn()} />);
+  fireEvent.click(button('Enter building'));
+  expect((await screen.findByRole('alert')).textContent).toBe('Checking this file took too long. Try again.');
+  fireEvent.change(screen.getByRole('searchbox', { name: 'Search this checkout' }), { target: { value: 'main' } });
+  fireEvent.click(button('Find'));
+  expect((await screen.findByText('The search took too long. Try again.')).getAttribute('role')).toBe('alert');
+});
+
 it('keeps a file update and a resolved call separate from an empty recording', async () => {
   const show = vi.fn();
   const update = { id: 'edit', path: file.path, kind: 'file_change', action: 'update', status: 'completed',

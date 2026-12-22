@@ -126,3 +126,63 @@ it('uses top folders where a repository has no manifest, and sizes the square by
   const { slot, square: civic } = parcelLand(single.parcels.get('main.go')!);
   expect(civic).toEqual({ lots: 1, side: slot % 2 ? -1 : 1 });
 });
+
+/** The survey as storage returns it: every path is known only by its key. */
+const key = (path: string) => 'k:' + path;
+const stored = (survey: DistrictSurvey) => {
+  const named = <T,>(rows: ReadonlyMap<string, T>) => new Map([...rows].map(([path, value]) => [key(path), value]));
+  return { ...survey, keyed: true as const, parcels: named(survey.parcels), streets: named(survey.streets) };
+};
+
+it.each([2, 7, 13])('keeps the lot of every departed path until it returns, in memory and through storage (seed %i)', seed => {
+  const { roots, paths } = repository(seed);
+  const first = districtSurvey(paths, { key });
+  const branch = [...paths.filter(path => !path.startsWith(roots[0]! + '/')).filter((_, i) => i % 5),
+    ...files(roots[1]! + '/branch', 60), roots[1] + '/one-more', 'new/go.mod', ...files('new/cmd', 20)];
+  const away = districtSurvey(branch, { previous: first, key });
+  unmoved(first, away);
+  const lots = [...away.parcels.values(), ...away.gone.values()].map(parcel => parcelLand(parcel).slot);
+  expect(new Set(lots).size, 'nothing is built on a reserved lot').toBe(lots.length);
+  expect(districtSurvey(branch, { previous: stored(first), key }).parcels).toEqual(away.parcels);
+  // An empty or partial listing between the two changes nothing either.
+  const partial = districtSurvey(branch.slice(0, 5), { previous: stored(away), key });
+  for (const previous of [away, stored(away), partial, districtSurvey([], { previous: partial, key })]) {
+    const back = districtSurvey(paths, { previous, key });
+    expect(back.parcels.size).toBe(first.parcels.size);
+    unmoved(first, back);
+    clear(back);
+    unmoved(away, districtSurvey(branch, { previous: back, key }));
+  }
+});
+
+it('gives up the lots gone longest at its limit, and builds on them before the town grows', () => {
+  const steady = ['package.json', ...files('src', 40)];
+  const round = (i: number) => [...steady, ...files('build' + i, 30), 'src/note' + i];
+  let survey = districtSurvey(round(0)), previous = survey;
+  const seen = new Map(survey.parcels), rows: number[] = [];
+  for (let i = 1; i <= 120; i++) {
+    survey = districtSurvey(round(i), { previous });
+    unmoved(previous, survey);
+    clear(survey);
+    expect(survey.gone.size + survey.parcels.size).toBeLessThanOrEqual(2 * survey.peak);
+    previous = survey;
+    rows.push(survey.next);
+    if (i === 1) for (const [path, parcel] of survey.parcels) seen.set(path, parcel);
+  }
+  expect(rows.at(-1)).toBe(rows[39]);
+  // The latest departure still has its place. The first gave it up long ago.
+  expect(survey.gone.has('build119')).toBe(true);
+  expect(survey.gone.has('build1')).toBe(false);
+  for (const path of steady) expect(survey.parcels.get(path)).toBe(seen.get(path));
+});
+
+it('loads a survey saved before departures were kept, without moving a door', () => {
+  const { paths } = repository(9);
+  const first = districtSurvey(paths);
+  const { parcels, next } = stored(first);
+  const streets = new Map([...stored(first).streets].map(([id, { runs: _runs, wide: _wide, ...street }]) => [id, street]));
+  const loaded = districtSurvey(paths, { previous: { keyed: true, parcels, streets, next }, key });
+  expect(loaded.parcels).toEqual(first.parcels);
+  const away = districtSurvey(paths.slice(0, 9), { previous: { keyed: true, parcels, streets, next }, key });
+  expect(districtSurvey(paths, { previous: away, key }).parcels).toEqual(new Map(first.parcels));
+});
