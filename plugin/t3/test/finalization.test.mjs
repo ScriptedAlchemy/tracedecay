@@ -304,7 +304,7 @@ test('T3 keeps a refused summary across a restart and continues it from one comm
       return yield* (yield* host.Domain.DomainCommit).execute({ ...identity, generation: runtime.catalog[0].generation, scope,
         commandId: id, requestId: id, domainId: 'summary', commandName, commandVersion: '1', input }, host.principal);
     });
-    const waiting = { reason: 'daily-limit', resuming: false, runs: 1, savedSteps: 1, dropped: 0, nextCalls: 2 };
+    const waiting = { reason: 'daily-limit', resuming: false, runs: 1, savedSteps: 1, dropped: 0, nextCalls: 3 };
     if (phase === 0) return host.run(Effect.gen(function* () {
       yield* host.createProject;
       const sink = yield* host.Sink.EventSinkV2;
@@ -334,10 +334,10 @@ test('T3 keeps a refused summary across a restart and continues it from one comm
     }));
   });
 
-for (const resumed of [true, false]) test(`a run that completes during a ${resumed ? 'resumed' : 'fresh'} request keeps the paid answer and gets its own summary`,
+for (const [resumed, held] of [[true, 2], [false, 1], [false, 2], [false, 3]]) test(`a run that completes during ${resumed ? 'a resumed' : 'fresh'} request ${held} keeps the paid answer and gets its own summary`,
   { skip: !process.env.T3_ROOT, timeout: 60000 }, async (t, { root }) => {
-    const host = await summaryFixtureHost(t, 'overlapping-summary-' + resumed, root);
-    const scope = { environmentId: host.environmentId, projectId: 'overlapping-summary-' + resumed, threadId: 'conversation' };
+    const host = await summaryFixtureHost(t, `overlapping-summary-${resumed}-${held}`, root);
+    const scope = { environmentId: host.environmentId, projectId: `overlapping-summary-${resumed}-${held}`, threadId: 'conversation' };
     const prompts = [];
     const arrived = Deferred.makeUnsafe();
     const release = Deferred.makeUnsafe();
@@ -345,8 +345,8 @@ for (const resumed of [true, false]) test(`a run that completes during a ${resum
     const drain = await generationWorker(modelSelection.instanceId, ({ prompt }) => Effect.gen(function* () {
       prompts.push(prompt);
       const rows = JSON.parse(prompt.split('\n')[1]);
-      // Hold the second request of the first run until the next run has completed.
-      if (prompts.length === 2) yield* Deferred.succeed(arrived, undefined).pipe(Effect.andThen(Deferred.await(release)));
+      // Hold one request of the first run until the next run has completed.
+      if (prompts.length === held) yield* Deferred.succeed(arrived, undefined).pipe(Effect.andThen(Deferred.await(release)));
       return { statements: [{ text: 'Persist the decision.',
         sourceKeys: [...new Set(rows.flatMap(row => row.key ?? row.statements.flatMap(item => item.sourceKeys)))] }] };
     }), Effect.suspend(() => refuse && prompts.length >= 1 ? Effect.fail(refusal('daily-limit')) : Effect.void));
@@ -382,7 +382,7 @@ for (const resumed of [true, false]) test(`a run that completes during a ${resum
       yield* complete(2, 1);
       const other = yield* Effect.forkScoped(settle);
       yield* Effect.sleep('300 millis');
-      assert.equal(prompts.length, 2, 'the new run waits for the answer in progress');
+      assert.equal(prompts.length, held, 'the new run waits for the answer in progress');
       yield* Deferred.succeed(release, undefined);
       yield* Fiber.join(chain);
       yield* Fiber.join(other);

@@ -166,7 +166,7 @@ export function fixture(t, { toolCount = 8, textRepeats = 500, texts, prepare, g
     state = decodePlan(plan).state;
     domainRevision++;
   }
-  async function execute(job = first, attempt = 1) {
+  function effect(job = first, attempt = 1) {
     const initial = snapshot();
     let pinned = evidenceRevision;
     let refreshed = false;
@@ -181,7 +181,7 @@ export function fixture(t, { toolCount = 8, textRepeats = 500, texts, prepare, g
       ledger.add(job.key);
       return code === undefined ? Effect.void : Effect.fail(refusal(code));
     });
-    const plan = await Effect.runPromise(provide(task.run(decodePayload(job.payload))).pipe(
+    return provide(task.run(decodePayload(job.payload))).pipe(
       Effect.provideService(FeatureTaskContext, {
         claim: { taskId: job.key, commandId: job.key, attempt, workerId: 'worker', pluginId: 'tracedecay',
           domainId: 'summary', generation: 'activation', scope }, snapshot: initial, logicalTime: new Date(now).toISOString(), allocatedIds: [],
@@ -220,12 +220,12 @@ export function fixture(t, { toolCount = 8, textRepeats = 500, texts, prepare, g
         }
         state = plan.state;
         domainRevision++;
+        assert.ok(requests.length - before <= 1, 'each T3 task sends at most one request');
         return plan;
       })),
-    ));
-    assert.ok(requests.length - before <= 1, 'each T3 task sends at most one request');
-    return plan;
+    );
   }
+  const execute = (job, attempt) => Effect.runPromise(effect(job, attempt));
   /** T3's queue: jobs in order, each task retried after a failure up to its declared maximum. */
   async function work(...jobs) {
     const queue = [...jobs];
@@ -263,7 +263,8 @@ export function fixture(t, { toolCount = 8, textRepeats = 500, texts, prepare, g
     return count;
   }
   return {
-    configure, execute, drain, requests, writes, addRun, work, resume, policy, attempts,
+    configure, effect, execute, drain, requests, writes, addRun, work, resume, policy, attempts,
+    recorded: () => ledger.size,
     state: () => state,
     setRunStatus: (id, status) => { runs.find(run => run.id === id).status = status; evidenceRevision += 'x'; },
     breakRun: id => { brokenRun = id; },

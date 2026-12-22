@@ -13,7 +13,6 @@ import {
 import { FeatureInvocation, implementFeatureOperation } from '@t3tools/plugin-api/feature-server';
 import * as Clock from 'effect/Clock';
 import * as DateTime from 'effect/DateTime';
-import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
@@ -33,6 +32,7 @@ import {
   summaryPromptBytes, summarySchemaBytes, summaryTimeoutMs, workflowOutputBytes, workflowSourceBytes,
 } from './hostedWorkflow.ts';
 import { expansionBudget } from './read.ts';
+import { inThreadTurn, taskEnded, threadBusy } from './threadTurn.ts';
 
 export { summaryExcerpt } from './hostedSelection.ts';
 
@@ -58,7 +58,9 @@ const reportRun = (state: State, latestRun: LatestRun, generationIssue?: State['
 type Paused = NonNullable<State['paused']>;
 type PausedRun = Paused['runs'][number];
 const pausedState = (state: State, runs: readonly PausedRun[], details: Omit<Paused, 'runs'>): State => {
-  const { paused: _previous, working: _working, ...rest } = state;
+  const { paused: _previous, working, ...idle } = state;
+  // A run is either working on its own turn or in the queue.
+  const rest: State = working && !runs.some(({ runId }) => runId === working.runId) ? { ...idle, working } : idle;
   const [head, ...others] = runs;
   return head === undefined ? rest : { ...rest, paused: { ...details, runs: [head, ...others] } };
 };
@@ -80,10 +82,10 @@ const withoutTurn = ({ turn: _turn, ...run }: PausedRun): PausedRun => run;
  * What one action may still start when a run ends. Runs that completed meanwhile take their own turn
  * first. A completed run may then resume the newest waiting run. A resumed run starts nothing more.
  */
-const nextRun = (paused: Paused, runId: RunId, now: number) => {
+const nextRun = (paused: Paused, runId: RunId, scope: PluginOperationScope, now: number) => {
   const entry = paused.runs.find(run => run.runId === runId);
   const rest = paused.runs.filter(run => run !== entry);
-  const busy = isResuming(paused, now) && paused.active !== undefined && paused.active !== runId;
+  const busy = isResuming(paused, scope, now) && paused.active !== undefined && paused.active !== runId;
   const due = entry && rest.find(({ turn }) => turn !== undefined);
   const next = busy ? undefined : due ?? (!entry || entry.turn === 'own-then-resume' ? rest.at(-1) : undefined);
   return { rest: busy || due ? rest : rest.map(withoutTurn), next, busy };
@@ -93,49 +95,58 @@ const finishRun = (state: State, runId: RunId, { claim, logicalTime }: Pick<Task
   plan: FeatureDomainPlan, threadRefreshed = false): FeatureDomainPlan => {
   if (!stateIs(plan.state)) return plan;
   const current: State = plan.state;
-  const { working: _working, ...settled } = current;
+  const { working, ...others } = current;
+  // Another run's work is not this run's to end.
+  const settled: State = working && working.runId !== runId ? current : others;
   if (!state.paused) return { ...plan, state: settled };
-  const { active: _active, resumedAt: _resumedAt, runs: _runs, ...details } = state.paused;
-  const { rest, next, busy } = nextRun(state.paused, runId, Date.parse(logicalTime));
+  const { active: _active, ticket: _ticket, resumedAt: _resumedAt, runs: _runs, ...details } = state.paused;
+  const { rest, next, busy } = nextRun(state.paused, runId, claim.scope, Date.parse(logicalTime));
   if (busy) return { ...plan, state: pausedState(settled, rest, state.paused) };
   if (next === undefined || threadRefreshed)
     return { ...plan, state: pausedState(settled, rest.map(withoutTurn), { ...details, reason: 'waiting' }) };
-  return { ...plan, state: pausedState(settled, rest, { ...details, reason: 'waiting', active: next.runId, resumedAt: logicalTime }),
-    jobs: [resumeJob(claim.scope, next, claim.taskId)] };
+  const job = resumeJob(claim.scope, next, claim.taskId);
+  return { ...plan, state: pausedState(settled, rest, { ...details, reason: 'waiting', ...activeFor(job, logicalTime) }), jobs: [job] };
 };
 const stopRun = (state: State, { runId, ordinal, completedAt, saved, calls }: Pick<PausedRun, 'runId' | 'ordinal' | 'completedAt' | 'saved' | 'calls'>,
-  reason: StopReason): State => ({
-  ...state,
-  stopped: [...(state.stopped ?? []).filter(run => run.runId !== runId), { runId, ordinal, completedAt, saved, reason,
-    ...(calls !== undefined && { calls }) }].slice(-maxPausedRuns),
-});
+  reason: StopReason): State => {
+  const listed = [...(state.stopped ?? []).filter(run => run.runId !== runId), { runId, ordinal, completedAt, saved, reason,
+    ...(calls !== undefined && { calls }) }];
+  const stopped = listed.slice(-maxPausedRuns);
+  const unlisted = (state.unlisted ?? 0) + listed.length - stopped.length;
+  return { ...state, stopped, ...(unlisted > 0 && { unlisted }) };
+};
+const keepsSteps = (reason: StopReason) => reason === 'answer-lost' || reason === 'answer-unusable';
+const withLostRun = (state: State, lost: PausedRun): State => {
+  const { working: _working, paused, ...rest } = stopRun(state, lost, 'answer-lost');
+  if (!paused) return rest;
+  const { active: _active, ticket: _ticket, resumedAt: _resumedAt, runs, ...details } = paused;
+  return pausedState(rest, runs.filter(({ runId }) => runId !== lost.runId), details);
+};
 // A step can wait for another task and use all its attempts. After this long without progress the
 // job was lost, and the user may ask again.
 const resumeGraceMs = 300_000;
 const recent = (at: string | undefined, now: number) => at !== undefined && now - Date.parse(at) < resumeGraceMs;
-const isResuming = ({ resumedAt }: Paused, now: number) => recent(resumedAt, now);
-const summaryJob = (scope: PluginOperationScope, { runId, completedAt }: Pick<PausedRun, 'runId' | 'completedAt'>, step: number, key: string) => ({
+const isResuming = ({ resumedAt, ticket }: Paused, scope: PluginOperationScope, now: number) =>
+  recent(resumedAt, now) && !taskEnded(scopeKey(scope), ticket);
+const summaryJob = (scope: PluginOperationScope, { runId, completedAt }: Pick<PausedRun, 'runId' | 'completedAt'>, step: number, key: string, tries = 0) => ({
   localId: hostedSummaryTask.localId, version: hostedSummaryTask.version,
   key: 'summary-' + key, serializationKey: 'summary-' + digest([scopeKey(scope), runId]),
   payload: { phase: 'terminal', status: 'completed', runId, completedAt, checkpointId: null,
-    resultText: '', resultTruncated: false, resultOmitted: true, step },
+    resultText: '', resultTruncated: false, resultOmitted: true, step, ticket: key, ...(tries > 0 && { tries }) },
 });
 /** A new task for one waiting run. T3 allows one request per task, so a retry of the refused task could not send. */
-const resumeJob = (scope: PluginOperationScope, run: PausedRun, cause: string | number) =>
-  summaryJob(scope, run, run.step, digest(['resume', run.runId, run.step, cause]));
+const resumeJob = (scope: PluginOperationScope, run: Pick<PausedRun, 'runId' | 'completedAt' | 'step'>, cause: string | number, tries = 0) =>
+  summaryJob(scope, run, run.step, digest(['resume', run.runId, run.step, cause]), tries);
+type SummaryJob = ReturnType<typeof summaryJob>;
+const activeFor = (job: SummaryJob, at: string) => ({ active: job.payload.runId, ticket: job.payload.ticket, resumedAt: at });
+// T3 can refuse a step only because the thread moved. It was not sent, but its task cannot send it any
+// more, and T3 may count it toward the daily limit. One new task per action can take over such a step.
+const maxHandovers = 1;
+/** The most one action can add to T3's daily count for a run with this many steps left. A second refused
+ * request ends the action with its step unsent, so there is never more than one extra. */
+const countedCalls = (left: number) => left === 0 ? 0 : left + maxHandovers;
 // The longest a chain can hold T3's tasks. Before that, an unfinished run may still be in progress.
 const maxChainMs = maxSummarySteps * hostedSummaryTask.maxAttempts * hostedSummaryTask.timeoutMs;
-/** Threads with a request in progress. T3 discards an answer when another task commits this thread's
- * summary state first, so that task waits here until the answer is saved. T3 runs both in one process
- * and never overlaps two tasks of one run. */
-const flights = new Map<string, { readonly runId: RunId; readonly landed: Deferred.Deferred<void>; waiting: boolean }>();
-const waitForFlight = Effect.fn('TraceDecay.waitForSummaryRequest')(function* (scope: PluginOperationScope, runId: RunId) {
-  const flight = flights.get(scopeKey(scope));
-  if (!flight || flight.runId === runId) return false;
-  flight.waiting = true;
-  yield* Deferred.await(flight.landed);
-  return true;
-});
 const storageReadError = () => new FeatureProjectStorageError({ reason: 'invalid-record' });
 const runKey = (scope: PluginOperationScope, runId: RunId) => 'run/' + digest([scopeKey(scope), runId]);
 const latestAttemptKey = (scope: PluginOperationScope) => 'latest-attempt/' + scopeKey(scope);
@@ -237,8 +248,9 @@ const unfinishedRun = Effect.fn('TraceDecay.unfinishedSummary')(function* (
     steps = value.workflow?.nodes.length;
     const marker = value.workflow ? yield* loadStep(value.interval, run.step).pipe(Effect.map(row => row.value), unreadable) : value;
     if (marker !== null && marker !== 'unreadable') {
-      if (marker.output === undefined) return null;
-      run.saved++;
+      // Its own task then stops the run and leaves the choice to the user. A first step has nothing to keep.
+      if (marker.output === undefined && run.step === 0) return null;
+      if (marker.output !== undefined) run.saved++;
     }
     if (marker !== 'unreadable' && run.saved === 0) return null;
   }
@@ -287,6 +299,7 @@ const summarizeCompletedRun = defineFeatureTask({
   payload: Schema.Struct({
     ...FeatureFinalizationInput.fields,
     step: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: maxSummarySteps - 1 }))),
+    ticket: Schema.optionalKey(Schema.String), tries: Schema.optionalKey(Schema.Int),
   }),
   error: Schema.Union([FeatureEvidenceError, FeatureProjectStorageError, FeatureGenerationError]),
   run: Effect.fn('TraceDecay.summarizeCompletedRun')(function* (payload) {
@@ -300,10 +313,10 @@ const summarizeCompletedRun = defineFeatureTask({
     const state: State = snapshot.state;
     const unchanged = emptyPlan(state);
     const { configuration, enabledSince, optInRevision } = state;
-    // The wait can outlast this task's view of the thread. A refreshed view cannot schedule work,
-    // but the run that was waited for is still scheduled and continues with the next one.
-    const waited = yield* waitForFlight(scope, payload.runId);
-    let threadRefreshed = waited && beginThreadRevalidation !== undefined && (yield* beginThreadRevalidation);
+    const paused = state.paused;
+    const ticket = paused?.active === payload.runId ? paused.ticket : state.working?.runId === payload.runId ? state.working.ticket : undefined;
+    // A newer task took over, or the work was paused. This one must not send.
+    if (payload.ticket !== undefined && payload.ticket !== ticket) return unchanged;
     const completedAt = Date.parse(payload.completedAt);
     if (payload.phase !== 'terminal' ||
         !configuration.enabled || enabledSince === undefined || !(completedAt > Date.parse(enabledSince))) return unchanged;
@@ -317,6 +330,7 @@ const summarizeCompletedRun = defineFeatureTask({
     const restart = entry?.restart;
     const loadOwn = restart === undefined ? loadRecord(key) : loadRestarted(scope, key, restart);
     const before = yield* loadOwn;
+    let threadRefreshed = false;
     const finish = (plan: FeatureDomainPlan) =>
       finishRun(state, payload.runId, { claim, logicalTime }, plan, threadRefreshed);
     const settled = queued ? finish(unchanged) : unchanged;
@@ -334,8 +348,8 @@ const summarizeCompletedRun = defineFeatureTask({
       // The records moved on after this run was queued. Continue from them.
       const next = { ...entry, step: current, saved: current,
         ...(recovered.workflow && { calls: recovered.workflow.nodes.length - current }) };
-      return { ...emptyPlan(pausedState(state, waiting.map(run => run === entry ? next : run), { ...state.paused, active: payload.runId, resumedAt: logicalTime })),
-        jobs: [resumeJob(scope, next, claim.taskId)] };
+      const job = resumeJob(scope, next, claim.taskId, payload.tries);
+      return { ...emptyPlan(pausedState(state, waiting.map(run => run === entry ? next : run), { ...state.paused, ...activeFor(job, logicalTime) })), jobs: [job] };
     }
     const step = recovered?.workflow === undefined ? undefined : (yield* loadStep(recovered.interval, stepIndex)).value;
     const previousDispatch = recovered?.workflow === undefined ? recovered : step;
@@ -350,15 +364,16 @@ const summarizeCompletedRun = defineFeatureTask({
     // A run started again can be older than the latest result, so its failure stays with the run.
     const restarted = restart ?? recovered?.restart;
     // The finished steps stay, and the user decides whether to request the lost one again.
-    const answerLost = (ordinal: number) => {
-      const reported = reportRun(state, { runId: payload.runId, ordinal, status: 'generation-failed' }, 'interrupted').state;
+    const keepSteps = (reason: 'answer-lost' | 'answer-unusable', ordinal: number) => {
+      const reported = reportRun(state, { runId: payload.runId, ordinal, status: 'generation-failed' },
+        reason === 'answer-lost' ? 'interrupted' : 'no-publication').state;
       return finish(emptyPlan(stopRun(stateIs(reported) ? reported : state,
-        { runId: payload.runId, completedAt: payload.completedAt, ordinal, saved: stepIndex, ...left(stepIndex) }, 'answer-lost')));
+        { runId: payload.runId, completedAt: payload.completedAt, ordinal, saved: stepIndex, ...left(stepIndex) }, reason)));
     };
     // A marker without a validated answer cannot authorize another send, even on a new claim.
     // T3 runs one task at a time for a paused run, so its spent step belongs to a task that ended.
-    if (recovered && previousDispatch && previousDispatch.outcome === undefined && stepIndex > 0 && !replacing)
-      return answerLost(recovered.ordinal);
+    if (recovered && previousDispatch && savedOutput === undefined && previousDispatch.outcome !== 'not-dispatched' && stepIndex > 0 && !replacing)
+      return keepSteps(previousDispatch.outcome === undefined ? 'answer-lost' : 'answer-unusable', recovered.ordinal);
     const spent = previousDispatch?.outcome === undefined ? 'interrupted' as const : 'no-publication' as const;
     const newestResult = Math.max(state.publication?.ordinal ?? 0, state.latestRun?.ordinal ?? 0);
     if (recovered && previousDispatch && savedOutput === undefined && !replacing) return restarted !== undefined || (queued && recovered.ordinal < newestResult)
@@ -389,32 +404,53 @@ const summarizeCompletedRun = defineFeatureTask({
       Effect.catchIf(error => invalidRecord(error) || (error._tag === 'FeatureEvidenceError' &&
         permanentEvidence.includes(error.reason) && claim.attempt >= hostedSummaryTask.maxAttempts), () => Effect.succeed(null)));
     const now = Date.parse(logicalTime);
-    const working = state.paused?.active !== undefined && isResuming(state.paused, now) && waiting.find(({ runId }) => runId === state.paused?.active);
-    const ahead = queued || recovered ? null : working || (unfinished && unfinished.ordinal < run.ordinal ? unfinished : null);
+    const resumed = paused?.active !== undefined && isResuming(paused, scope, now) ? waiting.find(({ runId }) => runId === paused.active) : undefined;
+    // Its own turn may not have reached a reservation yet, so the state names it before its records do.
+    const { working } = state;
+    const named = working && working.runId !== run.id ? working : undefined;
+    const inProgress = named && recent(named.at, now) && !taskEnded(scopeKey(scope), named.ticket) ? named : undefined;
+    // T3 ended its task before it saved a result.
+    const abandoned = named && !inProgress ? named : undefined;
+    const ahead = queued || recovered ? undefined : resumed ?? inProgress ?? (abandoned && abandoned.ordinal < run.ordinal ? abandoned : undefined) ?? (unfinished && unfinished.ordinal < run.ordinal ? unfinished : undefined);
     if (ahead) {
-      // T3 may still be working on that run. This one takes its own turn next, so that neither task
-      // discards the other's paid answer. Finishing a run found this way uses up the one resume.
-      const { runs, ...counts } = enqueueRun({ ...state.paused, ...enqueueRun(state.paused, ahead) },
-        { ...pausedRun(0), turn: working ? 'own-then-resume' : 'own' });
-      return { ...emptyPlan(pausedState(state, runs, { ...counts, reason: state.paused?.reason ?? 'waiting',
-        active: ahead.runId, resumedAt: logicalTime })),
-        jobs: threadRefreshed ? [] : [resumeJob(scope, ahead, claim.taskId)] };
+      // One run at a time. This one follows, so a run that was only found in the records uses up the one
+      // resume. A run in progress already has its next task.
+      const { at, ticket: held, ...inQueue } = { at: undefined, ticket: undefined, ...ahead };
+      const { runs, ...counts } = enqueueRun({ ...paused, ...enqueueRun(paused, inQueue) },
+        { ...pausedRun(0), turn: resumed || inProgress ? 'own-then-resume' : 'own' });
+      const job = resumed || inProgress ? undefined : resumeJob(scope, ahead, claim.taskId);
+      const current = job ? activeFor(job, logicalTime) : resumed ? {} : { active: ahead.runId,
+        ...(held !== undefined && { ticket: held }), ...(at !== undefined && { resumedAt: at }) };
+      return { ...emptyPlan(pausedState(state, runs, { ...paused, ...counts, reason: paused?.reason ?? 'waiting', ...current })),
+        jobs: job ? [job] : [] };
     }
-    // Too little of this task's time is left for a request of its own.
-    if (waited && claim.attempt < hostedSummaryTask.maxAttempts) return yield* new FeatureEvidenceError({ reason: 'stale' });
     let answered = savedOutput !== undefined;
     // Keep the run and its finished steps without scheduling anything. The current workspace may have
     // moved while T3 prepared the request, and this outcome depends only on the run.
-    const pause = Effect.fn('TraceDecay.pauseSummary')(function* (reason: Paused['reason']) {
-      if (!sameWorkspace(workspace, yield* workspaceFor(scope)) &&
-          (!beginThreadRevalidation || !(yield* beginThreadRevalidation))) return yield* new FeatureEvidenceError({ reason: 'stale' });
-      // T3 would refuse the others too, so they wait for another action as well.
+    const pause = Effect.fn('TraceDecay.pauseSummary')(function* (reason: Paused['reason'], refused = true) {
+      const moved = !sameWorkspace(workspace, yield* workspaceFor(scope));
+      if (moved && (!beginThreadRevalidation || !(yield* beginThreadRevalidation))) return yield* new FeatureEvidenceError({ reason: 'stale' });
       const { runs, ...counts } = enqueueRun(state.paused, { ...pausedRun(stepIndex + (answered ? 1 : 0)),
         ...(restart !== undefined && !recovered && !answered && { restart }), ...(resend !== undefined && !answered && { resend }) });
       const { latestRun, generationIssue, ...rest } = state;
-      return emptyPlan(pausedState({ ...rest,
-        ...(latestRun && latestRun.ordinal > run.ordinal && { latestRun, ...(generationIssue && { generationIssue }) }),
-      }, runs.map(withoutTurn), { ...counts, reason }));
+      const base = { ...rest, ...(latestRun && latestRun.ordinal > run.ordinal && { latestRun, ...(generationIssue && { generationIssue }) }) };
+      // T3 would refuse the others too, so they wait for another action as well. Without a refusal, a
+      // run that completed meanwhile still takes its own turn.
+      const due = refused || moved ? undefined : runs.find(({ runId, turn }) => runId !== run.id && turn !== undefined);
+      if (!due) return emptyPlan(pausedState(base, runs.map(withoutTurn), { ...counts, reason }));
+      const job = resumeJob(scope, due, claim.taskId);
+      return { ...emptyPlan(pausedState(base, runs, { ...counts, reason, ...activeFor(job, logicalTime) })), jobs: [job] };
+    });
+    // The step was not sent, and this task can no longer send it. T3 accepts no new job from a task that
+    // refreshed its view of the thread, so a moved workspace needs a retry first.
+    const handOver = Effect.gen(function* () {
+      const tries = (payload.tries ?? 0) + 1;
+      const moved = !sameWorkspace(workspace, yield* workspaceFor(scope));
+      if (moved && claim.attempt < hostedSummaryTask.maxAttempts) return yield* new FeatureEvidenceError({ reason: 'stale' });
+      if (moved || tries > maxHandovers) return yield* pause('thread-changed', false);
+      const job = resumeJob(scope, { runId: run.id, completedAt: payload.completedAt, step: stepIndex }, claim.taskId, tries);
+      return { ...emptyPlan(paused && queued ? pausedState(state, waiting, { ...paused, ...activeFor(job, logicalTime) })
+        : { ...state, working: { ...pausedRun(stepIndex), at: logicalTime, ticket: job.payload.ticket } }), jobs: [job] };
     });
     const evidence = yield* readRunSources(workspace, run, configuration.includeTools).pipe(Effect.catch(error => {
       if (error.reason === 'invalid-input') return Effect.succeed('evidence-limit' as const);
@@ -547,7 +583,8 @@ const summarizeCompletedRun = defineFeatureTask({
           }
         }
         if (!sameWorkspace(workspace, yield* workspaceFor(scope))) {
-          unreserved = Effect.succeed(skipped('sources-changed'));
+          unreserved = stepIndex === 0 && !queued ? Effect.succeed(skipped('sources-changed'))
+            : claim.attempt < hostedSummaryTask.maxAttempts ? Effect.fail(new FeatureEvidenceError({ reason: 'stale' })) : handOver;
           return false;
         }
         const current = yield* loadOwn;
@@ -608,6 +645,7 @@ const summarizeCompletedRun = defineFeatureTask({
     let refreshed = workspace;
     let publishing = savedOutput !== undefined;
     let retryContinuation = false;
+    let sourcesChanged = false;
     const binding = digest([snapshot.revision, interval, modelSelection, stepIndex, prompt]);
     // T3 fences this task's original domain revision (including the selected
     // account and opt-in) at transport and settlement. Rehydrate the entire
@@ -616,7 +654,7 @@ const summarizeCompletedRun = defineFeatureTask({
       const current = yield* workspaceFor(scope);
       if (!sameWorkspace(workspace, current)) {
         if (!publishing || checkoutKey(current) !== checkout) return null;
-        const starts = state.paused && nextRun(state.paused, run.id, now).next !== undefined && claim.attempt < hostedSummaryTask.maxAttempts;
+        const starts = state.paused && nextRun(state.paused, run.id, scope, now).next !== undefined && claim.attempt < hostedSummaryTask.maxAttempts;
         if (workflow && stepIndex < nodes.length - 1 || starts) {
           // A refreshed task cannot enqueue work. Replay from the saved answer.
           retryContinuation = true;
@@ -630,9 +668,15 @@ const summarizeCompletedRun = defineFeatureTask({
       const freshRun = yield* readSummaryRun(refreshed, run.id);
       if (freshRun.ordinal !== run.ordinal || freshRun.completedAt === null ||
           DateTime.toEpochMillis(freshRun.completedAt) !== completedAt ||
-          DateTime.toEpochMillis(freshRun.requestedAt) !== DateTime.toEpochMillis(run.requestedAt)) return null;
+          DateTime.toEpochMillis(freshRun.requestedAt) !== DateTime.toEpochMillis(run.requestedAt)) {
+        sourcesChanged = true;
+        return null;
+      }
       const fresh = yield* readRunSources(refreshed, freshRun, configuration.includeTools);
-      if (!fresh || !revalidateSummarySources(fresh, citations, coverage)) return null;
+      if (!fresh || !revalidateSummarySources(fresh, citations, coverage)) {
+        sourcesChanged = true;
+        return null;
+      }
       if (node.kind === 'rollup') {
         const children = [];
         for (const index of node.children) {
@@ -650,41 +694,36 @@ const summarizeCompletedRun = defineFeatureTask({
     }).pipe(Effect.mapError(() => new FeatureGenerationError({ code: 'stale', retryable: false })));
     const request = { purpose: 'tracedecay.thread-summary', timeoutMs, prompt, output: SummaryOutput };
     if (source === 'provider' && !provider && !savedOutput) return yield* generatorUnavailable;
-    if (!savedOutput && (yield* waitForFlight(scope, payload.runId))) return yield* new FeatureEvidenceError({ reason: 'stale' });
-    const flight = { runId: run.id, landed: Deferred.makeUnsafe<void>(), waiting: false };
-    if (!savedOutput) flights.set(scopeKey(scope), flight);
     const outcome = yield* runHostedAutomationGeneration({
       ...(provider ? { route: 'provider' as const, request: { ...request, modelSelection: provider } }
         : { route: 'configured' as const, request: { ...request, modelSelection: selection, policy, maxOutputTokens: outputLimit } }),
       binding, readBinding, reserve, accepts: validOutput,
       receipt: savedOutput ? { state: 'completed', output: savedOutput } : { state: 'ready' },
       checkpoint: (output: Output) => complete('completed', withoutCredentials(output, outputBytes)).pipe(Effect.tap(Effect.sync(() => { publishing = answered = true; }))),
-    }).pipe(Effect.ensuring(Effect.suspend(() => {
-      if (flights.get(scopeKey(scope)) === flight) flights.delete(scopeKey(scope));
-      return Deferred.succeed(flight.landed, undefined);
-    })));
-    // The answer is saved. Let the waiting task commit first and continue from the answer on T3's retry.
-    if (flight.waiting && answered && !savedOutput && claim.attempt < hostedSummaryTask.maxAttempts)
-      return yield* new FeatureEvidenceError({ reason: 'stale' });
-    if (outcome.state === 'refused') return yield* pause(outcome.reason);
+    });
+    if (outcome.state === 'refused') return yield* outcome.claimed ? handOver : pause(outcome.reason);
     if (outcome.state === 'uncertain') return !ownsDispatch ? yield* unreserved
-      : stepIndex > 0 ? answerLost(run.ordinal) : failedGeneration('interrupted');
+      : stepIndex > 0 ? keepSteps('answer-lost', run.ordinal) : failedGeneration('interrupted');
     if (outcome.state === 'unavailable' || (outcome.state === 'stale' && !outcome.dispatched)) {
       if (ownsDispatch) yield* complete('not-dispatched');
-      else if (outcome.state === 'stale' && (stepIndex > 0 || queued)) return yield* pause('not-started');
+      else if (outcome.state === 'stale' && !sourcesChanged) {
+        // T3 or the workspace check saw the thread move. Retry with a current view of it.
+        if (claim.attempt < hostedSummaryTask.maxAttempts) return yield* new FeatureEvidenceError({ reason: 'stale' });
+        return yield* handOver;
+      }
       if (outcome.state === 'stale') return skipped('sources-changed');
       return ownsDispatch ? failedGeneration('generator-unavailable') : yield* generatorUnavailable;
     }
     if (outcome.state === 'stale') {
       if (retryContinuation) return claim.attempt < hostedSummaryTask.maxAttempts
-        ? yield* new FeatureEvidenceError({ reason: 'stale' }) : yield* pause('not-started');
+        ? yield* new FeatureEvidenceError({ reason: 'stale' }) : yield* pause('thread-changed', false);
       return skipped('sources-changed', 'no-publication');
     }
     // A saved answer that no longer passes its checks is a bad record, not a new failed request.
     if (outcome.state !== 'ready' && savedOutput) return yield* storageReadError();
     if (outcome.state !== 'ready') {
       if (ownsDispatch) yield* complete('completed');
-      return failedGeneration('no-publication');
+      return stepIndex > 0 ? keepSteps('answer-unusable', run.ordinal) : failedGeneration('no-publication');
     }
     const generated = withoutCredentials(outcome.output, outputBytes);
     const latest = yield* loadRecord(key);
@@ -697,9 +736,10 @@ const summarizeCompletedRun = defineFeatureTask({
     if (workflow && stepIndex < nodes.length - 1) {
       const next = stepIndex + 1;
       const advanced = { ...pausedRun(next), step: next, calls: nodes.length - next, ...(entry?.turn && { turn: entry.turn }) };
+      const job = summaryJob(scope, { runId: run.id, completedAt: payload.completedAt }, next, digest([interval, next, claim.taskId]), payload.tries);
       const progress: State = state.paused && queued
-        ? pausedState(state, waiting.map(run => run === entry ? advanced : run), { ...state.paused, active: run.id, resumedAt: logicalTime })
-        : { ...state, working: { runId: run.id, at: logicalTime } };
+        ? pausedState(state, waiting.map(run => run === entry ? advanced : run), { ...state.paused, ...activeFor(job, logicalTime) })
+        : { ...state, working: { ...advanced, at: logicalTime, ticket: job.payload.ticket } };
       return {
         ...emptyPlan(progress),
         projectWrites: [{
@@ -707,7 +747,7 @@ const summarizeCompletedRun = defineFeatureTask({
           mutationId: `continue-${interval}-${next}`, expectedRevision: latest.revision, ...expectedRecord,
           changes: [{ type: 'put', key, value: { ...reservation, workflow: { ...workflow, current: next } } }],
         }],
-        jobs: [summaryJob(scope, { runId: run.id, completedAt: payload.completedAt }, next, digest([interval, next]))],
+        jobs: [job],
       } satisfies FeatureDomainPlan;
     }
     const result = { ...reservation, status: 'published', statements: generated.statements } as const;
@@ -729,7 +769,7 @@ const summarizeCompletedRun = defineFeatureTask({
         ...(state.latestRun && state.latestRun.ordinal > run.ordinal && {
           latestRun: state.latestRun, ...(state.generationIssue && { generationIssue: state.generationIssue }),
         }),
-        ...(state.stopped && { stopped: state.stopped }), ...(state.paused && { paused: state.paused }),
+        ...(state.stopped && { stopped: state.stopped }), ...(state.unlisted && { unlisted: state.unlisted }), ...(state.paused && { paused: state.paused }),
         publication: newest,
         previousPublications: previousPublications.slice(0, maxHistoryPrevious),
       }, { revision })),
@@ -740,13 +780,9 @@ const summarizeCompletedRun = defineFeatureTask({
         changes: [{ type: 'put', key, value: publication }],
       }],
     } satisfies FeatureDomainPlan;
-  }, (effect, payload) => effect.pipe(Effect.catch(error => stopUnreadable(payload, error)),
-    // Another task's request can start while this one works. Its answer must be saved before this commits.
-    Effect.tap(() => Effect.gen(function* () {
-      const { claim } = yield* FeatureTaskContext;
-      if ((yield* waitForFlight(claim.scope, payload.runId)) && claim.attempt < hostedSummaryTask.maxAttempts)
-        return yield* new FeatureEvidenceError({ reason: 'stale' });
-    })))),
+  }, (effect, payload) => Effect.flatMap(FeatureTaskContext, ({ claim, snapshot }) => inThreadTurn(
+    { thread: scopeKey(claim.scope), runId: payload.runId, ticket: payload.ticket, revision: snapshot.revision, retries: claim.attempt < hostedSummaryTask.maxAttempts },
+    effect.pipe(Effect.catch(error => stopUnreadable(payload, error)))))),
 });
 
 export const hostedSummary = {
@@ -772,27 +808,31 @@ export const hostedSummary = {
       } : { configuration: command }, command),
       intents: [{ type: 'work.cancel' }],
     });
-  }), implementFeatureDomainCommand(resumeHostedSummary, ({ command: { unfinished, restart, resend }, snapshot, logicalTime }) => {
+  }), implementFeatureDomainCommand(resumeHostedSummary, ({ command: { unfinished, restart, resend, lost }, snapshot, logicalTime }) => {
     const { scope } = snapshot;
-    const state: State = stateIs(snapshot.state) ? snapshot.state : initialHostedSummaryState;
+    const saved: State = stateIs(snapshot.state) ? snapshot.state : initialHostedSummaryState;
     const now = Date.parse(logicalTime);
-    if (flights.has(scopeKey(scope)) || recent(state.working?.at, now)) return Result.fail('already-resuming' as const);
+    // The panel found a run whose task ended during a request. If that was wrong, the run's own task
+    // finds the saved step and never requests it again.
+    const state = lost && saved.configuration.enabled && !threadBusy(scopeKey(scope)) ? withLostRun(saved, lost) : saved;
+    if (threadBusy(scopeKey(scope)) || (recent(state.working?.at, now) && !taskEnded(scopeKey(scope), state.working?.ticket))) return Result.fail('already-resuming' as const);
     const target = restart ?? resend;
     if (target !== undefined) {
       const chosen = state.configuration.enabled ? state.stopped?.find(({ runId, reason }) =>
-        runId === target && (reason === 'answer-lost') === (resend !== undefined)) : undefined;
+        runId === target && keepsSteps(reason) === (resend !== undefined)) : undefined;
       if (!chosen) return Result.fail('nothing-paused' as const);
-      if (state.paused && isResuming(state.paused, now)) return Result.fail('already-resuming' as const);
+      if (state.paused && isResuming(state.paused, scope, now)) return Result.fail('already-resuming' as const);
       if ((state.paused?.runs.length ?? 0) >= maxPausedRuns) return Result.fail('queue-full' as const);
-      const { saved, reason: _reason, ...run } = chosen;
+      const { saved: steps, reason: _reason, ...run } = chosen;
       const choice = digest(['choice', target, snapshot.revision]);
       const selected: PausedRun = resend === undefined ? { runId: run.runId, ordinal: run.ordinal, completedAt: run.completedAt, step: 0, saved: 0, restart: choice }
-        : { ...run, step: saved, saved, resend: choice };
+        : { ...run, step: steps, saved: steps, resend: choice };
       const { runs, ...counts } = enqueueRun(state.paused, selected);
+      const job = resumeJob(scope, selected, snapshot.revision);
       return Result.succeed({
         ...emptyPlan(pausedState({ ...state, stopped: state.stopped?.filter(({ runId }) => runId !== target) ?? [] }, runs.map(withoutTurn),
-          { reason: 'waiting', ...state.paused, ...counts, active: target, resumedAt: logicalTime }), { state: 'queued' }),
-        jobs: [resumeJob(scope, selected, snapshot.revision)],
+          { reason: 'waiting', ...state.paused, ...counts, ...activeFor(job, logicalTime) }), { state: 'queued' }),
+        jobs: [job],
       });
     }
     // The task checks a named run against its records before it can send anything.
@@ -800,11 +840,12 @@ export const hostedSummary = {
     const next = paused?.runs.at(-1);
     if (!state.configuration.enabled || !paused || !next) return Result.fail('nothing-paused' as const);
     // Another commit would fence the answer of a request already in progress.
-    if (isResuming(paused, now) || (!state.paused && !(now - Date.parse(next.completedAt) > maxChainMs)))
+    if (isResuming(paused, scope, now) || (!state.paused && !(now - Date.parse(next.completedAt) > maxChainMs)))
       return Result.fail('already-resuming' as const);
+    const job = resumeJob(scope, next, snapshot.revision);
     return Result.succeed({
-      ...emptyPlan(pausedState(state, paused.runs.map(withoutTurn), { ...paused, active: next.runId, resumedAt: logicalTime }), { state: 'queued' }),
-      jobs: [resumeJob(scope, next, snapshot.revision)],
+      ...emptyPlan(pausedState(state, paused.runs.map(withoutTurn), { ...paused, ...activeFor(job, logicalTime) }), { state: 'queued' }),
+      jobs: [job],
     });
   })],
 } satisfies FeatureDomainImplementation;
@@ -839,23 +880,45 @@ export const openHostedSummaryRead = Effect.fn('TraceDecay.openHostedSummaryRead
 type SummaryRead = Extract<Effect.Success<ReturnType<typeof openHostedSummaryRead>>, { state: 'enabled' }>;
 type Publication = NonNullable<State['publication']>;
 
+/** A run whose task ended during a request without a result, as after Stop. T3 no longer works on it. */
+const lostRun = Effect.fn('TraceDecay.lostSummary')(function* ({ scope, workspace, domain, latest }: SummaryRead) {
+  if (threadBusy(scopeKey(scope))) return undefined;
+  const attempt = latest.value?.runId;
+  for (const runId of new Set([domain.paused?.active, domain.working?.runId, attempt])) {
+    if (runId === undefined || domain.stopped?.some(run => run.runId === runId)) continue;
+    const { value } = yield* loadRecord(runKey(scope, runId));
+    if (value?.status !== 'reserved' || !value.workflow || value.workflow.current === 0 ||
+        intervalKey(scope, value.checkout, value, optInKey(domain)) !== value.interval) continue;
+    const { current, nodes } = value.workflow;
+    const marker = (yield* loadStep(value.interval, current)).value;
+    const entry = domain.paused?.runs.find(run => run.runId === runId);
+    if (marker === null || marker.outcome !== undefined || (entry?.resend !== undefined && marker.resend !== entry.resend)) continue;
+    const run = yield* readSummaryRun(workspace, runId);
+    if (run.completedAt !== null && run.status === 'completed') return { runId, ordinal: value.ordinal,
+      completedAt: DateTime.formatIso(run.completedAt), step: current, saved: current, calls: nodes.length - current } satisfies PausedRun;
+  }
+  return undefined;
+});
+
 const readLatestResult = Effect.fn('TraceDecay.summaryLatestResult')(function* (read: SummaryRead) {
   const { scope, workspace, domain, modelSelection, latest } = read;
   const { paused } = domain;
   const now = yield* Clock.currentTimeMillis;
-  const active = paused && isResuming(paused, now) ? paused.active : undefined;
-  const working = recent(domain.working?.at, now);
-  const resuming = active !== undefined || (paused !== undefined && working);
-  const waiting = paused?.runs.filter(({ runId }) => runId !== active) ?? [];
+  const lost = yield* lostRun(read);
+  const active = paused && isResuming(paused, scope, now) && paused.active !== lost?.runId ? paused.active : undefined;
+  const busy = recent(domain.working?.at, now) && !taskEnded(scopeKey(scope), domain.working?.ticket) && domain.working?.runId !== lost?.runId;
+  const resuming = active !== undefined || (paused !== undefined && busy);
+  const waiting = paused?.runs.filter(({ runId }) => runId !== active && runId !== lost?.runId) ?? [];
   const most = domain.configuration.enabled && domain.configuration.multiStep ? maxSummarySteps : 1;
   const recorded = {
-    ...(paused && { paused: {
-      reason: paused.active !== undefined && active === undefined ? 'stalled' as const : paused.reason, resuming, runs: waiting.length,
+    ...(paused && (waiting.length > 0 || resuming) && { paused: {
+      reason: paused.active !== undefined && active === undefined && !lost ? 'stalled' as const : paused.reason, resuming, runs: waiting.length,
       savedSteps: waiting.reduce((total, { saved }) => total + saved, 0), dropped: paused.dropped ?? 0,
-      nextCalls: waiting.at(-1)?.calls ?? most,
+      nextCalls: countedCalls(waiting.at(-1)?.calls ?? most),
     } }),
-    ...(domain.stopped?.length && { stopped: domain.stopped.map(({ runId, saved, reason, calls }) => ({
-      runId, saved, reason, calls: reason === 'answer-lost' && calls !== undefined ? calls : most })) }),
+    ...((domain.stopped?.length || lost) && { stopped: [...(domain.stopped ?? []), ...(lost ? [{ ...lost, reason: 'answer-lost' as const }] : [])]
+      .map(({ runId, saved, reason, calls }) => ({ runId, saved, reason, calls: countedCalls(keepsSteps(reason) && calls !== undefined ? calls : most) })) }),
+    ...(domain.unlisted && { unlisted: domain.unlisted }), ...(lost && { lost }),
     ...(domain.generationIssue && { generationIssue: domain.generationIssue }),
     ...(domain.latestRun && { latestRun: domain.latestRun }),
   };
@@ -872,15 +935,16 @@ const readLatestResult = Effect.fn('TraceDecay.summaryLatestResult')(function* (
   const step = value.workflow === undefined ? value : (yield* loadStep(value.interval, value.workflow.current)).value;
   // A saved output can still be waiting on a retried task settlement.
   if (step === null || (value.workflow && step.output !== undefined)) {
-    const unfinished = paused || working ? null : yield* unfinishedRun(scope, workspace, domain, attempt);
+    const unfinished = paused || busy ? null : yield* unfinishedRun(scope, workspace, domain, attempt);
     return unfinished && now - Date.parse(unfinished.completedAt) > maxChainMs ? { ...recorded, paused: {
-      reason: 'stalled' as const, resuming: false, runs: 1, savedSteps: unfinished.saved, dropped: 0, nextCalls: unfinished.calls ?? most, unfinished,
+      reason: 'stalled' as const, resuming: false, runs: 1, savedSteps: unfinished.saved, dropped: 0, nextCalls: countedCalls(unfinished.calls ?? most), unfinished,
     } } : recorded;
   }
   const generationIssue = step.outcome === 'not-dispatched' ? undefined :
     step.outcome === 'completed' ? 'no-publication' as const : 'interrupted' as const;
   return {
     ...(recorded.paused && { paused: recorded.paused }), ...(recorded.stopped && { stopped: recorded.stopped }),
+    ...(recorded.unlisted && { unlisted: recorded.unlisted }), ...(recorded.lost && { lost: recorded.lost }),
     ...(generationIssue && { generationIssue }),
     latestRun: { runId: value.runId, ordinal: value.ordinal, status: 'generation-failed' as const },
   };
@@ -961,7 +1025,8 @@ export const hostedSummaryReader = implementFeatureOperation(readHostedSummary, 
     ...(result.includeTools && { includeTools: true }), ...(result.multiStep && { multiStep: true }),
     ...(result.generationIssue && { generationIssue: result.generationIssue }),
     ...(result.latestRun && { latestRun: result.latestRun }), ...(result.paused && { paused: result.paused }),
-    ...(result.stopped && { stopped: result.stopped }),
+    ...(result.stopped && { stopped: result.stopped }), ...(result.unlisted && { unlisted: result.unlisted }),
+    ...(result.lost && { lost: result.lost }),
   } as const : result),
   Effect.catch(() => Effect.succeed(unavailable)),
 ));

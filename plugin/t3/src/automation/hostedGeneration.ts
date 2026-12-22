@@ -27,7 +27,8 @@ export type HostedGenerationReceipt<A> =
 
 export type HostedGenerationResult<A> =
   | { readonly state: 'ready'; readonly output: A }
-  | { readonly state: 'refused'; readonly reason: GenerationRefusal }
+  // `claimed`: T3 already counted this task's one call without sending it. A new task can send it.
+  | { readonly state: 'refused'; readonly reason: GenerationRefusal; readonly claimed?: true }
   | { readonly state: 'unavailable' | 'uncertain' | 'invalid-output' }
   | { readonly state: 'stale'; readonly dispatched: boolean };
 
@@ -105,7 +106,8 @@ export const runHostedAutomationGeneration = Effect.fn('TraceDecay.runHostedAuto
     if (!dispatch.passed && code === 'stale') return { state: 'stale', dispatched: false };
     // The host runs the check before every send. Without a reservation there was no send. With one,
     // even a refusal can follow an earlier send of the same request, so it stays uncertain.
-    if (!dispatch.reservation) return { state: 'refused', reason: refusalFor(code) };
+    if (!dispatch.reservation) return { state: 'refused', reason: refusalFor(code),
+      ...((code as string) === 'dispatch-already-claimed' && { claimed: true as const }) };
     return { state: 'uncertain' };
   }
   if (!dispatch.passed) return { state: 'uncertain' };

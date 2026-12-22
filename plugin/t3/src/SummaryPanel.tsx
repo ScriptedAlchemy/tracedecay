@@ -58,6 +58,7 @@ const pauseCauses: Record<Paused['reason'], string> = {
   'background-off': 'Summaries are paused because model use is off for TraceDecay or paused for all plugins. T3 did not send the request. To allow it, open T3 Settings → Labs → Zack → Plugin model use.',
   'daily-limit': 'Summaries are paused because TraceDecay reached its daily model call limit. T3 did not send the request. The count resets at midnight on the T3 server.',
   'not-started': 'Summaries are paused because T3 did not start the next request. TraceDecay has no record of sending it.',
+  'thread-changed': 'Summaries are paused because this thread changed while T3 was starting the next request. T3 did not send it.',
   'model-unavailable': 'Summaries are paused because T3 could not use the selected model for the next step. T3 did not send the request.',
   stalled: 'A summary stopped before it finished, and T3 recorded no reason.',
   waiting: 'Some runs in this thread still need a summary.',
@@ -79,6 +80,7 @@ const stopCauses: Record<Stopped['reason'], string> = {
   interrupted: 'T3 has no confirmed outcome for its request. The provider may have charged for it.',
   'no-publication': 'It produced no usable summary. The provider may have charged for it.',
   'generator-unavailable': 'T3 could not use the selected model.',
+  'answer-unusable': 'The model answered the next request, but the answer was not usable. The provider may have charged for it.',
   'answer-lost': 'T3 sent the next request, but its answer was lost. The provider may have charged for it.',
 };
 const count = (value: number, one: string, many: string) => `${value} ${value === 1 ? one : many}`;
@@ -98,24 +100,29 @@ type Choice = { restart: Stopped['runId'] } | { resend: Stopped['runId'] };
 
 // Starting these again would end the same way.
 const settledCauses: readonly Stopped['reason'][] = ['no-verified-exchange', 'evidence-limit', 'prompt-limit'];
+// The finished steps stay usable, so only the missing one is requested again.
+const keepsSteps = (reason: Stopped['reason']) => reason === 'answer-lost' || reason === 'answer-unusable';
 const calls = (most: number) => `up to ${count(most, 'model call', 'model calls')}`;
+const unsent = 'T3 may count one call toward the daily limit without sending it.';
 
-function StoppedRuns({ stopped, onChoose }: {
-  stopped: readonly Stopped[]; onChoose: ((choice: Choice) => void) | undefined;
+function StoppedRuns({ stopped, unlisted, onChoose }: {
+  stopped: readonly Stopped[]; unlisted: number; onChoose: ((choice: Choice) => void) | undefined;
 }) {
-  const lost = stopped.some(({ reason }) => reason === 'answer-lost');
-  const ended = stopped.find(({ reason }) => reason !== 'answer-lost' && !settledCauses.includes(reason));
+  const lost = stopped.some(({ reason }) => keepsSteps(reason));
+  const ended = stopped.find(({ reason }) => !keepsSteps(reason) && !settledCauses.includes(reason));
   return <section aria-label="Stopped summaries">
     {stopped.map(({ runId, saved, reason, calls: most }) => <div key={runId}>
       <p>The summary of run <code>{runId}</code> stopped{saved > 0 && ` after ${count(saved, 'finished step', 'finished steps')}`}. {stopCauses[reason]}</p>
-      {onChoose && !settledCauses.includes(reason) && (reason === 'answer-lost'
-        ? <button type="button" onClick={() => onChoose({ resend: runId })}>Request the lost step of run {runId} again ({calls(most)})</button>
+      {onChoose && !settledCauses.includes(reason) && (keepsSteps(reason)
+        ? <button type="button" onClick={() => onChoose({ resend: runId })}>Request the missing step of run {runId} again ({calls(most)})</button>
         : <button type="button" onClick={() => onChoose({ restart: runId })}>Start run {runId} again ({calls(most)})</button>)}
     </div>)}
-    {lost && <p>T3 won’t request a lost step again on its own, because your provider may charge for it twice.
+    {lost && <p>T3 won’t request a missing step again on its own, because your provider may charge for it twice.
       The finished steps are kept. If you request it again, the rest of the summary continues.</p>}
+    {(lost || ended) && <p>{unsent}</p>}
     {ended && <p>T3 won’t start a stopped summary again on its own. Starting again sends the whole run to your model.
       Your provider may charge for each call, and finished steps are not reused.</p>}
+    {unlisted > 0 && <p>{count(unlisted, 'older stopped run is', 'older stopped runs are')} no longer listed because at most {maxPausedRuns} are shown.</p>}
   </section>;
 }
 
@@ -279,6 +286,7 @@ function SummaryDetails({ scope: { environmentId, projectId, threadId }, activit
   const stopped = report && 'stopped' in report ? report.stopped : undefined;
   // A stopped run explains itself below, with what the user can do.
   const explained = report !== undefined && 'latestRun' in report && stopped?.some(({ runId }) => runId === report.latestRun?.runId);
+  const lost = report && 'lost' in report && report.lost ? { lost: report.lost } : {};
   const includeTools = report !== undefined && 'includeTools' in report && report.includeTools === true;
   const model = report?.state === 'ready' ? report.summary.modelSelection :
     report && 'modelSelection' in report ? report.modelSelection : undefined;
@@ -347,13 +355,13 @@ function SummaryDetails({ scope: { environmentId, projectId, threadId }, activit
     </form>}
     {canResume && !pending && paused && paused.runs > 0 && <p>
       <button type="button" disabled={busy || paused.resuming}
-        onClick={() => void send({ id: crypto.randomUUID(), resume: paused.unfinished ? { unfinished: paused.unfinished } : {} })}>
+        onClick={() => void send({ id: crypto.randomUUID(), resume: { ...(paused.unfinished && { unfinished: paused.unfinished }), ...lost } })}>
         {continueLabel}{paused.runs > 1 && ` (${paused.runs} waiting)`}
       </button>{' '}
-      <small>{paused.resuming ? 'Available when the current summary ends.' : `One click resumes one run and can use ${calls(paused.nextCalls)}.`}</small>
+      <small>{paused.resuming ? 'Available when the current summary ends.' : `One click resumes one run and can use ${calls(paused.nextCalls)}. ${unsent}`}</small>
     </p>}
-    {stopped && !busy && !pending && <StoppedRuns stopped={stopped}
-      onChoose={canResume && !paused?.resuming ? choice => void send({ id: crypto.randomUUID(), resume: choice }) : undefined} />}
+    {report && stopped && !busy && !pending && <StoppedRuns stopped={stopped} unlisted={'unlisted' in report ? report.unlisted ?? 0 : 0}
+      onChoose={canResume && !paused?.resuming ? choice => void send({ id: crypto.randomUUID(), resume: { ...choice, ...lost } }) : undefined} />}
     {canChange && !pending && report && report.state !== 'disabled' && <>
       <p>Disabling ends this opt-in. Its saved summaries will stay hidden if you enable summaries again.
         {(paused || stopped) && ' Paused work is discarded.'}</p>

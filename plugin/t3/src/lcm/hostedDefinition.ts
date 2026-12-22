@@ -37,7 +37,7 @@ const LatestRun = Schema.Union([
 ]);
 const latestRun = Schema.optionalKey(LatestRun);
 export const maxPausedRuns = 8;
-const pauseReason = Schema.Literals([...generationRefusals, 'model-unavailable', 'waiting']);
+const pauseReason = Schema.Literals([...generationRefusals, 'thread-changed', 'model-unavailable', 'waiting']);
 // Runs whose next request was not sent, oldest first. `step` is that request and `saved` counts the
 // finished steps kept for the run. Releases without this field ignore it.
 const PausedRun = Schema.Struct({
@@ -53,7 +53,7 @@ const PausedRun = Schema.Struct({
   // The user chose to request a step again after its answer was lost. The new step carries the same value.
   resend: Schema.optionalKey(Digest),
 });
-const stopReason = Schema.Literals(['text-changed', 'records-unreadable', 'restart-failed', 'answer-lost',
+const stopReason = Schema.Literals(['text-changed', 'records-unreadable', 'restart-failed', 'answer-lost', 'answer-unusable',
   // An older run's own result, kept here because the latest result belongs to a newer run.
   ...SummarySkipReason.literals, 'interrupted', 'no-publication', 'generator-unavailable']);
 // Runs that cannot continue from their finished steps. Only the user can start one again.
@@ -62,7 +62,8 @@ const StoppedRun = Schema.Struct({ runId: RunId, ordinal: Position, completedAt:
 const PausedSummaries = Schema.Struct({
   reason: pauseReason,
   // The one run being worked on, and its last progress. The others wait for another action.
-  active: Schema.optionalKey(RunId), resumedAt: Schema.optionalKey(Schema.String),
+  // Only the task that carries `ticket` may send for it.
+  active: Schema.optionalKey(RunId), ticket: Schema.optionalKey(Digest), resumedAt: Schema.optionalKey(Schema.String),
   runs: Schema.NonEmptyArray(PausedRun).check(Schema.isMaxLength(maxPausedRuns)),
   dropped: Schema.optionalKey(Position),
 });
@@ -74,11 +75,16 @@ const paused = Schema.optionalKey(Schema.Struct({
 const stopped = Schema.optionalKey(Schema.Array(Schema.Struct({
   runId: RunId, saved: Position, reason: stopReason, calls: Position,
 })));
+// `lost` is a run whose task ended during a request, for example after Stop. Commands name it because
+// only its step records show it.
+const stoppedReport = { stopped, unlisted: Schema.optionalKey(Position), lost: Schema.optionalKey(PausedRun) };
 export const HostedSummaryState = Schema.Struct({
   generationIssue, latestRun, paused: Schema.optionalKey(PausedSummaries),
   // A run completed on its own turn that has more steps to go.
-  working: Schema.optionalKey(Schema.Struct({ runId: RunId, at: Schema.String })),
+  working: Schema.optionalKey(Schema.Struct({ ...PausedRun.fields, at: Schema.String, ticket: Digest })),
   stopped: Schema.optionalKey(Schema.Array(StoppedRun).check(Schema.isMaxLength(maxPausedRuns))),
+  // Stopped runs that no longer fit in the list.
+  unlisted: Schema.optionalKey(Position),
   configuration: Schema.Union([
     Schema.Struct({ enabled: Schema.Literal(false) }),
     Schema.Struct({ enabled: Schema.Literal(true), ...providerFields, ...evidenceOptions }),
@@ -207,6 +213,7 @@ export const configureHostedSummary = defineFeatureCommand({
 export const resumeHostedSummary = defineFeatureCommand({
   localId: 'resume', version: '1', input: Schema.Struct({
     unfinished: Schema.optionalKey(PausedRun), restart: Schema.optionalKey(RunId), resend: Schema.optionalKey(RunId),
+    lost: Schema.optionalKey(PausedRun),
   }),
   output: Schema.Struct({ state: Schema.Literal('queued') }), error: Schema.Literals(['nothing-paused', 'already-resuming', 'queue-full']),
 });
@@ -231,8 +238,8 @@ export const readHostedSummary = defineFeatureOperation({
   input: Schema.Record(Schema.String, Schema.Never),
   output: Schema.Union([
     Schema.Struct({ state: Schema.Literals(['disabled', 'unavailable']) }),
-    Schema.Struct({ state: Schema.Literals(['empty', 'stale']), modelSelection: Model, ...evidenceOptions, generationIssue, latestRun, paused, stopped }),
-    Schema.Struct({ state: Schema.Literal('ready'), summary: Published, ...evidenceOptions, generationIssue, latestRun, paused, stopped }),
+    Schema.Struct({ state: Schema.Literals(['empty', 'stale']), modelSelection: Model, ...evidenceOptions, generationIssue, latestRun, paused, ...stoppedReport }),
+    Schema.Struct({ state: Schema.Literal('ready'), summary: Published, ...evidenceOptions, generationIssue, latestRun, paused, ...stoppedReport }),
   ]),
   error: Schema.Never,
 });

@@ -87,7 +87,8 @@ test('a refusal names its reason only while no reservation is held', async () =>
     const h = hostedTask();
     const refused = h.adapter();
     refused.provider.generate = () => Effect.fail(refusal(code));
-    assert.deepEqual(await h.run(refused), { state: 'refused', reason });
+    assert.deepEqual(await h.run(refused), { state: 'refused', reason,
+      ...(code === 'dispatch-already-claimed' && { claimed: true }) });
     assert.equal(h.sends(), 0);
     assert.deepEqual(await h.run(h.adapter()), { state: 'ready', output: 'valid' }, 'the unsent request stays available');
     assert.equal(h.sends(), 1);
