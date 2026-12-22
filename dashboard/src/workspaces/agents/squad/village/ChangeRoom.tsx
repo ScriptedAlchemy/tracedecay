@@ -101,7 +101,10 @@ export function ChangeRoom({ path, checkoutId, head, digest, read, witness, view
     let missed = 0;
     let running = false, again = false;
     const address = { checkoutId, head, path, change: true as const };
+    // A page or caller asked for against the last answer must not bring it back.
+    actions.current?.abort();
     const clear = (message: string) => {
+      actions.current?.abort();
       shown = undefined;
       setChange(undefined);
       setReach(undefined);
@@ -228,17 +231,24 @@ export function ChangeRoom({ path, checkoutId, head, digest, read, witness, view
     // Each pull request keeps its own time, so a slow one does not hold back the rest.
     const loops = witness.pulls.map(item => {
       let timer: ReturnType<typeof setTimeout> | undefined;
-      let running = false;
+      let running = false, again = false;
       async function sync() {
         clearTimeout(timer);
         const reads = latest.current?.readChecks;
-        if (running || !reads) return;
+        if (!reads) return;
+        if (running) {
+          again = true;
+          return;
+        }
         running = true;
+        again = false;
         // An unread check stays unknown, even when an earlier read passed.
         const report = await reads(item, signal).catch(() => undefined);
         const row = { item, report, touches: await touches(report) };
         running = false;
         if (signal.aborted) return;
+        // An answer asked for before the page was shown again does not count.
+        if (again) return void sync();
         place(item, () => row);
         if (!document.hidden) timer = setTimeout(() => void sync(), checksEvery);
       }

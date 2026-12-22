@@ -337,14 +337,17 @@ it('shares a read that is still running when the page is shown again and again',
   for (let i = 0; i < 6; i++) for (const hidden of [true, false]) await turnPage(hidden);
   await settle();
   expect([calls, most]).toEqual([1, 1]);
+  // Results from before the page was hidden do not count until they are read again.
+  finish();
+  await settle();
+  expect([calls, most, standing('Verified by a check')]).toEqual([2, 1, 'unknown']);
   finish();
   await settle();
   expect(standing('Verified by a check')).toBe('yes');
-  // Results from before the page was hidden do not count until they are read again.
   await turnPage(true);
   await turnPage(false);
   await settle();
-  expect([calls, standing('Verified by a check')]).toEqual([2, 'unknown']);
+  expect([calls, standing('Verified by a check')]).toEqual([3, 'unknown']);
 });
 
 it('shows no line on a page shown again until access is confirmed', async () => {
@@ -381,4 +384,35 @@ it('shows no line on a page shown again until access is confirmed', async () => 
   await act(async () => { answer!(); });
   await settle();
   expect(document.body.textContent).not.toContain('secret');
+});
+
+it.each(['access ended', 'the comparison changed'] as const)('drops a page of lines that arrives after %s', async then => {
+  const last: FileChange = { ...change, revision: '7'.repeat(64), comparison: 'commit', hunks: 1,
+    rows: [{ hunk: 0, kind: '+', new: 1, text: 'committed line' }] };
+  let ended = false;
+  let arrive: (() => void) | undefined;
+  const first: FileChange = { ...change, hunks: 1, next: 3, rows: change.rows.slice(0, 3) };
+  const base = reader(query => ended ? { state: 'unavailable' } : query.known ? unchanged : first);
+  const { board } = await openChange(async query => {
+    if ('change' in query && 'offset' in query) return new Promise<PlaceResult>(resolve => {
+      arrive = () => resolve({ ...first, offset: 3, next: null, rows: [{ hunk: 0, kind: '+', new: 7, text: 'secretLater' }] });
+    });
+    if ('change' in query && query.against === 'commit') return 'known' in query ? { ...unchanged, revision: last.revision } as PlaceResult : last;
+    return base(query);
+  });
+  fireEvent.click(button('More lines'));
+  await settle();
+  if (then === 'access ended') {
+    ended = true;
+    await recheck();
+  } else {
+    fireEvent.click(button('Last commit'));
+    await settle();
+  }
+  expect(document.body.textContent).not.toContain('secret');
+  await act(async () => { arrive!(); });
+  await settle();
+  expect(document.body.textContent).not.toContain('secret');
+  expect(board()?.rows.map(row => row.text)).toEqual(then === 'access ended' ? undefined : ['committed line']);
+  expect(screen.queryByText(/Checking…|Comparing the file…/)).toBeNull();
 });
