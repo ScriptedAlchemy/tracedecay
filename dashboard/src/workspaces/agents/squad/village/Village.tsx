@@ -779,7 +779,7 @@ export function Village({
           <div ref={canvasSlot} style={{ display: 'contents' }} />
           {awaitingDeparture ? openingStreet : <Suspense fallback={openingStreet}>
             {onFoot && !ready && <span className="td-town-loading">Opening streets…</span>}
-            <CoastalWalk key={scope} world={loaded} unavailable={unavailableGraphics} people={people} actorsAvailable={actorsAvailable && live && !stale && !scrubbing && !replay}
+            <CoastalWalk key={scope} world={loaded} bridge={bridge} unavailable={unavailableGraphics} people={people} actorsAvailable={actorsAvailable && live && !stale && !scrubbing && !replay}
               partialRoster={partialRoster} ownerId={outing ? outing.owner : streetOwner()?.actor.id}
               outing={outing} returnGate={outing?.gate} overview={!onFoot}
               mapTags={live && !replay && !stale && !drawerOpen && !exploring ? tags : []}

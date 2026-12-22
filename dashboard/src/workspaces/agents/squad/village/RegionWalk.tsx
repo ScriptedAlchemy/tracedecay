@@ -472,13 +472,12 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
       if (!controller.signal.aborted) invalidate('Project streets unavailable. Try again.');
     }
   }
-  /** `called` means a colleague stands on the walker's other side, so the card has no free side. */
-  function gate(site: DistrictSite, life?: ReactNode, called = false) {
+  function gate(site: DistrictSite, life?: ReactNode) {
     if (!site.region) return;
     const { project, entry } = site.region;
     const { street } = directories.get(site.key)!;
     const next = street.offset + street.sites.length;
-    return <section className={'td-coast-card td-gate-card' + (called ? ' td-gate-card-low' : '')} aria-label="Project street">
+    return <section className="td-coast-card td-gate-card" aria-label="Project street">
       <strong>{site.label}</strong>
       <small>{project.id} · {street.survey.branch ?? street.survey.checkoutId}
         {!entry.folder && street.survey.partial && ' · Partial survey'}</small>

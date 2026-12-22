@@ -296,6 +296,7 @@ it('keeps the same Overlook and walker through on-foot roster inspection and map
     projectWork={{ startOnFoot: true }} />);
   const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
   const canvas = container.querySelector('canvas');
+  await waitFor(() => expect(walk.getAttribute('aria-disabled')).toBeNull());
   const overlook = within(walk).getByRole('button', { name: 'Overlook' });
   fireEvent.click(overlook);
   expect(overlook.getAttribute('aria-pressed')).toBe('true');
