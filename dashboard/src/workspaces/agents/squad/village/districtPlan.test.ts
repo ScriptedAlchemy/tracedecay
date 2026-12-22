@@ -1,7 +1,8 @@
 import { expect, it } from 'vitest';
-import { districtPlan } from '../../../../../scripts/bramblewick-index/districts.mjs';
+import { districtPlan, parcelLand } from '../../../../../scripts/bramblewick-index/districts.mjs';
 import { districtPlaces, districtRoute, placeTable, regionStreet } from './coastalDistrict.ts';
 
+const row = (parcel: number) => Math.floor(parcelLand(parcel).slot / 12);
 const project = { id: 'work', label: 'work', group: 'here' };
 const table = placeTable([{ id: 'home' }, project, { id: 'other' }]);
 
@@ -19,7 +20,7 @@ it('keeps a folder, its children and their visiting copies distinct across arbit
   for (const [i, entry] of entries.entries()) {
     const { path, parcel } = entry;
     const owner = path.slice(0, path.lastIndexOf('/'));
-    if (path.includes('/')) expect(Math.floor(parcel / 12)).toBeGreaterThan(Math.floor(plan.get(owner)! / 12));
+    if (path.includes('/')) expect(row(parcel)).toBeGreaterThan(row(plan.get(owner)!));
     const first = districtPlaces([], { ...census, entries: [entry] }, i, [], table)[0]!;
     expect(districtPlaces([], { ...census, entries: [entry] }, 0, [], table)[0]).toEqual(first);
     const abroad = (offset: number) => regionStreet(project, 'work', [entry], table, offset)[0]!;
@@ -38,10 +39,11 @@ it('keeps a folder, its children and their visiting copies distinct across arbit
 it('reserves room for a large estate without changing the addresses on selection or graph refresh', () => {
   const paths = Array.from({ length: 4161 }, (_, i) => 'lib/' + i);
   const plan = districtPlan([...paths, 'readme']);
-  const estate = plan.get('lib')!;
+  const lots = [...plan.values()].map(parcel => parcelLand(parcel).slot);
+  const estate = parcelLand(plan.get('lib')!).slot;
   expect(Math.floor(estate / 2)).toBe(1);
-  expect([...plan.values()]).not.toContain(estate - 2);
-  expect([...plan.values()]).not.toContain(estate + 2);
+  expect(lots).not.toContain(estate - 2);
+  expect(lots).not.toContain(estate + 2);
   expect(plan.size).toBe(4163);
-  expect([...districtPlan(['entry']).values()][0]).toBeLessThan(2);
+  expect(parcelLand(districtPlan(['entry']).get('entry')!).slot).toBeLessThan(2);
 });

@@ -8,7 +8,7 @@ import { digest } from './workerSources.mjs';
 // answer lookups for names in the new census. It cannot enumerate doors.
 const limit = 16 * 1024 * 1024;
 const checkouts = 8;
-const filename = 'bramblewick-land-v1.json';
+const filename = 'bramblewick-land-v2.json';
 
 function snapshot(checkout, survey) {
   // A digest alone occupies 64 ASCII bytes. Refuse oversized hints before

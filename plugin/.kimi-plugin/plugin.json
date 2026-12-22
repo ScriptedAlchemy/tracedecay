@@ -22,8 +22,8 @@
   ],
   "interface": {
     "displayName": "TraceDecay",
-    "shortDescription": "Semantic code intelligence and memory for Kimi Code.",
-    "longDescription": "TraceDecay adds a code graph MCP server and Kimi Code skills for cheap code reading, impact analysis, project memory, and context-saving workflows.",
+    "shortDescription": "Code graph and saved decisions for Kimi Code.",
+    "longDescription": "TraceDecay adds Kimi Code skills for finding code, tracing callers, assessing impact and recalling saved decisions.",
     "developerName": "ScriptedAlchemy",
     "websiteURL": "https://github.com/ScriptedAlchemy/tracedecay"
   }

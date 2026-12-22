@@ -2,10 +2,10 @@ import { realpath } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
-import { ConversationError, conversationId, exchangeRequest, hash } from '../lcm/standaloneConversation.ts';
-import { conversationHistory } from '../standaloneHistory.ts';
+import { captureCursor, ConversationError, conversationId, exchangeRequest, hash } from '../lcm/standaloneConversation.ts';
+import { captureHistory } from '../standaloneHistory.ts';
 import { isRetainableMessage, maxMessageCharacters } from './messageText.ts';
-import { checkoutIdentity } from './standaloneIdentity.ts';
+import { checkoutIdentity, queryCheckout } from './standaloneIdentity.ts';
 
 const id = conversationId;
 const location = Schema.String.check(Schema.makeFilter(isAbsolute));
@@ -56,6 +56,19 @@ function turnObservation(e: typeof codexInput.Type, turnId: string | undefined):
   };
 }
 
+const absent = Schema.optionalKey(Schema.Never);
+const eventLocation = Schema.optionalKey(Schema.Struct({ directory: location }));
+const openCodeTool = Schema.Struct({
+  id, sessionID: id, tool: id, messageID: id, location: eventLocation,
+  type: absent, data: absent, durable: absent,
+});
+const openCodeBoundary = Schema.Struct({
+  id, location: eventLocation, sessionID: absent, tool: absent, messageID: absent,
+  type: Schema.Literals(['session.execution.succeeded', 'session.execution.failed', 'session.execution.interrupted']),
+  data: Schema.Struct({ sessionID: id }),
+  durable: Schema.optionalKey(Schema.Struct({ aggregateID: id, seq: captureCursor, version: captureCursor })),
+}).check(Schema.makeFilter(e => !e.durable || e.durable.aggregateID === e.data.sessionID));
+
 const providers = {
   claude: adapter(Schema.Struct({
     ...turn, hook_event_name: Schema.Literals(turnEvents), prompt_id: optionalId,
@@ -83,20 +96,13 @@ const providers = {
   }), e => ({ cwd: e.cwd, sessionId: e.session_id, event: e.hook_event_name, nativeId: e.id })),
   opencode: adapter(Schema.Struct({
     directory: location,
-    event: Schema.Union([
-      Schema.Struct({ id, sessionID: id, tool: id, messageID: id }),
-      Schema.Struct({ id, type: Schema.Literals(['session.execution.succeeded', 'session.execution.failed',
-        'session.execution.interrupted']), data: Schema.Struct({ sessionID: id }),
-        location: Schema.optionalKey(Schema.Struct({ directory: location })),
-        durable: Schema.optionalKey(Schema.Struct({ aggregateID: id })),
-      }).check(Schema.makeFilter(e => !e.durable || e.durable.aggregateID === e.data.sessionID)),
-    ]),
+    event: Schema.Union([openCodeTool, openCodeBoundary]),
   }).check(Schema.makeFilter(({ directory, event }) =>
-    !('location' in event) || event.location.directory === directory)), ({ directory, event }) => ({
-    cwd: directory, nativeId: event.id, ...('type' in event
-      ? { event: event.type, sessionId: event.data.sessionID }
-      : { event: 'execute.after', sessionId: event.sessionID }),
-  })),
+    !event.location || event.location.directory === directory)), ({ directory, event }) => event.type === undefined
+    ? { cwd: directory, event: 'execute.after', sessionId: event.sessionID,
+        nativeId: hash([event.messageID, event.id, event.tool]) }
+    : { cwd: directory, event: event.type, sessionId: event.data.sessionID,
+        nativeId: event.durable ? event.durable.seq + ':' + hash([event.id, event.durable.version]) : hash(event.id) }),
 };
 
 export const hookProvider = Schema.Literals(Object.keys(providers) as (keyof typeof providers)[]);
@@ -114,29 +120,30 @@ export const captureHook = Effect.fn('TraceDecay.captureHook')(function* (
   const { cwd, sessionId, event, nativeId, message } = yield* providers[provider](payload);
   const directory = yield* Effect.tryPromise({ try: () => realpath(dirname(history)), catch: denied });
   const file = join(directory, basename(history));
+  let admitted = false;
   const checkout = Effect.gen(function* () {
-    const { root: physical, checkoutId } = yield* checkoutIdentity(root);
+    const { root: physical, checkoutId } = yield* (admitted ? queryCheckout(root) : checkoutIdentity(root));
     const eventDirectory = yield* Effect.tryPromise({ try: () => realpath(cwd), catch: denied });
     if (eventDirectory !== physical) return yield* denied();
     const path = relative(physical, directory);
     const outside = isAbsolute(path) || path === '..' || path.startsWith('..' + sep);
     if (!outside) return yield* denied();
+    admitted = true;
     return checkoutId;
   });
 
   const session = { provider, sessionId };
-  const status = yield* Effect.scoped(conversationHistory(file, { ...session, operation: 'capture-status' }, checkout));
-  if (!('state' in status) || status.state !== 'enabled' || !('consentRevision' in status)) return yield* denied();
-  const { cursor, consentRevision } = status;
-  const key = nativeId ? 'id:' + nativeId : 'cursor:' + cursor;
-  const reference = event + ':' + key;
-  const runId = Schema.is(conversationId)(reference) ? reference : event + ':digest:' + hash(key);
-  const run = { ...session, runId, revision: null, cursor, consentRevision };
-  const record = message && isRetainableMessage(message.text) && { ...run, operation: 'record', messages: [message] };
-  const gap = !message ? 'source-unavailable' :
-    message.text.length > maxMessageCharacters || record ? 'source-truncated' : 'source-withheld';
-  const request = record && validRecord(record) ? record : {
-    ...run, operation: 'capture-gap', gap,
+  const runId = (key: string) => {
+    const reference = event + ':' + key;
+    return Schema.is(conversationId)(reference) ? reference : event + ':digest:' + hash(key);
   };
-  return yield* conversationHistory(file, request, checkout);
+  // A legacy OpenCode ID can itself be any digest or sequence-prefixed string.
+  const nativeRunId = nativeId && runId((provider === 'opencode' ? 'member:' : 'id:') + nativeId);
+  return yield* captureHistory(file, session, checkout, ({ cursor, consentRevision }) => {
+    const run = { ...session, runId: nativeRunId ?? runId('cursor:' + cursor), revision: null, cursor, consentRevision };
+    const record = message && isRetainableMessage(message.text) && { ...run, operation: 'record', messages: [message] };
+    const gap = !message ? 'source-unavailable' :
+      message.text.length > maxMessageCharacters || record ? 'source-truncated' : 'source-withheld';
+    return record && validRecord(record) ? record : { ...run, operation: 'capture-gap', gap };
+  }, provider === 'opencode' ? nativeRunId : undefined);
 });

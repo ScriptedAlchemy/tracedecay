@@ -69,10 +69,6 @@ function landscape(scene: T.Scene, seed: number, paving: T.Material) {
   springPier(group(town, bank(-5.7), 0, -5.7), seed);
   springObservatory(landmark(group(town, 13.84, 0, -13.6), 'observatory', 2.13));
   springGlasshouse(landmark(group(town, 5.7, 0, -15.95), 'glasshouse', 1.65));
-  const lodge = group(town, 14.8, 5.67, -28);
-  lodge.rotation.y = -0.53;
-  lodge.scale.setScalar(1.02);
-  buildHome(lodge, 'library', seed, 2, false);
   const library = group(town, -5.45, 0, -8.05);
   library.rotation.y = Math.PI / 2;
   buildHome(landmark(library, 'library', 1.51), 'library', seed, 1, false);

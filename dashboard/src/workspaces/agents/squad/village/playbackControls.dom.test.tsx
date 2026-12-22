@@ -318,6 +318,79 @@ it('marks the replay interruption when the observations become stale', async () 
   expect(scene.update.mock.lastCall?.[4]).toBe(true);
 });
 
+it.each([
+  { threadId: 'different-thread' },
+  { threadId: undefined },
+  { provider: 'another-provider' },
+])('rejects an actor ID reused with different ownership %j', async replacement => {
+  const { props, lead } = fixture();
+  const owner = { ...lead.actor, threadId: 'worker' };
+  const show = (actor: Resident['actor']) => <Village {...props} streets={[[{ ...lead, actor }]]} />;
+  const { rerender } = render(show(owner));
+  await ready();
+  fireEvent.click(button('Replay'));
+  rerender(show({ ...owner, status: 'idle' }));
+  expect(caption()).toContain('Rowan · update · completed');
+  rerender(show({ ...owner, ...replacement, name: 'Replacement' }));
+  expect(screen.queryByRole('slider')).toBeNull();
+  expect(screen.getByRole('status').textContent).toMatch(/recorded activity changed/);
+  expect(scene.update.mock.lastCall?.[7]).toBeUndefined();
+});
+
+it('changes the selected evidence without placing one resident in two simultaneous checkouts', async () => {
+  const { props, lead } = fixture();
+  const test = { ...lead.actor.tools![0]!, checkoutId: 'east' };
+  const edit = { ...lead.actor.files![0]!, at: test.at, checkoutId: 'west' };
+  const row = { ...lead, actor: { ...lead.actor, files: [edit], tools: [test] } };
+  const user = userEvent.setup();
+  render(<Village {...props} streets={[[row]]} />);
+  await ready();
+  await user.click(button('Replay'));
+  const selected = screen.getByRole('status', { name: 'Selected observation' });
+  expect(selected.textContent).toContain('completed · src/worker.ts · Checkout west');
+  await user.click(button('Focus Rowan in replay · observation 2'));
+  expect(selected.textContent).toContain('Test command · failed · No file recorded · Checkout east');
+  expect(selected.textContent).toContain('Resident location unknown');
+  expect(scene.update.mock.lastCall?.[7]?.selectedRecord).toBe(1);
+  expect(screen.getAllByRole('listitem')).toHaveLength(2);
+  const rows = scene.update.mock.lastCall![0].flat();
+  expect(rows).toHaveLength(1);
+  expect(rows[0]!.actor.checkout).toBeUndefined();
+  expect(props.onSelect).not.toHaveBeenCalled();
+});
+
+it('distinguishes simultaneous attempts and reports gaps without sending a live action', async () => {
+  const { props, lead, child } = fixture();
+  const test = lead.actor.tools![0]!;
+  const edit = { ...lead.actor.files![0]!, at: test.at, checkoutId: 'west' };
+  const attempt = { ...test, checkoutId: 'east' };
+  const leadRow = { ...lead, actor: { ...lead.actor, files: [edit], tools: [] } };
+  const childRow = { ...child, actor: { ...child.actor, historyIncomplete: true as const, files: [], tools: [
+    attempt, attempt, { ...attempt, id: 'retry' }, { ...attempt, id: 'untimed', at: 'unknown' },
+  ] } };
+  const user = userEvent.setup();
+  const { rerender } = render(<Village {...props} streets={[[leadRow], [childRow]]} />);
+  await ready();
+  await user.click(button('Replay'));
+  expect(screen.getByText(/3 observations at this time/)).toBeTruthy();
+  expect(screen.getByText(/1 observation without a reliable time/)).toBeTruthy();
+  expect(screen.getByText(/Incomplete history/)).toBeTruthy();
+  const attempts = screen.getAllByRole('listitem');
+  expect(attempts).toHaveLength(3);
+  expect(attempts[0]!.textContent).toContain('west');
+  expect(attempts[1]!.textContent).toContain('east');
+  button('Focus Basil in replay').focus();
+  await user.tab();
+  await user.keyboard('{Enter}');
+  expect(document.activeElement).toBe(within(attempts[2]!).getByRole('button', { pressed: true }));
+  expect(scene.update.mock.lastCall?.[1]).toBe('child');
+  const newer = { ...leadRow, actor: { ...leadRow.actor, tools: [{ ...test, at: '2026-12-11T00:00:00Z' }] } };
+  rerender(<Village {...props} streets={[[childRow], [newer]]} />);
+  expect(screen.getByText('Replay · 1 of 1')).toBeTruthy();
+  expect(document.activeElement).toBe(within(attempts[2]!).getByRole('button', { pressed: true }));
+  expect(props.onSelect).not.toHaveBeenCalled();
+});
+
 it('opens a static replay with reduced motion and keeps manual controls and captions usable', async () => {
   const { props, media } = fixture();
   media.matches = true;

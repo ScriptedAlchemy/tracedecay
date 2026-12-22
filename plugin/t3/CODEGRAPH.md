@@ -74,6 +74,29 @@ Git, npm, other readers, and the driver. A changed process tree can lose CPU
 samples. The shared checkout, queue, and different process lifetimes prevent
 a causal comparison of transport costs.
 
+### Measure a reader under load
+
+[readerLoad.mjs](test/readerLoad.mjs) runs the portable worker against a large
+repository. It reports startup, unchanged reads, bursts of saves, and queries
+queued behind indexing. A second worker reads a linked worktree during the
+backlog. Point it at a clean, disposable clone, because it edits source files.
+It restores them when it finishes.
+
+```sh
+TD_LOAD_REPOSITORY=/tmp/rust \
+TD_LOAD_TARGET='{"path":"compiler/rustc_span/src/source_map.rs","symbol":"span_to_snippet"}' \
+node plugin/t3/test/readerLoad.mjs
+```
+
+Set `TRACEDECAY_ENGINE_ADDON` to the built addon. `TD_LOAD_ROUNDS` defaults to
+ten. `TD_LOAD_SAMPLE` names a directory that receives the files the reader
+indexed. Pass that directory to the `partitioned_codec` benchmark as
+`PARTITIONED_CODEC_BENCH_CORPUS` to time segment decoding on the same bytes.
+
+The run fails if an unchanged read indexes, if one save starts more than one
+indexing job, or if queued replies cite different generations. Timings are
+reported without a limit. Queue latency includes the wait for earlier frames.
+
 ## Review unused functions
 
 Set `CHECKOUT` to the Git worktree root. Run `dead-code` for one
