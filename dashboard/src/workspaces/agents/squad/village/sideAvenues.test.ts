@@ -113,6 +113,25 @@ it('stands a hill under its own avenues, level with every cross street and creek
     expect(streetHeight(zc + dz, 6)).toBe(streetHeight(zc + dz));
 });
 
+it('keeps every strip of a cross street’s terrace in order, however far its avenues swing', () => {
+  const sites = block(), { scene, focus } = mounted(sites);
+  for (const site of sites.filter(site => site.home && avenueColumn(site.x, site.lane) === 2)) {
+    focus(v(avenueX(site.lane) + avenuePitch, 5, site.lane));
+    for (const base of scene.getObjectsByProperty('type', 'Mesh') as T.Mesh[]) {
+      const { geometry } = base;
+      if (!(geometry instanceof T.BoxGeometry) || !base.layers.isEnabled(walkableLayer)) continue;
+      const points = geometry.getAttribute('position'), normals = new T.Vector3(), face = new T.Triangle();
+      const index = geometry.index!, top = geometry.parameters.height / 2;
+      for (let i = 0; i < index.count; i += 3) {
+        const corners = [0, 1, 2].map(j => v().fromBufferAttribute(points, index.getX(i + j)));
+        if (corners.some(corner => corner.y < top - 1e-6)) continue;
+        // A strip that folds back over the one beside it would face down.
+        expect(face.set(corners[0]!, corners[1]!, corners[2]!).getNormal(normals).y).toBeGreaterThan(.99);
+      }
+    }
+  }
+});
+
 it('leaves no hole in the ground between avenues and carries each creek past them all', () => {
   const sites = block();
   const { scene, focus, down } = mounted(sites);

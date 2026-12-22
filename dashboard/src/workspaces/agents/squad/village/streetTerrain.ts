@@ -34,8 +34,11 @@ const seamX = eastEdge + 2 * seam;
 const landMargin = 5;
 /** The canal and harbor keep the first lanes to themselves. */
 const harborLanes = 4;
-/** The last fixed column of a lane, west of where its avenue bends furthest. */
-const lastColumn = (lane: number) => Math.floor(westEdge - .8 + Math.min(...[-1, 0, 1].map(side => avenueOffset(lane + side * laneSpacing / 2))));
+/** How far an avenue swings beside one lane, to the west and to the east. */
+const swings = (lane: number) => [-1, -.5, 0, .5, 1].map(side => avenueOffset(lane + side * laneSpacing / 2));
+/** Fixed columns stay between the avenue a lane opens from and the one a cross street comes from. */
+const lastColumn = (lane: number) => Math.floor(westEdge - .8 + Math.min(...swings(lane)));
+const firstColumn = (lane: number) => Math.ceil(eastEdge + .8 + Math.max(...swings(lane))) - avenuePitch;
 
 // Sweep the retaining wall, curb and paving along exactly the same sections.
 // Vertices stay local to the tile, even for a file millions of addresses away.
@@ -142,7 +145,7 @@ function terraces(parent: T.Group, tile: Tile, fronts: ReadonlyMap<string, Front
     const junction = westEdge + avenueOffset(lane);
     // Shared world columns make the seam between differently sized terraces
     // agree. Bend only the east rim to meet the swept avenue at every sample.
-    const leftEdge = through ? 3 - avenuePitch : foundationEdge(left);
+    const leftEdge = through ? firstColumn(lane) : foundationEdge(left);
     const width = lastColumn(lane) - leftEdge + 1;
     // A terrace beside a creek ends in a retaining wall above the water.
     const low = creeksBetween(lane - laneSpacing / 2, lane - laneSpacing / 2).length ? terraceSetback : 0;
