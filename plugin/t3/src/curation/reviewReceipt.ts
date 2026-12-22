@@ -34,3 +34,16 @@ export const clearCheckpoint = (expectedRevision: number, key: string, receipt: 
   expectedRecord: { key, schemaVersion: decisionReviewReceiptCollection.schemaVersion, value: receipt },
   changes: [{ type: 'put', key, value: { attempt: receipt.attempt, outcome: 'completed' } }],
 });
+
+type Checkpoint = NonNullable<Extract<Receipt, { outcome: 'completed' }>['checkpoint']>;
+const filler: Readonly<Record<number, string>> = { 1: '.', 2: '\u00b7', 3: '\u2026', 4: '\u{1f512}', 6: '\u0001' };
+
+// A valid checkpoint that occupies exactly as many stored bytes and says nothing about the answer.
+export const blankAnswer = ({ output }: Checkpoint): Checkpoint => ({
+  binding: '0'.repeat(64),
+  output: {
+    recommendation: output.recommendation === 'keep' ? 'keep' : 'revise',
+    explanation: output.explanation.replace(/[^]/gu, character =>
+      filler[new TextEncoder().encode(JSON.stringify(character)).length - 2]!),
+  },
+});

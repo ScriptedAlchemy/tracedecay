@@ -28,6 +28,7 @@ import { expandDelegation } from './delegation/expand.ts';
 import { decisionContext } from './context.ts';
 import { keepLand, landStorage, readLand } from './land.ts';
 import { decisionReview, decisionReviewReceiptStorage, modelReviewReader } from './curation/assist.ts';
+import { clearLeftoverAnswers } from './curation/leftoverAnswers.ts';
 import { decisionCuration, decisionCurationReader, decisionFeedbackStorage } from './curation/host.ts';
 import { decisionSearch } from './decisionSearch.ts';
 import { readThread, type ThreadHistory } from './evidence.ts';
@@ -355,7 +356,12 @@ export const synchronize = Effect.gen(function* () {
       yield* Effect.sleep('1 second');
     }
   });
-  yield* Effect.all([run, land], { concurrency: 'unbounded', discard: true }).pipe(Effect.ensuring(Effect.sync(() => {
+  // Once per worker start. The project's owner already asked for this by retracting.
+  const leftovers = clearLeftoverAnswers.pipe(
+    Effect.retry({ while: transient, schedule: Schedule.min([Schedule.exponential('1 second'), Schedule.spaced('1 minute')]) }),
+    Effect.catch(() => Effect.logWarning('Cleanup of retracted reviews stopped', { projectKey: key })),
+  );
+  yield* Effect.all([run, land, leftovers], { concurrency: 'unbounded', discard: true }).pipe(Effect.ensuring(Effect.sync(() => {
     if (workers.get(key) === progress) workers.delete(key);
   })));
 });
