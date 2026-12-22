@@ -5,7 +5,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use napi::bindgen_prelude::{Array, JsObjectValue, Object};
 use napi::{JsString, Result};
-use napi_derive::napi;
 use tracedecay_code_index::chunks::content_digest;
 use tracedecay_code_index::extract::{MAX_EXTRACTION_SOURCE_BYTES, import_statements};
 use tracedecay_code_index::languages::{LanguageRegistry, StaticLanguageRegistry};
