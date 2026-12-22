@@ -1,16 +1,16 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cp, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
 import { featureSdk } from '../sdk.mjs';
 import { nativeAddon } from './engineResources.mjs';
+import { copyPluginSource } from './pluginSource.mjs';
 
 const run = promisify(execFile);
-const root = resolve(import.meta.dirname, '../../..');
 const host = process.env.T3_ROOT;
 
 test('source builds use the thread-context example in both T3 layouts', async t => {
@@ -45,16 +45,7 @@ test('a clean consumer builds, packages and installs both remotes after the SDK 
   await run(process.execPath, [exporter, join(directory, 'export')]);
   await rename(join(directory, 'export'), sdk);
   const cwd = join(directory, 'consumer');
-  const plugin = join(cwd, 'plugin/t3');
-  await mkdir(plugin, { recursive: true });
-  for (const file of [
-    'LICENSE', 'NOTICE', 'crates/tracedecay-engine-node/Cargo.toml',
-    'dashboard/src', 'dashboard/scripts/bramblewick-index', 'plugin/t3',
-    'scripts/publish-npm-packages.mjs',
-  ])
-    await cp(join(root, file), join(cwd, file), { recursive: true,
-      filter: file => !['node_modules', 'test', 'dist'].some(name => file === join(root, 'plugin/t3', name)) });
-  await symlink(join(root, 'dashboard/node_modules'), join(cwd, 'dashboard/node_modules'), 'dir');
+  const plugin = await copyPluginSource(cwd);
   const addon = await realpath(nativeAddon);
   const pin = createHash('sha256').update(await readFile(addon)).digest('hex');
   const invoke = (file, ...args) => run(process.execPath, [join(plugin, file), ...args], {

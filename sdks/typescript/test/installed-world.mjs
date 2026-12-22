@@ -57,6 +57,12 @@ export async function walkDashboard(chromium, url, checkoutId, registry, grant) 
   try {
     await page.goto(url);
     await select();
+    // The source page must not scroll sideways on a phone, even with a long checkout name.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.locator("#checkout option").first().evaluate(option => { option.textContent = "long-checkout-name-".repeat(4); });
+    const [content, screen] = await page.evaluate(() => [document.documentElement.scrollWidth, document.documentElement.clientWidth]);
+    assert.ok(content <= screen, `The source page is ${content} px wide on a ${screen} px screen`);
+    await page.setViewportSize({ width: 1280, height: 820 });
     await enter();
     await button("Enter building").click();
     await page.getByRole("region", { name: "Indexed symbols" }).getByRole("button", { name: /^alpha / }).click();
@@ -82,7 +88,7 @@ export async function walkDashboard(chromium, url, checkoutId, registry, grant) 
     await button("Projects").click();
     await page.getByLabel("Walk to checkout").selectOption(primary);
     await page.getByRole("region", { name: "Project street" }).waitFor();
-    await gate(JSON.stringify(["region", primary, primary, "lib.rs"])).waitFor();
+    await gate(JSON.stringify(["path", primary, "lib.rs"])).waitFor();
     await button("Projects").click();
     await page.getByLabel("Walk to checkout").selectOption(checkoutId);
     await gate(second).waitFor();

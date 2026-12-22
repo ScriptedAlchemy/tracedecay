@@ -1,8 +1,10 @@
 import type { PublicCoast } from './coastalScene.ts';
-import type { WebGLRenderer } from 'three';
+import type { Box3, WebGLRenderer } from 'three';
 import type { StreetKit } from './streetKit.ts';
 import { closeGraphics, type WorldGraphics } from './worldGraphics.ts';
-import type { FileGate, ProjectWork, RepositorySurvey } from '../model.ts';
+import type { FileGate, ProjectWork, RepositorySurvey, VillageViewpoint } from '../model.ts';
+import type { Look } from './springRoutes.ts';
+import type { WalkPose as FootPosition } from './walking.ts';
 import type { Resident } from './residents.ts';
 import { restorePose, type WalkPose, type Road } from './walkRoad.ts';
 import { departingLane, matchesCheckout, streetFork, surveySize, type DistrictSite } from './coastalDistrict.ts';
@@ -14,6 +16,17 @@ export type RoomAddress = {
   path: string; checkoutId: string; head: string | null; digest: string; definition: string;
 };
 type Position = { pose: WalkPose; lane?: DistrictSite };
+/** What the walker was doing when a surface closed. It names no project, file or door. */
+export type Stride = {
+  look?: Look | undefined;
+  free?: FootPosition | undefined;
+  /** Movement keys still held down. */
+  keys?: readonly string[];
+  /** The map view, when the walker was not on foot. */
+  overview?: VillageViewpoint;
+};
+/** `frame` is the outline of the building that the camera held in view. `seed` keeps every building's trim. */
+export type Stance = Position & Stride & { frame?: Box3; seed?: number };
 // A page may retain its public coast alongside the cleared renderer and street kit.
 export function crossing() {
   let held: WorldGraphics | undefined;
@@ -32,6 +45,7 @@ export function crossing() {
       timer = setTimeout(release, 20000);
     },
     get canvas() { return held?.renderer.domElement; },
+    get stance(): Stance | undefined { return held?.coast?.origin; },
     take(canvas: HTMLCanvasElement) {
       if (!held || held.renderer.domElement !== canvas || held.renderer.getContext().isContextLost()) return;
       clearTimeout(timer);
@@ -42,8 +56,39 @@ export function crossing() {
     release,
   };
 }
+type Crossing = ReturnType<typeof crossing>;
+
+const crossings = new WeakMap<object, Crossing>();
+/** The crossing that a host identity names. Such an identity keys a cleared renderer, never data. */
+export function crossingFor(identity: object) {
+  let named = crossings.get(identity);
+  if (!named) crossings.set(identity, named = crossing());
+  return named;
+}
+
+/**
+ * One mount's way onto a crossing. The host can name the shared crossing after the first render,
+ * so the mounted scene holds this and never the crossing itself.
+ */
+export function passage(berth = crossing()) {
+  let shared = false;
+  return {
+    use(next: Crossing) { berth = next; },
+    /** From here on the host's panels and pages hand over one scene. */
+    share(next: Crossing) { berth = next; shared = true; },
+    get shared() { return shared; },
+    get canvas() { return berth.canvas; },
+    get stance() { return shared ? berth.stance : undefined; },
+    park: (...graphics: Parameters<Crossing['park']>) => berth.park(...graphics),
+    take: (canvas: HTMLCanvasElement) => berth.take(canvas),
+    release: () => berth.release(),
+  };
+}
+export type Passage = Pick<ReturnType<typeof passage>, 'canvas' | 'park' | 'take' | 'release'> &
+  Partial<Pick<ReturnType<typeof passage>, 'shared' | 'stance'>>;
+
 export type Journey = {
-  bridge?: ReturnType<typeof crossing>;
+  bridge?: Passage;
   switched: boolean;
   projectChanged: boolean;
   origin?: Position;
@@ -56,18 +101,19 @@ export type Journey = {
 // and previously chosen addresses survive, never a reader, scene or actor.
 type Session = {
   environment: string; project: string; panel: string; position?: Position;
-  rooms: Map<string, RoomAddress>; bridge: ReturnType<typeof crossing>;
+  rooms: Map<string, RoomAddress>; bridge: Crossing;
 };
 const visits = new WeakMap<object, Session>();
 
-export function beginVisit(token: object, environment: string, project: string, panel: string) {
+export function beginVisit(token: object, environment: string, project: string, panel: string, bridge = passage()) {
   const old = visits.get(token);
   const from = old?.environment === environment ? old : undefined;
   const session: Session = { environment, project, panel, bridge: from?.bridge ?? crossing(), rooms: from?.rooms ?? new Map(),
     ...(from?.position && { position: from.position }) };
+  if (!bridge.shared) bridge.use(session.bridge);
   const room = session.rooms.get(panel);
   const journey: Journey = {
-    bridge: session.bridge,
+    bridge,
     switched: !!from && from.panel !== panel,
     projectChanged: !!from && from.project !== project,
     ...(from?.position && { origin: from.position }),

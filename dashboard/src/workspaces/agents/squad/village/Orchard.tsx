@@ -1,11 +1,12 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useScopedState } from '../scopedState.ts';
 import type { BoatReport, OpenIssues, ProjectWork, PullRequest } from '../model.ts';
 import { activitySummary, failedCI, workName, workScope, workStatus, type Destination } from './work.ts';
 
-function useRead<T>(stale: boolean, onStale: 'retain' | 'clear') {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(false);
-  const [value, setValue] = useState<T>();
+function useRead<T>(stale: boolean, onStale: 'retain' | 'clear', scope = '') {
+  const [busy, setBusy] = useScopedState(scope, () => false);
+  const [error, setError] = useScopedState(scope, () => false);
+  const [value, setValue] = useScopedState<T | undefined>(scope, () => undefined);
   const active = useRef<AbortController | null>(null);
   useEffect(() => {
     if (stale) {
@@ -14,7 +15,7 @@ function useRead<T>(stale: boolean, onStale: 'retain' | 'clear') {
       setError(false);
     }
     return () => active.current?.abort();
-  }, [stale, onStale]);
+  }, [stale, onStale, scope]);
   async function request(load: (signal: AbortSignal) => Promise<T>, onLoad?: (fresh: T) => void) {
     active.current?.abort();
     const task = (active.current = new AbortController());
@@ -38,7 +39,7 @@ function useRead<T>(stale: boolean, onStale: 'retain' | 'clear') {
   return { value, busy, error, request };
 }
 
-export const useOrchard = (stale: boolean) => useRead<OpenIssues>(stale, 'retain');
+export const useOrchard = (stale: boolean, scope: string) => useRead<OpenIssues>(stale, 'retain', scope);
 
 export function Excursions({
   places,
