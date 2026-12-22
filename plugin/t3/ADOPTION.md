@@ -422,12 +422,13 @@ unset. Run from the same prepared checkout and an isolated temporary home.
 ```sh
 export T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE=/path/to/distribution/plugin-artifacts
 export TD_QUALIFY_SHA256='<trusted companion manifest SHA-256>'
-node --test --test-concurrency=1 --test-name-pattern='the installed release' test/adoptionHandoff.test.mjs
+node --test test/installedAdoption.test.mjs
 ```
 
 The [installed reader](test/adoptionInstalled.mjs) starts a fresh host for each
 phase and reopens the maintenance fixture’s database before handoff, after
-handoff and after retraction. This exercises the installed ordinary remote
+handoff and after retraction. It also sends `tracedecay recall-adopted` through
+T3's delivery path and checks the text the provider would receive. This exercises the installed ordinary remote
 against synthetic data. Keep the original store authoritative until a separate
 existing-user rehearsal verifies the source export, destination and callers.
 
