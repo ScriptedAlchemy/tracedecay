@@ -19,7 +19,7 @@ const directory = join(root, "dist");
 const hash = createHash("sha256");
 const policy = await readFile(join(root, "../../scripts/ci-change-scope.py"), "utf8");
 hash.update(policy);
-for (const file of ["build.ts", "package.json", "pnpm-lock.yaml", "contract.ts", "index.ts", "evidence.ts", "repository.ts", "workflow.ts", "results.ts", "sweep.ts", "run-check.ts", "verdict.ts",
+for (const file of ["build.ts", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "contract.ts", "index.ts", "evidence.ts", "repository.ts", "workflow.ts", "results.ts", "sweep.ts", "run-check.ts", "verdict.ts",
   "place-check.ts", "check-worker.ts"]) {
   hash.update(await readFile(join(root, file)));
 }

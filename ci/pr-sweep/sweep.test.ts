@@ -258,14 +258,14 @@ test("a failure is confirmed without the remote cache, and the saved plan hides 
   assert.doesNotMatch(plan, /127\.0\.0\.1/);
 });
 
-test("a check without room on local disk still runs and says so in its log", { timeout: 60_000 }, async t => {
+test("a check that no disk can hold is unknown and never runs", { timeout: 60_000 }, async t => {
   const s = await setup(t);
   process.env.SWEEP_CHECK_MIB = "1000000000";
   t.after(async () => { delete process.env.SWEEP_CHECK_MIB; });
-  await s.script("clippy", `pwd >"${s.env.root}/checkout"`);
-  assert.equal((await s.run("first", ["clippy"])).state, "passed");
-  assert.ok((await readFile(join(s.env.root, "checkout"), "utf8")).startsWith(s.env.root + "/w-"));
-  assert.match(await readFile(join(s.env.root, "results/first/1-clippy/1/log"), "utf8"), /No room for this check on the member's local disk/);
+  await s.script("clippy", `touch "${s.env.root}/executed"`);
+  const result = await s.run("first", ["clippy"]);
+  assert.equal(result.state, "incomplete");
+  await assert.rejects(access(join(s.env.root, "executed")));
 });
 
 test("a check works on local disk, and leaves nothing there", { timeout: 60_000 }, async t => {

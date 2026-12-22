@@ -1,4 +1,6 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
+import { existsSync } from "node:fs";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -14,6 +16,27 @@ const oid = /^[0-9a-f]{40}$/;
 const redirected = /^GIT_(DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|NAMESPACE|CONFIG(_.*)?|(AUTHOR|COMMITTER)_.*|REPLACE_REF_BASE|NO_REPLACE_OBJECTS|GRAFT_FILE|SHALLOW_FILE|QUARANTINE_PATH)$/;
 const gitEnv: NodeJS.ProcessEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !redirected.test(key)));
 Object.assign(gitEnv, { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TERMINAL_PROMPT: "0", GIT_NO_REPLACE_OBJECTS: "1" });
+
+/**
+ * Where this machine keeps its repository and Bazel outputs. A session workspace is served by the submitter, and each
+ * small write there waits for the network. Span keeps any exec that names /span-local on the current member.
+ */
+export const storage = (root: string) => existsSync("/span-local") ? "/span-local/pr-sweep" : root;
+
+/** Runs `use` while no other process on this machine holds the lock. The kernel releases it if this process dies. */
+async function exclusive<T>(lock: string, signal: AbortSignal, use: () => Promise<T>) {
+  const holder = spawn("flock", [lock, "sh", "-c", "echo; exec cat"], { stdio: ["pipe", "pipe", "inherit"] });
+  const ended = once(holder, "close");
+  ended.catch(() => {});
+  try {
+    const held = await Promise.race([once(holder.stdout, "data", { signal }), ended]);
+    if (!Buffer.isBuffer(held[0])) throw Error("Cannot lock " + lock);
+    return await use();
+  } finally {
+    holder.stdin.destroy();
+    holder.stdout.destroy();
+  }
+}
 
 interface GitOptions { cwd?: string; env?: NodeJS.ProcessEnv; signal?: AbortSignal }
 async function git(args: string[], { cwd, env, signal }: GitOptions = {}) {
@@ -94,23 +117,41 @@ export function fresh(p: Pull, live: Pull | undefined, tips: Map<string, string>
 export function repository(directory: string, signal: AbortSignal, remote = origin) {
   const local = (args: string[], cwd = directory, env?: NodeJS.ProcessEnv) => git(args, { cwd, env, signal });
   const names = (pulls: Pull[]) => [...new Set(pulls.flatMap(refs))];
+  const init = async () => {
+    await mkdir(directory, { recursive: true });
+    await local(["init", "--bare", "--quiet", "--template=", "--object-format=sha1"]);
+  };
+  const download = (specs: string[]) => local(["fetch", "--no-auto-maintenance", "--no-write-fetch-head", "--no-tags",
+    "--no-recurse-submodules", "--atomic", remote, ...specs]);
   return {
     /** Pins every head and target with ls-remote, fetches them, and fails closed if any moved in between. */
     async fetch(pulls: Pull[]) {
       const wanted = names(pulls);
-      await mkdir(directory, { recursive: true });
-      await local(["init", "--bare", "--quiet", "--template=", "--object-format=sha1"]);
+      await init();
       const pinned = await advertised(remote, wanted, signal, directory);
       const missing = wanted.filter(ref => !pinned.has(ref));
       if (missing.length) throw Error("Missing remote refs: " + missing.join(" "));
-      await local(["fetch", "--no-auto-maintenance", "--no-write-fetch-head", "--no-tags", "--no-recurse-submodules",
-        "--atomic", remote, ...wanted.map(ref => `+${ref}:${ref}`)]);
+      await download(wanted.map(ref => `+${ref}:${ref}`));
       const fetched = (await local(["rev-parse", ...wanted])).split("\n");
       const moved = wanted.filter((ref, i) => fetched[i] !== pinned.get(ref));
       if (moved.length) throw Error("Remote refs moved during fetch: " + moved.join(" "));
       return pinned;
     },
     tips: (pulls: Pull[]) => advertised(remote, names(pulls), signal, directory),
+    /**
+     * Brings one planned pull request to this machine by its pinned commits and repeats its test merge. The merge
+     * depends only on those commits, so another result means that this machine would test something else.
+     */
+    async adopt(p: Pull, merge: string) {
+      await mkdir(directory, { recursive: true });
+      await exclusive(directory + "/adopt.lock", signal, async () => {
+        await init();
+        const [head, base] = refs(p);
+        await download([`+${p.head}:${head}`, `+${p.target}:${base}`]);
+        const repeated = await this.merge(p);
+        if (repeated !== merge) throw Error(`Test merge of #${p.number} is ${repeated} here, but ${merge} was planned`);
+      });
+    },
     async merge(p: Pull) {
       const [head, base] = (await local(["rev-parse", ...refs(p)])).split("\n");
       if (head !== p.head) throw Error(`Head of #${p.number} moved: listed ${p.head}, fetched ${head}`);

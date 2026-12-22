@@ -6,8 +6,8 @@ import { test } from "node:test";
 import type { TestContext } from "node:test";
 import { prior } from "./evidence.ts";
 import { controller } from "./results.ts";
-import { run } from "./sessions.ts";
-import type { Open, Platform } from "./sessions.ts";
+import { members, run } from "./sessions.ts";
+import type { Machine, Open, Platform } from "./sessions.ts";
 import { save } from "./sweep.ts";
 import type { Input } from "./sweep.ts";
 import { combine, describe, judge } from "./verdict.ts";
@@ -195,4 +195,15 @@ test("a combined verdict passes only when every check passed on the same merge",
   ];
   for (const [first, other, expected] of cases)
     assert.equal(combine([first], other)[0].state, expected, JSON.stringify([first, other]));
+});
+
+test("checks run on Linux machines with memory, and a small provider only runs the application", () => {
+  const machine = (id: string, extra: Partial<Machine> = {}): Machine => ({ id, name: id, state: "ready", platform: "linux", architecture: "arm64",
+    backends: ["native-vm"], directNetworking: true, freeMemoryMiB: 60000, maxGuestMemoryMiB: 82000, ...extra });
+  const tiny = machine("tiny", { freeMemoryMiB: 5120, maxGuestMemoryMiB: 5120 });
+  const fleet = [machine("a"), machine("full", { freeMemoryMiB: 488 }), machine("mac", { platform: "darwin" }), machine("x", { architecture: "amd64" }),
+    machine("gone", { state: "unreachable" }), machine("paused", { backends: [] }), machine("offline", { directNetworking: false }), tiny, machine("b")];
+  assert.deepEqual(members(fleet, "linux/arm64"), { providers: ["a", "b", "tiny"], origin: "tiny", reserved: true });
+  assert.deepEqual(members(fleet, "linux/amd64"), { providers: ["x"], origin: "x", reserved: false });
+  assert.throws(() => members([tiny], "linux/arm64"), /No linux\/arm64 machine has 16384 MiB/);
 });

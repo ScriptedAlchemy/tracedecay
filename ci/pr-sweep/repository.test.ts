@@ -339,3 +339,24 @@ test("Git can operate in a session-owned object database", async t => {
     assert.equal(await readFile(join(cwd, "file.txt"), "utf8"), "feature");
   });
 });
+
+test("another machine repeats the planned merge from the pinned commits, whatever moved since", async t => {
+  const o = await origin(t);
+  const planner = repository(o.directory, signal, o.remote);
+  const pulls: Pull[] = [];
+  for (const number of [1, 2]) {
+    const head = await o.commit("pr-" + number, o.master, { [`f${number}.txt`]: "f\n" });
+    o.push(head, `refs/pull/${number}/head`);
+    pulls.push(o.pull(number, head, "master", o.master));
+  }
+  await planner.fetch(pulls);
+  const merges = await Promise.all(pulls.map(p => planner.merge(p)));
+  // Both branches move on after planning.
+  o.push(await o.commit("pr-1", o.master, { "f1.txt": "moved\n" }), "refs/pull/1/head");
+  o.push(await o.commit("master", o.master, { "later.txt": "later\n" }), "refs/heads/master");
+  const member = join(o.root, "member", "repository.git");
+  // The checks of one machine start together and share its repository.
+  await Promise.all([0, 0, 1, 1].map(i => repository(member, signal, o.remote).adopt(pulls[i], merges[i])));
+  assert.deepEqual(merges.map((_, i) => git(member, "rev-parse", "refs/ci/" + (i + 1))), merges);
+  await assert.rejects(repository(member, signal, o.remote).adopt(pulls[0], merges[1]), /is [0-9a-f]{40} here, but/);
+});

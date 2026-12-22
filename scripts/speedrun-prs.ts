@@ -7,7 +7,7 @@ import { CI } from "../ci/pr-sweep/contract.ts";
 import { directory, imageOptions, platforms, release } from "../ci/pr-sweep/release-lock.ts";
 import { selection } from "../ci/pr-sweep/cli.ts";
 import { prior } from "../ci/pr-sweep/evidence.ts";
-import { run } from "../ci/pr-sweep/sessions.ts";
+import { members, run } from "../ci/pr-sweep/sessions.ts";
 
 const input = selection();
 const root = join(homedir(), ".local/share/tracedecay/ci/results");
@@ -24,9 +24,22 @@ try {
     const abort = () => opening.abort(signal.reason);
     signal.addEventListener("abort", abort, { once: true });
     if (signal.aborted) abort();
-    await using span = await fabric.session({ resources: "available", ...await imageOptions(platform), platform, network: "direct", signal: opening.signal })
-      .finally(() => signal.removeEventListener("abort", abort));
-    return await use(await span.import(CI, { release: digest }));
+    const image = await imageOptions(platform);
+    const { reserved, ...selected } = members((await fabric.status()).machines, platform);
+    const span = await fabric.session({ resources: "available", ...image, ...selected, platform, network: "direct", signal: opening.signal,
+      // Names a lost member as soon as Fabric does. Its checks end without a result, which the sweep reports as unknown.
+      // A log names its machine by boot ID, because every guest has the same host name.
+      onDiagnostic: (provider, text) => { if (/boot-id=|member was lost/.test(text)) console.error(platform, provider.name, text.trim()); },
+    }).finally(() => signal.removeEventListener("abort", abort));
+    try {
+      console.log(platform, "runs on", span.members.map(m => `${m.member} (${m.cpus} CPUs)`).join(", "));
+      return await use(await span.import(CI, { release: digest, configuration: { reserved } }));
+    } finally {
+      // Every command can succeed although a member was lost, so the report is the only complete account.
+      const report = await span.close();
+      for (const member of report.members) if (member.warning) console.error(platform, member.provider.name, member.warning);
+      if (report.error) console.error(platform, "session ended with", report.error);
+    }
   }, platforms, { ...input, previous }, output);
 } catch (error) {
   // Closing a lost session can fail too, so report the first cause here.

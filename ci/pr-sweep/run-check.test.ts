@@ -188,9 +188,9 @@ test("waiting for output that never closes is bounded", { timeout: 60_000 }, asy
 
 test("a failure on full local storage is unconfirmed", { timeout: 60_000 }, async t => {
   const s = await steps(t);
-  // The shared files stay visible beside a small disk of the launcher's own.
+  // The shared files stay visible beside a small disk of the launcher's own, which has no room for the image's caches.
   const small = (size: string) => ["unshare", "--mount", "sh", "-c", `mount --bind "$0" /mnt && mount -t tmpfs -o mode=1777,size=${size} tmpfs /var/tmp &&
-    mkdir "$0" && mount --bind /mnt "$0" && cd "$0" && exec "$@"`, s.root];
+    mount -t tmpfs tmpfs /opt && mkdir -p /opt/bazel-repo-cache/content_addressable /opt/pnpm-store && mkdir "$0" && mount --bind /mnt "$0" && cd "$0" && exec "$@"`, s.root];
   await assert.rejects(s.run('head -c 32M /dev/zero >"$TMPDIR/data"', undefined, small("8m")), /Unconfirmed process exit 126/);
   assert.match(await s.output(), /Local scratch unavailable: less than 1 GiB/);
   assert.equal(await s.run("exit 0", undefined, small("8m")), 0);
@@ -198,6 +198,19 @@ test("a failure on full local storage is unconfirmed", { timeout: 60_000 }, asyn
   // Bazel deletes a failed action's sandbox, so space can be back before the step exits.
   await assert.rejects(s.run('fallocate -l 200M "$TMPDIR/data"; sleep 2.5; rm "$TMPDIR/data"; exit 7', undefined, small("1100m")),
     /Unconfirmed process exit 126/);
+});
+
+test("a failure while the guest kills processes for memory is unconfirmed", { timeout: 60_000 }, async t => {
+  const s = await steps(t);
+  const counter = join(s.root, "vmstat");
+  await writeFile(counter, "pgfault 9\noom_kill 4\n");
+  const counted = ["unshare", "--mount", "sh", "-c", 'mount --bind "$0" /proc/vmstat && exec "$@"', counter];
+  const kill = `printf 'pgfault 9\\noom_kill 5\\n' >${counter}`;
+  assert.equal(await s.run("exit 1", undefined, counted), 1);
+  await assert.rejects(s.run(kill + "; exit 1", undefined, counted), /Unconfirmed process exit 126/);
+  assert.match(await s.output(), /ran out of memory while the step failed/);
+  await writeFile(counter, "oom_kill 4\n");
+  assert.equal(await s.run(kill, undefined, counted), 0);
 });
 
 test("a scratch cleanup failure is logged and keeps the check's result", { timeout: 60_000 }, async t => {

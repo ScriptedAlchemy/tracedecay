@@ -14,6 +14,27 @@ interface Plan { planned: { pull: { number: number }; recipes: Recipe[]; problem
 /** Runs `use` in a session of one platform and closes the session afterwards. The signal cancels only the opening. */
 export type Open = <T>(platform: Platform, signal: AbortSignal, use: (ci: Client) => Promise<T>) => Promise<T>;
 
+/** What Fabric reports about one provider. */
+export interface Machine {
+  id: string; name: string; state: string; platform?: string; architecture?: string; backends?: readonly string[];
+  directNetworking?: boolean; freeMemoryMiB?: number; maxGuestMemoryMiB?: number;
+}
+/** Below this a Rust check cannot finish. */
+const enough = 16384;
+
+/**
+ * Chooses the providers of one session. Checks run on Linux machines with memory for them, not on a workstation. A
+ * provider too small for any check runs the application, so losing a machine that runs checks does not end the sweep.
+ */
+export function members(machines: readonly Machine[], platform: Platform) {
+  const usable = machines.filter(m => m.state === "ready" && m.platform === "linux" && "linux/" + m.architecture === platform &&
+    m.backends?.includes("native-vm") && m.directNetworking);
+  const workers = usable.filter(m => m.freeMemoryMiB! >= enough);
+  if (!workers.length) throw Error(`No ${platform} machine has ${enough} MiB of memory free for checks`);
+  const small = usable.find(m => m.maxGuestMemoryMiB! < enough);
+  return { providers: [...workers, ...small ? [small] : []].map(m => m.id), origin: (small ?? workers[0]).id, reserved: !!small };
+}
+
 /** Selects the checks that an ARM64 session planned but cannot run. */
 function remaining({ planned }: Plan, input: Input): Input | undefined {
   const items = planned.flatMap(({ pull, recipes, problem }) => problem ? [] :

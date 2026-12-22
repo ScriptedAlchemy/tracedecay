@@ -1,9 +1,10 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream, writeSync } from "node:fs";
-import { glob, mkdir, mkdtemp, open, readFile, rm, statfs, symlink, writeFile } from "node:fs/promises";
+import { copyFile, glob, mkdir, mkdtemp, open, readFile, rm, statfs, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { storage } from "./repository.ts";
 import type { Pull, Repository } from "./repository.ts";
 import type { Recipe, Step } from "./workflow.ts";
 
@@ -75,11 +76,14 @@ export async function execute(step: Step, cwd: string, env: NodeJS.ProcessEnv, s
 // The session workspace and a Span's /tmp are 9P exports, which refuse Unix sockets, and a Span's root is read-only.
 // Each member has its own writable /span-local disk, and Span keeps any exec that names it on the current member.
 // This script therefore picks the directory after Span has placed the step. An ordinary guest uses /var/tmp.
-// Exit 126 reports missing or full local storage as an unconfirmed attempt, not a failed check.
+// Exit 126 reports missing or full local storage, or a guest without memory, as an unconfirmed attempt, not a failed check.
 const launcher = `#!/bin/sh
 fail() { echo "Local scratch unavailable: $1" >&2; exit 126; }
 # An earlier step's checkout and Bazel output can be on another member's own disk.
 read -r member </proc/sys/kernel/random/boot_id
+# Bazel reports a compiler that the kernel killed for memory as an ordinary build failure.
+killed() { sed -n 's/^oom_kill //p' /proc/vmstat; }
+before=$(killed)
 [ "\${SWEEP_MEMBER:-$member}" = "$member" ] || fail "this step left the member that runs its check"
 base=/span-local
 [ -d "$base" ] || base=/var/tmp
@@ -133,6 +137,7 @@ kill "$watch" 2>/dev/null
 low=
 [ "$code" = 0 ] || { room && ! wait "$watch"; } || low=1
 rm -rf "$scratch"
+[ "$code" = 0 ] || [ "$(killed)" = "$before" ] || { echo "The guest ran out of memory while the step failed" >&2; exit 126; }
 [ -z "$low" ] || fail "less than 1 GiB was free on $base while the step failed"
 exit "$code"
 `;
@@ -184,9 +189,11 @@ export async function runCheck(db: Repository, p: Pull, merge: string, recipe: R
   { cache, scratch = root }: { cache?: RemoteCache | null; scratch?: string } = {}): Promise<Attempt> {
   const start = Date.now();
   const signal = AbortSignal.any([cancel, AbortSignal.timeout(recipe.minutes * 60000)]);
-  const file = join(dir, "log");
+  // Keep the growing log on this machine and hand it over once.
+  const saved = join(dir, "log"), file = scratch === root ? saved : join(scratch, "log");
   const log = await open(file, "wx");
-  if (scratch === root) writeSync(log.fd, "No room for this check on the member's local disk. Using the slower session workspace.\n");
+  const member = (await readFile("/proc/sys/kernel/random/boot_id", "utf8")).trim();
+  writeSync(log.fd, `Running on machine ${member} from ${new Date(start).toISOString()}\n`);
   const work = await mkdtemp(join(scratch, "w-"));
   try {
     if (p.fork) throw Error("Fork requires isolated execution");
@@ -201,12 +208,12 @@ export async function runCheck(db: Repository, p: Pull, merge: string, recipe: R
         GITHUB_STEP_SUMMARY: join(tmp, "summary"), BASE_SHA: p.target, HEAD_SHA: p.head,
         EVENT_NAME: "pull_request", DEFAULT_BRANCH: "master", CARGO_BAZEL_TIMEOUT: "3600", CARGO_TERM_COLOR: "always", SHARD: "fleet",
         PROFILE: "dist", FABRIC_SPAN: "local",
-        SWEEP_MEMBER: (await readFile("/proc/sys/kernel/random/boot_id", "utf8")).trim(), TD_STANDALONE_PLATFORM: "x86_64-linux", LANG: "C.UTF-8",
+        SWEEP_MEMBER: member, TD_STANDALONE_PLATFORM: "x86_64-linux", LANG: "C.UTF-8",
       };
       if (recipe.name === "gates") await symlink(await first("/usr/local/lib/node_modules/pnpm/node_modules/@pnpm/exe.linux-*/pnpm"), join(home, "bin/pnpm"));
       else env.TRACEDECAY_FABRIC_REVISION = merge;
       const rc = ["startup --batch", "startup --output_user_root=" + join(work, "bazel"),
-        "build --disk_cache=" + join(root, "actions"), "import " + join(home, "scratch.bazelrc")];
+        "build --disk_cache=" + join(storage(root), "actions"), "import " + join(home, "scratch.bazelrc")];
       if (recipe.name === "linux-test") {
         await first("/usr/local/bin/ci-linux-test");
         rc.push('test:ci --run_under="/usr/bin/setpriv --bounding-set=-dac_override,-dac_read_search"');
@@ -254,8 +261,11 @@ export async function runCheck(db: Repository, p: Pull, merge: string, recipe: R
   } catch (error) {
     return { exit: null, state: cancel.aborted ? "cancelled" : "unknown", reason: String(error), milliseconds: Date.now() - start };
   } finally {
+    const { stdout: used } = spawnSync("du", ["-sm", work], { encoding: "utf8" });
+    writeSync(log.fd, `Local disk used at the end: ${used?.split("\t")[0]} MiB\n`);
     // The verdict is already known, and a leftover directory must not replace it.
     await rm(work, { recursive: true, force: true }).catch(error => writeSync(log.fd, "Scratch cleanup failed: " + error + "\n"));
     await log.close();
+    if (file !== saved) await copyFile(file, saved);
   }
 }

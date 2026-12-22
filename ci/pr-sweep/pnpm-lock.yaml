@@ -4,16 +4,22 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+overrides:
+  '@fabric/application': file:fabric-packages/fabric-application-0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783.tgz
+  '@fabric/client': file:fabric-packages/fabric-client-0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783.tgz
+  '@fabric/contract': file:fabric-packages/fabric-contract-0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783.tgz
+  '@fabric/peer': file:fabric-packages/fabric-peer-0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783.tgz
+
 importers:
 
   .:
     dependencies:
       '@fabric/application':
-        specifier: https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/application@e53c1179e8059321974c38708cf9f3bb22c66399
-        version: https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/application@e53c1179e8059321974c38708cf9f3bb22c66399
+        specifier: file:fabric-packages/fabric-application-0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783.tgz
+        version: file:fabric-packages/fabric-application-0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783.tgz
       '@fabric/client':
-        specifier: https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/client@e53c1179e8059321974c38708cf9f3bb22c66399
-        version: https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/client@e53c1179e8059321974c38708cf9f3bb22c66399
+        specifier: file:fabric-packages/fabric-client-0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783.tgz
+        version: file:fabric-packages/fabric-client-0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783.tgz
       '@module-federation/rsbuild-plugin':
         specifier: 2.9.7
         version: 2.9.7(@rsbuild/core@2.3.10(@module-federation/runtime-tools@2.9.7))(@rspack/core@2.3.7(@module-federation/runtime-tools@2.9.7)(@swc/helpers@0.5.24))(typescript@7.1.2)
@@ -35,24 +41,24 @@ packages:
   '@emnapi/wasi-threads@2.2.0':
     resolution: {integrity: sha512-JP7OYH38Q7+pyTAe14raZHLQIK7BDKbdwji+Xi3pcd/6QkJYQH3SX4wu6EplGrGJWRepoNzedfm0G3B9Z4e9Rw==}
 
-  '@fabric/application@https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/application@e53c1179e8059321974c38708cf9f3bb22c66399':
-    resolution: {integrity: sha512-N8BDz7zV0Yj3qFnAwhWOtmBeEP4XPOKyYqpt86UPi3kdGL7ydgXsEpmGweI4j3RgUOtSifBefvjQ/pGKFpGoWA==, tarball: https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/application@e53c1179e8059321974c38708cf9f3bb22c66399}
-    version: 0.0.0-preview.e53c1179e8059321974c38708cf9f3bb22c66399
+  '@fabric/application@file:fabric-packages/fabric-application-0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783.tgz':
+    resolution: {integrity: sha512-yPKxmy9gM8vDlnxv38/N75kJ7gVtEfwZMXUCNV0BZW5unNp1ZYriBstvLOe683LBVPYlqJx4NrgtLDCOMnlBow==, tarball: file:fabric-packages/fabric-application-0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783.tgz}
+    version: 0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783
     engines: {node: '>=24.20'}
 
-  '@fabric/client@https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/client@e53c1179e8059321974c38708cf9f3bb22c66399':
-    resolution: {integrity: sha512-vr67ePCNZQmiikQbnsn7kH6tfabJnZh4AhL+HDITKhmll5XAaYZyVQ4qJTEfxSDk6M9Ydf+14ApuTf0OiBKgog==, tarball: https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/client@e53c1179e8059321974c38708cf9f3bb22c66399}
-    version: 0.0.0-preview.e53c1179e8059321974c38708cf9f3bb22c66399
+  '@fabric/client@file:fabric-packages/fabric-client-0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783.tgz':
+    resolution: {integrity: sha512-9VMBFnwHEcSRs4X7d4ddIBltaag+hs3MBDdMy6U1Ot/vPjdDh1toXEZrQZFQOoWLXoQF0B91nGqMcD35AfUz4Q==, tarball: file:fabric-packages/fabric-client-0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783.tgz}
+    version: 0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783
     engines: {node: '>=24.20'}
 
-  '@fabric/contract@https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/contract@e53c1179e8059321974c38708cf9f3bb22c66399':
-    resolution: {integrity: sha512-nIjubls2eqJtzK7sJ11MyFk5gi1JvmG0BUgV0D2dvJOFEyILHRsE6vqrWnh7BWq87Y4y2p85d9VXl66pNY8ncw==, tarball: https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/contract@e53c1179e8059321974c38708cf9f3bb22c66399}
-    version: 0.0.0-preview.e53c1179e8059321974c38708cf9f3bb22c66399
+  '@fabric/contract@file:fabric-packages/fabric-contract-0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783.tgz':
+    resolution: {integrity: sha512-uX35wUrWQ0NUoshl1TBHnloL/5N4Hejkjpl1uiSu3z4QnwyhSpVDeFqemwlNFm9qcI4HmN0yfdFcjwCvGfn3xg==, tarball: file:fabric-packages/fabric-contract-0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783.tgz}
+    version: 0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783
     engines: {node: '>=24.20'}
 
-  '@fabric/peer@https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/peer@e53c1179e8059321974c38708cf9f3bb22c66399':
-    resolution: {integrity: sha512-hQ0iH+CiJTQnlKxh5yBT5t6Kqzm3DiCiZRHp0NOXLXVJJWOt8avAhgMqlWJrQVu3iuouDmuKqAj11oXhORBh3A==, tarball: https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/peer@e53c1179e8059321974c38708cf9f3bb22c66399}
-    version: 0.0.0-preview.e53c1179e8059321974c38708cf9f3bb22c66399
+  '@fabric/peer@file:fabric-packages/fabric-peer-0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783.tgz':
+    resolution: {integrity: sha512-BL0hh3FSXZGkCXZGgoDWTvK0mgMWB4g8CWcNByKQO2iIWEtour7VBxCgDO020qKcZmfkHbamgRG3SkvMzLeJcA==, tarball: file:fabric-packages/fabric-peer-0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783.tgz}
+    version: 0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783
     engines: {node: '>=24.20'}
 
   '@module-federation/bridge-react-webpack-plugin@2.9.7':
@@ -519,26 +525,26 @@ snapshots:
       tslib: 2.9.1
     optional: true
 
-  '@fabric/application@https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/application@e53c1179e8059321974c38708cf9f3bb22c66399':
+  '@fabric/application@file:fabric-packages/fabric-application-0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783.tgz':
     dependencies:
-      '@fabric/client': https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/client@e53c1179e8059321974c38708cf9f3bb22c66399
-      '@fabric/contract': https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/contract@e53c1179e8059321974c38708cf9f3bb22c66399
-      '@fabric/peer': https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/peer@e53c1179e8059321974c38708cf9f3bb22c66399
+      '@fabric/client': file:fabric-packages/fabric-client-0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783.tgz
+      '@fabric/contract': file:fabric-packages/fabric-contract-0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783.tgz
+      '@fabric/peer': file:fabric-packages/fabric-peer-0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783.tgz
       '@module-federation/runtime': 2.9.7
       effect: 4.2.1
 
-  '@fabric/client@https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/client@e53c1179e8059321974c38708cf9f3bb22c66399':
+  '@fabric/client@file:fabric-packages/fabric-client-0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783.tgz':
     dependencies:
-      '@fabric/contract': https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/contract@e53c1179e8059321974c38708cf9f3bb22c66399
-      '@fabric/peer': https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/peer@e53c1179e8059321974c38708cf9f3bb22c66399
+      '@fabric/contract': file:fabric-packages/fabric-contract-0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783.tgz
+      '@fabric/peer': file:fabric-packages/fabric-peer-0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783.tgz
       '@module-federation/runtime': 2.9.7
       effect: 4.2.1
 
-  '@fabric/contract@https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/contract@e53c1179e8059321974c38708cf9f3bb22c66399': {}
+  '@fabric/contract@file:fabric-packages/fabric-contract-0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783.tgz': {}
 
-  '@fabric/peer@https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/peer@e53c1179e8059321974c38708cf9f3bb22c66399':
+  '@fabric/peer@file:fabric-packages/fabric-peer-0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783.tgz':
     dependencies:
-      '@fabric/contract': https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/contract@e53c1179e8059321974c38708cf9f3bb22c66399
+      '@fabric/contract': file:fabric-packages/fabric-contract-0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783.tgz
 
   '@module-federation/bridge-react-webpack-plugin@2.9.7':
     dependencies:
@@ -844,8 +850,8 @@ snapshots:
 
   adm-zip@0.6.1: {}
 
-  ajv-formats@3.0.1:
-    dependencies:
+  ajv-formats@3.0.1(ajv@8.20.0):
+    optionalDependencies:
       ajv: 8.20.0
 
   ajv-keywords@5.1.0(ajv@8.20.0):
@@ -898,7 +904,7 @@ snapshots:
     dependencies:
       '@types/json-schema': 7.0.15
       ajv: 8.20.0
-      ajv-formats: 3.0.1
+      ajv-formats: 3.0.1(ajv@8.20.0)
       ajv-keywords: 5.1.0(ajv@8.20.0)
 
   tapable@2.3.0: {}

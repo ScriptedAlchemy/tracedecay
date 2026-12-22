@@ -3,8 +3,8 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "@fabric/application": "https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/application@e53c1179e8059321974c38708cf9f3bb22c66399",
-    "@fabric/client": "https://pkg.pr.new/ScriptedAlchemy/fabric/@fabric/client@e53c1179e8059321974c38708cf9f3bb22c66399",
+    "@fabric/application": "file:fabric-packages/fabric-application-0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783.tgz",
+    "@fabric/client": "file:fabric-packages/fabric-client-0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783.tgz",
     "@module-federation/runtime": "2.9.7",
     "@module-federation/rsbuild-plugin": "2.9.7",
     "@rsbuild/core": "2.3.10"

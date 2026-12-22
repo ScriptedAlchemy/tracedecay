@@ -24,7 +24,7 @@ test("Span places the check, and its own processes stay beside it", async t => {
   assert.equal((await placeCheck(s.worker, s.job, never)).reason, "gates,local,");
 });
 
-test("checks claim shares of the member's disk and otherwise use the workspace", { timeout: 60_000 }, async t => {
+test("checks claim shares of the member's disk and wait for room", { timeout: 60_000 }, async t => {
   const s = await job(t, `
     const { writeFileSync, existsSync } = await import("node:fs");
     const [, , input, scratch] = process.argv, { merge, root } = JSON.parse(input);
@@ -40,17 +40,22 @@ test("checks claim shares of the member's disk and otherwise use the workspace",
   for (const merge of names) {
     await mkdir(join(s.root, "dir-" + merge));
     running.push(placeCheck(s.worker, { ...s.job, merge, dir: join(s.root, "dir-" + merge) }, never));
-    while (!(await readdir(s.root)).includes(merge)) await new Promise(resolve => setTimeout(resolve, 10));
+    if (merge !== "third") while (!(await readdir(s.root)).includes(merge)) await new Promise(resolve => setTimeout(resolve, 10));
   }
   const claims = async () => (await readdir("/var/tmp")).filter(name => name.startsWith("sweep-check."));
+  await new Promise(resolve => setTimeout(resolve, 1500));
   assert.equal((await claims()).length, 2);
+  assert.ok(!(await readdir(s.root)).includes("third"));
   await writeFile(join(s.root, "finish"), "");
   const [killed, second, third] = await Promise.all(running);
   assert.equal(killed.state, "unknown");
   assert.match(second.reason, /^\/var\/tmp\/sweep-check\./);
-  assert.equal(third.reason, s.root);
+  assert.match(third.reason, /^\/var\/tmp\/sweep-check\./);
   // Even a killed check gives its space back.
   while ((await claims()).length) await new Promise(resolve => setTimeout(resolve, 10));
+  process.env.SWEEP_CHECK_MIB = String(Math.ceil(disk.blocks * disk.bsize / 2 ** 20 * 2));
+  const refused = await placeCheck(s.worker, s.job, never);
+  assert.deepEqual([refused.state, /disk has \d+ MiB/.test(refused.reason)], ["unknown", true]);
 });
 
 test("a check process without a result is unknown, never passed", async t => {
@@ -68,7 +73,7 @@ test("cancelling lets the check report, and ends one that does not", async t => 
   for (const [handler, reason] of [[`console.log('${cancelled}'); process.exit()`, /^saved$/], ["", /SIGKILL/]] as const) {
     const s = await job(t, `process.on("SIGTERM", () => { ${handler} }); setInterval(() => {}, 1000); ${ready}`);
     const stop = new AbortController();
-    const attempt = placeCheck(s.worker, s.job, stop.signal, 200);
+    const attempt = placeCheck(s.worker, s.job, stop.signal, false, 200);
     while (!(await readdir(s.root)).includes("ready")) await new Promise(resolve => setTimeout(resolve, 10));
     stop.abort();
     assert.equal((await attempt).state, "cancelled");
