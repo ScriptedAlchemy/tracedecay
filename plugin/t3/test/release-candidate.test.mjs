@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
-import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { createServer as createHttpServer } from 'node:http';
 import { createServer } from 'node:https';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -11,9 +12,12 @@ import { promisify } from 'node:util';
 import { gzipSync } from 'node:zlib';
 import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
 import { companionManifest, companionName, pinnedVariants, sha256, targetKey, workerResources } from '../distribution.mjs';
+import { archiveName, checkedPins, fileSha256, packArchive, pinFor, publishRelease, readPins, releaseState, releaseTag,
+  requirePinned, selectPin } from '../companion-release.mjs';
 import { packageRelease } from '../package.mjs';
 import { expectedQuery, isolationCheck, receiptKind, requiredChecks } from '../qualification.mjs';
-import { advertisedTargets, stageImmutableCandidate, stageReviewedCandidate, verifyHostedCandidate }
+import { advertisedTargets, packCandidate, stageImmutableCandidate, stageReviewedCandidate, verifyArchive,
+  verifyHostedCandidate }
   from '../release-candidate.mjs';
 import { traceDecayRelease } from '../src/release.ts';
 import { elf, machO, pe, syntheticBuild } from './syntheticTargets.mjs';
@@ -353,6 +357,209 @@ test('hosted verification reviews provenance and the release ID before any HTTPS
   assert.equal(fetched.length, 1);
 });
 
+const pinOfRelease = (number, change = {}) => ({ ...pinFor({ releaseId: `tracedecay-v${number}`,
+  traceDecayRevision: 'a'.repeat(40), companionSha256: 'b'.repeat(64), archiveSha256: 'c'.repeat(64) }), ...change });
+
+test('the pin file accepts only complete, increasing release pins', async () => {
+  assert.ok(await readPins());
+  const pins = (...releases) => ({ format: 1, releases });
+  const both = checkedPins(pins(pinOfRelease(40), pinOfRelease(41)));
+  assert.equal(selectPin(both, 'tracedecay-v41').previous.releaseId, 'tracedecay-v40');
+  assert.equal(selectPin(both, 'tracedecay-v40').previous, undefined);
+  assert.equal(selectPin(both, 'tracedecay-v42').previous.releaseId, 'tracedecay-v41');
+  for (const releases of [[pinOfRelease(40), pinOfRelease(40)], [pinOfRelease(41), pinOfRelease(40)]])
+    assert.throws(() => checkedPins(pins(...releases)), /must increase and never repeat/);
+  for (const change of [{ companionSha256: 'B'.repeat(64) }, { archiveSha256: undefined }, { traceDecayRevision: 'a' },
+    { releaseId: 'v40' }, { url: 'https://example.com/tracedecay-v40-companion.tar' }, { note: 'extra' }])
+    assert.throws(() => checkedPins(pins(pinOfRelease(40, change))), /A companion pin needs exactly/);
+  const { url: _url, ...built } = pinOfRelease(41);
+  assert.equal(requirePinned(both, built).releaseId, 'tracedecay-v41');
+  assert.throws(() => requirePinned(both, { ...built, releaseId: 'tracedecay-v42' }), /No reviewed pin names tracedecay-v42/);
+  for (const [field, value] of [['companionSha256', 'd'.repeat(64)], ['archiveSha256', 'd'.repeat(64)],
+    ['traceDecayRevision', 'd'.repeat(40)]])
+    assert.throws(() => requirePinned(both, { ...built, [field]: value }), new RegExp(`names a different ${field}`));
+});
+
+test('a packed candidate has reproducible bytes and is reviewed again after an HTTPS download',
+  { timeout: 60_000 }, async t => {
+    const root = await fixture(t);
+    const { incoming, pin: companionSha256, releaseId } = await candidate(root);
+    const outputs = [join(root, 'packed-1'), join(root, 'packed-2')];
+    for (const output of outputs) {
+      await mkdir(output);
+      await utimes(join(incoming, 'provenance.json'), new Date(), new Date(outputs.indexOf(output) * 1e6));
+      await packCandidate(incoming, output, companionSha256);
+    }
+    const archive = join(outputs[0], archiveName(releaseId));
+    const pin = JSON.parse(await readFile(join(outputs[0], 'pin.json')));
+    assert.deepEqual(pin, JSON.parse(await readFile(join(outputs[1], 'pin.json'))));
+    assert.equal(await fileSha256(archive), pin.archiveSha256);
+    await assert.rejects(packCandidate(incoming, root, '0'.repeat(64)), /trusted SHA-256 pin/);
+
+    // GitHub answers with a redirect to its storage host.
+    let fault;
+    const { server, cert, origin } = await selfSignedServer(root, async (req, res) => {
+      if (req.url === '/release.tar') return res.writeHead(302, { location: '/storage' }).end();
+      if (fault === 'missing') return res.writeHead(404).end();
+      const bytes = await readFile(archive);
+      if (fault === 'changed') bytes[600] ^= 1;
+      res.end(fault === 'truncated' ? bytes.subarray(0, 4096) : bytes);
+    });
+    t.after(() => { server.closeAllConnections(); server.close(); });
+    const output = join(root, 'opened');
+    const verify = (source = `${origin}/release.tar`, archiveSha256 = pin.archiveSha256, companion = companionSha256) =>
+      run(process.execPath, [script, 'verify-hosted', source, archiveSha256, companion, output],
+        { env: { PATH: process.env.PATH, NODE_EXTRA_CA_CERTS: cert } });
+    for (const [failure, error] of [['missing', /HTTP 404/], ['changed', /archive differs from its trusted/],
+      ['truncated', /archive differs from its trusted/]]) {
+      fault = failure;
+      await assert.rejects(verify(), error);
+      assert.equal(existsSync(output), false);
+    }
+    fault = undefined;
+    await assert.rejects(verify(undefined, '0'.repeat(64)), /archive differs from its trusted/);
+    await assert.rejects(verify(undefined, undefined, '0'.repeat(64)), /companion differs from the trusted/);
+    await assert.rejects(verify('http://127.0.0.1:1/release.tar'), /credential-free HTTPS/);
+    assert.equal(existsSync(output), false);
+    const opened = JSON.parse((await verify()).stdout);
+    assert.deepEqual([opened.releaseId, opened.companionSha256, opened.directory],
+      [releaseId, companionSha256, join(output, 'assets')]);
+    await stageReviewedCandidate(output, outputs[1], companionSha256);
+    await assert.rejects(verify(), /Choose a new directory/);
+    // A dry run opens its local archive with the same command.
+    await rm(output, { recursive: true });
+    assert.deepEqual(JSON.parse((await verify(archive)).stdout), { ...opened, source: archive });
+    assert.deepEqual((await readdir(root)).filter(name => name.startsWith('.companion-')), []);
+  });
+
+// Keeps releases the way GitHub does: drafts have no tag, publishing creates
+// it, and asset digests come from the bytes received.
+async function releaseHost(t, { immutable = true } = {}) {
+  const host = { releases: [], tags: {}, writes: [], immutable };
+  let nextId = 1;
+  const server = createHttpServer(async (req, res) => {
+    const url = new URL(req.url, 'http://localhost');
+    const path = url.pathname.replace('/repos/ScriptedAlchemy/tracedecay', '');
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = Buffer.concat(chunks);
+    const reply = (status, value) => res.writeHead(status, { 'content-type': 'application/json' }).end(value && JSON.stringify(value));
+    if (req.method !== 'GET') host.writes.push(`${req.method} ${path}`);
+    const release = host.releases.find(item => path.startsWith(`/releases/${item.id}`));
+    if (req.method === 'GET' && path === '/releases')
+      return reply(200, host.releases.slice((url.searchParams.get('page') - 1) * 100, url.searchParams.get('page') * 100));
+    if (req.method === 'GET' && path.startsWith('/git/ref/tags/')) {
+      const sha = host.tags[path.slice('/git/ref/tags/'.length)];
+      return sha ? reply(200, { object: { sha } }) : reply(404, {});
+    }
+    if (req.method === 'POST' && path === '/releases') {
+      const created = { ...JSON.parse(body), id: nextId++, assets: [] };
+      created.upload_url = `http://127.0.0.1:${server.address().port}/repos/ScriptedAlchemy/tracedecay/releases/${created.id}/assets{?name,label}`;
+      host.releases.push(created);
+      return reply(201, created);
+    }
+    if (req.method === 'DELETE') {
+      for (const item of host.releases) item.assets = item.assets.filter(asset => !path.endsWith(`/assets/${asset.id}`));
+      return reply(204);
+    }
+    if (req.method === 'POST' && host.failUpload) return reply(502, {});
+    if (req.method === 'POST') {
+      const stored = host.corrupt ? body.subarray(1) : body;
+      release.assets.push({ id: nextId++, name: url.searchParams.get('name'), state: 'uploaded', size: stored.length,
+        digest: `sha256:${sha256(stored)}` });
+      return reply(201, release.assets.at(-1));
+    }
+    Object.assign(release, JSON.parse(body), { immutable: host.immutable });
+    host.tags[release.tag_name] = release.target_commitish;
+    return reply(200, release);
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  return Object.assign(host, { options: { api: `http://127.0.0.1:${server.address().port}`, token: 'synthetic' } });
+}
+
+async function pinnedArchive(root) {
+  const { incoming, pin: companionSha256, releaseId } = await candidate(root);
+  const archive = join(root, archiveName(releaseId));
+  const { archiveSha256, size } = await packArchive(incoming, archive);
+  const pin = pinFor({ releaseId, traceDecayRevision: source.traceDecayRevision, companionSha256, archiveSha256 });
+  return { archive, pin, size, releaseId, tag: releaseTag(releaseId), pins: { format: 1, releases: [pin] } };
+}
+
+test('publication needs the reviewed pin, publishes once and is safe to rerun', async t => {
+  const root = await fixture(t);
+  const { archive, pin, pins, size, releaseId, tag } = await pinnedArchive(root);
+  const host = await releaseHost(t);
+  // Unrelated releases fill the first page.
+  host.releases.push(...Array.from({ length: 100 }, (_, id) => ({ id: `other-${id}`, tag_name: `v1.0.0-beta.${id}`, assets: [] })));
+  const publish = (file = archive, reviewed = pins) => publishRelease(reviewed, releaseId, file, host.options);
+  await assert.rejects(publish(archive, { format: 1, releases: [] }), /No reviewed pin names/);
+  const changed = join(root, 'changed.tar');
+  await writeFile(changed, 'other bytes');
+  await assert.rejects(publish(changed), /differs from its reviewed pin/);
+  assert.deepEqual(host.writes, []);
+  assert.deepEqual(await releaseState(pin, size, host.options), { state: 'unused' });
+
+  // An upload that fails leaves a draft, which the rerun resumes.
+  host.failUpload = true;
+  await assert.rejects(publish(), /HTTP 502/);
+  host.failUpload = false;
+  const draft = host.releases.at(-1);
+  assert.equal(draft.draft, true);
+  draft.assets.push({ id: 'partial', name: archiveName(releaseId), state: 'starter', size: 0 });
+  assert.deepEqual(await publish(), { state: 'published', url: pin.url });
+  assert.equal(host.releases.filter(release => release.tag_name === tag).length, 1);
+  assert.deepEqual([draft.draft, draft.prerelease, draft.make_latest, draft.assets.length], [false, true, 'false', 1]);
+  assert.equal(host.tags[tag], pin.traceDecayRevision);
+  const writes = host.writes.length;
+  assert.deepEqual(await publish(), { state: 'published', url: pin.url });
+  assert.equal(host.writes.length, writes);
+});
+
+test('a used release ID is never published again with other bytes', async t => {
+  const root = await fixture(t);
+  const { archive, pin, pins, releaseId, tag } = await pinnedArchive(root);
+  const asset = async () => ({ id: 'asset', name: archiveName(releaseId), state: 'uploaded', size: (await stat(archive)).size,
+    digest: `sha256:${pin.archiveSha256}` });
+  const refused = async (prepare, error) => {
+    const host = await releaseHost(t);
+    await prepare(host);
+    await assert.rejects(publishRelease(pins, releaseId, archive, host.options), error);
+    assert.deepEqual(host.writes, []);
+  };
+  const existing = (host, change, tagged = true) => {
+    host.releases.push({ id: 'existing', tag_name: tag, draft: false, immutable: true,
+      target_commitish: pin.traceDecayRevision, assets: [], ...change });
+    if (tagged) host.tags[tag] = pin.traceDecayRevision;
+  };
+  const different = /already published with different bytes/;
+  await refused(async host => existing(host, { assets: [{ ...await asset(), digest: `sha256:${'0'.repeat(64)}` }] }), different);
+  await refused(host => existing(host, {}), different);
+  await refused(async host => existing(host, { assets: [await asset(), { ...await asset(), name: 'extra' }] }), different);
+  await refused(async host => existing(host, { assets: [await asset()], immutable: false }), /does not report it as immutable/);
+  await refused(host => { host.tags[tag] = 'f'.repeat(40); }, /already names another commit/);
+  await refused(host => { host.tags[tag] = pin.traceDecayRevision; }, /was used before/);
+  const draft = /holds a different commit or bytes/;
+  await refused(host => existing(host, { draft: true, target_commitish: 'f'.repeat(40) }, false), draft);
+  await refused(async host => existing(host, { draft: true, assets: [{ ...await asset(), size: 1 }] }, false), draft);
+  await refused(host => { existing(host, { draft: true }, false); existing(host, { draft: true }, false); }, /Several drafts/);
+
+  // Damaged storage is caught while the release is still a draft.
+  const corrupt = await releaseHost(t);
+  corrupt.corrupt = true;
+  await assert.rejects(publishRelease(pins, releaseId, archive, corrupt.options), /different commit or bytes/);
+  assert.equal(corrupt.releases[0].draft, true);
+  assert.deepEqual(corrupt.tags, {});
+  const mutable = await releaseHost(t, { immutable: false });
+  await assert.rejects(publishRelease(pins, releaseId, archive, mutable.options), /does not report it as immutable/);
+});
+
+test('the publish command stops before any request until the operator confirms immutable releases', async () => {
+  await assert.rejects(run(process.execPath, [join(import.meta.dirname, '../companion-release.mjs'), 'publish', 'tracedecay-v40', 'x'],
+    { env: { PATH: process.env.PATH } }), /Turn on immutable releases/);
+});
+
 // The real merge needs the emitted remotes and worker helper, so this runs
 // where a native build exists, as in the macOS remotes job.
 const nativeBuild = existsSync(join(dist, 'native-build.json'));
@@ -399,6 +606,11 @@ test('assembly merges qualified handoffs, and a new run or attempt cannot restag
     assert.deepEqual(provenance.runtimes, t3Runtimes);
     assert.deepEqual(provenance.targets.map(item => item.build.target), advertisedTargets);
     assert.deepEqual(provenance.targets.map(item => item.build.companionSha256), advertisedTargets.map(target => pins[target]));
+    const packed = join(root, 'packed');
+    await mkdir(packed);
+    const { archive, pin } = await packCandidate(assembled.directory, packed, assembled.companionSha256);
+    const opened = await verifyArchive(archive, pin.archiveSha256, pin.companionSha256, join(root, 'opened'));
+    assert.deepEqual([opened.releaseId, pin.traceDecayRevision], [assembled.releaseId, source.traceDecayRevision]);
     const staging = join(root, 'releases');
     await mkdir(staging);
     const staged = await stageReviewedCandidate(assembled.directory, staging, assembled.companionSha256);

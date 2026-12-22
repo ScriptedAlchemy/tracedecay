@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Behavioral tests for immutable release recovery planning."""
+"""Behavioral tests for planning the rest of a draft release."""
 
 from __future__ import annotations
 
@@ -34,6 +34,7 @@ def invoke(
     profile: str,
     *,
     with_execution_manifest: bool = True,
+    state: str = "draft",
 ) -> subprocess.CompletedProcess[str]:
     (root / "assets").write_text("\n".join(assets), encoding="utf-8")
     for output in ("github-output", "retained"):
@@ -54,6 +55,8 @@ def invoke(
             "v1.2.3",
             "--profile",
             profile,
+            "--release-state",
+            state,
             "--asset-names",
             str(root / "assets"),
             "--retained-output",
@@ -81,20 +84,13 @@ def run(
 
 
 def refuses(
-    root: Path, assets: tuple[str, ...], reason: str, profile: str = "stable"
+    root: Path, assets: tuple[str, ...], reason: str, profile: str = "stable", state: str = "draft"
 ) -> None:
-    completed = invoke(root, assets, profile)
+    completed = invoke(root, assets, profile, state=state)
     if completed.returncode != 1 or completed.stderr != f"{reason}\n":
         raise AssertionError(completed.stdout + completed.stderr)
     if (root / "github-output").exists() or (root / "retained").exists():
         raise AssertionError("a refused plan still wrote release outputs")
-
-
-def premature_metadata(asset: str) -> str:
-    return (
-        f"final release metadata exists before all immutable artifacts ({asset}); "
-        "refusing destructive recovery"
-    )
 
 
 def dashboard_recovery_cases(root: Path, profile: str, native_assets: tuple[str, ...]) -> None:
@@ -107,8 +103,7 @@ def dashboard_recovery_cases(root: Path, profile: str, native_assets: tuple[str,
         ((tarball,), "false"),
         ((tarball, inventory, checksum), "false"),
     ):
-        # A dashboard addition to a release with finalized native assets does
-        # not require another native build.
+        # A missing dashboard does not require another native build.
         completed = invoke(root, (*native_assets, *dashboard_assets), profile)
         assert completed.returncode == 0, completed.stderr
         outputs = dict(
@@ -119,16 +114,27 @@ def dashboard_recovery_cases(root: Path, profile: str, native_assets: tuple[str,
         assert outputs["build_required"] == "false"
         assert outputs["package_build_required"] == "false"
         assert json.loads(outputs["matrix"]) == {"include": []}
+        # The checksum and inventory describe one tarball, so they go with it.
+        kept = dashboard_assets if tarball in dashboard_assets else ()
         assert (root / "retained").read_text(encoding="utf-8").splitlines() == sorted(
-            set(native_assets + dashboard_assets) - {"SHA256SUMS", "install.sh"}
+            set(native_assets + kept) - {"SHA256SUMS", "install.sh"}
         )
     completed = invoke(root, (*native_assets, tarball, "other.tgz"), profile)
     assert completed.returncode == 1
     assert completed.stderr == "unexpected existing release assets: other.tgz\n"
 
-    completed = invoke(root, (tarball, "SHA256SUMS"), profile)
-    assert completed.returncode == 1
-    assert completed.stderr == premature_metadata("SHA256SUMS") + "\n"
+    # A public release is final: complete, or refused without a build.
+    complete = (*native_assets, tarball, inventory, checksum)
+    completed = invoke(root, complete, profile, state="published")
+    assert completed.returncode == 0, completed.stderr
+    for absent in complete:
+        refuses(
+            root,
+            tuple(asset for asset in complete if asset != absent),
+            f"v1.2.3 is already public without {absent}; public releases are final, so ship the next version",
+            profile,
+            "published",
+        )
 
     # Native assets alone still owe the release its dashboard package.
     run(root, native_assets, profile)
@@ -250,7 +256,8 @@ def main() -> None:
         build_required, matrix, retained = run(root, (linux_binary,))
         assert build_required == "true"
         assert matrix == TARGETS
-        assert retained == [linux_binary]
+        # The rebuild replaces a lone archive instead of pairing with it.
+        assert retained == []
 
         build_required, matrix, retained = run(root, (linux_binary, linux_mcpb))
         assert build_required == "true"
@@ -286,8 +293,9 @@ def main() -> None:
             )
         )
 
-        refuses(root, (linux_binary, "SHA256SUMS"), premature_metadata("SHA256SUMS"))
-        refuses(root, (linux_binary, "install.sh"), premature_metadata("install.sh"))
+        # A draft's checksums and installer are rewritten, so they block nothing.
+        build_required, matrix, retained = run(root, (linux_binary, "SHA256SUMS", "install.sh"))
+        assert (matrix, retained) == (TARGETS, [])
         build_required, matrix, retained = run(
             root,
             (
@@ -352,7 +360,6 @@ def main() -> None:
             )
         )
 
-        refuses(root, (beta_linux, "install.sh"), premature_metadata("install.sh"), profile="beta")
         dashboard_recovery_cases(root, "stable", stable_assets)
         dashboard_recovery_cases(root, "beta", beta_assets)
         runner_authority_cases(root)
