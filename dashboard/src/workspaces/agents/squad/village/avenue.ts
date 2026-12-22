@@ -45,10 +45,11 @@ export function avenueOffset(z: number) {
 /** The band that a point belongs to. Bands meet at the creek between them. */
 export const bandAt = (z: number) => Math.floor((z - firstLane + laneSpacing / 2) / (laneSpacing * bandSpan));
 
-// A hill fills the block between two creeks. It climbs from the shore lane, is
-// highest past the middle and is level again before the next creek, so cross
-// streets, creeks and bridges never leave the height of the coast avenue.
-const slope = [0, .25, .5, .75, .95, 1, .8, .55, .3, 0];
+// A hill fills the block between two creeks. It climbs four lanes from the shore
+// lane and falls four more, and is level again before the next creek, so cross
+// streets, creeks and bridges never leave the height of the coast avenue. Its
+// last lane is almost down, because only a few steps of road are left there.
+const slope = [0, .26, .52, .78, 1, .8, .54, .28, .05, 0];
 export function hillProfile(z: number) {
   const { row, t } = stretch(z);
   if (row < 0) return 0;

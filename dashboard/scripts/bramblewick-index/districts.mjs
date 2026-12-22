@@ -119,8 +119,8 @@ const reservation = 2;
 /** The most paths a survey remembers, so that its saved form stays within the reader's cache. */
 const memory = 160_000;
 
-/** The most a hill rises. Between two lanes it climbs a quarter of this. */
-const hillTop = 6;
+/** The most a hill rises. Its steepest road climbs one in five. */
+const hillTop = 12;
 /** A survey reply carries every hill. Ground past this many stays level. */
 const hillLimit = 255;
 
