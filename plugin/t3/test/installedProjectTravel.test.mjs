@@ -699,8 +699,8 @@ async function travel(t, id) {
         await reachable('square', toggle);
         const before = await page.waitForFunction(() => {
           const { ready, presented, size } = window.squareFrame();
-          // The canvas follows a new viewport a few frames later.
-          return ready && size[0] === innerWidth && Math.abs(presented.matrix[14]) < .001 && { ...presented, size };
+          // The canvas follows a new viewport a few frames later, and its drawing buffer after that.
+          return ready && size[0] === innerWidth && Math.abs(size[2] / size[3] - size[0] / size[1]) < .01 && Math.abs(presented.matrix[14]) < .001 && { ...presented, size };
         });
         const start = await before.jsonValue();
         record.start = start;
@@ -1009,7 +1009,7 @@ async function travel(t, id) {
           await street$.focus();
           await page.keyboard.down('ArrowUp');
           try {
-            await street$.locator('[aria-label="Project street"]').waitFor();
+            await street$.locator('[aria-label="Project street"]').waitFor({ timeout: strideMs });
           } finally {
             await page.keyboard.up('ArrowUp');
           }
