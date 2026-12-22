@@ -16,7 +16,7 @@ Start with a question the route should answer. For example, can I get from a roa
 ## Walk to the door
 
 - Focus **Walk Bramblewick**. At Market square choose **Village footpath** or press Left or Right. Hold Up to advance, release, then hold Down to retrace. Release keys on failure too. Touch users hold the on-screen arrows. Drag to look around. Check the sign, road and gate at each turn.
-- For a known address use **Find file**, enter the repository-relative **Project file path** and choose **Walk to file**. For a manual route use **Next street**, **Enter folder** and **Parent folder** at the hall as needed. Verify the complete file path at the gate. Record any **Go to gate** or **Return to square** shortcut.
+- For a known address use **Find file**, enter the repository-relative **Project file path** and choose **Walk to file**. For a manual route keep pressing Right at a gate. It walks door to door through streets, folders and projects as they load. **Enter folder** and **Parent folder** are shortcuts. **Next street** appears only for indexes without permanent lots. Verify the complete file path at the gate. Record any **Go to gate** or **Return to square** shortcut.
 - For a continuity check use ordinary movement. Capture departure, intermediate steps, the crossing and arrival. Follow the same road back. Compare overview and street at the same gate and water crossing. A path across a bridge alone says nothing about code dependencies.
 
 ## Check a dependency at both gates

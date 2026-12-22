@@ -55,13 +55,13 @@ export function water(opaque = false) {
 
 // Mesh coordinates are local to the terrain section that starts at `start`.
 export function creek(parent: T.Group, start: number, zc: number, seed: number, mouth: number,
-  seaward: (x: number) => number) {
+  seaward: (x: number) => number, upstream?: number) {
   const root = group(parent, 0, 0, zc - start);
   root.name = 'creek';
   const offset = avenueOffset(zc);
   const level = creekWater(zc);
   const east = offset + springX;
-  const length = offset + springBank - mouth;
+  const length = (upstream ?? offset + springBank) - mouth;
   const center = mouth + length / 2;
   // Carry the sheet under the banks and below the sea. Ending it exactly
   // at sea level leaves both edges exposed as the beach falls away.
@@ -76,6 +76,7 @@ export function creek(parent: T.Group, start: number, zc: number, seed: number, 
   const sheet = shape(root, channel, water(), center, level, 0);
   sheet.rotation.x = -Math.PI / 2;
   sheet.name = 'creek-water';
+  if (upstream !== undefined) return root;
   // The spring pool: a ring of stones where the water leaves the ridge.
   const pool = group(root, east - .4, level, 0);
   pool.name = 'creek-spring';

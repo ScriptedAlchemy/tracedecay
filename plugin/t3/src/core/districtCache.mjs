@@ -8,7 +8,9 @@ import { digest } from './workerSources.mjs';
 // answer lookups for names in the new census. It cannot enumerate doors.
 const limit = 16 * 1024 * 1024;
 const checkouts = 8;
-const filename = 'bramblewick-land-v2.json';
+const filename = 'bramblewick-land-v3.json';
+// Its plan predates side avenues. Every checkout is planned once more.
+const retired = 'bramblewick-land-v2.json';
 
 function snapshot(checkout, survey) {
   // A digest alone occupies 64 ASCII bytes. Refuse oversized hints before
@@ -64,16 +66,25 @@ async function publish(directory, text, signal) {
     }
     signal.throwIfAborted();
     await rename(temporary, join(directory, filename));
+    await rm(join(directory, retired), { force: true });
   } finally {
     await rm(temporary, { force: true });
   }
 }
 
-// Only the host's derived worker cache permits disk writes. Readers without
-// that grant share bounded, process-local allocation hints across reopenings.
+// Only the host's derived worker cache permits writing files. The standalone
+// dashboard supplies its own `lots` store. Readers with neither share bounded,
+// process-local allocation hints across reopenings.
 const local = { rows: [] };
 
 export function districtCache(cache) {
+  if (cache?.lots) return {
+    async previous(checkout) {
+      const row = await cache.lots.previous(checkout);
+      return row?.[1] === digest(checkout + row?.[2]) ? restore(row) : undefined;
+    },
+    save: ({ checkout, survey }, signal) => cache.lots.save(snapshot(checkout, survey), signal),
+  };
   const directory = cache?.retention === 'derived' && typeof cache.directory === 'string' && isAbsolute(cache.directory) ? cache.directory : undefined;
   const state = directory ? {} : local;
   return {

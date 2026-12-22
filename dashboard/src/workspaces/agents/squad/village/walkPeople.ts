@@ -40,6 +40,8 @@ export interface WalkCharacter {
   status: ResidentStatus;
   active: boolean;
   requests: number;
+  /** Each call still running, in its own words. */
+  doing?: readonly string[];
 }
 
 export function walkPeople(
@@ -65,13 +67,14 @@ export function walkPeople(
     if (assigned.has(key)) return;
     const visit = role !== 'traveller' && visits.get(actor.id);
     if (visit) {
-      if (occupied.has(visit.key)) return;
-      occupied.add(visit.key);
+      const spot = JSON.stringify([visit.key, visit.path !== undefined]);
+      if (occupied.has(spot)) return;
+      occupied.add(spot);
     }
     assigned.add(key);
     people.push({
       role, actorId: actor.id, threadId: actor.threadId, name: actorLabel(actor, names),
-      ...(visit && { visit }),
+      ...(visit && { visit }), ...(row.active.length && { doing: row.active.map(({ label }) => label) }),
       status: residentStatus(row), active: working(row), requests: row.requests,
       ...(role === 'traveller' && operator && { action: operator }),
     });

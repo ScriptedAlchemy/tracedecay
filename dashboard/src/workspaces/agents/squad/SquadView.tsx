@@ -7,7 +7,7 @@ import './SquadView.css';
 import { useSurvey } from './village/useSurvey.ts';
 import { currentHomes } from './village/history.ts';
 import { Village } from './village/Village.tsx';
-import { assignDistricts, matchLabel, streets, type Districts, type Resident } from './village/residents.ts';
+import { assignDistricts, isActive, matchLabel, streets, type Districts, type Resident } from './village/residents.ts';
 
 const EMPTY_SLOTS: ReadonlyMap<string, number> = new Map();
 const SLOT_SCOPES = 8;
@@ -52,9 +52,8 @@ function indexDeliveries(actors: readonly Actor[], deliveries: Squad['deliveries
   return index;
 }
 
-function isActive(status: string | null): boolean {
-  return status === 'running' || status === 'active' || status === 'in_progress' || status === 'starting';
-}
+const lastMessage = (sent: AgentDelivery | undefined) =>
+  sent && { to: sent.recipient.id, at: Date.parse(sent.receipt.at) };
 
 function actorTone(agent: AgentOnBoard): string {
   if (agent.requests > 0) return 'attention';
@@ -612,6 +611,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
         operations: observed,
         active: observed.filter((operation) => isActive(operation.status)),
         requests: requests.get(actor.id)?.length ?? 0,
+        message: lastMessage(deliveryIndex.get(actor.id)?.find(row => row.sender === actor)),
         requestIds: coverage.requests === 'unavailable' ? [] : (requests.get(actor.id) ?? []).map(ownerKey),
       };
     }), slots, planned);
@@ -624,7 +624,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
       childrenByParent: groupByActor(model.actors.filter((actor) => actor.link === 'linked'), (actor) => actor.parentId),
       unattributed: model.operations.filter((operation) => operation.actorId === null || !byId.has(operation.actorId)),
     };
-  }, [model, slots, planned, homes, snapshot, coverage.requests]);
+  }, [model, slots, planned, homes, snapshot, coverage.requests, deliveryIndex]);
 
   const roster = useRoster(agents, discriminators);
   const { matchIds } = roster;

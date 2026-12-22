@@ -314,6 +314,6 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
     }
   }
   const fingerprint = digest(JSON.stringify([root, head, files.map(file => [file.path, file.sha]).sort()]));
-  return { files, head, fingerprint, omitted: paths.size - files.length, listed: listed.size, failed,
+  return { files, head, fingerprint, omitted: paths.size - files.length, listed: listed.size, candidates: candidates.length, failed,
     relevant: { matched, omitted: relevantOmitted, prefix, timedOut: hints.timedOut } };
 });

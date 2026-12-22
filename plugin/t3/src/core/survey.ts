@@ -90,6 +90,8 @@ export const RepositoryGraph = Schema.Struct({
   })).check(Schema.isMaxLength(200)),
   coverage: Schema.Struct({
     filesListed: nonnegative, filesIndexed: nonnegative, unresolved: nonnegative, truncated: Schema.Boolean,
+    // The requested paths hold no file the engine can read. Asking again gives the same answer.
+    noCode: Schema.optionalKey(Schema.Literal(true)),
     limitations: Schema.Array(Schema.String.check(Schema.isMaxLength(256))).check(Schema.isMaxLength(16)),
   }),
 }).check(queryResultSize, Schema.makeFilter(graph => {

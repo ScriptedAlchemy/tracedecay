@@ -20,8 +20,7 @@ import { springWorkshop } from './springWorkshop.ts';
 import { staticDetails } from './staticDetails.ts';
 import { roadPosition } from './threadTravel.ts';
 import { walkZone, type WalkPose } from './walkRoad.ts';
-import { avenueX } from './streetDistance.ts';
-import { laneBend, frameWalk, departingLane, districtRoute, streetCamera, type DistrictSite } from './coastalDistrict.ts';
+import { laneBend, frameWalk, departingLane, districtRoute, onTerrace, streetCamera, type DistrictSite } from './coastalDistrict.ts';
 import type { mountWorld } from './world.ts';
 import { coastalStreets } from './coastalStreets.ts';
 import { functionRoom, pickWorkshop } from './functionRoom.ts';
@@ -30,6 +29,7 @@ import { fitRoom, frameRoom } from './streetRooms.ts';
 import { fileHouse } from './fileHouse.ts';
 import { civicBuilding } from './civicInterior.ts';
 import { civicHouse } from './civicHouse.ts';
+import type { LandWidth } from './streetTerrain.ts';
 import type { InteriorView } from './program.ts';
 import type { WorldRoute } from './worldmap.ts';
 
@@ -100,7 +100,7 @@ export function frameRoute(camera: T.PerspectiveCamera, road: CoastalRoad, pose:
   if ('site' in road && !look?.view) {
     ground = streetCamera(road.site, at, yaw, camera.aspect, look);
   } else if ('site' in road && look?.view === 'overlook' && pose.distance > 0) {
-    const offset = at.x < avenueX(at.z) - .8 ? at.z - road.site.lane - laneBend(at.x, road.site.lane) : 0;
+    const offset = onTerrace(road.site, at) ? at.z - road.site.lane - laneBend(at.x, road.site.lane) : 0;
     const bend = (laneBend(at.x + 4, road.site.lane) - laneBend(at.x, road.site.lane)) / 4;
     ground = districtOverlook(at, offset, camera.aspect, { ...look, pitch: look.pitch - Math.abs(bend) * .72 });
   } else {
@@ -230,9 +230,10 @@ export function coastalScene(
   const civic = addresses.map(coastalRoute);
   let roads: CoastalRoad[] = civic;
   let gates = new Map<string, ReturnType<CoastalRoad['position']> & { door: WalkPose }>();
-  let fileStreets = new Map<string, ReturnType<typeof districtRoute>>();
+  let routes: ReadonlyMap<string, CoastalRoad> = new Map();
   let districtSites: readonly DistrictSite[] | undefined;
   let connections: readonly WorldRoute[] | undefined;
+  let breadth: LandWidth | undefined;
   let addressesByResident: ReadonlyMap<string, string> | undefined;
   let gateVisible = false;
   const port = coastalHarbor(town);
@@ -313,7 +314,7 @@ export function coastalScene(
   renderer.shadowMap.needsUpdate = true;
   return {
     updateDistrict(sites: readonly DistrictSite[], links: readonly WorldRoute[], next: Frontage,
-      doors: ReadonlyMap<string, string>) {
+      doors: ReadonlyMap<string, string>, width?: LandWidth) {
       if (next.workshop !== front.workshop || next.hall !== front.hall || next.growth !== front.growth) {
         const previous = frontage;
         front = next;
@@ -324,15 +325,16 @@ export function coastalScene(
         foot.invalidate();
         dispose(previous);
       }
-      if (districtSites === sites && connections === links && addressesByResident === doors) return roads;
+      if (districtSites === sites && connections === links && addressesByResident === doors && breadth === width) return roads;
+      breadth = width;
       districtSites = sites;
       connections = links;
       addressesByResident = doors;
       foot.invalidate();
-      streets.update(sites, links);
+      streets.update(sites, links, width);
       const local = sites.map(districtRoute);
       roads = [...civic, ...local];
-      fileStreets = new Map(local.map(road => [road.path, road]));
+      routes = new Map(roads.map(road => [road.path, road]));
       gates = new Map(roads.filter(road => road.path !== 'departure').map(road => {
         const door = { path: road.path, distance: road.length, side: 0, facing: 1 as const };
         return [road.path, { ...road.position(door), door }];
@@ -545,7 +547,7 @@ export function coastalScene(
       // An untouched or already cleared canvas has no scoped pixels. A
       // departure during startup must not force a synchronous first draw.
       if (surface.neutralFrame) return true;
-      streets.update('site' in road ? [departingLane(road.site)] : [], []);
+      streets.update('site' in road ? [departingLane(road.site)] : [], [], breadth);
       scene.traverse(part => {
         if (part instanceof T.Mesh && part.material.userData?.scopeLabel) part.visible = false;
       });
@@ -577,7 +579,7 @@ export function coastalScene(
         actors.showLive(!map.replay);
         if (outdoors.firstPerson) player.actor.visible = false;
         if (actors.gate && !actors.gate.userData.visit) actors.gate.visible = gateVisible && !map.replay;
-        if (!map.replay) travelling = actors.advance(fileStreets, now, reduced.matches || map.frozen);
+        if (!map.replay) travelling = actors.advance(routes, now, reduced.matches || map.frozen, map.standing);
         const action = map.operator?.state ?? 'focused';
         player.action(action, reduced.matches || map.frozen ? 0 : now / 1000);
         presence.visible = !!map.operator;

@@ -11,6 +11,8 @@ export interface Resident {
   readonly recorded?: readonly RecordedActivity[];
   readonly requests: number;
   readonly requestIds?: readonly string[];
+  /** The latest message this thread delivered, by its receipt. */
+  readonly message?: { readonly to: string; readonly at: number } | undefined;
   readonly place: number;
   readonly district?: string | null;
   readonly lot?: number;
@@ -139,11 +141,12 @@ export function streets<T extends Omit<Resident, 'place'>>(
   );
 }
 
-export function working(resident: Resident) {
-  return (
-    resident.active.length > 0 ||
-    ['running', 'active', 'starting', 'in_progress'].includes(resident.actor.status ?? '')
-  );
+export function isActive(status: string | null) {
+  return ['running', 'active', 'starting', 'in_progress'].includes(status ?? '');
+}
+
+export function working({ active, actor }: Resident) {
+  return active.length > 0 || isActive(actor.status);
 }
 
 export function matchLabel(count: number) {

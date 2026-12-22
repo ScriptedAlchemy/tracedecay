@@ -15,11 +15,11 @@ const west = { ...east, id: 'west' };
 
 it('anchors local and project lanes across visits, branch changes, pagination and duplicate names', () => {
   const featured = { ...second.entries[5]!, ordinal: 17 };
-  const locals = districtPlaces([], first);
+  const locals = districtPlaces([east, west], first).slice(0, 12);
   const all = districtPlaces([east, west], { ...first, largest: [featured] });
   const later = districtPlaces([west, east], second, 12);
   const switched = { ...first, branch: 'feature' };
-  expect(districtPlaces([], switched)).toEqual(locals);
+  expect(districtPlaces([east, west], switched).slice(0, 12)).toEqual(locals);
   expect(all.slice(0, 12)).toEqual(locals);
   expect(all[12]).toMatchObject({ key: later[5]!.key, x: later[5]!.x, z: later[5]!.z });
   expect(all.slice(-2)).toEqual(later.slice(-2));

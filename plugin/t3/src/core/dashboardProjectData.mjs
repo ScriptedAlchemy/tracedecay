@@ -2,6 +2,9 @@ import { createHash } from 'node:crypto';
 import * as Effect from 'effect/Effect';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
+import * as Semaphore from 'effect/Semaphore';
+import { landCoast, landRows } from '../../../../dashboard/src/workspaces/agents/squad/village/landClaims.ts';
+import { keepShown } from './dashboardLand.ts';
 import { DashboardProjectError } from './dashboardProjects.ts';
 import { git } from './git.mjs';
 import { gitHead, sha256Hex } from './hex.ts';
@@ -21,6 +24,8 @@ const source = SourceRangeQuery.mapFields(fields => ({
   route: Schema.optionalKey(route.mapFields(fields => ({ ...fields, generation: sha256Hex, edgeId: sha256Hex }))),
 }), { unsafePreserveChecks: true });
 
+const landInput = Schema.Struct({ ...address, more: Schema.optionalKey(Schema.Boolean) });
+
 const stale = () => new DashboardProjectError({ reason: 'stale' });
 const unavailable = () => new DashboardProjectError({ reason: 'unavailable' });
 const hash = value => createHash('sha256').update(value).digest('hex');
@@ -37,7 +42,7 @@ function candidateGraph(reader, query) {
   }));
 }
 
-export function dashboardProjectMethods(projects, useReader, run, invalidInput) {
+export function dashboardProjectMethods(projects, useReader, run, invalidInput, store) {
   const read = (schema, operation) => run((input) => Effect.gen(function* () {
     const { projectId, checkoutId, ...query } = yield* Schema.decodeUnknownEffect(schema,
       { onExcessProperty: 'error' })(input).pipe(Effect.mapError(invalidInput));
@@ -49,7 +54,55 @@ export function dashboardProjectMethods(projects, useReader, run, invalidInput) 
     return { ...(yield* Effect.fromResult(answer)), ...selection };
   }));
 
+  // Settle every authorized checkout together, in a fixed order, so each tab
+  // and device of this listener reads one map. `store` keeps it for the next one.
+  let places = new Map(), loaded = !store;
+  const settled = Semaphore.makeUnsafe(1);
+  const census = root => useReader(root, reader => reader.survey({ directory: '', offset: 0, branches: false }))
+    .pipe(Effect.map(page => page.count));
+  const land = run(input => Effect.gen(function* () {
+    const { more, ...selection } = yield* Schema.decodeUnknownEffect(landInput, { onExcessProperty: 'error' })(input)
+      .pipe(Effect.mapError(invalidInput));
+    const { checkoutId } = selection;
+    const { root } = yield* projects.authorize(selection);
+    yield* settled.withPermits(1)(Effect.gen(function* () {
+      if (!loaded) {
+        places = yield* store.places.pipe(Effect.mapError(unavailable));
+        loaded = true;
+      }
+      const held = places.get(checkoutId);
+      if (held && !more) return;
+      const counts = new Map([[checkoutId, yield* census(root)]]);
+      // One checkout that cannot be counted must not hold up the others. It is settled when it is asked for.
+      if (!held) for (const row of yield* projects.list()) {
+        if (places.has(row.checkoutId) || counts.has(row.checkoutId)) continue;
+        const count = yield* Effect.option(Effect.flatMap(projects.authorize(row), identity => census(identity.root)));
+        if (count._tag === 'Some') counts.set(row.checkoutId, count.value);
+      }
+      const plan = saved => {
+        const known = keepShown(saved, places);
+        const coast = landCoast();
+        for (const [id, claim] of known) coast.adopt(id, claim);
+        const next = new Map(known);
+        for (const id of [...counts.keys()].sort()) {
+          const claim = known.get(id);
+          // Another dashboard may already have added the annex this page needs.
+          const grow = !!more && id === checkoutId && landRows(claim?.land ?? []) <= landRows(held?.land ?? []);
+          if (claim && !grow) continue;
+          coast.adopt(id, coast.propose(id, counts.get(id), 0, grow));
+          next.set(id, coast.get(id));
+        }
+        return next.size === saved.size && [...next].every(([id, claim]) => saved.get(id) === claim) ? saved : next;
+      };
+      places = store ? yield* store.settle(plan, places).pipe(Effect.mapError(unavailable)) : plan(places);
+    }));
+    const claim = places.get(checkoutId);
+    if (!claim) return yield* unavailable();
+    return { ...claim, ...selection };
+  }));
+
   return {
+    land,
     projects: run(input => Object.keys(input ?? {}).length === 0 && input !== null && typeof input === 'object' && !Array.isArray(input)
       ? projects.list() : Effect.fail(invalidInput())),
     directory: read(addressed(standaloneSurveyInput), (reader, input) => Effect.map(reader.survey(input), page => {
