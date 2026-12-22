@@ -8,9 +8,11 @@ metadata:
 # Exploring code
 
 1. Find the declaration with `tracedecay_project_code`. Use
-   `{"operation":"search","text":"order total"}` when you know part of a name, or
-   `{"operation":"symbols","name":"greet"}` when you know all of it. Search ranks
-   symbol names. Use grep for strings, comments and configuration keys.
+   `{"operation":"search","text":"total"}` when you know part of a name, or
+   `{"operation":"symbols","name":"greet"}` when you know all of it. Search
+   matches one unbroken fragment of a symbol name in any case, so `total` finds
+   `orderTotal` but `order total` finds nothing. Use grep for strings, comments and
+   configuration keys.
 2. Read its body with `tracedecay_code_source` and
    `{"symbol":{"name":"greet","filePath":"src/a.ts"}}`. When the name is
    `ambiguous`, add `filePath` and `line` from a returned candidate.

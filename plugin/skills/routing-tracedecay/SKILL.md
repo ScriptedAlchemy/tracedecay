@@ -11,7 +11,7 @@ Make the one call that matches the question. Stop when it is answered.
 
 | Question | Tool | Arguments | Skill |
 | --- | --- | --- | --- |
-| Which symbol has a name like this? | `tracedecay_project_code` | `{"operation":"search","text":"order total"}` | exploring-code |
+| Which symbol names contain this fragment? | `tracedecay_project_code` | `{"operation":"search","text":"total"}` | exploring-code |
 | What does this file declare? | `tracedecay_project_code` | `{"operation":"symbols","filePath":"src/a.ts"}` | exploring-code |
 | What is this symbol's source? | `tracedecay_code_source` | `{"symbol":{"name":"greet","filePath":"src/a.ts"}}` | exploring-code |
 | Which files exist or have changed? | `tracedecay_survey` | `{"directory":"","offset":0,"branches":false}` | exploring-code |
