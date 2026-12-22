@@ -823,6 +823,121 @@ for (const cause of ['whose results T3 never accepts', 'whose thread cannot be r
   }
 }
 
+for (const moment of ['before it reads the thread', 'between two attempts', 'while it waits for its turn']) {
+  test(`Stop during a new summary, ${moment}, leaves its run listed`, async t => {
+    let release;
+    const held = new Promise(resolve => { release = resolve; });
+    const app = enabledFixture(t, { generate: output => Effect.promise(() => held).pipe(Effect.as(output)) });
+    let earlier;
+    let job = first;
+    if (moment === 'between two attempts') {
+      app.occupy(true);
+      app.beforeSettlement(() => { throw new FeatureEvidenceError({ reason: 'stale' }); });
+      await assert.rejects(app.execute(job, 1));
+      app.beforeSettlement(() => {});
+      app.occupy();
+    } else {
+      if (moment === 'while it waits for its turn') {
+        earlier = app.execute(first);
+        while (app.requests.length < 1) await new Promise(resolve => setImmediate(resolve));
+        job = app.addRun(2, small);
+      } else app.holdReads(true);
+      const task = Effect.runFork(app.effect(job));
+      await new Promise(resolve => setTimeout(resolve, 100));
+      // T3 interrupts the task and does not run it again.
+      await Effect.runPromise(Fiber.interrupt(task));
+      app.holdReads(false);
+    }
+    release();
+    await app.work(...(await earlier)?.jobs ?? []);
+    const { runs, unfinished } = await paused(app) ?? {};
+    assert.deepEqual([runs, unfinished?.runs[0].runId], [1, job.payload.runId]);
+    await continueAll(app);
+    assert.equal(published(app).length, earlier ? 2 : 1);
+    paidOnce(app);
+  });
+}
+
+for (const [name, paid] of [['a first request that was not sent', 0], ['a first answer whose result T3 rejected', 1]]) {
+  for (const newer of ['nothing else', 'a newer run that is stopped too', 'a newer completed run']) {
+    test(`Stop after ${name} leaves the run listed, with ${newer}`, async t => {
+      let moves = !paid;
+      const app = enabledFixture(t, { onWrite: ({ mutationId }) => {
+        if (moves && mutationId.startsWith('reserve-')) { moves = false; app.advanceCore(); }
+      } });
+      if (paid) app.beforeSettlement(() => { throw new FeatureEvidenceError({ reason: 'stale' }); });
+      // Stop cancels the retry during the pause before it.
+      const task = Effect.runFork(Effect.scoped(app.effect(first)));
+      await new Promise(resolve => setTimeout(resolve, 200));
+      await Effect.runPromise(Fiber.interrupt(task));
+      app.beforeSettlement(() => {});
+      assert.equal(app.requests.length, paid);
+      if (newer === 'a newer run that is stopped too') await app.work(app.addRun(2, { ...small, status: 'interrupted' }));
+      if (newer === 'a newer completed run') await app.work(app.addRun(2, small));
+      else {
+        const { runs, savedSteps } = await paused(app) ?? {};
+        assert.deepEqual([runs, savedSteps], [1, paid]);
+      }
+      await continueAll(app);
+      assert.ok(published(app).includes(1));
+      assert.equal(app.requests.length, steps + (newer === 'a newer completed run' ? 1 : 0));
+      paidOnce(app);
+    });
+  }
+}
+
+for (const outcome of ['goes on', 'is refused']) {
+  test(`a retry after a restart that ${outcome} keeps the paid step of another active run`, async t => {
+    let moves = true;
+    const app = enabledFixture(t, { onWrite: ({ mutationId }) => {
+      if (moves && mutationId.startsWith('reserve-')) { moves = false; app.advanceCore(); }
+    } });
+    // The newer run's task starts first. The server ends after its first step is reserved and before it is sent.
+    const newer = app.addRun(2);
+    const task = Effect.runFork(Effect.scoped(app.effect(newer)));
+    await new Promise(resolve => setTimeout(resolve, 200));
+    await Effect.runPromise(Fiber.interrupt(task));
+    assert.equal(app.requests.length, 0);
+    const { jobs } = await app.execute(first);
+    assert.equal(app.state().active.runId, 'run');
+    if (outcome === 'is refused') app.policy.code = 'daily-limit';
+    const { jobs: retried } = await app.execute({ ...newer, key: 'retried' }, 2);
+    assert.equal((await paused(app))?.savedSteps ?? 0, outcome === 'goes on' ? 2 : 1, 'the panel counts the paid steps');
+    allow(app);
+    await app.work(...jobs, ...retried);
+    await continueAll(app);
+    assert.deepEqual(published(app), [2, 1]);
+    assert.equal(app.requests.length, 2 * steps);
+    paidOnce(app);
+  });
+}
+
+for (const event of ['a busy thread', 'the user']) {
+  test(`a waiting run whose paid answer T3 never recorded is not the first one ${event} leaves out`, async t => {
+    const app = enabledFixture(t);
+    app.policy.code = 'background-off';
+    await app.work(first);
+    allow(app);
+    // The answer is saved, T3 rejects the result, and Stop cancels the retry.
+    const [job] = app.resume();
+    app.beforeSettlement(() => { throw new FeatureEvidenceError({ reason: 'stale' }); });
+    await assert.rejects(app.execute(job, 1));
+    app.beforeSettlement(() => {});
+    assert.equal(app.requests.length, 1);
+    assert.equal((await paused(app)).savedSteps, 1, 'the panel counts it');
+    app.occupy(true);
+    const busy = event === 'a busy thread' ? 9 : 8;
+    for (let ordinal = 2; ordinal <= busy; ordinal++) await app.work(app.addRun(ordinal, small));
+    app.occupy();
+    if (event === 'the user') await loseRuns(app, [app.addRun(9, small)]);
+    const { runs, dropped, savedSteps } = await paused(app);
+    assert.deepEqual([runs, dropped, savedSteps], [8, 1, 1]);
+    await continueAll(app);
+    assert.deepEqual(published(app), [9, 8, 7, 6, 5, 4, 3, 1], 'an unpaid run is left out instead');
+    paidOnce(app);
+  });
+}
+
 test('a run lost while others wait is listed with them', async t => {
   const app = enabledFixture(t);
   app.policy.code = 'background-off';

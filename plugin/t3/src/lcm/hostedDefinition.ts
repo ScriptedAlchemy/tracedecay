@@ -61,9 +61,10 @@ const PausedSummaries = Schema.Struct({
   runs: Schema.NonEmptyArray(PausedRun).check(Schema.isMaxLength(maxPausedRuns)),
   dropped: Schema.optionalKey(Position),
 });
-// Runs that only the stored records show, and how many more no longer fit there. Continuing names them.
+// Runs that only the stored records show, and waiting runs with more finished steps than their entry says.
+// `dropped` counts those that no longer fit in the records. Continuing names them all.
 const unfinished = Schema.optionalKey(Schema.Struct({
-  runs: Schema.NonEmptyArray(PausedRun).check(Schema.isMaxLength(maxPausedRuns + 1)), dropped: Schema.optionalKey(Position),
+  runs: Schema.NonEmptyArray(PausedRun).check(Schema.isMaxLength(2 * maxPausedRuns + 1)), dropped: Schema.optionalKey(Position),
 }));
 const paused = Schema.optionalKey(Schema.Struct({
   reason: Schema.Union([pauseReason, Schema.Literal('stalled')]), resuming: Schema.Boolean, runs: Position, savedSteps: Position, dropped: Position, nextCalls: Position,
@@ -85,7 +86,7 @@ export const HostedSummaryState = Schema.Struct({
   stopped: Schema.optionalKey(Schema.Array(StoppedRun).check(Schema.isMaxLength(maxPausedRuns))),
   // Stopped runs that no longer fit in the list.
   unlisted: Schema.optionalKey(Position),
-  // Runs from the stored `missedRuns` that this state already took over or settled.
+  // Runs from the stored `missedRuns` that this state took over or settled.
   missedSeen: Schema.optionalKey(Schema.Array(RunId).check(Schema.isMaxLength(maxPausedRuns))),
   configuration: Schema.Union([
     Schema.Struct({ enabled: Schema.Literal(false) }),
@@ -198,9 +199,8 @@ export const HostedSummaryLatestAttempt = Schema.Struct({
   status: Schema.Literal('latest-attempt'), runId: RunId, ordinal: Schema.optionalKey(Position),
   // An earlier form of `missedRuns` that holds this one run.
   missed: Schema.optionalKey(Schema.Literal(true)),
-  // A run's last attempt adds the run here before it reads the thread. Without a result or a run record, T3
-  // accepted nothing for that run. `since` is the opt-in they belong to, and `dropped` counts the oldest ones
-  // that no longer fit.
+  // Every task of a completed run adds the run here first, so the run stays visible if the task ends without
+  // a result. `since` is the opt-in they belong to, and `dropped` counts the oldest ones that no longer fit.
   missedRuns: Schema.optionalKey(Schema.Struct({
     since: Schema.String, runs: Schema.Array(RunId).check(Schema.isMaxLength(maxPausedRuns)), dropped: Schema.optionalKey(Position),
   })),

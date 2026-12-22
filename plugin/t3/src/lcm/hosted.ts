@@ -39,6 +39,7 @@ export { summaryExcerpt } from './hostedSelection.ts';
 
 type State = typeof HostedSummaryState.Type;
 type RecordValue = typeof HostedSummaryRecord.Type;
+type LatestAttempt = typeof HostedSummaryLatestAttempt.Type;
 type Published = Extract<RecordValue, { status: 'published' }>;
 const recordIs = Schema.is(HostedSummaryRecord);
 const stateIs = Schema.is(HostedSummaryState);
@@ -151,6 +152,8 @@ const withoutActiveRun = (state: State): State => {
   const { runs, ...counts } = enqueueRun(state.paused, state.paused?.runs.find(({ runId }) => runId === run.runId) ?? run);
   return pausedState(idle, runs, { reason: 'waiting', ...state.paused, ...counts });
 };
+/** Another run that was active keeps its place and its finished steps. */
+const withoutOtherRun = (state: State, runId: RunId): State => state.active?.runId === runId ? state : withoutActiveRun(state);
 const withoutDeadRun = (state: State, scope: PluginOperationScope, now: number) =>
   state.active && isLive(state.active, scope, now) ? state : withoutActiveRun(state);
 /** `asked`: the user clicked, so the run may start while another one only waits for something. */
@@ -166,7 +169,7 @@ const resumeJob = (scope: PluginOperationScope, run: Pick<PausedRun, 'runId' | '
   summaryJob(scope, run, run.step, digest(['resume', run.runId, run.step, cause]), options);
 type SummaryJob = ReturnType<typeof summaryJob>;
 const activate = (state: State, run: PausedRun, job: SummaryJob, at: string, more: number): State =>
-  ({ ...state, active: { ...run, at, ticket: job.payload.ticket, more } });
+  ({ ...withoutOtherRun(state, run.runId), active: { ...run, at, ticket: job.payload.ticket, more } });
 // T3 can refuse a step only because the thread moved. It was not sent, but its task cannot send it any
 // more, and T3 may count it toward the daily limit. One new task per action can take over such a step.
 const maxHandovers = 1;
@@ -245,7 +248,7 @@ const loadStep = Effect.fn('TraceDecay.summaryStep')(function* (interval: string
 });
 
 const loadAttemptRun = Effect.fn('TraceDecay.summaryAttemptRun')(function* (
-  scope: PluginOperationScope, { runId, ordinal }: typeof HostedSummaryLatestAttempt.Type,
+  scope: PluginOperationScope, { runId, ordinal }: Pick<LatestAttempt, 'runId' | 'ordinal'>,
 ) {
   const { value } = yield* loadRecord(runKey(scope, runId));
   if (value && (value.runId !== runId || scopeKey(value.scope) !== scopeKey(scope) ||
@@ -254,40 +257,24 @@ const loadAttemptRun = Effect.fn('TraceDecay.summaryAttemptRun')(function* (
 });
 
 /**
- * The latest attempt when it holds finished steps and nothing with an unknown outcome. T3 does not retry a
- * task after a refusal, so a pause that failed to save is only visible in these records.
+ * The step a run needs next, from its records alone. Null when the run ended, or when only the user can decide
+ * because its first request has no answer. `missed`: T3 may have accepted no result for this run at all.
  */
-const unfinishedRun = Effect.fn('TraceDecay.unfinishedSummary')(function* (
-  scope: PluginOperationScope, workspace: Effect.Success<ReturnType<typeof workspaceFor>>, state: State,
-  attempt: typeof HostedSummaryLatestAttempt.Type | null,
-) {
-  if (attempt === null || attempt.runId === state.publication?.runId ||
-      [...(state.stopped ?? []), ...(state.paused?.runs ?? [])].some(({ runId }) => runId === attempt.runId)) return null;
+const openStep = Effect.fn('TraceDecay.openSummaryStep')(function* (scope: PluginOperationScope, state: State, attempt: LatestAttempt, missed: boolean) {
   // An unreadable run still joins the queue. Its own task then stops it with a reason.
   const unreadable = <A, R>(read: Effect.Effect<A, FeatureEvidenceError | FeatureProjectStorageError, R>) =>
     read.pipe(Effect.catchIf(invalidRecord, () => Effect.succeed('unreadable' as const)));
   const value = yield* loadAttemptRun(scope, attempt).pipe(unreadable);
-  const run = { runId: attempt.runId, ordinal: attempt.ordinal, step: 0, saved: 0 };
-  let steps: number | undefined;
-  if (value !== 'unreadable') {
-    if (value?.status !== 'reserved' || intervalKey(scope, value.checkout, value, optInKey(state)) !== value.interval) return null;
-    run.ordinal = value.ordinal;
-    run.step = run.saved = value.workflow?.current ?? 0;
-    steps = value.workflow?.nodes.length;
-    const marker = value.workflow ? yield* loadStep(value.interval, run.step).pipe(Effect.map(row => row.value), unreadable) : value;
-    if (marker !== null && marker !== 'unreadable') {
-      // Its own task then stops the run and leaves the choice to the user. A first step has nothing to keep.
-      if (marker.output === undefined && run.step === 0) return null;
-      if (marker.output !== undefined) run.saved++;
-    }
-    if (marker !== 'unreadable' && run.saved === 0) return null;
-  }
-  const { completedAt, status } = yield* readSummaryRun(workspace, run.runId);
-  const { ordinal } = run;
-  // A run that was rolled back can never publish.
-  return ordinal === undefined || completedAt === null || status !== 'completed' ? null
-    : { ...run, ordinal, completedAt: DateTime.formatIso(completedAt),
-      ...(steps !== undefined && { calls: steps - run.saved }) } satisfies PausedRun;
+  if (value === 'unreadable' || (value === null && missed)) return { step: 0, saved: 0 };
+  if (value?.status !== 'reserved' || intervalKey(scope, value.checkout, value, optInKey(state)) !== value.interval) return null;
+  const step = value.workflow?.current ?? 0;
+  const marker = value.workflow ? yield* loadStep(value.interval, step).pipe(Effect.map(row => row.value), unreadable) : value;
+  const answered = marker !== null && marker !== 'unreadable' && marker.output !== undefined;
+  const unsent = value.workflow !== undefined && (marker === null || (marker !== 'unreadable' && marker.outcome === 'not-dispatched'));
+  // Its own task stops a run that lost a later answer. A first request without an answer has nothing to keep.
+  if (step === 0 && !answered && !unsent && marker !== 'unreadable') return null;
+  const saved = answered ? step + 1 : step;
+  return { step, saved, ...(value.workflow && { calls: value.workflow.nodes.length - saved }) };
 });
 
 // Every thread in a project shares one collection revision. Each conflict means another
@@ -301,47 +288,67 @@ const commitUnlessConflict = Effect.fn('TraceDecay.summaryCommit')(function* (in
     Effect.catchIf(error => error.reason === 'conflict', () => Effect.succeed(null)));
 });
 
-type LatestAttempt = typeof HostedSummaryLatestAttempt.Type;
-/** The stored runs that may have lost every attempt during the current opt-in, oldest first. */
-const missedIn = (row: LatestAttempt | null, { enabledSince }: State) => {
-  const { runs = [], dropped = 0 } = row?.missedRuns?.since === enabledSince ? row?.missedRuns ?? {} : {};
+/** An opt-in that was withdrawn and renewed is a new one. */
+const optInId = ({ enabledSince, optInRevision }: State) => enabledSince === undefined ? undefined : `${enabledSince}/${optInRevision ?? ''}`;
+/** The runs that began a summary during the current opt-in, oldest first. */
+const missedIn = (row: LatestAttempt | null, state: State) => {
+  const { runs = [], dropped = 0 } = row?.missedRuns?.since === optInId(state) ? row?.missedRuns ?? {} : {};
   return { runs: row?.missed ? [row.runId, ...runs] : runs, dropped };
 };
-const missedRow = ({ enabledSince: since }: State, runs: readonly RunId[], dropped: number) => since === undefined || runs.length === 0 ? {}
-  : { missedRuns: { since, runs: runs.slice(-maxPausedRuns), ...(dropped > 0 && { dropped }) } };
+const missedRow = (state: State, runs: readonly RunId[], dropped: number) => {
+  const since = optInId(state);
+  return since === undefined || runs.length === 0 ? {} : { missedRuns: { since, runs: runs.slice(-maxPausedRuns), ...(dropped > 0 && { dropped }) } };
+};
 const withSeen = (state: State, runIds: readonly RunId[]): State => runIds.length === 0 ? state
   : { ...state, missedSeen: [...new Set([...(state.missedSeen ?? []), ...runIds])].slice(-maxPausedRuns) };
-const isMissed = Effect.fn('TraceDecay.isMissedSummary')(function* (scope: PluginOperationScope, state: State, runId: RunId) {
-  if (state.missedSeen?.includes(runId) || [state.active, state.latestRun, ...(state.paused?.runs ?? []), ...(state.stopped ?? [])]
-    .some(run => run?.runId === runId)) return false;
-  return (yield* loadRecord(runKey(scope, runId))).value === null;
-}, Effect.catchIf(invalidRecord, () => Effect.succeed(true)));
+/** True when the thread's state itself says what happened to this run. */
+const isKnown = (state: State, runId: RunId) => [state.active, state.latestRun, state.publication,
+  ...(state.previousPublications ?? []), ...(state.paused?.runs ?? []), ...(state.stopped ?? [])].some(run => run?.runId === runId);
+const listedStep = (scope: PluginOperationScope, state: State, runId: RunId) => state.missedSeen?.includes(runId) || isKnown(state, runId)
+  ? Effect.succeed(null) : openStep(scope, state, { status: 'latest-attempt', runId }, true);
 
-/** Runs for which T3 accepted no result at all. Nothing was requested for them. */
-const missedRuns = Effect.fn('TraceDecay.missedSummaries')(function* (
-  scope: PluginOperationScope, workspace: Effect.Success<ReturnType<typeof workspaceFor>>, state: State, row: LatestAttempt | null, except?: RunId,
-) {
+/** A waiting run's answer can be saved although T3 accepted no result that says so. */
+const withSavedSteps = Effect.fn('TraceDecay.savedSummarySteps')(function* (scope: PluginOperationScope, state: State) {
+  if (!state.paused) return state;
+  const runs = yield* Effect.forEach(state.paused.runs, run => run.saved > 0 || run.restart !== undefined || run.resend !== undefined ? Effect.succeed(run)
+    : openStep(scope, state, { status: 'latest-attempt', runId: run.runId, ordinal: run.ordinal }, true).pipe(
+      Effect.map((open): PausedRun => open && open.saved > 0 ? { ...run, ...open } : run)));
+  return pausedState(state, runs, state.paused);
+});
+
+/** Runs that can continue but that only the records show, because T3 accepted no result that names them.
+ * `patient`: a run with paid steps whose evidence T3 cannot return yet fails the task, so that it tries again. */
+const openRuns = Effect.fn('TraceDecay.openSummaries')(function* (scope: PluginOperationScope,
+  workspace: Effect.Success<ReturnType<typeof workspaceFor>>, state: State, row: LatestAttempt | null, { except, patient = false }: { readonly except?: RunId; readonly patient?: boolean } = {}) {
   const { runs: listed, dropped } = missedIn(row, state);
   const runs: PausedRun[] = [];
-  for (const runId of listed) {
-    if (runId === except || !(yield* isMissed(scope, state, runId))) continue;
-    // A run that T3 no longer returns, or that was rolled back, can never publish.
+  for (const runId of new Set([...listed, ...(row ? [row.runId] : [])])) {
+    if (runId === except) continue;
+    let open = listed.includes(runId) ? yield* listedStep(scope, state, runId) : null;
+    // The latest attempt also shows a pause that could not be saved after a result that was.
+    if (!open && row?.runId === runId && !isKnown(state, runId)) {
+      open = yield* openStep(scope, state, row, false);
+      if (open?.saved === 0 && state.missedSeen?.includes(runId)) open = null;
+    }
+    if (!open) continue;
+    const paid = open.saved > 0;
     const run = yield* readSummaryRun(workspace, runId).pipe(
-      Effect.catchIf(({ reason }) => permanentEvidence.includes(reason), () => Effect.succeed(null)));
+      Effect.catchIf(({ reason }) => permanentEvidence.includes(reason) && !(patient && paid), () => Effect.succeed(null)));
+    // A run that was rolled back can never publish. The opt-in must cover the run.
     if (run?.status === 'completed' && run.completedAt !== null && DateTime.toEpochMillis(run.requestedAt) >= Date.parse(state.enabledSince ?? ''))
-      runs.push({ runId, ordinal: run.ordinal, completedAt: DateTime.formatIso(run.completedAt), step: 0, saved: 0 });
+      runs.push({ runId, ordinal: run.ordinal, completedAt: DateTime.formatIso(run.completedAt), ...open });
   }
   return { runs, dropped: runs.length > 0 ? dropped : 0 };
 });
 
-/** T3 can still reject the last attempt's result, and it will not try again. Thread changes cannot reject this record. */
+/** T3 can reject every result of a task, and Stop ends the task without a result. Neither can undo this record. */
 const recordMissable = Effect.fn('TraceDecay.recordMissableSummary')(function* (scope: PluginOperationScope, state: State, runId: RunId) {
   const key = latestAttemptKey(scope);
   for (let attempt = 0; attempt < maxCommitAttempts; attempt++) {
     const { revision, value } = yield* loadLatest(key);
     const { runs, dropped } = missedIn(value, state);
-    if (runs.includes(runId)) return;
-    const kept = yield* Effect.filter(runs, run => isMissed(scope, state, run));
+    if (runs.includes(runId) || (yield* listedStep(scope, state, runId)) === null) return;
+    const kept = yield* Effect.filter(runs, run => listedStep(scope, state, run).pipe(Effect.map(open => open !== null)));
     // The pointer still names the latest reservation. Without one, ordinal 0 lets any run replace it.
     const { missed: _missed, missedRuns: _missedRuns, ...pointer } = value ?? { status: 'latest-attempt' as const, runId, ordinal: 0 };
     const committed = yield* commitUnlessConflict({
@@ -390,7 +397,7 @@ const summarizeCompletedRun = defineFeatureTask({
       return yield* new FeatureEvidenceError({ reason: 'invalid-scope' });
     }
     const { scope } = claim;
-    const state: State = snapshot.state;
+    const state = yield* withSavedSteps(scope, snapshot.state);
     const unchanged = emptyPlan(state);
     const { configuration, enabledSince, optInRevision } = state;
     const paused = state.paused;
@@ -478,8 +485,6 @@ const summarizeCompletedRun = defineFeatureTask({
       const spent = previousDispatch.outcome === undefined ? 'interrupted' : 'no-publication';
       return endRun(recovered.ordinal, spent, previousDispatch.outcome === 'not-dispatched' ? {} : { issue: spent });
     }
-    if (payload.status === 'completed' && before.value === null && !queued && claim.attempt >= hostedSummaryTask.maxAttempts)
-      yield* recordMissable(scope, state, payload.runId).pipe(Effect.ignore);
     const view = yield* Effect.gen(function* () {
       const workspace = yield* workspaceFor(scope);
       return { workspace, run: yield* readSummaryRun(workspace, payload.runId), activity: yield* threadActivity(workspace) };
@@ -509,26 +514,23 @@ const summarizeCompletedRun = defineFeatureTask({
     }
     const pausedRun = (step: number, saved: number, total?: number): PausedRun =>
       ({ ...runPointer, completedAt: payload.completedAt, step, saved, ...left(saved, total) });
-    const attempted = queued || recovered ? null : yield* loadLatest(latestAttemptKey(scope)).pipe(
-      Effect.map(({ value }) => value), Effect.catchIf(invalidRecord, () => Effect.succeed(null)));
     // An older run that T3 no longer returns cannot hold back this one once its retries are used.
-    const unfinished = yield* unfinishedRun(scope, workspace, state, attempted).pipe(
-      Effect.catchIf(error => invalidRecord(error) || (error._tag === 'FeatureEvidenceError' &&
-        permanentEvidence.includes(error.reason) && claim.attempt >= hostedSummaryTask.maxAttempts), () => Effect.succeed(null)));
-    const missed = yield* missedRuns(scope, workspace, state, attempted, run.id);
-    const found = enqueueRuns(undefined, { ...missed, runs: [...missed.runs, ...(unfinished ? [unfinished] : [])] });
+    const open = queued || recovered ? { runs: [] } : yield* loadLatest(latestAttemptKey(scope)).pipe(
+      Effect.map(({ value }) => value), Effect.catchIf(invalidRecord, () => Effect.succeed(null)),
+      Effect.flatMap(row => openRuns(scope, workspace, state, row, { except: run.id, patient: claim.attempt < hostedSummaryTask.maxAttempts })));
+    const found = enqueueRuns(undefined, open);
     const older = found.runs.findLast(({ ordinal }) => ordinal < run.ordinal) ?? null;
     const now = Date.parse(logicalTime);
     const ahead = queued || recovered ? undefined : runAhead(state, runPointer, older, state.active !== undefined && isLive(state.active, scope, now));
     if (ahead) {
       // One run at a time. This one follows.
       const { runs, ...counts } = enqueueRuns(paused, { ...found, runs: [...found.runs, ahead.run, pausedRun(stepIndex, 0)] });
-      const joined = pausedState(withSeen(state, missed.runs.map(({ runId }) => runId)), runs,
+      const joined = pausedState(withSeen(state, open.runs.map(({ runId }) => runId)), runs,
         { ...paused, ...counts, reason: occupied ? 'thread-busy' : paused?.reason ?? 'waiting' });
       if (occupied && !(yield* refresh)) return yield* new FeatureEvidenceError({ reason: 'stale' });
       // The active run belongs to an earlier event. This one still allows its own run and one more.
       if (ahead.working && state.active) return emptyPlan({ ...joined, active: { ...state.active, more: 2 } });
-      const { active: _active, ...idle } = joined;
+      const idle = withoutActiveRun(joined);
       if (occupied) return emptyPlan(idle);
       const job = resumeJob(scope, ahead.run, claim.taskId);
       return { ...emptyPlan(activate(idle, ahead.run, job, logicalTime, 1)), jobs: [job] };
@@ -545,9 +547,9 @@ const summarizeCompletedRun = defineFeatureTask({
       }).pipe(Effect.retry(whileMoving));
       const moved = !sameWorkspace(workspace, current.workspace);
       if ((moved || current.occupied) && !(yield* refresh)) return yield* new FeatureEvidenceError({ reason: 'stale' });
-      const { runs, ...counts } = enqueueRun(state.paused, { ...pausedRun(stepIndex, stepIndex + (answered ? 1 : 0), answered ? stepsPlanned : planned),
+      const { latestRun, generationIssue, active: _active, ...rest } = withoutOtherRun(state, run.id);
+      const { runs, ...counts } = enqueueRun(rest.paused, { ...pausedRun(stepIndex, stepIndex + (answered ? 1 : 0), answered ? stepsPlanned : planned),
         ...(restart !== undefined && !recovered && !answered && { restart }), ...(resend !== undefined && !answered && { resend }) });
-      const { latestRun, generationIssue, active: _active, ...rest } = state;
       const base = { ...rest, ...(latestRun && latestRun.ordinal > run.ordinal && { latestRun, ...(generationIssue && { generationIssue }) }) };
       // After a refusal T3 would refuse the others too, so they wait for another event as well.
       const next = startNext(pausedState(base, runs, { ...counts, reason: current.occupied ? 'thread-busy' : reason }),
@@ -724,7 +726,7 @@ const summarizeCompletedRun = defineFeatureTask({
           if (latestOrdinal === undefined) return yield* storageReadError();
           const missed = missedIn(previous, state);
           if (run.ordinal > latestOrdinal) changes.push({ type: 'put', key: latestKey,
-            value: { status: 'latest-attempt', ...runPointer, ...missedRow(state, missed.runs.filter(runId => runId !== run.id), missed.dropped) } });
+            value: { status: 'latest-attempt', ...runPointer, ...missedRow(state, missed.runs, missed.dropped) } });
           if (workflow) changes.push({ type: 'put', key, value: reservation });
         }
         const committed = yield* commitUnlessConflict({
@@ -899,12 +901,18 @@ const summarizeCompletedRun = defineFeatureTask({
         changes: [{ type: 'put', key, value: publication }],
       }],
     } satisfies FeatureDomainPlan;
-  }, (effect, payload) => Effect.flatMap(FeatureTaskContext, ({ claim, snapshot }) => inThreadTurn(
-    { thread: scopeKey(claim.scope), runId: payload.runId, ticket: payload.ticket, activation: claim.generation, revision: snapshot.revision, attempt: claim.attempt, retries: claim.attempt < hostedSummaryTask.maxAttempts },
-    effect.pipe(Effect.catch(error => stopUnreadable(payload, error)),
-      // A result that T3 accepts settles the record that the last attempt made.
-      Effect.map(plan => claim.attempt >= hostedSummaryTask.maxAttempts && payload.status === 'completed' && stateIs(plan.state)
-        ? { ...plan, state: withSeen(plan.state, [payload.runId]) } : plan))))),
+  }, (effect, payload) => Effect.gen(function* () {
+    const { claim: { scope, generation, attempt }, snapshot } = yield* FeatureTaskContext;
+    const covers = (state: unknown): state is State => stateIs(state) && state.configuration.enabled && payload.status === 'completed' &&
+      Date.parse(payload.completedAt) > Date.parse(state.enabledSince ?? '');
+    // The wait for a turn can outlast the task, so the record comes first.
+    if (covers(snapshot.state)) yield* recordMissable(scope, snapshot.state, payload.runId).pipe(Effect.ignore);
+    const plan = yield* inThreadTurn(
+      { thread: scopeKey(scope), runId: payload.runId, ticket: payload.ticket, activation: generation, revision: snapshot.revision, attempt, retries: attempt < hostedSummaryTask.maxAttempts },
+      effect.pipe(Effect.catch(error => stopUnreadable(payload, error))));
+    // A result that T3 accepts settles the record.
+    return covers(plan.state) ? { ...plan, state: withSeen(plan.state, [payload.runId]) } : plan;
+  })),
 });
 
 export const hostedSummary = {
@@ -958,14 +966,15 @@ export const hostedSummary = {
       });
     }
     // The tasks check named runs against their records before they can send anything. The state is newer than the panel.
-    const listed = new Set([state.publication, ...(state.previousPublications ?? []), ...(state.stopped ?? []), ...(state.paused?.runs ?? [])].map(run => run?.runId));
-    const named = unfinished?.runs.filter(({ runId, saved }) => !listed.has(runId) && (saved > 0 || !state.missedSeen?.includes(runId))) ?? [];
+    const waits = (runId: RunId) => state.paused?.runs.find(run => run.runId === runId);
+    const ended = new Set([state.publication, ...(state.previousPublications ?? []), ...(state.stopped ?? [])].map(run => run?.runId));
+    const named = unfinished?.runs.filter(({ runId, saved }) => !ended.has(runId) && saved > (waits(runId)?.saved ?? (state.missedSeen?.includes(runId) ? 0 : -1))) ?? [];
     const { runs, ...counts } = enqueueRuns(state.paused, { runs: named, dropped: named.length > 0 ? unfinished?.dropped ?? 0 : 0 });
     const next = runs.at(-1);
     if (!state.configuration.enabled || !next) return Result.fail('nothing-paused' as const);
     // Without finished steps its attempts are over, so there is no chain left to wait for.
-    if (named.includes(next) && next.saved > 0 && !(now - Date.parse(next.completedAt) > maxChainMs)) return Result.fail('already-resuming' as const);
-    const queue = pausedState(withSeen(state, named.filter(({ saved }) => saved === 0).map(({ runId }) => runId)), runs,
+    if (named.includes(next) && !waits(next.runId) && next.saved > 0 && !(now - Date.parse(next.completedAt) > maxChainMs)) return Result.fail('already-resuming' as const);
+    const queue = pausedState(withSeen(state, named.map(({ runId }) => runId)), runs,
       { reason: 'waiting', ...state.paused, ...counts });
     const started = startNext(queue, 1, logicalTime, run => resumeJob(scope, run, snapshot.revision, { asked: true }));
     return Result.succeed({ ...emptyPlan(started.state, { state: 'queued' }), jobs: started.jobs });
@@ -1024,7 +1033,8 @@ const lostRun = Effect.fn('TraceDecay.lostSummary')(function* ({ scope, workspac
 });
 
 const readLatestResult = Effect.fn('TraceDecay.summaryLatestResult')(function* (read: SummaryRead) {
-  const { scope, workspace, domain, modelSelection, latest } = read;
+  const { scope, workspace, modelSelection, latest } = read;
+  const domain = yield* withSavedSteps(scope, read.domain);
   const now = yield* Clock.currentTimeMillis;
   const lost = yield* lostRun(read);
   // While a summary task runs here, its run is being worked on for as long as that takes.
@@ -1054,10 +1064,12 @@ const readLatestResult = Effect.fn('TraceDecay.summaryLatestResult')(function* (
       ...(first && { unfinished: { runs: [first, ...others] as const, ...(found.dropped && { dropped: found.dropped }) } }),
     } };
   };
-  // The task that works now may have recorded its own run.
-  const missed = busy ? { runs: [], dropped: 0 } : yield* missedRuns(scope, workspace, domain, latest.value);
+  // The task that works now recorded its own run. A paid run may still be in progress for a while after a restart.
+  const open = busy ? { runs: [] } : yield* openRuns(scope, workspace, domain, latest.value);
+  // Continuing also corrects the finished steps of the runs that already wait.
+  const corrected = waiting.filter(({ runId, saved }) => read.domain.paused?.runs.some(run => run.runId === runId && run.saved < saved));
   const recorded = {
-    ...pausedReport(missed),
+    ...pausedReport({ ...open, runs: [...corrected, ...open.runs.filter(({ saved, completedAt }) => saved === 0 || now - Date.parse(completedAt) > maxChainMs)] }),
     ...((domain.stopped?.length || lost) && { stopped: [...(domain.stopped ?? []), ...(lost ? [{ ...lost, reason: 'answer-lost' as const }] : [])]
       .map(({ runId, saved, reason, calls }) => ({ runId, saved, reason, calls: countedCalls(keepsSteps(reason) && calls !== undefined ? calls : most) })) }),
     ...(domain.unlisted && { unlisted: domain.unlisted }), ...(lost && { lost }),
@@ -1075,12 +1087,8 @@ const readLatestResult = Effect.fn('TraceDecay.summaryLatestResult')(function* (
       !sameGenerationConsent(modelSelection, value.modelSelection)) return recorded;
   if (intervalKey(scope, checkout, value, optInKey(domain)) !== value.interval) return recorded;
   const step = value.workflow === undefined ? value : (yield* loadStep(value.interval, value.workflow.current)).value;
-  // A saved output can still be waiting on a retried task settlement.
-  if (step === null || (value.workflow && step.output !== undefined)) {
-    const unfinished = paused || live ? null : yield* unfinishedRun(scope, workspace, domain, attempt);
-    return unfinished && now - Date.parse(unfinished.completedAt) > maxChainMs
-      ? { ...recorded, ...pausedReport({ ...missed, runs: [unfinished, ...missed.runs] }) } : recorded;
-  }
+  // A step that can still continue is listed above.
+  if (step === null || step.output !== undefined || (value.workflow && step.outcome === 'not-dispatched')) return recorded;
   const generationIssue = step.outcome === 'not-dispatched' ? undefined :
     step.outcome === 'completed' ? 'no-publication' as const : 'interrupted' as const;
   return {
