@@ -210,12 +210,14 @@ test("checks run where Fabric has room, and a small provider only runs the appli
 
 test("opening waits while machines are full and gives up on other errors", async () => {
   const never = new AbortController().signal, reports: string[] = [];
-  const refused = (message: string) => Object.assign(Error(message), { name: "UsageError" });
+  // Like Fabric's own class, which leaves `name` as "Error".
+  class UsageError extends Error {}
+  const refused = (message: string) => new UsageError(message);
   const outcomes = [() => members([], [], "linux/arm64"), () => { throw refused("Provider a has no free guest slot"); },
     () => { throw refused("Provider a has no free guest slot"); }, () => "opened"];
   assert.equal(await patiently(async () => outcomes.shift()!(), never, why => { reports.push(why); }, 1), "opened");
   assert.deepEqual(reports.map(why => why.split(" ")[0]), ["No", "Provider"]);
   await assert.rejects(patiently(async () => { throw refused("Wrong platform"); }, never, () => {}, 1), /Wrong platform/);
   await assert.rejects(patiently(async () => { throw Error("Boot failed"); }, never, () => {}, 1), /Boot failed/);
-  await assert.rejects(patiently(async () => { throw refused("no free guest slot"); }, AbortSignal.timeout(50), () => {}, 5), { name: /AbortError|UsageError/ });
+  await assert.rejects(patiently(async () => { throw refused("no free guest slot"); }, AbortSignal.timeout(50), () => {}, 5), { name: "AbortError" });
 });

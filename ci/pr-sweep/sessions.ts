@@ -30,7 +30,7 @@ export async function patiently<T>(open: () => Promise<T>, signal: AbortSignal, 
   while (true) {
     try { return await open(); }
     catch (error) {
-      if (signal.aborted || !(error instanceof Full || (error as Error).name === "UsageError" && /free|disk space|has room/.test((error as Error).message))) throw error;
+      if (signal.aborted || !(error instanceof Full || (error as Error).constructor.name === "UsageError" && /free|disk space|has room/.test((error as Error).message))) throw error;
       const why = (error as Error).message;
       if (why !== last) report(last = why);
       await sleep(wait, undefined, { signal });
