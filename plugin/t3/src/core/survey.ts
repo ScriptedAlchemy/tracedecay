@@ -90,6 +90,8 @@ export const RepositoryGraph = Schema.Struct({
   })).check(Schema.isMaxLength(200)),
   coverage: Schema.Struct({
     filesListed: nonnegative, filesIndexed: nonnegative, unresolved: nonnegative, truncated: Schema.Boolean,
+    // The requested paths hold no file the engine can read. Asking again gives the same answer.
+    noCode: Schema.optionalKey(Schema.Literal(true)),
     limitations: Schema.Array(Schema.String.check(Schema.isMaxLength(256))).check(Schema.isMaxLength(16)),
   }),
 }).check(queryResultSize, Schema.makeFilter(graph => {
@@ -162,7 +164,8 @@ export const PlaceSearchHit = Schema.Struct({
 });
 
 export const Places = Schema.Union([
-  Schema.Struct({ state: Schema.Literals(['stale', 'unavailable']) }),
+  Schema.Struct({ state: Schema.Literal('stale') }),
+  Schema.Struct({ state: Schema.Literal('unavailable'), cause: Schema.optionalKey(Schema.Literal('timeout')) }),
   Schema.Struct({ ...sourceSpan, state: Schema.Literal('source'), text: Schema.String, truncated: Schema.Boolean,
     nextLine: Schema.NullOr(sourceLine), eofLine: Schema.optionalKey(sourceLine) }),
   Schema.Struct({ ...address, state: Schema.Literal('page'), generation: checkoutId, gzip: Schema.Boolean,

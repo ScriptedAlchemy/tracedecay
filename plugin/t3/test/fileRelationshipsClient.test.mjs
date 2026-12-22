@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
+import { untracedTests } from '../src/core/projectCode.ts';
 import { openPanel } from './openPanel.mjs';
 
 const scope = { environmentId: 'env', projectId: 'project', threadId: 'thread' };
@@ -16,7 +17,7 @@ function views(generation, callerName) {
     checkoutPath: '/checkout',
     index: { state: 'partial', generation, indexedCommit: 'a', indexedAt: generation * 1000 },
     sourceDigests: [{ verified: true, path, digest }],
-    coverage: { state: 'partial', filesIndexed: 2, filesListed: 2, resultLimitReached: false },
+    coverage: { state: 'partial', filesIndexed: 2, filesListed: 2, resultLimitReached: false, limitations: [] },
     selection: { state: 'matched', candidates: [symbol] },
     edges: [{ source: caller.id, target: symbol.id, evidenceGrade: 'static-candidate' }],
   };
@@ -103,6 +104,23 @@ test('a wider caller sample supersedes the outline but must agree with tests and
     }
     assert.deepEqual(errors, []);
   });
+
+test('tests that were not looked up are never shown as no tests', { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
+  const { page, errors } = await mountRelationships(t);
+  const table = views(7, 'runOld');
+  table.tests = { ...table.tests, nodes: [symbol], edges: [], symbolGroups: undefined,
+    coverage: { ...table.tests.coverage, resultLimitReached: true, limitations: [untracedTests] } };
+  await page.evaluate(table => {
+    window.clients.untraced = window.makeClient('untraced', table);
+    return window.show('untraced');
+  }, table);
+  await toggle(page).click();
+  await choose(page);
+  await page.getByText('Tests were not looked up. This symbol may still have tests.').waitFor();
+  assert.equal(await page.getByText('No reaching tests in this index.').count(), 0);
+  assert.equal((await entries(page)).length, 1, 'The caller still shows.');
+  assert.deepEqual(errors, []);
+});
 
 test('replacing the host client hides relationships read through the old client without touching the file view',
   { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {

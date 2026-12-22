@@ -2,11 +2,10 @@ import { createHash } from 'node:crypto';
 import { OrchestrationV2TurnItemJson } from '@t3tools/contracts';
 import type { FeatureEvidenceWorkspace } from '@t3tools/plugin-api/feature-evidence';
 import * as DateTime from 'effect/DateTime';
-import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
 import * as Struct from 'effect/Struct';
 import type { ToolObservation } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
-import { activity } from './toolActivity.ts';
+import { activity, readTarget } from './toolActivity.ts';
 import { workspacePath } from './fileEvidence.ts';
 
 const { cases } = Schema.Union(OrchestrationV2TurnItemJson.members).pipe(Schema.toTaggedUnion('type'));
@@ -34,9 +33,6 @@ export const isToolItemType = (type: string | undefined) =>
 export const decodeToolItem = Schema.decodeUnknownResult(Schema.fromJsonString(terminalToolItem));
 export type ToolItem = typeof terminalToolItem.Type;
 
-const readInput = Schema.decodeUnknownResult(Schema.Struct({ file_path: Schema.NonEmptyString }));
-const readFields = new Set(['file_path', 'offset', 'limit', 'pages']);
-
 function fileAccess(
   item: ToolItem,
   workspace: FeatureEvidenceWorkspace,
@@ -47,13 +43,10 @@ function fileAccess(
   let targets: readonly string[] | undefined;
   let kind: 'read' | 'search' = 'search';
   if (item.type === 'file_search') targets = item.results?.map(result => result.fileName);
-  // The Claude adapter retains the native Read input. Generic tool names and shell text do not prove a file target.
   else if (item.type === 'dynamic_tool' && item.toolName === 'Read' && item.nativeItemRef?.driver === 'claudeAgent') {
     kind = 'read';
-    const input = readInput(item.input);
-    if (Result.isSuccess(input) && item.input !== null && typeof item.input === 'object' &&
-      !Array.isArray(item.input) && Object.keys(item.input).every(key => readFields.has(key)))
-      targets = [input.success.file_path];
+    const target = readTarget(item);
+    if (target) targets = [target];
   }
   if (checkoutId === null || item.threadId !== workspace.scope.threadId || targets === undefined) {
     gaps.add('Some completed code tools had no auditable file targets in this checkout.');

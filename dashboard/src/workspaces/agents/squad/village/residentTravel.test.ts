@@ -2,8 +2,9 @@ import { Scene } from 'three';
 import { expect, it } from 'vitest';
 import type { RepositorySurvey } from '../model.ts';
 import { districtPlaces, districtRoute } from './coastalDistrict.ts';
+import { coastalRoute } from './coastalRoutes.ts';
 import { dispose, group } from './models.ts';
-import { residentPosts, residentTravel } from './residentTravel.ts';
+import { placedAt, residentPosts, residentTravel } from './residentTravel.ts';
 import type { Resident } from './residents.ts';
 import { springTraveller } from './springCast.ts';
 import { walkCharacters } from './walkCharacters.ts';
@@ -127,4 +128,64 @@ it('avoids stacking aliases and gives requests priority among several visitors t
   expect(roster.map(row => row.actorId)).toEqual(['second', 'third']);
   expect(roster[0]!.status).toBe('request');
   expect(new Set(roster.map(row => row.visit!.key))).toHaveLength(2);
+});
+
+it('stands a thread at the one file its running call names and lists concurrent calls without placing them', () => {
+  const target = { path: paths[2]!, checkoutId: 'work', at: '2026-12-14T00:00:03Z' };
+  const call = { id: 'call', actorId: 'one', kind: 'file_change', label: 'Editing files', status: 'running', target };
+  const test = { id: 'test', actorId: 'one', kind: 'test', label: 'Running tests', status: 'running' };
+  const busy: Resident = { ...reader, active: [test, call] };
+  expect(posts(busy)[0]?.visit).toMatchObject({ key: c!.path, reason: 'Editing now' });
+  expect(walkPeople(undefined, [], [], undefined, posts(busy))[0]?.doing).toEqual(['Running tests', 'Editing files']);
+  // A test names no file, so the thread stays at its last located work.
+  expect(posts({ ...reader, active: [test] })[0]?.visit).toEqual(second);
+  expect(posts({ ...worker, active: [call, { ...call, id: 'both', target: { ...target, path: paths[1]! } }] })).toEqual([]);
+  expect(posts({ ...worker, active: [{ ...call, target: { ...target, checkoutId: 'other' } }] })[0]?.visit).toEqual(first);
+});
+
+it('follows a search only when every match is in one file', () => {
+  const search = (matches: string[], exitCode = 0) => person({ tools: [{ ...read, kind: 'file_search', exitCode,
+    fileAccess: { kind: 'search', paths: matches } }] });
+  expect(posts(search([paths[1]!]))[0]?.visit).toMatchObject({ key: b!.path, reason: 'Last search match' });
+  expect(posts(search([paths[1]!, paths[2]!]))[0]?.visit).toEqual(first);
+  expect(posts(search([paths[1]!], 1))[0]?.visit).toEqual(first);
+});
+
+it('meets a message recipient where that thread is, and never guesses for an unknown one', () => {
+  const friend = person({ id: 'two', threadId: 'two', files: [] });
+  const sender: Resident = { ...worker, message: { to: 'two', at: first.at + 5 } };
+  const homes = new Map([['two', 'forge']]);
+  const meet = (...rows: Resident[]) => residentPosts(rows, sites, survey, 'project', homes)
+    .find(({ row }) => row.actor.id === 'one')?.visit;
+  expect(meet(sender, friend)).toEqual({ key: 'forge', at: first.at + 5, reason: 'Last message', scope: first.scope });
+  expect(meet(sender, { ...friend, actor: { ...reader.actor, id: 'two', threadId: 'two' } })?.key).toBe(b!.path);
+  expect(meet(sender)).toBeUndefined();
+  expect(meet({ ...sender, message: { to: 'two', at: first.at - 5 } }, friend)).toEqual(first);
+  expect(placedAt(sender)).toBe(first.at + 5);
+});
+
+it('walks from the yard where it was last drawn, once per new observation, and stands still under reduced motion', () => {
+  const home = coastalRoute('forge');
+  type Streets = Parameters<ReturnType<typeof residentTravel>>[1];
+  const streets: Streets = new Map<string, NonNullable<typeof a> | typeof home>([...roads, ['forge', home]]);
+  const door = home.position({ path: 'forge', distance: home.length, side: 0, facing: 1 }).at;
+  const yard = door.clone();
+  yard.x += .8;
+  const visit = { ...first, home: 'forge' };
+  const move = residentTravel();
+  const start = move(visit, streets, 0, false, yard)!;
+  expect(start.walking).toBe(true);
+  expect(start.at.distanceTo(yard)).toBeLessThan(.01);
+  let last = start.at;
+  for (let ms = 10; ms < 11000; ms += 10) {
+    const { at } = move(visit, streets, ms, false)!;
+    expect(at.distanceTo(last)).toBeLessThan(.6);
+    last = at;
+  }
+  expect(last.z).toBeCloseTo(a!.site.z);
+  // A repeated edit of the same file is new evidence at the same door.
+  expect(move({ ...first, at: first.at + 50 }, streets, 12000, false)).toMatchObject({ walking: false, at: last });
+  expect(residentTravel()(visit, streets, 0, true, yard)?.walking).toBe(false);
+  expect(residentTravel()(first, streets, 0, false, yard)?.walking).toBe(false);
+  expect(residentTravel()(visit, streets, 0, false)?.walking).toBe(false);
 });

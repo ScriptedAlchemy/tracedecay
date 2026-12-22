@@ -2,7 +2,8 @@ import * as T from 'three';
 import { expect, it, vi } from 'vitest';
 import { firstLane, quay } from './avenue.ts';
 import { avenueDistance, avenueX } from './streetDistance.ts';
-import { departingLane, districtPlaces, districtRoute, laneBend, laneSpacing, placeTable, setback, streetHeight, surveySize } from './coastalDistrict.ts';
+import { landTable } from './landTable.testHelper.ts';
+import { departingLane, districtPlaces, districtRoute, regionStreet, laneBend, laneSpacing, setback, streetHeight, surveySize } from './coastalDistrict.ts';
 import { coastalStreets } from './coastalStreets.ts';
 import { dispose, v, walkableLayer } from './models.ts';
 import { river } from './springRoutes.ts';
@@ -244,7 +245,11 @@ it('keeps the harbor open and streams continuous planted ground even on a sparse
           continue;
         }
         if (part.parent?.name !== 'street-meadow' || radius < 0.1) continue;
-        roots.push(v().applyMatrix4(matrix).applyMatrix4(part.matrixWorld));
+        // A large tree's upper trunk is as thick as a sapling. Its foot is the lowest piece on that spot.
+        const root = v().applyMatrix4(matrix).applyMatrix4(part.matrixWorld);
+        const same = roots.findIndex(({ x, z }) => Math.hypot(x - root.x, z - root.z) < .01);
+        if (same < 0) roots.push(root);
+        else if (root.y < roots[same]!.y) roots[same] = root;
       }
     });
     expect(orchardRoots.length).toBeGreaterThan(0);
@@ -559,13 +564,14 @@ it('crosses each band boundary on a level bridge whose both ends land on walkabl
   const { scene, streets, focus, down, paving, close } = walk(0);
   try {
     const project = { id: 'neighbour', label: 'Neighbour', group: 'Team' };
-    const table = placeTable([project]);
-    // The last terrace of the coastal band and the neighbour's gate across the creek.
+    const table = landTable(['local', project.id], bandLanes);
+    // The last terrace of one estate and the first of the next, across the creek.
     const last = { path: 'src/last.ts', parcel: (bandLanes - 1) * surveySize, folder: false, files: 1, extension: '.ts', changed: 0 };
-    const sites = districtPlaces([project], { checkoutId: 'local', entries: [last], total: 1, largest: [] }, 0, [], table);
-    const gate = sites.find(site => site.project)!;
-    const [zc] = creeksBetween(gate.lane - laneSpacing, gate.lane);
-    expect(zc).toBe(gate.lane - laneSpacing / 2);
+    const sites = districtPlaces([project], { checkoutId: 'local', entries: [last], total: 1, largest: [] }, 0, [], table, 'local')
+      .concat(regionStreet(project, 'tree', [{ ...last, parcel: 0 }], table, 0));
+    const gate = sites.find(site => site.region)!;
+    const [zc] = creeksBetween(gate.lane - 2 * laneSpacing, gate.lane);
+    expect(zc).toBe(gate.lane - 1.5 * laneSpacing);
     streets.update(sites, []);
     const route = districtRoute(gate);
     const water: T.Mesh[] = [];

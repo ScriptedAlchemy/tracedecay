@@ -8,9 +8,10 @@ import { streetKit, type Facades, type StreetKit } from './streetKit.ts';
 import { brush } from './paint.ts';
 import { meadowClump } from './vegetation.ts';
 import { flag } from './fileStreet.ts';
+import { nameParts } from './fileName.ts';
 import { conduits } from './streetPipes.ts';
 import { doorstep } from './streetDistance.ts';
-import { streetTerrain, type MapBounds } from './streetTerrain.ts';
+import { streetTerrain, type LandWidth, type MapBounds } from './streetTerrain.ts';
 
 const graphemes = typeof Intl.Segmenter === 'function' && new Intl.Segmenter();
 function letters(text: string) {
@@ -18,12 +19,34 @@ function letters(text: string) {
   return graphemes ? Array.from(graphemes.segment(name), part => part.segment) : Array.from(name);
 }
 
+const signLimit = (site: DistrictSite) => site.warning ? 18 : 22;
+
+// Keep how the name starts and what kind of file it is. A path keeps its file name.
 function fit(text: string[], site: DistrictSite, suffix = '') {
-  const limit = (site.warning ? 15 : 18) - suffix.length;
+  const limit = signLimit(site) - suffix.length;
   if (text.length <= limit) return text.join('') + suffix;
-  const head = Math.floor(limit / 2);
-  const tail = limit - head - 1;
-  return text.slice(0, head).join('') + '…' + text.slice(-tail).join('') + suffix;
+  const slash = text.lastIndexOf('/');
+  const name = slash >= 0 && text.length - slash <= limit - 4 ? text.length - slash : 0;
+  const kind = letters(nameParts(text.join(''))[1] || ' ').length;
+  const tail = name || (kind > 1 && kind <= limit - 4 ? kind : limit - Math.floor(limit / 2) - 1);
+  return text.slice(0, limit - tail - 1).join('') + '…' + text.slice(-tail).join('') + suffix;
+}
+
+// Names in one group can start alike. Keep that start short and show where they part.
+function fitApart(text: string[], shared: number, site: DistrictSite, suffix = '') {
+  const name = text.slice(text.lastIndexOf('/') + 1), parted = shared - (text.length - name.length);
+  const limit = signLimit(site) - suffix.length;
+  if (parted < 1 || name.length <= limit) {
+    const start = text[shared - 1] === '/' ? shared : shared - 2;
+    return fit(start > 1 ? ['…', ...text.slice(start)] : text, site, suffix);
+  }
+  const kind = letters(nameParts(name.join(''))[1] || ' ').slice(0, 9);
+  // When the name simply ends there, the letters before its ending are the difference.
+  const rest = name.slice(Math.min(parted, name.length - kind.length - 2));
+  const head = Math.max(3, limit - 1 - rest.length);
+  if (head + 1 + rest.length <= limit) return name.slice(0, head).join('') + '…' + rest.join('') + suffix;
+  return name.slice(0, head).join('') + '…' + rest.slice(0, limit - head - 2 - kind.length).join('') + '…' +
+    name.slice(-kind.length).join('') + suffix;
 }
 
 // Resolve signs against the whole survey, before distance culling. The HUD and
@@ -55,15 +78,14 @@ export function streetSigns(sites: Iterable<DistrictSite>) {
     let shared = 0;
     while (shared < first.length && rows.every(row => row.text[shared] === first[shared])) shared++;
     const identical = rows.every(row => row.text.length === shared);
-    const start = first[shared - 1] === '/' ? shared : shared - 2;
     let number = 1;
     for (const { site, text } of rows) {
       // A project ID can be a prefix of another (harbor, harbor-retired).
       // Keep the human name even when the distinguishing suffix is empty.
-      const visible = site.project ? letters(site.project.label + ' · ' + site.project.id)
-        : !identical && start > 1 ? ['…', ...text.slice(start)] : text;
-      let title = fit(visible, site);
-      while (taken.has(title)) title = fit(visible, site, ' · ' + number++);
+      const sign = (suffix?: string) => site.project ? fit(letters(site.project.label + ' · ' + site.project.id), site, suffix)
+        : identical ? fit(text, site, suffix) : fitApart(text, shared, site, suffix);
+      let title = sign();
+      while (taken.has(title)) title = sign(' · ' + number++);
       taken.add(title);
       signs.set(site.key, title);
     }
@@ -104,7 +126,7 @@ function parcelSign(parent: T.Group, site: string, label: string, warning: boole
     ink.fillStyle = '#ffedc8';
   }
   const width = warning ? 464 : 580;
-  const size = Math.max(54, Math.min(76, Math.floor(76 * width / ink.measureText(label).width)));
+  const size = Math.max(48, Math.min(76, Math.floor(76 * width / ink.measureText(label).width)));
   ink.font = 'bold ' + size + 'px Georgia, serif';
   ink.fillText(label, warning ? 376 : 320, 75, width);
   const paint = new T.CanvasTexture(canvas);
@@ -301,6 +323,7 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
   let surveyView = false;
   let routes: readonly WorldRoute[] = [];
   let layout = '', visible = '';
+  let breadth: LandWidth | undefined;
   let focus: string | undefined;
   paving.userData.shared = 'world';
   return {
@@ -312,18 +335,17 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
       if (!shared) kit.close();
       paving.userData.shared = false;
     },
-    update(sites: readonly DistrictSite[], links: readonly WorldRoute[]) {
+    update(sites: readonly DistrictSite[], links: readonly WorldRoute[], width?: LandWidth) {
       const next = JSON.stringify(sites);
-      if (next !== layout) {
+      if (next !== layout || width !== breadth) {
+        breadth = width;
         layout = next;
         plots.clear();
-        const lanes = new Map<number, number>();
         for (const site of sites) {
           // Only the unsigned, public building shell may remain at departure.
           // A newly admitted address always owns its own plot.
           if (!site.facade || !sites.some(s => !s.facade && s.x === site.x && s.z === site.z))
             plots.set(site.key, site);
-          lanes.set(site.lane, Math.min(lanes.get(site.lane) ?? 0, site.x));
         }
         rows.clear();
         for (const site of plots.values()) {
@@ -341,7 +363,7 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
           home.close();
           homes.delete(key);
         }
-        ground.update(lanes, plots.values());
+        ground.update(plots.values(), width);
         visible = '';
       }
       routes = links;
@@ -368,7 +390,7 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
       return !!advance || ground.settling;
     },
     focus(at: T.Vector3, path: string, overview?: MapBounds, camera = at) {
-      let changed = ground.focus(at.z, overview);
+      let changed = ground.focus(at, overview);
       const cell = [Math.round(at.x / 2), Math.round(at.z / 2),
         overview?.center.x, overview?.center.z, overview?.radius].join(',');
       if (visible !== cell || focus !== path) {

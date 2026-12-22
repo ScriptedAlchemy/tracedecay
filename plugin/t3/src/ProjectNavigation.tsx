@@ -2,10 +2,14 @@ import type { PluginProjectDestination, PluginProjectNavigation, WorkspaceAction
 import type { ProjectTravel } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import { createContext, useContext, useMemo, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 
-import { identity, projectGraph, projectPlaces, projectSurvey } from './schema.ts';
+import { squadForProject } from './projection.ts';
+import { readPages } from './readPages.ts';
+import { identity, projectGraph, projectPlaces, projectLand, projectSurvey, readSquad } from './schema.ts';
 
 declare const __TRACEDECAY_HAS_ENGINE__: boolean;
 const projectPage = 'tracedecay/workspace/squad';
+/** A neighbor's roster is bounded to its first threads. Its own workspace reads the rest. */
+const regionSquadPages = 4;
 
 const Travel = createContext<ProjectTravel | undefined>(undefined);
 
@@ -95,12 +99,35 @@ export function ProjectNavigation({ environmentId, projectId, navigation, childr
       if (!result.ok) throw new Error('Project structure unavailable');
       return result.value;
     } : undefined, [read, environmentId]);
-  const travel: ProjectTravel | undefined = current && places.length > 1 ? {
+  const readRegionSquad = useMemo<ProjectTravel['readRegionSquad']>(() => read
+    ? async (id, knownRevision, signal) => {
+      const outcome = await readPages({
+        signal, maxPages: regionSquadPages, ...(knownRevision !== undefined && { knownRevision }),
+        readPage: (input, signal) => read(identity, readSquad, input, {
+          scope: { type: 'project', environmentId, projectId: id }, signal, deadlineMs: 20000,
+        }),
+      });
+      if (outcome.status === 'complete') return { state: 'ready', revision: outcome.revision,
+        squad: squadForProject(JSON.stringify([environmentId, id]), outcome.threads, outcome.truncated,
+          outcome.actorCount, outcome.lastReplayGap) };
+      if (outcome.status === 'failed') return { state: outcome.kind === 'denied' ? 'denied'
+        : outcome.kind === 'terminal' ? 'unavailable' : 'waiting' };
+      return { state: outcome.status === 'unchanged' ? 'unchanged' : 'waiting' };
+    } : undefined, [read, environmentId]);
+  const readLand = useMemo<ProjectTravel['readLand']>(() => read
+    ? async (id, query, signal) => {
+      const result = await read(identity, projectLand, query, {
+        scope: { type: 'project', environmentId, projectId: id }, signal, deadlineMs: 20000,
+      });
+      if (!result.ok) throw new Error('Project land unavailable');
+      return result.value;
+    } : undefined, [read, environmentId]);
+  const travel: ProjectTravel | undefined = current ? {
     title: current.label,
     currentId: projectId,
     places,
-    ...(read && regionPlaces && readRegionGraph && __TRACEDECAY_HAS_ENGINE__ && {
-      regionPlaces, readRegionGraph,
+    ...(read && regionPlaces && readRegionGraph && readLand && __TRACEDECAY_HAS_ENGINE__ && {
+      regionPlaces, readRegionGraph, readLand, ...(readRegionSquad && { readRegionSquad }),
       async readRegion(id, query, signal) {
         const result = await read(identity, projectSurvey, query, {
           scope: { type: 'project', environmentId, projectId: id }, signal, deadlineMs: 20000,

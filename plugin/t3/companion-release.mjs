@@ -19,8 +19,9 @@ export const advertisedTargets = ['darwin-arm64', 'linux-x64-glibc', 'win32-x64'
 const manifestName = 'federation-artifacts.json';
 const installed = 'plugin-artifacts/installed';
 
-// Release `tracedecay-v40` is version 40.0.0 of one package per target. npm
+// Release `tracedecay-v41` is version 41.0.0 of one package per target. npm
 // never lets a published version change.
+const releaseNumber = releaseId => Number(releaseId.slice('tracedecay-v'.length));
 export const packageName = target => `@tracedecay/t3-companion-${target}`;
 const packageVersion = releaseId => `${releaseId.slice('tracedecay-v'.length)}.0.0`;
 export const packageFile = (releaseId, target) => `tracedecay-t3-companion-${target}-${packageVersion(releaseId)}.tgz`;
@@ -50,10 +51,9 @@ export function checkedPin(pin) {
 export function checkedPins(pins) {
   if (fieldsOf(pins) !== 'format,releases' || pins.format !== 1 || !Array.isArray(pins.releases))
     throw new Error('Invalid companion pin file.');
-  const number = pin => Number(pin.releaseId.slice('tracedecay-v'.length));
   pins.releases.forEach((pin, index) => {
     checkedPin(pin);
-    if (index && number(pin) <= number(pins.releases[index - 1]))
+    if (index && releaseNumber(pin.releaseId) <= releaseNumber(pins.releases[index - 1].releaseId))
       throw new Error(`Companion release IDs must increase and never repeat: ${pin.releaseId}.`);
   });
   return pins;
@@ -75,6 +75,29 @@ export function requirePinned(pins, built) {
     if (pin.packages[target] !== built.packages[target])
       throw new Error(`The reviewed pin for ${built.releaseId} names a different ${target} package.`);
   return pin;
+}
+
+// What a companion is built from. Tests, documentation and the pins themselves never ship.
+const companionSources = ['plugin/t3', 'crates', 'dashboard/src', 'dashboard/scripts/bramblewick-index', 'dashboard/package.json',
+  'pnpm-lock.yaml', 'Cargo.toml', 'Cargo.lock', 'MODULE.bazel', 'rust-toolchain.toml', 'LICENSE', 'NOTICE',
+  ':(exclude)plugin/t3/companion-pins.json', ':(exclude)plugin/t3/test', ':(exclude,glob)crates/*/tests/**',
+  ':(exclude,glob)crates/*/benches/**', ':(exclude,glob)**/*.md', ':(exclude,glob)**/*.test.*'];
+
+// Commits share an ID until a pin publishes it. From then on, the first change to what ships takes the next ID.
+export async function requireUnusedReleaseId({ releases }, releaseId, root) {
+  const last = releases.at(-1);
+  if (!last || releaseNumber(releaseId) > releaseNumber(last.releaseId)) return;
+  if (releaseId !== last.releaseId) throw new Error(`${releaseId} is older than the published ${last.releaseId}.`);
+  const git = (...args) => run('git', args, { cwd: root });
+  const revision = last.traceDecayRevision;
+  await git('cat-file', '-e', `${revision}^{commit}`)
+    .catch(() => git('fetch', '--quiet', '--no-tags', '--depth=1', 'origin', revision))
+    .catch(() => { throw new Error(`Cannot read the published commit ${revision}. Fetch it and check again.`); });
+  await git('diff', '--quiet', revision, '--', ...companionSources).catch(error => {
+    if (error.code !== 1) throw error;
+    throw new Error(`${releaseId} is published with other contents. Set releaseId in plugin/t3/src/schema.ts to `
+      + `tracedecay-v${releaseNumber(releaseId) + 1}.`);
+  });
 }
 
 // `directory` is a reviewed candidate: provenance.json beside assets/. Each

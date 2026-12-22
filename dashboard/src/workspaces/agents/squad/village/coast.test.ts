@@ -8,7 +8,7 @@ import { addresses, coastalCamera, coastalRoute } from './coastalRoutes.ts';
 import { currentHomes } from './history.ts';
 import { batch, dispose, group, v } from './models.ts';
 import type { Resident } from './residents.ts';
-import { frameWalk, districtPlaces, districtRoute } from './coastalDistrict.ts';
+import { frameWalk, districtPlaces, districtRoute, surveySize } from './coastalDistrict.ts';
 import { walkCourse } from './threadTravel.ts';
 import { springGarden } from './springGarden.ts';
 import { springFalls } from './springFalls.ts';
@@ -200,11 +200,12 @@ it('sails every fully rigged PR design both ways without touching the bridge or 
   const fleet = new Group();
   const port = coastalHarbor(fleet);
   expect(port.sail('missing', 0)).toBe(false);
-  const vessel = (id: string) => ({ id, label: 'PR #12345', state: 'open' as const, scale: 1.14, wear: 3 as const, layer: 4 });
+  const vessel = (id: string, berth: number) =>
+    ({ id, berth, label: 'PR #12345', state: 'open' as const, scale: 1.14, wear: 3 as const, layer: 4 });
   for (const design of boatDesigns) {
     const boats = [];
     for (let n = 0; boats.length < 3 && n < 1000; n++) {
-      if (boatDesign(squadHash(String(n))) === design) boats.push(vessel(String(n)));
+      if (boatDesign(squadHash(String(n))) === design) boats.push(vessel(String(n), boats.length));
     }
     expect(boats).toHaveLength(3);
     port.moor(boats);
@@ -310,7 +311,7 @@ it('keeps the sailing hull and its neighbours in place when PR rank and size cha
   const cargo = new Box3().setFromObject(dock, true);
   const fleet = new Group();
   const port = coastalHarbor(fleet);
-  const boats = ['a', 'b', 'c'].map(id => ({ id, state: 'open' as const, label: id, scale: 1 }));
+  const boats = ['a', 'b', 'c'].map((id, berth) => ({ id, berth, state: 'open' as const, label: id, scale: 1 }));
   port.moor(boats);
   port.sail('a', 0);
   for (let t = 100; t <= 4200; t += 100) port.advance(t, false);
@@ -352,7 +353,7 @@ it('plants both boots above the next riser even when paused just before the step
 
 it('resumes a paused crossing and holds the last pose when motion is disabled', () => {
   const fleet = new Group(), port = coastalHarbor(fleet);
-  port.moor([{ id: 'one', state: 'open', label: 'one', scale: 1 }]);
+  port.moor([{ id: 'one', berth: 0, state: 'open', label: 'one', scale: 1 }]);
   const boat = fleet.children[0]!;
   const dock = boat.position.clone();
   port.sail('one', 0);
@@ -440,7 +441,7 @@ it('walks from the east promenade through the parapet onto an unbroken loading d
 it('keeps all moored vessels in the default overlook on wide and narrow panels', () => {
   const fleet = new Group();
   const port = coastalHarbor(fleet);
-  port.moor(['west', 'center', 'east'].map(id => ({ id, label: 'PR #12345', state: 'open', scale: 1.14 })));
+  port.moor(['west', 'center', 'east'].map((id, berth) => ({ id, berth, label: 'PR #12345', state: 'open', scale: 1.14 })));
   fleet.updateMatrixWorld();
   for (const aspect of [0.4, 0.6, 1, 1.6, 2.4]) {
     const { x, y, z, angle, pitch, fov } = coastalCamera(v(), 0, aspect, { view: 'overlook', yaw: 0, pitch: 0 });
@@ -477,7 +478,7 @@ it.each([17, 116, 9041, 13773])('keeps the tracking camera clear of the garden b
   const camera = new PerspectiveCamera(55, 1.6, .055, 145);
   const ray = new Raycaster();
   const road = districtRoute(districtPlaces([], { checkoutId: 'local', total: 100,
-    entries: [{ path: 'app.ts', folder: false, files: 1, changed: 0, extension: '.ts' }], largest: [] }, 96)[0]!);
+    entries: [{ path: 'app.ts', folder: false, files: 1, changed: 0, extension: '.ts' }], largest: [] }, 32 * surveySize)[0]!);
   const obscured = new Map<string, string>();
   for (const path of ['forge', 'mill', 'library', 'glasshouse', 'observatory', 'cottage'] as const) {
     const city = coastalRoute(path);

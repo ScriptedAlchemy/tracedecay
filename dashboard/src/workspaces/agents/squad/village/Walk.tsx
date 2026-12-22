@@ -11,10 +11,12 @@ import type { Vessel } from './harbor.ts';
 import type { Look } from './springRoutes.ts';
 import { roadPosition, streetDoors, walkCourse, type Journey, type Street } from './threadTravel.ts';
 import type { useRegionWalk } from './RegionWalk.tsx';
-import type { useThreadTravel } from './useThreadTravel.ts';
+import { quayPlace } from './neighborhood.ts';
+import { placeAt } from './worldPlan.ts';
+import { routeFailures, type useThreadTravel } from './useThreadTravel.ts';
 import type { ResidentPost } from './residentTravel.ts';
 import { residentStatusLabels, walkPeople, type WalkCharacter } from './walkPeople.ts';
-import { advance, restorePose, square, walkZone, type RoadBounds, type WalkPose } from './walkRoad.ts';
+import { advance, restorePose, runPace, square, walkZone, type RoadBounds, type WalkPose } from './walkRoad.ts';
 
 export type WalkBookmark = {
   pose?: WalkPose;
@@ -58,6 +60,8 @@ type GuidedProps = {
     enterRegion?: (key: string) => { project: TravelPlace; directory: string } | undefined;
     follow?: ReturnType<typeof useThreadTravel>;
     graph: WorldMap;
+    /** The walker stopped at this door. */
+    settle?: (key: string) => void;
     symbols: (path?: string, road?: string, atGate?: boolean) => ReactNode;
     guide: (from: string, to: string) => { path: string; fork: number } | undefined;
     gate: (key: string, resident: Resident | undefined, guide: (path: string) => void) => ReactNode;
@@ -118,6 +122,8 @@ export function GuidedWalk({
   // Interrupting a course replaces the frame effect while the pointer is still captured.
   const drag = useRef<{ id: number; x: number; y: number } | undefined>(undefined);
   const keys = useRef(new Map<string, Set<string | number>>());
+  // Streets that load ahead restart the frame effect. The held stride goes on.
+  const stride = useRef(0);
   const visible = useRef(true);
   const blurred = useRef(false);
   const buttonTap = useRef<{ id: number; x: number; y: number; button: HTMLButtonElement }>(undefined);
@@ -160,6 +166,10 @@ export function GuidedWalk({
   useLayoutEffect(() => {
     if (arrival) arrive.current(arrival);
   }, [arrival]);
+  const settled = !overview && !course && view.zone === 'Gate' ? view.path : undefined;
+  const settle = useRef(village.settle);
+  useLayoutEffect(() => { settle.current = village.settle; });
+  useLayoutEffect(() => { if (settled) settle.current?.(settled); }, [settled]);
   const canVisit = !course && !view.camera && view.zone === 'Gate' && selected?.entry &&
     (selected.entry.folder || (inspectable && selected.entry.path.trim() === selected.entry.path));
   useLayoutEffect(() => {
@@ -233,6 +243,12 @@ export function GuidedWalk({
       if (compass.current && typeof angle === 'number') {
         const bearing = Math.atan2(Math.sin(angle), Math.cos(angle));
         compass.current.style.transform = 'translateX(' + (-bearing * 200 / Math.PI) + '%)';
+      }
+      // The quay needs no streets. Read them once the player sets out.
+      if (!overview && !unavailable) {
+        const at = bookmark.free ?? (pose.distance ? road.ground?.(pose.distance) : undefined);
+        const place = at ? placeAt(at.x, at.z) : pose.distance ? quayPlace : undefined;
+        walking.current?.approach(place && place.index < 0 ? quayPlace : place, pose.path);
       }
       const zone = bookmark.free ? 'Free walk' : walkZone(road, pose.distance);
       const entry = road.site?.entry;
@@ -318,6 +334,7 @@ export function GuidedWalk({
     }
     function stop() {
       cancelFrame();
+      stride.current = 0;
       pressed.clear();
       phase = 0;
       if (target.isConnected) paint();
@@ -369,7 +386,10 @@ export function GuidedWalk({
       // Walk a slow frame in short steps so each one observes the railings.
       // Drop older time after a stall and paint only the resulting pose.
       let next = pose;
-      for (let ms = Math.min(320, now - last); ms > 0; ms -= 80) {
+      const elapsed = Math.min(320, now - last);
+      stride.current = forward && !right && !turnAt.current ? stride.current + elapsed : 0;
+      const pace = runPace(stride.current, forward > 0 ? road.length - pose.distance : pose.distance);
+      for (let ms = elapsed * pace; ms > 0; ms -= 80) {
         next = advance(road, next, forward, right, ms / 1000);
       }
       last = now;
@@ -682,7 +702,7 @@ export function GuidedWalk({
       aria-label="Walk Bramblewick"
       tabIndex={0}
       data-zone={view.zone}
-      data-follow={region?.course ? 'walking' : follow?.phase}
+      data-follow={region?.course ? 'walking' : follow?.phase} data-route-failure={follow?.failure}
       data-road={view.path}
       onPointerDownCapture={e => {
         buttonTap.current = undefined;
@@ -772,6 +792,7 @@ export function GuidedWalk({
             {follow.explicit && <button type="button" onClick={() => interrupt.current()}>Stop</button>}
           </> : <>
             {follow.phase === 'blocked' && <small>{follow.problem}</small>}
+            {follow.failure && follow.problem === 'Route unavailable' && <small>{routeFailures[follow.failure]}</small>}
             <button type="button" onClick={follow.resume}>Follow {follow.name}</button>
           </>}
         </div>}
@@ -816,17 +837,18 @@ export function GuidedWalk({
         <div ref={compass}>{['E', 'S', 'W', 'N', 'E', 'S', 'W'].map((name, i) =>
           <b key={i} style={{ left: (i - 3) * 100 + '%' }}>{name}</b>)}</div>
       </div>
-      {characters.map(({ role, actorId, name, threadId, requests, action, status, visit }) => (
+      {characters.map(({ role, actorId, name, threadId, requests, action, status, visit, doing = [] }) => (
         <button key={actorId} type="button" data-character={role} data-status={status}
           aria-description={residentStatusLabels[status]}
-          title={(visit ? visit.reason + ' · ' + visit.path + ' · ' : '') +
-            (action ? operatorLabels[action] + ' · ' : '') + name + ' · ' + residentStatusLabels[status] + ' · ' + threadId}
-          aria-label={'Visit ' + name + ' · ' + (role.startsWith('file-') ? 'file gate' : role) + ' · ' + threadId}
+          title={(visit ? [visit.reason, visit.path, ''].filter(part => part !== undefined).join(' · ') : '') +
+            (action ? operatorLabels[action] + ' · ' : '') + [name, residentStatusLabels[status], ...doing, threadId].join(' · ')}
+          aria-label={'Visit ' + name + ' · ' + (!role.startsWith('file-') ? role : visit?.path === undefined ? 'doorstep' : 'file gate') + ' · ' + threadId}
           onClick={() => visitResident(actorId)}>
           {action && 'You · '}{name}
           {visit && <small data-inferred style={{ display: 'none' }}>Inferred travel</small>}
           {status !== 'unknown' && <small>{requests > 0 ? requests + (requests === 1 ? ' request' : ' requests') :
             residentStatusLabels[status]}</small>}
+          {doing.length > 1 && doing.slice(0, 3).map((label, i) => <small key={i}>{label}</small>)}
         </button>
       ))}
       <div className="td-walk-actions">{village.requests}</div>

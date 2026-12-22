@@ -1,0 +1,83 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import * as Effect from 'effect/Effect';
+import * as Schema from 'effect/Schema';
+import { dashboardProjectMethods } from '../src/core/dashboardProjectData.mjs';
+import { openDashboardProjects } from '../src/core/dashboardProjects.ts';
+import { Places, RepositoryGraph } from '../src/core/survey.ts';
+import { openStandaloneQueries } from '../standalone.mjs';
+
+const text = 'export function alpha() { return 1; }\nexport const beta = 2;\n';
+const digest = createHash('sha256').update(text).digest('hex');
+const timedOut = { state: 'unavailable', cause: 'timeout' };
+const span = { path: 'alpha.ts', digest, source: true, startLine: 2, endLine: 2 };
+
+async function checkout(t) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'td-read-timeout-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', ...args],
+    { cwd: root, encoding: 'utf8', env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } }).trim();
+  git('init', '-q', '-b', 'main', '--template=');
+  await writeFile(join(root, 'alpha.ts'), text);
+  git('add', '.');
+  git('commit', '-qm', 'start');
+  const exclude = join(root, '.git/info/exclude');
+  await mkdir(join(root, '.git/info'));
+  // Git opens this FIFO while it lists files, and waits there until its own deadline.
+  const held = use => Effect.acquireUseRelease(
+    Effect.sync(() => execFileSync('mkfifo', [exclude])), () => use, () => Effect.promise(() => rm(exclude)));
+  return { root, head: git('rev-parse', 'HEAD'), held };
+}
+
+test('a slow Git listing is reported as a timeout by every place and graph read, and the next read answers',
+  { skip: process.platform === 'win32', timeout: 90_000 }, async t => {
+    const { root, head, held } = await checkout(t);
+    await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const reader = yield* openStandaloneQueries({ root });
+      const places = input => reader.worldPlaces({ head, ...input }).pipe(Effect.flatMap(Schema.decodeUnknownEffect(Places)));
+      for (const input of [span, { path: 'alpha.ts' }, { search: 'alpha' }])
+        assert.deepEqual(yield* held(places(input)), timedOut, JSON.stringify(input));
+      const graph = yield* held(reader.worldGraph({ head, paths: ['alpha.ts'] }));
+      assert.equal((yield* Schema.decodeUnknownEffect(RepositoryGraph)(graph)).state, 'unavailable');
+      assert.deepEqual(graph.coverage.limitations, ['Git did not finish reading this checkout in time.']);
+
+      const read = yield* places(span);
+      assert.deepEqual([read.state, read.text], ['source', 'export const beta = 2;\n']);
+      // A changed source and an unreadable one keep their own answers.
+      assert.deepEqual(yield* places({ ...span, digest: '0'.repeat(64) }), { state: 'stale' });
+      yield* Effect.promise(() => writeFile(join(root, 'data.ts'), Buffer.from([0, 1])));
+      const binary = createHash('sha256').update(Buffer.from([0, 1])).digest('hex');
+      assert.deepEqual(yield* places({ ...span, path: 'data.ts', digest: binary }), { state: 'unavailable' });
+    })));
+  });
+
+test('a dashboard names a timeout in its own file policy check, never a changed source',
+  { skip: process.platform === 'win32', timeout: 90_000 }, async t => {
+    const { root, head, held } = await checkout(t);
+    await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const projects = yield* openDashboardProjects(root);
+      const reader = yield* openStandaloneQueries({ root });
+      const reads = [];
+      const counted = { ...reader, worldPlaces: input => { reads.push(input); return reader.worldPlaces(input); } };
+      const methods = dashboardProjectMethods(projects, (_root, use) => use(counted), operation => operation,
+        () => new Error('invalid'));
+      const { projectId, checkoutId } = projects.main;
+      const address = { projectId, checkoutId };
+      assert.deepEqual(yield* held(methods.places({ ...address, head, ...span })), { ...timedOut, ...address });
+      assert.deepEqual(reads, [], 'The policy check refused before the engine read.');
+      const range = { ...address, head, path: 'alpha.ts', startLine: 1, endLine: 1, digest };
+      const refused = yield* held(methods.file(range)).pipe(Effect.flip);
+      assert.equal(refused.reason, 'timeout');
+      assert.equal(JSON.stringify(refused).includes(root), false);
+      // Withdrawn access still wins over the reason for the failure.
+      const other = yield* held(methods.places({ ...address, projectId: '0'.repeat(64), head, ...span })).pipe(Effect.flip);
+      assert.equal(other.reason, 'denied');
+      assert.equal((yield* methods.places({ ...address, head, ...span })).state, 'source');
+      assert.equal((yield* methods.file(range)).state, 'source');
+    })));
+  });

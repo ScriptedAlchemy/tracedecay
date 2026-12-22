@@ -1394,7 +1394,7 @@ it('pulls the same lens above a surveyed gate and lands at the exact pose withou
   const places = new Map([[issue.id, { item: issue, residents: [row.actor] }]]);
   world.update([[row]], null, false, false, false, places, null);
   coast.cast([]);
-  coast.moor([{ id: 'pr-3', label: 'PR #3', state: 'open', scale: 1 }]);
+  coast.moor([{ id: 'pr-3', berth: 0, label: 'PR #3', state: 'open', scale: 1 }]);
   const pose = { path: road.path, distance: road.length - .005, side: .008, facing: -1 } as const;
   const look = { yaw: .18, pitch: -.05 };
   coast.position(pose, 0, look);

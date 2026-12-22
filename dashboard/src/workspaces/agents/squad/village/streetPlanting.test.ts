@@ -87,8 +87,8 @@ it('grounds distinct seeded groves beyond dense and sparse streets and leaves th
   const [creek] = creeksBetween(dense!, sparse!);
   expect(creek).toBeDefined();
   const overview = { center: v(0, 0, sparse!), radius: 14 };
-  ground.update(lanes, sites);
-  ground.focus(creek!, overview);
+  ground.update(sites);
+  ground.focus({ x: 0, z: creek! }, overview);
   function planted() {
     const fields = scene.getObjectsByProperty('name', 'street-meadow');
     return fields.map(field => ({
@@ -102,8 +102,8 @@ it('grounds distinct seeded groves beyond dense and sparse streets and leaves th
   const scenery = first.flatMap(field => field.parts);
   expect(scenery.length).toBeGreaterThan(100);
   ground.clear();
-  ground.update(lanes, sites.slice().reverse());
-  ground.focus(creek!, overview);
+  ground.update(sites.slice().reverse());
+  ground.focus({ x: 0, z: creek! }, overview);
   expect(planted()).toEqual(first);
 
   for (const site of sites) {

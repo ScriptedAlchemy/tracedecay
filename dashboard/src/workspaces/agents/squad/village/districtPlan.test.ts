@@ -1,10 +1,11 @@
 import { expect, it } from 'vitest';
 import { districtPlan, parcelLand } from '../../../../../scripts/bramblewick-index/districts.mjs';
-import { districtPlaces, districtRoute, placeTable, regionStreet } from './coastalDistrict.ts';
+import { districtPlaces, districtRoute, regionStreet } from './coastalDistrict.ts';
+import { landTable } from './landTable.testHelper.ts';
 
 const row = (parcel: number) => Math.floor(parcelLand(parcel).slot / 12);
 const project = { id: 'work', label: 'work', group: 'here' };
-const table = placeTable([{ id: 'home' }, project, { id: 'other' }]);
+const table = landTable(['home', project.id, 'other'], 400);
 
 it('keeps a folder, its children and their visiting copies distinct across arbitrary survey windows', () => {
   const files = ['index', ...Array.from({ length: 200 }, (_, i) => 'a/b/' + i),

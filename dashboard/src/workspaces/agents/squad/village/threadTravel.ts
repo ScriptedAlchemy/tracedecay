@@ -8,6 +8,7 @@ import { restorePose, type WalkPose, type Road } from './walkRoad.ts';
 import { departingLane, matchesCheckout, streetFork, surveySize, type DistrictSite } from './coastalDistrict.ts';
 import { validPath } from './worldmap.ts';
 import { completed, observations } from './history.ts';
+import { bandSpan, placeAt } from './worldPlan.ts';
 
 export type RoomAddress = {
   path: string; checkoutId: string; head: string | null; digest: string; definition: string;
@@ -92,9 +93,15 @@ export function roadPosition(pose: WalkPose, site?: DistrictSite): Position {
 
 export function observedDestination(resident: Resident, head?: string | null) {
   const actor = resident.actor;
-  if (!actor.checkout || actor.historyIncomplete) return;
+  if (!actor.checkout) return;
   const checkoutId = actor.checkout.id;
   type Observation = { at: number; reason: string; path: string | null | undefined; revision?: string };
+  // A call still running at a file outranks finished work, even when older history has holes.
+  const running: Observation[] = resident.active.flatMap(({ kind, target }) =>
+    target?.checkoutId === checkoutId && Number.isFinite(Date.parse(target.at)) ? [{
+      at: Date.parse(target.at), reason: kind === 'file_change' ? 'Editing now' : 'Reading now', path: target.path,
+    }] : []);
+  if (!running.length && actor.historyIncomplete) return;
   const edits: Observation[] = observations(actor).filter(file => completed(file) && file.checkoutId === checkoutId)
     .map(file => ({
       at: Date.parse(file.at), reason: 'Last edit',
@@ -103,12 +110,14 @@ export function observedDestination(resident: Resident, head?: string | null) {
       ...(file.revision !== undefined && { revision: file.revision }),
     }));
   const reads: Observation[] = (actor.tools ?? []).flatMap(tool => {
-    if (tool.status !== 'completed' || tool.checkoutId !== checkoutId || tool.fileAccess?.kind !== 'read' ||
-      (tool.exitCode !== undefined && tool.exitCode !== 0) || !Number.isFinite(Date.parse(tool.at))) return [];
-    return [{ at: Date.parse(tool.at), reason: 'Last read',
-      path: tool.fileAccess.paths.length === 1 ? tool.fileAccess.paths[0] : null }];
+    // A search names a place only when every match is in one file.
+    const access = tool.fileAccess;
+    if (tool.status !== 'completed' || tool.checkoutId !== checkoutId || !access ||
+      (access.kind === 'search' && access.paths.length !== 1) || (tool.exitCode !== undefined && tool.exitCode !== 0) || !Number.isFinite(Date.parse(tool.at))) return [];
+    return [{ at: Date.parse(tool.at), reason: access.kind === 'read' ? 'Last read' : 'Last search match',
+      path: access.paths.length === 1 ? access.paths[0] : null }];
   });
-  const events = [...edits, ...reads].sort((a, b) => b.at - a.at);
+  const events = (running.length ? running : [...edits, ...reads]).sort((a, b) => b.at - a.at);
   const latest = events[0];
   if (!latest) return;
   const tied = events.filter(event => event.at === latest.at);
@@ -160,11 +169,12 @@ export async function locateStreet(
 
 export type Course = { via?: string; to: string; arrival?: 'square' | Pick<FileGate, 'pose' | 'route' | 'look'> };
 type Leg = { path: string; from: number; to: number; start: number; end: number };
-export type Street = Road & { site?: DistrictSite };
+export type Street = Road & { site?: DistrictSite; ground?: (distance: number) => { x: number; z: number } };
 
 // From the avenue, visit both sides of each pair before continuing inland.
-// Only addresses on this survey count. A departing shell can occupy the same
-// footprint without becoming a second destination.
+// The last door of a lane leads along the avenue to the next lane, so the
+// movement keys alone reach every street. A departing shell can occupy the
+// same footprint without becoming a second destination.
 export function streetDoors(roads: readonly Street[]) {
   const seen = new Set<string>(), ambiguous = new Set<string>();
   const ordered: DistrictSite[] = [];
@@ -173,7 +183,15 @@ export function streetDoors(roads: readonly Street[]) {
     seen.add(path);
     if (site && site.key === path && !site.facade && path !== 'departure') ordered.push(site);
   }
-  ordered.sort((a, b) => a.lane - b.lane || b.x - a.x || a.side - b.side);
+  // Each avenue of a band is walked to its last lane before the next begins.
+  const order = new Map(ordered.map(site => {
+    const { index, column } = placeAt(site.x, site.lane);
+    return [site, [Math.floor(index / bandSpan), column, index] as const];
+  }));
+  ordered.sort((a, b) => {
+    const p = order.get(a)!, q = order.get(b)!;
+    return p[0] - q[0] || p[1] - q[1] || p[2] - q[2] || b.x - a.x || a.side - b.side;
+  });
   for (const [i, site] of ordered.entries()) {
     const other = ordered[i + 1];
     if (other?.lane === site.lane && other.x === site.x && other.side === site.side) {
@@ -185,7 +203,7 @@ export function streetDoors(roads: readonly Street[]) {
   let last: DistrictSite | undefined;
   for (const site of ordered) {
     if (ambiguous.has(site.key)) continue;
-    if (last?.lane === site.lane) {
+    if (last) {
       doors.get(last.key)!.next = site.key;
       doors.set(site.key, { previous: last.key });
     } else doors.set(site.key, {});
@@ -197,7 +215,7 @@ export function streetDoors(roads: readonly Street[]) {
 // Follow the same curves, branch junctions and grades as the arrow keys.
 // Reaching a registered project gate is a waypoint, never a second host visit.
 /** Fastest unexpressed walking pace, in world units per millisecond. */
-const walkPeak = .03;
+export const walkPeak = .03;
 
 export function walkCourse(here: WalkPose, roads: Street[], course: Course) {
   const legs: Leg[] = [];

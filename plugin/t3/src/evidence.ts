@@ -14,7 +14,7 @@ import * as Option from 'effect/Option';
 import * as Schema from 'effect/Schema';
 import * as Result from 'effect/Result';
 import type { DeliveryReceipt, FileObservation, ToolObservation } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
-import { decodeFileItem, fileObservations, turnItemType, type FileItem } from './fileEvidence.ts';
+import { decodeFileItem, fileObservations, turnItemType, workspacePath, type FileItem } from './fileEvidence.ts';
 import type { ThreadSummary } from './schema.ts';
 import { deliveryOrder, fileOrder, sameDelivery, threadKey, toolOrder } from './projection.ts';
 import { decodeToolItem, isToolItemType, isWorkspacePreparation, toolObservation, type ToolItem } from './toolEvidence.ts';
@@ -525,7 +525,7 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
       ? Effect.succeed(undefined) : Effect.fail(error)),
   ) : Effect.succeed(undefined));
   const observationCheckout = Effect.fn('TraceDecay.observationCheckout')(function* (
-    actorId: string, item: FileItem | ToolItem, observationGaps: Set<string>,
+    actorId: string, item: { readonly id: string; readonly runId: string | null }, observationGaps: Set<string>,
   ) {
     if (actorId !== root) return null;
     const isBound = yield* binding;
@@ -636,8 +636,12 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   }
   for (const node of nodes) {
     if (node.kind !== 'tool_call' && node.kind !== 'hook') continue;
-    operations.push({ id: JSON.stringify([threadId, 'call', node.id]), actorId: owner(node.parentNodeId),
-      ...(activity.get(node.id) ?? { kind: node.kind, label: node.kind === 'hook' ? 'Hook' : 'Tool call' }), status: node.status });
+    const actorId = owner(node.parentNodeId);
+    const { file, ...running } = activity.get(node.id) ?? { kind: node.kind, label: node.kind === 'hook' ? 'Hook' : 'Tool call' };
+    const path = file ? workspacePath(workspace.cwd, file.path) : null;
+    const checkoutId = file && path !== null && actorId !== null ? yield* observationCheckout(actorId, file.item, new Set()) : null;
+    operations.push({ id: JSON.stringify([threadId, 'call', node.id]), actorId, ...running, status: node.status,
+      ...(file && path !== null && checkoutId !== null && { target: { path, checkoutId, at: file.at } }) });
   }
   for (const provider of providers) {
     for (const task of provider.pendingBackgroundTasks ?? []) {

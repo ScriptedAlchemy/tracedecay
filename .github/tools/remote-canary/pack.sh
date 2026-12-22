@@ -48,6 +48,9 @@ TD_INSTALLED_TEST_STATE="$stage/state" T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE="$s
     plugin/t3/test/installedWorkerRecovery.test.mjs plugin/t3/test/hostedEvidenceReads.test.mjs plugin/t3/test/portableParity.test.mjs \
     plugin/t3/test/peerActivity.test.mjs \
     plugin/t3/test/modelReviewHost.test.mjs plugin/t3/test/finalization.test.mjs
+# One file per line, so concurrent PRs can add files.
+T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE="$store" \
+  xargs bash .github/tools/remote-canary/node-test.sh < .github/tools/remote-canary/tests/installed.txt
 # Mount the installed web tree, not dist/web, so a missing manifest or chunk fails here.
 web=$(node -e 'const s = require(process.argv[1]); const [{ release }] = JSON.parse(s.environment.T3CODE_FEATURE_PLUGINS).plugins
   console.log(require("node:path").dirname(release.artifacts.web.entry))' "$stage/verified/plugin-artifacts/selection.json")
@@ -57,7 +60,7 @@ T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE="$store" TRACEDECAY_INSTALLED_SELECTION="$
   plugin/t3/test/runtimeImpact.test.mjs plugin/t3/test/linkedPullRequest.test.mjs plugin/t3/test/panelChecksProvenance.test.mjs \
   plugin/t3/test/panel.test.mjs plugin/t3/test/panelOperatorPresence.test.mjs plugin/t3/test/panelSelection.test.mjs plugin/t3/test/panelDecisionResult.test.mjs \
   plugin/t3/test/installedJourney.test.mjs plugin/t3/test/installedWorld.test.mjs \
-  plugin/t3/test/installedProjectTravel.test.mjs plugin/t3/test/installedInterior.test.mjs
+  plugin/t3/test/installedProjectTravel.test.mjs plugin/t3/test/installedWorldWalk.test.mjs plugin/t3/test/installedInterior.test.mjs
 (cd "$out" && shasum -a 256 "$name" > SHA256SUMS)
 printf '%s\n' "$pin" > "$out/manifest.sha256"
 if [[ $# == 2 ]]; then
