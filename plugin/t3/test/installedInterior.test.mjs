@@ -52,7 +52,7 @@ export function report(start) { return useCount(start); }
 `;
 // One building per language: the room to open, and a station with its exact source.
 const languageRooms = [
-  ['queue.rs', 'Queue.drain', 'branch · L19', 'open(&source)?'],
+  ['queue.rs', 'Queue.drain', 'branch · L21', 'open(&source)?'],
   ['jobs.py', 'Store.load', 'loop · L18', 'for row in handle'],
   ['pool.go', 'Run', 'call · L18', 'defer cancel()'],
   ['panel.jsx', 'useCount', 'call · L4', 'useEffect(() => setCount(start), [start])'],
@@ -582,7 +582,11 @@ test('installed rooms follow calls, replay local probes and reject changed sourc
         for (const [name, room, station, source] of languageRooms) {
           const path = 'languages/' + name;
           await find(path);
-          await frame(name + '-file', 'file');
+          // A frame keeper holds one address, so each building gets its own.
+          const capture = villageFrames(t, page, false);
+          await capture(name + '-file', 'file');
+          // A floor holds six rooms, so find the function by name.
+          await street.getByLabel('Search definitions').fill(room);
           await button(new RegExp('^' + room.replace('.', '\\.') + ' ')).click();
           await ready('function');
           const { definitions } = (await received(path)).files.get(path);
@@ -591,10 +595,11 @@ test('installed rooms follow calls, replay local probes and reject changed sourc
           await street.getByLabel('Block').selectOption(String(block));
           await button(station).last().click();
           assert.equal(await operationCode.innerText(), source);
-          await frame(name + '-station', 'function');
+          await capture(name + '-station', 'function');
           await button('Street').click();
         }
         await find(twin);
+        await street.getByLabel('Search definitions').clear();
         await room.locator('header').getByText(twin, { exact: true }).waitFor();
         assert.equal(await button(/^measure tally/).count(), 0);
         await button(/^opposite twins/).click();

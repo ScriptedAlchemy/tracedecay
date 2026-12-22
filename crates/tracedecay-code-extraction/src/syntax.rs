@@ -104,7 +104,7 @@ pub fn syntax_rows(
             if row >= max_nodes {
                 return Ok(SyntaxRead::TooLarge);
             }
-            if row % 4096 == 0 && !proceed() {
+            if row.is_multiple_of(4096) && !proceed() {
                 return Ok(SyntaxRead::Stopped);
             }
             let node = cursor.node();

@@ -18,162 +18,162 @@
 
 ## new (method) L14
 0:
-  call L15 Vec::new()
-  call/lock L15 Lock::new(Vec::new()) [std::sync]
-  operation L15 Self { items: Lock::new(Vec::new()) }
-  return L15 Self { items: Lock::new(Vec::new()) }
+  call L16 Vec::new()
+  call/lock L16 Lock::new(Vec::new()) [std::sync]
+  operation L15 Self { items: Lock::new(Vec::new()), }
+  return L15 Self { items: Lock::new(Vec::new()), }
   => return 1
 1:
   => end
 
-## drain (method) L18
+## drain (method) L20
 0:
-  input L18 &self
-  input L18 source: Source
-  read L19 source {local}
-  operation L19 &source
-  call L19 open(&source) -> open
-  branch L19 open(&source)?
+  input L20 &self
+  input L20 source: Source
+  read L21 source {local}
+  operation L21 &source
+  call L21 open(&source) -> open
+  branch L21 open(&source)?
   => resolve 1, return 2
 1:
-  write L19 let first = open(&source)?; {local}
-  operation L20 0
-  write L20 let mut total = 0; {local}
+  write L21 let first = open(&source)?; {local}
+  operation L22 0
+  write L22 let mut total = 0; {local}
   => next 3
 2:
   => end
 3:
-  read L21 source {local}
-  call L21 source.next()
-  await L21 source.next().await
+  read L23 source {local}
+  call L23 source.next()
+  await L23 source.next().await
   => resolve 4
 4:
-  loop L21 while let Some(next) = source.next().await
+  loop L23 while let Some(next) = source.next().await
   => true 5, false 6
 5:
-  write L21 Some(next) {local}
-  read L22 next {local}
-  operation L22 0
-  operation L22 next == 0
-  branch L22 next == 0
+  write L23 Some(next) {local}
+  read L24 next {local}
+  operation L24 0
+  operation L24 next == 0
+  branch L24 next == 0
   => true 7, false 8
 6:
-  read L27 total {local}
-  branch L28 0
+  read L29 total {local}
+  branch L30 0
   => true 9, false 10
 7:
-  operation L23 continue
+  operation L25 continue
   => repeat 3
 8:
-  read L25 total {local}
-  read L25 next {local}
-  call L25 scale(next) -> scale
-  write L25 total += scale(next) {local}
+  read L27 total {local}
+  read L27 next {local}
+  call L27 scale(next) -> scale
+  write L27 total += scale(next) {local}
   => repeat 3
 9:
-  read L28 Error::Empty {unknown}
-  operation L28 Err(Error::Empty)
-  return L28 Err(Error::Empty)
+  read L30 Error::Empty {unknown}
+  operation L30 Err(Error::Empty)
+  return L30 Err(Error::Empty)
   => return 2
 10:
-  branch L29 n
+  branch L31 n
   => true 11, false 12
 11:
-  write L29 n {local}
-  read L29 n {local}
-  operation L29 100
-  operation L29 n > 100
-  branch L29 n > 100
+  write L31 n {local}
+  read L31 n {local}
+  operation L31 100
+  operation L31 n > 100
+  branch L31 n > 100
   => true 13, false 14
 12:
-  branch L30 n
+  branch L32 n
   => true 15
 13:
-  operation L29 100
-  operation L29 Ok(100)
-  return L29 Ok(100)
+  operation L31 100
+  operation L31 Ok(100)
+  return L31 Ok(100)
   => return 2
 14:
   => next 12
 15:
-  write L30 n {local}
-  read L30 n {local}
-  read L30 first {local}
-  operation L30 n + first
-  operation L30 Ok(n + first)
-  return L30 Ok(n + first)
+  write L32 n {local}
+  read L32 n {local}
+  read L32 first {local}
+  operation L32 n + first
+  operation L32 Ok(n + first)
+  return L32 Ok(n + first)
   => return 2
 
-## open (function) L35
+## open (function) L37
 0:
-  input L35 source: &Source
-  read L36 source {local}
-  call L36 source.peek()
-  branch L36 let Some(value) = source.peek() else
+  input L37 source: &Source
+  read L38 source {local}
+  call L38 source.peek()
+  branch L38 let Some(value) = source.peek() else
   => true 1, false 2
 1:
-  write L36 Some(value) {local}
-  unknown L39 trace!("opened")
+  write L38 Some(value) {local}
+  unknown L41 trace!("opened")
   => unknown 4
 2:
-  read L37 Error::Closed {unknown}
-  operation L37 Err(Error::Closed)
-  return L37 return Err(Error::Closed)
+  read L39 Error::Closed {unknown}
+  operation L39 Err(Error::Closed)
+  return L39 return Err(Error::Closed)
   => return 3
 3:
   => end
 4:
-  unknown L40 println!("{}", scale(value))
-  read L41 value {local}
-  operation L41 Ok(value)
-  return L41 Ok(value)
+  unknown L42 println!("{}", scale(value))
+  read L43 value {local}
+  operation L43 Ok(value)
+  return L43 Ok(value)
   => return 3
 ! Macro expansion is an unresolved boundary.
 ! Arguments of standard macros are shown as written. Calls and exits inside them are not expanded.
 
-## scale (function) L44
+## scale (function) L46
 0:
-  input L44 value: u32
-  closure L45 |n: u32| n * 2 -> double
-  write L45 let double = |n: u32| n * 2; {local}
-  call/channel L46 mpsc::channel() [std::sync]
-  write L46 let (sender, receiver) = mpsc::channel(); {local}
-  closure L47 move || sender.send(double(value)) -> <callback spawn #1>
-  call/task L47 std::thread::spawn(move || sender.send(double(value))) [std::thread]
-  read L48 receiver {local}
-  call L48 receiver.recv()
-  closure L48 |_| panic!("closed") -> <callback unwrap_or_else #1>
-  call L48 receiver.recv().unwrap_or_else(|_| panic!("closed"))
-  return L48 receiver.recv().unwrap_or_else(|_| panic!("closed"))
+  input L46 value: u32
+  closure L47 |n: u32| n * 2 -> double
+  write L47 let double = |n: u32| n * 2; {local}
+  call/channel L48 mpsc::channel() [std::sync]
+  write L48 let (sender, receiver) = mpsc::channel(); {local}
+  closure L49 move || sender.send(double(value)) -> <callback spawn #1>
+  call/task L49 std::thread::spawn(move || sender.send(double(value))) [std::thread]
+  read L50 receiver {local}
+  call L50 receiver.recv()
+  closure L50 |_| panic!("closed") -> <callback unwrap_or_else #1>
+  call L50 receiver.recv().unwrap_or_else(|_| panic!("closed"))
+  return L50 receiver.recv().unwrap_or_else(|_| panic!("closed"))
   => return 1
 1:
   => end
 
-## double (closure) L45
+## double (closure) L47
 0:
-  input L45 n: u32
-  read L45 n {local}
-  operation L45 2
-  operation L45 n * 2
-  return L45 n * 2
+  input L47 n: u32
+  read L47 n {local}
+  operation L47 2
+  operation L47 n * 2
+  return L47 n * 2
   => return 1
 1:
   => end
 
-## <callback spawn #1> (callback) L47
+## <callback spawn #1> (callback) L49
 0:
-  read L47 sender {captured}
-  read L47 value {captured}
-  call L47 double(value)
-  call L47 sender.send(double(value))
-  return L47 sender.send(double(value))
+  read L49 sender {captured}
+  read L49 value {captured}
+  call L49 double(value)
+  call L49 sender.send(double(value))
+  return L49 sender.send(double(value))
   => return 1
 1:
   => end
 
-## <callback unwrap_or_else #1> (callback) L48
+## <callback unwrap_or_else #1> (callback) L50
 0:
-  throw L48 panic!("closed")
+  throw L50 panic!("closed")
   => throw 1
 1:
   => end
