@@ -55,12 +55,12 @@ export function water(opaque = false) {
 
 // Mesh coordinates are local to the terrain section that starts at `start`.
 export function creek(parent: T.Group, start: number, zc: number, seed: number, mouth: number,
-  seaward: (x: number) => number, upstream?: number) {
+  seaward: (x: number) => number, upstream?: number, east = 0) {
   const root = group(parent, 0, 0, zc - start);
   root.name = 'creek';
   const offset = avenueOffset(zc);
   const level = creekWater(zc);
-  const east = offset + springX;
+  const spring = offset + springX;
   const length = (upstream ?? offset + springBank) - mouth;
   const center = mouth + length / 2;
   // Carry the sheet under the banks and below the sea. Ending it exactly
@@ -69,7 +69,7 @@ export function creek(parent: T.Group, start: number, zc: number, seed: number, 
   const points = channel.getAttribute('position');
   for (let i = 0; i < points.count; i++) {
     const x = center + points.getX(i);
-    points.setY(i, points.getY(i) - terraceBend(x, zc - laneSpacing / 2, laneSpacing / 2));
+    points.setY(i, points.getY(i) - terraceBend(x + east, zc - laneSpacing / 2, laneSpacing / 2));
     points.setZ(i, (seaFloor + bedDepth - waterDepth - level) * seaward(x));
   }
   channel.computeVertexNormals();
@@ -78,7 +78,7 @@ export function creek(parent: T.Group, start: number, zc: number, seed: number, 
   sheet.name = 'creek-water';
   if (upstream !== undefined) return root;
   // The spring pool: a ring of stones where the water leaves the ridge.
-  const pool = group(root, east - .4, level, 0);
+  const pool = group(root, spring - .4, level, 0);
   pool.name = 'creek-spring';
   for (let i = 0; i < 9; i++) {
     const angle = i / 9 * Math.PI * 2;

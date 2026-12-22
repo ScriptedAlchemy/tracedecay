@@ -12,6 +12,10 @@ import { readCode, readRepositories } from './codeQueryDefinition.ts';
 export { readCode, readRepositories };
 
 const decodeResult = Schema.decodeUnknownEffect(ProjectCodeQueryResult, { onExcessProperty: 'error' });
+
+// T3's version 1 result has no `identity`, and PR Lens refuses unknown fields. Only the standalone dashboard reads it.
+type CodeSymbol = typeof ProjectCodeQueryResult.Type['nodes'][number];
+const hostSymbol = ({ identity: _identity, ...symbol }: CodeSymbol) => symbol;
 const unavailable = () => new FeatureDomainReadError({ reason: 'unavailable' });
 
 // T3 gives one reason for every worker failure. A checkout that is gone gets the reason the CLI gives for it.
@@ -41,7 +45,12 @@ export const codeQuery = implementFeatureOperation(readCode, Effect.fn('TraceDec
   const after = yield* readWorkspace;
   if (!activeWorkspace(after, scope, before) || root(after) !== checkout)
     return yield* new FeatureEvidenceError({ reason: 'stale' });
-  return result;
+  return {
+    ...result,
+    matches: result.matches.map(match => ({ ...match, symbol: hostSymbol(match.symbol) })),
+    nodes: result.nodes.map(hostSymbol),
+    selection: { ...result.selection, candidates: result.selection.candidates.map(hostSymbol) },
+  };
 }));
 
 export const codeRepositories = implementFeatureOperation(readRepositories, Effect.fn('TraceDecay.repositories')(function* () {

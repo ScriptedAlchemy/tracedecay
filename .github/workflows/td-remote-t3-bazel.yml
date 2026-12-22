@@ -30,7 +30,7 @@ permissions:
   contents: read
 
 env:
-  T3_PIN_SHA: f6e499d86e101c2825849855044791de9fd05ada
+  T3_PIN_SHA: 384bc804a1b78d464bc6bc588b1110a2b6c35a12
   RELEASE_CANDIDATE: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && github.repository == 'ScriptedAlchemy/tracedecay' }}
 
 concurrency:
@@ -104,7 +104,7 @@ jobs:
           test "$(node -p 'process.versions.node')" = "$(node -p 'require("./package.json").engines.node')"
           pnpm install --frozen-lockfile --filter @t3tools/monorepo --filter t3... \
             --filter @t3tools/web... --filter @t3tools/scripts... --filter @t3tools/plugin-thread-context... \
-            --filter @t3tools/desktop
+            --filter @t3tools/desktop --filter @t3tools/plugin-pr-lens...
 
       - name: Pack the portable feature SDK and build only from its archive
         working-directory: t3code
@@ -133,6 +133,13 @@ jobs:
           node plugin/t3/build.mjs "$T3_ROOT" --prepare
           bash .github/tools/remote-canary/node-test.sh plugin/t3/test/release-candidate.test.mjs
 
+      - name: Build the PR Lens remote from the pinned host
+        working-directory: t3code/packages/plugin-pr-lens
+        run: |
+          node_modules/.bin/rslib build --config rslib.web.config.ts
+          test -s dist/federation/web/mf-manifest.json
+          echo "T3_PR_LENS_DIST=$PWD/dist/federation/web" >> "$GITHUB_ENV"
+
       - name: Verify the shared village and repository journeys
         working-directory: dashboard
         run: |
@@ -143,7 +150,7 @@ jobs:
         run: |
           bash .github/tools/remote-canary/node-test.sh \
             dashboard/scripts/bramblewick-index/index.test.mjs plugin/t3/test/worldPlaces.test.mjs \
-            plugin/t3/test/projectTravelWorld.test.mjs plugin/t3/test/worldGraph.test.mjs plugin/t3/test/readerRetention.test.mjs \
+            plugin/t3/test/projectTravelWorld.test.mjs plugin/t3/test/worldGraph.test.mjs plugin/t3/test/fileChange.test.mjs plugin/t3/test/readerRetention.test.mjs \
             plugin/t3/test/squad.test.mjs plugin/t3/test/impactSource.test.mjs plugin/t3/test/hostedEvidenceReads.test.mjs
 
       - name: Exercise standalone history, portable installation and CodeGraph behavior
@@ -182,7 +189,7 @@ jobs:
           bash .github/tools/remote-canary/node-test.sh dashboard/scripts/bramblewick-blender/catalog.test.mjs \
             plugin/t3/test/panel*.test.mjs plugin/t3/test/fileRelationships*.test.mjs \
             plugin/t3/test/checkoutAlias.test.mjs plugin/t3/test/survey.test.mjs plugin/t3/test/worldReaders.test.mjs \
-            plugin/t3/test/adoptedConsumerPanel.test.mjs
+            plugin/t3/test/adoptedConsumerPanel.test.mjs plugin/t3/test/prLens.test.mjs
 
       - name: Test replay, consent, domain reads and adoption against the T3 host
         run: |

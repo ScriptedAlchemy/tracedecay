@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { extname } from 'node:path';
 import { gunzipSync } from 'node:zlib';
+import { districtSurvey, inStreetOrder } from '../../../dashboard/scripts/bramblewick-index/districts.mjs';
 
 export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
@@ -39,9 +40,17 @@ export const builtInTour = {
 };
 
 export const streetSize = 12;
-const dotted = path => path.split('/').at(-1).startsWith('.');
 
-/** The first street of a directory as the map orders it: folders, then files, hidden names last. */
+/** The folder whose gate opens on this one. A folder without files of its own shares the first gate inside it. */
+export function gateOf(paths, folder) {
+  for (;;) {
+    const inside = paths.filter(path => path.startsWith(folder + '/')).map(path => path.slice(folder.length + 1));
+    if (inside.some(path => !path.includes('/'))) return folder;
+    folder += '/' + inside.map(path => path.split('/')[0]).sort()[0];
+  }
+}
+
+/** The first street of a directory as the map orders it, by where its doors stand. */
 export function street(paths, directory) {
   const prefix = directory ? directory + '/' : '';
   const children = new Map();
@@ -52,8 +61,7 @@ export function street(paths, directory) {
     child.files++;
     children.set(key, child);
   }
-  const all = [...children.values()].sort((a, b) =>
-    Number(b.folder) - Number(a.folder) || Number(dotted(a.path)) - Number(dotted(b.path)) || a.path.localeCompare(b.path));
+  const all = inStreetOrder(districtSurvey(paths), [...children.values()]);
   return { all, first: all.slice(0, streetSize) };
 }
 

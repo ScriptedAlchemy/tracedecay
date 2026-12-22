@@ -70,7 +70,7 @@ async function world(t, names) {
       const found = {};
       for (let next = { offset: 0 }; next;) {
         const page = await ask('directory', { ...rows[name], directory: '', branches: false, ...next });
-        for (const { path, parcel } of page.entries) found[path] = parcel;
+        for (const { path, parcel, entrance } of page.entries) found[path] = parcel ?? 'row ' + entrance.row;
         next = page.next;
       }
       return found;

@@ -38,7 +38,9 @@ The importer reads up to 64 MiB and 50,000 lines, skips lines over 512 KiB, keep
 
 ## Read the repository
 
-With native filesystem access, the **Village footpath** sign in Market Square includes the directories and files in the current checkout. Select a path and walk to its gate, or choose **Go to gate**. **Enter folder** leads into a directory. At the guild hall, **Parent folder** returns to the previous street. **Previous street** and **Next street** page through larger directories.
+With native filesystem access, every file is a building and every folder a neighbourhood. A folder’s streets begin at a gate with its name, and you walk in under it. Fingerposts point to its subfolders. Folders that hold no files of their own share the first gate inside them. The **Village footpath** sign in Market Square lists the files and gates nearby. Select one and walk to it, or choose **Go to gate**. At the guild hall, **Parent folder** walks to the gate of the folder around the one you are in.
+
+The card at a gate gives the full path, the file count, changes, code links to the folders beside it and the agents who last worked inside. A submodule or a repository inside a plain folder has a closed gate, because its own files can’t be read from here. In a plain folder without Git, **Enter folder** opens a one-level list instead.
 
 **Find file** takes a path relative to the project root. **Walk to file** checks the address and guides you to the gate. **Visit workshop** in a resident’s ledger uses the same route. **Inspect file** opens the source tools when available. If you change active threads in a compatible T3 panel, the camera follows the operator to the new address. Movement controls interrupt the trip. **Follow** resumes it.
 
@@ -75,7 +77,7 @@ A boat represents one linked pull request. Crossed flags on the boat, affected h
 
 See [workflow ownership](OWNERSHIP.md) for the shared Effect services, retained native engine and remaining standalone callers.
 
-For an installed trial, see [the canary guide](CANARY.md). For a build without a T3 checkout, use a trusted [feature SDK export](DISTRIBUTION.md#portable-feature-sdk). For a source build, use the [pinned T3 host](https://github.com/ScriptedAlchemy/t3code/commit/f6e499d86e101c2825849855044791de9fd05ada) used by the [integration workflow](../../.github/workflows/td-remote-t3-bazel.yml). Use an isolated profile for development. Fork databases have a different migration history. See [adoption](ADOPTION.md). Install its workspace dependencies and the TraceDecay dashboard dependencies first. Run these commands from the TraceDecay root with the Node version pinned by that T3 checkout.
+For an installed trial, see [the canary guide](CANARY.md). For a build without a T3 checkout, use a trusted [feature SDK export](DISTRIBUTION.md#portable-feature-sdk). For a source build, use the T3 revision named by `T3_PIN_SHA` in the [integration workflow](../../.github/workflows/td-remote-t3-bazel.yml). Use an isolated profile for development. Fork databases have a different migration history. See [adoption](ADOPTION.md). Install its workspace dependencies and the TraceDecay dashboard dependencies first. Run these commands from the TraceDecay root with the Node version pinned by that T3 checkout.
 
 ```sh
 node plugin/t3/build.mjs "$T3_ROOT"
@@ -106,7 +108,7 @@ Use the same release in the server's `T3CODE_FEATURE_PLUGINS` and the web build'
 
 The worker reads canonical host records and stores a per-project checkpoint and bounded thread summaries. These include display names, operation labels, pending request reasons, identities and statuses. The owning thread can also supply its checkout label and branch, an opaque checkout identifier, and saved issue and pull request links. The village displays the last saved pull request snapshot and its sync time. A branch match alone does not associate an agent with a pull request. Raw transcripts, native item references and tool output bodies stay out of the collection. Removing a thread removes its summary on catch-up. Disabling the worker stops updates and does not purge the collection.
 
-A multi-commit rebuild withholds the checkpoint until it finishes. Incomplete reads are labelled. Replay reconstructs retained observations, with gaps when the host lacks evidence, a record exceeds a read limit or ownership is unknown. It does not rerun tools or reconstruct every intervening state. If the project page lacks request navigation, open the conversation’s workspace panel to follow a request. Inspection results stay read-only when T3 cannot verify the owning checkout. The panel refreshes after activity and checks the stored revision every five seconds while visible.
+While the worker catches up, readers get the saved threads marked as updating. T3 confirms each one first, so archived, deleted and moved threads disappear at once. Counts then carry a plus because newer threads can be missing. A multi-commit rebuild keeps the saved rows and withholds the checkpoint until it finishes. Rows from an older worker version are cleared first. Incomplete reads are labelled. Replay reconstructs retained observations, with gaps when the host lacks evidence, a record exceeds a read limit or ownership is unknown. It does not rerun tools or reconstruct every intervening state. If the project page lacks request navigation, open the conversation’s workspace panel to follow a request. Inspection results stay read-only when T3 cannot verify the owning checkout. The panel refreshes after activity and checks the stored revision every five seconds while visible.
 
 ### Native mobile apps
 

@@ -32,8 +32,8 @@ node scripts/bramblewick-blender/catalog.cjs spring-traveller operator-feather 4
 node scripts/bramblewick-blender/catalog.cjs building-facades cottage-study 42 cottage_studies
 node scripts/bramblewick-blender/catalog.cjs spring-bridge bridge-deck 17 deck
 node scripts/bramblewick-blender/catalog.cjs operation-await holding-glass
-node scripts/bramblewick-blender/catalog.cjs folder docs-source --path docs --files 730
-node scripts/bramblewick-blender/catalog.cjs observatory tower-source --stage 3 --wear 2
+node scripts/bramblewick-blender/catalog.cjs gate docs-gate --path docs --files 730
+node scripts/bramblewick-blender/catalog.cjs mill mill-source --stage 3 --wear 2
 ```
 
 Use the displayed model IDs. Exports accept an optional seed and part selector. A part selector is an exact unique name or an ID from the export's `source.json`. Part IDs depend on the seed, variant, and builder order. For presets that support them, pass `--stage`, `--wear`, `--verified`, `--path`, or `--files` to export the desired variant.

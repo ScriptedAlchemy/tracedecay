@@ -117,7 +117,9 @@ describe('verified standalone project survey', () => {
       source: 'indexed', projectId: scope.projectId, generation: identity.graph_generation, checkoutId: 'worktree',
       branch: 'feature/actual', head: 'revision', count: 5, total: 4, observedAt: observed, partial: true, tips: [], changes: [],
     });
-    expect(survey.entries.map(({ path, folder, files }) => [path, folder, files])).toEqual([
+    // Files first, then folders, each in the order they stand on the street.
+    expect(survey.entries.map(({ folder }) => folder)).toEqual([false, false, true, true]);
+    expect(survey.entries.map(({ path, folder, files }) => [path, folder, files]).sort()).toEqual([
       ['build.rs', false, 1], ['no-symbols.rs', false, 1], ['src', true, 2], ['src-long', true, 1],
     ]);
     const prefix = '/api/projects/project%2Fa/plugins/graph/verified-directory?directory=';
@@ -125,17 +127,22 @@ describe('verified standalone project survey', () => {
       [prefix, requestSignal], [prefix + '&after=no-symbols.rs&worktree_id=worktree&graph_generation=graph-generation', requestSignal],
     ]);
     const folder = await readMap({ ...root, directory: 'src' }, signal());
-    expect(folder.entries.map(({ path }) => path)).toEqual(['src/nested', 'src/start.rs']);
-    const lots = [...survey.entries, ...folder.entries].map(e => e.parcel);
-    expect(lots).not.toContain(undefined);
-    expect(new Set(lots).size).toBe(lots.length);
+    // A folder's own files stand before its subfolders. Files have lots, and folders have entrances.
+    expect(folder.entries.map(({ path }) => path)).toEqual(['src/start.rs', 'src/nested']);
+    const entries = [...survey.entries, ...folder.entries];
+    expect(entries.every(entry => entry.folder ? entry.entrance && entry.parcel === undefined : entry.parcel !== undefined)).toBe(true);
+    const lots = entries.flatMap(entry => entry.parcel ?? []);
+    expect(new Set(lots).size).toBe(3);
+    expect(folder.entrance).toEqual(survey.entries.find(entry => entry.path === 'src')!.entrance);
+    expect(folder.neighbourhood).toMatchObject({ begins: ['src'], files: 2, ways: [{ path: 'src/nested' }] });
     const street = await readMap({ ...root, directory: 'src', filesOnly: true, offset: 1 }, signal());
     expect(street.entries.map(({ path }) => path)).toEqual(['src/start.rs']);
     const search = await readMap({ ...root, search: 'NESTED' }, signal());
-    expect(search.entries.map(({ path }) => path)).toEqual(['src/nested', 'src/nested/other.rs']);
+    expect(search.entries.map(({ path }) => path)).toEqual(['src/nested/other.rs', 'src/nested']);
     await expect(readMap({ ...root, directory: 'missing' }, signal())).rejects.toThrow('absent');
   });
 
+  const place = ({ parcel, entrance }: { parcel?: number; entrance?: { row: number } }) => parcel ?? 'row ' + entrance!.row;
   it('retains parcels across a larger catalog only for the same worktree', async () => {
     const read = work();
     const files = [...paths];
@@ -145,7 +152,7 @@ describe('verified standalone project survey', () => {
       return directory(page, { worktree_id: checkout, revision: String(files.length) }, {},
         page.length === 100 ? page.at(-1)! : null);
     });
-    const lots = async () => new Map((await read.readMap(root, signal())).entries.map(e => [e.path, e.parcel]));
+    const lots = async () => new Map((await read.readMap(root, signal())).entries.map(e => [e.path, place(e)]));
     const before = await lots();
     files.push('aaa/early.ts', 'a.ts', ...Array.from({ length: 110 }, (_, i) => 'src/' + i + '.ts'));
     const grown = await lots();
@@ -154,21 +161,21 @@ describe('verified standalone project survey', () => {
     checkout = 'unrelated';
     const other = await lots();
     const fresh = await work().readMap(root, signal());
-    expect(other).toEqual(new Map(fresh.entries.map(e => [e.path, e.parcel])));
+    expect(other).toEqual(new Map(fresh.entries.map(e => [e.path, place(e)])));
     expect(other).not.toEqual(grown);
     expect(fetch).toHaveBeenCalledTimes(7);
   });
 
-  it('locates the actual page of a nested file using the manual page order', async () => {
+  it('locates the actual page of a nested file in the order its doors stand', async () => {
     const files = Array.from({ length: surveySize * 3 }, (_, i) => 'src/file-' + String(i).padStart(3, '0'));
     serve([...files, 'src/deeper/file', 'other/file'].reverse());
     const { readMap } = work();
     const survey = await readMap(root, signal());
     const path = files[surveySize * 2 + 1]!;
     const located = await locateStreet(path, survey, readMap, signal());
-    expect(located?.query).toEqual({ directory: 'src', offset: surveySize * 2, branches: false });
-    expect(located?.page.entries).toHaveLength(surveySize);
-    expect(located?.page.entries[2]).toMatchObject({ path, ordinal: surveySize * 2 + 2 });
+    expect(located?.query).toMatchObject({ directory: 'src', branches: false });
+    const at = located!.page.entries.findIndex(entry => entry.path === path);
+    expect(located!.page.entries[at]!.ordinal).toBe(located!.query.offset + at);
     expect(located?.page).toEqual(await readMap(located!.query, signal()));
     for (const locate of ['other/file', 'src/deeper', 'src/deeper/file', 'src/missing']) {
       await expect(readMap({ ...root, directory: 'src', locate }, signal())).rejects.toThrow('absent');

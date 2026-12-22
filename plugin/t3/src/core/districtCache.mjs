@@ -10,29 +10,31 @@ import { digest } from './workerSources.mjs';
 const limit = 16 * 1024 * 1024;
 const fileLimit = 4 * limit;
 const checkouts = 8;
-const filename = 'bramblewick-land-v3.json';
-// Its plan predates side avenues. Every checkout is planned once more.
-const retired = 'bramblewick-land-v2.json';
+const filename = 'bramblewick-land-v4.json';
+// Those plans gave folders houses, or predate side avenues. Every checkout is planned once more.
+const retired = ['bramblewick-land-v2.json', 'bramblewick-land-v3.json'];
+/** The plan a saved allocation belongs to. Any other is not read. */
+const format = 'folders-are-neighbourhoods';
 
 export const landName = checkout => path => digest(checkout + path);
 
 function snapshot(checkout, survey) {
   // A digest alone occupies 64 ASCII bytes. Refuse oversized hints before
   // encoding them, while leaving the complete live survey intact.
-  const { parcels: doors, streets: lanes, gone, closed, freed, peak, next } = survey;
+  const { parcels: doors, streets: lanes, gone, closed, freed, peak, hills, next } = survey;
   if ((doors.size + lanes.size + gone.size + closed.size) * 64 > limit) throw new Error('District cache is full');
   const id = landName(checkout);
   const parcels = Array.from(doors, ([path, parcel]) => [id(path), parcel]);
   const streets = Array.from(lanes, ([prefix, street]) => [id(prefix), street]);
-  // Earlier releases read the first three fields and plan without the rest.
-  const text = JSON.stringify([next, parcels, streets, { gone: [...gone], closed: [...closed], freed, peak }]);
+  const text = JSON.stringify([format, next, parcels, streets, { gone: [...gone], closed: [...closed], freed, peak, hills }]);
   return [checkout, digest(checkout + text), text];
 }
 
 function restore([, , text]) {
-  const [next, parcels, streets, left] = JSON.parse(text);
-  return { keyed: true, next, parcels: new Map(parcels), streets: new Map(streets),
-    ...(left && { ...left, gone: new Map(left.gone), closed: new Map(left.closed) }) };
+  const [saved, next, parcels, streets, left] = JSON.parse(text);
+  if (saved !== format) return;
+  return { ...left, keyed: true, next, parcels: new Map(parcels), streets: new Map(streets),
+    gone: new Map(left.gone), closed: new Map(left.closed) };
 }
 
 async function read(directory) {
@@ -69,7 +71,7 @@ async function publish(directory, text, signal) {
     }
     signal.throwIfAborted();
     await rename(temporary, join(directory, filename));
-    await rm(join(directory, retired), { force: true });
+    for (const old of retired) await rm(join(directory, old), { force: true });
   } finally {
     await rm(temporary, { force: true });
   }
