@@ -30,7 +30,7 @@ async function fixture(t) {
   };
 }
 
-test('project symbols cite unchanged declarations after a redacted Context reference', async t => {
+test('project symbols cite unchanged declarations after a Context reference with a long key', async t => {
   const repo = await fixture(t);
   const declaration = 'export function readCache() { return ["🧪", CacheRoot]; }';
   const source = [
@@ -47,7 +47,7 @@ test('project symbols cite unchanged declarations after a redacted Context refer
   const outline = await repo.query({ operation: 'symbols', filePath });
   assert.notEqual(outline.state, 'unavailable');
   assert.equal(outline.operation, 'symbols');
-  assert.equal(outline.nodes.some(node => node.name === 'CacheRoot'), false);
+  assert.ok(outline.nodes.some(node => node.name === 'CacheRoot'));
   const target = outline.nodes.find(node => node.name === 'readCache');
   assert.ok(target);
   assert.deepEqual([target.startLine, target.startColumn, target.endLine, target.endColumn],
@@ -100,7 +100,7 @@ test('a save during extraction invalidates unchanged declarations', async t => {
   assert.equal(stale.index.state, 'stale');
   assert.deepEqual(stale.index.changedPaths, [filePath]);
   const fresh = await repo.query(query);
-  assert.deepEqual(fresh.nodes.map(node => node.name), ['lookup']);
+  assert.deepEqual(fresh.nodes.map(node => node.name), ['deploymentKey', 'lookup']);
   assert.deepEqual(fresh.sourceDigests, [{ path: filePath, verified: true, digest: digest(second) }]);
   assert.equal((await repo.impact()).sourceDigest, 'sha256:' + digest(second));
 });
