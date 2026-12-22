@@ -9,16 +9,25 @@ const fileRead = new RegExp(
 
 // Agents rarely run a bare command. They change directory first, set a variable, bound the time or trim the output.
 const packageManager = String.raw`(?:pnpm|npm|yarn|bun|vp)(?:[ \t]+(?:--(?:dir|filter|prefix)|-[CFw])(?:=|[ \t]+)[^\s-]\S*|[ \t]+(?:-r|-w|--silent|-s))*`;
-const testRunner = new RegExp(String.raw`^(?:${packageManager}[ \t]+(?:run[ \t]+)?test|(?:cargo|go|bazel|deno)[ \t]+test|` +
-  String.raw`(?:npx[ \t]+|${packageManager}[ \t]+(?:exec|dlx)[ \t]+)?(?:vitest|jest|pytest|playwright[ \t]+test)|` +
-  String.raw`node(?:[ \t]+--\S+)*[ \t]+--test|python3?[ \t]+-m[ \t]+pytest)(?=[\s:]|$)`);
-const prefix = /^(?:(?:do|then|else|!|\{)[ \t]+|[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|[^\s"']*)[ \t]+|(?:time|command)[ \t]+|env[ \t]+(?=\w+=)|timeout[ \t]+(?:-\S+[ \t]+)*[\d.]+[smh]?[ \t]+|nice[ \t]+(?:-n[ \t]*\d+[ \t]+)?)/;
-const setup = /^(?:(?:cd|export|set|unset|sleep)(?:[ \t]|$)|[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|[^\s"']*)$)/;
+const nodeOption = String.raw`--(?:import|require|loader|env-file|test-(?:name-pattern|reporter|reporter-destination|concurrency|timeout|shard))[ \t]+[^\s-]\S*|--\S+`;
+const testRunner = new RegExp(String.raw`^(?:(?:[\w.~$/@+-]*/)?\.?bin/)?(?:${packageManager}[ \t]+(?:run[ \t]+)?test|p?npm[ \t]+t|` +
+  String.raw`(?:go|bazel|deno|swift)[ \t]+test|cargo(?:[ \t]+\+\S+)?[ \t]+(?:test|nextest[ \t]+run)|` +
+  String.raw`(?:npx(?:[ \t]+(?:--yes|-y|--no-install))*[ \t]+|bunx[ \t]+|uv[ \t]+run[ \t]+|${packageManager}[ \t]+(?:(?:exec|dlx)[ \t]+)?)?(?:vitest|jest|pytest|playwright[ \t]+test)|` +
+  String.raw`node(?:[ \t]+(?:${nodeOption}))*[ \t]+--test|python3?[ \t]+-m[ \t]+(?:pytest|unittest))(?=[\s:]|$)`);
+/** A runner asked for its version, a list or a build runs no test. */
+const testless = /[ \t](?:--(?:version|help|list|listTests|collect-only|co|no-run|init|showConfig|clearCache|nobuild)|-h)(?=[\s=]|$)|\b(?:vitest|jest)[ \t]+(?:-v|list|init|bench)(?=\s|$)|^go[ \t]+test\b.*[ \t]-(?:c|list)(?=[\s=]|$)/s;
+const prefix = /^(?:(?:if|elif|while|until|do|then|else|!|\{)[ \t]+|[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|[^\s"']*)[ \t]+|(?:time|command|nohup)[ \t]+|env[ \t]+(?:-u[ \t]*\w+[ \t]+)*|timeout[ \t]+(?:-\S+[ \t]+)*[\d.]+[smh]?[ \t]+|nice[ \t]+(?:-n[ \t]*\d+[ \t]+)?)/;
+const setup = /^(?:(?:cd|export|set|unset)(?:[ \t]|$)|[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|[^\s"']*)$)/;
 const lookup = /^(?:(?:rg|grep|git[ \t]+grep|find|fd|ls|cat|head|tail|nl|wc|sort|uniq|cut)(?:[ \t]|$)|sed[ \t]+-n[ \t]+(?:'[\d,$;p]+'|"[\d,$;p]+"|[\d,$p]+)(?:[ \t]|$))/;
-const lookupWrites = /^(?:find\b.*[ \t]-(?:exec|execdir|ok|okdir|delete|fprint\w*|fls)\b|fd\b.*[ \t](?:-x|-X|--exec\S*)|sort\b.*[ \t](?:-o|--output)|rg\b.*[ \t]--pre\b)/s;
+/** Lookup programs that write, start another program or wait for more. */
+const beyondLookup = /^(?:find\b.*[ \t]-(?:exec|execdir|ok|okdir|delete|fprint\w*|fls)\b|fd\b.*[ \t](?:-[A-Za-z]*[xX]|--exec)|sort\b.*[ \t](?:-o|--output)|rg\b.*[ \t]--pre\b|git[ \t]+grep\b.*[ \t](?:-O|--open-files)|uniq\b.*[ \t][^\s-]\S*[ \t]+[^\s-]|tail\b.*[ \t](?:-\w*[fF]|--follow))/s;
 
-type SimpleCommand = { text: string; writes: boolean };
+/** `certain` is false where the script may skip the command, such as after `||` or in a branch. */
+type SimpleCommand = { text: string; writes: boolean; certain: boolean };
 const heredoc = /^<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([\w.-]+))/;
+const blockWord = /^(if|elif|then|else|fi|while|until|for|do|done|case|esac|function|\{|\})(?=\s|$)[ \t]*/;
+const opening: Readonly<Record<string, string>> = { while: 'loop', until: 'loop', for: 'loop', function: '{' };
+const closing: Readonly<Record<string, string>> = { fi: 'if', done: 'loop', esac: 'case', '}': '{' };
 
 /**
  * The simple commands of a script. `whole` is false once anything in it ran out of sight, such as a
@@ -26,9 +35,28 @@ const heredoc = /^<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([\w.-]+))/;
  */
 function simpleCommands(script: string): { parts: SimpleCommand[]; whole: boolean } {
   const parts: SimpleCommand[] = [], bodies: { word: string; tabs: boolean }[] = [];
-  let text = '', writes = false, quote = '', whole = true;
+  const blocks: { kind: string; skippable: boolean; each?: boolean }[] = [];
+  let text = '', writes = false, quote = '', whole = true, after = '';
+  const skippable = () => after === '||' || (after === '&&' && parts.at(-1)?.text === 'false') ||
+    blocks.some(block => block.skippable);
+  const close = (kind: string) => { if (blocks.at(-1)?.kind === kind) blocks.pop(); };
+  function enter(command: string) {
+    for (let match = blockWord.exec(command); match; match = blockWord.exec(command)) {
+      const word = match[1]!, block = blocks.at(-1);
+      command = command.slice(match[0].length);
+      if (closing[word]) close(closing[word]);
+      else if (word === 'then' || word === 'else' || word === 'elif') { if (block) block.skippable = true; }
+      else if (word === 'do') { if (block && !block.each) block.skippable = true; }
+      else blocks.push({ kind: opening[word] ?? word, each: word === 'for',
+        skippable: word === 'case' || word === 'function' || skippable() });
+    }
+  }
   function end() {
-    if (text.trim()) parts.push({ text: text.trim(), writes });
+    const command = text.trim();
+    if (command) {
+      enter(command);
+      parts.push({ text: command, writes, certain: !skippable() });
+    }
     text = '';
     writes = false;
   }
@@ -54,12 +82,15 @@ function simpleCommands(script: string): { parts: SimpleCommand[]; whole: boolea
     } else if (c === '"' || c === "'") {
       quote = c;
       text += c;
-    } else if (c === '#' && !text.trim()) {
+    } else if (c === '#' && (!text || /\s/.test(text.at(-1)!))) {
       while (i + 1 < script.length && script[i + 1] !== '\n') i++;
     } else if (c === '(' || c === ')') {
       // A subshell holds commands of its own. A function or an array holds something else.
-      if (c === '(' && text.trim()) return { parts, whole: false };
+      if (c === '(' && !/^\s*(?:(?:if|elif|while|until|do|then|else|!|\{)\s+)*$/.test(text)) return { parts, whole: false };
       end();
+      if (c === '(') blocks.push({ kind: '(', skippable: skippable() });
+      else close('(');
+      after = '';
     } else if (c === '<' && next === '<' && script[i + 2] !== '<') {
       const opening = heredoc.exec(script.slice(i));
       if (!opening) return { parts, whole: false };
@@ -74,8 +105,12 @@ function simpleCommands(script: string): { parts: SimpleCommand[]; whole: boolea
       text = text.replace(/(^|\s)\d$/, '$1');
       i += target[0].length - 1;
     } else if (c === ';' || c === '\n' || c === '|' || c === '&') {
+      const continued = c === '\n' && !text.trim();
       end();
-      if ((c === '|' || c === '&') && next === c) i++;
+      if ((c === '|' || c === '&') && next === c) {
+        after = c + c;
+        i++;
+      } else if (c !== '|' && !continued) after = '';
       // The bodies of this line's heredocs are data, whatever they say.
       if (c === '\n') for (const { word, tabs } of bodies.splice(0)) {
         for (;;) {
@@ -95,30 +130,24 @@ function simpleCommands(script: string): { parts: SimpleCommand[]; whole: boolea
 function scriptKind(script: string) {
   const { parts, whole } = simpleCommands(script);
   let looks = false, other = !whole;
-  for (const { text, writes } of parts) {
+  for (const { text, writes, certain } of parts) {
     let command = text;
     for (let match = prefix.exec(command); match; match = prefix.exec(command)) command = command.slice(match[0].length);
-    if (testRunner.test(command)) return 'test';
+    if (certain && testRunner.test(command) && !testless.test(command)) return 'test';
     if (setup.test(command)) continue;
-    if (lookup.test(command) && !writes && !lookupWrites.test(command)) looks = true;
+    if (lookup.test(command) && !writes && !beyondLookup.test(command)) looks = true;
     else other = true;
   }
   return looks && !other ? 'file_search' : undefined;
 }
 
 export function commandKind(input: string): 'test' | 'file_search' | 'command' {
-  const raw = input.trim();
-  const shell = /^(?:\/bin\/)?(?:bash|zsh|sh)\s+-lc\s+/.exec(raw);
-  const body = raw.slice(shell?.[0].length ?? 0);
-  const quote = body[0];
-  let command = shell && (quote === '"' || quote === "'") && body.endsWith(quote)
-    ? body.slice(1, -1).trim()
-    : body;
+  let command = input.trim();
+  const shell = /^(?:\/bin\/)?(?:bash|zsh|sh)[ \t]+-l?c[ \t]+/.exec(command);
   if (shell) {
-    if (/[^\S \t]/.test(shell[0])) return 'command';
-    const script = /^(?:"((?:[^"\\]|\\")*)"|'([^']*)')$/.exec(body);
+    const script = /^(?:"((?:[^"\\]|\\[^])*)"|'((?:[^']|'"'"')*)')$/.exec(command.slice(shell[0].length));
     if (!script) return 'command';
-    command = (script[1]?.replaceAll('\\"', '"') ?? script[2] ?? '').trim();
+    command = (script[1]?.replace(/\\(["\\$`])/g, '$1') ?? script[2]!.replaceAll(`'"'"'`, "'")).trim();
   }
   if (testWrapper.test(command)) return 'test';
   if (fileRead.test(command)) return 'file_search';
