@@ -892,7 +892,7 @@ test('a line that holds a credential supplies its declaration and leaves later c
     [[3, call.indexOf('lookup()'), 'lookup']]);
   const refs = await run({ operation: 'references', symbol: { name: 'lookup', filePath } });
   assert.deepEqual(refs.edges.map(edge => edge.kind), ['calls', 'contains']);
-  assert.deepEqual(names(refs).filter(name => name !== filePath), ['lookup', 'invoke']);
+  assert.deepEqual(names(refs).filter(name => name !== 'deployment.ts'), ['lookup', 'invoke']);
 });
 
 test('world review checks private declarations across files before display limits and rechecks Git-visible text', async t => {
