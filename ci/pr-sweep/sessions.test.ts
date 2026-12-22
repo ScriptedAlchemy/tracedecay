@@ -42,7 +42,7 @@ async function sessions(t: TestContext, outcome: (platform: Platform, key: strin
     signals.push(signal);
     if (platform === "linux/amd64" && change.refuse) throw change.refuse;
     const root = join(base, String(sweeps++));
-    const ci = controller({ root, policy: "", runner: "", image: platform }, undefined, async (input, _env, signal) => {
+    const ci = controller({ root, policy: "", runner: "", image: platform, worker: "" }, undefined, async (input, _env, signal) => {
       inputs[platform] = input;
       const dir = join(root, "results", input.id);
       const all = [{ number: 1, names: ["gates", "shipped-cli"] }, { number: 2, names: ["gates"] }]

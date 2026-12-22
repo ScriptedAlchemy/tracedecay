@@ -7,6 +7,7 @@ import { controller } from "./results.ts";
 declare const __RUNNER__: string;
 declare const __IMAGES__: Record<string, string | undefined>;
 declare const __POLICY__: string;
+declare const __WORKER__: string;
 
 export const { descriptor, open } = expose(CI, async ({ signal, resources }) => {
   const root = resources?.workspace;
@@ -15,5 +16,7 @@ export const { descriptor, open } = expose(CI, async ({ signal, resources }) => 
   if (!image) throw Error("This release has no image for " + process.arch);
   const policy = join(root, "ci-change-scope.py");
   await writeFile(policy, __POLICY__);
-  return controller({ root, policy, runner: __RUNNER__, image }, signal);
+  const worker = join(root, "check-worker.cjs");
+  await writeFile(worker, __WORKER__);
+  return controller({ root, policy, runner: __RUNNER__, image, worker }, signal);
 });

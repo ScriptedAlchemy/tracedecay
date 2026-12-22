@@ -217,7 +217,12 @@ Its edits, Git settings, hooks and refs do not reach other checks, but this is
 no security boundary against malicious code.
 
 Each attempt gets a fresh checkout, home, temporary directory and Bazel
-output root. Each step runs in its own PID namespace. When the step exits or is
+output root. They are on the local disk of the machine that runs the check when
+that disk has room for 18 GiB per check. Other checks use the slower session
+workspace and say so in their log. A provider gives each guest an 8 GiB disk unless it was started with
+a larger `--work-disk-mib`. Allow 20480 for each check a machine should run
+locally at the same time. One machine runs all steps of a check, and
+different checks can run on different machines. Each step runs in its own PID namespace. When the step exits or is
 cancelled, everything it started ends too, including detached processes, so a
 later step cannot use a server that an earlier one left running. The disk cache
 reuses action outputs across checkouts. Closing the session discards the working

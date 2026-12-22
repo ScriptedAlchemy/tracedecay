@@ -3,7 +3,7 @@ import { mkdir, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fresh, listOpen, repository } from "./repository.ts";
 import type { Pull } from "./repository.ts";
-import { runCheck } from "./run-check.ts";
+import { placeCheck } from "./place-check.ts";
 import type { Attempt, RemoteCache } from "./run-check.ts";
 import { checks, plan } from "./workflow.ts";
 import type { Recipe } from "./workflow.ts";
@@ -20,7 +20,7 @@ export interface Input {
   remoteCache?: RemoteCache | null;
   previous?: readonly (Evidence & { name: string })[];
 }
-export interface Environment { root: string; policy: string; runner: string; image: string }
+export interface Environment { root: string; policy: string; runner: string; image: string; worker: string }
 interface Planned { pull: Pull; merge: string; recipes: Recipe[]; problem?: string }
 interface Evidence { identity: string; attempts: readonly Attempt[]; state: Attempt["state"]; source: string }
 /** A pass on the second attempt still counts, but every report must show the failure before it. */
@@ -122,7 +122,7 @@ export async function sweep(input: Input, env: Environment, signal: AbortSignal,
       await mkdir(attempt);
       emit(key + " attempt " + n);
       // A failure is confirmed without the remote cache, so a broken or wrong cache cannot confirm one.
-      const result = await runCheck(db, pull, merge, recipe, attempt, env.root, signal, n === 1 ? input.remoteCache : null);
+      const result = await placeCheck(env.worker, { root: env.root, pull, merge, recipe, dir: attempt, cache: n === 1 ? input.remoteCache : null }, signal);
       emit(key + " " + result.state + " " + result.milliseconds + "ms " + result.reason);
       return result;
     });

@@ -19,11 +19,19 @@ const directory = join(root, "dist");
 const hash = createHash("sha256");
 const policy = await readFile(join(root, "../../scripts/ci-change-scope.py"), "utf8");
 hash.update(policy);
-for (const file of ["build.ts", "package.json", "pnpm-lock.yaml", "contract.ts", "index.ts", "evidence.ts", "repository.ts", "workflow.ts", "results.ts", "sweep.ts", "run-check.ts", "verdict.ts"]) {
+for (const file of ["build.ts", "package.json", "pnpm-lock.yaml", "contract.ts", "index.ts", "evidence.ts", "repository.ts", "workflow.ts", "results.ts", "sweep.ts", "run-check.ts", "verdict.ts",
+  "place-check.ts", "check-worker.ts"]) {
   hash.update(await readFile(join(root, file)));
 }
+// Checks run in processes of their own, so the application carries their program as text.
+const bundled = join(root, "node_modules/.check-worker");
+const worker = await createRsbuild({ cwd: root, rsbuildConfig: {
+  source: { entry: { worker: "./check-worker.ts" } },
+  output: { target: "node", module: false, cleanDistPath: true, distPath: { root: bundled }, filename: { js: "[name].cjs" } },
+} });
+await worker.build();
 const build = await createRsbuild({ cwd: root, rsbuildConfig: {
-  source: { entry: {}, define: { __POLICY__: JSON.stringify(policy), __RUNNER__: JSON.stringify(hash.digest("hex")), __IMAGES__: JSON.stringify(images) } },
+  source: { entry: {}, define: { __POLICY__: JSON.stringify(policy), __WORKER__: JSON.stringify(await readFile(join(bundled, "worker.cjs"), "utf8")), __RUNNER__: JSON.stringify(hash.digest("hex")), __IMAGES__: JSON.stringify(images) } },
   output: { cleanDistPath: true },
   environments: { node: {
     plugins: [pluginModuleFederation({

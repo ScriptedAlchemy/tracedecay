@@ -78,6 +78,9 @@ export async function execute(step: Step, cwd: string, env: NodeJS.ProcessEnv, s
 // Exit 126 reports missing or full local storage as an unconfirmed attempt, not a failed check.
 const launcher = `#!/bin/sh
 fail() { echo "Local scratch unavailable: $1" >&2; exit 126; }
+# An earlier step's checkout and Bazel output can be on another member's own disk.
+read -r member </proc/sys/kernel/random/boot_id
+[ "\${SWEEP_MEMBER:-$member}" = "$member" ] || fail "this step left the member that runs its check"
 base=/span-local
 [ -d "$base" ] || base=/var/tmp
 room() { free=$(stat -f -c '%a * %S' "$base") && [ $(($free >> 20)) -ge 1024 ]; }
@@ -176,12 +179,15 @@ async function first(pattern: string) {
   throw Error("Missing " + pattern);
 }
 
-export async function runCheck(db: Repository, p: Pull, merge: string, recipe: Recipe, dir: string, root: string, cancel: AbortSignal, cache?: RemoteCache | null): Promise<Attempt> {
+/** Runs one attempt. Its checkout, home and Bazel output go under `scratch`, which only this member may be able to read. */
+export async function runCheck(db: Repository, p: Pull, merge: string, recipe: Recipe, dir: string, root: string, cancel: AbortSignal,
+  { cache, scratch = root }: { cache?: RemoteCache | null; scratch?: string } = {}): Promise<Attempt> {
   const start = Date.now();
   const signal = AbortSignal.any([cancel, AbortSignal.timeout(recipe.minutes * 60000)]);
   const file = join(dir, "log");
   const log = await open(file, "wx");
-  const work = await mkdtemp(join(root, "w-"));
+  if (scratch === root) writeSync(log.fd, "No room for this check on the member's local disk. Using the slower session workspace.\n");
+  const work = await mkdtemp(join(scratch, "w-"));
   try {
     if (p.fork) throw Error("Fork requires isolated execution");
     const home = join(work, "home"), tmp = join(work, "t");
@@ -194,7 +200,8 @@ export async function runCheck(db: Repository, p: Pull, merge: string, recipe: R
         RUNNER_TEMP: tmp, RUNNER_OS: "Linux", GITHUB_WORKSPACE: cwd, GITHUB_OUTPUT: join(tmp, "outputs"),
         GITHUB_STEP_SUMMARY: join(tmp, "summary"), BASE_SHA: p.target, HEAD_SHA: p.head,
         EVENT_NAME: "pull_request", DEFAULT_BRANCH: "master", CARGO_BAZEL_TIMEOUT: "3600", CARGO_TERM_COLOR: "always", SHARD: "fleet",
-        PROFILE: "dist", TD_STANDALONE_PLATFORM: "x86_64-linux", LANG: "C.UTF-8",
+        PROFILE: "dist", FABRIC_SPAN: "local",
+        SWEEP_MEMBER: (await readFile("/proc/sys/kernel/random/boot_id", "utf8")).trim(), TD_STANDALONE_PLATFORM: "x86_64-linux", LANG: "C.UTF-8",
       };
       if (recipe.name === "gates") await symlink(await first("/usr/local/lib/node_modules/pnpm/node_modules/@pnpm/exe.linux-*/pnpm"), join(home, "bin/pnpm"));
       else env.TRACEDECAY_FABRIC_REVISION = merge;
@@ -236,8 +243,7 @@ export async function runCheck(db: Repository, p: Pull, merge: string, recipe: R
           args: ["--mount", "--pid", "--fork", "--kill-child", "--mount-proc", "ci-linux-test", step.executable, ...step.args] } : step;
         const code = await execute(scratch(command), cwd, env, signal, log.fd);
         if (code) {
-          const disk = await statfs(cwd);
-          if (disk.bavail * disk.bsize < 2 ** 30) throw Error("Low disk space");
+          for (const disk of [await statfs(root), await statfs(cwd)]) if (disk.bavail * disk.bsize < 2 ** 30) throw Error("Low disk space");
           await diagnostics(cwd, file, log.fd);
           return code;
         }

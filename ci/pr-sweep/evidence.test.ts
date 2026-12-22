@@ -26,7 +26,7 @@ async function sweeping(t: { after(fn: () => Promise<void>): void }, id = "s") {
   let finish!: Finish, begin!: () => void;
   const running = new Promise<void>(resolve => { begin = resolve; });
   let started = 0;
-  const ci = controller({ root: join(base, "guest"), policy: "", runner: "", image: "" }, undefined, (_input, _env, signal) => {
+  const ci = controller({ root: join(base, "guest"), policy: "", runner: "", image: "", worker: "" }, undefined, (_input, _env, signal) => {
     started++;
     return new Promise((resolve, reject) => {
       finish = value => value instanceof Error ? reject(value) : resolve(value);

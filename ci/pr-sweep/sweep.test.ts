@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmod, cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, chmod, cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { after, before, describe, test } from "node:test";
@@ -25,9 +25,9 @@ before(async () => {
   const git = (...args: string[]) => execFileSync("git", args, { cwd: fixture, env, encoding: "utf8" }).trim();
   git("init", "--quiet", "--bare", remote);
   git("init", "--quiet", "--initial-branch=master", work);
-  // Each check runs the script its test wrote beside the worktree, so outcomes change while the recipe stays the same.
+  // Each check runs the script its test wrote beside the sweep's repository, so outcomes change while the recipe stays the same.
   const jobs = Object.fromEntries(names.map(name => [name, { "runs-on": "ubuntu-latest", "timeout-minutes": 5,
-    steps: [{ name: "Check", run: `bash ../../${name}.sh` }] }]));
+    steps: [{ name: "Check", run: `bash "$(cat .git/objects/info/alternates)/../../${name}.sh"` }] }]));
   await mkdir(join(work, ".github/workflows"), { recursive: true });
   // PR 2 is a release, so it also plans the workspace's own shipped CLI job.
   const committed = new URL("../../.github/", import.meta.url);
@@ -62,7 +62,7 @@ after(async () => {
 async function setup(t: { after(fn: () => Promise<void>): void }) {
   // Each step gets a private /tmp, so files it shares with the test must live elsewhere.
   const root = await mkdtemp("/var/tmp/sweep-test-");
-  const env: Environment = { root, policy: join(root, "policy.py"), runner: "runner-1", image: "image-1" };
+  const env: Environment = { root, policy: join(root, "policy.py"), runner: "runner-1", image: "image-1", worker: join(import.meta.dirname, "check-worker.ts") };
   let ci = controller(env);
   t.after(async () => { await ci.close(); await rm(root, { recursive: true, force: true }); });
   const ran = join(root, "ran");
@@ -256,4 +256,23 @@ test("a failure is confirmed without the remote cache, and the saved plan hides 
   const plan = await readFile(join(s.env.root, "results/first/plan.json"), "utf8");
   assert.equal(JSON.parse(plan).input.remoteCache, "read-only");
   assert.doesNotMatch(plan, /127\.0\.0\.1/);
+});
+
+test("a check without room on local disk still runs and says so in its log", { timeout: 60_000 }, async t => {
+  const s = await setup(t);
+  process.env.SWEEP_CHECK_MIB = "1000000000";
+  t.after(async () => { delete process.env.SWEEP_CHECK_MIB; });
+  await s.script("clippy", `pwd >"${s.env.root}/checkout"`);
+  assert.equal((await s.run("first", ["clippy"])).state, "passed");
+  assert.ok((await readFile(join(s.env.root, "checkout"), "utf8")).startsWith(s.env.root + "/w-"));
+  assert.match(await readFile(join(s.env.root, "results/first/1-clippy/1/log"), "utf8"), /No room for this check on the member's local disk/);
+});
+
+test("a check works on local disk, and leaves nothing there", { timeout: 60_000 }, async t => {
+  const s = await setup(t);
+  await s.script("clippy", `pwd >"${s.env.root}/checkout"; sed -n 's/^startup --output_user_root=//p' "$HOME/.bazelrc" >>"${s.env.root}/checkout"`);
+  assert.equal((await s.run("first", ["clippy"])).state, "passed");
+  const [checkout, output] = (await readFile(join(s.env.root, "checkout"), "utf8")).trim().split("\n");
+  for (const path of [checkout, output]) assert.match(path, /^\/(span-local|var\/tmp)\/sweep-check\./);
+  while (await access(join(checkout, "../..")).then(() => true, () => false)) await new Promise(resolve => setTimeout(resolve, 10));
 });

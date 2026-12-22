@@ -20,7 +20,7 @@ const verdict = (number: number, state: string): Verdict => ({ number, state, de
 async function environment(t: { after(fn: () => Promise<void>): void }): Promise<Environment> {
   const root = await mkdtemp(join(tmpdir(), "pr-sweep-results-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  return { root, policy: join(root, "policy.py"), runner: "runner-1", image: "image@sha256:1" };
+  return { root, policy: join(root, "policy.py"), runner: "runner-1", image: "image@sha256:1", worker: "" };
 }
 
 async function drain(events: AsyncIterable<{ sequence: number; heartbeat: boolean; message: string }>) {
