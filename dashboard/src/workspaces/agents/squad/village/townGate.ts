@@ -5,7 +5,7 @@ import { plate, seedOf } from './fileHouseRooms.ts';
 import { batch, box, group, shape } from './models.ts';
 import { finishSurface, type SurfaceKind } from './surfaces.ts';
 import type { TownFacts } from './townFacts.ts';
-import { canopyTree, ivyCascade } from './vegetation.ts';
+import { canopyTree, ivyCascade, meadowClump } from './vegetation.ts';
 
 // A project is a town, so its lot holds a gate and never a house. The road runs
 // under the arch. Local +z faces the street, as it does for every house.
@@ -197,6 +197,9 @@ export function townGate(parent: T.Object3D, parts: GateParts, key: string, id: 
   for (const side of [-1, 1]) {
     box(wood, '#5b3626', side * towerX, noticeY, .93, 1.02, .68, .1);
     box(wood, '#8f5a35', side * towerX, noticeY + .38, .97, 1.14, .08, .24);
+    // Flower tubs stand where a house has them, either side of the path.
+    box(wood, '#875035', side * 1.74, .13, 1.73, .76, .26, .42);
+    box(wood, '#b27449', side * 1.74, .26, 1.73, .81, .065, .47);
   }
   finishSurface(wood, 'timber');
   // Flagstones carry the path on through the passage.
@@ -213,6 +216,10 @@ export function townGate(parent: T.Object3D, parts: GateParts, key: string, id: 
     const tree = canopyTree(grove, seedOf(id + side), style.tree);
     tree.position.set(side * 2.15, 0, z);
     tree.scale.setScalar(scale);
+  }
+  for (const side of [-1, 1]) for (let i = -1; i <= 1; i++) {
+    const plant = meadowClump(grove, seedOf(id + '/tub/' + side + i));
+    plant.position.set(side * 1.74 + i * .216, .285, 1.73);
   }
   // Ivy hangs from the corbels, clear of the boards and the passage.
   for (const [i, [x, y, z, scale]] of ([[-2.3, 4.05, .74, 2.3], [2.36, 4.05, .7, 2.6], [1.3, 3.36, .8, 1.5]] as const).entries()) {

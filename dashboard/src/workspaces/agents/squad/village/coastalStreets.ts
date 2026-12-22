@@ -411,7 +411,7 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
             for (const site of rows.get(row) ?? []) {
               if (homes.has(site.key) || site.facade && path !== site.key) continue;
               if (Math.hypot(at.x - site.x, at.z - site.z) >= mountRadius && !mapped(site)) continue;
-              const home = site.project ? townLot(scene, site, seed, kit, signs.get(site.key), () => facades && ready?.(true))
+              const home = site.project ? townLot(scene, site, kit, signs.get(site.key), () => facades && ready?.(true))
                 : parcel(scene, site, seed, signs.get(site.key));
               homes.set(site.key, home);
               if (facades) home.furnish(facades);
