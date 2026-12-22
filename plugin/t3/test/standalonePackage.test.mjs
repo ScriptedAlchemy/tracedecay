@@ -9,6 +9,7 @@ import { delimiter, dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
+import { runNpm } from '../../../scripts/npm-registry-fixture.mjs';
 import { lspClient } from './lspClient.mjs';
 import { runCli } from './standaloneFixture.mjs';
 
@@ -150,7 +151,7 @@ test('the packed standalone CLI queries real code and reopens history in a clean
     npm_config_globalconfig: join(home, 'npmrc-global'), npm_config_update_notifier: 'false',
   };
   const workspace = { cwd: scratch, env, timeout: 60_000 };
-  const npm = (...args) => run(process.execPath, [npmCli, ...args, '--offline', '--ignore-scripts'], workspace);
+  const npm = (...args) => runNpm([npmCli, ...args, '--offline', '--ignore-scripts'], workspace);
 
   await npm('install', '--prefix', consumer, '--engine-strict', '--no-audit', '--no-fund', resolve(tarball));
 

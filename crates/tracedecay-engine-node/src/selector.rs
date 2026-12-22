@@ -18,7 +18,6 @@ use crate::facts::{self, File, Reference, Relation, Symbol};
 use crate::traversal::{Direction, Edge, Evidence, Follow, Graph, Node};
 use crate::{Control, native_error};
 
-const MAX_TEST_OCCURRENCE_PAIRS: u64 = 256 * 1024;
 const VISIT_LIMIT: usize = 2000;
 const MEMBER_CALL_LIMIT: usize = 200;
 const GROUP_LIMIT: usize = 20;
@@ -209,7 +208,8 @@ impl AnchoredSymbol {
 pub(crate) struct GenerationIndex {
     // Keep file, symbol and reference ordinals with the generation they address.
     pub(crate) sealed: CodeIndexPublishedGenerationV1,
-    // Only dense generations need conservative candidates in place of full attribution.
+    // Conservative candidates, until full attribution replaces them. A generation whose tests
+    // reach too much keeps them.
     pub(crate) limited_test_roots: Option<Vec<bool>>,
     files: Vec<(u32, bool)>,
     anchors: Vec<Option<AnchoredSymbol>>,
@@ -341,18 +341,11 @@ impl GenerationIndex {
             bound.push(is_bound);
         }
         drop(bound_keys);
-        // Each root may reach every symbol. Budget and report the same candidates.
-        let pairs = (roots.len() as u64).saturating_mul(symbols.len() as u64);
-        let limited_test_roots = if pairs > MAX_TEST_OCCURRENCE_PAIRS {
-            let mut flags = Vec::with_capacity(symbols.len());
-            for symbol in symbols {
-                control.checkpoint()?;
-                flags.push(roots.contains(&symbol.occurrence));
-            }
-            Some(flags)
-        } else {
-            None
-        };
+        let mut test_roots = Vec::with_capacity(symbols.len());
+        for symbol in symbols {
+            control.checkpoint()?;
+            test_roots.push(roots.contains(&symbol.occurrence));
+        }
         let summary = Summary {
             nodes: u32::try_from(symbols.len()).map_err(native_error)?,
             edges: u32::try_from(sealed.edges().len()).map_err(native_error)?,
@@ -362,7 +355,7 @@ impl GenerationIndex {
             unverified,
         };
         Ok(Self {
-            limited_test_roots,
+            limited_test_roots: Some(test_roots),
             sealed,
             files,
             anchors,

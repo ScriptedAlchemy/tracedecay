@@ -983,6 +983,11 @@ impl AsRef<FileGenerationArtifactsV1> for FileGenerationArtifactsV1 {
 const PHYSICAL_CODE_ARTIFACT_REUSE_DIGEST_DOMAIN: &str =
     "tracedecay.physical-code-artifact-reuse.v1";
 const MAX_PHYSICAL_CODE_ARTIFACTS: usize = 1_024;
+/// What all tests of one generation may reach together. Every reached occurrence is copied, hashed
+/// and retained once per test, which costs about 450 bytes at the peak. Roots times symbols does not
+/// predict that cost: 4,000 tests of one function reach 8,001 occurrences, and 1,000 tests that
+/// each call the next reach 500,501. The largest of 107 samples from three repositories reached 12,801.
+const MAX_RETAINED_TEST_OCCURRENCES: usize = 128 * 1024;
 
 /// Fan `operation` across every file at once on the reserved-width indexing
 /// pool (see [`crate::parallelism`]), preserving input order in the output.
@@ -1761,6 +1766,7 @@ impl CodeIndexPublishedGenerationV1 {
         if let Some(attribution) = self.attribution.get() {
             return Ok(attribution.clone());
         }
+        let unprepared = *state;
         *state = ProviderEvaluationStateV1::Indexing;
         match self.build_test_attribution_authority(control) {
             Ok(authority) => {
@@ -1775,6 +1781,7 @@ impl CodeIndexPublishedGenerationV1 {
                     CodeIndexProductionErrorV1::Interrupted(
                         CodeIndexInterruptionV1::DeadlineExceeded,
                     ) => ProviderEvaluationStateV1::TimedOut,
+                    CodeIndexProductionErrorV1::TestAttributionLimit => unprepared,
                     _ => ProviderEvaluationStateV1::Failed,
                 };
                 Err(error)
@@ -1914,6 +1921,7 @@ impl CodeIndexPublishedGenerationV1 {
         let mut attributions = Vec::with_capacity(test_occurrences.len());
         let mut visited = vec![usize::MAX; occurrences_by_index.len()];
         let mut covered = Vec::new();
+        let mut retained = 0;
         for (visit, (test_occurrence, test_index)) in test_occurrences.into_iter().enumerate() {
             lexical_page_source::checkpoint(control)?;
             covered.clear();
@@ -1929,7 +1937,11 @@ impl CodeIndexPublishedGenerationV1 {
                     }
                 }
                 cursor += 1;
+                if retained + covered.len() > MAX_RETAINED_TEST_OCCURRENCES {
+                    return Err(CodeIndexProductionErrorV1::TestAttributionLimit);
+                }
             }
+            retained += covered.len();
             covered.sort_unstable();
             attributions.push(GenerationTestAttributionV1 {
                 generation_id: self.manifest.generation_id.clone(),
@@ -2365,6 +2377,10 @@ pub enum CodeIndexProductionErrorV1 {
     /// a superseded revision to rebuild from source, not corruption.
     #[error("sealed file segment revision {revision} rows are refused by this build: {message}")]
     SealedRowContractRefused { revision: u32, message: String },
+    /// The tests of this generation reach too much in total to retain. The
+    /// caller must report reachability as unknown, never as empty.
+    #[error("test attribution exceeds its retained occurrence limit")]
+    TestAttributionLimit,
     #[error("code-index contract failed: {0}")]
     Contract(String),
     #[error("code-index parallel worker runtime failed: {0}")]
