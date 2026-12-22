@@ -12,17 +12,15 @@
     "code-graph",
     "mcp",
     "code-search",
-    "token-savings",
-    "call-graph",
-    "code-health"
+    "call-graph"
   ],
   "interface": {
     "displayName": "TraceDecay",
-    "shortDescription": "Semantic code intelligence and memory for Codex.",
-    "longDescription": "TraceDecay adds a code graph MCP server and Codex skills for cheap code reading, impact analysis, project memory, and context-saving workflows.",
+    "shortDescription": "Code graph and saved decisions for Codex.",
+    "longDescription": "TraceDecay adds a read-only code graph MCP server and Codex skills for finding code, tracing callers, assessing impact and recalling saved decisions.",
     "developerName": "ScriptedAlchemy",
     "category": "Productivity",
-    "defaultPrompt": "Use TraceDecay to inspect code, map dependencies, assess impact, recall project context, and avoid repeated file reads.",
+    "defaultPrompt": "Use TraceDecay to find who calls this function and what breaks if it changes.",
     "capabilities": [
       "mcp",
       "skills",
