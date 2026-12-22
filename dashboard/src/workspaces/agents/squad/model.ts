@@ -244,8 +244,9 @@ export interface FileChange extends CheckoutAddress {
     readonly commit: string;
     /** Read from a remote-tracking branch, which is only as new as the last fetch. */
     readonly remote: boolean;
-    /** `already` had these bytes without this change. `replaced` took them and changed the file again. */
-    readonly standing: 'landed' | 'already' | 'undone' | 'replaced' | 'absent' | null;
+    /** `already` had these bytes without this change. `replaced` took them and changed the file again.
+     * `changed` has other edits of the file, or moved it, so whole files cannot show whether it took them. */
+    readonly standing: 'landed' | 'already' | 'undone' | 'replaced' | 'changed' | 'absent' | null;
   } | null;
   readonly checkpoint: { readonly commit: string; readonly at: number } | null;
   readonly shape: 'text' | 'binary' | 'large' | 'filtered' | 'special' | 'withheld';

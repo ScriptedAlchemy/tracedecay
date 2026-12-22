@@ -248,24 +248,24 @@ it('returns from another building to the same side and hunk, and to the current 
   expect(screen.getByText(/while you were away/)).toBeTruthy();
 });
 
+const hosted: FileChange = { ...change, comparison: 'commit', dirty: false, committed: true };
+const pull = (key: string): PullRequest => ({ kind: 'pr', id: key, scope: 'x/y', key, title: null, snapshot: null });
+const checked = (status: string): BoatReport => ({ state: 'observed', headSha: address.head, checksCommit: address.head, checksBase: null,
+  checksMatchHead: 'same', detailObservedAt: 1, parts: [], activity: null, observedAt: 1, pullRequestState: 'open',
+  counts: [{ status, count: 1 }], checksHidden: false, attention: [], approvals: null, incomplete: false });
+
 it('reads checks again while the change stays open', async () => {
-  const saved: FileChange = { ...change, comparison: 'commit', dirty: false, committed: true };
-  const item: PullRequest = { kind: 'pr', id: 'pr', scope: 'x/y', key: '#8', title: null, snapshot: null };
-  let answer: () => BoatReport;
-  const report = (status: string): BoatReport => ({ state: 'observed', headSha: address.head, checksCommit: address.head, checksBase: null,
-    checksMatchHead: 'same', detailObservedAt: 1, parts: [], activity: null, observedAt: 1, pullRequestState: 'open',
-    counts: [{ status, count: 1 }], checksHidden: false, attention: [], approvals: null, incomplete: false });
-  answer = () => report('success');
-  await openChange(reader(query => query.known ? unchanged : saved), { seen: { pulls: [item], readChecks: async () => answer() } });
+  let answer = () => checked('success');
+  await openChange(reader(query => query.known ? unchanged : hosted), { seen: { pulls: [pull('#8')], readChecks: async () => answer() } });
   await settle();
   expect(standing('Verified by a check')).toBe('yes');
   expect(standing('Attempted or proposed')).toBe('yes');
   const later = async () => { await act(async () => { await vi.advanceTimersByTimeAsync(10_100); }); await settle(); };
-  answer = () => report('failure');
+  answer = () => checked('failure');
   await later();
   expect(standing('Verified by a check')).toBe('no');
   // A check that can no longer be read is not the last answer it gave.
-  answer = () => report('success');
+  answer = () => checked('success');
   await later();
   expect(standing('Verified by a check')).toBe('yes');
   answer = () => { throw new Error('offline'); };
@@ -292,19 +292,93 @@ it('clears the lines when access ends after an edit, and on a hidden page', asyn
 });
 
 it('shows each pull request as it is read, and claims no pass while another is still being read', async () => {
-  const saved: FileChange = { ...change, comparison: 'commit', dirty: false, committed: true };
-  const pull = (key: string): PullRequest => ({ kind: 'pr', id: key, scope: 'x/y', key, title: null, snapshot: null });
-  const report = (status: string): BoatReport => ({ state: 'observed', headSha: address.head, checksCommit: address.head, checksBase: null,
-    checksMatchHead: 'same', detailObservedAt: 1, parts: [], activity: null, observedAt: 1, pullRequestState: 'open',
-    counts: [{ status, count: 1 }], checksHidden: false, attention: [], approvals: null, incomplete: false });
   let finish: (value: BoatReport) => void = () => {};
   const slow = new Promise<BoatReport>(resolve => { finish = resolve; });
-  await openChange(reader(query => query.known ? unchanged : saved), { seen: { pulls: [pull('#7'), pull('#8')],
-    readChecks: item => item.key === '#7' ? Promise.resolve(report('success')) : slow } });
+  await openChange(reader(query => query.known ? unchanged : hosted), { seen: { pulls: [pull('#7'), pull('#8')],
+    readChecks: item => item.key === '#7' ? Promise.resolve(checked('success')) : slow } });
   await until(() => screen.queryByText(/#7: checks passed/));
   expect(screen.getByText('#8: checks are being read.')).toBeTruthy();
   expect(standing('Verified by a check')).toBe('unknown');
-  finish(report('failure'));
+  finish(checked('failure'));
   await settle();
   expect(standing('Verified by a check')).toBe('no');
+});
+
+const wait = async (ms: number) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); await settle(); };
+async function turnPage(hidden: boolean) {
+  vi.spyOn(document, 'hidden', 'get').mockReturnValue(hidden);
+  await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+}
+afterEach(() => { vi.restoreAllMocks(); });
+
+it('reads each pull request on its own time, so a slow one hides no failure', async () => {
+  let first = 'success', slow = false;
+  await openChange(reader(query => query.known ? unchanged : hosted), { seen: { pulls: [pull('#7'), pull('#8')],
+    readChecks: item => item.key === '#7' ? Promise.resolve(checked(first)) : slow ? new Promise(() => {}) : Promise.resolve(checked('success')) } });
+  await settle();
+  expect(standing('Verified by a check')).toBe('yes');
+  slow = true;
+  await wait(10_100);
+  first = 'failure';
+  await wait(10_100);
+  expect(standing('Verified by a check')).toBe('no');
+});
+
+it('shares a read that is still running when the page is shown again and again', async () => {
+  let open = 0, most = 0, calls = 0;
+  let finish: () => void = () => {};
+  await openChange(reader(query => query.known ? unchanged : hosted), { seen: { pulls: [pull('#7')], readChecks: async () => {
+    calls++;
+    most = Math.max(most, ++open);
+    await new Promise<void>(resolve => { finish = resolve; });
+    open--;
+    return checked('success');
+  } } });
+  for (let i = 0; i < 6; i++) for (const hidden of [true, false]) await turnPage(hidden);
+  await settle();
+  expect([calls, most]).toEqual([1, 1]);
+  finish();
+  await settle();
+  expect(standing('Verified by a check')).toBe('yes');
+  // Results from before the page was hidden do not count until they are read again.
+  await turnPage(true);
+  await turnPage(false);
+  await settle();
+  expect([calls, standing('Verified by a check')]).toEqual([2, 'unknown']);
+});
+
+it('shows no line on a page shown again until access is confirmed', async () => {
+  let ended = false;
+  let answer: (() => void) | undefined;
+  let hold = false;
+  const { board } = await openChange(reader(query => {
+    const now = (): PlaceResult => ended ? { state: 'unavailable' } : query.known ? unchanged : change;
+    return hold ? new Promise(resolve => { answer = () => resolve(now()); }) : now();
+  }));
+  const readable = () => {
+    const lines = screen.queryByText(/secretAfter/);
+    return !!lines && getComputedStyle(lines).visibility !== 'hidden';
+  };
+  expect([readable(), !!board()]).toEqual([true, true]);
+  hold = true;
+  await turnPage(true);
+  expect([readable(), board()]).toEqual([false, undefined]);
+  await turnPage(false);
+  await settle();
+  expect([readable(), board()]).toEqual([false, undefined]);
+  await act(async () => { answer!(); });
+  await settle();
+  expect([readable(), !!board()]).toEqual([true, true]);
+  // An answer that was asked for before the page was hidden does not count.
+  await wait(4100);
+  const early = answer!;
+  await turnPage(true);
+  await turnPage(false);
+  await act(async () => { early(); });
+  await settle();
+  expect(readable()).toBe(false);
+  ended = true;
+  await act(async () => { answer!(); });
+  await settle();
+  expect(document.body.textContent).not.toContain('secret');
 });

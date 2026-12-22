@@ -200,7 +200,7 @@ export const FileChange = Schema.Struct({
   commit: Schema.NullOr(Schema.Struct({ oid: objectId, parent: Schema.NullOr(objectId), at: Schema.Int })),
   committed: Schema.Boolean,
   base: Schema.NullOr(Schema.Struct({ name: Schema.String, commit: objectId, remote: Schema.Boolean,
-    standing: Schema.NullOr(Schema.Literals(['landed', 'already', 'undone', 'replaced', 'absent'])) })),
+    standing: Schema.NullOr(Schema.Literals(['landed', 'already', 'undone', 'replaced', 'changed', 'absent'])) })),
   checkpoint: Schema.NullOr(Schema.Struct({ commit: objectId, at: Schema.Int })),
   shape: Schema.Literals(['text', 'binary', 'large', 'filtered', 'special', 'withheld']),
   added: Schema.NullOr(nonnegative), removed: Schema.NullOr(nonnegative), endings: Schema.Boolean,

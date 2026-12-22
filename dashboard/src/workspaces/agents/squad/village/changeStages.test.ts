@@ -46,6 +46,16 @@ it('keeps hidden, pending, unnamed and unread checks unknown, and a failure is a
   expect(checks({ checksCommit: commit, counts: [{ status: 'success', count: 1 }, { status: 'failure', count: 1 }] }).standing).toBe('no');
   expect(checks({ checksCommit: null }).standing).toBe('unknown');
   expect(read({ pulls: [{ item, report: undefined }] }).verified.standing).toBe('unknown');
+  // A pass beside a request whose result is missing is not the whole answer. A known failure still is.
+  const passed = { item, report: report({ checksCommit: commit }) };
+  const failed = { item, report: report({ checksCommit: commit, counts: [{ status: 'failure', count: 1 }] }) };
+  for (const missing of [{ item, report: undefined }, { item, report: { state: 'unavailable' } as const }, { item, report: report({}) },
+    { item, report: undefined, reading: true as const }, { ...passed, reading: true as const }]) {
+    expect(read({ pulls: [passed, missing] }).verified.standing).toBe('unknown');
+    expect(read({ pulls: [missing, failed] }).verified.standing).toBe('no');
+  }
+  expect(read({ pulls: [{ ...failed, reading: true }] }).verified.standing).toBe('no');
+  expect(read({ pulls: [passed, { item, report: report({ checksCommit: older }) }] }).verified.standing).toBe('yes');
   const runs = read({ testRuns: 2 }).verified;
   expect([runs.standing, runs.notes.join()]).toEqual(['unknown', expect.stringContaining('2 test runs')]);
 });
@@ -89,6 +99,8 @@ it('accepts only what the base branch holds now', () => {
   expect(on('undone').notes.join()).toContain('later undid it');
   expect(on('already').standing).toBe('no');
   expect(on('replaced').standing).toBe('unknown');
+  expect(on('changed').standing).toBe('unknown');
+  expect(on('changed').notes.join()).toContain('changed or moved this file');
   expect(on(null).standing).toBe('unknown');
   expect(read({ change: { ...saved, base: null } }).accepted.standing).toBe('unknown');
   expect(on('landed', { outdated: true }).standing).toBe('unknown');

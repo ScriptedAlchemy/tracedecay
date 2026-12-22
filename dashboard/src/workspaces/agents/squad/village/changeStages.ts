@@ -12,7 +12,7 @@ export interface Attempt { readonly who: string; readonly file: FileObservation 
 export interface CheckedPull {
   readonly item: PullRequest;
   readonly report: BoatReport | undefined;
-  /** The first answer has not arrived yet. */
+  /** An answer is on its way. `report` holds the last one, if any. */
   readonly reading?: true;
   /** Whether the pull request changed this file. Null or unset when that cannot be read. */
   readonly touches?: boolean | null | undefined;
@@ -60,15 +60,17 @@ function verified({ change, pulls, testRuns }: StageEvidence): Omit<Stage, 'key'
   for (const { item, report, reading } of pulls) {
     if (reading) {
       results.push('unknown');
-      notes.push(`${item.key}: checks are being read.`);
-      continue;
+      notes.push(`${item.key}: checks are being read${report ? ' again' : ''}.`);
+      if (!report) continue;
     }
     if (!report || report.state !== 'observed') {
+      results.push('unknown');
       notes.push(`${item.key}: checks could not be read.`);
       continue;
     }
     const { checksCommit } = report;
     if (!checksCommit) {
+      results.push('unknown');
       notes.push(`${item.key}: the host did not name the commit its checks ran on.`);
       continue;
     }
@@ -112,8 +114,11 @@ function accepted({ change, pulls, outdated }: StageEvidence, merged: readonly s
     case 'replaced':
       notes.push(`${branch} took this content and has changed the file since. Whether these lines remain is not known.`);
       break;
+    case 'changed':
+      notes.push(`${branch} changed or moved this file since this change left it. Whether it holds these lines is not known.`);
+      break;
     case 'absent':
-      if (base!.remote && merged.length) notes.push(`${names(merged)} merged, but ${branch} does not hold this change. A fetch would tell.`);
+      if (base!.remote && merged.length) notes.push(`${names(merged)} merged, but ${branch} does not hold this change. It may not be fetched yet.`);
       else {
         standing = 'no';
         notes.push(`${branch} holds other content.`);

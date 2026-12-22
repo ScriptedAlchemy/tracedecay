@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { access, mkdir, mkdtemp, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import { access, chmod, mkdir, mkdtemp, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, test } from 'node:test';
@@ -15,15 +15,34 @@ import { nativeAddon } from './engineResources.mjs';
 const environmentId = 'change-fixture';
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
+const gitIn = cwd => (...args) => execFileSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=Fixture',
+  '-c', 'user.email=test@example.invalid', ...args], {
+  cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+  env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
+}).trim();
+
+/** Read one checkout the way the page does. */
+function opened(t, root) {
+  const reader = createReader({ projectId: 'change-test', workspaceRoot: root }, nativeAddon);
+  t.after(() => reader.close());
+  let checkoutId;
+  async function read(input) {
+    // A survey also compares the working tree. Read the address apart from it.
+    checkoutId ??= (await reader.query(null, { survey: { environmentId, directory: '', offset: 0, branches: false } })).checkoutId;
+    const head = gitIn(root)('rev-parse', 'HEAD');
+    const query = Schema.decodeUnknownSync(workerPlacesInput)({ environmentId, checkoutId, head, ...input });
+    const value = await reader.query(null, { worldPlaces: query });
+    assert.ok(Buffer.byteLength(JSON.stringify(value)) < 65_000);
+    return Schema.decodeUnknownSync(Places)(value);
+  }
+  return { read, change: (path, more) => read({ path, change: true, ...more }) };
+}
+
 async function fixture(t, files) {
   const temp = await realpath(await mkdtemp(join(tmpdir(), 'td-change-')));
   const root = join(temp, 'main');
   await mkdir(root);
-  const git = (...args) => execFileSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=Fixture',
-    '-c', 'user.email=test@example.invalid', ...args], {
-    cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
-    env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
-  }).trim();
+  const git = gitIn(root);
   async function write(path, text) {
     await mkdir(dirname(join(root, path)), { recursive: true });
     await writeFile(join(root, path), text);
@@ -32,19 +51,9 @@ async function fixture(t, files) {
   git('init', '-q', '-b', 'main');
   for (const [path, text] of Object.entries(files)) await write(path, text);
   commit('seed');
-  const reader = createReader({ projectId: 'change-test', workspaceRoot: root }, nativeAddon);
-  t.after(async () => { reader.close(); await rm(temp, { recursive: true, force: true }); });
-  let checkoutId;
-  async function read(input) {
-    // A survey also compares the working tree. Read the address apart from it.
-    checkoutId ??= (await reader.query(null, { survey: { environmentId, directory: '', offset: 0, branches: false } })).checkoutId;
-    const head = git('rev-parse', 'HEAD');
-    const query = Schema.decodeUnknownSync(workerPlacesInput)({ environmentId, checkoutId, head, ...input });
-    const value = await reader.query(null, { worldPlaces: query });
-    assert.ok(Buffer.byteLength(JSON.stringify(value)) < 65_000);
-    return Schema.decodeUnknownSync(Places)(value);
-  }
-  return { root, git, write, commit, read, change: (path, more) => read({ path, change: true, ...more }) };
+  const reads = opened(t, root);
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  return { root, git, write, commit, ...reads };
 }
 
 const text = rows => rows.filter(row => row.kind !== ' ').map(row => row.kind + row.text);
@@ -175,6 +184,106 @@ test('a merge that was reverted, or a change undone before it left its branch, i
   await write('b.ts', source);
   commit('undo');
   assert.deepEqual([(await change('b.ts')).base.standing, accepted(await change('b.ts'))], ['already', 'no']);
+});
+
+test('a base that changed the file in its own way never denies the change', async t => {
+  const theirs = text => text.replace('return value;', 'return value + 0;');
+  const setup = async () => {
+    const built = await fixture(t, { 'a.ts': source, 'run.sh': 'echo\n' });
+    built.git('switch', '-qc', 'topic');
+    await built.write('a.ts', next);
+    built.commit('topic edit');
+    return built;
+  };
+  const answer = async ({ change }, path = 'a.ts', pulls) => {
+    const value = await change(path);
+    return [value.base.standing, accepted(value, pulls)];
+  };
+  for (const how of ['squash', 'cherry-pick']) {
+    const repo = await setup();
+    const { git, write, commit } = repo;
+    const tip = git('rev-parse', 'HEAD');
+    git('switch', '-q', 'main');
+    await write('a.ts', theirs(source));
+    commit('their edit');
+    if (how === 'squash') { git('merge', '-q', '--squash', 'topic'); commit('squashed'); } else git('cherry-pick', 'topic');
+    assert.equal(git('show', 'main:a.ts'), theirs(next).trimEnd());
+    git('switch', '-q', 'topic');
+    assert.deepEqual(await answer(repo), ['changed', 'unknown'], how);
+    // The base is already fetched, so its merged request does not ask for a fetch.
+    git('remote', 'add', 'origin', 'https://example.invalid/x.git');
+    git('update-ref', 'refs/remotes/origin/main', 'main');
+    const pulls = [{ touches: true, item: { kind: 'pr', id: 'pr', scope: 'x/y', key: '#7', title: null, snapshot: null },
+      report: { state: 'observed', headSha: tip, checksCommit: null, counts: [], checksHidden: false, pullRequestState: 'merged' } }];
+    const stage = changeStages({ change: await repo.change('a.ts'), attempts: [], running: [], testRuns: 0, outdated: false, pulls })
+      .find(row => row.key === 'accepted');
+    assert.equal(stage.standing, 'unknown');
+    assert.doesNotMatch(stage.notes.join(), /fetch(ed yet| would)/);
+    // Once the base is back where the work began, it plainly holds none of it.
+    git('update-ref', '-d', 'refs/remotes/origin/main');
+    git('remote', 'remove', 'origin');
+    git('switch', '-q', 'main');
+    await write('a.ts', source);
+    commit('all undone');
+    git('switch', '-q', 'topic');
+    assert.deepEqual(await answer(repo), ['absent', 'no'], how);
+  }
+});
+
+test('a file that the base moved is not called undone or missing', async t => {
+  for (const how of ['merge', 'squash', 'moved first', 'folder moved']) {
+    const repo = await fixture(t, { 'src/old.ts': source, 'b.md': 'one\n' });
+    const { git, write, commit, change } = repo;
+    git('switch', '-qc', 'topic');
+    await write('src/new.ts', next);
+    commit('add');
+    const standing = async () => { const value = await change('src/new.ts'); return [value.base.standing, accepted(value)]; };
+    assert.deepEqual(await standing(), ['absent', 'no']);
+    git('switch', '-q', 'main');
+    if (how === 'merge') git('merge', '-q', '--no-ff', '--no-edit', 'topic');
+    else git('merge', '-q', '--squash', 'topic');
+    if (how === 'squash') commit('squashed');
+    await mkdir(join(repo.root, 'lib'));
+    git('mv', 'src/new.ts', how === 'folder moved' ? 'lib/new.ts' : 'lib/moved.ts');
+    if (how === 'folder moved') await write('lib/new.ts', next + '// adapted\n');
+    commit('moved');
+    git('switch', '-q', 'topic');
+    const [state, stage] = await standing();
+    assert.equal(stage, 'unknown', how + ' ' + state);
+  }
+});
+
+test('a mode-only commit counts as landed only once the base has its mode', async t => {
+  const { root, git, commit, change } = await fixture(t, { 'run.sh': 'echo\n' });
+  git('switch', '-qc', 'topic');
+  await chmod(join(root, 'run.sh'), 0o755);
+  commit('executable');
+  const standing = async () => { const value = await change('run.sh'); return [value.base.standing, accepted(value)]; };
+  assert.deepEqual(await standing(), ['absent', 'no']);
+  git('switch', '-q', 'main');
+  git('merge', '-q', '--squash', 'topic');
+  commit('squashed');
+  git('switch', '-q', 'topic');
+  assert.deepEqual(await standing(), ['landed', 'yes']);
+});
+
+test('a shallow clone denies nothing, and learns the answer once its history arrives', async t => {
+  const { root, git, write, commit } = await fixture(t, { 'a.ts': source });
+  git('switch', '-qc', 'topic');
+  await write('a.ts', next);
+  commit('topic edit');
+  git('switch', '-q', 'main');
+  git('merge', '-q', '--squash', 'topic');
+  commit('squashed');
+  await write('a.ts', next + '// later\n');
+  commit('later');
+  const at = join(dirname(root), 'shallow');
+  git('clone', '-q', '--depth', '1', '--no-single-branch', '--branch', 'topic', 'file://' + root, at);
+  const { change } = opened(t, at);
+  const shallow = await change('a.ts');
+  assert.deepEqual([shallow.base.name, shallow.base.standing, accepted(shallow)], ['origin/main', null, 'unknown']);
+  git('-C', at, 'fetch', '-q', '--unshallow');
+  assert.equal((await change('a.ts')).base.standing, 'replaced');
 });
 
 test('a commit on a local main is not accepted while its remote lacks it', async t => {

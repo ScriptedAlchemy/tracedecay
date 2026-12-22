@@ -70,6 +70,8 @@ export function ChangeRoom({ path, checkoutId, head, digest, read, witness, view
   const [error, fail] = useState('');
   const [busy, reading] = useState(true);
   const [outdated, setOutdated] = useState(false);
+  /** Access is not confirmed since the page was hidden, so nothing from the file may show. */
+  const [veiled, veil] = useState(false);
   const [attempt, retry] = useState(0);
   const [side, look] = useState<Side>(view?.side ?? 'both');
   const [hunk, turn] = useState(0);
@@ -81,6 +83,7 @@ export function ChangeRoom({ path, checkoutId, head, digest, read, witness, view
   const [edits, setEdits] = useState<StageEvidence['edits']>();
   const actions = useRef<AbortController | null>(null);
   const heading = useRef<HTMLElement>(null);
+  const body = useRef<HTMLDivElement>(null);
 
   useLayoutEffect(() => {
     const panel = heading.current?.closest<HTMLElement>('.td-symbols');
@@ -96,6 +99,7 @@ export function ChangeRoom({ path, checkoutId, head, digest, read, witness, view
     let timer: ReturnType<typeof setTimeout> | undefined;
     let shown: FileChange | undefined;
     let missed = 0;
+    let running = false, again = false;
     const address = { checkoutId, head, path, change: true as const };
     const clear = (message: string) => {
       shown = undefined;
@@ -113,6 +117,13 @@ export function ChangeRoom({ path, checkoutId, head, digest, read, witness, view
     fail('');
     reading(true);
     async function check() {
+      if (running) {
+        again = true;
+        return;
+      }
+      running = true;
+      again = false;
+      let confirmed = true;
       try {
         const result = await read({ ...address, ...(against && { against }), ...(shown && { known: shown.revision }) }, signal);
         if (signal.aborted) return;
@@ -141,13 +152,20 @@ export function ChangeRoom({ path, checkoutId, head, digest, read, witness, view
         } else if (result.state === 'unavailable' && result.cause === 'timeout') {
           if (!shown) return clear('Comparing this file took too long. Try again.');
           if (++missed > 1) return clear(withdrawn);
+          confirmed = false;
         } else return clear(shown ? withdrawn : 'This file’s change could not be read from the checkout.');
       } catch {
         if (!signal.aborted) clear(shown ? withdrawn : 'This file’s change could not be read from the checkout.');
         return;
       } finally {
+        running = false;
         if (!signal.aborted) reading(false);
       }
+      if (signal.aborted) return;
+      // An answer asked for before the page was shown again does not count.
+      if (again) return void check();
+      if (document.hidden) veil(true);
+      else if (confirmed) veil(false);
       schedule();
     }
     // A later hunk can sit on a later page of the same answer.
@@ -164,12 +182,21 @@ export function ChangeRoom({ path, checkoutId, head, digest, read, witness, view
       clearTimeout(timer);
       if (!signal.aborted && shown) timer = setTimeout(() => void check(), document.hidden ? hiddenRecheckEvery : recheckEvery);
     }
-    document.addEventListener('visibilitychange', schedule);
+    function seen() {
+      if (document.hidden) {
+        veil(true);
+        schedule();
+      } else if (shown || running) {
+        clearTimeout(timer);
+        void check();
+      }
+    }
+    document.addEventListener('visibilitychange', seen);
     void check();
     return () => {
       controller.abort();
       clearTimeout(timer);
-      document.removeEventListener('visibilitychange', schedule);
+      document.removeEventListener('visibilitychange', seen);
     };
   }, [read, path, checkoutId, head, against, attempt]);
 
@@ -185,8 +212,6 @@ export function ChangeRoom({ path, checkoutId, head, digest, read, witness, view
     const { signal } = controller;
     const holds = checkedCommits(change);
     const touched = new Map<string, boolean | null>();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let round = 0;
     async function touches(report: BoatReport | undefined) {
       if (report?.state !== 'observed' || !report.headSha || !holds.has(report.headSha)) return undefined;
       const query = { proposal: report.headSha, base: report.checksBase, baseRef: report.baseRef ?? null };
@@ -198,29 +223,41 @@ export function ChangeRoom({ path, checkoutId, head, digest, read, witness, view
       }
       return touched.get(key);
     }
-    async function sync() {
-      clearTimeout(timer);
-      const reads = latest.current?.readChecks;
-      if (!reads) return;
-      const mine = ++round;
-      const superseded = () => signal.aborted || mine !== round;
-      // Show each pull request as it arrives, so a slow one does not hold back the rest.
-      await Promise.all(witness!.pulls.map(async item => {
+    const place = (item: CheckedPull['item'], next: (old: CheckedPull) => CheckedPull) =>
+      setPulls(rows => rows.map(old => old.item.id === item.id ? next(old) : old));
+    // Each pull request keeps its own time, so a slow one does not hold back the rest.
+    const loops = witness.pulls.map(item => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let running = false;
+      async function sync() {
+        clearTimeout(timer);
+        const reads = latest.current?.readChecks;
+        if (running || !reads) return;
+        running = true;
         // An unread check stays unknown, even when an earlier read passed.
         const report = await reads(item, signal).catch(() => undefined);
         const row = { item, report, touches: await touches(report) };
-        if (!superseded()) setPulls(rows => rows.map(old => old.item.id === item.id ? row : old));
-      }));
-      if (superseded()) return;
-      if (witness!.pulls.length && !document.hidden) timer = setTimeout(() => void sync(), checksEvery);
-    }
-    const shown = () => { if (!document.hidden) void sync(); };
+        running = false;
+        if (signal.aborted) return;
+        place(item, () => row);
+        if (!document.hidden) timer = setTimeout(() => void sync(), checksEvery);
+      }
+      return { item, sync, stop: () => clearTimeout(timer) };
+    });
+    // The last answer may be old by the time the page is shown again.
+    const shown = () => {
+      if (document.hidden || !latest.current?.readChecks) return;
+      for (const { item, sync } of loops) {
+        place(item, old => ({ ...old, reading: true }));
+        void sync();
+      }
+    };
     setPulls(witness.pulls.map(item => ({ item, report: undefined, ...(readChecks && { reading: true }) })));
     document.addEventListener('visibilitychange', shown);
-    void sync();
+    for (const { sync } of loops) void sync();
     return () => {
       controller.abort();
-      clearTimeout(timer);
+      for (const { stop } of loops) stop();
       document.removeEventListener('visibilitychange', shown);
     };
   }, [revision, linked, !readChecks]);
@@ -242,7 +279,7 @@ export function ChangeRoom({ path, checkoutId, head, digest, read, witness, view
   const endings = change?.shape === 'text' && change.endings && !change.hunks;
   const notice = !change ? undefined : change.shape !== 'text' ? shapes[change.shape].split('.')[0]
     : endings ? 'Only line endings differ' : !change.hunks ? 'No changed lines' : undefined;
-  const shown: ChangeBoard | undefined = change && stages && {
+  const shown: ChangeBoard | undefined = veiled || !change || !stages ? undefined : {
     title: chosen ? chosen.name + ' · ' + name : name,
     page: change.hunks > 1 ? `${hunk + 1} of ${change.hunks}` : side === 'both' ? '' : side === 'before' ? 'Before' : 'After',
     added: change.added, removed: change.removed, rows, ...(notice && { notice }),
@@ -252,6 +289,13 @@ export function ChangeRoom({ path, checkoutId, head, digest, read, witness, view
   const signature = shown && JSON.stringify(shown);
   useLayoutEffect(() => pin(signature ? JSON.parse(signature) as ChangeBoard : undefined), [pin, signature]);
   useLayoutEffect(() => () => pin(undefined), [pin]);
+
+  // A hidden element loses focus. Give it back with the lines.
+  useLayoutEffect(() => {
+    const held = veiled && document.activeElement;
+    if (!(held instanceof HTMLElement) || !body.current?.contains(held)) return;
+    return () => { if (held.isConnected && document.activeElement === document.body) held.focus({ preventScroll: true }); };
+  }, [veiled]);
 
   const here = (row = chosen): ChangeView => ({ focus: row && { name: row.name, owner: row.owner }, against, side, hunk, revision });
   function again() {
@@ -329,7 +373,8 @@ export function ChangeRoom({ path, checkoutId, head, digest, read, witness, view
     {outdated && <p role="status" className="td-change-outdated">This file or its branch changed while it was open. You are reading the earlier lines.
       <button type="button" onClick={again}>Show the current change</button></p>}
     {moved && change && !outdated && <p role="status" className="td-change-outdated">This file changed while you were away. These are its current lines.</p>}
-    {change && stages && <>
+    {veiled && change && <p role="status">Checking that you can still read this file…</p>}
+    {change && stages && <div ref={body} style={veiled ? { visibility: 'hidden' } : undefined}>
       {change.commit && (change.dirty !== false || change.comparison === 'working') && <div className="td-change-sides" role="group" aria-label="Compare">
         <button type="button" aria-pressed={change.comparison === 'working'} onClick={() => compare('working')}>Working file</button>
         <button type="button" aria-pressed={change.comparison === 'commit'} onClick={() => compare('commit')}>Last commit</button>
@@ -406,6 +451,6 @@ export function ChangeRoom({ path, checkoutId, head, digest, read, witness, view
         </div>)}</dl>
       </section>
       {inspect && <button type="button" onClick={inspect}>Inspect working file</button>}
-    </>}
+    </div>}
   </div>;
 }
