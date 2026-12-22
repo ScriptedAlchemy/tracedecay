@@ -1,5 +1,6 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import type { ProjectWork, RepositorySurvey } from '../model.ts';
+import { useScopedRef, useScopedState } from '../scopedState.ts';
 import { checkoutLandings } from './checkoutLandings.ts';
 import { surveySize, type HomeGate } from './coastalDistrict.ts';
 
@@ -8,10 +9,10 @@ function sameRevision(page: RepositorySurvey, survey: RepositorySurvey) {
     page.branch === survey.branch && page.head === survey.head;
 }
 
-export function useCheckoutLandings(directory: RepositorySurvey | undefined, read: ProjectWork['readMap'],
+export function useCheckoutLandings(scope: string, directory: RepositorySurvey | undefined, read: ProjectWork['readMap'],
   homes: readonly HomeGate[]) {
   const survey = directory?.source ? undefined : directory;
-  const [offset, setOffset] = useState<number>();
+  const [offset, setOffset] = useScopedState<number | undefined>(scope, () => undefined);
   const request = useMemo(() => survey && read && offset !== undefined ? { survey, read, offset } : undefined,
     [survey, read, offset]);
   const [result, save] = useState<{ request: NonNullable<typeof request>; page?: RepositorySurvey }>();
@@ -38,7 +39,7 @@ export function useCheckoutLandings(directory: RepositorySurvey | undefined, rea
     if (!current) return { ...survey, tips: [...survey.tips, ...page.tips.filter(tip => !tip.checkoutId)] };
     return offset ? { ...page, tips: [...page.tips, ...survey.tips] } : page;
   }, [survey, page, current, offset]);
-  const slots = useRef(new Map<string, number>());
+  const slots = useScopedRef(scope, () => new Map<string, number>());
   const plan = useMemo(() => checkoutLandings(shown, homes, slots.current), [shown, homes]);
   useLayoutEffect(() => {
     if (survey && (!request || current)) slots.current = plan.slots;
