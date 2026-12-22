@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { access, chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, chmod, mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -17,6 +17,9 @@ import { analyze } from '../../../dashboard/scripts/bramblewick-index/analyze.mj
 import { coverage } from '../../../dashboard/scripts/bramblewick-index/coverage.mjs';
 import { directoryFor, programSchema } from '../../../dashboard/src/workspaces/agents/squad/village/program.ts';
 import { createReader } from '../engine.mjs';
+import { dashboardProjectMethods } from '../src/core/dashboardProjectData.mjs';
+import { openDashboardProjects } from '../src/core/dashboardProjects.ts';
+import { openStandaloneQueries } from '../standalone.mjs';
 import { Places } from '../src/core/survey.ts';
 import { nativeAddon } from './engineResources.mjs';
 
@@ -339,6 +342,46 @@ test('a room names what stands in the way of reading its file', async t => {
   assert.deepEqual(await query({ path: 'absent.ts' }), { state: 'unavailable' });
   await write('pnpm-lock.yaml', large + 'x');
   assert.equal((await query({ path: 'pnpm-lock.yaml', digest: hash('an earlier visit') })).state, 'stale');
+});
+
+test('a file that moved or lost its folder is missing, not unreadable or changed', async t => {
+  const { query, root, write } = await fixture(t, { 'folder/file.ts': 'export const a = 1;', 'Notes.md': '# Notes' });
+  await rm(join(root, 'folder'), { recursive: true });
+  await write('folder', 'now a file');
+  assert.deepEqual(await query({ path: 'folder/file.ts' }), { state: 'unavailable', cause: 'missing' });
+  await rename(join(root, 'Notes.md'), join(root, 'moving.md'));
+  await rename(join(root, 'moving.md'), join(root, 'NOTES.md'));
+  assert.deepEqual(await query({ path: 'Notes.md' }), { state: 'unavailable', cause: 'missing' });
+});
+
+test('the dashboard names a link but keeps a nested repository closed', { skip: process.platform === 'win32' }, async t => {
+  const text = 'export function foreign() {}\n';
+  const { root, git, write, identity: { head } } = await fixture(t, { '.gitignore': 'dist/\n', 'vendor/inside.ts': text, 'own.ts': text });
+  await write('dist/out.js', text);
+  await symlink('dist/out.js', join(root, 'built.js'));
+  await symlink('/nowhere/else.ts', join(root, 'away.ts'));
+  // The parent repository tracks this file, then the folder becomes a repository of its own.
+  git('init', '-q', 'vendor');
+  await symlink('inside.ts', join(root, 'vendor/link.ts'));
+  await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const reader = yield* openStandaloneQueries({ root });
+    const projects = yield* openDashboardProjects(root);
+    const { places } = dashboardProjectMethods(projects, (_root, use) => use(reader), operation => operation, () => new Error('invalid'));
+    const { projectId, checkoutId } = projects.main;
+    const ask = input => places({ projectId, checkoutId, head, ...input });
+    for (const input of [{ path: 'vendor/inside.ts' }, { path: 'vendor/link.ts' }, { path: 'dist/out.js' },
+      { path: 'vendor/inside.ts', source: true, digest: hash(text), startLine: 1, endLine: 1 }]) {
+      const answer = yield* ask(input);
+      assert.equal(answer.state, 'unavailable', JSON.stringify([input, answer]));
+      assert.equal(JSON.stringify(answer).includes('foreign'), false);
+    }
+    for (const [path, target] of [['built.js', 'dist/out.js'], ['away.ts', '/nowhere/else.ts']]) {
+      const page = yield* ask({ path });
+      assert.equal(page.state, 'page', path);
+      assert.ok(Buffer.from(page.data, 'base64').toString().includes('symbolic link to ' + target));
+    }
+    assert.equal((yield* ask({ path: 'own.ts' })).state, 'page');
+  })));
 });
 
 test('deliberately broken JSON opens a room', async t => {

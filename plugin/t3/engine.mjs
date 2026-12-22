@@ -1218,16 +1218,18 @@ const placeBoundary = Effect.fn('TraceDecay.placeBoundary')(function* (root, pat
         'The digest covers the size and time of the last change, not the contents.',
     };
     if (!stat.isFile()) return unavailable;
+    // A case-insensitive disk also answers to the old spelling of a renamed file.
+    if (await realpath(file) !== file) return missingFile;
     await access(file, constants.R_OK);
     return stalePlaces; // It is readable now, so it changed while it was sampled.
   }, catch: error => error }).pipe(Effect.catch(error =>
-    Effect.succeed(error?.code === 'ENOENT' ? missingFile : unreadable)));
+    Effect.succeed(['ENOENT', 'ENOTDIR'].includes(error?.code) ? missingFile : unreadable)));
 });
 
 function boundaryProgram(path, head, { digest, limitation }) {
   return Buffer.from(JSON.stringify({ format: 'bramblewick.program/1', revision: head, dirty: null,
     analyzer: 'TraceDecay', configuration: 'File details only.', limitations: [],
-    files: [{ path, digest, status: 'unsupported', definitions: [], diagnostics: [], limitations: [limitation] }] }));
+    files: [{ path, digest, read: false, status: 'unsupported', definitions: [], diagnostics: [], limitations: [limitation] }] }));
 }
 
 // Compare only the captured bytes to HEAD. Git status/diff against the working

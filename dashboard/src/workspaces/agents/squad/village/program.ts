@@ -26,6 +26,8 @@ const definition = z.object({
 const file = z.object({
   path, digest: text, status: z.enum(['analyzed', 'unsupported', 'failed', 'partial']),
   definitions: z.array(definition), limitations: z.array(text),
+  // Present when only the file's details were checked.
+  read: z.literal(false).optional(),
   nativeCalls: z.array(z.object({
     source: text, target: text, line: line.optional(),
     authority: z.enum(['syntax_exact', 'name_resolved', 'compiler_or_lsp_resolved']),
