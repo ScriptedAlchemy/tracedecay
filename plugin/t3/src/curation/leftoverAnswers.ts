@@ -7,14 +7,17 @@ import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { decisions } from '../impact.ts';
 import { decisionKey } from '../impactHost.ts';
+import { ReviewReceipt } from './assistDefinition.ts';
 import { DecisionFeedback, decisionFeedbackCollection } from './definition.ts';
-import { blankAnswer, collectionId, receiptKey, storedReceipt } from './reviewReceipt.ts';
+import { collectionId, receiptKey, storedReceipt, withoutAnswer } from './reviewReceipt.ts';
 
 const pageSize = 64;
 const pause = Effect.sleep('50 millis');
 const invalid = () => new FeatureProjectStorageError({ reason: 'invalid-record' });
 const decodeVote = Schema.decodeUnknownEffect(DecisionFeedback);
 const isConflict = (error: FeatureProjectStorageError) => error.reason === 'conflict';
+const isInvalid = (error: FeatureProjectStorageError) => error.reason === 'invalid-record';
+const decodeReceipt = Schema.decodeUnknownEffect(ReviewReceipt);
 
 // T3 ends a listing when its collection changes. Continue after the last key read.
 const eachPage = Effect.fn('TraceDecay.eachStoredPage')(function* <E, R>(
@@ -40,52 +43,50 @@ const eachPage = Effect.fn('TraceDecay.eachStoredPage')(function* <E, R>(
  * state: an interrupted run starts again and finds only what is left.
  *
  * A receipt's key is a digest that does not name its decision, but the decision's vote derives it.
- * An answer that no vote of a retracted decision derives is left alone.
+ * An answer that no vote of a retracted decision derives is left alone. Returns how many records
+ * could not be read and were skipped.
  */
 export const clearLeftoverAnswers = Effect.gen(function* () {
   const { generation } = yield* FeatureProjectWorker;
   const storage = yield* FeatureProjectStorage;
   const writer = yield* FeatureProjectStorageWriter;
-  const receiptAt = (key: string) => storedReceipt(
-    (id, record) => storage.read(id, record).pipe(Effect.mapError(() => 'unavailable' as const)), key,
-  ).pipe(Effect.mapError(() => new FeatureProjectStorageError({ reason: 'unavailable' })));
+  let unreadable = 0;
+  const skip = Effect.sync(() => { unreadable++; return null; });
 
   const answers = new Set<string>();
-  yield* eachPage(collectionId, records => Effect.sync(() => {
+  yield* eachPage(collectionId, Effect.fn('TraceDecay.findSavedAnswers')(function* (records) {
     for (const { key, value } of records)
-      if (value !== null && typeof value === 'object' && 'checkpoint' in value) answers.add(key);
+      if ((yield* decodeReceipt(value).pipe(Effect.catch(() => skip)))?.checkpoint) answers.add(key);
     return true;
   }));
-  if (!answers.size) return;
+  if (!answers.size) return unreadable;
 
-  // T3 keeps replaced bytes in its database file. Overwrite the answer at its own
-  // length first, so shortening the record afterwards frees only filler.
   const clear = (key: string) => Effect.gen(function* () {
-    while (true) {
-      const { revision, receipt } = yield* receiptAt(key);
-      if (receipt?.outcome !== 'completed' || !receipt.checkpoint) return;
-      const { attempt } = receipt;
-      const checkpoint = blankAnswer(receipt.checkpoint);
-      const blank = JSON.stringify(checkpoint) === JSON.stringify(receipt.checkpoint);
-      yield* writer.commit(collectionId, {
-        mutationId: `${generation}.leftover.${revision}`, expectedRevision: revision,
-        changes: [{ type: 'put', key, value: { attempt, outcome: 'completed', ...(!blank && { checkpoint }) } }],
-      });
-    }
+    const { revision, receipt } = yield* storedReceipt(
+      (id, record) => storage.read(id, record).pipe(Effect.mapError(() => 'unavailable' as const)), key,
+    ).pipe(Effect.mapError(() => new FeatureProjectStorageError({ reason: 'unavailable' })));
+    if (!receipt?.checkpoint) return;
+    yield* writer.commit(collectionId, {
+      mutationId: `${generation}.leftover.${revision}`, expectedRevision: revision,
+      changes: [{ type: 'put', key, value: withoutAnswer(receipt) }],
+    });
   }).pipe(Effect.retry({ times: 3, while: isConflict }));
 
   yield* eachPage(decisionFeedbackCollection.localId, Effect.fn('TraceDecay.clearRetractedAnswers')(function* (votes) {
     for (const { key, value } of votes) {
-      const vote = yield* decodeVote(value).pipe(Effect.mapError(invalid));
+      const vote = yield* decodeVote(value).pipe(Effect.catch(() => skip));
+      if (!vote) continue;
       const answer = receiptKey(vote);
       if (!answers.has(answer) || key !== decisionKey(vote.path, vote.decisionRevision)) continue;
-      const decision = yield* storage.read(decisions.localId, key);
+      // An unreadable decision still exists.
+      const decision = yield* storage.read(decisions.localId, key).pipe(Effect.catchIf(isInvalid, () => skip));
       // Saving a decision advances its collection to that revision, and no revision is reused.
       // A missing decision at or below the current revision was therefore saved and retracted.
-      if (decision.record !== null || vote.decisionRevision > decision.revision) continue;
+      if (!decision || decision.record !== null || vote.decisionRevision > decision.revision) continue;
       yield* clear(answer);
       answers.delete(answer);
     }
     return answers.size > 0;
   }));
+  return unreadable;
 });

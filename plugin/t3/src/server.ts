@@ -356,9 +356,12 @@ export const synchronize = Effect.gen(function* () {
       yield* Effect.sleep('1 second');
     }
   });
-  // Once per worker start. The project's owner already asked for this by retracting.
+  // Once per worker start. The project's owner already asked for this by retracting. If storage
+  // stays unavailable, the next start tries again.
   const leftovers = clearLeftoverAnswers.pipe(
-    Effect.retry({ while: transient, schedule: Schedule.min([Schedule.exponential('1 second'), Schedule.spaced('1 minute')]) }),
+    Effect.retry({ while: transient, times: 10, schedule: Schedule.min([Schedule.exponential('1 second'), Schedule.spaced('1 minute')]) }),
+    Effect.flatMap(skipped => skipped === 0 ? Effect.void :
+      Effect.logWarning('Cleanup of retracted reviews skipped unreadable records', { projectKey: key, skipped })),
     Effect.catch(() => Effect.logWarning('Cleanup of retracted reviews stopped', { projectKey: key })),
   );
   yield* Effect.all([run, land, leftovers], { concurrency: 'unbounded', discard: true }).pipe(Effect.ensuring(Effect.sync(() => {

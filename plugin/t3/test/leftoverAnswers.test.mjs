@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import * as Effect from 'effect/Effect';
 import { decisionKey } from '../src/impactHost.ts';
-import { blankAnswer, receiptKey } from '../src/curation/reviewReceipt.ts';
+import { receiptKey, withoutAnswer } from '../src/curation/reviewReceipt.ts';
 import { identity } from '../src/schema.ts';
 import { fixtureHost } from './fixtureHost.mjs';
 
@@ -40,7 +40,7 @@ async function open(t, root) {
 
 const receipt = (revision, explanation = explain(revision)) => ({ attempt: 'attempt-' + revision, outcome: 'completed',
   checkpoint: { binding: 'c'.repeat(64), output: { recommendation: 'revise', explanation } } });
-const cleared = revision => ({ attempt: 'attempt-' + revision, outcome: 'completed' });
+const cleared = (revision, value = receipt(revision)) => withoutAnswer(value);
 const keyOf = revision => receiptKey({ ...citation, decisionRevision: revision });
 
 // The rows an earlier release leaves. A row without `live` had its decision retracted.
@@ -52,10 +52,10 @@ function seed({ sql }, rows, revision) {
         .run(identity.pluginId, id, projectId, revision, schema, reader, JSON.stringify(migrations));
     const put = (id, key, value) => db.prepare('INSERT INTO plugin_project_records VALUES (?,?,?,?,?,?)')
       .run(identity.pluginId, id, projectId, key, collections[id][0], JSON.stringify(value));
-    for (const { revision: decisionRevision, live, vote = true, value = receipt(decisionRevision) } of rows) {
+    for (const { revision: decisionRevision, live, vote = true, voted, value = receipt(decisionRevision) } of rows) {
       const key = decisionKey(citation.path, decisionRevision);
-      if (live) put('decisions', key, { ...citation, note, threadId: 'author', authoredAt: '2026-12-20T00:00:00.000Z', revision: decisionRevision });
-      if (vote) put('decision-feedback', key, { ...citation, decisionRevision, verdict: 'unhelpful', feedbackRevision: 1 });
+      if (live) put('decisions', key, { ...citation, note, threadId: 'author', authoredAt: '2026-12-20T00:00:00.000Z', revision: decisionRevision, ...live });
+      if (vote) put('decision-feedback', key, { ...citation, decisionRevision, verdict: 'unhelpful', feedbackRevision: 1, ...voted });
       if (value) put('decision-review-receipts', keyOf(decisionRevision), value);
     }
     db.exec('COMMIT');
@@ -78,16 +78,17 @@ async function rawText(file) {
   return Buffer.concat(parts).toString('latin1');
 }
 
-test('filler has the stored length of the answer it replaces', () => {
+test('a cleared receipt keeps its stored length and nothing of the answer', () => {
+  const bytes = value => Buffer.byteLength(JSON.stringify(value));
   for (const explanation of ['x', 'plain text', 'a "quoted" \\ line\nand\ttab', 'naïve — 漢字 🔒🔒', 'bell\u0007here', 'lone \ud800 half', '🔒'.repeat(180)]) {
-    const checkpoint = receipt(1, explanation).checkpoint;
-    const blank = blankAnswer(checkpoint);
-    const bytes = value => Buffer.byteLength(JSON.stringify(value));
-    assert.equal(bytes(blank), bytes(checkpoint));
-    assert.equal(blank.output.explanation.length, explanation.length);
-    assert.equal(blank.output.explanation.trim(), blank.output.explanation);
-    assert.deepEqual(blankAnswer(blank), blank);
+    const saved = receipt(1, explanation);
+    const { cleared: filler, ...kept } = withoutAnswer(saved);
+    assert.equal(bytes({ ...kept, cleared: filler }), bytes(saved));
+    assert.match(filler, /^\.+$/);
+    assert.deepEqual(kept, { attempt: 'attempt-1', outcome: 'completed' });
   }
+  const settled = { attempt: 'attempt-1', outcome: 'completed' };
+  assert.deepEqual(withoutAnswer(settled), settled);
 });
 
 const hosted = { skip: !process.env.T3_ROOT, timeout: 120000 };
@@ -103,25 +104,30 @@ test('an upgrade clears answers left for retracted decisions and nothing else', 
     { revision: 2, live: true },
     // No vote names this answer's decision.
     { revision: 3, vote: false },
-    // An earlier run stopped after writing the filler.
-    { revision: 4, value: { ...cleared(4), checkpoint: blankAnswer(receipt(4).checkpoint) } },
+    // Records nobody can read: a vote, a receipt, and a decision that therefore still exists.
+    { revision: 4, voted: { verdict: 7 } },
+    { revision: 6, value: { attempt: 'attempt-6', outcome: 'completed', checkpoint: 'Leftover 6: damaged' } },
+    { revision: 7, live: { note: 7 } },
+    { revision: 8 },
     { revision: 5, value: dispatched },
     // This decision was never saved, so its absence is not a retraction.
     { revision: 99 },
-  ], 6);
+  ], 8);
   const before = stored();
   const logged = [];
   for (const method of ['log', 'warn', 'error', 'info', 'debug']) t.mock.method(console, method, (...args) => { logged.push(args); });
   await host.run(Effect.gen(function* () {
-    yield* until(() => !stored().receipts[keyOf(1)].checkpoint && !stored().receipts[keyOf(4)].checkpoint);
+    yield* until(() => !stored().receipts[keyOf(1)].checkpoint && !stored().receipts[keyOf(8)].checkpoint);
     yield* settled;
   }));
   const after = stored();
-  assert.deepEqual(after.receipts, { ...before.receipts, [keyOf(1)]: cleared(1), [keyOf(4)]: cleared(4) });
+  assert.deepEqual(after.receipts, { ...before.receipts, [keyOf(1)]: cleared(1), [keyOf(8)]: cleared(8) });
   const revision = ({ revisions }, id) => revisions.find(row => row.id === id).revision;
   for (const id of ['decisions', 'decision-feedback']) assert.equal(revision(after, id), revision(before, id));
-  assert.equal(revision(after, 'decision-review-receipts'), 9, 'two writes for a whole answer, one for a prepared one');
-  assert.ok(!JSON.stringify(logged).includes('Leftover'));
+  assert.equal(revision(after, 'decision-review-receipts'), 10, 'one write for each cleared answer');
+  const log = JSON.stringify(logged);
+  assert.ok(!log.includes('Leftover'));
+  assert.match(log, /skipped unreadable records/);
   assert.equal(f.sql(db => db.prepare('SELECT count(*) AS n FROM t3_feature_provider_dispatches').get().n), 0);
 
   await host.run(settled);
@@ -132,10 +138,11 @@ test('a cleared answer leaves no bytes in the database file or its log', hosted,
   const f = await open(t);
   await f.host.run(f.host.createProject, f.host.infrastructure);
   // Later writes reuse part of any space the answer frees. Every fragment must be gone.
-  seed(f, [{ revision: 1, value: receipt(1, 'ZEBRA'.repeat(72)) }], 1);
+  const answer = receipt(1, 'ZEBRA'.repeat(72));
+  seed(f, [{ revision: 1, value: answer }], 1);
   assert.ok((await rawText(f.file)).includes('ZEBRA'));
   await f.host.run(until(() => answered(f.stored()) === 0));
-  assert.deepEqual(f.stored().receipts, { [keyOf(1)]: cleared(1) });
+  assert.deepEqual(f.stored().receipts, { [keyOf(1)]: cleared(1, answer) });
   assert.ok(!(await rawText(f.file)).includes('ZEBRA'));
 });
 
@@ -156,7 +163,7 @@ test('a killed server resumes without repeating finished work', hosted, async t 
   await f.host.run(until(() => answered(f.stored()) === 0));
   const { receipts, revisions } = f.stored();
   for (const revision of leftovers) assert.deepEqual(receipts[keyOf(revision)], cleared(revision));
-  assert.equal(revisions.find(row => row.id === 'decision-review-receipts').revision, 100 + 2 * leftovers.length);
+  assert.equal(revisions.find(row => row.id === 'decision-review-receipts').revision, 100 + leftovers.length);
 });
 
 test('two servers and many votes clear each leftover once', hosted, async t => {
@@ -175,5 +182,5 @@ test('two servers and many votes clear each leftover once', hosted, async t => {
   const { receipts, revisions } = f.stored();
   for (const revision of leftovers) assert.deepEqual(receipts[keyOf(revision)], cleared(revision));
   for (const revision of kept) assert.deepEqual(receipts[keyOf(revision)], receipt(revision));
-  assert.equal(revisions.find(row => row.id === 'decision-review-receipts').revision, 200 + 2 * leftovers.length);
+  assert.equal(revisions.find(row => row.id === 'decision-review-receipts').revision, 200 + leftovers.length);
 });

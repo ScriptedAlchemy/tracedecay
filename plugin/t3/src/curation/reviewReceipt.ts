@@ -28,22 +28,22 @@ export const storedReceipt = Effect.fn('TraceDecay.readReviewReceipt')(function*
   return { revision: row.revision, receipt };
 });
 
-// The recommendation is temporary. Replace exactly this stored receipt with its payload-free outcome.
+const storedLength = (receipt: Receipt) => new TextEncoder().encode(JSON.stringify(receipt)).length;
+
+/**
+ * The only way to remove a saved answer. T3 leaves replaced bytes in its database file, but
+ * SQLite overwrites a record in place when its length is unchanged. The replacement is
+ * therefore padded to the stored length of the receipt that held the answer.
+ */
+export function withoutAnswer(saved: Receipt, next: Receipt = { attempt: saved.attempt, outcome: 'completed' }): Receipt {
+  if (!saved.checkpoint) return next;
+  const cleared = '.'.repeat(Math.max(0, storedLength(saved) - storedLength({ ...next, cleared: '' })));
+  return { ...next, cleared };
+}
+
+// The recommendation is temporary. Replace exactly this stored receipt with its answer-free outcome.
 export const clearCheckpoint = (expectedRevision: number, key: string, receipt: Receipt): FeatureProjectStorageWrite => ({
   collectionId, mutationId: 'settle-review', expectedRevision,
   expectedRecord: { key, schemaVersion: decisionReviewReceiptCollection.schemaVersion, value: receipt },
-  changes: [{ type: 'put', key, value: { attempt: receipt.attempt, outcome: 'completed' } }],
-});
-
-type Checkpoint = NonNullable<Extract<Receipt, { outcome: 'completed' }>['checkpoint']>;
-const filler: Readonly<Record<number, string>> = { 1: '.', 2: '\u00b7', 3: '\u2026', 4: '\u{1f512}', 6: '\u0001' };
-
-// A valid checkpoint that occupies exactly as many stored bytes and says nothing about the answer.
-export const blankAnswer = ({ output }: Checkpoint): Checkpoint => ({
-  binding: '0'.repeat(64),
-  output: {
-    recommendation: output.recommendation === 'keep' ? 'keep' : 'revise',
-    explanation: output.explanation.replace(/[^]/gu, character =>
-      filler[new TextEncoder().encode(JSON.stringify(character)).length - 2]!),
-  },
+  changes: [{ type: 'put', key, value: withoutAnswer(receipt) }],
 });
