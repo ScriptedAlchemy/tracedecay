@@ -46,7 +46,7 @@ async function load() {
       },
     });
     const dom = new JSDOM('<!doctype html><body></body>', { url: 'http://127.0.0.1/', pretendToBeVisual: true });
-    for (const key of ['window', 'document', 'navigator', 'HTMLElement', 'Node', 'Event', 'MutationObserver'])
+    for (const key of ['window', 'document', 'navigator', 'Element', 'HTMLElement', 'Node', 'Event', 'MutationObserver'])
       Object.defineProperty(globalThis, key, { value: key === 'window' ? dom.window : dom.window[key], configurable: true });
     globalThis.IS_REACT_ACT_ENVIRONMENT = true;
     const [{ act, createElement }, { createRoot }, { FeatureClientProvider }, { uiPlugin }, { decisionResultKey },

@@ -1245,17 +1245,19 @@ it('keeps one scene, both streets and a held key when the host moves the page to
   const late: ((value: RepositorySurvey) => void)[] = [];
   const readers = new Map<string, ProjectWork['readMap']>();
   // T3 lists projects in a layout effect of the visit's first render, and names their generations afresh.
-  function Host({ id, visit, arriving = false, listed = places }: { id: string; visit: number; arriving?: boolean; listed?: typeof places }) {
+  function Host({ id, visit, arriving = false, listed = places }: {
+    id: string; visit: number; arriving?: boolean; listed?: typeof places;
+  }) {
     const [mounted, mount] = useState<number>();
     useLayoutEffect(() => mount(visit), [visit]);
-    return view(id, visit, { arriving, listed: mounted === visit ? listed : [] });
+    return view(id, visit, { arriving, listed: mounted === visit ? listed : [], settling: mounted !== undefined && mounted !== visit });
   }
-  const view = (id: string, visit: number, { listed = places, arriving = false } = {}) => {
+  const view = (id: string, visit: number, { listed = places, arriving = false, settling = false } = {}) => {
     const key = id + visit;
     if (!readers.has(key)) readers.set(key, visit === 3 ? () => new Promise(resolve => late.push(resolve)) : async () => page(id));
     return <SquadView model={{ ...live, scope: id, actors: arriving ? [] : [resident(id)], ...(arriving && { coverage: unlisted }) }}
       selectedId={null} onSelect={vi.fn()} projectWork={{ readMap: readers.get(key)!, startOnFoot: true, continuous: true,
-        ...(arriving && { arriving }), returnGate: () => undefined }}
+        ...(arriving && { arriving }), ...(settling && { settling }), returnGate: () => undefined }}
       projectTravel={listed.length ? { title: id, currentId: id, visit: vi.fn(), picker: null, readRegion: async other => page(other),
         places: listed.map(place => ({ ...place, generation: place.id + visit })) } : undefined} />;
   };
@@ -1309,7 +1311,12 @@ it('keeps one scene, both streets and a held key when the host moves the page to
   runFrames(4);
   expect(walk.dataset.follow).toBeUndefined();
   expect(at()).toMatchObject({ path: door, distance: rested.distance });
-  move('away', 8);
+  // The host's address can settle after its project, which replaces the project list once more.
+  move('home', 8);
+  runFrames(4);
+  expect(at()).toMatchObject({ path: door, distance: rested.distance });
+  expect(plots()).toEqual(settled);
+  move('away', 9);
   expect(clearFrame).not.toHaveBeenCalled();
 
   // A visit whose survey never answers, then a return. The late survey belongs to neither.

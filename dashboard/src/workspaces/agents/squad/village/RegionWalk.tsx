@@ -68,7 +68,7 @@ function overlapping(sites: readonly DistrictSite[]) {
 }
 
 export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, home?: HomeStreets, homeRows = 0,
-  /** The host has moved to another project and has not listed what its new owner can read yet. */
+  /** The host has not listed yet what the page's new owner can read. */
   holding = false) {
   const { places, currentId, readRegion, readRegionGraph: readGraph, regionPlaces } = travel ?? {};
   const canRead = !!readRegion;
@@ -93,8 +93,8 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
   const pending = useRef(new Map<Street, AbortController>());
   const [world, setWorld] = useState<{
     scopeKey: string; registry: string; readGraph: typeof readGraph; regionPlaces: typeof regionPlaces; streets: Street[];
-    activeId: string; canRead: boolean;
-  }>({ scopeKey, registry, readGraph, regionPlaces, activeId, canRead, streets: [] });
+    canRead: boolean; waiting: boolean;
+  }>({ scopeKey, registry, readGraph, regionPlaces, canRead, waiting: holding, streets: [] });
   const [course, walk] = useState<Course>();
   const [notice, tell] = useState('');
   const streets = world.streets;
@@ -111,8 +111,10 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
   const sameAuthority = scopeKey === world.scopeKey && readGraph === world.readGraph && regionPlaces === world.regionPlaces;
   // Travel changes which project's doors open, not what stands in the world. The new owner's own list
   // says which projects it can read. Hosts name generations per visit, so every kept street is read again.
-  const travelled = activeId !== world.activeId && !!current && canRead && world.canRead;
-  if (!holding && (!sameAuthority || registry !== world.registry)) {
+  const travelled = world.waiting && !!current && canRead && world.canRead;
+  if (holding) {
+    if (!world.waiting) setWorld({ ...world, waiting: true });
+  } else if (world.waiting || !sameAuthority || registry !== world.registry) {
     const retained = sameAuthority || travelled ? streets.flatMap(street => {
       const active = street.project.id === activeId;
       const project = active ? activeProject : projects.get(street.project.id);
@@ -125,7 +127,7 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
       return [{ ...street, project, sites,
         ...(travelled && { readAt: 0, read: active || street.survey.source === 'workspace' ? undefined : regionPlaces?.(project.id) }) }];
     }) : [];
-    setWorld({ scopeKey, registry, readGraph, regionPlaces, activeId, canRead, streets: retained });
+    setWorld({ scopeKey, registry, readGraph, regionPlaces, canRead, waiting: false, streets: retained });
     // The walk samples geometry per course. Replan if its door still exists.
     walk(course && retained.some(street => street.sites.some(site => site.key === course.to)) ? { ...course } : undefined);
     tell('');

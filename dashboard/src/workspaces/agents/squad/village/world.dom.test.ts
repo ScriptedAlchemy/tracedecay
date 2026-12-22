@@ -1015,6 +1015,46 @@ it('can leave before the first draw without forcing shader links in teardown', (
   expect(frames).toHaveLength(0);
 });
 
+it('holds the last view and every building’s trim when the next surface resumes the walk', () => {
+  const bridge = crossing();
+  const { scene: world, canvas } = mount(undefined, bridge);
+  document.body.append(canvas);
+  const surface = world.streets(() => coast.render());
+  const front = { workshop: 'Tools', hall: 'Local', growth: 1 } as const;
+  const coast = coastalScene(surface, front, surface.wake, vi.fn());
+  const draw = vi.spyOn(drawResources(surface.renderer), 'draw');
+  const view = () => {
+    const camera = draw.mock.lastCall![1] as T.PerspectiveCamera;
+    return [...camera.position.toArray(), ...camera.quaternion.toArray(), camera.fov].map(n => +n.toFixed(6));
+  };
+  const pose = { path: 'hall', distance: 1, side: 0, facing: 1 } as const, look = { yaw: .4, pitch: .1 };
+  try {
+    coast.position(pose, 0, look);
+    firstFrame();
+    coast.render();
+    const seen = view(), scene = draw.mock.lastCall![0], drawn = draw.mock.calls.length;
+    expect(coast.depart(pose, { look, keys: ['ArrowUp'] })).toBe(true);
+    expect(draw.mock.calls.length).toBeGreaterThan(drawn);
+    expect(view()).toEqual(seen);
+    surface.release(true, coast.close(true));
+    world.close();
+    expect(bridge.stance).toMatchObject({ pose, look, keys: ['ArrowUp'], seed: surface.seed });
+
+    const successor = mountWorld(canvas, vi.fn(), vi.fn(), vi.fn(), vi.fn(), surface.seed + 1, bridge);
+    mounted.push(successor);
+    const next = successor.streets(() => nextCoast.render());
+    const nextCoast = coastalScene(next, front, next.wake, vi.fn());
+    mounted.push({ close() { nextCoast.close(); } });
+    nextCoast.position(pose, 0, look);
+    nextCoast.render();
+    expect(draw.mock.lastCall![0]).toBe(scene);
+    expect(view()).toEqual(seen);
+  } finally {
+    canvas.remove();
+    bridge.release();
+  }
+});
+
 it('keeps the in-flight GPU fence across remount without relinking the retained coast', () => {
   parallel = true;
   const bridge = crossing();

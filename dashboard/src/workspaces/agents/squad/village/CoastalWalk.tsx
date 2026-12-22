@@ -252,6 +252,7 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
   // Settle in the update that follows, before anything is painted, so no building is torn down between them.
   const [landed, land] = useScopedState(scope, before => before === undefined);
   useLayoutEffect(() => land(true), [scope]);
+  const holding = !landed || !!projectWork?.settling;
   const trail = useScopedRef<(DistrictLocation & { gate?: FolderGate })[]>(scope, () => []);
   const { directory, offset } = location;
   const expected = ownerId === undefined || projectWork?.selectedRepository !== undefined
@@ -286,7 +287,7 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
   const admitted = reader && !survey?.error && !(surveyed && !matching) ? reader : undefined;
   const streamed = useMemo(() => !!value && value.source !== 'indexed' && !!pageRows(value)?.size, [value]);
   const region = useRegionWalk(scope, projectTravel, admitted && { reader: admitted, readGraph, page: streamed ? value : undefined,
-    pending: value ? undefined : { directory, offset } }, homeRows, !landed);
+    pending: value ? undefined : { directory, offset } }, homeRows, holding);
   const sample = useMemo(() => value && focusedPath
     ? focusedGraphSample(value, offset, focusedPath, region.table, projectTravel?.currentId) : entries,
     [value, focusedPath, offset, entries, region.table, projectTravel?.currentId]);
@@ -603,15 +604,17 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
   });
   const graphics = useMemo(() => streetGraphics(setStreetReady, continuous, () => leaving.current()), [continuous]);
   // A project that this owner can no longer open must not stay in view until the next frame.
-  const shown = useRef(projectTravel?.currentId);
+  const shown = useRef(projectTravel?.places);
   useLayoutEffect(() => {
-    if (!landed) return;
+    if (holding) return;
     const before = shown.current;
-    shown.current = projectTravel?.currentId;
-    if (before !== undefined && before !== shown.current && !projectTravel?.places?.some(place => place.id === before)) graphics.clear();
-  }, [landed, projectTravel?.currentId]);
+    const places = shown.current = projectTravel?.places;
+    if (moved && before?.some(({ id }) => !places?.some(place => place.id === id))) graphics.clear();
+  }, [holding, moved, projectTravel?.places]);
   const [underway, setSailing] = useScopedState<string | undefined>(scope, () => undefined);
-  const district = useMemo(() => location.lane ? [...sites, location.lane] : sites, [sites, location.lane]);
+  // Between two project lists the road underfoot is still the one last admitted.
+  const mapped = holding ? underfoot.current : sites;
+  const district = useMemo(() => location.lane ? [...mapped, location.lane] : mapped, [mapped, location.lane]);
   // Pin an inspection to the exact admitted reading. Stale routes cannot
   // light back up if a later census reuses the same pair of addresses.
   const [trace, setTrace] = useScopedState<{ graph: typeof graph; id: string; from: string } | undefined>(scope, () => undefined);
@@ -623,13 +626,13 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
   useLayoutEffect(() => {
     if (trace && pipes === map.routes) setTrace(undefined);
   }, [pipes, map.routes, trace]);
-  useLayoutEffect(() => { if (landed) underfoot.current = district; }, [landed, district]);
+  useLayoutEffect(() => { if (!holding) underfoot.current = district; }, [holding, district]);
   const roads = useMemo(() => [...civicRoads, ...district.map(districtRoute)], [district]);
   const breadth = useMemo(() => landWidth(region.table), [region.table]);
   const start = useCallback(() => {
-    if (landed) graphics.updateDistrict(district, pipes, { workshop, hall, growth }, housing.doors, breadth);
+    if (!holding) graphics.updateDistrict(district, pipes, { workshop, hall, growth }, housing.doors, breadth);
     return roads;
-  }, [landed, graphics, district, pipes, workshop, hall, growth, housing.doors, breadth, roads]);
+  }, [holding, graphics, district, pipes, workshop, hall, growth, housing.doors, breadth, roads]);
   useLayoutEffect(() => {
     if (!world) return;
     let cancelled = false;

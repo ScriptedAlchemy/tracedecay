@@ -247,6 +247,8 @@ export interface ProjectWork {
   readonly startFile?: string;
   /** The host keeps this page mounted when its project changes, so the scene and the walker stay. */
   readonly continuous?: boolean;
+  /** The host is replacing its project list. What it leaves out is not yet withdrawn. */
+  readonly settling?: boolean;
   /** The walk is already underway while this scope's first roster is read. */
   readonly arriving?: boolean;
   readonly pageBridge?: import('./village/threadTravel.ts').Passage | undefined;

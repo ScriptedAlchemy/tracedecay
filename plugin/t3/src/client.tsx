@@ -13,7 +13,7 @@ import { ThreadLoom } from './loom/ThreadLoom.tsx';
 import type { ProjectSnapshot } from './loom/project.ts';
 import { ImpactPanel } from './ImpactPanel.tsx';
 import { SummaryPanel } from './SummaryPanel.tsx';
-import { ProjectNavigation, useProjectTravel } from './ProjectNavigation.tsx';
+import { ProjectNavigation, useProjectsSettling, useProjectTravel } from './ProjectNavigation.tsx';
 import { sourceOwner, squadForProject, threadKey } from './projection.ts';
 import { readPages } from './readPages.ts';
 import { createRepositorySelection, projectFolderLabel, repositoryLabels } from './repositorySelection.ts';
@@ -117,6 +117,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
 }) {
   const client = useFeatureClient();
   const projectTravel = useProjectTravel();
+  const settling = useProjectsSettling() && bridge.shared;
   const squadScope = JSON.stringify([environmentId, projectId]);
   const activity = workspace?.activity;
   const inspect = useRef<NonNullable<ProjectWork['inspectPath']> | null>(null);
@@ -442,6 +443,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
       projectWork={{
         pageBridge: pageBridge ?? (bridge.shared ? bridge : undefined),
         ...(!workspace && { continuous: true }),
+        ...(settling && { settling }),
         ...(arriving && { arriving, ...(workspace && { currentActorId: threadKey(workspace.scope.threadId) }) }),
         ...(actorActions && sourceReturn && sourceAction && { sourceReturn: sourceReturn.origin }),
         ...(projectTravel && model && !notice && !model.coverage.stale && {
