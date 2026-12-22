@@ -5,11 +5,10 @@ import { FeatureGenerationError } from '@t3tools/plugin-api/feature-generation';
 import { FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
 import * as Effect from 'effect/Effect';
 import { maxSummarySteps } from '../src/lcm/hostedDefinition.ts';
-import { first, fixture } from './summaryWorkflowFixture.mjs';
+import { enabledFixture, first, fixture } from './summaryWorkflowFixture.mjs';
 
 test('queued leaves and rollups publish expandable ordered citations for each public source', async t => {
-  const app = fixture(t);
-  app.configure(true);
+  const app = enabledFixture(t);
   const count = await app.drain();
   assert.ok(count > 1 && count <= 15);
   assert.equal(app.requests.length, count);
@@ -44,11 +43,10 @@ test('queued leaves and rollups publish expandable ordered citations for each pu
 
 test('a saved intermediate completion retries after core movement without late revalidation or another send', async t => {
   let app;
-  app = fixture(t, { generate: (output, { index }) => Effect.sync(() => {
+  app = enabledFixture(t, { generate: (output, { index }) => Effect.sync(() => {
     if (index === 0) app.advanceCore();
     return output;
   }) });
-  app.configure(true);
   await assert.rejects(app.execute(), error => error instanceof FeatureEvidenceError && error.reason === 'stale');
   assert.equal(app.requests.length, 1);
   assert.equal(app.revalidations(), 0);
@@ -61,8 +59,7 @@ test('a saved intermediate completion retries after core movement without late r
 });
 
 test('a collection CAS conflict resumes the completed step and enqueues its successor once', async t => {
-  const app = fixture(t);
-  app.configure(true);
+  const app = enabledFixture(t);
   app.beforeSettlement(plan => { if (plan.jobs.length) app.otherWrite(); });
   await assert.rejects(app.execute(), error => error instanceof FeatureProjectStorageError && error.reason === 'conflict');
   assert.equal(app.requests.length, 1);
@@ -77,10 +74,9 @@ test('a collection CAS conflict resumes the completed step and enqueues its succ
 
 for (const interrupted of ['leaf', 'rollup']) {
   test(`an uncertain ${interrupted} remains spent after restart`, async t => {
-    const app = fixture(t, { generate: (output, { index, rows }) =>
+    const app = enabledFixture(t, { generate: (output, { index, rows }) =>
       (interrupted === 'rollup' ? rows[0].statements !== undefined : index === 1)
         ? Effect.fail(new FeatureGenerationError({ code: 'deadline', retryable: true })) : Effect.succeed(output) });
-    app.configure(true);
     let job = first;
     for (let count = 0; count < maxSummarySteps; count++) {
       const { jobs: [next] } = await app.execute(job);
@@ -98,8 +94,7 @@ for (const interrupted of ['leaf', 'rollup']) {
 
 test('source withdrawal and opt-out between tasks prevent later sends and handoff', async t => {
   for (const change of ['redact', 'disable']) await t.test(change, async t => {
-    const app = fixture(t);
-    app.configure(true);
+    const app = enabledFixture(t);
     const { jobs: [child] } = await app.execute();
     if (change === 'redact') app.redact();
     else app.configure(false);
@@ -124,8 +119,7 @@ for (const [name, options] of [
   ['more than eight full leaves', { toolCount: 18, textRepeats: 500 }],
 ]) {
   test(`a run with ${name} summarizes the newest evidence within the request limit and reports the rest`, async t => {
-    const app = fixture(t, options);
-    app.configure(true);
+    const app = enabledFixture(t, options);
     await app.drain();
     assert.ok(app.requests.length >= 1 && app.requests.length <= maxSummarySteps);
     const { state, summary } = await app.read();
@@ -157,7 +151,7 @@ test('a message-only opt-in without multi-step consent never expands into multip
 test('a rollup cannot invent a citation omitted by its child summaries', async t => {
   let omitted;
   let attempted = false;
-  const app = fixture(t, { generate: (output, { rows }) => Effect.sync(() => {
+  const app = enabledFixture(t, { generate: (output, { rows }) => Effect.sync(() => {
     const keys = output.statements[0].sourceKeys;
     if (rows[0].key && rows.length > 1 && omitted === undefined) {
       omitted = keys.shift();
@@ -167,7 +161,6 @@ test('a rollup cannot invent a citation omitted by its child summaries', async t
     }
     return output;
   }) });
-  app.configure(true);
   await app.drain();
   assert.equal(attempted, true);
   assert.equal((await app.read()).generationIssue, 'no-publication');
@@ -175,10 +168,9 @@ test('a rollup cannot invent a citation omitted by its child summaries', async t
 });
 
 test('a child reply exceeding the next rollup byte budget stays spent and unpublished', async t => {
-  const app = fixture(t, { generate: output => Effect.succeed({
+  const app = enabledFixture(t, { generate: output => Effect.succeed({
     statements: Array.from({ length: 8 }, () => ({ text: '界'.repeat(600), sourceKeys: output.statements[0].sourceKeys })),
   }) });
-  app.configure(true);
   await app.execute();
   assert.equal((await app.read()).generationIssue, 'no-publication');
   const step = app.records().find(row => row.status === 'summary-step');
@@ -191,11 +183,10 @@ test('a child reply exceeding the next rollup byte budget stays spent and unpubl
 
 test('the final rollup can revalidate a newer thread revision and publish without further jobs', async t => {
   let app;
-  app = fixture(t, { generate: output => Effect.sync(() => {
+  app = enabledFixture(t, { generate: output => Effect.sync(() => {
     if (output.statements[0].sourceKeys.length === 10) app.advanceCore();
     return output;
   }) });
-  app.configure(true);
   await app.drain();
   assert.equal(app.revalidations(), 1);
   assert.equal((await app.read()).state, 'ready');
@@ -203,8 +194,7 @@ test('the final rollup can revalidate a newer thread revision and publish withou
 });
 
 test('a final publication conflict recovers the saved result and preserves expandable steps', async t => {
-  const app = fixture(t);
-  app.configure(true);
+  const app = enabledFixture(t);
   app.beforeSettlement(plan => {
     if (plan.projectWrites?.some(write => write.changes.some(change => change.value?.status === 'published'))) app.otherWrite();
   });
@@ -234,8 +224,7 @@ test('a final publication conflict recovers the saved result and preserves expan
 
 test('the first leaf rechecks the complete interval after transport setup', async t => {
   let app;
-  app = fixture(t, { prepare: () => app.rewriteLastAnswer() });
-  app.configure(true);
+  app = enabledFixture(t, { prepare: () => app.rewriteLastAnswer() });
   await app.execute();
   assert.equal(app.requests.length, 0);
   assert.deepEqual(app.records().filter(row => row.status === 'summary-step'), []);

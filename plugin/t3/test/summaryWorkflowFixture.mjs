@@ -19,7 +19,7 @@ import { summarySchemaBytes } from '../src/lcm/hostedWorkflow.ts';
 import { summaryHandoff } from '../src/lcm/transition.ts';
 import { refusal } from './generationFixture.mjs';
 
-const scope = { environmentId: 'env', projectId: 'project', threadId: 'thread' };
+export const scope = { environmentId: 'env', projectId: 'project', threadId: 'thread' };
 export const enabledAt = '2026-12-12T00:00:00.000Z';
 const startedAt = '2026-12-12T00:01:00.000Z';
 const completedAt = '2026-12-12T00:02:00.000Z';
@@ -32,6 +32,14 @@ export const first = { key: 'first-task', payload: {
   phase: 'terminal', status: 'completed', runId: 'run', checkpointId: null, completedAt,
   resultText: '', resultTruncated: false, resultOmitted: true,
 } };
+
+export const small = { tools: 0, repeats: 1 };
+/** A thread whose user turned summaries on. */
+export const enabledFixture = (t, options) => {
+  const app = fixture(t, options);
+  app.configure(true);
+  return app;
+};
 
 export function fixture(t, { toolCount = 8, textRepeats = 500, texts, prepare, generate, onRead, onWrite, implementation = hostedSummary } = {}) {
   const [task] = implementation.tasks;

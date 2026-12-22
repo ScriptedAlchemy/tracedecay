@@ -4,10 +4,10 @@ import { FeatureEvidenceError } from '@t3tools/plugin-api/feature-evidence';
 import { FeatureGenerationError } from '@t3tools/plugin-api/feature-generation';
 import * as Effect from 'effect/Effect';
 import * as Fiber from 'effect/Fiber';
+import { runAhead } from '../src/lcm/hosted.ts';
 import { inThreadTurn, taskEnded, threadBusy } from '../src/lcm/threadTurn.ts';
-import { first, fixture } from './summaryWorkflowFixture.mjs';
+import { enabledFixture, first, fixture, small } from './summaryWorkflowFixture.mjs';
 
-const small = { tools: 0, repeats: 1 };
 const steps = 11;
 const allow = app => { app.policy.code = undefined; };
 const paidOnce = app => assert.equal(new Set(app.requests.map(({ request }) => request.prompt)).size, app.requests.length,
@@ -15,8 +15,7 @@ const paidOnce = app => assert.equal(new Set(app.requests.map(({ request }) => r
 const paused = async app => (await app.read()).paused;
 
 test('the uninterrupted control sends one request per step', async t => {
-  const app = fixture(t);
-  app.configure(true);
+  const app = enabledFixture(t);
   await app.work(first);
   assert.equal(app.requests.length, steps);
   assert.equal((await app.read()).state, 'ready');
@@ -27,8 +26,7 @@ for (const [code, reason] of [['background-off', 'background-off'], ['daily-limi
   for (const [position, sent] of [['before the first call', 0], ['between steps', 4], ['on the last step', steps - 1]]) {
     for (const trigger of ['the next completed run', 'the user']) {
       test(`${code} ${position} keeps ${sent} finished steps until ${trigger} continues`, async t => {
-        const app = fixture(t);
-        app.configure(true);
+        const app = enabledFixture(t);
         Object.assign(app.policy, { code, after: sent });
         await app.work(first);
         assert.equal(app.requests.length, sent);
@@ -78,8 +76,7 @@ test('a single-request opt-in pauses and resumes without gaining more requests',
 });
 
 test('a refusal leaves the saved summary and opt-in in place, and only disabling discards paused work', async t => {
-  const app = fixture(t);
-  app.configure(true);
+  const app = enabledFixture(t);
   await app.work(first);
   const { configuration, enabledSince, optInRevision } = app.state();
   app.policy.code = 'background-off';
@@ -97,8 +94,7 @@ test('a refusal leaves the saved summary and opt-in in place, and only disabling
 });
 
 test('a claim T3 kept after a late switch-off moves the step to a new task', async t => {
-  const app = fixture(t);
-  app.configure(true);
+  const app = enabledFixture(t);
   Object.assign(app.policy, { code: 'background-off', after: 3, claimed: true, retriesAfterRefusal: true });
   // The first pause fails to settle, so T3 retries the task that already holds its ledger row.
   let failed = false;
@@ -119,8 +115,7 @@ test('a claim T3 kept after a late switch-off moves the step to a new task', asy
 });
 
 test('a transient read error before the reservation is retried by T3', async t => {
-  const app = fixture(t);
-  app.configure(true);
+  const app = enabledFixture(t);
   app.failNextRead(new FeatureEvidenceError({ reason: 'unavailable' }));
   await app.work(first);
   assert.deepEqual(app.attempts.slice(0, 2).map(({ step, attempt }) => [step, attempt]), [[0, 1], [0, 2]]);
@@ -129,8 +124,7 @@ test('a transient read error before the reservation is retried by T3', async t =
 });
 
 test('a retry never resends a first request whose outcome is unknown', async t => {
-  const app = fixture(t, { generate: () => Effect.fail(new FeatureGenerationError({ code: 'deadline', retryable: true })) });
-  app.configure(true);
+  const app = enabledFixture(t, { generate: () => Effect.fail(new FeatureGenerationError({ code: 'deadline', retryable: true })) });
   let failed = false;
   app.beforeSettlement(() => {
     if (failed) return;
@@ -146,11 +140,10 @@ test('a retry never resends a first request whose outcome is unknown', async t =
 
 test('an unavailable model between steps keeps the finished steps', async t => {
   let app;
-  app = fixture(t, { generate: (output, { index }) => Effect.sync(() => {
+  app = enabledFixture(t, { generate: (output, { index }) => Effect.sync(() => {
     if (index === 3) app.failCapabilities('unavailable');
     return output;
   }) });
-  app.configure(true);
   await app.work(first);
   assert.deepEqual(await paused(app), { reason: 'model-unavailable', resuming: false, runs: 1, savedSteps: 4, dropped: 0, nextCalls: 8 });
   app.failCapabilities(undefined);
@@ -163,12 +156,11 @@ test('an unavailable model between steps keeps the finished steps', async t => {
 test('a thread that moves before a later step is sent continues without the user', async t => {
   let app;
   let moved = false;
-  app = fixture(t, { prepare: () => {
+  app = enabledFixture(t, { prepare: () => {
     if (moved || app.requests.length !== 2) return;
     moved = true;
     app.advanceCore();
   } });
-  app.configure(true);
   await app.work(first);
   assert.equal(app.requests.length, steps);
   paidOnce(app);
@@ -189,8 +181,7 @@ for (const [moment, options] of [
   }],
 ]) test(`a thread that moves ${moment} never ends the summary or repeats a step`, async t => {
   let app;
-  app = fixture(t, options(() => app));
-  app.configure(true);
+  app = enabledFixture(t, options(() => app));
   await app.work(first);
   const { state, stopped, latestRun } = await app.read();
   assert.deepEqual([state, await paused(app), stopped, latestRun], ['ready', undefined, undefined, undefined]);
@@ -201,8 +192,7 @@ for (const [moment, options] of [
 test('a thread that never stops moving uses a bounded number of tasks and keeps the finished steps', async t => {
   let app;
   let moving = true;
-  app = fixture(t, { prepare: () => { if (moving && app.requests.length === 2) app.advanceCore(); } });
-  app.configure(true);
+  app = enabledFixture(t, { prepare: () => { if (moving && app.requests.length === 2) app.advanceCore(); } });
   await app.work(first);
   assert.equal(app.requests.length, 2);
   assert.ok(app.attempts.length <= 2 + 3 * 2, `${app.attempts.length} attempts`);
@@ -218,10 +208,9 @@ test('a step T3 refuses after counting it gets one new task per action, within t
   let app;
   let refusals = 2;
   // The thread moves after T3 records the request, so T3 counts it and TraceDecay's last check stops it.
-  app = fixture(t, { prepare: () => {
+  app = enabledFixture(t, { prepare: () => {
     if (app.requests.length >= 2 && refusals > 0 && app.attempts.at(-1).attempt === 1) { refusals--; app.advanceCore(); }
   } });
-  app.configure(true);
   await app.work(first);
   assert.deepEqual([app.requests.length, app.recorded()], [2, 4], 'one new task, then the run waits');
   const report = await paused(app);
@@ -244,6 +233,24 @@ test('a turn kept for a T3 retry that never comes is given up', async t => {
   assert.equal(await Effect.runPromise(inThreadTurn({ ...turn, runId: 'run-2', ticket: undefined, retries: false }, Effect.succeed('ran'))), 'ran');
 });
 
+test('a newly completed run follows the work it overlaps', () => {
+  const run = ordinal => ({ runId: 'run-' + ordinal, ordinal, completedAt: first.payload.completedAt, step: 1, saved: 1 });
+  const active = ordinal => ({ ...run(ordinal), at: first.payload.completedAt, ticket: 'a'.repeat(64) });
+  const queue = (...runs) => ({ reason: 'waiting', runs });
+  for (const [name, state, unfinished, live, expected] of [
+    ['nothing else to do', {}, null, false, undefined],
+    ['its own work', { active: active(2) }, null, true, undefined],
+    ['another run on its own turn', { active: active(1) }, null, true, { run: run(1), working: true }],
+    ['a resumed run', { active: active(1), paused: queue(run(1)) }, null, true, { run: run(1), working: true }],
+    ['a run whose task ended', { active: active(1) }, null, false, { run: run(1), working: false }],
+    ['a newer run whose task ended', { active: active(3) }, null, false, undefined],
+    ['a resumed run whose task ended', { active: active(1), paused: queue(run(1)) }, null, false, undefined],
+    ['a run only its records show', {}, run(1), false, { run: run(1), working: false }],
+    ['a newer run only its records show', {}, run(3), false, undefined],
+    ['runs that only wait', { paused: queue(run(1)) }, null, false, undefined],
+  ]) assert.deepEqual(runAhead(state, { runId: 'run-2', ordinal: 2 }, unfinished, live), expected, name);
+});
+
 test('a task that read the thread before the last commit fails before it asks T3 for anything', async () => {
   let ran = 0;
   const work = (runId, revision, result = Effect.sync(() => { ran++; })) => Effect.runPromise(Effect.scoped(
@@ -258,8 +265,7 @@ test('a task that read the thread before the last commit fails before it asks T3
 });
 
 test('an outdated task never sends after its work was paused', async t => {
-  const app = fixture(t);
-  app.configure(true);
+  const app = enabledFixture(t);
   const { jobs: [step] } = await app.execute();
   app.policy.code = 'background-off';
   await app.work(step);
@@ -274,8 +280,7 @@ for (const [kind, answer, reason, issue] of [
   ['a lost answer', () => Effect.fail(new FeatureGenerationError({ code: 'provider', retryable: false })), 'answer-lost', 'interrupted'],
 ]) {
   test(`${kind} at a later step keeps the finished steps through newer runs`, async t => {
-    const app = fixture(t, { generate: (output, { index }) => index === 4 ? answer() : Effect.succeed(output) });
-    app.configure(true);
+    const app = enabledFixture(t, { generate: (output, { index }) => index === 4 ? answer() : Effect.succeed(output) });
     await app.work(first);
     const stopped = [{ runId: 'run', saved: 4, reason, calls: steps - 4 + 1 }];
     assert.deepEqual([(await app.read()).stopped, (await app.read()).generationIssue], [stopped, issue]);
@@ -292,8 +297,7 @@ for (const [kind, answer, reason, issue] of [
 for (const trigger of ['the next completed run', 'the user']) {
   test(`Stop during a later request keeps the finished steps, and ${trigger} never resends it unasked`, async t => {
     let hang = true;
-    const app = fixture(t, { generate: (output, { index }) => index === 3 && hang ? Effect.never : Effect.succeed(output) });
-    app.configure(true);
+    const app = enabledFixture(t, { generate: (output, { index }) => index === 3 && hang ? Effect.never : Effect.succeed(output) });
     let job = first;
     while (app.requests.length < 3) [job] = (await app.execute(job)).jobs;
     // T3 interrupts the task and does not run it again.
@@ -319,9 +323,8 @@ for (const trigger of ['the next completed run', 'the user']) {
 
 test('stopped runs that no longer fit in the list are counted', async t => {
   let fail = true;
-  const app = fixture(t, { toolCount: 0, generate: (output, { rows }) => fail && rows[0].statements
+  const app = enabledFixture(t, { toolCount: 0, generate: (output, { rows }) => fail && rows[0].statements
     ? Effect.fail(new FeatureGenerationError({ code: 'provider', retryable: false })) : Effect.succeed(output) });
-  app.configure(true);
   await app.work(first);
   for (let ordinal = 2; ordinal <= 10; ordinal++) await app.work(app.addRun(ordinal, { tools: 0, repeats: 500 }));
   const { stopped, unlisted } = await app.read();
@@ -330,8 +333,7 @@ test('stopped runs that no longer fit in the list are counted', async t => {
 });
 
 test('changed evidence ends a waiting run with a reason and never replaces the newer summary', async t => {
-  const app = fixture(t);
-  app.configure(true);
+  const app = enabledFixture(t);
   Object.assign(app.policy, { code: 'daily-limit', after: 2 });
   await app.work(first);
   app.redact();
@@ -344,8 +346,7 @@ test('changed evidence ends a waiting run with a reason and never replaces the n
 });
 
 test('waiting runs stay bounded, keep paid work and each take one click, newest first', async t => {
-  const app = fixture(t);
-  app.configure(true);
+  const app = enabledFixture(t);
   Object.assign(app.policy, { code: 'background-off', after: 4 });
   await app.work(first);
   for (let ordinal = 2; ordinal <= 10; ordinal++) await app.work(app.addRun(ordinal, small));
@@ -371,8 +372,7 @@ test('waiting runs stay bounded, keep paid work and each take one click, newest 
 
 for (const count of [1, 3, 8]) for (const paid of [0, 4]) {
   test(`one completed run resumes one of ${count} waiting runs ${paid ? 'with' : 'without'} paid steps`, async t => {
-    const app = fixture(t);
-    app.configure(true);
+    const app = enabledFixture(t);
     Object.assign(app.policy, { code: 'daily-limit', after: paid });
     // Newest first, so the run with paid steps is the last to wait.
     for (let ordinal = 1; ordinal <= count; ordinal++) await app.work(ordinal === count
@@ -401,8 +401,7 @@ for (const count of [1, 3, 8]) for (const paid of [0, 4]) {
 
 test('the most calls one action can cause are fifteen for a click and thirty for a completed run', async t => {
   const large = { tools: 14, repeats: 720 };
-  const app = fixture(t, { toolCount: large.tools, textRepeats: large.repeats });
-  app.configure(true);
+  const app = enabledFixture(t, { toolCount: large.tools, textRepeats: large.repeats });
   app.policy.code = 'background-off';
   await app.work(first);
   for (const ordinal of [2, 3]) await app.work(app.addRun(ordinal, large));
@@ -418,9 +417,8 @@ test('the most calls one action can cause are fifteen for a click and thirty for
 });
 
 test('a lost answer keeps the finished steps, and only the user can request that step again', async t => {
-  const app = fixture(t, { generate: (output, { index }) => index === 4
+  const app = enabledFixture(t, { generate: (output, { index }) => index === 4
     ? Effect.fail(new FeatureGenerationError({ code: 'stale', retryable: false })) : Effect.succeed(output) });
-  app.configure(true);
   Object.assign(app.policy, { code: 'daily-limit', after: 4 });
   await app.work(first);
   allow(app);
@@ -447,9 +445,8 @@ test('a lost answer keeps the finished steps, and only the user can request that
 });
 
 test('a second lost answer needs another choice', async t => {
-  const app = fixture(t, { generate: (output, { index }) => index === 4 || index === 5
+  const app = enabledFixture(t, { generate: (output, { index }) => index === 4 || index === 5
     ? Effect.fail(new FeatureGenerationError({ code: 'deadline', retryable: true })) : Effect.succeed(output) });
-  app.configure(true);
   await app.work(first);
   await app.work(...app.resume(undefined, { resend: 'run' }));
   assert.equal(app.requests.length, 6);
@@ -460,8 +457,7 @@ test('a second lost answer needs another choice', async t => {
 });
 
 test('a run rolled back after its pause was lost is not offered', async t => {
-  const app = fixture(t);
-  app.configure(true);
+  const app = enabledFixture(t);
   Object.assign(app.policy, { code: 'daily-limit', after: 4, readsFailAfterRefusal: true });
   await app.work(first);
   app.policy.readsFailAfterRefusal = false;
@@ -476,8 +472,7 @@ test('a run rolled back after its pause was lost is not offered', async t => {
 
 test('a crash after sending a resumed step is reported as unknown and never resent', async t => {
   let crash = true;
-  const app = fixture(t, { generate: output => crash ? Effect.die('crashed') : Effect.succeed(output) });
-  app.configure(true);
+  const app = enabledFixture(t, { generate: output => crash ? Effect.die('crashed') : Effect.succeed(output) });
   app.policy.code = 'daily-limit';
   await app.work(first);
   allow(app);
@@ -491,8 +486,7 @@ test('a crash after sending a resumed step is reported as unknown and never rese
 });
 
 test('a second request to continue is refused while one is running and allowed once it is lost', async t => {
-  const app = fixture(t);
-  app.configure(true);
+  const app = enabledFixture(t);
   app.policy.code = 'background-off';
   await app.work(first);
   allow(app);
@@ -507,8 +501,7 @@ test('a second request to continue is refused while one is running and allowed o
 });
 
 test('a run that completes between steps waits so the older summary publishes first', async t => {
-  const app = fixture(t);
-  app.configure(true);
+  const app = enabledFixture(t);
   const { jobs } = await app.execute();
   await app.work(...jobs, app.addRun(2, small));
   assert.equal(app.requests.length, steps + 1);
@@ -520,8 +513,7 @@ test('a run that completes between steps waits so the older summary publishes fi
 for (const trigger of ['the next completed run', 'the user']) {
   for (const [sent, failure] of [[1, 'commit'], [4, 'commit'], [steps - 1, 'commit'], [4, 'read']]) {
     test(`a pause lost to a failed ${failure} after ${sent} steps ends the task, and ${trigger} still continues`, async t => {
-      const app = fixture(t);
-      app.configure(true);
+      const app = enabledFixture(t);
       Object.assign(app.policy, { code: 'daily-limit', after: sent });
       if (failure === 'read') app.policy.readsFailAfterRefusal = true;
       else app.beforeSettlement(plan => { if (plan.state.paused) throw new FeatureEvidenceError({ reason: 'stale' }); });
@@ -549,8 +541,7 @@ for (const trigger of ['the next completed run', 'the user']) {
 }
 
 test('a request to continue from an outdated view follows the records and never repeats a step', async t => {
-  const app = fixture(t);
-  app.configure(true);
+  const app = enabledFixture(t);
   Object.assign(app.policy, { code: 'daily-limit', after: 5 });
   app.beforeSettlement(plan => { if (plan.state.paused) throw new FeatureEvidenceError({ reason: 'stale' }); });
   await app.work(first);

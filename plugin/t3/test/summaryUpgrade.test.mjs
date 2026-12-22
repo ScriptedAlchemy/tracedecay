@@ -6,15 +6,13 @@ import * as Effect from 'effect/Effect';
 import { redactCredentials } from '../src/core/credentials.ts';
 import { citationKey, digest, scopeKey } from '../src/lcm/hostedEvidence.ts';
 import { planHostedSummary, workflowSourceBytes } from '../src/lcm/hostedWorkflow.ts';
-import { enabledAt, first, fixture, modelSelection } from './summaryWorkflowFixture.mjs';
+import { enabledAt, enabledFixture, first, fixture, modelSelection, scope, small } from './summaryWorkflowFixture.mjs';
 
 // The release before credential filtering cited and planned T3's original text. `savedByPriorRelease`
 // writes the records it leaves after `sent` finished steps. Its state had no paused or stopped runs.
-const scope = { environmentId: 'env', projectId: 'project', threadId: 'thread' };
 const promptLimit = 24_000;
 const budget = workflowSourceBytes(promptLimit);
 const checkout = digest(['/fixture', '/fixture', null, null]);
-const small = { tools: 0, repeats: 1 };
 const secrets = { longer: 'password=482913', shorter: 'sk-' + 'proj4Zt9QmX2vLb7RwKc8NdYpHs3JfGa6Te1'.repeat(3) };
 const toolText = output => JSON.stringify({ type: 'command_execution', status: 'completed', input: 'pnpm test', output, exitCode: 0 });
 const row = (role, provenance, text) => JSON.stringify({ key: 'a'.repeat(64), role, provenance, text });
@@ -69,8 +67,7 @@ function savedByPriorRelease(app, texts, sent, { output = false } = {}) {
 
 const seed = (t, change, at, sent, options = {}) => {
   const texts = boundaryTexts(change, at);
-  const app = fixture(t, { toolCount: 4, texts, ...options });
-  app.configure(true);
+  const app = enabledFixture(t, { toolCount: 4, texts, ...options });
   return { app, texts, saved: savedByPriorRelease(app, texts, sent, options) };
 };
 const noSecret = app => {
@@ -230,8 +227,7 @@ test('a summary saved with omitted tool results counted twice stays visible with
 });
 
 test('an unreadable latest-attempt pointer is replaced by the next run', async t => {
-  const app = fixture(t);
-  app.configure(true);
+  const app = enabledFixture(t);
   app.put('latest-attempt/' + scopeKey(scope), { status: 'latest-attempt', broken: true });
   await app.work(first);
   assert.equal((await app.read()).state, 'ready');

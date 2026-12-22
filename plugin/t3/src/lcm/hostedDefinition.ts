@@ -61,9 +61,6 @@ const StoppedRun = Schema.Struct({ runId: RunId, ordinal: Position, completedAt:
   calls: Schema.optionalKey(Position) });
 const PausedSummaries = Schema.Struct({
   reason: pauseReason,
-  // The one run being worked on, and its last progress. The others wait for another action.
-  // Only the task that carries `ticket` may send for it.
-  active: Schema.optionalKey(RunId), ticket: Schema.optionalKey(Digest), resumedAt: Schema.optionalKey(Schema.String),
   runs: Schema.NonEmptyArray(PausedRun).check(Schema.isMaxLength(maxPausedRuns)),
   dropped: Schema.optionalKey(Position),
 });
@@ -80,8 +77,9 @@ const stopped = Schema.optionalKey(Schema.Array(Schema.Struct({
 const stoppedReport = { stopped, unlisted: Schema.optionalKey(Position), lost: Schema.optionalKey(PausedRun) };
 export const HostedSummaryState = Schema.Struct({
   generationIssue, latestRun, paused: Schema.optionalKey(PausedSummaries),
-  // A run completed on its own turn that has more steps to go.
-  working: Schema.optionalKey(Schema.Struct({ ...PausedRun.fields, at: Schema.String, ticket: Digest })),
+  // The one run being worked on, from the queue or on its own turn, and its last progress. The others
+  // wait for another action. Only the task that carries `ticket` may send for it.
+  active: Schema.optionalKey(Schema.Struct({ ...PausedRun.fields, at: Schema.String, ticket: Digest })),
   stopped: Schema.optionalKey(Schema.Array(StoppedRun).check(Schema.isMaxLength(maxPausedRuns))),
   // Stopped runs that no longer fit in the list.
   unlisted: Schema.optionalKey(Position),

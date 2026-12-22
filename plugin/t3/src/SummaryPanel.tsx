@@ -43,13 +43,15 @@ function Coverage({ coverage, includeTools }: { coverage: typeof SummaryCoverage
   return details.length > 0 ? <p>Summary coverage is partial. {details.join(', ')}.</p> : null;
 }
 
+const skipCauses = {
+  'no-verified-exchange': 'No verified exchange was available for this run.',
+  'evidence-limit': 'This run exceeded the evidence read limit.',
+  'prompt-limit': 'The run did not fit the summary size limits, so T3 sent no request for it.',
+  'sources-changed': 'The sources changed before the summary could be saved.',
+};
+
 function LatestRunStatus({ run }: { run: LatestRun }) {
-  const message = run.status === 'skipped' ? {
-    'no-verified-exchange': 'No verified exchange was available for this run.',
-    'evidence-limit': 'This run exceeded the evidence read limit.',
-    'prompt-limit': 'The run did not fit the summary size limits, so T3 sent no request for it.',
-    'sources-changed': 'The sources changed before the summary could be saved.',
-  }[run.reason] : run.status === 'generation-failed' ? '' :
+  const message = run.status === 'skipped' ? skipCauses[run.reason] : run.status === 'generation-failed' ? '' :
     `The run ended as ${run.status}.`;
   return <p>Run <code>{run.runId}</code> has no summary. {message}</p>;
 }
@@ -73,10 +75,7 @@ const stopCauses: Record<Stopped['reason'], string> = {
   'text-changed': 'TraceDecay now removes more credentials before sending, and the changed text no longer fits the saved request size.',
   'records-unreadable': 'TraceDecay could not read its saved records.',
   'restart-failed': 'It did not finish after you started it again. The provider may have charged for requests T3 already sent.',
-  'no-verified-exchange': 'No verified exchange was available for it.',
-  'evidence-limit': 'It exceeded the evidence read limit.',
-  'prompt-limit': 'It did not fit the summary size limits, so T3 sent no request for it.',
-  'sources-changed': 'Its sources changed before the summary could be saved.',
+  ...skipCauses,
   interrupted: 'T3 has no confirmed outcome for its request. The provider may have charged for it.',
   'no-publication': 'It produced no usable summary. The provider may have charged for it.',
   'generator-unavailable': 'T3 could not use the selected model.',
