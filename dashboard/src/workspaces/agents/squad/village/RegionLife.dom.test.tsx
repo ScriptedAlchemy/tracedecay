@@ -141,6 +141,19 @@ it('hides live agents during replay and while observations are stale', async () 
   expect(result.current.life.posts).toEqual([]);
 });
 
+it.each([['shown', true], ['hidden', false]])('withdraws a denied neighbor while its agents are %s', async (_, enabled) => {
+  let deny = false;
+  const read = vi.fn<Reader>(async id => deny ? { state: 'denied' } : { state: 'ready', revision: 1, squad: squad([actor(id, id)]) });
+  const { result, rerender } = mount(read);
+  await act(() => result.current.region.enter(quarry));
+  await flush();
+  rerender({ places: [home, orchard, quarry], readRegionSquad: read, enabled });
+  deny = true;
+  await flush(lifeInterval);
+  expect(result.current.region.sites).toEqual([]);
+  expect(result.current.life.projects.size).toBe(0);
+});
+
 it('shows a working child beside its idle parent, each call apart and the pending request in place', async () => {
   const lead = actor('quarry', 'lead', { status: 'completed', files: [] });
   const child = actor('quarry', 'child', { parentId: lead.id, link: 'linked' });

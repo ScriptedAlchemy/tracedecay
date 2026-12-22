@@ -179,10 +179,11 @@ function shortName(label: string) {
   return <><span>{start}</span>{ending && <span className="td-town-gate-ending">{ending}</span>}</>;
 }
 
-export default function CoastalWalk({ world, outing, returnGate, overview, mapTags, resume, pullRequestVisit, replay,
+export default function CoastalWalk({ world, bridge, outing, returnGate, overview, mapTags, resume, pullRequestVisit, replay,
   people, actorsAvailable, partialRoster, ownerId, travellerId, exit, visit, inspect, selectedId, arrive,
   agentsControl, requests, visitBoat, discriminators, survey, projectWork, projectTravel, scope, unavailable }: {
   world: World | null;
+  bridge?: ProjectWork['pageBridge'];
   unavailable: () => void;
   outing: CoastalOuting | null;
   agentsControl?: ReactNode;
@@ -553,7 +554,8 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
   const [namedKey, setNamed] = useState<string>();
   const [streetReady, setStreetReady] = useState<boolean>();
   const page = !!projectWork?.pageBridge;
-  const continuous = !!journey?.bridge || page;
+  // Fixed with the scene. Follow data comes and goes with the roster and must not rebuild the coast.
+  const continuous = !!bridge;
   const graphics = useMemo(() => streetGraphics(setStreetReady, continuous, page), [continuous, page]);
   const [underway, setSailing] = useState<string>();
   const district = useMemo(() => location.lane ? [...sites, location.lane] : sites, [sites, location.lane]);
@@ -574,6 +576,8 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
     graphics.updateDistrict(district, pipes, { workshop, hall, growth }, housing.doors, breadth);
     return roads;
   }, [graphics, district, pipes, workshop, hall, growth, housing.doors, breadth, roads]);
+  const [built, setBuilt] = useState<{ graphics: typeof graphics; world: World }>();
+  const opening = !world || built?.graphics !== graphics || built.world !== world;
   useLayoutEffect(() => {
     if (!world) return;
     let cancelled = false;
@@ -587,7 +591,10 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
         try {
           const step = steps?.next();
           if (step && !step.done) construction = setTimeout(build, 0);
-          else graphics.mount(world, coastalScene, step?.value);
+          else {
+            graphics.mount(world, coastalScene, step?.value);
+            setBuilt({ graphics, world });
+          }
         } catch {
           unavailable();
         }
@@ -653,8 +660,7 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
     if (site?.region) {
       const landing = worktreeLanding(landings.tips, region.directories.get(key)?.survey);
       return region.gate(site, <>{agents(site.region.project)}
-        {landing && <button type="button" onClick={() => region.go(landing)}>Walk back to worktree landing</button>}</>,
-        life.posts.some(({ visit }) => visit.key === key && visit.path === undefined));
+        {landing && <button type="button" onClick={() => region.go(landing)}>Walk back to worktree landing</button>}</>);
     }
     const tip = landings.tips.get(key);
     if (tip && landings.shown) {
@@ -1063,7 +1069,8 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
     })}
     {namedPlot && <span className="td-town-gate-path" aria-hidden="true"
       style={{ '--gate-x': named!.x + 'px', '--gate-y': named!.y + 'px' } as CSSProperties}>{namedPlot.label}</span>}
-    <GuidedWalk unavailable={replay || !!(projectWork?.readMap && !reader)} overview={overview} review={review} plots={stops} graphics={graphics} start={start}
+    {!overview && world && opening && <span className="td-town-loading" role="status">Opening streets…</span>}
+    <GuidedWalk opening={opening} unavailable={replay || !!(projectWork?.readMap && !reader)} overview={overview} review={review} plots={stops} graphics={graphics} start={start}
     operator={!journey && operator && operator.actorId === traveller?.actor.id ? operator.state : undefined}
     bookmark={location.bookmark} exit={exit} traveller={continuous || !actorsAvailable || replay ? undefined : traveller} boats={boats}
     village={{ posts: everyone, workspace, projects: !!projectTravel, graph: map, journey, follow, region, settle,

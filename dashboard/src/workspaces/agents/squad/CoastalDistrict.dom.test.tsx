@@ -673,6 +673,24 @@ it('keeps a held walk going while the roster is reread, without its agents', asy
   fireEvent.keyUp(walk, { key: 'ArrowUp' });
 });
 
+it('keeps the mounted coast when the roster takes the follow data away', async () => {
+  const { journey, ...withheld } = followWork(vi.fn(async () => projectMap([entry('docs', true)])));
+  const bridge = { take() {}, park() {} } as unknown as NonNullable<NonNullable<ProjectWork['journey']>['bridge']>;
+  const work: ProjectWork = { ...withheld, journey: { ...journey, switched: false, bridge } };
+  const model = { ...live, actors: [active] };
+  const view = render(squad(work, model));
+  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  await within(walk).findByRole('option', { name: 'docs' });
+  await waitFor(() => expect(walk.getAttribute('aria-disabled')).toBeNull());
+  close.mockClear();
+  view.rerender(squad(withheld, { ...model, coverage: { ...model.coverage, stale: true } }));
+  view.rerender(squad(work, model));
+  await act(() => vi.dynamicImportSettled());
+  expect(screen.getByRole('group', { name: 'Walk Bramblewick' })).toBe(walk);
+  expect(walk.getAttribute('aria-disabled')).toBeNull();
+  expect(close).not.toHaveBeenCalled();
+});
+
 it.each(['touch', 'mouse'])('never hands a %s press to a control that appears under it', async pointerType => {
   render(squad({ readIssues: vi.fn() }, { ...live, actors: [active] }));
   const walk = await openWalk();
