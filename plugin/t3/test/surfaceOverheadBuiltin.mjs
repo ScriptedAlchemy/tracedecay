@@ -99,19 +99,22 @@ test('T3 main and TraceDecay readers converge on the same saves', { timeout: 1_8
       };
       const file = join(checkout, target.path);
       const expected = { path: target.path, symbol: target.symbol, digest: sha256(await readFile(file)) };
-      const symbols = { operation: 'symbols', filePath: target.path };
+      // The probes land at the end of the file. T3's reader sorts by line and drops the last rows past its limit.
+      const symbols = { operation: 'symbols', filePath: target.path, limit: 200 };
       // Ask until an answer cites the saved bytes and names the new declaration.
       const converge = async name => {
         const start = performance.now();
         const answers = [];
         for (;;) {
           const answer = await measure(name, () => ask[name](symbols));
+          assert.ok(!answer.value?.coverage.resultLimitReached, name + ' cut its answer short, so it cannot show the probe');
           answers.push({ verdict: verdict(answer, expected), state: answer.value?.index?.state ?? answer.error?.code,
             sinceMs: performance.now() - start, ms: answer.ms, peakRssKiB: answer.peakRssKiB, cpuMs: answer.cpuMs });
           if (name === 'tracedecay') assert.notEqual(answers.at(-1).verdict, 'wrong', 'TraceDecay presented old content as current');
           if (answers.at(-1).verdict === 'right') return { first: answers[0], correctMs: answers.at(-1).sinceMs,
             answers: answers.length, peakRssKiB: Math.max(...answers.map(sample => sample.peakRssKiB)), load: load() };
-          assert.ok(performance.now() - start < 600_000, name + ' never answered from the saved bytes');
+          assert.ok(performance.now() - start < 600_000, name + ' never answered from the saved bytes: ' +
+            JSON.stringify({ answer: answers.at(-1), index: answer.value?.index, nodes: answer.value?.nodes.length }));
           await sleep(100);
         }
       };

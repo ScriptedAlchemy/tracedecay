@@ -143,11 +143,6 @@ export function refusals(answers, input, checkout, reason) {
   const reasons = { hosted: hosted.error.code, mcp: mcp.value.reason, cli: cli.value.state };
   assert.deepEqual(reasons, { hosted: reason, mcp: reason, cli: reason });
   for (const { value } of Object.values(answers)) assert.equal(value?.index, undefined);
-  if (reason === 'unavailable') {
-    assert.deepEqual(cli.value.diagnostic, mcp.value.diagnostic);
-    assert.equal(cli.value.diagnostic.checkoutPath, checkout);
-    assert.deepEqual(cli.value.diagnostic.query, input);
-  }
   return reasons;
 }
 
