@@ -794,6 +794,9 @@
 .td-coast-fleet { width: auto; max-width: 94%; }
 .td-coast-card [aria-disabled="true"] { opacity: .66; cursor: default; }
 .td-coast-card > div { margin-top: .25rem; display: flex; flex-wrap: wrap; gap: .3rem; }
+.td-coast-card > .td-region-life { display: block; }
+.td-region-life b { display: block; }
+.td-region-life > div { padding-block: .3rem; border-top: 1px solid #e7c27840; }
 .td-town-viewport .td-walk .td-coast-card button {
   touch-action: pan-y;
   font-size: .82rem;
@@ -838,6 +841,8 @@
   .td-walk:has(> .td-coast-card) { padding-bottom: 7.7rem; }
   .td-walk:has(> .td-coast-card) .td-walk-sign { margin-top: 3rem; }
   .td-walk > .td-coast-card { max-height: min(100%, 40cqh); }
+  /* The walker stands mid-road and an agent at its file stands to the right. The card keeps to the left of both. */
+  .td-walk > .td-gate-card { justify-self: start; margin-left: 2%; width: 40%; max-height: min(100%, 56cqh); padding: .7rem; }
 }
 
 .td-town .td-town-gate {

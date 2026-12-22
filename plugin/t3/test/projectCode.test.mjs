@@ -1,16 +1,21 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import childProcess, { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { PluginOperationJson } from '@t3tools/contracts';
+import * as Effect from 'effect/Effect';
+import * as Fiber from 'effect/Fiber';
 import * as Schema from 'effect/Schema';
-import { createReader } from '../engine.mjs';
+import * as TestClock from 'effect/testing/TestClock';
+import { createReader, createWorker } from '../engine.mjs';
+import { makeLspFeatures, responseError } from '../src/core/lspFeatures.ts';
 import { ProjectCodeQuery, ProjectCodeQueryResult } from '../src/core/projectCode.ts';
 import { RepositoryGraph } from '../src/core/survey.ts';
+import { openStandaloneQueries } from '../standalone.mjs';
 import { nativeAddon } from './engineResources.mjs';
 
 const definition = 'export function greet() {\n  return "hello";\n}\nexport function separate() {}\n';
@@ -454,6 +459,92 @@ test('multiword search samples a late file with every word before files that dec
   assert.equal(search.coverage.filesIndexed, 256);
   assert.equal(search.coverage.resultLimitReached, true);
   assert.ok(search.coverage.limitations.some(text => text.startsWith('5 of 261 source files matching the query')));
+});
+
+test('a search that runs out of time is reported as incomplete or as a timeout', async t => {
+  const { root, git } = await fixture(t);
+  await Promise.all(Array.from({ length: 260 }, (_, i) =>
+    writeFile(join(root, 'a' + i + '.ts'), 'export const bundle' + i + ' = 1;\n')));
+  await writeFile(join(root, 'zy.ts'), 'export class Release {}\n');
+  await writeFile(join(root, 'zz.ts'), 'export class SignedBundleRelease {}\n');
+  git('-C', root, 'add', '.');
+
+  let slow = [], stalled = [], pending, settled;
+  const { execFile } = childProcess;
+  const mock = t.mock.method(childProcess, 'execFile', (file, args, ...rest) => {
+    const pass = !args.includes('grep') ? undefined :
+      args.includes('--all-match') ? 'every' : args.includes('-w') ? 'declarations' : 'mentions';
+    const settle = () => { if (pending.delete(pass) && !pending.size) settled(); };
+    if (!slow.includes(pass)) return execFile(file, args, ...rest).once('close', settle);
+    const child = execFile('sleep', ['60'], ...rest);
+    stalled.push(child);
+    settle();
+    return child;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { mock.mock.restore(); syncBuiltinESMExports(); });
+
+  const worker = createWorker({ projectId: 'fixture', workspaceRoot: root }, createRequire(import.meta.url)(nativeAddon));
+  t.after(() => worker.close());
+  const timed = async (read, text, ...passes) => {
+    slow = passes;
+    stalled = [];
+    pending = new Set(passes.includes('mentions') ? passes : ['declarations', ...(text?.includes(' ') ? ['every'] : [])]);
+    // The clock moves once each slow pass has started and each other pass has finished.
+    const waiting = new Promise(resolve => { settled = () => setImmediate(resolve); });
+    const result = await Effect.runPromise(Effect.gen(function* () {
+      const fiber = yield* Effect.forkChild(read);
+      if (passes.length) {
+        yield* Effect.promise(() => waiting);
+        yield* TestClock.adjust(10_000);
+      }
+      return yield* Fiber.join(fiber);
+    }).pipe(Effect.provide(TestClock.layer())));
+    assert.deepEqual(stalled.map(child => child.signalCode), passes.map(() => 'SIGKILL'));
+    return result;
+  };
+  // An editor's symbol list has no place for the limitation, so it must fail instead.
+  const standalone = use => Effect.scoped(Effect.flatMap(openStandaloneQueries({ root }), use));
+  const editor = standalone(queries => makeLspFeatures({
+    checkout: { root, bases: [root], outputBase: root, checkoutId: queries.checkoutId },
+    withQueries: (_stage, use) => use(queries),
+  })['workspace/symbol']({ query: 'bundle release' }, { documents: new Map(), desynchronized: false }));
+  const refused = responseError(await timed(Effect.flip(editor), 'bundle release', 'every', 'declarations'), root);
+  assert.equal(refused.code, -32803);
+  assert.match(refused.data.diagnostic.recovery, /^Git did not finish reading .* in time/);
+  assert.ok((await timed(editor, 'bundle release')).some(symbol => symbol.name === 'SignedBundleRelease'));
+
+  const ask = (query, ...passes) => timed(worker.read({ input: { projectCode: query, partial: true } }), query.text, ...passes);
+  const search = (text, ...passes) => ask({ operation: 'search', text, limit: 20 }, ...passes);
+  const incomplete = result => validateResult(result).coverage.limitations.some(text => text.startsWith('This search is incomplete.'));
+  const found = result => result.matches.map(({ symbol }) => symbol.name);
+
+  const neither = await search('bundle release', 'every', 'declarations');
+  assert.ok(incomplete(neither));
+  assert.equal(neither.matches.length, 20);
+  // The complete ranking picks other files, which must not read as an edit.
+  assert.equal((await ask({ operation: 'freshness' })).state, 'unavailable');
+
+  const everyWord = await search('bundle release', 'declarations');
+  assert.ok(incomplete(everyWord));
+  assert.equal(found(everyWord)[0], 'SignedBundleRelease');
+  const declared = await search('bundle release', 'every');
+  assert.ok(incomplete(declared));
+  assert.equal(found(declared)[0], 'Release');
+
+  const single = await search('bundle', 'declarations');
+  assert.ok(incomplete(single));
+  assert.equal(single.matches.length, 20);
+
+  for (const text of ['bundle', 'bundle release']) {
+    assert.equal((await search(text, 'mentions')).state, 'unavailable');
+    assert.equal(incomplete(await search(text)), false);
+  }
+
+  const query = { operation: 'search', text: 'bundle release' };
+  assert.deepEqual(await timed(worker.read({ input: { projectCode: query } }), query.text, 'every', 'declarations'),
+    { state: 'unavailable', cause: 'timeout' });
+  assert.ok(incomplete(await timed(standalone(queries => queries.partialProjectCode(query)), query.text, 'every', 'declarations')));
 });
 
 test('name-only queries extract a late declaration when earlier mentions fill the sample', async t => {

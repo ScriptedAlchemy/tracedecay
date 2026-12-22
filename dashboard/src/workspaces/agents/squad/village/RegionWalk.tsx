@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { ProjectTravel, ProjectWork, RepositorySurvey, TravelPlace } from '../model.ts';
 import { gateAddress, regionStreet, surveySize, type DistrictSite } from './coastalDistrict.ts';
 import { useRegionLand } from './regionLand.ts';
@@ -463,12 +463,12 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
       if (!controller.signal.aborted) invalidate('Project streets unavailable. Try again.');
     }
   }
-  function gate(site: DistrictSite) {
+  function gate(site: DistrictSite, life?: ReactNode) {
     if (!site.region) return;
     const { project, entry } = site.region;
     const { street } = directories.get(site.key)!;
     const next = street.offset + street.sites.length;
-    return <section className="td-coast-card" aria-label="Project street">
+    return <section className="td-coast-card td-gate-card" aria-label="Project street">
       <strong>{project.label} · {entry.path}</strong>
       <small>{project.id} · {street.survey.branch ?? street.survey.checkoutId}
         {!entry.folder && street.survey.partial && ' · Partial survey'}</small>
@@ -480,13 +480,14 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
           onClick={() => void enter(project, street.directory, next)}>Walk to next street</button>}
         <button type="button" onClick={() => go(JSON.stringify(['project', project.id]))}>Walk back to gate</button>
       </div>
+      {life}
       {notice && <small role="status">{notice}</small>}
     </section>;
   }
   const homeStreets = useMemo(() => streets.filter(street => street.project.id === activeId), [streets, activeId]);
   const directories = useMemo(() => new Map(streets.filter(street => street.project.id !== activeId).flatMap(street =>
     street.sites.map(site => [site.key, { site, street, survey: street.survey, read: street.read }] as const))), [streets, activeId]);
-  return { approach, adopt, homeStreets, sites, gate, enter, notice, course, cancel, go, directories, table, settled: land.settled, landFailed: land.failed,
+  return { approach, adopt, homeStreets, sites, gate, enter, notice, course, cancel, go, directories, table, withdraw, settled: land.settled, landFailed: land.failed,
     finish(success: boolean) {
       walk(undefined);
       if (!success) tell('Route unavailable. ' + routeFailures.road);

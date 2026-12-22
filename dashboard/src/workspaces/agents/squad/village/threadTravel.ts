@@ -93,9 +93,15 @@ export function roadPosition(pose: WalkPose, site?: DistrictSite): Position {
 
 export function observedDestination(resident: Resident, head?: string | null) {
   const actor = resident.actor;
-  if (!actor.checkout || actor.historyIncomplete) return;
+  if (!actor.checkout) return;
   const checkoutId = actor.checkout.id;
   type Observation = { at: number; reason: string; path: string | null | undefined; revision?: string };
+  // A call still running at a file outranks finished work, even when older history has holes.
+  const running: Observation[] = resident.active.flatMap(({ kind, target }) =>
+    target?.checkoutId === checkoutId && Number.isFinite(Date.parse(target.at)) ? [{
+      at: Date.parse(target.at), reason: kind === 'file_change' ? 'Editing now' : 'Reading now', path: target.path,
+    }] : []);
+  if (!running.length && actor.historyIncomplete) return;
   const edits: Observation[] = observations(actor).filter(file => completed(file) && file.checkoutId === checkoutId)
     .map(file => ({
       at: Date.parse(file.at), reason: 'Last edit',
@@ -104,12 +110,14 @@ export function observedDestination(resident: Resident, head?: string | null) {
       ...(file.revision !== undefined && { revision: file.revision }),
     }));
   const reads: Observation[] = (actor.tools ?? []).flatMap(tool => {
-    if (tool.status !== 'completed' || tool.checkoutId !== checkoutId || tool.fileAccess?.kind !== 'read' ||
-      (tool.exitCode !== undefined && tool.exitCode !== 0) || !Number.isFinite(Date.parse(tool.at))) return [];
-    return [{ at: Date.parse(tool.at), reason: 'Last read',
-      path: tool.fileAccess.paths.length === 1 ? tool.fileAccess.paths[0] : null }];
+    // A search names a place only when every match is in one file.
+    const access = tool.fileAccess;
+    if (tool.status !== 'completed' || tool.checkoutId !== checkoutId || !access ||
+      (access.kind === 'search' && access.paths.length !== 1) || (tool.exitCode !== undefined && tool.exitCode !== 0) || !Number.isFinite(Date.parse(tool.at))) return [];
+    return [{ at: Date.parse(tool.at), reason: access.kind === 'read' ? 'Last read' : 'Last search match',
+      path: access.paths.length === 1 ? access.paths[0] : null }];
   });
-  const events = [...edits, ...reads].sort((a, b) => b.at - a.at);
+  const events = (running.length ? running : [...edits, ...reads]).sort((a, b) => b.at - a.at);
   const latest = events[0];
   if (!latest) return;
   const tied = events.filter(event => event.at === latest.at);

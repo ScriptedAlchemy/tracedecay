@@ -57,9 +57,11 @@ it('moors the visited PR first, deduplicates by ID and compares all known open P
   const b = owner('b', [sized('5', 100)]);
   const scope = { id: 'a', branch: 'main' };
   const fleet = harborFleet([a, b], scope, '4').boats;
-  expect(fleet.map(b => b.id)).toEqual(['4', '1', '2']);
-  expect(fleet[0]!.scale).toBeCloseTo(0.92);
-  expect(fleet[0]!.label).toBe('PR #4');
+  // PR 4 shares a pier with PR 1 and takes it only while visited.
+  expect(fleet.map(b => b.id).sort()).toEqual(['2', '3', '4']);
+  const visited = fleet.find(b => b.id === '4')!;
+  expect(visited.scale).toBeCloseTo(0.92);
+  expect(visited.label).toBe('PR #4');
   expect(harborFleet([b, a], scope, '4').boats).toEqual(fleet);
   expect(harborFleet([a], { ...scope, branch: 'other' }).boats).toEqual([]);
   expect(harborFleet([{ ...row('a', [pr]), place: 0 }], scope).boats).toEqual([]);

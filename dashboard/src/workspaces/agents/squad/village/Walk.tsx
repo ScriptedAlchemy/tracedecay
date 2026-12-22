@@ -837,17 +837,18 @@ export function GuidedWalk({
         <div ref={compass}>{['E', 'S', 'W', 'N', 'E', 'S', 'W'].map((name, i) =>
           <b key={i} style={{ left: (i - 3) * 100 + '%' }}>{name}</b>)}</div>
       </div>
-      {characters.map(({ role, actorId, name, threadId, requests, action, status, visit }) => (
+      {characters.map(({ role, actorId, name, threadId, requests, action, status, visit, doing = [] }) => (
         <button key={actorId} type="button" data-character={role} data-status={status}
           aria-description={residentStatusLabels[status]}
-          title={(visit ? visit.reason + ' · ' + visit.path + ' · ' : '') +
-            (action ? operatorLabels[action] + ' · ' : '') + name + ' · ' + residentStatusLabels[status] + ' · ' + threadId}
-          aria-label={'Visit ' + name + ' · ' + (role.startsWith('file-') ? 'file gate' : role) + ' · ' + threadId}
+          title={(visit ? [visit.reason, visit.path, ''].filter(part => part !== undefined).join(' · ') : '') +
+            (action ? operatorLabels[action] + ' · ' : '') + [name, residentStatusLabels[status], ...doing, threadId].join(' · ')}
+          aria-label={'Visit ' + name + ' · ' + (!role.startsWith('file-') ? role : visit?.path === undefined ? 'doorstep' : 'file gate') + ' · ' + threadId}
           onClick={() => visitResident(actorId)}>
           {action && 'You · '}{name}
           {visit && <small data-inferred style={{ display: 'none' }}>Inferred travel</small>}
           {status !== 'unknown' && <small>{requests > 0 ? requests + (requests === 1 ? ' request' : ' requests') :
             residentStatusLabels[status]}</small>}
+          {doing.length > 1 && doing.slice(0, 3).map((label, i) => <small key={i}>{label}</small>)}
         </button>
       ))}
       <div className="td-walk-actions">{village.requests}</div>

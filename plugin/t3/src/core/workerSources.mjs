@@ -110,7 +110,7 @@ function matchingPaths(root, scope, terms, { identifiers, every } = {}) {
   return !scope.search && scope.untracked.length ? Effect.timeout(matches, scope.timeout) : matches;
 }
 
-function captureHints(root, prefix, terms, untracked, count) {
+function captureHints(root, prefix, terms, untracked, count, partial) {
   const search = terms?.search;
   const paths = sourcePatterns(prefix, terms?.suffixes);
   const scope = {
@@ -120,22 +120,30 @@ function captureHints(root, prefix, terms, untracked, count) {
     threads: search && count > sample.discoveryFiles ? 8 : 4,
     timeout: terms?.suffixes ? 10000 : 5000,
   };
+  const found = {};
+  const pass = (name, matches) => Effect.map(matches, paths => { found[name] = paths; });
   const hints = Effect.gen(function* () {
-    const mentions = yield* matchingPaths(root, scope, terms?.literals);
+    yield* pass('mentions', matchingPaths(root, scope, terms?.literals));
+    const { mentions } = found;
     const identifiers = terms?.identifiers;
-    if (mentions.size < sample.context.files) return { mentions };
+    if (mentions.size < sample.context.files) return found;
     if (search) scope.paths = literalPaths(mentions) ?? scope.paths;
     const patterns = identifiers?.flatMap(name => declarationPrefixes.flatMap(keyword =>
       [keyword + ' ' + name, keyword + '\t' + name]));
     // These share one deadline, so a second pass must not wait for the first.
-    const [every, declarations] = yield* Effect.all([
-      search && terms.literals.length > 1
-        ? matchingPaths(root, scope, terms.literals, { every: true }) : Effect.succeed(undefined),
-      matchingPaths(root, scope, patterns, { identifiers }),
+    yield* Effect.all([
+      ...(search && terms.literals.length > 1
+        ? [pass('every', matchingPaths(root, scope, terms.literals, { every: true }))] : []),
+      pass('declarations', matchingPaths(root, scope, patterns, { identifiers })),
     ], { concurrency: 2 });
-    return { mentions, every, declarations };
+    return found;
   });
-  return search ? Effect.timeout(hints, 10000) : hints;
+  if (!search) return hints;
+  // Later passes only order the mentions. Without the mentions nothing is known, so that timeout still fails.
+  return Effect.timeout(hints, 10000).pipe(Effect.catchIf(
+    error => partial && found.mentions && error._tag === 'TimeoutError',
+    () => Effect.succeed({ ...found, timedOut: true }),
+  ));
 }
 
 export const readHead = root => git(root, ['rev-parse', '--quiet', '--verify', 'HEAD']).pipe(
@@ -169,7 +177,7 @@ export const verified = Effect.fn('TraceDecay.verifySample')(function* (root, sn
 });
 
 export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
-  root, path, { other, compare = false, terms, retained, visiblePaths, placeExtensions, editorDocuments },
+  root, path, { other, compare = false, partial = false, terms, retained, visiblePaths, placeExtensions, editorDocuments },
 ) {
   const include = placeExtensions ? name => name === path || placeExtensions.has(placeSuffix(name)) : source;
   const tagged = !path && terms?.literals?.length;
@@ -228,7 +236,7 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
   }
   const head = yield* readHead(root);
   const hints = !visiblePaths && paths.size > sample.context.files
-    ? yield* captureHints(root, prefix, terms, untrackedSources, paths.size) : {};
+    ? yield* captureHints(root, prefix, terms, untrackedSources, paths.size, partial) : {};
   const directory = path ? dirname(path).split('/') : [];
   const searchName = terms?.search && terms.identifiers[0]?.toLowerCase();
   const searchWords = terms?.search && terms.literals.length > 1 && terms.literals.map(word => word.toLowerCase());
@@ -255,7 +263,7 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
   };
   let candidates = [...paths].map(name => ({
     name, priority: name === path || name === other || manifests.has(name) ? 0 :
-      (hints.every ?? hints.declarations)?.has(name) ? 1 : hints.mentions?.has(name) ? 2 : 3,
+      (searchWords ? hints.every : hints.declarations)?.has(name) ? 1 : hints.mentions?.has(name) ? 2 : 3,
     rank: rank(name),
   })).sort((a, b) => a.priority - b.priority || a.rank - b.rank || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   if (visiblePaths) {
@@ -307,5 +315,5 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
   }
   const fingerprint = digest(JSON.stringify([root, head, files.map(file => [file.path, file.sha]).sort()]));
   return { files, head, fingerprint, omitted: paths.size - files.length, listed: listed.size, candidates: candidates.length, failed,
-    relevant: { matched, omitted: relevantOmitted, prefix } };
+    relevant: { matched, omitted: relevantOmitted, prefix, timedOut: hints.timedOut } };
 });

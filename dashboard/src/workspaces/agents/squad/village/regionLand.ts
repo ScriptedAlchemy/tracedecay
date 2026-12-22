@@ -39,7 +39,7 @@ export function useRegionLand(places: readonly TravelPlace[] | undefined, active
   const known = useSyncExternalStore(watch, () => claims.get(scope)) ?? noClaims;
   const ids = JSON.stringify((places ?? []).map(place => place.id).sort());
   const listed = !!places?.some(place => place.id === activeId);
-  // The projects whose place the host last refused to tell, as one stable string.
+  // The projects whose place the host last failed to return, as one stable string.
   const [refused, setRefused] = useState('[]');
   const table = useMemo(() => {
     const members: string[] = JSON.parse(ids);
@@ -67,7 +67,7 @@ export function useRegionLand(places: readonly TravelPlace[] | undefined, active
     const controller = new AbortController();
     const { signal } = controller;
     const queue: { id: string; more: boolean }[] = JSON.parse(ids).map((id: string) => ({ id, more: false }));
-    // Settle the project underfoot before any other asks. On a new coast it then stands nearest the quay.
+    // Request land for the active project first. On a new coast it then gets the place nearest the quay.
     queue.sort((a, b) => Number(b.id === activeId) - Number(a.id === activeId));
     const missed = new Set<string>();
     let running = 0, limit = 1, timer: ReturnType<typeof setTimeout> | undefined;

@@ -125,16 +125,23 @@ export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries
   } });
   // The native answer before its citations are checked. Source lookup checks
   // its own file against the same generation.
-  const nativeCode = input => Effect.gen(function* () {
+  const nativeCode = (input, partial = false) => Effect.gen(function* () {
     const projectCode = yield* decodeCodeQuery(input).pipe(Effect.mapError(invalidInput));
     const refusal = editorSources?.refusal(projectCode.filePath ?? projectCode.symbol?.filePath);
     if (refusal) return yield* refusal;
-    const value = yield* query({ projectCode }).pipe(Effect.mapError(() => unanswered(projectCode)));
+    const value = yield* query({ projectCode, ...(partial && { partial }) }).pipe(Effect.mapError(() => unanswered(projectCode)));
     if (value?.state === 'unavailable' && value.cause === 'timeout') return yield* unanswered(projectCode, true);
     const result = yield* decodeCodeResult(value).pipe(Effect.mapError(() => unanswered(projectCode)));
     if (result.operation !== projectCode.operation || result.checkoutPath !== workspaceRoot)
       return yield* unanswered(projectCode);
     return result;
+  });
+  const checkedCode = partial => input => Effect.gen(function* () {
+    const result = yield* nativeCode(input, partial);
+    const checked = yield* evidence(result);
+    if (checked.state === 'current') return result;
+    const { operation, changed, unverified } = checked;
+    return { state: 'stale', checkoutPath: workspaceRoot, operation, changed, unverified };
   });
   const readCheckoutSource = readCheckoutFile(workspaceRoot);
   const sources = makeSourceLookup({
@@ -151,13 +158,9 @@ export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries
     // only, never ignored files, Git internals or paths outside the checkout.
     sourceRange: input => readSourceRange(input, readRangeFile),
     verifyEditor: editorSources?.verify,
-    projectCode: input => Effect.gen(function* () {
-      const result = yield* nativeCode(input);
-      const checked = yield* evidence(result);
-      if (checked.state === 'current') return result;
-      const { operation, changed, unverified } = checked;
-      return { state: 'stale', checkoutPath: workspaceRoot, operation, changed, unverified };
-    }),
+    projectCode: checkedCode(false),
+    // For callers that show the whole answer, including its coverage limitations.
+    partialProjectCode: checkedCode(true),
     worldGraph: ({ head, paths }) => query({ worldGraph: { paths, head, ...worldAddress } }),
     worldPlaces: input => query({ worldPlaces: { ...input, ...worldAddress } }),
     survey: input => Effect.gen(function* () {
@@ -651,7 +654,7 @@ async function main() {
         import(/* webpackMode: "eager" */ './src/core/mcpSurface.ts'));
       const read = (stage, method) => input => withQueries(stage, queries => queries[method](input));
       const surface = makeMcpSurface({ checkoutPath, queries: {
-        source: read('source', 'source'), projectCode: read('project-code', 'projectCode'),
+        source: read('source', 'source'), projectCode: read('project-code', 'partialProjectCode'),
         survey: read('survey', 'survey'),
         fileImpact: input => withQueries('file-impact', queries =>
           impact({ root, history, path: input.path, symbol: input.symbol, analysis: queries.analysis })),
@@ -672,7 +675,7 @@ async function main() {
     if (controller.signal.aborted && Cause.hasInterruptsOnly(exit.cause)) return controller.signal.reason;
     throw Cause.squash(exit.cause);
   }
-  const methods = { 'project-code': 'projectCode', survey: 'survey', source: 'source', 'source-range': 'sourceRange' };
+  const methods = { 'project-code': 'partialProjectCode', survey: 'survey', source: 'source', 'source-range': 'sourceRange' };
   const read = Effect.gen(function* () {
     const json = values[operation.name];
     if (Buffer.byteLength(json) > queryFrameBytes) return yield* invalidInput();

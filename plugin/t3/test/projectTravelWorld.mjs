@@ -21,8 +21,9 @@ export const builtInTour = {
     }, destination: { path: 'src/app/main.ts', definition: 'plantRow' },
     graphs: { 'src/app': 'partial' },
     links: [['src/app/main.ts', 'src/app/routes.ts']], calls: [['src/app/main.ts', 'src/app/routes.ts']] },
+    // The resident is at work on one of the files on its first street.
     // The first folder holds a folder of documents and a row of stylesheets: a street with no source.
-    { id: 'harbor', label: 'Harbor', resident: 'Keeper', paths: [
+    { id: 'harbor', label: 'Harbor', resident: 'Keeper', editing: 'Cargo.toml', paths: [
       'Cargo.toml', 'charts/docs/guide.md', 'charts/quay.css', 'charts/tide.css',
       'crates/keel/src/lib.rs', 'crates/sail/Cargo.toml', 'crates/sail/src/lib.rs', 'xtask/main.rs',
     ], graphs: { '': 'partial', charts: 'unavailable' }, links: [], calls: [] },

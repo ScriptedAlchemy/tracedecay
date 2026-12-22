@@ -1,8 +1,8 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { actorLabel, type Checkout, type FileGate, type ProjectWork, type RepositoryEntry, type RepositorySurvey, type SquadViewProps } from '../model.ts';
+import { actorLabel, type Checkout, type FileGate, type ProjectWork, type RepositoryEntry, type RepositorySurvey, type SquadViewProps, type TravelPlace } from '../model.ts';
 import { nameParts } from './fileName.ts';
 import { locateStreet, roadPosition } from './threadTravel.ts';
-import { landingResidents, tipKind } from './checkoutLandings.ts';
+import { landingResidents, tipKind, worktreeDoor, worktreeLanding } from './checkoutLandings.ts';
 import { useCheckoutLandings } from './useCheckoutLandings.tsx';
 import { tipLabel } from './wear.ts';
 import { useRegionWalk } from './RegionWalk.tsx';
@@ -24,9 +24,10 @@ import { civicBuilding, civicPlan, type CivicAction, type CivicSource } from './
 import { GuidedWalk, type WalkBookmark } from './Walk.tsx';
 import type { coastalScene } from './coastalScene.ts';
 import { addresses, coastalRoute, type Address } from './coastalRoutes.ts';
-import { residentPosts } from './residentTravel.ts';
+import { RegionAgents, RunningWork, useRegionLife } from './RegionLife.tsx';
+import { useResidentPosts } from './useResidentPosts.ts';
 import { doorstepFile, homeGates, streetResidents } from './coast.ts';
-import { capacity, harborFleet, type Vessel } from './harbor.ts';
+import { harborFleet, type Vessel } from './harbor.ts';
 import type { Resident } from './residents.ts';
 import type { WalkCharacter } from './walkPeople.ts';
 import type { Look } from './springRoutes.ts';
@@ -595,12 +596,10 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
   }, [graphics, world, unavailable]);
   const [choice, chooseBerth] = useState<string>();
   const visitOrigin = useRef<string | undefined>(undefined);
-  const [moored, setMoored] = useState<readonly (Vessel | undefined)[]>();
-  const { manifest, berths, boats } = harborFleet(replay ? [] : people, checkout, underway ?? choice, moored);
+  const { manifest, boats } = harborFleet(replay ? [] : people, checkout, underway ?? choice);
   const selectedBoat = boats.find(boat => boat.id === choice);
   const boatButton = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
-    if (!replay && berths.some((boat, index) => boat?.id !== moored?.[index]?.id)) setMoored(berths);
     if (underway && !boats.some(boat => boat.id === underway)) setSailing(undefined);
     // A peer-only layer has no local berth, but Back can still reach the original boat.
     if (actorsAvailable && !partialRoster) {
@@ -616,7 +615,10 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
     if (pullRequestVisit) chooseBerth(pullRequestVisit.id);
   }, [pullRequestVisit]);
   const evidence = actorsAvailable && !replay && !rechecking && !survey?.error ? value : undefined;
-  const posts = useMemo(() => residentPosts(people, sites, evidence, scope), [people, sites, evidence, scope]);
+  const localSites = useMemo(() => sites.filter(site => !site.region), [sites]);
+  const posts = useResidentPosts(people, localSites, evidence, scope, housing.doors);
+  const life = useRegionLife(projectTravel?.readRegionSquad, region, actorsAvailable && !replay);
+  const everyone = useMemo(() => [...posts, ...life.posts], [posts, life.posts]);
   function residents({ key, entry }: Plot) {
     if (!actorsAvailable || replay || landings.tips.has(key)) return [];
     if (entry && !entry.folder) {
@@ -640,10 +642,17 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
   function gate(key: string, row: Resident | undefined, guide: (path: string) => void) {
     if (key === 'pier' || key === 'dock') return harbor;
     const site = sites.find(site => site.key === key);
-    if (site?.region) return region.gate(site);
+    const agents = (project: TravelPlace) => <RegionAgents life={life} project={project} door={key} walk={region.go}
+      open={projectTravel?.visit} />;
+    if (site?.region) {
+      const landing = worktreeLanding(landings.tips, region.directories.get(key)?.survey);
+      return region.gate(site, <>{agents(site.region.project)}
+        {landing && <button type="button" onClick={() => region.go(landing)}>Walk back to worktree landing</button>}</>);
+    }
     const tip = landings.tips.get(key);
     if (tip && landings.shown) {
       const observed = actorsAvailable && !replay ? landingResidents(tip, people) : [];
+      const worktree = worktreeDoor(tip, region.directories);
       return <section className="td-coast-card" aria-label="Checkout landing">
         <strong>{tipKind(tip)} · {tip.name ?? 'Detached'}</strong>
         {tip.checkoutId && <small>{tip.worktree} · {tip.checkoutId}</small>}
@@ -652,15 +661,17 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
         {observed.map(({ actor }) => <button key={actor.id} type="button" onClick={() => visit(actor.id)}>
           Visit resident · {actorLabel(actor, discriminators)}
         </button>)}
+        {worktree && <button type="button" onClick={() => region.go(worktree.key)}>Walk into worktree · {worktree.project.label}</button>}
       </section>;
     }
     const project = site?.project;
     if (project && projectTravel?.visit) return (
-      <section className="td-coast-card" aria-label="Project gate">
+      <section className="td-coast-card td-gate-card" aria-label="Project gate">
         <strong>{project.label}</strong>
         <small>{project.group} · {project.id}</small>
         {project.id !== projectTravel.currentId && projectTravel.readRegion &&
           <button type="button" onClick={() => { follow?.cancel(); void region.enter(project); }}>Walk into {project.label}</button>}
+        {agents(project)}
         {region.notice && <small role="status">{region.notice}</small>}
         {project.id === projectTravel.currentId ? <small>Current project</small> :
           <button type="button" onClick={() => projectTravel.visit?.(project.id)}>{projectTravel.readRegion ? 'Open workspace · ' : 'Visit '}{project.label}</button>}
@@ -702,6 +713,7 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
         {row && <>
           <strong>{path ?? name}</strong>
           <small>{[name, checkout?.branch, row.requests ? row.requests + ' pending' : ''].filter(Boolean).join(' · ')}</small>
+          <RunningWork row={row} />
           <div>
             {path && selectedId === row.actor.id && inspect && <button type="button" onClick={() => inspect(row.actor, path, world?.viewpoint())}>Open source</button>}
             {!!row.requests && requests && <button type="button" onClick={event => requests(event.currentTarget, row.actor.id)}>Show requests</button>}
@@ -796,7 +808,7 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
   const harbor = boats.length > 0 && (
     <section className="td-coast-card td-coast-fleet" aria-label="Harbor pull requests">
       <strong>{checkout?.name} · Harbor</strong>
-      {manifest.length > capacity && <select aria-label="Bring pull request to berth"
+      {manifest.length > boats.length && <select aria-label="Bring pull request to berth"
         disabled={!!underway} value={selectedBoat?.id ?? boats[0]?.id}
         onChange={event => chooseBerth(event.currentTarget.value)}
         onKeyDown={event => {
@@ -1047,7 +1059,7 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
     <GuidedWalk unavailable={replay || !!(projectWork?.readMap && !reader)} overview={overview} review={review} plots={stops} graphics={graphics} start={start}
     operator={!journey && operator && operator.actorId === traveller?.actor.id ? operator.state : undefined}
     bookmark={location.bookmark} exit={exit} traveller={continuous || !actorsAvailable || replay ? undefined : traveller} boats={boats}
-    village={{ posts, workspace, projects: !!projectTravel, graph: map, journey, follow, region, settle,
+    village={{ posts: everyone, workspace, projects: !!projectTravel, graph: map, journey, follow, region, settle,
       enterRegion,
       rememberGate: value && !value.source && projectWork?.rememberGate
         ? gate => {
@@ -1062,7 +1074,11 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
         {requests && <button type="button" onClick={event => requests(event.currentTarget)}>Requests</button>}
       </>,
       shop: actorsAvailable && !replay && owner ? [owner, ...team].filter(row => !follow?.destination || row !== follow.target) : [], harbor, gate, arrive, guide, navigation, directoryStatus, search, symbols }}
-    residents={residents} visitResident={visit} inspectable={!!inspectPath} hasRooms={!!projectWork?.readPlaces && !workspace && !!value} visit={visitPlot} />
+    residents={residents} visitResident={id => {
+      const post = life.posts.find(({ row }) => row.actor.id === id);
+      if (post) region.go(post.visit.key);
+      else visit(id);
+    }} inspectable={!!inspectPath} hasRooms={!!projectWork?.readPlaces && !workspace && !!value} visit={visitPlot} />
     {overview && mapTags.length > 0 && <CivicLabels />}
   </>;
 }
