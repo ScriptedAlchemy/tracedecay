@@ -112,7 +112,7 @@ const validRecord = Schema.is(exchangeRequest);
 // Codex, Cursor, Droid and Kimi kill most hooks after five seconds, and a
 // killed hook reports nothing. The process clock starts when the host launches
 // the hook, so this leaves time to recheck the checkout, commit and answer.
-const lastWaitMs = 3_500;
+const lastWaitMs = 4_000;
 
 export const captureHook = Effect.fn('TraceDecay.captureHook')(function* (
   root: string, history: string | undefined, provider: unknown, frame: Uint8Array,

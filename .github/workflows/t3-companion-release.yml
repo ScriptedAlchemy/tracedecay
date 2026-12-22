@@ -1,9 +1,9 @@
-# Publish one qualified T3 companion as a write-once GitHub release.
+# Publish one qualified T3 companion to npm, one package per target.
 #
 # The input is a finished "TraceDecay T3 remotes" run, dispatched on master,
 # that built and qualified every target from one commit. A dry run does all of
-# the work except the attestation and the release, and prints the pin entry to
-# commit. Publishing accepts only the bytes that plugin/t3/companion-pins.json
+# the work except the publication, and prints the pin entry to commit. npm
+# never lets a published version change. Publishing accepts only the bytes that plugin/t3/companion-pins.json
 # on master already names. See plugin/t3/DISTRIBUTION.md.
 name: T3 companion release
 
@@ -19,7 +19,7 @@ on:
         required: true
         type: string
       mode:
-        description: publish makes the release public and permanent
+        description: publish makes the packages public and permanent
         required: true
         type: choice
         options: [dry-run, publish]
@@ -52,13 +52,10 @@ jobs:
       T3_ROOT: ${{ github.workspace }}/t3code
     outputs:
       t3_revision: ${{ steps.source.outputs.t3_revision }}
-      release_id: ${{ steps.state.outputs.release_id }}
-      url: ${{ steps.state.outputs.url }}
-      archive_sha256: ${{ steps.state.outputs.archive_sha256 }}
-      companion_sha256: ${{ steps.state.outputs.companion_sha256 }}
-      previous_url: ${{ steps.state.outputs.previous_url }}
-      previous_archive_sha256: ${{ steps.state.outputs.previous_archive_sha256 }}
-      previous_companion_sha256: ${{ steps.state.outputs.previous_companion_sha256 }}
+      pin: ${{ steps.state.outputs.pin }}
+      previous: ${{ steps.state.outputs.previous }}
+      packages: ${{ steps.state.outputs.packages }}
+      artifact_id: ${{ steps.artifact.outputs.artifact-id }}
     steps:
       - name: Require one commit and its own successful master run
         id: run
@@ -97,6 +94,7 @@ jobs:
           sparse-checkout: |
             plugin/t3/companion-pins.json
             plugin/t3/companion-release.mjs
+            scripts/publish-npm-packages.mjs
 
       - name: Read the T3 revision that commit was built with
         id: source
@@ -137,7 +135,7 @@ jobs:
           run-id: ${{ inputs.run_id }}
           github-token: ${{ github.token }}
 
-      - name: Merge the targets, check every receipt and pack the archive
+      - name: Merge the targets, check every receipt and pack the npm packages
         env:
           ATTEMPT: ${{ steps.run.outputs.attempt }}
           T3_REVISION: ${{ steps.source.outputs.t3_revision }}
@@ -155,126 +153,103 @@ jobs:
           node plugin/t3/release-candidate.mjs pack "$(jq -er .directory "$RUNNER_TEMP/assembled.json")" \
             "$RUNNER_TEMP/release" "$(jq -er .companionSha256 "$RUNNER_TEMP/assembled.json")"
 
-      - name: Compare with the reviewed pin and earlier releases
+      - name: Compare with the reviewed pin and the registry
         id: state
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          node .release-automation/plugin/t3/companion-release.mjs state "$RUNNER_TEMP/release/pin.json" \
-            "$RUNNER_TEMP"/release/*.tar | tee state
+          release="$RUNNER_TEMP/release"
+          node .release-automation/plugin/t3/companion-release.mjs compare "$release/pin.json" "$release" | tee state
+          cat state >> "$GITHUB_OUTPUT"
           {
-            echo "Mode $MODE, release state: $(sed -n 's/^state=//p' state)"
+            echo "Mode $MODE. Pin entry for plugin/t3/companion-pins.json:"
             echo
-            echo 'Pin entry for plugin/t3/companion-pins.json:'
+            sed 's/^/    /' "$release/pin.json"
             echo
-            sed 's/^/    /' "$RUNNER_TEMP/release/pin.json"
           } >> "$GITHUB_STEP_SUMMARY"
+          # Fails when npm already has one of these versions with other bytes.
+          read -ra packages <<< "$(sed -n 's/^packages=//p' state)"
+          NPM_CLI=$(npm root --global)/npm/bin/npm-cli.js \
+            node .release-automation/scripts/publish-npm-packages.mjs check "${packages[@]/#/$release/}"
           if [[ "$MODE" == publish ]] && ! grep -qx 'pinned=true' state; then
             echo '::error::master has no reviewed pin for this release; commit the entry in the summary first'
             exit 1
           fi
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: artifact
         with:
-          name: companion-archive
+          name: companion-packages
           path: ${{ runner.temp }}/release/
           if-no-files-found: error
           overwrite: true
 
   rehearse:
-    name: Rehearse the packed archive
+    name: Rehearse the packed companion
     needs: candidate
     permissions:
       contents: read
-      attestations: read
     uses: ./.github/workflows/t3-companion-rehearsal.yml
     with:
       commit: ${{ inputs.commit }}
       t3_revision: ${{ needs.candidate.outputs.t3_revision }}
-      archive_sha256: ${{ needs.candidate.outputs.archive_sha256 }}
-      companion_sha256: ${{ needs.candidate.outputs.companion_sha256 }}
-      previous_url: ${{ needs.candidate.outputs.previous_url }}
-      previous_archive_sha256: ${{ needs.candidate.outputs.previous_archive_sha256 }}
-      previous_companion_sha256: ${{ needs.candidate.outputs.previous_companion_sha256 }}
+      pin: ${{ needs.candidate.outputs.pin }}
+      previous: ${{ needs.candidate.outputs.previous }}
 
   publish:
-    name: Attest and publish
+    name: Publish to npm
     needs: [candidate, rehearse]
     if: inputs.mode == 'publish' && github.ref == 'refs/heads/master'
-    runs-on: ubuntu-26.04
-    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
     # Add required reviewers to this environment to gate the job.
     environment: t3-companion-release
-    # This job installs no packages. It runs one dependency-free script from
-    # master and publishes only the archive that the reviewed pin names.
+    # This job installs no dependencies. It runs two scripts from master and
+    # publishes only the packages that the reviewed pin names.
     permissions:
-      contents: write
+      contents: read
       id-token: write
-      attestations: write
     steps:
-      - name: Require immutable releases
-        env:
-          IMMUTABLE_RELEASES: ${{ vars.T3_COMPANION_IMMUTABLE_RELEASES }}
-        run: |
-          [[ "$IMMUTABLE_RELEASES" == true ]] || {
-            echo '::error::turn on immutable releases, then set T3_COMPANION_IMMUTABLE_RELEASES to true'
-            exit 1
-          }
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
           sparse-checkout-cone-mode: false
           sparse-checkout: |
+            .github/actions/publish-npm
             plugin/t3/companion-pins.json
             plugin/t3/companion-release.mjs
-
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "26"
-          package-manager-cache: false
+            scripts/publish-npm-packages.mjs
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: companion-archive
+          artifact-ids: ${{ needs.candidate.outputs.artifact_id }}
           path: ${{ runner.temp }}/release
+          digest-mismatch: error
 
-      - name: Recheck the pin and release state
-        id: state
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26.15.1"
+          package-manager-cache: false
+
+      - name: Recheck the reviewed pin
         run: |
-          node plugin/t3/companion-release.mjs state "$RUNNER_TEMP/release/pin.json" "$RUNNER_TEMP"/release/*.tar | tee state
+          node plugin/t3/companion-release.mjs compare "$RUNNER_TEMP/release/pin.json" "$RUNNER_TEMP/release" | tee state
           grep -qx 'pinned=true' state
 
-      # Attest first, so the archive is never public without its provenance.
-      - name: Attest the archive
-        if: steps.state.outputs.state != 'published'
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+      - uses: ./.github/actions/publish-npm
         with:
-          subject-path: ${{ runner.temp }}/release/*.tar
-
-      - name: Publish the write-once release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          IMMUTABLE_RELEASES: ${{ vars.T3_COMPANION_IMMUTABLE_RELEASES }}
-          RELEASE_ID: ${{ steps.state.outputs.release_id }}
-        run: node plugin/t3/companion-release.mjs publish "$RELEASE_ID" "$RUNNER_TEMP"/release/*.tar
+          directory: ${{ runner.temp }}/release
+          packages: ${{ needs.candidate.outputs.packages }}
+          environment: t3-companion-release
 
   verify-published:
     name: Verify the published bytes
     needs: [candidate, publish]
     permissions:
       contents: read
-      attestations: read
     uses: ./.github/workflows/t3-companion-rehearsal.yml
     with:
       commit: ${{ inputs.commit }}
       t3_revision: ${{ needs.candidate.outputs.t3_revision }}
-      url: ${{ needs.candidate.outputs.url }}
-      archive_sha256: ${{ needs.candidate.outputs.archive_sha256 }}
-      companion_sha256: ${{ needs.candidate.outputs.companion_sha256 }}
-      previous_url: ${{ needs.candidate.outputs.previous_url }}
-      previous_archive_sha256: ${{ needs.candidate.outputs.previous_archive_sha256 }}
-      previous_companion_sha256: ${{ needs.candidate.outputs.previous_companion_sha256 }}
+      pin: ${{ needs.candidate.outputs.pin }}
+      previous: ${{ needs.candidate.outputs.previous }}
+      published: true

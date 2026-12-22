@@ -4,10 +4,9 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
 import { boundedFile, companionManifest, companionName, maxFileBytes, maxMetadataBytes, mergeDistributions,
   pinnedVariants, publish, sha256, stagingPrefix, targetKey } from './distribution.mjs';
-import { archiveName, openArchive, packArchive, pinFor } from './companion-release.mjs';
+import { advertisedTargets, checkedPin, npmRegistry, openPackages, packPackages } from './companion-release.mjs';
 import { requireQualified } from './qualification.mjs';
 
-export const advertisedTargets = ['darwin-arm64', 'linux-x64-glibc', 'win32-x64'];
 const shaPattern = /^[a-f0-9]{64}$/;
 const revisionPattern = /^[a-f0-9]{40}$/;
 const positiveIntegerPattern = /^[1-9][0-9]*$/;
@@ -194,7 +193,7 @@ async function reviewedCandidate(directory, trustedPin) {
     }
   }
   if (remaining.size) throw new Error('Candidate contains assets outside the pinned inventories.');
-  return { evidence, assets, companion };
+  return { evidence, assets, companion, variants };
 }
 
 export async function stageReviewedCandidate(directory, outputRoot, trustedPin) {
@@ -209,25 +208,27 @@ export async function stageReviewedCandidate(directory, outputRoot, trustedPin) 
   return { directory: output, releaseId };
 }
 
-// Pack the reviewed candidate for publication and write the pin that a reviewed
-// commit must carry before that archive can be published.
-export async function packCandidate(directory, outputRoot, trustedPin) {
-  const { evidence } = await reviewedCandidate(directory, trustedPin);
+// Pack the reviewed candidate as one npm package per target and write the pin
+// that a reviewed commit must carry before those packages can be published.
+export async function packCandidate(directory, output, trustedPin) {
+  const { evidence, variants } = await reviewedCandidate(directory, trustedPin);
   const { releaseId, source: { traceDecayRevision } } = evidence;
-  const archive = join(outputRoot, archiveName(releaseId));
-  const { archiveSha256 } = await packArchive(directory, archive);
-  const pin = pinFor({ releaseId, traceDecayRevision, companionSha256: trustedPin, archiveSha256 });
-  await writeFile(join(outputRoot, 'pin.json'), JSON.stringify(pin, null, 2) + '\n', { flag: 'wx' });
-  return { archive, pin };
+  const packages = await packPackages(directory, output, { releaseId,
+    variants: variants.map(variant => ({ ...variant, target: targetKey(variant) })) });
+  const pin = checkedPin({ releaseId, traceDecayRevision, companionSha256: trustedPin, packages });
+  await writeFile(join(output, 'pin.json'), JSON.stringify(pin, null, 2) + '\n', { flag: 'wx' });
+  return pin;
 }
 
-// Read a published archive by URL, or a dry run's local file, and repeat the
+// Read a pinned release from npm, or a dry run's local packages, and repeat the
 // whole review on the received bytes. `output` can then be installed offline.
-export async function verifyArchive(source, archiveSha256, trustedPin, output) {
-  await openArchive(source, archiveSha256, output);
+export async function verifyPackages(pin, source, output) {
+  await openPackages(pin, source, output);
   try {
-    const { evidence, assets } = await reviewedCandidate(output, trustedPin);
-    return { source, releaseId: evidence.releaseId, companionSha256: trustedPin, archiveSha256, assets: assets.length,
+    const { evidence, assets } = await reviewedCandidate(output, pin.companionSha256);
+    if (evidence.releaseId !== pin.releaseId || evidence.source.traceDecayRevision !== pin.traceDecayRevision)
+      throw new Error('The companion packages belong to another release or commit.');
+    return { source, releaseId: evidence.releaseId, companionSha256: pin.companionSha256, assets: assets.length,
       directory: join(output, 'assets') };
   } catch (error) {
     await rm(output, { recursive: true, force: true });
@@ -277,8 +278,9 @@ if (import.meta.main) {
     console.log(JSON.stringify(await stageReviewedCandidate(...args)));
   } else if (command === 'pack' && args.length === 3) {
     console.log(JSON.stringify(await packCandidate(...args)));
-  } else if (command === 'verify-hosted' && args.length === 4) {
-    console.log(JSON.stringify(await verifyArchive(...args)));
+  } else if (command === 'verify-packages' && [2, 3].includes(args.length)) {
+    const [pin, output, source = npmRegistry] = args;
+    console.log(JSON.stringify(await verifyPackages(await metadata(pin), source, output)));
   } else if (command === 'verify-hosted' && args.length === 3) {
     console.log(JSON.stringify(await verifyHostedCandidate(...args)));
   } else {
@@ -286,7 +288,7 @@ if (import.meta.main) {
       + '       release-candidate.mjs assemble <t3-root> <target-inputs> <output-root>\n'
       + '       release-candidate.mjs stage <candidate> <output-root> <trusted-sha256>\n'
       + '       release-candidate.mjs pack <candidate> <output-folder> <trusted-sha256>\n'
-      + '       release-candidate.mjs verify-hosted <archive-https-url-or-file> <archive-sha256> <trusted-sha256> <new-folder>\n'
+      + '       release-candidate.mjs verify-packages <pin.json> <new-folder> [registry-url-or-folder]\n'
       + '       release-candidate.mjs verify-hosted <candidate> <manifest-https-url> <trusted-sha256>');
   }
 }

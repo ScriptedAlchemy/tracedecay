@@ -339,6 +339,25 @@ for kind in rust directory foreign-link; do
   [[ ! -s $gh_log ]]
 done
 
+# npm links its command from the same directory when its prefix is ~/.local.
+reset_install
+npm_package="$tmpdir/home/.local/lib/node_modules/@tracedecay/standalone"
+mkdir -p "$install_dir" "$npm_package/$(dirname "$ENTRY")"
+printf 'npm copy\n' >"$npm_package/$ENTRY"
+ln -s "../lib/node_modules/@tracedecay/standalone/$ENTRY" "$install_dir/tracedecay"
+expect_failure "npm installed $install_dir/tracedecay. Update it with" "$INSTALLER"
+[[ "$(cat "$install_dir/tracedecay")" == "npm copy" && ! -e $package_root ]]
+
+# A copy that PATH finds first still runs after this install, so name it.
+reset_install
+mkdir "$tmpdir/earlier"
+printf '#!/bin/sh\n' >"$tmpdir/earlier/tracedecay"
+chmod +x "$tmpdir/earlier/tracedecay"
+INSTALLER_GH_DIR="$tmpdir/earlier:$tmpdir/gh-bin" run_installer "$INSTALLER" >/dev/null 2>"$tmpdir/shadowed.log"
+grep -Fqx "tracedecay installer: WARNING: PATH finds $tmpdir/earlier/tracedecay before $install_dir/tracedecay. Remove one of them." \
+  "$tmpdir/shadowed.log"
+[[ "$(installed_command)" == "tracedecay 9.8.7-beta.1" ]]
+
 # The live releases payload is hundreds of KB of pretty-printed lines. With the
 # asset URLs near the front and many lines after them, an early-exiting matcher
 # fed by a pipe leaves the writer to die of SIGPIPE under pipefail.

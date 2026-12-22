@@ -46,17 +46,29 @@ def execution_matrix(
     return result
 
 
-def target_assets(
+def package_assets(
     target: dict[str, str], tag: str, profile: str
 ) -> tuple[str, ...]:
+    """Files that carry one build of the application."""
     name = target["name"]
     archive = target["archive"]
     prefix = "tracedecay-beta" if profile == "beta" else "tracedecay"
     return (
         f"{prefix}-{tag}-{name}.{archive}",
         f"{prefix}-{tag}-{name}.mcpb",
-        f"{prefix}-{tag}-{name}.spdx.json",
+        *(validator.npm_asset(package, tag) for package in target.get("npm", [])),
     )
+
+
+def inventory_asset(target: dict[str, str], tag: str, profile: str) -> str:
+    prefix = "tracedecay-beta" if profile == "beta" else "tracedecay"
+    return f"{prefix}-{tag}-{target['name']}.spdx.json"
+
+
+def target_assets(
+    target: dict[str, str], tag: str, profile: str
+) -> tuple[str, ...]:
+    return (*package_assets(target, tag, profile), inventory_asset(target, tag, profile))
 
 
 def plan(
@@ -89,7 +101,7 @@ def plan(
     missing_packages = {
         target["name"]: any(
             asset not in existing
-            for asset in target_assets(target, tag, profile)[:2]
+            for asset in package_assets(target, tag, profile)
         )
         for target in targets
     }
@@ -104,9 +116,9 @@ def plan(
         }
         for target in targets
         if missing_packages[target["name"]]
-        or target_assets(target, tag, profile)[2] not in existing
+        or inventory_asset(target, tag, profile) not in existing
     ]
-    # An archive, its MCPB and its inventory come from one build. If a partial
+    # An archive, its MCPB, npm packages and inventory come from one build. If a partial
     # upload left only some of them, the rebuild replaces the whole set.
     replaced = {
         asset

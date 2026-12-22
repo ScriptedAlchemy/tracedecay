@@ -254,6 +254,8 @@ jobs:
           python3 scripts/test-check-release-artifacts.py
           python3 scripts/test-generate-release-inventory.py
           python3 scripts/test-release-draft.py
+          python3 scripts/test-npm-release-packages.py
+          node --test scripts/publish-npm-packages.test.mjs
 
       # Exercise the release guard scripts when admitting proposed changes.
       - name: Check the release guards

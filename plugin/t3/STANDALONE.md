@@ -26,7 +26,11 @@ process. Conversation operations require no addon, daemon or provider.
 
 Each GitHub release carries this package, built once per platform. The
 platform archive holds its files under `package/`, and the MCPB holds the same
-files under `server/`. On Linux and Apple silicon macOS, `install.sh` verifies
+files under `server/`. On npm, `@tracedecay/standalone-<os>-<cpu>` holds the same
+files, and `@tracedecay/standalone` is a small launcher that depends on all four
+at its exact version. npm installs the one that matches. The launcher runs it in
+process, or names the missing or unsupported platform. `package-npm.mjs` makes
+both from the tested tarball. On Linux and Apple silicon macOS, `install.sh` verifies
 the archive and links `tracedecay` to the unpacked package; see the
 [user guide](../../docs/USER-GUIDE.md#installing-tracedecay). An MCPB host
 asks for the Git checkout to serve and runs
@@ -350,7 +354,7 @@ nor its recovery text quotes the event.
 | `denied`, `invalid-input` | No consent for this session and checkout, or an event this provider does not send | No |
 
 Hosts kill most hooks after five seconds. A hook stops waiting for other writers
-3.5 seconds after it starts so it can still report the result.
+4 seconds after it starts so it can still report the result.
 
 ### Session reads
 
