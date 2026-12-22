@@ -141,7 +141,7 @@ test(`each recorded activity plays at its thread’s last known file at ${width}
             const { threadId, visit } = part.userData;
             if (threadId && visit && part.visible) found[threadId] = { props: part.children.filter(child => child.name.startsWith('work-')).map(child => child.name),
               clipboard: part.children.some(child => child.name === 'task' && child.visible), file: visit.path, at: part.position.toArray(),
-              distance: part.position.distanceTo(lens.position) };
+              distance: part.position.distanceTo(lens.position), head: part.position.clone().setY(part.position.y + .8).project(lens).toArray() };
           });
           return found;
         };
@@ -195,7 +195,15 @@ test(`each recorded activity plays at its thread’s last known file at ${width}
         const { left, right, top, bottom } = label.getBoundingClientRect();
         return { name: label.innerText, left, right, top, bottom };
       }));
-      assert.ok(crowd.every(id => labels.some(({ name }) => name.includes('Agent ' + id))) && labels.some(({ name }) => name.includes('Agent tests')));
+      const labelled = id => labels.some(({ name }) => name.includes('Agent ' + id));
+      assert.ok(labelled('tests') && crowd.filter(labelled).length >= 2, 'the player and two threads are in view');
+      // The end of the line can stand below the edge of a wide view.
+      const heads = await page.evaluate(ids => ids.map(id => window.workers()[id].head), crowd);
+      for (const [i, id] of crowd.entries()) if (!labelled(id)) {
+        const [x, y, z] = heads[i];
+        assert.ok(Math.abs(x) > .9 || Math.abs(y) > .9 || Math.abs(z) >= 1, `${id} is in view at ${heads[i]} without a label`);
+        t.diagnostic(`${id} stands outside the view at ${heads[i].map(n => n.toFixed(2))}`);
+      }
       for (const [i, a] of labels.entries()) for (const b of labels.slice(i + 1))
         assert.ok(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top, `“${a.name}” covers “${b.name}”`);
       if (evidence) await page.screenshot({ path: join(evidence, `${width}-shared.png`) });
