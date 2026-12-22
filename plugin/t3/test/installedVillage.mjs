@@ -1,33 +1,15 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { test } from 'node:test';
-import { promisify } from 'node:util';
 import { AuthOrchestrationReadScope, ORCHESTRATION_V2_WS_METHODS, WS_METHODS } from '@t3tools/contracts';
 import { withVillageHost } from './installedVillageHost.mjs';
 import { hostFixture, openPanel } from './openPanel.mjs';
+import { ownProcessTest } from './ownProcess.mjs';
+import { checkGraphReads } from './projectTravelWorld.mjs';
 import { villageControls, walkVillage } from './walkVillage.mjs';
 
-// Each installation serves a new artifact URL. T3 pins the compiled container
-// name to one URL for the lifetime of its Node process.
-function villageTest(name, run) {
-  test(name, async t => {
-    if (process.env.TD_VILLAGE_CASE) {
-      assert.equal(process.env.TD_VILLAGE_CASE, name);
-      return run(t);
-    }
-    const { NODE_TEST_CONTEXT: _runner, ...env } = process.env;
-    const { stdout } = await promisify(execFile)(process.execPath, [
-      '--test', '--test-concurrency=1', '--test-reporter=tap',
-      '--test-name-pattern=^' + RegExp.escape(name) + '$', import.meta.filename,
-    ], { env: { ...env, TD_VILLAGE_CASE: name }, signal: t.signal })
-      .catch(error => assert.fail(`${error.stdout}\n${error.stderr}`));
-    assert.match(stdout, /^# pass 1$/m);
-    t.diagnostic(stdout);
-  });
-}
+const villageTest = (name, run) => ownProcessTest(import.meta.filename, name, {}, run);
 
 async function configureHost({ web, require, root }) {
   const { pluginReact } = await import(require.resolve('@rsbuild/plugin-react'));
@@ -139,6 +121,7 @@ villageTest('installed village enters a file and method, verifies source and res
     let linkedSource;
     const rosters = [];
     let graphIdentity;
+    const graphs = [];
     let refreshed = false;
     const { page, touch, errors, reads } = await openThreadPanel(t, host, async input => {
       assert.equal(input.cwd, checkout);
@@ -151,11 +134,11 @@ villageTest('installed village enters a file and method, verifies source and res
         assert.ok(await panel.locator('.td-walk').evaluate(walk => walk.contains(document.activeElement)));
       const value = await host.read(id, input);
       if (id === 'checkout-graph') {
-        assert.ok(value.edges.length > 0);
         assert.ok(input.checkoutId);
         graphIdentity ??= input.checkoutId;
         assert.equal(input.checkoutId, graphIdentity);
-        console.log('Native graph', input.paths, value.state, input.checkoutId);
+        graphs.push({ input, result: { ok: true, value } });
+        console.log('Native graph', input.paths, value.state, value.edges.length + ' edges', input.checkoutId);
         if (reread) refreshed = true;
       }
       if (id === 'squad' && value.state === 'ready') rosters.push(value);
@@ -333,6 +316,8 @@ villageTest('installed village enters a file and method, verifies source and res
       console.log('Returned to the exact Open request control while pending, to Attention after expiry');
       await page.close();
       await Promise.all(reads);
+      // Streets load one directory at a time. A street holding a single file has no link between its own doors.
+      checkGraphReads({ id: scope.projectId, head: target.revision, ...host.planted }, graphs);
       assert.deepEqual(errors, []);
     } catch (error) {
       if (!page.isClosed()) console.error('%o', await page.evaluate(() => ({ body: document.body.innerText.slice(0, 1500),

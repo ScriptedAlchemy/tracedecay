@@ -21,6 +21,9 @@ export class Reader {
   run() { return "read"; }
 }
 `;
+// Each cross-file import also carries one call.
+const imports = [['app/index.ts', 'src/consumer.ts'], ['src/consumer.ts', path]];
+const planted = { paths: [path, 'src/consumer.ts', 'app/index.ts'], links: imports, calls: imports };
 const sha256 = text => createHash('sha256').update(text).digest('hex');
 
 function activity(threadId, requestId) {
@@ -154,7 +157,7 @@ export async function withVillageHost(t, visit, links = {}) {
   const gitPath = (checkout, option) => git('-C', checkout, 'rev-parse', '--path-format=absolute', option);
   assert.equal(gitPath(otherRoot, '--git-common-dir'), gitPath(workspaceRoot, '--git-common-dir'));
   assert.notEqual(gitPath(otherRoot, '--show-toplevel'), gitPath(workspaceRoot, '--show-toplevel'));
-  for (const file of [path, 'src/consumer.ts', 'app/index.ts']) {
+  for (const file of planted.paths) {
     assert.deepEqual(await readFile(join(otherRoot, file)), await readFile(join(workspaceRoot, file)), file);
   }
   const target = {
@@ -242,7 +245,7 @@ export async function withVillageHost(t, visit, links = {}) {
       assert.deepEqual(analysis.symbols, [{ path, line: target.line, name: target.name, sha256: target.sha256 }]);
       return visit({
         scope, workspaceRoot, otherRoot, destination, release, entry: active, read, advance, expire,
-        target, request, requestStatus, readProjection, moveToLinkedWorktree, permissions: host.principal.scopes,
+        target, planted, request, requestStatus, readProjection, moveToLinkedWorktree, permissions: host.principal.scopes,
         readFileAt: input => execute(source.readFile(input)),
         membership: ids => execute(projection.getThreadLinkMetadata(ids)),
       });
