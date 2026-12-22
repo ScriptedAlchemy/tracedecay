@@ -1,5 +1,10 @@
 # Holographic memory. Retrieval & entity quality evaluation
 
+> **Retired implementation.** This describes the Rust fact store last shipped
+> in [`v1.0.0-beta.141`](https://github.com/ScriptedAlchemy/tracedecay/tree/39910b1e620ac43bf0f8f60d4f6dd4b11760a72a).
+> The crate paths below resolve at that tag. Current decision search is
+> described in [workflow ownership](../plugin/t3/OWNERSHIP.md).
+
 This document maps the current project-memory recall pipeline (candidate
 generation, scoring, fusion) and the entity extractor that feeds it, then
 records which of the previously-identified quality risks still hold against

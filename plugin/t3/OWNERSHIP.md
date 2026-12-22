@@ -34,7 +34,7 @@ T3 grant.
 | Join graph edges and select bounded rows | File impact uses native caller and test attribution. The project reader asks the addon for status, symbols or callers from the retained generation. | [Native selector tests](test/nativeSelector.test.mjs) use a 64-file, 498-node fixture. A caller query transfers two files, two symbols and one edge. Status transfers no graph rows. Repeated reads reuse the generation, and an equal-length edit sends one source body and 63 digests. |
 | Score project-memory candidates | [Decision search](src/decisionSearch.ts) selects candidates in Effect and sends batches of up to 32 to `rankBatch`. The addon computes MAP-C scores off the event loop and opens no store. | [Addon conformance](../../crates/tracedecay-engine-node/tests/conformance.cjs) checks the score components, bounded admission, cancellation and event-loop progress during a full batch. |
 
-The hosted addon builds without Rust live-source discovery and scanning. The
+The Rust workspace cannot discover or scan a checkout. The
 reader uses Git and the filesystem to discover and verify saved source. Project
 code search scores symbol names in JavaScript. Other graph queries still send
 facts to JavaScript, which filters verified spans and traverses them for the
@@ -46,6 +46,33 @@ display heuristic candidates. Reaching tests traverse verified call edges.
 File impact and project-code queries still traverse those edges separately.
 The operation counts above establish how much data crosses the addon boundary.
 Comparative end-to-end timings for native ranking and graph joins remain open.
+
+### Crates that remain
+
+`//crates/tracedecay-engine-node:addon` is the only Rust artifact shipped.
+Every other workspace crate stays because that build links it.
+
+| Crate | What the addon uses it for |
+| --- | --- |
+| `tracedecay-engine-node` | The Node-API surface and its admission limits. |
+| `tracedecay-code-extraction` | Grammars and extractors for every advertised language. |
+| `tracedecay-code-index` | Chunks, symbol identity, edge resolution, test attribution and the in-memory sealed generation. |
+| `tracedecay-graph-db`, `tracedecay-store`, `tracedecay-private-fs` | Sealing a generation encodes one graph page per file and sizes its rows. That code uses the graph identity and row types. The addon opens no graph database, and no query reads those pages. |
+| `tracedecay-memory-ranking` | MAP-C scores for `rankBatch`. |
+| `tracedecay-privacy` | Redaction of source before it is indexed or returned. |
+| `tracedecay-process-resources` | The memory budget that admits each generation. |
+| `tracedecay-domain` | Validated identities, spans, digests and sanitization receipts shared by the crates above. |
+
+The persistent half of the graph crates (publication, recovery and the
+interactive reader) has tests but no shipped caller. Removing it changes the
+sealed generation format, which lives only in memory. That is the next Rust
+code to retire.
+
+The storage runtimes, application contracts, tool catalog, routing policy,
+temporal query engine and checkout scanner were removed with the Rust
+application. Nothing current reads a native profile. Use the
+[owning release](../../docs/REMOTE-BRAIN-RETIREMENT.md#get-the-owning-release)
+to read, export or erase one.
 
 Build `//crates/tracedecay-engine-node:addon` with Bazel through `scripts/dev`.
 Set `TRACEDECAY_ENGINE_ADDON` to the built file and run the conformance and
