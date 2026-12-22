@@ -247,11 +247,12 @@ export async function walkVillage(t, page, { target, touch, advance, checkSource
   await hold('ArrowUp', 'Gate');
   if (touch) await button('Enter building', walk).tap();
   const hall = touch ? walk.locator('[data-interior="civic"]') : walk;
+  // Going up surveys the parent street with Git, as entering a folder does.
   await activate(button('Parent folder', hall));
   await page.waitForFunction(key => {
     const stopped = document.querySelector('.td-walk[data-zone="Gate"]:not([data-follow="walking"])');
     return stopped?.dataset.road === key && document.querySelector('.td-town canvas')?.dataset.gate === key;
-  }, folderGate);
+  }, folderGate, { timeout: 35000 });
   assert.equal(await address(), folder);
   assert.ok(await walk.evaluate(node => node === document.activeElement));
   await capture('08-folder-return');
