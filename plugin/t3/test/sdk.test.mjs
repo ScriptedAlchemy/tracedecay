@@ -50,6 +50,7 @@ test('a clean consumer builds, packages and installs both remotes after the SDK 
   for (const file of [
     'LICENSE', 'NOTICE', 'crates/tracedecay-engine-node/Cargo.toml',
     'dashboard/src', 'dashboard/scripts/bramblewick-index', 'plugin/t3',
+    'scripts/publish-npm-packages.mjs',
   ])
     await cp(join(root, file), join(cwd, file), { recursive: true,
       filter: file => !['node_modules', 'test', 'dist'].some(name => file === join(root, 'plugin/t3', name)) });

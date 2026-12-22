@@ -10,8 +10,8 @@ After changing a grammar, run the extraction and index suites and build the
 actual engine.
 
 ```sh
-scripts/dev bazel test //crates/tracedecay-code-extraction/... //crates/tracedecay-code-index/... --test_output=errors
-scripts/dev bazel build //crates/tracedecay-engine-node:addon
+bazel test //crates/tracedecay-code-extraction/... //crates/tracedecay-code-index/... --test_output=errors
+bazel build //crates/tracedecay-engine-node:addon
 ```
 
 For a release, exercise the installed application on each advertised
