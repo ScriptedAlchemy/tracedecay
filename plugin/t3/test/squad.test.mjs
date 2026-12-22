@@ -609,6 +609,90 @@ test('a transient read failure is retried with backoff and never publishes parti
   assert.deepEqual(threadKeys(store), ['thread/one']);
 });
 
+test('one unreadable thread leaves its siblings current and is read again after a restart', async () => {
+  const store = workerStore();
+  const ids = ['one', 'pi', 'two'];
+  await store.run(ids);
+  const change = threadId => ({ sequence: 1, subject: 'thread', eventType: 'message.updated', threadId, membership: 'present' });
+  let reason = 'internal';
+  const reads = [];
+  const threadSource = (id, archived) => {
+    reads.push(id);
+    const source = sourceFor(id, {}, archived, false, undefined);
+    return id === 'pi' && reason ? { ...source, readWorkspace: Effect.fail(new FeatureEvidenceError({ reason })) } : source;
+  };
+  const window = cursor => ({ cursor: 'checkpoint-2', completeness: 'complete',
+    items: cursor === 'checkpoint-1' ? ids.map(change) : [] });
+  let publications;
+  await store.run(ids, undefined, { threadSource, window, onReady: async () => {
+    publications ??= store.commits.length;
+    const page = await readSquadPage(store);
+    assert.equal(page.state, 'ready');
+    assert.deepEqual(page.threads.map(row => row.threadId), ids);
+    const [one, pi, two] = page.threads;
+    assert.doesNotMatch(two.gaps.join(' '), /could not be read/);
+    assert.equal(pi.actors.length, 1, 'the last known evidence stays visible');
+    assert.match(pi.gaps.join(' '), /could not be read/);
+    assert.doesNotMatch(one.gaps.join(' '), /could not be read/);
+    const { coverage } = squadForProject('project', page.threads, false);
+    assert.equal(coverage.actors, 'partial');
+    assert.match(coverage.reasons.join(' '), /could not be read/);
+    // Outlast two retries. A repeated failure must not publish anything.
+    if (reads.filter(id => id === 'pi').length < 3) await new Promise(done => setTimeout(done, 2_000));
+  } });
+  assert.deepEqual(reads, ['one', 'pi', 'two', 'pi', 'pi'], 'only the failed thread is retried');
+  assert.equal(store.commits.length, publications);
+  assert.deepEqual(checkpointOf(store).unread, ['pi']);
+  assert.equal(checkpointOf(store).cursor, 'checkpoint-2');
+
+  // A restart still owes the read although its change is behind the cursor.
+  reads.length = 0;
+  await store.run(ids, undefined, { threadSource, window });
+  assert.deepEqual(reads, ['pi']);
+  assert.deepEqual(checkpointOf(store).unread, ['pi']);
+  reason = undefined;
+  reads.length = 0;
+  await store.run(ids, undefined, { threadSource, window, onReady: async () => {
+    const { threads } = await readSquadPage(store);
+    assert.doesNotMatch(JSON.stringify(threads), /could not be read/);
+  } });
+  assert.deepEqual(reads, ['pi']);
+  assert.equal(checkpointOf(store).unread, undefined);
+});
+
+test('an unreadable new thread is named as incomplete, and a removed one is forgotten', async () => {
+  const store = workerStore();
+  const threadSource = (id, archived) => {
+    const source = sourceFor(id, {}, archived, false, undefined);
+    return id === 'pi' && !archived ? { ...source, readWorkspace: Effect.fail(new Error('undecodable')) } : source;
+  };
+  await store.run(['one', 'pi'], undefined, { threadSource, onReady: async () => {
+    const { threads } = await readSquadPage(store);
+    assert.deepEqual(threads.map(row => [row.threadId, row.actors.length]), [['one', 1], ['pi', 0]]);
+    assert.equal(squadForProject('project', threads, false).coverage.actors, 'partial');
+  } });
+  await store.run(['one', 'pi'], undefined, { threadSource, archived: ['pi'] });
+  assert.deepEqual(threadKeys(store), ['thread/one']);
+  assert.equal(checkpointOf(store).unread, undefined);
+});
+
+test('failures across many threads stop publication instead of hiding a failed source', async () => {
+  const store = workerStore();
+  const ids = Array.from({ length: 65 }, (_, i) => 'thread-' + i);
+  let failing = true;
+  let passes = 0;
+  await store.run(ids, undefined, {
+    onWindow: async () => { if (++passes === 2) failing = false; },
+    threadSource: (id, archived) => {
+      const source = sourceFor(id, {}, archived, false, undefined);
+      return failing ? { ...source, readWorkspace: Effect.fail(new FeatureEvidenceError({ reason: 'unavailable' })) } : source;
+    },
+  });
+  assert.equal(checkpointOf(store).cursor, 'checkpoint-1');
+  assert.equal(checkpointOf(store).unread, undefined);
+  assert.doesNotMatch(JSON.stringify([...store.records.values()]), /could not be read/);
+});
+
 test('an archived thread is removed on catch-up and on rebuild, and restored when unarchived', async () => {
   const store = workerStore();
   await store.run(['one', 'two']);

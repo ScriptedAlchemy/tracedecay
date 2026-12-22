@@ -137,7 +137,7 @@ compaction row, and no provider summary text may appear in derived records.
 | Claude Agent SDK | `claude_compact_after_peer_turn`, `claude_compact_after_resume_wake`, `claude_compact_after_peer_turn_no_echo` | Completed status and time. The no-echo replay runs `/compact` but records no compaction item, so the status stays blank and no gap is reported. |
 | Kiro | `kiro_compaction` | Completed status and time. |
 | OpenCode v2 | `opencode2_compaction` | Completed status and time. The summary stays in T3. |
-| Pi | `pi_compaction` | A failed attempt, then a completed one. The roster shows the completion. Hosts that cap evidence identifiers at 512 characters fail the whole read for this thread, because its nested item IDs are longer. The project roster then stays in `retrying`. |
+| Pi | `pi_compaction` | A failed attempt, then a completed one. The roster shows the completion. Hosts that cap evidence identifiers at 512 characters fail the whole read for this thread, because its nested item IDs are longer. The thread is marked as incomplete while the rest of the project stays current. |
 | Codex, Cursor, Fx, Muse, ACP registry | None | Not verified. Their adapters can emit compaction items, but no recorded transcript exercises them. |
 
 Each case also archives, restores and deletes the replayed thread. An
@@ -151,6 +151,16 @@ Oversized records and history beyond the display budget are omitted with
 a named coverage gap. Delegated
 children that leave the project are covered by the
 [roster membership check](#interpreting-native-hook-events).
+
+### Unreadable threads
+
+One thread that cannot be read does not hold back the others. The worker
+publishes the readable threads and keeps the last known row for the failed one
+with a named coverage gap. A thread that was never read appears without actors.
+The checkpoint lists these threads and commits with the change cursor, so a
+restart reads them again. Retries slow from 100 ms to one minute and publish
+nothing until the thread can be read. When more than 64 threads fail, the worker
+treats the source as unavailable and the project stays in `retrying`.
 
 ### Reproduce hosted worker reads
 

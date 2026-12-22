@@ -17,6 +17,7 @@ import {
 import { FeatureServiceError, FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
 import * as Effect from 'effect/Effect';
 import * as Result from 'effect/Result';
+import * as Schedule from 'effect/Schedule';
 import * as Schema from 'effect/Schema';
 import type { FileObservation, ToolObservation } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 
@@ -52,6 +53,10 @@ const byteLength = (value: unknown) => new TextEncoder().encode(JSON.stringify(v
 const threadDisplayBudget = 48000;
 const maxMembershipReads = 64;
 const maxRetainedHistories = 8;
+// More failures than this mean the evidence source is failing, not a thread.
+const maxUnreadThreads = 64;
+const maxUnreadRetryMs = 60_000;
+const unreadGap = 'The latest activity in a thread could not be read. TraceDecay is retrying.';
 const isStorageKey = Schema.is(FeatureProjectStorageRecord.fields.key);
 
 const isEvidenceError = Schema.is(FeatureEvidenceError);
@@ -185,6 +190,8 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
   let watermark = saved?.watermark;
   let lastReplayGap = saved?.lastReplayGap;
   let revision = initial.revision;
+  const unread = new Set<ThreadId>(saved?.unread as readonly ThreadId[] | undefined);
+  let unreadDelay = 100;
   const histories = new Map<ThreadId, ThreadHistory>();
   const publish = Effect.fn('TraceDecay.publish')(function* (
     checkpoint: Change, updates: Change[], reset: boolean,
@@ -200,8 +207,17 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
       type: 'checkpoint', cache, cursor,
       ...(watermark !== undefined && { watermark }),
       ...(lastReplayGap && { lastReplayGap }),
+      ...(unread.size > 0 && { unread: [...unread] }),
     },
   }) as const;
+  // Keep what was last known about the thread and say that it is incomplete.
+  const unreadThread = Effect.fn('TraceDecay.unreadThread')(function* (threadId: ThreadId, known: boolean) {
+    const { record } = known ? yield* storage.read(collection.localId, PREFIX + threadId) : { record: null };
+    const previous = record && (yield* decodeThread(record.value));
+    return encodeThread(previous ? { ...previous, gaps: [...new Set([...previous.gaps, unreadGap])] } : {
+      type: 'thread', threadId, revision: '', actors: [], operations: [], requests: [], gaps: [unreadGap],
+    });
+  });
   const readWindow = Effect.fn('TraceDecay.readWindow')(function* (start: string | null) {
     const members = new Map<ThreadId, 'present' | 'removed'>();
     const visited = new Set<string>();
@@ -228,6 +244,7 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
     if (rebuild) {
       histories.clear();
       members.clear();
+      unread.clear();
       let batch = yield* context.worktrees({ limit: 64 });
       while (true) {
         for (const row of batch.items) if (!row.archived) members.set(row.threadId, 'present');
@@ -235,6 +252,8 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
         batch = yield* context.worktrees({ limit: 64, afterThreadId: batch.nextThreadId! });
       }
     }
+    const changed = members.size > 0;
+    for (const id of unread) if (!members.has(id)) members.set(id, 'present');
     // An empty window can advance past other projects' events. Persist that
     // progress so a restart does not replay the window or hit a pruned cursor.
     if (rebuild || members.size > 0 || cursor !== page.cursor) {
@@ -249,9 +268,13 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
         if (membership === 'present') {
           const source = yield* evidence.thread(id).pipe(
             Effect.flatMap((thread) => readThread(thread, id, context.project, history)),
+            // A thread that is still being written can change during its read.
+            Effect.retry({ times: 2, schedule: Schedule.spaced('100 millis'),
+              while: error => isEvidenceError(error) && error.reason === 'stale' }),
             Effect.result,
           );
           if (Result.isSuccess(source)) {
+            unread.delete(id);
             change = { type: 'put', key, value: bounded(source.success) };
             histories.set(id, history);
             if (histories.size > maxRetainedHistories) {
@@ -259,9 +282,15 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
               if (!oldest.done) histories.delete(oldest.value);
             }
           } else if (source.failure._tag !== 'FeatureEvidenceError' || source.failure.reason !== 'invalid-scope') {
-            return yield* source.failure;
-          }
-        }
+            if (unread.has(id)) continue;
+            if (unread.size === maxUnreadThreads) return yield* source.failure;
+            // The marker commits with the cursor, so a restart reads this
+            // thread again even though its change event is behind the cursor.
+            unread.add(id);
+            unreadDelay = 100;
+            change = { type: 'put', key, value: yield* unreadThread(id, !rebuild) };
+          } else unread.delete(id);
+        } else unread.delete(id);
         const size = byteLength(change);
         if (changes.length >= (reset ? 62 : 63) || bytes + size > 230000) {
           yield* publish(checkpointChange(null), changes, reset);
@@ -280,11 +309,15 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
           lastReplayGap = { afterSequence: watermark, throughSequence: page.watermark };
       }
       watermark = page.watermark;
-      yield* publish(checkpointChange(page.cursor), changes, reset);
+      // Another failed retry has nothing to add to the last publication.
+      if (reset || changed || changes.length > 0 || cursor !== page.cursor)
+        yield* publish(checkpointChange(page.cursor), changes, reset);
     }
     cursor = page.cursor;
     progress.state = 'ready';
-    const woke = yield* evidence.awaitChange(cursor).pipe(Effect.result);
+    const wait = evidence.awaitChange(cursor);
+    const woke = yield* (unread.size === 0 ? wait : wait.pipe(Effect.timeoutOption(unreadDelay))).pipe(Effect.result);
+    unreadDelay = Math.min(maxUnreadRetryMs, unreadDelay * 2);
     if (Result.isFailure(woke)) {
       if (!rejectedCursor(woke.failure)) return yield* Effect.fail(woke.failure);
       cursor = null;
