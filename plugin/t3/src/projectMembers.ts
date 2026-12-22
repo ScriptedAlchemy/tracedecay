@@ -62,15 +62,20 @@ export const listMembers = Effect.fn('TraceDecay.listMembers')(function* (
   });
 
   // What stands in the project's folder can change at any time, so it is always read again.
-  const home = yield* query({}, { members: { environmentId } }).pipe(Effect.flatMap(decode),
-    Effect.mapError(() => new FeatureProjectStorageError({ reason: 'unavailable' })));
+  const home = Option.getOrUndefined(yield* query({}, { members: { environmentId } }).pipe(Effect.flatMap(decode), Effect.option));
+  // T3 refuses to read a project folder that is not a checkout itself. The
+  // repositories it lists there are still open, without a path to an entrance.
+  if (!home) {
+    if (!repositories.length) return yield* new FeatureProjectStorageError({ reason: 'unavailable' });
+    partial = true;
+  }
   type Container = { readonly key?: string; readonly selection: Selection; readonly listing: typeof Members.Type };
-  const containers: Container[] = [{ selection: {}, listing: home }];
+  const containers: Container[] = home ? [{ selection: {}, listing: home }] : [];
   const listed = new Map<string, Member>();
   for (const { id, name } of repositories) {
     const listing = yield* read({ repository: id }, id);
     // The project's own checkout is the town itself.
-    if (!listing || listing.checkoutId === home.checkoutId) continue;
+    if (!listing || listing.checkoutId === home?.checkoutId) continue;
     const key = repositoryKey(id);
     listed.set(listing.checkoutId, { key, name, repository: id, generation: id, checkoutId: listing.checkoutId });
     containers.push({ key, selection: { repository: id }, listing });
@@ -108,5 +113,5 @@ export const listMembers = Effect.fn('TraceDecay.listMembers')(function* (
   // A repository someone added to the project from elsewhere has no entrance in its folder.
   for (const member of listed.values()) if (!placed.has(member.key)) members.set(member.key, member);
   const rows = [...members.values()].sort((a, b) => Number(!!a.closed) - Number(!!b.closed));
-  return { checkoutId: home.checkoutId, members: rows.slice(0, maxMembers), partial: partial || rows.length > maxMembers };
+  return { ...(home && { checkoutId: home.checkoutId }), members: rows.slice(0, maxMembers), partial: partial || rows.length > maxMembers };
 });

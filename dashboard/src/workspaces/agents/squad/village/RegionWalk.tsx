@@ -120,11 +120,17 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
     tell('');
   }
   useLayoutEffect(() => () => {
-    active.current?.abort();
     for (const request of pending.current.values()) request.abort();
     pending.current.clear();
     halt();
   }, [scopeKey, registry, readGraph, regionPlaces]);
+  useLayoutEffect(() => () => active.current?.abort(), [scopeKey, readGraph, regionPlaces]);
+  // Places and claims keep arriving while someone walks in. Only a change to the place they enter ends that visit.
+  const entering = useRef<TravelPlace | undefined>(undefined);
+  useLayoutEffect(() => {
+    const place = entering.current;
+    if (place && (!place.generation || projects.get(place.id)?.generation !== place.generation)) active.current?.abort();
+  }, [projects]);
 
   // Streaming follows the walker, never the player's choice of page.
   const walker = useRef<{ lane: Place; path: string } | undefined>(undefined);
@@ -415,6 +421,7 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
     }
     const controller = new AbortController();
     active.current = controller;
+    entering.current = project;
     tell('Reading ' + project.label + '…');
     try {
       const survey = await readRegion(project.id, { directory, offset, branches: false }, controller.signal);

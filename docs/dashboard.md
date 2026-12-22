@@ -81,9 +81,26 @@ What counts as new: a renamed or moved file, and a checkout you move, copy or
 clone again. Each linked worktree is a checkout with its own place and lots. Two
 dashboards on the same checkout share one map.
 
+## Open a folder of repositories
+
+The path you open can be a folder that is not a Git checkout. The dashboard
+finds the repositories inside it and reads each one as its own checkout, with
+its own revision, land and files. A checkout can also hold submodules and nested
+repositories. Choose one in the **Checkout** picker, or open its entrance.
+
+- A repository is opened only if its `.git` folder is inside its own folder, or
+  its Git data names that folder. A link that leaves the folder is never followed.
+- A submodule that isn't checked out keeps an entrance that says so.
+- Files of the folder itself show names and sizes. There is no revision, so they
+  have no source view or code links. Hidden files and `node_modules` are left out.
+- Up to 128 repositories and 20,000 loose files are listed, nearest the top first.
+- A repository you add appears after **Refresh checkout**. It gets new land, and
+  nothing else moves.
+- Withdrawing the folder withdraws everything inside it.
+
 To authorize additional checkouts for this listener, pass
-`--dashboard-projects /path/to/projects.json` at launch. Use absolute Git
-worktree roots in the operator-owned JSON file. For example:
+`--dashboard-projects /path/to/projects.json` at launch. Use absolute paths of
+Git worktrees or folders in the operator-owned JSON file. For example:
 
 ```json
 [

@@ -225,6 +225,27 @@ describe('the saved map', { concurrency: 3 }, () => {
     assert.deepEqual(await session(launch('one', ['two', 'three', 'four'])), back);
   });
 
+  test('the command opens a folder of repositories, and a restart keeps each of them in place', async t => {
+    const { temp, roots, launch } = await world(t, ['one', 'two']);
+    roots.estate = join(temp, 'estate');
+    await mkdir(roots.estate);
+    await writeFile(join(roots.estate, 'todo.txt'), '');
+    for (const name of ['one', 'two']) await rename(roots[name], join(roots.estate, name));
+    const seen = await session(launch('estate'), async dashboard => {
+      const { status } = await dashboard.request('source', { symbol: { filePath: 'todo.txt', name: 'x' } });
+      assert.equal(status, 404, 'A folder has no symbols to look up');
+      return dashboard.map();
+    });
+    assert.deepEqual(Object.keys(seen).sort(), ['estate', 'one', 'two']);
+    assert.deepEqual(Object.keys(seen.one.files).sort(), ['m.ts', 'n.ts', 'o.ts']);
+    await rename(join(roots.estate, 'one'), join(temp, 'one'));
+    const without = await session(launch('estate'));
+    assert.deepEqual(without.two, seen.two);
+    assert.equal(without.one, undefined);
+    await rename(join(temp, 'one'), join(roots.estate, 'one'));
+    assert.deepEqual(await session(launch('estate')), seen);
+  });
+
   test('--dashboard-map names another file or turns saving off', async t => {
     const { temp, roots, file, launch } = await world(t, ['one', 'two']);
     const off = await session(launch('one', [], ['--dashboard-map', 'off']), async dashboard => {

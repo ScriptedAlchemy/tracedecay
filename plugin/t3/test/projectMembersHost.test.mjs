@@ -1,0 +1,145 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import * as Effect from 'effect/Effect';
+import * as Schedule from 'effect/Schedule';
+import { sharedRegions } from '../../../dashboard/src/workspaces/agents/squad/village/worldPlan.ts';
+import { identity } from '../src/schema.ts';
+import { fixtureHost } from './fixtureHost.mjs';
+
+const env = { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid',
+  '-c', 'protocol.file.allow=always', ...args], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] }).toString();
+async function repository(root, name) {
+  await mkdir(join(root, 'src'), { recursive: true });
+  git(root, 'init', '-q', '-b', 'main');
+  await writeFile(join(root, 'src/app.ts'), `export function ${name}() { return 1; }\n`);
+  git(root, 'add', 'src');
+  git(root, 'commit', '-qm', name);
+  return root;
+}
+
+test('T3 reads every checkout in a project folder, keeps their land and refuses one that left',
+  { skip: !process.env.T3_ROOT, timeout: 170000 }, async t => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'td-members-host-')));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const host = await fixtureHost(t, 'alpha', undefined, join(root, 'host'));
+    const folder = host.workspaceRoot;
+    await mkdir(folder, { recursive: true });
+    const library = await repository(join(root, 'library'), 'library');
+    const api = await repository(join(folder, 'api'), 'api');
+    await repository(join(folder, 'web'), 'web');
+    git(api, 'submodule', '--quiet', 'add', library, 'vendor/library');
+    git(api, 'commit', '-qm', 'library');
+    // T3 looks two folders deep. This one is further down.
+    await repository(join(folder, 'a/b/c'), 'deep');
+    await repository(folder, 'town');
+
+    let requests = 0;
+    const invoke = (operationId, input = {}, operationVersion = '1') => Effect.gen(function* () {
+      const runtime = yield* host.Runtime.FeatureRuntime;
+      const result = yield* runtime.invoke({ ...identity, generation: runtime.catalog[0].generation, operationId, operationVersion,
+        requestId: 'members-' + ++requests, deadlineMs: 30000,
+        scope: { type: 'project', environmentId: host.environmentId, projectId: 'alpha' }, input }, host.principal)
+        .pipe(Effect.mapError(({ code }) => new Error(operationId + ' ' + JSON.stringify(input) + ': ' + code)));
+      return result.value;
+    });
+    const patient = effect => Effect.gen(function* () {
+      for (let attempt = 0; ; attempt++) {
+        const result = yield* Effect.result(effect);
+        if (result._tag === 'Success') return result.success;
+        if (attempt === 40) return yield* Effect.fail(result.failure);
+        yield* Effect.sleep('250 millis');
+      }
+    });
+    // The first listing can come before the folder's own reader has started. It says so, and is asked for again.
+    const listing = patient(invoke('project-members').pipe(Effect.filterOrFail(({ partial, checkoutId }) => !partial && checkoutId)));
+    const top = { directory: '', offset: 0, branches: false };
+    const select = ({ repository, submodule }) => ({ ...(repository && { repository }), ...(submodule && { submodule }) });
+
+    await host.run(host.createProject, host.infrastructure);
+    const before = await host.run(Effect.gen(function* () {
+      const { members, checkoutId } = yield* listing;
+      const by = path => members.find(row => row.path === path);
+      assert.deepEqual(members.map(row => row.path).sort(), ['a/b/c', 'api', 'vendor/library', 'web']);
+      assert.equal(by('a/b/c').closed, 'not-listed');
+      assert.equal(by('vendor/library').within, by('api').key);
+      assert.ok(!JSON.stringify(members).includes(root));
+
+      const home = yield* patient(invoke('project-map', top));
+      assert.equal(home.checkoutId, checkoutId);
+      assert.ok(home.entries.every(entry => Number.isSafeInteger(entry.parcel)));
+      const land = { alpha: yield* patient(invoke('project-land')) };
+      const seen = new Set([checkoutId]);
+      for (const [path, name] of [['api', 'api'], ['web', 'web'], ['vendor/library', 'library']]) {
+        const at = select(by(path));
+        const map = yield* patient(invoke('project-map', { ...top, directory: 'src', ...at }));
+        assert.equal(map.checkoutId, by(path).checkoutId);
+        assert.ok(map.head);
+        seen.add(map.checkoutId);
+        // The same path names a different file, with different code, in each checkout.
+        const found = yield* patient(invoke('project-places', { checkoutId: map.checkoutId, head: map.head, search: name, ...at }, '2'));
+        assert.deepEqual(found.hits.map(hit => [hit.path, hit.name]), [['src/app.ts', name]]);
+        const graph = yield* patient(invoke('project-graph', { checkoutId: map.checkoutId, head: map.head, paths: ['src/app.ts'], ...at }));
+        assert.equal(graph.checkoutId, map.checkoutId);
+        assert.equal(graph.state, 'partial');
+        // One checkout's address never opens another.
+        const crossed = yield* invoke('project-graph', { checkoutId, head: map.head, paths: ['src/app.ts'], ...at });
+        assert.equal(crossed.state, 'unavailable');
+        land[path] = yield* patient(invoke('project-land', at));
+      }
+      assert.equal(seen.size, 4);
+      assert.equal(sharedRegions(Object.entries(land)).land.size, 4);
+      return { land, web: by('web'), api: by('api') };
+    }));
+
+    await repository(join(folder, 'aaa'), 'aaa');
+    await rename(join(folder, 'web'), join(root, 'web'));
+    await host.run(Effect.gen(function* () {
+      const { members } = yield* listing;
+      const by = path => members.find(row => row.path === path);
+      assert.equal(by('web'), undefined);
+      assert.equal((yield* Effect.result(invoke('project-map', { ...top, ...select(before.web) })))._tag, 'Failure');
+      const added = yield* patient(invoke('project-land', select(by('aaa'))));
+      // A restarted host puts the new repository on free land and moves nothing.
+      const again = { alpha: yield* patient(invoke('project-land')) };
+      for (const path of ['api', 'vendor/library']) again[path] = yield* patient(invoke('project-land', select(by(path))));
+      for (const path of Object.keys(again)) assert.deepEqual(again[path], before.land[path], path);
+      assert.equal(sharedRegions([...Object.entries(before.land), ['aaa', added]]).land.size, 5);
+      yield* Effect.promise(() => rename(join(root, 'web'), join(folder, 'web')));
+      const web = (yield* listing).members.find(row => row.path === 'web');
+      assert.equal(web.key, before.web.key);
+      assert.deepEqual(yield* patient(invoke('project-land', select(web))), before.land.web);
+    }));
+  });
+
+test('T3 opens the repositories of a project folder that is not a checkout itself',
+  { skip: !process.env.T3_ROOT, timeout: 170000 }, async t => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'td-members-folder-')));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const host = await fixtureHost(t, 'alpha', undefined, join(root, 'host'));
+    for (const name of ['api', 'web']) await repository(join(host.workspaceRoot, name), name);
+    let requests = 0;
+    const invoke = (operationId, input) => Effect.gen(function* () {
+      const runtime = yield* host.Runtime.FeatureRuntime;
+      return (yield* runtime.invoke({ ...identity, generation: runtime.catalog[0].generation, operationId, operationVersion: '1',
+        requestId: 'folder-' + ++requests, deadlineMs: 30000,
+        scope: { type: 'project', environmentId: host.environmentId, projectId: 'alpha' }, input }, host.principal)).value;
+    }).pipe(Effect.retry({ times: 40, schedule: Schedule.spaced('250 millis') }));
+    await host.run(host.createProject, host.infrastructure);
+    await host.run(Effect.gen(function* () {
+      const { members } = yield* invoke('project-members', {});
+      assert.deepEqual(members.map(row => row.name).sort(), ['api', 'web']);
+      const claims = [];
+      for (const { repository, checkoutId } of members) {
+        const map = yield* invoke('project-map', { directory: 'src', offset: 0, branches: false, repository });
+        assert.equal(map.checkoutId, checkoutId);
+        assert.deepEqual(map.entries.map(entry => entry.path), ['src/app.ts']);
+        claims.push([checkoutId, yield* invoke('project-land', { repository })]);
+      }
+      assert.equal(sharedRegions(claims).land.size, 2);
+    }));
+  });

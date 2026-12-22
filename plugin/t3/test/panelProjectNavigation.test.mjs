@@ -266,15 +266,22 @@ test('a destination replaced under the same ID and title withdraws its streets a
     const host = destinations([
       { ...projects[0], generation: 'alpha-1' }, { ...projects[1], label: 'Visited', generation: 'beta-1' },
     ]);
+    const members = { alpha: [], beta: [{ key: 'a'.repeat(64), name: 'inner', path: 'inner', generation: 'one' }] };
     host.navigation.readProject = async (_identity, operation, _input, options) => {
+      // A listing names checkouts. It is not a street read.
+      if (operation.localId === 'project-members')
+        return { ok: true, value: { members: members[options.scope.projectId], partial: false } };
       reads.push([operation.localId, options.scope.projectId]);
       if (operation.localId === 'project-land') return { ok: true, value: options.scope.projectId === 'beta'
         ? { gate: 1, land: [{ band: 2, bands: 1, width: 1 }], settled: 2 } : { gate: 0, land: [{ band: 1, bands: 1, width: 1 }], settled: 1 } };
       return operation.localId === 'project-map' ? { ok: true, value: survey } : forbidden;
     };
     let region;
+    let travel;
+    const inner = () => travel.places.filter(place => place.project === 'beta').map(place => place.label);
     function Region() {
-      region = useRegionWalk('scope', useProjectTravel(), 1);
+      travel = useProjectTravel();
+      region = useRegionWalk('scope', travel, 1);
       return null;
     }
     const container = document.createElement('div');
@@ -289,6 +296,8 @@ test('a destination replaced under the same ID and title withdraws its streets a
     await visit();
     assert.equal(doors(), 1);
     assert.equal(rooms(), 1);
+    assert.deepEqual(inner(), ['inner']);
+    members.beta = [];
     const visited = reads.length;
 
     await act(() => host.update([
@@ -302,6 +311,7 @@ test('a destination replaced under the same ID and title withdraws its streets a
     ]));
     assert.equal(doors(), 0, 'The replaced root leaves no streets under the same ID and title');
     assert.equal(rooms(), 0, 'The replaced root leaves no open room reader');
+    assert.deepEqual(inner(), [], 'The checkouts inside the replaced root leave with it');
     assert.equal(reads.length, visited, 'Withdrawal happens before any further destination read');
     await visit();
     assert.equal(doors(), 1);
@@ -321,6 +331,7 @@ test('another project’s agents are read in its own scope, bounded, and refused
       next: { revision: 3, afterKey: String(Number(input.cursor?.afterKey ?? 0) + 1) } } });
     const host = destinations();
     host.navigation.readProject = async (_identity, operation, input, options) => {
+      if (operation.localId === 'project-members') return forbidden;
       reads.push([operation.localId, options.scope, input]);
       return reply(input);
     };

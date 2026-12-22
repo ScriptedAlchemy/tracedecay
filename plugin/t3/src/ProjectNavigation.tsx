@@ -35,11 +35,11 @@ export function ProjectNavigation({ environmentId, projectId, navigation, childr
     navigation?.getSnapshot ?? empty, navigation?.getSnapshot ?? empty);
   // A new generation renames the region, so a replaced root withdraws its streets and rooms.
   const read = navigation?.readProject;
-  const members = useProjectMembers(read, environmentId, projectId, projects);
+  const members = useProjectMembers(read && __TRACEDECAY_HAS_ENGINE__ ? read : undefined, environmentId, projectId, projects);
   const places = useMemo(() => projects.flatMap(({ projectId: id, label, generation }) => {
     const known = members.get(id);
     return [{ id, label, group: environmentId, ...(generation !== undefined && { generation }),
-      ...(known && { checkoutId: known.checkoutId }) }, ...known?.places ?? []];
+      ...(known?.checkoutId && { checkoutId: known.checkoutId }) }, ...known?.places ?? []];
   }), [projects, environmentId, members]);
   // A place names a project, or one checkout inside it. T3 and the worker check that choice on every read.
   const selections = useRef(members);

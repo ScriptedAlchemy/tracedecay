@@ -357,3 +357,46 @@ it('drops plans that earlier releases saved in the browser and writes none', () 
     localStorage.removeItem('unrelated');
   }
 });
+
+it('walks into a member checkout from its entrance and finds the same path in the right one', async () => {
+  const api = { id: 'api', label: 'api', group: 'Away', within: 'away', path: 'api', checkoutId: 'api-address' };
+  const web = { id: 'web', label: 'web', group: 'Away', within: 'away', path: 'web', checkoutId: 'web-address' };
+  const file = { path: 'app.ts', folder: false, files: 1, changed: 0, extension: '.ts', parcel: 0, ordinal: 0 };
+  const readRegion = vi.fn<NonNullable<ProjectTravel['readRegion']>>(async id => id === 'away'
+    ? { ...survey([]), checkoutId: 'away-address', count: 1, total: 2, entries: [{ ...file, parcel: 2 },
+      { path: 'api', folder: true, repository: true, files: 0, changed: 0, extension: '', parcel: 1, checkoutId: 'api-address' }] }
+    : { ...survey([]), checkoutId: id + '-address', count: 1, total: 1, entries: [file] });
+  const travel: ProjectTravel = { title: 'Projects', picker: null, places: [away, api, web], readRegion };
+  const { result } = renderHook(() => useRegionWalk('scope', travel));
+  const owners = () => result.current.sites.flatMap(site => site.region ? [[site.region.project.id, site.region.entry.path]] : []);
+
+  await act(() => result.current.enter(away));
+  // Every old way into a folder leads to the checkout, never to an empty page of the folder around it.
+  await act(() => result.current.enter(away, 'api'));
+  expect(readRegion).toHaveBeenLastCalledWith('api', { directory: '', offset: 0, branches: false }, expect.anything());
+  expect(result.current.course?.to).toBe(JSON.stringify(['path', 'api-address', 'app.ts']));
+
+  let door: string | undefined;
+  await act(async () => { door = await result.current.find(web, 'app.ts', new AbortController().signal); });
+  expect(door).toBe(JSON.stringify(['path', 'web-address', 'app.ts']));
+  expect(owners()).toEqual([['away', 'app.ts'], ['away', 'api'], ['api', 'app.ts'], ['web', 'app.ts']]);
+  await act(async () => { door = await result.current.find(web, 'missing.ts', new AbortController().signal); });
+  expect(door).toBeUndefined();
+});
+
+it('keeps a visit under way when other places arrive, and ends it when its own is replaced', async () => {
+  const place = { ...away, generation: 'one' };
+  let answer: (value: RepositorySurvey) => void = () => {};
+  const readRegion = () => new Promise<RepositorySurvey>(resolve => { answer = resolve; });
+  const travel = (places: ProjectTravel['places']): ProjectTravel => ({ title: 'Projects', picker: null, places: places!, readRegion });
+  const { result, rerender } = renderHook(({ places }) => useRegionWalk('scope', travel(places)), { initialProps: { places: [place] } });
+  const start = () => act(async () => { void result.current.enter(place); });
+  await start();
+  rerender({ places: [place, { ...other, generation: 'one' }] });
+  await act(async () => answer(survey(['a.ts'])));
+  expect(result.current.sites.map(site => site.region?.entry.path)).toEqual(['a.ts']);
+  await start();
+  rerender({ places: [{ ...place, generation: 'two' }] });
+  await act(async () => answer(survey(['a.ts'])));
+  expect(result.current.sites).toEqual([]);
+});

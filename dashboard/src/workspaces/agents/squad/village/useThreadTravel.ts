@@ -150,7 +150,7 @@ export function useThreadTravel({ destination, following, thread, followDigest, 
   // Revalidate an existing course without turning the initial survey into an automatic visit.
   const id = JSON.stringify([targetId, value?.checkoutId, value?.branch, value?.head, value?.source]);
   // A path inside a member checkout is that checkout's file, even when this one has the same path.
-  const inner = path && value && !mismatch ? ownerOf(travel?.places, travel?.currentId, path, value.checkoutId) : undefined;
+  const inner = path && value && (destination || !mismatch) ? ownerOf(travel?.places, travel?.currentId, path, value.checkoutId) : undefined;
   const present = !path || !!inner || value?.entries.some(entry => !entry.folder && entry.path === path);
   const freshAfterBlock = guidance?.phase === 'blocked' && observationAt !== undefined &&
     (guidance.checkedAt === undefined || observationAt > guidance.checkedAt);

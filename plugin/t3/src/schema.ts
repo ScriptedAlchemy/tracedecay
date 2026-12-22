@@ -198,8 +198,8 @@ export const projectMembers = defineFeatureOperation({
   localId: 'project-members', version: '1', scope: 'project', access: 'read',
   input: Schema.Record(Schema.String, Schema.Never),
   output: Schema.Struct({
-    /** The address of the project's own folder. */
-    checkoutId: memberKey,
+    /** The address of the project's own folder, when it can be read. */
+    checkoutId: Schema.optionalKey(memberKey),
     members: Schema.Array(ProjectMember).check(Schema.isMaxLength(128)),
     /** Some checkouts were not reached in time or did not fit. Asking again continues. */
     partial: Schema.Boolean,

@@ -7,7 +7,9 @@ type Member = typeof ProjectMember.Type;
 type Reader = NonNullable<PluginProjectNavigation['readProject']>;
 type Destination = PluginProjectDestination & { readonly generation?: string };
 export type ProjectMembers = {
-  readonly checkoutId: string;
+  /** The project incarnation these were read from. */
+  readonly generation?: string;
+  readonly checkoutId?: string;
   readonly places: readonly TravelPlace[];
   /** What each place sends with a read. Only the host turns it into a folder. */
   readonly selections: ReadonlyMap<string, Pick<Member, 'repository' | 'submodule'>>;
@@ -17,7 +19,7 @@ const refreshDelay = 60_000, retryDelay = 5_000;
 const none: ReadonlyMap<string, ProjectMembers> = new Map();
 const memberId = (project: string, key: string) => JSON.stringify([project, key]);
 
-export function memberPlaces(project: Destination, checkoutId: string, members: readonly Member[]): ProjectMembers {
+export function memberPlaces(project: Destination, checkoutId: string | undefined, members: readonly Member[]): ProjectMembers {
   const id = project.projectId;
   const places = members.map(({ key, name, path, within, generation, checkoutId, closed }): TravelPlace => ({
     id: memberId(id, key), label: name, group: project.label, project: id,
@@ -26,7 +28,7 @@ export function memberPlaces(project: Destination, checkoutId: string, members: 
     within: within === undefined ? id : memberId(id, within),
     ...(path !== undefined && { path }), ...(checkoutId && { checkoutId }), ...(closed && { closed }),
   }));
-  return { checkoutId, places, selections: new Map(members.filter(member => !member.closed).map(({ key, repository, submodule }) =>
+  return { ...(project.generation !== undefined && { generation: project.generation }), ...(checkoutId && { checkoutId }), places, selections: new Map(members.filter(member => !member.closed).map(({ key, repository, submodule }) =>
     [memberId(id, key), { ...(repository && { repository }), ...(submodule && { submodule }) }])) };
 }
 
@@ -82,5 +84,7 @@ export function useProjectMembers(read: Reader | undefined, environmentId: strin
       document.removeEventListener('visibilitychange', show);
     };
   }, [read, environmentId, current, listed]);
-  return useMemo(() => read ? held : none, [read, held]);
+  // A project replaced under the same ID takes its members with it, before anything is read again.
+  return useMemo(() => read ? new Map([...held].filter(([id, { generation }]) =>
+    projects.some(project => project.projectId === id && project.generation === generation))) : none, [read, held, listed]);
 }

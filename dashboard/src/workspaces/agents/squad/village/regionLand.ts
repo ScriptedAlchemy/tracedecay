@@ -27,7 +27,7 @@ export function forgetRegions() {
   claims.clear();
 }
 
-const retryDelay = 10_000, readers = 4;
+const retryDelay = 10_000, deliveryDelay = 400, readers = 4;
 const noClaims: ReadonlyMap<string, LandClaim> = new Map();
 
 export function useRegionLand(places: readonly TravelPlace[] | undefined, activeId: string,
@@ -62,15 +62,30 @@ export function useRegionLand(places: readonly TravelPlace[] | undefined, active
   const read = useRef(readLand);
   useLayoutEffect(() => { read.current = readLand; });
   const ask = useRef<(id: string) => void>(() => {});
+  const placed = useRef(places);
+  useLayoutEffect(() => { placed.current = places; });
   useEffect(() => {
     if (!shared) return;
     const controller = new AbortController();
     const { signal } = controller;
     const queue: { id: string; more: boolean }[] = JSON.parse(ids).map((id: string) => ({ id, more: false }));
     // Request land for the active project first. On a new coast it then gets the place nearest the quay.
-    queue.sort((a, b) => Number(b.id === activeId) - Number(a.id === activeId));
+    // Checkouts inside a project come after every project.
+    const inner = new Set(placed.current?.flatMap(place => place.within === undefined ? [] : [place.id]));
+    queue.sort((a, b) => Number(b.id === activeId) - Number(a.id === activeId) || Number(inner.has(a.id)) - Number(inner.has(b.id)));
     const missed = new Set<string>();
     let running = 0, limit = 1, timer: ReturnType<typeof setTimeout> | undefined;
+    // Every published claim restarts the streets around the walker, so those of many small checkouts arrive together.
+    const arrived = new Map<string, LandClaim>();
+    let delivery: ReturnType<typeof setTimeout> | undefined;
+    function deliver() {
+      clearTimeout(delivery);
+      delivery = undefined;
+      const before = claims.get(scope) ?? noClaims;
+      const changed = [...arrived].filter(([id, claim]) => JSON.stringify(before.get(id)) !== JSON.stringify(claim));
+      arrived.clear();
+      if (changed.length) retain(claims, scope, new Map([...before, ...changed]));
+    }
     async function next() {
       const request = queue.shift();
       if (!request) return;
@@ -80,8 +95,9 @@ export function useRegionLand(places: readonly TravelPlace[] | undefined, active
         const claim = await read.current!(id, more ? { more } : {}, signal);
         if (signal.aborted) return;
         missed.delete(id);
-        const before = claims.get(scope) ?? noClaims;
-        if (JSON.stringify(before.get(id)) !== JSON.stringify(claim)) retain(claims, scope, new Map(before).set(id, claim));
+        arrived.set(id, claim);
+        if (inner.has(id) && !more) delivery ??= setTimeout(deliver, deliveryDelay);
+        else deliver();
       } catch {
         if (signal.aborted) return;
         missed.add(id);
@@ -109,6 +125,7 @@ export function useRegionLand(places: readonly TravelPlace[] | undefined, active
     return () => {
       controller.abort();
       clearTimeout(timer);
+      if (delivery) deliver();
       ask.current = () => {};
     };
   }, [shared, scope, ids, activeId]);
