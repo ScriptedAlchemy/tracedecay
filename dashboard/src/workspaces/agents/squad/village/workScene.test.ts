@@ -89,6 +89,21 @@ it('runs tests where the thread was last seen, says that no file is recorded, an
   cast.update(people(worker('a', [], paths[1], '2026-12-14T00:00:09Z')));
   expect(cast.advance(roads, 2000, false, undefined, eye)).toBe(true);
   expect(scene.getObjectByName('work-testing')).toBeUndefined();
+  // Work that continues at the next file stays packed for the walk and comes out on arrival.
+  cast.advance(roads, 15000, false, undefined, eye);
+  cast.update(people(worker('a', [tests], paths[0], '2026-12-14T00:00:19Z')));
+  expect(cast.advance(roads, 20000, false, undefined, eye)).toBe(true);
+  cast.advance(roads, 21000, false, undefined, eye);
+  expect(scene.getObjectByName('work-testing')).toBeUndefined();
+  cast.advance(roads, 60000, false, undefined, eye);
+  cast.advance(roads, 60010, false, undefined, eye);
+  expect(scene.getObjectByName('work-testing')).toBeDefined();
+  // Only the thread with the proof may stand inside.
+  const { key } = people(worker('a'))[0]!.visit!;
+  cast.update(people(worker('a', [tests], paths[0], '2026-12-14T00:00:19Z')).map(person => ({ ...person, role: 'gate' as const })));
+  cast.advance(roads, 60020, false, undefined, eye);
+  expect(cast.enter(key, 'a')).toBe(cast.gate);
+  expect(cast.enter(key, 'b')).toBeUndefined();
   cast.update([]);
   dispose(scene);
 });
@@ -118,7 +133,7 @@ it('shows work without a file at home, without a second bench, and stays out of 
   const draw = (row: Resident) => {
     residents.update([row], new Map(), null, false, false);
     residents.draw([row], gates, new Map(), null, new Set(), 10, false);
-    residents.draw([row], gates, new Map(), null, new Set(), 10, false);
+    return residents.draw([row], gates, new Map(), null, new Set(), 10, false);
   };
   const home = (active: Operation[], actor: Partial<Resident['actor']> = {}) => {
     const row = worker('a', active);
@@ -131,6 +146,13 @@ it('shows work without a file at home, without a second bench, and stays out of 
   expect(parent.getObjectByName('work-testing')).toBeUndefined();
   draw(home([], { status: null, lastRun: { status: 'interrupted', at: '2026-12-14T00:00:01Z' } }));
   expect(parent.getObjectByName('work-interrupted')).toBeDefined();
+  // Only waiting that moves asks for more frames. A settled thread sleeps, whatever its last status.
+  expect(draw(home([], { status: 'waiting' }))).toBe(true);
+  expect(draw(home([], { status: 'completed' }))).toBe(false);
+  expect(parent.getObjectByName('work-finished')).toBeDefined();
+  draw(home([], { status: 'completed', settled: true }));
+  expect(parent.getObjectByName('work-finished')).toBeUndefined();
+  draw(home([], { status: 'interrupted' }));
   draw({ ...home([]), recorded: ['test'] });
   expect(parent.getObjectByName('work-interrupted')).toBeUndefined();
   dispose(parent);

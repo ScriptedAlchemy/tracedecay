@@ -76,4 +76,10 @@ it('marks the files of the latest search and only while no later work replaces i
   ]) expect(searchMatches(row)).toBeUndefined();
   expect(searchSigns([person({ tools: [found], checkout: { ...checkout, branch: 'other' } })], sites, survey)).toEqual([]);
   expect(searchSigns([searched], sites, undefined)).toEqual([]);
+  // A search that matches a whole street does not fill it with posts.
+  const paths = Array.from({ length: 30 }, (_, i) => `src/m${i}.ts`), entries = paths.map((path, ordinal) => ({ ...survey.entries[0]!, path, ordinal }));
+  const wide = person({ tools: [{ ...found, fileAccess: { kind: 'search', paths } }] }), many = { ...survey, total: 30, count: 30, entries };
+  const doors = districtPlaces([], many, 0);
+  expect(doors.length).toBeGreaterThan(24);
+  expect(searchSigns([wide], doors, many)).toHaveLength(24);
 });
