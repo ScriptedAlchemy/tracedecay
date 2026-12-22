@@ -305,7 +305,12 @@ pub struct CodeIndexCapturedFileV1 {
 
 /// Successful pre-seal capture, parse, or resolution work before a generation seals.
 /// These observations never represent durable text or native graph commits.
-pub use tracedecay_contracts::code_index_freshness::CodeIndexPresealWorkPhaseV1;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CodeIndexPresealWorkPhaseV1 {
+    Capture,
+    ParseEvidence,
+    Resolution,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CodeIndexPresealWorkV1 {

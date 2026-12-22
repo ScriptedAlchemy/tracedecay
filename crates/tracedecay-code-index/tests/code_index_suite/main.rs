@@ -8,8 +8,6 @@ mod chunk_incremental;
 mod cross_file_import_calls;
 mod deterministic_extraction;
 mod generations;
-mod git_topology_edge_cases;
-mod git_topology_projection;
 mod go_interface_satisfaction;
 mod graph_projection_publication;
 mod ignored_source_admissions;
@@ -28,5 +26,3 @@ mod support;
 mod symbol_span_digest;
 mod test_attribution;
 mod typescript_module_resolution;
-#[cfg(feature = "live-source")]
-mod unmounted_typescript;

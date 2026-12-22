@@ -173,12 +173,10 @@ impl From<CodeIndexWorkerPlanErrorV1> for CodeIndexWorkerPlanInstallErrorV1 {
 struct InstalledCodeIndexWorkerRuntimeV1 {
     plan: CodeIndexWorkerPlanV1,
     indexing: WorkerPoolV1,
-    #[cfg(feature = "live-source")]
-    interactive: WorkerPoolV1,
     background_cpu: Arc<ProcessBackgroundCpuV1>,
 }
 
-/// Each pool tracks its own fan-outs and pending allocator collections.
+/// Tracks the pool's fan-outs and pending allocator collections.
 struct WorkerPoolV1 {
     threads: rayon::ThreadPool,
     running: AtomicUsize,
@@ -216,15 +214,6 @@ impl WorkerPoolV1 {
 }
 
 impl InstalledCodeIndexWorkerRuntimeV1 {
-    fn pools(&self) -> impl Iterator<Item = &WorkerPoolV1> {
-        [
-            &self.indexing,
-            #[cfg(feature = "live-source")]
-            &self.interactive,
-        ]
-        .into_iter()
-    }
-
     fn installed_plan(&self) -> InstalledCodeIndexWorkerPlanV1 {
         InstalledCodeIndexWorkerPlanV1 {
             status: self.plan.status(),
@@ -247,35 +236,18 @@ impl InstalledCodeIndexWorkerRuntimeV1 {
             .with_yielded_permits(|| self.indexing.threads.install(operation))
     }
 
-    /// Foreground source scans take no background CPU units.
-    #[cfg(feature = "live-source")]
-    fn install_interactive<R, F>(&self, operation: F) -> R
-    where
-        F: FnOnce() -> R + Send,
-        R: Send,
-    {
-        let _running = RunningFanOutV1::new(&self.interactive);
-        self.interactive.threads.install(operation)
-    }
-
     fn collect_worker_heaps_when_idle(&self) {
-        for pool in self.pools() {
-            pool.collect_pending.store(true, Ordering::Release);
-        }
+        self.indexing.collect_pending.store(true, Ordering::Release);
     }
 
-    /// Each pool's workers return their allocator pages once it has gone idle
-    /// after a fan-out. Workers allocate a build's rows and scratch (source
-    /// buffers on the interactive pool); other threads free most of it after
-    /// the build, and those frees reach the kernel only when the owning worker
-    /// collects its heap. Measured on a 36-worker daemon settled after a cold
-    /// index: 233 MB of anonymous RSS held that way, 6.5 MB per worker.
+    /// Workers return their allocator pages once the pool has gone idle after
+    /// a fan-out. Workers allocate a build's rows and scratch; other threads
+    /// free most of it after the build, and those frees reach the kernel only
+    /// when the owning worker collects its heap. Measured on a 36-worker
+    /// process settled after a cold index: 233 MB of anonymous RSS held that
+    /// way, 6.5 MB per worker.
     fn collect_idle_worker_heaps(&self) -> bool {
-        let mut queued = false;
-        for pool in self.pools() {
-            queued |= pool.collect_idle_heaps();
-        }
-        queued
+        self.indexing.collect_idle_heaps()
     }
 
     /// Run one admitted work unit of `requested_units` on the calling thread.
@@ -348,29 +320,24 @@ impl CodeIndexWorkerRuntimeV1 {
 
     fn from_plan(plan: CodeIndexWorkerPlanV1) -> Result<Self, CodeIndexWorkerPlanInstallErrorV1> {
         let owner = Arc::new(OnceLock::<Weak<InstalledCodeIndexWorkerRuntimeV1>>::new());
-        let build_pool = |name: &'static str| {
-            let owner = Arc::clone(&owner);
-            rayon::ThreadPoolBuilder::new()
-                .num_threads(plan.effective_workers)
-                .thread_name(move |index| format!("{name}-{index}"))
-                .start_handler(move |_| {
-                    POOL_RUNTIME.with(|slot| *slot.borrow_mut() = Some(Arc::clone(&owner)));
-                })
-                .build()
-                .map(|threads| WorkerPoolV1 {
-                    threads,
-                    running: AtomicUsize::new(0),
-                    collect_pending: AtomicBool::new(false),
-                })
-                .map_err(|error| CodeIndexWorkerPlanInstallErrorV1::PoolBuild {
-                    message: error.to_string(),
-                })
-        };
+        let pool_owner = Arc::clone(&owner);
+        let threads = rayon::ThreadPoolBuilder::new()
+            .num_threads(plan.effective_workers)
+            .thread_name(|index| format!("tracedecay-index-{index}"))
+            .start_handler(move |_| {
+                POOL_RUNTIME.with(|slot| *slot.borrow_mut() = Some(Arc::clone(&pool_owner)));
+            })
+            .build()
+            .map_err(|error| CodeIndexWorkerPlanInstallErrorV1::PoolBuild {
+                message: error.to_string(),
+            })?;
         let runtime = Arc::new(InstalledCodeIndexWorkerRuntimeV1 {
             plan,
-            indexing: build_pool("tracedecay-index")?,
-            #[cfg(feature = "live-source")]
-            interactive: build_pool("tracedecay-source-scan")?,
+            indexing: WorkerPoolV1 {
+                threads,
+                running: AtomicUsize::new(0),
+                collect_pending: AtomicBool::new(false),
+            },
             background_cpu: Arc::new(ProcessBackgroundCpuV1::new(
                 NonZeroUsize::new(plan.effective_workers).unwrap_or(NonZeroUsize::MIN),
             )),
@@ -630,19 +597,17 @@ pub fn install_worker_plan(
     Ok(installed)
 }
 
-/// Run `operation` once on every thread of the process's installed pools and
+/// Run `operation` once on every thread of the process's installed pool and
 /// wait for all of them, so per-thread state (the thread's allocator heap) is
 /// released on the thread that owns it before the caller measures. A process
-/// without an installed plan has no pools and runs nothing.
+/// without an installed plan has no pool and runs nothing.
 pub fn run_on_every_installed_worker(operation: fn()) {
     if let Some(runtime) = WORKER_RUNTIME.get() {
-        for pool in runtime.0.pools() {
-            pool.threads.broadcast(|_| operation());
-        }
+        runtime.0.indexing.threads.broadcast(|_| operation());
     }
 }
 
-/// Have the installed pools' workers collect their heaps again once they are
+/// Have the installed pool's workers collect their heaps again once they are
 /// idle. A fan-out's rows outlive it: the build that ran it and the serving
 /// swap that retires the generation it replaced free them on other threads
 /// after the fan-out's own collection, and those pages reach the kernel only
@@ -653,8 +618,8 @@ pub fn collect_installed_worker_heaps_when_idle() {
     }
 }
 
-/// Queue an allocator collection on every worker of the installed pools when
-/// one is idle and has a collection pending: a fan-out finished, or
+/// Queue an allocator collection on every worker of the installed pool when
+/// it is idle and has a collection pending: a fan-out finished, or
 /// [`collect_installed_worker_heaps_when_idle`] asked. Returns whether a
 /// collection was queued.
 pub fn collect_idle_installed_worker_heaps() -> bool {
@@ -828,23 +793,6 @@ where
     }
 }
 
-/// Run foreground grep independently of indexing and background CPU admission,
-/// even when no owner has been installed.
-#[cfg(feature = "live-source")]
-pub fn install_interactive<R, F>(operation: F) -> Result<R, CodeIndexParallelismErrorV1>
-where
-    F: FnOnce() -> R + Send,
-    R: Send,
-{
-    let _span = tracing::trace_span!("code_index.workers.install_interactive").entered();
-    #[cfg(test)]
-    check_forced_install_failure()?;
-    match current_runtime() {
-        Some(runtime) => Ok(runtime.install_interactive(operation)),
-        None => Ok(standalone_interactive_pool()?.install(operation)),
-    }
-}
-
 #[cfg(test)]
 fn check_forced_install_failure() -> Result<(), CodeIndexParallelismErrorV1> {
     if FORCE_INSTALL_FAILURE.with(std::cell::Cell::get) {
@@ -859,52 +807,29 @@ fn check_forced_install_failure() -> Result<(), CodeIndexParallelismErrorV1> {
 fn standalone_pool() -> Result<&'static rayon::ThreadPool, CodeIndexParallelismErrorV1> {
     static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
     static INSTALL: Mutex<()> = Mutex::new(());
-    standalone_pool_in(&POOL, &INSTALL, "tracedecay-index-standalone")
-}
-
-#[cfg(feature = "live-source")]
-#[tracing::instrument(
-    name = "code_index.workers.standalone_interactive_pool",
-    level = "trace",
-    skip_all
-)]
-fn standalone_interactive_pool() -> Result<&'static rayon::ThreadPool, CodeIndexParallelismErrorV1>
-{
-    static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
-    static INSTALL: Mutex<()> = Mutex::new(());
-    standalone_pool_in(&POOL, &INSTALL, "tracedecay-source-scan-standalone")
-}
-
-fn standalone_pool_in(
-    slot: &'static OnceLock<rayon::ThreadPool>,
-    installation: &'static Mutex<()>,
-    thread_name: &'static str,
-) -> Result<&'static rayon::ThreadPool, CodeIndexParallelismErrorV1> {
-    if let Some(pool) = slot.get() {
+    if let Some(pool) = POOL.get() {
         return Ok(pool);
     }
-    let _installation =
-        installation
-            .lock()
-            .map_err(|_| CodeIndexParallelismErrorV1::PoolBuild {
-                message: "standalone code-index worker pool installation lock is poisoned"
-                    .to_owned(),
-            })?;
-    if let Some(pool) = slot.get() {
+    let _installation = INSTALL
+        .lock()
+        .map_err(|_| CodeIndexParallelismErrorV1::PoolBuild {
+            message: "standalone code-index worker pool installation lock is poisoned".to_owned(),
+        })?;
+    if let Some(pool) = POOL.get() {
         return Ok(pool);
     }
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(indexing_worker_target(detected_cores()))
-        .thread_name(move |index| format!("{thread_name}-{index}"))
+        .thread_name(|index| format!("tracedecay-index-standalone-{index}"))
         .build()
         .map_err(|error| CodeIndexParallelismErrorV1::PoolBuild {
             message: error.to_string(),
         })?;
-    slot.set(pool)
+    POOL.set(pool)
         .map_err(|_| CodeIndexParallelismErrorV1::PoolBuild {
             message: "standalone code-index worker pool installation raced".to_owned(),
         })?;
-    slot.get()
+    POOL.get()
         .ok_or_else(|| CodeIndexParallelismErrorV1::PoolBuild {
             message: "standalone code-index worker pool installation did not settle".to_owned(),
         })
@@ -954,20 +879,12 @@ mod tests {
     }
 
     static COLLECTED_ON_INDEXING_WORKERS: AtomicUsize = AtomicUsize::new(0);
-    static COLLECTED_ON_INTERACTIVE_WORKERS: AtomicUsize = AtomicUsize::new(0);
 
     fn count_worker_collect() {
         if rayon::current_thread_index().is_none() {
             return;
         }
-        match std::thread::current().name() {
-            Some(name) if name.starts_with("tracedecay-source-scan") => {
-                COLLECTED_ON_INTERACTIVE_WORKERS.fetch_add(1, Ordering::SeqCst);
-            }
-            _ => {
-                COLLECTED_ON_INDEXING_WORKERS.fetch_add(1, Ordering::SeqCst);
-            }
-        }
+        COLLECTED_ON_INDEXING_WORKERS.fetch_add(1, Ordering::SeqCst);
     }
 
     fn wait_for_collects(counter: &AtomicUsize, expected: usize) {
@@ -983,8 +900,7 @@ mod tests {
     /// A pool's workers return their allocator heaps once per idle period:
     /// not while a fan-out on it runs, once on every one of its workers after
     /// it ends, and not again until another fan-out ran or a release of what
-    /// one built asked for it. Each pool collects under its own activity, so
-    /// work on one pool neither blocks nor fakes a collection on the other.
+    /// one built asked for it.
     #[test]
     fn an_idle_pool_collects_every_worker_heap_once_after_a_fan_out() {
         install_process_allocator_release_v1(ProcessAllocatorReleaseV1 {
@@ -999,12 +915,6 @@ mod tests {
         )
         .expect("two-worker owner");
         let runtime = &owner.0;
-        let workers: usize = runtime
-            .pools()
-            .map(|pool| pool.threads.current_num_threads())
-            .sum();
-        let scan_workers = if cfg!(feature = "live-source") { 2 } else { 0 };
-        assert_eq!(workers, 2 + scan_workers);
         assert!(!runtime.collect_idle_worker_heaps());
 
         let (started, started_rx) = std::sync::mpsc::channel();
@@ -1024,35 +934,11 @@ mod tests {
 
         assert!(runtime.collect_idle_worker_heaps());
         wait_for_collects(&COLLECTED_ON_INDEXING_WORKERS, 2);
-        assert_eq!(COLLECTED_ON_INTERACTIVE_WORKERS.load(Ordering::SeqCst), 0);
         assert!(!runtime.collect_idle_worker_heaps());
-
-        #[cfg(feature = "live-source")]
-        {
-            let (started, started_rx) = std::sync::mpsc::channel();
-            let (finish, finish_rx) = std::sync::mpsc::channel::<()>();
-            std::thread::scope(|scope| {
-                scope.spawn(move || {
-                    runtime.install_interactive(move || {
-                        started.send(()).expect("test waits for the fan-out");
-                        finish_rx.recv().expect("test ends the fan-out");
-                    });
-                });
-                started_rx.recv().expect("fan-out started");
-                assert!(!runtime.collect_idle_worker_heaps());
-                finish.send(()).expect("fan-out waits for the test");
-            });
-
-            assert!(runtime.collect_idle_worker_heaps());
-            wait_for_collects(&COLLECTED_ON_INTERACTIVE_WORKERS, 2);
-            assert_eq!(COLLECTED_ON_INDEXING_WORKERS.load(Ordering::SeqCst), 2);
-            assert!(!runtime.collect_idle_worker_heaps());
-        }
 
         runtime.collect_worker_heaps_when_idle();
         assert!(runtime.collect_idle_worker_heaps());
         wait_for_collects(&COLLECTED_ON_INDEXING_WORKERS, 4);
-        wait_for_collects(&COLLECTED_ON_INTERACTIVE_WORKERS, 2 * scan_workers);
         assert!(!runtime.collect_idle_worker_heaps());
     }
 
@@ -1078,68 +964,6 @@ mod tests {
             on_worker,
             "direct-seal encode only parallelizes when the caller is already a rayon worker"
         );
-    }
-
-    /// Without an entered or installed owner, a foreground scan gets its own
-    /// process-wide pool: while every standalone indexing worker is parked
-    /// the scan's units still run instead of queueing behind them.
-    #[cfg(feature = "live-source")]
-    #[test]
-    fn standalone_interactive_install_runs_while_the_standalone_indexing_pool_is_held() {
-        let width = standalone_pool()
-            .expect("standalone indexing pool")
-            .current_num_threads();
-        let released = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
-        let (held, held_rx) = std::sync::mpsc::channel();
-        for _ in 0..width {
-            let held = held.clone();
-            let released = Arc::clone(&released);
-            standalone_pool()
-                .expect("standalone indexing pool")
-                .spawn(move || {
-                    held.send(()).expect("test counts the held workers");
-                    let (lock, wake) = &*released;
-                    let mut done = lock.lock().expect("release lock");
-                    while !*done {
-                        done = wake.wait(done).expect("release wait");
-                    }
-                });
-        }
-        for _ in 0..width {
-            held_rx
-                .recv_timeout(std::time::Duration::from_secs(10))
-                .expect("every standalone indexing worker held");
-        }
-
-        let (settled, settled_rx) = std::sync::mpsc::channel();
-        let scanner = std::thread::spawn(move || {
-            settled
-                .send(install_interactive(|| {
-                    rayon::scope(|scope| {
-                        for _ in 0..width {
-                            scope.spawn(|_| {
-                                assert!(
-                                    std::thread::current().name().is_some_and(
-                                        |name| name.starts_with("tracedecay-source-scan")
-                                    ),
-                                    "interactive units run on source-scan workers"
-                                );
-                            });
-                        }
-                    });
-                }))
-                .expect("test waits for the scan");
-        });
-        let outcome = settled_rx.recv_timeout(std::time::Duration::from_secs(5));
-        {
-            let (lock, wake) = &*released;
-            *lock.lock().expect("release lock") = true;
-            wake.notify_all();
-        }
-        scanner.join().expect("scanner");
-        outcome
-            .expect("interactive scan must settle while the standalone indexing pool is held")
-            .expect("interactive install");
     }
 
     #[test]

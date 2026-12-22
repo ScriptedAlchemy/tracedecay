@@ -845,9 +845,9 @@ fn rust_caller_keys_preserve_physical_truncation_when_import_owners_are_hidden()
     );
     let receipt = cost.receipt();
     assert_eq!(
-        receipt.point_reads.graph_sealed, 0,
+        receipt.sealed_point_reads, 0,
         "import owner kinds come from the admitted catalog, not entity reads"
     );
-    assert_eq!(receipt.point_reads.graph_staging, 0);
+    assert_eq!(receipt.staging_point_reads, 0);
     assert_eq!(receipt.catalog_symbols, 1);
 }
