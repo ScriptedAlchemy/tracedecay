@@ -19,7 +19,7 @@ import { defaultDeadlineMs } from './src/core/deadline.ts';
 import { queryCheckout } from './src/core/standaloneIdentity.ts';
 import { acquireReader } from './src/core/standaloneQuerySession.ts';
 import { git } from './src/core/git.mjs';
-import { capture, digest, extensions, logicalPath, placeSuffix, readHead, readSource, sample, source,
+import { capture, digest, extensions, logicalPath, placeSuffix, readHead, readSource, sample, searchTerms, source,
   stillSample, testPath, verified } from './src/core/workerSources.mjs';
 import { ProjectCodeQuery, ProjectCodeQueryResult } from './src/core/projectCode.ts';
 import { queryFrameBytes as frameBytes, queryResultBytes as resultBytes } from './src/core/queryFrame.ts';
@@ -834,13 +834,16 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
     // For path-only impact, prioritize files mentioning the module in an import.
     const module = path && posix.basename(path, posix.extname(path));
     const imported = module && module !== 'index' ? '/' + module : undefined;
+    const words = code?.operation === 'search' ? searchTerms(code.text).terms : [];
+    // Files that declare the joined name are likely to define the match.
+    const joined = words.length > 1 ? [words.join(''), words.join('_')] : [];
     const terms = graph ? undefined : inspect ? retained?.terms : {
       literals: [
-        code?.text, !code?.filePath && code?.name, code?.symbol?.name, code?.from?.name, code?.to?.name,
+        ...words, !code?.filePath && code?.name, code?.symbol?.name, code?.from?.name, code?.to?.name,
         code ? (code.operation === 'affected' || code.direction === 'imported-by') && imported :
           input.symbol ?? imported,
       ].filter(value => typeof value === 'string' && value.trim() && !/[\0\n\r]/.test(value)),
-      identifiers: [code?.text, !code?.filePath && code?.name,
+      identifiers: [...words, ...joined, !code?.filePath && code?.name,
         ...[code?.symbol, code?.from, code?.to].map(selector => !selector?.filePath && selector?.name)]
         .filter(name => name && /^[A-Za-z_$][\w$]*$/.test(name)),
       search: code?.operation === 'search',
@@ -1874,6 +1877,27 @@ const unusedFunctions = Effect.fn('TraceDecay.unusedFunctions')(function* (root,
     limited: eligible.size < paths.length || candidates.length > batch.length };
 });
 
+// Scores a lowercase declaration name. With several words, a name that is
+// exactly one of them ranks high only when its qualified name has the rest.
+function nameScorer(terms) {
+  const words = terms.map(term => term.toLowerCase());
+  if (words.length === 1) {
+    const [text] = words;
+    return (name, qualified) => ({ covered: 1, score: name === text ? 4 : name.startsWith(text) ? 3 :
+      name.includes(text) ? 2 : qualified.includes(text) ? 1 : 0 });
+  }
+  const joined = words.join('');
+  return (name, qualified) => {
+    const compact = name.replace(/[\s_-]+/g, '');
+    const named = words.filter(word => name.includes(word)).length;
+    const covered = words.filter(word => name.includes(word) || qualified.includes(word)).length;
+    const every = covered === words.length;
+    const score = compact === joined ? 7 : every && words.includes(name) ? 6 : compact.startsWith(joined) ? 5 :
+      named === words.length ? 4 : words.includes(name) ? 3 : named ? 2 : covered ? 1 : 0;
+    return { score, covered };
+  };
+}
+
 function projectQuery(query, report, facts, snapshot, sourceWindows, unused) {
   const { operation } = query;
   const { limitations } = report.coverage;
@@ -2027,15 +2051,13 @@ function projectQuery(query, report, facts, snapshot, sourceWindows, unused) {
         for (const edge of incoming.get(row.id) ?? []) if (edge.kind === 'imports') connect(edge);
       }
     } else if (operation === 'search') {
-      const text = query.text.toLowerCase();
+      const scoreName = nameScorer(search.terms);
       const ranked = [];
       for (const row of declarations) {
-        const name = row.name.toLowerCase();
-        const score = name === text ? 4 : name.startsWith(text) ? 3 : name.includes(text) ? 2 :
-          row.qualifiedName.toLowerCase().includes(text) ? 1 : 0;
-        if (score) ranked.push({ id: row.id, score, test: Number(row.test || testPath(row.path)) });
+        const match = scoreName(row.name.toLowerCase(), row.qualifiedName.toLowerCase());
+        if (match.score) ranked.push({ id: row.id, ...match, test: Number(row.test || testPath(row.path)) });
       }
-      ranked.sort((a, b) => b.score - a.score || a.test - b.test);
+      ranked.sort((a, b) => b.score - a.score || b.covered - a.covered || a.test - b.test);
       if (ranked.length > limit) limited();
       for (const { id, score } of ranked.slice(0, limit)) {
         if (add(id)) result.matches.push({ symbol: symbol(id), score, highlights: [] });
@@ -2142,7 +2164,14 @@ function projectQuery(query, report, facts, snapshot, sourceWindows, unused) {
   if (operation === 'affected' || operation === 'impact') limitations.push(
     'Import edges indicate static dependencies. Only calls establish direct callers and test paths.');
   if (operation === 'dependencies') limitations.push('Dependencies include resolved imports and cross-file call or use candidates.');
-  if (operation === 'search') limitations.push('Search ranks exact names, prefixes, substrings and qualified names in that order.');
+  const search = operation === 'search' ? searchTerms(query.text) : undefined;
+  if (search) {
+    limitations.push(search.terms.length > 1
+      ? 'Search ranks names that join every word first, then names containing every word, then partial matches.'
+      : 'Search ranks exact names, prefixes, substrings and qualified names in that order.');
+    if (search.ignored) limitations.push(`Search used ${search.terms.length} of ${search.terms.length + search.ignored} distinct words. ` +
+      'Single characters and words past the limit were ignored.');
+  }
   let limit = query.limit ?? 50;
   // A dependency response includes the queried path. Preserve its file list
   // when only the extra declaration rows need to shrink to fit the frame.
