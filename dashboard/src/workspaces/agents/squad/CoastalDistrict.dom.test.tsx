@@ -103,10 +103,17 @@ function squad(projectWork: ProjectWork, model: Squad = live, selectedId: string
   return <SquadView model={model} selectedId={selectedId} onSelect={vi.fn()} projectWork={projectWork} />;
 }
 
+/** The walk once its coast stands. Before that it ignores every key, press and choice. */
+async function standingWalk() {
+  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  await waitFor(() => expect(walk.getAttribute('aria-disabled')).toBeNull());
+  return walk;
+}
+
 async function openWalk() {
   fireEvent.click(await screen.findByRole('button', { name: 'Walk Bramblewick' }));
   await act(() => vi.dynamicImportSettled());
-  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  const walk = await standingWalk();
   await waitFor(() => expect(position).toHaveBeenCalled());
   return walk;
 }
@@ -154,7 +161,7 @@ it('keeps the surveyed street, sidestep, facing and look through the map and wal
     ? [entry('lib/left.ts'), entry('lib/right.ts')] : [entry('lib', true)]));
   const inspectPath = vi.fn();
   const view = render(squad({ startOnFoot: true, readMap, inspectPath }));
-  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  const walk = await standingWalk();
   const ui = within(walk);
   await ui.findByRole('option', { name: 'lib' });
   await waitFor(() => expect(position).toHaveBeenCalled());
@@ -204,7 +211,7 @@ it('keeps the surveyed street, sidestep, facing and look through the map and wal
 it('keeps free coordinates through Map and names the road rejoin before starting a selected trip', async () => {
   const readMap = async () => projectMap([entry('left.ts'), entry('right.ts')]);
   render(squad({ startOnFoot: true, readMap }));
-  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  const walk = await standingWalk();
   const ui = within(walk);
   await ui.findByRole('option', { name: 'left.ts' });
   await waitFor(() => expect(position).toHaveBeenCalled());
@@ -233,7 +240,7 @@ it('discards a mapped directory when the survey reader changes and reopens at th
   const first = vi.fn(async ({ directory }: MapQuery) => projectMap(directory
     ? [entry('lib/private.ts')] : [entry('lib', true)]));
   const view = render(squad({ startOnFoot: true, readMap: first }));
-  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  const walk = await standingWalk();
   await within(walk).findByRole('option', { name: 'lib' });
   chooseFootpath(walk, 'lib');
   walkTo(walk, 'ArrowUp');
@@ -259,7 +266,7 @@ it('reopens the mounted walk at the new root when the same thread changes checko
     .mockReturnValue(newRoot);
   const work = { startOnFoot: true, currentActorId: active.id, readMap };
   const view = render(squad(work, { ...live, actors: [active] }));
-  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  const walk = await standingWalk();
   const ui = within(walk);
   await ui.findByRole('option', { name: 'lib' });
   chooseFootpath(walk, 'lib');
@@ -300,7 +307,7 @@ it.each(['same checkout', 'different actor', 'different digest', 'withheld diges
     const viewFor = (actor: Actor) => squad({ startOnFoot: true, currentActorId: actor.id, readMap, readGraph },
       { ...live, actors: [actor] });
     const view = render(viewFor(before));
-    const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+    const walk = await standingWalk();
     const ui = within(walk);
     await ui.findByRole('option', { name: 'src' });
     await waitFor(() => expect(readGraph).toHaveBeenCalledTimes(1));
@@ -348,7 +355,7 @@ it('keeps the new checkout on the coast when an aborted survey resolves late', a
 
   view.rerender(squad({ startOnFoot: true, readMap: next }));
   expect(first.mock.calls[0]![1].aborted).toBe(true);
-  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  const walk = await standingWalk();
   await within(walk).findByRole('option', { name: 'current.ts' });
 
   await act(async () => finishFirst(projectMap([entry('previous.ts')])));
@@ -531,7 +538,7 @@ it('cancels a standalone read on project switch and withdraws the new source on 
   }, { ...live, scope });
   const view = render(project('old'));
   async function open(action: string) {
-    const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+    const walk = await standingWalk();
     await within(walk).findByRole('option', { name: source.path });
     chooseFootpath(walk, source.path);
     walkTo(walk, 'ArrowUp');
@@ -679,7 +686,7 @@ it('keeps the mounted coast when the roster takes the follow data away', async (
   const work: ProjectWork = { ...withheld, journey: { ...journey, switched: false, bridge } };
   const model = { ...live, actors: [active] };
   const view = render(squad(work, model));
-  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  const walk = await standingWalk();
   await within(walk).findByRole('option', { name: 'docs' });
   await waitFor(() => expect(walk.getAttribute('aria-disabled')).toBeNull());
   close.mockClear();
@@ -976,7 +983,7 @@ it.each(['page', 'checkout'])('drops a focused sample and its late reply on a %s
       : Promise.resolve(streetGraph(query)));
   const work = { readMap, readGraph, currentActorId: active.id, startOnFoot: true };
   const view = render(squad(work, { ...live, actors: [active] }));
-  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  const walk = await standingWalk();
   const ui = within(walk);
   await ui.findByRole('option', { name: 'area-12' });
   chooseFootpath(walk, 'area-12');
@@ -1160,7 +1167,7 @@ it('returns to a verified file gate without a resident and drops a changed check
   const rememberGate = vi.fn();
   const work = { readMap, startOnFoot: true, rememberGate };
   const first = render(squad(work));
-  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  const walk = await standingWalk();
   await within(walk).findByRole('option', { name: 'docs' });
   chooseFootpath(walk, 'docs');
   walkTo(walk, 'ArrowUp');
@@ -1185,7 +1192,7 @@ it('returns to a verified file gate without a resident and drops a changed check
   rememberGate.mockClear();
   const returnGate = vi.fn(() => gate);
   const next = render(squad({ ...work, returnGate }));
-  const returned = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  const returned = await standingWalk();
   expect((await within(returned).findByTitle(key)).textContent).toBe(path);
   expect(returned.dataset.zone).toBe('Gate');
   expect(returnGate).toHaveBeenCalledExactlyOnceWith('project');
@@ -1218,7 +1225,7 @@ it('stays at the project’s own gate when its workspace opens there, with every
     onSelect={vi.fn()} projectWork={{ readMap: async () => page(id), startOnFoot: true, ...more }}
     projectTravel={{ title: id, places, currentId: id, visit: vi.fn(), picker: null, readRegion: async other => page(other) }} />;
   const first = render(view('home'));
-  const before = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  const before = await standingWalk();
   await within(before).findByRole('option', { name: 'home.ts' });
   chooseFootpath(before, 'Project · away');
   walkTo(before, 'ArrowUp');
@@ -1235,7 +1242,7 @@ it('stays at the project’s own gate when its workspace opens there, with every
   const { container } = render(view('away', { pageBridge, returnGate: () => undefined }));
   await waitFor(() => expect(container.querySelector('.td-town[data-ready="true"]')).toBeTruthy());
   await act(() => vi.dynamicImportSettled());
-  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  const walk = await standingWalk();
   expect((await within(walk).findByRole<HTMLOptionElement>('option', { name: 'away.ts' })).value).toBe(key);
   await waitFor(() => expect(walk.dataset.road).toBe(gate.key));
   runFrames(5);
@@ -1265,7 +1272,7 @@ it('finishes a retained page crossing at the verified sidestep, facing and camer
     pageBridge, rememberGate }));
   await waitFor(() => expect(container.querySelector('.td-town[data-ready="true"]')).toBeTruthy());
   await act(() => vi.dynamicImportSettled());
-  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  const walk = await standingWalk();
   await waitFor(() => expect(walk.dataset.follow).toBe('walking'));
   expect(vi.mocked(mountWorld).mock.lastCall?.[0]).toBe(canvas);
   expect(walk.dataset.road).toBe('hall');
@@ -1291,7 +1298,7 @@ it('keeps a manual choice when a delayed file gate returns and refuses a missing
   const readMap = vi.fn(async (query: MapQuery) => query.locate ? waiting : root);
   const work = { readMap, startOnFoot: true, returnGate: () => gate };
   const first = render(squad(work));
-  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  const walk = await standingWalk();
   await waitFor(() => expect(readMap).toHaveBeenCalledTimes(2));
   chooseFootpath(walk, 'other.ts');
   walkTo(walk, 'ArrowUp');
@@ -1338,7 +1345,7 @@ it('walks a selected sibling repository while retaining the thread actor on its 
   const sibling = projectMap([entry('src/index.ts')], 0, { checkoutId: 'web-tree', branch: 'main' });
   const readSibling = vi.fn(async () => sibling);
   const view = render(squad({ ...props, readMap: readFolder }, model));
-  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  const walk = await standingWalk();
   const ui = within(walk);
   expect(await ui.findByRole('option', { name: 'web' })).toHaveProperty('value', JSON.stringify(['path', 'folder', 'web']));
 
@@ -1390,7 +1397,7 @@ it('arrives on foot with the new project’s own root, then allows leaving the w
   const destination = <SquadView model={live} selectedId={null} onSelect={vi.fn()} projectWork={{ readMap, startOnFoot: true }}
     projectTravel={{ title: 'Port', picker: null }} />;
   const view = render(destination);
-  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  const walk = await standingWalk();
   await within(walk).findByRole('option', { name: 'port.ts' });
   expect(walk.dataset.zone).toBe('Market square');
   fireEvent.click(within(walk).getByRole('button', { name: 'Map overview' }));
@@ -1401,7 +1408,7 @@ it('arrives on foot with the new project’s own root, then allows leaving the w
 it('opens requests from the first street and returns focus without leaving the walk', async () => {
   const readMap = vi.fn(async () => projectMap([entry('quiet.ts')]));
   render(squad({ readMap, startOnFoot: true }));
-  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  const walk = await standingWalk();
   await within(walk).findByRole('option', { name: 'quiet.ts' });
   const requests = within(walk).getByRole('button', { name: 'Requests' });
   fireEvent.click(requests);
@@ -1488,7 +1495,7 @@ it('retries the exact street after a failed census without leaving the current f
     return projectMap([entry('garden/rose.ts')]);
   });
   render(squad({ startOnFoot: true, readMap }));
-  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  const walk = await standingWalk();
   await within(walk).findByRole('option', { name: 'garden' });
   chooseFootpath(walk, 'garden');
   walkTo(walk, 'ArrowUp');
@@ -1541,7 +1548,7 @@ it.each(['hall', 'interior'])('walks back from the %s to the original folder gat
 async function enterParcelFolder(readMap: NonNullable<ProjectWork['readMap']>) {
   const user = userEvent.setup();
   render(squad({ startOnFoot: true, readMap }));
-  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  const walk = await standingWalk();
   const ui = within(walk);
   await ui.findByRole('option', { name: 'garden' });
   chooseFootpath(walk, 'garden');
@@ -1578,7 +1585,7 @@ it.each(['first', 'later', 'foreign', 'manual'])('reacquires the parent after a 
     return { ...projectMap(entries, offset), largest: entries.slice(0, 6) };
   });
   render(squad({ startOnFoot: true, readMap, returnGate: () => gate }));
-  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  const walk = await standingWalk();
   await waitFor(() => expect(walk.dataset.zone).toBe('Gate'));
   expect(walk.dataset.road).toBe(key);
   returnFromHall(walk);
@@ -1851,7 +1858,7 @@ function harborFixture(work: PullRequest[]) {
 }
 
 async function openHarbor() {
-  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  const walk = await standingWalk();
   await waitFor(() => expect(position).toHaveBeenCalled());
   if (!within(walk).queryByRole('region', { name: 'Harbor pull requests' }))
     fireEvent.click(within(walk).getByRole('button', { name: 'Harbor' }));
@@ -2255,7 +2262,7 @@ async function followResident() {
   fireEvent.click(await within(await screen.findByRole('complementary', { name: 'Agent details' }))
     .findByRole('button', { name: 'Follow in world' }));
   await act(() => vi.dynamicImportSettled());
-  return screen.findByRole('group', { name: 'Walk Bramblewick' });
+  return standingWalk();
 }
 
 it.each(['during lookup', 'at the gate'])('keeps surveyed gates when all residents leave %s', async stage => {
@@ -2317,7 +2324,7 @@ it.each([
   first.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
   const view = render(squad({ startOnFoot: true, currentActorId: active.id, readMap: first },
     { ...live, actors: [active] }));
-  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  const walk = await standingWalk();
   const ui = within(walk);
   await ui.findByRole('option', { name: 'old.ts' });
   fireEvent(document, new Event('visibilitychange'));
@@ -2357,7 +2364,7 @@ it.each([
 it('opens a surveyed project before its first resident is listed', async () => {
   const readMap = vi.fn(async () => projectMap([entry('quiet.ts')]));
   render(squad({ startOnFoot: true, currentActorId: active.id, readMap }));
-  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  const walk = await standingWalk();
   expect(await within(walk).findByRole('option', { name: 'quiet.ts' })).toHaveProperty(
     'value', JSON.stringify(['path', 'project', 'quiet.ts']));
   expect(walk.dataset.follow).toBeUndefined();
@@ -2605,7 +2612,7 @@ it('walks to an observed edit on the real street without opening source or takin
   const select = vi.fn();
   render(<><input aria-label="Message" autoFocus /><SquadView model={{ ...live, actors: [active] }}
     projectWork={work} selectedId={null} onSelect={select} /></>);
-  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  const walk = await standingWalk();
   await within(walk).findByText('Following Aster');
   await within(walk).findByRole('option', { name: 'lib/active.ts' });
   runFrames(14);
@@ -2627,7 +2634,7 @@ it('manual movement cancels a pending follow and invalidates its eventual street
     return new Promise(resolve => { finish = resolve; });
   });
   render(squad(work, { ...live, actors: [active] }));
-  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  const walk = await standingWalk();
   await waitFor(() => expect(signal).toBeDefined());
   fireEvent.click(within(walk).getByRole('button', { name: 'Walk forward' }));
   expect(signal!.aborted).toBe(true);
@@ -2642,7 +2649,7 @@ it('withdraws arrival when a refreshed street loses the file or changes checkout
   let page = projectMap([{ ...entry('lib/active.ts'), ordinal: 0 }]);
   const work = followWork(async () => page);
   render(squad(work, { ...live, actors: [active] }));
-  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  const walk = await standingWalk();
   await waitFor(() => expect(walk.dataset.follow).toBe('walking'));
   runFrames(2);
   expect(walk.dataset.follow).toBe('arrived');
@@ -2672,7 +2679,7 @@ it('walks from the last known door to a newer observation, then to an explicitly
   const next: Actor = { ...active, tools: [{ id: 'read', kind: 'command', status: 'completed',
     at: '2026-09-01T00:00:01Z', checkoutId: 'project', fileAccess: { kind: 'read', paths: ['src/focus.ts'] } }] };
   const view = render(squad(work, { ...live, actors: [active, helper] }));
-  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  const walk = await standingWalk();
   async function arrive(path: string, sign: string) {
     await waitFor(() => expect(walk.dataset.follow).toBe('walking'));
     runFrames(2);
@@ -2701,7 +2708,7 @@ it('keeps the connecting road out of the manual route picker and arrow cycle', a
   const origin = { pose: { path: 'departure', distance: 1, side: 0, facing: 1 as const },
     lane: { key: 'departure', label: 'Connecting road', x: -4.6, y: .33, z: 10.3, lane: 12, side: -1 } };
   render(squad({ ...work, journey: { ...work.journey, origin } }, { ...live, actors: [active] }));
-  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  const walk = await standingWalk();
   await waitFor(() => expect(walk.dataset.follow).toBe('walking'));
   runFrames(2);
   fireEvent.click(within(walk).getByRole('button', { name: 'Return to square' }));
@@ -2752,7 +2759,7 @@ it('walks to an exact file in the same world with no residents and refuses chang
       checkoutId: locate.startsWith('foreign/') ? 'other' : 'project' }
     : projectMap([entry('src', true)]));
   render(squad({ readMap, inspectPath, startOnFoot: true }));
-  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  const walk = await standingWalk();
   const go = async (path: string) => {
     fireEvent.click(await within(walk).findByText('Find file'));
     const field = within(walk).getByRole('textbox', { name: 'Project file path' });
@@ -2785,7 +2792,7 @@ it('walks to an exact file in the same world with no residents and refuses chang
 
 async function findFile(readMap: NonNullable<ProjectWork['readMap']>, path: string) {
   render(squad({ readMap, inspectPath: vi.fn(), startOnFoot: true }));
-  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  const walk = await standingWalk();
   async function search(path: string) {
     fireEvent.click(await within(walk).findByText('Find file'));
     fireEvent.change(within(walk).getByRole('textbox', { name: 'Project file path' }), { target: { value: path } });
@@ -3114,7 +3121,7 @@ it('drops an interrupted neighbor route when the checkout changes and hides the 
   const readPlaces = vi.fn();
   const first = vi.fn(async () => projectMap([entry('a.ts'), entry('private.ts')]));
   const view = render(squad({ startOnFoot: true, readMap: first, readPlaces }));
-  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  const walk = await standingWalk();
   await within(walk).findByRole('option', { name: 'a.ts' });
   chooseFootpath(walk, 'a.ts');
   walkTo(walk, 'ArrowUp');
@@ -3124,7 +3131,7 @@ it('drops an interrupted neighbor route when the checkout changes and hides the 
   expect(walk.dataset.follow).toBe('walking');
   const next = vi.fn(async () => projectMap([entry('a.ts')], 0, { checkoutId: 'other', branch: 'main' }));
   view.rerender(squad({ startOnFoot: true, readMap: next, readPlaces }));
-  const current = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  const current = await standingWalk();
   await within(current).findByRole('option', { name: 'a.ts' });
   runFrames(100);
   expect(current.textContent).not.toContain('private.ts');
