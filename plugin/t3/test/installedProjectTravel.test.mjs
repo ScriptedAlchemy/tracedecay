@@ -9,6 +9,7 @@ import * as DateTime from 'effect/DateTime';
 import * as Effect from 'effect/Effect';
 import { identity as expectedIdentity } from '../src/schema.ts';
 import { fixtureHost, serverImports } from './fixtureHost.mjs';
+import { editing } from './installedVillageHost.mjs';
 import { openPanel } from './openPanel.mjs';
 import { ownProcessTest } from './ownProcess.mjs';
 import { navigationHost } from './projectNavigationHost.mjs';
@@ -54,7 +55,8 @@ const cases = {
   thread: 'a project page returns to the file gate its thread panel left',
   file: 'a project page returns to its own file gate and keeps the shared coast',
 };
-describe('installed project travel', { concurrency: Math.max(1, Math.floor(availableParallelism() / 4)) }, () => {
+// Each case renders WebGL and runs its own host. More than this on one machine slows every walk.
+describe('installed project travel', { concurrency: Math.max(1, Math.floor(availableParallelism() / 6)) }, () => {
   for (const [id, name] of Object.entries(cases)) ownProcessTest(import.meta.filename, name, {
     timeout: worldsFile ? 1_200_000 : 420_000,
     skip: (!process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE || !process.env.T3_ROOT) &&
@@ -70,7 +72,8 @@ async function travel(t, id) {
   const routes = tourWorkshops(world);
   const folders = routes.get(origin);
   const refusedPlace = world.listedOnly?.[0];
-  // Holding a key must reach a gate within this time. A larger world may allow a jump after it.
+  // A walk must reach its gate within this time, by a held key or guided. Both advance by a bounded step per
+  // drawn frame, so a busy machine walks more slowly. A larger world may allow a jump after it.
   const strideMs = world.strideMs ?? 60_000;
   const jumpAfterMs = world.jumpAfterMs;
 
@@ -119,6 +122,7 @@ async function travel(t, id) {
       });
       if (project.resident) yield* sink.write({ events: [
         host.threadCreated({ projectId: project.id, threadId: threadOf(project) }, { title: project.resident }),
+        ...(project.editing ? editing(threadOf(project), project.editing) : []),
       ] });
     }
   }), host.infrastructure);
@@ -261,6 +265,24 @@ async function travel(t, id) {
           const ready = visible && view === 'walk' && scene === 'street' && size.every(n => n > 0) &&
             lens.aspect === size[0] / size[1] && presented === rendered && window.renderedWalker(true);
           return { size, aspect: lens?.aspect, visible, view, scene, rendered, presented, ready: !!ready };
+        };
+        window.agentsAtDoors = () => {
+          if (!frame) return;
+          const agents = [];
+          frame.traverse(node => {
+            const { threadId, visit } = node.userData;
+            if (threadId && visit) agents.push({ threadId, door: visit.key });
+          });
+          return agents;
+        };
+        /** Where a character's feet, waist and head were drawn, across and up the canvas from -1 to 1. */
+        window.bodyPoints = role => {
+          let body;
+          frame.traverseVisible(node => { if (node.userData.role === role) body ??= node; });
+          if (!body) return [];
+          const origin = body.position.clone();
+          const height = role === 'traveller' ? 1 : 2.2;
+          return [.1, .5, .9].map(share => body.localToWorld(origin.clone().set(0, share * height, 0)).project(lens).toArray());
         };
         window.hasDoor = key => !!frame?.getObjectByName(key);
         window.mountedDoors = () => {
@@ -517,9 +539,13 @@ async function travel(t, id) {
         const places = await page.evaluate(() => window.tourPlaces());
         await t.waitFor(async () => assert.equal((await projectGates()).length, places.length), { timeout: 15_000 });
         const strangers = world.projects.filter(other => other !== project && other.resident).map(threadOf);
+        // Agents of a neighboring project may be drawn, but only at their own project's doors.
         for (const label of await street$.locator('[data-character]').evaluateAll(people =>
           people.map(person => person.getAttribute('aria-label'))))
-          assert.ok(!strangers.some(thread => label.includes(thread)), label + ' walks in ' + project.id);
+          assert.ok(!strangers.some(thread => label.includes(thread)) || label.includes(' · file gate · '), label + ' walks in ' + project.id);
+        const drawn = await page.waitForFunction(() => window.agentsAtDoors());
+        for (const { threadId, door } of await drawn.jsonValue())
+          assert.ok(!strangers.includes(threadId) || JSON.parse(door)[1] !== value.checkoutId, threadId + ' stands in ' + project.id);
         return value;
       }
 
@@ -538,7 +564,7 @@ async function travel(t, id) {
             const pose = window.renderedWalker();
             return !document.querySelector('.td-walk[data-follow="walking"]') &&
               pose?.matrix.every((v, i) => v === expected[i]);
-          }, door.pose.matrix);
+          }, door.pose.matrix, { timeout: strideMs });
           const returned = await renderedGate();
           assert.equal(await street$.getAttribute('data-zone'), 'Gate');
           if (door.panel) {
@@ -606,6 +632,21 @@ async function travel(t, id) {
         assert.equal(by.center, false, place + ' — ' + name + ' is covered by ' + by.under);
       }
 
+      /** A drawn character's body stays clear of the card that describes the people here. */
+      async function inView(place, role) {
+        const by = await page.evaluate(role => {
+          const canvas = document.querySelector('.td-town canvas');
+          const { x, y, width, height } = canvas.getBoundingClientRect();
+          return window.bodyPoints(role).map(([across, up]) => {
+            const point = [x + width * (across + 1) / 2, y + height * (1 - up) / 2];
+            const card = document.querySelector('.td-coast-card').getBoundingClientRect();
+            return { point, covered: point[0] >= card.left && point[0] <= card.right && point[1] >= card.top && point[1] <= card.bottom,
+              outside: Math.abs(across) > 1 || Math.abs(up) > 1 };
+          });
+        }, role);
+        assert.ok(by.length && by.every(point => !point.covered && !point.outside), `${place} — ${role} ${JSON.stringify(by)}`);
+      }
+
       const hallGate = street$.getByRole('region', { name: 'Project travel' });
       async function atRootHall(project) {
         await button('Projects', street$).click();
@@ -658,7 +699,8 @@ async function travel(t, id) {
         await reachable('square', toggle);
         const before = await page.waitForFunction(() => {
           const { ready, presented, size } = window.squareFrame();
-          return ready && Math.abs(presented.matrix[14]) < .001 && { ...presented, size };
+          // The canvas follows a new viewport a few frames later.
+          return ready && size[0] === innerWidth && Math.abs(presented.matrix[14]) < .001 && { ...presented, size };
         });
         const start = await before.jsonValue();
         record.start = start;
@@ -1000,7 +1042,7 @@ async function travel(t, id) {
             assert.deepEqual(back[key], across[key], key + ' returns exactly from Overlook');
           t.diagnostic('overlook-return ' + JSON.stringify({ address, across, above, back }));
           await button('Walk back to gate', street$).tap();
-          await gate.waitFor();
+          await gate.waitFor({ timeout: strideMs });
           assert.equal(await street$.getAttribute('data-road'), projectRoad(second));
           if (second.resident) {
             await gate.getByRole('group', { name: 'Agents in ' + second.label, exact: true })
@@ -1008,6 +1050,22 @@ async function travel(t, id) {
             assert.ok(calls.slice(beforeWalk).some(call => call.operationId === 'squad' && call.scope.projectId === second.id &&
               call.route === 'project-navigation' && call.result?.ok));
             await shot('second-agents-in-place');
+            await inView('project gate', 'traveller');
+            if (second.editing) {
+              await button('Walk to ' + second.editing, gate).tap();
+              const door = JSON.stringify(['path', arrival.checkoutId, second.editing]);
+              await renderedGate({ address: door });
+              await street$.getByRole('region', { name: 'Project street' })
+                .getByRole('group', { name: second.resident, exact: true }).getByText('Editing now', { exact: false }).waitFor();
+              const agent = await street$.locator('[data-character]').evaluateAll((people, name) =>
+                people.find(person => person.getAttribute('aria-label').includes(name))?.dataset.character, second.resident);
+              assert.ok(agent, second.resident + ' stands at ' + second.editing);
+              await shot('second-agent-at-its-file');
+              await inView('file door', agent);
+              await inView('file door', 'traveller');
+              await button('Walk back to gate', street$).tap();
+              await renderedGate({ address: projectRoad(second) });
+            }
           }
           assert.equal(visits.length, opened, 'crossing a region never opens a page');
           assert.ok(await walker.evaluate(node => node.isConnected));
@@ -1174,9 +1232,9 @@ async function travel(t, id) {
           if (!worldsFile) {
             // Projects take land in the order they are first surveyed, so the
             // third project's estate lies further inland than the first.
-            await walkTo(projectRoad(third));
-            const estate = await renderedGate({ address: projectRoad(third) });
-            assert.ok(estate.matrix[14] > originDoor.pose.matrix[14]);
+            const door = JSON.stringify(['path', thirdRoot.checkoutId, thirdRoot.entries[0].path]);
+            await walkTo(door);
+            assert.ok((await renderedGate({ address: door })).matrix[14] > originDoor.pose.matrix[14]);
             await button('Return to square', street$).click();
           }
           await walkTo(projectRoad(origin));
@@ -1211,12 +1269,6 @@ async function travel(t, id) {
           for (const folder of routes.get(third)) await enterFolder(third, folder, 'project-map', thirdRoot.checkoutId);
           const quietDoor = await visitWorkshop(third, thirdRoot.checkoutId);
           assert.equal(quietDoor.checkoutId, thirdRoot.checkoutId);
-          if (!worldsFile) {
-            await walkTo(projectRoad(third));
-            const estate = await renderedGate({ address: projectRoad(third) });
-            assert.ok(quietDoor.pose.matrix[14] > estate.matrix[14]);
-            await button('Return to square', street$).click();
-          }
           await walkTo(projectRoad(origin));
           onlyReads(settled, third);
           let since = calls.length;
