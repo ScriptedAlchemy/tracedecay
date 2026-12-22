@@ -110,11 +110,15 @@ class DrawResources {
     this.resources.delete(source);
   };
 
-  prepare(scene: T.Scene, camera: T.Camera) {
+  prepare(scene: T.Scene, camera: T.Camera, repainted = false) {
     // A page crossing keeps its public scene. A thread crossing may reuse
     // just the renderer, after disposing the previous scene's materials.
-    if (this.preparedScene === scene.id) return;
+    if (this.preparedScene === scene.id && !repainted) return;
     this.draw(scene, camera, true);
+    // The canal mirrors the scene into an offscreen target, which takes programs of its own.
+    const mirror = new T.WebGLRenderTarget(1, 1);
+    this.draw(scene, camera, true, mirror);
+    mirror.dispose();
     this.preparedScene = scene.id;
     // compileAsync polls material properties from an uncancellable timer.
     // A released street can dispose those materials between polls. Use the
