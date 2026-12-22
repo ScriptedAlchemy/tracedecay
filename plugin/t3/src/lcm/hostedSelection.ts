@@ -79,9 +79,20 @@ function coverageFor(current: RunEvidence, selected: readonly Source[]) {
   };
 }
 
+// Earlier releases left out a tool result that quoted one of these markers.
+const quotedMarker = /\[(?:redacted|omitted)\]/iu;
+
+/**
+ * Does a saved summary still describe its messages? Without `verbatim` an earlier release masked the text
+ * before it hashed it, and that text cannot be rebuilt. A whole message may then differ only as often as the
+ * record says it was masked. A clipped one may always differ, because its mask can lie past the cut.
+ * The record does not say which messages were masked, so an edit of the same length can hide behind a mask.
+ */
 export function revalidateSummarySources(
-  current: RunEvidence, citations: readonly Citation[], coverage: Coverage,
+  evidence: RunEvidence, citations: readonly Citation[], coverage: Coverage, verbatim: boolean,
 ) {
+  const current = verbatim ? evidence : { ...evidence,
+    sources: evidence.sources.filter(({ citation, text }) => citation.role !== 'tool' || !quotedMarker.test(text)) };
   const byItem = new Map(current.sources.map(source => [source.citation.itemId, source]));
   const sources: Source[] = [];
   let changed = 0, changedWhole = 0;
@@ -90,6 +101,7 @@ export function revalidateSummarySources(
     if (!full || citation.end > full.citation.end || (sources.at(-1)?.citation.ordinal ?? -1) >= citation.ordinal) return null;
     const source = excerpt(full, citation.end);
     if (source.citation.digest !== citation.digest) {
+      if (verbatim) return null;
       changed++;
       if (citation.end === full.citation.end) changedWhole++;
     }
@@ -97,10 +109,8 @@ export function revalidateSummarySources(
     if (citationKey(saved) !== citation.key || citationKey(citation) !== citation.key) return null;
     sources.push({ citation: { ...saved, key: citation.key }, text: source.text });
   }
-  // Earlier releases removed credentials before they hashed a message, and that text cannot be
-  // rebuilt. Accept a digest that differs only for as many sources as the coverage says were redacted.
   const { redactedMessages = 0 } = coverage;
-  if (changedWhole > redactedMessages || changed < redactedMessages || (changed && !redactedMessages)) return null;
+  if (changedWhole > redactedMessages || changed < redactedMessages) return null;
   if (sources[0]?.citation.messageId !== current.sources[0]?.citation.messageId ||
       sources.at(-1)?.citation.messageId !== current.sources.at(-1)?.citation.messageId) return null;
   const liveCoverage: Coverage = { ...coverageFor(current, sources), ...(redactedMessages && { redactedMessages }) };

@@ -212,7 +212,7 @@ const summarizeCompletedRun = defineFeatureTask({
     const promptLimit = recovered?.workflow?.promptLimit ?? limits.promptLimit;
     const budget = workflowSourceBytes(promptLimit);
     const selected = recovered
-      ? revalidateSummarySources(evidence, recovered.sources, recovered.coverage)
+      ? revalidateSummarySources(evidence, recovered.sources, recovered.coverage, recovered.verbatim === true)
       : configuration.multiStep ? selectWorkflowSources(evidence, budget) : selectSummarySources(evidence, budget);
     if (!selected) return skipped(recovered ? 'sources-changed' : 'prompt-limit');
     const [head, ...tail] = selected.sources;
@@ -221,6 +221,7 @@ const summarizeCompletedRun = defineFeatureTask({
     const checkout = checkoutKey(workspace);
     const optIn = optInKey(state);
     const { coverage } = selected;
+    const verbatim = !recovered || recovered.verbatim === true;
     const lineage = { sources: citations, coverage, policyVersion: summaryPolicyVersion } as const;
     const interval = intervalKey(scope, checkout, lineage, optIn);
     if (recovered && (recovered.interval !== interval || !sameGenerationConsent(modelSelection, recovered.modelSelection))) return unchanged;
@@ -230,7 +231,10 @@ const summarizeCompletedRun = defineFeatureTask({
     const first = nodes?.[0];
     if (!nodes || !first || (nodes.length > 1 && workflowOutputBytes(promptLimit) <= 0)) return skipped('prompt-limit');
     const plannedNodes = [first, ...nodes.slice(1)] as const;
-    if (recovered?.workflow && !sameNodes(recovered.workflow.nodes, plannedNodes)) return yield* storageReadError();
+    if (recovered?.workflow && !sameNodes(recovered.workflow.nodes, plannedNodes)) {
+      // Unmasked text can need another plan than the one an earlier release started.
+      return verbatim ? yield* storageReadError() : skipped('sources-changed');
+    }
     const workflow = recovered?.workflow ??
       (configuration.multiStep ? { current: 0, nodes: plannedNodes, promptLimit } : undefined);
     const node = nodes[stepIndex];
@@ -238,6 +242,7 @@ const summarizeCompletedRun = defineFeatureTask({
     const reservation = {
       status: 'reserved', scope, checkout, interval, policyVersion: summaryPolicyVersion,
       sources: citations, coverage, runId: run.id, ordinal: run.ordinal, modelSelection,
+      ...(verbatim && { verbatim }),
       ...(workflow && { workflow }),
     } as const satisfies RecordValue;
     if (!recordIs(reservation) || !storageValueIs(reservation)) return skipped('evidence-limit');
@@ -361,7 +366,7 @@ const summarizeCompletedRun = defineFeatureTask({
           DateTime.toEpochMillis(freshRun.completedAt) !== completedAt ||
           DateTime.toEpochMillis(freshRun.requestedAt) !== DateTime.toEpochMillis(run.requestedAt)) return null;
       const fresh = yield* readRunSources(refreshed, freshRun, configuration.includeTools);
-      if (!fresh || !revalidateSummarySources(fresh, citations, coverage)) return null;
+      if (!fresh || !revalidateSummarySources(fresh, citations, coverage, verbatim)) return null;
       if (node.kind === 'rollup') {
         const children = [];
         for (const index of node.children) {
@@ -567,7 +572,7 @@ export const validateHostedPublication = Effect.fn('TraceDecay.validateHostedPub
       DateTime.toEpochMillis(run.completedAt) <= read.enabledAt) return staleRead;
   const current = yield* readRunSources(read.workspace, run, read.domain.configuration.enabled && read.domain.configuration.includeTools).pipe(Effect.catch(error =>
     ['invalid-input', 'not-found', 'internal'].includes(error.reason) ? Effect.succeed(null) : Effect.fail(error)));
-  const verified = current === null ? null : revalidateSummarySources(current, value.sources, value.coverage);
+  const verified = current === null ? null : revalidateSummarySources(current, value.sources, value.coverage, value.verbatim === true);
   if (verified === null) return staleRead;
   return { state: 'ready', summary: value, ...verified } as const;
 });

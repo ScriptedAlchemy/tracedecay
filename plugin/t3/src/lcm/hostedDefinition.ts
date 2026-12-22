@@ -125,6 +125,8 @@ const lineage = {
   sources: Schema.NonEmptyArray(SummaryCitation).check(Schema.isMaxLength(maxSummarySources)),
   policyVersion: Schema.Literal(summaryPolicyVersion),
   coverage: SummaryCoverage,
+  // The cited digests cover the messages as T3 holds them. Absent on records from releases that masked them.
+  verbatim: Schema.optionalKey(Schema.Literal(true)),
 };
 const published = {
   ...SummaryOutput.fields,
