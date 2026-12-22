@@ -29,6 +29,7 @@ import { fitRoom, frameRoom } from './streetRooms.ts';
 import { fileHouse } from './fileHouse.ts';
 import { civicBuilding } from './civicInterior.ts';
 import { civicHouse } from './civicHouse.ts';
+import { gateBoard } from './townGate.ts';
 import type { LandWidth } from './streetTerrain.ts';
 import type { InteriorView } from './program.ts';
 import type { WorldRoute } from './worldmap.ts';
@@ -322,7 +323,9 @@ export function coastalScene(
     if ('file' in view) {
       fileHouse(workshop, view.file, view.definitions);
     } else if ('civic' in view) {
-      civicHouse(workshop, view);
+      const { theme } = view.civic;
+      if (theme === 'gatehouse') gateBoard(workshop, view);
+      else civicHouse(workshop, view, theme);
     } else {
       anchor.add(buildings.stage);
       fitRoom(buildings.stage, false);

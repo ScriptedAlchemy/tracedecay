@@ -10,6 +10,7 @@ const interiors = resolve(__dirname, '../../src/workspaces/agents/squad/village/
 const packedModels = {
   streets: { category: 'Building facades', id: 'building-facades', title: 'Six building façades',
     stage: 'Installed', roots: ['cottage', 'forge', 'glasshouse', 'library', 'mill', 'observatory'] },
+  gate: { category: 'Town gates', id: 'town-gate', title: 'Town gate parts', stage: 'Installed' },
   workshop: { category: 'Interiors', id: 'function-workshop', title: 'Function workshop', stage: 'Installed' },
   house: { category: 'Interiors', id: 'file-house-shell', title: 'File house cutaway', stage: 'Intermediate' },
   garden: { category: 'Landscapes', id: 'garden-valley', title: 'Garden valley', stage: 'Intermediate' },

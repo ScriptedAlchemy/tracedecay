@@ -986,11 +986,11 @@ async function travel(t, id) {
           assert.equal(await gate.locator('small').first().textContent(), environmentId + ' · ' + second.id);
           await shot('origin-gate-to-second');
           await reachable('thread panel, project gate', button('Symbols', street$));
-          const look = button('Look inside', street$);
+          const look = button('Read the gate board', street$);
           await reachable('thread panel, project gate', look);
           const projectGate = () => page.evaluate(key => window.renderedGate(key), projectRoad(second));
           const door = await projectGate();
-          assert.ok(door?.door, 'the project gate has a rendered building');
+          assert.ok(door?.door, 'the project gate is rendered on its lot');
           await look.click();
           await street$.locator('[data-interior="civic"][data-model="ready"][data-theme="gatehouse"]').waitFor();
           await town.locator('canvas[data-scene="civic"]').waitFor();

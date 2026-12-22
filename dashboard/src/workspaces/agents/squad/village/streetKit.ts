@@ -4,6 +4,7 @@ import { houseNames } from './history.ts';
 import { readBuilding } from './interiors.ts';
 import { dispose } from './models.ts';
 import { doorstep } from './streetDistance.ts';
+import { gateParts, type GateParts } from './townGate.ts';
 
 export type StreetKit = ReturnType<typeof streetKit>;
 export type Facades = (style: HomeStyle) => Object3D;
@@ -15,6 +16,8 @@ export function streetKit() {
   let source: Group | undefined;
   let facades: Facades | undefined;
   let pending: Promise<Facades | undefined> | undefined;
+  let gate: Group | undefined;
+  let raising: Promise<GateParts | undefined> | undefined;
   function share(models: Group, shared: 'world' | false) {
     models.traverse(part => {
       if (part instanceof Mesh) {
@@ -42,7 +45,23 @@ export function streetKit() {
     facades = style => models.getObjectByName(style)!.clone();
     return facades;
   }
+  async function readGate() {
+    const model = await readBuilding('gate', controller.signal);
+    const parts = gateParts(model);
+    if (controller.signal.aborted || !parts) {
+      dispose(model);
+      return;
+    }
+    share(model, 'world');
+    gate = model;
+    return parts;
+  }
   return {
+    /** Town gates load only once a project's lot comes near. */
+    gate() {
+      if (controller.signal.aborted) return Promise.resolve(undefined);
+      return raising ??= readGate().catch(() => undefined);
+    },
     load() {
       if (controller.signal.aborted) return Promise.resolve(undefined);
       return pending ??= read().catch(() => undefined);
@@ -54,6 +73,12 @@ export function streetKit() {
         share(source, false);
         dispose(source);
       }
+      if (gate) {
+        share(gate, false);
+        dispose(gate);
+      }
+      gate = undefined;
+      raising = undefined;
       source = undefined;
       facades = undefined;
       pending = undefined;

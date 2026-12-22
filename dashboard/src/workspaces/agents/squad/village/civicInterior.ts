@@ -280,7 +280,7 @@ export function civicPlan(source: CivicSource, abilities: CivicAbilities = {}): 
       if (!source.current && abilities.projectVisit)
         actions.push({ kind: 'visit-project', projectId: project.id, label: (abilities.regionTravel ? 'Open workspace · ' : 'Visit ') + project.label });
       return {
-        key: source.key, theme: 'gatehouse', title: project.label, subtitle: source.current ? 'Current project' : 'Project gatehouse',
+        key: source.key, theme: 'gatehouse', title: project.label, subtitle: source.current ? 'Current project' : 'Town gate',
         facts: [project.group, ...(streets.length ? [plural(streets.length, 'surveyed street door')] : [])],
         rooms, omitted, actions,
         provenance: [project.group + ' · ' + project.id, 'Street doors list entries already surveyed on this walk.'],

@@ -3,6 +3,7 @@ import { parcelLand, type PackageSquare } from '../../../../../scripts/bramblewi
 import type { Checkout, RepositoryEntry, RepositorySurvey, TravelPlace } from '../model.ts';
 import type { HomeStyle } from './architecture.ts';
 import type { WalkPose } from './walkRoad.ts';
+import type { TownFacts } from './townFacts.ts';
 import { folderLandmark } from './estateLayout.ts';
 import { profileStyle, type BuildingProfile } from './buildingProfile.ts';
 import { fileWorkshop } from './history.ts';
@@ -29,6 +30,8 @@ export type DistrictSite = {
   lane: number;
   side: number;
   project?: TravelPlace;
+  /** What a project's gate reports about it. */
+  town?: TownFacts;
   // A visiting address must never join the active checkout's graph or file actions.
   region?: { project: TravelPlace; entry: RepositoryEntry };
   entry?: RepositoryEntry;

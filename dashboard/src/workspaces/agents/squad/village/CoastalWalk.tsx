@@ -2,6 +2,7 @@ import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProper
 import { actorLabel, type Checkout, type FileGate, type ProjectWork, type RepositoryEntry, type RepositorySurvey, type SquadViewProps, type TravelPlace } from '../model.ts';
 import { nameParts } from './fileName.ts';
 import { locateStreet, roadPosition } from './threadTravel.ts';
+import { townFacts } from './townFacts.ts';
 import { landingResidents, tipKind, worktreeDoor, worktreeLanding } from './checkoutLandings.ts';
 import { useCheckoutLandings } from './useCheckoutLandings.tsx';
 import { tipLabel } from './wear.ts';
@@ -556,7 +557,20 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
   const continuous = !!journey?.bridge || page;
   const graphics = useMemo(() => streetGraphics(setStreetReady, continuous, page), [continuous, page]);
   const [underway, setSailing] = useState<string>();
-  const district = useMemo(() => location.lane ? [...sites, location.lane] : sites, [sites, location.lane]);
+  const life = useRegionLife(projectTravel?.readRegionSquad, region, actorsAvailable && !replay);
+  // Each gate reports only what this walk has read about its own project.
+  const towns = useMemo(() => {
+    const roster = !replay && actorsAvailable ? people : undefined;
+    return sites.map(site => {
+      if (!site.project) return site;
+      const { id } = site.project, near = life.projects.get(id);
+      const read = near?.roster === 'unavailable' ? undefined : near?.roster;
+      const town = id === projectTravel?.currentId ? townFacts(rechecking ? undefined : value, roster)
+        : townFacts(near?.survey, read?.live ? read.people : undefined, read?.squad.requests.filter(row => !row.implicated).length);
+      return town ? { ...site, town } : site;
+    });
+  }, [sites, people, replay, actorsAvailable, life, projectTravel?.currentId, rechecking, value]);
+  const district = useMemo(() => location.lane ? [...towns, location.lane] : towns, [towns, location.lane]);
   // Pin an inspection to the exact admitted reading. Stale routes cannot
   // light back up if a later census reuses the same pair of addresses.
   const [trace, setTrace] = useState<{ graph: typeof graph; id: string; from: string }>();
@@ -623,7 +637,6 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
   const evidence = actorsAvailable && !replay && !rechecking && !survey?.error ? value : undefined;
   const localSites = useMemo(() => sites.filter(site => !site.region), [sites]);
   const posts = useResidentPosts(people, localSites, evidence, scope, housing.doors);
-  const life = useRegionLife(projectTravel?.readRegionSquad, region, actorsAvailable && !replay);
   const everyone = useMemo(() => [...posts, ...life.posts], [posts, life.posts]);
   function residents({ key, entry }: Plot) {
     if (!actorsAvailable || replay || landings.tips.has(key)) return [];
