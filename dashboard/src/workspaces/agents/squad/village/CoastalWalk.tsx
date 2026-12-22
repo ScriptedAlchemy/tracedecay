@@ -607,7 +607,8 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
   const [namedKey, setNamed] = useScopedState<string | undefined>(scope, () => undefined);
   const [streetReady, setStreetReady] = useState<boolean>();
   const page = !!projectWork?.pageBridge;
-  const continuous = !!journey?.bridge || page || !!bridge?.shared;
+  // Fixed with the scene. Follow data comes and goes with the roster and must not rebuild the coast.
+  const continuous = !!bridge;
   const leaving = useRef<Parameters<typeof streetGraphics>[2]>(() => ({ keepCoast: page }));
   useLayoutEffect(() => {
     leaving.current = () => {
@@ -647,6 +648,8 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
     if (!holding) graphics.updateDistrict(district, pipes, { workshop, hall, growth }, housing.doors, breadth);
     return roads;
   }, [holding, graphics, district, pipes, workshop, hall, growth, housing.doors, breadth, roads]);
+  const [built, setBuilt] = useState<{ graphics: typeof graphics; world: World }>();
+  const opening = !world || built?.graphics !== graphics || built.world !== world;
   useLayoutEffect(() => {
     if (!world) return;
     let cancelled = false;
@@ -660,7 +663,10 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
         try {
           const step = steps?.next();
           if (step && !step.done) construction = setTimeout(build, 0);
-          else graphics.mount(world, coastalScene, step?.value);
+          else {
+            graphics.mount(world, coastalScene, step?.value);
+            setBuilt({ graphics, world });
+          }
         } catch {
           unavailable();
         }
@@ -741,8 +747,7 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
     if (site?.region) {
       const landing = worktreeLanding(landings.tips, region.directories.get(key)?.survey);
       return region.gate(site, <>{agents(site.region.project)}
-        {landing && <button type="button" onClick={() => region.go(landing)}>Walk back to worktree landing</button>}</>,
-        life.posts.some(({ visit }) => visit.key === key && visit.path === undefined));
+        {landing && <button type="button" onClick={() => region.go(landing)}>Walk back to worktree landing</button>}</>);
     }
     const tip = landings.tips.get(key);
     if (tip && landings.shown) {
@@ -809,7 +814,7 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
           <strong>{path ?? name}</strong>
           <small>{[name, checkout?.branch, row.requests ? row.requests + ' pending' : ''].filter(Boolean).join(' · ')}</small>
           <RunningWork row={row} />
-          <div>
+          <div data-subject={row.actor.id}>
             {path && selectedId === row.actor.id && inspect && <button type="button" onClick={() => inspect(row.actor, path, world?.viewpoint())}>Open source</button>}
             {!!row.requests && requests && <button type="button" onClick={event => requests(event.currentTarget, row.actor.id)}>Show requests</button>}
             <button type="button" onClick={() => visit(row.actor.id)}>Visit resident</button>
@@ -1151,7 +1156,8 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
     })}
     {namedPlot && <span className="td-town-gate-path" aria-hidden="true"
       style={{ '--gate-x': named!.x + 'px', '--gate-y': named!.y + 'px' } as CSSProperties}>{namedPlot.label}</span>}
-    <GuidedWalk unavailable={replay || !!(projectWork?.readMap && !reader)} overview={overview} review={review} plots={stops} graphics={graphics} start={start}
+    {!overview && world && opening && !stance && <span className="td-town-loading" role="status">Opening streets…</span>}
+    <GuidedWalk opening={opening} unavailable={replay || !!(projectWork?.readMap && !reader)} overview={overview} review={review} plots={stops} graphics={graphics} start={start}
     operator={!journey && operator && operator.actorId === traveller?.actor.id ? operator.state : undefined}
     held={held} carried={stance?.keys} bookmark={location.bookmark} exit={exit} traveller={continuous || !actorsAvailable || replay ? undefined : traveller} boats={boats}
     village={{ posts: everyone, matched, bench, attending, stand: setDoorstep, workspace, projects: !!projectTravel, graph: map, journey, follow, region, settle,

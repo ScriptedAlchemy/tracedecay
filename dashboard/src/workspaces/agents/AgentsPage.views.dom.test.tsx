@@ -21,7 +21,7 @@ vi.mock('./squad/village/coastalScene.ts', () => ({
   *raiseCoast() {},
   coastalScene: () => ({
     updateDistrict: (sites: DistrictSite[]) => [...addresses.map(coastalRoute), ...sites.map(districtRoute)],
-    room() {}, step() {}, position() {}, cast() {}, moor() {}, close() {},
+    room() {}, step() {}, position() {}, cast() {}, signs() {}, attend() {}, moor() {}, close() {},
   }),
 }));
 

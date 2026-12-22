@@ -159,6 +159,8 @@ test(`each recorded activity plays at its thread’s last known file at ${width}
       await walk.waitFor();
       // The first survey and the world both load before the street controls appear.
       await walk.getByText('Find file', { exact: true }).waitFor({ timeout: 120_000 });
+      // The walk is disabled until its coast stands. Presses before that are dropped.
+      await page.locator('.td-walk:not([aria-disabled="true"])').waitFor({ timeout: 120_000 });
       const visit = async path => {
         const find = walk.getByRole('textbox', { name: 'Project file path' });
         if (!await find.isVisible()) await walk.getByText('Find file', { exact: true }).click();
