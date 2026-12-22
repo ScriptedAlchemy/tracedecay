@@ -126,7 +126,9 @@ function arch(root: T.Group, site: DistrictSite, title: string) {
     box(frame, post, 0, top + .04, 0, material === 'iron' ? .1 : .2, material === 'iron' ? .1 : .24, span + .5);
     if (material === 'timber') for (const side of [-1, 1]) {
       box(frame, post, 0, top - .34, side * (reach - .3), .12, .8, .1).rotation.x = side * Math.PI / 4;
-      box(frame, style.trim, side * .22, top + .34, 0, .56, .07, span + .8).rotation.z = -side * .6;
+      // A narrow ridge behind the name, never across it.
+      box(frame, style.trim, side * .11, top + .68, 0, .28, .06, span + .5).rotation.z = -side * .6;
+      box(frame, post, 0, top + .36, side * (reach + .06), .14, .6, .14);
     } else for (let i = 0; i < 13; i++) {
       const u = i / 12 * 2 - 1;
       box(frame, post, 0, top + .1 + .34 * (1 - u * u), u * reach, .06, .5 * (1 - u * u) + .08, .05);
