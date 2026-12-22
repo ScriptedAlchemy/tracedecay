@@ -7,7 +7,8 @@ use napi_derive::napi;
 use tracedecay_code_index::extract::ParseOutcomeV1;
 use tracedecay_code_index::production::{
     CodeIndexBuildRequestV1, CodeIndexGenerationScopeV1, CodeIndexProductionConfigV1,
-    CodeIndexProductionOwnerV1, CodeIndexRepositoryParseIdentityV1, MemorySealedPublicationStoreV1,
+    CodeIndexProductionErrorV1, CodeIndexProductionOwnerV1, CodeIndexRepositoryParseIdentityV1,
+    MemorySealedPublicationStoreV1,
 };
 use tracedecay_domain::{
     ChunkerRevision, CommitId, PolicyRevisionId, PrivacyDomainId, ProjectionKeyV1,
@@ -186,14 +187,14 @@ pub(crate) fn build_generation(
     drop(owner);
     drop(store);
     control.checkpoint()?;
-    let index = GenerationIndex::prepare(sealed, &prepared, control)?;
-    let test_attribution_limited = index.limited_test_roots.is_some();
-    if !test_attribution_limited {
-        index
-            .sealed
-            .prepare_test_attribution(control)
-            .map_err(production_error)?;
+    let mut index = GenerationIndex::prepare(sealed, &prepared, control)?;
+    match index.sealed.prepare_test_attribution(control) {
+        Ok(_) => index.limited_test_roots = None,
+        // Keep the conservative candidates in place of the full attribution.
+        Err(CodeIndexProductionErrorV1::TestAttributionLimit) => {}
+        Err(error) => return Err(production_error(error)),
     }
+    let test_attribution_limited = index.limited_test_roots.is_some();
     let resident_bytes = NonZeroU64::new(
         index.retained_bytes().saturating_add(
             prepared

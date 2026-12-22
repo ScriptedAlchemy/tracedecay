@@ -47,6 +47,14 @@ class StandaloneError extends Schema.TaggedError()('FeatureProjectStorageError',
   })),
 }) {}
 
+// The packed application and a source checkout keep the engine at the same relative path.
+class EngineLoadError extends Schema.TaggedError()('EngineLoadError', { reason: Schema.Literal('unavailable') }) {}
+const unloadable = () => new EngineLoadError({ reason: 'unavailable' });
+const failed = error => error instanceof EngineLoadError ? 'engine' : undefined;
+const engineAdvice = 'The code engine could not be loaded, so the request was not checked. If you installed TraceDecay, reinstall it on ' +
+  'this machine. In a source checkout, run `bazel build //crates/tracedecay-engine-node:addon`, which writes ' +
+  'bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node.';
+
 const invalidInput = () => new StandaloneError({ reason: 'invalid-input' });
 const invalidRecord = () => new StandaloneError({ reason: 'invalid-record' });
 const unavailable = () => new StandaloneError({ reason: 'unavailable' });
@@ -58,8 +66,9 @@ const decodeRecord = Schema.decodeUnknownEffect(Schema.fromJsonString(Decision))
 const identity = root => createHash('sha256').update(root).digest('hex');
 const addon = resolve(import.meta.dirname, '../../bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node');
 const openReader = (project, documents, cache) => Effect.tryPromise({
-  try: () => import(/* webpackIgnore: true */ './engine.mjs'), catch: unavailable,
-}).pipe(Effect.flatMap(({ createReader }) => acquireQueryReader(() => createReader(project, addon, documents, undefined, cache), unavailable)));
+  try: () => import(/* webpackIgnore: true */ './engine.mjs'), catch: unloadable,
+}).pipe(Effect.flatMap(({ createReader }) => acquireQueryReader(() => createReader(project, addon, documents, undefined, cache),
+  unavailable, unloadable)));
 const strict = { onExcessProperty: 'error' };
 
 const decisionHistoryError = error => error.diagnostic ? error : new StandaloneError({ reason: error.reason });
@@ -91,10 +100,26 @@ const checkoutDirectory = Effect.fn('TraceDecay.checkoutDirectory')(function* (r
   return workspaceRoot;
 });
 
+const outOfTime = value => value?.state === 'unavailable' && value.cause === 'timeout';
+// A Git or discovery timeout is not evidence about the selector, so it never
+// gets path or symbol advice.
+const unansweredAt = root => (request, why) => new StandaloneError({ reason: 'unavailable', diagnostic: {
+  checkoutPath: root, query: request,
+  recovery: why === 'engine' ? engineAdvice : why === 'timeout'
+    ? `Git did not finish reading ${JSON.stringify(root)} in time, so the request was not checked. ` +
+      'Retry the query once other Git work in the checkout has finished.'
+    : request.operation === 'freshness' || request.operation === 'status'
+      ? `Retry the ${request.operation} query in ${JSON.stringify(root)}. ` +
+        'If it fails again, verify that Git can read the checkout.'
+      : `Check that the requested path or symbol exists in ${JSON.stringify(root)}, ` +
+        `or run ${standaloneCommand} with the checkout that contains it.`,
+} });
+
 // A code query binds the exact Git root it names. A refused checkout carries
 // the searched path, the problem and a rerun command. An answer whose cited
 // files changed after indexing is withheld as `stale`.
-const surveyReader = (root, query, unanswered) => input => Effect.gen(function* () {
+const surveyReader = (root, query) => input => Effect.gen(function* () {
+  const unanswered = unansweredAt(root);
   const survey = yield* decodeSurveyInput(input).pipe(Effect.mapError(invalidInput));
   const { continuation, ...request } = survey;
   const refused = reason => new StandaloneError({ reason, diagnostic: {
@@ -102,10 +127,11 @@ const surveyReader = (root, query, unanswered) => input => Effect.gen(function* 
     recovery: 'Restart the survey at offset 0 without a continuation. Copy next from the new page to continue.',
   } });
   if ((request.offset > 0) !== (continuation !== undefined)) return yield* refused('invalid-input');
-  const unverified = () => request.offset > 0 ? refused('unavailable') : unanswered(survey);
+  const unverified = error => request.offset > 0 && !failed(error) ? refused('unavailable') : unanswered(survey, failed(error));
   const value = yield* query({ survey: {
     ...request, environmentId: 'standalone', standalone: { continuation: continuation ?? null },
   } }).pipe(Effect.mapError(unverified));
+  if (outOfTime(value)) return yield* unanswered(survey, 'timeout');
   if (value?.state === 'stale') return yield* refused('stale');
   return yield* decodeSurvey(value).pipe(Effect.mapError(unverified));
 });
@@ -113,7 +139,7 @@ const surveyReader = (root, query, unanswered) => input => Effect.gen(function* 
 /** A folder without Git answers surveys only. The caller authorizes the folder around each read. */
 const openFolderQueries = Effect.fn('TraceDecay.openFolderQueries')(function* ({ root, checkoutId, cache, projectFolder }) {
   const query = yield* openReader({ workspaceRoot: root, projectId: checkoutId, projectFolder }, undefined, cache);
-  return { checkoutId, survey: surveyReader(root, query, unavailable) };
+  return { checkoutId, survey: surveyReader(root, query) };
 });
 
 /** Each open checkout holds an engine and its index. The ones read longest ago make room for the next. */
@@ -173,27 +199,16 @@ export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries
   ));
   const query = input => Effect.flatMap(reader, execute => execute(input));
   const worldAddress = { environmentId: 'standalone', checkoutId: identity(JSON.stringify(['standalone', workspaceRoot])) };
-  // A Git or discovery timeout is not evidence about the selector, so it never
-  // gets path or symbol advice.
-  const unanswered = (request, timedOut = false) => new StandaloneError({ reason: 'unavailable', diagnostic: {
-    checkoutPath: workspaceRoot, query: request,
-    recovery: timedOut
-      ? `Git did not finish reading ${JSON.stringify(workspaceRoot)} in time, so the request was not checked. ` +
-        'Retry the query once other Git work in the checkout has finished.'
-      : request.operation === 'freshness' || request.operation === 'status'
-        ? `Retry the ${request.operation} query in ${JSON.stringify(workspaceRoot)}. ` +
-          'If it fails again, verify that Git can read the checkout.'
-        : `Check that the requested path or symbol exists in ${JSON.stringify(workspaceRoot)}, ` +
-          `or run ${standaloneCommand} with the checkout that contains it.`,
-  } });
+  const unanswered = unansweredAt(workspaceRoot);
   // The native answer before its citations are checked. Source lookup checks
   // its own file against the same generation.
   const nativeCode = (input, partial = false) => Effect.gen(function* () {
     const projectCode = yield* decodeCodeQuery(input).pipe(Effect.mapError(invalidInput));
     const refusal = editorSources?.refusal(projectCode.filePath ?? projectCode.symbol?.filePath);
     if (refusal) return yield* refusal;
-    const value = yield* query({ projectCode, ...(partial && { partial }) }).pipe(Effect.mapError(() => unanswered(projectCode)));
-    if (value?.state === 'unavailable' && value.cause === 'timeout') return yield* unanswered(projectCode, true);
+    const value = yield* query({ projectCode, ...(partial && { partial }) })
+      .pipe(Effect.mapError(error => unanswered(projectCode, failed(error))));
+    if (outOfTime(value)) return yield* unanswered(projectCode, 'timeout');
     const result = yield* decodeCodeResult(value).pipe(Effect.mapError(() => unanswered(projectCode)));
     if (result.operation !== projectCode.operation || result.checkoutPath !== workspaceRoot)
       return yield* unanswered(projectCode);
@@ -226,7 +241,7 @@ export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries
     partialProjectCode: checkedCode(true),
     worldGraph: ({ head, paths }) => query({ worldGraph: { paths, head, ...worldAddress } }),
     worldPlaces: input => query({ worldPlaces: { ...input, ...worldAddress } }),
-    survey: surveyReader(workspaceRoot, query, unanswered),
+    survey: surveyReader(workspaceRoot, query),
   };
 });
 
