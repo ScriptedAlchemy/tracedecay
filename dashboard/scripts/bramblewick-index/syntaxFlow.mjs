@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { flowGraph } from './graph.mjs';
+import { flowGraph, TooLarge } from './graph.mjs';
 import { languages } from './languages.mjs';
 
 /** @typedef {import('../../src/workspaces/agents/squad/village/program.ts').Definition} Definition */
@@ -8,8 +8,12 @@ import { languages } from './languages.mjs';
 // or not at all, and every one left out says why.
 const maxMilliseconds = 4_000;
 const maxTextBytes = 5 * 1024 * 1024;
+// A finalizer is drawn once per completion, so nested ones multiply. The
+// largest hand-written functions stay far below this.
+const maxOperations = 20_000;
 const columns = 5;
 
+const withinFile = 'Calls are matched only within this file. A call into another file is unresolved here.';
 const staticAuthorities = new Set(['syntax_exact', 'name_resolved', 'compiler_or_lsp_resolved']);
 
 /** A node of the engine's flat syntax rows. Children are read on demand. */
@@ -26,14 +30,14 @@ class Syntax {
     this.end = nodes[at + 3];
   }
 
-  /** Every child, with keywords and operators. Comments are never syntax to run. */
+  /** Every child, with keywords and operators. Comments and joined lines are never syntax to run. */
   get parts() {
     if (!this.known) {
       this.known = [];
       const { nodes } = this.tree;
       for (let row = this.row + 1; row < nodes[this.row * columns + 4]; row = nodes[row * columns + 4]) {
         const node = new Syntax(this.tree, row, this);
-        if (!node.named || !node.kind.includes('comment')) this.known.push(node);
+        if (!node.named || !/comment|^line_continuation$/.test(node.kind)) this.known.push(node);
       }
     }
     return this.known;
@@ -97,7 +101,13 @@ function findRooms(root, language, path, symbols) {
     return best?.definition;
   }
 
-  const file = { binds: new Set(), outer: undefined };
+  // Each name a scope binds, with the declarations that bind it. Any other
+  // binding, such as a parameter or an assignment, is recorded as undefined.
+  const bind = (scope, name, declaration) => {
+    if (!scope.binds.has(name)) scope.binds.set(name, []);
+    scope.binds.get(name).push(declaration);
+  };
+  const file = { binds: new Map(), outer: undefined };
   const stack = [[root, file]];
   while (stack.length) {
     const [node, outer] = stack.pop();
@@ -117,10 +127,11 @@ function findRooms(root, language, path, symbols) {
         definition = { id: 'def-' + createHash('sha256').update(address + ordinal).digest('hex').slice(0, 32),
           name: spec.name, kind: spec.kind, owner, exported: false, added: true };
       }
-      frame = { node, definition, spec, binds: spec.shares ? outer.binds : new Set(), outer };
+      frame = { node, definition, spec, binds: spec.shares ? outer.binds : new Map(), outer };
       rooms.set(node.row, frame);
     }
-    for (const name of language.binds(node)) (language.bindsOutside?.(node) ? outer : frame).binds.add(name);
+    const declares = language.bindsOutside(node);
+    for (const name of language.binds(node)) bind(declares ? outer : frame, name, declares ? node : undefined);
     for (const name of language.unbinds?.(node) ?? []) (frame.unbound ??= new Set()).add(name);
     for (let i = node.parts.length; i-- > 0;) stack.push([node.parts[i], frame]);
   }
@@ -132,9 +143,9 @@ function drawRoom(frame, shared) {
   const { language, source, lineAt, rooms, imports, calls, file } = shared;
 
   function site(syntax, end = syntax.end) {
+    shared.spend(end - syntax.start);
     const text = source.toString('utf8', syntax.start, end).trimEnd();
     if (!text) return;
-    shared.spend(text.length);
     shared.steps.push({ start: syntax.start, end: syntax.end, frame, macro: syntax.kind === 'macro_invocation' });
     return { text, line: lineAt(syntax.start), endLine: lineAt(syntax.start + Buffer.byteLength(text) - 1) };
   }
@@ -154,6 +165,24 @@ function drawRoom(frame, shared) {
       return { reference: 'module', ...(externalModule && { externalModule }) };
     }
     return { reference: file.binds.has(name) ? 'module' : 'unknown' };
+  }
+
+  /**
+   * Whether a bare callee can mean this declaration. The engine names only
+   * file-level functions and matches them across the whole file, so a
+   * parameter, a local, an import, a builtin or a method's name can share the
+   * spelling of one that the call never reaches.
+   */
+  function reaches({ text: name }, id) {
+    // Rust's `Self(…)` builds the type around it, which the engine has already found.
+    if (name === language.ownType) return true;
+    for (let at = frame; at.spec; at = at.outer)
+      if (at.binds !== file.binds && (at === frame || !at.spec.hidden) && at.binds.has(name)) return false;
+    const declarations = file.binds.get(name), row = shared.symbols.get(id);
+    return Boolean(row && declarations?.every(Boolean)) && declarations.some(node => {
+      const named = node.child('name');
+      return row.name === name && row.startByte <= named.start && named.end <= row.endByte;
+    });
   }
 
   function classify(syntax) {
@@ -176,11 +205,16 @@ function drawRoom(frame, shared) {
   }
 
   function binding(name, callee) {
-    const edges = calls.get(name.start + ':' + name.end);
-    if (edges) {
+    let edges = calls.get(name.start + ':' + name.end);
+    if (edges && language.names.has(name.kind) && (name.row === callee?.row || name.parent.kind === 'generic_function')) {
+      // A refused edge is settled too, so no list offers it as a link.
+      for (const edge of edges) if (!reaches(name, edge.target)) shared.settled.add(edge);
+      edges = edges.filter(edge => !shared.settled.has(edge));
+    }
+    if (edges?.length) {
       const targets = new Set(edges.map(edge => edge.target));
       if (targets.size !== 1) return { binding: 'unresolved' };
-      for (const edge of edges) shared.drawn.add(edge);
+      for (const edge of edges) shared.settled.add(edge);
       return { target: edges[0].target,
         binding: edges.some(edge => staticAuthorities.has(edge.authority)) ? 'resolved' : 'candidate' };
     }
@@ -189,7 +223,7 @@ function drawRoom(frame, shared) {
     return { binding: 'unresolved', ...(externalModule && { externalModule }) };
   }
 
-  const graph = flowGraph(definition, site, classify);
+  const graph = flowGraph(definition, site, classify, maxOperations);
   const { block, edge, emit, opaque, merge, fork } = graph;
 
   function visit(node, at, context) {
@@ -358,9 +392,14 @@ export function syntaxInteriors({ path, source, language: id, syntax, declaratio
   let text = 0;
   const { rooms, file } = findRooms(root, language, path, declarations);
   const shared = {
-    language, source, rooms, file, lineAt: lineIndex(source), imports: language.imports(root), drawn: new Set(), steps: [],
+    language, source, rooms, file, lineAt: lineIndex(source), imports: language.imports(root), settled: new Set(), steps: [],
+    symbols: new Map(declarations.map(({ row }) => [row.id, row])),
     calls: Map.groupBy(relations.filter(edge => edge.kind === 'calls'), edge => edge.startByte + ':' + edge.endByte),
-    spend(bytes) { text += bytes; },
+    // Nested expressions repeat their source at every level, so one body can pass the limit on its own.
+    spend(bytes) {
+      text += bytes;
+      if (text > maxTextBytes) throw new TooLarge('This body repeats more source text than this file can show. None of its steps are shown.');
+    },
   };
   const added = [];
   const limitations = new Set();
@@ -376,17 +415,23 @@ export function syntaxInteriors({ path, source, language: id, syntax, declaratio
       delete definition.added;
       added.push(definition);
     }
-    if (performance.now() > deadline || text > maxTextBytes) {
-      definition.limitations = ['This file reached the interior limit. This body was not analyzed.'];
-      limitations.add('Some bodies were not analyzed because the file reached the interior time or size limit.');
+    if (performance.now() > deadline) {
+      definition.limitations = ['This file reached the interior time limit. This body was not analyzed.'];
+      limitations.add('Some bodies were not analyzed because the file reached the interior time limit.');
       continue;
     }
+    const spent = text, steps = shared.steps.length;
     drawRoom(frame, shared);
+    // An emptied room keeps no text, and leaves room for the bodies after it.
+    if (!definition.blocks.length) {
+      text = spent;
+      shared.steps.length = steps;
+    }
   }
   explainSigns(declarations, shared.steps);
   if (root.kind === 'ERROR' || syntax.names.includes('ERROR') || syntax.names.includes('MISSING'))
     limitations.add('The parser could not read part of this file. Unread syntax is an explicit boundary.');
-  return { added, drawn: shared.drawn, limitations: [...limitations, ...language.limitations] };
+  return { added, settled: shared.settled, limitations: [...limitations, withinFile, ...language.limitations] };
 }
 
 export const interiorLanguages = Object.keys(languages);

@@ -1219,13 +1219,13 @@ function nativePlaces(file, view, symbols, relations, interiors) {
   }
   let edges = relations ?? [];
   if (interiors) {
-    const { added, drawn, limitations: gaps } = interiors({ path: file.path, source: file.source, relations: edges
+    const { added, settled, limitations: gaps } = interiors({ path: file.path, source: file.source, relations: edges
       .filter(edge => admitted.has(edge.source) && admitted.has(edge.target)),
     declarations: definitions.map(definition => ({ definition, row: admitted.get(definition.id).row })) });
     limitations.splice(0, 1, ...gaps);
     definitions.push(...added);
-    // A drawn call carries its own target. List only the links no station shows.
-    edges = edges.filter(edge => !drawn.has(edge));
+    // A drawn call carries its own target, and a refused link has none. List only what no station settles.
+    edges = edges.filter(edge => !settled.has(edge));
   }
   definitions.sort((a, b) => a.line - b.line || a.endLine - b.endLine);
   // These are native relationships within this one verified file. Preserve
@@ -1278,7 +1278,7 @@ const readInteriors = Effect.fn('TraceDecay.readInteriors')(function* (runNative
       'This file is too large to analyze. Its declarations are named without their operations.' :
       'This file could not be analyzed in time. Its declarations are named without their operations.'];
     for (const { definition } of declarations) definition.limitations = limitations;
-    return { added: [], drawn: new Set(), limitations };
+    return { added: [], settled: new Set(), limitations };
   };
   if (syntax.digest !== 'sha256:' + file.sha) return;
   return input => syntaxInteriors({ ...input, syntax, language: view.language });

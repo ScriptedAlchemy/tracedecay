@@ -762,6 +762,9 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
           {file.diagnostics.map((d, i) => <div key={i}>{diagnostic(file, d)}</div>)}
         </details>}
         {definition.limitations.map((reason, i) => <small key={i}>{reason}</small>)}
+        {!!file.limitations.length && <details><summary>What this file's rooms leave out</summary>
+          {file.limitations.map((reason, i) => <p key={i}>{reason}</p>)}
+        </details>}
         {!block && <p>Declaration only · No operation interior is available.</p>}
         {!!links?.length && <section aria-label="Native call links">
           <strong>Static calls in this file</strong>

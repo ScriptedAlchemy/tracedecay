@@ -659,11 +659,10 @@ export function caller() { return read(); }` },
   assert.deepEqual(calls('caller'), [['read', undefined, undefined]]);
 });
 
-test('leaves an oversized body empty with its reason instead of drawing part of it', () => {
-  const nested = Array.from({ length: 16 }).reduce(body => `try { a(); if (b) return c; } finally { ${body} }`, 'd()');
-  const program = analyze([{ path: 'deep.js', text: `export function deep() { ${nested} }\nexport function fine() { return deep(); }` }]);
-  const [deep, fine] = program.files[0].definitions;
-  assert.deepEqual(deep.blocks, []);
-  assert.match(deep.limitations[0], /exceeds 20000/);
-  assert.equal(fine.blocks[0].operations.find(row => row.kind === 'call').target, deep.id);
+test('draws the largest TypeScript body whole', () => {
+  const program = analyze([{ path: 'large.ts', text: `export function large(a: number) {\n${'  a = a + 1;\n'.repeat(12_000)}}` }]);
+  const [large] = program.files[0].definitions;
+  const operations = large.blocks.flatMap(block => block.operations);
+  assert.ok(operations.length > 20_000);
+  assert.equal(operations.at(-1).line, 12_001);
 });

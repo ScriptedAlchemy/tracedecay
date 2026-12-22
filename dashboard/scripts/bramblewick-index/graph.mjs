@@ -3,18 +3,16 @@ import { createHash } from 'node:crypto';
 /** @typedef {import('../../src/workspaces/agents/squad/village/program.ts').Block} Block */
 /** @typedef {import('../../src/workspaces/agents/squad/village/program.ts').Operation} Operation */
 
-// A finalizer is drawn once per completion, so nested ones multiply. The
-// largest hand-written functions stay far below this.
-const maxOperations = 20_000;
-
-class TooLarge extends Error {}
+/** Drawing stops, and the room says why it is empty. */
+export class TooLarge extends Error {}
 
 /**
  * The blocks, operations and exits of one definition. Every language adapter
  * draws through these, so a branch or an unknown means the same in all of them.
  * `site` turns the adapter's own syntax into source text and lines.
+ * `maxOperations` bounds one body for an adapter that needs it.
  */
-export function flowGraph(definition, site, classify) {
+export function flowGraph(definition, site, classify, maxOperations = Infinity) {
   const blocks = definition.blocks;
   const limitations = new Set();
   const occurrences = new Map();
@@ -23,7 +21,7 @@ export function flowGraph(definition, site, classify) {
   let throwExit;
 
   function grow() {
-    if (++size > maxOperations) throw new TooLarge();
+    if (++size > maxOperations) throw new TooLarge(`This body exceeds ${maxOperations} operations and blocks. None are shown.`);
   }
 
   /** @returns {Block} */
@@ -160,7 +158,7 @@ export function flowGraph(definition, site, classify) {
       blocks.length = 0;
       limitations.clear();
       limitations.add(error instanceof TooLarge
-        ? `This body exceeds ${maxOperations} operations and blocks. None are shown.`
+        ? error.message
         : 'This body is nested too deeply to analyze. No operations are shown.');
     }
     definition.limitations = [...limitations];

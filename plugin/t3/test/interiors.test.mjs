@@ -12,7 +12,7 @@ const { CodeEngine } = createRequire(import.meta.url)(nativeAddon);
 const fixtures = join(import.meta.dirname, 'interiors');
 
 /** One file through the packaged engine and the reader's own flow builder. */
-async function interiors(path, text) {
+async function interiors(path, text, rewire = relations => relations) {
   const source = Buffer.from(text);
   const engine = new CodeEngine('interiors', 'fixture');
   try {
@@ -23,7 +23,8 @@ async function interiors(path, text) {
     assert.equal(syntax.digest, 'sha256:' + createHash('sha256').update(source).digest('hex'));
     const declarations = symbols.map(row => ({ row, definition: { id: row.id, name: row.name, kind: row.kind, owner: '',
       line: row.startLine, endLine: row.endLine, exported: false, blocks: [], limitations: [] } }));
-    const { added, limitations } = syntaxInteriors({ path, source, language, syntax, declarations, relations });
+    const { added, limitations } = syntaxInteriors({ path, source, language, syntax, declarations,
+      relations: rewire(relations, symbols) });
     const definitions = [...declarations.map(row => row.definition), ...added].sort((a, b) => a.line - b.line || b.endLine - a.endLine);
     const file = { path, digest: 'fixture', status: 'partial', definitions, limitations, diagnostics: [] };
     const { definitions: byId } = directoryFor({ files: [file] });
@@ -56,3 +57,274 @@ for (const path of ['queue.rs', 'jobs.py', 'pool.go']) {
     assert.equal(drawn, await readFile(join(fixtures, path + '.txt'), 'utf8'));
   });
 }
+
+/** A room by name, with its operations in the order they are drawn. */
+function room({ file }, name, line) {
+  const found = file.definitions.filter(definition => definition.name === name && (line === undefined || definition.line === line));
+  assert.equal(found.length, 1, name);
+  const operations = found[0].blocks.flatMap(block => block.operations);
+  return { ...found[0], operations, steps: operations.map(({ kind, text }) => kind + ' ' + text) };
+}
+
+/** An edge the engine could give for the call spelled `site`, to the named declaration. */
+function edgeTo(source, site, symbol, authority = 'syntax_exact') {
+  const startByte = Buffer.byteLength(source.slice(0, source.lastIndexOf(site)));
+  return { kind: 'calls', source: '', target: symbol.id, authority, startByte, endByte: startByte + /^\w+/.exec(site)[0].length };
+}
+
+const callsIn = (drawn, name) => room(drawn, name).operations.filter(operation => operation.kind === 'call')
+  .map(({ text, binding, target }) => [text, binding, target && drawn.byId.get(target).definition.line]);
+
+const scopes = {
+  'scope.go': [`package p
+
+type buf []byte
+
+func (b *buf) uint64() uint64 { return 0 }
+
+func double(n int) int { return n * 2 }
+
+func convert(n int) uint64 { return uint64(n) }
+
+func parameter(double func(int) int) int { return double(1) }
+
+func local() int {
+	double := func(n int) int { return n }
+	return double(2)
+}
+
+func captured(double func(int) int) func() int {
+	return func() int { return double(3) }
+}
+
+func plain() int { return double(4) }
+`, { convert: ['uint64(n)', 5], parameter: ['double(1)', 7], local: ['double(2)', 7], '<closure>': ['double(3)', 7] }, ['double(4)', 7]],
+  'scope.py': [`from other import rate
+
+
+class Meta:
+    def set(self, key):
+        return key
+
+
+def price(item):
+    return item
+
+
+def builtin():
+    return set()
+
+
+def parameter(price):
+    return price(1)
+
+
+def imported():
+    from other import price
+    return price(2)
+
+
+def assigned(other):
+    price = other.make()
+    return price(3)
+
+
+def captured(price):
+    return lambda: price(4)
+
+
+def weigh(item):
+    return item
+
+
+try:
+    from fast import weigh
+except ImportError:
+    pass
+
+
+def either():
+    return weigh(7)
+
+
+def rebound(other):
+    global price
+    price = other
+    return price(5)
+
+
+def plain():
+    return price(6)
+`, { builtin: ['set()', 5], parameter: ['price(1)', 9], imported: ['price(2)', 9], assigned: ['price(3)', 9], '<closure>': ['price(4)', 9],
+    rebound: ['price(5)', 9], either: ['weigh(7)', 35] }, ['price(6)', 9]],
+  'scope.rs': [`struct Rows;
+
+impl Rows {
+    fn close() -> u8 { 1 }
+}
+
+fn scale(n: u8) -> u8 { n }
+
+fn method() -> u8 { close() }
+
+fn parameter(scale: fn(u8) -> u8) -> u8 { scale(1) }
+
+fn local() -> u8 {
+    let scale = |n: u8| n + 1;
+    scale(2)
+}
+
+fn imported() -> u8 {
+    use other::scale;
+    scale(3)
+}
+
+fn plain() -> u8 { scale(4) }
+
+mod tests {
+    use super::scale;
+}
+`, { method: ['close()', 4], parameter: ['scale(1)', 7], local: ['scale(2)', 7], imported: ['scale(3)', 7] }, ['scale(4)', 7]],
+};
+
+for (const [path, [source, refused, [plain, line]]] of Object.entries(scopes)) {
+  test(`${path} links a bare call only to the declaration its scope reaches`, async () => {
+    // The engine matches names across the file, so give every call the edge it could be given.
+    const drawn = await interiors(path, source, (relations, symbols) => [
+      ...relations.filter(edge => edge.kind !== 'calls'),
+      ...[...Object.values(refused), [plain, line]].map(([site, target]) =>
+        edgeTo(source, site, symbols.find(symbol => symbol.startLine === target && /^\w+/.exec(site)[0] === symbol.name)))]);
+    for (const [name, [site]] of Object.entries(refused))
+      assert.deepEqual(callsIn(drawn, name).filter(([text]) => text === site), [[site, 'unresolved', undefined]], name);
+    assert.deepEqual(callsIn(drawn, 'plain'), [[plain, 'resolved', line]]);
+  });
+}
+
+test("Rust's Self builds the type around it", async () => {
+  const drawn = await interiors('own.rs', 'struct Id(u8);\n\nimpl Id {\n    fn first() -> Self { Self(1) }\n}\n');
+  assert.deepEqual(callsIn(drawn, 'first'), [['Self(1)', 'resolved', 1]]);
+});
+
+test('a with statement joined across lines opens every manager', async () => {
+  const drawn = await interiors('joined.py', 'def copy(a, b):\n    with open(a) as source, \\\n         open(b) as target:\n        target.write(source)\n');
+  assert.deepEqual(room(drawn, 'copy').steps.filter(step => step.startsWith('call')), ['call open(a)', 'call open(b)', 'call target.write(source)']);
+});
+
+test('only one target with static authority makes a call resolved', async () => {
+  const source = 'def price(x):\n    return x\n\n\ndef rate(x):\n    return x\n\n\ndef caller():\n    return price(1)\n';
+  const read = async (...edges) => {
+    const [[, binding, target]] = callsIn(await interiors('one.py', source, (_, symbols) => edges.map(([name, authority]) =>
+      edgeTo(source, 'price(1)', symbols.find(symbol => symbol.name === name), authority))), 'caller');
+    return [binding, target];
+  };
+  assert.deepEqual(await read(['price', 'syntax_exact']), ['resolved', 1]);
+  assert.deepEqual(await read(['price', 'heuristic']), ['candidate', 1]);
+  const member = 'class A:\n    def go(self):\n        return self.go()\n\n\nclass B:\n    def go(self):\n        return 1\n';
+  const both = await interiors('two.py', member, (_, symbols) => symbols.filter(symbol => symbol.name === 'go')
+    .map(symbol => ({ ...edgeTo(member, 'go()', symbol) })));
+  assert.deepEqual(room(both, 'go', 2).operations.filter(operation => operation.kind === 'call').map(({ binding, target }) => [binding, target]),
+    [['unresolved', undefined]]);
+});
+
+test('a body that repeats too much source is emptied alone, with its reason', async () => {
+  const long = 'def long():\n    return ' + Array.from({ length: 400 }, (_, i) => `"${String(i).padEnd(80, '.')}"`).join(' + ') + '\n';
+  const drawn = await interiors('long.py', `def before():\n    return 1\n\n\n${long}\n\ndef after():\n    return 2\n`);
+  assert.equal(room(drawn, 'long').blocks.length, 0);
+  assert.match(room(drawn, 'long').limitations.join(), /repeats more source text/);
+  assert.deepEqual(room(drawn, 'before').steps, ['operation 1', 'return return 1']);
+  assert.deepEqual(room(drawn, 'after').steps, ['operation 2', 'return return 2']);
+});
+
+test('a body with too many steps is emptied with its reason', async () => {
+  const drawn = await interiors('many.py', 'def many():\n' + '    a = 1\n'.repeat(10_001) + '\n\ndef after():\n    return 2\n');
+  assert.equal(room(drawn, 'many').blocks.length, 0);
+  assert.match(room(drawn, 'many').limitations.join(), /exceeds 20000/);
+  assert.equal(room(drawn, 'after').steps.length, 2);
+});
+
+test('syntax without a rule is an unknown step, never a missing one', async () => {
+  const drawn = await interiors('odd.py', 'def odd(x):\n    exec "work()"\n    return x\n');
+  assert.deepEqual(room(drawn, 'odd').steps.slice(0, 2), ['input x', 'unknown exec "work()"']);
+});
+
+test('a try without a call still reaches its handler', async () => {
+  const drawn = await interiors('try.py', 'def load(row):\n    try:\n        value = row.size\n    except AttributeError:\n        value = 0\n    return value\n');
+  const { blocks } = room(drawn, 'load');
+  const [raised] = blocks.flatMap(block => block.exits).filter(exit => exit.kind === 'throw');
+  assert.equal(blocks.find(block => block.id === raised?.to)?.operations.at(-1).kind, 'branch');
+});
+
+test('a select default is a way through that waits for nothing', async () => {
+  const drawn = await interiors('select.go', `package p
+
+func poll(c chan int) int {
+	select {
+	case v := <-c:
+		return v
+	default:
+		return 0
+	}
+}
+`);
+  const waiting = room(drawn, 'poll').blocks.find(block => block.operations.some(operation => operation.kind === 'await'));
+  assert.deepEqual(waiting.exits.map(exit => exit.kind), ['resolve', 'next']);
+});
+
+test('a Go case shows every type it matches', async () => {
+  const drawn = await interiors('kinds.go', `package p
+
+func kind(v any) string {
+	switch v.(type) {
+	case int, []string, nil:
+		return "a"
+	case error:
+		return "b"
+	}
+	return ""
+}
+`);
+  assert.deepEqual(room(drawn, 'kind').steps.filter(step => step.startsWith('branch')), ['branch int', 'branch []string', 'branch nil', 'branch error']);
+});
+
+test('assignments run in the order each language evaluates them', async () => {
+  const go = await interiors('order.go', 'package p\n\nfunc order(m map[int]int, f, g func() int) {\n\tm[f()] = g()\n}\n');
+  assert.deepEqual(room(go, 'order').steps.filter(step => /^(call|write)/.test(step)), ['call f()', 'call g()', 'write m[f()] = g()']);
+  const python = await interiors('order.py', 'def order(a, b, v):\n    a.x = b[v()] = v\n');
+  assert.deepEqual(room(python, 'order').steps.slice(3), ['read v', 'read a', 'write a.x = b[v()] = v', 'read b', 'call v()', 'write b[v()] = v']);
+});
+
+test('Python steps that were once dropped are drawn, and parameter markers are not inputs', async () => {
+  const drawn = await interiors('steps.py', `def local():
+    import json
+    return json
+
+
+def message(q):
+    f"{q.run()}"
+
+
+def documented():
+    "Only words."
+    return 1
+
+
+def lazily(items):
+    return (item async for item in items())
+
+
+def marked(a, /, b, *, c):
+    return a
+`);
+  assert.equal(room(drawn, 'local').steps[0], 'operation import json');
+  assert.ok(room(drawn, 'message').steps.includes('call q.run()'));
+  assert.deepEqual(room(drawn, 'documented').steps, ['operation 1', 'return return 1']);
+  assert.ok(room(drawn, '<generator>').steps.some(step => step.startsWith('await async for')));
+  assert.deepEqual(room(drawn, 'marked').steps.filter(step => step.startsWith('input')), ['input a', 'input b', 'input c']);
+});
+
+test('every language says that calls resolve only within one file', async () => {
+  for (const path of ['queue.rs', 'jobs.py', 'pool.go']) {
+    const { file } = await interiors(path, await readFile(join(fixtures, path), 'utf8'));
+    assert.ok(file.limitations.some(reason => /only within this file/.test(reason)), path);
+  }
+});

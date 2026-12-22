@@ -184,6 +184,7 @@ function rustLoop(f, node, at, context) {
 
 const rust = {
   blockScoped: true,
+  ownType: 'Self',
   transparent: set('parenthesized_expression reference_expression'),
   argumentLists: set('arguments'),
   names: set('identifier self'),
@@ -210,7 +211,14 @@ const rust = {
     if (node.kind === 'self_parameter') yield 'self';
     if (node.kind === 'closure_parameters')
       for (const child of node.children) if (child.kind !== 'parameter') yield* rustPattern(child);
-    if (/^(function|const|static|struct|enum|mod|type|union|trait)_item$/.test(node.kind)) yield node.child('name').text;
+    // An impl's or trait's items are reached through the type, never by their bare name.
+    if (/^(function|const|static|struct|enum|mod|type|union|trait)_item$/.test(node.kind) &&
+        !/^(impl|trait)_item$/.test(node.parent.parent?.kind)) yield node.child('name').text;
+    if (node.kind === 'use_declaration' && node.parent.kind === 'block') {
+      const found = new Map();
+      rustUse(node.child('argument'), '', found);
+      yield* found.keys();
+    }
     // Macros have a namespace of their own.
     if (node.kind === 'macro_definition') yield node.child('name').text + '!';
   },
@@ -378,7 +386,22 @@ function* pythonCaptures(node) {
 }
 
 // A bare string is a docstring. It is never evaluated.
-const pythonDocs = node => node.kind === 'expression_statement' && node.children.every(child => child.kind === 'string');
+const pythonDocs = node => node.kind === 'expression_statement' && node.children.every(child => child.kind === 'string' &&
+  !child.children.some(part => part.kind === 'interpolation'));
+
+/** The names an import binds, each with the module and full path behind it. */
+function* pythonImports(node) {
+  if (node.kind === 'import_statement') for (const name of node.all('name')) {
+    const alias = name.child('alias'), path = (alias ? name.child('name') : name).text;
+    // `import a.b` binds a. Its attributes spell the rest of the path.
+    const bound = alias ? path : path.split('.')[0];
+    yield [alias?.text ?? bound, { path: bound, module: bound }];
+  }
+  if (node.kind === 'import_from_statement') for (const name of node.all('name')) {
+    const alias = name.child('alias'), module = node.child('module_name').text;
+    yield [(alias ?? name).text, { module, path: module + (module.endsWith('.') ? '' : '.') + (alias ? name.child('name') : name).text }];
+  }
+}
 
 const pythonParameterName = node => node.kind === 'identifier' ? node : node.child('name') ?? node.children[0];
 
@@ -554,6 +577,7 @@ const python = {
         for (const child of node.children) { const name = pythonParameterName(child); if (name) yield name.text; }
         break;
       case 'function_definition': case 'class_definition': yield node.child('name').text; break;
+      case 'import_statement': case 'import_from_statement': for (const [name] of pythonImports(node)) yield name; break;
       case 'case_clause': for (const child of node.children) if (child.kind === 'case_pattern') yield* pythonCaptures(child); break;
     }
   },
@@ -564,16 +588,7 @@ const python = {
   imports(root) {
     const found = new Map();
     const collect = node => {
-      if (node.kind === 'import_statement') for (const name of node.all('name')) {
-        const alias = name.child('alias'), path = (alias ? name.child('name') : name).text;
-        // `import a.b` binds a. Its attributes spell the rest of the path.
-        const bound = alias ? path : path.split('.')[0];
-        found.set(alias?.text ?? bound, { path: bound, module: bound });
-      }
-      if (node.kind === 'import_from_statement') for (const name of node.all('name')) {
-        const alias = name.child('alias'), module = node.child('module_name').text;
-        found.set((alias ?? name).text, { module, path: module + (module.endsWith('.') ? '' : '.') + (alias ? name.child('name') : name).text });
-      }
+      for (const [name, origin] of pythonImports(node)) found.set(name, origin);
       if (/^(if|try|else|except)_/.test(node.kind) || node.kind === 'block') node.children.forEach(collect);
     };
     root.children.forEach(collect);
@@ -592,7 +607,9 @@ const python = {
     'A generator or coroutine body runs when it is resumed, not where it is called.',
   ],
   enter(f, node, at, spec) {
-    for (const parameter of node.child('parameters')?.children ?? []) f.emit(at, 'input', parameter);
+    // A lone `/` or `*` only says how the parameters beside it are passed.
+    for (const parameter of node.child('parameters')?.children ?? [])
+      if (!/^(positional|keyword)_separator$/.test(parameter.kind)) f.emit(at, 'input', parameter);
     if (node.kind === 'module') { inOrder(f, node, at, {}); return null; }
     if (node.kind === 'class_definition') { f.visit(spec.body, at, {}); return null; }
     if (node.kind === 'lambda') {
@@ -604,6 +621,7 @@ const python = {
       const target = first.child('left');
       return f.loop(at, {}, {
         test(head) {
+          if (first.has('async')) head = f.suspend(head, stretch(first, { end: target.start }), {});
           const [enter, stop] = f.fork(head, first, 'loop');
           return [f.write(enter, target, target), stop];
         },
@@ -617,8 +635,9 @@ const python = {
   },
   handlers: {
     ...table(
-      ['import_statement import_from_statement future_import_statement global_statement nonlocal_statement type_alias_statement type',
-        nothing],
+      ['future_import_statement global_statement nonlocal_statement type_alias_statement type', nothing],
+      // The file's own imports are its header. Any other one runs where it is written.
+      ['import_statement import_from_statement', (f, node, at) => node.parent.kind === 'module' ? at : whole(f, node, at)],
       ['block expression_list argument_list else_clause interpolation format_expression', inOrder],
       ['parenthesized_expression', only],
       ['integer float true false none ellipsis pass_statement', whole],
@@ -684,10 +703,17 @@ const python = {
       return at && f.suspend(at, node, context);
     },
     assignment(f, node, at, context) {
-      const left = node.child('left'), right = node.child('right');
-      if (!right) return whole(f, node, at);
-      at = pythonPlace(f, left, f.visit(right, at, context), context);
-      return f.write(at, node, left, upTo(node, right));
+      // `a = b = v` evaluates v once, then assigns a before b.
+      const chain = [node];
+      while (chain.at(-1).child('right')?.kind === 'assignment') chain.push(chain.at(-1).child('right'));
+      const value = chain.at(-1).child('right');
+      if (!value) return whole(f, node, at);
+      at = f.visit(value, at, context);
+      for (const step of chain) {
+        const target = step.child('left');
+        at = f.write(pythonPlace(f, target, at, context), step, target, upTo(step, step.child('right')));
+      }
+      return at;
     },
     augmented_assignment(f, node, at, context) {
       at = f.all([node.child('left'), node.child('right')], at, context);
@@ -769,8 +795,8 @@ function goAssign(f, node, at, context) {
   const left = node.child('left'), right = node.child('right'), operator = node.child('operator')?.kind;
   // A compound assignment reads its target, which already runs the target's own operands.
   const compound = operator && operator !== '=';
-  at = f.visit(right, compound ? f.visit(left, at, context) : at, context);
-  if (!compound) at = goPlace(f, left, at, context);
+  // A plain one runs them too, before the value on its right.
+  at = f.visit(right, compound ? f.visit(left, at, context) : goPlace(f, left, at, context), context);
   const targets = goList(left);
   return f.write(at, node, targets.length === 1 ? targets[0] : left, upTo(node, right));
 }
@@ -811,7 +837,7 @@ function goSwitch(f, node, at, context) {
   let fallback;
   for (const { clause, entry } of cases) {
     if (clause.kind === 'default_case') { fallback = entry; continue; }
-    const tests = typed ? clause.all('type').slice(0, 1) : goList(clause.child('value'));
+    const tests = typed ? clause.all('type').filter(type => type.named) : goList(clause.child('value'));
     for (const test of tests) {
       if (!typed) at = f.visit(test, at, context);
       f.emit(at, 'branch', test);
