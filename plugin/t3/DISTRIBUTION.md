@@ -151,8 +151,10 @@ use `plugin/t3/dist`. A native build records the canonical descriptor in
 `release.json` and binds its digest, target, Node-API level and every emitted
 Node and web asset to `native-build.json`. The packager checks the copy it
 will ship, including both worker resources. Rebuild after any change, including
-a change to the release ID. A development build without `--engine` supports
-JS-only knowledge access and cannot produce a native companion.
+a change to the release ID. A development build without `--engine` can read
+saved decisions and summaries. `package.mjs` refuses to package it, so there is
+no installable JS-only companion yet. The [JS-only test](test/jsOnlyRelease.test.mjs)
+assembles one with T3's artifact store and reads a native release's records.
 
 Keep the printed lock, target and **companion** SHA-256 with the build evidence.
 Keep each release and pin immutable. Give a changed build a new
@@ -589,6 +591,21 @@ that supports both releases.
 T3_ROOT=/path/to/t3code TD_PREVIOUS_DISTRIBUTION=/path/to/previous-release \
   TD_PREVIOUS_SHA256="$PREVIOUS_PIN" node --test plugin/t3/test/package.test.mjs
 ```
+
+CI archives omit the `public/` tree. Unpack one, then use
+`distribution.mjs install` with its pin and point `TD_PREVIOUS_DISTRIBUTION` at
+the installed directory.
+
+No companion has been published, so CI has no earlier release to test against.
+On 2026-12-21 every case in the package test passed on macOS arm64, over two
+runs, upgrading from a retained CI build of `tracedecay-v36` (`2ed44e4b96`, pin
+`1247470409b6`) to `tracedecay-v40` and back. That artifact expires on 2027-01-02. To replace it, the first published
+release must keep these available:
+
+- its manifest and inventory files, unchanged, for each target
+- its manifest SHA-256, recorded apart from the files
+- the T3 revision it was built against
+- a release ID that no later build reuses
 
 The test refuses a reused release ID. It starts three processes with a shared
 temporary profile. The previous release saves a cited decision and delivers it
