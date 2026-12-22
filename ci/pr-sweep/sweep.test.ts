@@ -128,6 +128,26 @@ describe("resume", { concurrency: true, timeout: 120_000 }, () => {
     assert.equal((await s.record("third", "clippy")).source, "third");
   });
 
+  test("a pass after a failure says so, also when resumed", async t => {
+    const s = await setup(t);
+    const checks = ["benchmark-harness", "clippy"] as const;
+    await s.script("benchmark-harness", "exit 0");
+    await s.script("clippy", `[ -e "${s.env.root}/seen" ] || { : >"${s.env.root}/seen"; exit 1; }`);
+    const detail = "benchmark-harness=passed clippy=passed-after-failure";
+    for (const [id, extra, message] of [["first", {}, "1-clippy passed-after-failure"],
+      ["second", { resume: "first" }, "1-clippy retained passed-after-failure"],
+      ["third", { resume: "second" }, "1-clippy retained passed-after-failure"]] as const) {
+      const run = await s.run(id, checks, extra);
+      assert.equal(run.state, "passed", run.messages.join("\n"));
+      assert.equal(run.summary[0].detail, detail);
+      assert.ok(run.messages.includes(message), run.messages.join("\n"));
+      const saved = JSON.parse(await readFile(join(s.env.root, "results", id, "summary.json"), "utf8"));
+      assert.equal(saved[0].detail, detail);
+      assert.equal((await s.record(id, "clippy")).state, "passed");
+    }
+    assert.deepEqual(await s.executed(), ["benchmark-harness", "clippy", "clippy"]);
+  });
+
   test("resume reruns a cancelled check", async t => {
     const s = await setup(t);
     await s.script("clippy", "sleep 60");

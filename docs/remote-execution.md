@@ -198,7 +198,9 @@ ends. The command never restarts a sweep by itself. When the plan was saved,
 it prints the ID to pass to `--resume`, which starts a new sweep in a new
 session.
 
-A nonzero exit gets one fresh confirmation. Resume keeps only passes and
+A nonzero exit gets one fresh confirmation. If the second attempt passes, the
+check counts as passed, but the console and `summary.json` report it as
+`passed-after-failure`, also after a resume. Resume keeps only passes and
 confirmed failures whose merge, recipe, runner, image, Node and platform
 identities match. It runs unknown, cancelled and interrupted checks again
 from their first attempt. An earlier single failure does not count toward the

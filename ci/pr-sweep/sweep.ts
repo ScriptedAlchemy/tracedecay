@@ -21,6 +21,9 @@ export interface Environment { root: string; policy: string; runner: string; ima
 export interface Verdict { number: number; state: string; detail: string }
 interface Planned { pull: Pull; merge: string; recipes: Recipe[]; problem?: string }
 interface Evidence { identity: string; attempts: readonly Attempt[]; state: Attempt["state"]; source: string }
+/** A pass on the second attempt still counts, but every report must show the failure before it. */
+const outcome = (record?: Evidence) => !record ? "unknown" :
+  record.state === "passed" && record.attempts.length > 1 ? "passed-after-failure" : record.state;
 export async function save(file: string, data: unknown) {
   await writeFile(file + ".tmp", JSON.stringify(data, null, 2) + "\n");
   await rename(file + ".tmp", file);
@@ -82,7 +85,7 @@ export async function sweep(input: Input, env: Environment, signal: AbortSignal,
   const pending = planned.flatMap(item => item.problem || input.dryRun ? [] :
     item.recipes.map(recipe => ({ ...item, recipe, key: item.pull.number + "-" + recipe.name })));
   if (input.retry.some(key => !input.resume || !pending.some(c => c.key === key))) throw Error("Invalid retry selection");
-  const states = new Map<string, string>();
+  const states = new Map<string, Evidence>();
   const settled = await Promise.allSettled(pending.map(async ({ pull, merge, recipe, key }) => {
     const folder = join(dir, key);
     const file = join(folder, "result.json");
@@ -97,8 +100,8 @@ export async function sweep(input: Input, env: Environment, signal: AbortSignal,
       // Only a pass or a twice-seen failure is a result. The earlier sweep keeps its inconclusive evidence.
       if (match.state === "passed" || match.state === "failed") {
         await save(file, { identity: match.identity, source: match.source, state: match.state, attempts: match.attempts });
-        states.set(key, match.state);
-        emit(key + " retained " + match.state);
+        states.set(key, match);
+        emit(key + " retained " + outcome(match));
         return;
       }
       emit(key + " rerunning " + match.state);
@@ -112,17 +115,19 @@ export async function sweep(input: Input, env: Environment, signal: AbortSignal,
       emit(key + " " + result.state + " " + result.milliseconds + "ms " + result.reason);
       return result;
     });
-    states.set(key, evidence.state);
+    states.set(key, evidence);
+    if (outcome(evidence) !== evidence.state) emit(key + " " + outcome(evidence));
   }));
   settled.forEach((r, i) => { if (r.status === "rejected") emit(pending[i].key + " incomplete " + r.reason); });
   signal.throwIfAborted();
   const current = await Promise.all([listOpen(signal), db.tips(pulls)]).catch(error => { emit("Freshness unavailable " + error); });
   const summary = planned.map(({ pull, recipes, problem }): Verdict => {
-    const values = recipes.map(r => states.get(pull.number + "-" + r.name) ?? "unknown");
+    const records = recipes.map(r => states.get(pull.number + "-" + r.name));
+    const values = records.map(record => record?.state ?? "unknown");
     const state = !current ? "incomplete" : !fresh(pull, current[0].get(pull.number), current[1]) ? "stale" :
       problem ? "blocked" : !recipes.length ? "skipped" : input.dryRun ? "planned" :
       values.includes("failed") ? "failed" : values.every(v => v === "passed") ? "passed" : "incomplete";
-    return { number: pull.number, state, detail: (problem ?? recipes.map((r,i) => r.name + (input.dryRun ? "" : "=" + values[i])).join(" ")).slice(0, 2048) };
+    return { number: pull.number, state, detail: (problem ?? recipes.map((r,i) => r.name + (input.dryRun ? "" : "=" + outcome(records[i]))).join(" ")).slice(0, 2048) };
   });
   await save(join(dir, "summary.json"), summary);
   return summary;
