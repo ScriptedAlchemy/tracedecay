@@ -238,6 +238,25 @@ test('a link or a pointer to another repository proves nothing', async t => {
   }
 });
 
+test('a link in place of a repository, or on the way to it, is said to lead outside', async t => {
+  const temp = await scratch(t), library = await repository(join(temp, 'library'), 'library');
+  const root = await repository(join(temp, 'host'), 'host');
+  git(root, 'submodule', '--quiet', 'add', library, 'own');
+  git(root, 'submodule', '--quiet', 'add', library, 'group/own');
+  const { members, survey } = open(t, root);
+  assert.deepEqual((await members()).members.map(row => [row.path, row.closed]), [['group/own', undefined], ['own', undefined]]);
+  for (const name of ['own', 'group']) {
+    await rename(join(root, name), join(temp, 'moved-' + name));
+    await symlink(join(temp, 'moved-' + name), join(root, name));
+  }
+  await symlink(join(temp, 'nowhere'), join(root, 'dangling'));
+  assert.deepEqual(await Effect.runPromise(proveMember(root, 'dangling')), { closed: 'outside' });
+  for (const path of ['own', 'group/own']) {
+    assert.deepEqual(await Effect.runPromise(proveMember(root, path)), { closed: 'outside' }, path);
+    assert.equal((await survey({}, { submodule: [path] })).state, 'unavailable', path);
+  }
+});
+
 test('a submodule that is dropped while it is read gives no answer', async t => {
   const temp = await scratch(t), library = await repository(join(temp, 'library'), 'library');
   const root = await repository(join(temp, 'host'), 'host');
@@ -464,6 +483,7 @@ test('the standalone dashboard opens a folder of repositories and withdraws them
   await repository(join(root, 'api'), 'api');
   await repository(join(root, 'web'), 'web');
   await write(root, { 'todo.txt': 'one' });
+  git(temp, 'clone', '-q', '--bare', join(root, 'api'), join(root, 'mirror.git'));
   const home = await repository(join(temp, 'home'), 'home');
   const registry = join(temp, 'projects.json');
   await writeFile(registry, JSON.stringify([{ root, state: 'active' }]));
@@ -475,7 +495,7 @@ test('the standalone dashboard opens a folder of repositories and withdraws them
   const folder = await row('project'), apiRow = await row('api'), web = await row('web');
   assert.deepEqual([folder.git, apiRow.within, apiRow.path], [false, folder.checkoutId, 'api']);
   const page = await methods.directory({ ...address(folder), ...top });
-  assert.deepEqual(page.entries.map(entry => [entry.path, !!entry.repository]), [['api', true], ['web', true], ['todo.txt', false]]);
+  assert.deepEqual(page.entries.map(entry => [entry.path, !!entry.repository]), [['api', true], ['mirror.git', true], ['web', true], ['todo.txt', false]]);
   // The same path in two repositories is two files.
   const text = async project => {
     const { head } = await methods.directory({ ...address(project), ...top });
@@ -483,7 +503,17 @@ test('the standalone dashboard opens a folder of repositories and withdraws them
   };
   assert.match(await text(apiRow), /'api'/);
   assert.match(await text(web), /'web'/);
-  await assert.rejects(methods.file({ ...address(folder), path: 'todo.txt', head: null, startLine: 1, endLine: 1 }), { reason: 'unavailable' });
+  // Making the folder above a repository gives its files a revision, but not one of this folder.
+  git(temp, 'init', '-q');
+  git(temp, 'add', 'project/todo.txt');
+  git(temp, 'commit', '-qm', 'above');
+  const head = git(temp, 'rev-parse', 'HEAD').trim();
+  for (const read of [
+    () => methods.file({ ...address(folder), path: 'todo.txt', head, startLine: 1, endLine: 1 }),
+    () => methods.places({ ...address(folder), head, path: 'todo.txt' }),
+    () => methods.routes({ ...address(folder), head, paths: ['todo.txt'] }),
+  ]) await assert.rejects(read, { reason: 'unavailable' });
+  await rm(join(temp, '.git'), { recursive: true });
 
   const places = {};
   for (const project of [folder, apiRow, web]) places[project.label] = await methods.land(address(project));
@@ -499,6 +529,34 @@ test('the standalone dashboard opens a folder of repositories and withdraws them
   await writeFile(registry, JSON.stringify([{ root, state: 'archived' }]));
   await assert.rejects(methods.directory({ ...address(apiRow), ...top }), { reason: 'denied' });
   assert.deepEqual((await methods.projects({})).map(row => row.label), ['home']);
+});
+
+test('eight checkouts stay open, and the one read longest ago makes room unless it is in use', async t => {
+  const temp = await scratch(t);
+  const checkouts = [];
+  for (let i = 0; i < 10; i++) {
+    const root = join(temp, 'folder' + i);
+    await write(root, { 'notes.md': '' });
+    checkouts.push({ root, projectFolder: root, git: false, checkoutId: createHash('sha256').update(root).digest('hex') });
+  }
+  const scope = await Effect.runPromise(Scope.make());
+  t.after(() => Effect.runPromise(Scope.close(scope, Exit.void)));
+  const useReader = await Effect.runPromise(Scope.provide(checkoutSessions({ checkouts }, undefined, 20_000), scope));
+  const open = i => Effect.runPromise(useReader(checkouts[i].root, Effect.succeed));
+  const page = reader => Effect.runPromise(reader.survey({ directory: '', offset: 0, branches: false }));
+  const first = [];
+  await Effect.runPromise(useReader(checkouts[0].root, busy => Effect.promise(async () => {
+    first[0] = busy;
+    for (let i = 1; i < 9; i++) first[i] = await open(i);
+    // The ninth had to close one. The first was opened longest ago, but it is still being read.
+    assert.equal((await page(busy)).count, 1);
+  })));
+  for (const i of [2, 3, 4, 5, 6, 7, 8, 0]) assert.equal(await open(i), first[i], 'Folder ' + i + ' stays open');
+  await assert.rejects(page(first[1]), 'What was closed does not answer');
+  assert.notEqual(await open(1), first[1], 'It opens again when it is asked for');
+  await open(9);
+  assert.equal(await open(0), first[0]);
+  assert.notEqual(await open(2), first[2]);
 });
 
 test('the standalone dashboard closes a submodule once it is dropped or ignored', async t => {

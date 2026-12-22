@@ -266,12 +266,12 @@ test('a destination replaced under the same ID and title withdraws its streets a
     const host = destinations([
       { ...projects[0], generation: 'alpha-1' }, { ...projects[1], label: 'Visited', generation: 'beta-1' },
     ]);
-    const members = { alpha: [], beta: [{ key: 'a'.repeat(64), name: 'inner', path: 'inner', generation: 'one', repository: 'inner-id' }] };
+    let members = { alpha: [], beta: [{ key: 'a'.repeat(64), name: 'inner', path: 'inner', generation: 'one', repository: 'inner-id' }] };
     host.navigation.readProject = async (_identity, operation, input, options) => {
       // A listing names checkouts. It is not a street read.
-      if (operation.localId === 'project-members')
-        return { ok: true, value: { members: members[options.scope.projectId], partial: false } };
-      reads.push([operation.localId, options.scope.projectId]);
+      if (operation.localId === 'project-members') return members
+        ? { ok: true, value: { members: members[options.scope.projectId], partial: false } } : { ok: false, code: 'timeout', retryable: true };
+      reads.push([operation.localId, options.scope.projectId, ...(input.repository ? [input.repository] : [])]);
       if (operation.localId === 'project-land' && input.repository)
         return { ok: true, value: { gate: 2 ** 20 + 3, land: [{ band: 3, bands: 1, width: 1 }], settled: 3 } };
       if (operation.localId === 'project-land') return { ok: true, value: options.scope.projectId === 'beta'
@@ -299,7 +299,16 @@ test('a destination replaced under the same ID and title withdraws its streets a
     assert.equal(doors(), 1);
     assert.equal(rooms(), 1);
     assert.deepEqual(inner(), ['inner']);
-    members.beta = [];
+    // A checkout inside the project is read by its own address, and has no agents of its own.
+    const [{ id }] = travel.places.filter(place => place.project === 'beta');
+    const { signal } = new AbortController();
+    await travel.readRegion(id, { directory: '', offset: 0, branches: false }, signal);
+    assert.deepEqual(reads.at(-1), ['project-map', 'beta', 'inner-id']);
+    const asked = reads.length;
+    assert.deepEqual(await travel.readRegionSquad(id, undefined, signal), { state: 'unavailable' });
+    assert.equal(reads.length, asked);
+    // From here no listing answers, so only the replacement itself can withdraw them.
+    members = undefined;
     const visited = reads.length;
 
     await act(() => host.update([
