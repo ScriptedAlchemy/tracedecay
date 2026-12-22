@@ -2211,6 +2211,27 @@ test('a settled child keeps the owning thread settlement when merged with a dele
   assert.equal(result.actors.find(a => a.id === parent.actors[0].id).settled, undefined);
 });
 
+test('a delegated thread shows how a later run of its own ended, and otherwise keeps the result it returned', async () => {
+  const child = (await Effect.runPromise(readThread(sourceFor('child', { thread: [appThread('child')] }), 'child')));
+  const parent = await Effect.runPromise(readThread(sourceFor('lead', {
+    thread: [appThread('lead')], subagent: [subagentRecord(1, 'completed', 'child')], node: [executionNode('root', 'root_turn', null)],
+  }), 'lead'));
+  const id = child.actors[0].id, returned = parent.actors.find(actor => actor.id === id);
+  assert.equal(returned.status, 'completed');
+  const shown = (lastRun, status = 'completed') => {
+    const { status: now, startedAt, endedAt } = squadForProject('project', [
+      { ...parent, actors: parent.actors.map(actor => actor.id === id ? { ...actor, status } : actor) },
+      { ...child, actors: [{ ...child.actors[0], ...(lastRun && { lastRun }) }] }], false).actors.find(actor => actor.id === id);
+    return { status: now, startedAt, endedAt };
+  };
+  const later = new Date(Date.parse(returned.endedAt) + 1000).toISOString();
+  for (const status of ['failed', 'interrupted']) assert.deepEqual(shown({ status, at: later }), { status, startedAt: null, endedAt: later });
+  const kept = { status: 'completed', startedAt: returned.startedAt, endedAt: returned.endedAt };
+  assert.deepEqual(shown({ status: 'failed', at: returned.endedAt }), kept);
+  assert.deepEqual(shown(undefined), kept);
+  assert.equal(shown({ status: 'failed', at: later }, 'running').status, 'running');
+});
+
 test('distinguishes a quiet thread from explicit settlement, missing evidence and a run without nodes', async () => {
   const observed = async (records) => (await Effect.runPromise(readThread(sourceFor('lead',records),'lead'))).actors[0];
   const thread = [appThread('lead', {})];

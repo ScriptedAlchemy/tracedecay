@@ -23,6 +23,8 @@ export const sameDelivery = (a: DeliveryReceipt, b: DeliveryReceipt) =>
   a.messageId === b.messageId && a.senderThreadId === b.senderThreadId &&
   a.recipientThreadId === b.recipientThreadId && a.at === b.at;
 
+export const runOutcomes: ReadonlySet<string> = new Set(['completed', 'failed', 'cancelled', 'interrupted']);
+
 interface Observation {
   actor: Actor;
   watermark: number;
@@ -89,10 +91,13 @@ export function squadForProject(
   }
   const actors: Actor[] = [];
   for (const [id, { actor }] of profiles) {
-    const current = statuses.get(id)?.actor ?? actor;
+    const reported = statuses.get(id)?.actor ?? actor;
     const { threadId: _threadId, checkout: _checkout, work: _work, files: _files, tools: _tools, lastRun: _lastRun, ...profile } = actor;
     const owner = threadOwners.get(id);
     const { checkout, work, settled, quiet, lastRun } = owner?.actor ?? {};
+    // A delegation keeps the result it returned. A later run of the same thread says how that thread ended since.
+    const current = lastRun && reported.status !== null && runOutcomes.has(reported.status) && reported.endedAt !== null &&
+      Date.parse(lastRun.at) > Date.parse(reported.endedAt) ? { status: lastRun.status, startedAt: null, endedAt: lastRun.at } : reported;
     const observations = filesByActor.get(id);
     const files = observations && Array.from(observations.values(), ({ file }) => file).sort(fileOrder);
     const outcomes = toolsByActor.get(id);

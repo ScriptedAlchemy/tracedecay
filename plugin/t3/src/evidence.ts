@@ -16,7 +16,7 @@ import * as Result from 'effect/Result';
 import type { Actor, DeliveryReceipt, FileObservation, ToolObservation } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import { decodeFileItem, fileObservations, turnItemType, workspacePath, type FileItem } from './fileEvidence.ts';
 import type { ThreadSummary } from './schema.ts';
-import { deliveryOrder, fileOrder, sameDelivery, threadKey, toolOrder } from './projection.ts';
+import { deliveryOrder, fileOrder, runOutcomes, sameDelivery, threadKey, toolOrder } from './projection.ts';
 import { decodeToolItem, isToolItemType, isWorkspacePreparation, toolObservation, type ToolItem } from './toolEvidence.ts';
 import { checkoutHistory, threadCheckout, threadLinkedWork } from './threadWork.ts';
 
@@ -117,7 +117,6 @@ const latestCompaction = Effect.fn('TraceDecay.latestCompaction')(function* (
 });
 
 const maxRunPages = 4;
-const runOutcomes = new Set(['completed', 'failed', 'cancelled', 'interrupted']);
 const decodeRun = Schema.decodeUnknownResult(Schema.fromJsonString(OrchestrationV2RunJson));
 
 /**
