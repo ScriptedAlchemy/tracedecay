@@ -38,7 +38,9 @@ The importer reads up to 64 MiB and 50,000 lines, skips lines over 512 KiB, keep
 
 ## Read the repository
 
-With native filesystem access, the **Village footpath** sign in Market Square includes the directories and files in the current checkout. Select a path and walk to its gate, or choose **Go to gate**. **Enter folder** leads into a directory. At the guild hall, **Parent folder** returns to the previous street. **Previous street** and **Next street** page through larger directories.
+With native filesystem access, every file is a building and every folder a neighbourhood. A folder’s streets begin at a gate with its name, and you walk in under it. Fingerposts point to its subfolders. Folders that hold no files of their own share the first gate inside them. The **Village footpath** sign in Market Square lists the files and gates nearby. Select one and walk to it, or choose **Go to gate**. At the guild hall, **Parent folder** walks to the gate of the folder around the one you are in.
+
+The card at a gate gives the full path, the file count, changes, code links to the folders beside it and the agents who last worked inside. A submodule or a repository inside a plain folder has a closed gate, because its own files can’t be read from here. In a plain folder without Git, **Enter folder** opens a one-level list instead.
 
 **Find file** takes a path relative to the project root. **Walk to file** checks the address and guides you to the gate. **Visit workshop** in a resident’s ledger uses the same route. **Inspect file** opens the source tools when available. If you change active threads in a compatible T3 panel, the camera follows the operator to the new address. Movement controls interrupt the trip. **Follow** resumes it.
 

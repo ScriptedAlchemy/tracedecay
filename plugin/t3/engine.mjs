@@ -11,7 +11,7 @@ import * as Stream from 'effect/Stream';
 import * as Effect from 'effect/Effect';
 import * as Option from 'effect/Option';
 import * as Schema from 'effect/Schema';
-import { districtSurvey } from '../../dashboard/scripts/bramblewick-index/districts.mjs';
+import { districtSurvey, inStreetOrder, neighbourhood } from '../../dashboard/scripts/bramblewick-index/districts.mjs';
 import { districtCache, landName } from './src/core/districtCache.mjs';
 import { drain, ownCodeEngines, rankedSources, retainedCheckouts, roster } from './src/core/codeEngines.mjs';
 import { readFrameLines, writeFrames } from './src/core/stdioFrames.ts';
@@ -192,13 +192,16 @@ function surveyLand(paths, untracked, { additions, retired }, previous, key) {
   return districtSurvey(current, { history, key });
 }
 
-function directoryRevision(ordered, parcels) {
-  return digest(JSON.stringify(ordered.map(({ path, folder }) => [path, folder, parcels?.get(path)])));
+/** A file has a lot. A folder has the entrance of its neighbourhood instead. */
+const standing = ({ path, folder }, plan) => folder ? plan.entrances.get(path)?.row : plan.parcels.get(path);
+function directoryRevision(ordered, plan) {
+  return digest(JSON.stringify(ordered.map(entry => [entry.path, entry.folder, plan && standing(entry, plan)])));
 }
 
-function directoryEntries(paths, directory, changed, search, offset, filesOnly, locate, parcels) {
+function directoryEntries(paths, directory, changed, search, offset, filesOnly, locate, plan) {
   const children = new Map();
   const files = [];
+  const whole = { files: 0, changed: 0, types: new Map() };
   let partial = false, count = 0;
   const prefix = directory ? directory + '/' : '';
   for (const path of paths) {
@@ -224,6 +227,9 @@ function directoryEntries(paths, directory, changed, search, offset, filesOnly, 
     if (changed.has(path)) child.changed++;
     const ext = extname(path).toLowerCase().slice(0, 16);
     child.types.set(ext, (child.types.get(ext) ?? 0) + 1);
+    whole.files++;
+    if (changed.has(path)) whole.changed++;
+    whole.types.set(ext, (whole.types.get(ext) ?? 0) + 1);
     children.set(key, child);
   }
   if (search || filesOnly) {
@@ -237,14 +243,11 @@ function directoryEntries(paths, directory, changed, search, offset, filesOnly, 
     }));
     return { partial, count: files.length, total: files.length, largest: [], entries, offset, orderedFiles: files };
   }
-  const ordered = [...children.values()].sort(
-    (a, b) =>
-      Number(b.folder) - Number(a.folder) ||
-      Number(basename(a.path).startsWith('.')) - Number(basename(b.path).startsWith('.')) ||
-      a.path.localeCompare(b.path),
-  );
+  const ordered = inStreetOrder(plan, [...children.values()]);
+  const commonest = types => [...types].sort((a, b) => b[1] - a[1])[0][0];
   const entry = ({ types, ...item }) => ({
-    ...item, parcel: parcels.get(item.path), extension: [...types].sort((a, b) => b[1] - a[1])[0][0],
+    ...item, ...(item.folder ? { entrance: plan.entrances.get(item.path) } : { parcel: plan.parcels.get(item.path) }),
+    extension: commonest(types),
   });
   // A search has its own ordering. Following a resident needs the exact
   // window and ordinal the player would reach by paging this directory.
@@ -257,8 +260,11 @@ function directoryEntries(paths, directory, changed, search, offset, filesOnly, 
   const largest = !offset ? ordered.filter(child => child.folder)
     .sort((a, b) => b.files - a.files).slice(0, 6)
     .map(child => ({ ...entry(child), ordinal: ordered.indexOf(child) })) : [];
+  const quarter = neighbourhood(plan, directory), entrance = plan.entrances.get(directory);
   return {
-    partial, count, total: ordered.length, largest, offset, directoryRevision: directoryRevision(ordered, parcels),
+    partial, count, total: ordered.length, largest, offset, directoryRevision: directoryRevision(ordered, plan),
+    hills: plan.hills, ...(entrance && { entrance }),
+    ...(quarter && { neighbourhood: { ...quarter, files: whole.files, changed: whole.changed, extension: commonest(whole.types) } }),
     entries: ordered.slice(offset, offset + 12).map(entry),
   };
 }
@@ -377,7 +383,7 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
     behind: null,
     ...delta.get(row.name),
   }));
-  let entries = [], largest = [], revision, planned;
+  let entries = [], largest = [], revision, entrance, quarter, hills, planned;
   let pageOffset = offset;
   let inventory = [refs, trees];
   let ordering;
@@ -451,21 +457,23 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
         key, checkout, survey: surveyLand(paths, untracked, recent, previous, landName(checkout)),
       };
     }
-    const page = directoryEntries(paths, directory, changed, search, offset, filesOnly, locate, planned?.survey.parcels);
+    const page = directoryEntries(paths, directory, changed, search, offset, filesOnly, locate, planned?.survey);
     if (!page) return unavailable;
     partial ||= page.partial;
-    ({ count, total, largest, entries, offset: pageOffset, directoryRevision: revision } = page);
+    ({ count, total, largest, entries, offset: pageOffset, directoryRevision: revision, entrance, neighbourhood: quarter, hills } = page);
     inventory = [listed, deleted];
     ordering = revision ?? page.orderedFiles;
     // Keep a physical scale for non-code doors (stylesheets, assets, docs).
     // Inspect only the visible page of this Git checkout, without opening
     // files or following links to another location.
     yield* Effect.forEach(entries, entry => Effect.tryPromise(async () => {
-      if (entry.folder || source(entry.path)) return;
+      if (entry.folder) return;
       const path = join(root, entry.path);
       if (await realpath(path) !== path) return;
       const stat = await lstat(path);
-      if (stat.isFile() && Number.isSafeInteger(stat.size)) entry.bytes = stat.size;
+      // Git lists a submodule as one entry. It holds another checkout's files, which this census cannot count.
+      if (stat.isDirectory()) Object.assign(entry, { folder: true, repository: true, files: 0 });
+      if (!source(entry.path) && stat.isFile() && Number.isSafeInteger(stat.size)) entry.bytes = stat.size;
     }).pipe(Effect.ignore), { concurrency: sample.concurrency, discard: true });
   }
   let next, generation;
@@ -491,6 +499,9 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
     count,
     total,
     ...(revision !== undefined && { directoryRevision: revision }),
+    ...(entrance && { entrance }),
+    ...(quarter && { neighbourhood: quarter }),
+    ...(hills?.length && { hills }),
     ...(next !== undefined && { next, generation }),
     changes,
     partial,
@@ -664,12 +675,14 @@ async function workspacePage(root, identity, query, signal) {
     if (!visible(name) || !logicalPath(path) || name.includes('\uFFFD') ||
         (!child.isFile() && !child.isDirectory()) || (filesOnly && !child.isFile()) ||
         !name.toLowerCase().includes(needle)) continue;
-    children.push({ path, folder: child.isDirectory(), files: Number(child.isFile()), changed: 0,
+    const repository = child.isDirectory() && !!lstatSync(join(folder, name, '.git'), { throwIfNoEntry: false });
+    children.push({ path, folder: child.isDirectory(), ...(repository && { repository }), files: Number(child.isFile()), changed: 0,
       extension: child.isFile() ? extname(name).toLowerCase().slice(0, 16) : '' });
   }
   if (folderBinding(root) !== identity || realpathSync.native(folder) !== folder || directoryIdentity(folder) !== before)
     return unavailable;
-  children.sort((a, b) => Number(b.folder) - Number(a.folder) || a.path.localeCompare(b.path));
+  // Without a census these doors fill one street in page order, a folder's own files first.
+  children.sort((a, b) => Number(a.folder) - Number(b.folder) || a.path.localeCompare(b.path));
   return {
     source: 'workspace', checkoutId: digest(JSON.stringify([environmentId, root])), branch: null, head: null,
     baseline: null, shallow: false, partial: true, observedAt: Date.now(), tips: [], largest: [], changes: [],

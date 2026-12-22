@@ -38,7 +38,7 @@ test('list discovers the production model categories and unique IDs', async t =>
   const categories = new Map(entries.map(entry => [entry.id, entry.category]));
   for (const [id, category] of [
     ['operation-await', 'Operation benches'], ['operation-call', 'Operation benches'],
-    ['mill', 'Resident buildings'], ['folder', 'Directory buildings'],
+    ['mill', 'Resident buildings'], ['gate-package', 'Neighbourhood gates'],
     ['rabbit', 'Residents'], ['operator-walking', 'Operator actions'], ['stations', 'Work yards'],
     ['boat-repair', 'Boats'], ['building-facades', 'Building facades'],
     ['boat-steamer', 'Boats'], ['spring-workshop', 'Landmarks'], ['traveller', 'Operator actions'],
@@ -47,8 +47,8 @@ test('list discovers the production model categories and unique IDs', async t =>
   ]) {
     assert.equal(categories.get(id), category, id);
   }
-  // The game mounts neither these homes nor the retired district and folder models.
-  for (const id of ['observatory', 'glasshouse', 'landmark-library', 'courier', 'tree', 'request-lantern', 'spring-fox'])
+  // The game mounts neither these homes nor the retired district and folder houses.
+  for (const id of ['folder', 'folder-src', 'observatory', 'glasshouse', 'landmark-library', 'courier', 'tree', 'request-lantern', 'spring-fox'])
     assert.equal(categories.has(id), false, id);
 });
 
@@ -170,13 +170,10 @@ test('apply building and repository options to real exported geometry', async t 
 
   assert.equal(lamp.parts.find(part => part.name === 'proof-light')?.color, 'c1fff0');
 
-  const folder = await catalog('folder', 'bw-author-folder', '18', '--path', 'docs/guide', '--files', '125');
-  const record = await json(folder.dir, 'source.json');
+  const gate = await catalog('gate', 'bw-author-gate', '18', '--path', 'docs/guide', '--files', '125');
+  const record = await json(gate.dir, 'source.json');
   assert.deepEqual([record.path, record.files], ['docs/guide', 125]);
-  const large = await catalog('verify', 'bw-author-folder');
-  await catalog('folder', 'bw-author-shed', '18', '--path', 'docs/guide', '--files', '1');
-  const shed = await catalog('verify', 'bw-author-shed');
-  assert.ok(large.triangles > shed.triangles && shed.triangles > 0);
+  assert.ok((await catalog('verify', 'bw-author-gate')).triangles > 0);
 });
 
 test('isolate the shipped cottage studies and navigable bridge deck with their parent pivots', async t => {
@@ -222,7 +219,7 @@ test('reject invalid input and preserve an existing export when retried', async 
   await assert.rejects(catalog('rabbit', 'bw-author-bad', '--', '-1'), /SEED must be/);
   await assert.rejects(catalog('mill', 'bw-author-bad', '--stage', '4'), /--stage must be/);
   await assert.rejects(catalog('boat', 'bw-author-bad', '--wear', '4'), /--wear must be/);
-  await assert.rejects(catalog('folder', 'bw-author-bad', '--files', '0'), /--files must be/);
+  await assert.rejects(catalog('gate', 'bw-author-bad', '--files', '0'), /--files must be/);
   await assert.rejects(catalog('rabbit', 'bw-author-bad', '42', 'missing'), /matched 0 objects/);
   assert.deepEqual(await readdir(dir), []);
   const { dir: job } = await catalog('rabbit', 'bw-author-rabbit', '42', 'ears');

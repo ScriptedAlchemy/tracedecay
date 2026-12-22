@@ -2,7 +2,7 @@ import * as T from 'three';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { districtPlan } from '../../../../../scripts/bramblewick-index/districts.mjs';
 import type { RepositoryEntry } from '../model.ts';
-import { districtPlaces, districtRoute, laneBend, laneLift, squareGround, streetHeight, type DistrictSite } from './coastalDistrict.ts';
+import { districtPlaces, districtRoute, laneBend, squareGround, streetHeight, type DistrictSite } from './coastalDistrict.ts';
 import { coastalStreets } from './coastalStreets.ts';
 import { geometryBytes } from './loadBuilding.testHelper.ts';
 import { dispose, v, walkableLayer } from './models.ts';
@@ -56,7 +56,7 @@ it.each(layouts)('lays the square of %s on the ground beside its lane, clear of 
   expect(head.square!.lots).toBe(lots);
   const { scene, paving } = await mounted(all, lane);
   const ground = squareGround(lane, head.square!);
-  const y = streetHeight(lane) + laneLift(head);
+  const y = head.y;
   const ray = new T.Raycaster(v(), v(0, -1, 0));
   ray.layers.set(walkableLayer);
   const lot = new T.Box3(v(ground.left, y - 1, lane - 9), v(ground.right, y + 1, lane + 9));
