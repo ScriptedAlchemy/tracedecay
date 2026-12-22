@@ -255,8 +255,8 @@ function hillside(parent: T.Group, tile: Tile, seed: number) {
       creek: creeksBetween(z - creekHalfWidth, z + creekHalfWidth).length > 0,
       streets: [home - 1, home, home + 1].map(column => land.street(column, lane)),
       rises: [-2, -1, 0, 1, 2].map(step => land.rise(bandAt(z), home + step)),
-      // Stay below the foundations on both sides, whichever way the hill slopes.
-      swell: Math.min(hillProfile(z - laneSpacing / 2), hillProfile(z + laneSpacing / 2)), level: terraceTop(hillProfile, lane, dz) };
+      // Stay below the foundations on both sides, whichever way the hill slopes, and level between two hills.
+      swell: Math.min(hillProfile(z - laneSpacing / 2), hillProfile(z), hillProfile(z + laneSpacing / 2)), level: terraceTop(hillProfile, lane, dz) };
   }
   function vertex({ row, z, lane, dz, wide, offset, base, terrace, sway, divide, east, creek, streets, rises, swell, level, ...line }: ReturnType<typeof contour>, col: number) {
     let column = home;

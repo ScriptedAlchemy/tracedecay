@@ -113,6 +113,20 @@ it('stands a hill under its own avenues, level with every cross street and creek
     expect(streetHeight(zc + dz, 6)).toBe(streetHeight(zc + dz));
 });
 
+it('keeps the hillside under a cross street where a hill begins beyond it', () => {
+  const sites = block();
+  const { focus, scene } = mounted(sites);
+  const lane = crossLane(sites.find(site => site.entry?.path === 'cell-1-0-0.ts')!.lane);
+  const ray = new T.Raycaster(v(), v(0, -1, 0));
+  for (const column of [0, 1]) for (let dz = -7; dz <= -3; dz++) for (let x = 6; x <= 26; x += 2) {
+    const at = v(avenueX(lane + dz) + column * avenuePitch + x, 0, lane + dz);
+    focus(at);
+    ray.ray.origin.set(at.x, 48, at.z);
+    const ground = ray.intersectObjects(scene.getObjectsByProperty('name', 'street-hillside'), false)[0];
+    if (ground) expect(ground.point.y, [column, dz, x].join(' ')).toBeLessThan(streetHeight(lane) - .02);
+  }
+});
+
 it('joins the lanes of a hill with grass banks instead of walls', () => {
   const sites = block();
   const lower = sites.find(site => site.entry?.path === 'cell-1-0-0.ts')!.lane;
