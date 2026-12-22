@@ -1408,6 +1408,33 @@ it('goes on from the last surface at its exact step and lens, and takes up a key
   expect(close).toHaveBeenLastCalledWith(true);
 });
 
+it('drops a key that was let go between two surfaces and pressed again while the coast is being built', async () => {
+  const site = districtPlaces([], projectMap([{ ...entry('home.ts'), parcel: 0 }]))[0]!;
+  const look = { yaw: .2, pitch: .1 };
+  const pose = { path: site.key, distance: 2, side: 0, facing: 1 as const };
+  const identity = {};
+  const renderer = { domElement: document.createElement('canvas'), renderLists: { dispose() {} }, dispose() {},
+    forceContextLoss() {}, getContext: () => ({ isContextLost: () => false }) } as unknown as WebGLRenderer;
+  const coast = { origin: { ...roadPosition(pose, site), look, keys: ['ArrowUp'] }, dispose() {} };
+  crossingFor(identity).park(renderer, streetKit(), coast as never);
+  onTestFinished(crossingFor(identity).release);
+  const pageBridge = passage();
+  pageBridge.share(crossingFor(identity));
+  const ui = render(squad({ startOnFoot: true, continuous: true, arriving: true, pageBridge, returnGate: () => { throw new Error('No walk back'); },
+    readMap: () => new Promise(() => {}) }, { ...live, coverage: unlisted }));
+  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  // The release reached neither surface. This press is new, and so is every repeat of it.
+  expect(walk.getAttribute('aria-disabled')).toBe('true');
+  fireEvent.keyDown(walk, { key: 'ArrowUp' });
+  await act(() => vi.dynamicImportSettled());
+  await standingWalk();
+  await waitFor(() => expect(position).toHaveBeenCalled());
+  fireEvent.keyDown(walk, { key: 'ArrowUp', repeat: true });
+  runFrames(3);
+  expect(position.mock.lastCall![0].distance).toBe(2);
+  ui.unmount();
+});
+
 it('finishes a retained page crossing at the verified sidestep, facing and camera', async () => {
   const path = 'guide.ts';
   const page = projectMap([{ ...entry(path), ordinal: 0 }]);
