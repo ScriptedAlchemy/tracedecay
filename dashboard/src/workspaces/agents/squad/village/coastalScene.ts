@@ -58,24 +58,35 @@ function landmark(parent: T.Group, key: Address, depth: number, offset = 0) {
   return parent;
 }
 
-function landscape(scene: T.Scene, seed: number, paving: T.Material) {
+function* landscape(scene: T.Scene, seed: number, paving: T.Material) {
   const town = group(scene);
   promenade(town, seed, paving);
+  yield;
   upperSteps(town, seed, paving);
+  yield;
   springBridge(town, seed);
   springGarden(town, seed);
+  yield;
   ridges(town, seed);
+  yield;
   const flow = springFalls(group(town, plunge.x, river.water, plunge.z), seed);
+  yield;
   springPier(group(town, bank(-5.7), 0, -5.7), seed);
+  yield;
   springObservatory(landmark(group(town, 13.84, 0, -13.6), 'observatory', 2.13));
+  yield;
   springGlasshouse(landmark(group(town, 5.7, 0, -15.95), 'glasshouse', 1.65));
+  yield;
   const library = group(town, -5.45, 0, -8.05);
   library.rotation.y = Math.PI / 2;
   buildHome(landmark(library, 'library', 1.51), 'library', seed, 1, false);
+  yield;
   const cottage = group(town, 15, 0, -7.7);
   cottage.rotation.y = -Math.PI / 2;
   buildHome(landmark(cottage, 'cottage', 1.51), 'cottage', seed, 0, false);
+  yield;
   lamplight(town, undefined, 1);
+  yield;
   batch(town, 12);
   return { flow, town };
 }
@@ -143,7 +154,8 @@ const samePlot = (a: DistrictSite, b: DistrictSite) => a.lane === b.lane && a.x 
 
 // Only public geometry and the anonymous player survive an in-page scope change.
 // No project labels, readers, callbacks or survey data belong to this layer.
-function publicCoast(seed: number, software: boolean, wake: () => void) {
+// Building it takes seconds on a slow device. Each step leaves room for a click.
+export function* raiseCoast(seed: number, software: boolean, wake: () => void) {
   const paint = coastalPaint(seed, wake);
   const { sky, paving } = paint;
   const scene = new T.Scene();
@@ -163,34 +175,51 @@ function publicCoast(seed: number, software: boolean, wake: () => void) {
   scene.background = sky;
   const water = canal(!software);
   scene.add(water);
-  const { flow, town } = landscape(scene, seed, paving);
-  const details = software ? staticDetails(town) : undefined;
-  const player = springTraveller(group(scene));
-  player.actor.traverse(part => (part.castShadow = false));
-  footShadow(player.actor, 1);
-  return {
-    scene, camera, light, haze, water, flow, paving, player, details,
-    get painted() { return paint.ready; },
-    origin: undefined as Stance | undefined,
-    dispose() {
-      paint.stop();
-      water.removeFromParent();
-      water.geometry.dispose();
-      water.dispose();
-      dispose(scene);
-      sky.dispose();
-      light.shadow.dispose();
-    },
-  };
+  function retire() {
+    paint.stop();
+    water.removeFromParent();
+    water.geometry.dispose();
+    water.dispose();
+    dispose(scene);
+    sky.dispose();
+    light.shadow.dispose();
+  }
+  let raised = false;
+  try {
+    yield;
+    const { flow, town } = yield* landscape(scene, seed, paving);
+    yield;
+    const details = software ? staticDetails(town) : undefined;
+    const player = springTraveller(group(scene));
+    player.actor.traverse(part => (part.castShadow = false));
+    footShadow(player.actor, 1);
+    raised = true;
+    return {
+      scene, camera, light, haze, water, flow, paving, player, details,
+      get painted() { return paint.ready; },
+      origin: undefined as Stance | undefined,
+      dispose: retire,
+    };
+  } finally {
+    // The walk can close between two steps.
+    if (!raised) retire();
+  }
 }
-export type PublicCoast = ReturnType<typeof publicCoast>;
+export type PublicCoast = Extract<ReturnType<ReturnType<typeof raiseCoast>['next']>, { done: true }>['value'];
+
+function raiseNow(steps: ReturnType<typeof raiseCoast>) {
+  for (;;) {
+    const step = steps.next();
+    if (step.done) return step.value;
+  }
+}
 
 export function coastalScene(
   surface: ReturnType<ReturnType<typeof mountWorld>['streets']>,
-  front: Frontage, wake: () => void, streetReady: (available: boolean) => void,
+  front: Frontage, wake: () => void, streetReady: (available: boolean) => void, raised?: PublicCoast,
 ) {
   const { renderer, kit, software, map } = surface;
-  const coast = surface.coast ?? publicCoast(surface.seed, software, surface.wake);
+  const coast = surface.coast ?? raised ?? raiseNow(raiseCoast(surface.seed, software, surface.wake));
   const seed = coast.origin?.seed ?? surface.seed;
   if (!coast.painted) surface.waitForPaint(() => coast.painted);
   const { scene, camera, light, haze, water, paving, flow } = coast;

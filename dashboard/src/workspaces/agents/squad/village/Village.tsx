@@ -287,12 +287,10 @@ export function Village({
   const [mounted, setMounted] = useState<{ stage: string | undefined; scene: Scene }>();
   const loaded = mounted && mounted.stage === stage ? mounted.scene : null;
   const ready = loaded !== null;
-  const onFoot = !overview && !stale && live;
+  // Streets, surveys and travel stay verified without the roster. Only the agents are withheld while it is stale.
+  const onFoot = !overview && live;
   // A parked page canvas can supply an anonymous departure position when adopted.
   const awaitingDeparture = !ready && bridge?.canvas && projectWork?.pageBridge && outing?.gate && !stance;
-  useEffect(() => {
-    if (stale) { setOuting(null); setOverview(true); }
-  }, [stale]);
   const lastStreetOwner = useScopedRef<CoastalOuting['previousCheckout']>(scope ?? '', () => undefined);
   const streetActor = outing?.owner === undefined ? undefined : actors.get(outing.owner);
   const currentActor = projectWork?.currentActorId === undefined ? undefined : actors.get(projectWork.currentActorId);

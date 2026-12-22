@@ -8,6 +8,7 @@ import { useScopedState } from './scopedState.ts';
 import { useSurvey } from './village/useSurvey.ts';
 import { currentHomes } from './village/history.ts';
 import { Village } from './village/Village.tsx';
+import { pressGuard } from './pressGuard.ts';
 import { assignDistricts, isActive, matchLabel, streets, type Districts, type Resident } from './village/residents.ts';
 
 const EMPTY_SLOTS: ReadonlyMap<string, number> = new Map();
@@ -561,6 +562,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
   }, [requestTarget, drawer]);
   const [drilldown, setDrilldown] = useScopedState<{ sector: number; page: number } | null>(scope, () => null);
   const [villageAvailable, setVillageAvailable] = useState(supportsVillage);
+  const [press] = useState(pressGuard);
   const [followRequest, setFollowRequest] = useScopedState<{ actorId: string } | undefined>(scope, () => undefined);
   const { coverage } = model;
   const omissions = actorOmissions(coverage);
@@ -596,7 +598,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
   const readMap = model.scope === 'codex-replay' ? undefined : projectWork?.readMap;
   const survey = useSurvey(
     !villageAvailable && projectWork?.source === 'indexed' ? undefined : readMap,
-    coverage.stale, fileKey, checkout, currentActorId,
+    fileKey, checkout, currentActorId,
   );
   const snapshot = survey.rootData;
   const homes = useMemo(() => currentHomes(model.actors, snapshot), [model.actors, snapshot]);
@@ -738,6 +740,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
 
   return (
     <section className="td-squad" aria-labelledby={headingId} data-display={villageAvailable ? 'village' : 'fallback'}
+      {...press}
       onKeyDownCapture={event => {
         if (drawer && event.key === 'Escape') {
           event.preventDefault();
