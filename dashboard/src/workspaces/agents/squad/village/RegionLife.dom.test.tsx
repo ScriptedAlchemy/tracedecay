@@ -145,9 +145,11 @@ it.each([['shown', true], ['hidden', false]])('withdraws a denied neighbor while
   let deny = false;
   const read = vi.fn<Reader>(async id => deny ? { state: 'denied' } : { state: 'ready', revision: 1, squad: squad([actor(id, id)]) });
   const { result, rerender } = mount(read);
+  // The agents can be hidden before the first read of a neighbor as well as after it.
+  rerender({ places: [home, orchard, quarry], readRegionSquad: read, enabled });
   await act(() => result.current.region.enter(quarry));
   await flush();
-  rerender({ places: [home, orchard, quarry], readRegionSquad: read, enabled });
+  expect(result.current.region.sites.length).toBeGreaterThan(0);
   deny = true;
   await flush(lifeInterval);
   expect(result.current.region.sites).toEqual([]);
