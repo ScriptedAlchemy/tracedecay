@@ -9,6 +9,7 @@ import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
 import * as featureRelease from '@t3tools/plugin-api/feature-release';
 import { featureHostCompatibility } from '@t3tools/plugin-api/feature-sharing';
 import { featureResourceDirectory } from '@t3tools/plugin-api/feature-resources';
+import { advertisedTargets } from './companion-release.mjs';
 import { identity } from './src/schema.ts';
 import { traceDecayRelease } from './src/release.ts';
 
@@ -68,7 +69,7 @@ export const supportedTarget = ({ platform, architecture, libc }) =>
 export function hostTarget() {
   const { platform, arch: architecture } = process;
   if (!supportedMachine(platform, architecture))
-    throw new Error(`Unsupported execution host: ${platform}-${architecture}`);
+    throw new Error(`Unsupported execution host: ${platform}-${architecture}. TraceDecay supports ${advertisedTargets.join(', ')}.`);
   const target = { platform, architecture, napi: Number(process.versions.napi) };
   if (platform === 'linux') {
     const report = process.report.getReport();
@@ -366,7 +367,7 @@ export function selectVariant(variants, host) {
   if (matches.length !== 1)
     throw new Error(`Expected one compatible artifact for ${targetKey(host)}, Node-API ${host.napi}. `
       + `This release provides ${variants.map(item => `${targetKey(item)} (Node-API ${item.minNapi}+)`).join(', ') || 'no targets'}. `
-      + 'Use a release qualified for this host, or the JS-only build. Browsers and paired clients need no addon.');
+      + 'TraceDecay does not support this host. Run the T3 server on one of those targets. Browsers and paired clients need no addon.');
   return matches[0];
 }
 

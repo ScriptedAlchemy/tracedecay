@@ -62,6 +62,8 @@ test('world readers preserve host failures and typed stale results', async () =>
   await assert.rejects(failures.readMap(mapQuery, signal), { cause: storage });
   await assert.rejects(failures.readGraph(graphQuery, signal), { cause: deadline });
   assert.deepEqual(await failures.readPlaces(placeQuery, signal), { state: 'unavailable' });
+  const late = bindWorldReaders({ invoke: async () => deadline }, thread);
+  assert.deepEqual(await late.readPlaces(placeQuery, signal), { state: 'unavailable', cause: 'timeout' });
 
   const stalePlaces = { state: 'stale' };
   const staleGraph = { ...graph, state: 'stale', generation: null, nodes: [] };

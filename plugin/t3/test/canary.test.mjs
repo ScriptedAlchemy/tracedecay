@@ -168,7 +168,7 @@ test('a consumer on another OS cannot install the server package and receives on
     await absent(join(root, 'consumer-foreign/node_modules/@tracedecay'));
     const output = join(root, 'verified-foreign');
     await assert.rejects(installDistribution(t3, output, { directory: candidateInstall, pin: candidate.pin }, foreign),
-      new RegExp(`compatible artifact for ${targetKey(foreign)}.*provides ${targetKey(candidateVariant)} .*JS-only build`));
+      new RegExp(`compatible artifact for ${targetKey(foreign)}.*provides ${targetKey(candidateVariant)} \\(.*TraceDecay does not support this host`));
     await absent(output);
     await noStaging();
 

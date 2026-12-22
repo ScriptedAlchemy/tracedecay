@@ -36,7 +36,7 @@ export type RouteFailure = keyof typeof routeFailures;
 // A busy checkout can fail one survey and answer the next. The streets and the
 // census already read again, so one lost lookup must not end the search.
 const lookupDelays = [400, 1600];
-const pause = (ms: number, signal: AbortSignal) => new Promise<void>(resolve => {
+export const pause = (ms: number, signal: AbortSignal) => new Promise<void>(resolve => {
   const timer = setTimeout(resolve, ms);
   signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
 });

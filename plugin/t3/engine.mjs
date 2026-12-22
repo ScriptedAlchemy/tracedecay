@@ -21,7 +21,7 @@ import { acquireReader } from './src/core/standaloneQuerySession.ts';
 import { git } from './src/core/git.mjs';
 import { capture, digest, extensions, logicalPath, placeSuffix, readHead, readSource, sample, searchTerms, source,
   stillSample, testPath, verified } from './src/core/workerSources.mjs';
-import { ProjectCodeQuery, ProjectCodeQueryResult } from './src/core/projectCode.ts';
+import { ProjectCodeQuery, ProjectCodeQueryResult, untracedTests } from './src/core/projectCode.ts';
 import { queryFrameBytes as frameBytes, queryResultBytes as resultBytes } from './src/core/queryFrame.ts';
 import { readSourceRange } from './src/core/sourceRange.ts';
 import { surveyCursor } from './src/core/surveyCursor.mjs';
@@ -726,7 +726,13 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
     land.pending = undefined;
     const result = yield* read(worktreePath, input).pipe(Effect.catchCauseIf(
       cause => !Cause.hasInterrupts(cause) && Boolean(input?.projectCode || input?.codeLineage || graph || input?.worldPlaces),
-      cause => Effect.succeed(input?.projectCode && timeoutFailure(cause) ? timedOut : absent()),
+      cause => Effect.sync(() => {
+        if (!timeoutFailure(cause) || input?.codeLineage) return absent();
+        if (!graph) return timedOut;
+        const result = absent();
+        result.coverage.limitations = ['Git did not finish reading this checkout in time.'];
+        return result;
+      }),
     ));
     if (graph) return validGraph(result) ? result : absent();
     if (input?.worldPlaces !== undefined) return validPlaces(result) ? result : unavailable;
@@ -916,9 +922,12 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
         const filter = { line: clamp(selector.line),
           ranges: code.lineRanges?.map(({ start, end }) => ({ start: clamp(start), end: clamp(end) })),
           to: to && { path: to.filePath, name: to.name, line: clamp(to.line) } };
+        // The engine cannot trace tests in a sample this dense. Still resolve the symbol, and say that no test was looked for.
+        const untraced = code.operation === 'tests' && current.indexed.coverage.testAttributionLimited;
+        const operation = untraced ? 'callees' : code.operation;
         let member;
         const select = Effect.fn('TraceDecay.selectProjectCode')(function* (limit) {
-          const page = () => native(engine => engine.selectProjectCodeV1(code.operation, limit,
+          const page = () => native(engine => engine.selectProjectCodeV1(operation, limit,
             code.depth ?? walkDepths.get(code.operation), selector.filePath, selector.name, { ...filter, member }));
           let value = yield* page();
           if (!member && value.memberCalls) {
@@ -931,9 +940,11 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
         });
         let limit = code.limit ?? 50;
         let selection = yield* select(limit);
+        if (untraced && selection.state === 'matched') selection = { ...yield* select(limit = 1), truncated: true };
         const census = generationCensus(selection.summary, current.indexedAt);
         const report = projectReport(checkoutPath, code.operation, languages, snapshot, { ...current, ...census });
         if (selection.unresolvedImports) report.coverage.limitations.push(unresolvedImports);
+        if (untraced) report.coverage.limitations.push(untracedTests);
         if (code.operation === 'affected' || code.operation === 'impact') report.coverage.limitations.push(
           'Import edges indicate static dependencies. Only calls establish direct callers and test paths.');
         while (limit > 0) {

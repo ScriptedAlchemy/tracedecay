@@ -88,7 +88,9 @@ await host.run(Effect.gen(function* () {
   const report = yield* invoke('impact', { path });
   assert.deepEqual(report.analysis, { state: 'unavailable' });
   assert.deepEqual(report.decisions.map(row => [row.note, row.source]), [[note, 'unavailable']]);
-  yield* invoke('code-query', { operation: 'symbols', filePath: path }).pipe(Effect.flip);
+  // The same reason as the impact read above, not an internal error.
+  const refused = yield* invoke('code-query', { operation: 'symbols', filePath: path }).pipe(Effect.flip);
+  assert.equal(refused.code, 'unavailable');
 }));
 
 // The development host keeps a loopback server open. Installed ones do not.

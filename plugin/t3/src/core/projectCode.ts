@@ -69,6 +69,10 @@ const index = Schema.Struct({
   generation: count, indexedAt: Schema.NullOr(count), changedFiles: count, changedPaths: rows(relativePath, 20),
 });
 
+/** The limitation on a `tests` answer that names the symbol but could not look for its tests. */
+export const untracedTests = 'Tests were not looked up. The files read for this query declare too much in test files to trace. ' +
+  'This does not mean the symbol has no tests. Use callers or impact for this symbol, or search the test files by name.';
+
 export const ProjectCodeQueryResult = Schema.Struct({
   operation: Schema.Union(ProjectCodeQuery.members.map(query => query.fields.operation)),
   checkoutPath: Schema.String.check(Schema.isBetweenLength(1, 4096)),
