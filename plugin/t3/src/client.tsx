@@ -440,9 +440,10 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, pageBr
         },
         ...(workspace && current && {
           currentActorId: current.id,
-          ...(visit && !notice && !model.coverage.stale && repository === undefined && {
+          // The journey holds the scene and the walker's own places. Only the followed file is evidence.
+          ...(visit && repository === undefined && {
             journey: visit.journey,
-            ...(typeof workspace.followFile === 'string' && { followFile: workspace.followFile }),
+            ...(!notice && !model.coverage.stale && typeof workspace.followFile === 'string' && { followFile: workspace.followFile }),
           }),
           ...(operator && repository === undefined && { operator }),
           linkedHere: (current.work ?? []).filter(w => w.kind === 'pr' && w.linkKey).map(w => w.id),
