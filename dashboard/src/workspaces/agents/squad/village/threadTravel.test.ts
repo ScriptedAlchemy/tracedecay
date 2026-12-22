@@ -6,6 +6,7 @@ import { homeGates } from './coast.ts';
 import { departingLane, districtPlaces, districtRoute, streetFork, surveySize } from './coastalDistrict.ts';
 import { coastalRoute } from './coastalRoutes.ts';
 import type { Resident } from './residents.ts';
+import { landTable } from './landTable.testHelper.ts';
 import { beginVisit, crossing, locateStreet, observedDestination, roadPosition, streetDoors, walkCourse, walkPeak } from './threadTravel.ts';
 
 const file = { id: 'changed', path: 'pkg/index.ts', checkoutId: 'work', kind: 'file_change', status: 'completed',
@@ -170,9 +171,8 @@ it('takes the cleared canvas once, expiring abandoned GPU resources', () => {
 });
 
 it('walks from the cleared project street to the newly verified gate or back to the square', () => {
-  const reservations = new Map([['app', 1], ['other', 2]]);
   const [door, gate] = districtPlaces([{ id: 'other', label: 'Other', group: 'demo' }], root, 24, [],
-    { reservations, slots: reservations }, 'app').map(districtRoute);
+    landTable(['app', 'other']), 'app').map(districtRoute);
   const departure = roadPosition({ path: gate!.path, distance: gate!.length, side: 0, facing: 1 }, gate!.site);
   const from = districtRoute(departure.lane!);
   const hall = coastalRoute('hall');
@@ -180,11 +180,13 @@ it('walks from the cleared project street to the newly verified gate or back to 
   const pose = { path: door!.path, distance: door!.length - .006, side: -.012, facing: -1 as const };
   const arrival = { pose, route: door! };
   const course = walkCourse(departure.pose, roads, { to: door!.path, arrival })!;
+  const total = course(Infinity).at;
   let last = from.position(departure.pose).at;
   for (let t = 0; t <= 11000; t += 10) {
     const step = course(t);
     const at = roads.find(road => road.path === step.pose.path)!.position(step.pose).at;
-    expect(at.distanceTo(last)).toBeLessThan(.32);
+    // Only the lifted middle of a long trip is compressed.
+    expect(at.distanceTo(last)).toBeLessThan(step.express && step.lift > 0 ? .32 + total * 16 * 4.5 / 1050 : .32);
     last = at;
     if (step.done) break;
   }

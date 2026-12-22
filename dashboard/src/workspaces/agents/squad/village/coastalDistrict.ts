@@ -1,4 +1,5 @@
 import { MathUtils, type PerspectiveCamera, Vector3 } from 'three';
+import { parcelLand, type PackageSquare } from '../../../../../scripts/bramblewick-index/districts.mjs';
 import type { Checkout, RepositoryEntry, RepositorySurvey, TravelPlace } from '../model.ts';
 import type { HomeStyle } from './architecture.ts';
 import type { WalkPose } from './walkRoad.ts';
@@ -8,7 +9,7 @@ import { fileWorkshop } from './history.ts';
 import { coastalCamera } from './coastalRoutes.ts';
 import type { Look } from './springRoutes.ts';
 import { avenueHeight as streetHeight, firstLane, laneSpacing } from './avenue.ts';
-import { activeSlot, gateParcel, homeParcel, nestingDepth, rampRun, regionTable, shoreLane, terraceLane, terraceLift, type RegionTable } from './worldPlan.ts';
+import { estateOf, gateLot, homeParcel, laneIndex, laneOwner, nestingDepth, rampRun, regionTable, shoreLane, terraceLane, terraceLift, type RegionTable } from './worldPlan.ts';
 import { avenue, avenueDistance, avenuePosition, avenueX, firstParcel, laneBend, parcelSpacing, rampHeight, rampLip, terrace } from './streetDistance.ts';
 
 export { avenue, laneBend, laneSpacing, parcelSpacing, streetHeight };
@@ -35,6 +36,8 @@ export type DistrictSite = {
   facade?: HomeStyle;
   warning?: boolean;
   linkedPlots?: number;
+  /** The package square reserved on this door's street. */
+  square?: PackageSquare;
   profile?: BuildingProfile;
 };
 
@@ -54,8 +57,8 @@ export const surveySize = 12;
 // Older readers issue page-local ordinals. New readers reserve a stable
 // lot for every authorized path, including a folder before it is entered.
 function address(entry: RepositoryEntry, fallback: number) {
-  const slot = entry.parcel;
-  return slot !== undefined && Number.isSafeInteger(slot) && slot >= 0 ? slot : fallback;
+  const parcel = entry.parcel;
+  return parcel !== undefined && Number.isSafeInteger(parcel) && parcel >= 0 ? parcelLand(parcel) : { slot: fallback };
 }
 
 const parcelX = (slot: number) => firstParcel - parcelSpacing * Math.floor(slot % surveySize / 2);
@@ -90,6 +93,18 @@ export function rampCreases(lane: number) {
   return [lip - rampRun, lip] as const;
 }
 
+export type SquareGround = PackageSquare & { left: number; right: number; depth: number; outer: number };
+/**
+ * The level ground of a package square, in world x. It opens off the lane
+ * between the foot of the ramp and the garden of the next occupied lot.
+ * Terrain, paving, walking and picking all take their extent from here.
+ */
+export function squareGround(lane: number, square: PackageSquare): SquareGround {
+  const outer = avenueX(lane) - avenue + parcelX(2 * (square.lots - 1));
+  return { ...square, outer, left: outer - parcelSpacing / 2 + .35,
+    right: rampCreases(lane)[0] - .15, depth: 7.2 };
+}
+
 export function streetClearance(x: number, z: number) {
   const distance = Math.max(parcelX(surveySize - 1) - x, x - avenue, firstLane - z);
   return 1 - MathUtils.smoothstep(distance, laneSpacing * 0.75, laneSpacing * 1.65);
@@ -111,6 +126,19 @@ export function fileAddress(checkoutId: string, path: string) {
   return JSON.stringify(['path', checkoutId, path]);
 }
 
+export const gateAddress = (id: string) => JSON.stringify(['project', id]);
+
+/** Whether a point on the road belongs to a project: its estate, or the lot of its gate. */
+export function standsOn(table: RegionTable, id: string, { lane, x, side }: Pick<DistrictSite, 'lane' | 'x' | 'side'>) {
+  const lot = gateLot(table, id);
+  if (lot?.lane === lane) {
+    const gate = plot(lot.parcel, lane);
+    if (gate.x === x && gate.side === side) return true;
+  }
+  const estate = table.land.get(id);
+  return !!estate && !!laneOwner([[id, estate]], laneIndex(lane));
+}
+
 /** Every caller that sees the same registry must agree on one region table. */
 export const placeTable = (projects: readonly Pick<TravelPlace, 'id'>[], previous?: RegionTable) =>
   regionTable(projects.map(project => project.id), previous);
@@ -118,20 +146,24 @@ export const placeTable = (projects: readonly Pick<TravelPlace, 'id'>[], previou
 export function districtPlaces(projects: readonly TravelPlace[], census?: Census, offset = 0, homes: HomeGate[] = [],
   table: RegionTable = placeTable(projects), active?: string) {
   const places: DistrictSite[] = [];
-  const local = activeSlot(table, active);
-  function place(slot: number, lane: number, key: string, label: string,
-    source: { project: TravelPlace } | { entry: RepositoryEntry } | { home: HomeGate }, lift = 0) {
+  const local = estateOf(table, active);
+  function place(slot: number, lane: number | undefined, key: string, label: string,
+    source: { project: TravelPlace } | { entry: RepositoryEntry } | { home: HomeGate }, lift = 0, square?: PackageSquare) {
+    if (lane === undefined) return;
     const site = 'home' in source && source.home.kind === 'landing' ? { landing: source.home } : source;
-    places.push({ key, label, ...site, ...plot(slot, lane, lift) });
+    places.push({ key, label, ...site, ...plot(slot, lane, lift), ...(square && { square }) });
   }
   if (census) {
-    const add = (entry: RepositoryEntry, slot: number) => place(slot, terraceLane(local, Math.floor(slot / surveySize)),
-      fileAddress(census.checkoutId, entry.path), entry.path, { entry }, entryLift(entry));
-    census.entries.forEach((entry, i) => add(entry, address(entry, offset + i)));
+    const add = (entry: RepositoryEntry, fallback: number) => {
+      const { slot, square } = address(entry, fallback);
+      place(slot, terraceLane(local, Math.floor(slot / surveySize)),
+        fileAddress(census.checkoutId, entry.path), entry.path, { entry }, entryLift(entry), square);
+    };
+    census.entries.forEach((entry, i) => add(entry, offset + i));
     for (const entry of census.largest) {
       const slot = entry.ordinal;
       if (slot === undefined || slot < 0 || slot >= census.total || slot >= offset && slot < offset + census.entries.length) continue;
-      add(entry, address(entry, slot));
+      add(entry, slot);
     }
   }
   const names = new Set<string>(), duplicates = new Set<string>();
@@ -140,10 +172,10 @@ export function districtPlaces(projects: readonly TravelPlace[], census?: Census
     names.add(label);
   }
   for (const project of [...projects].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)) {
-    const slot = table.slots.get(project.id);
-    if (slot === undefined) continue;
+    const lot = gateLot(table, project.id);
+    if (!lot) continue;
     const label = duplicates.has(project.label) ? [project.label, project.group, project.id].join(' · ') : project.label;
-    place(gateParcel, shoreLane(slot), JSON.stringify(['project', project.id]), 'Project · ' + label, { project });
+    place(lot.parcel, lot.lane, gateAddress(project.id), 'Project · ' + label, { project });
   }
   for (const home of homes) {
     const { chunk, parcel } = homeParcel(home.slot);
@@ -169,13 +201,15 @@ export function regionStreet(project: TravelPlace, checkoutId: string, entries: 
   table: RegionTable, occupied: number, active = false): DistrictSite[] {
   // Survey pages are a transport boundary. A census parcel fixes the door;
   // older readers without one fill the next vacant doorstep of this region.
-  const region = active ? activeSlot(table, project.id) : table.slots.get(project.id);
-  if (region === undefined) return [];
-  return entries.map((entry, index) => {
-    const slot = address(entry, occupied + index);
-    return { key: fileAddress(checkoutId, entry.path),
+  const estate = active ? estateOf(table, project.id) : table.land.get(project.id);
+  if (!estate) return [];
+  return entries.flatMap((entry, index) => {
+    const { slot, square } = address(entry, occupied + index);
+    const lane = terraceLane(estate, Math.floor(slot / surveySize));
+    if (lane === undefined) return [];
+    return [{ key: fileAddress(checkoutId, entry.path),
       ...(active ? { label: entry.path, entry } : { label: project.label + ' · ' + entry.path, region: { project, entry } }),
-      ...plot(slot, terraceLane(region, Math.floor(slot / surveySize)), entryLift(entry)) };
+      ...plot(slot, lane, entryLift(entry)), ...(square && { square }) }];
   });
 }
 

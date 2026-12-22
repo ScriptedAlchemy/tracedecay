@@ -1,13 +1,13 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { ProjectTravel, ProjectWork, RepositorySurvey, TravelPlace } from '../model.ts';
-import { placeTable, regionStreet, surveySize, type DistrictSite } from './coastalDistrict.ts';
-import { rememberRegions, savedRegions } from './regionReservations.ts';
+import { gateAddress, placeTable, regionStreet, surveySize, type DistrictSite } from './coastalDistrict.ts';
+import { changeRegions, regionPlan, watchRegions } from './regionReservations.ts';
 import { FolderScale } from './FolderScale.tsx';
 import { buildingDescription, type BuildingProfile } from './buildingProfile.ts';
 import { worldMap } from './worldmap.ts';
-import { discoveryBudget, pageBudget, pageRows, reach, retention, rowDistance, rowsNear, streetIndex,
+import { discoveryBudget, guessCost, landNeeded, pageBudget, pageRows, reach, retention, rowDistance, rowsNear, streetIndex,
   type PageAddress } from './neighborhood.ts';
-import { activeSlot } from './worldPlan.ts';
+import { claimLand, estateOf, type Estate } from './worldPlan.ts';
 import type { Course } from './threadTravel.ts';
 
 type Street = {
@@ -54,34 +54,39 @@ function overlapping(sites: readonly DistrictSite[]) {
     new Set(sites.map(s => [s.lane, s.x, s.side].join(','))).size !== sites.length;
 }
 
-export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, home?: HomeStreets) {
+export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, home?: HomeStreets, homeRows = 0) {
   const { places, currentId, readRegion, readRegionGraph: readGraph, regionPlaces } = travel ?? {};
   const canRead = !!readRegion;
+  const activeId = currentId ?? '';
   // Land belongs to the registry. Scoping it to the active project would move every gate on a switch.
   const reservationScope = JSON.stringify([...new Set(places?.map(place => place.group))].sort());
-  const priorTable = useRef<{ scope: string; table: ReturnType<typeof placeTable> } | undefined>(undefined);
-  const activeId = currentId ?? '';
-  const homeReader = home?.reader;
-  const { projects, registry, scopeKey, table, activeProject } = useMemo(() => {
+  const plan = useSyncExternalStore(watchRegions, () => regionPlan(reservationScope));
+    const homeReader = home?.reader;
+  const listed = places?.some(place => place.id === currentId);
+  const claimHome = useCallback((previous: typeof plan) => {
+    const table = placeTable(places ?? [], previous);
+    return listed ? claimLand(table, activeId, homeRows) : table;
+  }, [places, listed, activeId, homeRows]);
+  const table = useMemo(() => claimHome(plan), [claimHome, plan]);
+  useLayoutEffect(() => {
+    if (places?.length) changeRegions(reservationScope, claimHome);
+  }, [places, reservationScope, claimHome]);
+  /** Claim land before a page is placed. The estate a project already owns never moves. */
+  function claim(project: TravelPlace, address: PageAddress, survey: RepositorySurvey, first: number) {
+    return places?.some(({ id }) => id === project.id) ? changeRegions(reservationScope, previous =>
+      claimLand(placeTable(places, previous), project.id, landNeeded(address, survey, first))) : table;
+  }
+  const { projects, registry, scopeKey, activeProject } = useMemo(() => {
     const current = places?.find(place => place.id === currentId);
     const ordered = (places ?? []).filter(place => place.id !== currentId)
       .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-    const previous = priorTable.current?.scope === reservationScope
-      ? priorTable.current.table : places?.length ? savedRegions(reservationScope) : undefined;
-    const table = placeTable(places ?? [], previous);
     return {
       projects: new Map(ordered.map(project => [project.id, project])),
-      registry: JSON.stringify([[...table.slots].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0), ordered]),
+      registry: JSON.stringify(ordered),
       scopeKey: JSON.stringify([scope, currentId, current?.generation, canRead]),
-      table,
       activeProject: current ?? { id: activeId, label: '', group: '' },
     };
-  }, [places, currentId, activeId, scope, canRead, reservationScope]);
-  useLayoutEffect(() => {
-    if (!table.slots.size) return;
-    priorTable.current = { scope: reservationScope, table };
-    rememberRegions(reservationScope, table);
-  }, [reservationScope, table]);
+  }, [places, currentId, activeId, scope, canRead]);
   const active = useRef<AbortController | undefined>(undefined);
   const pending = useRef(new Map<Street, AbortController>());
   const [world, setWorld] = useState<{
@@ -156,32 +161,38 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
   // The focused page can be between reads. The streets it already admitted keep the checkout readable.
   const readable = () => [...(readRegion ? projects.values() : []),
     ...(home && (home.page || held.current.some(street => street.project.id === activeId && street.rows)) ? [activeProject] : [])];
-  function spansNear(centre: number, distance: number) {
-    const extents = new Map<number, number>();
+  /** `eager` also counts terraces that no page has explained yet, while this stretch of road may still read more. */
+  function spansNear(centre: number, distance: number, eager: boolean) {
+    const estates = new Map<string, Estate>();
     for (const { id } of readable()) {
-      const slot = slotOf(id);
-      if (slot !== undefined && resting.current.get(id) !== Infinity) extents.set(slot, indexOf(id).extent);
+      const estate = estateFor(id);
+      if (estate && resting.current.get(id) !== Infinity) estates.set(id, estate);
     }
-    return rowsNear(centre, distance, slot => extents.get(slot) ?? -1, extents.keys());
+    return rowsNear(centre, distance, estates, (id, row) => {
+      const index = indexOf(id);
+      return index.settled(row) || eager && !index.complete && (spent.current.get(id) ?? 0) < discoveryBudget;
+    });
   }
-  const slotOf = (id: string) => id === activeId ? activeSlot(table, id) : table.slots.get(id);
-  const occupied = (street: Street) => street.sites.some(site =>
-    site.key === walker.current?.path || site.key === destination.current);
+  const estateFor = (id: string) => id === activeId ? estateOf(table, id) : (regionPlan(reservationScope) ?? table).land.get(id);
+  const atGate = (id: string) => walker.current?.path === gateAddress(id);
+  // Keep the street underfoot, the one ahead of a course and the first street behind a gate.
+  const occupied = (street: Street) => atGate(street.project.id) && !street.directory && !street.offset ||
+    street.sites.some(site => site.key === walker.current?.path || site.key === destination.current);
   function withdraw(id: string) {
     for (const street of held.current) if (street.project.id === id) retireGraph(street);
     indexes.current.delete(id);
     publish(held.current.filter(street => street.project.id !== id));
   }
   function distanceTo(street: Street, centre: number) {
-    const slot = slotOf(street.project.id);
-    return slot === undefined || !street.rows ? 0 : rowDistance(slot, street.rows, centre);
+    const estate = estateFor(street.project.id);
+    return !estate || !street.rows ? 0 : rowDistance(estate, street.rows, centre);
   }
   function trim(centre: number) {
-    const spans = spansNear(centre, retention);
+    const spans = spansNear(centre, retention, false);
     // Streets without a census have no address to return to, so only an explicit visit replaces them.
     const streamed = held.current.filter(street => street.rows && !occupied(street));
     const nearby = streamed.filter(({ project, rows }) => {
-      const span = spans.get(slotOf(project.id)!);
+      const span = spans.get(project.id);
       return span && [...rows!].some(row => row >= span.low && row <= span.high);
     });
     const kept = new Set(nearby.sort((a, b) => distanceTo(a, centre) - distanceTo(b, centre))
@@ -204,7 +215,7 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
     indexOf(project.id).record(address, survey, rows);
     const known = prior.length ? same : undefined;
     const active = project.id === activeId;
-    const sites = regionStreet(project, survey.checkoutId, survey.entries, table, 0, active).map((site, i) => {
+    const sites = regionStreet(project, survey.checkoutId, survey.entries, claim(project, address, survey, 0), 0, active).map((site, i) => {
       const profile = profiles?.get(survey.entries[i]!.path) ?? known?.sites[i]?.profile;
       return profile ? { ...site, profile } : site;
     });
@@ -221,22 +232,25 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
     publish(known ? held.current.map(row => row === known ? street : row) : [...held.current, street]);
   }
 
-  type Job = { project: TravelPlace; address: PageAddress; distance: number; discovery?: boolean };
+  type Job = { project: TravelPlace; address: PageAddress; distance: number; cost?: number };
   function nextPage(centre: number): Job | undefined {
-    const spans = spansNear(centre, reach);
+    const spans = spansNear(centre, reach, true);
     const wanted: Job[] = [], unread: Job[] = [];
     for (const project of readable()) {
-      const slot = slotOf(project.id);
-      const span = slot === undefined ? undefined : spans.get(slot);
-      if (!span || slot === undefined || (resting.current.get(project.id) ?? 0) > Date.now()) continue;
+      if ((resting.current.get(project.id) ?? 0) > Date.now()) continue;
+      const estate = estateFor(project.id), span = spans.get(project.id);
+      const root = { directory: '', offset: 0 };
+      if (atGate(project.id) && !held.current.some(street => street.project.id === project.id && !street.directory && !street.offset))
+        wanted.push({ project, address: root, distance: 0 });
+      if (!span || !estate) continue;
       const index = indexOf(project.id);
       const pending = (page: PageAddress | undefined) => project.id === activeId && !!page &&
         page.directory === home?.pending?.directory && page.offset === home.pending.offset;
       for (const { directory, offset, rows } of index.near(span)) if (!pending({ directory, offset }))
-        wanted.push({ project, address: { directory, offset }, distance: rowDistance(slot, rows, centre) });
+        wanted.push({ project, address: { directory, offset }, distance: rowDistance(estate, rows, centre) });
       const next = (spent.current.get(project.id) ?? 0) < discoveryBudget ? index.unread(span) : undefined;
-      if (next && !pending(next)) unread.push({ project, address: next, discovery: true,
-        distance: rowDistance(slot, [span.low, span.high], centre) });
+      if (next && !pending(next)) unread.push({ project, address: { directory: next.directory, offset: next.offset }, cost: next.guess ? guessCost : 1,
+        distance: rowDistance(estate, [span.low, span.high], centre) });
     }
     const nearest = (a: Job, b: Job) => a.distance - b.distance;
     const stale = Date.now() - freshFor;
@@ -251,8 +265,8 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
     });
     return missing[0] ?? unread.sort(nearest)[0];
   }
-  async function streamPage({ project, address, discovery }: Job, signal: AbortSignal) {
-    if (discovery) spent.current.set(project.id, (spent.current.get(project.id) ?? 0) + 1);
+  async function streamPage({ project, address, cost }: Job, signal: AbortSignal) {
+    if (cost) spent.current.set(project.id, (spent.current.get(project.id) ?? 0) + cost);
     const query = { ...address, branches: false };
     try {
       const survey = await (project.id === activeId && home ? home.reader.read(query, signal) : readRegion!(project.id, query, signal));
@@ -326,8 +340,8 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
       return;
     }
     walker.current = { lane, path };
-    if (before?.lane === lane) return;
-    spent.current.clear();
+    if (before?.lane === lane && before.path === path) return;
+    if (before?.lane !== lane) spent.current.clear();
     if (job.current?.graph) {
       job.current.controller.abort();
       job.current = undefined;
@@ -357,8 +371,15 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
     job.current?.controller.abort();
     job.current = undefined;
     resting.current.delete(activeId);
-    if (held.current.some(street => street.project.id === activeId)) withdraw(activeId);
-    else indexes.current.delete(activeId);
+    indexes.current.delete(activeId);
+    // A scope change has already replaced the streets. Filter those, never the copy this effect closed over.
+    const others = (rows: Street[]) => rows.some(row => row.project.id === activeId)
+      ? rows.filter(row => row.project.id !== activeId) : rows;
+    held.current = others(held.current);
+    setWorld(previous => {
+      const streets = others(previous.streets);
+      return streets === previous.streets ? previous : { ...previous, streets };
+    });
   }, [homeReader]);
 
   function cancel() {
@@ -405,7 +426,8 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
       const last = prior.at(-1);
       const nextLot = last ? last.occupied + last.sites.length : 0;
       const occupied = known?.occupied ?? (last?.directory === directory ? nextLot : Math.ceil(nextLot / surveySize) * surveySize);
-      const next = regionStreet(project, survey.checkoutId, survey.entries, table, occupied);
+      const next = regionStreet(project, survey.checkoutId, survey.entries,
+        claim(project, { directory, offset }, survey, occupied), occupied);
       if (!next.length) return tell(survey.partial ? 'No surveyed doors in this partial survey.' : 'No surveyed doors here.');
       const others = held.current.filter(street => street !== known).flatMap(street => street.sites);
       if (others.some(site => site.region?.project.id !== project.id && next.some(door => door.key === site.key))) {

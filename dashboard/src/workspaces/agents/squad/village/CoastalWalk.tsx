@@ -5,8 +5,8 @@ import { landingResidents, tipKind } from './checkoutLandings.ts';
 import { useCheckoutLandings } from './useCheckoutLandings.tsx';
 import { tipLabel } from './wear.ts';
 import { useRegionWalk } from './RegionWalk.tsx';
-import { pageRows } from './neighborhood.ts';
-import { activeSlot, laneIndex, laneOwner } from './worldPlan.ts';
+import { landNeeded, pageRows } from './neighborhood.ts';
+import { bandLanes, homeParcel } from './worldPlan.ts';
 import { useThreadTravel } from './useThreadTravel.ts';
 import { CandidateReview, ReviewToggle } from './CandidateReview.tsx';
 import { FolderScale } from './FolderScale.tsx';
@@ -33,7 +33,7 @@ import type { WalkPose } from './walkRoad.ts';
 import type { mountWorld, Tag } from './world.ts';
 import type { Plot, useSurvey } from './useSurvey.ts';
 import './Walk.css';
-import { districtPlaces, districtRoute, fileAddress, focusedGraphSample, matchesCheckout, streetFork, surveySize, type DistrictSite } from './coastalDistrict.ts';
+import { districtPlaces, districtRoute, fileAddress, focusedGraphSample, matchesCheckout, standsOn, streetFork, surveySize, type DistrictSite } from './coastalDistrict.ts';
 
 export type CoastalSurvey = Pick<ReturnType<typeof useSurvey>,
   'query' | 'value' | 'projectCheckout' | 'go' | 'busy' | 'error' | 'refresh'> &
@@ -232,12 +232,19 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
   const graphPage = useMemo(() => Symbol(), [graphAddress, value, readGraph]);
   const [focus, setFocus] = useState<{ page: symbol; path: string }>();
   const focusedPath = focus?.page === graphPage ? focus.path : undefined;
+  const housing = useMemo(() => homeGates(people, !replay && journey && owner ? [owner, ...neighbors] : people, discriminators),
+    [replay, journey, owner, people, neighbors, discriminators]);
+  const landings = useCheckoutLandings(rechecking || survey?.error ? undefined : value, projectWork?.readMap, housing.homes);
+  // The first census settles the estate. Homes on its shores may extend it later.
+  const homeRows = useMemo(() => value ? Math.max(landNeeded({ directory, offset }, value, offset),
+    ...[...housing.homes, ...landings.gates].map(({ slot }) => (homeParcel(slot).chunk + 1) * bandLanes)) : 0,
+    [value, directory, offset, housing, landings.gates]);
   const reader = survey?.nearby?.reader;
   // A failed or foreign survey withdraws every street of this checkout, not just the focused one.
   const admitted = reader && !survey?.error && !(surveyed && !matching) ? reader : undefined;
   const streamed = useMemo(() => !!value && value.source !== 'indexed' && !!pageRows(value)?.size, [value]);
   const region = useRegionWalk(scope, projectTravel, admitted && { reader: admitted, readGraph, page: streamed ? value : undefined,
-    pending: value ? undefined : { directory, offset } });
+    pending: value ? undefined : { directory, offset } }, homeRows);
   const sample = useMemo(() => value && focusedPath
     ? focusedGraphSample(value, offset, focusedPath, region.table, projectTravel?.currentId) : entries,
     [value, focusedPath, offset, entries, region.table, projectTravel?.currentId]);
@@ -247,9 +254,6 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
     if (value && streamed && admitted && !rechecking) region.adopt({ directory, offset }, value, map.profiles);
   }, [value, streamed, admitted, rechecking, map.profiles, region.adopt]);
   const projects = projectTravel?.visit && projectTravel.places;
-  const housing = useMemo(() => homeGates(people, !replay && journey && owner ? [owner, ...neighbors] : people, discriminators),
-    [replay, journey, owner, people, neighbors, discriminators]);
-  const landings = useCheckoutLandings(rechecking || survey?.error ? undefined : value, projectWork?.readMap, housing.homes);
   const sites = useMemo(() => {
     const linked = new Map<string, number>();
     for (const route of map.routes) {
@@ -298,7 +302,7 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
   useLayoutEffect(() => {
     if (overview || !pendingGate.current || !value || !reader) return;
     // Opening a project from its own land changes its doors' actions, not the walker's place.
-    if (departure?.lane && laneOwner(laneIndex(departure.lane.lane))?.slot === activeSlot(region.table, projectTravel?.currentId)) {
+    if (departure?.lane && projectTravel?.currentId && standsOn(region.table, projectTravel.currentId, departure.lane)) {
       pendingGate.current = undefined;
       return;
     }

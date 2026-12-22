@@ -182,7 +182,7 @@ it('keeps visited doors and the current destination across registry reorder, gro
 
   const crowd = Array.from({ length: 6 }, (_, i) => ({ id: 'crowd-' + i, label: 'Crowd', group: 'Projects', generation: 'c' }));
   rerender({ places: [visited, neighbor, home, ...crowd] });
-  expect(result.current.table.slots.size).toBe(3 + crowd.length);
+  for (const { id } of crowd) expect(result.current.table.gates.has(id)).toBe(true);
   expect(result.current.sites).toEqual(before);
   expect(result.current.course?.to).toBe(destination);
   const moved = result.current.sites;
@@ -290,7 +290,7 @@ it('walks into a nested folder of one project, travels to another with the same 
   expect(result.current.sites.find(site => site.key === door.key)).toEqual(kept);
 });
 
-it('restores staggered band collisions on remount without restoring discarded streets or labels', async () => {
+it('restores gates and claimed land on remount without restoring discarded streets or labels', async () => {
   const scope = 'cold-registry';
   const places = ['project-0', 'project-5', 'project-6', 'project-9'].map(id =>
     ({ id, label: 'Original ' + id, group: 'Projects', generation: 'one' }));
@@ -300,22 +300,19 @@ it('restores staggered band collisions on remount without restoring discarded st
   const registry = (initialProps: typeof places, group = scope) => renderHook(entries =>
     useRegionWalk('panel', { title: 'Projects', places: entries.map(place => ({ ...place, group })), picker: null, readRegion }), { initialProps });
   const first = registry([last]);
-  const slot = first.result.current.table.slots.get(last.id);
   await act(() => first.result.current.enter(last));
   const { key, x, y, z, lane } = first.result.current.sites[0]!;
   first.rerender(places);
-  const before = first.result.current.table.slots;
-  expect(before.get(last.id)).toBe(slot);
-  expect(new Set(before.values()).size).toBe(places.length);
+  const before = first.result.current.table;
+  expect(new Set(before.gates.values()).size).toBe(places.length);
   first.unmount();
 
   const changed = [...places].reverse().map(p => ({ ...p, label: 'Renamed ' + p.id, generation: 'two' }));
   const second = registry([]);
   second.rerender(changed.slice(1));
-  expect(second.result.current.table.slots.has(last.id)).toBe(false);
   expect(second.result.current.directories.size).toBe(0);
   second.rerender(changed);
-  expect(second.result.current.table.slots).toEqual(before);
+  expect(second.result.current.table).toEqual(before);
   expect(second.result.current.sites).toHaveLength(0);
   expect(readRegion).toHaveBeenCalledTimes(1);
   await act(() => second.result.current.enter(changed[0]!));
@@ -324,7 +321,7 @@ it('restores staggered band collisions on remount without restoring discarded st
   second.unmount();
 
   const independent = registry(places, 'different-registry');
-  expect(independent.result.current.table.slots.get(last.id)).not.toBe(slot);
+  expect(independent.result.current.table.land.size).toBe(0);
   independent.unmount();
 });
 
@@ -334,24 +331,22 @@ it('keeps distinct project registries on the same panel local to their own coast
   }));
   registry(['first', 'second', 'third'], 'one-host').unmount();
   const { result } = registry(['home', 'away'], 'another-host');
-  expect(result.current.table.reservations.size).toBe(2);
-  expect(result.current.table.slots.get('away')).toBeLessThanOrEqual(3);
+  expect([...result.current.table.gates.values()].sort()).toEqual([0, 1]);
 });
 
-it('refuses corrupt band reservations and keeps mounted addresses if persistence is denied', () => {
+it('refuses corrupt gate reservations and keeps mounted addresses if persistence is denied', () => {
   const scope = 'registry-denied';
-  const key = 'tracedecay.bramblewick.regions';
+  const key = 'tracedecay.bramblewick.land';
   const away = { id: 'away', label: 'Away', group: scope }, other = { id: 'other', label: 'Other', group: scope };
-  localStorage.setItem(key, JSON.stringify([[JSON.stringify([scope]), [[away.id, 0], [other.id, 0]]]]));
+  localStorage.setItem(key, JSON.stringify([[JSON.stringify([scope]), [[away.id, 0], [other.id, 0]], []]]));
   const writes = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('Quota'); });
   try {
     const { result, rerender } = renderHook(places =>
       useRegionWalk(scope, { title: 'Projects', places, picker: null }), { initialProps: [away, other] });
-    const slots = result.current.table.slots;
-    expect(new Set(slots.values()).size).toBe(2);
-    expect([...slots.values()].every(value => value > 0)).toBe(true);
+    const { gates } = result.current.table;
+    expect(new Set(gates.values()).size).toBe(2);
     rerender([other, away, { ...away, id: 'another' }]);
-    expect(result.current.table.slots.get(away.id)).toBe(slots.get(away.id));
+    expect(result.current.table.gates.get(away.id)).toBe(gates.get(away.id));
     expect(writes).toHaveBeenCalled();
   } finally {
     writes.mockRestore();
