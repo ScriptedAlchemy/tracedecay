@@ -565,6 +565,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
   const [drilldown, setDrilldown] = useScopedState<{ sector: number; page: number } | null>(scope, () => null);
   const [villageAvailable, setVillageAvailable] = useState(supportsVillage);
   const [press] = useState(pressGuard);
+  useLayoutEffect(() => press.abandon, [press, scope]);
   const [followRequest, setFollowRequest] = useScopedState<{ actorId: string } | undefined>(scope, () => undefined);
   const { coverage } = model;
   const omissions = actorOmissions(coverage);
@@ -600,7 +601,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
   const readMap = model.scope === 'codex-replay' ? undefined : projectWork?.readMap;
   const survey = useSurvey(
     !villageAvailable && projectWork?.source === 'indexed' ? undefined : readMap,
-    fileKey, checkout, currentActorId,
+    fileKey, checkout, currentActorId, !!projectWork?.pageBridge?.stance,
   );
   const snapshot = survey.rootData;
   const homes = useMemo(() => currentHomes(model.actors, snapshot), [model.actors, snapshot]);

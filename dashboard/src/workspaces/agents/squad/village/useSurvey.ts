@@ -10,10 +10,13 @@ export interface Plot {
 const root: MapQuery = { directory: '', offset: 0, branches: false };
 type SurveyReader = { read: NonNullable<ProjectWork['readMap']> };
 type SurveyResult = { reader: SurveyReader; value: RepositorySurvey };
-export function useSurvey(read: ProjectWork['readMap'], files: string, checkout?: Checkout, actorId?: string) {
+export function useSurvey(read: ProjectWork['readMap'], files: string, checkout?: Checkout, actorId?: string,
+  /** The walk goes on from another surface, and its streets wait for the first answer. */
+  resumed = false) {
   const reader = useMemo<SurveyReader | undefined>(() => read ? { read } : undefined,
     [read, actorId, checkout?.id, checkout?.branch, checkout?.digest]);
   const [query, go] = useState(root);
+  const eager = useRef(resumed);
   const adopted = useRef<MapQuery | null>(null);
   const cancel = useRef<() => void>(undefined);
   const [revision, refresh] = useState(0);
@@ -23,6 +26,7 @@ export function useSurvey(read: ProjectWork['readMap'], files: string, checkout?
   const [status, setStatus] = useState<{ reader: SurveyReader; query: MapQuery; state: 'busy' | 'error' }>();
   function accept(reader: SurveyReader, next: MapQuery, value: RepositorySurvey) {
     setStatus(undefined);
+    eager.current = false;
     save({ reader, query: next, value });
     if (!next.branches && !next.search) {
       saveRoot({ reader, value });
@@ -55,6 +59,7 @@ export function useSurvey(read: ProjectWork['readMap'], files: string, checkout?
           if (!controller.signal.aborted) accept(activeReader, query, value);
         } catch {
           if (!controller.signal.aborted) {
+            eager.current = false;
             save(undefined);
             saveRoot(undefined);
             setStatus({ reader: activeReader, query, state: 'error' });
@@ -66,7 +71,7 @@ export function useSurvey(read: ProjectWork['readMap'], files: string, checkout?
     }
     const show = () => schedule(0);
     document.addEventListener('visibilitychange', show);
-    schedule(adopted.current === query ? 120000 : 300);
+    schedule(adopted.current === query ? 120000 : eager.current ? 0 : 300);
     adopted.current = null;
     cancel.current = () => {
       active?.abort();

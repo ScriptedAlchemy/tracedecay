@@ -677,6 +677,32 @@ it.each(['Overlook', 'Harbor'])('accepts one %s tap after a look drag with or wi
   expect(bookmark.look?.view).toBe(name.toLowerCase());
 });
 
+it('sends the walker to the project’s gate when its street is taken away', () => {
+  const { props, rerender, bookmark } = mount();
+  fireEvent.click(screen.getByRole('button', { name: 'Go to gate' }));
+  const all = props.start(), stood = bookmark.pose!.path, gate = all.filter(road => road.path !== stood).at(-1)!;
+  const region = { approach: vi.fn(), retreat: (path: string) => path === stood ? gate.path : undefined };
+  rerender(<GuidedWalk {...props} start={() => all.filter(road => road.path !== stood)}
+    village={{ ...props.village, region: region as never }} />);
+  expect(gate.path).not.toBe(all.find(road => road.path !== stood)!.path);
+  expect(bookmark.pose).toMatchObject({ path: gate.path, distance: gate.length });
+  expect(screen.getByRole('group', { name: 'Walk Bramblewick' }).dataset.zone).toBe('Gate');
+});
+
+it('ends a touch when the page moves to another project under the finger', () => {
+  const { props, rerender, bookmark } = mount();
+  rerender(<GuidedWalk {...props} scope="a" />);
+  const touch = touchButton(screen.getByRole('button', { name: 'Harbor' }));
+  touch('pointerdown', 1);
+  rerender(<GuidedWalk {...props} scope="b" />);
+  touch('pointerup', 1);
+  touch('click', 1);
+  expect(bookmark.look).toBeUndefined();
+  touch('pointerdown', 2);
+  touch('pointerup', 2);
+  expect(bookmark.look?.view).toBe('harbor');
+});
+
 it.each(['pointer', 'compatibility'])('keeps a retargeted %s click on Back to road from selecting Harbor', kind => {
   const { region, props, rerender, bookmark } = mount();
   const explore = () => ({ point: { x: 0, y: 0, z: 0, bearing: 0, tilt: 0 } });

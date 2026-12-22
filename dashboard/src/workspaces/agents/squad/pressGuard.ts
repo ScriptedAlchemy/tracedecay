@@ -12,6 +12,8 @@ const controlAt = (target: EventTarget) => target instanceof Element ? target.cl
 export function pressGuard() {
   let press: Press | undefined;
   return {
+    /** The view under a press now belongs to another project. The press activates nothing there. */
+    abandon() { if (press) press.control = null; },
     onPointerDownCapture(event: PointerEvent) {
       press = { id: event.pointerId, control: controlAt(event.target) };
     },

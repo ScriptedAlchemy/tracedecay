@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import type { ProjectTravel, ProjectWork, RepositorySurvey, TravelPlace } from '../model.ts';
 import { gateAddress, regionStreet, surveySize, type DistrictSite } from './coastalDistrict.ts';
 import { useRegionLand } from './regionLand.ts';
+import { placeNames } from '../placeNames.ts';
 import { FolderScale } from './FolderScale.tsx';
 import { buildingDescription, type BuildingProfile } from './buildingProfile.ts';
 import { worldMap } from './worldmap.ts';
@@ -22,6 +23,8 @@ type Street = {
   /** Census terraces. Absent when the reader supplies no permanent lots. */
   rows?: ReadonlySet<number> | undefined;
   readAt: number;
+  /** When a project change carried this street over. Absent once the new visit has read it. */
+  keptAt?: number;
   /** A structure read has been requested for these buildings. */
   profiled: boolean;
 };
@@ -40,6 +43,10 @@ export type HomeStreets = {
 const root: PageAddress = { directory: '', offset: 0 };
 const noStreets: Street[] = [];
 const settleDelay = 120, retryDelay = 10_000, freshFor = 120_000;
+/** A kept street that no read has confirmed by then is taken away, whatever the reads say. */
+export const confirmWithin = 30_000;
+const confirmRetry = 3_000;
+const refused = (error: unknown) => error instanceof Error && error.cause === 'refused';
 const addresses = (page: RepositorySurvey) =>
   JSON.stringify(page.entries.map(({ path, folder, parcel }) => [path, folder, parcel]));
 
@@ -52,6 +59,7 @@ function sameDirectory(a: RepositorySurvey, b: RepositorySurvey) {
   return a.total === b.total && (a.source === 'indexed' || b.source === 'indexed' || a.directoryRevision === b.directoryRevision);
 }
 
+const branchName = ({ branch, source }: RepositorySurvey) => branch ?? (source === 'workspace' ? 'Folder without Git' : 'Detached checkout');
 const sameAddress = (a: PageAddress, b: PageAddress | undefined) => a.directory === b?.directory && a.offset === b.offset;
 
 /** Sites follow the order of their page's entries. Buildings keep their last profile until a new one arrives. */
@@ -79,6 +87,8 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
   const claim = (project: TravelPlace, address: PageAddress, survey: RepositorySurvey, first: number) =>
     land.claim(project.id, landNeeded(address, survey, first));
   const current = places?.find(place => place.id === currentId);
+  const names = useMemo(() => placeNames(places ?? []), [places]);
+  const nameOf = (project: TravelPlace) => names.get(project.id) ?? project.label;
   const { projects, registry, scopeKey, activeProject } = useMemo(() => {
     const ordered = (places ?? []).filter(place => place.id !== currentId)
       .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
@@ -110,7 +120,7 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
   // T3 recreates readRegion on render. Its graph and room readers follow the host read capability.
   const sameAuthority = scopeKey === world.scopeKey && readGraph === world.readGraph && regionPlaces === world.regionPlaces;
   // Travel changes which project's doors open, not what stands in the world. The new owner's own list
-  // says which projects it can read. Hosts name generations per visit, so every kept street is read again.
+  // says which projects it can read. Hosts name generations per visit, so every kept street is confirmed again.
   const travelled = world.waiting && !!current && canRead && world.canRead;
   if (holding) {
     if (!world.waiting) setWorld({ ...world, waiting: true });
@@ -125,7 +135,7 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
       const sites = decorated(regionStreet(project, street.survey.checkoutId, street.survey.entries,
         table, street.occupied, active), (_, i) => street.sites[i]?.profile);
       return [{ ...street, project, sites,
-        ...(travelled && { readAt: 0, read: active || street.survey.source === 'workspace' ? undefined : regionPlaces?.(project.id) }) }];
+        ...(travelled && { keptAt: street.keptAt ?? Date.now(), read: active || street.survey.source === 'workspace' ? undefined : regionPlaces?.(project.id) }) }];
     }) : [];
     setWorld({ scopeKey, registry, readGraph, regionPlaces, canRead, waiting: false, streets: retained });
     // The walk samples geometry per course. Replan if its door still exists.
@@ -137,6 +147,7 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
     for (const request of pending.current.values()) request.abort();
     pending.current.clear();
     halt();
+    stopChecks();
   }, [scopeKey, registry, readGraph, regionPlaces]);
 
   // Streaming follows the walker, never the player's choice of page.
@@ -191,11 +202,18 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
     street.sites.some(site => site.key === walker.current?.path || site.key === destination.current);
   const streetAt = (id: string, address: PageAddress) =>
     held.current.find(street => street.project.id === id && sameAddress(street, address));
-  function withdraw(id: string) {
-    for (const street of held.current) if (street.project.id === id) retireGraph(street);
-    indexes.current.delete(id);
-    publish(held.current.filter(street => street.project.id !== id));
+  /** The gate to stand at when the street underfoot is taken away. */
+  const retreats = useRef<ReadonlyMap<string, string>>(new Map());
+  function release(gone: readonly Street[]) {
+    if (!gone.length) return;
+    for (const street of gone) {
+      retireGraph(street);
+      indexes.current.delete(street.project.id);
+    }
+    retreats.current = new Map(gone.flatMap(({ project, sites }) => sites.map(site => [site.key, gateAddress(project.id)] as const)));
+    publish(held.current.filter(street => !gone.includes(street)));
   }
+  const withdraw = (id: string) => release(held.current.filter(street => street.project.id === id));
   function distanceTo(street: Street, centre: Place) {
     const estate = estateFor(street.project.id);
     return !estate || !street.rows ? 0 : rowDistance(estate, street.rows, centre);
@@ -234,7 +252,7 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
     const others = held.current.filter(street => street !== known);
     if (overlapping(others.flatMap(street => street.sites).concat(sites))) {
       resting.current.set(project.id, Infinity);
-      tell(project.label + ' shares a checkout or street with another project.');
+      tell(nameOf(project) + ' shares a checkout or street with another project.');
       return;
     }
     const street: Street = { project, ...address, survey, occupied: 0, rows, sites, readAt: Date.now(),
@@ -268,26 +286,40 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
       .map(street => distanceTo(street, centre)));
     const missing = wanted.sort(nearest).filter(({ project, address, distance }) => {
       const street = streetAt(project.id, address);
-      return street ? street.readAt < stale && !occupied(street) : !full || distance < furthest;
+      return street ? street.keptAt === undefined && street.readAt < stale && !occupied(street) : !full || distance < furthest;
     });
     return missing[0] ?? unread.sort(nearest)[0];
   }
+  async function readPage(project: TravelPlace, address: PageAddress, signal: AbortSignal) {
+    const query = { ...address, branches: false };
+    const survey = await (project.id === activeId && home ? home.reader.read(query, signal) : readRegion!(project.id, query, signal));
+    signal.throwIfAborted();
+    if (survey.entries.length > surveySize || survey.source === 'indexed' && survey.projectId !== project.id)
+      throw new Error('Wrong street', { cause: 'refused' });
+    const anchor = project.id === activeId ? home?.page : undefined;
+    if (anchor && !sameCheckout(anchor, survey)) throw new Error('Wrong checkout');
+    return survey;
+  }
+  function refuse(project: TravelPlace) {
+    withdraw(project.id);
+    resting.current.set(project.id, Date.now() + retryDelay);
+    tell(nameOf(project) + ' can no longer be read, so its streets were taken away.');
+  }
   async function streamPage({ project, address, cost }: Job, signal: AbortSignal) {
     if (cost) spent.current.set(project.id, (spent.current.get(project.id) ?? 0) + cost);
-    const query = { ...address, branches: false };
     try {
-      const survey = await (project.id === activeId && home ? home.reader.read(query, signal) : readRegion!(project.id, query, signal));
-      if (signal.aborted) return;
-      const anchor = project.id === activeId ? home?.page : undefined;
-      if (survey.entries.length > surveySize || survey.source === 'indexed' && survey.projectId !== project.id ||
-          anchor && !sameCheckout(anchor, survey)) throw new Error('Wrong street');
+      const survey = await readPage(project, address, signal);
       if (!pageRows(survey)) {
         resting.current.set(project.id, Infinity);
         return;
       }
       admit(project, address, survey);
-    } catch {
+    } catch (error) {
       if (signal.aborted) return;
+      if (refused(error)) {
+        refuse(project);
+        return wake(retryDelay);
+      }
       // Loaded doors keep their last verified page. Forget the route ahead and find it again.
       indexes.current.delete(project.id);
       resting.current.set(project.id, Date.now() + retryDelay);
@@ -295,6 +327,72 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
       wake(retryDelay);
     }
   }
+  // Streets kept from the last visit are confirmed on their own, wherever the walker is. Each project
+  // has one read at a time, so a slow one cannot use up the time of the others.
+  const checks = useRef(new Map<string, AbortController>());
+  const rechecks = useRef(new Map<string, number>());
+  const clock = useRef<ReturnType<typeof setTimeout>>(undefined);
+  function stopChecks() {
+    clearTimeout(clock.current);
+    for (const check of checks.current.values()) check.abort();
+    checks.current.clear();
+    rechecks.current.clear();
+  }
+  function stopCheck(id: string) {
+    checks.current.get(id)?.abort();
+    checks.current.delete(id);
+  }
+  function confirmKept() {
+    clearTimeout(clock.current);
+    if (document.hidden) return;
+    const now = Date.now();
+    const kept = held.current.filter(street => street.keptAt !== undefined);
+    const late = kept.filter(street => street.keptAt! + confirmWithin <= now);
+    for (const { project } of late) {
+      stopCheck(project.id);
+      resting.current.set(project.id, now + retryDelay);
+      tell('The streets of ' + nameOf(project) + ' could not be checked, so they were taken away.');
+    }
+    release(late);
+    let next = Infinity;
+    for (const street of kept) {
+      if (late.includes(street)) continue;
+      next = Math.min(next, street.keptAt! + confirmWithin);
+      const { id } = street.project;
+      // The focused survey is already reading its own page.
+      const waits = id === activeId ? !home || sameAddress(street, home.pending) : !readRegion;
+      if (waits || checks.current.has(id)) continue;
+      const again = rechecks.current.get(id) ?? 0;
+      if (again > now) next = Math.min(next, again);
+      else void confirm(street);
+    }
+    if (next < Infinity) clock.current = setTimeout(() => confirmation.current(), next - now);
+  }
+  async function confirm({ project, directory, offset, sites }: Street) {
+    const { id } = project, address = { directory, offset };
+    const check = new AbortController();
+    checks.current.set(id, check);
+    try {
+      const survey = await readPage(project, address, check.signal);
+      if (pageRows(survey)) admit(project, address, survey);
+      // The answer has no place for this street any more.
+      if (streetAt(id, address)?.keptAt !== undefined) withdraw(id);
+      const doors = new Set(held.current.flatMap(street => street.sites.map(site => site.key)));
+      if (sites.some(site => !doors.has(site.key))) tell(nameOf(project) + ' has changed. Its old streets were taken away.');
+    } catch (error) {
+      if (check.signal.aborted) return;
+      if (refused(error)) refuse(project);
+      else rechecks.current.set(id, Date.now() + confirmRetry);
+    }
+    if (checks.current.get(id) !== check) return;
+    checks.current.delete(id);
+    confirmation.current();
+  }
+  const confirmation = useRef<() => void>(() => {});
+  useLayoutEffect(() => {
+    confirmation.current = confirmKept;
+    confirmKept();
+  });
   async function streamProfiles(street: Street, signal: AbortSignal) {
     const read = street.project.id === activeId ? home?.readGraph
       : readGraph && ((query: Parameters<typeof readGraph>[1], signal: AbortSignal) => readGraph(street.project.id, query, signal));
@@ -355,7 +453,15 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
     wake(settleDelay);
   }, []);
   useEffect(() => {
-    const resume = () => { if (!document.hidden) stream.current(); };
+    const resume = () => {
+      if (document.hidden) return stopChecks();
+      // Nobody saw the streets while the page was hidden. Their time to be confirmed starts now.
+      const now = Date.now();
+      if (held.current.some(street => street.keptAt !== undefined))
+        publish(held.current.map(street => street.keptAt === undefined ? street : { ...street, keptAt: now }));
+      confirmation.current();
+      stream.current();
+    };
     document.addEventListener('visibilitychange', resume);
     return () => document.removeEventListener('visibilitychange', resume);
   }, []);
@@ -380,6 +486,7 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
     if (before.homeReader === homeReader || before.activeId !== activeId) return;
     job.current?.controller.abort();
     job.current = undefined;
+    stopCheck(activeId);
     resting.current.delete(activeId);
     indexes.current.delete(activeId);
     // A scope change has already replaced the streets. Filter those, never the copy this effect closed over.
@@ -489,9 +596,10 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
     const { street } = directories.get(site.key)!;
     const next = street.offset + street.sites.length;
     return <section className={'td-coast-card td-gate-card' + (called ? ' td-gate-card-low' : '')} aria-label="Project street">
-      <strong>{project.label} · {entry.path}</strong>
-      <small>{project.id} · {street.survey.branch ?? street.survey.checkoutId}
+      <strong>{nameOf(project)} · {entry.path}</strong>
+      <small>{branchName(street.survey)}
         {!entry.folder && street.survey.partial && ' · Partial survey'}</small>
+      {street.keptAt !== undefined && <small role="status">Checking this street for changes since your last visit…</small>}
       {entry.folder && <FolderScale entry={entry} partial={street.survey.partial} />}
       {site.profile && <small>{buildingDescription(site.profile)}</small>}
       <div>
@@ -507,7 +615,7 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
   const homeStreets = useMemo(() => open.filter(street => street.project.id === activeId), [open, activeId]);
   const directories = useMemo(() => new Map(open.filter(street => street.project.id !== activeId).flatMap(street =>
     street.sites.map(site => [site.key, { site, street, survey: street.survey, read: street.read }] as const))), [open, activeId]);
-  return { approach, adopt, homeStreets, sites, gate, enter, notice, course, cancel, go, directories, table, withdraw, settled: land.settled, landFailed: land.failed,
+  return { approach, adopt, nameOf, retreat: (path: string) => retreats.current.get(path), homeStreets, sites, gate, enter, notice, course, cancel, go, directories, table, withdraw, settled: land.settled, landFailed: land.failed,
     finish(success: boolean) {
       walk(undefined);
       if (!success) tell('Route unavailable. ' + routeFailures.road);

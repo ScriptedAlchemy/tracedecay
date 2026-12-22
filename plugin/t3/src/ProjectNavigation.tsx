@@ -4,7 +4,8 @@ import { createContext, useContext, useMemo, useLayoutEffect, useRef, useState, 
 
 import { useHostActions } from './hostUi.ts';
 import { sourceOwner, squadForProject } from './projection.ts';
-import { readPages } from './readPages.ts';
+import { placeNames } from '../../../dashboard/src/workspaces/agents/squad/placeNames.ts';
+import { classify, readPages } from './readPages.ts';
 import { identity, projectGraph, projectPlaces, projectLand, projectSurvey, readSquad } from './schema.ts';
 
 declare const __TRACEDECAY_HAS_ENGINE__: boolean;
@@ -47,8 +48,7 @@ export function ProjectNavigation({ environmentId, projectId, navigation, childr
     ({ id, label, group: environmentId, ...(generation !== undefined && { generation }) })),
     [projects, environmentId]);
   const current = places.find(place => place.id === projectId);
-  const labels = new Map<string, number>();
-  for (const project of projects) labels.set(project.label, (labels.get(project.label) ?? 0) + 1);
+  const names = useMemo(() => placeNames(places), [places]);
   const [choice, setChoice] = useState({ navigation, projectId, id: projectId });
   const [result, setResult] = useState<WorkspaceActionResult | 'pending'>();
   const sameOwner = choice.navigation === navigation && choice.projectId === projectId;
@@ -155,7 +155,7 @@ export function ProjectNavigation({ environmentId, projectId, navigation, childr
         if (result.status !== 'completed') throw new Error('T3 could not open this request.');
       },
     }),
-    title: current.label,
+    title: names.get(projectId)!,
     currentId: projectId,
     places,
     ...(read && regionPlaces && readRegionGraph && readLand && __TRACEDECAY_HAS_ENGINE__ && {
@@ -164,7 +164,10 @@ export function ProjectNavigation({ environmentId, projectId, navigation, childr
         const result = await read(identity, projectSurvey, query, {
           scope: { type: 'project', environmentId, projectId: id }, signal, deadlineMs: 20000,
         });
-        if (!result.ok) throw new Error('Project streets unavailable');
+        if (!result.ok) {
+          const failure = classify(result);
+          throw new Error('Project streets unavailable', failure === 'denied' || failure === 'terminal' ? { cause: 'refused' } : undefined);
+        }
         return result.value;
       },
     }),
@@ -181,8 +184,7 @@ export function ProjectNavigation({ environmentId, projectId, navigation, childr
         }}>
         {!selectedId && <option value="">{projects.length ? 'Choose a project' : 'Project unavailable'}</option>}
         {projects.map(project => <option key={project.projectId} value={project.projectId}>
-          {project.label}{(labels.get(project.label) ?? 0) > 1
-            ? ` · ${project.projectId}` : ''}{project.projectId === projectId ? ' (current)' : ''}
+          {names.get(project.projectId)}{project.projectId === projectId ? ' (current)' : ''}
         </option>)}
       </select>
     </label>

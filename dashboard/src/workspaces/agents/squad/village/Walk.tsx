@@ -39,6 +39,8 @@ type GuidedProps = {
   };
   start: () => Street[];
   bookmark: WalkBookmark;
+  /** The project this walk now belongs to. */
+  scope?: string | undefined;
   /** Movement keys now down. The walk around this one reads them when its project changes. */
   held?: RefObject<Map<string, Set<string | number>>>;
   /** Keys that were down when the last surface closed. */
@@ -89,7 +91,7 @@ const editing = 'input, textarea, select, [contenteditable]';
 
 export function GuidedWalk({
   start, village, plots, graphics, bookmark, exit, visit, inspectable, hasRooms, review, overview = false,
-  traveller, operator, boats, residents, visitResident, unavailable = false, held, carried,
+  traveller, operator, boats, residents, visitResident, unavailable = false, held, carried, scope,
 }: GuidedProps) {
   const root = useRef<HTMLDivElement>(null);
   const wasOverview = useRef(overview);
@@ -134,6 +136,8 @@ export function GuidedWalk({
   const visible = useRef(true);
   const blurred = useRef(false);
   const buttonTap = useRef<{ id: number; x: number; y: number; button: HTMLButtonElement }>(undefined);
+  // A tap begun in one project must not press a button of the next.
+  useLayoutEffect(() => () => { buttonTap.current = undefined; }, [scope]);
   const releasedTaps = useRef(new Set<number>());
   const lastRelease = useRef<{ id: number; x: number; y: number }>(undefined);
 
@@ -219,7 +223,12 @@ export function GuidedWalk({
       update({ path: '', zone: 'No footpaths available', camera: undefined, express: false });
       return;
     }
-    let road = roads.find(r => r.path === bookmark.pose?.path) ?? roads[0]!;
+    const stood = bookmark.pose;
+    const kept = roads.find(r => r.path === stood?.path);
+    // A street can be taken away underfoot. Its project's gate says why.
+    const gate = kept || !stood ? undefined : walking.current?.retreat(stood.path);
+    const retreat = gate === undefined ? undefined : roads.find(r => r.path === gate);
+    let road = kept ?? retreat ?? roads[0]!;
     function remember({ path, near, far, length }: Street) {
       bookmark.route = { path, near, far, length };
     }
@@ -234,7 +243,7 @@ export function GuidedWalk({
     if (!sameRoute && bookmark.pose) delete bookmark.look;
     let pose: WalkPose = sameRoute && bookmark.pose ? restorePose(bookmark.pose, previous, road)
       : !previous && bookmark.pose?.path === road.path ? bookmark.pose
-      : { path: road.path, distance: 0, side: 0, facing: 1 };
+      : { path: road.path, distance: retreat && stood?.distance ? road.length : 0, side: 0, facing: 1 };
     let last = 0,
       frame: number | undefined,
       phase = 0,

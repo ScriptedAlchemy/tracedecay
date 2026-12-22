@@ -757,8 +757,7 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
     const project = site?.project;
     if (project && projectTravel?.visit) return (
       <section className="td-coast-card td-gate-card" aria-label="Project gate">
-        <strong>{project.label}</strong>
-        <small>{project.group} · {project.id}</small>
+        <strong>{region.nameOf(project)}</strong>
         {project.id !== projectTravel.currentId && projectTravel.readRegion &&
           <button type="button" onClick={() => { follow?.cancel(); void region.enter(project); }}>Walk into {project.label}</button>}
         {agents(project)}
@@ -1151,7 +1150,7 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
       style={{ '--gate-x': named!.x + 'px', '--gate-y': named!.y + 'px' } as CSSProperties}>{namedPlot.label}</span>}
     <GuidedWalk unavailable={replay || !!(projectWork?.readMap && !reader)} overview={overview} review={review} plots={stops} graphics={graphics} start={start}
     operator={!journey && operator && operator.actorId === traveller?.actor.id ? operator.state : undefined}
-    held={held} carried={stance?.keys} bookmark={location.bookmark} exit={exit} traveller={continuous || !actorsAvailable || replay ? undefined : traveller} boats={boats}
+    scope={scope} held={held} carried={stance?.keys} bookmark={location.bookmark} exit={exit} traveller={continuous || !actorsAvailable || replay ? undefined : traveller} boats={boats}
     village={{ posts: everyone, workspace, projects: !!projectTravel, graph: map, journey, follow, region, settle,
       enterRegion,
       rememberGate: value && !value.source && projectWork?.rememberGate

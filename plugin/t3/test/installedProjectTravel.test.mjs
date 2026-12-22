@@ -380,9 +380,10 @@ async function travel(t, id) {
         if (await agentDetails.getAttribute('aria-expanded') !== 'true') await agentDetails.click();
         assert.equal(await selectedAgent.textContent(), resident);
       };
-      const projectLabel = project => {
-        const twins = [...world.projects, ...(world.listedOnly ?? [])].filter(other => other.label === project.label);
-        return 'Project · ' + (twins.length > 1 ? [project.label, environmentId, project.id].join(' · ') : project.label);
+      const placeName = project => {
+        const twins = [...world.projects, ...(world.listedOnly ?? [])].filter(other => other.label === project.label)
+          .map(({ id }) => id).sort();
+        return project.label + (twins.length > 1 ? ` (${twins.indexOf(project.id) + 1})` : '');
       };
       const projectRoad = project => JSON.stringify(['project', project.id]);
       const roads = async () => (await footpath.locator('option').evaluateAll(options =>
@@ -651,7 +652,7 @@ async function travel(t, id) {
       async function atRootHall(project) {
         await button('Projects', street$).click();
         await zone('Gate').waitFor();
-        assert.equal(await hallGate.locator('strong').textContent(), project.label);
+        assert.equal(await hallGate.locator('strong').textContent(), placeName(project));
         await button('Choose project', hallGate).click();
         const picker = page.getByRole('combobox', { name: 'Project', exact: true });
         assert.equal(await picker.evaluate(el => el === document.activeElement), true);
@@ -959,7 +960,7 @@ async function travel(t, id) {
           const listed = await projectGates();
           assert.equal(new Set(listed.map(road => road.value)).size, places.length);
           assert.deepEqual(listed.map(road => [road.value, road.label]).sort(),
-            places.map(project => [projectRoad(project), projectLabel(project)]).sort(),
+            places.map(project => [projectRoad(project), 'Project · ' + placeName(project)]).sort(),
             'every project the host lists has its own correctly labelled gate');
           assert.equal((await roads()).find(road => road.value === 'hall').label, 'Guild hall · Projects');
           await squareShot('origin-square');
@@ -982,8 +983,9 @@ async function travel(t, id) {
 
           // ---- Leave from inside the folder through the second project’s gate.
           await walkTo(projectRoad(second));
-          assert.equal(await gate.locator('strong').textContent(), second.label);
-          assert.equal(await gate.locator('small').first().textContent(), environmentId + ' · ' + second.id);
+          assert.equal(await gate.locator('strong').textContent(), placeName(second));
+          const gateText = await gate.textContent();
+          for (const id of [environmentId, second.id]) assert.ok(!gateText.includes(id), 'the gate names no raw ID');
           await shot('origin-gate-to-second');
           await reachable('thread panel, project gate', button('Symbols', street$));
           const look = button('Look inside', street$);
@@ -1169,7 +1171,7 @@ async function travel(t, id) {
 
             await walkToAnother.selectOption('hall');
             await hallGate.getByText(thirdFolder, { exact: true }).waitFor();
-            assert.equal(await hallGate.locator('strong').textContent(), third.label);
+            assert.equal(await hallGate.locator('strong').textContent(), placeName(third));
             await shot('third-refused');
             // Clear the extra status row through the picker before comparing the camera
             // across visits. The same browser viewport can otherwise contain a shorter street.
