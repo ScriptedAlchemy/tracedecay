@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { cp, mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -14,7 +15,7 @@ import { createWorker } from '../engine.mjs';
 import { dashboardLand } from '../src/core/dashboardLand.ts';
 import { dashboardProjectMethods } from '../src/core/dashboardProjectData.mjs';
 import { openDashboardProjects } from '../src/core/dashboardProjects.ts';
-import { memberKey, proveMember } from '../src/core/memberCheckouts.mjs';
+import { checkoutMembers, folderCensus, maxMembers, memberKey, proveMember, withheldCheckouts } from '../src/core/memberCheckouts.mjs';
 import { listMembers } from '../src/projectMembers.ts';
 import { checkoutSessions } from '../standalone.mjs';
 import { nativeAddon } from './engineResources.mjs';
@@ -45,8 +46,9 @@ async function repository(root, name, more = {}) {
   git(root, 'commit', '-qm', name);
   return root;
 }
-function open(t, workspaceRoot) {
-  const worker = createWorker({ workspaceRoot, projectId: 'fixture' }, api);
+const none = () => false;
+function open(t, workspaceRoot, cache) {
+  const worker = createWorker({ workspaceRoot, projectId: 'fixture' }, api, undefined, cache);
   t.after(() => worker.close());
   const survey = (query = {}, at = {}) => worker.query({ repositoryRoot: at.repositoryRoot, input: {
     survey: { environmentId, directory: '', offset: 0, branches: false, ...query }, ...(at.submodule && { submodule: at.submodule }) } });
@@ -100,6 +102,8 @@ test('a folder of repositories reaches every file, each in its own checkout, and
   assert.notEqual(files.get('api/src/app.ts')[0], files.get('group/web/src/app.ts')[0]);
   const page = await survey();
   assert.deepEqual([page.source, page.head, page.partial, page.count], ['workspace', null, true, 1]);
+  // A page of files alone has no entrance on it.
+  assert.deepEqual((await survey({ filesOnly: true })).entries.map(entry => entry.path), ['notes/plan.md']);
   assert.ok(!JSON.stringify(page).includes(temp));
   assert.equal((await survey({}, { repositoryRoot: join(root, 'api') })).head, git(join(root, 'api'), 'rev-parse', 'HEAD').trim());
   assert.equal((await survey({ directory: 'escape' })).state, 'unavailable');
@@ -219,6 +223,158 @@ test('a repository that leaves or is replaced during a read gives no answer', as
   assert.equal((await survey({}, at)).state, 'unavailable');
 });
 
+test('a link or a pointer to another repository proves nothing', async t => {
+  const temp = await scratch(t), root = join(temp, 'project');
+  const outside = await repository(join(temp, 'outside'), 'outside');
+  // Git would accept both folders as checkouts of a repository that is not theirs.
+  for (const name of ['linked', 'pointing']) await write(root, { [name + '/notes.md']: 'mine' });
+  await cp(join(outside, '.git'), join(temp, 'elsewhere'), { recursive: true });
+  git(temp, '--git-dir', join(temp, 'elsewhere'), 'config', 'core.worktree', join(root, 'linked'));
+  await symlink(join(temp, 'elsewhere'), join(root, 'linked/.git'));
+  await write(root, { 'pointing/.git/HEAD': 'ref: refs/heads/main\n', 'pointing/.git/commondir': join(outside, '.git') + '\n' });
+  for (const name of ['linked', 'pointing']) {
+    assert.equal(git(join(root, name), 'rev-parse', '--show-toplevel').trim(), join(root, name));
+    assert.deepEqual(await Effect.runPromise(proveMember(root, name)), { closed: 'unproven' }, name);
+  }
+});
+
+test('a submodule that is dropped while it is read gives no answer', async t => {
+  const temp = await scratch(t), library = await repository(join(temp, 'library'), 'library');
+  const root = await repository(join(temp, 'host'), 'host');
+  git(root, 'submodule', '--quiet', 'add', library, 'library');
+  let drop = () => {};
+  // The survey asks for its earlier lots halfway through.
+  const lots = { previous: async () => { drop(); }, save: async () => true };
+  const { survey } = open(t, root, { lots, checkout: 'fixture' });
+  assert.equal((await survey({}, { submodule: ['library'] })).total, 2);
+  await write(join(root, 'library'), { 'new.ts': '' });
+  let dropped = false;
+  drop = () => { git(root, 'update-index', '--force-remove', 'library'); dropped = true; };
+  const again = open(t, root, { lots, checkout: 'fixture' });
+  assert.equal((await again.survey({}, { submodule: ['library'] })).state, 'unavailable');
+  assert.ok(dropped);
+});
+
+test('limits leave out whole folders and count what they refuse', async t => {
+  const temp = await scratch(t), root = join(temp, 'project');
+  await write(root, Object.fromEntries(Array.from({ length: 40 }, (_, i) => ['big/' + i + '.md', ''])));
+  await write(root, { 'top.md': '' });
+  const { files, limited } = await Effect.runPromise(folderCensus(root, none, { files: 100, entries: 20 }));
+  // A `.git` among the names that were not read would make every other name another checkout's.
+  assert.deepEqual([files, limited], [['top.md'], true]);
+  assert.equal((await Effect.runPromise(folderCensus(root, none, { files: 5, entries: 100 }))).files.length, 5);
+
+  const many = join(temp, 'many');
+  for (let i = 0; i < maxMembers + 2; i++) {
+    await mkdir(join(many, 'r' + String(i).padStart(3, '0')), { recursive: true });
+    await symlink(temp, join(many, 'r' + String(i).padStart(3, '0'), '.git'));
+  }
+  const { rows } = await Effect.runPromise(folderCensus(many, none));
+  assert.deepEqual(rows.filter(row => row.closed === 'limit').map(row => row.path), ['r128', 'r129']);
+});
+
+test('a repository that t3.json ignores stays closed however it is found', async t => {
+  const temp = await scratch(t), library = await repository(join(temp, 'library'), 'library');
+  const inner = await repository(join(temp, 'inner'), 'inner');
+  git(inner, 'submodule', '--quiet', 'add', library, 'deep');
+  git(inner, 'commit', '-qm', 'deep');
+  const root = await repository(join(temp, 'project'), 'project', { 'was/a.ts': 'export function wasted() { return 1; }\n', 'odd/b.ts': 'export const b = 1;\n', 'plain/c.ts': 'export function plainly() { return 1; }\n' });
+  git(root, 'submodule', '--quiet', 'add', library, 'private/module');
+  git(root, 'submodule', '--quiet', 'add', inner, 'inner');
+  git(root, 'submodule', '--quiet', 'update', '--init', '--recursive');
+  for (const name of ['embedded', 'loose', 'was', 'open']) await repository(join(root, name), name);
+  git(root, 'add', 'embedded');
+  // T3 allows comments and trailing commas here. `private` covers everything below it.
+  await write(root, { 't3.json': '{ // kept apart\n "ignoreRepositories": ["private", "embedded/", "./loose", "was", "inner/deep", "odd", "plain",], }',
+    'odd/.git': 'gitdir: /nowhere\n' });
+  const { survey, members, member, worker } = open(t, root);
+  const rows = (await members()).members;
+  assert.deepEqual(rows.filter(row => row.closed).map(row => row.path).sort(), ['embedded', 'loose', 'odd', 'private/module', 'was']);
+  for (const row of rows.filter(row => row.closed))
+    assert.deepEqual([row.closed, row.checkoutId, row.generation], ['not-listed', undefined, undefined], row.path);
+  assert.deepEqual((await members({ submodule: ['inner'] })).members.map(row => [row.path, row.closed]), [['deep', 'not-listed']]);
+  const page = await survey();
+  for (const path of ['embedded', 'loose', 'was']) {
+    const entry = page.entries.find(entry => entry.path === path);
+    assert.deepEqual([entry.closed, entry.checkoutId, entry.files], ['not-listed', undefined, 0], path);
+  }
+  assert.ok(page.entries.find(entry => entry.path === 'open').checkoutId);
+  for (const submodule of [['private/module'], ['embedded'], ['inner', 'deep']]) {
+    assert.equal((await survey({}, { submodule })).state, 'unavailable', submodule.join());
+    assert.equal((await member({ submodule })).state, 'unavailable', submodule.join());
+  }
+  // Nor through the files the project's index still names, or a linked worktree of the project.
+  assert.deepEqual((await survey({ search: 'a.ts' })).entries.map(entry => entry.path), []);
+  const places = (path, search) => worker.query({ input: { worldPlaces: { environmentId, checkoutId: page.checkoutId, head: page.head, ...(path ? { path } : { search }) } } });
+  for (const path of ['was/a.ts', 'odd/b.ts']) assert.equal((await places(path)).state, 'unavailable', path);
+  const code = async projectCode => JSON.stringify(await worker.query({ input: { projectCode } }));
+  assert.ok((await code({ operation: 'search', text: 'plainly', limit: 10 })).includes('plain/c.ts'));
+  assert.ok(!(await code({ operation: 'search', text: 'wasted', limit: 10 })).includes('was/a.ts'));
+  assert.equal(JSON.parse(await code({ operation: 'symbols', filePath: 'was/a.ts', limit: 10 })).state, 'unavailable');
+  const lineage = filePath => worker.query({ input: { codeLineage: { filePath, postimages: [] } } });
+  assert.notEqual((await lineage('plain/c.ts')).state, (await lineage('was/a.ts')).state);
+  const span = async (path, text) => (await worker.query({ input: { worldPlaces: { environmentId, checkoutId: page.checkoutId, head: page.head,
+    path, source: true, startLine: 1, endLine: 1, digest: createHash('sha256').update(text).digest('hex') } } })).state;
+  assert.equal(await span('plain/c.ts', 'export function plainly() { return 1; }\n'), 'source');
+  assert.equal(await span('was/a.ts', 'export function wasted() { return 1; }\n'), 'unavailable');
+  // A plain folder is no repository, so naming it leaves nothing out.
+  assert.equal((await places('plain/c.ts')).state, 'page');
+  assert.ok(!JSON.stringify(await places(undefined, 'wasted')).includes('was/a.ts'));
+  const linked = join(await scratch(t), 'linked');
+  git(root, 'worktree', 'add', '-q', linked, '-b', 'linked');
+  for (const name of ['loose', 'extra']) await repository(join(linked, name), name);
+  const there = await worker.query({ worktreePath: linked, input: { survey: { environmentId, directory: '', offset: 0, branches: false } } });
+  assert.deepEqual((({ closed, checkoutId }) => [closed, checkoutId])(there.entries.find(entry => entry.path === 'loose')), ['not-listed', undefined]);
+
+  await write(root, { 't3.json': '{ "ignoreRepositories": [".."] }' });
+  assert.ok((await members()).members.every(row => row.closed === 'not-listed'));
+  const all = await worker.query({ worktreePath: linked, input: { survey: { environmentId, directory: '', offset: 0, branches: false } } });
+  assert.deepEqual(all.entries.filter(entry => entry.repository && !entry.closed), []);
+  await write(root, { 't3.json': '{ "ignoreRepositories": ["../project-two", "innermost"] }' });
+  assert.ok((await survey({}, { submodule: ['inner'] })).total);
+  const withheld = await Effect.runPromise(withheldCheckouts(root));
+  assert.deepEqual((await Effect.runPromise(checkoutMembers(root, withheld))).rows.filter(row => row.closed), []);
+});
+
+test('a tracked folder that becomes a repository belongs to that repository alone', async t => {
+  const temp = await scratch(t);
+  const root = await repository(join(temp, 'outer'), 'outer', { 'part/a.ts': 'export const partial = 1;\n', 'part/b/c.ts': '', 'z.ts': '', 'broken/kept.ts': '' });
+  const { walk, survey } = open(t, root);
+  const before = await walk();
+  assert.equal((await survey()).count, 6);
+  git(join(root, 'part'), 'init', '-q', '-b', 'main');
+  git(join(root, 'part'), 'add', '-A');
+  git(join(root, 'part'), 'commit', '-qm', 'own');
+  await write(root, { 'part/loose.ts': '', 'broken/.git': 'gitdir: /nowhere\n' });
+  const { files, closed } = await walk();
+  assert.deepEqual([...files.keys()].sort(), [...before.files.keys(), 'part/loose.ts'].sort());
+  // An unusable `.git` hides nothing that this checkout tracks.
+  assert.deepEqual([...closed], []);
+  const page = await survey();
+  assert.equal(page.count, 4);
+  assert.ok(page.entries.find(entry => entry.path === 'part').checkoutId);
+  assert.equal((await survey({ directory: 'part' })).state, 'unavailable');
+  assert.deepEqual((await survey({ search: 'a.ts' })).entries, []);
+  for (const [path, door] of files) if (!path.startsWith('part/')) assert.deepEqual(door, before.files.get(path), path);
+});
+
+test('a bare repository is one closed entrance', async t => {
+  const temp = await scratch(t), folder = join(temp, 'folder'), source = await repository(join(folder, 'api'), 'api');
+  const checkout = await repository(join(temp, 'checkout'), 'checkout');
+  git(temp, 'clone', '-q', '--bare', source, join(folder, 'mirror.git'));
+  git(temp, 'clone', '-q', '--bare', source, join(checkout, 'a/b/c/mirror.git'));
+  // Tests keep bare repositories as ordinary tracked files.
+  git(temp, 'clone', '-q', '--bare', source, join(checkout, 'fixture.git'));
+  git(checkout, 'add', 'fixture.git');
+  const plain = await open(t, folder).walk();
+  assert.deepEqual([...plain.closed], [['mirror.git', 'bare']]);
+  assert.deepEqual([...plain.files.keys()].sort(), ['api/README.md', 'api/src/app.ts']);
+  const { files, closed } = await open(t, checkout).walk();
+  assert.deepEqual([...closed], [['a/b/c/mirror.git', 'bare']]);
+  assert.ok(files.has('fixture.git/HEAD'));
+  assert.ok(![...files.keys()].some(path => path.startsWith('a/')));
+});
+
 test('adding or removing a repository moves no door that already stands', async t => {
   const temp = await scratch(t), root = join(temp, 'project');
   await repository(join(root, 'm'), 'm');
@@ -283,6 +439,11 @@ test('T3 decides which repositories belong, and equal names never join', async t
   git(two, 'add', 'nested');
   assert.deepEqual(await twice('fourth'), [loose]);
   assert.equal(loose.repository, id(4));
+  // T3 finds nothing that t3.json ignores, but keeps what someone added to the project by hand.
+  await write(root, { 't3.json': '{ "ignoreRepositories": ["one/app", "left-out"] }' });
+  const chosen = await list('fifth');
+  assert.deepEqual(['one/app', 'left-out'].map(path => chosen.members.find(row => row.path === path).repository), [id(2), undefined]);
+  await rm(join(root, 't3.json'));
   offered.delete(id(1));
   assert.equal((await list('second')).members.find(row => row.path === 'two/app').closed, 'not-listed');
 });
@@ -338,4 +499,35 @@ test('the standalone dashboard opens a folder of repositories and withdraws them
   await writeFile(registry, JSON.stringify([{ root, state: 'archived' }]));
   await assert.rejects(methods.directory({ ...address(apiRow), ...top }), { reason: 'denied' });
   assert.deepEqual((await methods.projects({})).map(row => row.label), ['home']);
+});
+
+test('the standalone dashboard closes a submodule once it is dropped or ignored', async t => {
+  const temp = await scratch(t), library = await repository(join(temp, 'library'), 'library');
+  const inner = await repository(join(temp, 'inner'), 'inner');
+  git(inner, 'submodule', '--quiet', 'add', library, 'deep');
+  git(inner, 'commit', '-qm', 'deep');
+  const root = await repository(join(temp, 'home'), 'home', { 'part/a.ts': 'export const a = 1;\n' });
+  for (const name of ['one', 'two']) git(root, 'submodule', '--quiet', 'add', inner, name);
+  git(root, 'submodule', '--quiet', 'update', '--init', '--recursive');
+  const methods = await dashboard(t, root, temp);
+  const rows = await methods.projects({});
+  const row = path => rows.find(row => row.path === path);
+  const read = ({ projectId, checkoutId }) => methods.directory({ projectId, checkoutId, directory: '', offset: 0, branches: false });
+  assert.equal((await read(row('one'))).entries.length, 4);
+  git(root, 'rm', '-q', '--cached', 'one');
+  await assert.rejects(read(row('one')), { reason: 'denied' });
+  const text = async path => {
+    const { projectId, checkoutId } = rows[0], { head } = await read(rows[0]);
+    return methods.file({ projectId, checkoutId, path, head, startLine: 1, endLine: 1 });
+  };
+  assert.match((await text('part/a.ts')).text, /const a/);
+  await repository(join(root, 'part'), 'part');
+  assert.equal((await text('part/a.ts')).state, 'boundary');
+  // The granted folder's t3.json also covers what is found further in.
+  await write(root, { 't3.json': '{ "ignoreRepositories": ["two/deep"] }' });
+  const entrance = (await read(row('two'))).entries.find(entry => entry.path === 'deep');
+  assert.deepEqual([entrance.closed, entrance.checkoutId], ['not-listed', undefined]);
+  const deep = rows.find(other => other.within === row('two').checkoutId);
+  if (deep) await assert.rejects(read(deep), { reason: 'denied' });
+  assert.ok(!(await methods.projects({})).some(other => other.within === row('two').checkoutId));
 });

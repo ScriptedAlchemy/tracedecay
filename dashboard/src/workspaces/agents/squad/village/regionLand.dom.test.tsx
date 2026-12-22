@@ -39,6 +39,9 @@ it('asks again only for a place that is new or that another repository took over
   rerender({ places: [places[0]!, { ...places[1]!, generation: 'replaced' }, places[2]!, member('new', 'home')] });
   await settle();
   expect(asked().slice(4)).toEqual(['api']);
+  rerender({ places: [{ ...places[0]!, generation: 'replaced' }, { ...places[1]!, generation: 'replaced' }, places[2]!, member('new', 'home')] });
+  await settle();
+  expect(asked()).toHaveLength(5);
 });
 
 it('publishes the land of many checkouts together', async () => {

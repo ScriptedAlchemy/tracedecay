@@ -22,7 +22,7 @@ export const standaloneSurveyInput = surveyFields.mapFields(fields => ({
   })),
 })).check(locateMode);
 /** Why a checkout inside a project cannot be entered. */
-export const closedMember = Schema.Literals(['missing', 'outside', 'not-initialised', 'unproven', 'worktree', 'unreadable', 'limit', 'not-listed']);
+export const closedMember = Schema.Literals(['missing', 'outside', 'not-initialised', 'unproven', 'worktree', 'unreadable', 'limit', 'bare', 'not-listed']);
 const repositoryEntry = Schema.Struct({
   ordinal: Schema.optionalKey(nonnegative),
   parcel: Schema.optionalKey(nonnegative),

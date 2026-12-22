@@ -38,6 +38,10 @@ test('T3 reads every checkout in a project folder, keeps their land and refuses 
     // T3 looks two folders deep. This one is further down.
     await repository(join(folder, 'a/b/c'), 'deep');
     await repository(folder, 'town');
+    // T3 leaves out an ignored repository it finds, but does not look at submodules.
+    await repository(join(folder, 'private'), 'private');
+    git(folder, 'add', 'private');
+    await writeFile(join(folder, 't3.json'), '{ "ignoreRepositories": ["private"] }');
 
     let requests = 0;
     const invoke = (operationId, input = {}, operationVersion = '1') => Effect.gen(function* () {
@@ -65,7 +69,10 @@ test('T3 reads every checkout in a project folder, keeps their land and refuses 
     const before = await host.run(Effect.gen(function* () {
       const { members, checkoutId } = yield* listing;
       const by = path => members.find(row => row.path === path);
-      assert.deepEqual(members.map(row => row.path).sort(), ['a/b/c', 'api', 'vendor/library', 'web']);
+      assert.deepEqual(members.map(row => row.path).sort(), ['a/b/c', 'api', 'private', 'vendor/library', 'web']);
+      assert.deepEqual([by('private').closed, by('private').checkoutId, by('private').submodule], ['not-listed', undefined, undefined]);
+      for (const operation of ['project-map', 'project-land'])
+        assert.equal((yield* Effect.result(invoke(operation, { ...(operation === 'project-map' && top), submodule: ['private'] })))._tag, 'Failure', operation);
       assert.equal(by('a/b/c').closed, 'not-listed');
       assert.equal(by('vendor/library').within, by('api').key);
       assert.ok(!JSON.stringify(members).includes(root));
@@ -73,6 +80,7 @@ test('T3 reads every checkout in a project folder, keeps their land and refuses 
       const home = yield* patient(invoke('project-map', top));
       assert.equal(home.checkoutId, checkoutId);
       assert.ok(home.entries.every(entry => Number.isSafeInteger(entry.parcel)));
+      assert.equal(home.entries.find(entry => entry.path === 'private').checkoutId, undefined);
       const land = { alpha: yield* patient(invoke('project-land')) };
       const seen = new Set([checkoutId]);
       for (const [path, name] of [['api', 'api'], ['web', 'web'], ['vendor/library', 'library']]) {

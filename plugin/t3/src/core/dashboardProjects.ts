@@ -4,7 +4,7 @@ import { lstat, open, realpath } from 'node:fs/promises';
 import { basename, isAbsolute, join, resolve } from 'node:path';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
-import { checkoutMembers, folderCensus, proveMember, submodulePaths } from './memberCheckouts.mjs';
+import { checkoutMembers, folderCensus, proveMember, submodulePaths, withheldCheckouts, type MemberRow } from './memberCheckouts.mjs';
 import { checkoutIdentity, queryCheckout, type CheckoutIdentity } from './standaloneIdentity.ts';
 
 const state = Schema.Literals(['active', 'archived']);
@@ -27,6 +27,9 @@ type Place = DashboardCheckout & {
 /** `within` names the checkout or folder whose own files hold this one. */
 type Entry = { readonly place: Place; readonly grant: string | null; readonly within?: Entry; readonly path?: string;
   readonly submodule?: boolean };
+
+/** The granted folder a member was found through. Its `t3.json` says what stays closed. */
+const projectOf = (entry: Entry): string => entry.within ? projectOf(entry.within) : entry.place.root;
 
 /** As many member checkouts as one hosted project can have. */
 const maxListed = 128;
@@ -110,6 +113,7 @@ export const openDashboardProjects = Effect.fn('TraceDecay.openDashboardProjects
     const { place, grant, within, path } = entry;
     if (within && path !== undefined) {
       yield* verify(within);
+      if ((yield* withheldCheckouts(projectOf(within)).pipe(Effect.mapError(denied)))(place.root)) return yield* denied();
       if (entry.submodule && !(yield* submodulePaths(within.place.root).pipe(Effect.mapError(denied))).has(path)) return yield* denied();
       const { checkout } = yield* proveMember(within.place.root, path).pipe(Effect.mapError(denied));
       if (checkout?.checkoutId !== place.checkoutId) return yield* denied();
@@ -128,13 +132,13 @@ export const openDashboardProjects = Effect.fn('TraceDecay.openDashboardProjects
   });
 
   // Every checkout this listener has admitted, for the saved map.
-  const checkouts: { root: string; checkoutId: string; placeId: string; git: boolean }[] = [];
-  const remember = Effect.fn('TraceDecay.rememberDashboardPlace')(function* ({ root, checkoutId, git }: Place) {
+  const checkouts: { root: string; checkoutId: string; placeId: string; git: boolean; projectFolder: string }[] = [];
+  const remember = Effect.fn('TraceDecay.rememberDashboardPlace')(function* ({ root, checkoutId, git }: Place, projectFolder: string) {
     if (checkouts.some(row => row.checkoutId === checkoutId)) return;
     const placeId = yield* placeIdentity(root);
-    if (!checkouts.some(row => row.checkoutId === checkoutId)) checkouts.push({ root, checkoutId, placeId, git });
+    if (!checkouts.some(row => row.checkoutId === checkoutId)) checkouts.push({ root, checkoutId, placeId, git, projectFolder });
   });
-  yield* Effect.forEach(granted, ({ place }) => remember(place), { discard: true });
+  yield* Effect.forEach(granted, ({ place }) => remember(place, place.root), { discard: true });
 
   // Repositories come and go inside a folder that is already granted, so they
   // are looked for on each listing. A new grant still needs a new launch.
@@ -155,13 +159,16 @@ export const openDashboardProjects = Effect.fn('TraceDecay.openDashboardProjects
     let room = maxListed;
     for (const within of queue) {
       const { root, git } = within.place;
-      const census = git ? Effect.map(checkoutMembers(root), found => found.rows) : Effect.map(folderCensus(root), found => found.rows);
-      const rows = yield* census.pipe(Effect.orElseSucceed(() => []));
+      const rows = yield* withheldCheckouts(projectOf(within)).pipe(
+        Effect.flatMap((withheld): Effect.Effect<{ readonly rows: readonly MemberRow[] }, Error> =>
+          git ? checkoutMembers(root, withheld) : folderCensus(root, withheld)),
+        Effect.map(found => found.rows),
+        Effect.orElseSucceed(() => []));
       for (const { path, kind, checkout } of rows) {
         if (!checkout || seen.has(checkout.checkoutId) || room-- <= 0) continue;
         const place = { root: checkout.root, projectId: checkout.projectId, checkoutId: checkout.checkoutId, git: true };
         const entry = { place, grant: null, within, path, submodule: kind === 'submodule' };
-        const recorded = yield* remember(place).pipe(Effect.as(true), Effect.orElseSucceed(() => false));
+        const recorded = yield* remember(place, projectOf(within)).pipe(Effect.as(true), Effect.orElseSucceed(() => false));
         if (!recorded) continue;
         entries.set(place.checkoutId, entry);
         admit(entry);

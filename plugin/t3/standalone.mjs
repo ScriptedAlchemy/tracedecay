@@ -111,8 +111,8 @@ const surveyReader = (root, query, unanswered) => input => Effect.gen(function* 
 });
 
 /** A folder without Git answers surveys only. The caller authorizes the folder around each read. */
-const openFolderQueries = Effect.fn('TraceDecay.openFolderQueries')(function* ({ root, checkoutId, cache }) {
-  const query = yield* openReader({ workspaceRoot: root, projectId: checkoutId }, undefined, cache);
+const openFolderQueries = Effect.fn('TraceDecay.openFolderQueries')(function* ({ root, checkoutId, cache, projectFolder }) {
+  const query = yield* openReader({ workspaceRoot: root, projectId: checkoutId, projectFolder }, undefined, cache);
   return { checkoutId, survey: surveyReader(root, query, unavailable) };
 });
 
@@ -122,7 +122,7 @@ export const checkoutSessions = Effect.fn('TraceDecay.checkoutSessions')(functio
   const owner = yield* Effect.scope;
   const sessions = new Map();
   const open = Effect.fn('TraceDecay.openCheckoutSession')(function* (root) {
-    const { checkoutId, placeId, git } = projects.checkouts.findLast(row => row.root === root);
+    const { checkoutId, placeId, git, projectFolder } = projects.checkouts.findLast(row => row.root === root);
     const held = sessions.get(root);
     sessions.delete(root);
     if (held?.checkoutId === checkoutId) {
@@ -135,9 +135,9 @@ export const checkoutSessions = Effect.fn('TraceDecay.checkoutSessions')(functio
     const scope = yield* Scope.fork(owner);
     const session = { checkoutId, scope, active: 0 };
     if (git) session.use = yield* Scope.provide(openStandaloneQuerySession({
-      root, open: options => openStandaloneQueries({ ...options, ...(cache && { cache }) }), reads }), scope);
+      root, open: options => openStandaloneQueries({ ...options, projectFolder, ...(cache && { cache }) }), reads }), scope);
     else {
-      const queries = yield* Effect.cached(Scope.provide(openFolderQueries({ root, checkoutId, cache }), scope));
+      const queries = yield* Effect.cached(Scope.provide(openFolderQueries({ root, checkoutId, cache, projectFolder }), scope));
       session.use = use => reads.exclusive(Effect.flatMap(queries, use));
     }
     sessions.set(root, session);
@@ -167,7 +167,7 @@ export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries
   const evidence = checkEvidence({ checkoutPath: workspaceRoot, readFile: editorSources?.evidence(readFile) ?? readFile });
   const owner = yield* Effect.scope;
   const reader = yield* Effect.cached(Scope.provide(
-    openReader({ workspaceRoot, projectId: checkoutId }, editorSources?.documents, options.cache)
+    openReader({ workspaceRoot, projectId: checkoutId, projectFolder: options.projectFolder }, editorSources?.documents, options.cache)
       .pipe(Effect.tap(() => verifyQueryCheckout(workspaceRoot, checkoutId))),
     owner,
   ));

@@ -83,7 +83,8 @@ export const listMembers = Effect.fn('TraceDecay.listMembers')(function* (
       const known = listed.get(key);
       if (placed.has(key)) continue;
       placed.add(key);
-      if (known && !closed) {
+      // The worker leaves out what t3.json ignores. T3 lists such a repository only when someone added it by hand.
+      if (known && (!closed || closed === 'not-listed')) {
         members.set(key, { ...known, ...entrance });
         continue;
       }

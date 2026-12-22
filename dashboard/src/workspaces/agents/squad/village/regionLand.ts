@@ -28,6 +28,8 @@ export function forgetRegions() {
 }
 
 const retryDelay = 10_000, deliveryDelay = 400, readers = 4;
+/** Another repository can take over a checkout's place inside a project, and gets land of its own. A project keeps its land. */
+const tenant = (place: TravelPlace) => place.within === undefined ? undefined : place.generation;
 const noClaims: ReadonlyMap<string, LandClaim> = new Map();
 
 export function useRegionLand(places: readonly TravelPlace[] | undefined, activeId: string,
@@ -38,8 +40,7 @@ export function useRegionLand(places: readonly TravelPlace[] | undefined, active
   const plan = useSyncExternalStore(watch, () => plans.get(scope));
   const known = useSyncExternalStore(watch, () => claims.get(scope)) ?? noClaims;
   const ids = JSON.stringify((places ?? []).map(place => place.id).sort());
-  // Another repository can take a place over. It has a new generation, and may have land of its own.
-  const generations = JSON.stringify((places ?? []).map(place => [place.id, place.generation]).sort());
+  const generations = JSON.stringify((places ?? []).map(place => [place.id, tenant(place)]).sort());
   const listed = !!places?.some(place => place.id === activeId);
   // The projects whose place the host last failed to return, as one stable string.
   const [refused, setRefused] = useState('[]');
@@ -72,7 +73,7 @@ export function useRegionLand(places: readonly TravelPlace[] | undefined, active
     const controller = new AbortController();
     const { signal } = controller;
     // A settled place never moves, so a longer list only asks for the places it adds.
-    const listed = new Map(placed.current?.map(place => [place.id, place.generation]));
+    const listed = new Map(placed.current?.map(place => [place.id, tenant(place)]));
     const settled = new Map(answered.current.scope === scope
       ? [...answered.current.ids].filter(([id, generation]) => listed.has(id) && listed.get(id) === generation) : []);
     answered.current = { scope, ids: settled };

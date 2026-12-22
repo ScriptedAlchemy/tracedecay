@@ -390,7 +390,7 @@ export type TravelPlace = { readonly id: string; readonly label: string; readonl
   readonly checkoutId?: string;
   readonly closed?: ClosedMember };
 /** Why a checkout inside a project cannot be entered. */
-export type ClosedMember = 'missing' | 'outside' | 'not-initialised' | 'unproven' | 'worktree' | 'unreadable' | 'limit' | 'not-listed';
+export type ClosedMember = 'missing' | 'outside' | 'not-initialised' | 'unproven' | 'worktree' | 'unreadable' | 'limit' | 'bare' | 'not-listed';
 /** A revision identifies one roster of one project. Only `ready` and `unchanged` prove that the agents are live. */
 export type RegionSquad = { readonly state: 'ready'; readonly revision: number; readonly squad: Squad } |
   { readonly state: 'unchanged' | 'waiting' | 'unavailable' | 'denied' };

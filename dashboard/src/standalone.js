@@ -182,7 +182,7 @@ function openDirectory(path, next = { offset: 0 }) {
 function openRepository({ path }) {
   const inner = registry.find(row => row.within === selectedCheckout.checkoutId && row.path === path);
   if (!inner) {
-    statusLine.textContent = path + ' cannot be opened. It may be a submodule that is not checked out, or a repository this folder cannot vouch for.';
+    statusLine.textContent = path + ' cannot be opened. It may be a submodule that is not checked out, a bare repository, one that t3.json leaves out, or one this folder cannot vouch for.';
     return;
   }
   checkout.value = inner.checkoutId;

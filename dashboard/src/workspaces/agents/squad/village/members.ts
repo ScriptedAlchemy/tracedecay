@@ -11,6 +11,7 @@ const closedReasons: Record<NonNullable<RepositoryEntry['closed']>, string> = {
   worktree: 'It’s a worktree of another repository.',
   unreadable: 'Git can’t read it.',
   limit: 'This project has more repositories than can be opened.',
+  bare: 'It’s a bare repository, with no files checked out.',
   'not-listed': 'This project doesn’t include it.',
 };
 

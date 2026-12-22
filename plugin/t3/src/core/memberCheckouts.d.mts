@@ -1,7 +1,9 @@
 import type * as Effect from 'effect/Effect';
 
 type Checkout = { readonly root: string; readonly projectId: string; readonly checkoutId: string; readonly commonDirectory: string };
-export type ClosedReason = 'missing' | 'outside' | 'not-initialised' | 'unproven' | 'worktree' | 'unreadable' | 'limit';
+export type ClosedReason = 'missing' | 'outside' | 'not-initialised' | 'unproven' | 'worktree' | 'unreadable' | 'limit' | 'bare' | 'not-listed';
+/** Whether the project leaves out the checkout at a canonical path. */
+export type Withheld = (path: string) => boolean;
 export type MemberProof = { readonly checkout?: Checkout; readonly closed?: ClosedReason };
 export type MemberRow = MemberProof & { readonly path: string; readonly kind: 'repository' | 'submodule' };
 
@@ -13,6 +15,10 @@ export function checkoutMark(checkout: Pick<Checkout, 'root' | 'commonDirectory'
 export function holdsCommit(root: string, commit: string): Effect.Effect<boolean, Error>;
 export function proveMember(root: string, path: string): Effect.Effect<MemberProof, Error>;
 export function submodulePaths(root: string): Effect.Effect<ReadonlySet<string>, Error>;
-export function submoduleCheckout(root: string, steps: readonly string[]): Effect.Effect<Checkout | null, Error>;
-export function checkoutMembers(root: string, nested?: readonly string[]): Effect.Effect<{ readonly rows: readonly MemberRow[]; readonly partial: boolean }, Error>;
-export function folderCensus(root: string): Effect.Effect<{ readonly files: readonly string[]; readonly limited: boolean; readonly rows: readonly MemberRow[] }, Error>;
+export function withheldCheckouts(project: string, base?: string): Effect.Effect<Withheld, Error>;
+export function submoduleCheckout(root: string, steps: readonly string[], withheld: Withheld): Effect.Effect<Checkout | null, Error>;
+export function dropMemberFiles(paths: Set<string>, members: ReadonlyMap<string, unknown>): void;
+export function insideMember(path: string, members: ReadonlyMap<string, unknown>): boolean;
+export function ownSample<File extends { readonly path: string }>(root: string, files: readonly File[], withheld: Withheld): Effect.Effect<File[], Error>;
+export function checkoutMembers(root: string, withheld: Withheld, untracked?: Iterable<string>): Effect.Effect<{ readonly rows: readonly MemberRow[]; readonly partial: boolean }, Error>;
+export function folderCensus(root: string, withheld: Withheld, limits?: { readonly files: number; readonly entries: number }): Effect.Effect<{ readonly files: readonly string[]; readonly limited: boolean; readonly rows: readonly MemberRow[] }, Error>;
