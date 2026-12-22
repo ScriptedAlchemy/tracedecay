@@ -156,7 +156,7 @@ test('a changed file shows its lines inside its building, a caller and the way b
 
         // An edit under the reader leaves the lines alone and says so.
         await writeFile(join(root, 'src/price.ts'), after.replace('- 1', '- 2'));
-        await page.getByText('This file changed while it was open.', { exact: false }).waitFor({ timeout: 20_000 });
+        await page.getByText('This file changed while it was open.', { exact: false }).waitFor();
         assert.match(await lines.innerText(), /- 1;/);
         await shot('changed-underneath');
         await use(button('Show the current change'));
@@ -164,7 +164,7 @@ test('a changed file shows its lines inside its building, a caller and the way b
 
         // The host refuses the next read. Nothing that was read stays on the page or in the scene.
         principal = { ...principal, scopes: [] };
-        await lines.waitFor({ state: 'detached', timeout: 20_000 });
+        await lines.waitFor({ state: 'detached' });
         assert.doesNotMatch(await page.evaluate(() => document.body.innerText), /price\(count\)|count \* each/);
         await shot('revoked');
         assert.deepEqual(errors, []);
