@@ -158,7 +158,7 @@ export function RegionAgents({ life, project, door, walk, open }: {
     {rows.slice(0, rosterLimit).map(row => {
       const { actor } = row, visit = visits.get(actor.id), name = actorLabel(actor, names);
       return <div key={actor.id} role="group" aria-label={name}>
-        <strong>{name} · {actorStatus(actor)}</strong>
+        <b>{name} · {actorStatus(actor)}</b>
         <small>{[actor.checkout?.branch, visit ? visit.reason + ' · ' + visit.path : 'Work location not shown here'].filter(Boolean).join(' · ')}</small>
         <RunningWork row={row} />
         {asks(row).map(({ owner, kind, reason }) =>

@@ -166,7 +166,8 @@ it('meets a message recipient where that thread is, and never guesses for an unk
 
 it('walks from the yard where it was last drawn, once per new observation, and stands still under reduced motion', () => {
   const home = coastalRoute('forge');
-  const streets = new Map<string, NonNullable<ReturnType<typeof roads.get>> | typeof home>([...roads, ['forge', home]]);
+  type Streets = Parameters<ReturnType<typeof residentTravel>>[1];
+  const streets: Streets = new Map<string, NonNullable<typeof a> | typeof home>([...roads, ['forge', home]]);
   const door = home.position({ path: 'forge', distance: home.length, side: 0, facing: 1 }).at;
   const yard = door.clone();
   yard.x += .8;

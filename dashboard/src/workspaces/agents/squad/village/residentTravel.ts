@@ -3,11 +3,11 @@ import type { RepositorySurvey } from '../model.ts';
 import { addresses } from './coastalRoutes.ts';
 import { districtRoute, matchesCheckout, type DistrictSite } from './coastalDistrict.ts';
 import type { Resident } from './residents.ts';
-import { observedDestination, walkCourse } from './threadTravel.ts';
+import { observedDestination, walkCourse, type Street as Road } from './threadTravel.ts';
 import type { WalkPose } from './walkRoad.ts';
 import { validPath } from './worldmap.ts';
 
-type Street = Omit<ReturnType<typeof districtRoute>, 'site' | 'path'> & { path: string; site?: DistrictSite };
+type Street = Road & Pick<ReturnType<typeof districtRoute>, 'position'>;
 export type FileVisit = {
   key: string;
   /** Absent when the thread went to a colleague's door instead of a file. */
