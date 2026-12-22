@@ -8,7 +8,7 @@ import { avenueX } from './streetDistance.ts';
 import { coastalStreets } from './coastalStreets.ts';
 import { geometryBytes } from './loadBuilding.testHelper.ts';
 import { dispose, v, walkableLayer } from './models.ts';
-import { besideStreet, runnelWidth, verge } from './streetRunnels.ts';
+import { besideStreet, channels, runnels, runnelWidth, verge, type Course } from './streetRunnels.ts';
 import { streetKit } from './streetKit.ts';
 import type { RouteTravel, TravelSummary } from './travel.ts';
 import { worldMap } from './worldmap.ts';
@@ -296,7 +296,8 @@ it('walks a selected cross-lane pipe up and down the actual nested street ramp',
       expect(pose.y).toBeCloseTo(expected.y, 2);
     }
   }
-  for (const distance of [.4, .8, 1.2, 2.4, 3.5, 4.3]) {
+  // Nearer than this the link is still rounding the corner off the avenue.
+  for (const distance of [.6, .8, 1.2, 2.4, 3.5, 4.3]) {
     const start = point(distance);
     start.y += .16;
     // Traced uphill, the link keeps to the walker's right.
@@ -433,4 +434,63 @@ it('rounds a corner without folding back, and follows the crest of a ramp on bot
       expect(Math.abs(p.y - ground(p.x))).toBeLessThan(.012);
     }
   }
+});
+
+// Doors at 5.3 and 8.1 share the street down to the avenue. One link comes in along the avenue and passes both by.
+const lane = (door: number) => [v(door, 0, 3), ...[door, 8, 7, 6, 5, 4, 3, 2, 1, 0].filter((x, i, all) => x <= door && x !== all[i - 1])
+  .map(x => v(x, 0, .1 * Math.sin(x))), v(0, 0, -1), v(0, 0, -2), v(0, 0, -3)];
+const course = (points: T.Vector3[]): Course => ({ points, selected: false });
+
+/** Length of channel that lies along another one in the same direction. */
+function stacked(courses: readonly Course[]) {
+  const pieces = channels(courses).filter(({ level }) => level === 2).flatMap(({ points }, run) =>
+    points.slice(1).map((b, i) => ({ a: points[i]!, b, run })));
+  return pieces.reduce((sum, { a, b, run }) => {
+    const middle = a.clone().lerp(b, .5), way = b.clone().sub(a).normalize();
+    return sum + (pieces.some(other => {
+      if (other.run === run) return false;
+      const along = other.b.clone().sub(other.a), size = along.length(), from = middle.clone().sub(other.a);
+      const t = from.dot(along.normalize());
+      return along.dot(way) > .97 && t > 0 && t < size && from.addScaledVector(along, -t).length() < .1;
+    }) ? a.distanceTo(b) : 0);
+  }, 0);
+}
+
+it('lays one channel for links that share a street and turn off at different doors', () => {
+  const both = [course(lane(5.3)), course(lane(8.1))];
+  for (const courses of [both, both.map(({ points }) => course([...points].reverse()))]) {
+    const laid = channels(courses), sign = courses === both ? -1 : 1;
+    const shared = (x: number) => laid.filter(({ level }) => level === 2).flatMap(({ points, links }) => links.filter((_, i) => {
+      const [a, b] = [points[i]!, points[i + 1]!];
+      return Math.abs(b.x - a.x) > .1 && Math.min(a.x, b.x) < x && Math.max(a.x, b.x) >= x && Math.sign(b.x - a.x) === sign;
+    }));
+    for (const x of [1.5, 2.5, 3.5, 4.4]) expect(shared(x), String(x)).toEqual([2]);
+    expect(shared(6.8)).toEqual([1]);
+    expect(stacked(courses)).toBe(0);
+    // Every corner starts and ends on a channel, and tucks under it.
+    const corners = laid.filter(({ level }) => level < 2);
+    expect(corners.length).toBeGreaterThanOrEqual(3);
+    // None is cut short, or a branch would meet the street square.
+    for (const { points } of corners) expect(points[0]!.distanceTo(points.at(-1)!)).toBeGreaterThan(.4);
+    for (const corner of corners) for (const end of [corner.points[0]!, corner.points.at(-1)!])
+      expect(Math.min(...laid.filter(({ level }) => level === 2).flatMap(({ points }) => points.slice(1).map((b, i) =>
+        new T.Line3(points[i]!, b).closestPointToPoint(end, true, v()).distanceTo(end))))).toBeLessThan(.002);
+  }
+  // Links the other way take the other side and keep their own count.
+  expect(stacked([both[0]!, course([...lane(8.1)].reverse())])).toBe(0);
+});
+
+it('gives a traced link a dark rim and at least the middle width', () => {
+  const across = (selected: boolean, name: string) => {
+    const root = new T.Group();
+    onTestFinished(() => { dispose(root); });
+    runnels(root, [{ points: [v(), v(4, 0, 0)], selected }], []);
+    const mesh = root.getObjectByName(name);
+    const box = mesh && new T.Box3().setFromObject(mesh);
+    return box ? box.max.z - box.min.z : 0;
+  };
+  const glow = across(true, 'runnel-trace');
+  expect(glow).toBeGreaterThanOrEqual(2 * runnelWidth(2) - .001);
+  expect(across(true, 'runnel-glaze')).toBeGreaterThan(glow + .06);
+  expect(across(false, 'runnel-trace')).toBe(0);
 });

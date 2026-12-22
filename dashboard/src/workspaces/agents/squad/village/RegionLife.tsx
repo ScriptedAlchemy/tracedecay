@@ -6,6 +6,7 @@ import { currentHomes } from './history.ts';
 import { residentPosts, type ResidentPost } from './residentTravel.ts';
 import { isActive, working, type Resident } from './residents.ts';
 import type { useRegionWalk } from './RegionWalk.tsx';
+import type { TownRoster } from './townFacts.ts';
 
 /** One neighbor is read at a time, and each no more often than this. */
 export const lifeInterval = 10_000;
@@ -20,9 +21,18 @@ function squadResidents({ actors, operations, requests }: Squad): Resident[] {
   }));
 }
 
-function pending(requests: readonly AttentionRequest[], actorId: string) {
-  const own = requests.filter(row => row.implicated?.actorId === actorId);
-  return [...new Map(own.map(row => [JSON.stringify([row.owner.threadId, row.owner.requestId]), row])).values()];
+function distinct(requests: readonly AttentionRequest[]) {
+  return [...new Map(requests.map(row => [JSON.stringify([row.owner.threadId, row.owner.requestId]), row])).values()];
+}
+const pending = (requests: readonly AttentionRequest[], actorId: string) =>
+  distinct(requests.filter(row => row.implicated?.actorId === actorId));
+
+/** What a neighbour's gate may count, given how much of its roster was read. */
+export function squadRoster({ squad, people }: Pick<Roster, 'squad' | 'people'>): TownRoster | undefined {
+  const { actors, requests } = squad.coverage;
+  if (actors === 'unavailable') return;
+  return { people, partial: actors === 'partial', partialRequests: requests === 'partial',
+    requests: requests === 'unavailable' ? undefined : distinct(squad.requests).length };
 }
 
 type Neighbor = { project: TravelPlace; key: string; survey: RepositorySurvey; sites: DistrictSite[] };

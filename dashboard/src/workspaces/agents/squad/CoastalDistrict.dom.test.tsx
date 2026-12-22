@@ -19,6 +19,7 @@ import './village/CoastalWalk.tsx';
 const position = vi.hoisted(() => vi.fn());
 const explore = vi.hoisted(() => vi.fn());
 const close = vi.hoisted(() => vi.fn());
+const mounted = vi.hoisted(() => ({ sites: [] as readonly DistrictSite[] }));
 let project: (view: WorldView) => void;
 let departure: ReturnType<typeof roadPosition> | undefined;
 let harborScene: { harbor: ReturnType<typeof coastalHarbor>; town: Group } | undefined;
@@ -41,7 +42,10 @@ const house = vi.hoisted(() => ({
 vi.mock('./village/coastalScene.ts', () => ({
   *raiseCoast() {},
   coastalScene: () => ({
-    updateDistrict: (sites: DistrictSite[]) => [...addresses.map(coastalRoute), ...sites.map(districtRoute)],
+    updateDistrict: (sites: DistrictSite[]) => {
+      mounted.sites = sites;
+      return [...addresses.map(coastalRoute), ...sites.map(districtRoute)];
+    },
     room(view?: unknown, status?: (state: string) => void) {
       house.show(view);
       status?.('ready');
@@ -3478,4 +3482,22 @@ it('keeps reciprocal static calls on a single selectable route independent of pe
   expect(forward.getAttribute('aria-pressed')).toBe('false');
   expect(reverse.getAttribute('aria-pressed')).toBe('true');
   expect(ui.getByText(/Direction only, no execution implied/)).toBeTruthy();
+});
+
+it('tells the current gate about a request with no known agent, and about requests nobody could read', async () => {
+  const place = { id: 'here', label: 'Here', group: 'env' };
+  const view = (requests: Squad['requests'], coverage: Partial<Squad['coverage']> = {}) => <SquadView
+    model={{ ...live, requests, coverage: { ...live.coverage, ...coverage } }} selectedId={null} onSelect={vi.fn()}
+    projectWork={{ startOnFoot: true, readMap: async () => projectMap([entry('main.ts')]) }}
+    projectTravel={{ title: 'Here', picker: null, currentId: place.id, places: [place], visit: vi.fn() }} />;
+  const town = () => mounted.sites.find(site => site.project?.id === place.id)?.town;
+  const request = { owner: { environmentId: 'env', projectId: 'here', threadId: 'thread', requestId: 'one' }, implicated: null,
+    kind: 'approval', reason: null, response: { type: 'live' } } as const;
+  const { rerender } = render(view([request]));
+  await waitFor(() => expect(town()).toMatchObject({ branch: 'main', agents: 0, requests: 1 }));
+  rerender(view([request], { requests: 'partial', actors: 'partial' }));
+  await waitFor(() => expect(town()).toMatchObject({ requests: 1, moreRequests: true }));
+  expect(town()).not.toHaveProperty('agents');
+  rerender(view([], { requests: 'unavailable' }));
+  await waitFor(() => expect(town()).toEqual({ branch: 'main', coverage: 'Surveyed', agents: 0 }));
 });

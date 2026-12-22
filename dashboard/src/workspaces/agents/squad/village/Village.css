@@ -840,11 +840,37 @@
   }
   .td-walk:has(> .td-coast-card) { padding-bottom: 7.7rem; }
   .td-walk:has(> .td-coast-card) .td-walk-sign { margin-top: 3rem; }
+  /* The board over the gate and its card already say where this is. Leave the board in view. */
+  .td-walk:has(> .td-gate-card) .td-walk-sign { display: flex; flex-wrap: wrap; align-items: center; gap: 0 .4rem; }
+  .td-walk:has(> .td-gate-card) .td-walk-caption {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
   .td-walk > .td-coast-card { max-height: min(100%, 40cqh); }
   /* The walker stands mid-road and an agent at its file stands to the right. The card keeps to the left of both. */
   .td-walk > .td-gate-card { justify-self: start; margin-left: 2%; width: 40%; max-height: min(100%, 56cqh); padding: .7rem; }
   /* With a colleague on the left too, the card sits below everyone's feet and scrolls. */
   .td-walk > .td-gate-card-low { justify-self: center; margin-left: 0; width: 96%; max-height: 18cqh; }
+  /* A town's name hangs high and its notices at the walker's shoulders. Every control keeps above or below them. */
+  .td-walk:has(> .td-town-card) {
+    grid-template: max-content max-content minmax(0, 1fr) max-content / minmax(0, 1fr) max-content;
+    gap: 0 .3rem;
+  }
+  .td-walk:has(> .td-town-card) > .td-walk-actions { grid-area: 1 / 1 / 2 / -1; flex-flow: row; }
+  .td-town-viewport .td-walk:has(> .td-town-card) > .td-symbol-open { grid-area: 2 / auto; max-width: none; white-space: nowrap; }
+  .td-town-viewport .td-walk[data-zone='Gate']:has(> .td-town-card) > .td-walk-sign {
+    grid-area: 4 / 1 / 5 / -1;
+    justify-self: center;
+    max-width: 96%;
+    margin: .3rem 0 0;
+  }
+  .td-walk > .td-town-card { grid-area: 3 / 1 / 4 / -1; max-height: 14cqh; }
+  .td-town-card > :is(strong, small) { display: inline; margin-right: .4rem; }
+  .td-town-card > button { display: block; margin-top: .3rem; }
 }
 
 .td-town .td-town-gate {

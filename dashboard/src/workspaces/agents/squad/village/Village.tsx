@@ -52,6 +52,9 @@ interface VillageProps {
   omissions: string;
   actorsAvailable?: boolean;
   partialRoster?: boolean;
+  /** Every pending request, or nothing when requests cannot be read. */
+  requestCount?: number | undefined;
+  partialRequests?: boolean;
   rosterMatches?: ReadonlySet<string> | undefined;
 }
 type Scene = ReturnType<typeof mountWorld>;
@@ -155,6 +158,8 @@ export function Village({
   omissions,
   actorsAvailable = true,
   partialRoster = false,
+  requestCount,
+  partialRequests = false,
   rosterMatches,
 }: VillageProps) {
   const habitat = region(squadHash(scope ?? 'Bramblewick'));
@@ -780,7 +785,7 @@ export function Village({
           {awaitingDeparture ? openingStreet : <Suspense fallback={openingStreet}>
             {onFoot && !ready && <span className="td-town-loading">Opening streets…</span>}
             <CoastalWalk key={scope} world={loaded} unavailable={unavailableGraphics} people={people} actorsAvailable={actorsAvailable && live && !stale && !scrubbing && !replay}
-              partialRoster={partialRoster} ownerId={outing ? outing.owner : streetOwner()?.actor.id}
+              partialRoster={partialRoster} requestCount={requestCount} partialRequests={partialRequests} ownerId={outing ? outing.owner : streetOwner()?.actor.id}
               outing={outing} returnGate={outing?.gate} overview={!onFoot}
               mapTags={live && !replay && !stale && !drawerOpen && !exploring ? tags : []}
               resume={enterStreet} pullRequestVisit={visiting?.issue ? null : visiting} replay={!!replay}

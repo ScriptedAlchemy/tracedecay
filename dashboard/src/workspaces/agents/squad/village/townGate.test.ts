@@ -67,10 +67,10 @@ it('raises a gate on the lot of every project and never a house', async () => {
 
 it('lets a walker through the arch on either side of the street, and stops one at a tower', async () => {
   const { scene, show } = await mount();
-  const sites = districtPlaces(projects.slice(0, 12));
+  const sites = districtPlaces(projects);
   for (const crown of ['cone', 'battlement']) for (const side of [-1, 1]) {
-    const site = sites.find(site => site.side === side && townStyle(site.project!.id).crown === crown);
-    if (!site) continue;
+    const site = sites.find(site => site.side === side && townStyle(site.project!.id).crown === crown)!;
+    expect(site, crown + side).toBeDefined();
     await show(sites, site);
     const walking = streetWalking(scene);
     // Forward leads away from the street, out of the far side of the arch.
@@ -80,11 +80,11 @@ it('lets a walker through the arch on either side of the street, and stops one a
     for (let i = 0; i < 40; i++) pose = walking.step(pose, 1, 0, .05)!;
     expect(side * (pose.z - site.z)).toBeGreaterThan(3.6);
     expect(Math.abs(pose.y - site.y)).toBeLessThan(.2);
-    let blocked = walking.start(v(site.x + 1.86, site.y, site.z), bearing);
-    if (blocked) {
-      for (let i = 0; i < 40; i++) blocked = walking.step(blocked!, 1, 0, .05)!;
-      expect(side * (blocked!.z - site.z)).toBeLessThan(1.6);
-    }
+    // Outside the flower tub only the tower itself stands in the way.
+    let blocked = walking.start(v(site.x + 2.4, site.y, site.z), bearing)!;
+    expect(blocked, crown + side).toBeDefined();
+    for (let i = 0; i < 40; i++) blocked = walking.step(blocked, 1, 0, .05)!;
+    expect(side * (blocked.z - site.z)).toBeLessThan(1.6);
   }
 });
 
@@ -140,14 +140,52 @@ it('reads the gate model only once a project is near, and does without it when i
 it('never shows an unread fact as zero', () => {
   expect(notices(undefined).map(({ title, detail }) => [title, detail]))
     .toEqual([['Not read yet', 'Walk in to survey'], ['Not read yet', 'Requests unknown']]);
-  const person = (requests: number, retained = false) => ({ requests, actor: { retained } }) as never;
-  const survey = { branch: 'main', partial: true, total: 4 };
+  const person = (retained = false) => ({ actor: { retained } }) as never;
+  const survey = { branch: 'main', head: 'rev', partial: true };
   expect(townFacts(undefined, undefined)).toBeUndefined();
   expect(townFacts(survey, undefined)).toEqual({ branch: 'main', coverage: 'Partly surveyed' });
-  const facts = townFacts({ ...survey, partial: false }, [person(2), person(0), person(5, true)], 1)!;
+  const facts = townFacts({ ...survey, partial: false }, { people: [person(), person(), person(true)], requests: 3 })!;
   expect(facts).toEqual({ branch: 'main', coverage: 'Surveyed', agents: 2, requests: 3 });
   expect(notices(facts)[1]).toMatchObject({ title: '2 agents', detail: '3 requests waiting', urgent: true });
-  expect(notices(townFacts(survey, []))[1]).toMatchObject({ title: 'None here', detail: 'No requests', urgent: false });
+  expect(notices(townFacts(survey, { people: [], requests: 0 }))[1])
+    .toMatchObject({ title: 'None here', detail: 'No requests', urgent: false });
+});
+
+it('says how much of a roster was read, and never turns an unread one into a zero', () => {
+  const people = Array.from({ length: 40 }, () => ({ actor: {} })) as never;
+  const agents = (roster: Parameters<typeof townFacts>[1]) => {
+    const { title, detail, urgent } = notices(townFacts(undefined, roster))[1];
+    return [title, detail, urgent];
+  };
+  expect(agents({ people: [] })).toEqual(['None here', 'Requests unknown', false]);
+  expect(agents({ people, partial: true, requests: 0, partialRequests: true })).toEqual(['40+ agents', 'Requests unknown', false]);
+  expect(agents({ people: [], partial: true, requests: 1, partialRequests: true })).toEqual(['Not read yet', '1+ requests waiting', true]);
+});
+
+it('tells a detached checkout from a folder without Git', () => {
+  const branch = (head: string | null) => notices(townFacts({ branch: null, head, partial: false }))[0].title;
+  expect(branch('rev')).toBe('Detached');
+  expect(branch(null)).toBe('No Git branch');
+});
+
+it('shortens a long branch in the middle at a readable size, and keeps whole characters on the banner', async () => {
+  const drawn: { text: string; size: number; width: number }[] = [];
+  const pen = new Proxy({ font: '' } as Record<string, unknown>, { get: (target, name) => {
+    const size = Number(/(\d+(?:\.\d+)?)px/.exec(String(target.font))?.[1]);
+    if (name === 'measureText') return (text: string) => ({ width: text.length * size * .55 });
+    if (name === 'fillText') return (text: string, _x: number, _y: number, width: number) => drawn.push({ text, size, width });
+    return target[name as string] ?? (() => ({ addColorStop() {}, data: [] }));
+  } });
+  vi.stubGlobal('document', { createElement: () => ({ getContext: () => pen }) });
+  const { show } = await mount();
+  const branch = 'codex/tracedecay-reviewed-integration-of-the-whole-world-part-12';
+  await show(districtPlaces([{ id: 'p', label: 'a😀 town', group: 'g' }]).map(site => ({ ...site, town: { branch } })));
+  for (const { text, size, width } of drawn) expect(text.length * size * .55, text).toBeLessThanOrEqual(width);
+  const board = drawn.find(({ text }) => text.startsWith('codex/'))!.text;
+  expect(board).toMatch(/^codex\/.*…/);
+  expect(branch.endsWith(board.split('…')[1]!)).toBe(true);
+  expect(board.split('…')[1]!.length).toBeGreaterThan(5);
+  expect(drawn.map(({ text }) => text)).toContain('A😀');
 });
 
 it('hangs each street board where it can be picked', () => {

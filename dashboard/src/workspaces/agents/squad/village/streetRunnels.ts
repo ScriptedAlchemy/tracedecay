@@ -22,64 +22,219 @@ export type Drain = { from: T.Vector3; to: T.Vector3; links: number; selected: b
 /** Distance from the middle of the street to the middle of a runnel. */
 export const verge = .44;
 // Recorded wear lies below .02. Everything here stays under the walker's .06 allowance.
-const kerbTop = .024, glazeTop = .034, markTop = .042;
+const kerbTop = .022, glazeTop = .034, levelStep = .0045, markTop = .052;
 const kerbs = ['#d8b48a', '#c19a74', '#a98f78', '#e6c9a0'];
 const glazes = ['#1f646e', '#33868a', '#28747b', '#3d9391', '#236c76'];
 const grout = '#4a3f39';
 const lit = ['#2fd6cf', '#45e6dc', '#38ddd5'];
-const mark = '#c9fff1';
+const mark = '#c9fff1', tracedRim = '#0c2f38';
 
 /** A channel widens in three steps, so a crowded street reads at a glance without a count. */
 export const runnelWidth = (links: number) => links >= 4 ? .11 : links >= 2 ? .078 : .05;
+/** A traced link stands alone, so its width says nothing about a count. It has to be found from the map. */
+const tracedWidth = runnelWidth(2);
 
 const glazed = new T.MeshStandardMaterial({ vertexColors: true, roughness: .32, metalness: .08 });
 const bright = new T.MeshBasicMaterial({ vertexColors: true });
 glazed.userData.shared = bright.userData.shared = true;
 
-type Station = { at: T.Vector3; links: string };
-const flat = (a: T.Vector3, b: T.Vector3) => v(b.x - a.x, 0, b.z - a.z).normalize();
-const right = (way: T.Vector3) => v(-way.z, 0, way.x);
-const key = (p: T.Vector3) => Math.round(p.x * 500) + ',' + Math.round(p.z * 500);
-
-/** Drop samples that crowd a sharp corner. The offset line would fold back on itself there. */
-function sparse(points: readonly T.Vector3[]) {
-  const line = points.filter((p, i) => !i || p.distanceTo(points[i - 1]!) > .01);
-  const sharp = line.filter((p, i) => i > 0 && i < line.length - 1 && flat(line[i - 1]!, p).dot(flat(p, line[i + 1]!)) < .8);
-  return line.filter((p, i) => !i || i === line.length - 1 || sharp.includes(p) || sharp.every(corner => corner.distanceTo(p) > .75));
-}
-
 /** Height of the paving, or nothing where the centre line already carries it. */
 export type Ground = (x: number, z: number) => number | undefined;
 
-/** Move one loaded stretch to its own side, round its corners and lay it on the paving. */
-export function besideStreet(points: readonly T.Vector3[], ground: Ground = () => undefined): T.Vector3[] {
-  const line = sparse(points);
-  if (line.length < 2) return [];
-  const moved = line.map((p, i) => {
-    const before = i ? flat(line[i - 1]!, p) : flat(p, line[1]!);
-    const after = i < line.length - 1 ? flat(p, line[i + 1]!) : before;
-    const mitre = right(before).add(right(after));
-    if (mitre.lengthSq() < .05) return p.clone().addScaledVector(right(before), verge);
-    mitre.normalize();
-    return p.clone().addScaledVector(mitre, verge / Math.max(.5, mitre.dot(right(before))));
-  });
-  const rounded = moved.flatMap((p, i) => {
-    if (!i || i === moved.length - 1) return [p];
-    const a = moved[i - 1]!, b = moved[i + 1]!;
-    if (flat(a, p).dot(flat(p, b)) > .9) return [p];
-    const reach = Math.min(.36, a.distanceTo(p) * .45, b.distanceTo(p) * .45);
-    return new T.QuadraticBezierCurve3(p.clone().lerp(a, reach / a.distanceTo(p)), p,
-      p.clone().lerp(b, reach / b.distanceTo(p))).getPoints(5);
-  });
-  // A bend crosses the crest of a ramp at an angle, so its two sides meet the slope at different places.
-  const settled = rounded.map(p => p.setY(ground(p.x, p.z) ?? p.y));
-  function between(a: T.Vector3, b: T.Vector3): T.Vector3[] {
-    const middle = a.clone().lerp(b, .5), floor = ground(middle.x, middle.z);
-    if (floor === undefined || a.distanceTo(b) < .12 || Math.abs(floor - middle.y) < .004) return [b];
-    middle.y = floor;
-    return [...between(a, middle), ...between(middle, b)];
+const flat = (a: T.Vector3, b: T.Vector3) => v(b.x - a.x, 0, b.z - a.z).normalize();
+const right = (way: T.Vector3) => v(-way.z, 0, way.x);
+
+/** One channel, from its first point to its last. `links[i]` counts what runs between points `i` and `i + 1`. */
+export type Channel = {
+  points: T.Vector3[];
+  links: number[];
+  selected: boolean;
+  /** A corner tucks under the channels it joins, so no two lie on top of each other at one height. */
+  level: number;
+  /** Flow at either end, where a corner meets a channel. */
+  start?: T.Vector3;
+  end?: T.Vector3;
+};
+
+type Way = { a: T.Vector3; b: T.Vector3; dir: T.Vector3; links: number; selected: boolean; grounds: Set<Ground>;
+  run?: Run; index: number };
+type Turn = { from: Way; to: Way; links: number };
+type Run = { ways: Way[]; line: T.Vector3[]; reach: number[] };
+/** Samples of one street closer than this are the same place. */
+const near = .06;
+
+/** Lay the courses on one shared centre line. Links along a stretch in one direction become one way. */
+function network(courses: readonly Pick<Course, 'points' | 'gap' | 'selected' | 'ground'>[]) {
+  const rows = new Map<number, T.Vector3[]>();
+  function* around(from: number, to: number) {
+    for (let row = Math.floor(from - near); row <= Math.floor(to + near); row++) yield* rows.get(row) ?? [];
   }
-  return [settled[0]!, ...settled.slice(1).flatMap((p, i) => between(settled[i]!, p))];
+  function place(p: T.Vector3) {
+    for (const known of around(p.z, p.z)) if (Math.hypot(known.x - p.x, known.z - p.z) < near) return known;
+    const row = Math.floor(p.z), kept = rows.get(row);
+    if (kept) kept.push(p);
+    else rows.set(row, [p]);
+    return p;
+  }
+  const parts = courses.flatMap(({ points, gap, selected, ground }) =>
+    (gap === undefined ? [points] : [points.slice(0, gap), points.slice(gap)]).map(part => ({
+      selected, ground, line: part.map(place).filter((p, i, all) => !i || p !== all[i - 1]),
+    })));
+  // A link that turns off between two samples of another splits that stretch where it leaves.
+  const between = new Map<T.Vector3, Map<T.Vector3, T.Vector3[]>>();
+  function split(a: T.Vector3, b: T.Vector3) {
+    const known = between.get(a)?.get(b) ?? between.get(b)?.get(a)?.slice().reverse();
+    if (known) return known;
+    const dir = flat(a, b), size = Math.hypot(b.x - a.x, b.z - a.z);
+    const cuts: { at: T.Vector3; along: number }[] = [];
+    for (const at of around(Math.min(a.z, b.z), Math.max(a.z, b.z))) {
+      const dx = at.x - a.x, dz = at.z - a.z, along = dx * dir.x + dz * dir.z;
+      if (at !== a && at !== b && along > 0 && along < size && Math.abs(dx * dir.z - dz * dir.x) < near) cuts.push({ at, along });
+    }
+    const found = cuts.sort((p, q) => p.along - q.along).map(({ at }) => at);
+    if (!between.has(a)) between.set(a, new Map());
+    between.get(a)!.set(b, found);
+    return found;
+  }
+  const ways = new Map<T.Vector3, Map<T.Vector3, Way>>(), turns = new Map<Way, Map<Way, Turn>>();
+  for (const { line, selected, ground } of parts) {
+    let last: Way | undefined;
+    const full = line.flatMap((p, i) => i ? [...split(line[i - 1]!, p), p] : [p]);
+    for (let i = 1; i < full.length; i++) {
+      const a = full[i - 1]!, b = full[i]!;
+      if (!ways.has(a)) ways.set(a, new Map());
+      let way = ways.get(a)!.get(b);
+      if (!way) ways.get(a)!.set(b, way = { a, b, dir: flat(a, b), links: 0, selected: false, grounds: new Set(), index: 0 });
+      way.links++;
+      way.selected ||= selected;
+      if (ground) way.grounds.add(ground);
+      if (last) {
+        if (!turns.has(last)) turns.set(last, new Map());
+        const turn = turns.get(last)!.get(way);
+        if (turn) turn.links++;
+        else turns.get(last)!.set(way, { from: last, to: way, links: 1 });
+      }
+      last = way;
+    }
+  }
+  return { ways: [...ways.values()].flatMap(to => [...to.values()]), turns: [...turns.values()].flatMap(to => [...to.values()]) };
+}
+
+/** A point on an offset line. Beyond either end it carries straight on. */
+function pointAt({ line, reach }: Run, at: number) {
+  let i = 1;
+  while (i < line.length - 1 && reach[i]! < at) i++;
+  return line[i - 1]!.clone().lerp(line[i]!, (at - reach[i - 1]!) / (reach[i]! - reach[i - 1]!));
+}
+
+/** Move every way to its own side once, then round a corner wherever links leave or join it. */
+export function channels(courses: readonly Pick<Course, 'points' | 'gap' | 'selected' | 'ground'>[]): Channel[] {
+  const { ways, turns } = network(courses);
+  // A street runs on through a junction along its straightest pair. Everything else turns.
+  const next = new Map<Way, Way>(), prior = new Map<Way, Way>();
+  const straight = (turn: Turn) => turn.from.dir.dot(turn.to.dir);
+  for (const turn of turns.filter(turn => straight(turn) > .9).sort((a, b) => straight(b) - straight(a))) {
+    if (next.has(turn.from) || prior.has(turn.to)) continue;
+    next.set(turn.from, turn.to);
+    prior.set(turn.to, turn.from);
+  }
+  const runs: Run[] = [];
+  // Every run starts where nothing leads into it. A closed loop starts anywhere.
+  for (const first of [...ways.filter(way => !prior.has(way)), ...ways]) {
+    if (first.run) continue;
+    const run: Run = { ways: [], line: [], reach: [0] };
+    for (let way: Way | undefined = first; way && !way.run; way = next.get(way)) {
+      way.run = run;
+      way.index = run.ways.push(way) - 1;
+    }
+    run.line = [first.a, ...run.ways.map(way => way.b)].map((p, i) => {
+      const before = run.ways[i - 1] ?? run.ways[0]!, after = run.ways[i] ?? before;
+      const mitre = right(before.dir).add(right(after.dir)).normalize();
+      return p.clone().addScaledVector(mitre, verge / mitre.dot(right(before.dir)));
+    });
+    for (let i = 1; i < run.line.length; i++) run.reach.push(run.reach[i - 1]! + run.line[i - 1]!.distanceTo(run.line[i]!));
+    runs.push(run);
+  }
+  const corners = turns.filter(({ from, to }) => next.get(from) !== to).map(turn => {
+    const { from, to } = turn, cross = from.dir.x * to.dir.z - from.dir.z * to.dir.x;
+    // Turning right cuts the corner. Turning left goes round it.
+    const cut = Math.sign(cross) * verge * Math.tan(Math.acos(T.MathUtils.clamp(straight(turn), -.5, 1)) / 2);
+    return { turn, leaves: from.run!.reach[from.index + 1]! - cut, joins: to.run!.reach[to.index]! + cut, bend: 0 };
+  });
+  // Where every link turns, a run stops at its furthest corner. Otherwise it reaches the door.
+  const ends = (run: Run, bend = (_: typeof corners[number]) => 0) => {
+    const arrivals = corners.filter(c => c.turn.to === run.ways[0]).map(c => c.joins + bend(c));
+    const departures = corners.filter(c => c.turn.from === run.ways.at(-1)).map(c => c.leaves - bend(c));
+    return { head: arrivals.length ? Math.min(...arrivals) : 0, tail: departures.length ? Math.max(...departures) : run.reach.at(-1)! };
+  };
+  const spans = new Map(runs.map(run => {
+    const { head, tail } = ends(run);
+    return [run, tail - head];
+  }));
+  for (const corner of corners) corner.bend = Math.min(.36,
+    ...[corner.turn.from.run!, corner.turn.to.run!].map(run => Math.max(.01, spans.get(run)! * .45)));
+
+  const laid: Channel[] = [];
+  function lay(points: T.Vector3[], links: number[], grounds: Set<Ground>[], level: number, selected: boolean, flow: Pick<Channel, 'start' | 'end'>) {
+    const floor = (p: T.Vector3, over: Set<Ground>) => {
+      for (const ground of over) {
+        const y = ground(p.x, p.z);
+        if (y !== undefined) return y;
+      }
+    };
+    const settled = points.map((p, i) => p.setY(floor(p, grounds[Math.min(i, grounds.length - 1)]!) ?? p.y));
+    const channel: Channel = { points: [settled[0]!], links: [], selected, level, ...flow };
+    // A bend crosses the crest of a ramp at an angle, so its two sides meet the slope at different places.
+    function reach(a: T.Vector3, b: T.Vector3, i: number) {
+      const middle = a.clone().lerp(b, .5), y = floor(middle, grounds[i]!);
+      if (y !== undefined && a.distanceTo(b) >= .12 && Math.abs(y - middle.y) >= .004) {
+        middle.y = y;
+        reach(a, middle, i);
+        reach(middle, b, i);
+      } else {
+        channel.points.push(b);
+        channel.links.push(links[i]!);
+      }
+    }
+    for (let i = 1; i < settled.length; i++) reach(settled[i - 1]!, settled[i]!, i - 1);
+    laid.push(channel);
+  }
+  const lower: Turn[] = [];
+  const bends = corners.sort((a, b) => b.turn.links - a.turn.links).map(({ turn, leaves, joins, bend }) => {
+    const { from, to, links } = turn;
+    const start = pointAt(from.run!, leaves - bend), end = pointAt(to.run!, joins + bend), tip = pointAt(from.run!, leaves);
+    const under = lower.some(other => other.from === from || other.to === to);
+    if (!under) lower.push(turn);
+    return () => lay(new T.QuadraticBezierCurve3(start, tip, end).getPoints(5), Array(5).fill(links),
+      Array(5).fill(new Set([...from.grounds, ...to.grounds])), under ? 0 : 1, from.selected && to.selected,
+      { start: from.dir, end: to.dir });
+  });
+  for (const run of runs) {
+    const { head, tail } = ends(run, c => c.bend);
+    const inside = run.ways.map((_, i) => i).filter(i => (!i || run.reach[i]! < tail - .001) &&
+      (i === run.ways.length - 1 || run.reach[i + 1]! > head + .001));
+    if (tail - head < .001) continue;
+    const points = [pointAt(run, head), ...inside.slice(1).map(i => run.line[i]!.clone()), pointAt(run, tail)];
+    lay(points, inside.map(i => run.ways[i]!.links), inside.map(i => run.ways[i]!.grounds), 2, run.ways[0]!.selected, {});
+  }
+  for (const bend of bends) bend();
+  return laid;
+}
+
+/** The line one link follows, from its first door to its last. */
+export function besideStreet(points: readonly T.Vector3[], ground?: Ground): T.Vector3[] {
+  const parts = channels([{ points, selected: false, ...(ground && { ground }) }]);
+  const runs = parts.filter(part => part.level === 2), corners = parts.filter(part => part.level < 2);
+  const line = runs.shift()?.points.slice() ?? [];
+  for (;;) {
+    // One course never branches, so each part starts where the last one ended.
+    const from = line.at(-1), pool = [...corners, ...runs];
+    const part = from && pool.find(part => part.points[0]!.distanceTo(from) < .002);
+    if (!part) return line;
+    line.push(...part.points.slice(1));
+    const list = corners.includes(part) ? corners : runs;
+    list.splice(list.indexOf(part), 1);
+  }
 }
 
 class Ribbon {
@@ -110,33 +265,14 @@ class Ribbon {
   }
 }
 
-/** Lay every course once. Links that share a stretch share its channel. */
-export function runnels(parent: T.Group, courses: readonly Course[],
-  ends: Iterable<Drain>) {
+/** Lay every channel once. Links that share a stretch share its channel. */
+export function runnels(parent: T.Group, courses: readonly Course[], ends: Iterable<Drain>) {
   const kerb = new Ribbon(), channel = new Ribbon(), glow = new Ribbon(), marks = new Ribbon();
-  type Stretch = { a: T.Vector3; b: T.Vector3; acrossA: T.Vector3; acrossB: T.Vector3; links: number; selected: boolean };
-  const stretches = new Map<string, Stretch>();
-  const lines: T.Vector3[][] = [];
-  for (const { points, gap, selected, ground } of courses) {
-    for (const part of gap === undefined ? [points] : [points.slice(0, gap), points.slice(gap)]) {
-      const line = besideStreet(part, ground);
-      if (line.length < 2) continue;
-      lines.push(line);
-      const ways = line.slice(1).map((p, i) => flat(line[i]!, p));
-      const across = line.map((_, i) => right((ways[i - 1] ?? ways[0]!).clone().add(ways[i] ?? ways.at(-1)!).normalize()));
-      for (let i = 1; i < line.length; i++) {
-        const a = line[i - 1]!, b = line[i]!;
-        const id = key(a) + '>' + key(b), prior = stretches.get(id);
-        if (prior) {
-          prior.links++;
-          prior.selected ||= selected;
-        } else stretches.set(id, { a, b, acrossA: across[i - 1]!, acrossB: across[i]!, links: 1, selected });
-      }
-    }
-  }
-  function band({ a, b, acrossA, acrossB, links, selected }: Stretch, seed: number) {
-    const size = a.distanceTo(b), width = runnelWidth(links);
+  type Stretch = { a: T.Vector3; b: T.Vector3; acrossA: T.Vector3; acrossB: T.Vector3; links: number; selected: boolean; level: number };
+  function band({ a, b, acrossA, acrossB, links, selected, level }: Stretch, seed: number) {
+    const size = a.distanceTo(b), width = selected ? tracedWidth : runnelWidth(links), rim = selected ? .045 : .012;
     if (size < .001) return;
+    const glaze = glazeTop + level * levelStep;
     const at = (t: number, side: number, top: number) => a.clone().lerp(b, t)
       .addScaledVector(acrossA.clone().lerp(acrossB, t), side).add(v(0, top, 0));
     const quad = (into: Ribbon, color: string, s: number, t: number, l: number, r: number, top: number) =>
@@ -147,49 +283,48 @@ export function runnels(parent: T.Group, courses: readonly Course[],
       for (const side of [-1, 1]) {
         const inner = side * width, outer = side * (width + .085);
         quad(kerb, kerbs[(seed + i * 3 + (side > 0 ? 2 : 0)) % kerbs.length]!, s + joint, t - joint,
-          Math.min(inner, outer), Math.max(inner, outer), kerbTop);
+          Math.min(inner, outer), Math.max(inner, outer), kerbTop + level * .001);
       }
+      quad(channel, selected ? tracedRim : grout, s, t, -width - rim, width + rim, glaze - .004);
       if (selected) {
-        quad(glow, lit[(seed + i) % lit.length]!, s, t, -width - .006, width + .006, glazeTop);
+        quad(glow, lit[(seed + i) % lit.length]!, s, t, -width, width, glaze);
         continue;
       }
-      quad(channel, grout, s, t, -width - .012, width + .012, glazeTop - .004);
       // Hand-cut tiles, one or two abreast, so a channel reads as laid work.
       const abreast = width > .06 ? 2 : 1, tile = 2 * width / abreast;
       for (let k = 0; k < abreast; k++) quad(channel, glazes[(seed * 2 + i * 3 + k * 2) % glazes.length]!, s + joint, t - joint,
-        -width + k * tile + .004, -width + (k + 1) * tile - .004, glazeTop);
+        -width + k * tile + .004, -width + (k + 1) * tile - .004, glaze);
     }
   }
   let seed = 0;
-  const marked: { at: T.Vector3; way: T.Vector3 }[] = [];
-  for (const stretch of stretches.values()) {
-    const { a, b, links } = stretch;
-    band(stretch, seed++);
-    const size = a.distanceTo(b);
-    // Rounded corners are cut too short to carry a mark.
-    if (size < .5) continue;
-    const way = b.clone().sub(a).normalize(), side = right(flat(a, b));
-    // Two bends can join one channel at slightly different points. Mark that stretch once.
-    if (marked.some(prior => prior.at.distanceTo(a) < .5 && prior.way.dot(way) > .9)) continue;
-    marked.push({ at: a, way });
-    const wide = runnelWidth(links) + .012, middle = a.clone().lerp(b, .5).add(v(0, markTop, 0));
-    const corner = (along: number, out: number) => middle.clone().addScaledVector(way, along).addScaledVector(side, out);
-    for (const arm of [-1, 1]) {
-      const chevron = [corner(.1, 0), corner(-.07, arm * wide), corner(-.17, arm * wide), corner(0, 0)];
-      marks.face(mark, ...(arm > 0 ? chevron.reverse() : chevron));
+  for (const { points, links: counts, selected, level, start, end } of channels(courses)) {
+    const ways = points.slice(1).map((p, i) => flat(points[i]!, p));
+    const across = points.map((_, i) => right(i ? i === points.length - 1 ? end ?? ways.at(-1)!
+      : ways[i - 1]!.clone().add(ways[i]!).normalize() : start ?? ways[0]!));
+    for (const [i, links] of counts.entries()) {
+      const a = points[i]!, b = points[i + 1]!, size = a.distanceTo(b);
+      band({ a, b, acrossA: across[i]!, acrossB: across[i + 1]!, links, selected, level }, seed++);
+      // Corners are cut too short to carry a mark.
+      if (level < 2 || size < .5) continue;
+      const way = b.clone().sub(a).normalize(), side = right(ways[i]!);
+      const wide = (selected ? tracedWidth : runnelWidth(links)) + .012, middle = a.clone().lerp(b, .5).add(v(0, markTop, 0));
+      const corner = (along: number, out: number) => middle.clone().addScaledVector(way, along).addScaledVector(side, out);
+      for (const arm of [-1, 1]) {
+        const chevron = [corner(.1, 0), corner(-.07, arm * wide), corner(-.17, arm * wide), corner(0, 0)];
+        marks.face(mark, ...(arm > 0 ? chevron.reverse() : chevron));
+      }
     }
   }
   // The drain across a threshold joins both sides of a doorstep. It has no direction of its own.
   for (const { from, to, links, selected } of ends) {
     if (from.distanceTo(to) < .001) continue;
     const across = right(flat(from, to));
-    band({ a: from, b: to, acrossA: across, acrossB: across, links, selected }, seed++);
+    band({ a: from, b: to, acrossA: across, acrossB: across, links, selected, level: 3 }, seed++);
   }
   kerb.lay(parent, surface('stone', true), 'runnel-kerb');
   channel.lay(parent, glazed, 'runnel-glaze');
   glow.lay(parent, bright, 'runnel-trace');
   marks.lay(parent, bright, 'runnel-marks');
-  return lines;
 }
 
 const clay = '#b9643f', collar = '#7c3c28';

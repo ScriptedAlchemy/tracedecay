@@ -7,15 +7,31 @@ export type TownFacts = {
   readonly coverage?: string;
   readonly agents?: number;
   readonly requests?: number;
+  /** More may exist than the count says. */
+  readonly moreAgents?: boolean;
+  readonly moreRequests?: boolean;
 };
 
-/** `people` is undefined until a live roster has been read. Retained agents have left the project. */
-export function townFacts(survey: Pick<RepositorySurvey, 'branch' | 'partial' | 'total'> | undefined,
-  people: readonly Pick<Resident, 'actor' | 'requests'>[] | undefined, unattributed = 0): TownFacts | undefined {
-  if (!survey && !people) return;
-  const here = people?.filter(({ actor }) => !actor.retained);
+export type TownRoster = {
+  readonly people: readonly Pick<Resident, 'actor'>[];
+  /** Every pending request, with or without a known agent. Absent when requests cannot be read. */
+  readonly requests?: number | undefined;
+  readonly partial?: boolean;
+  readonly partialRequests?: boolean;
+};
+
+/** `roster` is undefined until a live one has been read. Retained agents have left the project. */
+export function townFacts(survey: Pick<RepositorySurvey, 'branch' | 'head' | 'partial'> | undefined,
+  roster?: TownRoster): TownFacts | undefined {
+  if (!survey && !roster) return;
+  const agents = roster?.people.filter(({ actor }) => !actor.retained).length;
+  const requests = roster?.requests;
+  // A cut-short reading that found nothing says nothing about the rest.
   return {
-    ...(survey && { branch: survey.branch || 'Detached', coverage: survey.partial ? 'Partly surveyed' : 'Surveyed' }),
-    ...(here && { agents: here.length, requests: here.reduce((sum, row) => sum + row.requests, unattributed) }),
+    ...(survey && { branch: survey.branch || (survey.head ? 'Detached' : 'No Git branch'),
+      coverage: survey.partial ? 'Partly surveyed' : 'Surveyed' }),
+    ...(roster && (agents || !roster.partial) && { agents, ...(roster.partial && { moreAgents: true }) }),
+    ...(requests !== undefined && (requests || !roster!.partialRequests) &&
+      { requests, ...(roster!.partialRequests && { moreRequests: true }) }),
   };
 }

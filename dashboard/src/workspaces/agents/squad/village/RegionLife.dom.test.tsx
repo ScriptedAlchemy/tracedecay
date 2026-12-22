@@ -2,7 +2,7 @@ import { act, render, renderHook, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Actor, ProjectTravel, RegionSquad, RepositorySurvey, Squad } from '../model.ts';
 import { gateAddress } from './coastalDistrict.ts';
-import { lifeInterval, RegionAgents, useRegionLife } from './RegionLife.tsx';
+import { lifeInterval, RegionAgents, squadRoster, useRegionLife } from './RegionLife.tsx';
 import { useRegionWalk } from './RegionWalk.tsx';
 import { useResidentPosts } from './useResidentPosts.ts';
 import { districtPlaces } from './coastalDistrict.ts';
@@ -189,4 +189,16 @@ it('starts a walk from home for evidence that arrives, but not for evidence a st
   expect(result.current[0]!.visit.home).toBeUndefined();
   rerender({ people: [row('2026-12-14T00:00:05Z')], survey: undefined });
   expect(result.current).toEqual([]);
+});
+
+it('counts every pending request once for the gate and keeps an unread roster unknown', () => {
+  const owner = { environmentId: 'e', projectId: 'orchard', threadId: 't', requestId: 'r' };
+  const ask = (requestId: string) => ({ owner: { ...owner, requestId }, implicated: null, kind: 'approval', reason: null, response: { type: 'live' } as const });
+  const { coverage } = squad([]);
+  const read = (patch: Partial<Squad['coverage']>, requests = [ask('one'), ask('one'), ask('two')]) =>
+    squadRoster({ squad: { ...squad([], { requests }), coverage: { ...coverage, ...patch } }, people: [] });
+  expect(read({})).toMatchObject({ requests: 2, partial: false, partialRequests: false });
+  expect(read({ actors: 'partial', requests: 'partial' })).toMatchObject({ requests: 2, partial: true, partialRequests: true });
+  expect(read({ requests: 'unavailable' }, [])!.requests).toBeUndefined();
+  expect(read({ actors: 'unavailable' })).toBeUndefined();
 });

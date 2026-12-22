@@ -80,6 +80,20 @@ type Patch = readonly [x: number, y: number, width: number, height: number];
 const nameAt: Patch = [0, 0, 1024, 224], bannerAt: Patch = [0, 540, 320, 480];
 const noticeAt: readonly [Patch, Patch] = [[0, 232, 500, 300], [524, 232, 500, 300]];
 
+const graphemes = typeof Intl.Segmenter === 'function' && new Intl.Segmenter();
+const letters = (text: string) => graphemes ? Array.from(graphemes.segment(text), part => part.segment) : [...text];
+
+/** Cut the middle of a text that does not fit. Both ends of a branch name tell it apart. */
+function shorten(text: string, fits: (text: string) => boolean) {
+  if (fits(text)) return text;
+  const all = letters(text);
+  for (let kept = all.length - 1; kept > 1; kept--) {
+    const part = all.slice(0, Math.ceil(kept / 2)).join('') + '…' + all.slice(all.length - Math.floor(kept / 2)).join('');
+    if (fits(part)) return part;
+  }
+  return '…';
+}
+
 function lettering(name: string, facts: TownFacts | undefined, style: TownStyle) {
   if (typeof document === 'undefined') return;
   const canvas = document.createElement('canvas');
@@ -94,7 +108,7 @@ function lettering(name: string, facts: TownFacts | undefined, style: TownStyle)
     const fitted = Math.max(size * .5, Math.min(size, Math.floor(size * width / Math.max(1, pen!.measureText(text).width))));
     pen!.font = `bold ${fitted}px Georgia, serif`;
     pen!.fillStyle = color;
-    pen!.fillText(text, x, y, width);
+    pen!.fillText(shorten(text, part => pen!.measureText(part).width <= width), x, y, width);
   }
   function board([x, y, width, height]: Patch, rim: string) {
     pen!.fillStyle = '#33241f';
@@ -118,7 +132,7 @@ function lettering(name: string, facts: TownFacts | undefined, style: TownStyle)
   pen.fillStyle = ink;
   for (const edge of [x + 14, x + width - 30]) pen.fillRect(edge, y, 16, height);
   drawCharge(pen, style.charge, x + width / 2, y + 180, 98);
-  write(name.slice(0, 2).toUpperCase(), x + width / 2, y + 340, 110, 220, ink);
+  write(letters(name).slice(0, 2).join('').toUpperCase(), x + width / 2, y + 340, 110, 220, ink);
   const map = new T.CanvasTexture(canvas);
   map.colorSpace = T.SRGBColorSpace;
   map.anisotropy = 8;
@@ -128,14 +142,14 @@ function lettering(name: string, facts: TownFacts | undefined, style: TownStyle)
   return material;
 }
 
-const plural = (count: number, noun: string) => count + ' ' + noun + (count === 1 ? '' : 's');
+const plural = (count: number, noun: string, more = false) => count + (more ? '+ ' : ' ') + noun + (count === 1 && !more ? '' : 's');
 /** What the two towers say. A fact nobody has read stays unread, and is never shown as zero. */
 export function notices(facts: TownFacts | undefined) {
-  const { branch, coverage, agents, requests } = facts ?? {};
+  const { branch, coverage, agents, requests, moreAgents, moreRequests } = facts ?? {};
   return [
     { caption: 'Branch', title: branch ?? 'Not read yet', detail: coverage ?? 'Walk in to survey', urgent: false },
-    { caption: 'Agents', title: agents === undefined ? 'Not read yet' : agents ? plural(agents, 'agent') : 'None here',
-      detail: requests === undefined ? 'Requests unknown' : requests ? plural(requests, 'request') + ' waiting' : 'No requests',
+    { caption: 'Agents', title: agents === undefined ? 'Not read yet' : agents ? plural(agents, 'agent', moreAgents) : 'None here',
+      detail: requests === undefined ? 'Requests unknown' : requests ? plural(requests, 'request', moreRequests) + ' waiting' : 'No requests',
       urgent: !!requests },
   ] as const;
 }
