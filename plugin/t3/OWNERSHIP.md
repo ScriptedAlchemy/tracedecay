@@ -22,6 +22,13 @@ Rust builds the [Node-API addon](../../crates/tracedecay-engine-node).
 Both hosts use an Effect scope per reader. The scope admits one read at a
 time and retains at most two physical checkout generations. Git has a bounded
 subprocess timeout and retries a failed spawn once on resource exhaustion.
+[One module](src/core/readLimits.ts) sets how long a read may run and how many
+may wait. Each host supplies its own values. The hosted worker allows 120
+seconds and refuses an overlapping read. T3 cannot change that value yet,
+because its worker envelope has no field for it. Standalone reads wait their
+turn within `--deadline-ms`, which also defaults to 120 seconds. An
+interrupted read keeps its turn until its native work settles, so two reads
+never index at once through one reader.
 The reader releases file handles and waits for interrupted native work to
 settle before releasing its engine. Each host chooses its own storage and
 generation bindings. A standalone invocation cannot discover or inherit a
@@ -32,19 +39,27 @@ T3 grant.
 | Work | Production caller | Reproducible evidence |
 | --- | --- | --- |
 | Parse supplied sources and publish a sealed generation | The shared reader sends changed source bodies and unchanged digests to `indexRetained`. The addon uses the same extraction and publication code as the Rust index. It preserves the active generation until the replacement has built and decoded successfully. | [Addon conformance](../../crates/tracedecay-engine-node/tests/conformance.cjs) extracts symbols across three grammar tiers, compares a retained update with a full rebuild, and reads the incumbent after a failed or cancelled update. |
-| Join graph edges and select bounded rows | File impact uses native caller and test attribution. The project reader asks the addon for status, symbols or callers from the retained generation. | [Native selector tests](test/nativeSelector.test.mjs) use a 64-file, 498-node fixture. A caller query transfers two files, two symbols and one edge. Status transfers no graph rows. Repeated reads reuse the generation, and an equal-length edit sends one source body and 63 digests. |
+| Join graph edges and select bounded rows | File impact and the project reader share one native selector and one breadth-first walk. The reader asks the addon for status, symbols, callers, callees, references, impact, reaching tests, affected declarations or a call path from the retained generation. | [Native selector tests](test/nativeSelector.test.mjs) use a 64-file, 498-node fixture. A caller query transfers two files, two symbols and one edge. Status transfers no graph rows. Repeated reads reuse the generation, and an equal-length edit sends one source body and 63 digests. [Graph selection tests](test/graphSelection.test.mjs) check that these traversals copy no graph, that overlapping routes share edges, and that file impact and project queries name the same reaching tests. |
 | Score project-memory candidates | [Decision search](src/decisionSearch.ts) selects candidates in Effect and sends batches of up to 32 to `rankBatch`. The addon computes MAP-C scores off the event loop and opens no store. | [Addon conformance](../../crates/tracedecay-engine-node/tests/conformance.cjs) checks the score components, bounded admission, cancellation and event-loop progress during a full batch. |
 
 The hosted addon builds without Rust live-source discovery and scanning. The
 reader uses Git and the filesystem to discover and verify saved source. Project
-code search scores symbol names in JavaScript. Other graph queries still send
-facts to JavaScript, which filters verified spans and traverses them for the
-response. The bounded row evidence applies to status, symbols and callers.
-For bounded caller reads, the addon returns the selected method and its
-same-name count. The shared reader decides whether to request receiver sites
-and supplies the name filter. Callers and references use the same filter to
-display heuristic candidates. Reaching tests traverse verified call edges.
-File impact and project-code queries still traverse those edges separately.
+code search scores symbol names in JavaScript. Search, file dependencies and
+unused-code hints still send facts to JavaScript, which ranks or lists them
+without following edges. World maps also read facts for display.
+
+[The native walk](../../crates/tracedecay-engine-node/src/traversal.rs) decides
+which evidence can be followed. It admits edges resolved by syntax, by name or
+by a compiler. Reaching tests, callers, callees and paths follow only calls.
+Impact also follows other dependencies and imports. An import, a type mention
+or a containing declaration never makes a test reach a symbol. File impact
+has no hop limit. Project queries stop at the requested depth and after 2,000
+visited declarations. Neighbors are visited in source order.
+
+Heuristic candidates never enter that walk. For a method, the addon returns
+its same-name count. The shared reader decides whether to request receiver
+sites and supplies the name filter. Callers and references use the same filter
+to display possible receivers beside the verified edges.
 The operation counts above establish how much data crosses the addon boundary.
 Comparative end-to-end timings for native ranking and graph joins remain open.
 

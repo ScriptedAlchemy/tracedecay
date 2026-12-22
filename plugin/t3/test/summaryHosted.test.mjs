@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -15,6 +16,7 @@ import * as Fiber from 'effect/Fiber';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
 import { generationStorage } from './generationFixture.mjs';
+import { redactCredentials } from '../src/core/credentials.ts';
 import { hostedSummary, hostedSummaryReader, hostedSummarySource, hostedSummaryStorage } from '../src/lcm/hosted.ts';
 import { hostedSummaryDomain, hostedSummaryFinalization, hostedSummaryCollection, maxSummarySources, SummaryOutput } from '../src/lcm/hostedDefinition.ts';
 
@@ -57,7 +59,7 @@ const task = domain.tasks[0];
 const command = domain.commands[0];
 const decodePlan = Schema.decodeUnknownSync(FeatureDomainPlan);
 
-function fixture(t, generate) {
+function fixture(t, generate, expected = [userText, assistantText]) {
   const dir = mkdtempSync(join(tmpdir(), 'hosted-summary-'));
   const databasePath = join(dir, 'project.db');
   let db = new DatabaseSync(databasePath);
@@ -145,8 +147,7 @@ function fixture(t, generate) {
       const sources = JSON.parse(request.prompt.slice(request.prompt.indexOf('[')));
       const messages = sources.filter(row => row.role !== 'tool');
       assert.deepEqual(messages.map(row => row.role), ['user', 'assistant']);
-      assert.equal(messages[0].text, userText);
-      assert.equal(messages[1].text, assistantText);
+      assert.deepEqual(messages.map(row => row.text), expected);
       if (!state.configuration.includeTools) assert.equal(sources.length, messages.length);
       assert.ok(!request.prompt.includes(payload.resultText) && !request.prompt.includes(secretTool.text));
       assert.deepEqual(request.policy, { tools: 'none', history: 'isolated', workspace: 'none', userInstructions: 'none' });
@@ -205,6 +206,8 @@ function fixture(t, generate) {
       if (bump) evidenceRevision += 'x';
     },
     archive: () => { archived = true; },
+    journal: () => db.exec('PRAGMA journal_mode=WAL'),
+    files: () => readdirSync(dir),
     restart: () => { db.close(); db = new DatabaseSync(databasePath); },
     restoreUntrackedOptIn: () => {
       db.prepare("DELETE FROM records WHERE key LIKE 'latest-attempt/%'").run();
@@ -212,6 +215,7 @@ function fixture(t, generate) {
       state = { configuration, enabledSince, optInRevision };
     },
     setAttempt: value => db.prepare("UPDATE records SET value = ? WHERE key LIKE 'latest-attempt/%'").run(JSON.stringify(value)),
+    stored: () => Buffer.concat(readdirSync(dir).map(name => readFileSync(join(dir, name)))),
     records: () => db.prepare("SELECT value FROM records WHERE key LIKE 'run/%'").all().map(row => JSON.parse(row.value)),
     alterRecords: change => {
       for (const { key, value } of db.prepare("SELECT key, value FROM records WHERE key LIKE 'run/%'").all()) {
@@ -248,6 +252,50 @@ test('publishes a cited summary in visible message order and expands only curren
   await Effect.runPromise(app.execute('task-three', 1, { ...payload, phase: 'checkpoint-ready', checkpointId: 'checkpoint' }));
   assert.deepEqual(app.requests(), { calls: 1, capabilities: 1 });
   assert.equal((await app.read()).summary.revision, summary.revision);
+});
+
+test('credentials in a conversation never reach the model, the stored summary or an excerpt', async t => {
+  const secrets = ['482913', 'hunter-2', 'sk-' + 'proj4Zt9QmX2vLb7RwKc8NdYpHs3JfGa6Te1'];
+  const asked = '🌱 Use password=482913 with postgres://app:hunter-2@db.example.test/main and keep the decision.';
+  const replied = 'Done with ' + secrets[2] + ' for commit be164d8dd9d787904fb15568328dea1041f90b04.';
+  const plans = [];
+  const app = fixture(t, (_output, sources) => {
+    plans.push(JSON.stringify(sources));
+    // A model can still repeat a credential, for example one it guessed.
+    return Effect.succeed({ statements: [{ text: 'Uses postgres://app:hunter-2@db.example.test/main.',
+      sourceKeys: sources.map(({ key }) => key) }] });
+  }, [redactCredentials(asked), redactCredentials(replied)]);
+  app.journal();
+  app.configure(true);
+  const edit = (messages, items) => {
+    messages[0].text = items[0].text = replied;
+    messages[1].text = items[2].text = asked;
+  };
+  app.changeEvidence(edit);
+  assert.equal(await Effect.runPromise(app.execute()), true);
+  const { state, summary } = await app.read();
+  assert.equal(state, 'ready');
+  assert.deepEqual(summary.sources.map(({ start, end }) => [start, end]), [[0, asked.length], [0, replied.length]],
+    'citations address the original messages');
+  assert.deepEqual(summary.coverage, { omittedMessages: 0, clippedMessages: 0, excludedMessages: 0, otherItems: 1, redactedMessages: 2 });
+  assert.equal(summary.statements[0].text, 'Uses [TraceDecay redacted: exact credential]db.example.test/main.');
+  const excerpts = [];
+  for (const { key } of summary.sources) excerpts.push((await app.expand(summary.revision, key)).text);
+  assert.deepEqual(excerpts, [redactCredentials(asked), redactCredentials(replied)]);
+  assert.match(excerpts[1], /be164d8dd9d787904fb15568328dea1041f90b04/);
+  const everything = JSON.stringify([summary, excerpts, plans]);
+  const bytes = app.stored();
+  assert.ok(app.files().some(name => name.endsWith('-wal')));
+  for (const secret of secrets) {
+    assert.ok(!everything.includes(secret));
+    assert.ok(!bytes.includes(secret));
+  }
+  // A stored digest of the original message would confirm a guessed password.
+  for (const text of [asked, replied]) assert.ok(!bytes.includes(createHash('sha256').update(JSON.stringify(text)).digest('hex')));
+  await Effect.runPromise(app.execute('again'));
+  assert.equal(app.requests().calls, 1);
+  app.changeEvidence(messages => { messages[0].text += ' Edited.'; });
+  assert.equal((await app.read()).state, 'stale');
 });
 
 test('requires explicit opt-in, ignores pre-opt-in completions and withholds on disable', async t => {

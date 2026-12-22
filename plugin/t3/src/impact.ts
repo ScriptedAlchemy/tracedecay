@@ -15,7 +15,9 @@ export const remember = defineFeatureCommand({
     .pipe(Schema.decodeTo(Schema.Struct({
       decisionRevision: Decision.fields.revision.check(Schema.isGreaterThan(0)),
     }))),
-  error: Schema.Never,
+  // T3 keeps a digest of each accepted request. Refusing the note before it is accepted leaves
+  // nothing that could confirm a guessed credential. The author gets the redacted note back.
+  error: Schema.Struct({ reason: Schema.Literal('credentials'), note: Schema.String }),
 });
 const projectRevision = RememberInput.fields.projectRevision;
 export const retract = defineFeatureCommand({

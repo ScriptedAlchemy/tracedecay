@@ -182,12 +182,12 @@ test("malformed requests fail before creating history and foreign SQLite profile
   const { execute, root } = await fixture(t);
   for (const frame of [
     Buffer.from([0xc3, 0x28]),
-    Buffer.from("{"),
     Buffer.alloc(262_145),
     Buffer.from(JSON.stringify({ ...scope, operation: "erase", archive: {} })),
     Buffer.from(JSON.stringify({ ...scope, operation: "capture-gap", gap: "invented" })),
   ])
     await assert.rejects(execute({}, { frame }), { reason: "invalid-input" });
+  await assert.rejects(execute({}, { frame: Buffer.from("{") }), { reason: "incomplete-input" });
   assert.deepEqual(await readdir(root), []);
   for (const name of ["user-sessions.db", "user-memory.db", "remote.db"]) {
     const file = join(root, name);

@@ -1,0 +1,100 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { test } from 'node:test';
+import { promisify } from 'node:util';
+import { npmEnvironment, startRegistry } from './npm-registry-fixture.mjs';
+
+const run = promisify(execFile);
+const script = join(import.meta.dirname, 'publish-npm-packages.mjs');
+const npmCli = process.env.TD_NPM_CLI ?? join(dirname(process.execPath), process.platform === 'win32'
+  ? 'node_modules/npm/bin/npm-cli.js' : '../lib/node_modules/npm/bin/npm-cli.js');
+const engine = '@example/app-linux-x64';
+const main = '@example/app';
+
+async function fixture(t, { seed = [engine, main] } = {}) {
+  const home = await mkdtemp(join(tmpdir(), 'td-publish-'));
+  const registry = await startRegistry();
+  t.after(async () => { registry.close(); await rm(home, { recursive: true, force: true }); });
+  for (const name of seed) registry.add({ name, version: '0.0.0' }, Buffer.from('seed'), ['latest']);
+  const env = { PATH: process.env.PATH, HOME: home, NPM_CLI: npmCli, NPM_VISIBLE_WITHIN_MS: '1000', ...npmEnvironment(registry, home) };
+  // Trusted publishing needs GitHub, so the fixture's own token stands in.
+  await writeFile(join(home, 'npmrc'), `//${new URL(registry.url).host}/:_authToken=fixture\n`);
+  const pack = async (name, version, text = 'one') => {
+    const directory = join(home, 'source', `${name}-${version}-${text}`);
+    await mkdir(directory, { recursive: true });
+    await writeFile(join(directory, 'package.json'), JSON.stringify({ name, version, files: ['index.js'] }));
+    await writeFile(join(directory, 'index.js'), text);
+    const { stdout } = await run(process.execPath, [npmCli, 'pack', '--silent'], { cwd: directory, env });
+    return join(directory, stdout.trim());
+  };
+  const publish = (files, command = 'publish') => run(process.execPath, [script, command, ...files], { env });
+  const refused = async (files, message) => {
+    const writes = registry.writes.length;
+    await assert.rejects(publish(files), error => { assert.match(error.stderr, message); return true; });
+    assert.equal(registry.writes.length, writes);
+  };
+  const tags = name => registry.packages.get(name).document['dist-tags'];
+  return { registry, env, home, pack, publish, refused, tags };
+}
+
+test('a beta publishes exact bytes in order under beta and leaves latest alone', async t => {
+  const { registry, pack, publish, tags } = await fixture(t);
+  const files = [await pack(engine, '1.0.0-beta.2'), await pack(main, '1.0.0-beta.2')];
+  assert.match((await publish(files, 'check')).stdout, /app-linux-x64@1.0.0-beta.2 \(beta\): absent/);
+  assert.deepEqual(registry.writes, []);
+  await publish(files);
+  assert.deepEqual(registry.writes, [`${engine}@1.0.0-beta.2`, `${main}@1.0.0-beta.2`]);
+  for (const [index, name] of [engine, main].entries()) {
+    assert.deepEqual(tags(name), { latest: '0.0.0', beta: '1.0.0-beta.2' });
+    const [stored] = [...registry.packages.get(name).tarballs.values()].slice(-1);
+    assert.deepEqual(stored, await readFile(files[index]));
+  }
+  const again = await publish(files);
+  assert.equal(registry.writes.length, 2);
+  assert.match(again.stdout, /app@1.0.0-beta.2 \(beta\): published$/m);
+
+  await publish([await pack(engine, '1.0.0'), await pack(main, '1.0.0')]);
+  assert.deepEqual(tags(main), { latest: '1.0.0', beta: '1.0.0-beta.2' });
+});
+
+test('a failed run never publishes the main package, and a rerun finishes it', async t => {
+  const { registry, pack, publish } = await fixture(t);
+  const files = [await pack(engine, '1.0.0-beta.2'), await pack(main, '1.0.0-beta.2')];
+  registry.fail = name => name === engine;
+  await assert.rejects(publish(files), /npm did not publish @example\/app-linux-x64@1.0.0-beta.2/);
+  assert.deepEqual(registry.writes, []);
+  registry.fail = name => name === main;
+  await assert.rejects(publish(files), /npm did not publish @example\/app@1.0.0-beta.2/);
+  assert.deepEqual(registry.writes, [`${engine}@1.0.0-beta.2`]);
+  registry.fail = undefined;
+  await publish(files);
+  assert.deepEqual(registry.writes, [`${engine}@1.0.0-beta.2`, `${main}@1.0.0-beta.2`]);
+});
+
+test('changed bytes, unknown names and older versions stop before any publish', async t => {
+  const { registry, pack, publish, refused } = await fixture(t);
+  await publish([await pack(main, '1.0.0-beta.2')]);
+  // The free engine version must stay free when the main package conflicts.
+  await refused([await pack(engine, '1.0.0-beta.2'), await pack(main, '1.0.0-beta.2', 'two')],
+    /app@1.0.0-beta.2 is already published with different bytes/);
+  await refused([await pack(engine, '1.0.0-beta.2'), await pack('@example/unclaimed', '1.0.0-beta.2')],
+    /npm has no package named @example\/unclaimed/);
+  await publish([await pack(engine, '1.0.0-beta.10')]);
+  await refused([await pack(engine, '1.0.0-beta.9')], /app-linux-x64@beta is already 1.0.0-beta.10/);
+  assert.equal(registry.writes.length, 2);
+});
+
+test('a stale registry answer neither republishes a version nor releases its dependents early', async t => {
+  const { registry, pack, publish } = await fixture(t);
+  const files = [await pack(engine, '1.0.0-beta.2'), await pack(main, '1.0.0-beta.2')];
+  registry.stale.set(engine, structuredClone(registry.packages.get(engine).document));
+  await assert.rejects(publish(files), /npm accepted @example\/app-linux-x64@1.0.0-beta.2, but the registry does not show it yet/);
+  assert.deepEqual(registry.writes, [`${engine}@1.0.0-beta.2`]);
+  // The cache expires while the rerun is trying to publish the version again.
+  registry.fail = name => { if (name === engine) registry.stale.clear(); return false; };
+  await publish(files);
+  assert.deepEqual(registry.writes, [`${engine}@1.0.0-beta.2`, `${main}@1.0.0-beta.2`]);
+});

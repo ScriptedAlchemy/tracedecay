@@ -116,6 +116,8 @@ export const Checkpoint = Schema.Struct({
   cursor: Schema.NullOr(Schema.String),
   watermark: Schema.optionalKey(sequence),
   lastReplayGap: Schema.optionalKey(ReplayGap),
+  // Threads whose latest changes were not read. The cursor may be past them.
+  unread: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 
 export const identity = {

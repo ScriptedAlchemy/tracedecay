@@ -50,6 +50,9 @@ launcher="${install_dir}/tracedecay"
 previous=
 if [[ -e $launcher || -L $launcher ]]; then
   current=$(readlink "$launcher" 2>/dev/null || true)
+  if [[ $current == *node_modules/@tracedecay/standalone/* ]]; then
+    fail "npm installed ${launcher}. Update it with \`npm install --global @tracedecay/standalone\`, or run \`npm uninstall --global @tracedecay/standalone\` and rerun this installer."
+  fi
   previous=${current%/"$entry"}
   if [[ -d $launcher || $current != "$previous/$entry" ||
         ${previous%/*} != "$package_root" || ${previous##*/} != v*.?????? ]]; then
@@ -69,9 +72,9 @@ asset_name_for_tag() {
 }
 
 # True when the releases API payload already lists both the platform archive
-# and SHA256SUMS for this tag. Release Please can publish a non-draft
-# prerelease before release-beta.yml uploads those assets; matching on
-# browser_download_url paths skips that half-published window. The payload is
+# and SHA256SUMS for this tag. Drafts never appear in this payload, but betas
+# up to beta.142 became public before their assets were uploaded, and some still
+# have none; matching on browser_download_url paths skips them. The payload is
 # far larger than a pipe buffer, so piping it into `grep -q` lets the writer
 # die of SIGPIPE and `pipefail` turns a match into 141; grep a here-string.
 release_has_install_assets() {
@@ -84,9 +87,8 @@ release_has_install_assets() {
 
 # `latest` is the newest published release including prereleases. GitHub's
 # `releases/latest` redirect never resolves to a prerelease. Walk recent
-# releases and skip any that lack the platform archive and checksum (common
-# while a beta build is still uploading). `TRACEDECAY_VERSION=stable` uses the
-# releases/latest redirect.
+# releases and skip any that lack the platform archive and checksum.
+# `TRACEDECAY_VERSION=stable` uses the releases/latest redirect.
 case $requested_version in
   latest)
     tag=
@@ -135,8 +137,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
-curl -fsSL "${asset_root}/${asset}" -o "${tmp_dir}/${asset}"
-curl -fsSL "${asset_root}/SHA256SUMS" -o "${tmp_dir}/SHA256SUMS"
+for file in "$asset" SHA256SUMS; do
+  curl -fsSL "${asset_root}/${file}" -o "${tmp_dir}/${file}" ||
+    fail "cannot download ${file} from release ${tag}. Check that the release is public and has a build for ${platform}."
+done
 
 if ! expected=$(
   awk -v asset="$asset" '
@@ -260,3 +264,9 @@ case ":${PATH}:" in
   *":${install_dir}:"*) ;;
   *) printf 'Add %s to PATH to run tracedecay.\n' "$install_dir" ;;
 esac
+# Another copy, such as an npm one, runs instead when its directory comes first.
+hash -r
+found=$(command -v tracedecay || true)
+if [[ -n $found && ! $found -ef $launcher ]]; then
+  printf 'tracedecay installer: WARNING: PATH finds %s before %s. Remove one of them.\n' "$found" "$launcher" >&2
+fi

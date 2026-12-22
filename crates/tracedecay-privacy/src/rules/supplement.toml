@@ -117,3 +117,47 @@ canary fixtures are written against.
 kind = "known_credential"
 profiles = ["observation", "memory"]
 regex = '''\b(?:sk-[A-Za-z0-9_-]{20,}|sk-test-[0-9]{6,})\b'''
+
+[[rules]]
+id = "tracedecay-url-password"
+description = """
+Password in a URL's userinfo, such as `scheme://user:password@host`. Upstream
+only covers this for `curl` arguments. Any scheme counts, because the shape and
+not the service makes it a credential. The match ends at the last `@` of the
+authority, so a password holding a raw `@` leaves no tail behind, and the host
+stays readable. Brackets and braces are not valid there: they are an IPv6 host,
+a template or a regular expression.
+"""
+kind = "known_credential"
+profiles = ["observation", "memory"]
+keywords = ["://"]
+regex = '''(?i)[a-z][a-z0-9+.-]{0,30}://[^\s/?#@:"'`<>\\\[\]{}]*:([^\s/?#"'`<>\\\[\]{}]+)@'''
+
+[[rules.allowlists]]
+description = "Placeholders, variables and format directives name a password without holding one."
+regexes = [
+    '''(?i)^(?:(?:my|your|the|db|user)?[_-]?(?:pass|passwd|password|pwd|pw|secret|token)|change[_-]?(?:me|it)|example|placeholder|redacted|postgres|x{3,}|\*+|\.{3,}|…)$''',
+    '''^(?:\$[A-Z_][A-Z0-9_]*|\$[0-9]|%[a-zA-Z]|%[A-Z_]+%)$''',
+    '''(?i)^\$[a-z0-9_]*(?:pass|pwd|secret|token)[a-z0-9_]*$''',
+    '''^TraceDecay-redacted-[a-z-]+$''',
+]
+
+[[rules.allowlists]]
+description = "An address and port followed by `@name` is a labelled endpoint."
+regexTarget = "match"
+regexes = ['''(?i)://(?:localhost|[0-9]{1,3}(?:\.[0-9]{1,3}){3}):[0-9]{1,5}@$''']
+
+[[rules]]
+id = "tracedecay-encoded-url-password"
+description = """
+The same password when the whole URL is percent-encoded, as in a query value.
+Encoded `/`, `?` and `#` end the authority exactly as the plain bytes do.
+"""
+kind = "known_credential"
+profiles = ["observation", "memory"]
+keywords = ["%3a%2f%2f"]
+regex = '''(?i)[a-z][a-z0-9+.-]{0,30}%3a%2f%2f[a-z0-9._~+-]*%3a((?:[a-z0-9._~!$*()+,;=-]|%(?:[0-14-9a-f][0-9a-f]|2[0-24-9a-e]|3[0-9a-e]))+?)%40'''
+
+[[rules.allowlists]]
+description = "Placeholders name a password without holding one."
+regexes = ['''(?i)^(?:(?:my|your|the|db|user)?[_-]?(?:pass|passwd|password|pwd|pw|secret|token)|change[_-]?(?:me|it)|example|placeholder|redacted|postgres)$''']

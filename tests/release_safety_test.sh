@@ -75,6 +75,10 @@ for path, config in (
     ("release-please-config.json", beta),
     ("release-please-config-stable.json", stable),
 ):
+    if config.get("draft") is not True or config.get("force-tag-creation") is not True:
+        raise SystemExit(
+            f"{path}: releases must start as tagged drafts that the release workflow publishes"
+        )
     if config.get("draft-pull-request") is not True:
         raise SystemExit(
             f"{path}: release PRs must remain draft while the generated lockfile is updated"

@@ -73,6 +73,8 @@ export const SummaryCitation = Schema.Union([
 ]);
 export const SummaryCoverage = Schema.Struct({
   omittedMessages: Position, clippedMessages: Position, excludedMessages: Position, otherItems: Position,
+  // Cited messages or tool results that held a credential the model did not receive.
+  redactedMessages: Schema.optionalKey(Position),
 });
 const workOutcome = Schema.Struct({ completed: Schema.optionalKey(Position), failed: Schema.optionalKey(Position) });
 // A handoff counts a run's settled tool work. It never carries an input, output, patch, path,

@@ -7,19 +7,21 @@ use napi_derive::napi;
 use tracedecay_code_index::chunks::CodeIndexUnresolvedReferenceV1;
 use tracedecay_code_index::lineage::LineageSymbolRecordV1;
 use tracedecay_code_index::production::CodeIndexPublishedGenerationV1;
+use tracedecay_code_index::test_attribution::GenerationTestJoinDispositionV1;
 use tracedecay_code_index::{is_test_file, is_test_marker};
 use tracedecay_domain::{
-    CanonicalRelationEdgeV1, RelationEdgeKindV1, SnapshotFileDispositionV1, SourceSpan,
-    SymbolOccurrenceId,
+    RelationEdgeKindV1, SnapshotFileDispositionV1, SourceSpan, SymbolOccurrenceId,
 };
 
 use crate::capture::{PreparedFile, SourceWindow};
 use crate::facts::{self, File, Reference, Relation, Symbol};
+use crate::traversal::{Direction, Edge, Evidence, Follow, Graph, Node};
 use crate::{Control, native_error};
 
 const MAX_TEST_OCCURRENCE_PAIRS: u64 = 256 * 1024;
 const VISIT_LIMIT: usize = 2000;
 const MEMBER_CALL_LIMIT: usize = 200;
+const GROUP_LIMIT: usize = 20;
 
 pub(crate) fn is_declaration_kind(kind: &str) -> bool {
     !matches!(
@@ -33,13 +35,32 @@ pub(crate) enum Operation {
     Status,
     Symbols,
     Callers,
+    Callees,
+    References,
+    Impact,
+    Tests,
+    Affected,
+    Path,
+}
+
+#[derive(Default)]
+pub(crate) struct Selector {
+    pub path: Option<String>,
+    pub name: Option<String>,
+    pub line: Option<u32>,
+}
+
+#[napi(object)]
+pub struct LineRange {
+    pub start: u32,
+    pub end: u32,
 }
 
 pub(crate) struct Query {
     pub operation: Operation,
-    pub path: Option<String>,
-    pub name: Option<String>,
-    pub line: Option<u32>,
+    pub selector: Selector,
+    pub to: Option<Selector>,
+    pub ranges: Option<Vec<LineRange>>,
     pub member: Option<(String, String)>,
     pub limit: usize,
     pub depth: u32,
@@ -60,14 +81,34 @@ pub struct Summary {
 pub struct Selection {
     pub summary: Summary,
     pub state: String,
-    // Matched callers use symbols[0] as both the selection and the first node.
-    // For ambiguous selections these rows are candidates only.
+    // Declarations behind either identifier list below.
     pub symbols: Vec<Symbol>,
+    pub candidates: Vec<String>,
+    // Admission order. A `file:` identifier names a file in `files`.
+    pub nodes: Vec<String>,
     pub files: Vec<File>,
     pub relations: Vec<Relation>,
     pub unresolved: Vec<Reference>,
     pub member_calls: Option<MemberCalls>,
+    pub symbol_groups: Option<Vec<SymbolGroup>>,
+    pub path_search: Option<PathSearch>,
+    pub unresolved_imports: bool,
     pub truncated: bool,
+}
+
+#[napi(object, object_from_js = false)]
+pub struct SymbolGroup {
+    pub symbol: String,
+    pub callers: Vec<String>,
+    pub tests: Vec<String>,
+}
+
+#[napi(object, object_from_js = false)]
+pub struct PathSearch {
+    pub found: bool,
+    pub visited_symbols: u32,
+    pub walk_truncated: bool,
+    pub unresolved_endpoint: Option<String>,
 }
 
 #[napi(object, object_from_js = false)]
@@ -383,50 +424,167 @@ impl GenerationIndex {
             .ok()
     }
 
-    pub(crate) fn select(&self, query: &Query, control: &Control) -> Result<Selection> {
-        let result = Selection {
-            summary: self.summary.clone(),
-            state: "unavailable".to_owned(),
-            symbols: Vec::new(),
-            files: Vec::new(),
-            relations: Vec::new(),
-            unresolved: Vec::new(),
-            member_calls: None,
-            truncated: false,
+    /// Files order first by the reader's locale rank, then by path.
+    pub(crate) fn place(&self, node: Node) -> Option<(u32, &str)> {
+        let file = match node {
+            Node::File(file) => file,
+            Node::Symbol(id) => self.anchors[id].as_ref()?.file,
+        };
+        Some((
+            self.files[file].0,
+            &self.sealed.snapshot().files[file].logical_path,
+        ))
+    }
+
+    pub(crate) fn declaration(&self, node: Node) -> Option<(SourceSpan, &str, &str)> {
+        let Node::Symbol(id) = node else {
+            return None;
+        };
+        let row = &self.sealed.symbols().symbols[id];
+        Some((
+            self.anchors[id].as_ref()?.span,
+            &row.qualified_name,
+            &row.kind,
+        ))
+    }
+
+    fn file(&self, path: &str) -> Option<usize> {
+        self.sealed
+            .snapshot()
+            .files
+            .iter()
+            .position(|row| row.logical_path == path)
+    }
+
+    /// Whether an anchored declaration answers to a file and name.
+    pub(crate) fn declares(&self, id: usize, path: Option<&str>, name: Option<&str>) -> bool {
+        let row = &self.sealed.symbols().symbols[id];
+        is_declaration_kind(&row.kind)
+            && name.is_none_or(|name| row.simple_name == name || row.qualified_name == name)
+            && self
+                .location(id)
+                .is_some_and(|(file, _)| path.is_none_or(|path| path == file))
+    }
+
+    /// Declarations that attribution identified as tests. The set is empty when
+    /// the generation exceeded the attribution work budget.
+    pub(crate) fn tests(&self, control: &Control) -> Result<HashSet<usize>> {
+        let read = self.sealed.test_attribution_read();
+        let Some(evidence) = &read.evidence else {
+            return if self.limited_test_roots.is_some() {
+                Ok(HashSet::new())
+            } else {
+                Err(native_error("generation test attribution unavailable"))
+            };
+        };
+        let mut tests = HashSet::new();
+        for record in &evidence.records {
+            control.checkpoint()?;
+            if matches!(
+                record.disposition,
+                GenerationTestJoinDispositionV1::Current { .. }
+            ) {
+                tests.insert(
+                    self.ordinal(&record.attribution.test_occurrence)
+                        .ok_or_else(|| native_error("test attribution names a missing symbol"))?,
+                );
+            }
+        }
+        Ok(tests)
+    }
+
+    pub(crate) fn select(
+        &self,
+        prepared: &BTreeMap<String, PreparedFile>,
+        query: &Query,
+        control: &Control,
+    ) -> Result<Selection> {
+        let mut render = Render {
+            index: self,
+            prepared,
+            query,
+            control,
+            limit: query.limit,
+            result: Selection {
+                summary: self.summary.clone(),
+                state: "unavailable".to_owned(),
+                symbols: Vec::new(),
+                candidates: Vec::new(),
+                nodes: Vec::new(),
+                files: Vec::new(),
+                relations: Vec::new(),
+                unresolved: Vec::new(),
+                member_calls: None,
+                symbol_groups: None,
+                path_search: None,
+                unresolved_imports: false,
+                truncated: false,
+            },
+            rows: HashSet::new(),
+            ids: HashSet::new(),
+            edges: HashSet::new(),
+            paths: HashSet::new(),
         };
         if query.operation == Operation::Status {
-            return Ok(Selection {
-                state: "not-required".to_owned(),
-                ..result
-            });
+            render.result.state = "not-required".to_owned();
+            return Ok(render.result);
         }
-        let sealed = &self.sealed;
-        let files = &sealed.snapshot().files;
-        let focus = query
-            .path
-            .as_ref()
-            .and_then(|path| files.iter().position(|row| &row.logical_path == path));
+        let admitted = |selector: &Selector| {
+            selector
+                .path
+                .as_ref()
+                .is_none_or(|path| self.file(path).is_some_and(|file| self.files[file].1))
+        };
+        // Reachability is unknown, not empty, once attribution was skipped.
         if !self.files.iter().any(|&(_, admitted)| admitted)
-            || query.path.is_some() && !focus.is_some_and(|i| self.files[i].1)
+            || !admitted(&query.selector)
+            || !query.to.as_ref().is_none_or(admitted)
+            || query.operation == Operation::Tests && self.limited_test_roots.is_some()
         {
-            return Ok(result);
+            return Ok(render.result);
         }
-        let symbols = &sealed.symbols().symbols;
+        let complete = match query.operation {
+            Operation::Status => true,
+            Operation::Symbols => render.symbols()?,
+            Operation::Affected => render.affected()?,
+            Operation::Path => render.path()?,
+            Operation::Callers
+            | Operation::Callees
+            | Operation::References
+            | Operation::Impact
+            | Operation::Tests => render.related()?,
+        };
+        if !complete {
+            render.result.state = "unavailable".to_owned();
+        }
+        Ok(render.result)
+    }
+
+    /// The first `limit` matching declarations in source order, and the total.
+    fn candidates(
+        &self,
+        selector: &Selector,
+        ranges: Option<&[LineRange]>,
+        limit: usize,
+        control: &Control,
+    ) -> Result<(Vec<usize>, usize)> {
+        let symbols = &self.sealed.symbols().symbols;
         let mut top = BTreeSet::new();
         let mut total = 0;
-        for (index, row) in symbols.iter().enumerate() {
+        for (id, row) in symbols.iter().enumerate() {
             control.checkpoint()?;
-            let Some(anchor) = self.selectable(index) else {
+            let Some(anchor) = self.selectable(id) else {
                 continue;
             };
-            if !is_declaration_kind(&row.kind)
-                || focus.is_some_and(|file| file != anchor.file)
-                || query
-                    .name
-                    .as_ref()
-                    .is_some_and(|name| row.simple_name != *name && row.qualified_name != *name)
-                || query.line.is_some_and(|line| {
-                    line <= row.start_line || line > row.start_line + row.line_span
+            let (first, last) = (row.start_line + 1, row.start_line + row.line_span);
+            if !self.declares(id, selector.path.as_deref(), selector.name.as_deref())
+                || selector
+                    .line
+                    .is_some_and(|line| line < first || line > last)
+                || ranges.is_some_and(|ranges| {
+                    !ranges
+                        .iter()
+                        .any(|range| first <= range.end && last >= range.start)
                 })
             {
                 continue;
@@ -436,68 +594,31 @@ impl GenerationIndex {
                 self.files[anchor.file].0,
                 row.start_line,
                 anchor.span.start_byte,
-                index,
+                id,
             ));
-            if top.len() > query.limit {
+            if top.len() > limit {
                 top.pop_last();
             }
         }
-        let candidates = top.iter().map(|&(_, _, _, id)| id);
-        let mut render = Render {
-            index: self,
-            member: query.member.as_ref(),
-            limit: query.limit,
-            result,
-            ids: HashSet::new(),
-            paths: HashSet::new(),
-        };
-        render.result.truncated = total > query.limit;
-        if query.operation == Operation::Symbols {
-            render.result.state = "not-required".to_owned();
-            if let Some(file) = focus {
-                render.add_file(file)?;
-            }
-            for id in candidates {
-                render.add(id)?;
-            }
-        } else if total == 0 {
-            render.result.state = "not-found".to_owned();
-        } else {
-            if candidates.clone().any(|id| {
-                self.selectable(id)
-                    .is_none_or(|anchor| !anchor.renderable())
-            }) {
-                return Ok(render.result);
-            }
-            for id in candidates {
-                render.add(id)?;
-            }
-            if total == 1 {
-                render.result.state = "matched".to_owned();
-                let id = *render
-                    .ids
-                    .iter()
-                    .next()
-                    .ok_or_else(|| native_error("missing selected occurrence"))?;
-                render.callers(id, query.depth, control)?;
-            } else {
-                render.result.state = "ambiguous".to_owned();
-            }
-        }
-        Ok(render.result)
+        Ok((top.into_iter().map(|(_, _, _, id)| id).collect(), total))
     }
 }
 
 struct Render<'a> {
     index: &'a GenerationIndex,
-    member: Option<&'a (String, String)>,
+    prepared: &'a BTreeMap<String, PreparedFile>,
+    query: &'a Query,
+    control: &'a Control,
     limit: usize,
     result: Selection,
-    ids: HashSet<usize>,
+    rows: HashSet<usize>,
+    ids: HashSet<Node>,
+    // Admitted graph edges, so overlapping routes share one relation.
+    edges: HashSet<usize>,
     paths: HashSet<usize>,
 }
 
-impl Render<'_> {
+impl<'a> Render<'a> {
     fn add_file(&mut self, file: usize) -> Result<()> {
         if self.paths.insert(file) {
             self.result
@@ -507,22 +628,49 @@ impl Render<'_> {
         Ok(())
     }
 
-    fn add(&mut self, index: usize) -> Result<bool> {
-        if self.ids.contains(&index) {
-            return Ok(true);
+    fn identifier(&self, node: Node) -> String {
+        let sealed = &self.index.sealed;
+        match node {
+            Node::Symbol(id) => sealed.symbols().symbols[id].occurrence.to_string(),
+            Node::File(file) => format!("file:{}", sealed.snapshot().files[file].logical_path),
         }
+    }
+
+    // Supply one declaration without admitting it as a result node.
+    fn cite(&mut self, id: usize) -> Result<()> {
         let anchor = self
             .index
-            .selectable(index)
+            .selectable(id)
             .ok_or_else(|| native_error("missing symbol anchor"))?;
-        if self.ids.len() >= self.limit || !anchor.renderable() {
+        if self.rows.insert(id) {
+            let symbol = self.symbol(id, anchor);
+            self.result.symbols.push(symbol);
+        }
+        self.add_file(anchor.file)
+    }
+
+    fn add(&mut self, node: Node) -> Result<bool> {
+        if self.ids.contains(&node) {
+            return Ok(true);
+        }
+        let renderable = match node {
+            Node::Symbol(id) => self
+                .index
+                .selectable(id)
+                .is_some_and(AnchoredSymbol::renderable),
+            Node::File(_) => true,
+        };
+        if self.ids.len() >= self.limit || !renderable {
             self.result.truncated = true;
             return Ok(false);
         }
-        let symbol = self.symbol(index, anchor);
-        self.ids.insert(index);
-        self.result.symbols.push(symbol);
-        self.add_file(anchor.file)?;
+        match node {
+            Node::Symbol(id) => self.cite(id)?,
+            Node::File(file) => self.add_file(file)?,
+        }
+        self.ids.insert(node);
+        let id = self.identifier(node);
+        self.result.nodes.push(id);
         Ok(true)
     }
 
@@ -536,94 +684,420 @@ impl Render<'_> {
         symbol
     }
 
-    fn connect(&mut self, source: usize, target: usize) -> Result<bool> {
+    // Admit an edge together with both endpoints, so evidence is never orphaned.
+    fn connect(&mut self, graph: &Graph<'_>, id: usize) -> Result<bool> {
+        if self.edges.contains(&id) {
+            return Ok(true);
+        }
         if self.result.relations.len() >= self.limit {
             self.result.truncated = true;
             return Ok(false);
         }
-        Ok(self.add(source)? && self.add(target)?)
+        let edge = graph.edge(id);
+        if !self.add(edge.source)? || !self.add(edge.target)? {
+            return Ok(false);
+        }
+        let structural = |kind: &str, authority: &str, start: u64, name: Option<&str>| Relation {
+            source: self.identifier(edge.source),
+            target: self.identifier(edge.target),
+            kind: kind.to_owned(),
+            authority: authority.to_owned(),
+            start_byte: start as u32,
+            end_byte: start as u32,
+            name: name.map(str::to_owned),
+        };
+        let relation = match edge.evidence {
+            Evidence::Relation(row) => facts::relation(row)?,
+            Evidence::Import {
+                start,
+                name,
+                module,
+            } => {
+                let authority = if module {
+                    "module_resolved"
+                } else {
+                    "name_resolved"
+                };
+                structural("imports", authority, start, name)
+            }
+            Evidence::Membership => structural("contains", "file_membership", 0, None),
+        };
+        self.result.relations.push(relation);
+        self.edges.insert(id);
+        Ok(true)
     }
 
-    fn callers(&mut self, id: usize, depth: u32, control: &Control) -> Result<()> {
+    fn symbols(&mut self) -> Result<bool> {
+        let selector = &self.query.selector;
+        let (ids, total) = self
+            .index
+            .candidates(selector, None, self.limit, self.control)?;
+        self.result.state = "not-required".to_owned();
+        self.result.truncated = total > self.limit;
+        if let Some(file) = selector
+            .path
+            .as_ref()
+            .and_then(|path| self.index.file(path))
+        {
+            self.add_file(file)?;
+        }
+        for id in ids {
+            self.add(Node::Symbol(id))?;
+        }
+        Ok(true)
+    }
+
+    /// Resolve one selector. `None` withholds the answer because a candidate
+    /// cannot be displayed, and dropping it could make the selector look unique.
+    fn resolve(&mut self, selector: &Selector) -> Result<Option<Option<usize>>> {
+        let (ids, total) = self
+            .index
+            .candidates(selector, None, self.limit, self.control)?;
+        self.result.truncated |= total > self.limit;
+        if !ids.iter().all(|&id| {
+            self.index
+                .selectable(id)
+                .is_some_and(AnchoredSymbol::renderable)
+        }) {
+            return Ok(None);
+        }
+        self.result.candidates.clear();
+        for &id in &ids {
+            self.cite(id)?;
+            let candidate = self.identifier(Node::Symbol(id));
+            self.result.candidates.push(candidate);
+        }
+        self.result.state = match total {
+            0 => "not-found",
+            1 => "matched",
+            _ => "ambiguous",
+        }
+        .to_owned();
+        Ok(Some(if total == 1 {
+            ids.first().copied()
+        } else {
+            None
+        }))
+    }
+
+    fn collect(
+        &self,
+        direction: Direction,
+        follow: Follow,
+        near: Option<usize>,
+    ) -> Result<Graph<'a>> {
         let index = self.index;
-        let sealed = &index.sealed;
-        let mut incoming = HashMap::<usize, Vec<(usize, &CanonicalRelationEdgeV1)>>::new();
-        for edge in sealed.edges() {
-            control.checkpoint()?;
-            if edge.kind != RelationEdgeKindV1::Calls
-                || depth == 1 && edge.to_occurrence != sealed.symbols().symbols[id].occurrence
-            {
+        Graph::collect(
+            index,
+            direction,
+            follow,
+            near,
+            |id| index.selectable(id).is_some(),
+            self.control,
+        )
+    }
+
+    // An importing file is evidence of a dependency, never a caller. Redacted
+    // files cannot supply a binding's exact position.
+    fn add_imports(&mut self, graph: &mut Graph<'a>, modules: bool) -> Result<()> {
+        let index = self.index;
+        let files = index
+            .sealed
+            .snapshot()
+            .files
+            .iter()
+            .enumerate()
+            .filter(|(id, row)| {
+                index.files[*id].1
+                    && self
+                        .prepared
+                        .get(&row.logical_path)
+                        .is_some_and(|file| file.window.is_none())
+            })
+            .map(|(id, row)| (row.logical_path.as_str(), id))
+            .collect::<HashMap<_, _>>();
+        let short = |name: &&str| name.encode_utf16().count() <= 512;
+        let mut statements = HashSet::new();
+        for import in facts::imports(index, self.prepared, true, self.control)? {
+            let import = import?;
+            self.result.unresolved_imports |= import.target_path.is_none();
+            let row = import.row;
+            let Some(&source) = files.get(row.logical_path.as_str()) else {
                 continue;
-            }
-            if let (Some(source), Some(target)) = (
-                index.ordinal(&edge.from_occurrence),
-                index.ordinal(&edge.to_occurrence),
-            ) && index.selectable(source).is_some()
+            };
+            let name = row.imported_name.as_deref().filter(short);
+            if let Some(target) = import
+                .target_symbol
+                .as_ref()
+                .and_then(|id| index.ordinal(id))
                 && index.selectable(target).is_some()
+                && name.is_some_and(|name| !name.is_empty())
             {
-                incoming.entry(target).or_default().push((source, edge));
+                graph.insert(Edge {
+                    source: Node::File(source),
+                    target: Node::Symbol(target),
+                    evidence: Evidence::Import {
+                        start: row.span.start_byte,
+                        name,
+                        module: false,
+                    },
+                });
+            }
+            if modules
+                && let Some(statement) = import.statement
+                && statements.insert((source, statement.start_byte))
+                && let Some(&target) = import.target_path.and_then(|path| files.get(path))
+                && target != source
+            {
+                graph.insert(Edge {
+                    source: Node::File(source),
+                    target: Node::File(target),
+                    evidence: Evidence::Import {
+                        start: statement.start_byte,
+                        name: Some(row.module_specifier.as_str()).filter(short),
+                        module: true,
+                    },
+                });
             }
         }
-        let mut visited = HashSet::from([id]);
-        let mut frontier = vec![id];
-        'walk: for _ in 0..depth {
-            let mut following = Vec::new();
-            for target in frontier {
-                let Some(mut edges) = incoming.remove(&target) else {
-                    continue;
-                };
-                control.checkpoint()?;
-                edges.sort_unstable_by_key(|&(source, edge)| {
-                    self.index.anchors[source].as_ref().map(|anchor| {
-                        let symbol = &sealed.symbols().symbols[source];
-                        (
-                            self.index.files[anchor.file].0,
-                            sealed.snapshot().files[anchor.file].logical_path.as_str(),
-                            edge.evidence_span,
-                            anchor.span,
-                            symbol.qualified_name.as_str(),
-                            symbol.kind.as_str(),
-                            edge.authority,
-                        )
-                    })
-                });
-                for (source, edge) in edges {
-                    control.checkpoint()?;
-                    if self.result.relations.len() == self.limit {
-                        self.result.truncated = true;
-                        break 'walk;
-                    }
-                    if self.connect(source, target)? {
-                        self.result.relations.push(facts::relation(edge)?);
-                    }
-                    if visited.insert(source) {
-                        if visited.len() > VISIT_LIMIT {
-                            self.result.truncated = true;
-                            break 'walk;
-                        }
-                        following.push(source);
-                    }
+        Ok(())
+    }
+
+    fn related(&mut self) -> Result<bool> {
+        let (operation, depth) = (self.query.operation, self.query.depth);
+        let id = match self.resolve(&self.query.selector)? {
+            None => return Ok(false),
+            Some(None) => return Ok(true),
+            Some(Some(id)) => id,
+        };
+        self.add(Node::Symbol(id))?;
+        let (direction, follow) = match operation {
+            Operation::Callees => (Direction::Outgoing, Follow::Calls),
+            Operation::References => (Direction::Incoming, Follow::Everything),
+            Operation::Impact => (Direction::Incoming, Follow::Dependencies),
+            _ => (Direction::Incoming, Follow::Calls),
+        };
+        let mut graph = self.collect(direction, follow, (depth == 1).then_some(id))?;
+        if matches!(operation, Operation::References | Operation::Impact) {
+            self.add_imports(&mut graph, operation == Operation::Impact)?;
+        }
+        if operation == Operation::Tests {
+            let tests = self.index.tests(self.control)?;
+            self.group(&mut graph, id, &tests, false)?;
+        } else {
+            let walk = graph.walk(
+                [Node::Symbol(id)],
+                follow,
+                depth,
+                VISIT_LIMIT,
+                None,
+                self.control,
+            )?;
+            self.result.truncated |= walk.truncated;
+            for edge in walk.edges {
+                self.connect(&graph, edge)?;
+            }
+        }
+        if operation == Operation::References {
+            self.membership(&mut graph, id)?;
+        }
+        self.references(id)?;
+        Ok(true)
+    }
+
+    // A top-level declaration has no containing symbol. Its file is the place
+    // that holds it.
+    fn membership(&mut self, graph: &mut Graph<'a>, id: usize) -> Result<()> {
+        let contained = graph.at(Node::Symbol(id)).iter().any(|&edge| {
+            matches!(graph.edge(edge).evidence, Evidence::Relation(row)
+                if row.kind == RelationEdgeKindV1::Contains)
+        });
+        let Some(anchor) = self.index.selectable(id) else {
+            return Ok(());
+        };
+        let path = &self.index.sealed.snapshot().files[anchor.file].logical_path;
+        if !contained
+            && self
+                .prepared
+                .get(path)
+                .is_some_and(|file| file.window.is_none())
+        {
+            let edge = graph.insert(Edge {
+                source: Node::File(anchor.file),
+                target: Node::Symbol(id),
+                evidence: Evidence::Membership,
+            });
+            self.connect(graph, edge)?;
+        }
+        Ok(())
+    }
+
+    fn group(
+        &mut self,
+        graph: &mut Graph<'a>,
+        id: usize,
+        tests: &HashSet<usize>,
+        direct: bool,
+    ) -> Result<()> {
+        let seed = Node::Symbol(id);
+        let walk = graph.walk(
+            [seed],
+            Follow::Calls,
+            self.query.depth,
+            VISIT_LIMIT,
+            None,
+            self.control,
+        )?;
+        self.result.truncated |= walk.truncated;
+        let mut group = SymbolGroup {
+            symbol: self.identifier(seed),
+            callers: Vec::new(),
+            tests: Vec::new(),
+        };
+        if direct {
+            let mut callers = HashSet::new();
+            for &edge in graph.at(seed) {
+                let Edge {
+                    source, evidence, ..
+                } = graph.edge(edge);
+                if matches!(evidence, Evidence::Relation(_))
+                    && self.connect(graph, edge)?
+                    && callers.insert(source)
+                {
+                    group.callers.push(self.identifier(source));
                 }
             }
-            if following.is_empty() {
-                break;
-            }
-            frontier = following;
         }
-        self.references(id, control)
+        for &node in &walk.visited[1..] {
+            if !matches!(node, Node::Symbol(id) if tests.contains(&id)) {
+                continue;
+            }
+            let mut complete = true;
+            for edge in graph.route(&walk, node) {
+                complete = self.connect(graph, edge)?;
+                if !complete {
+                    break;
+                }
+            }
+            if complete {
+                group.tests.push(self.identifier(node));
+            }
+        }
+        self.result
+            .symbol_groups
+            .get_or_insert_with(Vec::new)
+            .push(group);
+        Ok(())
     }
 
-    fn member_calls(
-        &mut self,
-        id: usize,
-        control: &Control,
-    ) -> Result<(HashSet<usize>, HashSet<usize>)> {
-        let index = self.index;
+    fn affected(&mut self) -> Result<bool> {
+        let selector = &self.query.selector;
+        let limit = self.limit.min(GROUP_LIMIT);
+        let (ids, total) =
+            self.index
+                .candidates(selector, self.query.ranges.as_deref(), limit, self.control)?;
+        self.result.state = "not-required".to_owned();
+        self.result.truncated = total > limit;
+        if let Some(file) = selector
+            .path
+            .as_ref()
+            .and_then(|path| self.index.file(path))
+        {
+            self.add_file(file)?;
+        }
+        let mut selected = Vec::with_capacity(ids.len());
+        for id in ids {
+            if self.add(Node::Symbol(id))? {
+                selected.push(id);
+            }
+        }
+        let mut graph = self.collect(Direction::Incoming, Follow::Calls, None)?;
+        self.add_imports(&mut graph, false)?;
+        let tests = self.index.tests(self.control)?;
+        for &id in &selected {
+            self.group(&mut graph, id, &tests, true)?;
+        }
+        // Keep import context separate from the direct caller and test lists.
+        for id in selected {
+            for &edge in graph.at(Node::Symbol(id)) {
+                if matches!(graph.edge(edge).evidence, Evidence::Import { .. }) {
+                    self.connect(&graph, edge)?;
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    fn path(&mut self) -> Result<bool> {
+        let to = self
+            .query
+            .to
+            .as_ref()
+            .ok_or_else(|| native_error("missing path destination"))?;
+        let mut search = PathSearch {
+            found: false,
+            visited_symbols: 0,
+            walk_truncated: false,
+            unresolved_endpoint: None,
+        };
+        let mut ends = Vec::with_capacity(2);
+        for (endpoint, selector) in [("from", &self.query.selector), ("to", to)] {
+            let Some(selected) = self.resolve(selector)? else {
+                return Ok(false);
+            };
+            let Some(id) = selected else {
+                search.unresolved_endpoint = Some(endpoint.to_owned());
+                break;
+            };
+            ends.push(id);
+        }
+        if let &[from, to] = ends.as_slice() {
+            self.result.candidates = ends
+                .iter()
+                .map(|&id| self.identifier(Node::Symbol(id)))
+                .collect();
+            let (seed, stop) = (Node::Symbol(from), Node::Symbol(to));
+            let mut graph = self.collect(Direction::Outgoing, Follow::Calls, None)?;
+            let walk = graph.walk(
+                [seed],
+                Follow::Calls,
+                self.query.depth,
+                VISIT_LIMIT,
+                Some(stop),
+                self.control,
+            )?;
+            search.visited_symbols = u32::try_from(walk.visited.len()).map_err(native_error)?;
+            search.walk_truncated = walk.truncated;
+            self.result.truncated |= walk.truncated;
+            if walk.reached(stop) {
+                // Never split a route to fit the requested bounds.
+                if !self.add(seed)? {
+                    return Ok(false);
+                }
+                for edge in graph.route(&walk, stop) {
+                    if !self.connect(&graph, edge)? {
+                        return Ok(false);
+                    }
+                }
+                search.found = true;
+            }
+        }
+        self.result.path_search = Some(search);
+        Ok(true)
+    }
+
+    fn member_calls(&mut self, id: usize) -> Result<(HashSet<usize>, HashSet<usize>)> {
+        let (index, control) = (self.index, self.control);
         let symbols = &index.sealed.symbols().symbols;
         let selected = &symbols[id];
         let mut sources = HashSet::new();
         let mut sites = HashSet::new();
-        if selected.kind != "method" {
+        if selected.kind != "method"
+            || !matches!(
+                self.query.operation,
+                Operation::Callers | Operation::References
+            )
+        {
             return Ok((sources, sites));
         }
         let mut calls = MemberCalls {
@@ -641,7 +1115,7 @@ impl Render<'_> {
                 calls.same_name_count += 1;
             }
         }
-        let Some((exact, suffix)) = self.member else {
+        let Some((exact, suffix)) = &self.query.member else {
             self.result.member_calls = Some(calls);
             return Ok((sources, sites));
         };
@@ -662,7 +1136,7 @@ impl Render<'_> {
                     break;
                 }
                 sites.insert(ordinal);
-                if !self.ids.contains(&source) && sources.insert(source) {
+                if !self.ids.contains(&Node::Symbol(source)) && sources.insert(source) {
                     calls.sources.push(self.symbol(source, anchor));
                     self.add_file(anchor.file)?;
                 }
@@ -672,9 +1146,9 @@ impl Render<'_> {
         Ok((sources, sites))
     }
 
-    fn references(&mut self, id: usize, control: &Control) -> Result<()> {
-        let (sources, sites) = self.member_calls(id, control)?;
-        let index = self.index;
+    fn references(&mut self, id: usize) -> Result<()> {
+        let (sources, sites) = self.member_calls(id)?;
+        let (index, control) = (self.index, self.control);
         let mut related = 0;
         let mut supplemental = 0;
         let mut incomplete = HashSet::new();
@@ -687,7 +1161,7 @@ impl Render<'_> {
             let Some(source) = index.ordinal(&row.from_occurrence) else {
                 continue;
             };
-            let related_source = self.ids.contains(&source);
+            let related_source = self.ids.contains(&Node::Symbol(source));
             let count = if related_source {
                 &mut related
             } else if sources.contains(&source) {
