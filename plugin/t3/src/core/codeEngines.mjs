@@ -6,8 +6,7 @@ import * as Fiber from 'effect/Fiber';
 import * as Option from 'effect/Option';
 import * as Scope from 'effect/Scope';
 import * as ScopedCache from 'effect/ScopedCache';
-import * as Semaphore from 'effect/Semaphore';
-import { defaultDeadlineMs } from './deadline.ts';
+import { makeReads, workerReads } from './readLimits.ts';
 
 export const retainedCheckouts = 2;
 
@@ -57,13 +56,7 @@ export const makeCodeEngines = ({ open, capacity = retainedCheckouts }) => Effec
   });
   const release = root => ScopedCache.invalidate(slots, root);
   const peek = root => Effect.map(ScopedCache.getOption(slots, root), Option.getOrUndefined);
-  const access = yield* Semaphore.make(1);
   let generation = 0;
-
-  const withExclusiveRead = (read, absent) => read.pipe(
-    access.withPermitsIfAvailable(1),
-    Effect.map(Option.getOrElse(absent)),
-  );
 
   const retain = root => ScopedCache.get(slots, root);
   const runNative = (slot, use) => drain(() => use(slot.engine), slot.cancel);
@@ -101,13 +94,14 @@ export const makeCodeEngines = ({ open, capacity = retainedCheckouts }) => Effec
   ));
 
   return {
-    withExclusiveRead, runNative, index, temporary, peek, release, retain,
+    runNative, index, temporary, peek, release, retain,
     releaseWhere: predicate => Effect.flatMap(ScopedCache.entries(slots), entries =>
       Effect.forEach(entries.filter(([, slot]) => predicate(slot)), ([root]) => release(root), { discard: true })),
   };
 });
 
-export function ownCodeEngines(options) {
+export function ownCodeEngines({ limits = workerReads, ...options }) {
+  const reads = makeReads(limits);
   const scope = Effect.runSync(Scope.make());
   const engines = Effect.runSync(Scope.provide(makeCodeEngines(options), scope));
   const stop = new AbortController();
@@ -115,20 +109,21 @@ export function ownCodeEngines(options) {
   let closing;
   const read = (request, absent) => Effect.suspend(() => {
     if (signal.aborted) return Effect.fail(signal.reason);
-    const admitted = engines.withExclusiveRead(request, absent);
+    const admitted = reads.exclusive(request).pipe(Effect.catchTag('ReaderBusy', () => Effect.sync(absent)));
     return Effect.acquireUseRelease(Effect.forkIn(admitted, scope), Fiber.join, Fiber.interrupt);
   });
+  const within = effect => reads.within('read', effect);
   const run = async effect => {
     signal.throwIfAborted();
     try {
-      return await Effect.runPromise(Effect.timeout(effect, defaultDeadlineMs));
+      return await Effect.runPromise(within(effect));
     } catch (error) {
       signal.throwIfAborted();
       throw error;
     }
   };
   return {
-    engines, read, run, signal,
+    engines, read, within, run, signal,
     start: effect => Effect.runPromiseExit(Effect.forkIn(effect, scope).pipe(Effect.flatMap(Fiber.join)))
       .then(exit => Exit.isSuccess(exit) ? exit.value : null),
     close() {

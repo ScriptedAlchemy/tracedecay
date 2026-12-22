@@ -1,16 +1,16 @@
 //! Bounded read of the same sealed occurrences and relations used by impact.
 //! Byte spans refer exclusively to the sanitized file digest returned with them.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 use napi::Result;
 use napi_derive::napi;
-use tracedecay_code_index::chunks::CodeIndexUnresolvedReferenceV1;
+use tracedecay_code_index::chunks::{CodeIndexImportEvidenceV1, CodeIndexUnresolvedReferenceV1};
 use tracedecay_code_index::languages::{LanguageRegistry, StaticLanguageRegistry};
 use tracedecay_code_index::lineage::LineageSymbolRecordV1;
-use tracedecay_code_index::test_attribution::GenerationTestJoinDispositionV1;
 use tracedecay_domain::{
     CanonicalRelationEdgeV1, SanitizedCodeFileV1, SnapshotFileDispositionV1, SourceSpan,
+    SymbolOccurrenceId,
 };
 
 use crate::capture::PreparedFile;
@@ -176,6 +176,48 @@ pub(crate) fn reference(row: &CodeIndexUnresolvedReferenceV1) -> Reference {
     }
 }
 
+pub(crate) struct ImportRow<'a> {
+    pub row: &'a CodeIndexImportEvidenceV1,
+    pub checked: bool,
+    pub statement: Option<SourceSpan>,
+    pub target_path: Option<&'a str>,
+    pub target_symbol: Option<SymbolOccurrenceId>,
+}
+
+/// Sealed import rows with their targets, when the caller asks to resolve them.
+pub(crate) fn imports<'a>(
+    index: &'a GenerationIndex,
+    prepared: &'a BTreeMap<String, PreparedFile>,
+    resolve: bool,
+    control: &'a Control,
+) -> Result<impl Iterator<Item = Result<ImportRow<'a>>>> {
+    let sealed = &index.sealed;
+    let mut targets = if resolve && !sealed.imports().is_empty() {
+        Some(sealed.import_targets(control).map_err(production_error)?)
+    } else {
+        None
+    };
+    Ok(sealed.imports().iter().map(move |row| {
+        let target = targets
+            .as_mut()
+            .and_then(Iterator::next)
+            .transpose()
+            .map_err(production_error)?
+            .flatten();
+        let checked = target.is_some();
+        Ok(ImportRow {
+            row,
+            checked,
+            statement: prepared
+                .get(&row.logical_path)
+                .filter(|_| checked)
+                .and_then(|file| file.import_statement(row.span)),
+            target_path: target.as_ref().and_then(|target| target.path),
+            target_symbol: target.and_then(|target| target.symbol),
+        })
+    }))
+}
+
 // Refuse an oversized intermediate read as a unit. Truncating the census
 // before selector resolution would silently turn ambiguous names into hits.
 pub(crate) fn read(
@@ -201,19 +243,7 @@ pub(crate) fn read(
         charge(128 + row.logical_path.len())?;
         files.push(file(row)?);
     }
-    let provider = sealed.test_attribution_read();
-    let mut tests = HashSet::new();
-    if let Some(evidence) = &provider.evidence {
-        for record in &evidence.records {
-            control.checkpoint()?;
-            if matches!(
-                record.disposition,
-                GenerationTestJoinDispositionV1::Current { .. }
-            ) {
-                tests.insert(&record.attribution.test_occurrence);
-            }
-        }
-    }
+    let tests = index.tests(control)?;
     let mut symbols = Vec::new();
     for (ordinal, row) in sealed.symbols().symbols.iter().enumerate() {
         let (path, span) = index
@@ -225,7 +255,7 @@ pub(crate) fn read(
                 + row.qualified_name.len()
                 + row.signature.as_ref().map_or(0, String::len),
         )?;
-        let mut entry = symbol(row, path, span, tests.contains(&row.occurrence));
+        let mut entry = symbol(row, path, span, tests.contains(&ordinal));
         entry.potential_test = index
             .limited_test_roots
             .as_ref()
@@ -244,41 +274,28 @@ pub(crate) fn read(
         unresolved.push(reference(row));
     }
     let mut imports = Vec::new();
-    let mut targets = if resolve_imports && !sealed.imports().is_empty() {
-        Some(sealed.import_targets(control).map_err(production_error)?)
-    } else {
-        None
-    };
-    for row in sealed.imports() {
-        let target = targets
-            .as_mut()
-            .and_then(Iterator::next)
-            .transpose()
-            .map_err(production_error)?
-            .flatten();
-        let module_checked = target.is_some();
-        let statement = prepared
-            .get(&row.logical_path)
-            .filter(|_| module_checked)
-            .and_then(|file| file.import_statement(row.span));
-        let target_path = target.as_ref().and_then(|row| row.path);
-        let target_symbol = target.and_then(|row| row.symbol);
+    for import in self::imports(index, prepared, resolve_imports, control)? {
+        let import = import?;
+        let row = import.row;
         charge(
             192 + row.logical_path.len()
                 + row.module_specifier.len()
-                + target_path.map_or(0, str::len)
-                + target_symbol.as_ref().map_or(0, |id| id.as_str().len())
+                + import.target_path.map_or(0, str::len)
+                + import
+                    .target_symbol
+                    .as_ref()
+                    .map_or(0, |id| id.as_str().len())
                 + row.imported_name.as_ref().map_or(0, String::len),
         )?;
         imports.push(Import {
             path: row.logical_path.clone(),
             specifier: row.module_specifier.clone(),
-            module_checked,
-            target_path: target_path.map(str::to_owned),
-            target_symbol: target_symbol.map(|id| id.to_string()),
+            module_checked: import.checked,
+            target_path: import.target_path.map(str::to_owned),
+            target_symbol: import.target_symbol.map(|id| id.to_string()),
             imported_name: row.imported_name.clone(),
-            statement_start: statement.map(|span| span.start_byte as u32),
-            statement_end: statement.map(|span| span.end_byte as u32),
+            statement_start: import.statement.map(|span| span.start_byte as u32),
+            statement_end: import.statement.map(|span| span.end_byte as u32),
             start_byte: row.span.start_byte as u32,
         });
     }

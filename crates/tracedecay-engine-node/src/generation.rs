@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
@@ -9,11 +9,9 @@ use tracedecay_code_index::production::{
     CodeIndexBuildRequestV1, CodeIndexGenerationScopeV1, CodeIndexProductionConfigV1,
     CodeIndexProductionOwnerV1, CodeIndexRepositoryParseIdentityV1, MemorySealedPublicationStoreV1,
 };
-use tracedecay_code_index::test_attribution::GenerationTestJoinDispositionV1;
 use tracedecay_domain::{
     ChunkerRevision, CommitId, PolicyRevisionId, PrivacyDomainId, ProjectionKeyV1,
-    ProjectionKindV1, RelationEdgeKindV1, RepositoryDirtyStateV1, SnapshotFileDispositionV1,
-    SymbolOccurrenceId, canonical_sha256,
+    ProjectionKindV1, RepositoryDirtyStateV1, SnapshotFileDispositionV1, canonical_sha256,
 };
 use tracedecay_process_resources::resident_memory::{
     ProcessResidentMemoryV1, ResidentMemoryComponentIdV1, ResidentMemoryKeyV1,
@@ -22,7 +20,8 @@ use tracedecay_process_resources::resident_memory::{
 
 use crate::capture::{Capture, PreparedFile, SourceFile, SourceWindow, capture};
 use crate::facts::{self, Facts};
-use crate::selector::{GenerationIndex, is_declaration_kind};
+use crate::selector::{GenerationIndex, Query, Selection};
+use crate::traversal::{Direction, Follow, Graph, Node};
 use crate::{Control, Scope, native_error, production_error};
 
 const RESULT_LIMIT: usize = 256;
@@ -276,6 +275,10 @@ impl Generation {
         facts::read(&self.index, &self.prepared, control, resolve_imports)
     }
 
+    pub(crate) fn select(&self, query: &Query, control: &Control) -> Result<Selection> {
+        self.index.select(&self.prepared, query, control)
+    }
+
     pub(crate) fn impact(
         &self,
         path: &str,
@@ -313,10 +316,11 @@ impl Generation {
                 row.start_line.saturating_add(1),
             ))
         };
-        let related = |id: &SymbolOccurrenceId| {
-            self.index.ordinal(id).and_then(entry).ok_or_else(|| {
+        let related = |node: Node| match node {
+            Node::Symbol(ordinal) => entry(ordinal).ok_or_else(|| {
                 native_error("sealed relation references an unavailable symbol anchor")
-            })
+            }),
+            Node::File(_) => Err(native_error("a call names a file instead of a symbol")),
         };
         // Only bound the display rows. All matching occurrences still participate
         // in ambiguity checks, incoming calls and test attribution.
@@ -328,16 +332,13 @@ impl Generation {
             }
         };
         let mut selected = BTreeSet::new();
-        let mut targets = HashSet::new();
-        for (ordinal, symbol) in symbols.iter().enumerate() {
+        let mut targets = Vec::new();
+        for ordinal in 0..symbols.len() {
             control.checkpoint()?;
-            if let Some(row) = entry(ordinal)
-                && path == row.0
-                && is_declaration_kind(&symbol.kind)
-                && name
-                    .is_none_or(|name| name == symbol.simple_name || name == symbol.qualified_name)
+            if self.index.declares(ordinal, Some(path), name)
+                && let Some(row) = entry(ordinal)
             {
-                targets.insert(&symbol.occurrence);
+                targets.push(Node::Symbol(ordinal));
                 keep(&mut selected, row);
             }
         }
@@ -352,34 +353,36 @@ impl Generation {
         if targets.is_empty() || (name.is_some() && targets.len() > 1) {
             return Ok(result);
         }
+        // Sanitized declarations outside the verified window still take part.
+        let mut calls = Graph::collect(
+            &self.index,
+            Direction::Incoming,
+            Follow::Calls,
+            None,
+            |_| true,
+            control,
+        )?;
+        let known = self.index.tests(control)?;
+        let walk = calls.walk(
+            targets.iter().copied(),
+            Follow::Calls,
+            u32::MAX,
+            usize::MAX,
+            None,
+            control,
+        )?;
         let mut callers = BTreeSet::new();
-        for edge in sealed.edges() {
-            control.checkpoint()?;
-            if edge.kind == RelationEdgeKindV1::Calls && targets.contains(&edge.to_occurrence) {
-                keep(&mut callers, related(&edge.from_occurrence)?);
+        for &target in &targets {
+            for &edge in calls.at(target) {
+                keep(&mut callers, related(calls.edge(edge).source)?);
             }
         }
         result.callers = entries(callers);
         let mut tests = BTreeSet::new();
-        let attribution = sealed.test_attribution_read();
-        if let Some(join) = &attribution.evidence {
-            for record in &join.records {
-                control.checkpoint()?;
-                if matches!(
-                    record.disposition,
-                    GenerationTestJoinDispositionV1::Current { .. }
-                ) {
-                    for covered in &record.covered_occurrences {
-                        control.checkpoint()?;
-                        if targets.contains(&covered.occurrence_id) {
-                            keep(&mut tests, related(&record.attribution.test_occurrence)?);
-                            break;
-                        }
-                    }
-                }
+        for &node in &walk.visited {
+            if matches!(node, Node::Symbol(ordinal) if known.contains(&ordinal)) {
+                keep(&mut tests, related(node)?);
             }
-        } else if !self.coverage.test_attribution_limited {
-            return Err(native_error("generation test attribution unavailable"));
         }
         result.tests = entries(tests);
         Ok(result)
