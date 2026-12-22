@@ -41,6 +41,7 @@ function newer(a: Observation, b: Observation) {
 
 export function squadForProject(
   scope: string, threads: readonly ThreadSummary[], incomplete: boolean, actorCount?: number, lastReplayGap?: ReplayGap,
+  saved = false,
 ): Squad {
   const profiles = new Map<string, Observation>();
   const statuses = new Map<string, Observation>();
@@ -140,6 +141,7 @@ export function squadForProject(
     else reasons.add('Message receipts require both owning threads in the loaded project.');
   }
   deliveries.sort(deliveryOrder);
+  if (saved) reasons.add('This is saved activity. T3 is still catching up, so newer threads and activity can be missing.');
   const coverage = incomplete || [...reasons].some(reason => !reason.startsWith('Message receipts')) ? 'partial' : 'complete';
   if (lastReplayGap) {
     const { afterSequence, throughSequence } = lastReplayGap;

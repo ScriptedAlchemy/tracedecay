@@ -494,7 +494,7 @@ test('Bramblewick replays recorded work from canonical T3 storage',
     const { outcome, first } = await run(Effect.gen(function* () {
       const end = performance.now() + 10000;
       let response = yield* readRoster();
-      while (response.outcome.status === 'busy' && performance.now() < end) {
+      while (['busy', 'saved'].includes(response.outcome.status) && performance.now() < end) {
         yield* Effect.sleep('35 millis');
         response = yield* readRoster();
       }
