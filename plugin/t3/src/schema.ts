@@ -52,7 +52,7 @@ const actor = Schema.Struct({
   files: Schema.optionalKey(Schema.Array(Schema.Struct({
     id: Schema.String, kind: Schema.Literals(['file_change', 'checkpoint']), path: Schema.String,
     status: Schema.String, at: Schema.String, checkoutId: nullable,
-    previousPath: Schema.optionalKey(Schema.String),
+    previousPath: Schema.optionalKey(Schema.String), refused: Schema.optionalKey(Schema.Literal(true)),
     revision: Schema.optionalKey(Schema.String), action: Schema.optionalKey(Schema.String),
     additions: Schema.optionalKey(Schema.Int), deletions: Schema.optionalKey(Schema.Int),
   }))),

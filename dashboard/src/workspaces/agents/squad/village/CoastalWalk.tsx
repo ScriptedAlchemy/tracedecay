@@ -18,6 +18,7 @@ import { graphCoverage, roadNames } from './worldmap.ts';
 import type { Loading } from './interiors.ts';
 import type { InteriorView } from './program.ts';
 import { Symbols, type SymbolTrip } from './Symbols.tsx';
+import { changeWitness } from './changeWitness.ts';
 import { SourceDirectory, type SourceVisit } from './SourceDirectory.tsx';
 import { CivicDoor } from './CivicInterior.tsx';
 import { CivicLabels } from './CivicLabels.tsx';
@@ -1099,6 +1100,7 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
       allowLocalIndex={value?.source === 'indexed'} revision={value?.head} inspect={inspectPath}
       show={graphics.room} pickDefinition={graphics.pickDefinition} pickStation={graphics.pickStation}
       observations={owner?.actor.files} checkoutId={value?.checkoutId}
+      witness={value && (file => changeWitness(people, discriminators, value.checkoutId, file, projectWork))}
       readPlaces={workspace ? undefined : projectWork?.readPlaces} />;
   }
   const named = overview ? mapTags.find(tag => tag.key === namedKey) : undefined;

@@ -1,0 +1,335 @@
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { ChangedDeclaration, FileChange, FileReach, ProjectWork, Reached } from '../model.ts';
+import { changeStages, shortId, type CheckedPull, type StageEvidence } from './changeStages.ts';
+import type { ChangeBoard } from './changeBoard.ts';
+import { FileAddress } from './FileFront.tsx';
+import './ChangeRoom.css';
+
+/** What the squad knows about one file, apart from the content the worker compares. */
+export type ChangeWitness = Pick<StageEvidence, 'attempts' | 'running' | 'testRuns'> &
+  Pick<ProjectWork, 'readChecks' | 'readEdits'> & { readonly pulls: readonly CheckedPull['item'][] };
+export type ChangeFocus = Pick<ChangedDeclaration, 'name' | 'owner'>;
+
+type Props = {
+  path: string;
+  checkoutId: string;
+  head: string | null;
+  /** Digest of the file whose rooms are open. Reach is read for these bytes only. */
+  digest: string;
+  read: NonNullable<ProjectWork['readPlaces']>;
+  witness?: ChangeWitness | undefined;
+  focus?: ChangeFocus | undefined;
+  /** The symbol to ask about, when this declaration has a room in the open file. */
+  symbolOf: (row: ChangedDeclaration) => string | undefined;
+  enter: (row: ChangedDeclaration) => void;
+  follow: (to: Reached, from: ChangedDeclaration, signal: AbortSignal) => Promise<string | undefined>;
+  travels: boolean;
+  inspect?: (() => void) | undefined;
+  pin: (board: ChangeBoard | undefined) => void;
+  back: () => void;
+};
+
+const recheckEvery = 4000;
+const withdrawn = 'This change can no longer be checked, so its lines were cleared.';
+const shapes: Record<Exclude<FileChange['shape'], 'text'>, string> = {
+  binary: 'Binary file. Only its size and identity are compared.',
+  large: 'Larger than 1 MiB. Only its size and identity are compared.',
+  filtered: 'Git stores a filtered form of this file, so its lines are not compared.',
+  special: 'A link, folder or submodule. It has no lines to compare.',
+  withheld: 'This text could not be cleared of credentials, so its lines are withheld.',
+};
+const verbs = { added: 'Added', removed: 'Removed', changed: 'Changed' } as const;
+const standings = { yes: 'Yes', no: 'No', unknown: 'Unknown' } as const;
+type Side = 'both' | 'before' | 'after';
+const sides: readonly [Side, string][] = [['before', 'Before'], ['both', 'Change'], ['after', 'After']];
+const same = (a: ChangeFocus, b: ChangeFocus) => a.name === b.name && a.owner === b.owner;
+const bytes = (size: number) => size < 1024 ? size + ' B' : (size / 1024).toFixed(size < 10240 ? 1 : 0) + ' KiB';
+
+function inDeclaration(row: FileChange['rows'][number], { change, line, endLine }: ChangedDeclaration) {
+  const at = change === 'removed' ? row.old : row.new;
+  return row.kind !== ' ' && at !== undefined && line <= at && at <= endLine;
+}
+
+export function ChangeRoom({ path, checkoutId, head, digest, read, witness, focus, symbolOf, enter, follow, travels, inspect, pin, back }: Props) {
+  const [against, compare] = useState<FileChange['comparison']>();
+  const [change, setChange] = useState<FileChange>();
+  const [error, fail] = useState('');
+  const [busy, reading] = useState(true);
+  const [outdated, setOutdated] = useState(false);
+  const [attempt, again] = useState(0);
+  const [side, look] = useState<Side>('both');
+  const [hunk, turn] = useState(0);
+  const [chosen, choose] = useState<ChangedDeclaration>();
+  const [reach, setReach] = useState<FileReach>();
+  const [pulls, setPulls] = useState<readonly CheckedPull[]>([]);
+  const [edits, setEdits] = useState<StageEvidence['edits']>();
+  const actions = useRef<AbortController | null>(null);
+  const heading = useRef<HTMLElement>(null);
+
+  useLayoutEffect(() => {
+    const panel = heading.current?.closest<HTMLElement>('.td-symbols');
+    panel?.focus({ preventScroll: true });
+    if (panel) panel.scrollTop = 0;
+    return () => { actions.current?.abort(); };
+  }, []);
+
+  // Read once, then ask only whether that answer still holds. A new answer never replaces lines being read.
+  useLayoutEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let shown: FileChange | undefined;
+    let missed = 0;
+    const address = { checkoutId, head, path, change: true as const };
+    const clear = (message: string) => {
+      shown = undefined;
+      setChange(undefined);
+      setReach(undefined);
+      setEdits(undefined);
+      setPulls([]);
+      fail(message);
+    };
+    setChange(undefined);
+    setReach(undefined);
+    choose(undefined);
+    setOutdated(false);
+    turn(0);
+    fail('');
+    reading(true);
+    async function check() {
+      try {
+        const result = await read({ ...address, ...(against && { against }), ...(shown && { known: shown.revision }) }, signal);
+        if (signal.aborted) return;
+        if (result.state === 'change' && result.checkoutId === checkoutId && result.head === head && result.path === path) {
+          missed = 0;
+          if (shown) return setOutdated(true);
+          shown = result;
+          setChange(result);
+          const wanted = focus && result.declarations?.find(row => same(row, focus));
+          if (wanted) {
+            choose(wanted);
+            turn(result.rows.find(row => inDeclaration(row, wanted))?.hunk ?? 0);
+          }
+        } else if (result.state === 'unchanged' && shown && result.revision === shown.revision) missed = 0;
+        else if (result.state === 'stale') {
+          if (shown) return setOutdated(true);
+          return clear('The file changed while it was being read. Try again.');
+        } else if (result.state === 'unavailable' && result.cause === 'timeout') {
+          if (!shown) return clear('Comparing this file took too long. Try again.');
+          if (++missed > 1) return clear(withdrawn);
+        } else return clear(shown ? withdrawn : 'This file’s change could not be read from the checkout.');
+      } catch {
+        if (!signal.aborted) clear(shown ? withdrawn : 'This file’s change could not be read from the checkout.');
+        return;
+      } finally {
+        if (!signal.aborted) reading(false);
+      }
+      schedule();
+    }
+    function schedule() {
+      clearTimeout(timer);
+      if (!signal.aborted && shown && !document.hidden) timer = setTimeout(() => void check(), recheckEvery);
+    }
+    document.addEventListener('visibilitychange', schedule);
+    void check();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', schedule);
+    };
+  }, [read, path, checkoutId, head, against, attempt]);
+
+  const revision = change?.revision;
+  const linked = JSON.stringify(witness?.pulls.map(item => [item.id, item.snapshot?.syncedAt]));
+  const readChecks = witness?.readChecks, readEdits = witness?.readEdits;
+  useEffect(() => {
+    if (!revision || !witness) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    setPulls(witness.pulls.map(item => ({ item, report: undefined })));
+    if (readChecks) for (const item of witness.pulls) {
+      readChecks(item, signal).then(report => {
+        if (!signal.aborted) setPulls(rows => rows.map(row => row.item.id === item.id ? { item, report } : row));
+      }, () => { /* An unread check stays unknown. */ });
+    }
+    return () => controller.abort();
+  }, [revision, linked, !readChecks]);
+  const recorded = witness?.attempts.length ?? 0;
+  useEffect(() => {
+    if (!revision || !readEdits || !recorded) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    readEdits(path, signal).then(value => { if (!signal.aborted) setEdits(value); }, () => { /* Unread edits prove nothing. */ });
+    return () => controller.abort();
+  }, [revision, path, recorded, !readEdits]);
+
+  const stages = useMemo(() => change && changeStages({
+    change, outdated, pulls, edits, attempts: witness?.attempts ?? [], running: witness?.running ?? [], testRuns: witness?.testRuns ?? 0,
+  }), [change, outdated, pulls, edits, witness]);
+  const rows = useMemo(() => change?.rows.filter(row => row.hunk === hunk &&
+    (side === 'both' || row.kind === ' ' || row.kind === (side === 'before' ? '-' : '+'))) ?? [], [change, hunk, side]);
+  const name = path.split('/').at(-1)!;
+  const endings = change?.shape === 'text' && change.endings && !change.hunks;
+  const notice = !change ? undefined : change.shape !== 'text' ? shapes[change.shape].split('.')[0]
+    : endings ? 'Only line endings differ' : !change.hunks ? 'No changed lines' : undefined;
+  const shown: ChangeBoard | undefined = change && stages && {
+    title: chosen ? chosen.name + ' · ' + name : name,
+    page: change.hunks > 1 ? `${hunk + 1} of ${change.hunks}` : side === 'both' ? '' : side === 'before' ? 'Before' : 'After',
+    added: change.added, removed: change.removed, rows, ...(notice && { notice }),
+    stages: stages.map(({ key, standing }) => ({ key, standing })),
+  };
+  // Agent records refresh often. Redraw the board only when what it shows changes.
+  const signature = shown && JSON.stringify(shown);
+  useLayoutEffect(() => pin(signature ? JSON.parse(signature) as ChangeBoard : undefined), [pin, signature]);
+  useLayoutEffect(() => () => pin(undefined), [pin]);
+
+  function act() {
+    actions.current?.abort();
+    const controller = new AbortController();
+    actions.current = controller;
+    reading(true);
+    fail('');
+    return controller.signal;
+  }
+  async function more() {
+    if (change?.next == null) return;
+    const signal = act();
+    try {
+      const page = await read({ checkoutId, head, path, change: true, ...(against && { against }),
+        revision: change.revision, offset: change.next }, signal);
+      if (signal.aborted) return;
+      if (page.state === 'change' && page.revision === change.revision && page.offset === change.next)
+        setChange({ ...change, rows: [...change.rows, ...page.rows], next: page.next });
+      else if (page.state === 'stale') setOutdated(true);
+      else fail('More lines could not be read. Try again.');
+    } catch {
+      if (!signal.aborted) fail('More lines could not be read. Try again.');
+    } finally {
+      if (!signal.aborted) reading(false);
+    }
+  }
+  function select(row: ChangedDeclaration) {
+    choose(row);
+    setReach(undefined);
+    const at = change?.rows.find(line => inDeclaration(line, row));
+    if (at) turn(at.hunk);
+  }
+  async function findReach(row: ChangedDeclaration) {
+    const symbol = symbolOf(row);
+    if (!symbol) return;
+    const signal = act();
+    try {
+      const result = await read({ checkoutId, head, path, digest, reach: symbol }, signal);
+      if (signal.aborted) return;
+      if (result.state === 'reach' && result.digest === digest && result.symbol === symbol) setReach(result);
+      else if (result.state === 'stale') setOutdated(true);
+      else fail('Callers and tests could not be read. Try again.');
+    } catch {
+      if (!signal.aborted) fail('Callers and tests could not be read. Try again.');
+    } finally {
+      if (!signal.aborted) reading(false);
+    }
+  }
+  async function go(to: Reached, from: ChangedDeclaration) {
+    const signal = act();
+    const problem = await follow(to, from, signal).catch(() => 'That place could not be found. Try again.');
+    if (signal.aborted) return;
+    reading(false);
+    if (problem) fail(problem);
+  }
+  const loaded = change?.rows.at(-1)?.hunk ?? 0;
+  const partial = change?.next != null && hunk >= loaded;
+  const roomy = chosen && chosen.change !== 'removed' ? symbolOf(chosen) : undefined;
+  const lines = side === 'before' ? 'Lines before this change' : side === 'after' ? 'Lines after this change' : 'Changed lines';
+
+  return <div className="td-change">
+    <header ref={heading}>
+      <strong>What changed</strong>
+      <button type="button" onClick={back}>Back</button>
+      <FileAddress path={path} revision={head} />
+    </header>
+    {busy && <p role="status">{change ? 'Checking…' : 'Comparing the file…'}</p>}
+    {error && <p role="alert">{error}</p>}
+    {!change && !busy && <button type="button" onClick={() => again(attempt + 1)}>Try again</button>}
+    {outdated && <p role="status" className="td-change-outdated">This file changed while it was open. You are reading the earlier lines.
+      <button type="button" onClick={() => again(attempt + 1)}>Show the current change</button></p>}
+    {change && stages && <>
+      {change.commit && (change.dirty || change.comparison === 'working') && <div className="td-change-sides" role="group" aria-label="Compare">
+        <button type="button" aria-pressed={change.comparison === 'working'} onClick={() => compare('working')}>Working file</button>
+        <button type="button" aria-pressed={change.comparison === 'commit'} onClick={() => compare('commit')}>Last commit</button>
+      </div>}
+      <small>{change.comparison === 'working'
+        ? change.conflict ? 'Our side of the merge to the working file' : head ? 'HEAD to the working file' : 'Working file, before any commit'
+        : `Commit ${shortId(change.commit!.oid)} · ${new Date(change.commit!.at).toLocaleString()}`}
+        {change.added !== null && ` · +${change.added} −${change.removed}`}</small>
+      {change.before && change.after && change.before.path !== change.after.path &&
+        <small>Renamed from <code>{change.before.path}</code></small>}
+      {!change.before && <small>New file{change.comparison === 'commit' ? ' in this commit' : ' since HEAD'}</small>}
+      {!change.after && <small>File removed</small>}
+      {change.shape !== 'text' && <>
+        <p>{shapes[change.shape]}</p>
+        <small>{change.before ? bytes(change.before.size) : 'No file'} → {change.after ? bytes(change.after.size) : 'no file'}
+          {change.after?.blob && ' · Blob ' + shortId(change.after.blob)}</small>
+      </>}
+      {change.endings && <small>{endings ? 'Only line endings or the final newline differ.' : 'Line endings also differ.'}</small>}
+      {change.shape === 'text' && change.hunks > 0 && <>
+        <div className="td-change-sides" role="group" aria-label="Side">
+          {sides.map(([value, label]) => <button type="button" key={value} aria-pressed={side === value}
+            onClick={() => look(value)}>{label}</button>)}
+        </div>
+        {change.hunks > 1 && <div className="td-change-steps">
+          <button type="button" disabled={!hunk} onClick={() => turn(hunk - 1)}>Previous change</button>
+          <span aria-live="polite">{hunk + 1} of {change.hunks}</span>
+          <button type="button" disabled={hunk >= loaded} onClick={() => turn(hunk + 1)}>Next change</button>
+        </div>}
+        <ol className="td-change-lines" aria-label={lines} tabIndex={0}>
+          {rows.map((row, i) => <li key={i} data-kind={row.kind === '+' ? 'added' : row.kind === '-' ? 'removed' : undefined}>
+            <span>{row.kind === '-' ? row.old : row.new}</span>
+            <b aria-label={row.kind === '+' ? 'Added' : row.kind === '-' ? 'Removed' : undefined}>{row.kind === '-' ? '−' : row.kind}</b>
+            <code>{row.text}{row.cut && <em> … line cut</em>}</code>
+          </li>)}
+        </ol>
+        {!rows.length && <small>{side === 'before' ? 'Nothing was here before.' : 'Nothing is left here.'}</small>}
+        {partial && <button type="button" disabled={busy} onClick={() => void more()}>More lines</button>}
+      </>}
+      {change.declarations && change.declarations.length > 0 && <section aria-label="Changed declarations">
+        <strong>Declarations</strong>
+        <ul>{change.declarations.map((row, i) => <li key={i}>
+          <button type="button" aria-pressed={chosen === row} onClick={() => select(row)}>
+            {verbs[row.change]} {[row.owner, row.name].filter(Boolean).join('.')}
+            <small>{row.kind} · L{row.line} · +{row.added} −{row.removed}{row.uncertain && ' · Name repeats, match uncertain'}</small>
+          </button>
+        </li>)}</ul>
+        {change.declarationsOmitted > 0 && <small>{change.declarationsOmitted} more not listed.</small>}
+      </section>}
+      {change.shape === 'text' && change.hunks > 0 && !change.declarations && <small>Declarations are not analyzed for this file type.</small>}
+      {change.outside && (change.outside.added > 0 || change.outside.removed > 0) &&
+        <small>+{change.outside.added} −{change.outside.removed} outside any declaration</small>}
+      {chosen && <section aria-label={'Follow ' + chosen.name}>
+        {roomy && !outdated ? <>
+          <button type="button" onClick={() => enter(chosen)}>Enter {chosen.name}</button>
+          <button type="button" disabled={busy} onClick={() => void findReach(chosen)}>Callers and tests of {chosen.name}</button>
+        </> : <small>{chosen.change === 'removed' ? 'It has no room now. Its callers cannot be read from the current file.'
+          : 'This version of the declaration has no room in the current file.'}</small>}
+        {reach && ([['Callers', reach.callers], ['Tests', reach.tests]] as const).map(([title, list]) => <div key={title}>
+          <strong>{title}</strong>
+          {!list.length && <small>None found. {reach.limited ? 'Only part of the checkout was read.' : 'Static links can miss some.'}</small>}
+          <ul>{list.map((row, i) => <li key={i}>
+            <button type="button" disabled={busy} onClick={() => void go(row, chosen)}>
+              {travels && row.path !== path ? 'Walk to ' : 'Open '}{row.name}<small>{row.path} · L{row.line}</small>
+            </button>
+          </li>)}</ul>
+        </div>)}
+        {reach && <small>{reach.selection === 'symbol_ambiguous' ? 'Several declarations share this name. ' : ''}Static links from TraceDecay. They do not show that code ran.</small>}
+      </section>}
+      <section aria-label="How far it got">
+        <strong>How far it got</strong>
+        <dl className="td-change-stages">{stages.map(stage => <div key={stage.key} data-standing={stage.standing}>
+          <dt>{stage.title}<b>{standings[stage.standing]}</b></dt>
+          {stage.notes.map((note, i) => <dd key={i}>{note}</dd>)}
+        </div>)}</dl>
+      </section>
+      {inspect && <button type="button" onClick={inspect}>Inspect working file</button>}
+    </>}
+  </div>;
+}

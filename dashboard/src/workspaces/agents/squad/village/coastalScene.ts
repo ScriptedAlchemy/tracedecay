@@ -26,6 +26,7 @@ import { coastalStreets } from './coastalStreets.ts';
 import { functionRoom, pickWorkshop } from './functionRoom.ts';
 import { interiors, type Loading } from './interiors.ts';
 import { fitRoom, frameRoom } from './streetRooms.ts';
+import { changeBoard } from './changeBoard.ts';
 import { fileHouse } from './fileHouse.ts';
 import { civicBuilding } from './civicInterior.ts';
 import { civicHouse } from './civicHouse.ts';
@@ -324,7 +325,8 @@ export function coastalScene(
     const workshop = group(anchor);
     fitRoom(workshop, !('definition' in view));
     if ('file' in view) {
-      fileHouse(workshop, view.file, view.definitions);
+      if (view.board) changeBoard(workshop, view.board);
+      else fileHouse(workshop, view.file, view.definitions);
     } else if ('civic' in view) {
       civicHouse(workshop, view);
     } else {

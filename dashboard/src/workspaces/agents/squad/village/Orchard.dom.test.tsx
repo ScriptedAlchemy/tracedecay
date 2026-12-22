@@ -100,7 +100,7 @@ it('keeps the provider’s check target distinct from the PR head across provide
   const report = {
     state: 'observed', headSha, checksBase: null, pullRequestState: 'open', detailObservedAt: 1000, observedAt: 2000,
     parts: [{ part: 'detail', state: 'observed', observedAt: 1000 }, { part: 'checks', state: 'observed', observedAt: 2000 }],
-    activity: null, counts: [{ status: 'success', count: 1 }], attention: [], approvals: null, incomplete: false,
+    activity: null, checksHidden: false, counts: [{ status: 'success', count: 1 }], attention: [], approvals: null, incomplete: false,
   } as const;
   const readChecks = vi.fn<NonNullable<ProjectWork['readChecks']>>()
     .mockResolvedValueOnce({ ...report, checksCommit: headSha, checksBase: 'b'.repeat(40), checksMatchHead: 'same' })

@@ -65,6 +65,8 @@ export function fileObservations(
     return [];
   }
   const at = DateTime.formatIso(observedAt);
+  // T3 names why a tool did not run. Only a person's refusal rejects the edit itself.
+  const refused = item.toolNonExecutionKind === 'declined' || item.toolNonExecutionKind === 'user-rejected';
   const paths =
     item.type === 'checkpoint'
       ? item.files.map((file) => ({
@@ -110,6 +112,7 @@ export function fileObservations(
         status: item.status,
         at,
         checkoutId,
+        ...(refused && { refused }),
         ...(entry.action && { action: entry.action }),
         ...(previousPath && previousPath !== path && { previousPath }),
         ...(entry.additions !== undefined && { additions: entry.additions }),

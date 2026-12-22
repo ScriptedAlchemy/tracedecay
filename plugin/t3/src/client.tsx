@@ -6,6 +6,7 @@ import { useScopedState } from '../../../dashboard/src/workspaces/agents/squad/s
 import { beginVisit, crossingFor, passage } from '../../../dashboard/src/workspaces/agents/squad/village/threadTravel.ts';
 import { operatorVisit } from '../../../dashboard/src/workspaces/agents/squad/village/operatorVisit.ts';
 import { ResidentEvidence } from './ResidentEvidence.tsx';
+import { readRecordedEdits } from './recordedEdits.ts';
 import { SquadView } from '../../../dashboard/src/workspaces/agents/squad/SquadView.tsx';
 import { AdoptedPanel } from './AdoptedPanel.tsx';
 import { FileRelationships } from './FileRelationships.tsx';
@@ -479,6 +480,9 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
             ...(typeof workspace.followFile === 'string' && { followFile: workspace.followFile }),
           }),
           ...(operator && repository === undefined && { operator }),
+          ...(canInspect && repository === undefined && {
+            readEdits: (path: string, signal: AbortSignal) => readRecordedEdits(client, workspace.scope, path, signal),
+          }),
           linkedHere: (current.work ?? []).filter(w => w.kind === 'pr' && w.linkKey).map(w => w.id),
           async readChecks(item, signal) {
             const link = current.work?.find(w => w.id === item.id);

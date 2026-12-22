@@ -1,0 +1,253 @@
+import { createHash } from 'node:crypto';
+import { lstat } from 'node:fs/promises';
+import { join } from 'node:path';
+import * as Effect from 'effect/Effect';
+import { git } from './git.mjs';
+import { redactCredentials } from './credentials.ts';
+import { diffLines, hunksOf } from './lineDiff.ts';
+import { maxSourceBytes } from './path.ts';
+import { digest, readSource } from './workerSources.mjs';
+
+const changeRowBytes = 36_000;
+const maxDeclarations = 64;
+const maxLineLength = 400;
+const examinedCheckpoints = 24;
+const checkpointRefs = 'refs/t3/orchestration-v2/checkpoints';
+
+const blobId = (bytes, head) => createHash(head?.length === 64 ? 'sha256' : 'sha1')
+  .update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+const literal = '--literal-pathspecs';
+const isText = bytes => !bytes.includes(0);
+
+/** The regular file that a commit holds at a path. A link or submodule has no lines to compare. */
+const entryAt = Effect.fn('TraceDecay.changeEntry')(function* (root, commit, path) {
+  if (!commit) return null;
+  const listed = yield* git(root, [literal, 'ls-tree', '-z', '-l', commit, '--', path]);
+  for (const row of listed.split('\0')) {
+    const match = /^(\d{6}) (\w+) ([a-f0-9]+) +(\d+|-)\t(.+)$/s.exec(row);
+    if (match?.[5] === path) return { path, blob: match[3], size: Number(match[4]) || 0,
+      regular: match[2] === 'blob' && match[1].startsWith('100') };
+  }
+  return null;
+});
+
+const entryOf = Effect.fn('TraceDecay.changeBlob')(function* (root, blob, path) {
+  return { path, blob, regular: true, size: Number(yield* git(root, ['cat-file', '-s', blob])) };
+});
+
+/** Exact bytes of a blob, or null when they are not UTF-8 text that Git's own object ID confirms. */
+const blobBytes = Effect.fn('TraceDecay.changeBytes')(function* (root, entry, head) {
+  if (!entry) return Buffer.alloc(0);
+  if (!entry.regular || entry.size > maxSourceBytes) return null;
+  const bytes = Buffer.from(yield* git(root, ['cat-file', 'blob', entry.blob]));
+  return bytes.length === entry.size && blobId(bytes, head) === entry.blob ? bytes : null;
+});
+
+const baseBranch = Effect.fn('TraceDecay.changeBase')(function* (root) {
+  const listed = yield* git(root, ['for-each-ref', '--format=%(refname)%00%(symref)%00%(objectname)',
+    'refs/remotes/origin/HEAD', 'refs/heads/main', 'refs/heads/master']);
+  const rows = new Map(listed.trimEnd().split('\n').map(line => line.split('\0')).map(row => [row[0], row]));
+  const row = rows.get('refs/remotes/origin/HEAD') ?? rows.get('refs/heads/main') ?? rows.get('refs/heads/master');
+  if (!row?.[2]) return null;
+  return { name: (row[1] || row[0]).replace(/^refs\/(heads|remotes)\//, ''), commit: row[2] };
+});
+
+/** The newest saved checkpoint whose tree holds this exact blob. */
+const checkpointOf = Effect.fn('TraceDecay.changeCheckpoint')(function* (root, path, blob) {
+  if (!blob) return null;
+  const refs = yield* git(root, ['for-each-ref', '--sort=-creatordate', '--count=' + examinedCheckpoints,
+    '--format=%(objectname) %(creatordate:unix)', checkpointRefs]);
+  const saved = refs.split('\n').filter(Boolean).map(line => line.split(' '));
+  if (!saved.length) return null;
+  const listed = yield* git(root, ['cat-file', '--batch-check=%(objectname)'],
+    { patterns: saved.map(([commit]) => commit + ':' + path) });
+  const at = listed.split('\n').findIndex(line => line === blob);
+  return at < 0 ? null : { commit: saved[at][0], at: Number(saved[at][1]) * 1000 };
+});
+
+const renamedFrom = (listed, path) => {
+  const parts = listed.split('\0');
+  for (let i = 0; i < parts.length - 1;) {
+    const status = parts[i++];
+    const from = parts[i++];
+    if (!/^[RC]/.test(status)) continue;
+    const to = parts[i++];
+    if (to === path && status.startsWith('R')) return from;
+  }
+  return undefined;
+};
+const renames = ['--name-status', '--find-renames=60%', '-l200', '--no-ext-diff', '--no-textconv', '-z'];
+
+/** The last commit that changed this path, and the file it changed. */
+const lastCommit = Effect.fn('TraceDecay.changeCommit')(function* (root, head, path) {
+  if (!head) return null;
+  const line = (yield* git(root, [literal, 'log', '-1', '--format=%H %ct %P', '--no-show-signature', head, '--', path],
+    { timeoutMs: 10_000 })).trim();
+  if (!line) return null;
+  const [oid, at, parent = null] = line.split(' ');
+  let before = yield* entryAt(root, parent, path);
+  if (!before && parent) {
+    const from = renamedFrom(yield* git(root, ['diff-tree', '-r', ...renames, parent, oid]), path);
+    if (from) before = yield* entryAt(root, parent, from);
+  }
+  return { oid, parent, at: Number(at) * 1000, before, after: yield* entryAt(root, oid, path) };
+});
+
+function linesOf(bytes) {
+  const lines = bytes.toString('utf8').split('\n');
+  if (lines.at(-1) === '') lines.pop();
+  return lines;
+}
+
+const keyOf = ({ owner, name }) => JSON.stringify([owner, name]);
+
+/** Name each declaration that gained, lost or changed lines. Repeated names are paired in order and marked. */
+function changedDeclarations(lines, before, after) {
+  const touched = { '-': new Map(), '+': new Map() };
+  const outside = { added: 0, removed: 0 };
+  for (const { kind, old, new: now } of lines) {
+    if (kind === ' ') continue;
+    const line = kind === '+' ? now : old;
+    let owner;
+    for (const row of kind === '+' ? after : before) {
+      if (row.line <= line && line <= row.endLine && (!owner || row.endLine - row.line <= owner.endLine - owner.line)) owner = row;
+    }
+    if (owner) touched[kind].set(owner, (touched[kind].get(owner) ?? 0) + 1);
+    else outside[kind === '+' ? 'added' : 'removed']++;
+  }
+  const old = Map.groupBy(before, keyOf);
+  const rows = [];
+  const describe = (change, row, removed, added, uncertain) => rows.push({
+    change, name: row.name, owner: row.owner, kind: row.kind, line: row.line, endLine: row.endLine, removed, added,
+    ...(uncertain && { uncertain: true }),
+  });
+  for (const [key, current] of Map.groupBy(after, keyOf)) {
+    const previous = old.get(key) ?? [];
+    old.delete(key);
+    const uncertain = current.length > 1 || previous.length > 1;
+    current.forEach((row, i) => {
+      const was = previous[i];
+      const added = touched['+'].get(row) ?? 0, removed = was ? touched['-'].get(was) ?? 0 : 0;
+      if (!was) describe('added', row, 0, added, uncertain);
+      else if (added || removed) describe('changed', row, removed, added, uncertain);
+    });
+    for (const was of previous.slice(current.length)) describe('removed', was, touched['-'].get(was) ?? 0, 0, true);
+  }
+  for (const previous of old.values()) {
+    for (const was of previous) describe('removed', was, touched['-'].get(was) ?? 0, 0, previous.length > 1);
+  }
+  rows.sort((a, b) => a.line - b.line || a.endLine - b.endLine);
+  return { declarations: rows.slice(0, maxDeclarations), declarationsOmitted: Math.max(0, rows.length - maxDeclarations), outside };
+}
+
+const side = entry => entry && { path: entry.path, blob: entry.blob, size: entry.size,
+  ...(entry.digest && { digest: entry.digest }) };
+
+/**
+ * One file's change, compared by content. `working` sets HEAD against the working tree and `commit`
+ * sets the last commit that touched the path against its parent. Returns null for a path Git does not list.
+ * `inspect` screens a text for release and names its declarations. `confirm` rechecks the checkout.
+ */
+export const readFileChange = Effect.fn('TraceDecay.readFileChange')(function* (root, head, request, { inspect, confirm }) {
+  const { path } = request;
+  const stale = { state: 'stale' };
+  const address = { checkoutId: request.checkoutId, head, path };
+  const listed = (yield* git(root, [literal, 'ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', path]))
+    .split('\0').includes(path);
+  const headEntry = yield* entryAt(root, head, path);
+  if (!listed && !headEntry) return null;
+  const stat = yield* Effect.promise(() => lstat(join(root, path)).catch(error => ({ missing: error.code === 'ENOENT' || error.code === 'ENOTDIR' })));
+  if (!listed && !stat.missing) return null;
+  let working = null, workingBytes = null, file;
+  if (!stat.missing) {
+    if (!stat.isFile?.()) working = { path, blob: null, size: 0, regular: false };
+    else if (stat.size > maxSourceBytes) working = { path, blob: null, size: stat.size, regular: true };
+    else {
+      file = yield* readSource(root, path, { raw: true }).pipe(Effect.orElseSucceed(() => null));
+      if (!file) return stale;
+      workingBytes = file.source;
+      working = { path, blob: blobId(workingBytes, head), size: file.size, regular: true, digest: file.sha };
+    }
+  }
+  // Git stores another form of a filtered file. Running the filter would run the checkout's own command.
+  const attribute = (yield* git(root, ['check-attr', '-z', 'filter', '--', path])).split('\0')[2];
+  const filtered = !!attribute && attribute !== 'unspecified' && attribute !== 'unset';
+  const unmerged = (yield* git(root, [literal, 'ls-files', '--unmerged', '-z', '--', path])).split('\0')
+    .map(row => /^\d+ ([a-f0-9]+) ([123])\t/.exec(row)).filter(Boolean);
+  const conflict = unmerged.length > 0;
+  const unchanged = working?.blob === headEntry?.blob && !!working === !!headEntry;
+  const dirty = conflict || !unchanged;
+  const commit = yield* lastCommit(root, head, path);
+  const comparison = request.against ?? (dirty || !commit ? 'working' : 'commit');
+  if (comparison === 'commit' && !commit) return null;
+
+  let before = headEntry, after = working, afterBytes = workingBytes;
+  if (comparison === 'commit') {
+    ({ before, after } = commit);
+    afterBytes = null;
+  } else if (conflict) {
+    const ours = unmerged.find(row => row[2] === '2');
+    if (ours) before = yield* entryOf(root, ours[1], path);
+  } else if (!before && head) {
+    const from = renamedFrom(yield* git(root, ['diff', '--cached', ...renames, head, '--']), path);
+    if (from) before = yield* entryAt(root, head, from);
+  }
+  const base = yield* baseBranch(root);
+  const baseEntry = base && (yield* entryAt(root, base.commit, path));
+  const comparable = !after || after.blob !== null;
+  const facts = {
+    comparison, dirty, conflict, commit: commit && { oid: commit.oid, parent: commit.parent, at: commit.at },
+    committed: !!after === !!headEntry && (!after || after.blob === headEntry.blob),
+    base: base && { ...base, holds: comparable ? (after?.blob ?? null) === (baseEntry?.blob ?? null) : null },
+    checkpoint: comparable ? yield* checkpointOf(root, path, after?.blob) : null,
+  };
+  // Large files have no content identity here, so their size and time stand in only to notice an edit.
+  const revision = digest(JSON.stringify([path, head, side(before), side(after), facts,
+    file?.stamp ?? (stat.missing ? null : [stat.size, stat.mtimeMs])]));
+  if (request.known === revision) return { ...address, state: 'unchanged', revision };
+  if (request.revision !== undefined && request.revision !== revision) return stale;
+
+  const beforeBytes = yield* blobBytes(root, before, head);
+  if (comparison === 'commit') afterBytes = yield* blobBytes(root, after, head);
+  else if (!after) afterBytes = Buffer.alloc(0);
+  const plain = { rows: [], total: 0, hunks: 0, offset: 0, next: null, added: null, removed: null,
+    declarations: null, declarationsOmitted: 0, outside: null, endings: false };
+  const finish = body => Effect.map(confirm(file ? [file] : []), still => still
+    ? { ...address, state: 'change', revision, before: side(before), after: side(after), ...facts, ...body } : stale);
+  if ([before, after].some(entry => entry && !entry.regular)) return yield* finish({ ...plain, shape: 'special' });
+  if (filtered && comparison === 'working') return yield* finish({ ...plain, shape: 'filtered' });
+  if ([before, after].some(entry => entry && entry.size > maxSourceBytes)) return yield* finish({ ...plain, shape: 'large' });
+  const texts = [beforeBytes, afterBytes].map(bytes => bytes && isText(bytes) && Buffer.from(bytes.toString('utf8')).equals(bytes) ? bytes : null);
+  if (texts.some(bytes => bytes === null)) return yield* finish({ ...plain, shape: 'binary' });
+
+  const raw = texts.map(linesOf);
+  const trimmed = raw.map(lines => lines.map(line => line.replace(/\r$/, '')));
+  const lines = diffLines(...trimmed);
+  const counts = { added: 0, removed: 0 };
+  for (const { kind } of lines) if (kind !== ' ') counts[kind === '+' ? 'added' : 'removed']++;
+  // A checkout can hold CRLF where Git stores LF, or gain a final newline. Report that apart from edited lines.
+  const endings = lines.some(line => line.kind === ' ' && raw[0][line.old - 1] !== raw[1][line.new - 1]) ||
+    texts.every(bytes => bytes.length) && (texts[0].at(-1) === 10) !== (texts[1].at(-1) === 10);
+  const inspected = [];
+  for (const [index, bytes] of texts.entries()) {
+    const text = bytes.toString('utf8');
+    const read = !text ? { released: true, definitions: [] } : yield* inspect(bytes, digest(bytes));
+    inspected[index] = read ?? { released: redactCredentials(text) === text, definitions: null };
+  }
+  if (inspected.some(read => !read.released)) return yield* finish({ ...plain, ...counts, endings, shape: 'withheld' });
+  const named = inspected.every(read => read.definitions)
+    ? changedDeclarations(lines, inspected[0].definitions, inspected[1].definitions) : {};
+  const { rows, hunks } = hunksOf(lines);
+  const offset = request.offset ?? 0;
+  const page = [];
+  let bytes = 0;
+  for (const { text, ...row } of rows.slice(offset)) {
+    const cut = text.length > maxLineLength;
+    const shown = { ...row, text: cut ? text.slice(0, maxLineLength).replace(/[\ud800-\udbff]$/, '') : text, ...(cut && { cut }) };
+    bytes += Buffer.byteLength(JSON.stringify(shown)) + 1;
+    if (page.length && bytes > changeRowBytes) break;
+    page.push(shown);
+  }
+  return yield* finish({ ...plain, ...counts, endings, shape: 'text', rows: page, total: rows.length, hunks, offset,
+    next: offset + page.length < rows.length ? offset + page.length : null, ...named });
+});

@@ -72,6 +72,8 @@ export type BoatReport = { readonly state: 'unavailable' | 'unlinked' | 'stale' 
   readonly observedAt: number | null;
   readonly pullRequestState: string | null;
   readonly counts: readonly { readonly status: string; readonly count: number }[];
+  /** The host could not list every check. */
+  readonly checksHidden: boolean;
   readonly attention: readonly { readonly name: string; readonly status: string }[];
   readonly approvals: number | null;
   readonly incomplete: boolean;
@@ -215,7 +217,77 @@ export type PlaceQuery = CheckoutAddress & (
   | (PlaceSourceSpan & { source: true })
   | { path: string; digest?: string; generation?: string; offset?: number }
   | { search: string; offset?: number }
+  | { path: string; change: true; against?: FileChange['comparison']; known?: string; digest?: never }
+  | { path: string; change: true; against?: FileChange['comparison']; revision: string; offset: number; digest?: never }
+  | { path: string; digest: string; reach: string }
 );
+/** One file compared between two exact contents. A state is claimed only for the `after` content. */
+export interface FileChange extends CheckoutAddress {
+  readonly state: 'change';
+  readonly path: string;
+  readonly revision: string;
+  readonly comparison: 'working' | 'commit';
+  /** The working file differs from HEAD, or Git reports it unmerged. */
+  readonly dirty: boolean;
+  readonly conflict: boolean;
+  readonly before: ChangeSide | null;
+  readonly after: ChangeSide | null;
+  /** The last commit that changed this path. */
+  readonly commit: { readonly oid: string; readonly parent: string | null; readonly at: number } | null;
+  /** HEAD holds the `after` content at this path. */
+  readonly committed: boolean;
+  readonly base: { readonly name: string; readonly commit: string; readonly holds: boolean | null } | null;
+  readonly checkpoint: { readonly commit: string; readonly at: number } | null;
+  readonly shape: 'text' | 'binary' | 'large' | 'filtered' | 'special' | 'withheld';
+  readonly added: number | null;
+  readonly removed: number | null;
+  readonly endings: boolean;
+  readonly rows: readonly ChangedLine[];
+  readonly total: number;
+  readonly hunks: number;
+  readonly offset: number;
+  readonly next: number | null;
+  readonly declarations: readonly ChangedDeclaration[] | null;
+  readonly declarationsOmitted: number;
+  readonly outside: { readonly added: number; readonly removed: number } | null;
+}
+export interface ChangeSide { readonly path: string; readonly blob: string | null; readonly size: number; readonly digest?: string }
+export interface ChangedLine {
+  readonly hunk: number;
+  readonly kind: ' ' | '+' | '-';
+  readonly text: string;
+  readonly old?: number;
+  readonly new?: number;
+  readonly cut?: true;
+}
+export interface ChangedDeclaration {
+  readonly change: 'added' | 'removed' | 'changed';
+  readonly name: string;
+  readonly owner: string;
+  readonly kind: string;
+  readonly line: number;
+  readonly endLine: number;
+  readonly added: number;
+  readonly removed: number;
+  /** The name repeats in the file, so the pairing follows its order. */
+  readonly uncertain?: true;
+}
+export interface Reached { readonly path: string; readonly name: string; readonly line: number; readonly digest?: string }
+export interface FileReach extends CheckoutAddress {
+  readonly state: 'reach';
+  readonly path: string;
+  readonly digest: string;
+  readonly symbol: string;
+  readonly selection: 'file' | 'symbol' | 'symbol_not_found' | 'symbol_ambiguous';
+  readonly callers: readonly Reached[];
+  readonly tests: readonly Reached[];
+  readonly limited: boolean;
+}
+/** How a recorded edit's saved lines compare with one exact working file. */
+export interface RecordedEdits {
+  readonly digest: string | null;
+  readonly edits: ReadonlyMap<string, 'matched' | 'part' | 'superseded' | 'unknown'>;
+}
 export interface PlaceHit {
   path: string;
   digest: string;
@@ -228,6 +300,9 @@ export interface PlaceHit {
 export type PlaceResult =
   | { state: 'stale' }
   | { state: 'unavailable'; cause?: 'timeout' }
+  | FileChange
+  | FileReach
+  | (CheckoutAddress & { state: 'unchanged'; path: string; revision: string })
   | (CheckoutAddress & { state: 'search'; hits: readonly PlaceHit[]; next: number | null; limitations: readonly string[] })
   | (CheckoutAddress & PlaceSourceSpan & { state: 'source'; text: string; truncated: boolean; nextLine: number | null; eofLine?: number })
   | (CheckoutAddress & { state: 'page'; generation: string; gzip: boolean; data: string; offset: number; next: number | null });
@@ -275,6 +350,8 @@ export interface ProjectWork {
   readIssues?(signal: AbortSignal): Promise<OpenIssues>;
   readChecks?: (item: PullRequest, signal: AbortSignal) => Promise<BoatReport>;
   linkedHere?: readonly string[];
+  /** Compares the panel thread's recorded edits of a file with its current bytes. */
+  readEdits?: (path: string, signal: AbortSignal) => Promise<RecordedEdits | null>;
 }
 
 /** An observed turn item, not proof the file still contains this change. */
@@ -285,6 +362,8 @@ export interface FileObservation {
   readonly status: string;
   readonly at: string;
   readonly checkoutId: string | null;
+  /** A person declined this edit before it ran. */
+  readonly refused?: true;
   readonly revision?: string;
   readonly action?: string;
   readonly previousPath?: string;
