@@ -571,9 +571,11 @@ test('installed rooms follow calls, replay local probes and reject changed sourc
             .evaluate(node => node === document.activeElement));
           await button('Street').click();
         }
-        await street.getByText('Find file', { exact: true }).click();
         async function find(path) {
-          await street.getByLabel('Project file path').fill(path);
+          // The drawer closes behind each trip.
+          const field = street.getByLabel('Project file path');
+          if (!await field.isVisible()) await street.getByText('Find file', { exact: true }).click();
+          await field.fill(path);
           await button('Walk to file').click();
           await street.getByRole('status').getByText(path, { exact: true }).waitFor();
           await button('Enter building').click();
