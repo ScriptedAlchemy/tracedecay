@@ -123,6 +123,43 @@ test('failed Git reads suggest retrying freshness and status in the same checkou
   })));
 });
 
+test('a Git timeout gets retry advice instead of path or symbol advice', { skip: process.platform === 'win32' }, async t => {
+  const { repository, run } = await scratch(t);
+  const root = await repository('a', { 'defs.ts': definition, 'caller.ts': caller });
+  const missing = { operation: 'callers', symbol: { name: 'greet', filePath: 'missing.ts' } };
+  const pathAdvice = `Check that the requested path or symbol exists in "${root}", or run standalone.mjs with the checkout that contains it.`;
+  const timeoutAdvice = `Git did not finish reading "${root}" in time, so the request was not checked. ` +
+    'Retry the query once other Git work in the checkout has finished.';
+  const query = request => run(root, '--project-code', JSON.stringify(request));
+
+  // Controls: an existing symbol answers and a missing path keeps its advice.
+  const current = query(callers);
+  assert.equal(current.status, 0, current.stderr);
+  assert.deepEqual(current.value.nodes.map(node => node.name).sort(), ['greet', 'start']);
+  const absent = query(missing);
+  assert.equal(absent.status, 1, absent.stderr);
+  assert.deepEqual(absent.value.diagnostic, { checkoutPath: root, query: missing, recovery: pathAdvice });
+
+  // A FIFO exclude file with no writer blocks every untracked-file listing
+  // until the Git deadline kills it. Git still resolves the checkout.
+  const exclude = join(root, '.git', 'info', 'exclude');
+  await unlink(exclude);
+  execFileSync('mkfifo', [exclude]);
+  for (const request of [callers, missing, { operation: 'search', text: 'greet' }]) {
+    const started = performance.now();
+    const timedOut = query(request);
+    assert.equal(timedOut.status, 1, JSON.stringify(timedOut.value) + timedOut.stderr);
+    assert.deepEqual(timedOut.value, { state: 'unavailable', diagnostic: {
+      checkoutPath: root, query: request, recovery: timeoutAdvice,
+    } });
+    assert.ok(performance.now() - started >= 5000, 'the answer waited for the Git deadline');
+  }
+  await unlink(exclude);
+  const recovered = query(callers);
+  assert.equal(recovered.status, 0, recovered.stderr);
+  assert.deepEqual(recovered.value.sourceDigests, current.value.sourceDigests);
+});
+
 test('the CLI binds one repository: another repository\'s file is not found and its subdirectory is refused', async t => {
   const { directory, repository, run } = await scratch(t);
   const a = await repository('a', { 'defs.ts': definition, 'caller.ts': caller });

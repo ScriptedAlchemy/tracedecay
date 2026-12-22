@@ -30,6 +30,11 @@ import { maxProgramBytes, Places, PlaceSearchHit, placeSliceBytes, RepositoryGra
 import { verifyEngineAddon } from './src/core/verifyEngineAddon.mjs';
 
 const unavailable = Object.freeze({ state: 'unavailable' });
+// A Git or source-discovery deadline says nothing about the requested path or
+// symbol, so a code query reports it apart from an absent selector.
+const timedOut = Object.freeze({ state: 'unavailable', cause: 'timeout' });
+const timeoutFailure = cause => cause.reasons.some(reason => Cause.isFailReason(reason) &&
+  (Cause.isTimeoutError(reason.error) || reason.error?.code === 'ETIMEDOUT'));
 const staleSurvey = Object.freeze({ state: 'stale' });
 const importEvidence = new Set(['dependencies', 'references', 'impact', 'affected', 'dead-code']);
 const staticAuthorities = new Set(['syntax_exact', 'name_resolved', 'compiler_or_lsp_resolved']);
@@ -718,11 +723,11 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
     land.pending = undefined;
     const result = yield* read(worktreePath, input).pipe(Effect.catchCauseIf(
       cause => !Cause.hasInterrupts(cause) && Boolean(input?.projectCode || input?.codeLineage || graph || input?.worldPlaces),
-      () => Effect.succeed(absent()),
+      cause => Effect.succeed(input?.projectCode && timeoutFailure(cause) ? timedOut : absent()),
     ));
     if (graph) return validGraph(result) ? result : absent();
     if (input?.worldPlaces !== undefined) return validPlaces(result) ? result : unavailable;
-    if (input?.projectCode !== undefined) return validProjectCodeResult(result) ? result : unavailable;
+    if (input?.projectCode !== undefined) return result === timedOut || validProjectCodeResult(result) ? result : unavailable;
     if (input?.survey !== undefined) {
       if (input.survey?.standalone && result === staleSurvey) return result;
       const valid = input.survey?.standalone ? validStandaloneSurvey : validSurvey;
