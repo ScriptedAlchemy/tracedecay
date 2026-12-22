@@ -223,3 +223,8 @@ class ThroughputTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SweepProbe(unittest.TestCase):
+    def test_known_bad_change(self):
+        self.assertEqual(1, 2, "deliberately broken to prove that a sweep reports it")
