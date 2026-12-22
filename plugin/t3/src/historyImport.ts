@@ -24,6 +24,33 @@ const liveBody = Effect.fn('TraceDecay.liveHistoryBody')(function* (
   return body;
 });
 
+type HistoryBody = Effect.Success<ReturnType<typeof liveBody>>;
+const mask = /\[TraceDecay redacted: (?:private key|bearer token|credential assignment|exact credential|high-entropy token)\]/u;
+function matchesMasked(masked: string, text: string) {
+  const [start = '', ...rest] = masked.split(mask);
+  const end = rest.pop();
+  if (end === undefined) return masked === text;
+  if (!text.startsWith(start) || !text.endsWith(end) || text.length < start.length + end.length) return false;
+  let at = start.length;
+  for (const part of rest) {
+    const found = text.slice(0, text.length - end.length).indexOf(part, at);
+    if (found < 0) return false;
+    at = found + part.length;
+  }
+  return true;
+}
+
+// Earlier releases replaced credentials before they stored a run. Such a copy starts a new chain, and
+// a run whose markers outgrew the text limit became a gap. Anything written since makes it a different run.
+function isMaskedCopy(copy: HistoryBody, full: HistoryBody) {
+  if (copy.previous !== null || 'gap' in full) return false;
+  if ('gap' in copy) return copy.gap === 'source-withheld';
+  return copy.messages.length === full.messages.length && copy.messages.every((message, index) => {
+    const { text, ...identity } = message, { text: original, ...source } = full.messages[index]!;
+    return JSON.stringify(identity) === JSON.stringify(source) && matchesMasked(text, original);
+  }) && (copy.summary === null || full.summary === null ? copy.summary === full.summary : matchesMasked(copy.summary, full.summary));
+}
+
 interface Row { readonly revision: string; readonly record: string | null }
 const readRow = (db: DatabaseSync, scope: string, runId: string) => sql(() => {
   const row = db.prepare('SELECT revision, record FROM tracedecay_exchanges WHERE scope=? AND runId=?')
@@ -73,7 +100,7 @@ const importArchive = Effect.fn('TraceDecay.importHistoryArchive')(function* (
   db: DatabaseSync, scope: string, input: Extract<ImportRequest, { operation: 'import' }>,
 ) {
   if (input.archive.scope !== scope) return yield* fail('denied');
-  const counts: { inserted: number; tombstoned: number; unchanged: number; suppressed: number } =
+  const counts: { inserted: number; tombstoned: number; unchanged: number; suppressed: number; masked?: number } =
     { inserted: 0, tombstoned: 0, unchanged: 0, suppressed: 0 };
   const writes: Write[] = [];
   const { archive } = input;
@@ -87,7 +114,7 @@ const importArchive = Effect.fn('TraceDecay.importHistoryArchive')(function* (
   const suppress = erased && !resume;
   // Validate every entry against current rows before the first write.
   for (const { runId, revision, record } of input.archive.entries) {
-    if (record !== null) yield* liveBody(scope, runId, revision, record, 'invalid-input');
+    const incoming = record === null ? null : yield* liveBody(scope, runId, revision, record, 'invalid-input');
     const local = yield* readRow(db, scope, runId);
     if (!local && suppress && record !== null) {
       counts.suppressed++;
@@ -96,13 +123,15 @@ const importArchive = Effect.fn('TraceDecay.importHistoryArchive')(function* (
       counts.inserted++;
     } else if (local.record === null) {
       counts[record === null ? 'unchanged' : 'suppressed']++;
-    } else if (record === null) {
+    } else if (incoming === null) {
       writes.push({ kind: 'tombstone', runId, from: local.revision });
       counts.tombstoned++;
     } else {
-      yield* liveBody(scope, runId, local.revision, local.record, 'invalid-record');
-      if (local.revision !== revision) return yield* fail('conflict');
-      counts.unchanged++;
+      const body = yield* liveBody(scope, runId, local.revision, local.record, 'invalid-record');
+      if (local.revision === revision || isMaskedCopy(incoming, body)) counts.unchanged++;
+      // The stored copy stays as it is. The archive still holds the original.
+      else if (isMaskedCopy(body, incoming)) counts.masked = (counts.masked ?? 0) + 1;
+      else return yield* fail('conflict');
     }
   }
   // Retrying any already committed page is harmless and must not rewind a
