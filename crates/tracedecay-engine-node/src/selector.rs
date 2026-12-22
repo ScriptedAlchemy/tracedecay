@@ -239,7 +239,7 @@ impl GenerationIndex {
                     .captured
                     .as_ref()
                     .ok_or_else(|| native_error("missing captured source"))?
-                    .sanitized_bytes
+                    .source_bytes
                     .as_ref();
                 let mut lines = vec![0];
                 lines.extend(

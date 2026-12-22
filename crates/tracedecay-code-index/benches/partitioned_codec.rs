@@ -29,10 +29,9 @@ use tracedecay_code_index::{
     },
 };
 use tracedecay_domain::{
-    ChunkerRevision, FileOccurrenceId, LanguageId, ManifestDigest, PolicyRevisionId,
-    PrivacyDomainId, ProjectId, ProjectionKeyV1, ProjectionKindV1, RepositoryDirtyStateV1,
-    RepositoryId, SanitizationReceiptId, SanitizedCodeFileV1, SanitizedCodeSnapshotV1,
-    SanitizerRevision, SensitivityLevelV1, SnapshotFileDispositionV1, UtcMicros,
+    ChunkerRevision, CodeSnapshotFileV1, CodeSnapshotV1, FileOccurrenceId, LanguageId,
+    ManifestDigest, ProjectId, ProjectionKeyV1, ProjectionKindV1, RepositoryDirtyStateV1,
+    RepositoryId, SnapshotFileDispositionV1, UtcMicros,
 };
 
 const CORPUS_ROOT: &str = "../../benchmark_data/index-bench/corpus";
@@ -241,7 +240,6 @@ fn build_generation(
 ) -> Result<Arc<CodeIndexPublishedGenerationV1>, Box<dyn Error>> {
     let mut files = Vec::with_capacity(sources.len());
     let mut captured_files = Vec::with_capacity(sources.len());
-    let mut receipts = Vec::with_capacity(sources.len());
     let mut identity = Sha256::new();
     for (index, source) in sources.iter().enumerate() {
         let occurrence = id::<FileOccurrenceId>(&format!(
@@ -252,7 +250,7 @@ fn build_generation(
         identity.update(source.logical_path.as_bytes());
         identity.update([0]);
         identity.update(digest.as_str().as_bytes());
-        files.push(SanitizedCodeFileV1 {
+        files.push(CodeSnapshotFileV1 {
             file_occurrence_id: occurrence.clone(),
             logical_path: source.logical_path.clone(),
             language: Some(source.language.clone()),
@@ -261,25 +259,19 @@ fn build_generation(
         });
         captured_files.push(CodeIndexCapturedFileV1 {
             file_occurrence_id: occurrence,
-            sanitized_bytes: Arc::clone(&source.bytes),
-            sensitivity_level: SensitivityLevelV1::Public,
+            source_bytes: Arc::clone(&source.bytes),
         });
-        receipts.push(id::<SanitizationReceiptId>(&format!(
-            "receipt.partitioned-codec.{index:04}"
-        ))?);
     }
     let content_identity = content_digest(&identity.finalize());
     let request = CodeIndexBuildRequestV1 {
         resident_memory: std::sync::Arc::new(ProcessResidentMemoryV1::new(
             detected_process_resident_memory_limit_v1(),
         )),
-        snapshot: SanitizedCodeSnapshotV1 {
+        snapshot: CodeSnapshotV1 {
             repository: id("repository.partitioned-codec")?,
             worktree: None,
             reference: None,
             source_revision: None,
-            sanitizer_revision: id("sanitizer.partitioned-codec.v1")?,
-            sanitization_receipts: receipts,
             content_identity,
             captured_at: UtcMicros(1_000_000),
             files,
@@ -355,11 +347,7 @@ fn production_config() -> Result<CodeIndexProductionConfigV1, Box<dyn Error>> {
         include_submodules: false,
         project_id: id::<ProjectId>("project.partitioned-codec")?,
         repository: id::<RepositoryId>("repository.partitioned-codec")?,
-        sanitizer_revision: id::<SanitizerRevision>("sanitizer.partitioned-codec.v1")?,
-        policy_revision: id::<PolicyRevisionId>("policy.partitioned-codec.v1")?,
         chunker_revision: id::<ChunkerRevision>("chunker.partitioned-codec.v1")?,
-        privacy_domain: id::<PrivacyDomainId>("privacy.partitioned-codec")?,
-        privacy_key_epoch: 1,
         max_snapshot_age_micros: None,
     })
 }

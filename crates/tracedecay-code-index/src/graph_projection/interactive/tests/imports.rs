@@ -79,7 +79,7 @@ pub(super) fn external_type_import(
 }
 
 pub(super) fn import_manifest(
-    files: &[SanitizedCodeFileV1],
+    files: &[CodeSnapshotFileV1],
     imports: &[CodeIndexImportEvidenceV1],
     revision: &str,
 ) -> GraphGenerationManifest {
@@ -106,7 +106,7 @@ pub(super) fn import_manifest(
 }
 
 fn import_reader(
-    files: &[SanitizedCodeFileV1],
+    files: &[CodeSnapshotFileV1],
     imports: &[CodeIndexImportEvidenceV1],
 ) -> super::super::CodeGraphInteractiveReader {
     reader(&store_for(import_manifest(
@@ -116,7 +116,7 @@ fn import_reader(
     )))
 }
 
-pub(super) fn two_import_fixture() -> (Vec<SanitizedCodeFileV1>, Vec<CodeIndexImportEvidenceV1>) {
+pub(super) fn two_import_fixture() -> (Vec<CodeSnapshotFileV1>, Vec<CodeIndexImportEvidenceV1>) {
     (
         vec![
             file("file.import.a", "src/a.ts"),

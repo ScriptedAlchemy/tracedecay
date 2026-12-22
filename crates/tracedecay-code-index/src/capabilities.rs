@@ -1,7 +1,7 @@
 //! Capability-manifest emission port: the mandatory base capability manifest
 //! pins code generation, chunk schema/chunker and language-descriptor
 //! revisions, available grains and exact-term fields, supported languages,
-//! graph edge-authority classes, privacy domain/key epoch, source coverage,
+//! graph edge-authority classes, source coverage,
 //! exclusions, partial states, and manifest digest.
 
 use serde::Serialize;
@@ -10,8 +10,7 @@ use tracedecay_domain::{
     ChunkerRevision, CodeGenerationId, CodeGenerationManifestV1, CodeGenerationSourceCommitmentsV1,
     CodeIndexCapabilityManifestV1, CodeSearchChunkGrainV1, CoverageSummaryV1, DomainError,
     EdgeAuthorityV1, ExactTechnicalTermKindV1, ExtractorRevision, GrammarRevision, LanguageId,
-    LanguageRegistryRevision, ManifestDigest, PrivacyDomainId, SanitizationReceiptId,
-    SanitizerRevision, canonical_sha256,
+    LanguageRegistryRevision, ManifestDigest, canonical_sha256,
 };
 
 use super::languages::LanguageRegistry;
@@ -55,10 +54,7 @@ struct SealPayload<'a> {
     registry_revision: &'a LanguageRegistryRevision,
     grammar_revisions: &'a [(LanguageId, GrammarRevision)],
     extractor_revisions: &'a [(LanguageId, ExtractorRevision)],
-    sanitizer_revision: &'a SanitizerRevision,
     chunker_revision: &'a ChunkerRevision,
-    privacy_domain: &'a PrivacyDomainId,
-    privacy_key_epoch: u64,
     parent_generation: &'a Option<CodeGenerationId>,
     source_commitments: &'a Option<CodeGenerationSourceCommitmentsV1>,
 }
@@ -77,10 +73,7 @@ pub fn expected_seal_digest(
         registry_revision: &generation.registry_revision,
         grammar_revisions: &generation.grammar_revisions,
         extractor_revisions: &generation.extractor_revisions,
-        sanitizer_revision: &generation.sanitizer_revision,
         chunker_revision: &generation.chunker_revision,
-        privacy_domain: &generation.privacy_domain,
-        privacy_key_epoch: generation.privacy_key_epoch,
         parent_generation: &generation.parent_generation,
         source_commitments: &generation.source_commitments,
     })
@@ -98,7 +91,7 @@ pub fn capability_manifest_digest(
 /// The base capability-manifest emitter. Everything the manifest pins that
 /// the generation manifest does not already carry, descriptor revisions,
 /// supported languages, available grains, exact-term kinds, edge-authority
-/// classes, source coverage, and sanitization receipts, is supplied at
+/// classes, and source coverage, is supplied at
 /// construction, so one emitter describes one generation's indexing
 /// authority.
 pub struct BaseCapabilityEmitter<R: LanguageRegistry> {
@@ -107,25 +100,19 @@ pub struct BaseCapabilityEmitter<R: LanguageRegistry> {
     exact_term_kinds: Vec<ExactTechnicalTermKindV1>,
     edge_authority_classes: Vec<EdgeAuthorityV1>,
     source_coverage: CoverageSummaryV1,
-    sanitization_receipts: Vec<SanitizationReceiptId>,
 }
 
 impl<R: LanguageRegistry> BaseCapabilityEmitter<R> {
     /// Create an emitter with the query base pins: chunk schema
     /// `code-search-chunk.v1`, the chunker's exact-term kinds, and the
     /// tree-sitter edge-authority classes.
-    pub fn new(
-        registry: R,
-        source_coverage: CoverageSummaryV1,
-        sanitization_receipts: Vec<SanitizationReceiptId>,
-    ) -> Self {
+    pub fn new(registry: R, source_coverage: CoverageSummaryV1) -> Self {
         Self {
             registry,
             chunk_schema_revision: CHUNK_SCHEMA_REVISION_V1.to_owned(),
             exact_term_kinds: BASE_EXACT_TERM_KINDS.to_vec(),
             edge_authority_classes: BASE_EDGE_AUTHORITY_CLASSES.to_vec(),
             source_coverage,
-            sanitization_receipts,
         }
     }
 }
@@ -207,9 +194,6 @@ impl<R: LanguageRegistry> BaseCapabilityEmitter<R> {
         let mut edge_authority_classes = self.edge_authority_classes.clone();
         edge_authority_classes.sort();
         edge_authority_classes.dedup();
-        let mut sanitization_receipts = self.sanitization_receipts.clone();
-        sanitization_receipts.sort();
-        sanitization_receipts.dedup();
 
         // Stage the manifest with the generation seal as a placeholder
         // digest, then replace it with the canonical manifest digest (the
@@ -223,10 +207,7 @@ impl<R: LanguageRegistry> BaseCapabilityEmitter<R> {
             exact_term_kinds,
             supported_languages,
             edge_authority_classes,
-            privacy_domain: generation.privacy_domain.clone(),
-            privacy_key_epoch: generation.privacy_key_epoch,
             source_coverage: self.source_coverage,
-            sanitization_receipts,
             manifest_digest: generation.seal.expected_digest.clone(),
         };
         manifest.manifest_digest = capability_manifest_digest(&manifest)
@@ -281,10 +262,7 @@ mod tests {
             registry_revision: registry.registry_revision(),
             grammar_revisions,
             extractor_revisions,
-            sanitizer_revision: SanitizerRevision::new("sanitizer.v1").expect("valid id"),
             chunker_revision: ChunkerRevision::new("chunker.v1").expect("valid id"),
-            privacy_domain: PrivacyDomainId::new("privacy.fixture").expect("valid id"),
-            privacy_key_epoch: 7,
             parent_generation: None,
             source_commitments: None,
             seal: GenerationSealV1 {
@@ -309,12 +287,8 @@ mod tests {
         }
     }
 
-    fn receipts() -> Vec<SanitizationReceiptId> {
-        vec![SanitizationReceiptId::new("receipt.one").expect("valid id")]
-    }
-
     fn emitter() -> BaseCapabilityEmitter<StaticLanguageRegistry> {
-        BaseCapabilityEmitter::new(StaticLanguageRegistry::new(), coverage(), receipts())
+        BaseCapabilityEmitter::new(StaticLanguageRegistry::new(), coverage())
     }
 
     #[test]

@@ -29,9 +29,8 @@ use tracedecay_contracts::{
     callable_code_operations,
 };
 use tracedecay_domain::{
-    CodeGenerationId, EphemeralSanitizedQueryViewV1, PublicRetrieverStatus,
-    QueryFallbackSubpayload, QueryNormalizationRevision, RetrieverKind, SanitizerRevision,
-    TemporalModeV1, UtcMicros,
+    CodeGenerationId, CodeQueryTextV1, PublicRetrieverStatus, QueryFallbackSubpayload,
+    QueryNormalizationRevision, RetrieverKind, TemporalModeV1, UtcMicros,
 };
 use tracedecay_tool_catalog::{AuthorityRequirement, BindingSurface, LifecycleClass};
 
@@ -55,10 +54,9 @@ fn scope_for(generation: &str) -> CodeQueryScope {
     .unwrap()
 }
 
-fn query(text: &str) -> EphemeralSanitizedQueryViewV1 {
-    EphemeralSanitizedQueryViewV1::sanitize(
+fn query(text: &str) -> CodeQueryTextV1 {
+    CodeQueryTextV1::new(
         text,
-        SanitizerRevision::new("sanitizer.fixture.v1").unwrap(),
         QueryNormalizationRevision::new("normalization.fixture.v1").unwrap(),
     )
     .unwrap()

@@ -11,8 +11,7 @@ use tracedecay_code_index::extract::{MAX_EXTRACTION_SOURCE_BYTES, import_stateme
 use tracedecay_code_index::languages::{LanguageRegistry, StaticLanguageRegistry};
 use tracedecay_code_index::production::CodeIndexCapturedFileV1;
 use tracedecay_domain::{
-    CommitId, ContentDigest, FileOccurrenceId, RepositoryId, SanitizationReceiptId,
-    SanitizedCodeFileV1, SanitizedCodeSnapshotV1, SanitizerRevision, SensitivityLevelV1,
+    CodeSnapshotFileV1, CodeSnapshotV1, CommitId, ContentDigest, FileOccurrenceId, RepositoryId,
     SnapshotFileDispositionV1, SourceSpan, UtcMicros, WorktreeId, canonical_sha256,
     validate_code_logical_path,
 };
@@ -39,7 +38,7 @@ enum SourceInput {
 
 #[derive(Clone)]
 pub(crate) struct PreparedFile {
-    pub(crate) file: SanitizedCodeFileV1,
+    pub(crate) file: CodeSnapshotFileV1,
     pub(crate) rank: u32,
     pub(crate) captured: Option<CodeIndexCapturedFileV1>,
     digest: ContentDigest,
@@ -51,7 +50,7 @@ impl PreparedFile {
     pub(crate) fn retained_source_bytes(&self) -> u64 {
         self.captured
             .as_ref()
-            .map_or(0, |file| file.sanitized_bytes.len() as u64)
+            .map_or(0, |file| file.source_bytes.len() as u64)
             + std::mem::size_of_val(self.statements.as_ref()) as u64
     }
 
@@ -66,7 +65,7 @@ impl PreparedFile {
 }
 
 pub(crate) struct Capture {
-    pub snapshot: SanitizedCodeSnapshotV1,
+    pub snapshot: CodeSnapshotV1,
     pub prepared: BTreeMap<String, PreparedFile>,
 }
 
@@ -191,15 +190,11 @@ pub(crate) fn capture(
     }
     let identity = canonical_sha256(&("node.source-roster.v2", &roster)).map_err(native_error)?;
     Ok(Capture {
-        snapshot: SanitizedCodeSnapshotV1 {
+        snapshot: CodeSnapshotV1 {
             repository,
             worktree: Some(worktree),
             reference: None,
             source_revision: head_commit,
-            sanitizer_revision: SanitizerRevision::new(SOURCE_POLICY).map_err(native_error)?,
-            sanitization_receipts: vec![
-                SanitizationReceiptId::new(SOURCE_POLICY).map_err(native_error)?,
-            ],
             content_identity: content_digest(identity.as_str().as_bytes()),
             captured_at,
             files: roster,
@@ -232,7 +227,7 @@ fn prepare(
         ))
         .map_err(native_error)?;
         return Ok(PreparedFile {
-            file: SanitizedCodeFileV1 {
+            file: CodeSnapshotFileV1 {
                 file_occurrence_id: FileOccurrenceId::new(occurrence.as_str())
                     .map_err(native_error)?,
                 logical_path: path.to_owned(),
@@ -264,7 +259,7 @@ fn prepare(
         Arc::default()
     };
     Ok(PreparedFile {
-        file: SanitizedCodeFileV1 {
+        file: CodeSnapshotFileV1 {
             file_occurrence_id: file_occurrence_id.clone(),
             logical_path: path.to_owned(),
             language: Some(descriptor.language.clone()),
@@ -275,8 +270,7 @@ fn prepare(
         statements,
         captured: Some(CodeIndexCapturedFileV1 {
             file_occurrence_id,
-            sanitized_bytes: source.into_bytes().into(),
-            sensitivity_level: SensitivityLevelV1::Public,
+            source_bytes: source.into_bytes().into(),
         }),
         digest,
         bytes,

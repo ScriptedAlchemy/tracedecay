@@ -9,26 +9,24 @@
 //! `crate::retrieval`.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::research::id::{ManifestDigest, SanitizationReceiptId};
+use crate::research::id::ManifestDigest;
 use crate::research::{DomainError, canonical_sha256};
 
 use super::identity::{
     ChunkerRevision, CodeGenerationId, CodeSearchChunkId, ContentDigest, FileOccurrenceId,
-    LanguageDescriptorRevision, PolicyRevisionId, QueryNormalizationRevision, SanitizerRevision,
-    SourceSpan, SymbolOccurrenceId,
+    LanguageDescriptorRevision, QueryNormalizationRevision, SourceSpan, SymbolOccurrenceId,
 };
 use super::token_grammar;
 
-/// Maximum canonical bytes of one chunk's sanitized text (contract bound;
+/// Maximum canonical bytes of one chunk's text (contract bound;
 /// oversized bodies split on deterministic structural boundaries or pinned
 /// fallback windows before reaching this limit).
 pub const MAX_CHUNK_TEXT_BYTES: usize = 64 * 1024;
-/// Maximum sanitized query bytes held in one request-local query view.
+/// Maximum query bytes held in one request-local query view.
 pub const MAX_EPHEMERAL_QUERY_VIEW_BYTES: usize = 4 * 1024;
 
 const CHANGED_CODE_CHUNK_SET_DIGEST_DOMAIN: &str = "tracedecay.changed-code-chunks.v2";
@@ -56,18 +54,16 @@ fn validate_revision(value: &str, field: &'static str) -> Result<(), DomainError
     Ok(())
 }
 
-/// Bounded sanitized chunk text. Sanitization proof binds at the snapshot
-/// level (`SanitizedCodeSnapshotV1` receipts), not per chunk; this newtype
-/// enforces the size bound only.
+/// Chunk text within [`MAX_CHUNK_TEXT_BYTES`].
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct BoundedSanitizedText(Arc<str>);
+pub struct BoundedChunkText(Arc<str>);
 
-impl BoundedSanitizedText {
+impl BoundedChunkText {
     pub fn new(value: impl Into<String>) -> Result<Self, DomainError> {
         let value = value.into();
         if value.len() > MAX_CHUNK_TEXT_BYTES {
             return Err(DomainError::UnsafeText {
-                field: "bounded sanitized chunk text",
+                field: "bounded chunk text",
             });
         }
         Ok(Self(Arc::from(value)))
@@ -78,7 +74,7 @@ impl BoundedSanitizedText {
     }
 }
 
-impl Serialize for BoundedSanitizedText {
+impl Serialize for BoundedChunkText {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: serde::Serializer,
@@ -87,7 +83,7 @@ impl Serialize for BoundedSanitizedText {
     }
 }
 
-impl<'de> Deserialize<'de> for BoundedSanitizedText {
+impl<'de> Deserialize<'de> for BoundedChunkText {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: serde::Deserializer<'de>,
@@ -96,42 +92,23 @@ impl<'de> Deserialize<'de> for BoundedSanitizedText {
     }
 }
 
-/// Request-local sanitized query bytes used only while executing an
-/// authorized retrieval. This value intentionally has no serialization or
-/// cloning surface: durable state, telemetry, and cache keys carry only its
-/// privacy-bound MAC identity.
-#[derive(PartialEq, Eq)]
-pub struct EphemeralSanitizedQueryViewV1 {
+/// Trimmed, bounded query text for one retrieval.
+#[derive(Debug, PartialEq, Eq)]
+pub struct CodeQueryTextV1 {
     text: String,
-    sanitizer_revision: SanitizerRevision,
     normalization_revision: QueryNormalizationRevision,
 }
 
-impl fmt::Debug for EphemeralSanitizedQueryViewV1 {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("EphemeralSanitizedQueryViewV1")
-            .field(
-                "text",
-                &format_args!("<{} bytes redacted>", self.text.len()),
-            )
-            .field("sanitizer_revision", &self.sanitizer_revision)
-            .field("normalization_revision", &self.normalization_revision)
-            .finish()
-    }
-}
-
-impl EphemeralSanitizedQueryViewV1 {
-    pub fn sanitize(
+impl CodeQueryTextV1 {
+    pub fn new(
         raw_text: impl Into<String>,
-        sanitizer_revision: SanitizerRevision,
         normalization_revision: QueryNormalizationRevision,
     ) -> Result<Self, DomainError> {
         let raw_text = raw_text.into();
         let text = raw_text.trim().to_owned();
         if text.is_empty() {
             return Err(DomainError::Empty {
-                field: "ephemeral sanitized query view",
+                field: "code query text",
             });
         }
         if raw_text.len() > MAX_EPHEMERAL_QUERY_VIEW_BYTES
@@ -139,12 +116,11 @@ impl EphemeralSanitizedQueryViewV1 {
             || text.chars().any(char::is_control)
         {
             return Err(DomainError::UnsafeText {
-                field: "ephemeral sanitized query view",
+                field: "code query text",
             });
         }
         Ok(Self {
             text,
-            sanitizer_revision,
             normalization_revision,
         })
     }
@@ -157,10 +133,6 @@ impl EphemeralSanitizedQueryViewV1 {
         self.text.as_bytes()
     }
 
-    pub fn sanitizer_revision(&self) -> &SanitizerRevision {
-        &self.sanitizer_revision
-    }
-
     pub fn normalization_revision(&self) -> &QueryNormalizationRevision {
         &self.normalization_revision
     }
@@ -170,7 +142,7 @@ impl EphemeralSanitizedQueryViewV1 {
 /// bodies are separate grains; members become child chunks only when the
 /// language descriptor identifies stable member spans; file preambles cover
 /// imports/module documentation; file windows cover otherwise unowned
-/// sanitized ranges.
+/// source ranges.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum CodeSearchChunkGrainV1 {
@@ -283,7 +255,7 @@ impl ExactTechnicalTermKindV1 {
 /// evidence only; protected lexical policy is applied separately.
 ///
 /// Wire form: the source bytes travel as `original_text` when they are UTF-8
-/// (every parser-emitted term is a slice of sanitized text, so this is the
+/// (every parser-emitted term is a slice of source text, so this is the
 /// production case) and as an `original_bytes` array otherwise. The canonical
 /// bytes are a pure function of `kind` and the original bytes, so they are
 /// derived on read rather than persisted.
@@ -605,24 +577,6 @@ impl<'de> Deserialize<'de> for ExactTechnicalTermV1 {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct SensitivityDecision {
-    pub level: SensitivityLevelV1,
-    pub policy_revision: PolicyRevisionId,
-}
-
-/// Sensitivity levels; privacy-domain or key-epoch changes rebuild canonical
-/// eligibility when policy output changes.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[serde(rename_all = "snake_case")]
-pub enum SensitivityLevelV1 {
-    Public,
-    Internal,
-    Restricted,
-    Redacted,
-}
-
 /// One deterministic, generation-bound code-search chunk.
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -632,13 +586,11 @@ pub struct CodeSearchChunkV1 {
     pub content_digest: ContentDigest,
     pub language_descriptor_revision: LanguageDescriptorRevision,
     pub chunker_revision: ChunkerRevision,
-    pub sanitizer_revision: SanitizerRevision,
-    pub sensitivity: SensitivityDecision,
     /// Whole exact technical terms (distinct from subtokens).
     pub exact_terms: Vec<ExactTechnicalTermV1>,
     /// Language-profiled subtokens, in deterministic source order.
     pub subtokens: Vec<String>,
-    pub sanitized_text: BoundedSanitizedText,
+    pub text: BoundedChunkText,
 }
 
 /// Type-state boundary for chunks re-admitted by parser-backed extraction.
@@ -669,11 +621,9 @@ impl<'de> Deserialize<'de> for CodeSearchChunkV1 {
             content_digest: ContentDigest,
             language_descriptor_revision: LanguageDescriptorRevision,
             chunker_revision: ChunkerRevision,
-            sanitizer_revision: SanitizerRevision,
-            sensitivity: SensitivityDecision,
             exact_terms: Vec<ExactTechnicalTermV1>,
             subtokens: Vec<String>,
-            sanitized_text: BoundedSanitizedText,
+            text: BoundedChunkText,
         }
 
         let wire = Wire::deserialize(deserializer)?;
@@ -683,11 +633,9 @@ impl<'de> Deserialize<'de> for CodeSearchChunkV1 {
             content_digest: wire.content_digest,
             language_descriptor_revision: wire.language_descriptor_revision,
             chunker_revision: wire.chunker_revision,
-            sanitizer_revision: wire.sanitizer_revision,
-            sensitivity: wire.sensitivity,
             exact_terms: wire.exact_terms,
             subtokens: wire.subtokens,
-            sanitized_text: wire.sanitized_text,
+            text: wire.text,
         };
         chunk.validate().map_err(serde::de::Error::custom)?;
         Ok(chunk)
@@ -703,9 +651,7 @@ impl CodeSearchChunkV1 {
         self.content_digest.validate()?;
         self.language_descriptor_revision.validate()?;
         self.chunker_revision.validate()?;
-        self.sanitizer_revision.validate()?;
-        self.sensitivity.policy_revision.validate()?;
-        if self.anchor.source_span.is_empty() || self.sanitized_text.as_str().is_empty() {
+        if self.anchor.source_span.is_empty() || self.text.as_str().is_empty() {
             return Err(DomainError::Empty {
                 field: "code search chunk",
             });
@@ -738,9 +684,7 @@ impl CodeSearchChunkV1 {
                 .ok_or(DomainError::NonCanonical {
                     field: "exact technical term source bytes",
                 })?;
-            if self.sanitized_text.as_str().as_bytes().get(start..end)
-                != Some(term.original_bytes())
-            {
+            if self.text.as_str().as_bytes().get(start..end) != Some(term.original_bytes()) {
                 return Err(DomainError::NonCanonical {
                     field: "exact technical term source bytes",
                 });
@@ -1461,18 +1405,15 @@ pub struct CodeIndexCapabilityManifestV1 {
     pub exact_term_kinds: Vec<ExactTechnicalTermKindV1>,
     pub supported_languages: Vec<super::identity::LanguageId>,
     pub edge_authority_classes: Vec<super::language::EdgeAuthorityV1>,
-    pub privacy_domain: crate::research::id::PrivacyDomainId,
-    pub privacy_key_epoch: u64,
     pub source_coverage: CoverageSummaryV1,
-    pub sanitization_receipts: Vec<SanitizationReceiptId>,
     pub manifest_digest: ManifestDigest,
 }
 
 /// Capability identity is deliberately generation-independent.
 ///
 /// `generation_id` is provenance, not capability: two generations that sealed
-/// the same source under the same runtime revisions, coverage, sanitization
-/// receipts, and privacy identity offer the identical indexing authority, and
+/// the same source under the same runtime revisions and
+/// coverage offer the identical indexing authority, and
 /// a checkout that reseals the same commit must not be refused as
 /// capability-incompatible. The manifest still carries its `generation_id`,
 /// and `CodeIndexPublishedGenerationV1` still refuses a capability manifest
@@ -1488,10 +1429,7 @@ struct CodeIndexCapabilityManifestDigestInput<'a> {
     exact_term_kinds: &'a [ExactTechnicalTermKindV1],
     supported_languages: &'a [super::identity::LanguageId],
     edge_authority_classes: &'a [super::language::EdgeAuthorityV1],
-    privacy_domain: &'a crate::research::id::PrivacyDomainId,
-    privacy_key_epoch: u64,
     source_coverage: &'a CoverageSummaryV1,
-    sanitization_receipts: &'a [SanitizationReceiptId],
 }
 
 impl CodeIndexCapabilityManifestV1 {
@@ -1505,10 +1443,7 @@ impl CodeIndexCapabilityManifestV1 {
             exact_term_kinds: &self.exact_term_kinds,
             supported_languages: &self.supported_languages,
             edge_authority_classes: &self.edge_authority_classes,
-            privacy_domain: &self.privacy_domain,
-            privacy_key_epoch: self.privacy_key_epoch,
             source_coverage: &self.source_coverage,
-            sanitization_receipts: &self.sanitization_receipts,
         })
     }
 
@@ -1519,7 +1454,6 @@ impl CodeIndexCapabilityManifestV1 {
             "capability chunk schema revision",
         )?;
         self.chunker_revision.validate()?;
-        self.privacy_domain.validate()?;
         self.manifest_digest.validate()?;
 
         if self.language_descriptor_revisions.len() != self.supported_languages.len() {
@@ -1531,7 +1465,6 @@ impl CodeIndexCapabilityManifestV1 {
             || self.exact_term_kinds.is_empty()
             || self.supported_languages.is_empty()
             || self.edge_authority_classes.is_empty()
-            || self.sanitization_receipts.is_empty()
         {
             return Err(DomainError::Empty {
                 field: "code index capability manifest",
@@ -1547,10 +1480,6 @@ impl CodeIndexCapabilityManifestV1 {
         validate_sorted_unique(
             &self.edge_authority_classes,
             "capability edge authority classes",
-        )?;
-        validate_sorted_unique(
-            &self.sanitization_receipts,
-            "capability sanitization receipts",
         )?;
         if self.compute_digest()? != self.manifest_digest {
             return Err(DomainError::DigestMismatch);
@@ -1575,27 +1504,23 @@ mod tests {
     use super::*;
     use crate::code_intelligence::identity::LanguageId;
     use crate::code_intelligence::language::EdgeAuthorityV1;
-    use crate::research::id::{PrivacyDomainId, SanitizationReceiptId};
 
     use crate::test_fixtures::id;
 
     use crate::test_fixtures::repeated_sha256_text as digest;
 
     #[test]
-    fn ephemeral_query_view_is_bounded_and_redacts_its_text() {
-        let view = EphemeralSanitizedQueryViewV1::sanitize(
-            "private query text",
-            id::<SanitizerRevision>("sanitizer.query.v1"),
+    fn query_text_is_trimmed_and_bounded() {
+        let view = CodeQueryTextV1::new(
+            "  query text ",
             id::<QueryNormalizationRevision>("normalization.query.v1"),
         )
         .expect("bounded query view");
 
-        assert_eq!(view.as_bytes(), b"private query text");
-        assert!(!format!("{view:?}").contains("private query text"));
+        assert_eq!(view.as_bytes(), b"query text");
         assert!(
-            EphemeralSanitizedQueryViewV1::sanitize(
+            CodeQueryTextV1::new(
                 "x".repeat(MAX_EPHEMERAL_QUERY_VIEW_BYTES + 1),
-                id::<SanitizerRevision>("sanitizer.query.v1"),
                 id::<QueryNormalizationRevision>("normalization.query.v1"),
             )
             .is_err()
@@ -1730,13 +1655,10 @@ mod tests {
                 EdgeAuthorityV1::SyntaxExact,
                 EdgeAuthorityV1::NameResolved,
             ],
-            privacy_domain: PrivacyDomainId::new("privacy.fixture").unwrap(),
-            privacy_key_epoch: 1,
             source_coverage: CoverageSummaryV1 {
                 files_eligible: 1,
                 ..CoverageSummaryV1::default()
             },
-            sanitization_receipts: vec![SanitizationReceiptId::new("receipt.fixture").unwrap()],
             manifest_digest: id(&digest('0')),
         };
         manifest.manifest_digest = manifest.compute_digest().expect("digest computable");
@@ -1778,19 +1700,19 @@ mod tests {
     }
 
     #[test]
-    fn bounded_sanitized_text_enforces_the_chunk_bound() {
-        assert!(BoundedSanitizedText::new("x".repeat(MAX_CHUNK_TEXT_BYTES)).is_ok());
+    fn bounded_chunk_text_enforces_the_chunk_bound() {
+        assert!(BoundedChunkText::new("x".repeat(MAX_CHUNK_TEXT_BYTES)).is_ok());
         assert_eq!(
-            BoundedSanitizedText::new("x".repeat(MAX_CHUNK_TEXT_BYTES + 1))
+            BoundedChunkText::new("x".repeat(MAX_CHUNK_TEXT_BYTES + 1))
                 .unwrap_err()
                 .to_string(),
-            "bounded sanitized chunk text violates the structural bounds for sanitized text"
+            "bounded chunk text violates the structural bounds for sanitized text"
         );
     }
 
     #[test]
-    fn bounded_sanitized_text_clones_share_backing_and_preserve_wire_shape() {
-        let text = BoundedSanitizedText::new("pub fn retained() {}\n").expect("bounded text");
+    fn bounded_chunk_text_clones_share_backing_and_preserve_wire_shape() {
+        let text = BoundedChunkText::new("pub fn retained() {}\n").expect("bounded text");
         let cloned = text.clone();
         assert_eq!(
             text.as_str().as_ptr(),
@@ -1799,7 +1721,7 @@ mod tests {
         );
         let wire = serde_json::to_string(&text).expect("serialize bounded text");
         assert_eq!(wire, r#""pub fn retained() {}\n""#);
-        let decoded: BoundedSanitizedText =
+        let decoded: BoundedChunkText =
             serde_json::from_str(&wire).expect("deserialize bounded text");
         assert_eq!(decoded, text);
     }
@@ -1921,11 +1843,6 @@ mod tests {
             content_digest: id(&digest('a')),
             language_descriptor_revision: id("descriptor.v1"),
             chunker_revision: id("chunker.v1"),
-            sanitizer_revision: id("sanitizer.v1"),
-            sensitivity: SensitivityDecision {
-                level: SensitivityLevelV1::Internal,
-                policy_revision: id("policy.v1"),
-            },
             exact_terms: vec![
                 ExactTechnicalTermV1 {
                     kind: ExactTechnicalTermKindV1::WholeSymbol,
@@ -1949,7 +1866,7 @@ mod tests {
                 },
             ],
             subtokens: vec!["later".to_owned(), "early".to_owned()],
-            sanitized_text: BoundedSanitizedText::new("early.....later.....").unwrap(),
+            text: BoundedChunkText::new("early.....later.....").unwrap(),
         };
         assert!(chunk.validate().is_err());
 
@@ -1965,7 +1882,7 @@ mod tests {
         chunk.exact_terms[0].canonical_bytes = b"wrong".to_vec();
         assert!(
             chunk.validate().is_err(),
-            "a term cannot claim bytes that differ from its sanitized source span"
+            "a term cannot claim bytes that differ from its source span"
         );
 
         chunk.exact_terms[0].original_bytes = b"early".to_vec();
@@ -1995,14 +1912,9 @@ mod tests {
             content_digest: id(&digest('a')),
             language_descriptor_revision: id("descriptor.v1"),
             chunker_revision: id("chunker.v1"),
-            sanitizer_revision: id("sanitizer.v1"),
-            sensitivity: SensitivityDecision {
-                level: SensitivityLevelV1::Internal,
-                policy_revision: id("policy.v1"),
-            },
             exact_terms: Vec::new(),
             subtokens: vec!["comment".to_owned(), "fake".to_owned()],
-            sanitized_text: BoundedSanitizedText::new("// fn comment_fake() {}").unwrap(),
+            text: BoundedChunkText::new("// fn comment_fake() {}").unwrap(),
         };
         let mut wire = serde_json::to_value(chunk).unwrap();
         wire["exact_terms"] = serde_json::json!([{
@@ -2242,7 +2154,7 @@ mod tests {
         assert!(reordered.validate().is_err());
 
         let mut tampered = valid;
-        tampered.privacy_key_epoch = 2;
+        tampered.source_coverage.files_eligible += 1;
         assert!(matches!(
             tampered.validate(),
             Err(DomainError::DigestMismatch)
@@ -2271,24 +2183,14 @@ mod tests {
             },
             {
                 let mut changed = sealed.clone();
-                changed.privacy_key_epoch = 2;
-                changed
-            },
-            {
-                let mut changed = sealed.clone();
                 changed.source_coverage.files_eligible = 2;
-                changed
-            },
-            {
-                let mut changed = sealed.clone();
-                changed.sanitization_receipts = vec![id("receipt.other")];
                 changed
             },
         ] {
             assert_ne!(
                 sealed.manifest_digest,
                 changed.compute_digest().expect("digest computable"),
-                "a capability, privacy, coverage, or sanitization change must refuse reuse"
+                "a capability or coverage change must refuse reuse"
             );
         }
     }

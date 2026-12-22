@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::mem::size_of;
 
-use tracedecay_domain::{SanitizedCodeFileV1, SnapshotFileDispositionV1};
+use tracedecay_domain::{CodeSnapshotFileV1, SnapshotFileDispositionV1};
 use tracedecay_graph_db::{
     GRAPH_ROW_SPILL_RUN_BYTES, GraphEntityId, GraphSpillRowFootprint, graph_stable_identity,
 };
@@ -278,7 +278,7 @@ fn grown_vec_bytes(entries: usize, slot: usize) -> usize {
 /// One file's contribution to each stage of the build.
 struct FileGraphCost<'a> {
     file: &'a FileGenerationArtifactsV1,
-    snapshot: &'a SanitizedCodeFileV1,
+    snapshot: &'a CodeSnapshotFileV1,
     /// The page as its window decodes it, with its chunks and symbols.
     decoded_page: usize,
     bound_occurrences: usize,
@@ -286,7 +286,7 @@ struct FileGraphCost<'a> {
 }
 
 impl<'a> FileGraphCost<'a> {
-    fn of(file: &'a FileGenerationArtifactsV1, snapshot: &'a SanitizedCodeFileV1) -> Self {
+    fn of(file: &'a FileGenerationArtifactsV1, snapshot: &'a CodeSnapshotFileV1) -> Self {
         let artifacts = &file.artifacts;
         let chunks = &artifacts.chunks.chunks;
         let symbols = &artifacts.symbols;

@@ -11,8 +11,8 @@ use tracedecay_code_index::production::{
     MemorySealedPublicationStoreV1,
 };
 use tracedecay_domain::{
-    ChunkerRevision, CommitId, PolicyRevisionId, PrivacyDomainId, ProjectionKeyV1,
-    ProjectionKindV1, RepositoryDirtyStateV1, SnapshotFileDispositionV1, canonical_sha256,
+    ChunkerRevision, CommitId, ProjectionKeyV1, ProjectionKindV1, RepositoryDirtyStateV1,
+    SnapshotFileDispositionV1, canonical_sha256,
 };
 use tracedecay_process_resources::resident_memory::{
     ProcessResidentMemoryV1, ResidentMemoryComponentIdV1, ResidentMemoryKeyV1,
@@ -98,11 +98,7 @@ pub(crate) fn build_generation(
         include_submodules: false,
         project_id: scope.project.clone(),
         repository: scope.repository.clone(),
-        sanitizer_revision: snapshot.sanitizer_revision.clone(),
-        policy_revision: PolicyRevisionId::new("policy.node-source.v1").map_err(native_error)?,
         chunker_revision: ChunkerRevision::new("chunker.node.v1").map_err(native_error)?,
-        privacy_domain: PrivacyDomainId::new(scope.repository.as_str()).map_err(native_error)?,
-        privacy_key_epoch: 1,
         max_snapshot_age_micros: None,
     };
     let generation_scope = CodeIndexGenerationScopeV1::for_snapshot(&snapshot);

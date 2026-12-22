@@ -3,8 +3,7 @@ use std::collections::BTreeMap;
 use tracedecay_code_index::chunks::DeterministicCodeChunker;
 use tracedecay_code_index::extract::{LanguageExtractor, NeverCancelled, TreeSitterExtractor};
 use tracedecay_domain::{
-    ChunkerRevision, ContentDigest, RepositoryId, SanitizerRevision, SensitivityLevelV1,
-    SourceSpan, SymbolOccurrenceId,
+    ChunkerRevision, ContentDigest, RepositoryId, SourceSpan, SymbolOccurrenceId,
 };
 
 use crate::support::{id, rust_descriptor, validated_rust_file};
@@ -39,17 +38,9 @@ fn published_symbol_digests_cover_their_recorded_source_spans() {
     let artifacts = DeterministicCodeChunker::new(
         file.generation_id.clone(),
         id::<RepositoryId>("repo.fixture"),
-        id::<SanitizerRevision>("sanitizer.v1"),
-        id("policy.v1"),
         id::<ChunkerRevision>("chunker.v1"),
     )
-    .index_file_with_authority_from_extraction(
-        &file,
-        &extraction,
-        &descriptor,
-        SensitivityLevelV1::Public,
-        &NeverCancelled,
-    )
+    .index_file_with_authority_from_extraction(&file, &extraction, &descriptor, &NeverCancelled)
     .expect("index Rust source")
     .0;
 

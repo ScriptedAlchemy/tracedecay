@@ -23,8 +23,8 @@ use std::time::Instant;
 
 use tracedecay_contracts::{RequestCostReceiptV1, StorePointReadsV1};
 use tracedecay_domain::{
-    CanonicalRelationEdgeV1, CodeGenerationId, FileOccurrenceId, NodeKind, RelationEdgeKindV1,
-    SanitizedCodeFileV1, SymbolOccurrenceId, repository_path_matches_scope,
+    CanonicalRelationEdgeV1, CodeGenerationId, CodeSnapshotFileV1, FileOccurrenceId, NodeKind,
+    RelationEdgeKindV1, SymbolOccurrenceId, repository_path_matches_scope,
 };
 use tracedecay_graph_db::{
     GraphBudgetKind, GraphCancellation, GraphEntityId, GraphProjectionIdentity, GraphReadMeter,
@@ -911,7 +911,7 @@ impl CodeGraphInteractiveReader {
         &self,
         path: &str,
         request_cancellation: Arc<dyn GraphCancellation>,
-    ) -> Result<Option<SanitizedCodeFileV1>, CodeGraphProjectionError> {
+    ) -> Result<Option<CodeSnapshotFileV1>, CodeGraphProjectionError> {
         let cancellation = self.read_cancellation(request_cancellation)?;
         let catalog = self.catalog(cancellation)?;
         Ok(catalog
@@ -925,7 +925,7 @@ impl CodeGraphInteractiveReader {
         &self,
         max_files: usize,
         request_cancellation: Arc<dyn GraphCancellation>,
-    ) -> Result<Vec<SanitizedCodeFileV1>, CodeGraphProjectionError> {
+    ) -> Result<Vec<CodeSnapshotFileV1>, CodeGraphProjectionError> {
         require_positive(max_files, "code graph file census limit")?;
         let cancellation = self.read_cancellation(request_cancellation)?;
         let catalog = self.catalog(cancellation)?;
@@ -945,7 +945,7 @@ impl CodeGraphInteractiveReader {
         after: Option<&str>,
         limit: usize,
         request_cancellation: Arc<dyn GraphCancellation>,
-    ) -> Result<Vec<SanitizedCodeFileV1>, CodeGraphProjectionError> {
+    ) -> Result<Vec<CodeSnapshotFileV1>, CodeGraphProjectionError> {
         require_positive(limit, "code graph directory page limit")?;
         let cancellation = self.read_cancellation(request_cancellation)?;
         let catalog = self.catalog(Arc::clone(&cancellation))?;

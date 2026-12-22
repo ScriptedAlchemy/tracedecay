@@ -41,13 +41,12 @@ use tracedecay_code_index::{
     retained_parse::{RetainedParsePoolLimits, SharedRetainedParsePool},
 };
 use tracedecay_domain::{
-    ChunkerRevision, CodeGenerationId, CodeGenerationManifestV1, CodeSearchChunkGrainV1, CommitId,
-    EdgeAuthorityV1, ExtractorRevision, FileOccurrenceId, LanguageId, ManifestDigest,
-    PolicyRevisionId, PrivacyDomainId, ProjectId, ProjectionKeyV1, ProjectionKindV1,
+    ChunkerRevision, CodeGenerationId, CodeGenerationManifestV1, CodeSearchChunkGrainV1,
+    CodeSnapshotFileV1, CodeSnapshotV1, CommitId, EdgeAuthorityV1, ExtractorRevision,
+    FileOccurrenceId, LanguageId, ManifestDigest, ProjectId, ProjectionKeyV1, ProjectionKindV1,
     ProviderEvaluationStateV1, RefId, RelationEdgeKindV1, RepositoryDirtyStateV1, RepositoryId,
-    SanitizationReceiptId, SanitizedCodeFileV1, SanitizedCodeSnapshotV1, SanitizerRevision,
-    SensitivityLevelV1, SnapshotFileDispositionV1, SymbolOccurrenceId,
-    TestAttributionEvidenceClassV1, TreeId, UtcMicros, WorktreeId,
+    SnapshotFileDispositionV1, SymbolOccurrenceId, TestAttributionEvidenceClassV1, TreeId,
+    UtcMicros, WorktreeId,
 };
 use tracedecay_graph_db::{GraphDbError, GraphNamespace, GraphProjectorRevision};
 
@@ -313,11 +312,7 @@ pub(super) fn config() -> CodeIndexProductionConfigV1 {
         include_submodules: false,
         project_id: id::<ProjectId>("project.production"),
         repository: id::<RepositoryId>("repository.production"),
-        sanitizer_revision: id::<SanitizerRevision>("sanitizer.v1"),
-        policy_revision: id::<PolicyRevisionId>("policy.v1"),
         chunker_revision: id::<ChunkerRevision>("chunker.v2"),
-        privacy_domain: id::<PrivacyDomainId>("privacy.production"),
-        privacy_key_epoch: 7,
         max_snapshot_age_micros: None,
     }
 }
@@ -366,20 +361,18 @@ fn request_at_path(
     sealed_at: i64,
 ) -> CodeIndexBuildRequestV1 {
     let source = RUST_SOURCE.as_bytes();
-    let file = SanitizedCodeFileV1 {
+    let file = CodeSnapshotFileV1 {
         file_occurrence_id: id::<FileOccurrenceId>(file_occurrence),
         logical_path: logical_path.to_owned(),
         language: Some(id::<LanguageId>("rust")),
         content_digest: content_digest(source),
         disposition: SnapshotFileDispositionV1::Present,
     };
-    let snapshot = SanitizedCodeSnapshotV1 {
+    let snapshot = CodeSnapshotV1 {
         repository: id::<RepositoryId>("repository.production"),
         worktree: None,
         reference: None,
         source_revision: None,
-        sanitizer_revision: id::<SanitizerRevision>("sanitizer.v1"),
-        sanitization_receipts: vec![id::<SanitizationReceiptId>("receipt.production")],
         content_identity: content_digest(source),
         captured_at: UtcMicros(1_000_000),
         files: vec![file.clone()],
@@ -393,8 +386,7 @@ fn request_at_path(
         snapshot,
         captured_files: vec![CodeIndexCapturedFileV1 {
             file_occurrence_id: file.file_occurrence_id,
-            sanitized_bytes: Arc::from(source),
-            sensitivity_level: tracedecay_domain::SensitivityLevelV1::Public,
+            source_bytes: Arc::from(source),
         }],
         changed_files: BTreeSet::new(),
         invalidations: BTreeSet::new(),
@@ -426,7 +418,7 @@ pub(super) fn request_with_source(
     let bytes = source.as_bytes().to_vec();
     request.snapshot.files[0].content_digest = content_digest(&bytes);
     request.snapshot.content_identity = content_digest(&bytes);
-    request.captured_files[0].sanitized_bytes = bytes.into();
+    request.captured_files[0].source_bytes = bytes.into();
     request.repository_parse_identity.tree = Some(id::<TreeId>(tree));
     request.changed_files.insert("src/lib.rs".to_owned());
     request
@@ -440,7 +432,7 @@ pub(super) fn add_present_typescript_file(
 ) {
     let bytes = source.as_bytes().to_vec();
     let file_occurrence_id = id::<FileOccurrenceId>(occurrence);
-    request.snapshot.files.push(SanitizedCodeFileV1 {
+    request.snapshot.files.push(CodeSnapshotFileV1 {
         file_occurrence_id: file_occurrence_id.clone(),
         logical_path: logical_path.to_owned(),
         language: Some(id::<LanguageId>("typescript")),
@@ -449,8 +441,7 @@ pub(super) fn add_present_typescript_file(
     });
     request.captured_files.push(CodeIndexCapturedFileV1 {
         file_occurrence_id,
-        sanitized_bytes: Arc::from(bytes),
-        sensitivity_level: SensitivityLevelV1::Public,
+        source_bytes: Arc::from(bytes),
     });
     request.changed_files.insert(logical_path.to_owned());
 }
@@ -515,7 +506,6 @@ fn cross_file_edges_require_path_binding_evidence() {
     ];
     let mut request = request("file.binding.seed", 1_100_000);
     request.snapshot.files.clear();
-    request.snapshot.sanitization_receipts.clear();
     request.captured_files.clear();
     let mut identity = Sha256::new();
     for (ordinal, (occurrence, path, language, source)) in sources.into_iter().enumerate() {
@@ -523,23 +513,16 @@ fn cross_file_edges_require_path_binding_evidence() {
         identity.update([0]);
         identity.update(source.as_bytes());
         let file_occurrence_id = id::<FileOccurrenceId>(occurrence);
-        request.snapshot.files.push(SanitizedCodeFileV1 {
+        request.snapshot.files.push(CodeSnapshotFileV1 {
             file_occurrence_id: file_occurrence_id.clone(),
             logical_path: path.to_owned(),
             language: Some(id::<LanguageId>(language)),
             content_digest: content_digest(source.as_bytes()),
             disposition: SnapshotFileDispositionV1::Present,
         });
-        request
-            .snapshot
-            .sanitization_receipts
-            .push(id::<SanitizationReceiptId>(&format!(
-                "receipt.binding.{ordinal}"
-            )));
         request.captured_files.push(CodeIndexCapturedFileV1 {
             file_occurrence_id,
-            sanitized_bytes: Arc::from(source.as_bytes()),
-            sensitivity_level: tracedecay_domain::SensitivityLevelV1::Public,
+            source_bytes: Arc::from(source.as_bytes()),
         });
     }
     request.snapshot.content_identity = content_digest(&identity.finalize());
@@ -947,7 +930,7 @@ fn sealed_parent_reuse_preserves_byte_exact_generation_and_foreign_identity() {
     let mut changed = request("file.physical.changed", 1_300_000);
     changed.snapshot.files[0].content_digest = content_digest(changed_source);
     changed.snapshot.content_identity = content_digest(changed_source);
-    changed.captured_files[0].sanitized_bytes = Arc::from(changed_source.as_slice());
+    changed.captured_files[0].source_bytes = Arc::from(changed_source.as_slice());
     let mut changed_owner =
         CodeIndexProductionOwnerV1::new(config(), SharedPublicationStore::default())
             .expect("changed-content owner");
@@ -1023,14 +1006,14 @@ fn resumed_parse_quanta_publish_the_same_complete_generation() {
     let slow_source = (0..2_000)
         .map(|index| format!("fn generated_{index}() -> u64 {{ {index} }}\n"))
         .collect::<String>();
-    let fast = SanitizedCodeFileV1 {
+    let fast = CodeSnapshotFileV1 {
         file_occurrence_id: id::<FileOccurrenceId>("file.fast"),
         logical_path: "src/fast.rs".to_owned(),
         language: Some(id::<LanguageId>("rust")),
         content_digest: content_digest(fast_source.as_bytes()),
         disposition: SnapshotFileDispositionV1::Present,
     };
-    let slow = SanitizedCodeFileV1 {
+    let slow = CodeSnapshotFileV1 {
         file_occurrence_id: id::<FileOccurrenceId>("file.slow"),
         logical_path: "src/slow.rs".to_owned(),
         language: Some(id::<LanguageId>("rust")),
@@ -1041,13 +1024,11 @@ fn resumed_parse_quanta_publish_the_same_complete_generation() {
         resident_memory: std::sync::Arc::new(ProcessResidentMemoryV1::new(
             detected_process_resident_memory_limit_v1(),
         )),
-        snapshot: SanitizedCodeSnapshotV1 {
+        snapshot: CodeSnapshotV1 {
             repository: id::<RepositoryId>("repository.production"),
             worktree: None,
             reference: None,
             source_revision: None,
-            sanitizer_revision: id::<SanitizerRevision>("sanitizer.v1"),
-            sanitization_receipts: vec![id::<SanitizationReceiptId>("receipt.production")],
             content_identity: content_digest(format!("{fast_source}{slow_source}").as_bytes()),
             captured_at: UtcMicros(1_000_000),
             files: vec![fast.clone(), slow.clone()],
@@ -1056,13 +1037,11 @@ fn resumed_parse_quanta_publish_the_same_complete_generation() {
         captured_files: vec![
             CodeIndexCapturedFileV1 {
                 file_occurrence_id: fast.file_occurrence_id.clone(),
-                sanitized_bytes: Arc::from(fast_source.as_bytes()),
-                sensitivity_level: tracedecay_domain::SensitivityLevelV1::Public,
+                source_bytes: Arc::from(fast_source.as_bytes()),
             },
             CodeIndexCapturedFileV1 {
                 file_occurrence_id: slow.file_occurrence_id.clone(),
-                sanitized_bytes: Arc::from(slow_source.into_bytes()),
-                sensitivity_level: tracedecay_domain::SensitivityLevelV1::Public,
+                source_bytes: Arc::from(slow_source.into_bytes()),
             },
         ],
         changed_files: BTreeSet::new(),
@@ -1497,11 +1476,7 @@ fn sealed_store_drops_whitespace_only_window_chunks() {
     assert!(
         chunks.iter().all(|chunk| {
             chunk.anchor.grain != CodeSearchChunkGrainV1::FileWindow
-                || !chunk
-                    .sanitized_text
-                    .as_str()
-                    .chars()
-                    .all(char::is_whitespace)
+                || !chunk.text.as_str().chars().all(char::is_whitespace)
         }),
         "sealed rows must not include whitespace-only FileWindow chunks"
     );
@@ -1802,7 +1777,7 @@ fn verified_content_addressed_lexical_source_resumes_from_a_persisted_cursor() {
     );
     request.snapshot.files[0].logical_path = "src/alpha.ts".to_owned();
     request.snapshot.files[0].language = Some(id::<LanguageId>("typescript"));
-    let second_file = SanitizedCodeFileV1 {
+    let second_file = CodeSnapshotFileV1 {
         file_occurrence_id: id::<FileOccurrenceId>("file.lexical-resume.beta"),
         logical_path: "src/beta.ts".to_owned(),
         language: Some(id::<LanguageId>("typescript")),
@@ -1814,8 +1789,7 @@ fn verified_content_addressed_lexical_source_resumes_from_a_persisted_cursor() {
         content_digest(format!("{first_source}{second_source}").as_bytes());
     request.captured_files.push(CodeIndexCapturedFileV1 {
         file_occurrence_id: second_file.file_occurrence_id.clone(),
-        sanitized_bytes: Arc::from(second_source.as_bytes()),
-        sensitivity_level: tracedecay_domain::SensitivityLevelV1::Public,
+        source_bytes: Arc::from(second_source.as_bytes()),
     });
     request.changed_files.clear();
     request.changed_files.insert("src/alpha.ts".to_owned());
@@ -2164,7 +2138,7 @@ fn verified_sealed_lexical_page_transition_is_canonical_across_importing_files()
     );
     request.snapshot.files[0].logical_path = "src/alpha.ts".to_owned();
     request.snapshot.files[0].language = Some(id::<LanguageId>("typescript"));
-    let second_file = SanitizedCodeFileV1 {
+    let second_file = CodeSnapshotFileV1 {
         file_occurrence_id: id::<FileOccurrenceId>("file.lexical-order.beta"),
         logical_path: "src/beta.ts".to_owned(),
         language: Some(id::<LanguageId>("typescript")),
@@ -2176,8 +2150,7 @@ fn verified_sealed_lexical_page_transition_is_canonical_across_importing_files()
         content_digest(format!("{first_source}{second_source}").as_bytes());
     request.captured_files.push(CodeIndexCapturedFileV1 {
         file_occurrence_id: second_file.file_occurrence_id.clone(),
-        sanitized_bytes: Arc::from(second_source.as_bytes()),
-        sensitivity_level: tracedecay_domain::SensitivityLevelV1::Public,
+        source_bytes: Arc::from(second_source.as_bytes()),
     });
     request.changed_files.clear();
     request.changed_files.insert("src/alpha.ts".to_owned());
@@ -3069,13 +3042,12 @@ fn partitioned_request(
     let mut identity = Sha256::new();
     let mut files = Vec::new();
     let mut captured_files = Vec::new();
-    let mut receipts = Vec::new();
     for (index, &(occurrence, logical_path, source)) in sources.iter().enumerate() {
         identity.update(logical_path.as_bytes());
         identity.update([0]);
         identity.update(source.as_bytes());
         let file_occurrence_id = id::<FileOccurrenceId>(occurrence);
-        files.push(SanitizedCodeFileV1 {
+        files.push(CodeSnapshotFileV1 {
             file_occurrence_id: file_occurrence_id.clone(),
             logical_path: logical_path.to_owned(),
             language: Some(id::<LanguageId>("rust")),
@@ -3084,24 +3056,18 @@ fn partitioned_request(
         });
         captured_files.push(CodeIndexCapturedFileV1 {
             file_occurrence_id,
-            sanitized_bytes: Arc::from(source.as_bytes()),
-            sensitivity_level: tracedecay_domain::SensitivityLevelV1::Public,
+            source_bytes: Arc::from(source.as_bytes()),
         });
-        receipts.push(id::<SanitizationReceiptId>(&format!(
-            "receipt.partitioned.{index}"
-        )));
     }
     CodeIndexBuildRequestV1 {
         resident_memory: std::sync::Arc::new(ProcessResidentMemoryV1::new(
             detected_process_resident_memory_limit_v1(),
         )),
-        snapshot: SanitizedCodeSnapshotV1 {
+        snapshot: CodeSnapshotV1 {
             repository: id::<RepositoryId>("repository.production"),
             worktree: None,
             reference: None,
             source_revision: None,
-            sanitizer_revision: id::<SanitizerRevision>("sanitizer.v1"),
-            sanitization_receipts: receipts,
             content_identity: content_digest(&identity.finalize()),
             captured_at: UtcMicros(1_000_000),
             files,
@@ -4854,7 +4820,7 @@ def publish(value):
     request.snapshot.files[0].language = Some(id::<LanguageId>("python"));
     request.snapshot.files[0].content_digest = content_digest(PYTHON_SOURCE.as_bytes());
     request.snapshot.content_identity = content_digest(PYTHON_SOURCE.as_bytes());
-    request.captured_files[0].sanitized_bytes = Arc::from(PYTHON_SOURCE.as_bytes());
+    request.captured_files[0].source_bytes = Arc::from(PYTHON_SOURCE.as_bytes());
 
     let operation = request.resident_memory.begin_operation();
     let generation = applying_owner()
@@ -4896,7 +4862,6 @@ fn a_500_file_generation_holds_its_clone_streams_within_the_resident_budget() {
 
     let mut request = request("file.resident.seed", 1_100_000);
     request.snapshot.files.clear();
-    request.snapshot.sanitization_receipts.clear();
     request.captured_files.clear();
     let mut identity = Sha256::new();
     for ordinal in 0..500 {
@@ -4908,23 +4873,16 @@ fn a_500_file_generation_holds_its_clone_streams_within_the_resident_budget() {
         identity.update([0]);
         identity.update(source.as_bytes());
         let file_occurrence_id = id::<FileOccurrenceId>(&format!("file.resident.{ordinal:03}"));
-        request.snapshot.files.push(SanitizedCodeFileV1 {
+        request.snapshot.files.push(CodeSnapshotFileV1 {
             file_occurrence_id: file_occurrence_id.clone(),
             logical_path: path,
             language: Some(id::<LanguageId>("rust")),
             content_digest: content_digest(source.as_bytes()),
             disposition: SnapshotFileDispositionV1::Present,
         });
-        request
-            .snapshot
-            .sanitization_receipts
-            .push(id::<SanitizationReceiptId>(&format!(
-                "receipt.resident.{ordinal:03}"
-            )));
         request.captured_files.push(CodeIndexCapturedFileV1 {
             file_occurrence_id,
-            sanitized_bytes: Arc::from(source.as_bytes()),
-            sensitivity_level: tracedecay_domain::SensitivityLevelV1::Public,
+            source_bytes: Arc::from(source.as_bytes()),
         });
     }
     request.snapshot.content_identity = content_digest(&identity.finalize());

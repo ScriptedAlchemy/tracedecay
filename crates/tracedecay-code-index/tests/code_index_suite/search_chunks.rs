@@ -11,8 +11,7 @@ use tracedecay_code_index::languages::LanguageRegistry;
 use tracedecay_domain::{
     ChunkerRevision, CodeGenerationManifestV1, CodeSearchChunkGrainV1, ComponentVersion,
     CoverageSummaryV1, ExactTechnicalTermKindV1, GenerationSealV1, MAX_CHUNK_TEXT_BYTES,
-    PrivacyDomainId, RepositoryId, SanitizationReceiptId, SanitizerRevision, SensitivityLevelV1,
-    UtcMicros,
+    RepositoryId, UtcMicros,
 };
 
 use crate::support::{RUST_SOURCE, digest, id, registry, rust_descriptor, validated_rust_file};
@@ -28,29 +27,15 @@ fn extraction_to_chunks_is_deterministic_and_covers_all_grains() {
     let chunker = DeterministicCodeChunker::new(
         file.generation_id.clone(),
         id::<RepositoryId>("repo.fixture"),
-        id::<SanitizerRevision>("sanitizer.v1"),
-        id("policy.v1"),
         id::<ChunkerRevision>("chunker.v1"),
     );
 
     let first = chunker
-        .index_file_with_authority_from_extraction(
-            &file,
-            &batch,
-            &descriptor,
-            SensitivityLevelV1::Public,
-            &NeverCancelled,
-        )
+        .index_file_with_authority_from_extraction(&file, &batch, &descriptor, &NeverCancelled)
         .map(|(artifacts, _)| artifacts.chunks)
         .expect("chunk source");
     let second = chunker
-        .index_file_with_authority_from_extraction(
-            &file,
-            &batch,
-            &descriptor,
-            SensitivityLevelV1::Public,
-            &NeverCancelled,
-        )
+        .index_file_with_authority_from_extraction(&file, &batch, &descriptor, &NeverCancelled)
         .map(|(artifacts, _)| artifacts.chunks)
         .expect("chunk source again");
 
@@ -91,17 +76,9 @@ fn partial_extraction_never_chunks_unsupported_tail_bytes() {
     let result = DeterministicCodeChunker::new(
         file.generation_id.clone(),
         id::<RepositoryId>("repo.fixture"),
-        id::<SanitizerRevision>("sanitizer.v1"),
-        id("policy.v1"),
         id::<ChunkerRevision>("chunker.v1"),
     )
-    .index_file_with_authority_from_extraction(
-        &file,
-        &batch,
-        &descriptor,
-        SensitivityLevelV1::Public,
-        &NeverCancelled,
-    )
+    .index_file_with_authority_from_extraction(&file, &batch, &descriptor, &NeverCancelled)
     .map(|(artifacts, _)| artifacts.chunks)
     .expect("chunk bounded evidence");
 
@@ -137,17 +114,9 @@ fn exact_term_kinds_cover_the_supported_search_contract() {
     let result = DeterministicCodeChunker::new(
         file.generation_id.clone(),
         id::<RepositoryId>("repo.fixture"),
-        id::<SanitizerRevision>("sanitizer.v1"),
-        id("policy.v1"),
         id::<ChunkerRevision>("chunker.v1"),
     )
-    .index_file_with_authority_from_extraction(
-        &file,
-        &batch,
-        &descriptor,
-        SensitivityLevelV1::Public,
-        &NeverCancelled,
-    )
+    .index_file_with_authority_from_extraction(&file, &batch, &descriptor, &NeverCancelled)
     .map(|(artifacts, _)| artifacts.chunks)
     .expect("chunk exact-term fixture");
     let kinds: BTreeSet<_> = result
@@ -205,29 +174,15 @@ fn oversized_symbol_bodies_use_bounded_deterministic_fallback_windows() {
     let chunker = DeterministicCodeChunker::new(
         file.generation_id.clone(),
         id::<RepositoryId>("repo.fixture"),
-        id::<SanitizerRevision>("sanitizer.v1"),
-        id("policy.v1"),
         id::<ChunkerRevision>("chunker.v1"),
     );
 
     let first = chunker
-        .index_file_with_authority_from_extraction(
-            &file,
-            &batch,
-            &descriptor,
-            SensitivityLevelV1::Public,
-            &NeverCancelled,
-        )
+        .index_file_with_authority_from_extraction(&file, &batch, &descriptor, &NeverCancelled)
         .map(|(artifacts, _)| artifacts.chunks)
         .expect("chunk oversized body");
     let second = chunker
-        .index_file_with_authority_from_extraction(
-            &file,
-            &batch,
-            &descriptor,
-            SensitivityLevelV1::Public,
-            &NeverCancelled,
-        )
+        .index_file_with_authority_from_extraction(&file, &batch, &descriptor, &NeverCancelled)
         .map(|(artifacts, _)| artifacts.chunks)
         .expect("chunk oversized body again");
     let bodies: Vec<_> = first
@@ -241,7 +196,7 @@ fn oversized_symbol_bodies_use_bounded_deterministic_fallback_windows() {
     assert!(
         bodies
             .iter()
-            .all(|chunk| chunk.sanitized_text.as_str().len() <= MAX_CHUNK_TEXT_BYTES)
+            .all(|chunk| chunk.text.as_str().len() <= MAX_CHUNK_TEXT_BYTES)
     );
 }
 
@@ -261,29 +216,15 @@ fn multiple_file_windows_have_unique_stable_ids_and_ordinals() {
     let chunker = DeterministicCodeChunker::new(
         file.generation_id.clone(),
         id::<RepositoryId>("repo.fixture"),
-        id::<SanitizerRevision>("sanitizer.v1"),
-        id("policy.v1"),
         id::<ChunkerRevision>("chunker.v1"),
     );
 
     let first = chunker
-        .index_file_with_authority_from_extraction(
-            &file,
-            &batch,
-            &descriptor,
-            SensitivityLevelV1::Public,
-            &NeverCancelled,
-        )
+        .index_file_with_authority_from_extraction(&file, &batch, &descriptor, &NeverCancelled)
         .map(|(artifacts, _)| artifacts.chunks)
         .expect("chunk multiple file windows");
     let second = chunker
-        .index_file_with_authority_from_extraction(
-            &file,
-            &batch,
-            &descriptor,
-            SensitivityLevelV1::Public,
-            &NeverCancelled,
-        )
+        .index_file_with_authority_from_extraction(&file, &batch, &descriptor, &NeverCancelled)
         .map(|(artifacts, _)| artifacts.chunks)
         .expect("replay multiple file windows");
     let first_windows: Vec<_> = first
@@ -362,7 +303,6 @@ fn base_capability_manifest_is_deterministic_and_candidate_authorized() {
             )
         })
         .collect();
-    let privacy_domain = id::<PrivacyDomainId>("privacy.fixture");
     let mut generation = CodeGenerationManifestV1 {
         project_id: id("project.fixture"),
         generation_id: id(&format!(
@@ -374,10 +314,7 @@ fn base_capability_manifest_is_deterministic_and_candidate_authorized() {
         registry_revision: registry.registry_revision(),
         grammar_revisions,
         extractor_revisions,
-        sanitizer_revision: id("sanitizer.v1"),
         chunker_revision: id("chunker.v1"),
-        privacy_domain,
-        privacy_key_epoch: 7,
         parent_generation: None,
         source_commitments: None,
         seal: GenerationSealV1 {
@@ -397,8 +334,7 @@ fn base_capability_manifest_is_deterministic_and_candidate_authorized() {
         ranges_excluded: 0,
         ranges_unsupported: 0,
     };
-    let receipt = id::<SanitizationReceiptId>("receipt.fixture");
-    let emitter = BaseCapabilityEmitter::new(registry, coverage, vec![receipt]);
+    let emitter = BaseCapabilityEmitter::new(registry, coverage);
     let first = emitter.emit(&generation).expect("emit capability");
     let second = emitter.emit(&generation).expect("emit capability again");
 

@@ -11,9 +11,8 @@ use tracedecay_code_index::{
     },
 };
 use tracedecay_domain::{
-    EdgeAuthorityV1, FileOccurrenceId, LanguageId, RelationEdgeKindV1, SanitizationReceiptId,
-    SanitizedCodeFileV1, SensitivityLevelV1, SnapshotFileDispositionV1, SourceSpan,
-    SymbolOccurrenceId, UnmodeledImportShapeV1,
+    CodeSnapshotFileV1, EdgeAuthorityV1, FileOccurrenceId, LanguageId, RelationEdgeKindV1,
+    SnapshotFileDispositionV1, SourceSpan, SymbolOccurrenceId, UnmodeledImportShapeV1,
 };
 use tracedecay_graph_db::NeverCancelled;
 
@@ -45,7 +44,7 @@ fn import_request() -> CodeIndexBuildRequestV1 {
 
     let second_bytes = SECOND_SOURCE.as_bytes().to_vec();
     let second_occurrence = id::<FileOccurrenceId>("file.import.b");
-    request.snapshot.files.push(SanitizedCodeFileV1 {
+    request.snapshot.files.push(CodeSnapshotFileV1 {
         file_occurrence_id: second_occurrence.clone(),
         logical_path: "src/b.ts".to_owned(),
         language: Some(id::<LanguageId>("typescript")),
@@ -54,8 +53,7 @@ fn import_request() -> CodeIndexBuildRequestV1 {
     });
     request.captured_files.push(CodeIndexCapturedFileV1 {
         file_occurrence_id: second_occurrence,
-        sanitized_bytes: Arc::from(second_bytes),
-        sensitivity_level: SensitivityLevelV1::Public,
+        source_bytes: Arc::from(second_bytes),
     });
     request.snapshot.content_identity = content_digest(
         [FIRST_SOURCE.as_bytes(), SECOND_SOURCE.as_bytes()]
@@ -97,30 +95,22 @@ fn published_workspace(
         "",
     );
     request.snapshot.files.clear();
-    request.snapshot.sanitization_receipts.clear();
     request.captured_files.clear();
     request.changed_files.clear();
     let mut identity = Vec::new();
     for (ordinal, (occurrence, path, source)) in sources.iter().copied().enumerate() {
         let file_occurrence_id = id::<FileOccurrenceId>(occurrence);
         let bytes = source.as_bytes();
-        request.snapshot.files.push(SanitizedCodeFileV1 {
+        request.snapshot.files.push(CodeSnapshotFileV1 {
             file_occurrence_id: file_occurrence_id.clone(),
             logical_path: path.to_owned(),
             language: Some(id::<LanguageId>(language)),
             content_digest: content_digest(bytes),
             disposition: SnapshotFileDispositionV1::Present,
         });
-        request
-            .snapshot
-            .sanitization_receipts
-            .push(id::<SanitizationReceiptId>(&format!(
-                "receipt.rust-workspace.{ordinal}"
-            )));
         request.captured_files.push(CodeIndexCapturedFileV1 {
             file_occurrence_id,
-            sanitized_bytes: Arc::from(bytes),
-            sensitivity_level: SensitivityLevelV1::Public,
+            source_bytes: Arc::from(bytes),
         });
         request.changed_files.insert(path.to_owned());
         identity.extend_from_slice(path.as_bytes());

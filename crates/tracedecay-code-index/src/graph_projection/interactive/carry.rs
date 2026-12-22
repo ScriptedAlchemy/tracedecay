@@ -16,7 +16,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use tracedecay_domain::{FileOccurrenceId, SanitizedCodeFileV1, SymbolOccurrenceId};
+use tracedecay_domain::{CodeSnapshotFileV1, FileOccurrenceId, SymbolOccurrenceId};
 use tracedecay_graph_db::{
     GraphCancellation, GraphEntity, GraphEntityId, GraphEntityRef, GraphGenerationId,
     GraphGenerationRelation, GraphLayeredRowsV1, GraphProjectionIdentity, GraphRelation,
@@ -240,7 +240,7 @@ impl SymbolRow {
 /// What one entity row contributes to the catalog.
 #[derive(PartialEq, Eq)]
 enum EntityContent {
-    File(SanitizedCodeFileV1),
+    File(CodeSnapshotFileV1),
     Symbol {
         identity: GraphEntityId,
         occurrence: SymbolOccurrenceId,
@@ -774,7 +774,7 @@ struct CatalogCarry<'a> {
     symbols: BTreeMap<SymbolOccurrenceId, Option<SymbolRow>>,
     /// `(outgoing, incoming)` change per endpoint, from the edges that differ.
     degree_deltas: BTreeMap<SymbolOccurrenceId, (i64, i64)>,
-    files: BTreeMap<FileOccurrenceId, Option<SanitizedCodeFileV1>>,
+    files: BTreeMap<FileOccurrenceId, Option<CodeSnapshotFileV1>>,
     by_logical_path: BTreeMap<String, Option<FileOccurrenceId>>,
     imports_removed: BTreeMap<GraphEntityId, CodeIndexImportEvidenceV1>,
     imports_added: BTreeMap<GraphEntityId, CodeIndexImportEvidenceV1>,
@@ -826,7 +826,7 @@ impl<'a> CatalogCarry<'a> {
         }
     }
 
-    fn current_file(&self, file: &FileOccurrenceId) -> Option<&SanitizedCodeFileV1> {
+    fn current_file(&self, file: &FileOccurrenceId) -> Option<&CodeSnapshotFileV1> {
         match self.files.get(file) {
             Some(file) => file.as_ref(),
             None => self.parent.files.get(file),

@@ -6,12 +6,11 @@ use std::time::{Duration, Instant};
 
 use tracedecay_contracts::CancellationSignal;
 use tracedecay_domain::{
-    BoundedSanitizedText, CanonicalRelationEdgeV1, ChunkerRevision, CodeGenerationId,
-    CodeSearchChunkAnchorV1, CodeSearchChunkGrainV1, CodeSearchChunkV1, ComplexityAnalysisV1,
-    ContentDigest, EdgeAuthorityV1, FileOccurrenceId, LanguageDescriptorRevision, LanguageId,
-    PolicyRevisionId, RelationEdgeKindV1, SanitizedCodeFileV1, SanitizerRevision,
-    SensitivityDecision, SensitivityLevelV1, SnapshotFileDispositionV1, SourceSpan,
-    SymbolOccurrenceId,
+    BoundedChunkText, CanonicalRelationEdgeV1, ChunkerRevision, CodeGenerationId,
+    CodeSearchChunkAnchorV1, CodeSearchChunkGrainV1, CodeSearchChunkV1, CodeSnapshotFileV1,
+    ComplexityAnalysisV1, ContentDigest, EdgeAuthorityV1, FileOccurrenceId,
+    LanguageDescriptorRevision, LanguageId, RelationEdgeKindV1, SnapshotFileDispositionV1,
+    SourceSpan, SymbolOccurrenceId,
 };
 use tracedecay_graph_db::{
     GraphCancellation, GraphGenerationManifest, GraphNamespace, GraphProjectorRevision,
@@ -97,19 +96,14 @@ fn chunk(symbol: &str, file: &str, ordinal: u32) -> CodeSearchChunkV1 {
         content_digest: digest::<ContentDigest>('c'),
         language_descriptor_revision: id::<LanguageDescriptorRevision>("language.rust.v1"),
         chunker_revision: id::<ChunkerRevision>("chunker.v1"),
-        sanitizer_revision: id::<SanitizerRevision>("sanitizer.v1"),
-        sensitivity: SensitivityDecision {
-            level: SensitivityLevelV1::Public,
-            policy_revision: id::<PolicyRevisionId>("policy.v1"),
-        },
         exact_terms: Vec::new(),
         subtokens: Vec::new(),
-        sanitized_text: BoundedSanitizedText::new("code").expect("bounded fixture text"),
+        text: BoundedChunkText::new("code").expect("bounded fixture text"),
     }
 }
 
-fn file(occurrence: &str, path: &str) -> SanitizedCodeFileV1 {
-    SanitizedCodeFileV1 {
+fn file(occurrence: &str, path: &str) -> CodeSnapshotFileV1 {
+    CodeSnapshotFileV1 {
         file_occurrence_id: id(occurrence),
         logical_path: path.to_owned(),
         language: Some(LanguageId::new("rust").expect("valid language id")),
@@ -185,7 +179,7 @@ fn fixture_chunks() -> Vec<Arc<CodeSearchChunkV1>> {
     ]
 }
 
-fn fixture_files() -> Vec<SanitizedCodeFileV1> {
+fn fixture_files() -> Vec<CodeSnapshotFileV1> {
     vec![
         file("file.f1", "src/alpha.rs"),
         file("file.f2", "src/beta.rs"),

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use sha2::Digest as _;
-use tracedecay_domain::{LanguageId, ProjectionKeyV1, ProjectionKindV1, SanitizationReceiptId};
+use tracedecay_domain::{LanguageId, ProjectionKeyV1, ProjectionKindV1};
 use tracedecay_process_resources::resident_memory::{
     ProcessResidentMemoryV1, ProcessResidentSampleV1, ResidentMemoryPressureV1,
     detected_process_resident_memory_limit_v1,
@@ -295,7 +295,7 @@ fn request_capturing(
 pub(super) fn request(files: &[(&str, &str, &str)], sealed_at: i64) -> CodeIndexBuildRequestV1 {
     let mut rows = files
         .iter()
-        .map(|(path, language, source)| SanitizedCodeFileV1 {
+        .map(|(path, language, source)| CodeSnapshotFileV1 {
             file_occurrence_id: occurrence(path, source.as_bytes()),
             logical_path: (*path).to_owned(),
             language: Some(worker_id::<LanguageId>(language)),
@@ -316,13 +316,11 @@ pub(super) fn request(files: &[(&str, &str, &str)], sealed_at: i64) -> CodeIndex
         resident_memory: Arc::new(ProcessResidentMemoryV1::new(
             detected_process_resident_memory_limit_v1(),
         )),
-        snapshot: SanitizedCodeSnapshotV1 {
+        snapshot: CodeSnapshotV1 {
             repository: worker_id("repository.worker"),
             worktree: None,
             reference: None,
             source_revision: None,
-            sanitizer_revision: worker_id("sanitizer.v1"),
-            sanitization_receipts: vec![worker_id::<SanitizationReceiptId>("receipt.worker")],
             content_identity: content_digest(&identity),
             captured_at: UtcMicros(1_000_000),
             files: rows,
@@ -332,8 +330,7 @@ pub(super) fn request(files: &[(&str, &str, &str)], sealed_at: i64) -> CodeIndex
             .iter()
             .map(|(path, _, source)| CodeIndexCapturedFileV1 {
                 file_occurrence_id: occurrence(path, source.as_bytes()),
-                sanitized_bytes: Arc::from(source.as_bytes()),
-                sensitivity_level: SensitivityLevelV1::Public,
+                source_bytes: Arc::from(source.as_bytes()),
             })
             .collect(),
         changed_files: BTreeSet::new(),

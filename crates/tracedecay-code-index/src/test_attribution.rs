@@ -220,7 +220,7 @@ pub struct GenerationTestJoinV1 {
 pub enum GenerationTestJoinErrorV1 {
     #[error("test attribution preparation was interrupted")]
     Interrupted,
-    #[error("the code generation does not seal the supplied sanitized snapshot")]
+    #[error("the code generation does not seal the supplied snapshot")]
     StaleGenerationWatermark,
     #[error("the test-attribution watermark is stale")]
     StaleAttributionWatermark,
