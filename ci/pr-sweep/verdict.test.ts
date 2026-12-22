@@ -59,14 +59,15 @@ test("the sweep passes only with every pull request", () => {
     assert.equal(overall(states.map((state, i) => verdict(i, [], { state })), dryRun), expected, states.join());
 });
 
-test("the table names missing checks and what GitHub requires beyond a sweep", () => {
-  const required = ["Repository gates", "Feature gates", "Benchmark harness self-tests", "Clippy", "Dashboard", "Test Linux",
-    "Build debug CLI", "Test macOS", "Test Windows", "Shipped CLI build (x86_64-linux)", "Something new"];
-  const left = uncovered(required);
-  assert.deepEqual(left, ["Build debug CLI", "Test macOS", "Test Windows", "Shipped CLI build (x86_64-linux)", "Something new"]);
-  assert.deepEqual(table([1, 2].map(n => verdict(n, [gates("not-selected")], { uncovered: left }))), [
-    "#1 partial gates=not-selected", "#2 partial gates=not-selected", "Required by GitHub but not covered by a sweep: " + left.join(", ")]);
-  assert.deepEqual(table([verdict(1, [gates("passed")])]), ["#1 passed gates=passed"]);
+test("every line of the table names missing checks and what GitHub must still pass", () => {
+  const left = uncovered(["Repository gates", "Feature gates", "Benchmark harness self-tests", "Clippy", "Dashboard", "Test Linux",
+    "Build debug CLI", "Test macOS", "Shipped CLI build (x86_64-linux)", "Something new"]);
+  assert.deepEqual(left, ["Build debug CLI", "Test macOS", "Shipped CLI build (x86_64-linux)", "Something new"]);
+  const line = (state: string, names: string[] | null) => table([verdict(1, [gates(state)], { uncovered: names })])[0];
+  assert.equal(line("passed", ["Build debug CLI"]), "#1 passed, GitHub must still pass: Build debug CLI; gates=passed");
+  assert.equal(line("not-selected", left), "#1 partial, GitHub must still pass: " + left!.join(", ") + "; gates=not-selected");
+  assert.equal(line("passed", []), "#1 passed, gates=passed");
+  assert.equal(line("passed", uncovered([])), "#1 passed, GitHub's required checks are unknown; gates=passed");
 });
 
 test("a failure is confirmed only by a second failing attempt", async () => {
@@ -144,4 +145,9 @@ test("a combined verdict passes only when every check passed on the same merge",
   ];
   for (const [first, other, expected] of cases)
     assert.equal(combine([first], other)[0].state, expected, JSON.stringify([first, other]));
+});
+
+test("a check that the other session did not select stays reported as not run", () => {
+  const [joined] = combine([verdict(1, [gates("passed"), shipped("not-run")])], [verdict(1, [shipped("not-selected")])]);
+  assert.deepEqual([joined.state, joined.detail], ["partial", "gates=passed shipped-cli=not-run"]);
 });

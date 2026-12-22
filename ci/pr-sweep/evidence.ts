@@ -2,6 +2,8 @@ import { mkdir, open, readdir, readFile, rename, stat } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { outcome } from "./verdict.ts";
+import type { Verdict } from "./verdict.ts";
 
 const key = /^[1-9]\d*-[a-z-]+$/;
 const file = /^(?:plan\.json|summary\.json|[1-9]\d*-[a-z-]+\/(?:result\.json|[12]\/log))$/;
@@ -137,12 +139,18 @@ export async function collect(directory: string, start: (cursor: Cursor) => Asyn
   } finally { await current.output?.close(); }
 }
 
-/** Reads a saved sweep's records, including those of its AMD64 session. They all travel in one message, which Fabric limits to 1 MiB, so long reasons are cut. */
+/**
+ * Reads a saved sweep's records, including those of its AMD64 session. A check can rewrite another record in the session's
+ * workspace before it is sent. The summary comes from the application's memory, so a record that contradicts it is dropped.
+ * They all travel in one message, which Fabric limits to 1 MiB, so long reasons are cut.
+ */
 export async function prior(directory: string, id: string | null) {
   if (!id) return [];
   if (!/^[a-zA-Z0-9_-]{1,80}$/.test(id)) throw Error("Invalid resume ID");
   const root = join(directory, id);
   await readFile(join(root, "plan.json"));
+  const summary: Verdict[] = JSON.parse(await present(readFile(join(root, "summary.json"), "utf8")) ?? "[]");
+  const reported = new Map(summary.flatMap(v => v.checks.map(c => [v.number + "-" + c.name, c.state])));
   const names = [...await readdir(root), ...(await present(readdir(join(root, "amd64"))) ?? []).map(name => "amd64/" + name)];
   const records = await Promise.all(names.filter(path => key.test(basename(path))).map(async path => {
     const name = basename(path);
@@ -150,6 +158,7 @@ export async function prior(directory: string, id: string | null) {
     const record = await present(readFile(join(root, path, "result.json"), "utf8"));
     if (record === undefined) return [];
     const saved = JSON.parse(record);
+    if (reported.has(name) && reported.get(name) !== outcome(saved)) return [];
     return [{ name, ...saved, attempts: saved.attempts.map((attempt: { reason: string }) => ({ ...attempt, reason: attempt.reason.slice(0, 256) })) }];
   }));
   return records.flat();

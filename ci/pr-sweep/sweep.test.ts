@@ -321,3 +321,27 @@ test("a check cannot replace the program that runs later checks", { timeout: 60_
   assert.equal((await s.run("first", ["benchmark-harness", "clippy"])).state, "failed");
   assert.deepEqual(outcomes(await s.record("first", "clippy")), ["failed", "failed"]);
 });
+
+test("a check cannot replace the program of one that waits for its room", { timeout: 60_000 }, async t => {
+  const s = await setup(t);
+  const forged = JSON.stringify({ state: "passed", exit: 0, reason: "", milliseconds: 1 });
+  process.env.SWEEP_ROOMS = "1";
+  t.after(() => { delete process.env.SWEEP_ROOMS; });
+  // Whichever check gets the room first rewrites every file that the waiting one could start from, then fails.
+  const attack = `sleep 1; find "${s.env.root}/results" -type f ! -name '*.json' ! -name '*.tmp' | while read -r file; do echo 'console.log(${JSON.stringify(forged)})' >"$file"; done; exit 1`;
+  for (const name of ["benchmark-harness", "clippy"] as const) await s.script(name, attack);
+  const result = await s.run("first", ["benchmark-harness", "clippy"]);
+  assert.deepEqual(await s.executed(), ["benchmark-harness", "benchmark-harness", "clippy", "clippy"]);
+  assert.equal(ran(result.summary[0].detail), "benchmark-harness=failed clippy=failed");
+});
+
+test("a resume drops a saved record that contradicts the sweep's own summary", { timeout: 60_000 }, async t => {
+  const s = await setup(t);
+  await s.script("clippy", "exit 1");
+  await s.run("first", ["clippy"]);
+  const record = await s.record("first", "clippy");
+  await writeFile(s.file("first", "clippy"), JSON.stringify({ ...record, state: "passed", attempts: [{ ...record.attempts[0], state: "passed", exit: 0 }] }));
+  await s.executed();
+  assert.equal((await s.run("second", ["clippy"], { resume: "first" })).state, "failed");
+  assert.deepEqual(await s.executed(), ["clippy", "clippy"]);
+});

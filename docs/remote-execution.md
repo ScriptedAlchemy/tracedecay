@@ -270,7 +270,9 @@ new confirmation. A check without a saved record also runs again. Resume reads
 only the named sweep. If a resumed sweep is interrupted before its retained
 records arrive, resume the earlier sweep instead to keep those results. Keep
 the source sweep for retained logs. Explicit retries require a matching
-confirmed failure.
+confirmed failure. A record that contradicts the summary of its sweep is not
+reused. A sweep that was interrupted or cancelled has no such summary, so resume
+one only if you trust the branches it ran.
 
 Resume sends all prior records in one message, which Fabric limits to 1 MiB.
 Reasons are cut to 256 characters for that message, which leaves room for
@@ -285,9 +287,11 @@ GitHub and Git are checked again at completion, and once more before the results
 of two sessions are joined. A changed head, target, draft or trust status makes
 the verdict `stale`. If GitHub cannot be read, it is `incomplete`.
 
-A sweep is not all of GitHub's CI. The last line of the table names the statuses
-that branch protection requires and a sweep cannot run, such as macOS, Windows
-and the debug CLI. The list is read from GitHub each time. Workflow steps marked
+A sweep is not all of GitHub's CI. The line of each pull request, also a passed
+one, names the statuses that branch protection requires and a sweep cannot run,
+such as macOS, Windows and the debug CLI. The list is read from GitHub each time.
+If it is empty, for example because the rules moved to a ruleset, the line says
+that it is unknown. Workflow steps marked
 `continue-on-error` are left out, and the plan names them.
 
 `ci/pr-sweep/verdict.ts` holds these rules and imports nothing, so another
@@ -298,7 +302,8 @@ Linux guest with `scripts/dev --root "$TRACEDECAY_CI_ROOT" node --test
 'ci/pr-sweep/*.test.ts'`. The guest needs Git, Node 26, Python and PyYAML, which
 the ordinary development image lacks. To exercise the sealed module
 independently of SDK admission, run `node ci/pr-sweep/verify-release.ts
---check benchmark-harness` in the same disposable guest as preparation.
+--check benchmark-harness` in the same disposable guest as preparation. It also
+resumes that sweep, and exits with 0 when the selected checks passed.
 
 ## Existing private Bazel execution
 

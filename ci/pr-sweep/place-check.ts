@@ -1,7 +1,5 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
-import { join } from "node:path";
 import type { Pull } from "./repository.ts";
 import type { Attempt } from "./verdict.ts";
 import type { Recipe } from "./workflow.ts";
@@ -18,12 +16,12 @@ export interface CheckJob { root: string; pull: Pull; merge: string; recipe: Rec
 // Tests have time limits that hold on a GitHub runner, so each check gets at least that much for itself: 4 CPUs of its
 // own and 16 GiB. A check that starts while its member is full waits. The lock on a room is held until the check's
 // process has ended, however it ends, and its files are gone.
-// Span keeps an exec that names /span-local on the current member, so only this script may name it.
+// Span keeps an exec that names its private disk on the current member. This text is an argument, so it spells the name
+// in two parts.
 // A 20 GiB work disk holds slightly less than 20 GiB, so ask for less than that.
-const starter = `#!/bin/sh
-unset FABRIC_SPAN_COST
+const starter = `unset FABRIC_SPAN_COST
 export FABRIC_SPAN=local
-base=/span-local
+base=/span; base=$base-local
 [ -d "$base" ] || base=/var/tmp
 share=\${SWEEP_CHECK_MIB:-18432}
 disk=$(stat -f -c '%b * %S' "$base") && disk=$(($disk >> 20)) || exit 126
@@ -46,7 +44,7 @@ setsid flock "$scratch" rm -rf "$scratch" </dev/null >/dev/null 2>&1 8<&- &
 own=$((cpus / rooms))
 [ "$own" -ge 1 ] || own=1
 first=$((room * own % cpus))
-exec taskset -c "$first-$((first + own - 1))" "$@" "$scratch"
+exec taskset -c "$first-$((first + own - 1))" "$1" - "$2" "$scratch"
 `;
 
 /**
@@ -61,14 +59,13 @@ export async function placeCheck(worker: string, job: CheckJob, signal: AbortSig
   const lost = (reason: string): Attempt =>
     ({ exit: null, state: signal.aborted ? "cancelled" : "unknown", reason, milliseconds: Date.now() - start });
   if (signal.aborted) return lost(String(signal.reason));
-  const script = join(job.dir, "start.sh");
-  await writeFile(script, starter);
-  // Checks can write to the workspace, so each attempt gets its own copy of the program that this process holds.
-  const program = join(job.dir, "worker.cjs");
-  await writeFile(program, worker);
-  const child = spawn("/bin/sh", [script, process.execPath, program, JSON.stringify(job)], {
-    cwd: job.root, detached: true, env: { ...process.env, FABRIC_SPAN_COST: "cpu:10m", ...(reserved && { FABRIC_SPAN: "remote" }) }, stdio: ["ignore", "pipe", "pipe"],
+  // Checks can write to the workspace, and this one may wait there for a long time. So nothing it runs comes from a file:
+  // the script is an argument, and Node reads the program from its input.
+  const child = spawn("/bin/sh", ["-c", starter, "start-check", process.execPath, JSON.stringify(job)], {
+    cwd: job.root, detached: true, env: { ...process.env, FABRIC_SPAN_COST: "cpu:10m", ...(reserved && { FABRIC_SPAN: "remote" }) }, stdio: ["pipe", "pipe", "pipe"],
   });
+  // A check that ends before it has read its program has no result, which is reported below.
+  child.stdin.on("error", () => {}).end(worker);
   const kill = (name: NodeJS.Signals) => {
     try { if (child.pid) process.kill(-child.pid, name); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }

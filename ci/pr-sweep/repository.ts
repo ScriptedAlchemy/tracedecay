@@ -113,13 +113,13 @@ export async function snapshot(pulls: readonly Pull[], signal: AbortSignal, opti
   return (p: Pull) => fresh(p, live.get(p.number), tips);
 }
 
-/** Names the statuses that branch protection requires on the default branch. */
+/** Names the statuses that branch protection requires on the default branch. Rulesets are not listed here. */
 export async function required(signal: AbortSignal, request = fetch): Promise<string[]> {
   const response = await request(`https://api.github.com/repos/${repo}/branches/master`, {
     signal, cache: "no-store", headers: { accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28" },
   });
   if (!response.ok) throw Error(`GitHub returned ${response.status}`);
-  const names = (await response.json())?.protection?.required_status_checks?.contexts;
+  const names = (await response.json())?.protection?.required_status_checks?.contexts ?? [];
   if (!Array.isArray(names) || !names.every(name => typeof name === "string")) throw Error("Invalid branch protection");
   return names;
 }

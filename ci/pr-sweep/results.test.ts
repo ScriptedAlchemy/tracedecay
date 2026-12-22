@@ -184,6 +184,22 @@ test("the local command reports a quiet sweep without printing every heartbeat",
     ["Sweep quiet still responding after 60s, last event 1"]]);
 });
 
+test("only a full pass exits with 0", async t => {
+  const env = await environment(t);
+  const previous = process.exitCode;
+  t.after(() => { process.exitCode = previous; });
+  t.mock.method(console, "log", () => {});
+  const cases = [["passed", 0], ["partial", 1], ["failed", 1], ["incomplete", 1], ["cancelled", 1]] as const;
+  for (const [state, code] of cases) {
+    const client = {
+      async startSweep() { return { id: state }; }, async *events() {}, async result() { return { state, summary: [] }; },
+      async *evidence() { yield { file: 0, offset: 0, path: "summary.json", data: "W10=", last: true }; }, async cancel() { return null; },
+    };
+    await display(client, { ...input(state), previous: [] }, join(env.root, state));
+    assert.equal(process.exitCode, code, state);
+  }
+});
+
 test("events replay from a cursor, heartbeat while idle and end with the state", async t => {
   const env = await environment(t);
   const { execute, next } = gated();

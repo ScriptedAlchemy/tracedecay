@@ -366,7 +366,8 @@ test("another machine repeats the planned merge from the pinned commits, whateve
 test("the required statuses come from branch protection, and an unreadable answer is an error", async () => {
   const reply = (body: unknown, status = 200) => async () => Response.json(body, { status });
   assert.deepEqual(await required(signal, reply({ protection: { required_status_checks: { contexts: ["Test macOS"] } } })), ["Test macOS"]);
-  for (const body of [{}, { protection: { required_status_checks: { contexts: [1] } } }])
-    await assert.rejects(required(signal, reply(body)), /Invalid branch protection/);
+  // Rules can move to a ruleset, which this answer does not show. The caller reports an empty list as unknown.
+  for (const body of [{}, { protection: { enabled: false, required_status_checks: { contexts: [] } } }]) assert.deepEqual(await required(signal, reply(body)), []);
+  await assert.rejects(required(signal, reply({ protection: { required_status_checks: { contexts: [1] } } })), /Invalid branch protection/);
   await assert.rejects(required(signal, reply({}, 403)), /GitHub returned 403/);
 });

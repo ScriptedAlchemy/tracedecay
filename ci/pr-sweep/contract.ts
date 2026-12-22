@@ -14,7 +14,7 @@ export const CI = capability("tracedecay.pr-sweep", 1, {
   events: stream(struct({ id: String, after: Int }), struct({ sequence: Int, heartbeat: Boolean, message: String })),
   result: unary(ref, struct({
     state: enumeration(["running", "passed", "partial", "planned", "failed", "cancelled", "incomplete"]),
-    summary: array(struct({ number: Int, state: String, detail: String, merge: String, checks: array(struct({ name: String, state: String })), uncovered: array(String) })),
+    summary: array(struct({ number: Int, state: String, detail: String, merge: String, checks: array(struct({ name: String, state: String })), uncovered: nullable(array(String)) })),
   })),
   // Files arrive as they settle. Reopening with the next file and offset continues an interrupted read.
   evidence: stream(struct({ id: String, file: Int, offset: Int }),

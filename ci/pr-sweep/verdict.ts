@@ -13,8 +13,8 @@ export interface Check { name: string; state: string }
 /** `merge` is empty when the test merge failed. A `partial` pull request passed what ran, but an applicable check did not run. */
 export interface Verdict {
   number: number; state: string; detail: string; merge: string; checks: readonly Check[];
-  /** Checks that GitHub requires and a sweep cannot run. */
-  uncovered: readonly string[];
+  /** Statuses that GitHub requires and a sweep cannot run, or null when GitHub lists none, so they are unknown. */
+  uncovered: readonly string[] | null;
 }
 
 /** A failure is confirmed by a second failing attempt. Until then it is unknown. */
@@ -94,11 +94,10 @@ const covered: Record<string, string> = {
   "Benchmark harness self-tests": "benchmark-harness", "Repository gates": "gates", "Feature gates": "gates",
   Dashboard: "dashboard", "Test Linux": "linux-test", Clippy: "clippy",
 };
-export const uncovered = (required: readonly string[]) => required.filter(name => !Object.hasOwn(covered, name));
+export const uncovered = (required: readonly string[]) =>
+  required.length ? required.filter(name => !Object.hasOwn(covered, name)) : null;
 
-/** One line for each pull request, then what no verdict here can speak for. */
-export function table(summary: readonly Verdict[]) {
-  const missing = [...new Set(summary.flatMap(v => v.uncovered))];
-  return [...summary.map(v => `#${v.number} ${v.state} ${v.detail}`),
-    ...missing.length ? ["Required by GitHub but not covered by a sweep: " + missing.join(", ")] : []];
-}
+/** One line for each pull request. It also says what GitHub must still decide, because no verdict here can. */
+export const table = (summary: readonly Verdict[]) => summary.map(({ number, state, detail, uncovered }) =>
+  `#${number} ${state}, ` + (!uncovered ? "GitHub's required checks are unknown; " :
+    uncovered.length ? `GitHub must still pass: ${uncovered.join(", ")}; ` : "") + detail);
