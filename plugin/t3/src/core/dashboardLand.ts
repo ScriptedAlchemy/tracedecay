@@ -116,7 +116,6 @@ export function dashboardLand(
   unsaved: (reason: string, role: Role) => void,
 ) {
   const sources = (['map', 'history'] as const).flatMap(role => files[role] === undefined ? [] : [{ role, file: files[role] }]);
-  const roots = checkouts.map(({ root }) => root), own = new Set(checkouts.map(({ placeId }) => placeId));
   const failed = new Set<Role>();
   // Checkouts of one process would otherwise compete for the writer lock.
   const turn = Semaphore.makeUnsafe(1);
@@ -131,7 +130,7 @@ export function dashboardLand(
     return fallback;
   })));
   const openStore = Effect.fn('TraceDecay.openMapStore')(function* (role: Role, file: string) {
-    if (!isAbsolute(file) || inside(file, roots)) return yield* new ConversationError({ reason: 'denied' });
+    if (!isAbsolute(file) || inside(file, checkouts.map(({ root }) => root))) return yield* new ConversationError({ reason: 'denied' });
     if (role === 'map') yield* sql(() => mkdirSync(dirname(file), { recursive: true, mode: 0o700 }));
     const { db, verifyIdentity } = yield* openHistoryFile(file, { create: true, write: true });
     yield* sql(() => db.exec('BEGIN IMMEDIATE'));
@@ -180,6 +179,8 @@ export function dashboardLand(
   /** Plan against the places saved now. Places this dashboard serves go last, as the most recently opened. */
   const settle = (plan: (saved: SavedLand) => SavedLand) => locked(stores => Effect.gen(function* () {
     const planned = [...plan(stores.reduce((known, { places }) => keepShown(known, places), nothing))];
+    // Members of an opened folder join while the dashboard runs.
+    const own = new Set(checkouts.map(({ placeId }) => placeId));
     const mine = planned.filter(([id]) => own.has(id)), others = planned.filter(([id]) => !own.has(id));
     const places = [...others.slice(Math.max(0, planned.length - placesLimit)), ...mine];
     const record = JSON.stringify({ format: 1, places });

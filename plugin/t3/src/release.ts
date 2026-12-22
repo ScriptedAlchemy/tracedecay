@@ -17,7 +17,7 @@ import { discoverDelegationTool, readDelegationDiscovery } from './delegation/di
 import { readDelegation } from './delegation/expand.ts';
 import { readDecisions } from './decisionSearchDefinition.ts';
 import { boatChecks, decisionDomain, decisions, readImpact } from './impact.ts';
-import { generationModels, identity, openIssues, readSquad, projectRepositories, projectSurvey, projectLand, threadSurvey, projectGraph, threadGraph, projectPlaces, threadPlaces } from './schema.ts';
+import { generationModels, identity, openIssues, readSquad, projectRepositories, projectMembers, projectSurvey, projectLand, threadSurvey, projectGraph, threadGraph, projectPlaces, threadPlaces } from './schema.ts';
 import { memoryPlanToken, summaryPlanToken, summaryReadToken } from './services.ts';
 import { backgroundConsumerInventoryToken, backgroundConsumerPlanToken } from './backgroundConsumer.ts';
 
@@ -86,7 +86,7 @@ export function traceDecayRelease(nodeEntry: string, webEntry: string, resources
       description: 'Read the latest cited summary of this thread with empty input. Summaries require explicit opt-in. Check the state before using the result. This read never starts generation.',
     }, discoverDelegationTool, { ...hostedSummaryHistoryTool, descendantRead: true }, threadActivityTool, comparePeerActivityTool],
     operations: [
-      projectRepositories, projectSurvey, projectLand, threadSurvey, projectGraph, threadGraph, projectPlaces, threadPlaces, openIssues, boatChecks, readSquad, readImpact, readCode, readRepositories, readCodeLineage, readDelegationDiscovery, readDelegation, readDecisions,
+      projectRepositories, projectMembers, projectSurvey, projectLand, threadSurvey, projectGraph, threadGraph, projectPlaces, threadPlaces, openIssues, boatChecks, readSquad, readImpact, readCode, readRepositories, readCodeLineage, readDelegationDiscovery, readDelegation, readDecisions,
       readActivity, comparePeerActivity, readHostedSummary, hostedSummarySourceDefinition,
       hostedSummaryHistoryDefinition, readDecisionCuration, readModelReview, generationModels,
       readAdoptedDecisions, readAdoptedSummaries,

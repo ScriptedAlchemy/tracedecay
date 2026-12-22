@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { ProjectTravel, ProjectWork, RepositorySurvey, TravelPlace } from '../model.ts';
-import { gateAddress, regionStreet, surveySize, type DistrictSite } from './coastalDistrict.ts';
+import { fileAddress, gateAddress, regionStreet, surveySize, type DistrictSite } from './coastalDistrict.ts';
 import { useRegionLand } from './regionLand.ts';
 import { FolderScale } from './FolderScale.tsx';
 import { buildingDescription, type BuildingProfile } from './buildingProfile.ts';
@@ -9,6 +9,7 @@ import { discoveryBudget, guessCost, landNeeded, pageBudget, pageRows, reach, re
   type PageAddress } from './neighborhood.ts';
 import { estateOf, type Estate, type Place } from './worldPlan.ts';
 import type { Course } from './threadTravel.ts';
+import { closedReason, memberPlace, ownerOf } from './members.ts';
 import { routeFailures } from './useThreadTravel.ts';
 
 type Street = {
@@ -156,7 +157,7 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
     return index;
   }
   // The focused page can be between reads. The streets it already admitted keep the checkout readable.
-  const readable = () => [...(readRegion ? projects.values() : []),
+  const readable = () => [...(readRegion ? [...projects.values()].filter(place => !place.closed) : []),
     ...(home && (home.page || held.current.some(street => street.project.id === activeId && street.rows)) ? [activeProject] : [])];
   /** `eager` also counts terraces that no page has explained yet, while this stretch of road may still read more. */
   function spansNear(centre: Place, distance: number, eager: boolean) {
@@ -387,9 +388,26 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
     pending.current.get(street)?.abort();
     pending.current.delete(street);
   }
-  async function enter(destination: TravelPlace, directory = '', offset = 0) {
+  /** Load the street that holds a file of another checkout. The caller walks to the door it returns. */
+  async function find(destination: TravelPlace, path: string, signal: AbortSignal) {
     const project = projects.get(destination.id);
-    if (!readRegion || !project) return;
+    if (!readRegion || !project || destination.closed) return;
+    const directory = path.split('/').slice(0, -1).join('/');
+    const survey = await readRegion(project.id, { directory, locate: path, offset: 0, branches: false }, signal);
+    signal.throwIfAborted();
+    const index = survey.entries.findIndex(entry => entry.path === path && !entry.folder);
+    const ordinal = survey.entries[index]?.ordinal;
+    if (ordinal === undefined || survey.entries.length > surveySize) return;
+    resting.current.delete(project.id);
+    admit(project, { directory, offset: ordinal - index }, survey);
+    const key = fileAddress(survey.checkoutId, path);
+    return held.current.some(street => street.sites.some(site => site.key === key)) ? key : undefined;
+  }
+  async function enter(destination: TravelPlace, directory = '', offset = 0) {
+    const inner = directory ? ownerOf(places, destination.id, directory + '/') : undefined;
+    if (inner) return enter(inner.place, inner.path.replace(/\/$/, ''));
+    const project = projects.get(destination.id);
+    if (!readRegion || !project || project.closed) return;
     cancel();
     function invalidate(message: string) {
       withdraw(destination.id);
@@ -468,14 +486,17 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
     const { project, entry } = site.region;
     const { street } = directories.get(site.key)!;
     const next = street.offset + street.sites.length;
+    const inner = memberPlace(places, project.id, entry), closed = closedReason(places, project.id, entry);
     return <section className="td-coast-card td-gate-card" aria-label="Project street">
       <strong>{project.label} · {entry.path}</strong>
       <small>{project.id} · {street.survey.branch ?? street.survey.checkoutId}
         {!entry.folder && street.survey.partial && ' · Partial survey'}</small>
-      {entry.folder && <FolderScale entry={entry} partial={street.survey.partial} />}
+      {entry.repository ? <small>Entrance to a separate Git repository{closed && ' · ' + closed}</small>
+        : entry.folder && <FolderScale entry={entry} partial={street.survey.partial} />}
       {site.profile && <small>{buildingDescription(site.profile)}</small>}
       <div>
-        {entry.folder && <button type="button" onClick={() => void enter(project, entry.path)}>Walk into folder</button>}
+        {inner ? <button type="button" onClick={() => void enter(inner)}>Walk into {inner.label}</button>
+          : entry.folder && !closed && <button type="button" onClick={() => void enter(project, entry.path)}>Walk into folder</button>}
         {!street.rows && next < street.survey.total && <button type="button"
           onClick={() => void enter(project, street.directory, next)}>Walk to next street</button>}
         <button type="button" onClick={() => go(JSON.stringify(['project', project.id]))}>Walk back to gate</button>
@@ -487,7 +508,7 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
   const homeStreets = useMemo(() => streets.filter(street => street.project.id === activeId), [streets, activeId]);
   const directories = useMemo(() => new Map(streets.filter(street => street.project.id !== activeId).flatMap(street =>
     street.sites.map(site => [site.key, { site, street, survey: street.survey, read: street.read }] as const))), [streets, activeId]);
-  return { approach, adopt, homeStreets, sites, gate, enter, notice, course, cancel, go, directories, table, withdraw, settled: land.settled, landFailed: land.failed,
+  return { approach, adopt, homeStreets, sites, gate, enter, find, notice, course, cancel, go, directories, table, withdraw, settled: land.settled, landFailed: land.failed,
     finish(success: boolean) {
       walk(undefined);
       if (!success) tell('Route unavailable. ' + routeFailures.road);

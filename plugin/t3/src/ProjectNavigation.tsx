@@ -1,10 +1,11 @@
 import type { PluginProjectDestination, PluginProjectNavigation, WorkspaceActionResult } from '@t3tools/plugin-api/ui';
 import type { ProjectTravel } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
-import { createContext, useContext, useMemo, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useMemo, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 
 import { squadForProject } from './projection.ts';
 import { readPages } from './readPages.ts';
 import { identity, projectGraph, projectPlaces, projectLand, projectSurvey, readSquad } from './schema.ts';
+import { useProjectMembers } from './useProjectMembers.ts';
 
 declare const __TRACEDECAY_HAS_ENGINE__: boolean;
 const projectPage = 'tracedecay/workspace/squad';
@@ -33,9 +34,23 @@ export function ProjectNavigation({ environmentId, projectId, navigation, childr
   const projects: readonly Destination[] = useSyncExternalStore(navigation?.subscribe ?? idle,
     navigation?.getSnapshot ?? empty, navigation?.getSnapshot ?? empty);
   // A new generation renames the region, so a replaced root withdraws its streets and rooms.
-  const places = useMemo(() => projects.map(({ projectId: id, label, generation }) =>
-    ({ id, label, group: environmentId, ...(generation !== undefined && { generation }) })),
-    [projects, environmentId]);
+  const read = navigation?.readProject;
+  const members = useProjectMembers(read, environmentId, projectId, projects);
+  const places = useMemo(() => projects.flatMap(({ projectId: id, label, generation }) => {
+    const known = members.get(id);
+    return [{ id, label, group: environmentId, ...(generation !== undefined && { generation }),
+      ...(known && { checkoutId: known.checkoutId }) }, ...known?.places ?? []];
+  }), [projects, environmentId, members]);
+  // A place names a project, or one checkout inside it. T3 and the worker check that choice on every read.
+  const selections = useRef(members);
+  useLayoutEffect(() => { selections.current = members; }, [members]);
+  const select = useCallback((id: string) => {
+    for (const [project, { selections: held }] of selections.current) {
+      const selection = held.get(id);
+      if (selection) return { scope: { type: 'project' as const, environmentId, projectId: project }, selection };
+    }
+    return { scope: { type: 'project' as const, environmentId, projectId: id }, selection: undefined };
+  }, [environmentId]);
   const current = places.find(place => place.id === projectId);
   const labels = new Map<string, number>();
   for (const project of projects) labels.set(project.label, (labels.get(project.label) ?? 0) + 1);
@@ -83,24 +98,23 @@ export function ProjectNavigation({ environmentId, projectId, navigation, childr
         : 'Project navigation changed. Choose a project again.'
     : null;
 
-  const read = navigation?.readProject;
   const regionPlaces = useMemo<ProjectTravel['regionPlaces']>(() => read
     ? id => async (query, signal) => {
-      const result = await read(identity, projectPlaces, query, {
-        scope: { type: 'project', environmentId, projectId: id }, signal, deadlineMs: 20000,
-      });
+      const { scope, selection } = select(id);
+      const result = await read(identity, projectPlaces, { ...query, ...selection }, { scope, signal, deadlineMs: 20000 });
       return result.ok ? result.value : { state: 'unavailable' };
-    } : undefined, [read, environmentId]);
+    } : undefined, [read, select]);
   const readRegionGraph = useMemo<ProjectTravel['readRegionGraph']>(() => read
     ? async (id, query, signal) => {
-      const result = await read(identity, projectGraph, query, {
-        scope: { type: 'project', environmentId, projectId: id }, signal, deadlineMs: 20000,
-      });
+      const { scope, selection } = select(id);
+      const result = await read(identity, projectGraph, { ...query, ...selection }, { scope, signal, deadlineMs: 20000 });
       if (!result.ok) throw new Error('Project structure unavailable');
       return result.value;
-    } : undefined, [read, environmentId]);
+    } : undefined, [read, select]);
   const readRegionSquad = useMemo<ProjectTravel['readRegionSquad']>(() => read
     ? async (id, knownRevision, signal) => {
+      // Agents belong to the project. Its members have none of their own.
+      if (select(id).selection) return { state: 'unavailable' };
       const outcome = await readPages({
         signal, maxPages: regionSquadPages, ...(knownRevision !== undefined && { knownRevision }),
         readPage: (input, signal) => read(identity, readSquad, input, {
@@ -113,15 +127,14 @@ export function ProjectNavigation({ environmentId, projectId, navigation, childr
       if (outcome.status === 'failed') return { state: outcome.kind === 'denied' ? 'denied'
         : outcome.kind === 'terminal' ? 'unavailable' : 'waiting' };
       return { state: outcome.status === 'unchanged' ? 'unchanged' : 'waiting' };
-    } : undefined, [read, environmentId]);
+    } : undefined, [read, environmentId, select]);
   const readLand = useMemo<ProjectTravel['readLand']>(() => read
     ? async (id, query, signal) => {
-      const result = await read(identity, projectLand, query, {
-        scope: { type: 'project', environmentId, projectId: id }, signal, deadlineMs: 20000,
-      });
+      const { scope, selection } = select(id);
+      const result = await read(identity, projectLand, { ...query, ...selection }, { scope, signal, deadlineMs: 20000 });
       if (!result.ok) throw new Error('Project land unavailable');
       return result.value;
-    } : undefined, [read, environmentId]);
+    } : undefined, [read, select]);
   const travel: ProjectTravel | undefined = current ? {
     title: current.label,
     currentId: projectId,
@@ -129,14 +142,13 @@ export function ProjectNavigation({ environmentId, projectId, navigation, childr
     ...(read && regionPlaces && readRegionGraph && readLand && __TRACEDECAY_HAS_ENGINE__ && {
       regionPlaces, readRegionGraph, readLand, ...(readRegionSquad && { readRegionSquad }),
       async readRegion(id, query, signal) {
-        const result = await read(identity, projectSurvey, query, {
-          scope: { type: 'project', environmentId, projectId: id }, signal, deadlineMs: 20000,
-        });
+        const { scope, selection } = select(id);
+        const result = await read(identity, projectSurvey, { ...query, ...selection }, { scope, signal, deadlineMs: 20000 });
         if (!result.ok) throw new Error('Project streets unavailable');
         return result.value;
       },
     }),
-    visit: (id: string) => { void openProject(id); },
+    visit: (id: string) => { void openProject(select(id).scope.projectId); },
     picker: <button type="button" onClick={() => selector.current?.focus()}>Choose project</button>,
   } : undefined;
 

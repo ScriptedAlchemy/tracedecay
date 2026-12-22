@@ -94,6 +94,10 @@ export interface RepositoryEntry {
   readonly bytes?: number;
   readonly path: string;
   readonly folder: boolean;
+  /** The entrance of another checkout. Its files are counted there, and `checkoutId` is its address. */
+  readonly repository?: true;
+  readonly checkoutId?: string;
+  readonly closed?: ClosedMember;
   readonly files: number;
   readonly changed: number;
   readonly extension: string;
@@ -113,7 +117,7 @@ export type RepositorySurvey = {
   readonly largest: readonly RepositoryEntry[];
   readonly changes: readonly { from: string; to: string | null; before?: number | null }[];
 } & (
-  | { readonly source?: 'workspace'; readonly directoryRevision?: string }
+  | { readonly source?: 'workspace'; readonly directoryRevision?: string; readonly fileLimit?: number }
   | { readonly source: 'indexed'; readonly projectId: string; readonly generation: string; readonly omitted?: number }
 );
 export interface MapQuery {
@@ -377,7 +381,16 @@ export function actorOmissions(coverage: Squad['coverage']): string {
 }
 
 // The host's opaque generation changes when a project ID gets a new root or incarnation.
-export type TravelPlace = { readonly id: string; readonly label: string; readonly group: string; readonly generation?: string };
+export type TravelPlace = { readonly id: string; readonly label: string; readonly group: string; readonly generation?: string;
+  /** A checkout inside a project: the place whose files hold its entrance, and the entrance's path there. */
+  readonly within?: string; readonly path?: string;
+  /** The project it belongs to, however deeply it is nested. */
+  readonly project?: string;
+  /** The address its own survey reports. */
+  readonly checkoutId?: string;
+  readonly closed?: ClosedMember };
+/** Why a checkout inside a project cannot be entered. */
+export type ClosedMember = 'missing' | 'outside' | 'not-initialised' | 'unproven' | 'worktree' | 'unreadable' | 'limit' | 'not-listed';
 /** A revision identifies one roster of one project. Only `ready` and `unchanged` prove that the agents are live. */
 export type RegionSquad = { readonly state: 'ready'; readonly revision: number; readonly squad: Squad } |
   { readonly state: 'unchanged' | 'waiting' | 'unavailable' | 'denied' };

@@ -3,7 +3,7 @@ import * as Effect from 'effect/Effect';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
 import * as Semaphore from 'effect/Semaphore';
-import { estateEnd, landCoast, landRows } from '../../../../dashboard/src/workspaces/agents/squad/village/landClaims.ts';
+import { claimMark, landCoast, landRows } from '../../../../dashboard/src/workspaces/agents/squad/village/landClaims.ts';
 import { keepShown } from './dashboardLand.ts';
 import { DashboardProjectError } from './dashboardProjects.ts';
 import { git } from './git.mjs';
@@ -46,11 +46,13 @@ function candidateGraph(reader, query) {
 }
 
 export function dashboardProjectMethods(projects, useReader, run, invalidInput, store) {
-  const read = (schema, operation) => run((input) => Effect.gen(function* () {
+  const read = (schema, operation, folders = false) => run((input) => Effect.gen(function* () {
     const { projectId, checkoutId, ...query } = yield* Schema.decodeUnknownEffect(schema,
       { onExcessProperty: 'error' })(input).pipe(Effect.mapError(invalidInput));
     const selection = { projectId, checkoutId };
-    const { root } = yield* projects.authorize(selection);
+    const { root, git } = yield* projects.authorize(selection);
+    // A folder without Git has names and sizes. Nothing else could be tied to a revision.
+    if (!git && !folders) return yield* unavailable();
     const answer = yield* Effect.result(useReader(root, reader => reader.checkoutId === checkoutId
       ? operation(reader, query, root) : Effect.fail(unavailable())));
     yield* projects.authorize(selection);
@@ -59,7 +61,7 @@ export function dashboardProjectMethods(projects, useReader, run, invalidInput, 
 
   // Settle every authorized checkout together, in a fixed order, so each tab
   // and device of this listener reads one map. `store` keeps it for the next one.
-  const placeIds = new Map(projects.checkouts.map(({ checkoutId, placeId }) => [checkoutId, placeId]));
+  const placeIds = { get: id => projects.checkouts.find(row => row.checkoutId === id)?.placeId };
   let places = new Map(), loaded = !store;
   const settled = Semaphore.makeUnsafe(1);
   const census = root => useReader(root, reader => reader.survey({ directory: '', offset: 0, branches: false }))
@@ -78,8 +80,11 @@ export function dashboardProjectMethods(projects, useReader, run, invalidInput, 
       if (held && !more) return;
       const counts = new Map([[checkoutId, yield* census(root)]]);
       // One checkout that cannot be counted must not hold up the others. It is settled when it is asked for.
+      // Members are settled as they are asked for, nearest first. A project can hold many.
+      const inner = new Set();
       if (!held) for (const row of yield* projects.list()) {
-        if (places.has(placeIds.get(row.checkoutId)) || counts.has(row.checkoutId)) continue;
+        if (row.within) inner.add(row.checkoutId);
+        if (row.within || places.has(placeIds.get(row.checkoutId)) || counts.has(row.checkoutId)) continue;
         const count = yield* Effect.option(Effect.flatMap(projects.authorize(row), identity => census(identity.root)));
         if (count._tag === 'Some') counts.set(row.checkoutId, count.value);
       }
@@ -88,8 +93,7 @@ export function dashboardProjectMethods(projects, useReader, run, invalidInput, 
         const coast = landCoast();
         // Land of checkouts that need nothing new only has to stay clear.
         const counted = new Set([...counts.keys()].map(id => placeIds.get(id)));
-        for (const [id, claim] of known) coast.adopt(id, counted.has(id) ? claim : undefined,
-          { gate: claim.gate + 1, band: estateEnd(claim.land) });
+        for (const [id, claim] of known) coast.adopt(id, counted.has(id) ? claim : undefined, claimMark(claim));
         const next = new Map(known);
         for (const asked of [...counts.keys()].sort()) {
           const id = placeIds.get(asked);
@@ -97,7 +101,7 @@ export function dashboardProjectMethods(projects, useReader, run, invalidInput, 
           // Another dashboard may already have added the annex this page needs.
           const grow = !!more && asked === checkoutId && landRows(claim?.land ?? []) <= landRows(held?.land ?? []);
           if (claim && !grow) continue;
-          coast.adopt(id, coast.propose(id, counts.get(asked), 0, grow));
+          coast.adopt(id, coast.propose(id, counts.get(asked), 0, grow, inner.has(asked)));
           next.set(id, coast.get(id));
         }
         return next;
@@ -123,7 +127,7 @@ export function dashboardProjectMethods(projects, useReader, run, invalidInput, 
         tips: page.tips.map(tip => ({ ...tip, checkoutId: tip.current ? reader.checkoutId : null, worktree: null })),
         coverage: { files: page.count, entries: page.total, partial: page.partial },
       };
-    })),
+    }), true),
     routes: read(addressed(route), (reader, query) => candidateGraph(reader, query)),
     places: read(placesInputFor({ projectId: sha256Hex }), (reader, query, root) => Effect.gen(function* () {
       if (query.path) {

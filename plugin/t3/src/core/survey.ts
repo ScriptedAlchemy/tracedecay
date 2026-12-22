@@ -21,15 +21,24 @@ export const standaloneSurveyInput = surveyFields.mapFields(fields => ({
     description: 'Required with a positive offset. Copy offset and continuation from the previous page’s next field.',
   })),
 })).check(locateMode);
+/** Why a checkout inside a project cannot be entered. */
+export const closedMember = Schema.Literals(['missing', 'outside', 'not-initialised', 'unproven', 'worktree', 'unreadable', 'limit', 'not-listed']);
 const repositoryEntry = Schema.Struct({
   ordinal: Schema.optionalKey(nonnegative),
   parcel: Schema.optionalKey(nonnegative),
   bytes: Schema.optionalKey(nonnegative),
   path: codePath, folder: Schema.Boolean, files: nonnegative, changed: nonnegative, extension: Schema.String.check(Schema.isMaxLength(16)),
+  /** The entrance of another checkout. Its files are counted there. */
+  repository: Schema.optionalKey(Schema.Literal(true)),
+  /** The address that checkout's own survey reports. */
+  checkoutId: Schema.optionalKey(checkoutId),
+  closed: Schema.optionalKey(closedMember),
 });
 export const Survey = Schema.Struct({
   source: Schema.optionalKey(Schema.Literal('workspace')),
   directoryRevision: Schema.optionalKey(checkoutId),
+  /** Set when a folder without Git holds more files than are surveyed. */
+  fileLimit: Schema.optionalKey(nonnegative),
   checkoutId, branch: nullable, head, baseline: nullable, shallow: Schema.Boolean,
   count: nonnegative, total: nonnegative, partial: Schema.Boolean, observedAt: nonnegative,
   tips: Schema.Array(Schema.Struct({
@@ -45,11 +54,11 @@ export const Survey = Schema.Struct({
 }).check(queryResultSize, Schema.makeFilter(result => {
   if (result.entries.length > result.total) return 'Survey entries must fit within the surveyed total.';
   if (result.source === 'workspace' && (result.head !== null || result.baseline !== null || result.branch !== null ||
-    result.tips.length || result.largest.length || result.changes.length || result.shallow || !result.partial))
+    result.tips.length || result.changes.length || result.shallow || !result.partial))
     return 'A workspace-only survey cannot report Git history or a complete census.';
 }));
 
-export const StandaloneSurvey = Survey.mapFields(({ source, ...fields }) => ({
+export const StandaloneSurvey = Survey.mapFields(fields => ({
   ...fields,
   generation: checkoutId,
   next: Schema.NullOr(Schema.Struct({
@@ -154,6 +163,17 @@ export const workerSurveyInput = surveyFields
   }))
   .check(locateMode);
 const environment = { environmentId: Schema.NonEmptyString.check(Schema.isMaxLength(2048)) };
+export const workerMembersInput = Schema.Struct(environment);
+/** Submodule paths, outermost first. Each is relative to the checkout that records it. */
+export const submoduleSteps = Schema.Array(codePath).check(Schema.isMinLength(1), Schema.isMaxLength(8));
+export const Members = Schema.Struct({
+  checkoutId, partial: Schema.Boolean,
+  members: Schema.Array(Schema.Struct({
+    path: codePath, kind: Schema.Literals(['repository', 'submodule']), checkoutId: Schema.optionalKey(checkoutId),
+    /** The physical checkout. A repository recreated at the same path has another one. */
+    generation: Schema.optionalKey(checkoutId), closed: Schema.optionalKey(closedMember),
+  })).check(Schema.isMaxLength(128)),
+}).check(queryResultSize);
 export const workerGraphInput = Schema.fieldsAssign(environment)(graphInput);
 export const workerPlacesInput = placesInputFor(environment);
 

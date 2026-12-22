@@ -1,10 +1,11 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import type { MapQuery, ProjectWork, RepositorySurvey, ProjectTravel } from '../model.ts';
+import type { MapQuery, ProjectWork, RepositorySurvey, ProjectTravel, TravelPlace } from '../model.ts';
 import { actorLabel } from '../model.ts';
 import type { Resident } from './residents.ts';
 import { residentThread } from './walkPeople.ts';
 import type { CoastalSurvey } from './CoastalWalk.tsx';
 import { fileAddress } from './coastalDistrict.ts';
+import { ownerOf } from './members.ts';
 import { locateStreet, observedDestination, type Course, type RoomAddress } from './threadTravel.ts';
 
 type Visit = { actor: string; file: string | undefined; at: number | undefined };
@@ -78,10 +79,12 @@ type Input = {
   names: ReadonlyMap<string, string>;
   homes: ReadonlyMap<string, string> | undefined;
   enter: (page: RepositorySurvey, query: MapQuery, parents: Location[]) => void;
+  /** Load the street of a file in another checkout of this project, and return its door. */
+  find: (place: TravelPlace, path: string, signal: AbortSignal) => Promise<string | undefined>;
 };
 
 export function useThreadTravel({ destination, following, thread, followDigest, people, suspended, work, owner, neighbors, survey, value,
-  travel, names, homes, enter }: Input) {
+  travel, names, homes, enter, find }: Input) {
   const explicit = following !== undefined;
   const reader = survey?.nearby?.reader;
   const withoutMap = explicit && !work?.readMap && !survey;
@@ -123,8 +126,8 @@ export function useThreadTravel({ destination, following, thread, followDigest, 
   const selected = destination || (!explicit && visit?.at === observation?.at && visit?.file);
   const observationAt = !selected && observation?.path ? observation.at : undefined;
   const refresh = survey?.refresh;
-  const latest = useRef({ enter, observationAt, refresh });
-  useLayoutEffect(() => { latest.current = { enter, observationAt, refresh }; });
+  const latest = useRef({ enter, find, observationAt, refresh });
+  useLayoutEffect(() => { latest.current = { enter, find, observationAt, refresh }; });
   const remembered = !explicit && !visit && journey?.room;
   const room = !destination && remembered && remembered.checkoutId === actor?.checkout?.id && remembered.head === value?.head &&
     (!observation || observation.path === remembered.path) ? remembered : undefined;
@@ -146,7 +149,9 @@ export function useThreadTravel({ destination, following, thread, followDigest, 
   // A refresh may replace the checkout or remove a working file without a new observation.
   // Revalidate an existing course without turning the initial survey into an automatic visit.
   const id = JSON.stringify([targetId, value?.checkoutId, value?.branch, value?.head, value?.source]);
-  const present = !path || value?.entries.some(entry => !entry.folder && entry.path === path);
+  // A path inside a member checkout is that checkout's file, even when this one has the same path.
+  const inner = path && value && !mismatch ? ownerOf(travel?.places, travel?.currentId, path, value.checkoutId) : undefined;
+  const present = !path || !!inner || value?.entries.some(entry => !entry.folder && entry.path === path);
   const freshAfterBlock = guidance?.phase === 'blocked' && observationAt !== undefined &&
     (guidance.checkedAt === undefined || observationAt > guidance.checkedAt);
   const current = guidance?.id === id && !freshAfterBlock && (!guidance.course || present) ? guidance : undefined;
@@ -175,6 +180,15 @@ export function useThreadTravel({ destination, following, thread, followDigest, 
       else if (!reader) blocked('unsupported');
       return;
     }
+    if (inner) {
+      if (inner.place.closed) return blocked('missing');
+      const controller = new AbortController();
+      const { signal } = controller;
+      void latest.current.find(inner.place, inner.path, signal).then(door => {
+        if (!signal.aborted) door ? go(door) : blocked('missing');
+      }, () => { if (!signal.aborted) blocked('lookup'); });
+      return () => controller.abort();
+    }
     if (!destination && (explicit || path) && (value.source || mismatch)) return blocked(mismatch ? 'changed' : 'unsupported');
     if (!path) return home ? go(home) : blocked('resident');
     if (!reader || value.source === 'workspace') return blocked('unsupported');
@@ -192,7 +206,7 @@ export function useThreadTravel({ destination, following, thread, followDigest, 
       go(fileAddress(value.checkoutId, path));
     }, () => { if (!signal.aborted) blocked('lookup'); });
     return () => controller.abort();
-  }, [id, pending, unknown, error, deniedLocation, reader, destination, value, survey?.value, path, home, actor?.id, via]);
+  }, [id, pending, unknown, error, deniedLocation, reader, destination, value, survey?.value, path, home, actor?.id, via, inner?.place.id, inner?.path]);
 
   if (!enabled || !automatic) return;
   const phase = paused ? 'paused' : unknown ? 'unknown' : current?.phase ?? 'finding';

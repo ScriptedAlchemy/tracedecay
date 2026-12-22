@@ -64,6 +64,16 @@ export function standingClaims(claims: Iterable<readonly [string, LandClaim]>) {
 /** Growth past the first estate stops here, however often a page asks for more. */
 const maximumGrowth = 8;
 
+/**
+ * A checkout inside a project has land of its own but no gate on the quay: its
+ * entrance stands on its first shore. These numbers lie past every quay lot and
+ * follow the band, which no other claim holds.
+ */
+const innerGates = 2 ** 20;
+/** The first gate and band after this claim. */
+export const claimMark = ({ gate, land }: LandClaim): CoastMark =>
+  ({ gate: gate < innerGates ? gate + 1 : 0, band: estateEnd(land) });
+
 /** One coast, in the process that serves every project of an environment. */
 export function landCoast() {
   let claims = new Map<string, LandClaim>();
@@ -71,7 +81,6 @@ export function landCoast() {
   function reserve(next: CoastMark) {
     mark = { gate: Math.max(mark.gate, next.gate), band: Math.max(mark.band, next.band) };
   }
-  const claimed = ({ gate, land }: LandClaim): CoastMark => ({ gate: gate + 1, band: estateEnd(land) });
   return {
     get mark() { return mark; },
     get: (id: string) => claims.get(id),
@@ -79,18 +88,18 @@ export function landCoast() {
     adopt(id: string, claim: LandClaim | undefined, remembered?: CoastMark) {
       if (remembered && natural(remembered.gate) && natural(remembered.band)) reserve(remembered);
       if (!claim || !validClaim(claim)) return;
-      reserve(claimed(claim));
+      reserve(claimMark(claim));
       claims = standingClaims(new Map(claims).set(id, claim));
     },
     /** The claim a project should hold for this census. `more` adds an annex when a page did not fit. */
-    propose(id: string, files: number | undefined, now: number, more = false): LandClaim {
+    propose(id: string, files: number | undefined, now: number, more = false, inner = false): LandClaim {
       const held = claims.get(id);
       if (files === undefined) return held ?? { gate: mark.gate, land: [], settled: now };
       const enough = censusRows(files), owned = landRows(held?.land ?? []);
       const rows = more && held && owned < enough * maximumGrowth ? Math.max(enough, owned + 1) : enough;
       const run = nextRun(held?.land ?? [], rows, mark.band);
       if (held) return run ? { ...held, land: [...held.land, run] } : held;
-      return { gate: mark.gate, land: [run!], settled: now };
+      return { gate: inner ? innerGates + mark.band : mark.gate, land: [run!], settled: now };
     },
   };
 }

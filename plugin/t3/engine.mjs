@@ -24,9 +24,10 @@ import { capture, digest, extensions, logicalPath, placeSuffix, readHead, readSo
 import { ProjectCodeQuery, ProjectCodeQueryResult, untracedTests } from './src/core/projectCode.ts';
 import { queryFrameBytes as frameBytes, queryResultBytes as resultBytes } from './src/core/queryFrame.ts';
 import { readSourceRange } from './src/core/sourceRange.ts';
+import { checkoutMembers, folderCensus, maxFolderFiles, maxMembers, submoduleCheckout } from './src/core/memberCheckouts.mjs';
 import { surveyCursor } from './src/core/surveyCursor.mjs';
 import { maxProgramBytes, Places, PlaceSearchHit, placeSliceBytes, RepositoryGraph, StandaloneSurvey, Survey,
-  workerGraphInput, workerPlacesInput, workerSurveyInput } from './src/core/survey.ts';
+  submoduleSteps, workerGraphInput, workerMembersInput, workerPlacesInput, workerSurveyInput } from './src/core/survey.ts';
 import { verifyEngineAddon } from './src/core/verifyEngineAddon.mjs';
 
 const unavailable = Object.freeze({ state: 'unavailable' });
@@ -49,6 +50,8 @@ const validQuery = validates(ProjectCodeQuery);
 const validWorldGraph = validates(workerGraphInput);
 const validWorldPlaces = validates(workerPlacesInput);
 const validSurveyInput = validates(workerSurveyInput);
+const validMembersInput = validates(workerMembersInput);
+const validSubmodule = validates(submoduleSteps);
 const validProjectCodeResult = validates(ProjectCodeQueryResult);
 const validGraph = validates(RepositoryGraph);
 const validPlaces = validates(Places);
@@ -195,7 +198,11 @@ function directoryRevision(ordered, parcels) {
   return digest(JSON.stringify(ordered.map(({ path, folder }) => [path, folder, parcels?.get(path)])));
 }
 
-function directoryEntries(paths, directory, changed, search, offset, filesOnly, locate, parcels) {
+/** Another checkout has one entrance here. Its own files are neither counted nor listed. */
+const entrance = member => member && { folder: true, repository: true, files: 0,
+  ...(member.checkoutId && { checkoutId: member.checkoutId }), ...(member.closed && { closed: member.closed }) };
+
+function directoryEntries(paths, directory, changed, search, offset, filesOnly, locate, parcels, members) {
   const children = new Map();
   const files = [];
   let partial = false, count = 0;
@@ -207,7 +214,7 @@ function directoryEntries(paths, directory, changed, search, offset, filesOnly, 
       continue;
     }
     if (search || filesOnly) {
-      files.push(path);
+      if (search || !members.has(path)) files.push(path);
       continue;
     }
     const key = prefix + path.slice(prefix.length).split('/', 1)[0];
@@ -218,10 +225,13 @@ function directoryEntries(paths, directory, changed, search, offset, filesOnly, 
       changed: 0,
       types: new Map(),
     };
-    child.files++;
-    count++;
+    const member = members.get(path);
+    if (!member) {
+      child.files++;
+      count++;
+    } else if (key === path) Object.assign(child, entrance(member));
     if (changed.has(path)) child.changed++;
-    const ext = extname(path).toLowerCase().slice(0, 16);
+    const ext = member ? '' : extname(path).toLowerCase().slice(0, 16);
     child.types.set(ext, (child.types.get(ext) ?? 0) + 1);
     children.set(key, child);
   }
@@ -233,6 +243,7 @@ function directoryEntries(paths, directory, changed, search, offset, filesOnly, 
     files.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
     const entries = files.slice(offset, offset + 12).map(path => ({
       path, folder: false, files: 1, changed: Number(changed.has(path)), extension: extname(path).toLowerCase().slice(0, 16),
+      ...entrance(members.get(path)),
     }));
     return { partial, count: files.length, total: files.length, largest: [], entries, offset, orderedFiles: files };
   }
@@ -262,6 +273,21 @@ function directoryEntries(paths, directory, changed, search, offset, filesOnly, 
   };
 }
 
+const measureEntries = (root, entries) => Effect.forEach(entries, entry => Effect.tryPromise(async () => {
+  if (entry.folder || source(entry.path)) return;
+  const path = join(root, entry.path);
+  if (await realpath(path) !== path) return;
+  const stat = await lstat(path);
+  if (stat.isFile() && Number.isSafeInteger(stat.size)) entry.bytes = stat.size;
+}).pipe(Effect.ignore), { concurrency: sample.concurrency, discard: true });
+
+/** The address a reader gives a checkout. Whoever opens the entrance can check it leads to the same one. */
+const checkoutAddress = (environmentId, path) => digest(JSON.stringify([environmentId, resolve(path)]));
+const memberIndex = (rows, environmentId) => new Map(rows.map(({ path, kind, checkout, closed }) => [path, {
+  kind, ...(checkout && { checkoutId: checkoutAddress(environmentId, checkout.root), generation: checkout.checkoutId }),
+  ...(closed && { closed }),
+}]));
+
 // A directory census uses Git's index and visible paths, independent of the
 // bounded symbol sample. No file bodies or checkout paths go into a map frame.
 const survey = Effect.fn('TraceDecay.survey')(function* (
@@ -276,7 +302,7 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
     if (!valid) return unavailable;
   }
   const run = (...args) => git(root, args);
-  const id = (path) => digest(JSON.stringify([environmentId, resolve(path)]));
+  const id = (path) => checkoutAddress(environmentId, path);
   const checkoutId = id(checkoutPath);
   const noMatch = Effect.catchIf(error => error.code === 1, () => Effect.succeed(null));
   const branchOf = run('symbolic-ref', '--quiet', '--short', 'HEAD').pipe(Effect.map(s => s.trim()), noMatch);
@@ -379,7 +405,7 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
   let entries = [], largest = [], revision, planned;
   let pageOffset = offset;
   let inventory = [refs, trees];
-  let ordering;
+  let ordering, members;
   if (standalone && branches) ordering = visible.map(row => [row.name, row.checkoutId]);
   const changes = [];
   let total = visible.length;
@@ -433,6 +459,13 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
       if (item.startsWith('? ')) untracked.add(path);
     }
     for (const path of deleted.split('\0')) paths.delete(path);
+    // Git names a repository it does not track with a trailing separator.
+    const nested = [...paths].filter(path => path.endsWith('/')).map(path => path.slice(0, -1));
+    for (const path of nested) paths.delete(path + '/');
+    const found = yield* checkoutMembers(root, nested);
+    partial ||= found.partial;
+    members = memberIndex(found.rows, environmentId);
+    for (const path of members.keys()) paths.add(path);
     const recent = recentMoves(paths, working, committed, search);
     const { changed } = recent;
     partial ||= recent.partial;
@@ -440,7 +473,7 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
     // The current census owns every name. Only physical lot numbers and the
     // remaining frontage survive a worker restart or the relocation window.
     if (!search && !filesOnly) {
-      const key = createHash('sha256').update(listed).update('\0').update(deleted).digest('hex');
+      const key = createHash('sha256').update(listed).update('\0').update(deleted).update('\0' + [...members.keys()].join('\0')).digest('hex');
       const checkout = land.cache.checkout ?? digest(JSON.stringify([environmentId, land.projectId, physicalCheckoutId]));
       const prior = land.current?.checkout === checkout ? land.current : undefined;
       const previous = prior?.survey ?? (yield* Effect.tryPromise(() => land.cache.previous(checkout)).pipe(
@@ -450,7 +483,7 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
         key, checkout, survey: surveyLand(paths, untracked, recent, previous, landName(checkout)),
       };
     }
-    const page = directoryEntries(paths, directory, changed, search, offset, filesOnly, locate, planned?.survey.parcels);
+    const page = directoryEntries(paths, directory, changed, search, offset, filesOnly, locate, planned?.survey.parcels, members);
     if (!page) return unavailable;
     partial ||= page.partial;
     ({ count, total, largest, entries, offset: pageOffset, directoryRevision: revision } = page);
@@ -459,13 +492,7 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
     // Keep a physical scale for non-code doors (stylesheets, assets, docs).
     // Inspect only the visible page of this Git checkout, without opening
     // files or following links to another location.
-    yield* Effect.forEach(entries, entry => Effect.tryPromise(async () => {
-      if (entry.folder || source(entry.path)) return;
-      const path = join(root, entry.path);
-      if (await realpath(path) !== path) return;
-      const stat = await lstat(path);
-      if (stat.isFile() && Number.isSafeInteger(stat.size)) entry.bytes = stat.size;
-    }).pipe(Effect.ignore), { concurrency: sample.concurrency, discard: true });
+    yield* measureEntries(root, entries);
   }
   let next, generation;
   if (standalone) {
@@ -474,6 +501,7 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
     // A replacement checkout can have the same path, HEAD and visible entries.
     generation = digest(JSON.stringify([
       'survey-v1', physicalCheckoutId, head, branch, directory, branches, search, filesOnly, inventory, ordering,
+      ...(members?.size ? [[...members]] : []),
     ]));
     if (offset > 0 && standalone.continuation !== surveyCursor(generation, offset).continuation) return staleSurvey;
     const nextOffset = pageOffset + (branches ? tips.length : entries.length);
@@ -644,38 +672,53 @@ function folderBinding(root) {
   return null;
 }
 
-async function workspacePage(root, identity, query, signal) {
-  const { directory, offset, branches, environmentId, search = '', filesOnly = false, locate } = query;
+// Without Git there is no revision, ignore rule or change to report. The names
+// and sizes are the folder's own, and `partial` says that they prove no more.
+const workspacePage = Effect.fn('TraceDecay.workspacePage')(function* ({ root, identity, land }, query) {
+  const { directory, offset, branches, environmentId, filesOnly = false, locate, standalone } = query;
+  const search = (query.search ?? '').toLowerCase().trim();
   const visible = part => !part.startsWith('.') && part !== 'node_modules';
-  if (locate !== undefined || !identity || branches || (directory && !directory.split('/').every(visible)))
-    return unavailable;
+  if (!identity || branches || (directory && !directory.split('/').every(visible))) return unavailable;
   const folder = join(root, directory);
-  if (folderBinding(root) !== identity || realpathSync.native(folder) !== folder) return unavailable;
-  const before = directoryIdentity(folder);
-  const needle = search.toLowerCase().trim();
-  const children = [];
-  let seen = 0;
-  for await (const child of await opendir(folder)) {
-    signal.throwIfAborted();
-    if (++seen > sample.discoveryFiles) break;
-    const name = child.name;
-    const path = directory ? directory + '/' + name : name;
-    if (!visible(name) || !logicalPath(path) || name.includes('\uFFFD') ||
-        (!child.isFile() && !child.isDirectory()) || (filesOnly && !child.isFile()) ||
-        !name.toLowerCase().includes(needle)) continue;
-    children.push({ path, folder: child.isDirectory(), files: Number(child.isFile()), changed: 0,
-      extension: child.isFile() ? extname(name).toLowerCase().slice(0, 16) : '' });
+  const present = () => Effect.sync(() => {
+    try { return folderBinding(root) === identity && realpathSync.native(folder) === folder && directoryIdentity(folder); } catch { return false; }
+  });
+  const before = yield* present();
+  if (!before) return unavailable;
+  const { files, limited, rows } = yield* folderCensus(root);
+  const members = memberIndex(rows, environmentId);
+  const paths = new Set([...files, ...members.keys()]);
+  const checkout = land.cache.checkout ?? digest(JSON.stringify([environmentId, 'folder', root, identity]));
+  let planned;
+  if (!search && !filesOnly) {
+    const key = digest(JSON.stringify([...paths]));
+    const prior = land.current?.checkout === checkout ? land.current : undefined;
+    const previous = prior?.survey ?? (yield* Effect.tryPromise(() => land.cache.previous(checkout)).pipe(
+      Effect.orElseSucceed(() => undefined)));
+    planned = prior?.key === key ? prior
+      : { key, checkout, survey: districtSurvey([...paths], { previous, key: landName(checkout) }) };
   }
-  if (folderBinding(root) !== identity || realpathSync.native(folder) !== folder || directoryIdentity(folder) !== before)
-    return unavailable;
-  children.sort((a, b) => Number(b.folder) - Number(a.folder) || a.path.localeCompare(b.path));
-  return {
-    source: 'workspace', checkoutId: digest(JSON.stringify([environmentId, root])), branch: null, head: null,
-    baseline: null, shallow: false, partial: true, observedAt: Date.now(), tips: [], largest: [], changes: [],
-    ...(!needle && !filesOnly && { directoryRevision: directoryRevision(children) }),
-    count: children.length, total: children.length, entries: children.slice(offset, offset + 12),
+  const page = directoryEntries(paths, directory, new Set(), search, offset, filesOnly, locate, planned?.survey.parcels, members);
+  if (!page) return unavailable;
+  yield* measureEntries(root, page.entries);
+  if ((yield* present()) !== before) return standalone ? staleSurvey : unavailable;
+  const { count, total, largest, entries, directoryRevision: revision, orderedFiles } = page;
+  let next, generation;
+  if (standalone) {
+    generation = digest(JSON.stringify(['folder-v1', root, identity, directory, search, filesOnly, revision ?? orderedFiles, [...members]]));
+    if (offset > 0 && standalone.continuation !== surveyCursor(generation, offset).continuation) return staleSurvey;
+    const nextOffset = page.offset + entries.length;
+    next = nextOffset < total ? surveyCursor(generation, nextOffset) : null;
+  }
+  const result = {
+    source: 'workspace', checkoutId: checkoutAddress(environmentId, root), branch: null, head: null,
+    baseline: null, shallow: false, partial: true, observedAt: yield* Clock.currentTimeMillis, tips: [], largest, changes: [],
+    ...(limited && { fileLimit: maxFolderFiles }), ...(revision !== undefined && { directoryRevision: revision }),
+    ...(next !== undefined && { next, generation }), count, total, entries,
   };
-}
+  if (planned) land.pending = planned;
+  return result;
+});
 
 function codeEngineOwner(api, projectId, limits) {
   verifyEngineAddon(api);
@@ -784,7 +827,7 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
     if (!registered) {
       if (!folder || !input?.survey || Object.keys(input).length !== 1 ||
           (worktreePath != null && worktreePath !== workspaceRoot)) return unavailable;
-      return yield* drain(signal => workspacePage(workspaceRoot, folder, input.survey, signal))
+      return yield* workspacePage({ root: workspaceRoot, identity: folder, land }, input.survey)
         .pipe(Effect.orElseSucceed(() => unavailable));
     }
     yield* engines.releaseWhere(({ current }) => !present(current.checkout));
@@ -1111,7 +1154,32 @@ export function createWorker(project, api, editorDocuments, cache, limits = work
     repositories.clear();
     return owner.close();
   }
-  const dispatch = Effect.fn('TraceDecay.dispatchWorkerRead')(function* ({ repositoryRoot: root, worktreePath, input }) {
+  const listMembers = Effect.fn('TraceDecay.listMembers')(function* (root, { environmentId }) {
+    const checkout = yield* repository(root).pipe(Effect.orElseSucceed(() => null));
+    const folder = checkout ? null : folderBinding(root);
+    if (!checkout && !folder) return unavailable;
+    const { rows, partial, limited } = yield* (checkout ? checkoutMembers(checkout.root) : folderCensus(root));
+    if (checkout ? !sameCheckout(checkout, yield* repository(root).pipe(Effect.orElseSucceed(() => null))) : folderBinding(root) !== folder)
+      return unavailable;
+    return { checkoutId: checkoutAddress(environmentId, root), partial: !!(partial || limited),
+      members: [...memberIndex(rows, environmentId)].slice(0, maxMembers).map(([path, member]) => ({ path, ...member })) };
+  });
+  const dispatch = Effect.fn('TraceDecay.dispatchWorkerRead')(function* ({ input: request, ...frame }) {
+    const { submodule, ...input } = request ?? {};
+    const { members } = input;
+    if ((members !== undefined && (!validMembersInput(members) || Object.keys(input).length !== 1)) ||
+        (submodule !== undefined && !validSubmodule(submodule))) return unavailable;
+    const base = frame.repositoryRoot ?? project.workspaceRoot;
+    if (submodule === undefined) return yield* members ? listMembers(base, members) : readCheckout({ ...frame, input });
+    // The project's own checkout records the submodule. Nothing the caller
+    // sends is a location, and the record must still hold after the read.
+    const resolveSubmodule = submoduleCheckout(base, submodule).pipe(Effect.orElseSucceed(() => null));
+    const before = yield* resolveSubmodule;
+    if (!before) return unavailable;
+    const answer = yield* members ? listMembers(before.root, members) : readCheckout({ repositoryRoot: before.root, input });
+    return sameCheckout(before, yield* resolveSubmodule) ? answer : unavailable;
+  });
+  const readCheckout = Effect.fn('TraceDecay.readSelectedCheckout')(function* ({ repositoryRoot: root, worktreePath, input }) {
     if (root === undefined) return yield* reader.query(worktreePath, input);
 
     // Only the host envelope authorizes a fresh selection. This replaces the

@@ -8,6 +8,7 @@ import { tipLabel } from './wear.ts';
 import { useRegionWalk } from './RegionWalk.tsx';
 import { landNeeded, pageRows } from './neighborhood.ts';
 import { bandLanes, gateLot, homeParcel, landWidth } from './worldPlan.ts';
+import { closedReason, memberPlace } from './members.ts';
 import { useThreadTravel } from './useThreadTravel.ts';
 import { CandidateReview, ReviewToggle } from './CandidateReview.tsx';
 import { FolderScale } from './FolderScale.tsx';
@@ -355,7 +356,7 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
     suspended: overview, work: projectWork, neighbors, survey, value,
     // Retained rows can still be inspected, but cannot supply a new destination.
     people: actorsAvailable ? people : [], owner: actorsAvailable ? owner : undefined,
-    travel: projectTravel, names: discriminators, homes: housing.doors,
+    travel: projectTravel, names: discriminators, homes: housing.doors, find: region.find,
     enter(page, next, parents) {
       trail.current = restoredTrail(parents, page, next.directory);
       survey?.nearby?.adopt(next, page);
@@ -522,6 +523,11 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
   function visitPlot(plot: Plot) {
     const entry = plot.entry;
     if (!entry) return;
+    if (entry.repository) {
+      const inner = memberPlace(projectTravel?.places, projectTravel?.currentId, entry);
+      if (inner) void region.enter(inner);
+      return;
+    }
     if (entry.folder) {
       const { pose, route, look } = location.bookmark;
       const gate = value && entry.parcel !== undefined && pose?.path === plot.key && route?.path === plot.key
@@ -673,7 +679,7 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
           <button type="button" onClick={() => { follow?.cancel(); void region.enter(project); }}>Walk into {project.label}</button>}
         {agents(project)}
         {region.notice && <small role="status">{region.notice}</small>}
-        {project.id === projectTravel.currentId ? <small>Current project</small> :
+        {project.id === projectTravel.currentId ? <small>Current project</small> : project.project !== undefined ? <small>{project.path ?? 'Outside the project’s folder'}</small> :
           <button type="button" onClick={() => projectTravel.visit?.(project.id)}>{projectTravel.readRegion ? 'Open workspace · ' : 'Visit '}{project.label}</button>}
       </section>
     );
@@ -720,7 +726,8 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
             <button type="button" onClick={() => visit(row.actor.id)}>Visit resident</button>
           </div>
         </>}
-        {plot?.folder && <FolderScale entry={plot} partial={value?.partial ?? true} />}
+        {plot?.repository ? <small>Entrance to a separate Git repository · {closedReason(projectTravel?.places, projectTravel?.currentId, plot) ?? 'Walk in to see its streets.'}</small>
+          : plot?.folder && <FolderScale entry={plot} partial={value?.partial ?? true} />}
         {site?.profile && <small>{buildingDescription(site.profile)}</small>}
         {plot && <CandidateReview review={review} path={plot.path} inspect={inspectPath} />}
         {showGraph && outsideSample
@@ -872,7 +879,7 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
       {!!entries.length && value.total > surveySize && <small>{offset + 1}–{offset + entries.length} of {value.total}</small>}
       {graphPending && <small>Reading links…</small>}
       {streetReady === false && <small role="alert">Building models unavailable. Gates still work.</small>}
-      {workspace ? <small>Workspace · Visible entries only</small> : value.source === 'indexed' ? (
+      {workspace ? <small>{value.source === 'workspace' && value.fileLimit ? `Workspace · First ${value.fileLimit.toLocaleString('en-US')} files only` : 'Workspace · Visible entries only'}</small> : value.source === 'indexed' ? (
         <details className="td-street-search td-street-coverage">
           <summary>Indexed files · {value.omitted ? value.omitted + ' omitted' : 'Partial directory'}</summary>
           <div>
