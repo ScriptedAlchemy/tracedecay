@@ -25,6 +25,8 @@ mod sealed_store;
 mod state;
 #[cfg(test)]
 mod thread_allocation;
+#[cfg(any(test, feature = "test-helpers"))]
+pub mod tracing_capture;
 mod traversal;
 mod verified_marker;
 

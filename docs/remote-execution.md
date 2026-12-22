@@ -101,9 +101,9 @@ Rebuild after toolchain changes, or to make such installs fast again.
 Additional downloads in a guest last for that command. Update the download checksums
 in `scripts/bazel/prepare-fabric.sh` and `MODULE.bazel` alongside version pins.
 
-For the four self-contained Python suites, run `python3 scripts/fabric_check.py`
+For the two self-contained Python suites, run `python3 scripts/fabric_check.py`
 directly on the submitter. The dispatcher requests 1 CPU and 16 GiB for each
-guest. It streams declared inputs to up to four ready Linux ARM64 providers,
+guest. It streams declared inputs to up to two ready Linux ARM64 providers,
 checks each receipt, and prints counts and hashes. Without a configured or
 installed root, the dispatcher uses the pinned Python image through Docker
 on the submitter. Repeat `--on NAME` to select specific workers.

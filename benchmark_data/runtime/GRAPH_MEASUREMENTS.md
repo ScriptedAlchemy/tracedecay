@@ -5,8 +5,7 @@ invoking Cargo:
 
 ```text
 scripts/run-runtime-performance.sh graph-capture \
-  --criterion-binary code-traversal=/absolute/path/to/code_traversal \
-  --criterion-binary vector-search=/absolute/path/to/vector_search \
+  --criterion-binary native-state=/absolute/path/to/native_state_100k \
   --output /absolute/path/to/graph-capture.json
 ```
 
@@ -73,8 +72,8 @@ An ABBA capture requires explicitly supplied baseline and candidate binaries:
 
 ```text
 scripts/run-runtime-performance.sh graph-paired \
-  --baseline-criterion code-traversal=/absolute/path/to/old/code_traversal \
-  --candidate-criterion code-traversal=/absolute/path/to/new/code_traversal \
+  --baseline-criterion native-state=/absolute/path/to/old/native_state_100k \
+  --candidate-criterion native-state=/absolute/path/to/new/native_state_100k \
   --baseline-fixture-binary /absolute/path/to/old/graph_fixture_measurement \
   --candidate-fixture-binary /absolute/path/to/new/graph_fixture_measurement \
   --rounds 2 \

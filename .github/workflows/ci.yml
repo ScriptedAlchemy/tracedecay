@@ -233,8 +233,6 @@ jobs:
           //:rustfmt_check
           //scripts:gen_builds_test
           //scripts:unused_tool_context_measure_test
-          //scripts:sqlite_plan_stability_check_test
-          //scripts:rusqlite_storage_boundary_test
           //scripts:configure_ci_fleet_test
           //scripts:release_pr_refresh_test
 
@@ -274,14 +272,6 @@ jobs:
         run: |
           python3 scripts/test-check-dev-skill-mirrors.py
           python3 scripts/check-dev-skill-mirrors.py check
-
-      # Every SQLite connection plans with SQLITE_DBCONFIG_ENABLE_QPSG, so a
-      # bound partial-index predicate or LIKE pattern silently scans.
-      - name: Check SQL plans stay index-backed under QPSG
-        run: python3 scripts/check-sqlite-plan-stability.py
-
-      - name: Check rusqlite stays inside storage owners
-        run: python3 scripts/check-rusqlite-storage-boundary.py
 
       - name: Save newly fetched Bazel dependencies
         if: always() && !cancelled() && steps.bazel.outputs.repository-cache-key != ''

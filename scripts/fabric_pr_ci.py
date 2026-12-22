@@ -227,9 +227,6 @@ def recipe(check, jobs, read=None, pooled=False):
                           *action_steps("package-dashboard", read)])
         elif "run" in step and not step.get("continue-on-error"):
             cmd = step["run"]
-            if cmd.strip() == "python3 scripts/check-rusqlite-storage-boundary.py":
-                parts.extend(['tools=("$PWD"/bazel-bin/scripts/gen_builds.runfiles/*cargo_host_tools/bin)',
-                              'test -x "${tools[0]}/cargo"', 'export PATH="${tools[0]}:$PATH"'])
             if check == "linux-test":
                 if "SHARD" in step.get("env", {}):
                     parts.append("export SHARD=fleet")

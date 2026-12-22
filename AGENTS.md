@@ -117,10 +117,9 @@ pedestrian routes, recorded execution and agent activity distinct.
   resolver 3, and the toolchain pinned in `rust-toolchain.toml` remain
   canonical inputs. Never invoke `cargo` directly; route every build, test,
   check, run, bench, and codegen through Bazel.
-- For remote-brain retirement, SQLite plan stability, unused tool context
-  and the rusqlite storage boundary, run `python3 scripts/fabric_check.py` on
-  the submitter. This dispatcher runs the four suites across ready Fabric
-  guests. Do not nest a Fabric dispatcher inside a guest. Verify counts and
+- For remote-brain retirement and unused tool context, run
+  `python3 scripts/fabric_check.py` on the submitter. This dispatcher runs
+  both suites across ready Fabric guests. Do not nest a Fabric dispatcher inside a guest. Verify counts and
   receipts. A skipped suite or mismatched provider leaves the check incomplete.
 - pnpm (pinned by `packageManager`) manages JavaScript packages only. In a
   guest, pnpm installs the checkout's lockfile into guest-private
