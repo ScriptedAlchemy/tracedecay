@@ -2232,6 +2232,20 @@ test('a delegated thread shows how a later run of its own ended, and otherwise k
   assert.equal(shown({ status: 'failed', at: later }, 'running').status, 'running');
 });
 
+test('a delegated thread that runs again shows as running, even when its lead recorded something later', async () => {
+  const child = (await Effect.runPromise(readThread(sourceFor('child', { thread: [appThread('child')] }), 'child')));
+  const parent = await Effect.runPromise(readThread(sourceFor('lead', {
+    thread: [appThread('lead')], subagent: [subagentRecord(1, 'completed', 'child')], node: [executionNode('root', 'root_turn', null)],
+  }), 'lead'));
+  const id = child.actors[0].id, { endedAt } = parent.actors.find(actor => actor.id === id);
+  const shown = startedAt => squadForProject('project', [{ ...parent, watermark: 5 },
+    { ...child, watermark: 4, actors: [{ ...child.actors[0], status: 'running', startedAt }] }], false).actors.find(actor => actor.id === id);
+  const later = new Date(Date.parse(endedAt) + 1000).toISOString(), again = shown(later);
+  assert.deepEqual([again.status, again.startedAt, again.endedAt], ['running', later, null]);
+  // Work left open by the run that the lead asked for does not reopen it.
+  assert.equal(shown(endedAt).status, 'completed');
+});
+
 test('distinguishes a quiet thread from explicit settlement, missing evidence and a run without nodes', async () => {
   const observed = async (records) => (await Effect.runPromise(readThread(sourceFor('lead',records),'lead'))).actors[0];
   const thread = [appThread('lead', {})];

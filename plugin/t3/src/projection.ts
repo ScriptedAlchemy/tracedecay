@@ -95,9 +95,12 @@ export function squadForProject(
     const { threadId: _threadId, checkout: _checkout, work: _work, files: _files, tools: _tools, lastRun: _lastRun, ...profile } = actor;
     const owner = threadOwners.get(id);
     const { checkout, work, settled, quiet, lastRun } = owner?.actor ?? {};
-    // A delegation keeps the result it returned. A later run of the same thread says how that thread ended since.
-    const current = lastRun && reported.status !== null && runOutcomes.has(reported.status) && reported.endedAt !== null &&
-      Date.parse(lastRun.at) > Date.parse(reported.endedAt) ? { status: lastRun.status, startedAt: null, endedAt: lastRun.at } : reported;
+    // A delegation keeps the result it returned. What the same thread did since is newer, whichever thread was read last.
+    const own = owner?.actor;
+    const since = own?.status != null ? own
+      : lastRun ? { status: lastRun.status, startedAt: null, endedAt: lastRun.at } : undefined;
+    const current = since && reported.status !== null && runOutcomes.has(reported.status) && reported.endedAt !== null &&
+      Date.parse(since.endedAt ?? since.startedAt ?? '') > Date.parse(reported.endedAt) ? since : reported;
     const observations = filesByActor.get(id);
     const files = observations && Array.from(observations.values(), ({ file }) => file).sort(fileOrder);
     const outcomes = toolsByActor.get(id);
