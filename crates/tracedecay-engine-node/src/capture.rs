@@ -20,9 +20,6 @@ use crate::{Control, invalid_input, native_error};
 pub(crate) const MAX_PATH_BYTES: usize = 4096;
 const MAX_FILES: u32 = 512;
 const MAX_SOURCE_BYTES: usize = 8 * 1024 * 1024;
-// The snapshot contract names a source policy and a receipt. This binding
-// indexes the supplied bytes unchanged.
-const SOURCE_POLICY: &str = "source.verbatim.v1";
 
 pub(crate) struct SourceFile {
     path: String,

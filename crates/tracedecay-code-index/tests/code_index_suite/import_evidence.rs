@@ -98,7 +98,7 @@ fn published_workspace(
     request.captured_files.clear();
     request.changed_files.clear();
     let mut identity = Vec::new();
-    for (ordinal, (occurrence, path, source)) in sources.iter().copied().enumerate() {
+    for (occurrence, path, source) in sources.iter().copied() {
         let file_occurrence_id = id::<FileOccurrenceId>(occurrence);
         let bytes = source.as_bytes();
         request.snapshot.files.push(CodeSnapshotFileV1 {

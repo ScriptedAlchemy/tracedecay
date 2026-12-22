@@ -508,7 +508,7 @@ fn cross_file_edges_require_path_binding_evidence() {
     request.snapshot.files.clear();
     request.captured_files.clear();
     let mut identity = Sha256::new();
-    for (ordinal, (occurrence, path, language, source)) in sources.into_iter().enumerate() {
+    for (occurrence, path, language, source) in sources {
         identity.update(path.as_bytes());
         identity.update([0]);
         identity.update(source.as_bytes());
@@ -3042,7 +3042,7 @@ fn partitioned_request(
     let mut identity = Sha256::new();
     let mut files = Vec::new();
     let mut captured_files = Vec::new();
-    for (index, &(occurrence, logical_path, source)) in sources.iter().enumerate() {
+    for &(occurrence, logical_path, source) in sources {
         identity.update(logical_path.as_bytes());
         identity.update([0]);
         identity.update(source.as_bytes());
@@ -3335,7 +3335,7 @@ fn partitioned_codec_fixture_with_parent() -> (
 
 // The sealed generation revision is part of the authenticated manifest payload.
 const PARTITIONED_FORMAT_STATE_DIGEST: &str =
-    "sha256:8630148b857baea8d3c5fd4bc12b49be2a58547c7d51597c5f96c3a5d54f8aac";
+    "sha256:d85f2817bf07cb78f3256ae9433d04b6d085c1f8d7e30387a13e253f36df1551";
 
 #[test]
 fn admitted_partitioned_source_refuses_before_decode_and_releases_parse_workspace() {
@@ -3453,55 +3453,55 @@ fn admitted_partitioned_source_refuses_before_decode_and_releases_parse_workspac
 }
 const PARTITIONED_FORMAT_SEGMENTS: &[(&str, u64)] = &[
     (
-        "sha256:49ac89476728e3983d94d2fa74f2844144dd800e6df4a82fe24484c5a7369518",
-        1_769,
+        "sha256:6b0def60796308d87b2df41dce1fd19cbda8cd77f32b054de57316d526eb697c",
+        1_730,
     ),
     (
-        "sha256:6e4c2eb41590c8242bc01fa3a5e40a1deffd63151fd4dfab2d974ce1b776df9d",
-        1_308,
+        "sha256:b5388714ed73151ed49a62808d314c0bce683a08809d5afb38b7ea35cd083dcd",
+        1_271,
     ),
     (
-        "sha256:62d26b27c3923c9949db2f7e26747775a3bd1ebe926b86455c4e1ffd3f31e49f",
-        1_087,
+        "sha256:14e4d9aa2671b93f15872e67639c4f3ae2da9f0f8a674252c8fad34d2d5c1627",
+        1_049,
     ),
     (
-        "sha256:ef62d426ea92910ad2ae2d7cb9bc6d584fdd0debde5a30918d8cd4a00ed12bef",
-        1_088,
+        "sha256:51c32b21e278f866937cf7d32b2f98989e8479edb3f9a07561db0c480c2593a8",
+        1_050,
     ),
     (
-        "sha256:c0a5aa353e56f3317dfb5d38a175c3f25a8fd08c066b2b9d315ec3bde9370ea3",
-        1_089,
+        "sha256:fb549c576db9a123c20328a39a03d4fae700dfc6e951c8544b3878ce1cabab41",
+        1_049,
     ),
     (
-        "sha256:abee205208fa97920822e3bb48bd3616d24b2e4534b28e7c0ab6455f6dd43777",
-        1_084,
+        "sha256:c3c70a22d4c0812e8f82d1ab6b6ea23a8a142be0ebbef2bb6e01fa40f3177c8b",
+        1_046,
     ),
     (
-        "sha256:05b2b5cacb27a7fe29f8917866421bd55346a0bc1747188fbb2c4412aa6f182f",
-        1_087,
+        "sha256:4c29c3823d1cadbf9c126496e3529f38e298c8b4752b30597225c5df8e6272ed",
+        1_049,
     ),
     (
-        "sha256:4cfeb59ee222720d5ba08c1887a5cc5871ccf180193dedec51ebd2ed997b9ff1",
-        1_089,
+        "sha256:26c44e375dccc63a99e934d08d6b0214070ed55b6f685acfe9af3b9fac2921cd",
+        1_050,
     ),
     (
-        "sha256:f632d3a40d11ea6a9f92de9a140b6946e831963659dc0b89bfd3a7d388a4e185",
-        1_088,
+        "sha256:146d60536576a0814f997c133236316de68fd96b52e22760674e190e3de4a387",
+        1_049,
     ),
     (
-        "sha256:463463a69b6779bd781c1f1e16107acdd17d699eebadc08780119b7273552bb3",
-        1_364,
+        "sha256:b69a25b2b345e39ed61962f1a6277a71bf890bc6771c1a159b63bd25ed373d9b",
+        1_325,
     ),
     (
         "sha256:165f48c378905b4ce90684ece5cab75ed183f64fb6dc297685e2971efc2c3cf8",
         121,
     ),
     (
-        "sha256:c533708b147f5e43f09a12ee3127bbd64e534941e5cf073cf67ab3f4822fdb42",
-        465,
+        "sha256:a0dbd3de085c7060ea22ae62e1ca19c503c04a93471ee66756900c22ace1823b",
+        464,
     ),
     (
-        "sha256:cfac493dd3ca30c60f7279e72b8d5db400dc22e47b405927954db971576dddf1",
+        "sha256:d1a1b694ec5bdff85268ea9fd040c78c6e56ee4dee55fb8b42fac967719a339d",
         1_858,
     ),
     (

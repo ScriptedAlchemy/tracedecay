@@ -817,9 +817,12 @@ fn cold_changed_share_reuses_parent_files_without_restaging_and_keeps_canonical_
         "cold reuse and complete-input reuse must seal identical descriptors, projection evidence, and hashes"
     );
 
-    let policy = CodeIndexProductionConfigV1 { ..worker_config() };
-    let mut policy_owner = CodeIndexProductionOwnerV1::new(
-        policy,
+    let rechunked = CodeIndexProductionConfigV1 {
+        chunker_revision: worker_id("chunker.other.v1"),
+        ..worker_config()
+    };
+    let mut rechunked_owner = CodeIndexProductionOwnerV1::new(
+        rechunked,
         ParentReuseStore {
             inner: owner.publication_mut().inner.clone(),
             unchanged_file: Some(large_descriptor.segment_digest.clone()),
@@ -833,7 +836,7 @@ fn cold_changed_share_reuses_parent_files_without_restaging_and_keeps_canonical_
         1_300_000,
     );
     let rebuilt_memory = Arc::clone(&rebuilt_request.resident_memory);
-    let rebuilt = policy_owner
+    let rebuilt = rechunked_owner
         .build_and_publish(rebuilt_request, &UninterruptibleCodeIndexControlV1)
         .unwrap();
     assert_eq!(
@@ -851,7 +854,7 @@ fn cold_changed_share_reuses_parent_files_without_restaging_and_keeps_canonical_
             .unwrap()
             .segment_digest,
         large_descriptor.segment_digest,
-        "a policy mismatch must not carry the old file segment"
+        "a chunker mismatch must not carry the old file segment"
     );
 }
 
