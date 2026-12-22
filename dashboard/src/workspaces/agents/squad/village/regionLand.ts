@@ -38,6 +38,8 @@ export function useRegionLand(places: readonly TravelPlace[] | undefined, active
   const plan = useSyncExternalStore(watch, () => plans.get(scope));
   const known = useSyncExternalStore(watch, () => claims.get(scope)) ?? noClaims;
   const ids = JSON.stringify((places ?? []).map(place => place.id).sort());
+  // Another repository can take a place over. It has a new generation, and may have land of its own.
+  const generations = JSON.stringify((places ?? []).map(place => [place.id, place.generation]).sort());
   const listed = !!places?.some(place => place.id === activeId);
   // The projects whose place the host last failed to return, as one stable string.
   const [refused, setRefused] = useState('[]');
@@ -62,7 +64,7 @@ export function useRegionLand(places: readonly TravelPlace[] | undefined, active
   const read = useRef(readLand);
   useLayoutEffect(() => { read.current = readLand; });
   const ask = useRef<(id: string) => void>(() => {});
-  const answered = useRef({ scope: '', ids: new Set<string>() });
+  const answered = useRef({ scope: '', ids: new Map<string, string | undefined>() });
   const placed = useRef(places);
   useLayoutEffect(() => { placed.current = places; });
   useEffect(() => {
@@ -70,11 +72,11 @@ export function useRegionLand(places: readonly TravelPlace[] | undefined, active
     const controller = new AbortController();
     const { signal } = controller;
     // A settled place never moves, so a longer list only asks for the places it adds.
-    const listed = new Set<string>(JSON.parse(ids));
-    const known = answered.current.scope === scope ? [...answered.current.ids].filter(id => listed.has(id)) : [];
-    const settled = new Set(known);
+    const listed = new Map(placed.current?.map(place => [place.id, place.generation]));
+    const settled = new Map(answered.current.scope === scope
+      ? [...answered.current.ids].filter(([id, generation]) => listed.has(id) && listed.get(id) === generation) : []);
     answered.current = { scope, ids: settled };
-    const queue = [...listed].filter(id => !settled.has(id)).map(id => ({ id, more: false }));
+    const queue = [...listed.keys()].filter(id => !settled.has(id)).map(id => ({ id, more: false }));
     // Request land for the active project first. On a new coast it then gets the place nearest the quay.
     // Checkouts inside a project come after every project.
     const inner = new Set(placed.current?.flatMap(place => place.within === undefined ? [] : [place.id]));
@@ -101,7 +103,7 @@ export function useRegionLand(places: readonly TravelPlace[] | undefined, active
         const claim = await read.current!(id, more ? { more } : {}, signal);
         if (signal.aborted) return;
         missed.delete(id);
-        if (claim.land.length) settled.add(id);
+        if (claim.land.length) settled.set(id, listed.get(id));
         arrived.set(id, claim);
         if (inner.has(id) && !more) delivery ??= setTimeout(deliver, deliveryDelay);
         else deliver();
@@ -135,7 +137,7 @@ export function useRegionLand(places: readonly TravelPlace[] | undefined, active
       if (delivery) deliver();
       ask.current = () => {};
     };
-  }, [shared, scope, ids, activeId]);
+  }, [shared, scope, generations, activeId]);
 
   const asked = useRef(new Map<string, number>());
   return {

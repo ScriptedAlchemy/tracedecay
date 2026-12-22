@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -14,7 +14,7 @@ import { createWorker } from '../engine.mjs';
 import { dashboardLand } from '../src/core/dashboardLand.ts';
 import { dashboardProjectMethods } from '../src/core/dashboardProjectData.mjs';
 import { openDashboardProjects } from '../src/core/dashboardProjects.ts';
-import { proveMember } from '../src/core/memberCheckouts.mjs';
+import { memberKey, proveMember } from '../src/core/memberCheckouts.mjs';
 import { listMembers } from '../src/projectMembers.ts';
 import { checkoutSessions } from '../standalone.mjs';
 import { nativeAddon } from './engineResources.mjs';
@@ -80,7 +80,9 @@ function open(t, workspaceRoot) {
     }
     return found;
   }
-  return { worker, survey, members, walk };
+  const member = (at = {}, holds) => worker.query({ repositoryRoot: at.repositoryRoot, input: {
+    member: { environmentId, ...(holds && { holds }) }, ...(at.submodule && { submodule: at.submodule }) } });
+  return { worker, survey, members, member, walk };
 }
 
 test('a folder of repositories reaches every file, each in its own checkout, and nothing outside', async t => {
@@ -125,6 +127,65 @@ test('submodules are walked through the checkout that records them, or say why n
   // Dropping the record withdraws the submodule even though its folder is still there.
   git(root, 'rm', '-q', '--cached', 'vendor/library');
   assert.equal((await survey({}, { submodule: ['vendor/library'] })).state, 'unavailable');
+});
+
+test('a checkout keeps its key when the project moves or records it, and another repository there is noticed', async t => {
+  const temp = await scratch(t), root = await repository(join(temp, 'project'), 'project');
+  const library = await repository(join(temp, 'library'), 'library'), inner = await repository(join(root, 'inner'), 'inner');
+  git(root, 'submodule', '--quiet', 'add', library, 'vendor/library');
+  const keys = async (folder, at = {}) => {
+    const { members } = open(t, folder);
+    const listing = await members(at);
+    return [listing.key, Object.fromEntries(listing.members.map(({ path, key, kind }) => [path, [key, kind]]))];
+  };
+  const [own, before] = await keys(root);
+  assert.equal(own, '');
+  assert.match(before.inner[0], /^[a-f0-9]{64}$/);
+  assert.notEqual(before.inner[0], before['vendor/library'][0]);
+  // The checkout itself, read either way, answers with the key its entrance has.
+  const first = await open(t, root).member({ repositoryRoot: inner });
+  assert.equal(first.key, before.inner[0]);
+  assert.equal((await open(t, root).member({ submodule: ['vendor/library'] })).key, before['vendor/library'][0]);
+  git(root, 'add', 'inner');
+  assert.deepEqual((await keys(root))[1], { ...before, inner: [before.inner[0], 'submodule'] });
+
+  const moved = join(temp, 'moved');
+  await rename(root, moved);
+  assert.deepEqual((await keys(moved))[1], { ...before, inner: [before.inner[0], 'submodule'] });
+  const at = { repositoryRoot: join(moved, 'inner') };
+  assert.deepEqual((await open(t, moved).member(at)).checkout, first.checkout);
+  await symlink(moved, join(temp, 'alias'));
+  assert.equal((await open(t, join(temp, 'alias')).member(at)).key, first.key);
+
+  // A copy has a new Git folder but holds the same history. A stranger holds neither.
+  await cp(at.repositoryRoot, join(temp, 'copy'), { recursive: true });
+  await rename(at.repositoryRoot, join(temp, 'gone'));
+  await rename(join(temp, 'copy'), at.repositoryRoot);
+  const copy = await open(t, moved).member(at, first.checkout.commit);
+  assert.notEqual(copy.checkout.id, first.checkout.id);
+  assert.deepEqual([copy.key, copy.holds], [first.key, true]);
+  await rename(at.repositoryRoot, join(temp, 'copy'));
+  await repository(at.repositoryRoot, 'stranger');
+  const stranger = await open(t, moved).member(at, first.checkout.commit);
+  assert.notEqual(stranger.checkout.id, first.checkout.id);
+  assert.deepEqual([stranger.key, stranger.holds], [first.key, false]);
+  assert.ok(!JSON.stringify([first, stranger]).includes(temp));
+});
+
+test('a repository outside the project folder is known by its full path', async t => {
+  const temp = await scratch(t), root = await repository(join(temp, 'a/project'), 'project');
+  const outside = await repository(join(temp, 'outside'), 'outside');
+  const key = async (folder, repositoryRoot) => (await open(t, folder).member({ repositoryRoot })).key;
+  const before = await key(root, outside);
+  assert.match(before, /^[a-f0-9]{64}$/);
+  // The same relative path means another folder once the project has moved.
+  const moved = join(temp, 'b/c/project');
+  await mkdir(dirname(moved), { recursive: true });
+  await rename(root, moved);
+  assert.equal(await key(moved, outside), before);
+  assert.notEqual(memberKey(moved, join(moved, 'outside')), before);
+  assert.notEqual(memberKey(moved, moved + '-two'), memberKey(moved, join(moved, '-two')));
+  assert.notEqual(memberKey('/p', '/p/..name'), memberKey('/p', '/..name'));
 });
 
 test('nested and ignored repositories are entrances, and a linked worktree is not a second copy', async t => {
@@ -214,6 +275,14 @@ test('T3 decides which repositories belong, and equal names never join', async t
   assert.equal(by('left-out').repository, undefined);
   assert.equal(listing.members.find(row => row.repository === id(3)).path, undefined);
   assert.ok(!JSON.stringify(listing).includes(temp));
+  // T3 also lists a nested repository that the index records without .gitmodules. It is one checkout.
+  const nested = await repository(join(two, 'nested'), 'nested');
+  offered.set(id(4), nested);
+  const twice = async project => (await list(project)).members.filter(row => row.checkoutId && row.path === 'nested');
+  const [loose] = await twice('third');
+  git(two, 'add', 'nested');
+  assert.deepEqual(await twice('fourth'), [loose]);
+  assert.equal(loose.repository, id(4));
   offered.delete(id(1));
   assert.equal((await list('second')).members.find(row => row.path === 'two/app').closed, 'not-listed');
 });

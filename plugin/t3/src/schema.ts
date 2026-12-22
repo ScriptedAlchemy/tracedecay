@@ -182,8 +182,8 @@ export const projectRepositories = defineFeatureOperation({
 
 const memberKey = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
 /**
- * Every checkout inside a project. `key` outlives a replacement at the same path,
- * so its land does too. `generation` changes with the checkout. A repository
+ * Every checkout inside a project. `key` names the place it stands at, and its
+ * land is saved under it. `generation` changes with the checkout. A repository
  * T3 tracks outside the project's folder has no path there.
  */
 export const ProjectMember = Schema.Struct({

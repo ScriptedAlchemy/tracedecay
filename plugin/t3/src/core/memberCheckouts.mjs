@@ -1,10 +1,10 @@
 import { lstat, opendir, realpath } from 'node:fs/promises';
-import { join } from 'node:path';
+import { isAbsolute, join, relative, sep } from 'node:path';
 import * as Effect from 'effect/Effect';
 import { git } from './git.mjs';
 import { queryCheckout } from './standaloneIdentity.ts';
 import { drain } from './codeEngines.mjs';
-import { logicalPath } from './workerSources.mjs';
+import { digest, logicalPath, readHead } from './workerSources.mjs';
 
 // A project's folder can hold other checkouts: repositories, and submodules of
 // the checkout at its root. Each is read as its own checkout. A `.git` entry can
@@ -24,6 +24,36 @@ const readable = path => logicalPath(path) && !path.includes('\uFFFD');
 const attempt = work => Effect.tryPromise({ try: work, catch: error => error });
 const entryAt = path => attempt(() => lstat(path)).pipe(Effect.catch(error =>
   error.code === 'ENOENT' || error.code === 'ENOTDIR' ? Effect.succeed(null) : Effect.fail(error)));
+
+/**
+ * The key a checkout's land and map are saved under: where it stands in its
+ * project. The project's own folder is ''. A checkout inside it is known by its
+ * path from that folder, so moving the project keeps every key, and a nested
+ * repository keeps its key when it becomes a submodule. A checkout elsewhere is
+ * known by its full path, whatever happens to the project's folder. Both roots
+ * must be canonical.
+ */
+export function memberKey(project, root) {
+  const path = relative(project, root);
+  if (!path) return '';
+  const outside = path === '..' || path.startsWith('..' + sep) || isAbsolute(path);
+  return digest(JSON.stringify(outside ? ['outside', root] : ['inside', path.split(sep).join('/')]));
+}
+
+/**
+ * What is saved beside the key, to notice another repository at the same place.
+ * `id` is the physical Git folder. It outlives a move on the same disk. `commit`
+ * recognises a copy on another disk or a new clone, which hold it too.
+ */
+export const checkoutMark = Effect.fn('TraceDecay.checkoutMark')(function* ({ root, commonDirectory }) {
+  // The device number is left out. It can change when a drive is mounted again.
+  const { ino, birthtimeNs } = yield* attempt(() => lstat(commonDirectory, { bigint: true }));
+  return { id: digest(JSON.stringify(['checkout', String(ino), String(birthtimeNs)])), commit: (yield* readHead(root)) ?? null };
+});
+
+/** Whether a repository holds a commit. Only a clear answer counts: a slow or failed read is an error. */
+export const holdsCommit = (root, commit) => git(root, ['rev-parse', '--quiet', '--verify', '--end-of-options', commit + '^{commit}']).pipe(
+  Effect.as(true), Effect.catchIf(error => error.code === 1, () => Effect.succeed(false)));
 
 /** The checkout at `path` below a canonical `root`, or the reason it stays closed. */
 export const proveMember = Effect.fn('TraceDecay.proveMember')(function* (root, path) {

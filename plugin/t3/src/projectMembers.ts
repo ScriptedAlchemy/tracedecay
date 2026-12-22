@@ -3,7 +3,6 @@ import * as Clock from 'effect/Clock';
 import * as Effect from 'effect/Effect';
 import * as Option from 'effect/Option';
 import * as Schema from 'effect/Schema';
-import { createHash } from 'node:crypto';
 import { Members } from './core/survey.ts';
 import type { ProjectMember } from './schema.ts';
 
@@ -11,15 +10,6 @@ type Repository = { readonly id: string; readonly name: string };
 type Selection = Pick<typeof ProjectMember.Type, 'repository' | 'submodule'>;
 type Member = typeof ProjectMember.Type;
 type Query = (selection: Selection, input: { readonly members: { readonly environmentId: string } }) => Effect.Effect<unknown, unknown>;
-
-/** T3 keeps the first half of an ID for as long as the repository stays at its path. The second half names the checkout. */
-const repositoryKey = (id: string) => id.slice(0, 64);
-const submoduleKey = (within: string | undefined, path: string) =>
-  createHash('sha256').update(JSON.stringify(['submodule', within ?? '', path])).digest('hex');
-
-/** The key that a member's land is saved under. Undefined is the project's own folder. */
-export const selectedMember = ({ repository, submodule }: Selection) =>
-  (submodule ?? []).reduce<string | undefined>(submoduleKey, repository && repositoryKey(repository));
 
 const decode = Schema.decodeUnknownEffect(Members);
 const maxMembers = 128;
@@ -32,8 +22,8 @@ const maxReadings = 1024;
 
 /**
  * T3 decides which repositories belong to a project, and the project's worker
- * reports what stands in each folder. The address both report joins the two, so
- * equal names never do. A repository T3 leaves out stays closed.
+ * reports what stands in each folder. The worker's key for a place joins the two,
+ * so equal names never do. A repository T3 leaves out stays closed.
  */
 export const listMembers = Effect.fn('TraceDecay.listMembers')(function* (
   scope: { readonly environmentId: string; readonly projectId: string }, repositories: readonly Repository[], query: Query,
@@ -75,26 +65,28 @@ export const listMembers = Effect.fn('TraceDecay.listMembers')(function* (
   for (const { id, name } of repositories) {
     const listing = yield* read({ repository: id }, id);
     // The project's own checkout is the town itself.
-    if (!listing || listing.checkoutId === home?.checkoutId) continue;
-    const key = repositoryKey(id);
-    listed.set(listing.checkoutId, { key, name, repository: id, generation: id, checkoutId: listing.checkoutId });
+    if (!listing?.key) continue;
+    const { key } = listing;
+    listed.set(key, { key, name, repository: id, generation: id, checkoutId: listing.checkoutId });
     containers.push({ key, selection: { repository: id }, listing });
   }
   const members = new Map<string, Member>();
   const placed = new Set<string>();
   // Submodules join the list while it is walked, so the ones inside them are found too.
   for (const { key: within, selection, listing } of containers) {
+    if (within !== undefined && members.get(within)?.closed) continue;
     partial ||= listing.partial;
-    for (const { path, kind, checkoutId, generation, closed } of listing.members) {
+    for (const { path, key, kind, checkoutId, generation, closed } of listing.members) {
       const entrance = { path, ...(within !== undefined && { within }) };
       const name = path.slice(path.lastIndexOf('/') + 1).slice(0, 96);
-      const known = checkoutId === undefined ? undefined : listed.get(checkoutId);
-      if (known && kind === 'repository') {
-        if (!placed.has(known.key)) members.set(known.key, { ...known, ...entrance });
-        placed.add(known.key);
+      // T3 also lists a nested repository that was added to the index without .gitmodules.
+      const known = listed.get(key);
+      if (placed.has(key)) continue;
+      placed.add(key);
+      if (known && !closed) {
+        members.set(key, { ...known, ...entrance });
         continue;
       }
-      const key = submoduleKey(within, path);
       if (kind === 'repository' || closed || !checkoutId || !generation) {
         members.set(key, { key, name, ...entrance, closed: closed ?? 'not-listed' });
         continue;

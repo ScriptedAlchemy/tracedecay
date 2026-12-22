@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import * as DateTime from 'effect/DateTime';
 import * as Effect from 'effect/Effect';
 import * as Schedule from 'effect/Schedule';
 import { sharedRegions } from '../../../dashboard/src/workspaces/agents/squad/village/worldPlan.ts';
@@ -141,5 +142,69 @@ test('T3 opens the repositories of a project folder that is not a checkout itsel
         claims.push([checkoutId, yield* invoke('project-land', { repository })]);
       }
       assert.equal(sharedRegions(claims).land.size, 2);
+    }));
+  });
+
+test('a member keeps its land when the project moves or records it, and a stranger gets its own',
+  { skip: !process.env.T3_ROOT, timeout: 170000 }, async t => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'td-members-key-')));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const host = await fixtureHost(t, 'alpha', undefined, join(root, 'host'));
+    const folder = host.workspaceRoot, moved = join(root, 'elsewhere');
+    await repository(folder, 'town');
+    await repository(join(folder, 'inner'), 'inner');
+    await repository(join(folder, 'steady'), 'steady');
+    let requests = 0;
+    const invoke = (operationId, input) => Effect.gen(function* () {
+      const runtime = yield* host.Runtime.FeatureRuntime;
+      return (yield* runtime.invoke({ ...identity, generation: runtime.catalog[0].generation, operationId, operationVersion: '1',
+        requestId: 'key-' + ++requests, deadlineMs: 30000,
+        scope: { type: 'project', environmentId: host.environmentId, projectId: 'alpha' }, input }, host.principal)).value;
+    }).pipe(Effect.filterOrFail(value => !value.members || (!value.partial && value.checkoutId)),
+      Effect.retry({ times: 40, schedule: Schedule.spaced('250 millis') }));
+    const look = Effect.gen(function* () {
+      const { members } = yield* invoke('project-members', {});
+      const seen = { alpha: yield* invoke('project-land', {}) };
+      for (const { key, path, repository, submodule } of members) {
+        assert.equal(seen[path], undefined, 'One checkout is listed once');
+        seen[path] = { key, land: yield* invoke('project-land', { ...(repository && { repository }), ...(submodule && { submodule }) }) };
+      }
+      return seen;
+    });
+    await host.run(host.createProject, host.infrastructure);
+    const before = await host.run(Effect.gen(function* () {
+      const seen = yield* look;
+      assert.deepEqual(Object.keys(seen).sort(), ['alpha', 'inner', 'steady']);
+      git(folder, 'add', 'inner');
+      git(folder, 'commit', '-qm', 'embedded');
+      assert.deepEqual(yield* look, seen);
+      return seen;
+    }));
+    await writeFile(join(folder, '.gitmodules'), '[submodule "inner"]\n\tpath = inner\n\turl = ./inner\n');
+
+    // A copy that replaces its original is what a move to another disk leaves behind.
+    await cp(join(folder, 'steady'), join(root, 'copy'), { recursive: true });
+    await rm(join(folder, 'steady'), { recursive: true });
+    await rename(join(root, 'copy'), join(folder, 'steady'));
+    await rename(folder, moved);
+    await host.run(Effect.gen(function* () {
+      const sink = yield* host.Sink.EventSinkV2, at = DateTime.makeUnsafe('2026-12-02T00:00:00Z');
+      yield* sink.commitProjectCommand({ commandId: 'move', projectId: 'alpha', commandType: 'project.meta.update', acceptedAt: at,
+        event: { eventId: 'moved', aggregateKind: 'project', aggregateId: 'alpha', commandId: 'move', causationEventId: null, correlationId: null,
+          metadata: {}, occurredAt: DateTime.formatIso(at), type: 'project.meta-updated',
+          payload: { projectId: 'alpha', workspaceRoot: moved, updatedAt: DateTime.formatIso(at) } } });
+    }), host.infrastructure);
+    await host.run(Effect.gen(function* () {
+      assert.deepEqual(yield* look, before);
+      yield* Effect.promise(async () => {
+        await rename(join(moved, 'steady'), join(root, 'gone'));
+        await repository(join(moved, 'steady'), 'stranger');
+      });
+      const after = yield* look;
+      assert.equal(after.steady.key, before.steady.key);
+      assert.deepEqual([after.alpha, after.inner], [before.alpha, before.inner]);
+      const claims = [['old', before.steady.land], ['alpha', after.alpha], ['inner', after.inner.land], ['new', after.steady.land]];
+      assert.equal(sharedRegions(claims).land.size, 4, 'The stranger stands on free land');
+      assert.deepEqual(yield* look, after);
     }));
   });

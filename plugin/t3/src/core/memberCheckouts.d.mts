@@ -7,6 +7,10 @@ export type MemberRow = MemberProof & { readonly path: string; readonly kind: 'r
 
 export const maxMembers: number;
 export const maxFolderFiles: number;
+export type CheckoutMark = { readonly id: string; readonly commit: string | null };
+export function memberKey(project: string, root: string): string;
+export function checkoutMark(checkout: Pick<Checkout, 'root' | 'commonDirectory'>): Effect.Effect<CheckoutMark, Error>;
+export function holdsCommit(root: string, commit: string): Effect.Effect<boolean, Error>;
 export function proveMember(root: string, path: string): Effect.Effect<MemberProof, Error>;
 export function submodulePaths(root: string): Effect.Effect<ReadonlySet<string>, Error>;
 export function submoduleCheckout(root: string, steps: readonly string[]): Effect.Effect<Checkout | null, Error>;

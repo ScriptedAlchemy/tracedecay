@@ -10,6 +10,7 @@ import * as Queue from 'effect/Queue';
 import * as Schema from 'effect/Schema';
 import * as Semaphore from 'effect/Semaphore';
 import { landCoast, type LandClaim } from '../../../dashboard/src/workspaces/agents/squad/village/landClaims.ts';
+import { CheckoutMark } from './core/survey.ts';
 import { LandRecord } from './schema.ts';
 
 // Each project's own worker is the only writer of its place on the shared map.
@@ -22,21 +23,32 @@ const StoredLand = Schema.Struct({
   claim: LandRecord,
   /** The first gate and band no project had used, so a place this viewer cannot see is never assigned twice. */
   coast: Schema.Struct({ gate: natural, band: positive }),
+  /** The checkout that settled a member's place. Another repository there gets land of its own. */
+  checkout: Schema.optionalKey(CheckoutMark),
 });
 export const landCollection = { localId: 'land', schemaVersion: 1, minimumReaderVersion: 1, migrations: [] } as const;
 export const landStorage = { declaration: landCollection, schema: StoredLand, migrations: [] };
-type Census = { member: string | undefined; files: number | undefined; more: boolean; reply: Deferred.Deferred<LandClaim, FeatureProjectStorageError> };
+type Mark = typeof CheckoutMark.Type;
+type Member = { readonly key: string; readonly checkout: Mark };
+/** Whether the checkout is the one that a saved mark names. */
+type Verdict = { readonly saved: string; readonly same: boolean };
+/** `compare` asks the reader to find that out first. */
+type Settled = { readonly claim: LandClaim } | { readonly compare: Mark };
+type Census = { member: Member | undefined; files: number | undefined; more: boolean; verdict: Verdict | undefined;
+  reply: Deferred.Deferred<Settled, FeatureProjectStorageError> };
 type Coast = {
   land: ReturnType<typeof landCoast>;
   lock: Semaphore.Semaphore;
   adopted: number;
+  /** The checkout behind each member's claim. */
+  checkouts: Map<string, Mark>;
   workers: Map<string, Queue.Queue<Census | 'coast'>>;
 };
 const coasts = new Map<string, Coast>();
 function coastOf(environmentId: string) {
   let coast = coasts.get(environmentId);
   if (!coast) coasts.set(environmentId, coast = {
-    land: landCoast(), lock: Semaphore.makeUnsafe(1), adopted: 0, workers: new Map(),
+    land: landCoast(), lock: Semaphore.makeUnsafe(1), adopted: 0, checkouts: new Map(), workers: new Map(),
   });
   return coast;
 }
@@ -70,14 +82,16 @@ export const keepLand = Effect.gen(function* () {
       if (!stored) continue;
       written.set(record.key, stored);
       const member = record.key === key ? undefined : record.key.slice(key.length + 1);
-      land.adopt(claimant(projectId, member), stored.claim, stored.coast);
+      const id = claimant(projectId, member);
+      land.adopt(id, stored.claim, stored.coast);
+      if (stored.checkout) coast.checkouts.set(id, stored.checkout);
     }
     cursor = page.complete ? undefined : page.nextCursor;
   } while (cursor);
   coast.adopted = yield* Clock.currentTimeMillis;
 
-  const save = Effect.fn('TraceDecay.saveLand')(function* (key: string, claim: LandClaim, mark: ReturnType<typeof landCoast>['mark']) {
-    const value = { claim, coast: mark };
+  const save = Effect.fn('TraceDecay.saveLand')(function* (key: string, claim: LandClaim, mark: ReturnType<typeof landCoast>['mark'], checkout?: Mark) {
+    const value = { claim, coast: mark, ...(checkout && { checkout }) };
     if (JSON.stringify(written.get(key)) === JSON.stringify(value)) return;
     if (!written.has(key) && written.size >= maxPlaces) return yield* unavailable();
     const committed = yield* writer.commit(landCollection.localId, {
@@ -86,26 +100,33 @@ export const keepLand = Effect.gen(function* () {
     revision = committed.revision;
     written.set(key, value);
   });
-  const settle = Effect.fn('TraceDecay.settleLand')(function* ({ member, files, more }: Census) {
-    const id = claimant(projectId, member);
+  const settle = Effect.fn('TraceDecay.settleLand')(function* ({ member, files, more, verdict }: Census) {
+    const id = claimant(projectId, member?.key);
     while (!land.get(id)) {
       const wait = coast.adopted + quietMillis - (yield* Clock.currentTimeMillis);
       if (wait <= 0) break;
       yield* Effect.sleep(wait);
     }
     return yield* coast.lock.withPermits(1)(Effect.gen(function* () {
-      const held = land.get(id);
+      const before = land.get(id), saved = coast.checkouts.get(id);
+      const moved = !!(member && before && saved && saved.id !== member.checkout.id);
+      if (moved && verdict?.saved !== saved.id) return { compare: saved } satisfies Settled;
+      // Another repository stands here now. The land of the one that left stays a gap.
+      const held = moved && !verdict!.same ? undefined : before;
       // An entrance stands on its own shore, so it has to know how much land that is.
       if (member !== undefined && !held && files === undefined) return yield* unavailable();
-      const claim = land.propose(id, files, yield* Clock.currentTimeMillis, more, member !== undefined);
-      if (claim === held) return claim;
-      // Storage decides. The process learns of a claim only once it is durable.
       const preview = landCoast();
-      preview.adopt(id, claim, land.mark);
-      yield* save(keyOf(member), claim, preview.mark);
+      preview.adopt(id, held, land.mark);
+      const claim = preview.propose(id, files, yield* Clock.currentTimeMillis, more, member !== undefined);
+      const checkout = member && (held && !moved && saved?.commit ? saved : member.checkout);
+      if (claim === held && checkout?.id === saved?.id && checkout?.commit === saved?.commit) return { claim } satisfies Settled;
+      // Storage decides. The process learns of a claim only once it is durable.
+      preview.adopt(id, claim);
+      yield* save(keyOf(member?.key), claim, preview.mark, checkout);
       land.adopt(id, claim);
+      if (checkout) coast.checkouts.set(id, checkout);
       for (const [id, inbox] of coast.workers) if (id !== projectId) Queue.offerUnsafe(inbox, 'coast');
-      return claim;
+      return { claim } satisfies Settled;
     }));
   });
 
@@ -130,16 +151,26 @@ export const keepLand = Effect.gen(function* () {
 /** Answer from the settled place, or have the project's worker settle one for this census. */
 export const readLand = Effect.fn('TraceDecay.readLand')(function* <E, R>(
   scope: { environmentId: string; projectId: string }, more: boolean, census: Effect.Effect<number, E, R>,
-  member?: string,
+  member?: Member & { readonly holds: (commit: string) => Effect.Effect<boolean, FeatureProjectStorageError> },
 ) {
   const coast = coastOf(scope.environmentId);
-  const held = coast.land.get(claimant(scope.projectId, member));
-  if (held?.land.length && !more) return held;
+  const id = claimant(scope.projectId, member?.key);
+  const held = coast.land.get(id), saved = coast.checkouts.get(id);
+  if (held?.land.length && !more && (!member || (saved?.id === member.checkout.id && (saved.commit || !member.checkout.commit)))) return held;
   // A project whose files cannot be counted still has its gate.
   const files = Option.getOrUndefined(yield* Effect.option(census));
   const inbox = coast.workers.get(scope.projectId);
   if (!inbox) return yield* unavailable();
-  const reply = yield* Deferred.make<LandClaim, FeatureProjectStorageError>();
-  yield* Queue.offer(inbox, { member, files, more, reply });
-  return yield* Deferred.await(reply).pipe(Effect.timeoutOrElse({ duration: '10 seconds', orElse: () => Effect.fail(unavailable()) }));
+  let verdict: Verdict | undefined;
+  // The saved mark can change once more while it is compared.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const reply = yield* Deferred.make<Settled, FeatureProjectStorageError>();
+    yield* Queue.offer(inbox, { member, files, more, verdict, reply });
+    const settled = yield* Deferred.await(reply).pipe(Effect.timeoutOrElse({ duration: '10 seconds', orElse: () => Effect.fail(unavailable()) }));
+    if ('claim' in settled) return settled.claim;
+    const { id, commit } = settled.compare;
+    // A repository that had no commit yet leaves nothing to recognise it by.
+    verdict = { saved: id, same: !!commit && !!member && (yield* member.holds(commit)) };
+  }
+  return yield* unavailable();
 });

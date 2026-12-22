@@ -42,7 +42,8 @@ import { adoptionCollection } from './adoption/store.ts';
 import { hostedSummary, hostedSummaryReader, hostedSummarySource, hostedSummaryStorage } from './lcm/hosted.ts';
 import { hostedSummaryHistory } from './lcm/history.ts';
 import { peerActivity, threadActivity } from './peerActivity.ts';
-import { listMembers, selectedMember } from './projectMembers.ts';
+import { listMembers } from './projectMembers.ts';
+import { MemberIdentity } from './core/survey.ts';
 import { Checkpoint, ThreadSummary, generationModels, identity, openIssues, readSquad, projectRepositories, projectMembers, projectLand, projectSurvey, threadSurvey, Survey, projectGraph, threadGraph, RepositoryGraph, projectPlaces, threadPlaces, Places } from './schema.ts';
 
 const PREFIX = 'thread/';
@@ -549,14 +550,27 @@ const projectMap = implementFeatureOperation(projectSurvey, Effect.fn('TraceDeca
     .pipe(Effect.flatMap(decodeSurvey), Effect.filterOrFail(survey => (!repository && !submodule) || !survey.source),
       Effect.mapError(unavailableMap));
 }));
+const decodeIdentity = Schema.decodeUnknownEffect(MemberIdentity);
+/** Which member of the project a selection is. The worker computes the key, so it never comes from T3's repository ID. */
+const readMember = (invocation: ProjectInvocation, selection: MemberSelection, holds?: string) =>
+  queryProjectEngine(invocation, selection, { member: { environmentId: invocation.scope.environmentId, ...(holds !== undefined && { holds }) } })
+    .pipe(Effect.flatMap(decodeIdentity), Effect.mapError(unavailableMap));
 const landReader = implementFeatureOperation(projectLand, Effect.fn('TraceDecay.projectLand')(function* ({ more, ...selection }) {
   const invocation = yield* FeatureServiceInvocation;
   const { scope } = invocation;
   if (scope.type !== 'project') return yield* unavailableMap();
-  const census = queryProjectEngine(invocation, memberOf(selection), {
+  const selected = memberOf(selection);
+  const { key, checkout } = selection.repository || selection.submodule ? yield* readMember(invocation, selected) : { key: '' };
+  const census = queryProjectEngine(invocation, selected, {
     survey: { directory: '', offset: 0, branches: false, environmentId: scope.environmentId },
   }).pipe(Effect.flatMap(decodeSurvey), Effect.map(survey => survey.count), Effect.mapError(unavailableMap));
-  return yield* readLand(scope, !!more, census, selectedMember(memberOf(selection)));
+  if (!key) return yield* readLand(scope, !!more, census);
+  // A member is always a checkout. Without its mark nothing could tell a later one apart.
+  if (!checkout) return yield* unavailableMap();
+  return yield* readLand(scope, !!more, census, { key, checkout, holds: commit =>
+    readMember(invocation, selected, commit).pipe(Effect.flatMap(now =>
+      // The answer counts only for the checkout that is being settled.
+      now.holds === undefined || now.checkout?.id !== checkout.id ? unavailableMap() : Effect.succeed(now.holds))) });
 }));
 // T3 resolves a repository ID it registered for this thread and rechecks it when the worker
 // returns. An unknown or withdrawn ID fails there. The plugin never receives or sends a path.

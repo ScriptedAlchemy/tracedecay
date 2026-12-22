@@ -164,12 +164,24 @@ export const workerSurveyInput = surveyFields
   .check(locateMode);
 const environment = { environmentId: Schema.NonEmptyString.check(Schema.isMaxLength(2048)) };
 export const workerMembersInput = Schema.Struct(environment);
+const commit = Schema.String.check(Schema.isPattern(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/));
+/** Asks which member the selected checkout is and, with `holds`, whether it has that commit. */
+export const workerMemberInput = Schema.Struct({ ...environment, holds: Schema.optionalKey(commit) });
+/** Where a checkout stands in its project, as `memberKey` computes it. '' is the project's own folder. */
+export const memberKey = Schema.String.check(Schema.isPattern(/^(?:[a-f0-9]{64})?$/));
+/** Saved beside a key, to notice another repository at the same place. */
+export const CheckoutMark = Schema.Struct({ id: checkoutId, commit: Schema.NullOr(commit) });
+export const MemberIdentity = Schema.Struct({
+  checkoutId, key: memberKey,
+  /** Absent for a folder without Git. */
+  checkout: Schema.optionalKey(CheckoutMark), holds: Schema.optionalKey(Schema.Boolean),
+});
 /** Submodule paths, outermost first. Each is relative to the checkout that records it. */
 export const submoduleSteps = Schema.Array(codePath).check(Schema.isMinLength(1), Schema.isMaxLength(8));
 export const Members = Schema.Struct({
-  checkoutId, partial: Schema.Boolean,
+  checkoutId, key: memberKey, partial: Schema.Boolean,
   members: Schema.Array(Schema.Struct({
-    path: codePath, kind: Schema.Literals(['repository', 'submodule']), checkoutId: Schema.optionalKey(checkoutId),
+    path: codePath, key: memberKey, kind: Schema.Literals(['repository', 'submodule']), checkoutId: Schema.optionalKey(checkoutId),
     /** The physical checkout. A repository recreated at the same path has another one. */
     generation: Schema.optionalKey(checkoutId), closed: Schema.optionalKey(closedMember),
   })).check(Schema.isMaxLength(128)),

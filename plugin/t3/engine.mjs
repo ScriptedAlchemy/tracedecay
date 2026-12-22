@@ -24,10 +24,10 @@ import { capture, digest, extensions, logicalPath, placeSuffix, readHead, readSo
 import { ProjectCodeQuery, ProjectCodeQueryResult, untracedTests } from './src/core/projectCode.ts';
 import { queryFrameBytes as frameBytes, queryResultBytes as resultBytes } from './src/core/queryFrame.ts';
 import { readSourceRange } from './src/core/sourceRange.ts';
-import { checkoutMembers, folderCensus, maxFolderFiles, maxMembers, submoduleCheckout } from './src/core/memberCheckouts.mjs';
+import { checkoutMark, checkoutMembers, folderCensus, holdsCommit, maxFolderFiles, maxMembers, memberKey, submoduleCheckout } from './src/core/memberCheckouts.mjs';
 import { surveyCursor } from './src/core/surveyCursor.mjs';
 import { maxProgramBytes, Places, PlaceSearchHit, placeSliceBytes, RepositoryGraph, StandaloneSurvey, Survey,
-  submoduleSteps, workerGraphInput, workerMembersInput, workerPlacesInput, workerSurveyInput } from './src/core/survey.ts';
+  submoduleSteps, workerGraphInput, workerMemberInput, workerMembersInput, workerPlacesInput, workerSurveyInput } from './src/core/survey.ts';
 import { verifyEngineAddon } from './src/core/verifyEngineAddon.mjs';
 
 const unavailable = Object.freeze({ state: 'unavailable' });
@@ -51,6 +51,7 @@ const validWorldGraph = validates(workerGraphInput);
 const validWorldPlaces = validates(workerPlacesInput);
 const validSurveyInput = validates(workerSurveyInput);
 const validMembersInput = validates(workerMembersInput);
+const validMemberInput = validates(workerMemberInput);
 const validSubmodule = validates(submoduleSteps);
 const validProjectCodeResult = validates(ProjectCodeQueryResult);
 const validGraph = validates(RepositoryGraph);
@@ -1154,6 +1155,17 @@ export function createWorker(project, api, editorDocuments, cache, limits = work
     repositories.clear();
     return owner.close();
   }
+  // T3 can register the project by a link. Keys compare physical folders.
+  const projectRoot = Effect.sync(() => realpathSync.native(project.workspaceRoot));
+  const identifyMember = Effect.fn('TraceDecay.identifyMember')(function* (root, { environmentId, holds }) {
+    const checkout = yield* repository(root).pipe(Effect.orElseSucceed(() => null));
+    if (!checkout && !folderBinding(root)) return unavailable;
+    const answer = { checkoutId: checkoutAddress(environmentId, root), key: memberKey(yield* projectRoot, checkout?.root ?? root) };
+    if (!checkout) return answer;
+    answer.checkout = yield* checkoutMark(checkout);
+    if (holds !== undefined) answer.holds = yield* holdsCommit(checkout.root, holds);
+    return sameCheckout(checkout, yield* repository(root).pipe(Effect.orElseSucceed(() => null))) ? answer : unavailable;
+  });
   const listMembers = Effect.fn('TraceDecay.listMembers')(function* (root, { environmentId }) {
     const checkout = yield* repository(root).pipe(Effect.orElseSucceed(() => null));
     const folder = checkout ? null : folderBinding(root);
@@ -1161,22 +1173,26 @@ export function createWorker(project, api, editorDocuments, cache, limits = work
     const { rows, partial, limited } = yield* (checkout ? checkoutMembers(checkout.root) : folderCensus(root));
     if (checkout ? !sameCheckout(checkout, yield* repository(root).pipe(Effect.orElseSucceed(() => null))) : folderBinding(root) !== folder)
       return unavailable;
-    return { checkoutId: checkoutAddress(environmentId, root), partial: !!(partial || limited),
-      members: [...memberIndex(rows, environmentId)].slice(0, maxMembers).map(([path, member]) => ({ path, ...member })) };
+    const home = yield* projectRoot, base = checkout?.root ?? root;
+    return { checkoutId: checkoutAddress(environmentId, root), key: memberKey(home, base), partial: !!(partial || limited),
+      members: [...memberIndex(rows, environmentId)].slice(0, maxMembers)
+        .map(([path, member]) => ({ path, key: memberKey(home, join(base, path)), ...member })) };
   });
   const dispatch = Effect.fn('TraceDecay.dispatchWorkerRead')(function* ({ input: request, ...frame }) {
     const { submodule, ...input } = request ?? {};
-    const { members } = input;
-    if ((members !== undefined && (!validMembersInput(members) || Object.keys(input).length !== 1)) ||
+    const { members, member } = input;
+    if (((members !== undefined || member !== undefined) && Object.keys(input).length !== 1) ||
+        (members !== undefined && !validMembersInput(members)) || (member !== undefined && !validMemberInput(member)) ||
         (submodule !== undefined && !validSubmodule(submodule))) return unavailable;
+    const inspect = members ? root => listMembers(root, members) : member && (root => identifyMember(root, member));
     const base = frame.repositoryRoot ?? project.workspaceRoot;
-    if (submodule === undefined) return yield* members ? listMembers(base, members) : readCheckout({ ...frame, input });
+    if (submodule === undefined) return yield* inspect ? inspect(base) : readCheckout({ ...frame, input });
     // The project's own checkout records the submodule. Nothing the caller
     // sends is a location, and the record must still hold after the read.
     const resolveSubmodule = submoduleCheckout(base, submodule).pipe(Effect.orElseSucceed(() => null));
     const before = yield* resolveSubmodule;
     if (!before) return unavailable;
-    const answer = yield* members ? listMembers(before.root, members) : readCheckout({ repositoryRoot: before.root, input });
+    const answer = yield* inspect ? inspect(before.root) : readCheckout({ repositoryRoot: before.root, input });
     return sameCheckout(before, yield* resolveSubmodule) ? answer : unavailable;
   });
   const readCheckout = Effect.fn('TraceDecay.readSelectedCheckout')(function* ({ repositoryRoot: root, worktreePath, input }) {
