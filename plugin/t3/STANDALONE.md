@@ -354,7 +354,14 @@ nor its recovery text quotes the event.
 | `denied`, `invalid-input` | No consent for this session and checkout, or an event this provider does not send | No |
 
 Hosts kill most hooks after five seconds. A hook stops waiting for other writers
-4 seconds after it starts so it can still report the result.
+4 seconds after it starts so it can still report the result. An event with a
+native ID is then looked up once, without waiting for the history, until 4.3
+seconds after the start. If another delivery already saved it, the hook answers
+`stale`. Otherwise, or if the lookup does not finish, it answers `conflict`.
+
+On a heavily overloaded machine a hook can give up, or be stopped by its host,
+before it saves the event. The event is then not saved, nothing sends it again,
+and the history does not show a gap for it yet.
 
 ### Session reads
 
