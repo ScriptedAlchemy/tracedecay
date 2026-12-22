@@ -44,7 +44,7 @@ export async function patiently<T>(open: () => Promise<T>, signal: AbortSignal, 
  */
 export function members(candidates: readonly Candidate[], machines: readonly Machine[], platform: Platform) {
   const workers = candidates.filter(c => c.verdict === "available").map(c => c.id);
-  if (!workers.length) throw new Full(`No ${platform} machine has room for a check. ` + candidates.map(c => `${c.name}: ${c.why ?? c.verdict}`).join(". "));
+  if (!workers.length) throw new Full(`No ${platform} machine has room for a check. ` + candidates.filter(c => c.verdict !== "incompatible").map(c => `${c.name}: ${c.why ?? c.verdict}`).join(". "));
   const small = machines.find(m => m.state === "ready" && m.platform === "linux" && "linux/" + m.architecture === platform &&
     m.maxGuestMemoryMiB! < need.memoryMiB);
   return { providers: small ? [...workers, small.id] : workers, origin: small?.id ?? workers[0], reserved: !!small };
