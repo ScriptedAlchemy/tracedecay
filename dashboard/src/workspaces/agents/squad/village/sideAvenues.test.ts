@@ -171,6 +171,20 @@ it('keeps every strip of a cross street’s terrace in order, however far its av
   }
 });
 
+it.each([[0, 1], [4, 1], [7, -1]])('slopes from row %i down to the open ground of an empty lane on side %i', (row, side) => {
+  const sites = block();
+  const { focus, down } = mounted(sites);
+  const { lane } = sites.find(site => site.entry?.path === `cell-1-${row}-0.ts`)!;
+  let last: number | undefined;
+  for (let away = 7; away <= 11; away += .1) {
+    const z = lane + side * away, x = avenueX(z) + avenuePitch - 3;
+    focus(v(x, 5, z));
+    const { y } = down(x, z)!.point;
+    if (last !== undefined) expect(Math.abs(y - last), away.toFixed(1)).toBeLessThan(.3);
+    last = y;
+  }
+});
+
 it('leaves no hole in the ground between avenues and carries each creek past them all', () => {
   const sites = block();
   const { scene, focus, down } = mounted(sites);
