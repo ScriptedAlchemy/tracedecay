@@ -23,6 +23,7 @@ const scene = vi.hoisted(() => ({
 vi.mock('./world.ts', () => ({ mountWorld: vi.fn(() => scene) }));
 
 vi.mock('./coastalScene.ts', () => ({
+  *raiseCoast() {},
   coastalScene: () => ({
     updateDistrict: () => addresses.map(coastalRoute),
     room() {}, position() {}, cast() {}, moor() {}, close() {},

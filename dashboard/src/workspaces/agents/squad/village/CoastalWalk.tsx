@@ -22,7 +22,7 @@ import { CivicDoor } from './CivicInterior.tsx';
 import { CivicLabels } from './CivicLabels.tsx';
 import { civicBuilding, civicPlan, type CivicAction, type CivicSource } from './civicInterior.ts';
 import { GuidedWalk, type WalkBookmark } from './Walk.tsx';
-import type { coastalScene } from './coastalScene.ts';
+import type { coastalScene, PublicCoast, raiseCoast } from './coastalScene.ts';
 import { addresses, coastalRoute, type Address } from './coastalRoutes.ts';
 import { RegionAgents, RunningWork, useRegionLife } from './RegionLife.tsx';
 import { useResidentPosts } from './useResidentPosts.ts';
@@ -103,8 +103,8 @@ function streetGraphics(ready: (available: boolean) => void, continuous: boolean
       district = next;
       scene?.updateDistrict(...next);
     },
-    mount(world: World, createScene: typeof coastalScene) {
-      if (!district) return;
+    mount(world: World, createScene: typeof coastalScene, raised?: PublicCoast) {
+      if (!district) return raised?.dispose();
       surface = world.streets(() => {
         if (!scene || !last) return;
         if (scene.resized()) scene.position(...last);
@@ -118,7 +118,7 @@ function streetGraphics(ready: (available: boolean) => void, continuous: boolean
         if (scene.flowing) ripple = setTimeout(() => surface?.wake(), 85);
       });
       // An asynchronously completed room can change the camera without a step.
-      scene = createScene(surface, district[2], position, ready);
+      scene = createScene(surface, district[2], position, ready, raised);
       scene.updateDistrict(...district);
       scene.moor(vessels);
       scene.cast(occupants);
@@ -578,20 +578,26 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
     if (!world) return;
     let cancelled = false;
     let construction: ReturnType<typeof setTimeout> | undefined;
-    void import('./coastalScene.ts').then(({ coastalScene }) => {
+    let steps: ReturnType<typeof raiseCoast> | undefined;
+    void import('./coastalScene.ts').then(({ coastalScene, raiseCoast }) => {
       if (cancelled) return;
+      if (!world.raised) steps = raiseCoast(world.seed, world.software, world.wake);
       // Give the committed walk and browser input a task before constructing its coast.
-      construction = setTimeout(() => {
+      const build = () => {
         try {
-          graphics.mount(world, coastalScene);
+          const step = steps?.next();
+          if (step && !step.done) construction = setTimeout(build, 0);
+          else graphics.mount(world, coastalScene, step?.value);
         } catch {
           unavailable();
         }
-      }, 0);
+      };
+      construction = setTimeout(build, 0);
     }, () => { if (!cancelled) unavailable(); });
     return () => {
       cancelled = true;
       clearTimeout(construction);
+      steps?.return(undefined as never);
     };
   }, [graphics, world, unavailable]);
   const [choice, chooseBerth] = useState<string>();
@@ -647,7 +653,8 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
     if (site?.region) {
       const landing = worktreeLanding(landings.tips, region.directories.get(key)?.survey);
       return region.gate(site, <>{agents(site.region.project)}
-        {landing && <button type="button" onClick={() => region.go(landing)}>Walk back to worktree landing</button>}</>);
+        {landing && <button type="button" onClick={() => region.go(landing)}>Walk back to worktree landing</button>}</>,
+        life.posts.some(({ visit }) => visit.key === key && visit.path === undefined));
     }
     const tip = landings.tips.get(key);
     if (tip && landings.shown) {

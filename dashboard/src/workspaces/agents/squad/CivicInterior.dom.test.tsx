@@ -17,6 +17,7 @@ vi.mock('./village/world.ts', () => ({
 }));
 const house = vi.hoisted(() => ({ show: vi.fn(), pick: vi.fn<() => string | undefined>(), position: vi.fn() }));
 vi.mock('./village/coastalScene.ts', () => ({
+  *raiseCoast() {},
   coastalScene: () => ({
     updateDistrict: (sites: DistrictSite[]) => [...addresses.map(coastalRoute), ...sites.map(districtRoute)],
     room(view?: unknown, status?: (state: string) => void) {
