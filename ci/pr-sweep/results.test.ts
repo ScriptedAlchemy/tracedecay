@@ -179,7 +179,7 @@ test("the local command reports a quiet sweep without printing every heartbeat",
     async *evidence() { yield { file: 0, offset: 0, path: "summary.json", data: "W10=", last: true }; },
     async cancel() { return null; },
   };
-  await display(client, { ...input("quiet"), previous: [] }, join(env.root, "quiet"));
+  await display(client, { ...input("quiet"), remoteCache: null, previous: [] }, join(env.root, "quiet"));
   assert.deepEqual(messages, [["Sweep", "quiet"], [1, "Fetching"],
     ["Sweep quiet still responding after 60s, last event 1"]]);
 });

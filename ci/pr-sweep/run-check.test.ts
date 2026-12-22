@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { access, mkdir, mkdtemp, open, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { remoteCache } from "./cli.ts";
 import { prior } from "./evidence.ts";
 import type { Repository } from "./repository.ts";
 import { execute, localScratch, runCheck } from "./run-check.ts";
+import type { RemoteCache } from "./run-check.ts";
 
 test("ordinary pipes drain both streams, preserve status and isolate cancellation", async t => {
   const root = await mkdtemp(join(tmpdir(), "sweep-"));
@@ -218,6 +222,47 @@ test("a scratch cleanup failure is logged and keeps the check's result", { timeo
       assert.match(await readFile(join(dir, "log"), "utf8"), /Scratch cleanup failed: .*EBUSY/);
     } finally { execFileSync("umount", [held]); }
   }
+});
+
+test("a step uses the remote cache only while it is reachable, and never for test results", { timeout: 300_000 }, async t => {
+  const root = await mkdtemp("/var/tmp/scratch-");
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const log = await open(join(root, "log"), "wx");
+  t.after(() => log.close());
+  const server = createServer();
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => { server.close(); });
+  const address = "grpc://127.0.0.1:" + (server.address() as AddressInfo).port;
+  const rc = async (name: string, cache?: RemoteCache) => {
+    const home = join(root, name);
+    await mkdir(home);
+    const step = (await localScratch(home, cache))({ name, directory: ".", executable: "sh", args: ["-c", 'cp "$HOME/scratch.bazelrc" "$HOME/seen"'] });
+    assert.equal(await execute(step, root, { ...process.env, HOME: home }, new AbortController().signal, log.fd), 0);
+    return readFile(join(home, "seen"), "utf8");
+  };
+  assert.doesNotMatch(await rc("none"), /remote/);
+  const reading = await rc("reading", { address, instance: "main", upload: false });
+  assert.ok(reading.includes(`--remote_cache=${address} --remote_instance_name=main `));
+  assert.match(reading, /^build --noremote_upload_local_results$/m);
+  assert.match(reading, /^test --modify_execution_info=TestRunner=\+no-remote-cache$/m);
+  const writing = await rc("writing", { address, instance: "main", upload: true });
+  assert.match(writing, /^build --remote_upload_local_results$/m);
+  assert.match(writing, /^test --modify_execution_info=TestRunner=\+no-remote-cache$/m);
+  await new Promise(resolve => server.close(resolve));
+  // The step still runs, without a cache that would make Bazel fail.
+  assert.doesNotMatch(await rc("unreachable", { address, instance: "main", upload: false }), /remote/);
+  assert.match(await readFile(join(root, "log"), "utf8"), /Remote cache unreachable, building without it/);
+});
+
+test("the remote cache setting is optional and reads by default", () => {
+  assert.equal(remoteCache({}), null);
+  assert.deepEqual(remoteCache({ TRACEDECAY_CI_REMOTE_CACHE: "grpc://cache.example:50051/main" }),
+    { address: "grpc://cache.example:50051", instance: "main", upload: false });
+  assert.deepEqual(remoteCache({ TRACEDECAY_CI_REMOTE_CACHE: "grpc://cache.example:1", TRACEDECAY_CI_REMOTE_CACHE_UPLOAD: "1" }),
+    { address: "grpc://cache.example:1", instance: "", upload: true });
+  for (const url of ["cache.example:50051", "http://cache.example:1", "grpc://cache.example", "grpc://a:1/main --remote_executor=grpc://b:1"])
+    assert.throws(() => remoteCache({ TRACEDECAY_CI_REMOTE_CACHE: url }), /TRACEDECAY_CI_REMOTE_CACHE must be/);
+  assert.throws(() => remoteCache({ TRACEDECAY_CI_REMOTE_CACHE: "grpc://a:1", TRACEDECAY_CI_REMOTE_CACHE_UPLOAD: "yes" }), /must be 1 or unset/);
 });
 
 test("a resume ID cannot leave the results directory", async () => {

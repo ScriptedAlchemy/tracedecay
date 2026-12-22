@@ -170,6 +170,34 @@ Set these variables in the ignored `ci/pr-sweep/.env` to keep that choice.
 Rebuild the release when the image, sweep code, or trusted scope policy
 changes. Only install releases you built or verified.
 
+### Share build outputs between sweeps
+
+A session's Bazel disk cache is discarded when the session closes. To start
+warm, name a gRPC remote cache that guests can reach over direct networking in
+the ignored `ci/pr-sweep/.env`. Never commit its address.
+
+```sh
+TRACEDECAY_CI_REMOTE_CACHE=grpc://YOUR_PRIVATE_CACHE:50051/INSTANCE
+# TRACEDECAY_CI_REMOTE_CACHE_UPLOAD=1
+```
+
+- Checks only read the cache by default. Bazel reuses an action's output only
+  when its command, inputs, toolchain and platform match, so a cache filled by
+  other kinds of builds may give few hits.
+- Uploading lets one sweep warm the next. It also lets a pull request's build
+  add outputs that every other user of that cache will trust. A build step that
+  reads something Bazel does not track can store a wrong output without any
+  malice. Upload only to a cache kept for sweeps.
+- Read-only is a client setting, not a security boundary. A guest with direct
+  networking can write to any cache that accepts unauthenticated writes.
+- Test results are never read from or written to the remote cache. Compilation
+  and lint actions are, so a cached lint pass counts as a pass.
+- Each step tests the connection first and builds without the cache when it is
+  unreachable, because Bazel would otherwise fail. A failure is confirmed
+  without the cache.
+- The saved plan records whether the cache was used, not its address. Bazel can
+  still print the address in a check's log, which stays on the submitter.
+
 ### Execution and results
 
 A Fabric session runs one architecture. The first session plans every check

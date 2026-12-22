@@ -10,6 +10,7 @@ export const CI = capability("tracedecay.pr-sweep", 1, {
   startSweep: unary(struct({
     // Null reads the resumed sweep from this session. A list, even an empty one, came from the caller.
     id: String, previous: nullable(array(prior)), prs: array(Int), checks: array(String), resume: nullable(String), retry: array(String), dryRun: Boolean,
+    remoteCache: nullable(struct({ address: String, instance: String, upload: Boolean })),
   }), ref),
   events: stream(struct({ id: String, after: Int }), struct({ sequence: Int, heartbeat: Boolean, message: String })),
   result: unary(ref, struct({
