@@ -467,7 +467,7 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
     const { project, entry } = site.region;
     const { street } = directories.get(site.key)!;
     const next = street.offset + street.sites.length;
-    return <section className="td-coast-card" aria-label="Project street">
+    return <section className="td-coast-card td-gate-card" aria-label="Project street">
       <strong>{project.label} · {entry.path}</strong>
       <small>{project.id} · {street.survey.branch ?? street.survey.checkoutId}
         {!entry.folder && street.survey.partial && ' · Partial survey'}</small>

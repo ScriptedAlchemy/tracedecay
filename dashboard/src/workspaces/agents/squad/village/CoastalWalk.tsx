@@ -657,7 +657,7 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
     }
     const project = site?.project;
     if (project && projectTravel?.visit) return (
-      <section className="td-coast-card" aria-label="Project gate">
+      <section className="td-coast-card td-gate-card" aria-label="Project gate">
         <strong>{project.label}</strong>
         <small>{project.group} · {project.id}</small>
         {project.id !== projectTravel.currentId && projectTravel.readRegion &&
