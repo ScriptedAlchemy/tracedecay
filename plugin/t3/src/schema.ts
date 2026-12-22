@@ -191,7 +191,7 @@ const landUnit = Schema.Int.check(Schema.isGreaterThan(0));
 /** A project's place on the shared map. Numbers only, so land out of reach is an unnamed gap. */
 export const LandRecord = Schema.Struct({
   gate: landCount, settled: landCount,
-  land: Schema.Array(Schema.Struct({ band: landUnit, bands: landUnit, width: landUnit }))
+  land: Schema.Array(Schema.Struct({ band: landUnit, bands: landUnit, width: landUnit, layout: Schema.optionalKey(landUnit) }))
     .check(Schema.isMaxLength(256)),
 });
 export const projectLand = defineFeatureOperation({

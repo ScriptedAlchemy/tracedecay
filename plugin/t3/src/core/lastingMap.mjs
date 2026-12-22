@@ -256,7 +256,9 @@ export function broughtMap(checkout, allocation, others) {
   let turn = 0;
   for (const [id, lot] of parcels) files.set(short(id), lot);
   for (const [id, lot] of gone) files.set(short(id), [lot, ++turn]);
-  for (const [id, street] of [...closed, ...streets]) lanes.set(short(id), street);
+  // Those builds kept the gate that a folder of folders shares under a name of its own.
+  for (const [id, { via, gate = via, ...street }] of [...closed, ...streets])
+    lanes.set(short(id), gate === undefined ? street : { ...street, gate });
   return sealed({ layout: mapLayout, salt: checkout, home: undefined, members: [], next, peak, turn, hills, freed, files, streets: lanes,
     rest: { brought: { checkout: stampOf(checkout), others } } });
 }

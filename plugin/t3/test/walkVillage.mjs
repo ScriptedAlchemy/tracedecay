@@ -257,8 +257,8 @@ export async function walkVillage(t, page, { target, touch, advance, checkSource
   await hold('ArrowUp', 'Gate');
   if (touch) await button('Enter building', walk).tap();
   const hall = touch ? walk.locator('[data-interior="civic"]') : walk;
-  // Going up walks to the street of the enclosing folder, here the project's own.
-  const parentGate = JSON.stringify(['path', checkout, '']);
+  // Going up walks to the enclosing folder's gate. This project has no files at its root, which shares the first gate inside it.
+  const parentGate = JSON.stringify(['path', checkout, 'app']);
   await activate(button('Parent folder', hall));
   await page.waitForFunction(key => {
     const stopped = document.querySelector('.td-walk[data-zone="Gate"]:not([data-follow="walking"])');
@@ -267,7 +267,7 @@ export async function walkVillage(t, page, { target, touch, advance, checkSource
   assert.ok(await walk.evaluate(node => node === document.activeElement));
   await capture('08-folder-return');
   await hold('ArrowDown', square);
-  await take(importer, 'Project root');
+  await take(importer, 'app');
   await hold('ArrowUp', 'Gate');
   const fileGate = await sign.getAttribute('title');
   async function tapAfterLook(control) {

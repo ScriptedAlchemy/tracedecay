@@ -1030,7 +1030,8 @@ async function travel(t, id) {
           const arrival = mapReads(beforeWalk, second, 'project-map', '')[0].result.value;
           assert.equal(arrival.head, planted.get(second.id).head);
           assert.notEqual(arrival.checkoutId, originRoot.checkoutId);
-          const address = JSON.stringify(['path', arrival.checkoutId, arrival.entries[0].path]);
+          // The road into a project ends at the signpost on its own street.
+          const address = JSON.stringify(['path', arrival.checkoutId, '']);
           const across = await renderedGate({ address });
           assert.equal(across.scene, departure.scene);
           assert.equal(across.actor, departure.actor);

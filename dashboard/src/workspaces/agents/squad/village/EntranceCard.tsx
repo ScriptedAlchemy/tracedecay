@@ -26,7 +26,7 @@ export function EntranceCard({ site, partial, listed, reachable, go }: {
   </>;
   const near = ways.filter(way => reachable(way.key));
   return <>
-    <small>{kind === 'signpost' ? 'The project’s own street' : 'Entrance to a neighbourhood · ' + roleNames[folderRole(entry)]}</small>
+    <small>{kind === 'signpost' ? begins.length ? 'The folder’s own street' : 'The project’s own street' : 'Entrance to a neighbourhood · ' + roleNames[folderRole(entry)]}</small>
     {glimpse ? <small>Its street hasn’t been read yet.</small>
       : <small>{[...facts, !entry.changed && 'No changes', partial && 'Partial survey'].filter(Boolean).join(' · ')}</small>}
     {outer.length > 0 && <small>Also begins here: {outer.join(' · ')}</small>}

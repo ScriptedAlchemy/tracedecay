@@ -317,8 +317,10 @@ test('maps of development builds come over once: the project checkout first, the
     let survey;
     for (const paths of batches) survey = districtSurvey(paths, { previous: survey, key: id });
     const { parcels, streets, gone, closed, freed, peak, hills, next } = survey;
+    // They named the gate that a folder of folders shares `via`.
+    const lane = ({ gate, ...street }) => street.row === undefined ? { ...street, via: gate } : { ...street, gate };
     const text = JSON.stringify(['folders-are-neighbourhoods', next, [...parcels].map(([a, b]) => [id(a), b]),
-      [...streets].map(([a, b]) => [id(a), b]), { gone: [...gone], closed: [...closed], freed, peak, hills }]);
+      [...streets].map(([a, b]) => [id(a), lane(b)]), { gone: [...gone], closed: [...closed].map(([a, b]) => [a, lane(b)]), freed, peak, hills }]);
     return { row: [checkout, digest(checkout + text), text], parcels };
   };
   const names = files('src', 6);
@@ -341,6 +343,9 @@ test('maps of development builds come over once: the project checkout first, the
   assert.deepEqual(sorted(both.found), sorted(main.parcels));
   assert.equal(both.records.rows.get('map:place').brought.others, 1);
   assert.equal(both.records.rows.get('map:place').turn, 1, 'the lot of a departed file came along');
+  const lanes = [...both.records.rows].flatMap(([key, { streets }]) => key.startsWith('part:') ? Object.values(streets ?? {}) : []);
+  assert.equal(lanes.length, 2);
+  for (const lane of lanes) assert.ok(lane.gate === 0 && !('via' in lane), 'a folder kept its gate');
   assert.deepEqual(sorted((await bring([tree.row])).found), sorted(tree.parcels));
   // The layout before that one gave folders houses. Its files are planned once more.
   const text = JSON.stringify([9, [], [], {}]), checkout = main.row[0];

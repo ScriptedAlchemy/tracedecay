@@ -31,7 +31,7 @@ export function folderRole({ path, extension }: Pick<RepositoryEntry, 'path' | '
 /** The folder whose files stand on a lane, and the package around it. */
 export type Quarter = { readonly folder: string; readonly district: string };
 
-/** What a folder's entrance shows. `signpost` marks the checkout's own street, `wayside` a folder whose streets are not surveyed. */
+/** What a folder's entrance shows. `signpost` marks the checkout's own street, or a folder's where its gate stands elsewhere, `wayside` a folder whose streets are not surveyed. */
 export type Gateway = {
   readonly kind: 'gate' | 'signpost' | 'wayside';
   readonly begins: readonly string[];

@@ -242,11 +242,71 @@ it('keeps a neighbourhood for a folder that empties and returns', () => {
   const first = districtSurvey(paths, { key });
   const away = districtSurvey(paths.filter(path => !path.startsWith('lib/a/')), { previous: stored(first), key });
   expect(away.entrances.has('lib/a')).toBe(false);
-  expect(away.entrances.get('lib')!.path).toBe('lib/b');
+  // The gate stays where it stood, over a lane that is empty for now.
+  expect(first.entrances.get('lib')!.path).toBe('lib/a/one');
+  expect(away.entrances.get('lib')).toEqual({ path: 'lib', row: first.entrances.get('lib')!.row });
   const back = districtSurvey(paths, { previous: stored(away), key });
   unmoved(first, back);
   expect(back.entrances.get('lib/a')).toEqual(first.entrances.get('lib/a'));
   expect(back.entrances.get('lib')).toEqual(first.entrances.get('lib'));
+});
+
+it('never moves a gate when a folder gains its first file, loses its last one, or its lane empties', () => {
+  const paths = ['package.json', ...files('libs/one', 30), ...files('libs/two', 30), ...files('src', 20), ...files('src/deep', 20)];
+  const first = districtSurvey(paths, { key }), at = (survey: DistrictSurvey, folder: string) => survey.entrances.get(folder)!;
+  expect(at(first, 'libs').path).toBe('libs/one');
+  const filled = districtSurvey([...paths, 'libs/README'], { previous: stored(first), key });
+  expect(at(filled, 'libs')).toEqual(at(first, 'libs'));
+  // Its own files stand elsewhere. A post on that lane keeps them on the road from door to door.
+  const post = row(filled, 'libs/README');
+  expect(post).not.toBe(at(first, 'libs').row);
+  expect(neighbourhood(filled, 'libs')).toMatchObject({ row: post, post: true, begins: ['libs'], ways: [{ path: 'libs/one' }, { path: 'libs/two' }] });
+  const stops = [...filled.entrances.values()].filter(({ row }) => row < post).sort((a, b) => b.row - a.row);
+  expect(neighbourhood(filled, stops[0]!.path)!.next).toEqual({ path: 'libs', row: post, post: true });
+  expect(neighbourhood(filled, 'libs/one')!.begins).toEqual(['libs', 'libs/one']);
+  // The folder it shared the gate with leaves, then everything beside its subfolder does.
+  const emptied = districtSurvey(paths.filter(path => !path.startsWith('libs/one/') && !/^src\/f/.test(path)), { previous: stored(filled), key });
+  expect(at(emptied, 'libs')).toEqual({ path: 'libs', row: at(first, 'libs').row });
+  expect(at(emptied, 'src')).toEqual(at(first, 'src'));
+  expect(neighbourhood(emptied, 'src')).toMatchObject({ row: at(first, 'src').row, ways: [{ path: 'src/deep' }] });
+  const back = districtSurvey(paths, { previous: stored(emptied), key });
+  expect([...back.entrances].sort()).toEqual([...first.entrances].sort());
+  // However many files come and go, nothing else is built on a lane with a gate.
+  let survey = emptied;
+  for (let i = 0; i < 60; i++) survey = districtSurvey(['package.json', ...files('libs/two', 30), ...files('src/deep', 20), ...files('run' + i, 40)], { previous: survey, key });
+  expect(survey.gone.has(key('libs/one/f0.txt'))).toBe(false);
+  expect(at(survey, 'libs')).toEqual(at(emptied, 'libs'));
+  expect(streetsOf(survey).get(at(survey, 'libs').row)).toBeUndefined();
+});
+
+it('gives up the same lots in whatever order the files that left were listed', () => {
+  const rounds = Array.from({ length: 12 }, (_, i) => [...files('src', 6), ...files('src/run' + i % 5, 9), ...files('a' + i, 7)]);
+  const replay = (order: (paths: string[]) => string[]) =>
+    rounds.reduce<DistrictSurvey | undefined>((previous, paths) => districtSurvey(order([...paths]), { ...(previous && { previous }), key }), undefined)!;
+  const plain = replay(paths => paths.sort()), turned = replay(paths => paths.sort().reverse());
+  expect([...turned.parcels].sort()).toEqual([...plain.parcels].sort());
+  expect([...turned.gone]).toEqual([...plain.gone]);
+  expect(districtSurvey(rounds[0]!, { history: rounds.map(paths => paths.reverse()), key }).gone).toEqual(districtSurvey(rounds[0]!, { history: rounds, key }).gone);
+});
+
+it('raises the new streets of a project that grew, and leaves the ground it stood on', () => {
+  const folders = Array.from({ length: 12 }, (_, i) => 'src/m' + i);
+  let survey = districtSurvey(['package.json', 'src/m0/f0.txt']);
+  const raised = ({ hills, parcels }: DistrictSurvey) => [...parcels.values()].filter(parcel => {
+    const cell = Math.floor(parcelLand(parcel).slot / streetDoors / bandRows);
+    return hills.some(([from, to]) => cell >= from && cell < to);
+  }).length;
+  for (let size = 1; size < 420; size = Math.ceil(size * 1.3)) {
+    const { hills, next } = survey;
+    survey = districtSurvey(['package.json', ...folders.flatMap(folder => files(folder, size))], { previous: survey });
+    expect(survey.hills.slice(0, hills.length)).toEqual(hills);
+    for (const [from] of survey.hills.slice(hills.length)) expect(from * bandRows).toBeGreaterThanOrEqual(next);
+  }
+  expect(raised(survey) / survey.parcels.size).toBeGreaterThan(.6);
+  // A survey reply holds 256 hills.
+  let previous = survey;
+  for (let i = 0; i < 330; i++) previous = districtSurvey([...previous.parcels.keys(), 'p' + i + '/go.mod', ...files('p' + i, 260)].slice(-9000), { previous });
+  expect(previous.hills.length).toBeLessThan(256);
 });
 
 it('raises one hill under each large part of a codebase and never reshapes ground that is built on', () => {
