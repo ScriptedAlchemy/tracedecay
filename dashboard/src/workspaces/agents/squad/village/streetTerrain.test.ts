@@ -79,7 +79,13 @@ it.each([1, 3])('curves before the first parcels (count %i) and joins their lane
       const lip = walker.x - .8;
       expect(down(lip + .005, z, avenue)?.point.y).toBeCloseTo(walker.y, 4);
       expect(down(lip - .005, z, avenue)).toBeUndefined();
-      expect(down(lip - .005, z, grass)?.point.y).toBeCloseTo(sites[0]!.y - .02, 4);
+      // Level beside the gardens, then a bank down to where the lane below begins.
+      const turf = down(lip - .005, z, grass)!.point.y;
+      if (first - z <= 7.5) expect(turf).toBeCloseTo(sites[0]!.y - .02, 4);
+      else {
+        expect(turf).toBeLessThan(sites[0]!.y - .02);
+        expect(turf).toBeGreaterThan(streetHeight(first - laneSpacing / 2) - .03);
+      }
       expect(down(lip + .005, z, grass)).toBeUndefined();
     }
     const lip = at(first).x - .8;

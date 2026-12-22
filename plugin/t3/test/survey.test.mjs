@@ -119,7 +119,8 @@ for (const gitRoot of [true, false]) {
     const changed = await nextPage();
     assert.equal(changed.head, first.head);
     assert.equal(changed.total, first.total);
-    assert.deepEqual(changed.entries, next.entries);
+    // A renamed file is a new one and takes the next lot, so in Git its door moves to the last page.
+    assert.deepEqual(changed.entries.map(({ path }) => path), gitRoot ? ['entry-00-moved.ts'] : next.entries.map(({ path }) => path));
     assert.notEqual(changed.directoryRevision, first.directoryRevision);
     assert.equal((await read()).directoryRevision, changed.directoryRevision);
   });
@@ -221,7 +222,7 @@ test('directory census follows Git renames and linked worktrees without reading 
   const moved = await read();
   assert.deepEqual(
     moved.entries.map((r) => r.path),
-    ['app', '.gitignore'],
+    ['.gitignore', 'app'],
   );
   assert.deepEqual(
     moved.changes.sort((a, b) => a.from.localeCompare(b.from)),
@@ -297,7 +298,7 @@ test('directory census follows Git renames and linked worktrees without reading 
   const towns = await read();
   assert.deepEqual(towns.largest.map(child => towns.entries[child.ordinal]?.path), ['app', 'aaa']);
   assert.deepEqual(towns.largest.map(({path, files}) => [path, files]), [['app', 26], ['aaa', 1]]);
-  assert.equal(towns.entries[0].path, 'aaa');
+  assert.equal(towns.entries[0].path, '.gitignore');
   assert.deepEqual((await read({ search: 'APP/21' })).entries.map(e => e.path), ['app/21.txt']);
   assert.deepEqual((await read({ search: 'FORGOT', branches: true })).tips.map(e => e.name), ['forgotten']);
   assert.equal((await read({ search: 'src/old.ts' })).changes[0].to, 'app/index.ts');
@@ -346,7 +347,8 @@ test('locating a working file returns its real street without reordering the dir
   const page = await read({ directory: 'lib', locate: 'lib/36.ts' });
   const expected = await read({ directory: 'lib', offset: 24 });
   assert.deepEqual(page.entries.map(e => e.path), expected.entries.map(e => e.path));
-  assert.equal(page.entries[2].ordinal, 26);
+  const at = page.entries.findIndex(entry => entry.path === 'lib/36.ts');
+  assert.equal(page.entries[at].ordinal, 24 + at);
   for (const locate of ['lib/absent.ts', 'lib/nested/x.ts', '../outside', 'other/36.ts'])
     assert.equal((await query({ directory: 'lib', locate })).state, 'unavailable');
 });

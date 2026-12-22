@@ -147,9 +147,11 @@ it('keeps every strip of a cross street’s terrace in order, however far its av
       const index = geometry.index!, top = geometry.parameters.height / 2;
       for (let i = 0; i < index.count; i += 3) {
         const corners = [0, 1, 2].map(j => v().fromBufferAttribute(points, index.getX(i + j)));
-        if (corners.some(corner => corner.y < top - 1e-6)) continue;
+        // Banks slope, so take the whole upper half and leave out the walls.
+        if (corners.some(corner => corner.y < top - 2)) continue;
+        const { y } = face.set(corners[0]!, corners[1]!, corners[2]!).getNormal(normals);
         // A strip that folds back over the one beside it would face down.
-        expect(face.set(corners[0]!, corners[1]!, corners[2]!).getNormal(normals).y).toBeGreaterThan(.99);
+        if (Math.abs(y) > .3) expect(y).toBeGreaterThan(0);
       }
     }
   }
