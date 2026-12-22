@@ -5,7 +5,8 @@ import { fileURLToPath } from 'node:url';
 // Hosts stop a hook after five seconds, and on a busy machine most of that went
 // to loading modules a hook never uses. These are the only modules of the
 // source tree that a hook may load, besides Node built-ins and effect. A new
-// import on the hook path must be added here on purpose.
+// import on the hook path must be added here on purpose. hookBoundary checks the
+// source, and package-standalone.mjs refuses a hook bundle that holds any other.
 export const hookSourceModules = [
   'hook.mjs',
   'src/core/checkoutRoot.ts',

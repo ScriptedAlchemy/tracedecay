@@ -3,10 +3,11 @@ import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmod, copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { dirname, join, resolve, sep } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { parseArgs, promisify } from 'node:util';
 import { bundleWorker } from './bundleWorker.mjs';
 import { stageEffectRuntime } from './stageEffectRuntime.mjs';
+import { hookSourceModules } from './test/hookModules.mjs';
 
 const plugin = import.meta.dirname;
 const checkout = resolve(plugin, '../..');
@@ -51,8 +52,18 @@ async function buildEntry(directory, version, resources) {
       if (error) fail(error);
       else if (stats.hasErrors()) fail(new Error(stats.toString({ all: false, errors: true })));
       else {
-        resources.push(...stats.toJson({ all: false, modules: true }).modules
-          .map(module => module.nameForCondition).filter(Boolean));
+        const { assets, chunks, modules } = stats.toJson({ all: false, assets: true, chunks: true, modules: true, ids: true });
+        // A lazy import would emit a file the package leaves out.
+        const emitted = assets.map(asset => asset.name).sort();
+        if (emitted.join() !== entries.map(name => `${name}.mjs`).sort().join())
+          return fail(new Error(`The standalone build emitted ${emitted.join(', ')}, but the package ships only its entries.`));
+        // A hook loads hook.mjs alone, so that bundle holds only the agreed modules.
+        const hook = chunks.find(chunk => chunk.names.includes('hook')).id;
+        const inlined = modules.filter(module => module.chunks?.includes(hook) && module.nameForCondition)
+          .map(module => relative(plugin, module.nameForCondition).split(sep).join('/')).sort();
+        if (inlined.join() !== [...hookSourceModules].sort().join())
+          return fail(new Error(`hook.mjs holds ${inlined.join(', ')}. test/hookModules.mjs lists the modules a hook may load.`));
+        resources.push(...modules.map(module => module.nameForCondition).filter(Boolean));
         done();
       }
     });
