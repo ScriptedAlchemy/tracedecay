@@ -78,7 +78,7 @@ author_bramblewick_model workshop "$MODELS" "$BUILD/workshop"
 BLENDER_BIN="${PORCH_BLENDER_BIN:-/usr/bin/blender}" author_bramblewick_model porches \
   "$BUILD/streets/streets.glb" "$BUILD/house/house.glb" "$BUILD/porches"
 python3 scripts/bramblewick-blender/pack.py "$BUILD/porches/streets.glb" "$BUILD/workshop/workshop.glb"
-node_modules/.bin/vitest run coastalStreets.test.ts streetClearance.test.ts coastalOverlook.test.ts \
+node_modules/.bin/vitest run coastalStreets.test.ts parcelClearance.test.ts coastalOverlook.test.ts \
   world.dom.test.ts fileHouse.test.ts \
   functionRoom.test.ts CoastalDistrict.dom.test.tsx
 ```

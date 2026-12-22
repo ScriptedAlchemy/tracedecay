@@ -2,7 +2,7 @@ import { Box3, BoxGeometry, InstancedMesh, Matrix4, Mesh, Triangle, Vector3, typ
 import { walkableLayer } from './models.ts';
 import { river } from './springRoutes.ts';
 import { staticInstances } from './staticDetails.ts';
-import { WALK_EYE_HEIGHT, obstacleBox, treadFaces, walkStep, walkSurface,
+import { WALK_EYE_HEIGHT, obstacleBox, walkStep, walkSurface,
   type GroundFace, type GroundPoint, type WalkControl, type WalkCollider, type WalkPose } from './walking.ts';
 
 function localSurface(root: Object3D, center: GroundPoint) {
@@ -61,11 +61,6 @@ function localSurface(root: Object3D, center: GroundPoint) {
   }
   function visit(part: Object3D) {
     if (!part.visible || part.name === 'actor' || part.userData.actorId) return;
-    const treads = treadFaces(part);
-    if (treads) {
-      const world = (point: GroundPoint) => new Vector3().copy(point).applyMatrix4(part.matrixWorld);
-      for (const [a, b, c] of treads) ground.push([world(a), world(b), world(c)]);
-    }
     if (part instanceof InstancedMesh) {
       const matrices = staticInstances.get(part);
       const count = matrices?.count ?? part.count;

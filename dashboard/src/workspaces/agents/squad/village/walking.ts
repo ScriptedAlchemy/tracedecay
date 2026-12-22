@@ -13,13 +13,6 @@ export type WalkCollider = WalkObstacle | { bounds: Box3; shape: Triangle };
 export const WALK_EYE_HEIGHT = 1.3;
 
 const floorDetails = new WeakSet<Object3D>();
-const treads = new WeakMap<Object3D, GroundFace[]>();
-
-export const treadFaces = (part: Object3D) => treads.get(part);
-
-export function markTread(part: Object3D, faces = rectangularGround(0, 0, 1, 1, 0.5)) {
-  treads.set(part, faces);
-}
 
 /** Decorative tread takes its support from GroundFaces and adds no body barrier. */
 export function markFloorDetail(root: Object3D) {
@@ -242,17 +235,12 @@ export function obstacleBox(box: Box3, matrix: Matrix4): WalkObstacle {
 
 // Collect before instancing so a distant building cannot turn a whole batch's
 // bounding box into an invisible wall. The world transform includes rotation and scale.
-export function walkingObstacles(root: Object3D, ground?: GroundFace[]) {
+export function walkingObstacles(root: Object3D) {
   root.updateWorldMatrix(true, true);
   const boxes: WalkObstacle[] = [];
   const measured = new Set<BufferGeometry>();
   function visit(part: Object3D) {
     if (floorDetails.has(part)) return;
-    const faces = ground && treads.get(part);
-    if (ground && faces) {
-      const world = (point: GroundPoint) => new Vector3().copy(point).applyMatrix4(part.matrixWorld);
-      for (const [a, b, c] of faces) ground.push([world(a), world(b), world(c)]);
-    }
     if (part instanceof Mesh) {
       // Repeated trim and roof pieces share geometry; each placement still gets
       // its own obstacle, and every new collection refreshes changed vertices.

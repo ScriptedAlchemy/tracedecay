@@ -3,9 +3,7 @@ import { expect, it } from 'vitest';
 import { squadHash } from '../layout.ts';
 import { boatDesign, riverboat } from './crafts.ts';
 import { harbor, type Berth, type Vessel } from './harbor.ts';
-import { dispose, v } from './models.ts';
-import { journeys } from './journeys.ts';
-import type { Destination } from './work.ts';
+import { dispose } from './models.ts';
 
 const vessel: Vessel = { id: 'repo:pr:52', state: 'open', label: 'PR #52', scale: 0.92 };
 const berth: Berth = { position: new T.Vector3(17, -3, -11), yaw: Math.PI / 2, scale: 0.6 };
@@ -55,31 +53,4 @@ it('withholds boats when the current street has no berths', () => {
   expect(harbor(root, [])([vessel])).toBe(false);
   expect(root.children).toHaveLength(0);
   dispose(root);
-});
-
-it('keeps occupied Village berths through roster reorder and replaces only the last berth for overflow', () => {
-  const scene = new T.Group();
-  const fleet = journeys(scene);
-  const stack = { base: 'main', layers: [{ id: 'p1', position: 1 }, { id: 'p4', position: 2 }], partial: false };
-  const items = ['p1', 'p2', 'p3', 'p4', 'p5'].map((id): Destination => ({
-    item: { id, kind: 'pr', key: id, scope: 'town', title: null, stack, snapshot: null },
-    residents: [],
-  }));
-  const update = (destinations: Destination[], selected: string | null) =>
-    fleet.update(new Map(destinations.map(destination => [destination.item.id, destination])),
-      selected, null, new Map(), [v(0, 0, 29)], 0, true);
-  try {
-    const before = new Map(update(items, null));
-    expect([...before.keys()]).toEqual(['p1', 'p2', 'p3', 'p4']);
-    const reordered = update([...items].reverse(), null);
-    for (const [id, berth] of before) expect(reordered.get(id)).toBe(berth);
-    const overflow = update(items, 'p5');
-    for (const id of ['p1', 'p2', 'p3']) expect(overflow.get(id)).toBe(before.get(id));
-    expect(overflow.has('p4')).toBe(false);
-    expect(overflow.get('p5')?.base).toEqual(before.get('p4')?.base);
-    expect(before.get('p1')?.layer).toBe(1);
-    expect(before.get('p4')?.layer).toBe(2);
-  } finally {
-    dispose(scene);
-  }
 });

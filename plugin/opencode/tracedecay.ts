@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process"
+import { toUSVString } from "node:util"
 import type { Plugin } from "@opencode/plugin"
 
 const HOOK_TIMEOUT_MS = 10_000
@@ -14,14 +15,20 @@ export const SESSION_BOUNDARY_EVENT_TYPES: ReadonlySet<string> = new Set([
 ])
 
 export interface StreamEvent {
+  readonly id?: string
   readonly type: string
+  readonly durable?: { readonly aggregateID: string; readonly seq: number; readonly version: number }
   readonly location?: { readonly directory: string }
   readonly data?: unknown
 }
 
-export function sessionOf(event: { readonly data?: unknown }): string | undefined {
-  const data = event.data as { sessionID?: unknown } | undefined
-  return typeof data?.sessionID === "string" ? data.sessionID : undefined
+function validId(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= 256 &&
+    value.trim() === value && !/[\x00-\x1f]/u.test(value) && toUSVString(value) === value
+}
+
+function validOrdinal(value: number): boolean {
+  return Number.isSafeInteger(value) && value >= 0
 }
 
 // A shared OpenCode server loads one plugin instance per location but
@@ -39,28 +46,26 @@ export class SessionLocations {
     this.directory = directory
   }
 
-  observe(event: StreamEvent): void {
-    const sessionID = sessionOf(event)
-    if (!sessionID) return
-    if (event.type === "session.deleted") {
+  observe(event: StreamEvent): string | undefined {
+    const data = event?.data as { sessionID?: unknown } | undefined
+    const sessionID = data?.sessionID
+    if (!validId(sessionID)) return
+
+    // A deletion or move can invalidate an old route even when the event
+    // cannot establish a new one.
+    if (event.type === "session.deleted" ||
+      (event.location !== undefined && event.location?.directory !== this.directory)) {
       this.owned.delete(sessionID)
       return
     }
-    if (!event.location) return
-    if (event.location.directory === this.directory) {
-      this.owned.add(sessionID)
-    } else {
-      this.owned.delete(sessionID)
-    }
-  }
-
-  isSessionBoundary(event: StreamEvent): boolean {
-    const sessionID = sessionOf(event)
-    return (
-      SESSION_BOUNDARY_EVENT_TYPES.has(event.type) &&
-      sessionID !== undefined &&
-      this.owned.has(sessionID)
-    )
+    if (!validId(event.type) || "sessionID" in event || "tool" in event || "messageID" in event) return
+    const { durable } = event
+    if (durable !== undefined && (durable?.aggregateID !== sessionID ||
+      !validOrdinal(durable.seq) || !validOrdinal(durable.version))) return
+    const boundary = SESSION_BOUNDARY_EVENT_TYPES.has(event.type)
+    if ((boundary || event.id !== undefined) && !validId(event.id)) return
+    if (event.location) this.owned.add(sessionID)
+    if (boundary && this.owned.has(sessionID)) return sessionID
   }
 }
 
@@ -88,14 +93,25 @@ export const TraceDecayPlugin: Plugin.Plugin = {
       })
     }
 
-    await ctx.tool.hook("execute.after", async ({ id, sessionID, messageID, tool }) => {
-      await observe({ id, sessionID, messageID, tool })
+    await ctx.tool.hook("execute.after", async (call) => {
+      if (!call || typeof call !== "object" || "type" in call || "data" in call || "durable" in call) return
+      if ("location" in call && (!call.location || typeof call.location !== "object" ||
+        !("directory" in call.location) || call.location.directory !== directory)) return
+      const { id, sessionID, messageID, tool } = call
+      if ([id, sessionID, messageID, tool].every(validId)) {
+        await observe({ id, sessionID, messageID, tool })
+      }
     })
 
     void (async () => {
       for await (const event of ctx.event.subscribe({ signal })) {
-        sessions.observe(event)
-        if (sessions.isSessionBoundary(event)) await observe(event)
+        const sessionID = sessions.observe(event)
+        if (!sessionID) continue
+        const { id, type, durable } = event
+        await observe({
+          id, type, data: { sessionID },
+          durable: durable && { aggregateID: durable.aggregateID, seq: durable.seq, version: durable.version },
+        })
       }
     })().catch((error) => {
       if (!signal.aborted) console.error("TraceDecay observation stream stopped", error)
