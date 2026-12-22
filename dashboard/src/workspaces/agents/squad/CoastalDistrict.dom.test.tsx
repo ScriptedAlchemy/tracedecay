@@ -3501,3 +3501,21 @@ it('tells the current gate about a request with no known agent, and about reques
   rerender(view([], { requests: 'unavailable' }));
   await waitFor(() => expect(town()).toEqual({ branch: 'main', coverage: 'Surveyed', agents: 0 }));
 });
+
+it('carries a neighbour’s partial roster and every request to its own gate', async () => {
+  const places = ['here', 'away'].map(id => ({ id, label: id, group: 'env' }));
+  const ask = (requestId: string, actorId?: string) => ({ owner: { environmentId: 'env', projectId: 'away', threadId: 'thread', requestId },
+    implicated: actorId ? { actorId, precision: 'exact' as const } : null, kind: 'approval', reason: null, response: { type: 'live' as const } });
+  const read = vi.fn(async () => ({ state: 'ready' as const, revision: 1, squad: { ...live, actors: [active], requests: [ask('one', active.id), ask('two')],
+    coverage: { ...live.coverage, actors: 'partial' as const, requests: 'partial' as const } } }));
+  render(<SquadView model={live} selectedId={null} onSelect={vi.fn()} projectTravel={{ title: 'Here', picker: null, currentId: 'here', places, visit: vi.fn(),
+    readRegion: async id => projectMap([entry('main.ts')], 0, { checkoutId: id + '-tree', branch: 'main' }), readRegionSquad: read }} />);
+  const walk = await openWalk();
+  chooseFootpath(walk, 'Project · away');
+  fireEvent.click(within(walk).getByRole('button', { name: 'Walk to gate' }));
+  runFrames(270);
+  await act(async () => { fireEvent.click(within(walk).getByText('Walk into away')); });
+  runFrames(240);
+  await waitFor(() => expect(mounted.sites.find(site => site.project?.id === 'away')?.town).toEqual({ branch: 'main', coverage: 'Surveyed',
+    agents: 1, moreAgents: true, requests: 2, moreRequests: true }));
+});

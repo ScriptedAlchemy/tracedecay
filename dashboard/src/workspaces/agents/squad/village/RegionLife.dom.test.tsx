@@ -193,11 +193,13 @@ it('starts a walk from home for evidence that arrives, but not for evidence a st
 
 it('counts every pending request once for the gate and keeps an unread roster unknown', () => {
   const owner = { environmentId: 'e', projectId: 'orchard', threadId: 't', requestId: 'r' };
-  const ask = (requestId: string) => ({ owner: { ...owner, requestId }, implicated: null, kind: 'approval', reason: null, response: { type: 'live' } as const });
+  const ask = (requestId: string): Squad['requests'][number] => ({ owner: { ...owner, requestId }, implicated: null, kind: 'approval', reason: null, response: { type: 'live' } });
   const { coverage } = squad([]);
   const read = (patch: Partial<Squad['coverage']>, requests = [ask('one'), ask('one'), ask('two')]) =>
     squadRoster({ squad: { ...squad([], { requests }), coverage: { ...coverage, ...patch } }, people: [] });
   expect(read({})).toMatchObject({ requests: 2, partial: false, partialRequests: false });
+  const known = { ...ask('three'), implicated: { actorId: 'agent', precision: 'exact' as const } };
+  expect(read({}, [ask('one'), known, known])).toMatchObject({ requests: 2 });
   expect(read({ actors: 'partial', requests: 'partial' })).toMatchObject({ requests: 2, partial: true, partialRequests: true });
   expect(read({ requests: 'unavailable' }, [])!.requests).toBeUndefined();
   expect(read({ actors: 'unavailable' })).toBeUndefined();

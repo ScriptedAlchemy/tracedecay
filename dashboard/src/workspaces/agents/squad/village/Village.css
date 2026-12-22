@@ -872,6 +872,48 @@
   .td-town-card > :is(strong, small) { display: inline; margin-right: .4rem; }
   .td-town-card > button { display: block; margin-top: .3rem; }
 }
+/* A short panel has no room under the walker. The card and the walk buttons stand either side, below the notices. */
+@container street (width < 546px) and (height < 660px) {
+  .td-walk:has(> .td-town-card) { grid-template: max-content max-content minmax(0, 1fr) / minmax(0, 1fr) minmax(0, 1fr); }
+  .td-walk > .td-town-card {
+    grid-area: 3 / 1;
+    justify-self: start;
+    width: calc(100% - 1.9rem);
+    margin-left: .5rem;
+    max-height: 6.6rem;
+    padding: .5rem .6rem;
+  }
+  .td-town-viewport .td-walk[data-zone='Gate']:has(> .td-town-card) > .td-walk-sign {
+    grid-area: 3 / 2;
+    justify-self: end;
+    align-self: end;
+    justify-content: flex-end;
+    width: calc(100% - 1rem);
+  }
+  .td-walk:has(> .td-town-card) > .td-walk-sign > .td-coast-pages { display: contents; }
+  .td-walk:has(> .td-town-card) > .td-walk-sign button:first-child { order: 1; }
+}
+@container street ((width < 546px) and (height < 660px)) or (height < 420px) {
+  /* The way in comes first. The gate and the workspace list both give the project's identifier. */
+  .td-town-card > strong { display: block; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .td-town-card > strong + small { display: none; }
+}
+/* On its side, a phone shows the gate in the middle. Controls keep to the outer columns. */
+@container street (width >= 546px) and (height < 420px) {
+  .td-walk:has(> .td-town-card) {
+    display: grid;
+    grid-template: max-content max-content max-content minmax(0, 1fr) / minmax(0, 1fr) max-content;
+    justify-items: end;
+    align-items: start;
+    gap: .2rem 0;
+    padding-bottom: 3.9rem;
+  }
+  .td-walk:has(> .td-town-card) > .td-walk-actions { grid-area: 1 / 2; flex-flow: row; max-width: none; }
+  .td-town-viewport .td-walk:has(> .td-town-card) > .td-symbol-open { grid-area: auto / 2; max-width: none; white-space: nowrap; }
+  .td-town-viewport .td-walk:has(> .td-town-card) > .td-walk-sign { grid-area: 1 / 1 / 5 / 2; justify-self: start; position: static; margin: 0; }
+  .td-walk:has(> .td-town-card) .td-walk-caption { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .td-walk > .td-town-card { grid-area: 4 / 2; position: static; width: 23cqw; max-height: 100%; padding: .5rem .6rem; }
+}
 
 .td-town .td-town-gate {
   max-width: min(150px, 38%);

@@ -480,6 +480,23 @@ it('lays one channel for links that share a street and turn off at different doo
   expect(stacked([both[0]!, course([...lane(8.1)].reverse())])).toBe(0);
 });
 
+it('draws the shared stretch once, at the width of both links', () => {
+  const root = new T.Group();
+  onTestFinished(() => { dispose(root); });
+  runnels(root, [course(lane(5.3)), course(lane(8.1))], []);
+  root.updateMatrixWorld(true);
+  const glaze = root.getObjectByName('runnel-glaze')!;
+  // Bed and tile, and nothing of a second channel above or below them.
+  const across = (x: number) => Array.from({ length: 81 }, (_, i) => verge - .2 + i * .005).map(side =>
+    new T.Raycaster(v(x, 1, .1 * Math.sin(x) - side), v(0, -1, 0)).intersectObject(glaze).length);
+  for (const x of [1.6, 2.6, 3.6]) {
+    const hits = across(x);
+    expect(Math.max(...hits), String(x)).toBeLessThanOrEqual(2);
+    expect(hits.filter(Boolean).length * .005, String(x)).toBeGreaterThan(2 * runnelWidth(2) - .01);
+  }
+  expect(across(6.6).filter(Boolean).length * .005).toBeLessThan(2 * runnelWidth(1) + .04);
+});
+
 it('gives a traced link a dark rim and at least the middle width', () => {
   const across = (selected: boolean, name: string) => {
     const root = new T.Group();
@@ -493,4 +510,13 @@ it('gives a traced link a dark rim and at least the middle width', () => {
   expect(glow).toBeGreaterThanOrEqual(2 * runnelWidth(2) - .001);
   expect(across(true, 'runnel-glaze')).toBeGreaterThan(glow + .06);
   expect(across(false, 'runnel-trace')).toBe(0);
+  // The strip is about as light as the paving, so the rim has to carry the contrast.
+  const root = new T.Group();
+  onTestFinished(() => { dispose(root); });
+  runnels(root, [{ points: [v(), v(4, 0, 0)], selected: true }], []);
+  const light = (name: string) => {
+    const color = (root.getObjectByName(name) as T.Mesh).geometry.getAttribute('color');
+    return Array.from({ length: color.count }, (_, i) => .2126 * color.getX(i) + .7152 * color.getY(i) + .0722 * color.getZ(i));
+  };
+  expect((Math.min(...light('runnel-trace')) + .05) / (Math.max(...light('runnel-glaze')) + .05)).toBeGreaterThan(7);
 });

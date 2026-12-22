@@ -56,7 +56,7 @@ export type Channel = {
   end?: T.Vector3;
 };
 
-type Way = { a: T.Vector3; b: T.Vector3; dir: T.Vector3; links: number; selected: boolean; grounds: Set<Ground>;
+type Way = { a: T.Vector3; b: T.Vector3; dir: T.Vector3; links: number; selected: boolean; ground?: Ground;
   run?: Run; index: number };
 type Turn = { from: Way; to: Way; links: number };
 type Run = { ways: Way[]; line: T.Vector3[]; reach: number[] };
@@ -65,15 +65,23 @@ const near = .06;
 
 /** Lay the courses on one shared centre line. Links along a stretch in one direction become one way. */
 function network(courses: readonly Pick<Course, 'points' | 'gap' | 'selected' | 'ground'>[]) {
-  const rows = new Map<number, T.Vector3[]>();
-  function* around(from: number, to: number) {
-    for (let row = Math.floor(from - near); row <= Math.floor(to + near); row++) yield* rows.get(row) ?? [];
+  // Places by the metre they stand in.
+  const cells = new Map<number, Map<number, T.Vector3[]>>();
+  function* around(a: T.Vector3, b = a) {
+    const left = Math.floor(Math.min(a.x, b.x) - near), right = Math.floor(Math.max(a.x, b.x) + near);
+    const last = Math.floor(Math.max(a.z, b.z) + near);
+    for (let row = Math.floor(Math.min(a.z, b.z) - near); row <= last; row++) {
+      const cell = cells.get(row);
+      if (cell) for (let x = left; x <= right; x++) yield* cell.get(x) ?? [];
+    }
   }
   function place(p: T.Vector3) {
-    for (const known of around(p.z, p.z)) if (Math.hypot(known.x - p.x, known.z - p.z) < near) return known;
-    const row = Math.floor(p.z), kept = rows.get(row);
+    for (const known of around(p)) if (Math.hypot(known.x - p.x, known.z - p.z) < near) return known;
+    const row = Math.floor(p.z), x = Math.floor(p.x);
+    if (!cells.has(row)) cells.set(row, new Map());
+    const kept = cells.get(row)!.get(x);
     if (kept) kept.push(p);
-    else rows.set(row, [p]);
+    else cells.get(row)!.set(x, [p]);
     return p;
   }
   const parts = courses.flatMap(({ points, gap, selected, ground }) =>
@@ -87,7 +95,7 @@ function network(courses: readonly Pick<Course, 'points' | 'gap' | 'selected' | 
     if (known) return known;
     const dir = flat(a, b), size = Math.hypot(b.x - a.x, b.z - a.z);
     const cuts: { at: T.Vector3; along: number }[] = [];
-    for (const at of around(Math.min(a.z, b.z), Math.max(a.z, b.z))) {
+    for (const at of around(a, b)) {
       const dx = at.x - a.x, dz = at.z - a.z, along = dx * dir.x + dz * dir.z;
       if (at !== a && at !== b && along > 0 && along < size && Math.abs(dx * dir.z - dz * dir.x) < near) cuts.push({ at, along });
     }
@@ -104,10 +112,11 @@ function network(courses: readonly Pick<Course, 'points' | 'gap' | 'selected' | 
       const a = full[i - 1]!, b = full[i]!;
       if (!ways.has(a)) ways.set(a, new Map());
       let way = ways.get(a)!.get(b);
-      if (!way) ways.get(a)!.set(b, way = { a, b, dir: flat(a, b), links: 0, selected: false, grounds: new Set(), index: 0 });
+      if (!way) ways.get(a)!.set(b, way = { a, b, dir: flat(a, b), links: 0, selected: false, index: 0 });
       way.links++;
       way.selected ||= selected;
-      if (ground) way.grounds.add(ground);
+      // A lane has one floor, whichever link reports it. Most links know nothing of the streets between their doors.
+      if (ground && !way.ground && (ground(a.x, a.z) ?? ground(b.x, b.z)) !== undefined) way.ground = ground;
       if (last) {
         if (!turns.has(last)) turns.set(last, new Map());
         const turn = turns.get(last)!.get(way);
@@ -175,10 +184,10 @@ export function channels(courses: readonly Pick<Course, 'points' | 'gap' | 'sele
     ...[corner.turn.from.run!, corner.turn.to.run!].map(run => Math.max(.01, spans.get(run)! * .45)));
 
   const laid: Channel[] = [];
-  function lay(points: T.Vector3[], links: number[], grounds: Set<Ground>[], level: number, selected: boolean, flow: Pick<Channel, 'start' | 'end'>) {
-    const floor = (p: T.Vector3, over: Set<Ground>) => {
+  function lay(points: T.Vector3[], links: number[], grounds: (readonly (Ground | undefined)[])[], level: number, selected: boolean, flow: Pick<Channel, 'start' | 'end'>) {
+    const floor = (p: T.Vector3, over: readonly (Ground | undefined)[]) => {
       for (const ground of over) {
-        const y = ground(p.x, p.z);
+        const y = ground?.(p.x, p.z);
         if (y !== undefined) return y;
       }
     };
@@ -206,7 +215,7 @@ export function channels(courses: readonly Pick<Course, 'points' | 'gap' | 'sele
     const under = lower.some(other => other.from === from || other.to === to);
     if (!under) lower.push(turn);
     return () => lay(new T.QuadraticBezierCurve3(start, tip, end).getPoints(5), Array(5).fill(links),
-      Array(5).fill(new Set([...from.grounds, ...to.grounds])), under ? 0 : 1, from.selected && to.selected,
+      Array(5).fill([from.ground, to.ground]), under ? 0 : 1, from.selected && to.selected,
       { start: from.dir, end: to.dir });
   });
   for (const run of runs) {
@@ -215,7 +224,7 @@ export function channels(courses: readonly Pick<Course, 'points' | 'gap' | 'sele
       (i === run.ways.length - 1 || run.reach[i + 1]! > head + .001));
     if (tail - head < .001) continue;
     const points = [pointAt(run, head), ...inside.slice(1).map(i => run.line[i]!.clone()), pointAt(run, tail)];
-    lay(points, inside.map(i => run.ways[i]!.links), inside.map(i => run.ways[i]!.grounds), 2, run.ways[0]!.selected, {});
+    lay(points, inside.map(i => run.ways[i]!.links), inside.map(i => [run.ways[i]!.ground]), 2, run.ways[0]!.selected, {});
   }
   for (const bend of bends) bend();
   return laid;
@@ -237,16 +246,23 @@ export function besideStreet(points: readonly T.Vector3[], ground?: Ground): T.V
   }
 }
 
+// A street draws thousands of faces in a dozen colours.
+const tints = new Map<string, T.Color>();
+function tintOf(color: string) {
+  let tint = tints.get(color);
+  if (!tint) tints.set(color, tint = new T.Color(color));
+  return tint;
+}
+
 class Ribbon {
   private readonly positions: number[] = [];
   private readonly colors: number[] = [];
   private readonly uv: number[] = [];
-  private readonly tint = new T.Color();
   face(color: string, ...corners: T.Vector3[]) {
-    this.tint.set(color);
+    const tint = tintOf(color);
     for (let i = 1; i < corners.length - 1; i++) for (const p of [corners[0]!, corners[i]!, corners[i + 1]!]) {
       this.positions.push(p.x, p.y, p.z);
-      this.colors.push(this.tint.r, this.tint.g, this.tint.b);
+      this.colors.push(tint.r, tint.g, tint.b);
       this.uv.push(p.x, p.z);
     }
   }

@@ -8,6 +8,7 @@ import { profileStyle, type BuildingProfile } from './buildingProfile.ts';
 import { fileWorkshop } from './history.ts';
 import { coastalCamera } from './coastalRoutes.ts';
 import type { Look } from './springRoutes.ts';
+import { townView } from './townView.ts';
 import type { TownFacts } from './townFacts.ts';
 import { avenueColumn, avenueHeight as streetHeight, avenuePitch, firstLane, laneSpacing } from './avenue.ts';
 import { crossLane, estateOf, gateLot, homeParcel, laneOwner, nestingDepth, placeAt, rampRun, regionTable, shoreLane, terraceLane, terraceLift,
@@ -315,13 +316,17 @@ export function streetCamera(site: DistrictSite, at: Vector3, yaw: number, aspec
   // Approach the sign at a slight angle so the walker leaves the door visible.
   const angle = yaw + site.side * (.44 - narrow * .22) * doorstep + (look?.yaw ?? 0) * .55;
   const back = 3.26;
+  const arrival = { x: at.x - Math.sin(angle) * back, y: at.y + 1.98, z: at.z + Math.cos(angle) * back,
+    angle, pitch: -.025 - narrow * .26 + (look?.pitch ?? 0), fov: 72 + narrow * 28 };
+  // Only a gate's own framing is fitted. Looking about must not zoom the lens.
+  const gate = site.project && doorstep && !look ? townView(arrival, site, aspect) : arrival;
   const camera = {
     x: MathUtils.lerp(view.x, at.x - Math.sin(angle) * back, doorstep),
     y: MathUtils.lerp(view.y, at.y + 1.98, doorstep),
     z: MathUtils.lerp(view.z, at.z + Math.cos(angle) * back, doorstep),
     angle: MathUtils.lerp(view.angle, angle, doorstep),
-    pitch: MathUtils.lerp(view.pitch, -.025 - narrow * .26 + (look?.pitch ?? 0), doorstep),
-    fov: MathUtils.lerp(view.fov, 72 + narrow * 28, doorstep),
+    pitch: MathUtils.lerp(view.pitch, gate.pitch, doorstep),
+    fov: MathUtils.lerp(view.fov, gate.fov, doorstep),
   };
   // The turn swings the camera behind the opposite sign before the walker
   // reaches the door. Keep the boom within the final gate's clear corridor.

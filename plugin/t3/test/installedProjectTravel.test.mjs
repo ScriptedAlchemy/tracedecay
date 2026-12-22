@@ -275,7 +275,7 @@ async function travel(t, id) {
           });
           return agents;
         };
-        /** Where a project's name and its two notices were drawn on the front of its gate, as canvas corners from -1 to 1. */
+        /** Points across a project's name and its two notices on the front of its gate, as drawn, from -1 to 1. */
         window.gateBoards = key => {
           const boards = { name: [], left: [], right: [] };
           frame.getObjectByName('directory-sign-' + key).traverse(node => {
@@ -283,10 +283,18 @@ async function travel(t, id) {
             for (let i = 0; points && i < points.count; i++) {
               const at = node.position.clone().fromBufferAttribute(points, i);
               const board = at.z < 0 ? undefined : at.y > 3.3 ? 'name' : at.y < 2.05 ? at.x < 0 ? 'left' : 'right' : undefined;
-              if (board) boards[board].push(node.localToWorld(at).project(lens).toArray());
+              if (board) boards[board].push({ node, at });
             }
           });
-          return boards;
+          return Object.fromEntries(Object.entries(boards).map(([board, corners]) => {
+            if (!corners.length) return [board, []];
+            const least = corners[0].at.clone(), most = least.clone();
+            for (const { at } of corners) { least.min(at); most.max(at); }
+            // The lettering of a name fills the middle of its board. A notice is lettered from edge to edge.
+            const [across, down] = board === 'name' ? [[.08, .25, .42, .58, .75, .92], [.3, .5, .7]] : [[0, .25, .5, .75, 1], [0, .5, 1]];
+            return [board, across.flatMap(u => down.map(v => corners[0].node.localToWorld(
+              least.clone().set(least.x + (most.x - least.x) * u, least.y + (most.y - least.y) * v, most.z)).project(lens).toArray()))];
+          }));
         };
         /** Where a character's feet, waist and head were drawn, across and up the canvas from -1 to 1. */
         window.bodyPoints = role => {
@@ -660,23 +668,23 @@ async function travel(t, id) {
         assert.ok(by.length && by.every(point => !point.covered && !point.outside), `${place}, ${role} ${JSON.stringify(by)}`);
       }
 
-      /** No control hides the middle of the gate's name or any part of its notices. */
-      async function boardsInView(project) {
+      /** No control and no screen edge hides the gate's name, its notices or the walker. */
+      async function gateInView(project, size) {
         const hidden = await page.evaluate(key => {
           const box = document.querySelector('.td-town canvas').getBoundingClientRect();
-          const controls = [...document.querySelectorAll('.td-walk :is(button, select, .td-coast-card)')]
+          const controls = [...document.querySelectorAll('.td-walk :is(button:not([data-character]), select, .td-coast-card), .td-squad-coverage')]
             .filter(node => node.checkVisibility({ visibilityProperty: true })).map(node => [node, node.getBoundingClientRect()]);
-          return Object.entries(window.gateBoards(key)).flatMap(([board, corners]) => {
-            const across = corners.map(([x]) => box.x + box.width * (x + 1) / 2), down = corners.map(([, y]) => box.y + box.height * (1 - y) / 2);
-            const [left, right, top, bottom] = [Math.min(...across), Math.max(...across), Math.min(...down), Math.max(...down)];
-            const [x, y] = [(left + right) / 2, (top + bottom) / 2];
-            const area = board === 'name' ? [x, x, y, y] : [left, right, top, bottom];
-            return corners.length ? controls.filter(([, rect]) => rect.width && rect.left < area[1] + .5 && rect.right > area[0] - .5 &&
-              rect.top < area[3] + .5 && rect.bottom > area[2] - .5).map(([node]) => board + ' is under ' + (node.getAttribute('aria-label') ?? node.textContent))
-              : [board + ' was not drawn'];
+          return Object.entries({ ...window.gateBoards(key), walker: window.bodyPoints('traveller') }).flatMap(([part, points]) => {
+            if (!points.length) return [part + ' was not drawn'];
+            return [...new Set(points.flatMap(([across, up]) => {
+              const x = box.x + box.width * (across + 1) / 2, y = box.y + box.height * (1 - up) / 2;
+              return [...Math.max(Math.abs(across), Math.abs(up)) > .99 ? [part + ' meets the screen edge'] : [],
+                ...controls.filter(([, rect]) => rect.width && x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom)
+                  .map(([node]) => part + ' is under ' + (node.getAttribute('aria-label') ?? node.textContent))];
+            }))];
           });
         }, projectRoad(project));
-        assert.deepEqual(hidden, [], 'the gate of ' + project.label);
+        assert.deepEqual(hidden, [], 'the gate of ' + project.label + ' at ' + size);
       }
 
       const hallGate = street$.getByRole('region', { name: 'Project travel' });
@@ -1017,7 +1025,15 @@ async function travel(t, id) {
           assert.equal(await gate.locator('strong').textContent(), second.label);
           assert.equal(await gate.locator('small').first().textContent(), environmentId + ' · ' + second.id);
           await shot('origin-gate-to-second');
-          await boardsInView(second);
+          const { width, height } = page.viewportSize();
+          for (const size of [[390, 620], [390, 664], [390, 844], [844, 390], [932, 430], [width, height]]) {
+            await page.setViewportSize({ width: size[0], height: size[1] });
+            // The stopped walker is drawn again once the canvas has its new shape.
+            await page.waitForFunction(([w, h]) => innerWidth === w && innerHeight === h, size);
+            await renderedGate({ address: projectRoad(second) });
+            await shot('gate-' + size.join('x'));
+            await gateInView(second, size.join(' x '));
+          }
           await reachable('thread panel, project gate', button('Symbols', street$));
           const look = button('Read the gate board', street$);
           await reachable('thread panel, project gate', look);

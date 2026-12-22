@@ -1,10 +1,11 @@
 import * as T from 'three';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import type { CivicView } from './civicInterior.ts';
-import { districtPlaces, districtRoute, type DistrictSite } from './coastalDistrict.ts';
+import { districtPlaces, districtRoute, frameWalk, streetCamera, type DistrictSite } from './coastalDistrict.ts';
 import { coastalStreets } from './coastalStreets.ts';
 import { geometryBytes } from './loadBuilding.testHelper.ts';
 import { dispose, group, v } from './models.ts';
+import { doorstep } from './streetDistance.ts';
 import { streetKit } from './streetKit.ts';
 import { streetWalking } from './streetWalking.ts';
 import { townFacts } from './townFacts.ts';
@@ -205,4 +206,22 @@ it('hangs each street board where it can be picked', () => {
   }
   expect([...picked].sort()).toEqual(rooms.map(room => room.id));
   dispose(root);
+});
+
+it.each([.52, .62, .69, .75, 1.6, 2.4, 2.9])('keeps the name, both notices and the walker on screen at the gate of a panel %s wide for its height', aspect => {
+  const sites = districtPlaces(projects.slice(0, 12));
+  for (const side of [-1, 1]) {
+    const site = sites.find(site => site.side === side)!, route = districtRoute(site), camera = new T.PerspectiveCamera(50, aspect);
+    const { at, yaw } = route.position({ path: site.key, distance: route.length, side: 0, facing: 1 });
+    frameWalk(camera, streetCamera(site, at, yaw, aspect), at, 0);
+    camera.updateMatrixWorld();
+    const front = site.z + side * (doorstep.landing + doorstep.threshold - 1);
+    const seen = (x: number, y: number, z = front) => v(site.x + x, site.y + y, z).project(camera);
+    for (const x of [-2.43, 2.43]) for (const y of [1.4, 2.1]) expect(Math.abs(seen(x, y).x), 'notice').toBeLessThan(.97);
+    for (const x of [-1.6, 1.6]) {
+      expect(Math.abs(seen(x, 4.14).x), 'name').toBeLessThan(.97);
+      expect(seen(x, 4.14).y, 'name').toBeLessThan(1);
+    }
+    expect(seen(0, .1, site.z).y, 'feet').toBeGreaterThan(-.8);
+  }
 });
