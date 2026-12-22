@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Require hosted runners except for the read-only Linux harness dispatch."""
+"""Require standard GitHub-hosted runners for every Actions job."""
 
 from __future__ import annotations
 
@@ -39,40 +39,6 @@ LITERAL_RUNNER_EXPRESSION = re.compile(
     r"&&\s*'([^']+)'\s*\|\|\s*'([^']+)'\s*\}\}"
 )
 RELEASE_WORKFLOWS = frozenset({"release.yml", "release-beta.yml"})
-
-FABRIC_PILOT = {
-    "name": "Fabric Linux harness",
-    "on": {"workflow_dispatch": None},
-    "permissions": {"contents": "read"},
-    "jobs": {
-        "benchmark-harness": {
-            "if": "github.repository == 'ScriptedAlchemy/tracedecay' && github.ref == 'refs/heads/master'",
-            "runs-on": "fabric-linux",
-            "timeout-minutes": 10,
-            "steps": [
-                {
-                    "name": "Check the disposable Linux workspace",
-                    "run": (
-                        'uname -m\n'
-                        'test "$(id -u)" != 0\n'
-                        'test -z "$(ls -A "$GITHUB_WORKSPACE")"\n'
-                        'test ! -e /var/run/docker.sock\n'
-                        'test ! -e "$HOME/.credentials"\n'
-                        'test ! -e "$HOME/.credentials_rsaparams"\n'
-                    ),
-                },
-                {
-                    "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
-                    "with": {"persist-credentials": False},
-                },
-                {
-                    "working-directory": "benchmark_data/runtime",
-                    "run": "python3 -m unittest discover -s tests -p 'test_*.py'",
-                },
-            ],
-        }
-    },
-}
 
 
 class PolicyViolation(ValueError):
@@ -122,8 +88,6 @@ def validate_release_manifest(root: Path) -> None:
 
 def validate_workflow(path: Path) -> None:
     document = yaml.safe_load(path.read_text(encoding="utf-8"))
-    if path.name == "fabric-pilot.yml" and document == FABRIC_PILOT:
-        return
     jobs = document.get("jobs") if isinstance(document, dict) else None
     if not isinstance(jobs, dict):
         raise PolicyViolation(f"{path.name} has no jobs mapping")
@@ -175,7 +139,7 @@ def main() -> None:
     except (OSError, json.JSONDecodeError, yaml.YAMLError, PolicyViolation) as error:
         print(f"GitHub-hosted runner policy violation: {error}", file=sys.stderr)
         raise SystemExit(1) from error
-    print("all Actions jobs satisfy the runner policy")
+    print("all Actions jobs use standard GitHub-hosted runners")
 
 
 if __name__ == "__main__":
