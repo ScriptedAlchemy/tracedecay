@@ -246,7 +246,7 @@ transcripts"), so Codex sessions also feed reflection.
   a host-local approximation.
 - MCP/CLI surface: exact `tracedecay_fact_store_*` tools for
   add/search/probe/related/reason/contradict/get/update/remove/list, write-time
-  near-duplicate & conflict detection, secret rejection, trust calibration
+  near-duplicate & conflict detection, trust calibration
   guidance; `tracedecay_fact_feedback` (helpful/unhelpful trust deltas);
   `tracedecay_memory_status`. Cross-project reads via
   the closed `project_selector.project_id` selector (read-only actions).
@@ -350,7 +350,7 @@ user asks**", the opposite of agent-memory behavior. Change the instruction
 - *Storage:* "when you learn a durable preference, decision, or pitfall
   (user corrections especially), store it with `tracedecay_fact_store_add` with
   calibrated trust", the add-path already defends against junk
-  (near_duplicate / possible_conflict / secret rejection, §3.3).
+  (near_duplicate / possible_conflict, §3.3).
 
 This mirrors Cursor's hybrid design (sidecar + tool calls), with the tool-call
 half pointed at TraceDecay.
