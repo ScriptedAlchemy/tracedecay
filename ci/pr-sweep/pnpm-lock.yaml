@@ -5,21 +5,21 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
-  '@fabric/application': file:fabric-packages/fabric-application-0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783.tgz
-  '@fabric/client': file:fabric-packages/fabric-client-0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783.tgz
-  '@fabric/contract': file:fabric-packages/fabric-contract-0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783.tgz
-  '@fabric/peer': file:fabric-packages/fabric-peer-0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783.tgz
+  '@fabric/application': file:fabric-packages/fabric-application-0.0.0-local.1b9ef590718278578f1feb44e1d387082da9fcc3.tgz
+  '@fabric/client': file:fabric-packages/fabric-client-0.0.0-local.1b9ef590718278578f1feb44e1d387082da9fcc3.tgz
+  '@fabric/contract': file:fabric-packages/fabric-contract-0.0.0-local.1b9ef590718278578f1feb44e1d387082da9fcc3.tgz
+  '@fabric/peer': file:fabric-packages/fabric-peer-0.0.0-local.1b9ef590718278578f1feb44e1d387082da9fcc3.tgz
 
 importers:
 
   .:
     dependencies:
       '@fabric/application':
-        specifier: file:fabric-packages/fabric-application-0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783.tgz
-        version: file:fabric-packages/fabric-application-0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783.tgz
+        specifier: file:fabric-packages/fabric-application-0.0.0-local.1b9ef590718278578f1feb44e1d387082da9fcc3.tgz
+        version: file:fabric-packages/fabric-application-0.0.0-local.1b9ef590718278578f1feb44e1d387082da9fcc3.tgz
       '@fabric/client':
-        specifier: file:fabric-packages/fabric-client-0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783.tgz
-        version: file:fabric-packages/fabric-client-0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783.tgz
+        specifier: file:fabric-packages/fabric-client-0.0.0-local.1b9ef590718278578f1feb44e1d387082da9fcc3.tgz
+        version: file:fabric-packages/fabric-client-0.0.0-local.1b9ef590718278578f1feb44e1d387082da9fcc3.tgz
       '@module-federation/rsbuild-plugin':
         specifier: 2.9.7
         version: 2.9.7(@rsbuild/core@2.3.10(@module-federation/runtime-tools@2.9.7))(@rspack/core@2.3.7(@module-federation/runtime-tools@2.9.7)(@swc/helpers@0.5.24))(typescript@7.1.2)
@@ -41,24 +41,24 @@ packages:
   '@emnapi/wasi-threads@2.2.0':
     resolution: {integrity: sha512-JP7OYH38Q7+pyTAe14raZHLQIK7BDKbdwji+Xi3pcd/6QkJYQH3SX4wu6EplGrGJWRepoNzedfm0G3B9Z4e9Rw==}
 
-  '@fabric/application@file:fabric-packages/fabric-application-0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783.tgz':
-    resolution: {integrity: sha512-yPKxmy9gM8vDlnxv38/N75kJ7gVtEfwZMXUCNV0BZW5unNp1ZYriBstvLOe683LBVPYlqJx4NrgtLDCOMnlBow==, tarball: file:fabric-packages/fabric-application-0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783.tgz}
-    version: 0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783
+  '@fabric/application@file:fabric-packages/fabric-application-0.0.0-local.1b9ef590718278578f1feb44e1d387082da9fcc3.tgz':
+    resolution: {integrity: sha512-xpM5s83ds/fv7LzNnRyhdkfXHxFNFhfk/78x/lQCkTfn1TSyZ54wntTSun4njdO1ef9963vIkuIq1mhnSkGXHg==, tarball: file:fabric-packages/fabric-application-0.0.0-local.1b9ef590718278578f1feb44e1d387082da9fcc3.tgz}
+    version: 0.0.0-local.1b9ef590718278578f1feb44e1d387082da9fcc3
     engines: {node: '>=24.20'}
 
-  '@fabric/client@file:fabric-packages/fabric-client-0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783.tgz':
-    resolution: {integrity: sha512-9VMBFnwHEcSRs4X7d4ddIBltaag+hs3MBDdMy6U1Ot/vPjdDh1toXEZrQZFQOoWLXoQF0B91nGqMcD35AfUz4Q==, tarball: file:fabric-packages/fabric-client-0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783.tgz}
-    version: 0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783
+  '@fabric/client@file:fabric-packages/fabric-client-0.0.0-local.1b9ef590718278578f1feb44e1d387082da9fcc3.tgz':
+    resolution: {integrity: sha512-N8s0DPJP0K7uiryESgdW7tcwiiy16HOG/PQhWgi4f1D9T22tIM7PVgYdL6OzxCJichkN2lS2tMEKlTdC13wNDw==, tarball: file:fabric-packages/fabric-client-0.0.0-local.1b9ef590718278578f1feb44e1d387082da9fcc3.tgz}
+    version: 0.0.0-local.1b9ef590718278578f1feb44e1d387082da9fcc3
     engines: {node: '>=24.20'}
 
-  '@fabric/contract@file:fabric-packages/fabric-contract-0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783.tgz':
-    resolution: {integrity: sha512-uX35wUrWQ0NUoshl1TBHnloL/5N4Hejkjpl1uiSu3z4QnwyhSpVDeFqemwlNFm9qcI4HmN0yfdFcjwCvGfn3xg==, tarball: file:fabric-packages/fabric-contract-0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783.tgz}
-    version: 0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783
+  '@fabric/contract@file:fabric-packages/fabric-contract-0.0.0-local.1b9ef590718278578f1feb44e1d387082da9fcc3.tgz':
+    resolution: {integrity: sha512-IadU4xzYYpqegwwPYAN8h8jeauJHD27Uafn3vFvpQ0xWWh/k6+2WZi1wtK2Ek5u1Cn0rwVdwvVR/dNtufXK+KQ==, tarball: file:fabric-packages/fabric-contract-0.0.0-local.1b9ef590718278578f1feb44e1d387082da9fcc3.tgz}
+    version: 0.0.0-local.1b9ef590718278578f1feb44e1d387082da9fcc3
     engines: {node: '>=24.20'}
 
-  '@fabric/peer@file:fabric-packages/fabric-peer-0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783.tgz':
-    resolution: {integrity: sha512-BL0hh3FSXZGkCXZGgoDWTvK0mgMWB4g8CWcNByKQO2iIWEtour7VBxCgDO020qKcZmfkHbamgRG3SkvMzLeJcA==, tarball: file:fabric-packages/fabric-peer-0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783.tgz}
-    version: 0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783
+  '@fabric/peer@file:fabric-packages/fabric-peer-0.0.0-local.1b9ef590718278578f1feb44e1d387082da9fcc3.tgz':
+    resolution: {integrity: sha512-L98XKaoVmPCcUtWEoEx+F5AjSMp8GjRRZLiAAxDSoCz99/srq8tTP9gi/VtIQl2OvWvW+rKv/u4aBuUDVQEDsw==, tarball: file:fabric-packages/fabric-peer-0.0.0-local.1b9ef590718278578f1feb44e1d387082da9fcc3.tgz}
+    version: 0.0.0-local.1b9ef590718278578f1feb44e1d387082da9fcc3
     engines: {node: '>=24.20'}
 
   '@module-federation/bridge-react-webpack-plugin@2.9.7':
@@ -525,26 +525,26 @@ snapshots:
       tslib: 2.9.1
     optional: true
 
-  '@fabric/application@file:fabric-packages/fabric-application-0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783.tgz':
+  '@fabric/application@file:fabric-packages/fabric-application-0.0.0-local.1b9ef590718278578f1feb44e1d387082da9fcc3.tgz':
     dependencies:
-      '@fabric/client': file:fabric-packages/fabric-client-0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783.tgz
-      '@fabric/contract': file:fabric-packages/fabric-contract-0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783.tgz
-      '@fabric/peer': file:fabric-packages/fabric-peer-0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783.tgz
+      '@fabric/client': file:fabric-packages/fabric-client-0.0.0-local.1b9ef590718278578f1feb44e1d387082da9fcc3.tgz
+      '@fabric/contract': file:fabric-packages/fabric-contract-0.0.0-local.1b9ef590718278578f1feb44e1d387082da9fcc3.tgz
+      '@fabric/peer': file:fabric-packages/fabric-peer-0.0.0-local.1b9ef590718278578f1feb44e1d387082da9fcc3.tgz
       '@module-federation/runtime': 2.9.7
       effect: 4.2.1
 
-  '@fabric/client@file:fabric-packages/fabric-client-0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783.tgz':
+  '@fabric/client@file:fabric-packages/fabric-client-0.0.0-local.1b9ef590718278578f1feb44e1d387082da9fcc3.tgz':
     dependencies:
-      '@fabric/contract': file:fabric-packages/fabric-contract-0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783.tgz
-      '@fabric/peer': file:fabric-packages/fabric-peer-0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783.tgz
+      '@fabric/contract': file:fabric-packages/fabric-contract-0.0.0-local.1b9ef590718278578f1feb44e1d387082da9fcc3.tgz
+      '@fabric/peer': file:fabric-packages/fabric-peer-0.0.0-local.1b9ef590718278578f1feb44e1d387082da9fcc3.tgz
       '@module-federation/runtime': 2.9.7
       effect: 4.2.1
 
-  '@fabric/contract@file:fabric-packages/fabric-contract-0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783.tgz': {}
+  '@fabric/contract@file:fabric-packages/fabric-contract-0.0.0-local.1b9ef590718278578f1feb44e1d387082da9fcc3.tgz': {}
 
-  '@fabric/peer@file:fabric-packages/fabric-peer-0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783.tgz':
+  '@fabric/peer@file:fabric-packages/fabric-peer-0.0.0-local.1b9ef590718278578f1feb44e1d387082da9fcc3.tgz':
     dependencies:
-      '@fabric/contract': file:fabric-packages/fabric-contract-0.0.0-local.fc7d1a9972a3d2262a4504db971bf4870e92f783.tgz
+      '@fabric/contract': file:fabric-packages/fabric-contract-0.0.0-local.1b9ef590718278578f1feb44e1d387082da9fcc3.tgz
 
   '@module-federation/bridge-react-webpack-plugin@2.9.7':
     dependencies:
