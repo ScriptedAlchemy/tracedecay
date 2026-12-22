@@ -25,6 +25,7 @@ try {
   for (const path of [
     'LICENSE', 'NOTICE', 'crates/tracedecay-engine-node/Cargo.toml',
     'dashboard/src', 'dashboard/scripts/bramblewick-index', 'plugin/t3',
+    'scripts/publish-npm-packages.mjs',
   ]) {
     await cp(resolve(path), join(cwd, path), { recursive: true, filter: file => !omit.has(file) });
   }

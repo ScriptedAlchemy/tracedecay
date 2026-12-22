@@ -1,0 +1,8 @@
+#!/bin/sh
+# The durability fixtures check that device locks cannot be created, even as root.
+# Only this check's mount namespace should see the read-only bind.
+set -eu
+mount --rbind /dev /dev
+mount -o remount,bind,ro /dev
+mount --bind "$TMPDIR" /tmp
+exec "$@"
