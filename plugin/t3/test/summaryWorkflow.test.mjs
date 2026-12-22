@@ -134,6 +134,7 @@ for (const [name, options] of [
     assert.ok(summary.workflow.nodes.filter(node => node.kind === 'leaf').length <= 8);
     assert.equal(summary.coverage.omittedMessages, options.toolCount + 2 - summary.sources.length);
     assert.ok(summary.coverage.omittedMessages > 0);
+    assert.equal(summary.coverage.otherItems, 1, 'an omitted tool result is counted once');
     assert.deepEqual([summary.sources[0].messageId, summary.sources.at(-1).messageId], ['user', 'answer']);
     // The newest tool results stay, in conversation order.
     const tools = summary.sources.slice(1, -1).map(source => source.itemId);

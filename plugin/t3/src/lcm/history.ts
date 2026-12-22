@@ -39,7 +39,7 @@ export const hostedSummaryHistory = implementFeatureOperation(hostedSummaryHisto
       const budget = expansionBudget(input.maxChars ?? maxHistoryExcerpt);
       let truncated = false;
       const excerpts: { key: string; text: string }[] = [];
-      const response = { state: 'ready', summary: value, ...(step && { step }), excerpts, truncated: false } as const;
+      const response = { state: 'ready', summary: result.summary, ...(step && { step }), excerpts, truncated: false } as const;
       let remainingBytes = PLUGIN_OPERATION_MAX_BYTES - wireBytes(response);
       if (remainingBytes < 0) return unavailable;
       for (const { citation: { key }, text } of result.sources) {
@@ -80,7 +80,7 @@ export const hostedSummaryHistory = implementFeatureOperation(hostedSummaryHisto
       revalidations++;
       const result = yield* validateCandidate(read, value);
       if (result.state !== 'ready') continue;
-      const match = { ...pointer, statements: value.statements, coverage: value.coverage };
+      const match = { ...pointer, statements: value.statements, coverage: result.summary.coverage };
       remainingBytes -= wireBytes(match) + 1;
       if (remainingBytes < 0) {
         partial = true;

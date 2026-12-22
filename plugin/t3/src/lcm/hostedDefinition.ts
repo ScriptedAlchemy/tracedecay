@@ -37,26 +37,48 @@ const LatestRun = Schema.Union([
 ]);
 const latestRun = Schema.optionalKey(LatestRun);
 export const maxPausedRuns = 8;
-const pauseReason = Schema.Literals([...generationRefusals, 'model-unavailable']);
+const pauseReason = Schema.Literals([...generationRefusals, 'model-unavailable', 'waiting']);
 // Runs whose next request was not sent, oldest first. `step` is that request and `saved` counts the
 // finished steps kept for the run. Releases without this field ignore it.
 const PausedRun = Schema.Struct({
   runId: RunId, ordinal: Position, completedAt: Schema.String,
   step: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: maxSummarySteps - 1 })), saved: Position,
+  // Requests a saved plan still needs. Absent until the run has one.
+  calls: Schema.optionalKey(Position),
+  // This run completed while another was being worked on. It takes its own turn next, and then may
+  // resume one waiting run if that allowance is still unused.
+  turn: Schema.optionalKey(Schema.Literals(['own', 'own-then-resume'])),
+  // The user chose to start this run again. Its new records carry the same value.
+  restart: Schema.optionalKey(Digest),
+  // The user chose to request a step again after its answer was lost. The new step carries the same value.
+  resend: Schema.optionalKey(Digest),
 });
+const stopReason = Schema.Literals(['text-changed', 'records-unreadable', 'restart-failed', 'answer-lost',
+  // An older run's own result, kept here because the latest result belongs to a newer run.
+  ...SummarySkipReason.literals, 'interrupted', 'no-publication', 'generator-unavailable']);
+// Runs that cannot continue from their finished steps. Only the user can start one again.
+const StoppedRun = Schema.Struct({ runId: RunId, ordinal: Position, completedAt: Schema.String, saved: Position, reason: stopReason,
+  calls: Schema.optionalKey(Position) });
 const PausedSummaries = Schema.Struct({
   reason: pauseReason,
-  resumedAt: Schema.optionalKey(Schema.String),
+  // The one run being worked on, and its last progress. The others wait for another action.
+  active: Schema.optionalKey(RunId), resumedAt: Schema.optionalKey(Schema.String),
   runs: Schema.NonEmptyArray(PausedRun).check(Schema.isMaxLength(maxPausedRuns)),
   dropped: Schema.optionalKey(Position),
 });
 const paused = Schema.optionalKey(Schema.Struct({
-  reason: Schema.Union([pauseReason, Schema.Literal('stalled')]), resuming: Schema.Boolean, runs: Position, savedSteps: Position, dropped: Position,
+  reason: Schema.Union([pauseReason, Schema.Literal('stalled')]), resuming: Schema.Boolean, runs: Position, savedSteps: Position, dropped: Position, nextCalls: Position,
   // Set when only the step records show the unfinished run. Continuing names it.
   unfinished: Schema.optionalKey(PausedRun),
 }));
+const stopped = Schema.optionalKey(Schema.Array(Schema.Struct({
+  runId: RunId, saved: Position, reason: stopReason, calls: Position,
+})));
 export const HostedSummaryState = Schema.Struct({
   generationIssue, latestRun, paused: Schema.optionalKey(PausedSummaries),
+  // A run completed on its own turn that has more steps to go.
+  working: Schema.optionalKey(Schema.Struct({ runId: RunId, at: Schema.String })),
+  stopped: Schema.optionalKey(Schema.Array(StoppedRun).check(Schema.isMaxLength(maxPausedRuns))),
   configuration: Schema.Union([
     Schema.Struct({ enabled: Schema.Literal(false) }),
     Schema.Struct({ enabled: Schema.Literal(true), ...providerFields, ...evidenceOptions }),
@@ -132,7 +154,7 @@ export const HostedSummaryWorkflow = Schema.Struct({
 export const HostedSummaryStep = Schema.Struct({
   status: Schema.Literal('summary-step'), interval: Digest, index: stepIndex,
   outcome: Schema.optionalKey(Schema.Literals(['completed', 'not-dispatched'])),
-  output: Schema.optionalKey(SummaryOutput),
+  output: Schema.optionalKey(SummaryOutput), resend: Schema.optionalKey(Digest),
 });
 const lineage = {
   scope: PluginOperationScope,
@@ -144,6 +166,7 @@ const lineage = {
   sources: Schema.NonEmptyArray(SummaryCitation).check(Schema.isMaxLength(maxSummarySources)),
   policyVersion: Schema.Literal(summaryPolicyVersion),
   coverage: SummaryCoverage,
+  restart: Schema.optionalKey(Digest),
 };
 const published = {
   ...SummaryOutput.fields,
@@ -182,8 +205,10 @@ export const configureHostedSummary = defineFeatureCommand({
   localId: 'configure', version: '1', input: Config, output: Config, error: Schema.Literal('already-enabled'),
 });
 export const resumeHostedSummary = defineFeatureCommand({
-  localId: 'resume', version: '1', input: Schema.Struct({ unfinished: Schema.optionalKey(PausedRun) }),
-  output: Schema.Struct({ state: Schema.Literal('queued') }), error: Schema.Literals(['nothing-paused', 'already-resuming']),
+  localId: 'resume', version: '1', input: Schema.Struct({
+    unfinished: Schema.optionalKey(PausedRun), restart: Schema.optionalKey(RunId), resend: Schema.optionalKey(RunId),
+  }),
+  output: Schema.Struct({ state: Schema.Literal('queued') }), error: Schema.Literals(['nothing-paused', 'already-resuming', 'queue-full']),
 });
 // V3 completion replaced the aggregate and dropped the opt-in revision and history.
 const preserveSummaryHistory = {
@@ -206,8 +231,8 @@ export const readHostedSummary = defineFeatureOperation({
   input: Schema.Record(Schema.String, Schema.Never),
   output: Schema.Union([
     Schema.Struct({ state: Schema.Literals(['disabled', 'unavailable']) }),
-    Schema.Struct({ state: Schema.Literals(['empty', 'stale']), modelSelection: Model, ...evidenceOptions, generationIssue, latestRun, paused }),
-    Schema.Struct({ state: Schema.Literal('ready'), summary: Published, ...evidenceOptions, generationIssue, latestRun, paused }),
+    Schema.Struct({ state: Schema.Literals(['empty', 'stale']), modelSelection: Model, ...evidenceOptions, generationIssue, latestRun, paused, stopped }),
+    Schema.Struct({ state: Schema.Literal('ready'), summary: Published, ...evidenceOptions, generationIssue, latestRun, paused, stopped }),
   ]),
   error: Schema.Never,
 });

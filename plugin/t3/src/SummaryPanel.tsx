@@ -60,25 +60,63 @@ const pauseCauses: Record<Paused['reason'], string> = {
   'not-started': 'Summaries are paused because T3 did not start the next request. TraceDecay has no record of sending it.',
   'model-unavailable': 'Summaries are paused because T3 could not use the selected model for the next step. T3 did not send the request.',
   stalled: 'A summary stopped before it finished, and T3 recorded no reason.',
+  waiting: 'Some runs in this thread still need a summary.',
 };
-const pauseResumes: Record<Paused['reason'], string> = {
-  'background-off': 'Once model use is on, summaries',
-  'daily-limit': 'After midnight, summaries',
-  'not-started': 'Summaries',
-  'model-unavailable': 'Once the model is available, summaries',
-  stalled: 'Summaries',
+const pauseResumes: Partial<Record<Paused['reason'], string>> = {
+  'background-off': 'Once model use is on, each',
+  'daily-limit': 'After midnight, each',
+  'model-unavailable': 'Once the model is available, each',
+};
+type Stopped = NonNullable<Extract<Report, { state: 'ready' }>['stopped']>[number];
+const stopCauses: Record<Stopped['reason'], string> = {
+  'text-changed': 'TraceDecay now removes more credentials before sending, and the changed text no longer fits the saved request size.',
+  'records-unreadable': 'TraceDecay could not read its saved records.',
+  'restart-failed': 'It did not finish after you started it again. The provider may have charged for requests T3 already sent.',
+  'no-verified-exchange': 'No verified exchange was available for it.',
+  'evidence-limit': 'It exceeded the evidence read limit.',
+  'prompt-limit': 'It did not fit the summary size limits, so T3 sent no request for it.',
+  'sources-changed': 'Its sources changed before the summary could be saved.',
+  interrupted: 'T3 has no confirmed outcome for its request. The provider may have charged for it.',
+  'no-publication': 'It produced no usable summary. The provider may have charged for it.',
+  'generator-unavailable': 'T3 could not use the selected model.',
+  'answer-lost': 'T3 sent the next request, but its answer was lost. The provider may have charged for it.',
 };
 const count = (value: number, one: string, many: string) => `${value} ${value === 1 ? one : many}`;
 
 function PausedStatus({ paused: { reason, resuming, runs, savedSteps, dropped } }: { paused: Paused }) {
   return <>
-    <p>{resuming ? 'T3 is continuing the waiting summaries. Refresh to check progress.' : pauseCauses[reason]}</p>
-    <p>{count(runs, 'run is', 'runs are')} waiting.
+    <p>{resuming ? 'T3 is working on one summary. Refresh to check progress.' : pauseCauses[reason]}</p>
+    {(runs > 0 || dropped > 0) && <p>{runs > 0 && `${count(runs, 'run is', 'runs are')} waiting for a summary.`}
       {savedSteps > 0 && ` ${count(savedSteps, 'finished step is', 'finished steps are')} saved and won’t be requested again.`}
-      {dropped > 0 && ` ${count(dropped, 'older run was', 'older runs were')} left out because at most ${maxPausedRuns} can wait.`}</p>
-    {!resuming && <p>{pauseResumes[reason]} continue when the next run in this thread completes, or when you choose {continueLabel}.
-      Your opt-in and saved summaries are unchanged.</p>}
+      {dropped > 0 && ` ${count(dropped, 'older run was', 'older runs were')} left out because at most ${maxPausedRuns} can wait.`}</p>}
+    {runs > 0 && <p>{pauseResumes[reason] ?? 'Each'} run that completes in this thread gets its own summary, then resumes one waiting run,
+      newest first. Your opt-in and saved summaries are unchanged.</p>}
   </>;
+}
+
+type Choice = { restart: Stopped['runId'] } | { resend: Stopped['runId'] };
+
+// Starting these again would end the same way.
+const settledCauses: readonly Stopped['reason'][] = ['no-verified-exchange', 'evidence-limit', 'prompt-limit'];
+const calls = (most: number) => `up to ${count(most, 'model call', 'model calls')}`;
+
+function StoppedRuns({ stopped, onChoose }: {
+  stopped: readonly Stopped[]; onChoose: ((choice: Choice) => void) | undefined;
+}) {
+  const lost = stopped.some(({ reason }) => reason === 'answer-lost');
+  const ended = stopped.find(({ reason }) => reason !== 'answer-lost' && !settledCauses.includes(reason));
+  return <section aria-label="Stopped summaries">
+    {stopped.map(({ runId, saved, reason, calls: most }) => <div key={runId}>
+      <p>The summary of run <code>{runId}</code> stopped{saved > 0 && ` after ${count(saved, 'finished step', 'finished steps')}`}. {stopCauses[reason]}</p>
+      {onChoose && !settledCauses.includes(reason) && (reason === 'answer-lost'
+        ? <button type="button" onClick={() => onChoose({ resend: runId })}>Request the lost step of run {runId} again ({calls(most)})</button>
+        : <button type="button" onClick={() => onChoose({ restart: runId })}>Start run {runId} again ({calls(most)})</button>)}
+    </div>)}
+    {lost && <p>T3 won’t request a lost step again on its own, because your provider may charge for it twice.
+      The finished steps are kept. If you request it again, the rest of the summary continues.</p>}
+    {ended && <p>T3 won’t start a stopped summary again on its own. Starting again sends the whole run to your model.
+      Your provider may charge for each call, and finished steps are not reused.</p>}
+  </section>;
 }
 
 function SavedSummary({ scope, includeTools }: Pick<Props, 'scope'> & { includeTools: boolean }) {
@@ -220,7 +258,8 @@ function SummaryDetails({ scope: { environmentId, projectId, threadId }, activit
         if (!result.ok) setNotice(result.code !== 'refused' ? declined :
           result.pluginError === 'already-enabled' ? 'Summaries are already enabled for that model.' :
           result.pluginError === 'nothing-paused' ? 'No summaries are paused.' :
-          result.pluginError === 'already-resuming' ? 'T3 is already continuing the waiting summaries.' : declined);
+          result.pluginError === 'already-resuming' ? 'T3 is already working on a summary. Try again when it ends.' :
+          result.pluginError === 'queue-full' ? 'The most summaries that can wait are already waiting. Try again after one finishes.' : declined);
       }
     } catch {
       if (!controller.signal.aborted) setPending(change);
@@ -237,6 +276,9 @@ function SummaryDetails({ scope: { environmentId, projectId, threadId }, activit
   const canChange = client.commandAvailability(identity, hostedSummaryDomain.localId, configureHostedSummary, scope).available;
   const canResume = client.commandAvailability(identity, hostedSummaryDomain.localId, resumeHostedSummary, scope).available;
   const paused = report && 'paused' in report ? report.paused : undefined;
+  const stopped = report && 'stopped' in report ? report.stopped : undefined;
+  // A stopped run explains itself below, with what the user can do.
+  const explained = report !== undefined && 'latestRun' in report && stopped?.some(({ runId }) => runId === report.latestRun?.runId);
   const includeTools = report !== undefined && 'includeTools' in report && report.includeTools === true;
   const model = report?.state === 'ready' ? report.summary.modelSelection :
     report && 'modelSelection' in report ? report.modelSelection : undefined;
@@ -245,11 +287,11 @@ function SummaryDetails({ scope: { environmentId, projectId, threadId }, activit
       {busy ? 'Saving settings…' : !report ? 'Checking this thread…' :
         report.state === 'disabled' ? 'Automatic summaries are off for this thread.' :
         report.state === 'unavailable' ? 'Summary unavailable. Refresh to check the latest evidence. After a downgrade, reopen this store with the version that saved the summary or a compatible release to manage consent.' :
-        report.state === 'empty' ? (report.generationIssue || report.latestRun || paused ? '' : 'No summary yet. Check again after a run completes.') :
+        report.state === 'empty' ? (report.generationIssue || report.latestRun || paused || stopped ? '' : 'No summary yet. Check again after a run completes.') :
         report.state === 'stale' ? 'The sources changed. The previous summary is hidden.' : ''}
       {paused && <PausedStatus paused={paused} />}
-      {report && 'latestRun' in report && report.latestRun && <LatestRunStatus run={report.latestRun} />}
-      {report && 'generationIssue' in report && report.generationIssue && <p>
+      {report && 'latestRun' in report && report.latestRun && !explained && <LatestRunStatus run={report.latestRun} />}
+      {report && 'generationIssue' in report && report.generationIssue && !explained && <p>
         {report.generationIssue === 'generator-unavailable'
           ? 'T3 could not use the selected model.' + (paused ? '' :
             ' To choose again, disable summaries and then enable them with a current selection.')
@@ -303,11 +345,18 @@ function SummaryDetails({ scope: { environmentId, projectId, threadId }, activit
         <button type="submit">Enable summaries</button>
       </fieldset>
     </form>}
-    {canResume && !pending && paused && !paused.resuming && <button type="button" disabled={busy}
-      onClick={() => void send({ id: crypto.randomUUID(), resume: paused.unfinished ? { unfinished: paused.unfinished } : {} })}>{continueLabel}</button>}
+    {canResume && !pending && paused && paused.runs > 0 && <p>
+      <button type="button" disabled={busy || paused.resuming}
+        onClick={() => void send({ id: crypto.randomUUID(), resume: paused.unfinished ? { unfinished: paused.unfinished } : {} })}>
+        {continueLabel}{paused.runs > 1 && ` (${paused.runs} waiting)`}
+      </button>{' '}
+      <small>{paused.resuming ? 'Available when the current summary ends.' : `One click resumes one run and can use ${calls(paused.nextCalls)}.`}</small>
+    </p>}
+    {stopped && !busy && !pending && <StoppedRuns stopped={stopped}
+      onChoose={canResume && !paused?.resuming ? choice => void send({ id: crypto.randomUUID(), resume: choice }) : undefined} />}
     {canChange && !pending && report && report.state !== 'disabled' && <>
       <p>Disabling ends this opt-in. Its saved summaries will stay hidden if you enable summaries again.
-        {paused && ' Paused work is discarded.'}</p>
+        {(paused || stopped) && ' Paused work is discarded.'}</p>
       <button type="button" disabled={busy}
         onClick={() => void send({ id: crypto.randomUUID(), input: { enabled: false } })}>
         Disable summaries

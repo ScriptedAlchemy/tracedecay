@@ -304,7 +304,7 @@ test('T3 keeps a refused summary across a restart and continues it from one comm
       return yield* (yield* host.Domain.DomainCommit).execute({ ...identity, generation: runtime.catalog[0].generation, scope,
         commandId: id, requestId: id, domainId: 'summary', commandName, commandVersion: '1', input }, host.principal);
     });
-    const waiting = { reason: 'daily-limit', resuming: false, runs: 1, savedSteps: 1, dropped: 0 };
+    const waiting = { reason: 'daily-limit', resuming: false, runs: 1, savedSteps: 1, dropped: 0, nextCalls: 2 };
     if (phase === 0) return host.run(Effect.gen(function* () {
       yield* host.createProject;
       const sink = yield* host.Sink.EventSinkV2;
@@ -332,6 +332,71 @@ test('T3 keeps a refused summary across a restart and continues it from one comm
       assert.equal(new Set(prompts).size, 3, 'the finished step is not requested again');
       assert.equal((yield* command('resume', {}).pipe(Effect.flip)).pluginError, 'nothing-paused');
     }));
+  });
+
+for (const resumed of [true, false]) test(`a run that completes during a ${resumed ? 'resumed' : 'fresh'} request keeps the paid answer and gets its own summary`,
+  { skip: !process.env.T3_ROOT, timeout: 60000 }, async (t, { root }) => {
+    const host = await summaryFixtureHost(t, 'overlapping-summary-' + resumed, root);
+    const scope = { environmentId: host.environmentId, projectId: 'overlapping-summary-' + resumed, threadId: 'conversation' };
+    const prompts = [];
+    const arrived = Deferred.makeUnsafe();
+    const release = Deferred.makeUnsafe();
+    let refuse = resumed;
+    const drain = await generationWorker(modelSelection.instanceId, ({ prompt }) => Effect.gen(function* () {
+      prompts.push(prompt);
+      const rows = JSON.parse(prompt.split('\n')[1]);
+      // Hold the second request of the first run until the next run has completed.
+      if (prompts.length === 2) yield* Deferred.succeed(arrived, undefined).pipe(Effect.andThen(Deferred.await(release)));
+      return { statements: [{ text: 'Persist the decision.',
+        sourceKeys: [...new Set(rows.flatMap(row => row.key ?? row.statements.flatMap(item => item.sourceKeys)))] }] };
+    }), Effect.suspend(() => refuse && prompts.length >= 1 ? Effect.fail(refusal('daily-limit')) : Effect.void));
+    const settle = Effect.gen(function* () { while ((yield* drain) > 0); });
+    let next = 0;
+    await host.run(Effect.gen(function* () {
+      yield* host.createProject;
+      const sink = yield* host.Sink.EventSinkV2;
+      yield* sink.write({ events: [host.threadCreated(scope)] });
+      const runtime = yield* host.Runtime.FeatureRuntime;
+      const target = { ...identity, generation: runtime.catalog[0].generation, scope };
+      const command = (commandName, input) => Effect.gen(function* () {
+        const id = commandName + ++next;
+        yield* (yield* host.Domain.DomainCommit).execute({ ...target, commandId: id, requestId: id, domainId: 'summary',
+          commandName, commandVersion: '1', input }, host.principal);
+      });
+      const complete = (ordinal, repeats) => Effect.gen(function* () {
+        const turn = exchange(scope.threadId, ordinal, yield* DateTime.now, {
+          input: { text: 'Please retain the evidence. '.repeat(repeats) }, replies: [{ text: 'The public tests passed. '.repeat(repeats) }] });
+        yield* sink.write({ events: [turn.started] });
+        yield* sink.write({ events: turn.terminal });
+      });
+      yield* command('configure', { enabled: true, multiStep: true, modelSelection });
+      yield* complete(1, 500);
+      if (resumed) {
+        yield* settle;
+        assert.equal(prompts.length, 1);
+        refuse = false;
+        yield* command('resume', {});
+      }
+      const chain = yield* Effect.forkScoped(settle);
+      yield* Deferred.await(arrived).pipe(Effect.timeout('8 seconds'));
+      yield* complete(2, 1);
+      const other = yield* Effect.forkScoped(settle);
+      yield* Effect.sleep('300 millis');
+      assert.equal(prompts.length, 2, 'the new run waits for the answer in progress');
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(chain);
+      yield* Fiber.join(other);
+      yield* settle;
+      const report = (yield* runtime.invoke({ ...target, requestId: 'read', operationId: readHostedSummary.localId,
+        operationVersion: readHostedSummary.version, input: {} }, host.principal)).value;
+      assert.deepEqual([report.state, report.summary.ordinal, report.paused, report.stopped, report.generationIssue],
+        ['ready', 2, undefined, undefined, undefined]);
+      assert.equal(prompts.length, 4, 'three steps for the first run and one for the second');
+      assert.equal(new Set(prompts).size, 4);
+      const older = (yield* runtime.invoke({ ...target, requestId: 'history', operationId: hostedSummaryHistoryDefinition.localId,
+        operationVersion: hostedSummaryHistoryDefinition.version, input: { query: 'decision' } }, host.principal)).value;
+      assert.deepEqual(older.summaries.map(({ ordinal }) => ordinal), [2, 1]);
+    }).pipe(Effect.scoped));
   });
 
 test('hosted finalization scopes delegated inputs and reports partial, skipped and failed runs',

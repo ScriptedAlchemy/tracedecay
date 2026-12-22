@@ -33,26 +33,29 @@ export const first = { key: 'first-task', payload: {
   resultText: '', resultTruncated: false, resultOmitted: true,
 } };
 
-export function fixture(t, { toolCount = 8, textRepeats = 500, prepare, generate } = {}) {
+export function fixture(t, { toolCount = 8, textRepeats = 500, texts, prepare, generate, implementation = hostedSummary } = {}) {
+  const [task] = implementation.tasks;
   const directory = mkdtempSync(join(tmpdir(), 'summary-workflow-'));
   const file = join(directory, 'project.sqlite');
   let db = new DatabaseSync(file);
   db.exec('CREATE TABLE records (key TEXT PRIMARY KEY, value TEXT); CREATE TABLE metadata (revision INTEGER); INSERT INTO metadata VALUES (0)');
   t.after(() => { db.close(); rmSync(directory, { recursive: true, force: true }); });
-  let state = hostedSummary.initialState;
+  let state = implementation.initialState;
   let domainRevision = 0;
   let evidenceRevision = 'core-1';
   let revalidations = 0;
   let beforeSettlement = () => {};
   let readFailure;
   let capabilityFailure;
+  let brokenRun;
   // T3 refuses with `code` once `after` requests were sent, before the plugin's dispatch check.
   // `claimed` models the late switch-off that leaves T3's own ledger row for the task behind.
   const policy = { code: undefined, after: 0, claimed: false, retriesAfterRefusal: false, readsFailAfterRefusal: false };
   let refusedAttempt = false;
   const ledger = new Set();
   const attempts = [];
-  const now = Date.now();
+  // Tasks run just after their run completes. Reads and clicks happen later, at the real time.
+  const now = Date.parse(completedAt) + 60_000;
   const requests = [];
   const writes = [];
   const snapshot = () => ({
@@ -66,7 +69,7 @@ export function fixture(t, { toolCount = 8, textRepeats = 500, prepare, generate
   const runs = [];
   const messages = [];
   const items = [];
-  function addRun(ordinal = 1, { tools = toolCount, repeats = textRepeats, status = 'completed' } = {}) {
+  function addRun(ordinal = 1, { tools = toolCount, repeats = textRepeats, status = 'completed', texts } = {}) {
     const suffix = ordinal === 1 ? '' : '-' + ordinal;
     const run = {
       id: 'run' + suffix, threadId: scope.threadId, ordinal, providerInstanceId: 'fixture', modelSelection,
@@ -80,6 +83,7 @@ export function fixture(t, { toolCount = 8, textRepeats = 500, prepare, generate
       streaming: false, createdAt: startedAt, updatedAt: completedAt }));
     const common = { threadId: scope.threadId, runId: run.id, nodeId: 'root', providerThreadId: 'provider', providerTurnId: null,
       nativeItemRef: null, parentItemId: null, status: 'completed', title: null, startedAt, completedAt, updatedAt: completedAt };
+    if (texts) [own[0].text, own[1].text] = [texts.user, texts.answer];
     runs.push(run);
     messages.push(...own);
     items.push(
@@ -87,7 +91,7 @@ export function fixture(t, { toolCount = 8, textRepeats = 500, prepare, generate
         createdBy: 'user', creationSource: 'web', attachments: [], inputIntent: 'turn_start' },
       ...Array.from({ length: tools }, (_, index) => ({
         ...common, id: 'tool-' + index + suffix, ordinal: index + 1, type: 'command_execution', input: 'pnpm test',
-        output: `Public test ${index} passed. `.repeat(repeats), exitCode: 0,
+        output: texts?.outputs[index] ?? `Public test ${index} passed. `.repeat(repeats), exitCode: 0,
       })),
       { ...common, id: 'answer-item' + suffix, messageId: own[1].id, ordinal: tools + 1, type: 'assistant_message',
         text: own[1].text, streaming: false, phase: 'final_answer' },
@@ -95,13 +99,17 @@ export function fixture(t, { toolCount = 8, textRepeats = 500, prepare, generate
     );
     return { key: 'finalize' + suffix, payload: { ...first.payload, runId: run.id, status } };
   }
-  addRun();
+  addRun(1, { texts });
   const revision = () => db.prepare('SELECT revision FROM metadata').get().revision;
   const storage = {
-    read: (_collection, key) => Effect.sync(() => {
+    read: (_collection, key) => Effect.try({ catch: error => error, try: () => {
       const row = db.prepare('SELECT value FROM records WHERE key = ?').get(key);
+      if (row) {
+        // T3 refuses a row that no longer decodes. It does not return its value.
+        try { decodeStored(JSON.parse(row.value)); } catch { throw new FeatureProjectStorageError({ reason: 'invalid-record' }); }
+      }
       return { revision: revision(), record: row ? { key, value: JSON.parse(row.value), schemaVersion: hostedSummaryCollection.schemaVersion } : null };
-    }),
+    } }),
   };
   const commit = input => Effect.sync(() => {
     if (input.expectedRevision !== revision()) throw new FeatureProjectStorageError({ reason: 'conflict' });
@@ -138,20 +146,21 @@ export function fixture(t, { toolCount = 8, textRepeats = 500, prepare, generate
           createdBy: row.createdBy, creationSource: row.creationSource } }),
       })),
     })),
-    readRecord: ({ kind, id, revision, offset, limit }) => Effect.sync(() => {
+    readRecord: ({ kind, id, revision, offset, limit }) => Effect.try({ catch: error => error, try: () => {
+      if (kind === 'run' && id === brokenRun) throw new FeatureEvidenceError({ reason: 'not-found' });
       const row = (kind === 'run' ? runs : kind === 'message' ? messages : items).find(row => row.id === id);
       assert.ok(row);
       const chars = [...JSON.stringify(row)];
       const end = Math.min(chars.length, offset + limit);
       return { revision, encoding: 'orchestration-v2-json', characters: chars.length, json: chars.slice(offset, end).join(''),
         nextOffset: end === chars.length ? null : end, completeness: end === chars.length ? 'complete' : 'more' };
-    }),
+    } }),
   };
   const provide = effect => effect.pipe(
     Effect.provideService(FeatureEvidence, evidence), Effect.provideService(FeatureProjectStorage, storage),
   );
   function configure(enabled, multiStep = true, includeTools = true) {
-    const plan = Result.getOrThrow(hostedSummary.commands[0].decide({ snapshot: snapshot(), allocatedIds: [], logicalTime: enabledAt,
+    const plan = Result.getOrThrow(implementation.commands[0].decide({ snapshot: snapshot(), allocatedIds: [], logicalTime: enabledAt,
       command: enabled ? { enabled, modelSelection, ...(includeTools && { includeTools }), ...(multiStep && { multiStep }) } : { enabled },
     }));
     state = decodePlan(plan).state;
@@ -235,7 +244,7 @@ export function fixture(t, { toolCount = 8, textRepeats = 500, prepare, generate
       }
     }
   }
-  function resume(at = now, input = {}) {
+  function resume(at = Date.now(), input = {}) {
     const plan = hostedSummary.commands.find(({ localId }) => localId === 'resume')?.decide({
       snapshot: snapshot(), allocatedIds: [], logicalTime: new Date(at).toISOString(), command: input });
     assert.ok(plan, 'the domain has a resume command');
@@ -256,6 +265,8 @@ export function fixture(t, { toolCount = 8, textRepeats = 500, prepare, generate
   return {
     configure, execute, drain, requests, writes, addRun, work, resume, policy, attempts,
     state: () => state,
+    setRunStatus: (id, status) => { runs.find(run => run.id === id).status = status; evidenceRevision += 'x'; },
+    breakRun: id => { brokenRun = id; },
     failNextRead: error => { readFailure = error; },
     failCapabilities: code => { capabilityFailure = code; },
     history: input => Effect.runPromise(provide(hostedSummaryHistory.handle(input)).pipe(
@@ -275,6 +286,12 @@ export function fixture(t, { toolCount = 8, textRepeats = 500, prepare, generate
     otherWrite: () => db.exec('UPDATE metadata SET revision = revision + 1'),
     restart: () => { db.close(); db = new DatabaseSync(file); },
     revalidations: () => revalidations,
+    put: (key, value) => {
+      db.prepare('INSERT OR REPLACE INTO records (key, value) VALUES (?, ?)').run(key, JSON.stringify(value));
+      db.exec('UPDATE metadata SET revision = revision + 1');
+    },
+    rows: () => db.prepare('SELECT key, value FROM records ORDER BY key').all().map(row => [row.key, JSON.parse(row.value)]),
+    setState: next => { state = next; domainRevision++; },
     records: () => db.prepare('SELECT value FROM records').all().map(row => JSON.parse(row.value)),
   };
 }

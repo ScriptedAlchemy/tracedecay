@@ -109,7 +109,8 @@ function coverageFor(current: RunEvidence, selected: readonly Source[]) {
     omittedMessages: current.sources.length - selected.length,
     clippedMessages: selected.filter(source => source.citation.end !== full.get(source.citation.itemId)?.citation.end).length,
     excludedMessages: current.excludedMessages,
-    otherItems: current.otherItems - selected.filter(source => source.citation.role === 'tool').length,
+    // Every tool result here is eligible. One that was left out counts as omitted instead.
+    otherItems: current.otherItems - current.sources.filter(source => source.citation.role === 'tool').length,
     ...(redactedMessages && { redactedMessages }),
   };
 }
@@ -129,10 +130,14 @@ export function revalidateSummarySources(
   if (sources[0]?.citation.messageId !== current.sources[0]?.citation.messageId ||
       sources.at(-1)?.citation.messageId !== current.sources.at(-1)?.citation.messageId) return null;
   const liveCoverage = coverageFor(current, sources);
-  if (digest(liveCoverage) !== digest(coverage)) return null;
+  // Summaries saved before this count was corrected also counted an omitted tool result as another
+  // item. They stay valid: the saved numbers identify the summary and readers show the live ones.
+  const savedCoverage = { ...liveCoverage, otherItems: liveCoverage.otherItems +
+    current.sources.filter(source => source.citation.role === 'tool').length - sources.filter(source => source.citation.role === 'tool').length };
+  if (![liveCoverage, savedCoverage].some(counts => digest(counts) === digest(coverage))) return null;
   // A handoff needs every verified message, whole and from this thread's own user. The items
   // no summary can cite must all be work that `current.work` counts.
   const complete = !liveCoverage.omittedMessages && !liveCoverage.clippedMessages && !liveCoverage.redactedMessages &&
     sources.every(source => source.citation.role !== 'agent' && source.citation.role !== 'tool');
-  return { sources, coverage: liveCoverage, handoff: complete ? current.work : null };
+  return { sources, coverage, liveCoverage, handoff: complete ? current.work : null };
 }
