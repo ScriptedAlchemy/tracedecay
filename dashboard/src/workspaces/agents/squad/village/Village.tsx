@@ -19,6 +19,7 @@ import { region } from './region.ts';
 import { tipLabel, boatWear, wearNames, wearGuide } from './wear.ts';
 import { squadHash } from '../layout.ts';
 import type { ProjectWork, SquadViewProps } from '../model.ts';
+import { useScopedRef, useScopedState } from '../scopedState.ts';
 import type { WorldView } from './world.ts';
 import type { CoastalOuting, CoastalSurvey } from './CoastalWalk.tsx';
 import './Village.css';
@@ -46,6 +47,8 @@ interface VillageProps {
   projectTravel?: SquadViewProps['projectTravel'];
   subtitle?: string;
   scope?: string;
+  /** Names the mounted scene. It stays the same where the host keeps the world across projects. */
+  stage?: string | undefined;
   projectWork?: ProjectWork | undefined;
   inspect?: SquadViewProps['onInspectFile'];
   discriminators: ReadonlyMap<string, string>;
@@ -147,6 +150,7 @@ export function Village({
   stale,
   subtitle,
   scope,
+  stage = scope,
   projectTravel,
   survey,
   inspect,
@@ -164,32 +168,38 @@ export function Village({
   const exploreButton = useRef<HTMLButtonElement>(null);
   const walkButton = useRef<HTMLButtonElement>(null);
   const returnToWalk = useRef(false);
-  const [outing, setOuting] = useState<(CoastalOuting & {
+  const [bridge] = useState(() => projectWork?.journey?.bridge ?? projectWork?.pageBridge);
+  // The last surface's view, read before its scene is taken over.
+  const [stance] = useState(() => bridge?.stance);
+  const [mapped, setOverview] = useState<boolean>();
+  const [outing, setOuting] = useScopedState<(CoastalOuting & {
     owner: string | undefined;
     gate?: ProjectWork['returnGate'];
-  }) | null>(() =>
-    live && !stale && projectWork?.startOnFoot && !drawerOpen && (!selectedId || projectWork.journey?.switched) && !projectWork.sourceReturn
-      ? { owner: projectWork.currentActorId, gate: projectWork.returnGate, file: projectWork.startFile } : null);
-  const [overview, setOverview] = useState(!outing);
-  const [exploring, setExploring] = useState(false);
+  }) | null>(scope ?? '', before => {
+    const onFoot = before !== undefined ? !!before && !mapped
+      : live && !stale && projectWork?.startOnFoot && !drawerOpen && !projectWork.sourceReturn &&
+        (stance ? !stance.overview : !selectedId || projectWork.journey?.switched);
+    return onFoot ? { owner: projectWork?.currentActorId, gate: projectWork?.returnGate, file: projectWork?.startFile } : null;
+  });
+  const overview = mapped ?? !outing;
+  const [exploring, setExploring] = useScopedState(scope ?? '', () => false);
   function closeExplore() {
     setExploring(false);
     exploreButton.current?.focus({ preventScroll: true });
   }
   const host = useRef<HTMLCanvasElement>(null);
   const canvasSlot = useRef<HTMLDivElement>(null);
-  const [bridge] = useState(() => projectWork?.journey?.bridge ?? projectWork?.pageBridge);
   const graphics = useRef<Scene | null>(null);
   const replayWasOpen = useRef(false);
   const openedStreet = useRef<Scene | null>(null);
   const sourceButton = useRef<HTMLButtonElement>(null);
-  const sourceReturn = useRef(projectWork?.sourceReturn);
+  const sourceReturn = useScopedRef(scope ?? '', () => projectWork?.sourceReturn);
   const [view, show] = useState<WorldView | null>(null);
   const tags = view?.tags ?? [];
   const far = view?.level === 'district';
   const livePeople = useMemo(() => streets.flat(), [streets]);
-  const [recording, setRecording] = useState<Recording | null>(null);
-  const [replayNotice, setReplayNotice] = useState<string | null>(null);
+  const [recording, setRecording] = useScopedState<Recording | null>(scope ?? '', () => null);
+  const [replayNotice, setReplayNotice] = useScopedState<string | null>(scope ?? '', () => null);
   const actors = useMemo(() => new Map(livePeople.map(({ actor }) => [actor.id, actor])), [livePeople]);
   const moments = useMemo(() => timeline(livePeople, scope), [livePeople, scope]);
   const replay = useMemo(
@@ -256,32 +266,32 @@ export function Village({
   const pages = useMemo(() => neighborhoods(sceneStreets, liveRosterMatches), [sceneStreets, liveRosterMatches]);
   const unlinkedCaption = partialRoster || stale ? 'No link observed in loaded residents' : 'No link in this squad';
   const pins = new Map(tags.map((t) => [t.key, { left: t.x, top: t.y }]));
-  const [historyAt, rewind] = useState<{ actor: string; id: string | null; path: string | null } | null>(null);
-  const orchard = useOrchard(stale);
+  const [historyAt, rewind] = useScopedState<{ actor: string; id: string | null; path: string | null } | null>(scope ?? '', () => null);
+  const orchard = useOrchard(stale, scope ?? '');
   const places = useMemo(
     () => (replay ? new Map<string, Destination>() : destinations(streets, orchard.value?.issues)),
     [replay, streets, orchard.value],
   );
   const pinScopes = useMemo(() => workPinScopes(places), [places]);
   const areaCount = pages.filter((p) => p.area.first === p.index).length;
-  const [visiting, setVisiting] = useState<{ id: string; issue: boolean } | null>(null);
+  const [visiting, setVisiting] = useScopedState<{ id: string; issue: boolean } | null>(scope ?? '', () => null);
   const spot = visiting && places.get(visiting.id);
 
-  const [anchor, setAnchor] = useState(() => {
+  const [anchor, setAnchor] = useScopedState<string | null>(projectWork?.arriving ? scope + ' arriving' : scope ?? '', () => {
     if (projectWork?.currentActorId && actors.has(projectWork.currentActorId)) return projectWork.currentActorId;
     if (streets.length <= 2) return null;
     return (people.find((r) => r.requests > 0) ?? people.find(working))?.actor.id ?? null;
   });
   const [paused, pause] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   const [links, toggleLinks] = useState(false);
-  const [mounted, setMounted] = useState<{ scope: string | undefined; scene: Scene }>();
-  const loaded = mounted && mounted.scope === scope ? mounted.scene : null;
+  const [mounted, setMounted] = useState<{ stage: string | undefined; scene: Scene }>();
+  const loaded = mounted && mounted.stage === stage ? mounted.scene : null;
   const ready = loaded !== null;
   // Streets, surveys and travel stay verified without the roster. Only the agents are withheld while it is stale.
   const onFoot = !overview && live;
   // A parked page canvas can supply an anonymous departure position when adopted.
-  const awaitingDeparture = !ready && bridge?.canvas && projectWork?.pageBridge && outing?.gate;
-  const lastStreetOwner = useRef<CoastalOuting['previousCheckout']>(undefined);
+  const awaitingDeparture = !ready && bridge?.canvas && projectWork?.pageBridge && outing?.gate && !stance;
+  const lastStreetOwner = useScopedRef<CoastalOuting['previousCheckout']>(scope ?? '', () => undefined);
   const streetActor = outing?.owner === undefined ? undefined : actors.get(outing.owner);
   const currentActor = projectWork?.currentActorId === undefined ? undefined : actors.get(projectWork.currentActorId);
   const streetScope = scope ?? '';
@@ -291,7 +301,7 @@ export function Village({
       lastStreetOwner.current = streetActor.checkout
         ? { scope: streetScope, actorId: streetActor.id, checkout: streetActor.checkout } : undefined;
     }
-    if (!outing) return;
+    if (!outing || projectWork?.arriving) return;
     if (!people.length && outing.owner !== undefined) {
       const last = lastStreetOwner.current;
       const previousCheckout = last?.scope === streetScope && last.actorId === outing.owner ? last : undefined;
@@ -303,7 +313,18 @@ export function Village({
       const { previousCheckout } = outing;
       setOuting({ owner: outing.owner, ...(previousCheckout && { previousCheckout }) });
     }
-  }, [actorsAvailable, currentActor, outing, people.length, streetActor, streetScope]);
+  }, [actorsAvailable, currentActor, outing, people.length, streetActor, streetScope, projectWork?.arriving]);
+  const visited = useRef(scope);
+  useLayoutEffect(() => {
+    if (visited.current === scope) return;
+    visited.current = scope;
+    watch.stop();
+    // The control that opened this project is spent. Leave any other focus in the host alone.
+    const walk = town.current?.querySelector<HTMLElement>('.td-walk');
+    const focused = walk?.ownerDocument.activeElement;
+    if (focused && (focused === focused.ownerDocument.body || focused.closest('.td-project-navigation-controls')))
+      walk!.focus({ preventScroll: true });
+  }, [scope]);
   useLayoutEffect(() => {
     if (!onFoot && returnToWalk.current) {
       returnToWalk.current = false;
@@ -569,6 +590,8 @@ export function Village({
       if (!frame && !spot && streets.length > 1 && anchor && anchor === projectWork?.currentActorId)
         loaded.visit(index);
     }
+    // The resident to return to arrives with the roster.
+    if (projectWork?.arriving) return;
     const origin = sourceReturn.current;
     sourceReturn.current = undefined;
     if (origin && !stale && origin.actorId === frame && sourceButton.current &&
@@ -588,7 +611,7 @@ export function Village({
     slot.replaceChildren(canvas);
     host.current = canvas;
     return () => { host.current = null; };
-  }, [scope, bridge]);
+  }, [stage, bridge]);
   useEffect(() => {
     const canvas = host.current!;
     const media = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -627,11 +650,12 @@ export function Village({
             (id) => select.current(id),
             (id) => travel.current(id),
             (index, fit) => travelStreet.current(index, fit),
-            squadHash(scope ?? 'Bramblewick'),
+            squadHash(stage ?? 'Bramblewick'),
             bridge,
           );
           graphics.current = scene;
-          setMounted({ scope, scene });
+          setMounted({ stage, scene });
+          if (stance?.overview) scene.restore(stance.overview);
         } catch {
           fallback();
         }
@@ -647,7 +671,7 @@ export function Village({
       graphics.current?.close();
       graphics.current = null;
     };
-  }, [scope, bridge]);
+  }, [stage, bridge]);
   function walk(next: number, fit = false) {
     if (replay) {
       setRecording(stopReplay(replay));
@@ -777,9 +801,9 @@ export function Village({
           onWheel={() => navigation.current++}
         >
           <div ref={canvasSlot} style={{ display: 'contents' }} />
-          {awaitingDeparture ? openingStreet : <Suspense fallback={openingStreet}>
-            {onFoot && !ready && <span className="td-town-loading">Opening streets…</span>}
-            <CoastalWalk key={scope} world={loaded} unavailable={unavailableGraphics} people={people} actorsAvailable={actorsAvailable && live && !stale && !scrubbing && !replay}
+          {awaitingDeparture ? openingStreet : <Suspense fallback={stance ? null : openingStreet}>
+            {onFoot && !ready && !stance && <span className="td-town-loading">Opening streets…</span>}
+            <CoastalWalk key={stage} world={loaded} bridge={bridge} stance={stance} unavailable={unavailableGraphics} people={people} actorsAvailable={actorsAvailable && live && !stale && !scrubbing && !replay}
               partialRoster={partialRoster} ownerId={outing ? outing.owner : streetOwner()?.actor.id}
               outing={outing} returnGate={outing?.gate} overview={!onFoot}
               mapTags={live && !replay && !stale && !drawerOpen && !exploring ? tags : []}
@@ -802,7 +826,7 @@ export function Village({
               requests={onShowRequests} discriminators={discriminators} />
           </Suspense>}
           {!onFoot && <>
-          {!ready && (
+          {!ready && !stance && (
             <span className="td-town-loading" role="status">
               Opening the village…
             </span>
