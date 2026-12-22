@@ -156,6 +156,8 @@ it('hangs each street board where it can be picked', () => {
   const rooms = Array.from({ length: 6 }, (_, i) => ({ id: 'street:' + i, kind: 'street', title: 'src/' + i, detail: '', actions: [], folder: true }));
   gateBoard(workshop, { civic: { key: 'k', theme: 'gatehouse', title: 'Town', facts: [] }, rooms } as unknown as CivicView);
   root.updateMatrixWorld(true);
+  // Only batching lays a part's own colour. A loose board would be drawn white.
+  root.traverse(part => { if (part instanceof T.Mesh) expect(part).toBeInstanceOf(T.InstancedMesh); });
   const picked = new Set<string>();
   for (const x of [-.47, .47]) for (const y of [1.74, 1.28, .82]) {
     const [hit] = new T.Raycaster(v(x, y, 4), v(0, 0, -1)).intersectObject(root);

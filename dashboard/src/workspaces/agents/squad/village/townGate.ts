@@ -239,5 +239,6 @@ export function gateBoard(parent: T.Group, view: CivicView) {
     place.name = 'civic-room';
     place.userData.civicRoom = room.id;
     plate(place, room.title.length > 26 ? '…' + room.title.slice(-25) : room.title, 0, 0, 0, .86, .34, '#33241f', '#ffedc8', room.detail);
+    batch(place);
   }
 }
