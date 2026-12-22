@@ -154,19 +154,17 @@ print(json.dumps(dict(bazel=scope["changed_paths_reach_bazel"](paths, len(paths)
       if (typeof result?.bazel !== "boolean" || typeof result.grammar !== "boolean") throw Error("Invalid scope result");
       return result as { bazel: boolean; grammar: boolean };
     },
-    async worktree<T>(dir: string, p: Pull, merge: string, run: (cwd: string) => Promise<T>) {
+    /** Cleanup failures go to `report`, because they must not replace the check's own result or error. */
+    async worktree<T>(dir: string, p: Pull, merge: string, run: (cwd: string) => Promise<T>, report: (message: string) => void = console.error) {
       const cwd = join(dir, "src");
       await local(["worktree", "add", "--quiet", "--detach", cwd, merge]);
-      let failed = true;
       try {
         if (await local(["show", "-s", "--format=%H %P", "HEAD"], cwd) !== [merge, p.target, p.head].join(" "))
           throw Error("Test merge or parents changed");
-        const result = await run(cwd);
-        failed = false;
-        return result;
+        return await run(cwd);
       } finally {
         await local(["worktree", "remove", "--force", "--force", cwd], directory, undefined, AbortSignal.timeout(60000))
-          .catch(error => { if (!failed) throw error; });
+          .catch(error => report("Worktree cleanup failed: " + error));
       }
     },
   };

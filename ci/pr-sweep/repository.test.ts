@@ -259,6 +259,20 @@ test("worktree runs in the verified merge and always removes its checkout", asyn
   await assert.rejects(db.worktree(work, p, merge, async () => { throw Error("step failed"); }), /step failed/);
   assert.deepEqual(await readdir(work), []);
 
+  // Git refuses to remove a checkout without its .git file. The check's own outcome must survive that.
+  for (const [name, outcome] of [["failed", async () => 7], ["threw", async () => { throw Error("step failed"); }]] as const) {
+    const dir = join(o.root, name), reports: string[] = [];
+    await mkdir(dir);
+    const done = db.worktree(dir, p, merge, async cwd => {
+      await rm(join(cwd, ".git"));
+      return outcome();
+    }, message => reports.push(message));
+    if (name === "failed") assert.equal(await done, 7);
+    else await assert.rejects(done, /step failed/);
+    assert.equal(reports.length, 1);
+    assert.match(reports[0], /Worktree cleanup failed/);
+  }
+
   // A commit whose parents are not [target, head] is not the verified test merge.
   await assert.rejects(db.worktree(work, p, head, async () => assert.fail("must not run")), /Test merge or parents changed/);
   assert.deepEqual(await readdir(work), []);

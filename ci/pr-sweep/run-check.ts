@@ -149,7 +149,7 @@ export async function runCheck(db: Repository, p: Pull, merge: string, recipe: R
         }
       }
       return 0;
-    });
+    }, message => writeSync(log.fd, message + "\n"));
     return { exit, state: exit ? "failed" : "passed", reason: "", milliseconds: Date.now() - start };
   } catch (error) {
     return { exit: null, state: cancel.aborted ? "cancelled" : "unknown", reason: String(error), milliseconds: Date.now() - start };
