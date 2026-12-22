@@ -10,6 +10,7 @@ import { dispose, v } from './models.ts';
 import { streetKit } from './streetKit.ts';
 import { walkCourse } from './threadTravel.ts';
 import { advance } from './walkRoad.ts';
+import { claimLand } from './worldPlan.ts';
 import { WALK_EYE_HEIGHT } from './walking.ts';
 
 const project = { id: 'lib', label: 'Library', group: 'Local' };
@@ -19,7 +20,9 @@ function file(path: string) {
 const root = { checkoutId: 'app', total: 1, entries: [file('index.ts')], largest: [] };
 const neighbors = [...root.entries, file('main.ts'), { ...file('src'), files: 1420, folder: true }, file('menu.ts')];
 const remote = [file('index.ts'), file('view.ts'), file('helpers.ts'), file('events.ts')];
-const table = landTable(['app', project.id]);
+// Keep the coast short enough to mount whole: two estates and a gate on the lane between them.
+const table = { gates: new Map([[project.id, 8 * surveySize]]), land: landTable([]).land };
+for (const id of ['app', project.id]) table.land = claimLand({ ...table, gates: new Map() }, id, 8).land;
 const sites = [
   ...districtPlaces([project], { ...root, entries: neighbors, total: neighbors.length }, 0, [], table, 'app'),
   ...regionStreet(project, 'library', remote.slice(0, 2), table, surveySize - 2),
@@ -71,7 +74,7 @@ it('supports every gate on a one-file lane and on the same street after streamin
       street.update(plots, []);
       // The map must mount the very same meshes that support the walker.
       // Gates and visiting doors stand in their own bands further up the spine.
-      const radius = Math.max(110, center.z + 10, ...plots.map(plot => Math.hypot(plot.x - center.x, plot.z - center.z) + 10));
+      const radius = Math.max(110, ...plots.map(plot => Math.hypot(plot.x - center.x, plot.z - center.z) + 10));
       street.focus(center, first.key, { center, radius });
       scene.updateMatrixWorld(true);
       return plots.map(plot => {

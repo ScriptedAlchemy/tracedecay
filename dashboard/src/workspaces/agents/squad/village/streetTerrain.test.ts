@@ -245,7 +245,11 @@ it('keeps the harbor open and streams continuous planted ground even on a sparse
           continue;
         }
         if (part.parent?.name !== 'street-meadow' || radius < 0.1) continue;
-        roots.push(v().applyMatrix4(matrix).applyMatrix4(part.matrixWorld));
+        // A large tree's upper trunk is as thick as a sapling. Its foot is the lowest piece on that spot.
+        const root = v().applyMatrix4(matrix).applyMatrix4(part.matrixWorld);
+        const same = roots.findIndex(({ x, z }) => Math.hypot(x - root.x, z - root.z) < .01);
+        if (same < 0) roots.push(root);
+        else if (root.y < roots[same]!.y) roots[same] = root;
       }
     });
     expect(orchardRoots.length).toBeGreaterThan(0);

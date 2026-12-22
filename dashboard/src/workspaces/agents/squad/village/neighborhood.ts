@@ -85,12 +85,13 @@ export function rowsNear(centre: number, distance: number, estates: ReadonlyMap<
 // depth-first order, so the pages already read point to the terrace ahead.
 export function streetIndex() {
   const pages = new Map<string, PageAddress & { rows: ReadonlySet<number> }>();
-  const frontier = new Map<string, PageAddress>([[pageKey({ directory: '', offset: 0 }), { directory: '', offset: 0 }]]);
+  const frontier = new Map<string, PageAddress>();
   let settled: Set<number> | undefined;
   function expect(address: PageAddress) {
     const key = pageKey(address);
     if (!pages.has(key) && pages.size + frontier.size < addressBudget) frontier.set(key, address);
   }
+  expect({ directory: '', offset: 0 });
   return {
     record(address: PageAddress, survey: RepositorySurvey, rows: ReadonlySet<number>) {
       const key = pageKey(address);

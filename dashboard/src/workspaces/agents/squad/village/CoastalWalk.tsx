@@ -6,7 +6,7 @@ import { useCheckoutLandings } from './useCheckoutLandings.tsx';
 import { tipLabel } from './wear.ts';
 import { useRegionWalk } from './RegionWalk.tsx';
 import { landNeeded, pageRows } from './neighborhood.ts';
-import { bandLanes, homeParcel } from './worldPlan.ts';
+import { bandLanes, gateLot, homeParcel } from './worldPlan.ts';
 import { useThreadTravel } from './useThreadTravel.ts';
 import { CandidateReview, ReviewToggle } from './CandidateReview.tsx';
 import { FolderScale } from './FolderScale.tsx';
@@ -301,23 +301,23 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
   }, [reader]);
   useLayoutEffect(() => {
     if (overview || !pendingGate.current || !value || !reader) return;
-    // Opening a project from its own land changes its doors' actions, not the walker's place.
-    if (departure?.lane && projectTravel?.currentId && standsOn(region.table, projectTravel.currentId, departure.lane)) {
-      pendingGate.current = undefined;
-      return;
-    }
     const { bookmark } = location;
-    const gate = pendingGate.current(value.checkoutId);
+    // Opening a project from its own land changes what its doors do, not where the walker stands.
+    // At its gate, a saved file door is still worth walking back to.
+    const currentId = projectTravel?.currentId;
+    const settled = !!departure?.lane && !!currentId && standsOn(region.table, currentId, departure.lane);
+    const inside = settled && gateLot(region.table, currentId)?.lane !== departure.lane!.lane;
+    const gate = inside ? undefined : pendingGate.current(value.checkoutId);
     if (!gate || bookmark.manual || destination || following || directory || offset || value.source) {
       pendingGate.current = undefined;
-      if (departure && !bookmark.manual && !destination && !following) region.go('hall', 'square');
+      if (departure && !settled && !bookmark.manual && !destination && !following) region.go('hall', 'square');
       return;
     }
     function missed() {
       pendingGate.current = undefined;
       if (!bookmark.manual) {
         setMissedGate(true);
-        if (departure) region.go('hall', 'square');
+        if (departure && !settled) region.go('hall', 'square');
       }
     }
     const address = fileAddress(value.checkoutId, gate.path);

@@ -8,7 +8,7 @@ import { addresses, coastalCamera, coastalRoute } from './coastalRoutes.ts';
 import { currentHomes } from './history.ts';
 import { batch, dispose, group, v } from './models.ts';
 import type { Resident } from './residents.ts';
-import { frameWalk, districtPlaces, districtRoute } from './coastalDistrict.ts';
+import { frameWalk, districtPlaces, districtRoute, surveySize } from './coastalDistrict.ts';
 import { walkCourse } from './threadTravel.ts';
 import { springGarden } from './springGarden.ts';
 import { springFalls } from './springFalls.ts';
@@ -477,7 +477,7 @@ it.each([17, 116, 9041, 13773])('keeps the tracking camera clear of the garden b
   const camera = new PerspectiveCamera(55, 1.6, .055, 145);
   const ray = new Raycaster();
   const road = districtRoute(districtPlaces([], { checkoutId: 'local', total: 100,
-    entries: [{ path: 'app.ts', folder: false, files: 1, changed: 0, extension: '.ts' }], largest: [] }, 96)[0]!);
+    entries: [{ path: 'app.ts', folder: false, files: 1, changed: 0, extension: '.ts' }], largest: [] }, 32 * surveySize)[0]!);
   const obscured = new Map<string, string>();
   for (const path of ['forge', 'mill', 'library', 'glasshouse', 'observatory', 'cottage'] as const) {
     const city = coastalRoute(path);

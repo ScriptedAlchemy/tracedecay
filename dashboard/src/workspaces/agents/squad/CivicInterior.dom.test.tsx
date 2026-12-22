@@ -137,7 +137,8 @@ it.each(['immediately', 'before Space', 'while inside'])('keeps keyboard focus a
     projectWork={{ readMap, readPlaces: async () => ({ state: 'unavailable' }) }}
     projectTravel={{ title: 'Orchard', currentId: 'orchard', places, picker: null, readRegion, visit }} />);
   const walk = await openWalk();
-  if (timing !== 'immediately') await waitFor(() => expect(readMap).toHaveBeenCalled());
+  if (timing === 'immediately') await within(walk).findByText('No surveyed doors here.');
+  else await waitFor(() => expect(readMap).toHaveBeenCalled());
   const ui = within(walk);
   choose(walk, 'Project · Harbor');
   walkToGate(walk);
@@ -164,7 +165,7 @@ it.each(['immediately', 'before Space', 'while inside'])('keeps keyboard focus a
   expect(document.activeElement).toBe(walk);
   expect(walk.dataset.zone).toBe('Gate');
   expect(walk.dataset.road).toBe(road);
-  expect(readRegion).not.toHaveBeenCalled();
+  expect(walk.dataset.follow).toBeUndefined();
   expect(visit).not.toHaveBeenCalled();
 });
 
@@ -174,6 +175,8 @@ async function holdAtHarborGate(readRegion: (id: string) => Promise<RepositorySu
     projectTravel={{ title: 'Orchard', currentId: 'orchard', places: [{ id: 'harbor', label: 'Harbor', group: 'Team' }],
       picker: null, readRegion, visit: vi.fn() }} />);
   const walk = await openWalk();
+  // The local map must not arrive halfway through the held stop.
+  await within(walk).findByText('No surveyed doors here.');
   choose(walk, 'Project · Harbor');
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   holdToGate(walk);
@@ -186,7 +189,8 @@ it('stays at the project gate when its gatehouse opens before a held crossing ha
   const walk = await holdAtHarborGate(readRegion);
   await act(() => vi.advanceTimersByTimeAsync(650));
   fireEvent.keyUp(walk, { key: 'ArrowUp' });
-  expect(readRegion).toHaveBeenCalledOnce();
+  // Approaching the gate may already be reading the street. The crossing asks for it again.
+  expect(readRegion).toHaveBeenCalled();
   const road = walk.dataset.road;
   fireEvent.click(within(walk).getByRole('button', { name: 'Look inside' }));
   await act(async () => { admit(survey([entry('charts', true)])); });
@@ -202,10 +206,9 @@ it('does not walk through a project gate when a slow draw outlasts the stop and 
   const walk = await holdAtHarborGate(readRegion);
   // However long the page stalls, the overdue timer fires once.
   await act(async () => { vi.advanceTimersToNextTimer(); });
-  expect(readRegion).not.toHaveBeenCalled();
+  expect(walk.dataset.follow).toBeUndefined();
   fireEvent.keyUp(walk, { key: 'ArrowUp' });
   await act(() => vi.advanceTimersByTimeAsync(650));
-  expect(readRegion).not.toHaveBeenCalled();
   expect(walk.dataset.zone).toBe('Gate');
   expect(walk.dataset.follow).toBeUndefined();
 });
@@ -215,9 +218,8 @@ it('walks through a project gate once forward stays held for the rest of the sto
   const walk = await holdAtHarborGate(readRegion);
   await act(async () => { vi.advanceTimersToNextTimer(); });
   await act(() => vi.advanceTimersByTimeAsync(550));
-  expect(readRegion).not.toHaveBeenCalled();
+  expect(walk.dataset.follow).toBeUndefined();
   await act(() => vi.advanceTimersByTimeAsync(50));
-  expect(readRegion).toHaveBeenCalledOnce();
   expect(walk.dataset.follow).toBe('walking');
 });
 

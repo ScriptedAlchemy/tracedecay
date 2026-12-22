@@ -9,7 +9,7 @@ import {
 } from './model.ts';
 import { coastalHarbor } from './village/coastalHarbor.ts';
 import { dispose } from './village/models.ts';
-import { districtPlaces, districtRoute, type DistrictSite } from './village/coastalDistrict.ts';
+import { districtPlaces, districtRoute, placeTable, type DistrictSite } from './village/coastalDistrict.ts';
 import { addresses, coastalRoute } from './village/coastalRoutes.ts';
 import { streetKit } from './village/streetKit.ts';
 import { crossing, roadPosition } from './village/threadTravel.ts';
@@ -1136,6 +1136,38 @@ it('returns to a verified file gate without a resident and drops a changed check
     expect(readMap.mock.calls.map(([query]) => query.directory)).toEqual(['']);
     stale.unmount();
   }
+});
+
+it('stays at the project’s own gate when its workspace opens there, with every door where it was', async () => {
+  const places = ['home', 'away'].map(id => ({ id, label: id, group: 'stay-in-place' }));
+  const page = (id: string) => projectMap([{ ...entry(id + '.ts'), parcel: 0 }], 0, { checkoutId: id + '-tree', branch: 'main' });
+  const view = (id: string, more: Partial<ProjectWork> = {}) => <SquadView model={{ ...live, scope: id }} selectedId={null}
+    onSelect={vi.fn()} projectWork={{ readMap: async () => page(id), startOnFoot: true, ...more }}
+    projectTravel={{ title: id, places, currentId: id, visit: vi.fn(), picker: null, readRegion: async other => page(other) }} />;
+  const first = render(view('home'));
+  const before = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  await within(before).findByRole('option', { name: 'home.ts' });
+  chooseFootpath(before, 'Project · away');
+  walkTo(before, 'ArrowUp');
+  const visited = await within(before).findByRole<HTMLOptionElement>('option', { name: 'away · away.ts' });
+  const key = visited.value;
+  const gate = districtPlaces(places, undefined, 0, [], placeTable(places)).find(site => site.project?.id === 'away')!;
+  first.unmount();
+
+  departure = roadPosition({ path: gate.key, distance: districtRoute(gate).length, side: 0, facing: 1 }, gate);
+  const pageBridge = crossing();
+  pageBridge.park({ domElement: document.createElement('canvas'), renderLists: { dispose() {} }, dispose() {},
+    forceContextLoss() {}, getContext: () => ({ isContextLost: () => false }) } as unknown as WebGLRenderer, streetKit());
+  onTestFinished(pageBridge.release);
+  const { container } = render(view('away', { pageBridge, returnGate: () => undefined }));
+  await waitFor(() => expect(container.querySelector('.td-town[data-ready="true"]')).toBeTruthy());
+  await act(() => vi.dynamicImportSettled());
+  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  expect((await within(walk).findByRole<HTMLOptionElement>('option', { name: 'away.ts' })).value).toBe(key);
+  await waitFor(() => expect(walk.dataset.road).toBe(gate.key));
+  runFrames(5);
+  expect(walk.dataset.zone).toBe('Gate');
+  expect(walk.dataset.follow).toBeUndefined();
 });
 
 it('finishes a retained page crossing at the verified sidestep, facing and camera', async () => {
