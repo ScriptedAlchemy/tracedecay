@@ -9,12 +9,20 @@ on:
       - "plugin/**"
       - "plugin/cursor-native-extension/**"
       - "tests/fixtures/cursor-schemas/**"
+      - "scripts/check-agent-guidance.mjs"
+      - "tests/agent_guidance_check_test.mjs"
+      - "package.json"
+      - "pnpm-lock.yaml"
       - ".github/workflows/plugin-validation.yml"
   pull_request:
     paths:
       - "plugin/**"
       - "plugin/cursor-native-extension/**"
       - "tests/fixtures/cursor-schemas/**"
+      - "scripts/check-agent-guidance.mjs"
+      - "tests/agent_guidance_check_test.mjs"
+      - "package.json"
+      - "pnpm-lock.yaml"
       - ".github/workflows/plugin-validation.yml"
   workflow_dispatch:
 
@@ -67,6 +75,26 @@ jobs:
                 || { echo "invalid JSON: $f" >&2; exit 1; }
               echo "ok: $f"
             done
+
+  agent-guidance:
+    name: Agent guidance
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+
+      - uses: ./.github/actions/setup-pnpm
+
+      - name: Check that guidance names only real tools and commands
+        run: node scripts/check-agent-guidance.mjs
+
+      - name: Test the check
+        run: node --test tests/agent_guidance_check_test.mjs
 
   claude-native-validation:
     name: Claude native plugin validation
