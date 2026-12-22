@@ -60,16 +60,16 @@ const pauseCauses: Record<Paused['reason'], string> = {
   'background-off': 'Summaries are paused because model use is off for TraceDecay or paused for all plugins. T3 did not send the request. To allow it, open T3 Settings → Labs → Zack → Plugin model use.',
   'daily-limit': 'Summaries are paused because TraceDecay reached its daily model call limit. T3 did not send the request. The count resets at midnight on the T3 server.',
   'not-started': 'Summaries are paused because T3 did not start the next request. TraceDecay has no record of sending it.',
-  'thread-busy': 'Summaries wait while this thread is working. They continue when the current run ends.',
+  'thread-busy': 'Summaries wait while this thread is working.',
   'thread-changed': 'Summaries are paused because this thread changed while T3 was starting the next request. T3 did not send it.',
   'model-unavailable': 'Summaries are paused because T3 could not use the selected model for the next step. T3 did not send the request.',
   stalled: 'A summary stopped before it finished, and T3 recorded no reason.',
   waiting: 'Some runs in this thread still need a summary.',
 };
 const pauseResumes: Partial<Record<Paused['reason'], string>> = {
-  'background-off': 'Once model use is on, each',
-  'daily-limit': 'After midnight, each',
-  'model-unavailable': 'Once the model is available, each',
+  'background-off': 'Once model use is on, a',
+  'daily-limit': 'After midnight, a',
+  'model-unavailable': 'Once the model is available, a',
 };
 type Stopped = NonNullable<Extract<Report, { state: 'ready' }>['stopped']>[number];
 const stopCauses: Record<Stopped['reason'], string> = {
@@ -91,8 +91,8 @@ function PausedStatus({ paused: { reason, resuming, runs, savedSteps, dropped } 
     {(runs > 0 || dropped > 0) && <p>{runs > 0 && `${count(runs, 'run is', 'runs are')} waiting for a summary.`}
       {savedSteps > 0 && ` ${count(savedSteps, 'finished step is', 'finished steps are')} saved and won’t be requested again.`}
       {dropped > 0 && ` ${count(dropped, 'older run was', 'older runs were')} left out because at most ${maxPausedRuns} can wait.`}</p>}
-    {runs > 0 && <p>{pauseResumes[reason] ?? 'Each'} run that completes in this thread gets its own summary, then resumes one waiting run,
-      newest first. Your opt-in and saved summaries are unchanged.</p>}
+    {runs > 0 && <p>{pauseResumes[reason] ?? 'A'} run that ends and leaves this thread quiet starts at most two summaries, newest first.
+      Other runs wait until you continue them or another run completes. Your opt-in and saved summaries are unchanged.</p>}
   </>;
 }
 
@@ -358,7 +358,7 @@ function SummaryDetails({ scope: { environmentId, projectId, threadId }, activit
         onClick={() => void send({ id: crypto.randomUUID(), resume: { ...(paused.unfinished && { unfinished: paused.unfinished }), ...lost } })}>
         {continueLabel}{paused.runs > 1 && ` (${paused.runs} waiting)`}
       </button>{' '}
-      <small>{paused.resuming ? 'Available when the current summary ends.' : paused.reason === 'thread-busy' ? 'Not needed now. T3 continues these summaries by itself.' : `One click resumes one run and can use ${calls(paused.nextCalls)}. ${unsent}`}</small>
+      <small>{paused.resuming ? 'Available when the current summary ends.' : paused.reason === 'thread-busy' ? 'Available when the current run ends.' : `One click resumes one run and can use ${calls(paused.nextCalls)}. ${unsent}`}</small>
     </p>}
     {report && stopped && !busy && !pending && <StoppedRuns stopped={stopped} unlisted={'unlisted' in report ? report.unlisted ?? 0 : 0}
       onChoose={canResume && !paused?.resuming ? choice => void send({ id: crypto.randomUUID(), resume: { ...choice, ...lost } }) : undefined} />}

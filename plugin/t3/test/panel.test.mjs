@@ -759,7 +759,7 @@ test('the emitted summary panel explains each pause and continues it without tou
       const text = await show(reason, 'empty', { ...waiting, reason, savedSteps: reason === 'model-unavailable' ? 4 : 0 });
       assert.ok(text.includes(cause), text);
       assert.match(text, /1 run is waiting for a summary\./);
-      assert.match(text, /each run that completes in this thread gets its own summary, then resumes one waiting run, newest first\. Your opt-in and saved summaries are unchanged\./i);
+      assert.match(text, /a run that ends and leaves this thread quiet starts at most two summaries, newest first\. Other runs wait until you continue them or another run completes\. Your opt-in and saved summaries are unchanged\./i);
       assert.match(text, /One click resumes one run and can use up to 16 model calls\. T3 may count one call toward the daily limit without sending it\./);
       assert.doesNotMatch(text, advice);
       assert.doesNotMatch(text, /No summary yet/);
@@ -792,8 +792,8 @@ test('the emitted summary panel explains each pause and continues it without tou
     assert.deepEqual(await page.evaluate(() => window.commands.at(-1).input), { unfinished });
 
     const busy = await show('thread-busy', 'saved', { ...waiting, reason: 'thread-busy', runs: 2, savedSteps: 1 });
-    assert.match(busy, /Summaries wait while this thread is working\. They continue when the current run ends\./);
-    assert.match(busy, /Not needed now\. T3 continues these summaries by itself\./);
+    assert.match(busy, /Summaries wait while this thread is working\./);
+    assert.match(busy, /Available when the current run ends\./);
     assert.equal(await button('Continue summaries (2 waiting)').isDisabled(), true);
     const working = await show('resuming-two-more', 'saved', { ...waiting, reason: 'waiting', resuming: true, runs: 2, nextCalls: 7 });
     assert.match(working, /T3 is working on one summary\..*2 runs are waiting/);
