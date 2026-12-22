@@ -62,13 +62,19 @@ export function useRegionLand(places: readonly TravelPlace[] | undefined, active
   const read = useRef(readLand);
   useLayoutEffect(() => { read.current = readLand; });
   const ask = useRef<(id: string) => void>(() => {});
+  const answered = useRef({ scope: '', ids: new Set<string>() });
   const placed = useRef(places);
   useLayoutEffect(() => { placed.current = places; });
   useEffect(() => {
     if (!shared) return;
     const controller = new AbortController();
     const { signal } = controller;
-    const queue: { id: string; more: boolean }[] = JSON.parse(ids).map((id: string) => ({ id, more: false }));
+    // A settled place never moves, so a longer list only asks for the places it adds.
+    const listed = new Set<string>(JSON.parse(ids));
+    const known = answered.current.scope === scope ? [...answered.current.ids].filter(id => listed.has(id)) : [];
+    const settled = new Set(known);
+    answered.current = { scope, ids: settled };
+    const queue = [...listed].filter(id => !settled.has(id)).map(id => ({ id, more: false }));
     // Request land for the active project first. On a new coast it then gets the place nearest the quay.
     // Checkouts inside a project come after every project.
     const inner = new Set(placed.current?.flatMap(place => place.within === undefined ? [] : [place.id]));
@@ -95,6 +101,7 @@ export function useRegionLand(places: readonly TravelPlace[] | undefined, active
         const claim = await read.current!(id, more ? { more } : {}, signal);
         if (signal.aborted) return;
         missed.delete(id);
+        if (claim.land.length) settled.add(id);
         arrived.set(id, claim);
         if (inner.has(id) && !more) delivery ??= setTimeout(deliver, deliveryDelay);
         else deliver();

@@ -266,12 +266,14 @@ test('a destination replaced under the same ID and title withdraws its streets a
     const host = destinations([
       { ...projects[0], generation: 'alpha-1' }, { ...projects[1], label: 'Visited', generation: 'beta-1' },
     ]);
-    const members = { alpha: [], beta: [{ key: 'a'.repeat(64), name: 'inner', path: 'inner', generation: 'one' }] };
-    host.navigation.readProject = async (_identity, operation, _input, options) => {
+    const members = { alpha: [], beta: [{ key: 'a'.repeat(64), name: 'inner', path: 'inner', generation: 'one', repository: 'inner-id' }] };
+    host.navigation.readProject = async (_identity, operation, input, options) => {
       // A listing names checkouts. It is not a street read.
       if (operation.localId === 'project-members')
         return { ok: true, value: { members: members[options.scope.projectId], partial: false } };
       reads.push([operation.localId, options.scope.projectId]);
+      if (operation.localId === 'project-land' && input.repository)
+        return { ok: true, value: { gate: 2 ** 20 + 3, land: [{ band: 3, bands: 1, width: 1 }], settled: 3 } };
       if (operation.localId === 'project-land') return { ok: true, value: options.scope.projectId === 'beta'
         ? { gate: 1, land: [{ band: 2, bands: 1, width: 1 }], settled: 2 } : { gate: 0, land: [{ band: 1, bands: 1, width: 1 }], settled: 1 } };
       return operation.localId === 'project-map' ? { ok: true, value: survey } : forbidden;

@@ -19,10 +19,11 @@ const refreshDelay = 60_000, retryDelay = 5_000;
 const none: ReadonlyMap<string, ProjectMembers> = new Map();
 const memberId = (project: string, key: string) => JSON.stringify([project, key]);
 
-export function memberPlaces(project: Destination, checkoutId: string | undefined, members: readonly Member[]): ProjectMembers {
+export function memberPlaces(project: Destination, environmentId: string, checkoutId: string | undefined, members: readonly Member[]): ProjectMembers {
   const id = project.projectId;
   const places = members.map(({ key, name, path, within, generation, checkoutId, closed }): TravelPlace => ({
-    id: memberId(id, key), label: name, group: project.label, project: id,
+    // Land is kept per group, so a member shares the group of every other place.
+    id: memberId(id, key), label: name, group: environmentId, project: id,
     // A replaced project replaces everything inside it.
     generation: JSON.stringify([project.generation, generation]),
     within: within === undefined ? id : memberId(id, within),
@@ -54,7 +55,7 @@ export function useProjectMembers(read: Reader | undefined, environmentId: strin
         const result = await read!(identity, projectMembers, {}, { scope, signal, deadlineMs: 20000 }).catch(() => undefined);
         if (signal.aborted) return;
         if (result?.ok) {
-          const next = memberPlaces(project, result.value.checkoutId, result.value.members);
+          const next = memberPlaces(project, environmentId, result.value.checkoutId, result.value.members);
           if (result.value.partial) again = retryDelay;
           hold(before => JSON.stringify([before.get(project.projectId)?.places, before.get(project.projectId)?.checkoutId]) ===
             JSON.stringify([next.places, next.checkoutId]) ? before : new Map(before).set(project.projectId, next));

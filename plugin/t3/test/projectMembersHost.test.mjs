@@ -44,7 +44,7 @@ test('T3 reads every checkout in a project folder, keeps their land and refuses 
       const result = yield* runtime.invoke({ ...identity, generation: runtime.catalog[0].generation, operationId, operationVersion,
         requestId: 'members-' + ++requests, deadlineMs: 30000,
         scope: { type: 'project', environmentId: host.environmentId, projectId: 'alpha' }, input }, host.principal)
-        .pipe(Effect.mapError(({ code }) => new Error(operationId + ' ' + JSON.stringify(input) + ': ' + code)));
+        .pipe(Effect.mapError(({ code }) => new Error(operationId + ' ' + JSON.stringify(input) + ': ' + code + ' ' + JSON.stringify({ available: runtime.catalog[0]?.available, generation: runtime.catalog[0]?.generation, reason: runtime.catalog[0]?.reason ?? runtime.catalog[0]?.error }))));
       return result.value;
     });
     const patient = effect => Effect.gen(function* () {
