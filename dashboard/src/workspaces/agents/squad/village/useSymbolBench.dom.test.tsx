@@ -16,7 +16,9 @@ it('reads one edit once at its door, and trusts the building only while its byte
   expect(read).not.toHaveBeenCalled();
   rerender({ posts: [post(1)], gate: 'door' });
   await waitFor(() => expect(result.current.bench?.name).toBe('load'));
+  rerender({ posts: [post(1)], gate: undefined });
   rerender({ posts: [post(1)], gate: 'door' });
+  expect(result.current.bench?.name).toBe('load');
   expect(read).toHaveBeenCalledTimes(1);
   expect(result.current.attending).toBeUndefined();
   act(() => result.current.show(house('one')));

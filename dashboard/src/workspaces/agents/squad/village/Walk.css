@@ -220,7 +220,8 @@
 @container street (max-width: 675px) {
   .td-walk { --door-width: 8.25rem; }
   /* The title and the street controls fill both upper corners. */
-  .td-walk-work { top: 262px; font-size: 12px; }
+  .td-walk-work { top: 252px; font-size: 12px; }
+  .td-walk > .td-walk-attending { top: 52px; }
   .td-walk-compass, .td-walk-look, .td-walk-hint, .td-walk-dock kbd { display: none; }
   .td-walk-actions { flex-direction: column; align-items: flex-end; max-width: 42%; }
   .td-walk-actions button { max-width: 100%; }

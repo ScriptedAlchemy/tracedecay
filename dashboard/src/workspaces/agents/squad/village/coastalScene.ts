@@ -635,7 +635,7 @@ export function coastalScene(
       if (interior || reduced.matches || map.frozen) return false;
       // Read the matrices updated by the last render, including a dragged camera.
       frustum.setFromProjectionMatrix(projection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
-      return map.operator?.state === 'composing' || frustum.intersectsBox(channel);
+      return map.operator?.state === 'composing' || (!map.replay && actors.busy) || frustum.intersectsBox(channel);
     },
     render() {
       const canvas = renderer.domElement;

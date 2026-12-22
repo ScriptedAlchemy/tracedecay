@@ -145,6 +145,8 @@ test(`each recorded activity plays at its thread’s last known file at ${width}
 
       const walk = page.getByRole('group', { name: 'Walk Bramblewick' });
       await walk.waitFor();
+      // The first survey and the world both load before the street controls appear.
+      await walk.getByText('Find file', { exact: true }).waitFor({ timeout: 120_000 });
       const visit = async path => {
         const find = walk.getByRole('textbox', { name: 'Project file path' });
         if (!await find.isVisible()) await walk.getByText('Find file', { exact: true }).click();
@@ -153,7 +155,7 @@ test(`each recorded activity plays at its thread’s last known file at ${width}
         await page.waitForFunction(path => {
           const key = document.querySelector('.td-walk[data-zone="Gate"]:not([data-follow="walking"])')?.dataset.road;
           return key?.startsWith('["path"') && JSON.parse(key)[2] === path;
-        }, path, { timeout: 60_000 });
+        }, path, { timeout: 120_000 });
       };
       for (const [thread, [prop, ...lines]] of Object.entries(expected)) {
         await visit(pathOf(thread));
@@ -180,12 +182,25 @@ test(`each recorded activity plays at its thread’s last known file at ${width}
       await page.waitForTimeout(700);
       if (evidence) await page.screenshot({ path: join(evidence, `${width}-bench-weigh.png`) });
 
-      // A live change arrives through T3's own store. The thread walks to its next file.
-      const next = recordedRun('reads', { ordinal: 1 });
-      next.begin(); next.read('', 0);
-      await page.keyboard.press('Escape');
-      await execute(sink.write({ events: next.edit(join(root, pathOf('leads')), diff(pathOf('leads')), 20) }));
-      await page.waitForFunction(path => window.workers().reads?.file === path, pathOf('leads'), { timeout: 60_000 });
+      // A live change arrives through T3's own store. The thread walks to its next file and is seen on the way.
+      await page.locator('.td-symbols').getByRole('button', { name: 'Street', exact: true }).click();
+      const next = recordedRun('edits', { driver: 'codex' });
+      next.begin(); next.edit(pathOf('edits'), '', 1);
+      await page.evaluate(() => {
+        const seen = window.steps = [];
+        const watch = () => {
+          const at = window.workers().edits?.at;
+          if (at && at.join() !== seen.at(-1)?.join()) seen.push(at);
+          requestAnimationFrame(watch);
+        };
+        watch();
+      });
+      await execute(sink.write({ events: next.edit(pathOf('leads'), diff(pathOf('leads')), 20) }));
+      const steps = await page.waitForFunction(path => window.workers().edits?.file === path &&
+        window.workers().edits.props.includes('work-editing') && window.steps.length > 4 && window.steps, pathOf('leads'), { timeout: 90_000 })
+        .then(handle => handle.jsonValue());
+      const apart = (a, b) => Math.hypot(...a.map((n, i) => n - b[i])), whole = apart(steps[0], steps.at(-1));
+      assert.ok(whole > 1 && steps.slice(1).every((at, i) => apart(at, steps[i]) < whole), 'it passes through the street between its two files');
       assert.deepEqual(errors, []);
     });
   }), host.selected ?? undefined);

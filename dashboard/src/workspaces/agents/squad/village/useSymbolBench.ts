@@ -22,7 +22,8 @@ export function useSymbolBench(posts: readonly ResidentPost[], gate: string | un
   const edited = read && post?.visit.reason === 'Last edit' ? post : undefined;
   const asked = edited && JSON.stringify([edited.visit.scope, edited.row.actor.id, edited.visit.path, edited.visit.at]);
   useEffect(() => {
-    if (!asked || !edited || !read) return;
+    // A proof already held stays good. The building's digest decides whether it still applies.
+    if (!asked || !edited || !read || (found?.asked === asked && found.bench)) return;
     const controller = new AbortController();
     const { actor } = edited.row;
     void read(actor, edited.visit.path!, controller.signal).catch(() => undefined).then(bench => {

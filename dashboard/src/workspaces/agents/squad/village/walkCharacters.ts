@@ -46,18 +46,20 @@ export function walkCharacters(
       }
     }
   }
-  /** Draws one frame of a figure's work. Returns true while it needs another. */
+  let busy = false;
+  /** Draws one frame of a figure's work. Returns true while it needs another at once. Work at one spot is only `busy`. */
   function perform(figure: Figure, now: number, still: boolean, walking: boolean, near: boolean) {
     const { active, status, work } = figure.actor.userData as WalkCharacter;
     const { scene, pose } = figure;
     if (!scene || !pose) return false;
     const pending = scene.follow(work, now, { still, away: walking });
-    const moving = !still && near && (walking || lively(scene.kind));
-    const seconds = moving ? now / 1000 : 0;
+    const working = !still && near && !walking && lively(scene.kind);
+    busy ||= working;
+    const seconds = working || (walking && !still) ? now / 1000 : 0;
     pose(seconds, active, false, status === 'failed' ? 'failed' : status === 'request', false,
       walking ? active : scene.kind === 'working');
     scene.pose(seconds, { away: walking });
-    return moving || pending;
+    return walking || pending;
   }
   function update(people: readonly WalkCharacter[]) {
     let changed = false;
@@ -119,6 +121,7 @@ export function walkCharacters(
   function advance(streets: Parameters<ReturnType<typeof residentTravel>>[1], now: number, still: boolean,
     yard?: (actorId: string) => T.Vector3 | undefined, eye?: T.Vector3) {
     let moving = false;
+    busy = false;
     for (const figure of figures.values()) {
       const { actor } = figure;
       const { visit, actorId } = actor.userData as WalkCharacter;
@@ -188,6 +191,8 @@ export function walkCharacters(
       player.actor.visible = live;
       for (const { actor } of figures.values()) actor.visible = live;
     },
+    /** Someone near the camera is at work. Its motion can keep the slow pace of the water. */
+    get busy() { return busy; },
     get gate() { return figures.get('gate')?.actor; },
   };
 }

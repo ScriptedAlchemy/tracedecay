@@ -76,12 +76,15 @@ it('runs tests where the thread was last seen, says that no file is recorded, an
   const row = worker('a', [tests]), eye = v(sites[0]!.x, 2, sites[0]!.z);
   expect(people(row)[0]).toMatchObject({ work: 'testing', doing: ['Running tests'], placed: false, visit: { path: paths[0], reason: 'Last edit' } });
   cast.update(people(row));
-  const moving = cast.advance(roads, 0, false, undefined, eye);
-  expect(moving).toBe(true);
+  // Work at one spot keeps the slow pace of the water. It never asks for the next frame at once.
+  expect(cast.advance(roads, 0, false, undefined, eye)).toBe(false);
+  expect(cast.busy).toBe(true);
   expect(scene.getObjectByName('work-testing')).toBeDefined();
   // The same work far from the camera, or with reduced motion, needs no more frames.
-  expect(cast.advance(roads, 10, false, undefined, v(500, 0, 500))).toBe(false);
-  expect(cast.advance(roads, 20, true, undefined, eye)).toBe(false);
+  for (const [still, from] of [[false, v(500, 0, 500)], [true, eye]] as const) {
+    expect(cast.advance(roads, 10, still, undefined, from)).toBe(false);
+    expect(cast.busy).toBe(false);
+  }
   expect(scene.getObjectByName('work-testing')).toBeDefined();
   cast.update(people(worker('a', [], paths[1], '2026-12-14T00:00:09Z')));
   expect(cast.advance(roads, 2000, false, undefined, eye)).toBe(true);
