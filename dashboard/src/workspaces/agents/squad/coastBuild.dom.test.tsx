@@ -7,7 +7,7 @@ import { addresses, coastalRoute } from './village/coastalRoutes.ts';
 import './village/CoastalWalk.tsx';
 
 // The coast takes `limit` steps to build. `crowded` counts steps that shared a task with the one before.
-const build = vi.hoisted(() => ({ steps: 0, crowded: 0, busy: false, retired: 0, scenes: 0, limit: 0 }));
+const build = vi.hoisted(() => ({ steps: 0, crowded: 0, busy: false, retired: 0, scenes: 0, limit: 0, look: undefined as unknown }));
 vi.mock('./village/world.ts', () => ({ mountWorld: () => ({
   update() {}, reset() {}, presence() {}, visit() {}, close() {}, wake() {}, seed: 1, software: false, raised: false,
   streets: () => ({ seed: 1, renderer: {}, wake() {}, release() {} }), viewpoint: () => ({ x: 0, y: 0, z: 0, width: 10 }),
@@ -33,14 +33,14 @@ vi.mock('./village/coastalScene.ts', () => ({
   coastalScene() {
     build.scenes++;
     return { updateDistrict: (sites: DistrictSite[]) => [...addresses.map(coastalRoute), ...sites.map(districtRoute)],
-      room() {}, position() {}, explore() {}, cast() {}, moor: () => false, close() {}, resized: () => false, render: () => false };
+      room() {}, position(...pose: unknown[]) { build.look = pose[2]; }, explore() {}, cast() {}, moor: () => false, close() {}, resized: () => false, render: () => false };
   },
 }));
 
 const frames = new Map<number, FrameRequestCallback>();
 let frameId = 0;
 beforeEach(() => {
-  Object.assign(build, { steps: 0, crowded: 0, busy: false, retired: 0, scenes: 0, limit: Infinity });
+  Object.assign(build, { steps: 0, crowded: 0, busy: false, retired: 0, scenes: 0, limit: Infinity, look: undefined });
   vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} });
   vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: true }));
   vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => { frames.set(++frameId, callback); return frameId; });
@@ -106,6 +106,13 @@ it('holds the walker until the coast stands and keeps nothing pressed before tha
   const footpath = within(walk).getByRole('combobox', { name: 'Village footpath' }) as HTMLSelectElement;
   const road = footpath.value;
   fireEvent.change(footpath, { target: { value: JSON.stringify(['path', 'p', 'a.ts']) } });
+  const drag = () => {
+    fireEvent.pointerDown(walk, { pointerId: 5, button: 0, clientX: 300, clientY: 200 });
+    fireEvent.pointerMove(walk, { pointerId: 5, clientX: 200, clientY: 200 });
+    fireEvent.pointerUp(walk, { pointerId: 5 });
+  };
+  walk.setPointerCapture = vi.fn();
+  drag();
   runFrames(400);
   expect(walk.getAttribute('aria-disabled')).toBe('true');
   expect(walk.dataset.zone).toBe('Market square');
@@ -116,6 +123,7 @@ it('holds the walker until the coast stands and keeps nothing pressed before tha
   expect(footpath.value).toBe(road);
   // Both presses are still held.
   runFrames(400);
+  expect(build.look).toBeUndefined();
   expect(walk.dataset.zone).toBe('Market square');
   expect(button('Harbor').getAttribute('aria-pressed')).toBe('false');
   fireEvent.keyUp(walk, { key: 'ArrowUp' });
@@ -123,6 +131,9 @@ it('holds the walker until the coast stands and keeps nothing pressed before tha
   fireEvent.keyDown(walk, { key: 'ArrowUp' });
   runFrames(400);
   expect(walk.dataset.zone).toBe('Gate');
+  drag();
+  runFrames(5);
+  expect(build.look).toBeDefined();
 });
 
 it('still leaves for the map while the coast is being built', async () => {

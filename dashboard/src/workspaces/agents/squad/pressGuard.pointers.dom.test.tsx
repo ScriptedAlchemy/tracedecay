@@ -99,6 +99,26 @@ it('keeps a press on a control that was replaced by the same one, but not by its
   expect(go.mock.calls).toEqual([['one']]);
 });
 
+it.each([['updated in place', false], ['replaced', true]])('refuses a press when its card turns to someone else, with the button %s', (_, replaced) => {
+  const visit = vi.fn();
+  let show!: (who: string, version: number) => void;
+  function Card() {
+    const [[who, version], set] = useState(['Ada', 1] as [string, number]);
+    show = (next, v) => set([next, v]);
+    return <div key={replaced ? version : 0} data-subject={who}><button onClick={() => visit(who)}>Visit resident</button></div>;
+  }
+  render(<Guarded><Card /></Guarded>);
+  const button = () => screen.getByRole('button', { name: 'Visit resident' });
+  fireEvent.pointerDown(button(), at(1));
+  act(() => show('Ada', 2));
+  click(button(), 1);
+  expect(visit.mock.calls).toEqual([['Ada']]);
+  fireEvent.pointerDown(button(), at(1));
+  act(() => show('Grace', 3));
+  click(button(), 1);
+  expect(visit.mock.calls).toEqual([['Ada']]);
+});
+
 it('activates nothing with any finger that was down when its view was abandoned', () => {
   const { A, B, a, b } = setup();
   fireEvent.pointerDown(A, at(1));

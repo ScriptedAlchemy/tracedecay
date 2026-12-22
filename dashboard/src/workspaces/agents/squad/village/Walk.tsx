@@ -271,7 +271,7 @@ export function GuidedWalk({
       return;
     }
     function grab(event: PointerEvent) {
-      if (event.target !== target || event.button !== 0 || drag.current) return;
+      if (opening || event.target !== target || event.button !== 0 || drag.current) return;
       const panel = target.querySelector<HTMLElement>('.td-symbols');
       if (panel) {
         panel.focus({ preventScroll: true });
