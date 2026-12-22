@@ -1,0 +1,7 @@
+# This package installs alone. Fabric's packages name each other by a placeholder version, so point them at the same build.
+blockExoticSubdeps: false
+overrides:
+  '@fabric/application': file:fabric-packages/fabric-application-0.0.0-local.1b9ef590718278578f1feb44e1d387082da9fcc3.tgz
+  '@fabric/client': file:fabric-packages/fabric-client-0.0.0-local.1b9ef590718278578f1feb44e1d387082da9fcc3.tgz
+  '@fabric/contract': file:fabric-packages/fabric-contract-0.0.0-local.1b9ef590718278578f1feb44e1d387082da9fcc3.tgz
+  '@fabric/peer': file:fabric-packages/fabric-peer-0.0.0-local.1b9ef590718278578f1feb44e1d387082da9fcc3.tgz
