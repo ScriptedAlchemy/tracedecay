@@ -13,6 +13,7 @@ import { districtPlaces, districtRoute, placeTable, type DistrictSite } from './
 import { addresses, coastalRoute } from './village/coastalRoutes.ts';
 import { streetKit } from './village/streetKit.ts';
 import { crossing, roadPosition } from './village/threadTravel.ts';
+import type { LandClaim } from './village/landClaims.ts';
 import { mountWorld, type WorldView } from './village/world.ts';
 import './village/CoastalWalk.tsx';
 
@@ -2800,6 +2801,28 @@ it('finds a file after one lost survey read', async () => {
   expect(walk.dataset.zone).toBe('Gate');
   expect(within(walk).queryByText('Route unavailable')).toBeNull();
   expect(lookups).toBe(2);
+});
+
+it('holds a file search until the project has its place on the map', async () => {
+  let settle!: (claim: LandClaim) => void;
+  const place = new Promise<LandClaim>(resolve => { settle = resolve; });
+  const readMap = vi.fn(async ({ locate }: MapQuery) => locate ? located(locate) : projectMap([entry('src', true)]));
+  const rows = [{ id: 'here', label: 'Here', group: 'Projects', generation: 'here' }];
+  render(<SquadView model={live} selectedId={null} onSelect={vi.fn()}
+    projectWork={{ readMap, inspectPath: vi.fn(), startOnFoot: true, startFile: 'src/main.ts' }}
+    projectTravel={{ title: 'Here', places: rows, currentId: 'here', visit: vi.fn(), picker: null,
+      readRegion: (_id, input) => readMap(input), readLand: () => place }} />);
+  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  await within(walk).findByText('Finding this project’s place on the map…');
+  // Give an early search the time to look the file up and start walking.
+  await act(() => new Promise(resolve => setTimeout(resolve, 100)));
+  runFrames(3);
+  expect(within(walk).queryByText('Route unavailable')).toBeNull();
+  await act(async () => settle({ gate: 0, land: [{ band: 1, bands: 2, width: 1 }], settled: 1 }));
+  await within(walk).findByRole('option', { name: 'src/main.ts' });
+  runFrames(3);
+  expect(walk.dataset.zone).toBe('Gate');
+  expect(within(walk).getByText('src/main.ts')).toBeTruthy();
 });
 
 it.each([

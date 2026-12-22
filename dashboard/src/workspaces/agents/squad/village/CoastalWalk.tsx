@@ -352,7 +352,8 @@ export default function CoastalWalk({ world, outing, returnGate, overview, mapTa
   }, [reader, value, location, directory, offset, destination, following, overview, region.settled]);
   const follow = useThreadTravel({
     destination, following, thread: request?.thread, followDigest: request?.followDigest,
-    suspended: overview, work: projectWork, neighbors, survey, value,
+    // No footpath reaches a door until its project has a place on the map.
+    suspended: overview || !region.settled, work: projectWork, neighbors, survey, value,
     // Retained rows can still be inspected, but cannot supply a new destination.
     people: actorsAvailable ? people : [], owner: actorsAvailable ? owner : undefined,
     travel: projectTravel, names: discriminators, homes: housing.doors,
