@@ -165,7 +165,7 @@ export const PlaceSearchHit = Schema.Struct({
 
 export const Places = Schema.Union([
   Schema.Struct({ state: Schema.Literal('stale') }),
-  Schema.Struct({ state: Schema.Literal('unavailable'), cause: Schema.optionalKey(Schema.Literal('timeout')) }),
+  Schema.Struct({ state: Schema.Literal('unavailable'), cause: Schema.optionalKey(Schema.Literals(['timeout', 'missing', 'unreadable'])) }),
   Schema.Struct({ ...sourceSpan, state: Schema.Literal('source'), text: Schema.String, truncated: Schema.Boolean,
     nextLine: Schema.NullOr(sourceLine), eofLine: Schema.optionalKey(sourceLine) }),
   Schema.Struct({ ...address, state: Schema.Literal('page'), generation: checkoutId, gzip: Schema.Boolean,

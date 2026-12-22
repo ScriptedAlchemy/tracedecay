@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { access, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -273,7 +273,7 @@ test('unsupported files and unadmitted paths never provide fallback text or sear
   ]) {
     assert.notEqual((await query({ path, source: true, digest: hash(text), startLine: 1, endLine: 1 })).state, 'source');
   }
-  for (const path of ['ignored.ts', 'alias.ts', 'outside/main/clean.ts', '../escape', '.git/config']) {
+  for (const path of ['ignored.ts', 'outside/main/clean.ts', '../escape', '.git/config']) {
     assert.deepEqual(await query({ path }), { state: 'unavailable' });
   }
 });
@@ -309,6 +309,37 @@ for (const [group, [path, lines, name, line]] of Object.entries(formerlyRefused)
     const span = await query({ path, source: true, digest: hash(source), startLine: 1, endLine: lines.length });
     assert.equal(span.text, source);
   });
+
+test('a room names what stands in the way of reading its file', async t => {
+  const large = 'x'.repeat(1024 * 1024 + 1);
+  const { root, temp, git, program, query, write } = await fixture(t, {
+    'pnpm-lock.yaml': large, 'locked.ts': 'export const a = 1;', 'gone.ts': 'export const b = 2;' });
+  await writeFile(join(temp, 'private.ts'), 'export function outsideTheCheckout() {}');
+  await symlink('../../skills/walk', join(root, 'walk'));
+  await symlink(join(temp, 'private.ts'), join(root, 'away.ts'));
+  await symlink('nowhere.ts', join(root, 'dangling.ts'));
+  git('add', '.');
+  const room = async path => {
+    const { files, dirty, revision } = await program({ path });
+    assert.deepEqual([files.length, dirty, typeof revision], [1, null, 'string']);
+    assert.deepEqual([files[0].path, files[0].status, files[0].definitions], [path, 'unsupported', []]);
+    return files[0].limitations[0];
+  };
+  assert.match(await room('pnpm-lock.yaml'), /^This file is 1\.0 MiB\. Files over 1\.0 MiB are not read\./);
+  assert.equal(await room('walk'), 'This is a symbolic link to ../../skills/walk. The link is not followed.');
+  assert.equal(await room('dangling.ts'), 'This is a symbolic link to nowhere.ts. The link is not followed.');
+  assert.ok((await room('away.ts')).includes(join(temp, 'private.ts')));
+  assert.ok(!JSON.stringify(await program({ path: 'away.ts' })).includes('outsideTheCheckout'));
+  await rm(join(root, 'gone.ts'));
+  assert.deepEqual(await query({ path: 'gone.ts' }), { state: 'unavailable', cause: 'missing' });
+  await chmod(join(root, 'locked.ts'), 0);
+  // Root can read any file, so only an ordinary account sees the refusal.
+  if (process.getuid?.() !== 0)
+    assert.deepEqual(await query({ path: 'locked.ts' }), { state: 'unavailable', cause: 'unreadable' });
+  assert.deepEqual(await query({ path: 'absent.ts' }), { state: 'unavailable' });
+  await write('pnpm-lock.yaml', large + 'x');
+  assert.equal((await query({ path: 'pnpm-lock.yaml', digest: hash('an earlier visit') })).state, 'stale');
+});
 
 test('deliberately broken JSON opens a room', async t => {
   const path = 'tsconfig-extends/1/b.json';
@@ -530,10 +561,10 @@ test('checkout coverage counts only rooms the game can furnish and names the fir
   const at = name => [report.categories[name].count, report.categories[name].first?.path];
   assert.deepEqual(at('withoutDestination'), [1, 'many/13.txt']);
   assert.deepEqual(at('unreadFolders'), [0, undefined]);
-  assert.deepEqual(at('refused'), [1, 'alias.ts']);
+  assert.deepEqual(at('refused'), [0, undefined]);
   assert.deepEqual(at('failed'), [1, 'broken.ts']);
   assert.match(report.categories.failed.first.reason, /^TS1109 L1/);
-  assert.deepEqual(at('unsupported'), [14, 'many/0.txt']);
+  assert.deepEqual(at('unsupported'), [15, 'alias.ts']);
   assert.deepEqual(at('partial'), [1, 'census.py']);
   assert.deepEqual(at('withoutDeclarations'), [1, 'types.ts']);
   assert.deepEqual(at('brokenRooms'), [0, undefined]);

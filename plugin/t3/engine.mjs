@@ -1,10 +1,10 @@
 import { isUtf8 } from 'node:buffer';
 import { createHash } from 'node:crypto';
-import { lstatSync, realpathSync } from 'node:fs';
+import { constants, lstatSync, realpathSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
-import { lstat, opendir, realpath } from 'node:fs/promises';
+import { access, lstat, opendir, readlink, realpath } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { extname, isAbsolute, join, posix, resolve, basename } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, posix, resolve } from 'node:path';
 import * as Clock from 'effect/Clock';
 import * as Cause from 'effect/Cause';
 import * as Stream from 'effect/Stream';
@@ -15,6 +15,7 @@ import { districtSurvey } from '../../dashboard/scripts/bramblewick-index/distri
 import { districtCache, landName } from './src/core/districtCache.mjs';
 import { drain, ownCodeEngines, rankedSources, retainedCheckouts, roster } from './src/core/codeEngines.mjs';
 import { readFrameLines, writeFrames } from './src/core/stdioFrames.ts';
+import { DeadlineExceeded } from './src/core/deadline.ts';
 import { workerReads } from './src/core/readLimits.ts';
 import { queryCheckout } from './src/core/standaloneIdentity.ts';
 import { acquireReader } from './src/core/standaloneQuerySession.ts';
@@ -24,6 +25,7 @@ import { capture, digest, extensions, logicalPath, placeSuffix, readHead, readSo
 import { ProjectCodeQuery, ProjectCodeQueryResult, untracedTests } from './src/core/projectCode.ts';
 import { queryFrameBytes as frameBytes, queryResultBytes as resultBytes } from './src/core/queryFrame.ts';
 import { readSourceRange } from './src/core/sourceRange.ts';
+import { maxSourceBytes } from './src/core/path.ts';
 import { surveyCursor } from './src/core/surveyCursor.mjs';
 import { maxProgramBytes, Places, PlaceSearchHit, placeSliceBytes, RepositoryGraph, StandaloneSurvey, Survey,
   workerGraphInput, workerPlacesInput, workerSurveyInput } from './src/core/survey.ts';
@@ -33,8 +35,15 @@ const unavailable = Object.freeze({ state: 'unavailable' });
 // A Git or source-discovery deadline says nothing about the requested path or
 // symbol, so a code query reports it apart from an absent selector.
 const timedOut = Object.freeze({ state: 'unavailable', cause: 'timeout' });
-const timeoutFailure = cause => cause.reasons.some(reason => Cause.isFailReason(reason) &&
-  (Cause.isTimeoutError(reason.error) || reason.error?.code === 'ETIMEDOUT'));
+const missingFile = Object.freeze({ state: 'unavailable', cause: 'missing' });
+const unreadable = Object.freeze({ state: 'unavailable', cause: 'unreadable' });
+const timedOutError = error => Cause.isTimeoutError(error) || error?.code === 'ETIMEDOUT';
+const failedWith = (cause, matches) => cause.reasons.some(reason => Cause.isFailReason(reason) && matches(reason.error));
+const timeoutFailure = cause => failedWith(cause, timedOutError);
+// A room can also run out of time in the queue or in the native engine, which
+// reports its own work budget as a plain failure.
+const slowPlace = error => timedOutError(error) || error instanceof DeadlineExceeded ||
+  /exceeded its \d+ second work budget/.test(error?.message);
 const staleSurvey = Object.freeze({ state: 'stale' });
 // These operations resolve declarations and follow edges in the native
 // selector. Values are the default depths of their walks.
@@ -726,6 +735,7 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
       cause => !Cause.hasInterrupts(cause) && (Boolean(input?.projectCode || input?.codeLineage || graph || input?.worldPlaces) ||
         input?.survey !== undefined && timeoutFailure(cause)),
       cause => Effect.sync(() => {
+        if (input?.worldPlaces) return failedWith(cause, slowPlace) ? timedOut : unavailable;
         if (!timeoutFailure(cause) || input?.codeLineage) return absent();
         if (!graph) return timedOut;
         const result = absent();
@@ -1063,7 +1073,15 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
       const related = search ? suffixes : scripts.has(placeSuffix(path)) ? scripts : new Set();
       const terms = search ? { literals: [search], suffixes } : undefined;
       const snapshot = yield* capture(root, path, { terms, placeExtensions: related });
-      if (!snapshot) return generation || request.digest ? stalePlaces : unavailable;
+      if (!snapshot) {
+        if (search || generation || request.digest) return search ? unavailable : stalePlaces;
+        const boundary = yield* placeBoundary(root, path);
+        if (!boundary.limitation) return boundary;
+        const bytes = boundaryProgram(path, head, boundary);
+        if (!(yield* confirmSample(head ?? undefined, []))) return stalePlaces;
+        return { state: 'page', checkoutId, head, generation: digest(bytes), offset: 0, gzip: false, next: null,
+          data: bytes.toString('base64') };
+      }
       if (head !== (snapshot.head ?? null) || (request.digest && request.digest !== snapshot.files[0]?.sha)) return stalePlaces;
       if (search || page?.fingerprint !== snapshot.fingerprint || page.failed !== snapshot.failed || page.omitted !== snapshot.omitted) {
         const result = yield* engines.temporary(root, native =>
@@ -1131,7 +1149,7 @@ export function createWorker(project, api, editorDocuments, cache, limits = work
     repositories.set(root, entry);
     return yield* entry.reader.query(null, input);
   });
-  const read = frame => owner.read(dispatch(frame), () =>
+  const read = frame => owner.read(dispatch(frame), () => frame.input?.worldPlaces !== undefined ? timedOut :
     validWorldGraph(frame.input?.worldGraph) ? unavailableGraph(frame.input.worldGraph) : unavailable);
   const query = frame => {
     const projectRead = frame.repositoryRoot !== undefined || frame.input?.memoryRank !== undefined;
@@ -1164,7 +1182,8 @@ function serve() {
       worker = yield* acquireReader(Effect.try(() => createWorker(frame.project, loadStagedEngine(), undefined, frame.cache, workerReads)));
       return;
     }
-    const value = yield* worker.readWithin(frame).pipe(Effect.orElseSucceed(() => unavailable));
+    const value = yield* worker.readWithin(frame).pipe(Effect.catch(error =>
+      Effect.succeed(frame.input?.worldPlaces !== undefined && slowPlace(error) ? timedOut : unavailable)));
     const reply = { id: frame.id, value };
     yield* write(Buffer.byteLength(JSON.stringify(reply)) <= frameBytes ? reply : { id: frame.id, value: unavailable });
   });
@@ -1173,6 +1192,43 @@ function serve() {
 }
 
 const stalePlaces = Object.freeze({ state: 'stale' });
+
+function fileSize(bytes) {
+  const mib = Number(bytes) / (1024 * 1024);
+  return mib < 1024 ? mib.toFixed(1) + ' MiB' : (mib / 1024).toFixed(1) + ' GiB';
+}
+
+// Explains a listed file that the sampler could not read. A link is named and
+// never followed. A large file is described from its metadata.
+const placeBoundary = Effect.fn('TraceDecay.placeBoundary')(function* (root, path) {
+  const names = yield* git(root, ['--literal-pathspecs', 'ls-files', '--cached', '--others',
+    '--exclude-standard', '-z', '--', path]);
+  if (!names.split('\0').includes(path)) return unavailable;
+  const file = join(root, path);
+  return yield* Effect.tryPromise({ try: async () => {
+    if (await realpath(dirname(file)) !== dirname(file)) return unavailable;
+    const stat = await lstat(file, { bigint: true });
+    if (stat.isSymbolicLink()) {
+      const target = await readlink(file);
+      return { digest: digest(target), limitation: `This is a symbolic link to ${target}. The link is not followed.` };
+    }
+    if (stat.isFile() && stat.size > maxSourceBytes) return {
+      digest: digest(JSON.stringify([path, String(stat.size), String(stat.mtimeNs)])),
+      limitation: `This file is ${fileSize(stat.size)}. Files over ${fileSize(maxSourceBytes)} are not read. ` +
+        'The digest covers the size and time of the last change, not the contents.',
+    };
+    if (!stat.isFile()) return unavailable;
+    await access(file, constants.R_OK);
+    return stalePlaces; // It is readable now, so it changed while it was sampled.
+  }, catch: error => error }).pipe(Effect.catch(error =>
+    Effect.succeed(error?.code === 'ENOENT' ? missingFile : unreadable)));
+});
+
+function boundaryProgram(path, head, { digest, limitation }) {
+  return Buffer.from(JSON.stringify({ format: 'bramblewick.program/1', revision: head, dirty: null,
+    analyzer: 'TraceDecay', configuration: 'File details only.', limitations: [],
+    files: [{ path, digest, status: 'unsupported', definitions: [], diagnostics: [], limitations: [limitation] }] }));
+}
 
 // Compare only the captured bytes to HEAD. Git status/diff against the working
 // tree could execute a checkout's configured clean filters.

@@ -127,10 +127,14 @@ export function dashboardProjectMethods(projects, useReader, run, invalidInput, 
     routes: read(addressed(route), (reader, query) => candidateGraph(reader, query)),
     places: read(placesInputFor({ projectId: sha256Hex }), (reader, query, root) => Effect.gen(function* () {
       if (query.path) {
-        const entry = yield* makeReadPolicy(root).pipe(Effect.flatMap(policy => policy.inspect(query.path)),
-          Effect.catchIf(error => error.policy === 'timeout', () => Effect.succeed(null)));
-        if (!entry) return { state: 'unavailable', cause: 'timeout' };
-        if (entry.class !== 'tracked' && entry.class !== 'untracked') return { state: 'unavailable' };
+        // The policy follows links. A link that it refuses still has a room, because
+        // the reader admits only listed paths and names a link without opening it.
+        const access = yield* makeReadPolicy(root).pipe(Effect.flatMap(policy => policy.inspect(query.path)),
+          Effect.map(entry => entry.class),
+          Effect.catchIf(error => error.policy === 'timeout' || error.reason === 'invalid-input',
+            error => Effect.succeed(error.policy === 'timeout' ? 'timeout' : 'outside')));
+        if (access === 'timeout') return { state: 'unavailable', cause: access };
+        if (access === 'ignored' || access === 'git-internal') return { state: 'unavailable' };
       }
       return yield* reader.worldPlaces(query);
     })),
