@@ -1,7 +1,7 @@
 {
   "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
   "name": "tracedecay",
-  "description": "TraceDecay tools for Claude Code: semantic code search, code graph navigation, diagnostics, and durable project memory.",
+  "description": "TraceDecay tools for Claude Code: symbol search, code graph navigation, change impact and saved project decisions.",
   "owner": {
     "name": "ScriptedAlchemy"
   },
@@ -9,7 +9,7 @@
     {
       "name": "tracedecay",
       "source": "./",
-      "description": "Semantic code intelligence, code graph, and project memory for Claude Code.",
+      "description": "Code graph and saved project decisions for Claude Code.",
       "category": "productivity",
       "homepage": "https://github.com/ScriptedAlchemy/tracedecay"
     }

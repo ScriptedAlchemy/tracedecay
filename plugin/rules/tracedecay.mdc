@@ -1,40 +1,27 @@
 ---
-description: Preserve TraceDecay scope, coverage, and mutation authority when using its operations
+description: When to use TraceDecay and how to read its results
 alwaysApply: true
 ---
 
-# TraceDecay operational boundaries
+# TraceDecay
 
-TraceDecay keeps a code graph, past sessions, and recorded decisions for each repository it indexes.
+TraceDecay answers questions about the code graph of one Git checkout. When the user
+has enabled history, it also reads saved decisions and captured conversations.
 
-In an indexed repository, load a TraceDecay skill before the first tool call when a task meets any of these:
+Load a TraceDecay skill before the first tool call when a task meets any of these:
 
-- it asks how code works or where something lives, and the answer spans more than one file
-- it asks who calls a function, what a change breaks, or which tests cover it
-- it changes a symbol, signature, or field that other files use
-- it reviews a diff, branch, or PR, or fixes a build or type error that spans files
-- it asks what an earlier session said or what the project decided
+- it asks how code works or where something lives, across more than one file: `exploring-code`
+- it asks who calls a function: `tracing-functions`
+- it asks what a change breaks or which tests cover it, or changes a symbol other files use: `assessing-impact`
+- it reviews a diff, branch or PR: `reviewing-changes`
+- it asks what the project decided: `project-memory`
+- it asks what a captured session said: `managing-session-context`
 
-When unsure which skill fits, load `routing-tracedecay`. When the intent is already specific, load that skill directly: `exploring-code`, `tracing-functions`, `assessing-impact`, `editing-safely`, `reviewing-changes`, `fixing-build-and-type-errors`, `project-memory`, `managing-session-context`.
+When unsure, load `routing-tracedecay`. If the tools are missing, load `using-the-cli`.
 
-Work directly, without a skill, to read a file you can already name, edit inside one file, handle text the index does not cover, or ask a clarifying question.
+Work directly, without a skill, to read a file you can already name, search for exact
+text, edit inside one file, or ask a clarifying question.
 
-User instructions (CLAUDE.md, AGENTS.md, direct requests) take precedence.
-
-Read freshness and coverage with results; an empty index result does not prove
-absence. Preserve exact project/worktree selectors and opaque continuation or
-mutation identities. Cross-project operations must use the selected registered
-store, not whichever project is active.
-
-MCP and CLI share daemon authority. A transport failure may use the equivalent
-CLI operation when the daemon remains available. Preserve an unavailable or
-intentionally held daemon and report the limitation. Private database reads are
-not a supported fallback.
-
-Preview and read results do not grant mutation authority. Apply, cancellation,
-and rollback consume their returned identities and typed state; reconcile
-committed effects before retrying an interrupted operation.
-
-Once the user authorizes a change, carry it through implementation and relevant
-verification. Pause only for a missing decision or an external or destructive
-action outside that authority.
+Graph results are static candidates from a bounded index. An empty result does not
+prove absence. TraceDecay never edits source files. Do not read its history file
+directly. User instructions take precedence.

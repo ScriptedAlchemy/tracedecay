@@ -95,17 +95,18 @@ verified summary remains available. Check both run IDs.
 
 ### Interpreting native hook events
 
-The [native support matrix](../../crates/tracedecay-hooks/src/lib.rs) distinguishes
-direct observations, derived receipts and unsupported events by client.
-Check it before comparing two clients.
+Clients deliver different events. The [event coverage table](../README-host-bundles.md#event-coverage)
+lists what each one supplies, and the [hook adapters](src/core/providerHook.ts)
+define the accepted fields. Check both before comparing two clients. The rows
+below group those events by what they can establish.
 
 | Event family | What to check in T3 |
 | --- | --- |
-| `SessionBoundary` | Inspect the thread, run and provider thread for recorded lifecycle and lineage. A completed run can trigger an opted-in summary. It does not prove the provider session ended. |
-| `PromptBoundary` | A direct user message can request Scout or recall at turn start or steer. T3 revalidates the selected sources before delivery. There is no automatic injection on every prompt. |
-| `ToolLifecycle` | Match the turn item with its node, subagent and run. Open a pending request in its owning thread. Only T3 can approve it. Tool labels alone do not establish ownership or completion. |
-| `SavedEdit` | [Scout](src/scout.ts) checks file-change items. Impact and caller queries use saved bytes from the authorized checkout. A tool name cannot prove a write. |
-| `TestLifecycle` | Inspect recorded tool activity for observed execution. A candidate returned by the code engine only describes static relationships. It cannot establish a test result. |
+| Session start and end | Inspect the thread, run and provider thread for recorded lifecycle and lineage. A completed run can trigger an opted-in summary. It does not prove the provider session ended. |
+| Submitted prompt | A direct user message can request Scout or recall at turn start or steer. T3 revalidates the selected sources before delivery. There is no automatic injection on every prompt. |
+| Tool activity | Match the turn item with its node, subagent and run. Open a pending request in its owning thread. Only T3 can approve it. Tool labels alone do not establish ownership or completion. |
+| Saved edit | [Scout](src/scout.ts) checks file-change items. Impact and caller queries use saved bytes from the authorized checkout. A tool name cannot prove a write. |
+| Test run | Inspect recorded tool activity for observed execution. A candidate returned by the code engine only describes static relationships. It cannot establish a test result. |
 
 The host can report an explicitly declined tool without running it. Such
 records remain in T3 and are omitted from replay activity.
