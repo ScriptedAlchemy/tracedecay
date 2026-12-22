@@ -13,14 +13,14 @@ const usage = `Walk the whole installed world and measure it. See README.md besi
   cli.mjs tour    --t3 T3 --install DIR --repo REPO --out DIR [--shard 1/4] [--pages 4] [--foot 0.25] [--limit N] [--seconds S]
   cli.mjs report  --repo REPO --out DIR [RECORD.jsonl ...]
   cli.mjs film    --t3 T3 --install DIR --repo REPO --out DIR [--stops N]
-  cli.mjs measure --t3 T3 --install DIR --repo REPO --out DIR [--runs 5] [--agents 0,10,50,200] [--projects 1,20,177]
+  cli.mjs measure --t3 T3 --install DIR --repo REPO --out DIR [--runs 5] [--agents 0,10,50,200] [--projects 1,20,177] [--files a.ts,b.ts]
 
 Every command takes --gpu nvidia|metal|software. Without it the browser chooses and the report names the renderer.`;
 
 const { positionals: [command, ...rest], values } = parseArgs({ allowPositionals: true, options: {
   t3: { type: 'string' }, addon: { type: 'string' }, install: { type: 'string' }, repo: { type: 'string' }, out: { type: 'string' },
   name: { type: 'string' }, shard: { type: 'string', default: '1/1' }, pages: { type: 'string', default: '1' }, foot: { type: 'string', default: '1' },
-  limit: { type: 'string' }, seconds: { type: 'string' }, runs: { type: 'string', default: '5' }, agents: { type: 'string', default: '0' },
+  files: { type: 'string' }, limit: { type: 'string' }, seconds: { type: 'string' }, runs: { type: 'string', default: '5' }, agents: { type: 'string', default: '0' },
   projects: { type: 'string', default: '1' }, stops: { type: 'string', default: '6' }, gpu: { type: 'string' }, size: { type: 'string', default: '1200x800' },
 } });
 const need = (...names) => { for (const name of names) if (!values[name]) throw new Error(`--${name} is required.\n\n${usage}`); };
@@ -84,7 +84,7 @@ async function play() {
   const [width, height] = values.size.split('x').map(Number);
   const shared = { command, repo: resolve(values.repo), out: resolve(values.out), name: values.name ?? basename(resolve(values.repo)),
     viewport: { width, height }, pages: number('pages'), foot: number('foot'), limit: number('limit'), seconds: number('seconds'),
-    runs: number('runs'), stops: number('stops'), shard: (([index, count]) => ({ index: index - 1, count }))(values.shard.split('/').map(Number)) };
+    runs: number('runs'), stops: number('stops'), files: values.files?.split(','), shard: (([index, count]) => ({ index: index - 1, count }))(values.shard.split('/').map(Number)) };
   await mkdir(shared.out, { recursive: true });
   const worlds = command !== 'measure' ? [{}] : [
     ...values.agents.split(',').map(count => ({ agents: Number(count), projects: 1 })),

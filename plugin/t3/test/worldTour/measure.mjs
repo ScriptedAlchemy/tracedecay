@@ -70,9 +70,10 @@ async function resting(world, play, length) {
   return { cores: +((total(after) - total(before)) / elapsed).toFixed(3), drawnPerSecond: +(draws / elapsed).toFixed(1) };
 }
 
-/** Ask for files all over the repository, twice, without showing the walk. */
-async function streets(play, paths, count) {
-  const chosen = Array.from({ length: count }, (_, i) => paths[Math.floor((i + .5) * paths.length / count)]);
+const spaced = (paths, count) => Array.from({ length: count }, (_, i) => paths[Math.floor((i + .5) * paths.length / count)]);
+
+/** Ask for each file twice, without showing the walk. */
+async function streets(play, chosen) {
   await play.still(true);
   const visits = [];
   const since = Date.now();
@@ -87,7 +88,7 @@ async function streets(play, paths, count) {
     visits.push({ pass, path, ms, roomMs: room.ms, room: room.state });
   }
   const times = (pass, key) => spread(visits.filter(visit => visit.pass === pass).map(visit => visit[key]));
-  return { arriveMs: { first: times('first', 'ms'), again: times('again', 'ms') },
+  return { visits, arriveMs: { first: times('first', 'ms'), again: times('again', 'ms') },
     roomMs: { first: times('first', 'roomMs'), again: times('again', 'roomMs') },
     failed: visits.filter(visit => visit.reason), readMs: play.readTimes(since) };
 }
@@ -129,7 +130,7 @@ async function request(play, squad) {
 }
 
 /** Repeat one world's measurements and keep every run, with the machine's state around it. */
-export async function measure(world, { project, checkout, runs, agents = 0, projects = 1, output }) {
+export async function measure(world, { project, checkout, runs, agents = 0, projects = 1, files = spaced(checkout.paths, 8), output }) {
   const survey = await world.invoke('project-map', '1', { directory: '', offset: 0, branches: false },
     { type: 'project', environmentId: world.environmentId, projectId: project });
   if (!survey.ok) throw new Error('The project could not be surveyed: ' + survey.code);
@@ -154,7 +155,7 @@ export async function measure(world, { project, checkout, runs, agents = 0, proj
     await part('walking', () => walking(play, 8));
     await part('restingInland', () => resting(world, play, 8));
     if (synthetic) await part('request', () => request(play, synthetic));
-    else await part('streets', () => streets(play, checkout.paths, 8));
+    else await part('streets', () => streets(play, files));
     await part('memory', async () => ({ ...await play.memory(), browserMiB: Math.round(residentBytes((await world.processes()).map(row => row.id)) / 2 ** 20) }));
     row.errors = play.errors;
     rows.push(row);
