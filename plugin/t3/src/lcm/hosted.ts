@@ -18,7 +18,7 @@ import * as Result from 'effect/Result';
 import * as Schedule from 'effect/Schedule';
 import * as Schema from 'effect/Schema';
 import {
-  configureHostedSummary, hostedSummaryCollection, hostedSummaryDomain, hostedSummarySourceDefinition, hostedSummaryTask,
+  configureHostedSummary, DismissedSummaryRecord, hostedSummaryCollection, hostedSummaryDomain, hostedSummarySourceDefinition, hostedSummaryTask,
   HostedSummaryLatestAttempt, HostedSummaryRecord, HostedSummaryState, HostedSummaryStep, SummarySkipReason, initialHostedSummaryState, maxHistoryPrevious, maxSourceExcerpt,
   keepsSteps, readHostedSummary, resumeHostedSummary, RetiredSummaryRecord,
   maxSummarySteps, SummaryOutput, summaryPolicyVersion,
@@ -67,10 +67,19 @@ const isLive = ({ at, ticket }: Active, scope: PluginOperationScope, now: number
   now - Date.parse(at) < startGraceMs && !taskEnded(scopeKey(scope), ticket);
 const activate = (run: Identity, job: SummaryJob, at: string, more: number): Active =>
   ({ ...identity(run), place: 'active', at, ticket: job.payload.ticket, more, ...(job.payload.asked && { chosen: true as const }) });
+// Automatic mode is independent of one explicit Continue. A pending stop of
+// an unaccepted task also covers the start journal until the user resolves it.
+const held = (state: State) => !!state.suspended?.runId ||
+  Object.values(state.runs ?? {}).some(run => run.place === 'waiting' && run.manual);
+const releaseHold = (state: State, id: RunId): State => {
+  if (state.suspended?.runId !== id) return state;
+  const { runId: _resolved, ...suspended } = state.suspended;
+  return { ...state, suspended };
+};
 const startNext = (state: State, progress: ReadonlyMap<RunId, Progress>, more: number, at: string, jobFor: (run: Run) => SummaryJob, except?: RunId) => {
   const view = projectRuns(state, progress);
   const through = Math.max(state.publication?.ordinal ?? 0, state.latestRun?.ordinal ?? 0);
-  const next = more > 0 && !view.active ? view.paused.findLast(run => run.runId !== except && !run.checkout &&
+  const next = !state.suspended && more > 0 && !view.active ? view.paused.findLast(run => run.runId !== except && !run.checkout &&
     // A later start cancelled while waiting for this task is not part of this event.
     (run.reason !== 'stalled' || run.ordinal <= through)) : undefined;
   if (!next) return { state: view.state, jobs: [] };
@@ -99,11 +108,14 @@ const storageReadError = () => new FeatureProjectStorageError({ reason: 'invalid
 const runKey = (scope: PluginOperationScope, runId: RunId) => 'run/' + digest([scopeKey(scope), runId]);
 const latestAttemptKey = (scope: PluginOperationScope) => 'latest-attempt/' + scopeKey(scope);
 const stepKey = (interval: string, index: number) => `step/${interval}/${index}`;
-const optInKey = ({ enabledSince, optInRevision, configuration }: State) => [
-  enabledSince, optInRevision ?? null,
-  ...(configuration.enabled && configuration.includeTools ? ['public-tools'] : []),
-  ...(configuration.enabled && configuration.multiStep ? ['multi-step'] : []),
-] as const;
+const since = (state: State) => state.suspended?.since ?? state.enabledSince;
+const optInKey = (state: State) => {
+  const { optInRevision, configuration } = state;
+  return [since(state), optInRevision ?? null,
+    ...(configuration.enabled && configuration.includeTools ? ['public-tools'] : []),
+    ...(configuration.enabled && configuration.multiStep ? ['multi-step'] : []),
+  ] as const;
+};
 const intervalKey = (scope: PluginOperationScope, checkout: string, { sources, coverage, policyVersion, restart }: Pick<RecordValue, 'sources' | 'coverage' | 'policyVersion' | 'restart'>,
   optIn: ReturnType<typeof optInKey>) => digest([policyVersion, scopeKey(scope), checkout, sources.map(source => source.key), ...optIn, coverage,
     ...(restart === undefined ? [] : [restart])]);
@@ -128,10 +140,10 @@ function rowReader<S extends Schema.ConstraintDecoder<unknown>>(schema: S) {
     return { revision, value };
   });
 }
-const loadStored = rowReader(Schema.Union([HostedSummaryRecord, RetiredSummaryRecord]));
+const loadStored = rowReader(Schema.Union([HostedSummaryRecord, RetiredSummaryRecord, DismissedSummaryRecord]));
 const loadRecord = Effect.fn('TraceDecay.summaryRun')(function* (key: string) {
   const { revision, value } = yield* loadStored(key);
-  if (value?.policyVersion !== 1) return { revision, value };
+  if (value?.status === 'dismissed' || value?.policyVersion !== 1) return { revision, value };
   const { scope, runId, ordinal } = value;
   return { revision, value: { status: 'retired', scope, runId, ordinal } as const };
 });
@@ -154,7 +166,7 @@ const loadLatest = (key: string) => {
 // even if they cannot be read. Every row reports the same collection revision.
 const loadRestarted = (scope: PluginOperationScope, key: string, restart: string) => Effect.gen(function* () {
   const { revision, value } = yield* loadRecord(key);
-  return { revision, value: value?.status === 'published' || (value?.status === 'reserved' && value.restart === restart) ? value : null };
+  return { revision, value: value?.status === 'dismissed' || value?.status === 'published' || (value?.status === 'reserved' && value.restart === restart) ? value : null };
 }).pipe(Effect.catchIf(invalidRecord, () => loadLatest(latestAttemptKey(scope)).pipe(
   Effect.map(({ revision }) => ({ revision, value: null })))));
 const loadStepRecord = rowReader(HostedSummaryStep);
@@ -191,7 +203,7 @@ const commitUnlessConflict = Effect.fn('TraceDecay.summaryCommit')(function* (in
 /** Independent project writes survive Stop and rejected settlements. Until a task commits
  * its domain plan, the start event is the only way to discover a run with no accepted job.
  * The watermark consumes these events atomically with the corresponding run changes. */
-const optInId = ({ enabledSince, optInRevision }: State) => `${enabledSince}/${optInRevision ?? ''}`;
+const optInId = (state: State) => `${since(state)}/${state.optInRevision ?? ''}`;
 const startsFor = (row: LatestAttempt | null, state: State) =>
   row?.starts?.since === optInId(state) ? row.starts : { since: optInId(state), sequence: state.through ?? 0, entries: [] };
 const settledRun = (state: State, id: RunId) => state.publication?.runId === id ||
@@ -205,6 +217,7 @@ const recordStart = Effect.fn('TraceDecay.recordSummaryStart')(function* (scope:
     if (starts.entries.some(entry => entry.runId === runId)) return;
     // A replay of an evicted or published run cannot re-admit an old paid plan.
     const prior = (yield* loadRecord(runKey(scope, runId))).value;
+    if (prior?.status === 'dismissed') return;
     if (prior && prior.status !== 'retired' && intervalKey(scope, prior.checkout, prior, optInKey(state)) === prior.interval) return;
     const entries = starts.entries.filter(entry => entry.sequence > (state.through ?? 0));
     let sequence = starts.sequence;
@@ -262,17 +275,19 @@ const recoverRuns = Effect.fn('TraceDecay.recoverSummaryRuns')(function* (
 // settlement gives a provisional start its own entry, fence its domain snapshot.
 const runRevision = (state: State, id: RunId, revision: number) => {
   const run = state.runs?.[id];
-  return digest([optInId(state), id, run ? [run.ordinal, run.completedAt, run.place, run.lastChoice,
-    run.restart, run.resend, run.place === 'active' ? run.ticket : run.reason] : revision]);
+  return digest([optInId(state), state.suspended?.revision, id, run ? [run.ordinal, run.completedAt, run.place, run.lastChoice,
+    run.restart, run.resend, run.place === 'waiting' && run.manual, run.place === 'active' ? run.ticket : run.reason] : revision]);
 };
 const runStamp = (value: RecordValue | null, answer: typeof HostedSummaryStep.Type | null) => digest([value, answer]);
+const stepMarker = (value: Extract<RecordValue, { status: 'reserved' }>, answer: typeof HostedSummaryStep.Type | null) =>
+  value.workflow ? answer ?? (value.requestId ? value : null) : value;
 const emptyStamp = runStamp(null, null);
 const unreadableStamp = digest('unreadable');
 
 const inspectRun = Effect.fn('TraceDecay.inspectSummaryRun')(function* (scope: PluginOperationScope, state: State, run: Entry, workspace: Workspace) {
   const value = yield* loadAttemptRun(scope, run).pipe(Effect.catchIf(
     error => !!run.restart && invalidRecord(error), () => Effect.succeed(null)));
-  if (value?.status === 'published') return null;
+  if (value?.status === 'published' || value?.status === 'dismissed') return null;
   if (value?.status !== 'reserved' ||
       intervalKey(scope, value.checkout, value, optInKey(state)) !== value.interval) return { run, progress: initialProgress };
   // A refused restart still points at the plan being replaced. Its damaged
@@ -281,7 +296,7 @@ const inspectRun = Effect.fn('TraceDecay.inspectSummaryRun')(function* (scope: P
     return { run, progress: { ...initialProgress, stamp: digest(['replacing', value]) } };
   const step = value.workflow?.current ?? 0;
   const answer = value.workflow ? (yield* loadStep(value.interval, step)).value : null;
-  const marker = value.workflow ? answer ?? (value.requestId ? value : null) : value;
+  const marker = stepMarker(value, answer);
   const checkout = value.checkout === checkoutKey(workspace) ? undefined : value.origin
     ? [value.origin.branch, value.origin.worktreePath ?? value.origin.workspaceRoot].filter(Boolean).join(' · ') : 'the original branch or worktree';
   const progress = { ...progressOf(step, marker?.outcome === 'completed' && !!marker.output, value.workflow?.nodes.length ?? 1, checkout),
@@ -295,21 +310,29 @@ const inspectRun = Effect.fn('TraceDecay.inspectSummaryRun')(function* (scope: P
   }
   if (run.place === 'stopped' && keepsSteps(run.reason) && marker?.output) return { run: waiting(run), progress };
   if (run.place === 'waiting' && (checkout || run.reason === 'checkout-changed'))
-    return { run: waiting(run, checkout ? 'checkout-changed' : 'waiting'), progress };
+    return { run: { ...run, reason: checkout ? 'checkout-changed' as const : 'waiting' as const }, progress };
   return { run, progress };
 });
+
+// Operations are read-only. Reuse only the beta discovery result within a host
+// activation, and only while all three snapshots match. Re-read plans and answers.
+type Discovery = Effect.Success<ReturnType<typeof recoverRuns>>;
+const discoveries = new WeakMap<Effect.Success<typeof FeatureProjectStorage>, { key: string; runs: Discovery }>();
 
 /** Project every record from its own plan and current answer, including the answer written
  * immediately before cancellation. No grace period is needed to see a checkpoint. */
 const readRuns = Effect.fn('TraceDecay.readSummaryRuns')(function* (
   scope: PluginOperationScope, state: State, workspace: Workspace, row: LatestAttempt | null, now: number,
-  own?: { readonly runId: RunId; readonly ticket?: string | undefined; readonly status: string; readonly attempt: number }, damaged = false,
+  own?: { readonly runId: RunId; readonly ticket?: string | undefined; readonly status: string; readonly attempt: number }, damaged = false, collection?: number,
 ) {
   const starts = startsFor(row, state);
   const pending = new Set(starts.entries.filter(e => e.sequence > (state.through ?? 0)).map(e => e.runId));
   const records = new Map(Object.values(state.runs ?? {}).map(run => [run.runId, run]));
-  const recovered = state.through === undefined || state.through > 0 && row && !row.starts || damaged
-    ? yield* recoverRuns(scope, state, workspace) : undefined;
+  const legacy = state.through === undefined || state.through > 0 && row && !row.starts || damaged;
+  const reader = legacy && collection !== undefined ? yield* FeatureProjectStorage : undefined;
+  const key = reader ? digest([scopeKey(scope), state, workspace.revision, collection]) : '';
+  const cached = reader && discoveries.get(reader);
+  const recovered = cached && cached.key === key ? cached.runs : legacy ? yield* recoverRuns(scope, state, workspace) : undefined;
   if (recovered) {
     if (row && row.ordinal !== 0 && !records.has(row.runId)) {
       const prior = yield* loadAttemptRun(scope, { runId: row.runId }).pipe(Effect.catchIf(invalidRecord, () => Effect.succeed('invalid' as const)));
@@ -335,18 +358,26 @@ const readRuns = Effect.fn('TraceDecay.readSummaryRuns')(function* (
     }
     const unstarted = recovered?.unstarted.has(id);
     if (unstarted && run.ordinal <= Math.max(state.latestRun?.ordinal ?? 0, state.publication?.ordinal ?? 0)) continue;
-    if (run.status === 'completed' && run.completedAt && DateTime.toEpochMillis(run.requestedAt) >= Date.parse(state.enabledSince ?? ''))
+    if (run.status === 'completed' && run.completedAt && DateTime.toEpochMillis(run.requestedAt) >= Date.parse(since(state) ?? ''))
       records.set(id, waiting({ runId: id, ordinal: run.ordinal, completedAt: DateTime.formatIso(run.completedAt) },
         unstarted ? 'not-started' : 'stalled'));
+  }
+  if (reader && recovered && cached?.key !== key) {
+    const unstarted = new Set([...recovered.unstarted].filter(id => records.has(id)));
+    discoveries.set(reader, { key, runs: { reservations: recovered.reservations, unstarted } });
   }
   const changes: (Entry | RunId)[] = [];
   const progress = new Map<RunId, Progress>();
   let chosen: Active | undefined;
   for (const entry of records.values()) {
-    const result = yield* inspectRun(scope, state, entry, workspace).pipe(Effect.catchIf(invalidRecord, () =>
-      Effect.succeed({ run: entry.completedAt === null ? entry : { ...identity(entry), place: 'stopped', reason: 'records-unreadable' } as Stopped, progress: { ...initialProgress, stamp: unreadableStamp } })));
+    // Discovery has already proved there is no plan for an unstarted run.
+    const result = recovered?.unstarted.has(entry.runId) ? { run: entry, progress: initialProgress }
+      : yield* inspectRun(scope, state, entry, workspace).pipe(Effect.catchIf(invalidRecord, () =>
+        Effect.succeed({ run: entry.completedAt === null ? entry : { ...identity(entry), place: 'stopped', reason: 'records-unreadable' } as Stopped,
+          progress: { ...initialProgress, stamp: unreadableStamp } })));
     if (!result) { changes.push(entry.runId); continue; }
-    const { run } = result;
+    const run = result.run.place === 'waiting' && state.suspended?.runId === result.run.runId
+      ? { ...result.run, manual: true as const } : result.run;
     progress.set(run.runId, result.progress);
     if (run.place === 'active' && run.from) {
       const { from, ...activated } = run;
@@ -384,7 +415,9 @@ const summarizeCompletedRun = defineFeatureTask({
     }
     const { scope } = claim;
     const original = snapshot.state;
-    const { configuration, enabledSince } = original;
+    const { configuration } = original;
+    // While stopped, only the ticket issued by an explicit choice may run.
+    const enabledSince = payload.asked && payload.ticket ? since(original) : original.enabledSince;
     const completedAt = Date.parse(payload.completedAt);
     if (payload.phase !== 'terminal' || !configuration.enabled || enabledSince === undefined ||
         !(completedAt > Date.parse(enabledSince))) return emptyPlan(original);
@@ -919,37 +952,79 @@ export const hostedSummary = {
       intents: [{ type: 'work.cancel' }],
     });
   }), implementValidatedFeatureDomainCommand(resumeHostedSummary, Effect.fn('TraceDecay.validateContinuation')(
-    function* ({ command: { action, continuation, target }, readProjectRecord }) {
+    function* ({ command, readProjectRecord }) {
+      const { action, continuation, target } = command;
       // Stop never adds spend. It must not depend on a project read or a prior revision.
-      if (action === 'stop' || action === 'restart' && target.stamp === unreadableStamp) return;
+      if (action === 'stop' || action === 'automatic' || action === 'restart' && target.stamp === unreadableStamp) return;
+      // A damaged record cannot pass the host reader. A confirmed dismissal
+      // still compares its collection revision atomically with the terminal marker.
+      if (action === 'dismiss' && target.unreadable && command.confirmed) return;
       if (!readProjectRecord) return yield* Effect.fail('unavailable' as const);
       const key = 'run/' + digest([continuation.key, target.runId]);
       const row = yield* readProjectRecord(hostedSummaryCollection.localId, key);
       const value = row.record ? Schema.decodeUnknownResult(HostedSummaryRecord)(row.record.value) : Result.succeed(null);
       if (Result.isFailure(value)) return yield* Effect.fail('conflict' as const);
       const plan = value.success;
-      if (target.stamp === digest(['replacing', plan])) return;
+      if (action === 'dismiss') {
+        if (row.revision !== target.collection || plan && (plan.status !== 'reserved' ||
+            plan.runId !== target.runId || plan.ordinal !== target.ordinal || scopeKey(plan.scope) !== continuation.key))
+          return yield* Effect.fail('conflict' as const);
+        if (command.confirmed) return;
+        if (target.confirm || plan?.workflow?.current) return yield* Effect.fail('conflict' as const);
+      } else if (target.stamp === digest(['replacing', plan])) return;
       const step = plan?.status === 'reserved' && plan.workflow
         ? yield* readProjectRecord(hostedSummaryCollection.localId, stepKey(plan.interval, plan.workflow.current)) : null;
       const answer = step?.record ? Schema.decodeUnknownResult(HostedSummaryStep)(step.record.value) : Result.succeed(null);
-      if (Result.isFailure(answer) || runStamp(plan, answer.success) !== target.stamp) return yield* Effect.fail('conflict' as const);
+      if (Result.isFailure(answer)) return yield* Effect.fail('conflict' as const);
+      if (action === 'dismiss') {
+        const marker = plan?.status === 'reserved' ? stepMarker(plan, answer.success) : null;
+        if (marker && marker.outcome !== 'not-dispatched') return yield* Effect.fail('conflict' as const);
+      } else if (runStamp(plan, answer.success) !== target.stamp) return yield* Effect.fail('conflict' as const);
     },
   ), ({ command: { continuation, action, target }, snapshot, logicalTime }) => {
     const { scope } = snapshot;
     if (!stateIs(snapshot.state) || !snapshot.state.configuration.enabled) return Result.fail('stale-view' as const);
-    const state = snapshot.state;
-    const stored = state.runs?.[target.runId];
-    const current = stored?.completedAt === null ? undefined : stored;
+    const state: State = snapshot.state;
+    const owner = Object.values(state.runs ?? {}).find(run => run.place === 'active');
     if (action === 'stop') {
       const working = workingRun(scopeKey(scope));
-      if (working ? working !== target.runId : current?.place !== 'active') return Result.fail('stale-view' as const);
-      const stopped = projectRuns(state, undefined, [waiting(current ?? target)]).state;
-      return Result.succeed({ ...emptyPlan(stopped, { state: 'queued' }), intents: [{ type: 'work.cancel' }] });
+      const runId = working && !settledRun(state, working) ? working : owner?.runId;
+      const start = since(state);
+      if (!start) return Result.fail('stale-view' as const);
+      // Park the actual ticket even when the displayed run has just handed off.
+      // An unaccepted first task remains discoverable through its start record.
+      const { enabledSince: _enabled, ...parked } = projectRuns(state, undefined, owner ? [{ ...waiting(owner), manual: true }] : []).state;
+      const stoppedId = runId ?? state.suspended?.runId;
+      const stopped = { ...parked, suspended: { since: start, revision: snapshot.revision,
+        ...(stoppedId && { runId: stoppedId }) } };
+      return Result.succeed({ ...emptyPlan(stopped, { state: 'stopped', ...(runId && { runId }) }), intents: [{ type: 'work.cancel' }] });
     }
+    if (action === 'automatic') {
+      const { suspended, ...rest } = state;
+      if (!suspended || held(state) || owner || threadBusy(scopeKey(scope)) || target.revision !== snapshot.revision || continuation.key !== scopeKey(scope))
+        return Result.fail('stale-view' as const);
+      return Result.succeed(emptyPlan({ ...rest, enabledSince: suspended.since }, { state: 'automatic' }));
+    }
+    const stored = state.runs?.[target.runId];
+    const current = stored?.completedAt === null ? undefined : stored;
     if (target.revision !== runRevision(state, target.runId, snapshot.revision) || continuation.key !== scopeKey(scope) ||
-        current && (current.ordinal !== target.ordinal || current.completedAt !== target.completedAt))
+        stored && stored.ordinal !== target.ordinal || current && action !== 'dismiss' && current.completedAt !== target.completedAt)
       return Result.fail('stale-view' as const);
-    const owner = Object.values(state.runs ?? {}).find(run => run.place === 'active');
+    if (action === 'dismiss') {
+      const { runId, ordinal } = target;
+      if (state.publication?.runId === runId || state.previousPublications?.some(item => item.runId === runId))
+        return Result.fail('stale-view' as const);
+      if (threadBusy(scopeKey(scope)) || owner && owner.runId === runId && isLive(owner, scope, Date.parse(logicalTime)))
+        return Result.fail('already-resuming' as const);
+      const { latestRun, generationIssue, ...rest } = projectRuns(state, undefined, [runId]).state;
+      const kept = latestRun && latestRun.runId !== runId ? { ...rest, latestRun, ...(generationIssue && { generationIssue }) } : rest;
+      return Result.succeed({
+        ...emptyPlan(releaseHold(kept, runId), { state: 'dismissed', runId }),
+        projectWrites: [{ collectionId: hostedSummaryCollection.localId, expectedRevision: target.collection,
+          mutationId: 'dismiss-' + target.revision,
+          changes: [{ type: 'put', key: runKey(scope, runId), value: { status: 'dismissed', scope, runId, ordinal } }] }],
+      });
+    }
     if (threadBusy(scopeKey(scope)) || (owner && isLive(owner, scope, Date.parse(logicalTime)) && action === 'continue' && !target.checkpointed))
       return Result.fail('already-resuming' as const);
     if (action === 'restart' && (current?.place !== 'stopped' || keepsSteps(current.reason)) ||
@@ -959,7 +1034,7 @@ export const hostedSummary = {
     const run = action === 'restart' ? { ...target, step: 0, restart: choice }
       : { ...identity(current ?? target), step: target.step, ...(action === 'resend' && { resend: choice }) };
     const job = resumeJob(scope, run, snapshot.revision, { asked: true });
-    const started = projectRuns(state, undefined, [{ ...activate(run, job, logicalTime, 0), lastChoice: snapshot.revision,
+    const started = projectRuns(releaseHold(state, target.runId), undefined, [{ ...activate(run, job, logicalTime, 0), lastChoice: snapshot.revision,
       from: action === 'continue' ? 'waiting' : 'stopped' }]);
     return Result.succeed({ ...emptyPlan(started.state, { state: 'queued' }), jobs: [job] });
   })],
@@ -967,7 +1042,7 @@ export const hostedSummary = {
 
 export const hostedSummaryStorage = {
   declaration: hostedSummaryCollection,
-  schema: Schema.Union([HostedSummaryRecord, HostedSummaryStep, HostedSummaryLatestAttempt, RetiredSummaryRecord]),
+  schema: Schema.Union([HostedSummaryRecord, HostedSummaryStep, HostedSummaryLatestAttempt, RetiredSummaryRecord, DismissedSummaryRecord]),
   migrations: [{ ...hostedSummaryCollection.migrations[0], migrate: value => Result.succeed(value) }],
 } satisfies FeatureProjectCollectionImplementation;
 
@@ -978,7 +1053,8 @@ export const openHostedSummaryRead = Effect.fn('TraceDecay.openHostedSummaryRead
   const snapshot = yield* invocation.readDomainSnapshot(hostedSummaryDomain.localId);
   if (scopeKey(snapshot.scope) !== scopeKey(scope) || snapshot.domainId !== hostedSummaryDomain.localId ||
       snapshot.stateVersion !== hostedSummaryDomain.stateVersion || !stateIs(snapshot.state)) return unavailable;
-  const { configuration, enabledSince } = snapshot.state;
+  const { configuration } = snapshot.state;
+  const enabledSince = since(snapshot.state);
   if (!configuration.enabled) return { state: 'disabled' } as const;
   const workspace = yield* workspaceFor(scope);
   const enabledAt = enabledSince === undefined ? NaN : Date.parse(enabledSince);
@@ -998,10 +1074,11 @@ type Publication = NonNullable<State['publication']>;
 const readLatestResult = Effect.fn('TraceDecay.summaryLatestResult')(function* (read: SummaryRead) {
   const { scope, workspace, domain, latest } = read;
   const now = yield* Clock.currentTimeMillis;
-  const { active, current: inFlight, paused, stopped, omitted } = yield* readRuns(scope, domain, workspace, latest.value, now, undefined, latest.damaged);
+  const { active, current: inFlight, paused, stopped, omitted } = yield* readRuns(scope, domain, workspace, latest.value, now, undefined, latest.damaged, latest.revision);
   const current = inFlight?.completedAt === null ? active : inFlight ?? active;
   const busy = threadBusy(scopeKey(scope));
-  const next = paused.findLast(run => !run.checkout) ?? paused.at(-1);
+  const next = paused.find(run => run.runId === domain.suspended?.runId && !run.checkout)
+    ?? paused.findLast(run => run.manual && !run.checkout) ?? paused.findLast(run => !run.checkout) ?? paused.at(-1);
   const occupied = next?.reason === 'thread-busy' && (yield* threadActivity(workspace)) === 'working';
   const most = domain.configuration.enabled && domain.configuration.multiStep ? maxSummarySteps : 1;
   const target = ({ runId, ordinal, completedAt, step, saved, stamp = emptyStamp }: Run) => ({
@@ -1010,7 +1087,13 @@ const readLatestResult = Effect.fn('TraceDecay.summaryLatestResult')(function* (
   const unanswered = stopped.findLast(run => keepsSteps(run.reason) &&
     run.ordinal > Math.max(domain.publication?.ordinal ?? 0, domain.latestRun?.ordinal ?? 0));
   return {
-    ...((next || stopped.length || current) && { continuation: { key: scopeKey(scope) } }),
+    ...((next || stopped.length || current || domain.suspended) && { continuation: { key: scopeKey(scope) } }),
+    ...(domain.suspended && { suspended: { revision: read.revision, held: held(domain),
+      ...(domain.suspended.runId && { runId: domain.suspended.runId }) } }),
+    ...((next || stopped.length) && { dismissible: [...paused, ...stopped].map(({ runId, ordinal, saved, uncertain, stamp }) => ({
+      runId, ordinal, saved, revision: runRevision(domain, runId, read.revision), collection: latest.revision,
+      confirm: saved > 0 || !!uncertain || stamp === unreadableStamp, ...(stamp === unreadableStamp && { unreadable: true as const }),
+    })) }),
     ...(next && { next: target(next) }), ...(current && { current: target(current) }),
     ...((next || current || omitted.waiting > 0) && { paused: {
       reason: next?.reason === 'thread-busy' && !occupied ? 'waiting' as const : next?.reason ?? 'waiting' as const,

@@ -858,6 +858,49 @@ test('the emitted summary panel explains each pause and continues it without tou
     await show('stopped-while-resuming', 'empty', { ...waiting, reason: 'waiting', resuming: true }, { stopped: [{ runId: 'run-7', saved: 3, reason: 'answer-lost', calls: 3 }] });
     assert.equal(await page.getByRole('button', { name: /run run-\d again/ }).count(), 0, 'a choice waits until the current summary ends');
 
+    const paid = { runId: 'run-7', ordinal: 7, saved: 2, confirm: true, revision: 'c'.repeat(64), collection: 10 };
+    const free = { ...paid, runId: 'run-1', ordinal: 1, saved: 0, confirm: false };
+    const capture = async name => {
+      assert.ok(await panel.evaluate(node => node.scrollWidth <= node.clientWidth), 'the summary fits the viewport');
+      const confirmation = page.getByRole('group', { name: 'Confirm dismissal' });
+      await button('Keep summary').waitFor();
+      assert.equal(await button('Keep summary').evaluate(node => document.activeElement === node), true);
+      if (process.env.TD_PAUSE_SHOTS) await confirmation.screenshot({ path: `${process.env.TD_PAUSE_SHOTS}/${name}.png` });
+    };
+    for (const [layout, width] of [['desktop', 1280], ['phone', 390]]) {
+      await page.setViewportSize({ width, height: 900 });
+      const text = await show('held-' + layout, 'empty', { ...waiting, reason: 'waiting', runs: 2, savedSteps: 2 },
+        { next: { ...target, runId: 'run-7' }, suspended: { runId: 'run-7', revision: 3, held: true }, dismissible: [paid, free] });
+      assert.match(text, /Stopped the summary of run run-7/);
+      assert.doesNotMatch(text, /quiet starts at most two/);
+      assert.equal(await button('Resume automatic summaries').count(), 0);
+      const before = await page.evaluate(() => window.commands.length);
+      await button('Dismiss run run-7').click();
+      await page.getByText(/2 finished steps will no longer be available/).waitFor();
+      await capture('confirm-' + layout);
+      await button('Keep summary').click();
+      assert.equal(await page.evaluate(() => window.commands.length), before);
+      await button('Dismiss run run-7').click();
+      await button('Dismiss summary').click();
+      await page.getByText(/T3 is working on one summary/).waitFor();
+      assert.deepEqual(await page.evaluate(() => window.commands.at(-1).input), { continuation, target: paid, action: 'dismiss', confirmed: true });
+      await show('checkout-' + layout, 'empty', { ...waiting, reason: 'checkout-changed', savedSteps: 2, checkout: 'feature · /worktrees/checkout' },
+        { dismissible: [paid] });
+      await page.getByText(/original checkout isn’t available/).waitFor();
+      await show('unpaid-' + layout, 'empty', { ...waiting, reason: 'not-started' }, { dismissible: [free] });
+      await button('Dismiss run run-1').click();
+      await page.getByText(/T3 is working on one summary/).waitFor();
+      assert.deepEqual(await page.evaluate(() => window.commands.at(-1).input), { continuation, target: free, action: 'dismiss', confirmed: false });
+      await show('unclear-' + layout, 'empty', undefined, { stopped: [{ runId: 'run-7', saved: 2, reason: 'answer-lost', calls: 2 }],
+        dismissible: [paid], suspended: { runId: 'run-7', revision: 4, held: true } });
+      await button('Dismiss run run-7').click();
+      await capture('unclear-confirm-' + layout);
+      await button('Keep summary').click();
+      await show('resume-' + layout, 'empty', undefined, { suspended: { revision: 5, held: false } });
+      await button('Resume automatic summaries').click();
+      assert.deepEqual(await page.evaluate(() => window.commands.at(-1).input), { continuation, action: 'automatic', target: { revision: 5 } });
+    }
+
     const large = await show('omitted-tool-results', 'saved', undefined, { includeTools: true, summary: { ...(await page.evaluate(() => window.saved.summary)),
       coverage: { omittedMessages: 12, clippedMessages: 0, excludedMessages: 0, otherItems: 0 } } });
     assert.match(large, /12 eligible messages and tool results omitted/);

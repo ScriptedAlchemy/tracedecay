@@ -322,7 +322,8 @@ test('withholds a published summary after edits, provenance changes, rollback, r
 });
 
 async function stoppedReport(app, reason, saved = 0) {
-  const { continuation, choices, stopped, ...report } = await app.read();
+  const { continuation, choices, stopped, dismissible, ...report } = await app.read();
+  assert.deepEqual(dismissible.map(item => [item.runId, item.saved, item.confirm]), [[run.id, saved, true]]);
   assert.deepEqual(stopped, [{ runId: run.id, saved, reason, calls: 2 }]);
   assert.equal(choices[0].runId, run.id);
   assert.ok(choices[0].revision && continuation.key);

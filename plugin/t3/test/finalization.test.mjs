@@ -261,7 +261,8 @@ test('an interrupted summary is visible after startup reconciliation and the nex
       const interrupted = { state: 'empty', modelSelection, generationIssue: 'interrupted',
         latestRun: { runId: first.started.runId, ordinal: 1, status: 'generation-failed' } };
       {
-        const { stopped, choices, continuation, ...report } = yield* read;
+        const { stopped, choices, continuation, dismissible, ...report } = yield* read;
+        assert.deepEqual(dismissible.map(item => [item.runId, item.confirm]), [[first.started.runId, true]]);
         assert.deepEqual(report, interrupted);
         assert.deepEqual(stopped, [{ runId: first.started.runId, reason: 'answer-lost', saved: 0, calls: 2 }]);
         assert.equal(choices[0].runId, first.started.runId);
@@ -272,7 +273,8 @@ test('an interrupted summary is visible after startup reconciliation and the nex
       yield* drain;
       assert.equal(calls, 0, 'the requeued task may settle without another request');
       {
-        const { stopped, choices, continuation, ...report } = yield* read;
+        const { stopped, choices, continuation, dismissible, ...report } = yield* read;
+        assert.deepEqual(dismissible.map(item => [item.runId, item.confirm]), [[first.started.runId, true]]);
         assert.deepEqual(report, interrupted);
         assert.deepEqual(stopped, [{ runId: first.started.runId, reason: 'answer-lost', saved: 0, calls: 2 }]);
         assert.equal(choices[0].runId, first.started.runId);
@@ -429,7 +431,78 @@ test('Stop cancels the real queued task despite newer steps and unrelated writes
     }));
   });
 
-// Review 2 of #5541, item 9: the real host must refuse Continue on a run that only offers Start again.
+test('Stop survives a later completion and a host restart in both directions',
+  { skip: !process.env.T3_ROOT, timeout: 60000, phases: 3 }, async (t, { root, phase }) => {
+    const prompts = [];
+    const { host, scope, step, settle, invoke, configure, complete, calls } =
+      await summaryThread(t, { projectId: 'summary-suspended', root, phase, prompts });
+    await host.run(Effect.gen(function* () {
+      const runtime = yield* host.Runtime.FeatureRuntime;
+      const command = (action, target, continuation) => Effect.gen(function* () {
+        yield* (yield* host.Domain.DomainCommit).execute({ ...identity, generation: runtime.catalog[0].generation, scope,
+          commandId: action, requestId: action, domainId: 'summary', commandName: 'resume', commandVersion: '1',
+          input: { action, target, continuation } }, host.principal);
+      });
+      if (phase === 0) {
+        yield* host.createProject;
+        yield* (yield* host.Sink.EventSinkV2).write({ events: [host.threadCreated(scope)] });
+        yield* configure(true);
+        yield* complete(longTurn(1, yield* DateTime.now));
+        assert.equal(yield* step, 1);
+        const { current, continuation } = yield* invoke();
+        yield* command('stop', current, continuation);
+        assert.equal(yield* calls, 1);
+      } else if (phase === 1) {
+        yield* complete(longTurn(2, yield* DateTime.now));
+        yield* settle;
+        assert.deepEqual([prompts.length, yield* calls], [0, 1]);
+      } else {
+        const { suspended, next, paused, continuation } = yield* invoke();
+        assert.deepEqual([suspended.runId, next.runId, paused.savedSteps], ['run-1', 'run-1', 1]);
+        yield* command('continue', next, continuation);
+        yield* settle;
+        assert.equal((yield* invoke()).summary.runId, 'run-1');
+        assert.deepEqual([prompts.length, yield* calls], [2, 3]);
+      }
+    }));
+  });
+
+test('the real host commits a confirmed dismissal without another model request',
+  { skip: !process.env.T3_ROOT, timeout: 60000, phases: 2 }, async (t, { root, phase }) => {
+    const prompts = [];
+    const { host, scope, step, settle, invoke, configure, complete, calls } =
+      await summaryThread(t, { projectId: 'summary-dismiss', root, phase, prompts });
+    await host.run(Effect.gen(function* () {
+      if (!phase) {
+        yield* host.createProject;
+        yield* (yield* host.Sink.EventSinkV2).write({ events: [host.threadCreated(scope)] });
+        yield* configure(true);
+        yield* complete(longTurn(1, yield* DateTime.now));
+        assert.equal(yield* step, 1);
+        const runtime = yield* host.Runtime.FeatureRuntime;
+        const execute = (id, input) => Effect.gen(function* () {
+          yield* (yield* host.Domain.DomainCommit).execute({ ...identity, generation: runtime.catalog[0].generation, scope,
+            commandId: id, requestId: id, domainId: 'summary', commandName: 'resume', commandVersion: '1', input }, host.principal);
+        });
+        const { current, continuation } = yield* invoke();
+        yield* execute('stop', { action: 'stop', continuation, target: current });
+        const { dismissible: [target] } = yield* invoke();
+        assert.equal(target.saved, 1);
+        const input = { action: 'dismiss', target, continuation };
+        const refused = yield* Effect.exit(execute('unconfirmed', { ...input, confirmed: false }));
+        assert.equal(refused._tag, 'Failure', 'a paid dismissal requires confirmation');
+        assert.equal(refused.cause.reasons[0].error.code, 'conflict');
+        yield* execute('confirmed', { ...input, confirmed: true });
+      }
+      yield* settle;
+      const report = yield* invoke();
+      assert.equal(report.state, 'empty');
+      assert.equal(report.suspended.held, false);
+      assert.equal(report.dismissible, undefined);
+      assert.equal(yield* calls, 1);
+    }));
+  });
+
 test('the real host refuses Continue for a stopped run that only offers Start again', { skip: !process.env.T3_ROOT, timeout: 60000 },
   async (t, { root, phase }) => {
     const prompts = [];

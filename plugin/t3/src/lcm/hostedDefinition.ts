@@ -53,7 +53,13 @@ const stopped = Schema.optionalKey(Schema.Array(Schema.Struct({
   runId: RunId, saved: Position, reason: stopReason, calls: Position,
 })));
 const Continuation = Schema.Struct({ key: Digest });
+const dismissal = Schema.Struct({
+  runId: RunId, ordinal: Position, revision: Digest, collection: Position, saved: Position, confirm: Schema.Boolean,
+  unreadable: Schema.optionalKey(Schema.Literal(true)),
+});
 const stoppedReport = {
+  suspended: Schema.optionalKey(Schema.Struct({ runId: Schema.optionalKey(RunId), revision: Position, held: Schema.Boolean })),
+  dismissible: Schema.optionalKey(Schema.Array(dismissal)),
   continuation: Schema.optionalKey(Continuation), stopped, unlisted: Schema.optionalKey(Position),
   next: Schema.optionalKey(target), current: Schema.optionalKey(target),
   choices: Schema.optionalKey(Schema.Array(target)), omittedSteps: Schema.optionalKey(Position),
@@ -67,7 +73,7 @@ const runFields = {
   restart: Schema.optionalKey(Digest), resend: Schema.optionalKey(Digest),
 };
 export const SummaryRun = Schema.Union([
-  Schema.Struct({ ...runFields, place: Schema.Literal('waiting'), reason: pauseReason }),
+  Schema.Struct({ ...runFields, place: Schema.Literal('waiting'), reason: pauseReason, manual: Schema.optionalKey(Schema.Literal(true)) }),
   Schema.Struct({ ...runFields, place: Schema.Literal('stopped'), reason: stopReason }),
   // Older reservations did not store the completion time. Never invent it to queue a task.
   Schema.Struct({ ...runFields, place: Schema.Literal('stopped'), completedAt: Schema.Null, reason: Schema.Literal('sources-missing') }),
@@ -83,6 +89,8 @@ export const HostedSummaryState = Schema.Struct({
     Schema.Struct({ enabled: Schema.Literal(true), ...generatorFields, ...evidenceOptions }),
   ]),
   enabledSince: Schema.optionalKey(Schema.String),
+  // A release that predates Stop only schedules work when enabledSince is present.
+  suspended: Schema.optionalKey(Schema.Struct({ since: Schema.String, runId: Schema.optionalKey(RunId), revision: Position })),
   optInRevision: Schema.optionalKey(Position),
   publication: Schema.optionalKey(Publication),
   previousPublications: Schema.optionalKey(Schema.Array(Publication).check(Schema.isMaxLength(maxHistoryPrevious))),
@@ -194,6 +202,11 @@ export const RetiredSummaryRecord = Schema.Struct({
   scope: PluginOperationScope, runId: RunId, ordinal: Position,
 });
 
+// Keep a terminal marker so a replay or a downgrade scan cannot recreate a dismissed run.
+export const DismissedSummaryRecord = Schema.Struct({
+  status: Schema.Literal('dismissed'), scope: PluginOperationScope, runId: RunId, ordinal: Position,
+});
+
 export const HostedSummaryLatestAttempt = Schema.Struct({
   status: Schema.Literal('latest-attempt'),
   starts: Schema.optionalKey(Schema.Struct({
@@ -217,10 +230,13 @@ export const configureHostedSummary = defineFeatureCommand({
   localId: 'configure', version: '1', input: Config, output: Config, error: Schema.Literal('already-enabled'),
 });
 export const resumeHostedSummary = defineFeatureCommand({
-  localId: 'resume', version: '1', input: Schema.Struct({
-    continuation: Continuation, target, action: Schema.Literals(['continue', 'stop', 'restart', 'resend']),
-  }),
-  output: Schema.Struct({ state: Schema.Literal('queued') }), error: Schema.Literals(['stale-view', 'nothing-paused', 'already-resuming']),
+  localId: 'resume', version: '1', input: Schema.Union([
+    Schema.Struct({ continuation: Continuation, target, action: Schema.Literals(['continue', 'stop', 'restart', 'resend']) }),
+    Schema.Struct({ continuation: Continuation, target: dismissal, action: Schema.Literal('dismiss'), confirmed: Schema.Boolean }),
+    Schema.Struct({ continuation: Continuation, target: Schema.Struct({ revision: Position }), action: Schema.Literal('automatic') }),
+  ]),
+  output: Schema.Struct({ state: Schema.Literals(['queued', 'stopped', 'dismissed', 'automatic']), runId: Schema.optionalKey(RunId) }),
+  error: Schema.Literals(['stale-view', 'nothing-paused', 'already-resuming']),
 });
 // V3 completion replaced the aggregate and dropped the opt-in revision and history.
 const preserveSummaryHistory = {

@@ -61,7 +61,7 @@ const pauseCauses: Record<Paused['reason'], string> = {
   'daily-limit': 'Summaries are paused because TraceDecay reached its daily model call limit. T3 did not send the request. The count resets at midnight on the T3 server.',
   'not-started': 'Summaries are paused because T3 did not start the next request. TraceDecay has no record of sending it.',
   'thread-busy': 'Summaries wait while this thread is working.',
-  'checkout-changed': 'The saved steps belong to another checkout.',
+  'checkout-changed': 'The original checkout isn’t available here.',
   'thread-changed': 'Summaries are paused because this thread changed while T3 was starting the next request. T3 did not send it.',
   'model-unavailable': 'Summaries are paused because T3 could not use the selected model for the next step. T3 did not send the request.',
   stalled: 'A summary made no progress, and T3 recorded no reason.',
@@ -88,14 +88,14 @@ const stopCauses: Record<Stopped['reason'], string> = {
 };
 const count = (value: number, one: string, many: string) => `${value} ${value === 1 ? one : many}`;
 
-function PausedStatus({ paused: { reason, resuming, runs, savedSteps, dropped, checkout } }: { paused: Paused }) {
+function PausedStatus({ paused: { reason, resuming, runs, savedSteps, dropped, checkout }, suspended }: { paused: Paused; suspended: boolean }) {
   return <>
     {(resuming || runs > 0) && <p>{resuming ? 'T3 is working on one summary. Refresh to check progress.' : pauseCauses[reason]}</p>}
     {checkout && <p>Return to <code>{checkout}</code> to continue. Your finished steps are saved.</p>}
     {(runs > 0 || dropped > 0 || savedSteps > 0) && <p>{runs > 0 && `${count(runs, 'run is', 'runs are')} waiting for a summary.`}
       {savedSteps > 0 && ` ${count(savedSteps, 'finished step is', 'finished steps are')} saved and won’t be requested again.`}
       {dropped > 0 && ` ${count(dropped, 'older run was', 'older runs were')} left out because at most ${maxPausedRuns} can wait.`}</p>}
-    {runs > 0 && <p>{pauseResumes[reason] ?? 'A'} run that completes or fails and leaves this thread quiet starts at most two summaries,
+    {runs > 0 && !suspended && <p>{pauseResumes[reason] ?? 'A'} run that completes or fails and leaves this thread quiet starts at most two summaries,
       newest first. Stopping a run starts none. Other runs wait until you continue them or another run completes. Your opt-in and saved summaries are unchanged.</p>}
   </>;
 }
@@ -153,6 +153,22 @@ function StoppedRuns({ scope, stopped, unlisted, onChoose }: Pick<Props, 'scope'
       Your provider may charge for each call, and finished steps are not reused.</p>}
     {unlisted > 0 && <p>{count(unlisted, 'older stopped run is', 'older stopped runs are')} no longer listed because at most {maxPausedRuns} are shown.</p>}
   </section>;
+}
+
+type Dismissal = NonNullable<Extract<Report, { state: 'ready' }>['dismissible']>[number];
+
+function DismissRun({ run, onDismiss }: { run: Dismissal; onDismiss: (confirmed: boolean) => void }) {
+  const [confirming, setConfirming] = useState(false);
+  if (!confirming) return <button type="button" onClick={() => run.confirm ? setConfirming(true) : onDismiss(false)}>
+    Dismiss run {run.runId}
+  </button>;
+  return <div role="group" aria-label="Confirm dismissal" ref={node => node?.scrollIntoView({ block: 'nearest' })}>
+    <p>Dismiss the summary of run <code>{run.runId}</code>? {run.saved > 0
+      ? `Its ${count(run.saved, 'finished step', 'finished steps')} will no longer be available.`
+      : run.unreadable ? 'Any finished steps will no longer be available.' : 'The provider may already have charged for this run.'} Other summaries are unchanged.</p>
+    <button type="button" onClick={() => onDismiss(true)}>Dismiss summary</button>{' '}
+    <button type="button" autoFocus onClick={() => setConfirming(false)}>Keep summary</button>
+  </div>;
 }
 
 function SavedSummary({ scope, includeTools }: Pick<Props, 'scope'> & { includeTools: boolean }) {
@@ -291,6 +307,8 @@ function SummaryDetails({ scope: { environmentId, projectId, threadId }, activit
         setPending(change);
       } else {
         setPending(undefined);
+        if (result.ok && result.value && 'state' in result.value && result.value.state === 'dismissed')
+          setNotice(`Dismissed the summary of run ${result.value.runId}.`);
         if (!result.ok) setNotice(result.code === 'conflict' ? 'This summary changed. Refresh before continuing.' : result.code !== 'refused' ? declined :
           result.pluginError === 'stale-view' ? 'This summary changed. Refresh before continuing.' :
           result.pluginError === 'already-enabled' ? 'Summaries are already enabled for that model.' :
@@ -313,6 +331,8 @@ function SummaryDetails({ scope: { environmentId, projectId, threadId }, activit
   const canChange = client.commandAvailability(identity, hostedSummaryDomain.localId, configureHostedSummary, scope).available;
   const continuation = report && 'continuation' in report ? report.continuation : undefined;
   const canResume = continuation && client.commandAvailability(identity, hostedSummaryDomain.localId, resumeHostedSummary, scope).available;
+  const suspended = report && 'suspended' in report ? report.suspended : undefined;
+  const dismissible = report && 'dismissible' in report ? report.dismissible : undefined;
   const paused = report && 'paused' in report ? report.paused : undefined;
   const stopped = report && 'stopped' in report ? report.stopped : undefined;
   // A stopped run explains itself below, with what the user can do.
@@ -328,9 +348,12 @@ function SummaryDetails({ scope: { environmentId, projectId, threadId }, activit
       {busy ? 'Saving settings…' : !report ? 'Checking this thread…' :
         report.state === 'disabled' ? 'Automatic summaries are off for this thread.' :
         report.state === 'unavailable' ? 'Summary unavailable. Refresh to check the latest evidence. After a downgrade, reopen this store with the version that saved the summary or a compatible release to manage consent.' :
-        report.state === 'empty' ? (report.generationIssue || report.latestRun || paused || stopped ? '' : 'No summary yet. Check again after a run completes.') :
+        report.state === 'empty' ? (report.generationIssue || report.latestRun || paused || stopped || suspended ? '' : 'No summary yet. Check again after a run completes.') :
         report.state === 'stale' ? 'The sources changed. The previous summary is hidden.' : ''}
-      {paused && <PausedStatus paused={paused} />}
+      {suspended && <p>{suspended.runId && <>Stopped the summary of run <code>{suspended.runId}</code>. </>}
+        Automatic summaries are paused for this thread. {suspended.held && !stopped?.some(run => run.runId === suspended.runId)
+          && 'Continue or dismiss the stopped summary to make automatic summaries available again.'}</p>}
+      {paused && <PausedStatus paused={paused} suspended={!!suspended} />}
       {report && 'unlisted' in report && report.unlisted && !stopped && <p>{count(report.unlisted, 'older stopped run is', 'older stopped runs are')} no longer listed because at most {maxPausedRuns} are shown.</p>}
       {report && 'omittedSteps' in report && report.omittedSteps && <p>The runs left out include {count(report.omittedSteps, 'finished step', 'finished steps')}.</p>}
       {report && 'latestRun' in report && report.latestRun && !explained && <LatestRunStatus run={report.latestRun} />}
@@ -402,6 +425,14 @@ function SummaryDetails({ scope: { environmentId, projectId, threadId }, activit
         const target = choices?.find(run => run.runId === ('resend' in choice ? choice.resend : choice.restart));
         if (target) void send({ id: crypto.randomUUID(), resume: { continuation, target, action: 'resend' in choice ? 'resend' : 'restart' } });
       } : undefined} />}
+    {canResume && !pending && !busy && !paused?.resuming && dismissible?.map(target => <DismissRun
+      key={target.runId + target.revision + target.collection} run={target} onDismiss={confirmed =>
+        void send({ id: crypto.randomUUID(), resume: { continuation, target, action: 'dismiss', confirmed } })} />)}
+    {canResume && suspended && !suspended.held && !pending && !busy && !paused?.resuming && <p>
+      <button type="button" onClick={() => void send({ id: crypto.randomUUID(),
+        resume: { continuation, target: { revision: suspended.revision }, action: 'automatic' } })}>Resume automatic summaries</button>{' '}
+      <small>Later runs can start summaries again. Your provider may charge for each request.</small>
+    </p>}
     {canChange && !pending && report && report.state !== 'disabled' && <>
       <p>Disabling ends this opt-in. Its saved summaries will stay hidden if you enable summaries again.
         {(paused || stopped) && ' Paused work is discarded.'}</p>

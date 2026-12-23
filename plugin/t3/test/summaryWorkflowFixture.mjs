@@ -292,12 +292,13 @@ export function fixture(t, { toolCount = 8, textRepeats = 500, texts, prepare, g
     const continuation = input.continuation ?? report.continuation;
     if (!target || !continuation) return report.paused?.resuming ? 'already-resuming' : 'nothing-paused';
     const handler = hostedSummary.commands.find(({ localId }) => localId === 'resume');
-    const command = { continuation, target, action };
+    const command = { continuation, target, action, ...(action === 'dismiss' && { confirmed: !!input.confirmed }) };
     const valid = Effect.runSync(Effect.result(handler.validate({ command, readProjectRecord: storage.read })));
     if (Result.isFailure(valid)) return valid.failure === 'conflict' ? 'stale-view' : valid.failure;
     const plan = handler.decideValidated({ snapshot: snapshot(), allocatedIds: [], logicalTime: new Date(at).toISOString(), command });
     assert.ok(plan, 'the domain has a resume command');
     if (Result.isFailure(plan)) return plan.failure;
+    for (const write of plan.success.projectWrites ?? []) Effect.runSync(commit(write));
     state = decodePlan(plan.success).state;
     domainRevision++;
     return plan.success.jobs;

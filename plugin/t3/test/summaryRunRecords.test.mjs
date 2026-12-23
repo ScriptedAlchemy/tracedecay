@@ -65,7 +65,7 @@ test('Stop interrupts a scoped fresh task after the first checkpoint and before 
   app.restart();
   const view = await app.read();
   assert.deepEqual([view.paused.savedSteps, view.paused.resuming, view.paused.nextCalls], [1, false, 3]);
-  assert.equal(call(app, inFlight, 'stop', inFlight.current), 'stale-view');
+  assert.deepEqual(call(app, inFlight, 'stop', inFlight.current), []);
   assert.equal(app.requests.length, 1);
   await app.work(...app.resume());
   assert.equal(app.requests.length, 3);

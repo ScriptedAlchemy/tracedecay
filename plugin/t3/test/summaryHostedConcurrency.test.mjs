@@ -176,7 +176,8 @@ test('a reservation whose reply is lost is never tried again or dispatched', asy
   // The request may have been sent as far as any later task can tell.
   const interrupted = { state: 'empty', modelSelection, generationIssue: 'interrupted', latestRun: thread.failed };
   {
-    const { stopped, choices, continuation, ...result } = await thread.read();
+    const { stopped, choices, continuation, dismissible, ...result } = await thread.read();
+    assert.deepEqual(dismissible.map(item => [item.runId, item.confirm]), [['run-a', true]]);
     assert.deepEqual(result, interrupted);
     assert.deepEqual(stopped, [{ runId: 'run-a', saved: 0, reason: 'answer-lost', calls: 2 }]);
     assert.equal(choices[0].runId, 'run-a');
@@ -186,7 +187,8 @@ test('a reservation whose reply is lost is never tried again or dispatched', asy
   assert.deepEqual(outcomes(project.commits(isReserve)), ['committed']);
   assert.equal(thread.requests().calls, 0);
   {
-    const { stopped, choices, continuation, ...result } = await thread.read();
+    const { stopped, choices, continuation, dismissible, ...result } = await thread.read();
+    assert.deepEqual(dismissible.map(item => [item.runId, item.confirm]), [['run-a', true]]);
     assert.deepEqual(result, interrupted);
     assert.deepEqual(stopped, [{ runId: 'run-a', saved: 0, reason: 'answer-lost', calls: 2 }]);
     assert.equal(choices[0].runId, 'run-a');

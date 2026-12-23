@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, renameSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import * as Effect from 'effect/Effect';
 import * as Fiber from 'effect/Fiber';
-import { enabledFixture, first, small } from './summaryWorkflowFixture.mjs';
+import { projectRuns } from '../src/lcm/summaryRuns.ts';
+import { enabledFixture, first, fixture, small } from './summaryWorkflowFixture.mjs';
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
@@ -10,7 +15,7 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
 async function stopDuringSecondStep(t, app, hang) {
   const [job] = (await app.execute(first)).jobs;
   assert.ok(job, 'the first run has more steps');
-  const running = Effect.runFork(app.effect(job));
+  const running = Effect.runFork(Effect.scoped(app.effect(job)));
   t.after(() => Effect.runPromise(Fiber.interrupt(running)));
   while (app.requests.length < 2) await tick();
   const report = await app.read();
@@ -23,7 +28,6 @@ async function stopDuringSecondStep(t, app, hang) {
   return report;
 }
 
-// Item 1: after Stop, nothing more may be sent for the stopped run without a click.
 test('a stopped run is not resumed by the next run that finishes', async t => {
   const hang = { value: true };
   const app = enabledFixture(t, { toolCount: 4, textRepeats: 400,
@@ -35,6 +39,7 @@ test('a stopped run is not resumed by the next run that finishes', async t => {
   const sent = app.requests.length;
   // The user keeps working and a later turn completes.
   await app.work(app.addRun(2, small));
+  assert.equal(app.requests.length, sent);
   assert.equal(runSteps(), before,
     `the stopped run was started again without a click: attempts ${JSON.stringify(app.attempts)}, requests ${sent} -> ${app.requests.length}`);
 });
@@ -50,16 +55,16 @@ test('a run stopped between two steps is not resumed by the next run that finish
   const target = { runId: 'run', ordinal: 1, completedAt: active.completedAt, step: 1, stamp: '0'.repeat(64), revision: '0'.repeat(64) };
   const stopped = app.resume(undefined, { action: 'stop', target, continuation: { key: '0'.repeat(64) } });
   assert.ok(Array.isArray(stopped), `Stop refused: ${stopped}`);
-  // T3 cancels `queued` (work.cancel), so it never runs.
+  // T3 cancels the queued job with work.cancel.
   assert.equal(app.state().runs.run.place, 'waiting');
   const sent = app.requests.length;
   await app.work(app.addRun(2, small));
+  assert.equal(app.requests.length, sent);
   const resumed = app.attempts.filter(({ runId, key }) => runId === 'run' && key !== first.key && key !== queued.key);
   assert.deepEqual(resumed, [],
     `the stopped run was started again without a click; requests ${sent} -> ${app.requests.length}, state ${JSON.stringify(app.state().runs)}`);
 });
 
-// Author's point 1: Stop pressed while work hands over to another waiting run.
 test('Stop pressed as the shown run hands over to a waiting run still stops the spending', async t => {
   let release;
   const gate = new Promise(resolve => { release = resolve; });
@@ -82,11 +87,16 @@ test('Stop pressed as the shown run hands over to a waiting run still stops the 
   assert.equal(app.state().runs?.run?.place, 'active');
   const stopped = app.resume(undefined, { action: 'stop', target: report.current, continuation: report.continuation });
   assert.ok(Array.isArray(stopped), `Stop refused with ${stopped} while run 1 starts spending`);
-  assert.notEqual(app.state().runs?.run?.place, 'active', 'the handed-over run keeps its ticket');
+  assert.equal(app.state().runs.run.place, 'waiting');
+  assert.equal((await app.read()).suspended.runId, 'run');
+  assert.equal(app.state().runs['run-2'], undefined, 'the stale target was already published');
+  app.restart();
+  await app.work(...plan.jobs, app.addRun(3, small));
+  assert.equal(app.requests.length, 1);
+  await app.work(...app.resume());
+  assert.equal(app.requests.length, 4);
 });
 
-// Item 2: both lists full, plus the user's chosen run returning to waiting after a paid step.
-import { projectRuns } from '../src/lcm/summaryRuns.ts';
 const at = '2026-12-12T00:02:00.000Z';
 const entry = (ordinal, place, extra = {}) => ({ runId: 'r' + ordinal, ordinal, completedAt: at, place,
   ...(place === 'waiting' ? { reason: 'daily-limit' } : place === 'stopped' ? { reason: 'answer-lost' } : {}), ...extra });
@@ -118,12 +128,6 @@ test('an unpaid chosen run is not dropped ahead of another unpaid run', () => {
   const { paused } = projectRuns(state, progress, [entry(1, 'waiting', { chosen: true })]);
   assert.ok(paused.some(run => run.runId === 'r1'), `the run the user just chose was left out: ${paused.map(run => run.runId)}`);
 });
-
-// Item 7 and the author's point 2, against real Git repositories.
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, renameSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 
 function repository(t) {
   const root = mkdtempSync(join(tmpdir(), 'summary-checkout-r2-'));
@@ -162,7 +166,7 @@ test('a linked worktree that is only temporarily unavailable does not end a paid
   assert.equal(report.paused?.reason, 'checkout-changed');
 });
 
-test('documents: a renamed branch is reported as deleted and its paid run can no longer continue', async t => {
+test('a renamed branch stays paused until the original name returns', async t => {
   const { workspaceRoot, git } = repository(t);
   git('-C', workspaceRoot, 'switch', '-c', 'other');
   const app = await pausedOn(t, workspaceRoot, { branch: 'other', cwd: workspaceRoot, worktreePath: null });
@@ -170,12 +174,22 @@ test('documents: a renamed branch is reported as deleted and its paid run can no
   git('-C', workspaceRoot, 'branch', '-m', 'other', 'renamed');
   app.restart();
   const report = await app.read();
-  // Documents the author's observation; flip the assertion when renames are recognised.
-  assert.deepEqual(report.stopped?.map(run => run.reason), ['checkout-deleted']);
-  assert.equal(report.next, undefined, 'no Continue');
+  assert.equal(report.stopped, undefined);
+  assert.equal(report.paused.reason, 'checkout-changed');
+  assert.match(report.paused.checkout, /^other · /);
+  app.checkout({ workspaceRoot, branch: 'renamed', cwd: workspaceRoot });
+  app.policy.code = undefined;
+  await app.work(...app.resume(undefined, { target: report.next, continuation: report.continuation }));
+  assert.equal(app.requests.length, 1, 'the plan never follows the rename');
+  git('-C', workspaceRoot, 'branch', '-m', 'renamed', 'other');
+  git('-C', workspaceRoot, 'switch', 'other');
+  app.checkout({ workspaceRoot, branch: 'other', cwd: workspaceRoot });
+  await app.work(...app.resume());
+  assert.equal((await app.read()).state, 'ready');
+  assert.equal(app.requests.length, 3);
 });
 
-test('a run ended while its worktree was unmounted stays ended after the worktree returns', async t => {
+test('a paid run can continue after the worktree returns even after another settlement', async t => {
   const { root, workspaceRoot, git } = repository(t);
   const tree = join(root, 'linked');
   git('-C', workspaceRoot, 'worktree', 'add', '-b', 'other', tree);
@@ -188,11 +202,13 @@ test('a run ended while its worktree was unmounted stays ended after the worktre
   assert.doesNotMatch(git('-C', workspaceRoot, 'worktree', 'list', '--porcelain'), /prunable/);
   app.checkout({ workspaceRoot, branch: 'other', cwd: tree, worktreePath: tree });
   const report = await app.read();
-  assert.deepEqual(report.stopped?.map(run => run.reason), undefined, `still ended after remount: ${JSON.stringify(report.stopped)}`);
+  assert.equal(report.stopped, undefined);
+  assert.equal(report.paused.savedSteps, 1);
+  await app.work(...app.resume());
+  assert.equal((await app.history({ runId: 'run' })).state, 'ready');
+  assert.equal(app.requests.length, 4);
 });
 
-// Item 6: storage reads per idle refresh with a few hundred records.
-import { fixture } from './summaryWorkflowFixture.mjs';
 const countReads = () => {
   const seen = { read: 0, list: 0, keys: new Set() };
   return { seen, onStorageRead: (kind, key) => { seen[kind]++; seen.keys.add(key); } };
@@ -216,7 +232,7 @@ test('an idle settled thread reads a bounded number of records per refresh with 
   assert.ok(seen.read < 20, `${seen.read} reads`);
 });
 
-test('an idle thread still in the beta.142 shape re-reads one record per thread run on every refresh', async t => {
+test('an idle beta.142 thread discovers reservations once per snapshot', async t => {
   const { seen, onStorageRead } = countReads();
   const app = fixture(t, { toolCount: 0, onStorageRead });
   app.configure(true);
@@ -233,10 +249,14 @@ test('an idle thread still in the beta.142 shape re-reads one record per thread 
     totals.push({ reads: seen.read, lists: seen.list, ms: Math.round(performance.now() - started) });
   }
   console.log('beta-shape idle refresh', JSON.stringify(totals));
-  assert.ok(totals.every(({ reads }) => reads >= 300), 'documents the repeated thread-local scan');
+  assert.ok(totals.every(({ reads, lists }) => reads < 20 && lists === 0));
+  app.setRunStatus('run-300', 'completed');
+  assert.equal((await app.read()).next.runId, 'run-300', 'new evidence invalidates discovery');
+  seen.read = 0;
+  await app.read();
+  assert.ok(seen.read < 20, 'a pending run is also bounded');
 });
 
-// Item 3: a completion whose beta.142 terminal task T3 cancelled at the release change.
 function betaThreadWithUnstartedRun(t) {
   const app = enabledFixture(t, { toolCount: 0 });
   const { configuration, enabledSince, optInRevision } = app.state();
@@ -251,7 +271,6 @@ test('a recovered unstarted run is shown and starts by itself only on a later co
   const view = await app.read();
   assert.deepEqual([view.next?.runId, view.paused?.reason, app.requests.length], ['run-2', 'not-started', 0]);
   await app.work(app.addRun(3, small));
-  const prompts = app.requests.map(({ rows }) => rows.map(row => row.key ? row.itemId ?? '' : '').join());
   // Run 3 summarised, then its completion started recovered run 2 without a click.
   assert.equal(app.requests.length, 2, `requests: ${app.requests.length}`);
   assert.equal((await app.read()).paused, undefined);
@@ -271,11 +290,16 @@ test('a recovered unstarted run does not start after the user disables summaries
 test('an unwanted recovered run can be dismissed without disabling summaries', async t => {
   const app = betaThreadWithUnstartedRun(t);
   const view = await app.read();
-  const result = app.resume(undefined, { action: 'stop', target: view.next, continuation: view.continuation });
-  assert.ok(Array.isArray(result), `no way to dismiss the recovered run: Stop on it returns ${result}`);
+  const [target] = view.dismissible;
+  assert.equal(target.confirm, false);
+  assert.deepEqual(app.resume(undefined, { action: 'dismiss', target, continuation: view.continuation }), []);
+  app.restart();
+  assert.equal((await app.read()).next, undefined);
+  await app.work(app.addRun(3, small));
+  assert.equal(app.requests.length, 1);
+  assert.equal(app.state().publication.runId, 'run-3');
 });
 
-// Item 5: two windows show the same paused run; one Continue pays one step, then the run waits again.
 test('a second window cannot repeat a Continue after the run paid a step and waits again', async t => {
   const app = enabledFixture(t, { toolCount: 4, textRepeats: 400 });
   Object.assign(app.policy, { code: 'daily-limit', after: 1 });
@@ -293,4 +317,123 @@ test('a second window cannot repeat a Continue after the run paid a step and wai
   const fresh = await app.read();
   app.otherWrite();
   assert.ok(Array.isArray(app.resume(undefined, { target: fresh.next, continuation: fresh.continuation })));
+});
+
+test('a paid dismissal needs confirmation, removes only that run and survives replay', async t => {
+  const app = enabledFixture(t, { toolCount: 0 });
+  Object.assign(app.policy, { code: 'daily-limit', after: 1 });
+  await app.work(first);
+  app.policy.after = 2;
+  await app.work(app.addRun(2, { tools: 0, repeats: 500 }));
+  const { continuation, dismissible } = await app.read();
+  const [target, other] = dismissible;
+  assert.deepEqual(dismissible.map(run => [run.runId, run.confirm, run.saved]), [['run', true, 1], ['run-2', true, 1]]);
+  const dismiss = { action: 'dismiss', continuation, target };
+  assert.equal(app.resume(undefined, dismiss), 'stale-view');
+  assert.equal(app.requests.length, 2);
+  assert.deepEqual(app.resume(undefined, { ...dismiss, confirmed: true }), []);
+  assert.equal(app.resume(undefined, { ...dismiss, confirmed: true }), 'stale-view');
+  app.policy.code = undefined;
+  app.restart();
+  await app.work(first);
+  const report = await app.read();
+  assert.equal(report.next.runId, other.runId);
+  assert.equal(report.paused.savedSteps, 1);
+  assert.equal(report.dismissible.length, 1);
+  assert.equal(app.requests.length, 2);
+  await app.work(...app.resume());
+  assert.equal(app.requests.length, 4);
+  assert.equal((await app.read()).summary.runId, 'run-2');
+});
+
+test('a stopped summary with an unclear charge can be dismissed without resending', async t => {
+  const app = enabledFixture(t, { toolCount: 0, generate: () => Effect.succeed({ statements: [] }) });
+  await app.work(first);
+  const { continuation, dismissible: [target], stopped } = await app.read();
+  assert.equal(stopped[0].reason, 'answer-unusable');
+  assert.equal(target.confirm, true);
+  const input = { action: 'dismiss', target, continuation };
+  assert.equal(app.resume(undefined, input), 'stale-view');
+  assert.deepEqual(app.resume(undefined, { ...input, confirmed: true }), []);
+  app.restart();
+  assert.equal((await app.read()).stopped, undefined);
+  assert.equal((await app.read()).generationIssue, undefined);
+  assert.equal(app.requests.length, 1);
+});
+
+test('a stale unpaid dismissal cannot remove a paid step, even with confirmation', async t => {
+  const app = enabledFixture(t, { toolCount: 0 });
+  Object.assign(app.policy, { code: 'daily-limit', after: 0 });
+  await app.work(first);
+  const { continuation, dismissible: [target] } = await app.read();
+  assert.equal(target.confirm, false);
+  app.policy.after = 1;
+  await app.work(...app.resume());
+  assert.equal(app.resume(undefined, { action: 'dismiss', target, continuation, confirmed: true }), 'stale-view');
+  assert.equal((await app.read()).paused.savedSteps, 1);
+});
+
+test('Stop covers new completions until explicitly resumed, and an old window cannot release a new Stop', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse(first.payload.completedAt) + 61_000 });
+  const app = enabledFixture(t, { toolCount: 0 });
+  const [queued] = (await app.execute(first)).jobs;
+  const { continuation, current } = await app.read();
+  assert.deepEqual(app.resume(undefined, { action: 'stop', continuation, target: current }), []);
+  app.restart();
+  await app.work(queued, app.addRun(2, small));
+  const stopped = await app.read();
+  assert.equal(stopped.suspended.runId, 'run');
+  assert.equal(app.requests.length, 1);
+  const automatic = target => app.resume(undefined, { action: 'automatic', target, continuation });
+  assert.equal(automatic(stopped.suspended), 'stale-view');
+  await app.work(...app.resume());
+  assert.equal(app.requests.length, 3);
+  await app.work(app.addRun(3, small));
+  assert.equal(app.requests.length, 3);
+  const after = await app.read();
+  assert.equal(after.suspended.held, false);
+  assert.deepEqual(app.resume(undefined, { action: 'stop', continuation, target: current }), []);
+  assert.equal(automatic(after.suspended), 'stale-view');
+  assert.deepEqual(automatic((await app.read()).suspended), []);
+  await app.work(app.addRun(4, small));
+  assert.equal(app.requests.length, 4);
+});
+
+test('a damaged run record can be dismissed with confirmation and cannot be replayed', async t => {
+  const app = enabledFixture(t, { toolCount: 0 });
+  Object.assign(app.policy, { code: 'daily-limit', after: 1 });
+  await app.work(first);
+  const [key] = app.rows().find(([, value]) => value.status === 'reserved');
+  app.put(key, { status: 'reserved', broken: true });
+  const { stopped, continuation, dismissible: [target] } = await app.read();
+  assert.equal(stopped[0].reason, 'records-unreadable');
+  assert.equal(target.confirm, true);
+  assert.deepEqual(app.resume(undefined, { action: 'dismiss', target, continuation, confirmed: true }), []);
+  app.policy.code = undefined;
+  app.restart();
+  await app.work(first);
+  assert.equal((await app.read()).dismissible, undefined);
+  assert.equal(app.requests.length, 1);
+});
+
+test('a stopped active run stays actionable when parked behind eight paid runs', async t => {
+  const app = enabledFixture(t, { toolCount: 0 });
+  Object.assign(app.policy, { code: 'daily-limit', after: 1 });
+  await app.work(first);
+  for (let i = 2; i <= 9; i++) {
+    app.policy.after = app.requests.length + 1;
+    await app.work(app.addRun(i, { tools: 0, repeats: 500 }));
+  }
+  // Run 1 had an active ticket while the other eight paid runs waited.
+  const owner = entry(1, 'active', { runId: 'run', at: new Date().toISOString(), ticket: 'e'.repeat(64), more: 1 });
+  const { omitted, ...state } = app.state();
+  assert.equal(omitted.steps, 1);
+  app.setState({ ...state, runs: { ...state.runs, run: owner } });
+  const { current, continuation } = await app.read();
+  assert.equal(current.runId, 'run');
+  assert.deepEqual(app.resume(undefined, { action: 'stop', target: current, continuation }), []);
+  const panel = await app.read();
+  assert.equal(panel.next.runId, panel.suspended.runId);
+  assert.equal(panel.omittedSteps, 1);
+  assert.deepEqual(panel.dismissible.map(run => run.ordinal), [1, 3, 4, 5, 6, 7, 8, 9]);
 });

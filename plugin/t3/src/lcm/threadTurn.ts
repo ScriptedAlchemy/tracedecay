@@ -1,3 +1,4 @@
+import type { RunId } from '@t3tools/contracts';
 import { FeatureEvidenceError } from '@t3tools/plugin-api/feature-evidence';
 import * as Cause from 'effect/Cause';
 import * as Deferred from 'effect/Deferred';
@@ -13,8 +14,8 @@ import * as Scope from 'effect/Scope';
  * summary state in between. T3 runs all of these tasks in one process and commits a result before it
  * closes the task's scope, so the turn ends there.
  */
-interface Turn { readonly runId: string; readonly ended: Deferred.Deferred<void>; tasks: number; waiting: number }
-interface Promised { readonly runId: string; readonly taken: Deferred.Deferred<void>; readonly until: number }
+interface Turn { readonly runId: RunId; readonly ended: Deferred.Deferred<void>; tasks: number; waiting: number }
+interface Promised { readonly runId: RunId; readonly taken: Deferred.Deferred<void>; readonly until: number }
 const turns = new Map<string, Turn>();
 const promised = new Map<string, Promised>();
 // The last task that ended in each thread. T3 committed it on top of state revision `committed`. Revisions
@@ -35,7 +36,7 @@ export const workingRun = (thread: string) => turns.get(thread)?.runId;
 export const threadBusy = (thread: string) => turns.has(thread) || (promised.get(thread)?.until ?? 0) > Date.now();
 
 interface SummaryTask {
-  readonly thread: string; readonly runId: string; readonly ticket: string | undefined;
+  readonly thread: string; readonly runId: RunId; readonly ticket: string | undefined;
   readonly activation: string; readonly revision: number; readonly attempt?: number; readonly retries: boolean;
 }
 

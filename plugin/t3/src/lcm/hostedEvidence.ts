@@ -65,12 +65,18 @@ export const checkoutDeleted = Effect.fn('TraceDecay.summaryCheckoutDeleted')(fu
   if (origin.worktreePath && workspace.worktreePath !== origin.worktreePath) {
     const list = yield* git(workspace.workspaceRoot, ['worktree', 'list', '--porcelain', '-z']).pipe(Effect.option);
     if (list._tag === 'Some' && list.value.startsWith('worktree ') &&
-        !list.value.split('\0\0').some(entry => entry.split('\0')[0] === 'worktree ' + origin.worktreePath &&
-          !entry.split('\0').some(field => field.startsWith('prunable ')))) return true;
+        !list.value.split('\0\0').some(entry => entry.split('\0')[0] === 'worktree ' + origin.worktreePath)) return true;
   }
   if (!origin.branch || workspace.branch === origin.branch) return false;
-  return yield* git(workspace.workspaceRoot, ['show-ref', '--verify', '--quiet', 'refs/heads/' + origin.branch]).pipe(
+  const ref = 'refs/heads/' + origin.branch;
+  const missing = yield* git(workspace.workspaceRoot, ['show-ref', '--verify', '--quiet', ref]).pipe(
     Effect.match({ onSuccess: () => false, onFailure: error => error.code === 1 }));
+  if (!missing) return false;
+  // Git moves the branch's reflog on rename. Never follow the new name for generation.
+  const renamed = 'Branch: renamed ' + ref + ' to ';
+  const log = yield* git(workspace.workspaceRoot, ['reflog', 'show', '--all', '--format=%gs',
+    '--fixed-strings', '--grep-reflog=' + renamed, '-1']).pipe(Effect.option);
+  return log._tag === 'Some' && !log.value.startsWith(renamed);
 });
 
 export const workspaceFor = Effect.fn('TraceDecay.summaryWorkspaceFor')(function* (scope: PluginOperationScope) {

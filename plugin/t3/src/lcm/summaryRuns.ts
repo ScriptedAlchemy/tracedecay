@@ -45,10 +45,12 @@ export function projectRuns(state: State, progress: ReadonlyMap<RunId, Progress>
     // projection has hydrated the paid steps, before displaying or settling it.
     if (!progress) return runs;
     // A missing answer can still represent a charge. Discard unpaid work first,
-    // then the oldest paid run outside the action the user just authorized.
+    // then the oldest paid run. Keep a click until it settles and the run
+    // named by Stop until the user can continue or dismiss it.
+    const eligible = (run: T) => !run.chosen && run.runId !== state.suspended?.runId;
     while (runs.length > maxPausedRuns) {
-      const unpaid = runs.findIndex(run => !run.saved && !run.uncertain);
-      const index = unpaid >= 0 ? unpaid : runs.findIndex(run => !run.chosen);
+      const unpaid = runs.findIndex(run => eligible(run) && !run.saved && !run.uncertain);
+      const index = unpaid >= 0 ? unpaid : runs.findIndex(eligible);
       for (const old of runs.splice(Math.max(0, index), 1)) {
         records.delete(old.runId);
         omitted[place]++;
