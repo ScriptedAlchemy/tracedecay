@@ -9,6 +9,7 @@ import * as Effect from 'effect/Effect';
 import * as Exit from 'effect/Exit';
 import * as Schema from 'effect/Schema';
 import * as Scope from 'effect/Scope';
+import { districtSurvey, inStreetOrder } from '../../../dashboard/scripts/bramblewick-index/districts.mjs';
 import { createReader } from '../engine.mjs';
 import { ProjectCodeQuery, ProjectCodeQueryResult } from '../src/core/projectCode.ts';
 import { StandaloneSurvey } from '../src/core/survey.ts';
@@ -77,8 +78,12 @@ test('standalone survey continuations reject changed listings and mismatched sco
   const sdk = await createClient({ root });
   const other = await createClient({ root: linked });
   const base = { directory: 'src', offset: 0, branches: false };
+  // A page is a stretch of street: the folder's own files where their doors stand, then its folders.
+  const tracked = git('-C', root, 'ls-files').toString().trim().split('\n');
+  const doors = inStreetOrder(districtSurvey(tracked), [...paths, 'src/use.ts'].map(path => ({ path, folder: false }))
+    .concat({ path: 'src/nested', folder: true })).map(entry => entry.path);
   const modes = [
-    { query: base, select: page => page.entries.map(row => row.path), expected: ['src/nested', ...paths, 'src/use.ts'] },
+    { query: base, select: page => page.entries.map(row => row.path), expected: doors },
     { query: { ...base, filesOnly: true }, select: page => page.entries.map(row => row.path),
       expected: [...paths, 'src/use.ts', symbol.filePath] },
     { query: { ...base, search: 'entry-' }, select: page => page.entries.map(row => row.path), expected: paths },
