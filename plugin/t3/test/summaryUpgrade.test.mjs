@@ -3,8 +3,6 @@ import { test } from 'node:test';
 import { FeatureEvidenceError } from '@t3tools/plugin-api/feature-evidence';
 import { FeatureGenerationError } from '@t3tools/plugin-api/feature-generation';
 import * as Effect from 'effect/Effect';
-import * as Result from 'effect/Result';
-import { migrateRuns } from '../src/lcm/summaryRuns.ts';
 import { citationKey, digest, scopeKey } from '../src/lcm/hostedEvidence.ts';
 import { planHostedSummary, workflowSourceBytes } from '../src/lcm/hostedWorkflow.ts';
 import { enabledAt, enabledFixture, first, fixture, modelSelection, scope, small } from './summaryWorkflowFixture.mjs';
@@ -76,7 +74,8 @@ const seed = (t, change, at, sent, options = {}) => {
     const [, record] = app.rows().find(([key]) => key === saved.runKey);
     app.put(saved.runKey, { ...record, workflow: { ...record.workflow, promptLimit: promptLimit - 16 } });
   }
-  app.setState(Result.getOrThrow(migrateRuns(app.state())));
+  const { configuration, enabledSince, optInRevision } = app.state();
+  app.setState({ configuration, enabledSince, optInRevision });
   return { app, texts, saved };
 };
 const checkCitations = app => {
@@ -85,14 +84,15 @@ const checkCitations = app => {
   for (const publication of publications) for (const statement of publication.statements)
     assert.ok(statement.sourceKeys.every(key => publication.sources.some(source => source.key === key)));
 };
-const queuedIn = (app, sent) => app.setState(Result.getOrThrow(migrateRuns({ ...app.state(), paused: { reason: 'daily-limit',
-  runs: [{ runId: 'run', ordinal: 1, completedAt: first.payload.completedAt, step: sent, saved: sent }] } })));
+const queuedIn = app => app.setState({ ...app.state(), through: 0, runs: {
+  run: { place: 'waiting', reason: 'daily-limit', runId: 'run', ordinal: 1, completedAt: first.payload.completedAt },
+} });
 const stoppedRuns = async app => (await app.read()).stopped?.map(({ calls: _calls, ...run }) => run);
 
 for (const found of ['step records', 'the paused queue']) for (const change of ['longer', 'shorter']) {
   test(`an unfinished plan found through ${found} uses its paid steps when the replaced text is ${change}`, async t => {
     const { app, saved } = seed(t, change, 0, 1);
-    if (found === 'the paused queue') queuedIn(app, 1);
+    if (found === 'the paused queue') queuedIn(app);
     await app.work(app.addRun(2, small));
     assert.equal(app.requests.length, saved.steps - 1 + 1, 'only the unpaid steps and the later run are sent');
     const report = await app.read();
@@ -104,7 +104,7 @@ for (const found of ['step records', 'the paused queue']) for (const change of [
 
   test(`text that is ${change} in an unpaid step found through ${found} ${change === 'longer' ? 'stops only that run' : 'still fits'}`, async t => {
     const { app, texts, saved } = seed(t, change, 2, 1);
-    if (found === 'the paused queue') queuedIn(app, 1);
+    if (found === 'the paused queue') queuedIn(app);
     await app.work(app.addRun(2, small));
     if (change === 'shorter') {
       assert.equal(app.requests.length, saved.steps);
@@ -156,7 +156,7 @@ for (const [name, change] of Object.entries(damage)) for (const found of ['step 
   test(`${name} found through ${found} stops that run before another request and lets later runs continue`, async t => {
     const { app, saved } = seed(t, 'shorter', 0, 2);
     change(app, saved);
-    if (found === 'the paused queue') queuedIn(app, 2);
+    if (found === 'the paused queue') queuedIn(app);
     await app.work(app.addRun(2, small));
     assert.equal(app.requests.length, 1);
     const [stopped, ...others] = await stoppedRuns(app);
@@ -182,7 +182,7 @@ test('a saved answer that no longer passes its checks stops only that run', asyn
 
 test('temporary read errors keep the waiting run and T3 retries it', async t => {
   const { app, saved } = seed(t, 'shorter', 0, 1);
-  queuedIn(app, 1);
+  queuedIn(app);
   const [job] = app.resume();
   app.failNextRead(new FeatureEvidenceError({ reason: 'unavailable' }));
   await app.work(job);
@@ -193,7 +193,7 @@ test('temporary read errors keep the waiting run and T3 retries it', async t => 
 
 test('a run T3 can no longer return is retried, then stopped, and the next run continues', async t => {
   const { app } = seed(t, 'shorter', 0, 1);
-  queuedIn(app, 1);
+  queuedIn(app);
   app.breakRun('run');
   await app.work(app.addRun(2, small));
   assert.deepEqual(app.attempts.filter(({ runId }) => runId === 'run').map(({ attempt }) => attempt), [1, 2, 3]);
@@ -238,12 +238,23 @@ test('a summary saved with omitted tool results counted twice stays visible with
   assert.equal((await app.read()).state, 'stale', 'a real change still hides it');
 });
 
-test('an unreadable start record blocks dispatch instead of overwriting pending work', async t => {
+test('an unreadable start record is repaired before dispatch', async t => {
   const app = enabledFixture(t);
   app.put('latest-attempt/' + scopeKey(scope), { status: 'latest-attempt', broken: true });
   await app.work(first);
-  assert.equal(app.requests.length, 0);
-  assert.equal((await app.read()).state, 'unavailable');
+  assert.ok(app.requests.length > 0);
+  assert.equal((await app.read()).state, 'ready');
+  assert.ok(app.records().some(row => row.status === 'latest-attempt' && row.starts));
+});
+
+test('Continue cannot authorize an entire new plan when only Start again was offered', async t => {
+  const { app } = seed(t, 'longer', 2, 1);
+  await app.work(app.addRun(2, small));
+  const { stopped, continuation, choices } = await app.read();
+  assert.equal(stopped[0].reason, 'text-changed');
+  assert.equal(app.resume(undefined, { action: 'continue', continuation, target: choices[0] }), 'nothing-paused');
+  assert.equal(app.requests.length, 1);
+  assert.equal((await app.read()).stopped[0].saved, 1);
 });
 
 test('a refused restart waits like any other run and pays once', async t => {
@@ -298,20 +309,54 @@ test('a replayed first task cannot consume an older unlisted paid plan during mi
   assert.equal((await app.read()).state, 'ready');
 });
 
-for (const list of ['waiting', 'stopped']) test('migration counts a recovered ninth ' + list + ' reservation only once', async t => {
-  const app = enabledFixture(t, { toolCount: 0, generate: (answer, { index }) => list === 'stopped' && index % 2
-    ? Effect.fail(new FeatureGenerationError({ code: 'deadline', retryable: true })) : Effect.succeed(answer) });
-  for (let ordinal = 1; ordinal <= 9; ordinal++) {
-    if (list === 'waiting') Object.assign(app.policy, { code: 'daily-limit', after: ordinal });
-    await app.work(ordinal === 1 ? first : app.addRun(ordinal, { tools: 0, repeats: 500 }));
-  }
-  const { configuration, enabledSince, optInRevision, runs, omitted } = app.state();
-  assert.equal(omitted[list], 1);
-  const entries = Object.values(runs).map(({ runId, ordinal, completedAt, reason }) => ({ runId, ordinal, completedAt, reason, step: 1, saved: 1 }));
-  app.remove('latest-attempt/' + scopeKey(scope));
-  app.setState(Result.getOrThrow(migrateRuns({ configuration, enabledSince, optInRevision, ...(list === 'waiting'
-    ? { paused: { reason: 'daily-limit', dropped: 1, runs: entries } }
-    : { stopped: entries, unlisted: 1 }) })));
-  const report = await app.read();
-  assert.deepEqual([report.paused?.dropped ?? report.unlisted, report.omittedSteps], [1, 1]);
+test('a released writer can replace the index without hiding older pauses or a possible charge', async t => {
+  const app = enabledFixture(t, { toolCount: 0, generate: (output, { index }) => index === 2
+    ? Effect.fail(new FeatureGenerationError({ code: 'deadline', retryable: true })) : Effect.succeed(output) });
+  const long = { tools: 0, repeats: 500 };
+  Object.assign(app.policy, { code: 'daily-limit', after: 1 });
+  await app.work(first);
+  app.policy.after = 2;
+  await app.work(app.addRun(2, long));
+  app.policy.after = 3;
+  await app.work(app.addRun(3, small));
+  app.policy.code = undefined;
+  assert.equal((await app.read()).paused.savedSteps, 2);
+  const { configuration, enabledSince, optInRevision, latestRun } = app.state();
+  app.setState({ configuration, enabledSince, optInRevision, latestRun });
+  app.put('latest-attempt/' + scopeKey(scope), { status: 'latest-attempt', runId: 'run-3', ordinal: 3 });
+  app.restart();
+  const view = await app.read();
+  assert.deepEqual([view.paused.runs, view.paused.savedSteps, view.stopped[0].reason], [2, 2, 'answer-lost']);
+  await app.work(...app.resume());
+  await app.work(...app.resume());
+  assert.equal((await app.read()).stopped[0].runId, 'run-3');
+  assert.equal(app.requests.length, 7);
+  assert.equal(new Set(app.requests.map(({ request }) => request.prompt)).size, 7);
+});
+
+test('idle refresh after adoption checks the publication without listing or reading other runs', async t => {
+  const reads = [];
+  const app = enabledFixture(t, { toolCount: 0, textRepeats: 1, onStorageRead: (op, key) => reads.push([op, key]) });
+  const { configuration, enabledSince, optInRevision } = app.state();
+  app.setState({ configuration, enabledSince, optInRevision });
+  await app.work(first, app.addRun(2, small));
+  reads.length = 0;
+  for (let i = 0; i < 2; i++) assert.equal((await app.read()).state, 'ready');
+  assert.ok(reads.every(([op]) => op === 'read'));
+  const publication = 'run/' + digest([scopeKey(scope), 'run-2']);
+  assert.deepEqual(reads.filter(([, key]) => key.startsWith('run/')).map(([, key]) => key), [publication, publication]);
+});
+
+test('upgrade recovery only offers unfinished completions from this opt-in', async t => {
+  const app = enabledFixture(t, { toolCount: 0 });
+  const { configuration, enabledSince, optInRevision } = app.state();
+  app.addRun(2, { ...small, status: 'failed' });
+  app.addRun(3, small);
+  app.setState({ configuration, enabledSince: first.payload.completedAt, optInRevision });
+  assert.equal((await app.read()).paused, undefined);
+  app.setState({ configuration, enabledSince, optInRevision, latestRun: { runId: 'run', ordinal: 1, status: 'skipped', reason: 'prompt-limit' } });
+  const view = await app.read();
+  assert.deepEqual([view.paused?.runs, view.next?.runId, view.paused?.savedSteps, app.requests.length], [1, 'run-3', 0, 0]);
+  await app.work(...app.resume());
+  assert.deepEqual([(await app.read()).summary.runId, app.requests.length], ['run-3', 1]);
 });

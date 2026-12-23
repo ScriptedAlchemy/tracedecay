@@ -719,9 +719,11 @@ test('the emitted summary panel explains each pause and continues it without tou
           window.summary = { ...window.summary, paused: { ...window.summary.paused, resuming: true } };
           return { ok: true, commandId, value: { state: 'queued' } };
         },
-        async invoke(identity, operation) {
+        async invoke(identity, operation, input) {
           if (operation.localId === 'squad') return { ok: true, value: { revision: 1, state: 'ready', threads: [], next: null } };
           if (operation.localId === 'thread-summary') return { ok: true, value: window.summary };
+          if (operation.localId === 'thread-summary-history' && input.runId === 'run-7' && input.step === 0)
+            return { ok: true, value: { state: 'saved-step', step: { index: 0, statements: [{ text: 'Verified finished step.', sourceKeys: ['b'.repeat(64)] }] } } };
           return { ok: false, code: 'unavailable' };
         },
       }, { scope, actions: {}, activity: { subscribe: () => () => {} } });
@@ -731,9 +733,9 @@ test('the emitted summary panel explains each pause and continues it without tou
     await page.getByText('Thread summary', { exact: true }).click();
     const panel = page.locator('details.td-impact', { has: page.getByText('Thread summary', { exact: true }) });
     const show = async (name, base, paused, extra = {}) => {
-      await page.evaluate(([base, paused, extra]) => { window.summary = { ...window[base], continuation: { domain: 7, collection: 12, key: 'latest-attempt/thread' },
-        next: { runId: 'run-1', ordinal: 1, completedAt: '2026-12-12T00:02:00.000Z', step: paused?.savedSteps ?? 0 },
-        choices: [{ runId: 'run-7', ordinal: 7, completedAt: '2026-12-12T00:02:00.000Z', step: 3 }], ...extra, ...(paused && { paused }) }; }, [base, paused, extra]);
+      await page.evaluate(([base, paused, extra]) => { window.summary = { ...window[base], continuation: { key: 'a'.repeat(64) },
+        next: { runId: 'run-1', ordinal: 1, completedAt: '2026-12-12T00:02:00.000Z', stamp: 'b'.repeat(64), revision: 'c'.repeat(64), step: paused?.savedSteps ?? 0 },
+        choices: [{ runId: 'run-7', ordinal: 7, completedAt: '2026-12-12T00:02:00.000Z', stamp: 'b'.repeat(64), revision: 'c'.repeat(64), step: 3 }], ...extra, ...(paused && { paused }) }; }, [base, paused, extra]);
       await button('Refresh summary').click();
       await page.getByText('Checking this thread…').waitFor({ state: 'detached' });
       await button('Refresh summary').waitFor();
@@ -778,11 +780,11 @@ test('the emitted summary panel explains each pause and continues it without tou
     const commands = await page.evaluate(() => window.commands);
     assert.equal(commands.length, 2);
     assert.deepEqual(commands[0], commands[1]);
-    const continuation = { domain: 7, collection: 12, key: 'latest-attempt/thread' };
-    const target = { runId: 'run-1', ordinal: 1, completedAt: '2026-12-12T00:02:00.000Z', step: 0 };
+    const continuation = { key: 'a'.repeat(64) };
+    const target = { runId: 'run-1', ordinal: 1, completedAt: '2026-12-12T00:02:00.000Z', stamp: 'b'.repeat(64), revision: 'c'.repeat(64), step: 0 };
     assert.deepEqual({ ...commands[0], commandId: '' }, { domain: 'summary', command: 'resume', commandId: '', input: { continuation, target, action: 'continue' } });
 
-    const unfinished = { runs: [{ runId: 'run-1', ordinal: 1, completedAt: '2026-12-12T00:02:00.000Z', step: 3, saved: 3 }] };
+    const unfinished = { runs: [{ runId: 'run-1', ordinal: 1, completedAt: '2026-12-12T00:02:00.000Z', stamp: 'b'.repeat(64), revision: 'c'.repeat(64), step: 3, saved: 3 }] };
     await show('unfinished', 'empty', { ...waiting, reason: 'stalled', savedSteps: 3, unfinished });
     await button('Continue summaries').click();
     await page.getByText(/T3 is working on one summary/).waitFor();
@@ -805,7 +807,7 @@ test('the emitted summary panel explains each pause and continues it without tou
     const moved = await show('branch-changed', 'empty', { ...waiting, reason: 'checkout-changed', checkout: 'main · /fixture', savedSteps: 2 });
     assert.match(moved, /Return to main · \/fixture to continue/);
     assert.equal(await button('Continue summaries').isDisabled(), true);
-    const drained = await show('drained', 'empty', undefined, { omittedSteps: 3, omittedWaiting: 2, unlisted: 1 });
+    const drained = await show('drained', 'empty', { ...waiting, reason: 'waiting', runs: 0, dropped: 2 }, { omittedSteps: 3, unlisted: 1 });
     assert.match(drained, /2 older runs were left out/);
     assert.match(drained, /1 older stopped run is no longer listed/);
     assert.match(drained, /left out include 3 finished steps/);
@@ -817,8 +819,8 @@ test('the emitted summary panel explains each pause and continues it without tou
       ['records-unreadable', 0, '. TraceDecay could not read its saved records.', 'Start run run-7 again (up to 16 model calls)', again],
       ['restart-failed', 0, '. It did not finish after you started it again. The provider may have charged for requests T3 sent.', 'Start run run-7 again (up to 16 model calls)', again],
       ['sources-changed', 2, ' after 2 finished steps. The sources changed before the summary could be saved.', 'Start run run-7 again (up to 16 model calls)', again],
-      ['answer-lost', 3, ' after 3 finished steps. You may have been charged for this step. Requesting it again may cost you again.', 'Request the missing step of run run-7 again (up to 3 model calls)', lost],
-      ['answer-unusable', 1, ' after 1 finished step. The model answered the next request, but the answer was not usable. The provider may have charged for it.', 'Request the missing step of run run-7 again (up to 3 model calls)', lost],
+      ['answer-lost', 3, ' after 3 finished steps. The next step has no saved answer. You may already have been charged for it. Requesting it again may cost you a second time. Your finished steps are kept.', 'Request the missing step of run run-7 again (up to 3 model calls)', lost],
+      ['answer-unusable', 1, ' after 1 finished step. The model answered the next step, but the answer could not be used. You may have been charged. Requesting it again may cost you a second time.', 'Request the missing step of run run-7 again (up to 3 model calls)', lost],
       ['no-verified-exchange', 0, '. No verified exchange was available for this run.', undefined, undefined],
     ]) {
       const text = await show('stopped-' + reason, 'saved', undefined, { stopped: [{ runId: 'run-7', saved, reason, calls: reason.startsWith('answer-') ? 3 : 16 }],
@@ -830,7 +832,16 @@ test('the emitted summary panel explains each pause and continues it without tou
       assert.equal(/T3 may count one call toward the daily limit without sending it\./.test(text), footer !== undefined);
       if (name) assert.equal(await button(name).count(), 1);
     }
-    const missing = { runId: 'run-7', ordinal: 7, completedAt: '2026-12-12T00:02:00.000Z', step: 3, saved: 3, calls: 2 };
+    const beforeRead = await page.evaluate(() => window.commands.length);
+    const deleted = await show('deleted-checkout', 'empty', undefined, {
+      stopped: [{ runId: 'run-7', saved: 1, reason: 'checkout-deleted', calls: 0 }], next: undefined,
+    });
+    assert.match(deleted, /The original branch or worktree was deleted/);
+    assert.doesNotMatch(deleted, /Start run|Request the missing step|Continue summaries/);
+    await button('Read step 1').click();
+    await page.getByText('Verified finished step.', { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => window.commands.length), beforeRead);
+    const missing = { runId: 'run-7', ordinal: 7, completedAt: '2026-12-12T00:02:00.000Z', stamp: 'b'.repeat(64), revision: 'c'.repeat(64), step: 3, saved: 3, calls: 2 };
     for (const [reason, name, input] of [['text-changed', 'Start run run-7 again (up to 16 model calls)', { restart: 'run-7' }],
       ['answer-lost', 'Request the missing step of run run-7 again (up to 3 model calls)', { resend: 'run-7', lost: missing }]]) {
       await show('stopped-' + reason, 'saved', undefined, { stopped: [{ runId: 'run-7', saved: 3, reason, calls: reason === 'answer-lost' ? 3 : 16 }], ...(reason === 'answer-lost' && { lost: missing }) });

@@ -74,6 +74,7 @@ const pauseResumes: Partial<Record<Paused['reason'], string>> = {
 };
 type Stopped = NonNullable<Extract<Report, { state: 'ready' }>['stopped']>[number];
 const stopCauses: Record<Stopped['reason'], string> = {
+  'checkout-deleted': 'The original branch or worktree was deleted. Your finished steps are kept.',
   'sources-missing': 'T3 could not return the source run. Its saved steps are kept.',
   'text-changed': 'The changed source text no longer fits the saved request size.',
   'records-unreadable': 'TraceDecay could not read its saved records.',
@@ -82,14 +83,14 @@ const stopCauses: Record<Stopped['reason'], string> = {
   interrupted: 'TraceDecay has no answer for its request. T3 may have sent it, so the provider may have charged for it.',
   'no-publication': 'It produced no usable summary. The provider may have charged for it.',
   'generator-unavailable': 'T3 could not use the selected model.',
-  'answer-unusable': 'The model answered the next request, but the answer was not usable. The provider may have charged for it.',
-  'answer-lost': 'You may have been charged for this step. Requesting it again may cost you again.',
+  'answer-unusable': 'The model answered the next step, but the answer could not be used. You may have been charged. Requesting it again may cost you a second time.',
+  'answer-lost': 'The next step has no saved answer. You may already have been charged for it. Requesting it again may cost you a second time. Your finished steps are kept.',
 };
 const count = (value: number, one: string, many: string) => `${value} ${value === 1 ? one : many}`;
 
 function PausedStatus({ paused: { reason, resuming, runs, savedSteps, dropped, checkout } }: { paused: Paused }) {
   return <>
-    <p>{resuming ? 'T3 is working on one summary. Refresh to check progress.' : pauseCauses[reason]}</p>
+    {(resuming || runs > 0) && <p>{resuming ? 'T3 is working on one summary. Refresh to check progress.' : pauseCauses[reason]}</p>}
     {checkout && <p>Return to <code>{checkout}</code> to continue. Your finished steps are saved.</p>}
     {(runs > 0 || dropped > 0 || savedSteps > 0) && <p>{runs > 0 && `${count(runs, 'run is', 'runs are')} waiting for a summary.`}
       {savedSteps > 0 && ` ${count(savedSteps, 'finished step is', 'finished steps are')} saved and won’t be requested again.`}
@@ -102,11 +103,37 @@ function PausedStatus({ paused: { reason, resuming, runs, savedSteps, dropped, c
 type Choice = { restart: Stopped['runId'] } | { resend: Stopped['runId'] };
 
 // Starting these again would end the same way.
-const settledCauses: readonly Stopped['reason'][] = ['sources-missing', 'no-verified-exchange', 'evidence-limit', 'prompt-limit'];
+const settledCauses: readonly Stopped['reason'][] = ['checkout-deleted', 'sources-missing', 'no-verified-exchange', 'evidence-limit', 'prompt-limit'];
 const calls = (most: number) => `up to ${count(most, 'model call', 'model calls')}`;
 const unsent = 'T3 may count one call toward the daily limit without sending it.';
 
-function StoppedRuns({ stopped, unlisted, onChoose }: {
+function FinishedSteps({ scope, runId, saved }: Pick<Props, 'scope'> & Pick<Stopped, 'runId' | 'saved'>) {
+  const client = useFeatureClient();
+  const [texts, setTexts] = useState<readonly string[]>();
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => request.current?.abort(), []);
+  async function show(step: number) {
+    request.current?.abort();
+    const { signal } = request.current = new AbortController();
+    setTexts(undefined);
+    try {
+      const result = await client.invoke(identity, hostedSummaryHistoryDefinition, { runId, step }, { scope, signal });
+      if (!signal.aborted) setTexts(result.ok && result.value.state === 'saved-step'
+        ? result.value.step.statements.map(item => item.text) : []);
+    } catch {
+      if (!signal.aborted) setTexts([]);
+    }
+  }
+  return <>
+    {Array.from({ length: saved }, (_, index) => <button key={index} type="button" onClick={() => void show(index)}>
+      Read step {index + 1}
+    </button>)}
+    {texts && (texts.length ? <ol>{texts.map((text, index) => <li key={index}>{text}</li>)}</ol>
+      : <p>The saved step could not be verified.</p>)}
+  </>;
+}
+
+function StoppedRuns({ scope, stopped, unlisted, onChoose }: Pick<Props, 'scope'> & {
   stopped: readonly Stopped[]; unlisted: number; onChoose: ((choice: Choice) => void) | undefined;
 }) {
   const lost = stopped.some(({ reason }) => keepsSteps(reason));
@@ -114,6 +141,7 @@ function StoppedRuns({ stopped, unlisted, onChoose }: {
   return <section aria-label="Stopped summaries">
     {stopped.map(({ runId, saved, reason, calls: most }) => <div key={runId}>
       <p>The summary of run <code>{runId}</code> stopped{saved > 0 && ` after ${count(saved, 'finished step', 'finished steps')}`}. {stopCauses[reason]}</p>
+      {reason === 'checkout-deleted' && saved > 0 && <FinishedSteps scope={scope} runId={runId} saved={saved} />}
       {onChoose && !settledCauses.includes(reason) && (keepsSteps(reason)
         ? <button type="button" onClick={() => onChoose({ resend: runId })}>Request the missing step of run {runId} again ({calls(most)})</button>
         : <button type="button" onClick={() => onChoose({ restart: runId })}>Start run {runId} again ({calls(most)})</button>)}
@@ -303,7 +331,6 @@ function SummaryDetails({ scope: { environmentId, projectId, threadId }, activit
         report.state === 'empty' ? (report.generationIssue || report.latestRun || paused || stopped ? '' : 'No summary yet. Check again after a run completes.') :
         report.state === 'stale' ? 'The sources changed. The previous summary is hidden.' : ''}
       {paused && <PausedStatus paused={paused} />}
-      {report && 'omittedWaiting' in report && report.omittedWaiting && <p>{count(report.omittedWaiting, 'older run was', 'older runs were')} left out because at most {maxPausedRuns} can wait.</p>}
       {report && 'unlisted' in report && report.unlisted && !stopped && <p>{count(report.unlisted, 'older stopped run is', 'older stopped runs are')} no longer listed because at most {maxPausedRuns} are shown.</p>}
       {report && 'omittedSteps' in report && report.omittedSteps && <p>The runs left out include {count(report.omittedSteps, 'finished step', 'finished steps')}.</p>}
       {report && 'latestRun' in report && report.latestRun && !explained && <LatestRunStatus run={report.latestRun} />}
@@ -370,7 +397,7 @@ function SummaryDetails({ scope: { environmentId, projectId, threadId }, activit
       </button>{' '}
       <small>{paused.resuming ? 'Available when the current summary ends.' : paused.reason === 'thread-busy' ? 'Available when the current run ends.' : `One click resumes one run and can use ${calls(paused.nextCalls)}. ${unsent}`}</small>
     </p>}
-    {report && stopped && !busy && !pending && <StoppedRuns stopped={stopped} unlisted={'unlisted' in report ? report.unlisted ?? 0 : 0}
+    {report && stopped && !busy && !pending && <StoppedRuns scope={scope} stopped={stopped} unlisted={'unlisted' in report ? report.unlisted ?? 0 : 0}
       onChoose={canResume && !paused?.resuming ? choice => {
         const target = choices?.find(run => run.runId === ('resend' in choice ? choice.resend : choice.restart));
         if (target) void send({ id: crypto.randomUUID(), resume: { continuation, target, action: 'resend' in choice ? 'resend' : 'restart' } });

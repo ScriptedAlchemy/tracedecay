@@ -42,7 +42,7 @@ export const enabledFixture = (t, options) => {
   return app;
 };
 
-export function fixture(t, { toolCount = 8, textRepeats = 500, texts, prepare, generate, onRead, onWrite, implementation = hostedSummary, receipts } = {}) {
+export function fixture(t, { toolCount = 8, textRepeats = 500, texts, prepare, generate, onRead, onWrite, onStorageRead, implementation = hostedSummary, receipts } = {}) {
   // `receipts`: T3's FeatureProjectStorageStore keeps one receipt per (task, mutationId). A repeat with the
   // same changes is `replayed` without writing; different changes are a `replay-conflict`.
   const receiptLog = new Map();
@@ -120,11 +120,13 @@ export function fixture(t, { toolCount = 8, textRepeats = 500, texts, prepare, g
   addRun(1, { texts });
   const revision = () => db.prepare('SELECT revision FROM metadata').get().revision;
   const storage = {
-    list: (_collection, { prefix }) => Effect.sync(() => ({
-      revision: revision(), complete: true, records: db.prepare('SELECT key, value FROM records WHERE key LIKE ?').all(prefix + '%')
-        .map(({ key, value }) => ({ key, value: JSON.parse(value), schemaVersion: hostedSummaryCollection.schemaVersion })),
-    })),
+    list: (_collection, { prefix }) => Effect.sync(() => {
+      onStorageRead?.('list', prefix);
+      return { revision: revision(), complete: true, records: db.prepare('SELECT key, value FROM records WHERE key LIKE ?').all(prefix + '%')
+        .map(({ key, value }) => ({ key, value: JSON.parse(value), schemaVersion: hostedSummaryCollection.schemaVersion })) };
+    }),
     read: (_collection, key) => Effect.try({ catch: error => error, try: () => {
+      onStorageRead?.('read', key);
       const row = db.prepare('SELECT value FROM records WHERE key = ?').get(key);
       if (row) {
         // T3 refuses a row that no longer decodes. It does not return its value.
@@ -167,7 +169,8 @@ export function fixture(t, { toolCount = 8, textRepeats = 500, texts, prepare, g
     query: ({ kind, runId, revision, activeOnly }) => activeOnly ? Effect.sync(() => ({
       revision, watermark: 1, nextCursor: null, completeness: 'complete',
       items: (kind === 'run' ? working : working.filter(run => run.asking)).map(({ id }) => ({ id, runId: id, characters: 2 })),
-    })) : readFailure ? Effect.suspend(() => {
+    })) : kind === 'run' ? Effect.succeed({ revision, watermark: 1, nextCursor: null, completeness: 'complete',
+      items: runs.map(({ id }) => ({ id, runId: id, characters: 2 })) }) : readFailure ? Effect.suspend(() => {
       const error = readFailure;
       readFailure = undefined;
       return Effect.fail(error);
@@ -282,7 +285,7 @@ export function fixture(t, { toolCount = 8, textRepeats = 500, texts, prepare, g
   const readEffect = () => provide(hostedSummaryReader.handle({})).pipe(
     Effect.provideService(FeatureInvocation, { scope, readDomainSnapshot: () => Effect.sync(snapshot) }));
   function resume(at = Date.now(), input = {}) {
-    const report = Effect.runSync(readEffect());
+    const report = input.target && input.continuation ? {} : Effect.runSync(readEffect());
     const action = input.action ?? (input.restart ? 'restart' : input.resend ? 'resend' : 'continue');
     const target = input.target ?? (action === 'continue' ? report.next : action === 'stop' ? report.current
       : report.choices?.find(run => run.runId === (input.restart ?? input.resend)));

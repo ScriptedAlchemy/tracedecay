@@ -1,18 +1,16 @@
 import type { RunId } from '@t3tools/contracts';
-import * as Result from 'effect/Result';
-import * as Schema from 'effect/Schema';
-import { LegacySummaryState, maxPausedRuns, type HostedSummaryState, type SummaryRun } from './hostedDefinition.ts';
+import { maxPausedRuns, type HostedSummaryState, type SummaryRun } from './hostedDefinition.ts';
 
 type State = typeof HostedSummaryState.Type;
 type Entry = typeof SummaryRun.Type;
 export type Waiting = Extract<Entry, { place: 'waiting' }>;
 export type Stopped = Extract<Entry, { place: 'stopped' }>;
 export type Active = Extract<Entry, { place: 'active' }>;
-export type Identity = Pick<Waiting, 'runId' | 'ordinal' | 'completedAt' | 'restart' | 'resend'>;
-export interface Progress { readonly step: number; readonly saved: number; readonly calls?: number; readonly checkout?: string }
+export type Identity = Pick<Waiting, 'runId' | 'ordinal' | 'completedAt' | 'restart' | 'resend' | 'chosen' | 'lastChoice'>;
+export interface Progress { readonly step: number; readonly saved: number; readonly calls?: number; readonly checkout?: string; readonly stamp?: string; readonly uncertain?: boolean }
 export type Run = Identity & Progress;
-export const identity = ({ runId, ordinal, completedAt, restart, resend }: Identity): Identity =>
-  ({ runId, ordinal, completedAt, ...(restart && { restart }), ...(resend && { resend }) });
+export const identity = ({ runId, ordinal, completedAt, restart, resend, chosen, lastChoice }: Identity): Identity =>
+  ({ runId, ordinal, completedAt, ...(lastChoice !== undefined && { lastChoice }), ...(chosen && { chosen }), ...(restart && { restart }), ...(resend && { resend }) });
 export const waiting = (run: Identity, reason: Waiting['reason'] = 'waiting'): Waiting =>
   ({ ...identity(run), place: 'waiting', reason });
 export const progressOf = (step: number, answered: boolean, total?: number, checkout?: string): Progress => {
@@ -46,10 +44,23 @@ export function projectRuns(state: State, progress: ReadonlyMap<RunId, Progress>
     // Pure commands cannot read answers. Defer a possible eviction until the same
     // projection has hydrated the paid steps, before displaying or settling it.
     if (!progress) return runs;
-    for (const old of runs.splice(0, Math.max(0, runs.length - maxPausedRuns))) {
-      records.delete(old.runId);
-      omitted[place]++;
-      omitted.steps += old.saved;
+    // A missing answer can still represent a charge. Discard unpaid work first,
+    // then the oldest paid run outside the action the user just authorized.
+    while (runs.length > maxPausedRuns) {
+      const unpaid = runs.findIndex(run => !run.saved && !run.uncertain);
+      const index = unpaid >= 0 ? unpaid : runs.findIndex(run => !run.chosen);
+      for (const old of runs.splice(Math.max(0, index), 1)) {
+        records.delete(old.runId);
+        omitted[place]++;
+        omitted.steps += old.saved;
+      }
+    }
+    for (const run of runs) {
+      const record = records.get(run.runId);
+      if (record?.chosen) {
+        const { chosen: _chosen, ...settled } = record;
+        records.set(run.runId, settled);
+      }
     }
     return runs;
   };
@@ -62,13 +73,3 @@ export function projectRuns(state: State, progress: ReadonlyMap<RunId, Progress>
   return { state: next, paused, stopped, active: owner && withProgress(owner),
     current: workingEntry ? withProgress(workingEntry) : undefined, omitted };
 }
-
-export const migrateRuns = (input: unknown) => Result.map(Schema.decodeUnknownResult(LegacySummaryState)(input), old => {
-  const { active, paused, stopped, unlisted, missedSeen, ...rest } = old;
-  const changes: Entry[] = [];
-  if (paused) for (const run of paused.runs) changes.push(waiting(run, paused.reason));
-  if (active) changes.push({ ...identity(active), place: 'active', at: active.at, ticket: active.ticket, more: active.more });
-  for (const run of stopped ?? []) changes.push({ ...identity(run), place: 'stopped', reason: run.reason });
-  const omitted = { waiting: paused?.dropped ?? 0, stopped: unlisted ?? 0, steps: 0 };
-  return projectRuns({ ...rest, legacy: missedSeen ?? [], ...(omitted.waiting + omitted.stopped > 0 && { omitted }) }, undefined, changes).state;
-});

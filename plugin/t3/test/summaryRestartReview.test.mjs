@@ -95,13 +95,13 @@ test('a ninth stopped run discovered from its marker counts once and retires the
   assert.deepEqual([report.stopped.length, report.stopped[0].runId, report.stopped.at(-1).runId, report.unlisted], [8, 'run-2', 'run-9', 1]);
 });
 
-test('a paid step waiting behind eight unpaid runs follows the specified oldest-first limit', async t => {
+test('a paid step waiting behind eight unpaid runs survives the limit', async t => {
   const app = three(t);
   refuse(app, 1);
   await app.work(first);
   for (let i = 2; i <= 9; i++) await app.work(app.addRun(i, small));
   const { paused } = await app.read();
-  assert.deepEqual([paused.runs, paused.dropped, paused.savedSteps, Object.values(app.state().runs).sort((a, b) => a.ordinal - b.ordinal)[0].runId], [8, 1, 0, 'run-2']);
+  assert.deepEqual([paused.runs, paused.dropped, paused.savedSteps, Object.values(app.state().runs).sort((a, b) => a.ordinal - b.ordinal)[0].runId], [8, 1, 1, 'run']);
 });
 
 test('a first saved answer is visible immediately after Stop, while still inside the chain timeout', async t => {

@@ -3,12 +3,12 @@ import {
   FeatureTaskContext, defineFeatureTask, implementFeatureDomainCommand, implementValidatedFeatureDomainCommand,
   type FeatureDomainPlan, type FeatureDomainImplementation,
 } from '@t3tools/plugin-api/feature-domain';
-import { FeatureEvidenceError, type FeatureEvidence } from '@t3tools/plugin-api/feature-evidence';
+import { FeatureEvidence, FeatureEvidenceError, type FeatureEvidencePage } from '@t3tools/plugin-api/feature-evidence';
 import { FeatureFinalizationInput } from '@t3tools/plugin-api/feature-finalization';
 import { FeatureGeneration, FeatureGenerationError, FeatureProviderSelection } from '@t3tools/plugin-api/feature-generation';
 import {
   FeatureProjectStorage, FeatureProjectStorageError, FeatureProjectStorageJson, FeatureProjectStorageWrite, FeatureProjectStorageWriter,
-  type FeatureProjectCollectionImplementation, type FeatureProjectStorageCommit, type FeatureProjectStoragePage,
+  type FeatureProjectCollectionImplementation, type FeatureProjectStorageCommit,
 } from '@t3tools/plugin-api/feature-project-storage';
 import { FeatureInvocation, implementFeatureOperation } from '@t3tools/plugin-api/feature-server';
 import * as Clock from 'effect/Clock';
@@ -25,7 +25,7 @@ import {
 } from './hostedDefinition.ts';
 import { runHostedAutomationGeneration } from '../automation/hostedGeneration.ts';
 import { configuredModel, sameGenerationConsent, storeModel } from '../generationModel.ts';
-import { checkoutKey, digest, readRunSources, readSummaryRun, sameWorkspace, scopeKey, threadActivity, workspaceFor } from './hostedEvidence.ts';
+import { checkoutDeleted, checkoutKey, digest, readRunSources, readSummaryRun, sameWorkspace, scopeKey, threadActivity, workspaceFor } from './hostedEvidence.ts';
 import { promptRow, revalidateSummarySources, selectSummarySources, selectWorkflowSources, summaryExcerpt } from './hostedSelection.ts';
 import {
   leafPromptPrefix, planHostedSummary, rollupPromptPrefix, summaryOutputTokens,
@@ -34,7 +34,7 @@ import {
 import { expansionBudget } from './read.ts';
 import { inThreadTurn, taskEnded, threadBusy, workingRun } from './threadTurn.ts';
 
-import { identity, initialProgress, migrateRuns, progressOf, projectRuns, waiting,
+import { identity, initialProgress, progressOf, projectRuns, waiting,
   type Active, type Identity, type Progress, type Run, type Stopped, type Waiting } from './summaryRuns.ts';
 
 export { summaryExcerpt } from './hostedSelection.ts';
@@ -66,7 +66,7 @@ const startGraceMs = 30_000;
 const isLive = ({ at, ticket }: Active, scope: PluginOperationScope, now: number) =>
   now - Date.parse(at) < startGraceMs && !taskEnded(scopeKey(scope), ticket);
 const activate = (run: Identity, job: SummaryJob, at: string, more: number): Active =>
-  ({ ...identity(run), place: 'active', at, ticket: job.payload.ticket, more });
+  ({ ...identity(run), place: 'active', at, ticket: job.payload.ticket, more, ...(job.payload.asked && { chosen: true as const }) });
 const startNext = (state: State, progress: ReadonlyMap<RunId, Progress>, more: number, at: string, jobFor: (run: Run) => SummaryJob, except?: RunId) => {
   const view = projectRuns(state, progress);
   const through = Math.max(state.publication?.ordinal ?? 0, state.latestRun?.ordinal ?? 0);
@@ -135,10 +135,21 @@ const loadRecord = Effect.fn('TraceDecay.summaryRun')(function* (key: string) {
   const { scope, runId, ordinal } = value;
   return { revision, value: { status: 'retired', scope, runId, ordinal } as const };
 });
-const loadLatest = rowReader(HostedSummaryLatestAttempt);
+const readIndex = rowReader(HostedSummaryLatestAttempt);
 const permanentEvidence = ['internal', 'not-found', 'invalid-input'];
 const invalidRecord = (error: { readonly _tag: string; readonly reason: string }) =>
   error._tag === 'FeatureProjectStorageError' && error.reason === 'invalid-record';
+// An invalid index is repairable from this thread's run records. Read a
+// collection revision before rebuilding so a concurrent repair wins the CAS.
+const loadLatest = (key: string) => {
+  const read = readIndex(key).pipe(Effect.map(row => ({ ...row, damaged: false })));
+  return read.pipe(Effect.catchIf(invalidRecord, () => Effect.gen(function* () {
+    const storage = yield* FeatureProjectStorage;
+    const { revision } = yield* storage.read(hostedSummaryCollection.localId, 'revision/' + key);
+    // A repair may have landed between the invalid read and the revision lookup.
+    return yield* read.pipe(Effect.catchIf(invalidRecord, () => Effect.succeed({ revision, value: null, damaged: true })));
+  })));
+};
 // The user chose to replace this run's records. Until the replacement exists, treat them as absent,
 // even if they cannot be read. Every row reports the same collection revision.
 const loadRestarted = (scope: PluginOperationScope, key: string, restart: string) => Effect.gen(function* () {
@@ -160,6 +171,9 @@ const loadAttemptRun = Effect.fn('TraceDecay.summaryAttemptRun')(function* (
   const { value } = yield* loadRecord(runKey(scope, runId));
   if (value && (value.runId !== runId || scopeKey(value.scope) !== scopeKey(scope) ||
       (ordinal !== undefined && ordinal !== value.ordinal))) return yield* storageReadError();
+  if (value?.status === 'reserved' && value.origin &&
+      checkoutKey({ ...value.origin, cwd: value.origin.worktreePath ?? value.origin.workspaceRoot }) !== value.checkout)
+    return yield* storageReadError();
   return value;
 });
 
@@ -179,21 +193,27 @@ const commitUnlessConflict = Effect.fn('TraceDecay.summaryCommit')(function* (in
  * The watermark consumes these events atomically with the corresponding run changes. */
 const optInId = ({ enabledSince, optInRevision }: State) => `${enabledSince}/${optInRevision ?? ''}`;
 const startsFor = (row: LatestAttempt | null, state: State) =>
-  row?.starts?.since === optInId(state) ? row.starts : { since: optInId(state), sequence: 0, entries: [] };
+  row?.starts?.since === optInId(state) ? row.starts : { since: optInId(state), sequence: state.through ?? 0, entries: [] };
 const settledRun = (state: State, id: RunId) => state.publication?.runId === id ||
   state.previousPublications?.some(run => run.runId === id) || state.latestRun?.runId === id;
 const recordStart = Effect.fn('TraceDecay.recordSummaryStart')(function* (scope: PluginOperationScope, state: State, runId: RunId) {
   if (state.runs?.[runId] || settledRun(state, runId)) return;
   const key = latestAttemptKey(scope);
   for (let attempt = 0; attempt < maxCommitAttempts; attempt++) {
-    const { revision, value } = yield* loadLatest(key);
+    const { revision, value, damaged } = yield* loadLatest(key);
     const starts = startsFor(value, state);
     if (starts.entries.some(entry => entry.runId === runId)) return;
     // A replay of an evicted or published run cannot re-admit an old paid plan.
     const prior = (yield* loadRecord(runKey(scope, runId))).value;
     if (prior && prior.status !== 'retired' && intervalKey(scope, prior.checkout, prior, optInKey(state)) === prior.interval) return;
-    const sequence = starts.sequence + 1;
-    const entries = [...starts.entries.filter(entry => entry.sequence > (state.through ?? 0)), { runId, sequence }];
+    const entries = starts.entries.filter(entry => entry.sequence > (state.through ?? 0));
+    let sequence = starts.sequence;
+    if (damaged || value && !value.starts && (state.through ?? 0) > 0) {
+      const { reservations } = yield* recoverRuns(scope, state, yield* workspaceFor(scope));
+      for (const id of reservations)
+        if (id !== runId && !state.runs?.[id]) entries.push({ runId: id, sequence: ++sequence });
+    }
+    entries.push({ runId, sequence: ++sequence });
     const row = { ...(value ?? { status: 'latest-attempt', runId, ordinal: 0 }), starts: { since: starts.since, sequence, entries } };
     if (!storageValueIs(row)) return yield* storageReadError();
     const committed = yield* commitUnlessConflict({
@@ -207,35 +227,69 @@ const recordStart = Effect.fn('TraceDecay.recordSummaryStart')(function* (scope:
 
 type Entry = NonNullable<State['runs']>[string];
 type Workspace = Effect.Success<ReturnType<typeof workspaceFor>>;
-// The old index did not cover every paid reservation. Its keys are opaque hashes, so
-// only migration scans the collection. Never import another thread or consent interval.
-const legacyRuns = Effect.fn('TraceDecay.legacySummaryRuns')(function* (scope: PluginOperationScope, state: State) {
-  const storage = yield* FeatureProjectStorage;
-  const ids = new Map<RunId, number>();
-  let cursor;
-  do {
-    const page: FeatureProjectStoragePage = yield* storage.list(hostedSummaryCollection.localId, { prefix: 'run/', ...(cursor && { cursor }) });
-    for (const { key, value } of page.records) if (recordIs(value) && value.status === 'reserved' &&
-        scopeKey(value.scope) === scopeKey(scope) && key === runKey(scope, value.runId) &&
-        value.interval === intervalKey(scope, value.checkout, value, optInKey(state))) ids.set(value.runId, value.ordinal);
+// Beta.142 stored only a latest pointer. Find older reservations by this
+// thread's evidence, never by listing the entire project's summary collection.
+const recoverRuns = Effect.fn('TraceDecay.recoverSummaryRuns')(function* (
+  scope: PluginOperationScope, state: State, workspace: Workspace,
+) {
+  const evidence = yield* FeatureEvidence;
+  const reservations = new Set<RunId>();
+  const unstarted = new Set<RunId>();
+  const cursors = new Set<string>();
+  let cursor: string | null = null;
+  for (;;) {
+    const page: FeatureEvidencePage = yield* evidence.query({ kind: 'run', revision: workspace.revision, limit: 100, ...(cursor && { cursor }) });
+    if (page.revision !== workspace.revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
+    for (const item of page.items) {
+      const runId = item.id as RunId;
+      if (state.runs?.[runId]) continue;
+      const value = yield* loadAttemptRun(scope, { runId }).pipe(Effect.catchIf(invalidRecord, () => Effect.succeed(undefined)));
+      if (value?.status === 'reserved' && value.interval === intervalKey(scope, value.checkout, value, optInKey(state)))
+        reservations.add(runId);
+      // T3 cancels the old release's terminal task before invoking the plugin.
+      // Its completed run is the only evidence left when no intent was written.
+      if (state.through === undefined && value === null && !settledRun(state, runId)) unstarted.add(runId);
+    }
     cursor = page.nextCursor;
-    if (!page.complete && !cursor) return yield* storageReadError();
-  } while (cursor);
-  return ids;
+    if (page.completeness === 'complete' && cursor === null) return { reservations, unstarted };
+    if (page.completeness !== 'more' || !cursor || cursors.has(cursor))
+      return yield* new FeatureEvidenceError({ reason: 'internal' });
+    cursors.add(cursor);
+  }
 });
 
+// A different run settling must not invalidate this choice. Until the first
+// settlement gives a provisional start its own entry, fence its domain snapshot.
+const runRevision = (state: State, id: RunId, revision: number) => {
+  const run = state.runs?.[id];
+  return digest([optInId(state), id, run ? [run.ordinal, run.completedAt, run.place, run.lastChoice,
+    run.restart, run.resend, run.place === 'active' ? run.ticket : run.reason] : revision]);
+};
+const runStamp = (value: RecordValue | null, answer: typeof HostedSummaryStep.Type | null) => digest([value, answer]);
+const emptyStamp = runStamp(null, null);
+const unreadableStamp = digest('unreadable');
+
 const inspectRun = Effect.fn('TraceDecay.inspectSummaryRun')(function* (scope: PluginOperationScope, state: State, run: Entry, workspace: Workspace) {
-  const value = run.restart ? (yield* loadRestarted(scope, runKey(scope, run.runId), run.restart)).value
-    : yield* loadAttemptRun(scope, run);
+  const value = yield* loadAttemptRun(scope, run).pipe(Effect.catchIf(
+    error => !!run.restart && invalidRecord(error), () => Effect.succeed(null)));
   if (value?.status === 'published') return null;
-  if (value?.status !== 'reserved' || run.restart && run.restart !== value.restart ||
+  if (value?.status !== 'reserved' ||
       intervalKey(scope, value.checkout, value, optInKey(state)) !== value.interval) return { run, progress: initialProgress };
+  // A refused restart still points at the plan being replaced. Its damaged
+  // answers cannot participate in the new plan or block an explicit restart.
+  if (run.restart && run.restart !== value.restart)
+    return { run, progress: { ...initialProgress, stamp: digest(['replacing', value]) } };
   const step = value.workflow?.current ?? 0;
-  const marker = value.workflow ? (yield* loadStep(value.interval, step)).value ?? (value.requestId ? value : null) : value;
-  const checkout = value.checkout === checkoutKey(workspace) ? undefined : value.checkoutLabel ?? 'the original branch or worktree';
-  const progress = progressOf(step, marker?.outcome === 'completed' && !!marker.output, value.workflow?.nodes.length ?? 1, checkout);
+  const answer = value.workflow ? (yield* loadStep(value.interval, step)).value : null;
+  const marker = value.workflow ? answer ?? (value.requestId ? value : null) : value;
+  const checkout = value.checkout === checkoutKey(workspace) ? undefined : value.origin
+    ? [value.origin.branch, value.origin.worktreePath ?? value.origin.workspaceRoot].filter(Boolean).join(' · ') : 'the original branch or worktree';
+  const progress = { ...progressOf(step, marker?.outcome === 'completed' && !!marker.output, value.workflow?.nodes.length ?? 1, checkout),
+    stamp: runStamp(value, answer), uncertain: !!marker && marker.outcome !== 'not-dispatched' && !marker.output };
   const unknown = marker && marker.outcome !== 'not-dispatched' && !marker.output && (!run.resend || marker.resend === run.resend);
   if (run.completedAt === null) return { run, progress };
+  if (checkout && value.origin && (yield* checkoutDeleted(workspace, value.origin)))
+    return { run: { ...identity(run), place: 'stopped', reason: 'checkout-deleted' } as Stopped, progress };
   if (unknown && (run.place !== 'stopped' || keepsSteps(run.reason))) {
     return { run: { ...identity(run), place: 'stopped', reason: marker.outcome ? 'answer-unusable' : 'answer-lost' } as Stopped, progress };
   }
@@ -248,34 +302,26 @@ const inspectRun = Effect.fn('TraceDecay.inspectSummaryRun')(function* (scope: P
 /** Project every record from its own plan and current answer, including the answer written
  * immediately before cancellation. No grace period is needed to see a checkpoint. */
 const readRuns = Effect.fn('TraceDecay.readSummaryRuns')(function* (
-  scope: PluginOperationScope, original: State, workspace: Workspace, row: LatestAttempt | null, now: number,
-  own?: { readonly runId: RunId; readonly ticket?: string | undefined; readonly status: string; readonly attempt: number },
+  scope: PluginOperationScope, state: State, workspace: Workspace, row: LatestAttempt | null, now: number,
+  own?: { readonly runId: RunId; readonly ticket?: string | undefined; readonly status: string; readonly attempt: number }, damaged = false,
 ) {
-  const { legacy, omitted: historical, ...state } = original;
   const starts = startsFor(row, state);
   const pending = new Set(starts.entries.filter(e => e.sequence > (state.through ?? 0)).map(e => e.runId));
-  const old = row?.missedRuns?.since === optInId(state) ? row.missedRuns : undefined;
   const records = new Map(Object.values(state.runs ?? {}).map(run => [run.runId, run]));
-  // A replay of an older first task can already have paid steps. Import it like
-  // any other reservation before consuming the old index or applying retention.
-  const imported = legacy ? yield* legacyRuns(scope, state) : undefined;
-  if (state.through === undefined) {
-    if (row?.missed) pending.add(row.runId);
-    for (const id of old?.runs ?? []) if (!legacy?.includes(id)) pending.add(id);
-    if (row && row.ordinal !== 0) {
-      const prior = yield* loadAttemptRun(scope, row).pipe(Effect.catchIf(invalidRecord, () => Effect.succeed('invalid' as const)));
-      if (prior === 'invalid' || prior?.status === 'reserved' || row.missed) pending.add(row.runId);
+  const recovered = state.through === undefined || state.through > 0 && row && !row.starts || damaged
+    ? yield* recoverRuns(scope, state, workspace) : undefined;
+  if (recovered) {
+    if (row && row.ordinal !== 0 && !records.has(row.runId)) {
+      const prior = yield* loadAttemptRun(scope, { runId: row.runId }).pipe(Effect.catchIf(invalidRecord, () => Effect.succeed('invalid' as const)));
+      if (prior === 'invalid' || prior?.status === 'reserved' && prior.interval === intervalKey(scope, prior.checkout, prior, optInKey(state)))
+        recovered.reservations.add(row.runId);
     }
-    if (imported) for (const [id, ordinal] of imported) {
-      // Some old writers copied the zero ordinal of an unconfirmed attempt into the queue.
-      const prior = records.get(id);
-      if (prior) records.set(id, { ...prior, ordinal });
-      else pending.add(id);
-    }
+    for (const id of recovered.reservations) pending.add(id);
+    for (const id of recovered.unstarted) pending.add(id);
   }
   for (const entry of records.values()) if (entry.completedAt === null) pending.add(entry.runId);
   for (const id of pending) {
-    if (records.has(id) && records.get(id)?.completedAt !== null || own?.runId === id && own.status === 'completed' && !imported?.has(id) ||
+    if (records.get(id)?.completedAt || own?.runId === id && own.status === 'completed' && !recovered?.reservations.has(id) ||
         state.publication?.runId === id || state.previousPublications?.some(run => run.runId === id)) continue;
     const run = yield* readSummaryRun(workspace, id).pipe(Effect.catchIf(
       error => permanentEvidence.includes(error.reason) && (!own || own.attempt === hostedSummaryTask.maxAttempts),
@@ -287,24 +333,21 @@ const readRuns = Effect.fn('TraceDecay.readSummaryRuns')(function* (
         records.set(id, { runId: id, ordinal: plan.ordinal, completedAt: null, place: 'stopped', reason: 'sources-missing' });
       continue;
     }
+    const unstarted = recovered?.unstarted.has(id);
+    if (unstarted && run.ordinal <= Math.max(state.latestRun?.ordinal ?? 0, state.publication?.ordinal ?? 0)) continue;
     if (run.status === 'completed' && run.completedAt && DateTime.toEpochMillis(run.requestedAt) >= Date.parse(state.enabledSince ?? ''))
-      records.set(id, waiting({ runId: id, ordinal: run.ordinal, completedAt: DateTime.formatIso(run.completedAt) }, 'stalled'));
+      records.set(id, waiting({ runId: id, ordinal: run.ordinal, completedAt: DateTime.formatIso(run.completedAt) },
+        unstarted ? 'not-started' : 'stalled'));
   }
-  const omitted = { waiting: 0, stopped: 0, steps: 0, ...historical };
-  if (state.through === undefined) omitted.waiting += old?.dropped ?? 0;
   const changes: (Entry | RunId)[] = [];
   const progress = new Map<RunId, Progress>();
   let chosen: Active | undefined;
   for (const entry of records.values()) {
     const result = yield* inspectRun(scope, state, entry, workspace).pipe(Effect.catchIf(invalidRecord, () =>
-      Effect.succeed({ run: entry.completedAt === null ? entry : { ...identity(entry), place: 'stopped', reason: 'records-unreadable' } as Stopped, progress: initialProgress })));
+      Effect.succeed({ run: entry.completedAt === null ? entry : { ...identity(entry), place: 'stopped', reason: 'records-unreadable' } as Stopped, progress: { ...initialProgress, stamp: unreadableStamp } })));
     if (!result) { changes.push(entry.runId); continue; }
     const { run } = result;
     progress.set(run.runId, result.progress);
-    // Old counters had no ids. Reconcile unlisted reservations against those
-    // anonymous omissions before retention counts them with their actual answers.
-    if (run.place !== 'active' && imported?.has(run.runId) && !state.runs?.[run.runId] && omitted[run.place] > 0)
-      omitted[run.place]--;
     if (run.place === 'active' && run.from) {
       const { from, ...activated } = run;
       chosen = activated;
@@ -316,7 +359,7 @@ const readRuns = Effect.fn('TraceDecay.readSummaryRuns')(function* (
   }
   // An in-flight dispatch is not an unanswered request until its task has ended.
   const working = own ? undefined : workingRun(scopeKey(scope));
-  let projected = projectRuns({ ...state, through: starts.sequence, ...(omitted.waiting + omitted.stopped > 0 && { omitted }) }, progress, changes, working);
+  let projected = projectRuns({ ...state, through: starts.sequence }, progress, changes, working);
   if (chosen && projected.state.runs?.[chosen.runId]) {
     const live = chosen.ticket === own?.ticket || isLive(chosen, scope, now);
     projected = projectRuns(projected.state, progress, [live ? chosen : waiting(chosen, 'stalled')], working);
@@ -350,7 +393,7 @@ const summarizeCompletedRun = defineFeatureTask({
       return emptyPlan(original);
     const initialWorkspace = yield* workspaceFor(scope);
     const index = yield* loadLatest(latestAttemptKey(scope));
-    const view = yield* readRuns(scope, original, initialWorkspace, index.value, Date.parse(logicalTime), { ...payload, attempt: claim.attempt });
+    const view = yield* readRuns(scope, original, initialWorkspace, index.value, Date.parse(logicalTime), { ...payload, attempt: claim.attempt }, index.damaged);
     const { state, progress, active } = view;
     const change = (...updates: (Entry | RunId)[]) => projectRuns(state, progress, updates).state;
     const unchanged = emptyPlan(state);
@@ -360,7 +403,7 @@ const summarizeCompletedRun = defineFeatureTask({
     if (entry?.place === 'stopped' || payload.ticket && active?.ticket !== payload.ticket) return unchanged;
     // A completion already consumed by a Stop or a later job no longer authorizes a send.
     if (payload.status === 'completed' && !payload.ticket && previous &&
-        !(claim.attempt > 1 && previous.place === 'waiting' && previous.reason === 'stalled')) return unchanged;
+        !((claim.attempt > 1 || (payload.step ?? 0) > 0) && previous.place === 'waiting' && previous.reason === 'stalled')) return unchanged;
     const restart = entry?.restart;
     const loadOwn = restart === undefined ? loadRecord(key) : loadRestarted(scope, key, restart);
     const before = yield* loadOwn;
@@ -387,7 +430,7 @@ const summarizeCompletedRun = defineFeatureTask({
     if (before.value === null && !queued && state.latestRun?.runId === payload.runId) return unchanged;
     const stepIndex = payload.step ?? 0;
     const current = recovered?.workflow?.current ?? 0;
-    if (recovered && !queued && (original.legacy || original.through !== undefined && !view.pending.has(payload.runId))) return unchanged;
+    if (recovered && !queued && !view.pending.has(payload.runId)) return unchanged;
     if (stepIndex !== current) {
       if (!entry || !recovered) return unchanged;
       const job = resumeJob(scope, { ...entry, step: current }, claim.taskId, payload);
@@ -416,8 +459,8 @@ const summarizeCompletedRun = defineFeatureTask({
       // Nothing was requested for a run that has nothing to summarize, so another waiting run may start instead.
       const allowed = !payload.asked && recovered === undefined && ['no-verified-exchange', 'evidence-limit', 'prompt-limit'].includes(reason) ? more + 1 : more;
       if (!late && !undecided && reason !== 'text-changed' && !stepIndex && !answered) return finish(emptyPlan(reported), allowed);
-      progress.set(payload.runId, progressOf(stepIndex, answered));
-      const stopped: Stopped = { runId: payload.runId, completedAt: payload.completedAt, ordinal, place: 'stopped',
+      progress.set(payload.runId, { ...progressOf(stepIndex, answered), uncertain: undecided });
+      const stopped: Stopped = { runId: payload.runId, completedAt: payload.completedAt, ordinal, place: 'stopped', ...(entry?.chosen && { chosen: true }),
         reason: restarted === undefined || undecided || reason === 'text-changed' ? reason : 'restart-failed' };
       return finish(emptyPlan(projectRuns(reported, progress, [stopped]).state), allowed);
     };
@@ -575,7 +618,7 @@ const summarizeCompletedRun = defineFeatureTask({
       ...(workflow && { workflow }), ...(restarted !== undefined && { restart: restarted }),
     } as const satisfies RecordValue;
     if (!recordIs(reservation) || !storageValueIs(reservation)) return skipped('evidence-limit');
-    const checkoutLabel = [workspace.branch, workspace.worktreePath ?? workspace.cwd].filter(Boolean).join(' · ');
+    const origin = { branch: workspace.branch, worktreePath: workspace.worktreePath, workspaceRoot: workspace.workspaceRoot };
     const leafPrompt = ({ start, end }: (typeof plannedNodes)[number]) => leafPromptPrefix + '[' + rows.slice(start, end).join(',') + ']';
     let prompt = leafPrompt(node);
     let allowedCitations = citations.slice(node.start, node.end);
@@ -611,7 +654,7 @@ const summarizeCompletedRun = defineFeatureTask({
     const dispatchKey = workflow === undefined ? key : stepKey(interval, stepIndex);
     const requestId = digest([interval, stepIndex, resend ?? null]);
     const intent = { requestId, ...(resend !== undefined && { resend }) };
-    const dispatch = workflow === undefined ? { ...reservation, checkoutLabel, ...intent }
+    const dispatch = workflow === undefined ? { ...reservation, origin, ...intent }
       : { status: 'summary-step', interval, index: stepIndex, ...intent } as const;
     // The first step and its run share one reservation. A continuation must
     // still name the exact unclaimed step in the current run.
@@ -648,7 +691,7 @@ const summarizeCompletedRun = defineFeatureTask({
         const changes: FeatureProjectStorageCommit['changes'][number][] = [];
         // Publish the pointer and the intent together. A missing answer with a surviving
         // pointer is uncertain, and an answer without the pointer is found by interval.
-        if (workflow) changes.push({ type: 'put', key, value: { ...reservation, checkoutLabel, ...intent } });
+        if (workflow) changes.push({ type: 'put', key, value: { ...reservation, origin, ...intent } });
         const committed = yield* commitUnlessConflict({
           mutationId: 'reserve-' + requestId,
           expectedRevision: current.revision,
@@ -788,7 +831,7 @@ const summarizeCompletedRun = defineFeatureTask({
         projectWrites: [{
           collectionId: hostedSummaryCollection.localId,
           mutationId: `continue-${interval}-${next}`, expectedRevision: latest.revision, ...expectedRecord,
-          changes: [{ type: 'put', key, value: { ...reservation, checkoutLabel, workflow: { ...workflow, current: next } } }],
+          changes: [{ type: 'put', key, value: { ...reservation, origin, workflow: { ...workflow, current: next } } }],
         }],
         jobs: [job],
       } satisfies FeatureDomainPlan;
@@ -856,8 +899,7 @@ export const hostedSummary = {
   declaration: hostedSummaryDomain,
   state: HostedSummaryState,
   initialState: initialHostedSummaryState,
-  migrations: [{ ...hostedSummaryDomain.migrations[0], migrate: state => Result.succeed(state) },
-    { ...hostedSummaryDomain.migrations[1], migrate: migrateRuns }],
+  migrations: [{ ...hostedSummaryDomain.migrations[0], migrate: state => Result.succeed(state) }],
   events: [],
   tasks: [summarizeCompletedRun],
   commands: [implementFeatureDomainCommand(configureHostedSummary, ({ command, snapshot, logicalTime }) => {
@@ -872,31 +914,41 @@ export const hostedSummary = {
       ...emptyPlan(command.enabled ? {
         configuration: { enabled: true, ...storeModel(command.modelSelection),
           ...(command.includeTools && { includeTools: true }), ...(command.multiStep && { multiStep: true }) },
-        enabledSince: logicalTime, optInRevision: snapshot.revision,
+        enabledSince: logicalTime, optInRevision: snapshot.revision, through: 0,
       } : { configuration: command }, command),
       intents: [{ type: 'work.cancel' }],
     });
   }), implementValidatedFeatureDomainCommand(resumeHostedSummary, Effect.fn('TraceDecay.validateContinuation')(
-    function* ({ command: { continuation }, readProjectRecord }) {
+    function* ({ command: { action, continuation, target }, readProjectRecord }) {
+      // Stop never adds spend. It must not depend on a project read or a prior revision.
+      if (action === 'stop' || action === 'restart' && target.stamp === unreadableStamp) return;
       if (!readProjectRecord) return yield* Effect.fail('unavailable' as const);
-      const row = yield* readProjectRecord(hostedSummaryCollection.localId, continuation.key);
-      if (row.revision !== continuation.collection) return yield* Effect.fail('conflict' as const);
+      const key = 'run/' + digest([continuation.key, target.runId]);
+      const row = yield* readProjectRecord(hostedSummaryCollection.localId, key);
+      const value = row.record ? Schema.decodeUnknownResult(HostedSummaryRecord)(row.record.value) : Result.succeed(null);
+      if (Result.isFailure(value)) return yield* Effect.fail('conflict' as const);
+      const plan = value.success;
+      if (target.stamp === digest(['replacing', plan])) return;
+      const step = plan?.status === 'reserved' && plan.workflow
+        ? yield* readProjectRecord(hostedSummaryCollection.localId, stepKey(plan.interval, plan.workflow.current)) : null;
+      const answer = step?.record ? Schema.decodeUnknownResult(HostedSummaryStep)(step.record.value) : Result.succeed(null);
+      if (Result.isFailure(answer) || runStamp(plan, answer.success) !== target.stamp) return yield* Effect.fail('conflict' as const);
     },
   ), ({ command: { continuation, action, target }, snapshot, logicalTime }) => {
     const { scope } = snapshot;
-    if (continuation.domain !== snapshot.revision || continuation.key !== latestAttemptKey(scope) || !stateIs(snapshot.state))
-      return Result.fail('stale-view' as const);
+    if (!stateIs(snapshot.state) || !snapshot.state.configuration.enabled) return Result.fail('stale-view' as const);
     const state = snapshot.state;
     const stored = state.runs?.[target.runId];
-    // The read recovered the completion time from T3. The task rechecks it before dispatch.
     const current = stored?.completedAt === null ? undefined : stored;
-    if (!state.configuration.enabled || current && (current.ordinal !== target.ordinal || current.completedAt !== target.completedAt))
-      return Result.fail('stale-view' as const);
     if (action === 'stop') {
-      if (target.runId !== workingRun(scopeKey(scope)) && current?.place !== 'active') return Result.fail('stale-view' as const);
+      const working = workingRun(scopeKey(scope));
+      if (working ? working !== target.runId : current?.place !== 'active') return Result.fail('stale-view' as const);
       const stopped = projectRuns(state, undefined, [waiting(current ?? target)]).state;
       return Result.succeed({ ...emptyPlan(stopped, { state: 'queued' }), intents: [{ type: 'work.cancel' }] });
     }
+    if (target.revision !== runRevision(state, target.runId, snapshot.revision) || continuation.key !== scopeKey(scope) ||
+        current && (current.ordinal !== target.ordinal || current.completedAt !== target.completedAt))
+      return Result.fail('stale-view' as const);
     const owner = Object.values(state.runs ?? {}).find(run => run.place === 'active');
     if (threadBusy(scopeKey(scope)) || (owner && isLive(owner, scope, Date.parse(logicalTime)) && action === 'continue' && !target.checkpointed))
       return Result.fail('already-resuming' as const);
@@ -907,7 +959,7 @@ export const hostedSummary = {
     const run = action === 'restart' ? { ...target, step: 0, restart: choice }
       : { ...identity(current ?? target), step: target.step, ...(action === 'resend' && { resend: choice }) };
     const job = resumeJob(scope, run, snapshot.revision, { asked: true });
-    const started = projectRuns(state, undefined, [{ ...activate(run, job, logicalTime, 0),
+    const started = projectRuns(state, undefined, [{ ...activate(run, job, logicalTime, 0), lastChoice: snapshot.revision,
       from: action === 'continue' ? 'waiting' : 'stopped' }]);
     return Result.succeed({ ...emptyPlan(started.state, { state: 'queued' }), jobs: [job] });
   })],
@@ -946,23 +998,21 @@ type Publication = NonNullable<State['publication']>;
 const readLatestResult = Effect.fn('TraceDecay.summaryLatestResult')(function* (read: SummaryRead) {
   const { scope, workspace, domain, latest } = read;
   const now = yield* Clock.currentTimeMillis;
-  const { active, current: inFlight, paused, stopped, omitted } = yield* readRuns(scope, domain, workspace, latest.value, now);
+  const { active, current: inFlight, paused, stopped, omitted } = yield* readRuns(scope, domain, workspace, latest.value, now, undefined, latest.damaged);
   const current = inFlight?.completedAt === null ? active : inFlight ?? active;
   const busy = threadBusy(scopeKey(scope));
   const next = paused.findLast(run => !run.checkout) ?? paused.at(-1);
   const occupied = next?.reason === 'thread-busy' && (yield* threadActivity(workspace)) === 'working';
   const most = domain.configuration.enabled && domain.configuration.multiStep ? maxSummarySteps : 1;
-  const target = ({ runId, ordinal, completedAt, step, saved }: Run) => ({
-    runId, ordinal, completedAt, step, ...(saved > step && { checkpointed: true as const }),
+  const target = ({ runId, ordinal, completedAt, step, saved, stamp = emptyStamp }: Run) => ({
+    runId, ordinal, completedAt, step, stamp, revision: runRevision(domain, runId, read.revision), ...(saved > step && { checkpointed: true as const }),
   });
   const unanswered = stopped.findLast(run => keepsSteps(run.reason) &&
     run.ordinal > Math.max(domain.publication?.ordinal ?? 0, domain.latestRun?.ordinal ?? 0));
   return {
-    ...((next || stopped.length || current) && { continuation: {
-      domain: read.revision, collection: latest.revision, key: latestAttemptKey(scope),
-    } }),
+    ...((next || stopped.length || current) && { continuation: { key: scopeKey(scope) } }),
     ...(next && { next: target(next) }), ...(current && { current: target(current) }),
-    ...((next || current) && { paused: {
+    ...((next || current || omitted.waiting > 0) && { paused: {
       reason: next?.reason === 'thread-busy' && !occupied ? 'waiting' as const : next?.reason ?? 'waiting' as const,
       resuming: busy || !!current, runs: paused.length, savedSteps: paused.reduce((n, run) => n + run.saved, (active?.saved ?? 0) + (inFlight?.saved ?? 0)),
       dropped: omitted.waiting, nextCalls: countedCalls(next?.calls ?? most), ...(next?.checkout && { checkout: next.checkout }),
@@ -974,7 +1024,6 @@ const readLatestResult = Effect.fn('TraceDecay.summaryLatestResult')(function* (
     }),
     ...(omitted.stopped > 0 && { unlisted: omitted.stopped }),
     ...(omitted.steps > 0 && { omittedSteps: omitted.steps }),
-    ...(omitted.waiting > 0 && !next && !current && { omittedWaiting: omitted.waiting }),
     ...(unanswered ? {
       generationIssue: unanswered.reason === 'answer-lost' ? 'interrupted' as const : 'no-publication' as const,
       latestRun: { runId: unanswered.runId, ordinal: unanswered.ordinal, status: 'generation-failed' as const },
@@ -997,7 +1046,7 @@ export const loadHostedPublication = Effect.fn('TraceDecay.loadHostedPublication
   return domain.optInRevision !== undefined || pointer !== undefined ? value : null;
 });
 
-export const readHostedStep = Effect.fn('TraceDecay.readHostedStep')(function* (publication: Published, index: number) {
+export const readHostedStep = Effect.fn('TraceDecay.readHostedStep')(function* (publication: RecordValue, index: number) {
   const node = publication.workflow?.nodes[index];
   if (node === undefined) return null;
   const { value } = yield* loadStep(publication.interval, index);
@@ -1006,17 +1055,33 @@ export const readHostedStep = Effect.fn('TraceDecay.readHostedStep')(function* (
     ? { index, statements: output.statements } : null;
 });
 
-export const validateHostedPublication = Effect.fn('TraceDecay.validateHostedPublication')(function* (
-  read: SummaryRead, value: Published,
-) {
+const verifySummarySources = Effect.fn('TraceDecay.verifySummarySources')(function* (read: SummaryRead, value: RecordValue) {
   const run = yield* readSummaryRun(read.workspace, value.runId);
   if (run.ordinal !== value.ordinal || run.completedAt === null || DateTime.toEpochMillis(run.requestedAt) < read.enabledAt ||
       DateTime.toEpochMillis(run.completedAt) <= read.enabledAt) return staleRead;
   const current = yield* readRunSources(read.workspace, run, read.domain.configuration.enabled && read.domain.configuration.includeTools).pipe(Effect.catch(error =>
     ['invalid-input', 'not-found', 'internal'].includes(error.reason) ? Effect.succeed(null) : Effect.fail(error)));
   const verified = current === null ? null : revalidateSummarySources(current, value.sources, value.coverage, value.verbatim === true);
-  if (verified === null) return staleRead;
-  return { state: 'ready', ...verified, summary: { ...value, coverage: verified.liveCoverage } } as const;
+  return verified === null ? staleRead : { state: 'ready', ...verified } as const;
+});
+
+export const validateHostedPublication = Effect.fn('TraceDecay.validateHostedPublication')(function* (read: SummaryRead, value: Published) {
+  const verified = yield* verifySummarySources(read, value);
+  return verified.state === 'ready' ? { ...verified, summary: { ...value, coverage: verified.liveCoverage } } : verified;
+});
+
+// Finished steps from a deleted checkout stay readable in this thread. They
+// never become publications, handoffs or search results merely by being read.
+export const readRetainedStep = Effect.fn('TraceDecay.readRetainedStep')(function* (read: SummaryRead, runId: RunId, index: number) {
+  const { scope, workspace, modelSelection, domain } = read;
+  const value = yield* loadAttemptRun(scope, { runId });
+  if (value?.status !== 'reserved' || !value.origin || domain.optInRevision === undefined ||
+      !sameGenerationConsent(modelSelection, value.modelSelection) ||
+      intervalKey(scope, value.checkout, value, optInKey(domain)) !== value.interval ||
+      !(yield* checkoutDeleted(workspace, value.origin)) || (yield* verifySummarySources(read, value)).state !== 'ready') return null;
+  if (value.workflow) return index <= value.workflow.current ? yield* readHostedStep(value, index) : null;
+  return index === 0 && value.outcome === 'completed' && value.output && validCitations(value.output, value.sources)
+    ? { index, statements: value.output.statements } : null;
 });
 
 export const hostedSummaryReadCurrent = Effect.fn('TraceDecay.hostedSummaryReadCurrent')(function* (

@@ -180,7 +180,7 @@ test('a reservation whose reply is lost is never tried again or dispatched', asy
     assert.deepEqual(result, interrupted);
     assert.deepEqual(stopped, [{ runId: 'run-a', saved: 0, reason: 'answer-lost', calls: 2 }]);
     assert.equal(choices[0].runId, 'run-a');
-    assert.ok(continuation.collection);
+    assert.ok(continuation.key);
   }
   assert.equal(await attempt(thread.execute('later-claim')), 'settled');
   assert.deepEqual(outcomes(project.commits(isReserve)), ['committed']);
@@ -190,7 +190,7 @@ test('a reservation whose reply is lost is never tried again or dispatched', asy
     assert.deepEqual(result, interrupted);
     assert.deepEqual(stopped, [{ runId: 'run-a', saved: 0, reason: 'answer-lost', calls: 2 }]);
     assert.equal(choices[0].runId, 'run-a');
-    assert.ok(continuation.collection);
+    assert.ok(continuation.key);
   }
 });
 

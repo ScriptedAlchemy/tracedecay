@@ -2,7 +2,7 @@ import { PLUGIN_OPERATION_MAX_BYTES } from '@t3tools/contracts';
 import { FeatureInvocation, implementFeatureOperation } from '@t3tools/plugin-api/feature-server';
 import * as Effect from 'effect/Effect';
 import {
-  hostedSummaryReadCurrent, loadHostedPublication, openHostedSummaryRead, readHostedStep, summaryExcerpt, validateHostedPublication,
+  hostedSummaryReadCurrent, loadHostedPublication, openHostedSummaryRead, readHostedStep, readRetainedStep, summaryExcerpt, validateHostedPublication,
 } from './hosted.ts';
 import {
   hostedSummaryHistoryDefinition, maxHistoryExcerpt, maxHistoryMatches, maxHistoryPrevious, maxSourceExcerpt,
@@ -27,6 +27,10 @@ export const hostedSummaryHistory = implementFeatureOperation(hostedSummaryHisto
     if (input.runId !== undefined) {
       const pointer = pointers.find(({ runId }) => runId === input.runId);
       const value = yield* loadHostedPublication(read, input.runId, pointer);
+      if (value === null && !pointer && input.step !== undefined && input.revision === undefined) {
+        const step = yield* readRetainedStep(read, input.runId, input.step);
+        if (step && (yield* hostedSummaryReadCurrent(read, invocation))) return { state: 'saved-step', step } as const;
+      }
       if (value === null) return pointer === undefined ? unavailable : stale;
       if (input.revision !== undefined && input.revision !== value.revision) return stale;
       const result = yield* validateCandidate(read, value);

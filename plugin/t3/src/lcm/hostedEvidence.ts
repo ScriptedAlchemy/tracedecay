@@ -10,6 +10,7 @@ import {
 import * as DateTime from 'effect/DateTime';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
+import { git } from '../core/git.mjs';
 import { sanitizeMessage } from '../core/messageText.ts';
 import type { SummaryCitation } from './hostedDefinition.ts';
 import { workLedger } from './hostedWork.ts';
@@ -52,8 +53,26 @@ function sourceOf(fields: Omit<CitationFields, 'digest' | 'start' | 'end'>, text
 }
 export const scopeKey = ({ environmentId, projectId, threadId }: PluginOperationScope) =>
   digest([environmentId, projectId, threadId]);
-export const checkoutKey = ({ workspaceRoot, cwd, worktreePath, branch }: FeatureEvidenceWorkspace) =>
+type Origin = Pick<FeatureEvidenceWorkspace, 'workspaceRoot' | 'worktreePath' | 'branch'>;
+export const checkoutKey = ({ workspaceRoot, cwd, worktreePath, branch }: Origin & { readonly cwd: string }) =>
   digest([workspaceRoot, cwd, worktreePath, branch]);
+// Query only the host's current project root. A saved path is comparison
+// data, never a directory to open. Git errors do not prove deletion.
+export const checkoutDeleted = Effect.fn('TraceDecay.summaryCheckoutDeleted')(function* (
+  workspace: FeatureEvidenceWorkspace, origin: Origin,
+) {
+  if (workspace.workspaceRoot !== origin.workspaceRoot || !isAbsolute(workspace.workspaceRoot)) return false;
+  if (origin.worktreePath && workspace.worktreePath !== origin.worktreePath) {
+    const list = yield* git(workspace.workspaceRoot, ['worktree', 'list', '--porcelain', '-z']).pipe(Effect.option);
+    if (list._tag === 'Some' && list.value.startsWith('worktree ') &&
+        !list.value.split('\0\0').some(entry => entry.split('\0')[0] === 'worktree ' + origin.worktreePath &&
+          !entry.split('\0').some(field => field.startsWith('prunable ')))) return true;
+  }
+  if (!origin.branch || workspace.branch === origin.branch) return false;
+  return yield* git(workspace.workspaceRoot, ['show-ref', '--verify', '--quiet', 'refs/heads/' + origin.branch]).pipe(
+    Effect.match({ onSuccess: () => false, onFailure: error => error.code === 1 }));
+});
+
 export const workspaceFor = Effect.fn('TraceDecay.summaryWorkspaceFor')(function* (scope: PluginOperationScope) {
   const evidence = yield* FeatureEvidence;
   const workspace = yield* evidence.readWorkspace;

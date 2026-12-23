@@ -616,28 +616,28 @@ test('changed evidence ends a waiting run with a reason and never replaces the n
   assert.deepEqual(report.stopped, [{ runId: 'run', saved: 2, reason: 'sources-changed', calls: 16 }]);
 });
 
-test('waiting runs evict the oldest even when paid and each take one click, newest first', async t => {
+test('waiting runs stay bounded, keep paid work and each take one click, newest first', async t => {
   const app = enabledFixture(t);
   Object.assign(app.policy, { code: 'background-off', after: 4 });
   await app.work(first);
   for (let ordinal = 2; ordinal <= 10; ordinal++) await app.work(app.addRun(ordinal, small));
   assert.equal(app.requests.length, 4);
-  assert.deepEqual(await paused(app), { reason: 'background-off', resuming: false, runs: 8, savedSteps: 0, dropped: 2, nextCalls: 16 });
+  assert.deepEqual(await paused(app), { reason: 'background-off', resuming: false, runs: 8, savedSteps: 4, dropped: 2, nextCalls: 16 });
   allow(app);
   const finished = [];
   for (let left = 7; left >= 0; left--) {
     const before = app.requests.length;
     const { nextCalls } = await paused(app);
     await app.work(...app.resume());
-    assert.equal(app.requests.length - before, 1);
+    assert.equal(app.requests.length - before, left ? 1 : steps - 4);
     assert.ok(app.requests.length - before <= nextCalls);
     assert.equal((await paused(app))?.runs ?? 0, left);
     assert.equal((await app.read()).summary.runId, 'run-10', 'an older run never becomes the latest summary');
     finished.push(app.writes.at(-1).changes[0].value.ordinal);
   }
-  assert.deepEqual(finished, [10, 9, 8, 7, 6, 5, 4, 3]);
+  assert.deepEqual(finished, [10, 9, 8, 7, 6, 5, 4, 1]);
   const drained = await app.read();
-  assert.deepEqual([drained.omittedWaiting, drained.omittedSteps, drained.paused], [2, 4, undefined]);
+  assert.deepEqual([drained.paused.runs, drained.paused.dropped, drained.omittedSteps], [0, 2, undefined]);
   paidOnce(app);
   assert.deepEqual([app.state().publication, ...app.state().previousPublications].map(({ ordinal }) => ordinal), finished);
   assert.equal(app.resume(), 'nothing-paused');
@@ -920,7 +920,7 @@ for (const outcome of ['goes on', 'is refused']) {
 }
 
 for (const event of ['a busy thread', 'the user']) {
-  test(`a waiting run whose paid answer T3 never recorded still counts before ${event} evicts it`, async t => {
+  test(`a waiting run whose paid answer T3 never recorded is not the first one ${event} leaves out`, async t => {
     const app = enabledFixture(t);
     app.policy.code = 'background-off';
     await app.work(first);
@@ -938,9 +938,9 @@ for (const event of ['a busy thread', 'the user']) {
     app.occupy();
     if (event === 'the user') await loseRuns(app, [app.addRun(9, small)]);
     const { runs, dropped, savedSteps } = await paused(app);
-    assert.deepEqual([runs, dropped, savedSteps], [8, 1, 0]);
+    assert.deepEqual([runs, dropped, savedSteps], [8, 1, 1]);
     await continueAll(app);
-    assert.deepEqual(published(app), [9, 8, 7, 6, 5, 4, 3, 2], 'the oldest run was counted exactly once');
+    assert.deepEqual(published(app), [9, 8, 7, 6, 5, 4, 3, 1], 'an unpaid run is left out instead');
     paidOnce(app);
   });
 }
@@ -990,18 +990,6 @@ for (const trigger of ['the user', 'the next completed run']) {
     assert.deepEqual(published(app), trigger === 'the user' ? [10, 9, 8, 7, 6, 5, 4, 3] : [11, 10, 9, 8, 7, 6, 5, 4, 3]);
   });
 }
-
-test('a run lost before this list existed still loads, and the next lost run joins it', async t => {
-  const app = enabledFixture(t);
-  await loseRuns(app, [first]);
-  const [key] = app.rows().find(([name]) => name.startsWith('latest-attempt/'));
-  app.put(key, { status: 'latest-attempt', runId: 'run', ordinal: 1, missed: true });
-  assert.equal((await paused(app)).runs, 1);
-  await loseRuns(app, [app.addRun(2, small)]);
-  assert.equal((await paused(app)).runs, 2);
-  await continueAll(app);
-  assert.deepEqual(published(app), [2, 1]);
-});
 
 test('a last attempt that skips its run does not list it again after a newer result', async t => {
   const app = enabledFixture(t);
@@ -1114,7 +1102,7 @@ for (const trigger of ['the next completed run', 'the user']) {
   }
 }
 
-test('a request to continue from an outdated view follows the records and never repeats a step', async t => {
+test('a request to continue survives a write in another thread and never repeats a step', async t => {
   const app = enabledFixture(t);
   Object.assign(app.policy, { code: 'daily-limit', after: 5 });
   app.beforeSettlement(plan => { if (Object.values(plan.state.runs ?? {}).some(run => run.place === 'waiting')) throw new FeatureEvidenceError({ reason: 'stale' }); });
@@ -1123,10 +1111,11 @@ test('a request to continue from an outdated view follows the records and never 
   const { next: target, continuation } = await app.read();
   assert.equal(target.step, 5);
   app.otherWrite();
-  assert.equal(app.resume(undefined, { target, continuation }), 'stale-view');
+  const jobs = app.resume(undefined, { target, continuation });
+  assert.equal(jobs.length, 1);
   assert.equal(app.requests.length, 5);
   allow(app);
-  await app.work(...app.resume());
+  await app.work(...jobs);
   assert.equal(app.requests.length, steps);
   paidOnce(app);
   assert.equal((await app.read()).state, 'ready');

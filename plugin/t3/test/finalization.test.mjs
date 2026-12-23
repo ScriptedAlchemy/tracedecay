@@ -265,7 +265,7 @@ test('an interrupted summary is visible after startup reconciliation and the nex
         assert.deepEqual(report, interrupted);
         assert.deepEqual(stopped, [{ runId: first.started.runId, reason: 'answer-lost', saved: 0, calls: 2 }]);
         assert.equal(choices[0].runId, first.started.runId);
-        assert.ok(continuation.collection);
+        assert.ok(continuation.key);
       }
       const sink = yield* host.Sink.EventSinkV2;
       yield* sink.write({ events: [first.duplicate] });
@@ -276,7 +276,7 @@ test('an interrupted summary is visible after startup reconciliation and the nex
         assert.deepEqual(report, interrupted);
         assert.deepEqual(stopped, [{ runId: first.started.runId, reason: 'answer-lost', saved: 0, calls: 2 }]);
         assert.equal(choices[0].runId, first.started.runId);
-        assert.ok(continuation.collection);
+        assert.ok(continuation.key);
       }
       const next = exchange(scope.threadId, 2, first.duplicate.occurredAt);
       yield* sink.write({ events: [next.started] });
@@ -390,6 +390,94 @@ async function summaryThread(t, { projectId, root, phase, prompts, during = () =
   });
   return { host, scope, SqlClient, step, settle, invoke, configure, complete, calls };
 }
+
+test('Stop cancels the real queued task despite newer steps and unrelated writes', { skip: !process.env.T3_ROOT, timeout: 60000 },
+  async (t, { root, phase }) => {
+    const prompts = [];
+    const { host, scope, SqlClient, step, settle, invoke, configure, complete, calls } =
+      await summaryThread(t, { projectId: 'summary-stop', root, phase, prompts });
+    await host.run(Effect.gen(function* () {
+      yield* host.createProject;
+      yield* (yield* host.Sink.EventSinkV2).write({ events: [host.threadCreated(scope)] });
+      yield* configure(true);
+      yield* complete(longTurn(1, yield* DateTime.now));
+      assert.equal(yield* step, 1);
+      const { continuation, current } = yield* invoke();
+      assert.ok(current);
+      assert.equal(yield* step, 1);
+      const sql = yield* SqlClient;
+      const [job] = yield* sql`SELECT effect_id FROM orchestration_v2_effect_outbox
+        WHERE effect_type = 'plugin.task' AND status = 'pending' AND json_extract(payload_json, '$.domainId') = 'summary'`;
+      assert.ok(job);
+      yield* sql`UPDATE plugin_project_collections SET revision = revision + 1 WHERE collection_id = 'summaries'`;
+      const runtime = yield* host.Runtime.FeatureRuntime;
+      const execute = (id, input) => Effect.gen(function* () {
+        yield* (yield* host.Domain.DomainCommit).execute({ ...identity, generation: runtime.catalog[0].generation, scope,
+          commandId: id, requestId: id, domainId: 'summary', commandName: 'resume', commandVersion: '1', input }, host.principal);
+      });
+      yield* execute('stop', { continuation, target: current, action: 'stop' });
+      assert.equal((yield* sql`SELECT status FROM orchestration_v2_effect_outbox WHERE effect_id = ${job.effect_id}`)[0].status, 'cancelled');
+      yield* settle;
+      assert.deepEqual([prompts.length, yield* calls], [2, 2]);
+      const stopped = yield* invoke();
+      assert.equal(stopped.paused.savedSteps, 2);
+      yield* sql`UPDATE plugin_project_collections SET revision = revision + 1 WHERE collection_id = 'summaries'`;
+      yield* execute('continue', { continuation: stopped.continuation, target: stopped.next, action: 'continue' });
+      yield* settle;
+      assert.equal((yield* invoke()).state, 'ready');
+      assert.deepEqual([prompts.length, yield* calls, new Set(prompts).size], [3, 3, 3]);
+    }));
+  });
+
+for (const paid of [0, 1]) test(`a task queued by beta.142 with ${paid} accepted step${paid === 1 ? '' : 's'} runs after the upgrade`,
+  { skip: !process.env.T3_ROOT, timeout: 60000, phases: 2 }, async (t, { root, phase }) => {
+    const prompts = [];
+    const { host, scope, SqlClient, step, settle, invoke, configure, complete, calls } =
+      await summaryThread(t, { projectId: 'summary-upgrade', root, phase, prompts });
+    await host.run(Effect.gen(function* () {
+      if (phase === 0) {
+        yield* host.createProject;
+        yield* (yield* host.Sink.EventSinkV2).write({ events: [host.threadCreated(scope)] });
+        yield* configure(true);
+        yield* complete(longTurn(1, yield* DateTime.now));
+        if (paid) assert.equal(yield* step, 1);
+        const sql = yield* SqlClient;
+        // Restore the released wire shape. Its tasks had no continuation ticket, and
+        // the aggregate had no run index. Keep the real outbox policy and claim.
+        const rows = yield* sql`UPDATE orchestration_v2_effect_outbox SET payload_json =
+          json_set(json_remove(payload_json, '$.task.payload.ticket'), '$.stateVersion', 2, '$.releaseId', 'tracedecay-v40')
+          WHERE effect_type = 'plugin.task' AND status = 'pending' AND json_extract(payload_json, '$.domainId') = 'summary'
+          RETURNING effect_id`;
+        assert.equal(rows.length, 1);
+        yield* sql`UPDATE plugin_domain_aggregates SET state_version = 2, snapshot_json =
+          json_set(json_remove(snapshot_json, '$.state.runs', '$.state.through'), '$.stateVersion', 2)
+          WHERE domain_id = 'summary'`;
+        yield* sql`UPDATE plugin_project_records SET value_json = json_remove(value_json, '$.starts', '$.requestId', '$.origin')
+          WHERE collection_id = 'summaries'`;
+        assert.equal(prompts.length, paid);
+        return;
+      }
+      yield* settle;
+      if (!paid) {
+        // A terminal task is tied to its release. The host cancels it before
+        // entering the handler. A regular continuation has no such restriction.
+        const sql = yield* SqlClient;
+        const [old] = yield* sql`SELECT status FROM orchestration_v2_effect_outbox
+          WHERE effect_type = 'plugin.task' AND json_extract(payload_json, '$.domainId') = 'summary'`;
+        assert.equal(old.status, 'cancelled');
+        const { continuation, next, paused } = yield* invoke();
+        assert.deepEqual([next.runId, paused.reason, paused.savedSteps, yield* calls], ['run-1', 'not-started', 0, 0]);
+        const runtime = yield* host.Runtime.FeatureRuntime;
+        yield* (yield* host.Domain.DomainCommit).execute({ ...identity, generation: runtime.catalog[0].generation, scope,
+          commandId: 'recover', requestId: 'recover', domainId: 'summary', commandName: 'resume', commandVersion: '1',
+          input: { action: 'continue', target: next, continuation } }, host.principal);
+        yield* settle;
+      }
+      const report = yield* invoke();
+      assert.equal(report.state, 'ready');
+      assert.deepEqual([prompts.length, yield* calls], [3 - paid, 3]);
+    }));
+  });
 
 test('a storage conflict after a saved answer resumes the finished steps through a restart',
   { skip: !process.env.T3_ROOT, timeout: 60000, phases: 2 }, async (t, { root, phase, previous }) => {

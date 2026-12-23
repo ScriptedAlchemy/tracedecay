@@ -38,32 +38,12 @@ const LatestRun = Schema.Union([
 const latestRun = Schema.optionalKey(LatestRun);
 export const maxPausedRuns = 8;
 const pauseReason = Schema.Literals(['checkout-changed', 'stalled', ...generationRefusals, 'thread-busy', 'thread-changed', 'model-unavailable', 'waiting']);
-// Runs whose next request was not sent, oldest first. `step` is that request and `saved` counts the
-// finished steps kept for the run. Releases without this field ignore it.
-const PausedRun = Schema.Struct({
-  runId: RunId, ordinal: Position, completedAt: Schema.String,
-  step: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: maxSummarySteps - 1 })), saved: Position,
-  // Requests a saved plan still needs. Absent until the run has one.
-  calls: Schema.optionalKey(Position),
-  // The user chose to start this run again. Its new records carry the same value.
-  restart: Schema.optionalKey(Digest),
-  // The user chose to request a step again after its answer was lost. The new step carries the same value.
-  resend: Schema.optionalKey(Digest),
-});
-const stopReason = Schema.Literals(['sources-missing', 'text-changed', 'records-unreadable', 'restart-failed', 'answer-lost', 'answer-unusable',
+const stopReason = Schema.Literals(['checkout-deleted', 'sources-missing', 'text-changed', 'records-unreadable', 'restart-failed', 'answer-lost', 'answer-unusable',
   // An older run's own result, kept here because the latest result belongs to a newer run.
   ...SummarySkipReason.literals, 'interrupted', 'no-publication', 'generator-unavailable']);
 // Only these two failures allow reusing the plan for an explicitly requested retry.
 export const keepsSteps = (reason: typeof stopReason.Type) => reason === 'answer-lost' || reason === 'answer-unusable';
-// Stopped runs in the previous domain format.
-const StoppedRun = Schema.Struct({ runId: RunId, ordinal: Position, completedAt: Schema.String, saved: Position, reason: stopReason,
-  calls: Schema.optionalKey(Position) });
-const PausedSummaries = Schema.Struct({
-  reason: pauseReason,
-  runs: Schema.NonEmptyArray(PausedRun).check(Schema.isMaxLength(maxPausedRuns)),
-  dropped: Schema.optionalKey(Position),
-});
-const target = Schema.Struct({ runId: RunId, ordinal: Position, completedAt: Schema.String, step: Position,
+const target = Schema.Struct({ runId: RunId, ordinal: Position, completedAt: Schema.String, step: Position, revision: Digest, stamp: Digest,
   checkpointed: Schema.optionalKey(Schema.Literal(true)) });
 const paused = Schema.optionalKey(Schema.Struct({
   reason: pauseReason, resuming: Schema.Boolean, runs: Position, savedSteps: Position, dropped: Position, nextCalls: Position,
@@ -72,36 +52,17 @@ const paused = Schema.optionalKey(Schema.Struct({
 const stopped = Schema.optionalKey(Schema.Array(Schema.Struct({
   runId: RunId, saved: Position, reason: stopReason, calls: Position,
 })));
-const Continuation = Schema.Struct({ domain: Position, collection: Position, key: Schema.String });
+const Continuation = Schema.Struct({ key: Digest });
 const stoppedReport = {
   continuation: Schema.optionalKey(Continuation), stopped, unlisted: Schema.optionalKey(Position),
   next: Schema.optionalKey(target), current: Schema.optionalKey(target),
   choices: Schema.optionalKey(Schema.Array(target)), omittedSteps: Schema.optionalKey(Position),
-  omittedWaiting: Schema.optionalKey(Position),
 };
-export const LegacySummaryState = Schema.Struct({
-  generationIssue, latestRun, paused: Schema.optionalKey(PausedSummaries),
-  // The one run being worked on, from the queue or on its own turn, and its last progress. The others
-  // wait for another action. Only the task that carries `ticket` may send for it.
-  active: Schema.optionalKey(Schema.Struct({ ...PausedRun.fields, at: Schema.String, ticket: Digest,
-    // Waiting runs that the event which started this one still allows.
-    more: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 2 })) })),
-  stopped: Schema.optionalKey(Schema.Array(StoppedRun).check(Schema.isMaxLength(maxPausedRuns))),
-  // Stopped runs that no longer fit in the list.
-  unlisted: Schema.optionalKey(Position),
-  // Runs from the stored `missedRuns` that this state took over or settled.
-  missedSeen: Schema.optionalKey(Schema.Array(RunId).check(Schema.isMaxLength(maxPausedRuns))),
-  configuration: Schema.Union([
-    Schema.Struct({ enabled: Schema.Literal(false) }),
-    Schema.Struct({ enabled: Schema.Literal(true), ...providerFields, ...evidenceOptions }),
-    Schema.Struct({ enabled: Schema.Literal(true), ...generatorFields, ...evidenceOptions }),
-  ]),
-  enabledSince: Schema.optionalKey(Schema.String),
-  optInRevision: Schema.optionalKey(Position),
-  publication: Schema.optionalKey(Publication),
-  previousPublications: Schema.optionalKey(Schema.Array(Publication).check(Schema.isMaxLength(maxHistoryPrevious))),
-});
 const runFields = {
+  // A user-initiated run keeps its slot until the action settles, including a late checkpoint.
+  chosen: Schema.optionalKey(Schema.Literal(true)),
+  // A refusal can return to the same pause without changing any answer.
+  lastChoice: Schema.optionalKey(Position),
   runId: RunId, ordinal: Position, completedAt: Schema.String,
   restart: Schema.optionalKey(Digest), resend: Schema.optionalKey(Digest),
 };
@@ -114,16 +75,22 @@ export const SummaryRun = Schema.Union([
     // A validated click is applied *after* consuming any starts the panel already counted.
     from: Schema.optionalKey(Schema.Literals(['waiting', 'stopped'])) }),
 ]);
-const { configuration, enabledSince, optInRevision, publication, previousPublications } = LegacySummaryState.fields;
 export const HostedSummaryState = Schema.Struct({
-  configuration, enabledSince, optInRevision, publication, previousPublications, latestRun, generationIssue,
+  latestRun, generationIssue,
+  configuration: Schema.Union([
+    Schema.Struct({ enabled: Schema.Literal(false) }),
+    Schema.Struct({ enabled: Schema.Literal(true), ...providerFields, ...evidenceOptions }),
+    Schema.Struct({ enabled: Schema.Literal(true), ...generatorFields, ...evidenceOptions }),
+  ]),
+  enabledSince: Schema.optionalKey(Schema.String),
+  optInRevision: Schema.optionalKey(Position),
+  publication: Schema.optionalKey(Publication),
+  previousPublications: Schema.optionalKey(Schema.Array(Publication).check(Schema.isMaxLength(maxHistoryPrevious))),
   // Each entry owns exactly one run. Its immutable plan and answers live under run/<scope,id>
   // and step/<interval>/<index>. Neither counts nor a second copy of the queue are stored here.
   runs: Schema.optionalKey(Schema.Record(Schema.String, SummaryRun)),
   through: Schema.optionalKey(Position),
   omitted: Schema.optionalKey(Schema.Struct({ waiting: Position, stopped: Position, steps: Position })),
-  // The task that first settles a migrated state consumes the old index.
-  legacy: Schema.optionalKey(Schema.Array(RunId)),
 });
 export const initialHostedSummaryState = { configuration: { enabled: false } } as const;
 
@@ -214,7 +181,9 @@ const published = {
 };
 const reserved = {
   status: Schema.Literal('reserved'), requestId: Schema.optionalKey(Digest), resend: Schema.optionalKey(Digest),
-  checkoutLabel: Schema.optionalKey(Schema.String), outcome: Schema.optionalKey(Schema.Literals(['completed', 'not-dispatched'])),
+  origin: Schema.optionalKey(Schema.Struct({ branch: Schema.NullOr(Schema.String), worktreePath: Schema.NullOr(Schema.String),
+    workspaceRoot: Schema.String })),
+  outcome: Schema.optionalKey(Schema.Literals(['completed', 'not-dispatched'])),
   output: Schema.optionalKey(SummaryOutput), workflow: Schema.optionalKey(HostedSummaryWorkflow),
 };
 const Published = Schema.Struct({ ...lineage, ...published });
@@ -231,12 +200,6 @@ export const HostedSummaryLatestAttempt = Schema.Struct({
     since: Schema.String, sequence: Position, entries: Schema.Array(Schema.Struct({ runId: RunId, sequence: Position })),
   })),
   runId: RunId, ordinal: Schema.optionalKey(Position),
-  // An earlier form of `missedRuns` that holds this one run.
-  missed: Schema.optionalKey(Schema.Literal(true)),
-  // Pre-migration journal. Older versions attached these ids to the latest-attempt pointer.
-  missedRuns: Schema.optionalKey(Schema.Struct({
-    since: Schema.String, runs: Schema.Array(RunId).check(Schema.isMaxLength(maxPausedRuns)), dropped: Schema.optionalKey(Position),
-  })),
 });
 
 const publicEvidenceWorkflow = {
@@ -264,18 +227,15 @@ const preserveSummaryHistory = {
   id: 'preserve-summary-history', fromVersion: 1, toVersion: 2,
   checksum: '240e530615a0b8fb231987060690d35c962a9e2bf248ef545e89739a00023006',
 } as const;
-// Older writers replace the entire aggregate on publication, dropping resumable work.
-const preserveRunOwnership = {
-  id: 'preserve-run-ownership', fromVersion: 2, toVersion: 3,
-  checksum: '46ee46e2ee77381f49803862e2dc8d34f1fcaae4cf0eabb98fffa9c203c440f4',
-} as const;
+// Queued finalizations and tasks pin the domain version. The released state
+// remains valid, and reservations are adopted on the first successful settlement.
 export const hostedSummaryDomain = {
-  localId: 'summary', stateVersion: 3, migrations: [preserveSummaryHistory, preserveRunOwnership], events: [], tasks: [hostedSummaryTask],
+  localId: 'summary', stateVersion: 2, migrations: [preserveSummaryHistory], events: [], tasks: [hostedSummaryTask],
   commands: [configureHostedSummary, resumeHostedSummary].map(({ localId, version }) => ({ localId, version })),
 } as const satisfies FeatureDomainDeclaration;
 export const hostedSummaryFinalization = {
   // T3 pins the domain state version in each immutable finalization declaration.
-  localId: 'summarize-completed-run', version: 5, phase: 'terminal',
+  localId: 'summarize-completed-run', version: 4, phase: 'terminal',
   statuses: ['completed', 'failed', 'cancelled', 'interrupted'], includeResultText: false,
   domainId: hostedSummaryDomain.localId, taskId: hostedSummaryTask.localId, taskVersion: hostedSummaryTask.version,
 } as const satisfies FeatureFinalizationDeclaration;
@@ -317,6 +277,7 @@ export const hostedSummaryHistoryDefinition = defineFeatureOperation({
   ]),
   output: Schema.Union([
     Schema.Struct({ state: Schema.Literals(['disabled', 'stale', 'unavailable']) }),
+    Schema.Struct({ state: Schema.Literal('saved-step'), step: Schema.Struct({ index: stepIndex, ...SummaryOutput.fields }) }),
     Schema.Struct({
       state: Schema.Literal('matches'), partial: Schema.Boolean,
       summaries: Schema.Array(Schema.Struct({ ...Publication.fields, ...SummaryOutput.fields, coverage: SummaryCoverage }))

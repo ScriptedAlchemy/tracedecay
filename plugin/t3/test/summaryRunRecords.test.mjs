@@ -72,7 +72,7 @@ test('Stop interrupts a scoped fresh task after the first checkpoint and before 
   once(app);
 });
 
-test('a stale Continue and stale Stop cannot take ownership from another window', async t => {
+test('a stale Continue is fenced while Stop follows the same run across windows', async t => {
   const app = enabledFixture(t, { toolCount: 0 });
   app.policy.code = 'daily-limit';
   await app.work(first);
@@ -83,18 +83,19 @@ test('a stale Continue and stale Stop cannot take ownership from another window'
   const current = await app.read();
   assert.deepEqual(call(app, current, 'stop', current.current), []);
   const [replacement] = app.resume();
-  assert.equal(call(app, current, 'stop', current.current), 'stale-view');
-  await app.work(late);
+  assert.deepEqual(call(app, current, 'stop', current.current), []);
+  await app.work(late, replacement);
   assert.equal(app.requests.length, 0);
-  await app.work(replacement);
+  await app.work(...app.resume());
   assert.equal(app.requests.length, 3);
 });
 
-test('a collection-only revision change fences retry, even on an unchanged domain', async t => {
+test('a changed answer fences retry, even on an unchanged domain', async t => {
   const app = enabledFixture(t, { toolCount: 0, generate: timeout });
   await app.work(first);
   const old = await app.read();
-  app.otherWrite();
+  const [key, marker] = app.rows().find(([, row]) => row.status === 'summary-step');
+  app.put(key, { ...marker, outcome: 'completed' });
   assert.equal(call(app, old, 'resend', old.choices[0]), 'stale-view');
   assert.equal(app.requests.length, 1);
 });
@@ -231,4 +232,18 @@ test('Stop revokes an unaccepted first task even if T3 replays its start after r
   assert.deepEqual(replay.jobs, []);
   await app.work(...app.resume());
   assert.equal(app.requests.length, 3);
+});
+
+test('Continue follows the displayed run through another run pausing, but cannot repeat a refused click', async t => {
+  const app = enabledFixture(t, { toolCount: 0 });
+  app.policy.code = 'daily-limit';
+  await app.work(first);
+  const view = await app.read();
+  await app.work(app.addRun(2, small));
+  assert.equal((await app.read()).next.runId, 'run-2');
+  const jobs = call(app, view, 'continue', view.next);
+  assert.equal(jobs[0].payload.runId, 'run');
+  await app.work(...jobs);
+  assert.equal(call(app, view, 'continue', view.next), 'stale-view');
+  assert.equal(app.requests.length, 0);
 });

@@ -104,6 +104,8 @@ function fixture(t, generate, expected = [userText, assistantText]) {
     query: query => Effect.suspend(() => {
       if (query.revision !== evidenceRevision) return Effect.fail(evidenceError());
       if (query.activeOnly) return Effect.succeed({ revision: evidenceRevision, watermark: 1, completeness: 'complete', nextCursor: null, items: [] });
+      if (query.kind === 'run') return Effect.succeed({ revision: evidenceRevision, watermark: 1, completeness: 'complete',
+        nextCursor: null, items: [{ id: run.id, runId: run.id, characters: 2 }] });
       assert.equal(query.runId, run.id);
       const list = query.kind === 'message' ? currentMessages : currentItems;
       const index = query.cursor === undefined ? 0 : Number(query.cursor);
@@ -323,7 +325,7 @@ async function stoppedReport(app, reason, saved = 0) {
   const { continuation, choices, stopped, ...report } = await app.read();
   assert.deepEqual(stopped, [{ runId: run.id, saved, reason, calls: 2 }]);
   assert.equal(choices[0].runId, run.id);
-  assert.ok(continuation.domain && continuation.collection);
+  assert.ok(choices[0].revision && continuation.key);
   return report;
 }
 
@@ -392,7 +394,7 @@ test('keeps a dispatched interrupted reservation through a database restart and 
   const reserved = app.records();
   app.restoreUntrackedOptIn();
   app.restart();
-  assert.deepEqual(await app.read(), { state: 'empty', modelSelection });
+  assert.deepEqual(await stoppedReport(app, 'answer-lost'), interrupted);
   await Effect.runPromise(app.execute('orphan-claim'));
   assert.deepEqual(app.records(), reserved);
   assert.deepEqual(app.requests(), { calls: 1, capabilities: 1 });
