@@ -32,7 +32,7 @@ const live = (directory, read) => readdirSync(directory).flatMap(id => {
   try {
     return [read(directory + '/' + id)];
   } catch (error) {
-    if (error.code !== 'ENOENT') throw error;
+    if (error.code !== 'ENOENT' && error.code !== 'ESRCH') throw error;
     return []; // The directory listing's own descriptor, or a thread that just exited.
   }
 });
