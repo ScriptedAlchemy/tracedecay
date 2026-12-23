@@ -7,6 +7,7 @@ import { beginVisit, crossingFor, passage } from '../../../dashboard/src/workspa
 import { operatorVisit } from '../../../dashboard/src/workspaces/agents/squad/village/operatorVisit.ts';
 import { useHeldVisit } from '../../../dashboard/src/workspaces/agents/squad/village/useHeldVisit.ts';
 import { ResidentEvidence } from './ResidentEvidence.tsx';
+import { readSymbolBench } from './residentBench.ts';
 import { readRecordedEdits } from './recordedEdits.ts';
 import { SquadView } from '../../../dashboard/src/workspaces/agents/squad/SquadView.tsx';
 import { AdoptedPanel } from './AdoptedPanel.tsx';
@@ -490,6 +491,9 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
           inspectPath: (path, symbol) => {
             if (currentChoice()) inspectPath(path, symbol);
           },
+        }),
+        ...(workspace && canInspect && !notice && !model?.coverage.stale && repository === undefined && {
+          readBench: (actor: Actor, path: string, signal: AbortSignal) => readSymbolBench(client, workspace.scope, actor, path, signal),
         }),
         async readIssues(signal) {
           if (!currentChoice()) throw new DOMException('Project changed.', 'AbortError');

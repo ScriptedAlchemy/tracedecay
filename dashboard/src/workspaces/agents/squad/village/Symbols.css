@@ -1,4 +1,4 @@
-.td-walk:has(> .td-symbols) > :not(.td-symbols, .td-file-front) { display: none !important; }
+.td-walk:has(> .td-symbols) > :not(.td-symbols, .td-file-front, .td-walk-attending) { display: none !important; }
 .td-file-front { position: absolute; inset: 0; cursor: pointer; touch-action: manipulation; }
 .td-file-floors { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem; }
 .td-file-floors small { width: 100%; }

@@ -15,6 +15,8 @@ export type FileVisit = {
   scope: string;
   at: number;
   reason: string;
+  /** Its place in the line of threads at one file, counted from the door. */
+  rank?: number;
   /** The thread's own door. Set only for evidence that arrived while it was at home. */
   home?: string;
 };
@@ -76,16 +78,18 @@ export function placedAt(row: Resident, head?: string | null) {
 
 type Step = NonNullable<ReturnType<typeof walkCourse>>;
 type Transit = { start: number; step: Step; from: Street; offset?: Vector3 };
-type VisitState = { visit: FileVisit; road: Street; pose: WalkPose; transit?: Transit };
+/** `offset` is how far from the road the thread was last drawn. */
+type VisitState = { visit: FileVisit; road: Street; pose: WalkPose; transit?: Transit; offset?: Vector3 | undefined };
 
 function sameGate(a: Street, b: Street) {
   const { site: p } = a, { site: q } = b;
   return a.path === b.path && p?.x === q?.x && p?.y === q?.y && p?.z === q?.z && p?.side === q?.side && p?.lane === q?.lane;
 }
 
-function arrival(road: Street, { path }: FileVisit): WalkPose {
+const linePitch = 1.15 / 16;
+function arrival(road: Street, { path, rank = 0 }: FileVisit): WalkPose {
   // Reserve the center of the apron for the player, as on civic visits. A caller takes the other side.
-  return { path: road.path, distance: road.length, side: (path === undefined ? -.84 : .84) / 16, facing: 1 };
+  return { path: road.path, distance: Math.max(0, road.length - rank * linePitch), side: (path === undefined ? -.84 : .84) / 16, facing: 1 };
 }
 
 export function stepResident(body: Group, stride: number) {
@@ -122,14 +126,16 @@ export function residentTravel() {
         const pose: WalkPose = { path: home.path, distance: home.length, side: 0, facing: 1 };
         Object.assign(state, depart(home, pose, yard.clone().sub(home.position(pose).at)));
       }
-    } else if (!sameGate(before.road, road)) {
+    } else if (!sameGate(before.road, road) || (before.visit.rank ?? 0) !== (visit.rank ?? 0)) {
+      const inLine = sameGate(before.road, road);
       const from = before.pose.path === before.road.path ? before.road : before.transit?.from;
       const current = from && streets.get(from.path);
       state = { visit, road, pose: end };
       // Refuse old or ambiguous evidence. Never trace a line across a tile
       // that has streamed out or been reassigned to a different address.
-      if (current && sameGate(from, current) && before.visit.at < visit.at)
-        Object.assign(state, depart(current, before.pose));
+      // A new place in the line at one door needs no newer evidence, and can come while the thread still walks there.
+      if (current && sameGate(from, current) && (inLine || before.visit.at < visit.at))
+        Object.assign(state, depart(current, before.pose, before.offset));
     } else {
       state = before;
       state.visit = visit;
@@ -151,11 +157,13 @@ export function residentTravel() {
         offset = trip.offset?.clone().multiplyScalar(1 - MathUtils.smoothstep(at * 16, 0, 2));
       }
     }
+    state.offset = offset;
     const pose = state.pose;
     const { at, facing } = (streets.get(pose.path) ?? road).position(pose);
     if (offset) at.add(offset);
     const walking = !!state.transit;
-    const angle = walking || !road.site ? facing + (pose.facing < 0 ? Math.PI : 0) : road.site.side > 0 ? 2.1 : -.9;
+    // Turn toward the walker at the door on either side, so the work beside the body stays in view.
+    const angle = walking || !road.site ? facing + (pose.facing < 0 ? Math.PI : 0) : road.site.side > 0 ? 2.1 : -.1;
     return { at, angle, stride, walking };
   };
 }

@@ -33,7 +33,7 @@ vi.mock('./village/coastalScene.ts', () => ({
   coastalScene() {
     build.scenes++;
     return { updateDistrict: (sites: DistrictSite[]) => [...addresses.map(coastalRoute), ...sites.map(districtRoute)],
-      room() {}, position(...pose: unknown[]) { build.look = pose[2]; }, explore() {}, cast() {}, moor: () => false, close() {}, resized: () => false, render: () => false };
+      room() {}, position(...pose: unknown[]) { build.look = pose[2]; }, explore() {}, cast() {}, signs() {}, attend() {}, moor: () => false, close() {}, resized: () => false, render: () => false };
   },
 }));
 

@@ -29,6 +29,8 @@ import { GuidedWalk, type WalkBookmark } from './Walk.tsx';
 import type { coastalScene, PublicCoast, raiseCoast } from './coastalScene.ts';
 import { addresses, coastalRoute, type Address } from './coastalRoutes.ts';
 import { RegionAgents, RunningWork, squadRoster, useRegionLife } from './RegionLife.tsx';
+import { searchSigns, type SearchSign } from './searchSigns.ts';
+import { useSymbolBench, type Attendance } from './useSymbolBench.ts';
 import { useResidentPosts } from './useResidentPosts.ts';
 import { doorstepFile, homeGates, streetResidents } from './coast.ts';
 import { harborFleet, type Vessel } from './harbor.ts';
@@ -93,6 +95,8 @@ function streetGraphics(ready: (available: boolean) => void, continuous: boolean
   let last: Parameters<Scene['position']> | undefined;
   let occupants: Parameters<Scene['cast']>[0] = [];
   let vessels: readonly Vessel[] = [];
+  let signs: readonly SearchSign[] = [];
+  let attending: Attendance | undefined;
   let district: Parameters<Scene['updateDistrict']> | undefined;
   function position() {
     if (!last || !scene) return;
@@ -123,6 +127,8 @@ function streetGraphics(ready: (available: boolean) => void, continuous: boolean
       scene.updateDistrict(...district);
       scene.moor(vessels);
       scene.cast(occupants);
+      scene.signs(signs);
+      scene.attend(attending);
       position();
       if (interior) {
         scene.room(interior, feedback);
@@ -164,6 +170,14 @@ function streetGraphics(ready: (available: boolean) => void, continuous: boolean
       vessels = boats;
       const changed = scene?.moor(boats);
       if (scene?.cast(people) || changed) position();
+    },
+    attend(next: Attendance | undefined) {
+      attending = next;
+      if (scene?.attend(next)) position();
+    },
+    signs(next: readonly SearchSign[]) {
+      signs = next;
+      if (scene?.signs(next)) position();
     },
     /** A slow renderer keeps its last frame for a while. Take away one that shows a withdrawn project. */
     clear() { surface?.clearSoftwareFrame(); },
@@ -697,6 +711,16 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
   const localSites = useMemo(() => sites.filter(site => !site.region), [sites]);
   const posts = useResidentPosts(people, localSites, evidence, scope, housing.doors);
   const everyone = useMemo(() => [...posts, ...life.posts], [posts, life.posts]);
+  const matched = useMemo(() => [
+    ...searchSigns(people, localSites, evidence),
+    ...[...life.projects.values()].flatMap(({ roster, sites, survey }) =>
+      roster && roster !== 'unavailable' && roster.live ? searchSigns(roster.people, sites, survey) : []),
+  ], [people, localSites, evidence, life.projects]);
+  useLayoutEffect(() => { graphics.signs(matched); }, [graphics, matched]);
+  const [doorstep, setDoorstep] = useScopedState<string | undefined>(scope, () => undefined);
+  const { bench, attending, show: showRoom, readPlaces } = useSymbolBench(posts, doorstep, projectWork?.readBench,
+    graphics.room, projectWork?.readPlaces);
+  useLayoutEffect(() => { graphics.attend(attending); }, [graphics, attending]);
   /** Agents whose latest file stands somewhere inside a folder. */
   const within = (path: string) => !actorsAvailable || replay ? []
     : [owner, ...neighbors].filter(row => row && doorstepFile(row)?.startsWith(path + '/')) as Resident[];
@@ -1107,10 +1131,10 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
         setRequest({ file: address.path, trip: { address, scope, branch: value.branch, reader: projectWork.readPlaces } });
       } : undefined}
       allowLocalIndex={value?.source === 'indexed'} revision={value?.head} inspect={inspectPath}
-      show={graphics.room} pickDefinition={graphics.pickDefinition} pickStation={graphics.pickStation}
+      show={showRoom} pickDefinition={graphics.pickDefinition} pickStation={graphics.pickStation}
       observations={owner?.actor.files} checkoutId={value?.checkoutId}
       witness={value && (file => changeWitness(people, discriminators, value.checkoutId, file, projectWork))}
-      readPlaces={workspace ? undefined : projectWork?.readPlaces} />;
+      readPlaces={workspace ? undefined : readPlaces} />;
   }
   const named = overview ? mapTags.find(tag => tag.key === namedKey) : undefined;
   const namedPlot = named && stops.find(plot => plot.key === named.key.slice(5));
@@ -1146,7 +1170,7 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
     <GuidedWalk opening={opening} unavailable={replay || !!(projectWork?.readMap && !reader)} overview={overview} review={review} plots={stops} graphics={graphics} start={start}
     operator={!journey && operator && operator.actorId === traveller?.actor.id ? operator.state : undefined}
     held={held} carried={stance?.keys} bookmark={location.bookmark} exit={exit} traveller={continuous || !actorsAvailable || replay ? undefined : traveller} boats={boats}
-    village={{ posts: everyone, workspace, projects: !!projectTravel, graph: gateSample.length ? beyond.world : map, journey, follow, region, settle,
+    village={{ posts: everyone, matched, bench, attending, stand: setDoorstep, workspace, projects: !!projectTravel, graph: gateSample.length ? beyond.world : map, journey, follow, region, settle,
       enterRegion,
       rememberGate: value && !value.source && projectWork?.rememberGate
         ? gate => {

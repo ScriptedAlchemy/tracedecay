@@ -23,6 +23,8 @@ export const sameDelivery = (a: DeliveryReceipt, b: DeliveryReceipt) =>
   a.messageId === b.messageId && a.senderThreadId === b.senderThreadId &&
   a.recipientThreadId === b.recipientThreadId && a.at === b.at;
 
+export const runOutcomes: ReadonlySet<string> = new Set(['completed', 'failed', 'cancelled', 'interrupted']);
+
 interface Observation {
   actor: Actor;
   watermark: number;
@@ -92,10 +94,16 @@ export function squadForProject(
   }
   const actors: Actor[] = [];
   for (const [id, { actor }] of profiles) {
-    const current = statuses.get(id)?.actor ?? actor;
-    const { threadId: _threadId, checkout: _checkout, work: _work, files: _files, refusals: _refusals, tools: _tools, ...profile } = actor;
+    const reported = statuses.get(id)?.actor ?? actor;
+    const { threadId: _threadId, checkout: _checkout, work: _work, files: _files, refusals: _refusals, tools: _tools, lastRun: _lastRun, ...profile } = actor;
     const owner = threadOwners.get(id);
-    const { checkout, work, settled, quiet } = owner?.actor ?? {};
+    const { checkout, work, settled, quiet, lastRun } = owner?.actor ?? {};
+    // A delegation keeps the result it returned. What the same thread did since is newer, whichever thread was read last.
+    const own = owner?.actor;
+    const since = own?.status != null ? own
+      : lastRun ? { status: lastRun.status, startedAt: null, endedAt: lastRun.at } : undefined;
+    const current = since && reported.status !== null && runOutcomes.has(reported.status) && reported.endedAt !== null &&
+      Date.parse(since.endedAt ?? since.startedAt ?? '') > Date.parse(reported.endedAt) ? since : reported;
     const [files, refusals] = [filesByActor, refusalsByActor].map(byActor => {
       const observations = byActor.get(id);
       return observations && Array.from(observations.values(), ({ file }) => file).sort(fileOrder);
@@ -110,7 +118,8 @@ export function squadForProject(
     actors.push({
       ...profile,
       ...(owner && { threadId: owner.thread }),
-      ...(quiet && !current.status && { quiet }), ...(settled && { settled }), ...(checkout && { checkout }), ...(work && { work }), ...(files && { files }),
+      ...(quiet && !current.status && { quiet }), ...(settled && { settled }),
+      ...(lastRun && { lastRun }), ...(checkout && { checkout }), ...(work && { work }), ...(files && { files }),
       ...(refusals && { refusals }), ...(tools && { tools }),
       ...(incompleteHistory.has(id) && { historyIncomplete: true }),
       parentId: lineage.parentId, link: missing ? 'missing_parent' : lineage.link,

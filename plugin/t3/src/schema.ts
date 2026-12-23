@@ -56,6 +56,9 @@ const actor = Schema.Struct({
   childThreadId: Schema.optionalKey(Schema.String),
   settled: Schema.optionalKey(Schema.Boolean), quiet: Schema.optionalKey(Schema.Boolean),
   historyIncomplete: Schema.optionalKey(Schema.Literal(true)),
+  lastRun: Schema.optionalKey(Schema.Struct({
+    status: Schema.Literals(['completed', 'failed', 'cancelled', 'interrupted']), at: Schema.String,
+  })),
   files: Schema.optionalKey(Schema.Array(fileObservation)), refusals: Schema.optionalKey(Schema.Array(fileObservation)),
   tools: Schema.optionalKey(Schema.Array(Schema.Struct({
     id: Schema.String, at: Schema.String,

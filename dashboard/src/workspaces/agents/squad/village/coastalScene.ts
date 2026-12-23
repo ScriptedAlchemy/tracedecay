@@ -2,6 +2,8 @@ import * as T from 'three';
 import { frameOnFoot, streetWalking } from './streetWalking.ts';
 import type { WalkPose as FootPosition } from './walking.ts';
 import { walkCharacters } from './walkCharacters.ts';
+import { searchPosts, type SearchSign } from './searchSigns.ts';
+import type { Attendance } from './useSymbolBench.ts';
 import { buildHome } from './architecture.ts';
 import { coastalHarbor } from './coastalHarbor.ts';
 import { batch, dispose, group } from './models.ts';
@@ -105,7 +107,7 @@ function district(town: T.Group, front: Frontage, seed: number) {
   return shop;
 }
 
-type CoastalRoad = ReturnType<typeof coastalRoute> | ReturnType<typeof districtRoute>;
+export type CoastalRoad = ReturnType<typeof coastalRoute> | ReturnType<typeof districtRoute>;
 
 export function frameRoute(camera: T.PerspectiveCamera, road: CoastalRoad, pose: WalkPose, look?: Look) {
   const { at, yaw, facing } = road.position(pose);
@@ -241,6 +243,7 @@ export function coastalScene(
   const port = coastalHarbor(town);
   const { player } = coast;
   const actors = walkCharacters(scene, player, .32, shop);
+  const matches = searchPosts(town);
   const presence = new T.Mesh(new T.RingGeometry(.48, .61, 48), new T.MeshBasicMaterial({ color: 0xffe28d }));
   presence.rotation.x = -Math.PI / 2;
   presence.visible = false;
@@ -249,6 +252,13 @@ export function coastalScene(
   let inspection: ReturnType<typeof functionRoom>;
   let gate: string | undefined;
   let restorePlayer: (() => void) | undefined;
+  let attending: Attendance | undefined;
+  // Inside a declaration's room, its bench has a guest only by proof that the thread edited that declaration.
+  function atBench(view: InteriorView) {
+    if (!attending || !('definition' in view)) return;
+    // The building and the proof share a digest, so the lines identify the declaration.
+    return attending.path === view.path && attending.line === view.definition.line && attending.endLine === view.definition.endLine ? attending : undefined;
+  }
   let drawn: InteriorView | undefined;
   function pointerRay(x: number, y: number, active: T.Camera) {
     const rect = renderer.domElement.getBoundingClientRect();
@@ -349,6 +359,7 @@ export function coastalScene(
         const site = 'site' in road ? road.site : undefined;
         return [road.path, { ...road.position(door), door, passage: !!site && onLane(site), distant: !!site?.gateway?.glimpse }];
       }));
+      matches.place(routes);
       map.plan(gates, doors);
       renderer.shadowMap.needsUpdate = true;
       return roads;
@@ -434,6 +445,12 @@ export function coastalScene(
       return changed;
     },
     cast: actors.update,
+    attend(next: Attendance | undefined) {
+      if (attending === next) return false;
+      attending = next;
+      return true;
+    },
+    signs: (next: readonly SearchSign[]) => matches.show(next, routes),
     explore(pose: WalkPose, from?: FootPosition, forward = 0, turn = 0, seconds = 0) {
       if (map.replay || interior) return;
       if (!from) {
@@ -464,7 +481,8 @@ export function coastalScene(
         const anchor = gate && fittings(gate, view);
         if (anchor && anchor === root.parent && anchor.parent?.parent) {
           const actor = player.actor;
-          const guest = actors.enter('file' in view && !map.replay ? gate : undefined);
+          const bench = atBench(view);
+          const guest = actors.enter(('file' in view || bench) && !map.replay ? gate : undefined, bench?.actorId);
           actor.rotation.y = anchor.parent.rotation.y + Math.PI;
           if (!indoors(view)) {
             // Leave the selectable bays clear but keep the traveller in shot.
@@ -477,8 +495,16 @@ export function coastalScene(
           } else {
             if (!restorePlayer) {
               const scale = actor.scale.clone();
-              restorePlayer = () => { actor.scale.copy(scale); };
+              restorePlayer = () => {
+                actor.scale.copy(scale);
+                actors.gate?.scale.setScalar(.32);
+              };
               actor.scale.multiplyScalar(root.scale.x);
+            }
+            if (guest && bench) {
+              guest.scale.setScalar(.32 * root.scale.x);
+              guest.position.copy(root.localToWorld(new T.Vector3(.86, 0, 1.75 - pace(view))));
+              guest.rotation.y = anchor.parent.rotation.y - .55;
             }
             actor.position.copy(root.localToWorld(new T.Vector3(-.67, 0, 3 - pace(view))));
             player.step(reduced.matches ? 0 : pace(view) * 5, () => actor.position.y);
@@ -537,6 +563,7 @@ export function coastalScene(
       const steady = stride && !interior;
       this.room();
       this.cast([]);
+      this.signs([]);
       player.actor.visible = true;
       player.action('focused');
       this.moor([]);
@@ -570,7 +597,7 @@ export function coastalScene(
       if (interior || reduced.matches || map.frozen) return false;
       // Read the matrices updated by the last render, including a dragged camera.
       frustum.setFromProjectionMatrix(projection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
-      return map.operator?.state === 'composing' || frustum.intersectsBox(channel);
+      return map.operator?.state === 'composing' || (!map.replay && actors.busy(frustum)) || frustum.intersectsBox(channel);
     },
     render() {
       const canvas = renderer.domElement;
@@ -584,9 +611,10 @@ export function coastalScene(
       if (outdoors && !interior) {
         const { at, path, retreat } = outdoors;
         actors.showLive(!map.replay);
+        matches.visible = !map.replay;
         if (outdoors.firstPerson) player.actor.visible = false;
         if (actors.gate && !actors.gate.userData.visit) actors.gate.visible = gateVisible && !map.replay;
-        if (!map.replay) travelling = actors.advance(routes, now, reduced.matches || map.frozen, map.standing);
+        if (!map.replay) travelling = actors.advance(routes, now, reduced.matches || map.frozen, map.standing, camera.position);
         const action = map.operator?.state ?? 'focused';
         player.action(action, reduced.matches || map.frozen ? 0 : now / 1000);
         presence.visible = !!map.operator;

@@ -2341,6 +2341,41 @@ test('a settled child keeps the owning thread settlement when merged with a dele
   assert.equal(result.actors.find(a => a.id === parent.actors[0].id).settled, undefined);
 });
 
+test('a delegated thread shows how a later run of its own ended, and otherwise keeps the result it returned', async () => {
+  const child = (await Effect.runPromise(readThread(sourceFor('child', { thread: [appThread('child')] }), 'child')));
+  const parent = await Effect.runPromise(readThread(sourceFor('lead', {
+    thread: [appThread('lead')], subagent: [subagentRecord(1, 'completed', 'child')], node: [executionNode('root', 'root_turn', null)],
+  }), 'lead'));
+  const id = child.actors[0].id, returned = parent.actors.find(actor => actor.id === id);
+  assert.equal(returned.status, 'completed');
+  const shown = (lastRun, status = 'completed') => {
+    const { status: now, startedAt, endedAt } = squadForProject('project', [
+      { ...parent, actors: parent.actors.map(actor => actor.id === id ? { ...actor, status } : actor) },
+      { ...child, actors: [{ ...child.actors[0], ...(lastRun && { lastRun }) }] }], false).actors.find(actor => actor.id === id);
+    return { status: now, startedAt, endedAt };
+  };
+  const later = new Date(Date.parse(returned.endedAt) + 1000).toISOString();
+  for (const status of ['failed', 'interrupted']) assert.deepEqual(shown({ status, at: later }), { status, startedAt: null, endedAt: later });
+  const kept = { status: 'completed', startedAt: returned.startedAt, endedAt: returned.endedAt };
+  assert.deepEqual(shown({ status: 'failed', at: returned.endedAt }), kept);
+  assert.deepEqual(shown(undefined), kept);
+  assert.equal(shown({ status: 'failed', at: later }, 'running').status, 'running');
+});
+
+test('a delegated thread that runs again shows as running, even when its lead recorded something later', async () => {
+  const child = (await Effect.runPromise(readThread(sourceFor('child', { thread: [appThread('child')] }), 'child')));
+  const parent = await Effect.runPromise(readThread(sourceFor('lead', {
+    thread: [appThread('lead')], subagent: [subagentRecord(1, 'completed', 'child')], node: [executionNode('root', 'root_turn', null)],
+  }), 'lead'));
+  const id = child.actors[0].id, { endedAt } = parent.actors.find(actor => actor.id === id);
+  const shown = startedAt => squadForProject('project', [{ ...parent, watermark: 5 },
+    { ...child, watermark: 4, actors: [{ ...child.actors[0], status: 'running', startedAt }] }], false).actors.find(actor => actor.id === id);
+  const later = new Date(Date.parse(endedAt) + 1000).toISOString(), again = shown(later);
+  assert.deepEqual([again.status, again.startedAt, again.endedAt], ['running', later, null]);
+  // Work left open by the run that the lead asked for does not reopen it.
+  assert.equal(shown(endedAt).status, 'completed');
+});
+
 test('distinguishes a quiet thread from explicit settlement, missing evidence and a run without nodes', async () => {
   const observed = async (records) => (await Effect.runPromise(readThread(sourceFor('lead',records),'lead'))).actors[0];
   const thread = [appThread('lead', {})];
@@ -2352,6 +2387,46 @@ test('distinguishes a quiet thread from explicit settlement, missing evidence an
   assert.equal(settled.quiet, undefined);
 });
 
+
+test('shows thinking, and proves how an idle thread’s newest run ended from T3’s own record', async () => {
+  const run = (ordinal, status, fields = {}) => ({ id: 'run:thread:lead:ordinal:' + ordinal, threadId: 'lead', ordinal,
+    providerInstanceId: 'claudeAgent', modelSelection: { instanceId: 'claudeAgent', model: 'model' }, providerThreadId: null,
+    userMessageId: 'message-' + ordinal, rootNodeId: 'root-' + ordinal, activeAttemptId: null, status, requestedAt: timestamp,
+    startedAt: timestamp, completedAt: status === 'running' ? null : timestamp, checkpointId: null, contextHandoffId: null, ...fields });
+  const observe = async (records, options) => {
+    const summary = await Effect.runPromise(readThread(sourceFor('lead', { thread: [appThread('lead')], ...records }, false, false, options), 'lead'));
+    const [actor] = squadForProject('project', [Schema.decodeUnknownSync(ThreadSummary)(structuredClone(summary))], false).actors;
+    return { actor, operations: summary.operations };
+  };
+  const thinking = await observe({ run: [run(1, 'running')], node: [
+    { ...executionNode('root', 'root_turn', null), status: 'running', completedAt: null },
+    executionNode('thought', 'reasoning', 'root'), { ...executionNode('earlier', 'reasoning', 'root'), status: 'completed' }] });
+  assert.deepEqual(thinking.operations.map(({ kind, label, actorId }) => [kind, label, actorId]),
+    [['thinking', 'Thinking', '["thread","lead"]']]);
+  assert.equal(thinking.actor.lastRun, undefined);
+  // The tenth run follows the ninth, although its ID sorts before the second. T3 left a to-do list open.
+  const runs = Array.from({ length: 9 }, (_, i) => run(i + 1, 'completed'));
+  const open = [executionNode('list', 'todo_list', 'root')];
+  for (const status of ['completed', 'failed', 'cancelled', 'interrupted'])
+    assert.deepEqual((await observe({ run: [run(10, status), ...runs], node: open })).actor.lastRun, { status, at: timestamp });
+  for (const last of [run(10, 'running'), run(10, 'rolled_back'), run(10, 'failed', { ordinal: 9 }), run(10, 'failed', { threadId: 'other' }),
+    run(10, 'failed', { completedAt: null })])
+    assert.equal((await observe({ run: [...runs, last] }, { queryPage: ({ kind }, page) => kind !== 'run' ? page : { ...page,
+      items: [...runs, last].map(row => ({ id: row.id, runId: null, characters: 1 })) } })).actor.lastRun, undefined, last.id + last.status);
+  const many = Array.from({ length: 450 }, (_, i) => run(i + 1, 'completed'));
+  assert.equal((await observe({ run: many })).actor.lastRun, undefined, 'a longer list than was read proves no last run');
+  // T3 gives a queued run that starts after newer ones the next ordinal, and it keeps its ID.
+  for (const [before, after] of [['completed', 'failed'], ['failed', 'completed']]) {
+    assert.equal((await observe({ run: [run(1, 'completed'), run(3, before), run(2, after, { ordinal: 4 })] })).actor.lastRun?.status, after);
+    assert.equal((await observe({ run: [run(1, before), run(2, after, { ordinal: 3 })] })).actor.lastRun?.status, after, 'the newest ID was renumbered');
+  }
+  // A queued message withdrawn before it started leaves the earlier ending in place. A stopped run does not.
+  const withdrawn = run(2, 'cancelled', { startedAt: null });
+  assert.equal((await observe({ run: [run(1, 'completed'), withdrawn] })).actor.lastRun?.status, 'completed');
+  assert.equal((await observe({ run: [withdrawn] })).actor.lastRun, undefined);
+  assert.equal((await observe({ run: [run(1, 'completed'), run(2, 'cancelled')] })).actor.lastRun?.status, 'cancelled');
+  assert.equal((await observe({ run: [run(1, 'completed'), { ...withdrawn, restartContinuationOfRunId: run(1).id }] })).actor.lastRun?.status, 'cancelled');
+});
 
 test('projects only T3 compaction metadata, including terminal failure and interruption', async () => {
   const item = (status, updatedAt = timestamp, id = 'first') => ({

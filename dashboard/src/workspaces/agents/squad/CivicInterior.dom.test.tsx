@@ -25,7 +25,7 @@ vi.mock('./village/coastalScene.ts', () => ({
       status?.('ready');
     },
     pickDefinition: () => undefined, pickCivic: house.pick,
-    position: house.position, cast() {}, moor() {}, close() {},
+    position: house.position, cast() {}, signs() {}, attend() {}, moor() {}, close() {},
   }),
 }));
 

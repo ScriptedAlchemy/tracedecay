@@ -30,3 +30,39 @@ it('projects an actionable gate label next to the persistent canvas slot and hid
   expect(label.hidden).toBe(false);
   dispose(scene);
 });
+
+it('raises the label of the thread behind when two stand at one door', () => {
+  const viewport = document.createElement('div'), canvas = document.createElement('canvas');
+  viewport.className = 'td-town-viewport';
+  viewport.append(canvas);
+  Object.defineProperties(canvas, { clientWidth: { value: 1000 }, clientHeight: { value: 800 } });
+  const labels = (['gate', 'file-0'] as const).map(role => {
+    const label = document.createElement('button');
+    label.dataset.character = role;
+    Object.defineProperties(label, { offsetWidth: { value: 120 }, offsetHeight: { value: 50 } });
+    viewport.append(label);
+    return label;
+  });
+  const scene = new Scene(), cast = walkCharacters(scene, springTraveller(group(scene)), .32);
+  const visit = { key: 'door', path: 'a.ts', scope: 'work', at: 1, reason: 'Last edit' };
+  cast.update((['gate', 'file-0'] as const).map(role => ({ role, name: role, actorId: role, threadId: role, active: true, status: 'active', requests: 0, visit })));
+  const [front, behind] = scene.children.filter(part => part.userData.visit);
+  front!.position.set(0, 0, -3);
+  behind!.position.set(.3, .2, -4);
+  cast.labels(canvas, new OrthographicCamera(-5, 5, 5, -5, .1, 10));
+  expect(labels[0]!.style.top).not.toContain('calc');
+  expect(labels[1]!.style.top).toMatch(/^calc\(.*% - \d.*px\)$/);
+  // A file card, or the note of what the player just sent, hides a name that would lie on it.
+  for (const name of ['td-coast-card', 'td-walk-action']) {
+    const panel = document.createElement('section');
+    panel.className = name;
+    panel.getBoundingClientRect = () => ({ left: 300, bottom: 800, width: 400, height: 800 }) as DOMRect;
+    viewport.append(panel);
+    cast.labels(canvas, new OrthographicCamera(-5, 5, 5, -5, .1, 10));
+    expect(labels.map(label => label.hidden), name).toEqual([true, true]);
+    panel.remove();
+    cast.labels(canvas, new OrthographicCamera(-5, 5, 5, -5, .1, 10));
+    expect(labels.map(label => label.hidden)).toEqual([false, false]);
+  }
+  dispose(scene);
+});

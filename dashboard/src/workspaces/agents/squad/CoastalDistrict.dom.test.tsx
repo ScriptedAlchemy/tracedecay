@@ -59,7 +59,7 @@ vi.mock('./village/coastalScene.ts', () => ({
       status?.('ready');
     },
     pickDefinition: house.pick,
-    position, explore, cast() {},
+    position, explore, cast() {}, signs() {}, attend() {},
     moor: harborScene?.harbor.moor ?? (() => false),
     sail: harborScene?.harbor.sail,
     close,
@@ -1297,7 +1297,7 @@ it('keeps one scene, both streets and a held key when the host moves the page to
   const ui = render(<Host id="home" visit={1} />);
   await waitFor(() => expect(ui.container.querySelector('.td-town[data-ready="true"]')).toBeTruthy());
   await act(() => vi.dynamicImportSettled());
-  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  const walk = await standingWalk();
   const canvas = ui.container.querySelector('canvas');
   await within(walk).findByRole('option', { name: 'home.ts' });
   chooseFootpath(walk, 'Project · away');
@@ -1390,9 +1390,13 @@ it('goes on from the last surface at its exact step and lens, and takes up a key
   const ui = render(squad({ startOnFoot: true, continuous: true, arriving: true, pageBridge, returnGate: () => { throw new Error('No walk back'); },
     readMap: () => new Promise(() => {}) }, { ...live, coverage: unlisted }));
   const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  // The key is still down from the last surface. It repeats before the coast stands, and must count after that.
+  expect(walk.getAttribute('aria-disabled')).toBe('true');
+  fireEvent.keyDown(walk, { key: 'ArrowUp', repeat: true });
   expect(ui.container.querySelector('canvas')).toBe(renderer.domElement);
   expect(ui.container.textContent).not.toContain('Opening streets');
   await act(() => vi.dynamicImportSettled());
+  await standingWalk();
   await waitFor(() => expect(position).toHaveBeenCalled());
   const [first, , lens] = position.mock.calls[0]!;
   expect(first).toMatchObject({ path: 'departure', distance: 2 });
@@ -1411,6 +1415,33 @@ it('goes on from the last surface at its exact step and lens, and takes up a key
   ui.unmount();
   expect(depart).toHaveBeenCalledWith(expect.objectContaining({ distance: moved }), expect.objectContaining({ keys: [] }));
   expect(close).toHaveBeenLastCalledWith(true);
+});
+
+it('drops a key that was let go between two surfaces and pressed again while the coast is being built', async () => {
+  const site = districtPlaces([], projectMap([{ ...entry('home.ts'), parcel: 0 }]))[0]!;
+  const look = { yaw: .2, pitch: .1 };
+  const pose = { path: site.key, distance: 2, side: 0, facing: 1 as const };
+  const identity = {};
+  const renderer = { domElement: document.createElement('canvas'), renderLists: { dispose() {} }, dispose() {},
+    forceContextLoss() {}, getContext: () => ({ isContextLost: () => false }) } as unknown as WebGLRenderer;
+  const coast = { origin: { ...roadPosition(pose, site), look, keys: ['ArrowUp'] }, dispose() {} };
+  crossingFor(identity).park(renderer, streetKit(), coast as never);
+  onTestFinished(crossingFor(identity).release);
+  const pageBridge = passage();
+  pageBridge.share(crossingFor(identity));
+  const ui = render(squad({ startOnFoot: true, continuous: true, arriving: true, pageBridge, returnGate: () => { throw new Error('No walk back'); },
+    readMap: () => new Promise(() => {}) }, { ...live, coverage: unlisted }));
+  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  // The release reached neither surface. This press is new, and so is every repeat of it.
+  expect(walk.getAttribute('aria-disabled')).toBe('true');
+  fireEvent.keyDown(walk, { key: 'ArrowUp' });
+  await act(() => vi.dynamicImportSettled());
+  await standingWalk();
+  await waitFor(() => expect(position).toHaveBeenCalled());
+  fireEvent.keyDown(walk, { key: 'ArrowUp', repeat: true });
+  runFrames(3);
+  expect(position.mock.lastCall![0].distance).toBe(2);
+  ui.unmount();
 });
 
 it('finishes a retained page crossing at the verified sidestep, facing and camera', async () => {
@@ -3275,7 +3306,8 @@ it('walks from checkout search to a workbench, follows a call across streets and
       data: payload.toString('base64'), generation: createHash('sha256').update(payload).digest('hex') };
   };
   render(squad({ startOnFoot: true, readMap, readPlaces }));
-  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' }, { timeout: 15000 });
+  await screen.findByRole('group', { name: 'Walk Bramblewick' }, { timeout: 15000 });
+  const walk = await standingWalk();
   const ui = within(walk);
   await ui.findByRole('option', { name: 'src' });
   fireEvent.click(ui.getByRole('button', { name: 'Symbols' }));
