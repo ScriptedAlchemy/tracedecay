@@ -29,7 +29,7 @@ test('Git streets use one census across locate, paging, nested folders and edits
   git('commit', '-qm', 'two streets');
   // Surveys require no index and must not invoke either engine method.
   const adapter = join(temp, 'unused.cjs');
-  await writeFile(adapter, 'exports.CodeEngine = class { selectProjectCodeV1(){throw Error()} indexRetained(){throw Error()} }');
+  await writeFile(adapter, 'exports.CodeEngine = class { declarationNames(){throw Error()} selectProjectCodeV1(){throw Error()} indexRetained(){throw Error()} }');
   let reader = createReader({ workspaceRoot: root }, adapter);
   t.after(() => reader.close());
   const page = (directory, offset = 0, extra = {}) => reader.query(null,
@@ -119,7 +119,7 @@ test('files that leave a checkout return to their own lots, with and without a r
   };
   const commit = message => { git('add', '.'); git('commit', '-qm', message); };
   const adapter = join(temp, 'unused.cjs');
-  await writeFile(adapter, 'exports.CodeEngine = class { selectProjectCodeV1(){throw Error()} indexRetained(){throw Error()} }');
+  await writeFile(adapter, 'exports.CodeEngine = class { declarationNames(){throw Error()} selectProjectCodeV1(){throw Error()} indexRetained(){throw Error()} }');
   // The cache that T3 gives a project worker.
   const open = workspaceRoot => createReader({ workspaceRoot }, adapter, undefined, undefined, { retention: 'derived', directory });
   let reader = open(root);
@@ -215,7 +215,7 @@ test('a saved street keeps its order and pages every entry once as the folder ch
   const root = join(temp, 'checkout'), directory = join(temp, 'cache'), adapter = join(temp, 'unused.cjs');
   await mkdir(root);
   await mkdir(directory);
-  await writeFile(adapter, 'exports.CodeEngine = class { selectProjectCodeV1(){throw Error()} indexRetained(){throw Error()} }');
+  await writeFile(adapter, 'exports.CodeEngine = class { declarationNames(){throw Error()} selectProjectCodeV1(){throw Error()} indexRetained(){throw Error()} }');
   const git = (...args) => execFileSync('git', ['-c', 'user.name=fixture', '-c', 'user.email=test@example.invalid', ...args],
     { cwd: root, env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
   const add = async path => {
@@ -298,7 +298,7 @@ test('repositories inside a checkout or a plain folder get a gate of their own, 
     git(path, 'commit', '-qm', 'start');
   };
   const adapter = join(temp, 'unused.cjs');
-  await writeFile(adapter, 'exports.CodeEngine = class { selectProjectCodeV1(){throw Error()} indexRetained(){throw Error()} }');
+  await writeFile(adapter, 'exports.CodeEngine = class { declarationNames(){throw Error()} selectProjectCodeV1(){throw Error()} indexRetained(){throw Error()} }');
   await repository(join(temp, 'library'), 'lib.ts');
   const root = join(temp, 'several');
   await repository(join(root, 'one'), 'one.ts');
@@ -334,7 +334,7 @@ test('a map from an earlier build is planned once more, without an error', async
   const root = join(temp, 'checkout'), directory = join(temp, 'cache'), adapter = join(temp, 'unused.cjs');
   await mkdir(join(root, 'src'), { recursive: true });
   await mkdir(directory);
-  await writeFile(adapter, 'exports.CodeEngine = class { selectProjectCodeV1(){throw Error()} indexRetained(){throw Error()} }');
+  await writeFile(adapter, 'exports.CodeEngine = class { declarationNames(){throw Error()} selectProjectCodeV1(){throw Error()} indexRetained(){throw Error()} }');
   await writeFile(join(root, 'src', 'a.ts'), 'x');
   execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: root });
   const read = async () => {

@@ -370,6 +370,7 @@ test('an edit to a caller during indexing invalidates the impact snapshot', asyn
   const adapter = join(root, 'test-engine.cjs');
   await writeFile(adapter, `
     exports.CodeEngine = class {
+      declarationNames() { throw new Error('The impact path must use its own reader'); }
       selectProjectCodeV1() { throw new Error('The impact path must use its own reader'); }
       indexRetained() { throw new Error('A cold query cannot reuse indexed files'); }
       async index() { require('node:fs').writeFileSync(__dirname + '/use.rs', 'pub fn caller() {}'); }

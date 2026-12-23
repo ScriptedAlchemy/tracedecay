@@ -4,6 +4,24 @@ The [TraceDecay reader](engine.mjs) supports the comparison queries from the
 T3 fork's CodeGraph worker. A resolved import establishes a dependency. Only a call
 establishes a caller or a step on a route to a test.
 
+## What the counts cover
+
+On a fresh reader, `status` builds the graph when the sources fit the context
+sample. For a larger checkout it indexes declaration names in batches instead.
+In that case `coverage.filesIndexed` counts files parsed for names, `stats.nodes`
+counts distinct names per file and `stats.edges` is zero. The coverage note
+identifies that scope. A file over 1 MiB is reported as a failed input. The name
+index admits up to 32,768 files and 128 MiB of source per checkout. Coverage
+reports when either bound cuts the scan short.
+
+A focused query can run first. When matching files would exceed the graph
+budget, the reader checks their declarations before ranking them. A comment
+that looks like a definition can no longer displace a parsed exact match.
+The reader reuses unchanged name lists across queries, then verifies the
+selected graph against the checkout before serving any symbol or relation.
+After a focused query, `status` describes that graph and reports the number of
+files with cached name hints separately. The two counts overlap.
+
 ## Comparing results after a save
 
 Record the checkout, HEAD, and edited bytes independently. Time the first
@@ -108,9 +126,9 @@ the first answer and its verdict. `correctMs` is the time to the correct one. Th
 run fails if either reader never gets there, or if TraceDecay presents old
 content as current.
 
-The readers do different work. T3 indexes the whole checkout in the background
-and answers at once from its last generation. TraceDecay indexes a sample chosen
-for the query and waits for it. Compare `filesIndexed` before comparing times.
+T3 indexes the whole checkout in the background and answers at once from its
+last generation. TraceDecay waits for the selected graph or declaration index.
+Compare the coverage scope and `filesIndexed` before comparing times.
 T3's service is called directly, without its RPC layer. TraceDecay's times
 include T3's plugin runtime and authorization.
 

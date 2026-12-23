@@ -8,14 +8,14 @@ use napi::{JsString, Result};
 use tracedecay_code_index::chunks::content_digest;
 use tracedecay_code_index::extract::{MAX_EXTRACTION_SOURCE_BYTES, import_statements};
 use tracedecay_code_index::languages::{LanguageRegistry, StaticLanguageRegistry};
-use tracedecay_code_index::production::CodeIndexCapturedFileV1;
+use tracedecay_code_index::production::{CodeIndexCapturedFileV1, discover_declarations};
 use tracedecay_domain::{
     CodeSnapshotFileV1, CodeSnapshotV1, CommitId, ContentDigest, FileOccurrenceId, RepositoryId,
     SnapshotFileDispositionV1, SourceSpan, UtcMicros, WorktreeId, canonical_sha256,
     validate_code_logical_path,
 };
 
-use crate::{Control, invalid_input, native_error};
+use crate::{Control, invalid_input, native_error, production_error};
 
 pub(crate) const MAX_PATH_BYTES: usize = 4096;
 const MAX_FILES: u32 = 512;
@@ -30,6 +30,50 @@ pub(crate) struct SourceFile {
 enum SourceInput {
     Read(String),
     Retained(ContentDigest),
+}
+
+#[napi_derive::napi(object, object_from_js = false)]
+pub struct DiscoveryFile {
+    pub path: String,
+    pub language: Option<String>,
+    pub names: Vec<String>,
+    pub partial: bool,
+}
+
+pub(crate) fn discover(files: Vec<SourceFile>, control: &Control) -> Result<Vec<DiscoveryFile>> {
+    let inputs = files
+        .iter()
+        .map(|file| match &file.input {
+            SourceInput::Read(text) => Ok((file.path.as_str(), text.as_str())),
+            SourceInput::Retained(_) => Err(invalid_input("discovery requires source bodies")),
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let discovered = discover_declarations(&inputs, control).map_err(production_error)?;
+    let mut remaining = MAX_SOURCE_BYTES;
+    let mut rows = Vec::with_capacity(files.len());
+    for (file, hints) in files.into_iter().zip(discovered) {
+        control.checkpoint()?;
+        let mut row = DiscoveryFile {
+            path: file.path,
+            language: None,
+            names: Vec::new(),
+            partial: false,
+        };
+        if let Some(hints) = hints {
+            row.language = Some(hints.language);
+            row.partial = hints.partial;
+            for name in hints.names {
+                let Some(next) = remaining.checked_sub(name.len() + size_of::<String>()) else {
+                    row.partial = true;
+                    break;
+                };
+                remaining = next;
+                row.names.push(name);
+            }
+        }
+        rows.push(row);
+    }
+    Ok(rows)
 }
 
 #[derive(Clone)]

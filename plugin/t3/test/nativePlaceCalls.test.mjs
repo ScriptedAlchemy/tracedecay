@@ -35,6 +35,7 @@ test('native rooms keep only same-file static call evidence and reject a changed
     exports.CodeEngine = class {
       async index() { return {}; }
       async facts() { return exports.sample; }
+      declarationNames() { throw Error('not a native code query'); }
       selectProjectCodeV1() { throw Error('not a native code query'); }
       indexRetained() { throw Error('not a retained sample'); }
       cancel() {}
