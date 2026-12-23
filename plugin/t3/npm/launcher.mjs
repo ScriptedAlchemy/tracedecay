@@ -55,7 +55,7 @@ try {
 }
 
 export const {
-  adoptHistory, createClient, openStandaloneQueries, standalone, standaloneAutomation, standaloneConversation,
+  adoptHistory, checkoutSessions, createClient, openStandaloneQueries, standalone, standaloneAutomation, standaloneConversation,
   standaloneDecisions,
 } = application;
 
