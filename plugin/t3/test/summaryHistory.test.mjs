@@ -27,6 +27,7 @@ const decodeOutput = Schema.decodeUnknownSync(hostedSummaryHistoryDefinition.out
 
 function fixture() {
   const runs = new Map();
+  const runPages = [];
   const records = new Map();
   let state = domain.initialState;
   let domainRevision = 0;
@@ -45,9 +46,14 @@ function fixture() {
   });
   const evidence = {
     readWorkspace: Effect.sync(workspace),
-    query: ({ kind, runId, revision, activeOnly }) => Effect.sync(() => {
+    query: ({ kind, runId, revision, activeOnly, cursor }) => Effect.sync(() => {
       assert.equal(revision, workspace().revision);
       if (activeOnly) return { revision, watermark: 1, completeness: 'complete', nextCursor: null, items: [] };
+      if (kind === 'run' && runPages.length) {
+        const { cursor: expected, ...page } = runPages.shift();
+        assert.equal(cursor, expected);
+        return { revision, watermark: 1, items: [], ...page };
+      }
       const rows = kind === 'run' ? [...runs.values()].map(item => item.run) : runs.get(runId)[kind];
       return {
         revision, watermark: 1, completeness: 'complete', nextCursor: null,
@@ -163,7 +169,7 @@ function fixture() {
     ));
   }
   return {
-    configure, publish,
+    configure, publish, runPages,
     history: (input, requestedScope) => invoke(hostedSummaryHistory, decodeInput(input), requestedScope).then(decodeOutput),
     active: () => invoke(hostedSummaryReader, {}),
     changedCheckout: () => { checkout = '/fixture-worktree'; },
@@ -294,6 +300,16 @@ test('bounds the search window and still expands older saved run IDs from this o
     assert.equal(expanded.completedAt, completedAt);
   }
   assert.deepEqual(await app.history({ ordinal: 26 }), { state: 'unavailable' });
+  // The valid publication follows these pages. Invalid pagination must stop before it.
+  const more = { completeness: 'more', nextCursor: 'next' };
+  for (const pages of [[{ ...more, completeness: 'complete' }], [{ ...more, nextCursor: null }], [more, { ...more, cursor: 'next' }]]) {
+    app.runPages.push(...pages);
+    assert.deepEqual(await app.history({ ordinal: 1 }), { state: 'unavailable' });
+    assert.equal(app.runPages.length, 0);
+  }
+  app.runPages.push(more, { cursor: 'next', completeness: 'complete', nextCursor: null, items: [{ id: 'run-1' }] });
+  assert.equal((await app.history({ ordinal: 1 })).summary.runId, 'run-1');
+  assert.equal(app.runPages.length, 0);
   assert.equal(app.requests(), 25);
   assert.throws(() => decodeInput({ ordinal: 1, runId: 'run-25' }));
   assert.throws(() => decodeInput({ ordinal: 1, query: 'x' }));
@@ -372,6 +388,7 @@ test('withholds a deleted publication even while its pointer is retained', async
   await app.publish(2, 'Retained publication.');
   app.removePublication('run-1');
   assert.deepEqual(await app.history({ runId: 'run-1' }), { state: 'stale' });
+  assert.deepEqual(await app.history({ ordinal: 1 }), { state: 'stale' });
   const matches = await app.history({ query: 'publication' });
   assert.deepEqual(matches.summaries.map(({ runId }) => runId), ['run-2']);
   assert.equal(app.requests(), 2);

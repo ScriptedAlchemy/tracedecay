@@ -35,9 +35,10 @@ for (const scope of ['branch', 'worktree']) test('a changed ' + scope + ' waits 
   Object.assign(app.policy, { code: 'daily-limit', after: 1 });
   await app.work(first);
   app.policy.code = undefined;
+  assert.equal((await app.history({ runId: 'run', step: 0 })).state, 'unavailable');
   app.checkout(scope === 'branch' ? { branch: 'other' } : { branch: 'main', cwd: '/other', worktreePath: '/other' });
   const view = await app.read();
-  assert.equal(view.paused.checkout, 'main · /fixture');
+  assert.equal(view.paused.checkout, scope === 'branch' ? 'branch main' : 'branch main in worktree /fixture');
   assert.equal(view.paused.savedSteps, 1);
   await app.work(...call(app, view, 'continue', view.next));
   assert.equal(app.requests.length, 1);
@@ -195,6 +196,22 @@ test('stopped omissions and paid totals survive draining the entire list', async
   assert.deepEqual([end.stopped, end.unlisted, end.omittedSteps], [undefined, 1, 1]);
 });
 
+test('a failed turn does not replace an active summary with a waiting one', async t => {
+  const app = enabledFixture(t, { toolCount: 0 });
+  app.occupy(true);
+  await app.work(first);
+  app.occupy();
+  const { jobs: [next] } = await app.execute(app.addRun(2, long));
+  assert.equal(next.payload.runId, 'run-2');
+  const failed = await app.execute(app.addRun(3, { ...small, status: 'failed' }));
+  assert.deepEqual(failed.jobs, []);
+  assert.equal(app.state().runs['run-2'].ticket, next.payload.ticket);
+  await app.work(next);
+  assert.equal((await app.history({ runId: 'run' })).state, 'ready');
+  assert.equal((await app.history({ runId: 'run-2' })).state, 'ready');
+  once(app);
+});
+
 test('a late publication remains searchable behind 24 newer summaries', async t => {
   const app = enabledFixture(t, { toolCount: 0 });
   app.checkout({ branch: 'old' });
@@ -202,7 +219,9 @@ test('a late publication remains searchable behind 24 newer summaries', async t 
   await app.work(first);
   app.policy.code = undefined;
   app.checkout({ branch: 'new' });
-  for (let i = 2; i <= 25; i++) await app.work(app.addRun(i, small));
+  const newer = await app.execute(app.addRun(2, small));
+  assert.deepEqual(newer.jobs, [], 'a publication must not start a waiting summary from another checkout');
+  for (let i = 3; i <= 25; i++) await app.work(app.addRun(i, small));
   assert.equal(app.requests.length, 25);
   app.checkout({ branch: 'old' });
   await app.work(...app.resume());
