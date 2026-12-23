@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { OrchestrationV2TurnItemJson } from '@t3tools/contracts';
 import {
@@ -1345,34 +1346,112 @@ test('a host that omits or rejects message provenance still provides the same li
   }
 });
 
-test('a message metadata page from a different revision invalidates the entire thread read', async () => {
-  const records = { thread: [appThread('lead')], message: Array.from({ length: 51 }, (_, i) => messageReceipt('receipt-' + i)) };
-  for (const options of [{ messageRevision: cursor => cursor && 'core:2:2' }, { messageMetadata: 'stale' }]) {
-    await assert.rejects(Effect.runPromise(readThread(sourceFor('lead', records, false, false, options), 'lead')), {
-      reason: 'stale',
-    });
+// T3 lists messages by ID, and gives them random ones. Age and position are unrelated.
+function shuffledReceipts(count, sender = index => index % 3 === 0) {
+  return Array.from({ length: count }, (_, index) => {
+    const row = messageReceipt(createHash('sha256').update('message-' + index).digest('hex').slice(0, 32), 'lead',
+      { createdAt: new Date(Date.parse(timestamp) + index * 1000).toISOString() });
+    return { index, row: sender(index) ? row : { ...row, message: { ...row.message, role: 'assistant' } } };
+  }).sort((a, b) => a.row.id < b.row.id ? -1 : 1);
+}
+const newestReceipts = (rows, count) => rows.filter(({ row }) => row.message.role === 'user')
+  .sort((a, b) => a.index - b.index).slice(-count).map(({ row }) => row.id);
+const receiptsOf = summary => (summary.deliveries ?? []).map(row => row.messageId);
+
+test('the newest deliveries stay listed however long the thread is', async () => {
+  for (const count of [150, 230, 1500]) {
+    const rows = shuffledReceipts(count);
+    const summary = await Effect.runPromise(readThread(sourceFor('lead',
+      { thread: [appThread('lead')], message: rows.map(({ row }) => row) }), 'lead'));
+    const listed = receiptsOf(summary);
+    assert.ok(listed.length >= 20);
+    assert.deepEqual(listed, newestReceipts(rows, listed.length), count + ' messages');
+    assert.doesNotMatch(summary.gaps.join(' '), /source history limit/);
   }
 });
 
 test('message metadata reads and retained receipts stay bounded by count and UTF-8 bytes', async () => {
   for (const longIds of [false, true]) {
     const queries = [];
-    const message = Array.from({ length: 205 }, (_, i) => messageReceipt(
+    const message = Array.from({ length: longIds ? 250 : 10_050 }, (_, i) => messageReceipt(
       longIds ? '🧪'.repeat(120) + i : String(i), 'lead',
       { createdAt: new Date(Date.parse(timestamp) + i * 1000).toISOString() },
     ));
-    const summary = await Effect.runPromise(readThread(sourceFor('lead', { thread: [appThread('lead')], message },
-      false, false, { queries }), 'lead'));
-    assert.deepEqual(queries.filter(query => query.kind === 'message').map(query => [query.cursor, query.limit]), [
-      [undefined, 50], ['50', 50], ['100', 50], ['150', 50],
-    ]);
+    const history = {};
+    const read = () => Effect.runPromise(readThread(sourceFor('lead', { thread: [appThread('lead')], message },
+      false, false, { queries }), 'lead', undefined, history));
+    const summary = await read();
+    const pages = queries.filter(query => query.kind === 'message');
+    assert.ok(pages.every(query => query.limit === 100));
+    assert.equal(pages.length, longIds ? 3 : 100);
     assert.ok(Buffer.byteLength(JSON.stringify({ deliveries: summary.deliveries })) <= 4096);
-    assert.equal(summary.deliveries.at(-1).messageId, message[199].id);
-    if (longIds) assert.ok(summary.deliveries.length > 0 && summary.deliveries.length < 32);
-    else assert.equal(summary.deliveries.length, 32);
-    assert.match(summary.gaps.join(' '), /source history limit/);
+    if (longIds) {
+      assert.equal(summary.deliveries.at(-1).messageId, message.at(-1).id);
+      assert.ok(summary.deliveries.length > 0 && summary.deliveries.length < 32);
+    } else {
+      assert.equal(summary.deliveries.length, 32);
+      assert.match(summary.gaps.join(' '), /source history limit/);
+    }
     assert.match(summary.gaps.join(' '), /thread metadata limit/);
+    const again = await read();
+    assert.deepEqual([again.deliveries, again.gaps], [summary.deliveries, summary.gaps]);
+    assert.equal(queries.filter(query => query.kind === 'message').length, pages.length, 'a scan is reused, even one at the limit');
   }
+});
+
+test('a thread reads its messages again only after one arrives', async () => {
+  const history = {};
+  const rows = shuffledReceipts(230).map(({ row }) => row);
+  const quiet = rows.find(({ message }) => message.role === 'assistant'), sent = rows.find(({ message }) => message.role === 'user');
+  let changes = [];
+  const event = (entityId, eventType = 'message.updated') => { changes = [...changes, { subject: 'thread', eventType, entityId }]; };
+  const read = async (message = rows, options = {}) => {
+    const queries = [];
+    const summary = await Effect.runPromise(readThread(sourceFor('lead', { thread: [appThread('lead')], message }, false, false,
+      { queries, changes, ...options }), 'lead', undefined, history));
+    return { summary, pages: queries.filter(query => query.kind === 'message').length };
+  };
+  event('lead', 'thread.created');
+  const first = await read();
+  assert.equal(first.pages, 3);
+  event('item', 'turn-item.updated');
+  event(quiet.id);
+  const streamed = await read();
+  assert.equal(streamed.pages, 0, 'text streaming into a known message cannot change a delivery');
+  assert.deepEqual(streamed.summary.deliveries, first.summary.deliveries);
+  assert.deepEqual(streamed.summary.gaps, first.summary.gaps);
+  event(sent.id);
+  assert.equal((await read()).pages, 3, 'a delivery itself was updated');
+  const arrived = messageReceipt('00-arrived', 'lead', { createdAt: '2027-01-01T00:00:00.000Z' });
+  event(arrived.id);
+  const next = await read([arrived, ...rows]);
+  assert.equal(next.pages, 3);
+  assert.equal(receiptsOf(next.summary).at(-1), arrived.id);
+  // Without a continuous change history, nothing proves that no message arrived.
+  event('item', 'turn-item.updated');
+  assert.equal((await read([arrived, ...rows], { prunedThroughSequence: changes.length })).pages, 3);
+});
+
+test('a message arriving during the scan keeps the thread and the known deliveries, and says so', async () => {
+  const rows = shuffledReceipts(230).map(({ row }) => row);
+  const records = { thread: [appThread('lead')], message: rows };
+  const history = {};
+  const changes = [{ subject: 'thread', eventType: 'thread.created', entityId: 'lead' }];
+  const first = await Effect.runPromise(readThread(sourceFor('lead', records, false, false, { changes }), 'lead', undefined, history));
+  changes.push({ subject: 'thread', eventType: 'message.updated', entityId: 'new' });
+  for (const options of [{ messageRevision: cursor => cursor && 'core:2:2' }, { messageMetadata: 'stale' }]) {
+    const summary = await Effect.runPromise(readThread(sourceFor('lead', records, false, false, { changes, ...options }), 'lead', undefined, history));
+    assert.equal(summary.actors.length, 1);
+    assert.deepEqual(summary.deliveries, first.deliveries);
+    assert.match(summary.gaps.join(' '), /Message receipts changed while they were being read/);
+  }
+  const settled = await Effect.runPromise(readThread(sourceFor('lead', records, false, false, { changes }), 'lead', undefined, history));
+  assert.doesNotMatch(settled.gaps.join(' '), /changed while/);
+  // The interruption can be the archive itself.
+  const source = sourceFor('lead', records, false, false, { changes, messageMetadata: 'stale' });
+  let reads = 0;
+  const readWorkspace = Effect.suspend(() => Effect.map(source.readWorkspace, workspace => ({ ...workspace, threadArchived: ++reads > 2 })));
+  await assert.rejects(Effect.runPromise(readThread({ ...source, readWorkspace }, 'lead')), { reason: 'invalid-scope' });
 });
 
 test('message receipts yield the storage budget to active delegates and pending requests', async () => {

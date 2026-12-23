@@ -8,8 +8,6 @@ import { currentFixtureHost } from './fixtureHost.mjs';
 const projectId = 'ingestion';
 const providers = ['codex', 'claude'];
 const senderThreadId = 'sender';
-// The plugin reads this many messages per thread, in ID order, and reports the rest as a gap.
-const receiptWindow = 200;
 
 function delivery({ id, text, index, provider: threadId }) {
   const at = DateTime.makeUnsafe(Date.UTC(2026, 11, 1, 0, 0, index));
@@ -51,7 +49,7 @@ function watch(work, parked) {
 
 export async function hosted(t, { root, phase, time }, backlog, run) {
   const work = { pages: 0, changes: 0, commits: 0, waits: 0 };
-  const receipts = { checks: 0, pastWindow: 0, newestMissing: 0 };
+  const receipts = { checks: 0 };
   let parked = Promise.withResolvers();
   const host = await currentFixtureHost(t, projectId, root, watch(work, () => parked.resolve(performance.now())));
   const scope = threadId => ({ projectId, environmentId: host.environmentId, threadId });
@@ -93,12 +91,7 @@ export async function hosted(t, { root, phase, time }, backlog, run) {
           assert.ok(recent === items ? listed.length === expected.length : listed.length >= Math.min(expected.length, 8));
           const newest = expected.slice(-listed.length).map(item => item.id).sort();
           receipts.checks++;
-          if (expected.length > receiptWindow) {
-            // The newest receipts can be absent here. Count that, and require the gap to be disclosed.
-            receipts.pastWindow++;
-            receipts.newestMissing = Math.max(receipts.newestMissing, newest.filter(id => !listed.includes(id)).length);
-            assert.match(JSON.stringify(thread.gaps), /Message receipts exceeded the source history limit/);
-          } else assert.deepEqual(listed, newest);
+          assert.deepEqual(listed, newest);
           assert.ok(thread.deliveries.every(row => row.senderThreadId === senderThreadId && row.recipientThreadId === threadId));
           const source = evidence.bind({ scope: scope(threadId), version: '3', isCurrent: Effect.succeed(true) });
           const { revision } = await execute(source.query({ kind: 'message', limit: 1 }));
