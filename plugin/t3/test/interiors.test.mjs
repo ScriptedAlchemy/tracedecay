@@ -328,3 +328,22 @@ test('every language says that calls resolve only within one file', async () => 
     assert.ok(file.limitations.some(reason => /only within this file/.test(reason)), path);
   }
 });
+
+// Generated code can nest far deeper than people write. Indexing one such file
+// must leave the engine running, so the reader can say the body is too deep.
+test('a deeply nested file is indexed without stopping the engine', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const script = `const { CodeEngine } = require(process.argv[1]);
+    const [path, source] = [process.argv[2], process.argv[3]];
+    const engine = new CodeEngine('deep', 'fixture');
+    engine.index([{ path, source }]).then(() => engine.syntax(path)).then(() => engine.close());`;
+  const depth = 3000;
+  for (const [path, source] of [
+    ['deep.py', 'def deep():\n    return ' + '('.repeat(depth) + 'x' + ' + 1)'.repeat(depth) + '\n'],
+    ['deep.rs', 'fn deep() -> u32 { ' + '('.repeat(depth) + '1' + ' + 1)'.repeat(depth) + ' }\n'],
+    ['deep.go', 'package d\n\nfunc deep() int { return ' + '('.repeat(depth) + '1' + ' + 1)'.repeat(depth) + ' }\n'],
+  ]) {
+    const run = spawnSync(process.execPath, ['-e', script, nativeAddon, path, source], { encoding: 'utf8', timeout: 120_000 });
+    assert.deepEqual([run.signal, run.status], [null, 0], path + ' ' + run.stderr.slice(0, 300));
+  }
+});

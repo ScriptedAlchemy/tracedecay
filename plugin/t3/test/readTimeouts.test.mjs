@@ -80,6 +80,24 @@ test('a slow checkout lookup is a timeout, and the same file opens again afterwa
     assert.deepEqual(await place(), { state: 'unavailable' });
   });
 
+test('a reader whose first checkout lookup was slow binds its checkout on the next read',
+  { skip: process.platform === 'win32', timeout: 90_000 }, async t => {
+    const { root, head, heldLookup } = await checkout(t);
+    // The reader starts its own lookup at once, so Git is held before it exists.
+    const reader = await Effect.runPromise(heldLookup(Effect.promise(async () => {
+      const opened = createReader({ projectId: 'slow-first', workspaceRoot: root }, nativeAddon);
+      await opened.ready;
+      return opened;
+    })));
+    t.after(() => reader.close());
+    const survey = { environmentId: 'local', directory: '', offset: 0, branches: false };
+    const answer = await reader.query(null, { survey });
+    assert.equal(answer.head, head);
+    const place = await reader.query(null,
+      { worldPlaces: { environmentId: 'local', checkoutId: answer.checkoutId, head, path: 'alpha.ts' } });
+    assert.equal(place.state, 'page');
+  });
+
 test('a dashboard names a timeout in its own file policy check, never a changed source',
   { skip: process.platform === 'win32', timeout: 90_000 }, async t => {
     const { root, head, held } = await checkout(t);
