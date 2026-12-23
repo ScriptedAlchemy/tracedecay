@@ -1,7 +1,10 @@
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
+import { maxAdoptionBytes, maxAdoptionRowBytes } from './limits.ts';
 
 const Id = Schema.String.check(Schema.isPattern(/^[^\s\p{Cc}]{1,256}$/u));
+// Provider and delegated turn IDs can be longer than project and fact IDs.
+export const evidenceId = Schema.String.check(Schema.isMaxLength(2_048), Schema.isPattern(/^[^\s\p{Cc}]+$/u));
 const Count = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }));
 const Revision = Count.check(Schema.isGreaterThan(0));
 const Digest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
@@ -13,15 +16,15 @@ const Range = Schema.Struct({ start: Count, end: Count, total: Count }).check(
 const Message = Schema.Struct({
   projectId: Id,
   threadId: Id,
-  messageId: Id,
-  runId: Schema.optionalKey(Id),
+  messageId: evidenceId,
+  runId: Schema.optionalKey(evidenceId),
   digest: Digest,
 });
 const TurnItemSource = Schema.Struct({
   kind: Schema.Literal('turn_item'),
   projectId: Id,
   threadId: Id,
-  itemId: Id,
+  itemId: evidenceId,
   digest: Digest,
   range: Schema.optionalKey(Range),
 });
@@ -55,7 +58,7 @@ const Fact = Schema.Union([
 ]);
 // Historical T3 positions are sortable keys separated by U+0001.
 const ForkPosition = Schema.String.check(Schema.isPattern(
-  /^(?:\d{4}|[+-]\d{6})-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z\x01(?:message|turn_item):[^\s\p{Cc}]{1,256}\x01\d{12,16}\x01\d{2}$/u,
+  /^(?:\d{4}|[+-]\d{6})-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z\x01(?:message|turn_item):[^\s\p{Cc}]{1,2048}\x01\d{12,16}\x01\d{2}$/u,
 ), Schema.makeFilter(value => {
   const [timestamp = '', , start = ''] = value.split('\x01');
   const offset = Number(start);
@@ -125,14 +128,15 @@ export type AdoptionProject = typeof Project.Type;
 
 // An identity pair names a source identifier and the destination identifier
 // that ordinary readers will present. Only preserved identities are supported.
+export const maxIdentityPairs = 1024;
 const IdentityPair = Schema.Struct({ source: Id, target: Id });
 const AdoptionHandoff = Schema.Struct({
   format: Schema.Literal('tracedecay-adoption-handoff-v1'),
   target: Project,
   adoption: Schema.Struct({ digest: Digest, revision: Revision }),
   mapping: Schema.Struct({
-    projects: Schema.Array(IdentityPair).check(Schema.isMaxLength(1024)),
-    threads: Schema.Array(IdentityPair).check(Schema.isMaxLength(1024)),
+    projects: Schema.Array(IdentityPair).check(Schema.isMaxLength(maxIdentityPairs)),
+    threads: Schema.Array(IdentityPair).check(Schema.isMaxLength(maxIdentityPairs)),
   }),
 });
 export type AdoptionHandoff = typeof AdoptionHandoff.Type;
@@ -229,13 +233,26 @@ function validSnapshot(projectId: string, snapshot: typeof Snapshot.Type): boole
   return fork === undefined || validFork(projectId, factIds, summaries, fork);
 }
 
+type ForkHistoryRow = ForkReconciliation['history'][number];
+
+// T3 can retire several facts in favor of one existing fact. Only a
+// scrubbed final review can stand in for the replacement's backlink.
+export function validReplacement(row: ForkHistoryRow | undefined, factId: string, revision: number,
+  forgotten: boolean, replacement: string | null, backlink: string | null | undefined) {
+  if (row?.event !== 'curated') return replacement === null || backlink === factId;
+  return forgotten && row.factId === factId && row.revision === revision && row.actorKind === 'curator' &&
+    row.relatedFactId === replacement && row.reviewedFactIds.includes(factId) &&
+    (replacement === null || (backlink !== undefined && row.reviewedFactIds.includes(replacement))) &&
+    row.content === null && row.sources.length === 0 && row.reason === null;
+}
+
 // Migration can start at an existing revision. A scrubbed tombstone can stand alone.
 export function completeHistoryBoundary(
   event: typeof forkHistoryEvent.Type, revision: number, first: boolean, forgotten: boolean, latest: number,
 ) {
   if (first && event !== 'baseline' && event !== 'forgotten' && !(event === 'created' && revision === 1)) return false;
   if (!first && (event === 'baseline' || event === 'created')) return false;
-  if (event === 'forgotten') return forgotten && revision === latest;
+  if (event === 'forgotten' || (event === 'curated' && revision === latest)) return forgotten && revision === latest;
   return !forgotten || revision !== latest || (first && event === 'baseline');
 }
 
@@ -246,12 +263,14 @@ function validFork(projectId: string, facts: ReadonlyMap<string, typeof Fact.Typ
       summaries.some(summary => summary.citations === undefined)) return false;
   const metadata = new Map(fork.facts.map(fact => [fact.factId, fact]));
   if (metadata.size !== facts.size) return false;
+  const latest = new Map(fork.history.map(row => [row.factId, row]));
   const visited = new Set<string>();
   for (const { factId, supersedes, supersededBy, userSourcePositions } of metadata.values()) {
     const fact = facts.get(factId);
     if (!fact || (fact.status === 'forgotten' && userSourcePositions.length !== 0) ||
       (supersedes !== null && metadata.get(supersedes)?.supersededBy !== factId) ||
-      (supersededBy !== null && metadata.get(supersededBy)?.supersedes !== factId)) return false;
+      !validReplacement(latest.get(factId), factId, fact.revision, fact.status === 'forgotten',
+        supersededBy, supersededBy === null ? null : metadata.get(supersededBy)?.supersedes)) return false;
     if (fact.status === 'saved' && userSourcePositions.some((position, index) =>
       position >= fact.sources.length + userSourcePositions.length ||
       (index > 0 && position <= (userSourcePositions[index - 1] ?? -1)))) return false;
@@ -282,6 +301,20 @@ function validFork(projectId: string, facts: ReadonlyMap<string, typeof Fact.Typ
   return [...facts.values()].every(fact => revisions.get(fact.id) === fact.revision);
 }
 
+const textEncoder = new TextEncoder();
+const byteLength = (value: unknown) => textEncoder.encode(JSON.stringify(value)).byteLength;
+
+// Readers return one fact, with its lineage, or one summary per row and never
+// split a row, so every row must fit one page on its own.
+function oversizedRow(payload: SnapshotPayload): boolean {
+  const lineage = new Map<string, number>();
+  const add = (factId: string, value: unknown) => lineage.set(factId, (lineage.get(factId) ?? 0) + byteLength(value));
+  for (const row of payload.fork?.facts ?? []) add(row.factId, row);
+  for (const row of payload.fork?.history ?? []) add(row.factId, row);
+  return payload.facts.some(fact => byteLength(fact) + (lineage.get(fact.id) ?? 0) > maxAdoptionRowBytes) ||
+    payload.summaries.some(summary => byteLength(summary) > maxAdoptionRowBytes);
+}
+
 export function validExport(value: AdoptionExport): boolean {
   return value.source.projectId === value.target.projectId &&
     (value.payload.type === 'retraction'
@@ -294,7 +327,6 @@ export function validExport(value: AdoptionExport): boolean {
 const exact = { onExcessProperty: 'error' } as const;
 export const decodeRecord = Schema.decodeUnknownEffect(AdoptionRecord, exact);
 const decodeExport = Schema.decodeUnknownEffect(AdoptionExport, exact);
-const textEncoder = new TextEncoder();
 
 // Reject duplicate keys, including escaped aliases, before the approval digest
 // is calculated from decoded values.
@@ -319,7 +351,9 @@ export function parseAdoptionJson(input: string): unknown {
 
 const parseBounded = Effect.fn('TraceDecay.parseAdoptionInput')(function* (input: string) {
   if (typeof input !== 'string') return yield* new AdoptionError({ reason: 'invalid-export' });
-  if (input.length > 65_536 || textEncoder.encode(input).byteLength > 65_536)
+  // UTF-8 needs at most three bytes per UTF-16 unit; encode only when that bound is inconclusive.
+  if (input.length > maxAdoptionBytes ||
+    (input.length * 3 > maxAdoptionBytes && textEncoder.encode(input).byteLength > maxAdoptionBytes))
     return yield* new AdoptionError({ reason: 'oversized' });
   return yield* Effect.try({ try: () => parseAdoptionJson(input),
     catch: () => new AdoptionError({ reason: 'invalid-export' }) });
@@ -330,6 +364,7 @@ export const decodeAdoptionExport = Effect.fn('TraceDecay.decodeAdoptionExport')
     Effect.mapError(() => new AdoptionError({ reason: 'invalid-export' })),
   );
   if (!validExport(value)) return yield* new AdoptionError({ reason: 'invalid-export' });
+  if (value.payload.type === 'snapshot' && oversizedRow(value.payload)) return yield* new AdoptionError({ reason: 'oversized' });
   return value;
 });
 

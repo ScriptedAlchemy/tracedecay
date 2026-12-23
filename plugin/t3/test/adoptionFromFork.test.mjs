@@ -1,8 +1,14 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import * as Effect from 'effect/Effect';
-import { convertForkAdoption, convertForkRetraction, maxForkExportBytes } from '../src/adoption/fromFork.ts';
+import { convertForkAdoption, convertForkRetraction } from '../src/adoption/fromFork.ts';
+import { maxAdoptionBytes } from '../src/adoption/limits.ts';
 import { reviewAdoption } from '../src/adoption/store.ts';
 
 const source = { environmentId: 'fork', projectId: 'project' };
@@ -198,30 +204,126 @@ test('refuses changed, partial, cross-project, stale, ambiguous and unscrubbed a
     { reason: 'invalid-export' });
 });
 
-test('bounds both the UTF-8 historical input and the serialized clean result', async () => {
+test('bounds the UTF-8 historical input at one complete artifact and each clean row', async () => {
   const raw = fixture();
-  const key = 'padding';
-  const bulky = '🧪'.repeat(maxForkExportBytes / 3);
-  const oversize = JSON.stringify({ ...raw, [key]: bulky });
-  assert.ok(oversize.length < maxForkExportBytes);
+  const oversize = JSON.stringify({ ...raw, padding: '🧪'.repeat(Math.ceil(maxAdoptionBytes / 4) + 1) });
+  assert.ok(oversize.length < maxAdoptionBytes);
   await assert.rejects(convert(raw, {}, oversize), { reason: 'oversized', path: 'snapshot' });
   const sample = JSON.stringify(raw);
-  assert.equal((await convert(raw, {}, sample.padEnd(maxForkExportBytes))).review.counts.facts, 2);
-  await assert.rejects(convert(raw, {}, sample.padEnd(maxForkExportBytes + 1)), { reason: 'oversized' });
+  assert.equal((await convert(raw, {}, sample.padEnd(maxAdoptionBytes))).review.counts.facts, 2);
+  await assert.rejects(convert(raw, {}, sample.padEnd(maxAdoptionBytes + 1)), { reason: 'oversized' });
   raw.facts[1].content = raw.history[0].content = 'keep'.repeat(17_000);
   await assert.rejects(convert(raw), { reason: 'oversized' });
+});
+
+test('converts a multi-MiB capture with 4,000 summaries and facts, checking every count', async () => {
+  const raw = fixture();
+  const template = raw.facts[1];
+  for (let i = 0; i < 4_000; i++) {
+    const id = 'bulk-' + i;
+    const ref = { ...message, messageId: i === 0 ? 'm'.repeat(520) : 'bulk-message-' + i };
+    const fact = { ...template, id, revision: 1, content: 'Bulk decision ' + i + ' '.repeat(400),
+      sources_json: JSON.stringify([ref]) };
+    raw.facts.push(fact);
+    raw.history.push({ ...rowScope, sequence: 10 + i, fact_id: id, revision: 1, event: 'created',
+      actor_json: '{"kind":"user"}', content_digest: null, content: fact.content, sources_json: fact.sources_json,
+      trust_before: null, trust_after: 1, helpful: null, related_fact_id: null, created_at: time, reason: null,
+      reviewed_fact_ids_json: '[]' });
+    raw.summaries.push(summary(summaryId('bulk' + i), [ref], position('message:' + ref.messageId)));
+  }
+  const started = performance.now();
+  const { json, review: receipt, loss } = await convert(raw);
+  const elapsed = performance.now() - started;
+  assert.ok(Buffer.byteLength(json) > 2 * 1024 * 1024);
+  assert.deepEqual(receipt.counts, { facts: 4_002, summaries: 4_002 });
+  assert.deepEqual(loss.priorRows, { facts: 4_002, history: 4_002, commands: 2, deliveries: 1, views: 1, summaries: 4_002 });
+  assert.ok(elapsed < 15_000, 'conversion took ' + Math.round(elapsed) + ' ms');
+  await assert.rejects(convert(raw, { counts: { ...loss.priorRows, summaries: 4_001 } }),
+    { reason: 'incomplete', path: 'summaries' });
+});
+
+// T3 curation forgets each fact at its latest revision with a scrubbed
+// curator row. A replaced fact points at its replacement without a backlink.
+function curated() {
+  const raw = fixture();
+  const saved = raw.facts[1];
+  const reviewed = ['old-a', 'old-b', 'aside', 'replacement'];
+  const tombstone = (id, replacement) => ({ ...raw.facts[0], id, revision: 2, superseded_by_id: replacement,
+    verdict: replacement ? null : 'task', verdict_by: replacement ? null : 'agent', verdict_at: replacement ? null : time });
+  raw.facts.push(tombstone('old-a', 'replacement'), tombstone('old-b', 'replacement'), tombstone('aside', null),
+    { ...saved, id: 'replacement', revision: 1, verdict: null, verdict_by: null, verdict_at: null });
+  const row = (sequence, factId, revision, event, extra = {}) => ({ ...raw.history[0], sequence, fact_id: factId,
+    revision, event, content: null, sources_json: '[]', ...extra });
+  raw.history.push(row(5, 'replacement', 1, 'created', { content: saved.content, sources_json: saved.sources_json }));
+  const curations = [['old-a', 'replacement'], ['old-b', 'replacement'], ['aside', null]];
+  for (const [index, [id]] of curations.entries()) raw.history.push(row(6 + index, id, 1, 'created'));
+  for (const [index, [id, replacement]] of curations.entries()) raw.history.push(row(10 + index, id, 2, 'curated', {
+    actor_json: '{"kind":"curator"}', content_digest: digest, related_fact_id: replacement,
+    reviewed_fact_ids_json: JSON.stringify(reviewed) }));
+  return raw;
+}
+
+test('accepts one-way curated replacements and set-aside tombstones only from a scrubbed latest curator row', async () => {
+  const raw = curated();
+  const { json } = await convert(raw);
+  const { fork } = JSON.parse(json).payload;
+  const lineage = Object.fromEntries(fork.facts.map(row => [row.factId, [row.supersedes, row.supersededBy]]));
+  assert.deepEqual([lineage['old-a'], lineage['old-b'], lineage.aside, lineage.replacement],
+    [[null, 'replacement'], [null, 'replacement'], [null, null], [null, null]]);
+  assert.ok(fork.history.filter(row => row.event === 'curated').every(row => row.contentDigest === null));
+  const backlinked = curated();
+  backlinked.facts.find(row => row.id === 'replacement').supersedes_id = 'old-a';
+  await convert(backlinked);
+
+  const curatorRow = (value, id) => value.history.find(row => row.fact_id === id && row.event === 'curated');
+  for (const [reason, edit] of [
+    ['incomplete', value => { curatorRow(value, 'aside').reviewed_fact_ids_json = '[]'; }],
+    ['incomplete', value => { curatorRow(value, 'aside').related_fact_id = 'saved'; }],
+    ['incomplete', value => { curatorRow(value, 'old-a').actor_json = '{"kind":"agent"}'; }],
+    ['incomplete', value => { curatorRow(value, 'old-a').related_fact_id = 'saved'; }],
+    ['incomplete', value => { curatorRow(value, 'old-a').related_fact_id = null; }],
+    ['incomplete', value => { curatorRow(value, 'old-b').reviewed_fact_ids_json = '["old-a","old-b","aside"]'; }],
+    ['incomplete', value => { curatorRow(value, 'old-b').reviewed_fact_ids_json = '["old-a","aside","replacement"]'; }],
+    ['incomplete', value => { curatorRow(value, 'old-a').event = 'forgotten'; }],
+    ['incomplete', value => { value.facts.find(row => row.id === 'replacement').supersedes_id = 'saved'; }],
+    ['incomplete', value => { value.facts.find(row => row.id === 'old-a').superseded_by_id = 'absent'; }],
+    ['unscrubbed', value => { curatorRow(value, 'old-a').reason = 'kept rationale'; }],
+    ['unscrubbed', value => { curatorRow(value, 'aside').sources_json = JSON.stringify([message]); }],
+  ]) {
+    const invalid = curated();
+    edit(invalid);
+    await assert.rejects(convert(invalid), { reason }, edit.toString());
+  }
+
+  for (const edit of [
+    payload => { payload.fork.history.find(row => row.factId === 'old-a' && row.event === 'curated').actorKind = 'agent'; },
+    payload => { payload.fork.history.find(row => row.factId === 'old-a' && row.event === 'curated').relatedFactId = null; },
+    payload => { payload.fork.history.find(row => row.factId === 'old-b' && row.event === 'curated').reviewedFactIds = ['old-b']; },
+    payload => { payload.fork.history.find(row => row.factId === 'old-a' && row.event === 'curated').event = 'feedback'; },
+    payload => { payload.fork.facts.find(row => row.factId === 'replacement').supersedes = 'saved'; },
+    // A curated row at the latest revision always forgets the fact.
+    payload => {
+      payload.fork.history.push({ ...payload.fork.history.find(row => row.factId === 'replacement'),
+        sequence: 20, revision: 2, event: 'curated', actorKind: 'curator' });
+      payload.facts.find(row => row.id === 'replacement').revision = 2;
+    },
+  ]) {
+    const clean = JSON.parse(json);
+    edit(clean.payload);
+    await assert.rejects(review(JSON.stringify(clean)), { reason: 'invalid-export' }, edit.toString());
+  }
 });
 
 test('clean review accepts only bounded historical position forms and preserves valid keys exactly', async () => {
   const { json } = await convert(fixture());
   const raw = JSON.parse(json);
-  for (const replacement of [position('message:' + 'x'.repeat(256), '9007199254740991'),
+  for (const replacement of [position('message:' + 'x'.repeat(2048), '9007199254740991'),
     position('turn_item:item-9', '000000000000', '00'), 'older-clean-ordinal']) {
     raw.payload.summaries[0].position = replacement;
     const receipt = await review(JSON.stringify(raw));
     assert.match(receipt.digest, /^[a-f0-9]{64}$/);
   }
-  for (const replacement of [position('message:' + 'x'.repeat(257)), position('other:item-9'),
+  for (const replacement of [position('message:' + 'x'.repeat(2049)), position('other:item-9'),
     position('message:bad\tkey'), position().replace('\x01', '\x02'), position(undefined, '0'),
     position(undefined, '9'.repeat(17)), position(undefined, '9007199254740992'),
     position(undefined, '0000000000001'), position().replace('12-10T', '11-31T'),
@@ -229,6 +331,38 @@ test('clean review accepts only bounded historical position forms and preserves 
     raw.payload.summaries[0].position = replacement;
     await assert.rejects(review(JSON.stringify(raw)), { reason: 'invalid-export' });
   }
+});
+
+test('the offline command separates the approval receipt from private files and never overwrites a review', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'fork-review-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const file = join(directory, 'capture.json');
+  const value = fixture();
+  const raw = JSON.stringify(value);
+  writeFileSync(file, raw);
+  const binding = ticket(value, raw);
+  const output = join(directory, 'review');
+  const command = fileURLToPath(new URL('../src/adoption/operatorCommand.ts', import.meta.url));
+  const run = (input, ...args) => spawnSync(process.execPath, [command, ...args],
+    { encoding: 'utf8', input: JSON.stringify(input) });
+  const args = ['convert', file, output];
+  const rejected = run({ ...binding, sha256: '0'.repeat(64) }, ...args);
+  assert.equal(rejected.status, 1);
+  assert.equal(rejected.stdout, '');
+  assert.doesNotMatch(rejected.stderr, /Keep this fact/);
+  const converted = run(binding, ...args);
+  assert.equal(converted.status, 0, converted.stderr);
+  const { json, review: receipt, ...report } = await convert(value);
+  assert.deepEqual(JSON.parse(converted.stdout), receipt);
+  assert.deepEqual(JSON.parse(readFileSync(join(output, 'reconciliation.json'), 'utf8')), report);
+  assert.equal(run(binding, ...args).status, 1);
+  assert.equal(readFileSync(join(output, 'adoption.json'), 'utf8'), json);
+  const withdrawn = join(directory, 'withdraw');
+  const result = run({ source, target, previousRevision: revision, revision: revision + 1 }, 'convert-retraction', withdrawn);
+  assert.equal(result.status, 0, result.stderr);
+  const tombstone = readFileSync(join(withdrawn, 'adoption.json'), 'utf8');
+  assert.deepEqual(JSON.parse(result.stdout), await review(tombstone));
+  assert.equal(JSON.parse(tombstone).payload.type, 'retraction');
 });
 
 test('prepares a separate reviewed metadata-only retraction and rejects non-increasing revisions', async () => {

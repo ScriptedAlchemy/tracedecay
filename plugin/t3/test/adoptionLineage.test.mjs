@@ -169,7 +169,7 @@ async function host(t) {
         Effect.provideService(FeatureProjectStorageWriter, storage.writer),
         Effect.provideService(FeatureServiceInvocation, { scope: taskScope, principal: auth, pluginId,
           consumerPluginId: pluginId }),
-        Effect.provideService(Storage.ProjectStorageTask, { projectId: target.projectId, ...auth, isCurrent }),
+        Effect.provideService(Storage.ProjectStorageTask, { projectId: target.projectId, ...auth, isCurrent, claimCommit: () => () => {} }),
         Effect.provideService(FeatureEvidence, wrap?.(evidence) ?? evidence),
       );
     }));

@@ -1,11 +1,11 @@
 import { createHash } from 'node:crypto';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
-import { adoptionCitationKey, completeHistoryBoundary, forkHistoryEvent, forkRowCounts, forkVerdict, parseAdoptionJson, sameProject, summaryPosition,
+import { maxAdoptionBytes } from './limits.ts';
+import { evidenceId, adoptionCitationKey, completeHistoryBoundary, validReplacement, forkHistoryEvent, forkRowCounts, forkVerdict, parseAdoptionJson, sameProject, summaryPosition,
   type AdoptionExport, type ForkReconciliation } from './schema.ts';
 import { reviewAdoption } from './store.ts';
 
-export const maxForkExportBytes = 262_144;
 const Text = Schema.String;
 const Id = Text.check(Schema.isPattern(/^[^\s\p{Cc}]{1,256}$/u));
 const Digest = Text.check(Schema.isPattern(/^[a-f0-9]{64}$/));
@@ -39,7 +39,7 @@ const HistoryRow = Schema.Struct({ ...project, sequence: Revision, fact_id: Id, 
 const CommandRow = Schema.Struct({ ...project, command_id: Id, fact_id: NullableId,
   request_digest: Text, search_json: NullableText, created_at: NullableText,
 });
-const DeliveryRow = Schema.Struct({ ...threaded, attempt_id: Id, run_id: Id, message_id: Id,
+const DeliveryRow = Schema.Struct({ ...threaded, attempt_id: Id, run_id: evidenceId, message_id: evidenceId,
   provider_instance_id: Id, status: Schema.Literals(['prepared', 'sent', 'failed', 'uncertain']),
   items_json: Text, omissions_json: Text, created_at: Text, updated_at: Text,
   provider_thread_id: NullableText, native_thread_id: NullableText, budget_json: NullableText,
@@ -52,8 +52,8 @@ const Snapshot = Schema.Struct({ format: Schema.Literal('t3-project-adoption-v1'
   deliveries: Schema.Array(DeliveryRow), views: Schema.Array(ViewRow), summaries: Schema.Array(SummaryRow),
 });
 
-const Message = Schema.Struct({ kind: Schema.Literal('message'), threadId: Id, messageId: Id,
-  runId: Schema.optionalKey(Id), digest: Digest });
+const Message = Schema.Struct({ kind: Schema.Literal('message'), threadId: Id, messageId: evidenceId,
+  runId: Schema.optionalKey(evidenceId), digest: Digest });
 const FactSources = Schema.Array(Schema.Union([Message, Schema.Struct({ kind: Schema.Literal('user') })]));
 const Range = Schema.Struct({ start: Count, end: Revision, total: Revision }).check(
   Schema.makeFilter(({ start, end, total }) => start < end && end <= total),
@@ -61,7 +61,7 @@ const Range = Schema.Struct({ start: Count, end: Revision, total: Revision }).ch
 const range = { range: Schema.optionalKey(Range) };
 const SummarySource = Schema.Union([
   Schema.Struct({ ...Message.fields, ...range }),
-  Schema.Struct({ kind: Schema.Literal('turn_item'), threadId: Id, itemId: Id, digest: Digest, ...range }),
+  Schema.Struct({ kind: Schema.Literal('turn_item'), threadId: Id, itemId: evidenceId, digest: Digest, ...range }),
   Schema.Struct({ kind: Schema.Literal('summary'), threadId: Id, summaryId: SummaryId }),
 ]);
 const Statement = Schema.Struct({ citations: Schema.NonEmptyArray(Text).check(Schema.isMaxLength(8)) });
@@ -156,11 +156,15 @@ function hasConflictingReferences(sources: readonly (typeof SummarySource.Type)[
   return false;
 }
 
-function checkSupersession(facts: ReadonlyMap<string, typeof FactRow.Type>): ForkAdoptionError | undefined {
+function checkSupersession(facts: ReadonlyMap<string, typeof FactRow.Type>,
+  history: ForkReconciliation['history']): ForkAdoptionError | undefined {
+  const latest = new Map(history.map(row => [row.factId, row]));
   const checked = new Set<string>();
   for (const fact of facts.values()) {
+    const replacement = fact.superseded_by_id;
     if ((fact.supersedes_id !== null && facts.get(fact.supersedes_id)?.superseded_by_id !== fact.id) ||
-        (fact.superseded_by_id !== null && facts.get(fact.superseded_by_id)?.supersedes_id !== fact.id))
+        !validReplacement(latest.get(fact.id), fact.id, fact.revision, fact.status === 'forgotten',
+          replacement, replacement === null ? null : facts.get(replacement)?.supersedes_id))
       return invalid('facts.supersession', 'incomplete');
     const chain = new Set<string>();
     let current: typeof FactRow.Type | undefined = fact;
@@ -403,7 +407,7 @@ const makeExport = (source: typeof Owner.Type, target: typeof Owner.Type, revisi
   source, target, revision, payload });
 
 export const convertForkAdoption = Effect.fn('TraceDecay.convertForkAdoption')(function* (
-  input: string, attestation: typeof SnapshotBinding.Type,
+  input: string, attestation: unknown,
 ) {
   const { source, target, revision, sha256: expectedHash, counts } = yield* read(
     SnapshotBinding, attestation, 'attestation', 'invalid-binding',
@@ -411,7 +415,7 @@ export const convertForkAdoption = Effect.fn('TraceDecay.convertForkAdoption')(f
   if (source.projectId !== target.projectId || source.environmentId === target.environmentId)
     return yield* invalid('attestation', 'scope-mismatch');
   if (typeof input !== 'string') return yield* invalid('snapshot');
-  if (input.length > maxForkExportBytes || Buffer.byteLength(input) > maxForkExportBytes)
+  if (input.length > maxAdoptionBytes || Buffer.byteLength(input) > maxAdoptionBytes)
     return yield* invalid('snapshot', 'oversized');
   if (sha256(input) !== expectedHash) return yield* invalid('snapshot', 'snapshot-changed');
   const snapshot = yield* readJson(Snapshot, input, 'snapshot');
@@ -425,8 +429,6 @@ export const convertForkAdoption = Effect.fn('TraceDecay.convertForkAdoption')(f
   }
 
   const indexed = new Map(snapshot.facts.map(row => [row.id, row]));
-  const supersessionError = checkSupersession(indexed);
-  if (supersessionError) return yield* supersessionError;
   const facts: CleanFact[] = [];
   const factMetadata: Array<ForkReconciliation['facts'][number]> = [];
   for (const [i, row] of snapshot.facts.entries()) {
@@ -453,6 +455,8 @@ export const convertForkAdoption = Effect.fn('TraceDecay.convertForkAdoption')(f
       sources: messageSources.map(ref => cleanMessage(ref, source.projectId)) });
   }
   const history = yield* verifyHistory(snapshot, indexed);
+  const supersessionError = checkSupersession(indexed, history);
+  if (supersessionError) return yield* supersessionError;
   const { searchReceipts, mutations } = yield* inspectReceipts(snapshot, indexed);
   const { kept: summaries, identities, aliases } = yield* convertSummaries(snapshot.summaries, source.projectId);
   const json = makeExport(source, target, revision, { type: 'snapshot',
@@ -498,7 +502,7 @@ export const resolveForkCommand = Effect.fn('TraceDecay.resolveForkCommand')(fun
 });
 
 export const convertForkRetraction = Effect.fn('TraceDecay.convertForkRetraction')(function* (
-  attestation: typeof RetractionBinding.Type,
+  attestation: unknown,
 ) {
   const { source, target, revision, previousRevision } = yield* read(
     RetractionBinding, attestation, 'attestation', 'invalid-binding',

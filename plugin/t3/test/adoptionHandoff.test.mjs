@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { AuthOrchestrationReadScope } from '@t3tools/contracts';
 import * as Effect from 'effect/Effect';
@@ -237,4 +238,71 @@ test('a handoff refuses a snapshot without reconciliation identities it cannot m
   assert.deepEqual(noSource, { state: 'matches', adoption: decisions.adoption, matches: [] });
   assert.deepEqual(decisions.facts, [{ status: 'saved', id: 'clean-decision', revision: 1, content: 'Clean decision.',
     sources: [], userSourcePositions: [], supersedes: null, supersededBy: null, verdict: null, history: [] }]);
+});
+
+test('v2 hands off an inline v1 snapshot without replacing it and fences v1 readers on the first write', options, async t => {
+  const db = await adoptionHost(t, [message, siblingMessage]);
+  const snapshot = await approve(fixture);
+  const handoff = await approve(preservedHandoff({ digest: snapshot.approvalDigest, export: fixture }), 'handoff');
+  assert.equal((await db.invoke(prepare(snapshot))).collectionRevision, 1);
+  const sqlite = new DatabaseSync(db.root + '/host.sqlite');
+  t.after(() => sqlite.close());
+  sqlite.exec(`UPDATE plugin_project_collections SET schema_version = 1, minimum_reader_version = 1,
+    migrations_json = '[]' WHERE collection_id = 'project-adoption';
+    UPDATE plugin_project_records SET schema_version = 1 WHERE collection_id = 'project-adoption'`);
+  assert.deepEqual(await db.invoke(prepare(snapshot)), { status: 'applied', collectionRevision: 1, replayed: true });
+  assert.deepEqual(await db.invoke(prepare(handoff)), { status: 'handed-off', collectionRevision: 2, replayed: false });
+  const published = await db.read(ordinary, ordinaryPlugin, 'adopted-decisions', {});
+  assert.equal(published.adoption.digest, snapshot.approvalDigest);
+  assert.equal(published.facts[0].content, decision);
+  const row = sqlite.prepare("SELECT schema_version, minimum_reader_version FROM plugin_project_collections WHERE collection_id = 'project-adoption'").get();
+  assert.equal(row.schema_version, 2);
+  assert.equal(row.minimum_reader_version, 2);
+});
+
+test('a large project resumes an interrupted import and publishes only a complete, reviewed snapshot', options, async t => {
+  const db = await adoptionHost(t, [message]);
+  const sqlite = new DatabaseSync(db.root + '/host.sqlite');
+  t.after(() => sqlite.close());
+  const read = input => db.read(ordinary, ordinaryPlugin, 'adopted-summaries', input);
+  const summaries = Array.from({ length: 4000 }, (_, i) => ({
+    ...fixture.payload.summaries[0], id: sha('summary' + i), position: String(i + 1),
+    sources: [{ ...fixture.payload.summaries[0].sources[0], digest: i ? sha('text' + i) : sha(text) }],
+  }));
+  const facts = Array.from({ length: 518 }, (_, i) => ({
+    id: sha('decision' + i), status: 'saved', revision: 1, sources: [], content: sha('value' + i),
+  }));
+  const large = { ...fixture, payload: { type: 'snapshot', facts, summaries,
+    counts: { facts: facts.length, summaries: summaries.length } } };
+  const snapshot = await approve(large);
+  const handoff = await approve(preservedHandoff({ digest: snapshot.approvalDigest, export: large }), 'handoff');
+  sqlite.exec(`CREATE TRIGGER interrupt_adoption BEFORE INSERT ON plugin_project_commits
+    WHEN NEW.collection_id = 'project-adoption' AND NEW.revision = 2
+    BEGIN SELECT RAISE(ABORT, 'fixture interruption'); END`);
+  assert.deepEqual(await db.invoke(prepare(snapshot)), refused('storage-unavailable'));
+  sqlite.exec('DROP TRIGGER interrupt_adoption');
+  assert.equal(db.commits(), 1);
+  assert.deepEqual(await read({}), { state: 'unavailable' });
+  assert.deepEqual(await db.invoke(prepare(handoff)), refused('stale-handoff'));
+  assert.deepEqual(await db.invoke(prepare(await approve(fixture))), refused('conflict'));
+  const applied = await db.invoke(prepare(snapshot));
+  assert.equal(applied.status, 'applied');
+  assert.equal(applied.replayed, false);
+  assert.ok(applied.collectionRevision >= 3);
+  assert.deepEqual(await db.invoke(prepare(snapshot)), { ...applied, replayed: true });
+  assert.deepEqual(await read({}), { state: 'unavailable' });
+  const handed = await db.invoke(prepare(handoff));
+  assert.deepEqual(handed, { status: 'handed-off', collectionRevision: applied.collectionRevision + 1, replayed: false });
+  assert.deepEqual(await db.invoke(prepare(handoff)), { ...handed, replayed: true });
+  assert.equal((await read({ summaryId: summaries[0].id })).state, 'verified');
+  assert.equal((await read({ offset: 3999, digest: snapshot.approvalDigest })).summaries[0].id, summaries[3999].id);
+
+  const retraction = await approve({ ...fixture, revision: 11, payload: { type: 'retraction', previousRevision: 10 } });
+  assert.deepEqual(await db.invoke(prepare(retraction)),
+    { status: 'applied', collectionRevision: handed.collectionRevision + 1, replayed: false });
+  assert.equal((await read({})).state, 'retracted');
+  assert.deepEqual(await db.invoke(prepare(snapshot)), refused('retracted'));
+  const rows = sqlite.prepare("SELECT value_json FROM plugin_project_records WHERE collection_id = 'project-adoption'").all();
+  assert.equal(rows.length, 1);
+  assert.equal(JSON.parse(rows[0].value_json).record.export.payload.type, 'retraction');
 });

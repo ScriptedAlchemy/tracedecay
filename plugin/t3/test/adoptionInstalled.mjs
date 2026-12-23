@@ -10,7 +10,8 @@ import { now, other, scope, sibling, target } from './adoptionHost.mjs';
 import { writeTurn } from './contextTurn.mjs';
 import { currentFixtureHost } from './fixtureHost.mjs';
 
-const { root, state, decision, digest, handoffDigest, retractionDigest } = workerData;
+// `last` names the final summary of a paged snapshot; the reviewed fixture omits it.
+const { root, state, decision, digest, handoffDigest, retractionDigest, collectionRevision, last } = workerData;
 assert.ok(process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE);
 const host = await currentFixtureHost(undefined, target.projectId, root);
 const { run, Runtime, environmentId } = host;
@@ -26,7 +27,7 @@ await run(Effect.gen(function* () {
     runtime.invoke({ ...identity, generation, operationId, operationVersion: '1', requestId: randomUUID(),
       scope: readScope, input }, principal).pipe(Effect.map(result => result.value));
   const selected = { recall: { digest, index: 0 } };
-  const check = { summaryId: 'summary' };
+  const check = { summaryId: last?.id ?? 'summary' };
   const history = yield* read('adopted-decisions');
   const fact = yield* read('adopted-decisions', selected);
   const summary = yield* read('adopted-summaries', check);
@@ -45,13 +46,15 @@ await run(Effect.gen(function* () {
   if (state !== 'ready') {
     assert.equal(rendered, '');
     for (const result of [history, fact, summary]) assert.deepEqual(result, state === 'unavailable'
-      ? { state } : { state: 'retracted', revision: 11, digest: retractionDigest, collectionRevision: 3 });
+      ? { state } : { state: 'retracted', revision: 11, digest: retractionDigest, collectionRevision });
     return;
   }
   assert.equal(history.state, 'ready');
-  assert.equal(history.adoption.handoffDigest, handoffDigest);
-  assert.equal(history.facts[3].status, 'forgotten');
+  assert.deepEqual([history.adoption.digest, history.adoption.handoffDigest, history.adoption.collectionRevision],
+    [digest, handoffDigest, collectionRevision]);
   assert.equal(fact.content, decision);
+  assert.equal(summary.state, 'verified');
+  assert.deepEqual([summary.summaryId, summary.digest], [check.summaryId, digest]);
   const delivered = JSON.parse(rendered.split('\n').at(-1));
   assert.equal(delivered.fact.content, decision);
   assert.deepEqual([delivered.adoption.digest, delivered.adoption.handoffDigest], [digest, handoffDigest]);
@@ -62,7 +65,16 @@ await run(Effect.gen(function* () {
     [adoptedRecallCommand('fact-erased')]]) {
     assert.equal((yield* deliver(text, readScope)).rendered, '', text);
   }
-  assert.equal(summary.state, 'verified');
+  if (last) {
+    const first = yield* read('adopted-summaries');
+    assert.equal(first.state, 'ready');
+    assert.ok(first.next > 0 && first.next <= last.offset);
+    const page = yield* read('adopted-summaries', { offset: last.offset, digest });
+    assert.deepEqual([page.summaries.map(row => row.id), page.next], [[last.id], null]);
+    assert.deepEqual(yield* read('adopted-summaries', { offset: last.offset, digest: retractionDigest }), { state: 'stale' });
+  } else {
+    assert.equal(history.facts[3].status, 'forgotten');
+  }
   assert.deepEqual(yield* read('adopted-summaries', check, sibling), { state: 'refused', reason: 'not-found' });
   assert.deepEqual(yield* read('adopted-decisions', selected, other), { state: 'unavailable' });
   assert.equal((yield* Effect.flip(read('adopted-decisions', selected, scope, { ...reader, scopes: [] }))).code, 'forbidden');
