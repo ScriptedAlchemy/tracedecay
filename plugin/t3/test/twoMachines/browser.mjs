@@ -109,8 +109,7 @@ try {
   };
   await find('TraceDecay Agents');
   await page.getByRole('option', { name: /TraceDecay Agents/ }).first().click();
-  // The drawer moves into the world once the project has loaded, and starts closed there.
-  const tools = page.locator('.td-squad .td-world-tools');
+  const tools = page.locator('.td-world-tools');
   await page.locator('.td-town[data-ready=true]').waitFor({ timeout: 60_000 });
   const impact = page.locator('.td-impact').filter({ has: page.getByText('Code impact and decisions', { exact: true }) });
   if (!await tools.evaluate(node => node.open)) await tools.locator(':scope > summary').click();

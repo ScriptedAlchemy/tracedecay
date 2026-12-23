@@ -490,7 +490,7 @@ function supportsVillage() {
     && typeof ResizeObserver === 'function';
 }
 
-function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, onInspectFile, renderEvidence, slots, stage, returnToRequest, utilityControls, projectTravel }: SquadViewProps & {
+function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, onInspectFile, renderEvidence, slots, stage, returnToRequest, projectTravel }: SquadViewProps & {
   slots: ReadonlyMap<string, number>;
   /** Names the mounted scene. It outlives `model.scope` where the host keeps the world across projects. */
   stage: string;
@@ -761,7 +761,6 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
         <div className="td-squad-hud-actions">
           {!villageAvailable && drawerActions}
           {!villageAvailable && projectTravel?.picker}
-          {utilityControls}
         </div>
       </header>
       <div className="td-squad-status">
