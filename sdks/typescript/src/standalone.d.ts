@@ -293,6 +293,8 @@ export type SurveyResult = {
     entries: Array<{
         bytes?: number | undefined;
         changed: number;
+        checkoutId?: string | undefined;
+        closed?: "bare" | "limit" | "missing" | "not-initialised" | "not-listed" | "outside" | "unproven" | "unreadable" | "worktree" | undefined;
         entrance?: {
             path: "" | string;
             post?: boolean | undefined;
@@ -306,12 +308,15 @@ export type SurveyResult = {
         path: string;
         repository?: boolean | undefined;
     }>;
+    fileLimit?: number | undefined;
     generation: string;
     head: string | null;
     hills?: Array<Array<unknown>> | undefined;
     largest: Array<{
         bytes?: number | undefined;
         changed: number;
+        checkoutId?: string | undefined;
+        closed?: "bare" | "limit" | "missing" | "not-initialised" | "not-listed" | "outside" | "unproven" | "unreadable" | "worktree" | undefined;
         entrance?: {
             path: "" | string;
             post?: boolean | undefined;
@@ -365,6 +370,7 @@ export type SurveyResult = {
     observedAt: number;
     partial: boolean;
     shallow: boolean;
+    source?: "workspace" | undefined;
     tips: Array<{
         ahead: number | null;
         at: number | null;
@@ -377,6 +383,7 @@ export type SurveyResult = {
         worktree: string | null;
     }>;
     total: number;
+    unkept?: "damaged" | "limit" | "newer" | "storage" | undefined;
 };
 export type FileImpactInput = {
     path: string;

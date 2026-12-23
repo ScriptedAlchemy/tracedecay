@@ -12,7 +12,7 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-const main = { label: 'checkout', projectId: 'project', checkoutId: '12345678a', primary: true };
+const main = { label: 'checkout', projectId: 'project', checkoutId: '12345678a', primary: true, git: true };
 const quiet = { ...main, checkoutId: '12345678b', primary: false };
 const path = 'long.ts';
 const head = 'revision';

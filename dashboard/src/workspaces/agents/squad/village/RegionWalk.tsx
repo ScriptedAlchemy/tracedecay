@@ -9,6 +9,7 @@ import { discoveryBudget, guessCost, landNeeded, pageBudget, pageRows, reach, re
   type PageAddress } from './neighborhood.ts';
 import { estateOf, type Estate, type Place } from './worldPlan.ts';
 import type { Course } from './threadTravel.ts';
+import { closedReason, memberPlace, ownerOf } from './members.ts';
 import { routeFailures } from './useThreadTravel.ts';
 
 type Street = {
@@ -136,11 +137,17 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
     tell('');
   }
   useLayoutEffect(() => () => {
-    active.current?.abort();
     for (const request of pending.current.values()) request.abort();
     pending.current.clear();
     halt();
   }, [scopeKey, registry, readGraph, regionPlaces]);
+  useLayoutEffect(() => () => active.current?.abort(), [scopeKey, readGraph, regionPlaces]);
+  // Places and claims keep arriving while someone walks in. Only a change to the place they enter ends that visit.
+  const entering = useRef<TravelPlace | undefined>(undefined);
+  useLayoutEffect(() => {
+    const place = entering.current;
+    if (place && (!place.generation || projects.get(place.id)?.generation !== place.generation)) active.current?.abort();
+  }, [projects]);
 
   // Streaming follows the walker, never the player's choice of page.
   const walker = useRef<{ lane: Place; path: string } | undefined>(undefined);
@@ -173,7 +180,7 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
     return index;
   }
   // The focused page can be between reads. The streets it already admitted keep the checkout readable.
-  const readable = () => [...(readRegion ? projects.values() : []),
+  const readable = () => [...(readRegion ? [...projects.values()].filter(place => !place.closed) : []),
     ...(home && (home.page || held.current.some(street => street.project.id === activeId && street.rows)) ? [activeProject] : [])];
   /** `eager` also counts terraces that no page has explained yet, while this stretch of road may still read more. */
   function spansNear(centre: Place, distance: number, eager: boolean) {
@@ -414,9 +421,26 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
     pending.current.get(street)?.abort();
     pending.current.delete(street);
   }
-  async function enter(destination: TravelPlace, directory = '', offset = 0) {
+  /** Load the street that holds a file of another checkout. The caller walks to the door it returns. */
+  async function find(destination: TravelPlace, path: string, signal: AbortSignal) {
     const project = projects.get(destination.id);
-    if (!readRegion || !project) return;
+    if (!readRegion || !project || destination.closed) return;
+    const directory = path.split('/').slice(0, -1).join('/');
+    const survey = await readRegion(project.id, { directory, locate: path, offset: 0, branches: false }, signal);
+    signal.throwIfAborted();
+    const index = survey.entries.findIndex(entry => entry.path === path && !entry.folder);
+    const ordinal = survey.entries[index]?.ordinal;
+    if (ordinal === undefined || survey.entries.length > surveySize) return;
+    resting.current.delete(project.id);
+    admit(project, { directory, offset: ordinal - index }, survey);
+    const key = fileAddress(survey.checkoutId, path);
+    return held.current.some(street => street.sites.some(site => site.key === key)) ? key : undefined;
+  }
+  async function enter(destination: TravelPlace, directory = '', offset = 0) {
+    const inner = directory ? ownerOf(places, destination.id, directory + '/') : undefined;
+    if (inner) return enter(inner.place, inner.path.replace(/\/$/, ''));
+    const project = projects.get(destination.id);
+    if (!readRegion || !project || project.closed) return;
     cancel();
     function invalidate(message: string) {
       withdraw(destination.id);
@@ -424,6 +448,7 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
     }
     const controller = new AbortController();
     active.current = controller;
+    entering.current = project;
     tell('Reading ' + project.label + '…');
     try {
       const survey = await readRegion(project.id, { directory, offset, branches: false }, controller.signal);
@@ -496,15 +521,17 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
     const { project, entry } = site.region;
     const { street } = directories.get(site.key)!;
     const next = street.offset + street.sites.length;
+    const inner = memberPlace(places, project.id, entry), closed = closedReason(places, project.id, entry);
     return <section className="td-coast-card td-gate-card" aria-label="Project street">
       <strong>{site.label}</strong>
       <small>{project.id} · {street.survey.branch ?? street.survey.checkoutId}
         {!entry.folder && street.survey.partial && ' · Partial survey'}</small>
-      <EntranceCard site={site} partial={street.survey.partial} listed={street.survey.source === 'workspace'}
+      <EntranceCard site={site} partial={street.survey.partial} listed={street.survey.source === 'workspace'} closed={closed}
         reachable={key => directories.has(key)} go={go} />
       {site.profile && <small>{buildingDescription(site.profile)}</small>}
       <div>
-        {openable(site, entry) && <button type="button" onClick={() => void enter(project, entry.path)}>Walk into folder</button>}
+        {inner ? <button type="button" onClick={() => void enter(inner)}>Walk into {inner.label}</button>
+          : openable(site, entry) && <button type="button" onClick={() => void enter(project, entry.path)}>Walk into folder</button>}
         {!street.rows && next < street.survey.total && <button type="button"
           onClick={() => void enter(project, street.directory, next)}>Walk to next street</button>}
         <button type="button" onClick={() => go(JSON.stringify(['project', project.id]))}>Walk back to gate</button>
@@ -520,7 +547,7 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
   const directories = useMemo(() => new Map([true, false].flatMap(glimpse => open.filter(street => street.project.id !== activeId)
     .flatMap(street => street.sites.filter(site => !!site.gateway?.glimpse === glimpse)
       .map(site => [site.key, { site, street, survey: street.survey, read: street.read }] as const)))), [open, activeId]);
-  return { approach, adopt, homeStreets, sites, hills, gate, enter, notice, course, cancel, go, directories, table, withdraw, settled: land.settled, landFailed: land.failed,
+  return { approach, adopt, homeStreets, sites, hills, gate, enter, find, notice, course, cancel, go, directories, table, withdraw, settled: land.settled, landFailed: land.failed,
     finish(success: boolean) {
       walk(undefined);
       if (!success) tell('Route unavailable. ' + routeFailures.road);

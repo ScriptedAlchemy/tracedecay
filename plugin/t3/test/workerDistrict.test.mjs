@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { createInterface } from 'node:readline';
 import { copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { bundleWorker } from '../bundleWorker.mjs';
 import { engineResourceDirectory, nativeAddon, stageFixtureAddon } from './engineResources.mjs';
+import { mapHost, noRecords } from './mapHost.mjs';
 
-test('a new project worker restores only live parcels from its derived checkout cache', async t => {
+test('a new project worker restores only live parcels from project storage', async t => {
   const temp = await realpath(await mkdtemp(join(tmpdir(), 'td-land-')));
   t.after(() => rm(temp, { recursive: true, force: true }));
   const entry = join(temp, 'engine.mjs');
@@ -28,79 +31,102 @@ test('a new project worker restores only live parcels from its derived checkout 
   const git = (...args) => execFileSync('git', ['-c', 'user.name=fixture', '-c',
     'user.email=test@example.invalid', ...args], { cwd: workspaceRoot, env });
   const commit = () => { git('add', '.'); git('commit', '-qm', 'fixture'); };
-  const plant = async () => {
+  const plant = async (prefix = '') => {
     await mkdir(workspaceRoot);
     git('init', '-q', '-b', 'main', '--template=');
     for (const owner of ['a', 'b']) {
       await mkdir(join(workspaceRoot, owner));
-      for (let i = 0; i < 16; i++) await writeFile(join(workspaceRoot, owner, i + '.ts'), 'private contents');
+      for (let i = 0; i < 16; i++) await writeFile(join(workspaceRoot, owner, prefix + i + '.ts'), 'private contents');
     }
     commit();
   };
   const cache = { retention: 'derived', directory, revision: 'fixture' };
-  function restart(grant = cache) {
+  const records = noRecords();
+  async function restart(grant = cache) {
     const requests = [{}, { directory: 'a', offset: 12 }, { directory: 'a' }, { directory: 'b' }];
-    const frames = [{ format: 1, project: { projectId: 'project', workspaceRoot }, cache: grant },
-      ...requests.map((extra, id) => ({ id, worktreePath: null,
-        input: { survey: { environmentId: 'fixture', directory: '', offset: 0, branches: false, ...extra } } }))];
-    const input = frames.map(frame => JSON.stringify(frame)).join('\n') + '\n';
-    const output = execFileSync(process.execPath, [entry], { cwd: workspaceRoot, input, encoding: 'utf8', env });
-    const pages = output.trim().split('\n').map(line => JSON.parse(line));
-    assert.deepEqual(pages.map(row => row.id), requests.map((_, id) => id));
-    const entries = pages.flatMap(({ value }) => value.entries);
+    const child = spawn(process.execPath, [entry], { cwd: workspaceRoot, env });
+    const exit = once(child, 'exit');
+    const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+    let errors = '', id = 0;
+    child.stderr.on('data', bytes => { errors += bytes; });
+    const send = frame => child.stdin.write(JSON.stringify(frame) + '\n');
+    const reader = { async query(frame) {
+      send({ ...frame, id: ++id });
+      const line = await lines.next();
+      assert.equal(line.done, false, errors);
+      const reply = JSON.parse(line.value);
+      assert.equal(reply.id, id);
+      return reply.value;
+    } };
+    const host = grant && mapHost(records, directory, { projectId: 'project', environmentId: 'fixture' });
+    const pages = [];
+    try {
+      send({ format: 1, project: { projectId: 'project', workspaceRoot }, cache: grant });
+      for (const extra of requests) {
+        const survey = { environmentId: 'fixture', directory: '', offset: 0, branches: false, ...extra };
+        pages.push(await (host ? host.page(reader, survey) : reader.query({ worktreePath: null, input: { survey } })));
+      }
+    } finally {
+      child.stdin.end();
+      await host?.close();
+      assert.deepEqual(await exit, [0, null], errors);
+    }
+    const entries = pages.flatMap(page => page.entries);
     // A file stands on a lot. A folder has none, only the row where it is entered.
     assert.ok(entries.every(({ folder, parcel, entrance }) =>
       Number.isSafeInteger(folder ? entrance.row : parcel) && folder === (parcel === undefined)));
     const lots = new Map(entries.map(({ path, parcel, entrance }) => [path, parcel ?? 'row ' + entrance.row]));
     assert.equal(new Set(lots.values()).size, lots.size);
-    return { lots, partial: pages[0].value.partial };
+    return { lots, partial: pages[0].partial };
   }
 
   await plant();
-  const first = restart();
+  const first = await restart();
   assert.equal(first.lots.size, 30);
   await mkdir(join(workspaceRoot, '0-earlier'));
   const arrival = join(workspaceRoot, '0-earlier', 'index.ts');
   await writeFile(arrival, 'private contents');
   commit();
-  const grown = restart();
+  const grown = await restart();
   for (const [name, parcel] of first.lots) assert.equal(grown.lots.get(name), parcel, name);
   for (let i = 0; i < 17; i++) {
     await writeFile(arrival, 'private contents ' + i);
     commit();
   }
   // Every restart runs an independent copy of the staged query-v1 process.
-  const unbound = restart(null);
+  const unbound = await restart(null);
   assert.notEqual(unbound.lots.get('0-earlier'), grown.lots.get('0-earlier'));
-  assert.deepEqual(restart(), grown);
+  assert.deepEqual(await restart(), grown);
   git('mv', 'a/0.ts', 'a/renamed.ts');
   git('rm', '-q', 'b/0.ts');
   commit();
-  const moved = restart();
+  const moved = await restart();
   assert.ok(!moved.lots.has('a/0.ts') && !moved.lots.has('b/0.ts'));
   assert.notEqual(moved.lots.get('a/renamed.ts'), first.lots.get('a/0.ts'));
   for (const [name, parcel] of grown.lots) {
     if (!name.endsWith('/0.ts')) assert.equal(moved.lots.get(name), parcel, name);
   }
-  assert.deepEqual(restart(), moved);
+  assert.deepEqual(await restart(), moved);
   const files = await readdir(directory);
-  assert.equal(files.length, 1);
-  const file = join(directory, files[0]);
-  assert.doesNotMatch(await readFile(file, 'utf8'), /0-earlier|private contents|renamed|\.ts/);
+  assert.ok(records.rows.size > 0);
+  const privateNames = /0-earlier|private contents|renamed|\.ts/;
+  assert.doesNotMatch(JSON.stringify([...records.rows]), privateNames);
+  for (const file of files) {
+    assert.doesNotMatch(await readFile(join(directory, file), 'utf8'), privateNames);
+    await writeFile(join(directory, file), 'truncated');
+  }
+  // A damaged transfer file cannot change the authoritative map.
+  assert.deepEqual(await restart(), moved);
   assert.equal(git('status', '--porcelain').length, 0);
 
-  // The same logical path can be rebound to an unrelated physical checkout.
+  // A different history and different files at the same path are a new repository.
   await rename(workspaceRoot, join(temp, 'previous'));
-  await plant();
+  await plant('different-');
   await mkdir(join(workspaceRoot, '0-earlier'));
   await writeFile(arrival, 'other');
   git('add', '.');
   git('commit', '--amend', '-qm', 'single initial census');
-  const replaced = restart();
-  assert.deepEqual(replaced.lots, unbound.lots);
-  await writeFile(file, 'truncated');
-  const repaired = restart();
-  assert.equal(repaired.partial, true);
-  assert.deepEqual(repaired.lots, replaced.lots);
-  assert.deepEqual(restart(), replaced);
+  const replaced = await restart();
+  assert.deepEqual(replaced.lots, (await restart(null)).lots);
+  assert.deepEqual(await restart(), replaced);
 });

@@ -75,6 +75,8 @@ type GuidedProps = {
     region?: ReturnType<typeof useRegionWalk>;
     enterRegion?: (key: string) => { project: TravelPlace; directory: string } | undefined;
     follow?: ReturnType<typeof useThreadTravel>;
+    /** The name of the repository that can be entered at a site. */
+    inner?: (site: Plot) => string | undefined;
     graph: WorldMap;
     /** The walker stopped at this door. */
     settle?: (key: string) => void;
@@ -196,8 +198,9 @@ export function GuidedWalk({
   const matchedHere = settled === undefined ? undefined : village.matched?.find(sign => sign.key === settled);
   const nameOf = (id: string) => characters.find(person => person.actorId === id)?.name ??
     village.posts?.find(({ row }) => row.actor.id === id)?.row.actor.name;
+  const inner = selected && village.inner?.(selected);
   const canVisit = !course && !view.camera && view.zone === 'Gate' && selected?.entry &&
-    (selected.gateway ? openable(selected) : (inspectable && selected.entry.path.trim() === selected.entry.path));
+    (selected.gateway ? inner !== undefined || openable(selected) : (inspectable && selected.entry.path.trim() === selected.entry.path));
   useLayoutEffect(() => {
     const returning = wasOverview.current;
     wasOverview.current = overview;
@@ -976,7 +979,7 @@ export function GuidedWalk({
           if (selected.entry?.folder) root.current?.focus({ preventScroll: true });
           visit(selected);
         }}>
-          {selected.entry?.folder ? 'Enter folder' : 'Inspect file'}
+          {inner !== undefined ? 'Walk into ' + inner : selected.entry?.folder ? 'Enter folder' : 'Inspect file'}
         </button>
       )}
     </div>

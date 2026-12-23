@@ -168,15 +168,25 @@ function openDirectory(path, next = { offset: 0 }) {
     element('parent').hidden = !directory;
     element('parent').onclick = () => openDirectory(directory.split('/').slice(0, -1).join('/'));
     buttons('entries', page.entries, row => row.path + (row.folder ? '/' : ''), row =>
-      row.folder ? openDirectory(row.path) : openFile(row.path, page.head));
+      row.repository ? openRepository(row) : row.folder ? openDirectory(row.path) : openFile(row.path, page.head));
     const nextPage = element('next-directory');
     nextPage.hidden = page.next === null;
     nextPage.onclick = () => openDirectory(directory, page.next);
     const routes = element('read-routes');
-    routes.hidden = page.entries.length === 0;
+    routes.hidden = page.entries.length === 0 || !selectedCheckout.git;
     routes.onclick = () => openRoutes(page.head, page.entries.map(row => row.path));
     browse.hidden = false;
   });
+}
+
+function openRepository({ path }) {
+  const inner = registry.find(row => row.within === selectedCheckout.checkoutId && row.path === path);
+  if (!inner) {
+    statusLine.textContent = path + ' cannot be opened. It may be a submodule that is not checked out, a bare repository, one that t3.json leaves out, or one this folder cannot vouch for.';
+    return;
+  }
+  checkout.value = inner.checkoutId;
+  return checkout.onchange();
 }
 
 function openRoutes(head, paths) {
@@ -289,7 +299,7 @@ async function refresh(reopen, previous = selectedCheckout?.checkoutId, origin) 
     if (!selectedCheckout) throw new Error('No authorized checkout.');
     explore.disabled = false;
     checkout.value = selectedCheckout.checkoutId;
-    lookup.hidden = !selectedCheckout.primary;
+    lookup.hidden = !selectedCheckout.primary || !selectedCheckout.git;
     const ready = await openDirectory(same && reopen ? directory : '');
     if (ready && same && reopen && origin && selectedCheckout === same) {
       await openFile(origin.path, origin.head, origin.route, origin.startLine, origin.digest);
@@ -305,7 +315,7 @@ async function refresh(reopen, previous = selectedCheckout?.checkoutId, origin) 
 checkout.onchange = () => {
   selectedCheckout = registry.find(row => row.checkoutId === checkout.value);
   if (!selectedCheckout) return;
-  lookup.hidden = !selectedCheckout.primary;
+  lookup.hidden = !selectedCheckout.primary || !selectedCheckout.git;
   return openDirectory('');
 };
 element('refresh').onclick = () => refresh(true);

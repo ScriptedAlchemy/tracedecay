@@ -48,7 +48,7 @@ test('the host removes off-page senders after an offline project move and restar
 
     async function restart(firstPage) {
       const ready = Deferred.makeUnsafe();
-      const [worker] = featurePlugin.projectWorkers;
+      const [worker, ...others] = featurePlugin.projectWorkers;
       const run = Effect.gen(function* () {
         if ((yield* FeatureProjectWorker).project.projectId !== projectId) return yield* worker.run;
         return yield* worker.run.pipe(Effect.updateService(FeatureProjectEvidence, evidence => ({
@@ -57,7 +57,7 @@ test('the host removes off-page senders after an offline project move and restar
         })));
       });
       const selected = host.Runtime.layerFromSelection({ format: 1, plugins: [{ enabled: true, release }] },
-        async () => ({ featurePlugin: { ...featurePlugin, projectWorkers: [{ ...worker, run }] } }))
+        async () => ({ featurePlugin: { ...featurePlugin, projectWorkers: [{ ...worker, run }, ...others] } }))
         .pipe(Layer.provideMerge(host.infrastructure));
       return host.run(Effect.gen(function* () {
         const runtime = yield* host.Runtime.FeatureRuntime;

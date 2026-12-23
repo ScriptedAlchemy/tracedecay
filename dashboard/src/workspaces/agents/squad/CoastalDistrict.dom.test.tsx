@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { cloneElement } from 'react';
 import userEvent from '@testing-library/user-event';
 import { useLayoutEffect, useState } from 'react';
 import { Group, type WebGLRenderer } from 'three';
@@ -1825,20 +1826,29 @@ it('gives up the look-up of a folder’s gate when the page moves to another pro
   expect(within(walk).queryByText('That folder’s gate could not be verified.')).toBeNull();
 });
 
-it('shows a submodule as a closed gate on its street and says what can’t be read', async () => {
-  const pages = surveyPages('garden', ['README.ts', 'vendor/library']);
+it('says why a repository inside the project is closed, and walks into one that is open', async () => {
+  const pages = surveyPages('garden', ['README.ts', 'vendor/library', 'vendor/locked']);
   const readMap = async ({ directory }: MapQuery) => {
     const page = pages.page(directory);
-    return { ...page, entries: page.entries.map(entry => entry.path === 'vendor/library'
-      ? { ...entry, folder: true, repository: true, files: 0 } : entry) };
+    return { ...page, entries: page.entries.map(entry => /library|locked/.test(entry.path) && entry.path !== 'vendor'
+      ? { ...entry, folder: true, repository: true, files: 0, ...(entry.path === 'vendor/locked' && { closed: 'not-initialised' as const }) } : entry) };
   };
-  const walk = await openGarden(readMap), ui = within(walk);
+  const readRegion = vi.fn(async () => ({ ...pages.page(''), checkoutId: 'library-address' }));
+  render(cloneElement(squad({ startOnFoot: true, readMap }), { projectTravel: { title: 'Garden', picker: null, currentId: 'home', readRegion, places: [
+    { id: 'home', label: 'Garden', group: 'g' }, { id: 'inner', label: 'library', group: 'g', within: 'home', path: 'vendor/library' },
+  ] } }));
+  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' }), ui = within(walk);
+  await ui.findByRole('option', { name: 'README.ts' });
+  await waitFor(() => expect(position).toHaveBeenCalled());
   await standAt(walk, 'vendor');
+  await standAtLoaded(walk, 'vendor/locked');
+  expect(ui.getByRole('region', { name: 'Neighbourhood entrance' }).textContent).toContain('This submodule isn’t checked out here.');
+  expect(ui.queryByRole('button', { name: /Enter folder|Walk into/ })).toBeNull();
   await standAtLoaded(walk, 'vendor/library');
-  const card = ui.getByRole('region', { name: 'Neighbourhood entrance' });
-  expect(card.textContent).toContain('Entrance to a separate Git repository');
-  expect(card.textContent).toContain('this survey can’t read them');
-  expect(ui.queryByRole('button', { name: 'Enter folder' })).toBeNull();
+  expect(ui.getByRole('region', { name: 'Neighbourhood entrance' }).textContent).toContain('Walk in to see its streets.');
+  readRegion.mockClear();
+  fireEvent.click(ui.getByRole('button', { name: 'Walk into library' }));
+  await waitFor(() => expect(readRegion).toHaveBeenCalledWith('inner', expect.anything(), expect.anything()));
 });
 
 const active: Actor = {
