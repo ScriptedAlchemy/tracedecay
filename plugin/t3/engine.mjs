@@ -721,7 +721,9 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
   let languages, placePage;
   const land = { cache, projectId };
   const folder = folderBinding(workspaceRoot);
-  const binding = selection ? Promise.resolve(selection) : owner.start(lookup(workspaceRoot).pipe(Effect.orElseSucceed(() => null)));
+  // Undefined means Git was too slow to say. The next read asks again.
+  let binding = selection ? Promise.resolve(selection) :
+    owner.start(lookup(workspaceRoot).pipe(Effect.catch(() => Effect.succeed(undefined))));
   function present({ root, rootIdentity, commonDirectory, commonIdentity }) {
     try {
       return realpathSync.native(root) === root && directoryIdentity(root) === rootIdentity &&
@@ -805,7 +807,11 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
     }
     // T3 keys responses by the registered path. Keep file access, generations
     // and citations bound to the physical checkout, even through a symlink.
-    const registered = yield* Effect.promise(() => binding);
+    let registered = yield* Effect.promise(() => binding);
+    if (registered === undefined) {
+      registered = yield* lookup(workspaceRoot);
+      binding = Promise.resolve(registered);
+    }
     if (!registered) {
       if (!folder || !input?.survey || Object.keys(input).length !== 1 ||
           (worktreePath != null && worktreePath !== workspaceRoot)) return unavailable;
@@ -1216,7 +1222,10 @@ export function createWorker(project, api, editorDocuments, cache, limits = work
   const query = frame => {
     const projectRead = frame.repositoryRoot !== undefined || frame.input?.memoryRank !== undefined;
     if (projectRead && owner.signal.aborted) return Promise.resolve(unavailable);
-    return owner.run(read(frame));
+    return owner.run(read(frame)).catch(error => {
+      if (frame.input?.worldPlaces !== undefined && slowPlace(error)) return timedOut;
+      throw error;
+    });
   };
   return { query, read, readWithin: frame => owner.within(read(frame)), close, ready: reader.ready };
 }

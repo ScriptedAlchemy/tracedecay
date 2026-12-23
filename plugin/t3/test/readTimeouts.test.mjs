@@ -91,12 +91,23 @@ test('a reader whose first checkout lookup was slow binds its checkout on the ne
     })));
     t.after(() => reader.close());
     const survey = { environmentId: 'local', directory: '', offset: 0, branches: false };
+    // Until Git answers, the reader says it was slow. It does not claim there is no checkout.
+    assert.deepEqual(await Effect.runPromise(heldLookup(Effect.promise(() => reader.query(null, { survey })))), timedOut);
     const answer = await reader.query(null, { survey });
     assert.equal(answer.head, head);
     const place = await reader.query(null,
       { worldPlaces: { environmentId: 'local', checkoutId: answer.checkoutId, head, path: 'alpha.ts' } });
     assert.equal(place.state, 'page');
   });
+
+test('a room that outlasts the whole read budget is a timeout, not a thrown deadline', async t => {
+  const { root, head } = await checkout(t);
+  const reader = createReader({ projectId: 'late', workspaceRoot: root }, nativeAddon, undefined, { deadlineMs: 1 });
+  t.after(() => reader.close());
+  await reader.ready;
+  const place = { environmentId: 'local', checkoutId: '0'.repeat(64), head, path: 'alpha.ts' };
+  assert.deepEqual(await reader.query(null, { worldPlaces: place }), timedOut);
+});
 
 test('a dashboard names a timeout in its own file policy check, never a changed source',
   { skip: process.platform === 'win32', timeout: 90_000 }, async t => {
