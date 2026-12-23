@@ -35,6 +35,7 @@ pub mod incremental;
 pub(crate) mod observe;
 pub mod parsed_extraction;
 pub mod source_mask;
+pub mod syntax;
 pub(crate) mod traversal;
 pub mod ts_provider;
 

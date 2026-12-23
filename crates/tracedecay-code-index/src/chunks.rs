@@ -2429,6 +2429,12 @@ fn resolve_file_references(
                             _ => *namespace != ImportNamespaceV1::SideEffect,
                         })
                 });
+        // These languages reach a method only through a receiver or its type, so
+        // `uint64(size)`, `set()` or `drop(guard)` never means a same-named
+        // method in this file.
+        let excludes_methods = matches!(language, "go" | "python" | "rust")
+            && reference.reference_kind == EdgeKind::Calls
+            && !reference.reference_name.contains(['.', ':']);
         let from_span = by_node_id
             .get(reference.from_node_id.as_str())
             .copied()
@@ -2440,6 +2446,16 @@ fn resolve_file_references(
                 .copied()
                 .filter(|target| {
                     reference_target_kind_is_compatible(reference.reference_kind, &target.kind)
+                        && !(excludes_methods
+                            && matches!(
+                                NodeKind::from_str(&target.kind),
+                                Some(
+                                    NodeKind::Method
+                                        | NodeKind::StructMethod
+                                        | NodeKind::AbstractMethod
+                                        | NodeKind::Constructor
+                                )
+                            ))
                         && (language != "rust"
                             || reference.reference_kind != EdgeKind::Calls
                             || target.kind != NodeKind::Struct.as_str()
