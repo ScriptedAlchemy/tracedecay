@@ -163,9 +163,9 @@ const readLastRun = Effect.fn('TraceDecay.readLastRun')(function* (
 });
 
 /** The messages of a thread as of `through`. `null` marks one that is not a delivery. */
-type MessageScan = {
+export type MessageScan = {
   readonly through: number;
-  /** False when the scan was cut short, so the next read must scan again. */
+  /** False when a change cut the scan short. The caller must read the thread again, because that change can belong to its project. */
   readonly settled: boolean;
   readonly receipts: ReadonlyMap<string, DeliveryReceipt | null>;
   readonly gaps: ReadonlySet<string>;
@@ -178,7 +178,7 @@ const scanMessages = Effect.fn('TraceDecay.scanMessages')(function* (
   const gaps = new Set<string>();
   const receipts = new Map<string, DeliveryReceipt | null>();
   const visited = new Set<string>();
-  const stop = (gap?: string, settled = gap === undefined): MessageScan => {
+  const stop = (gap?: string, settled = true): MessageScan => {
     if (gap) gaps.add(gap);
     return { through, settled, receipts, gaps };
   };
@@ -191,9 +191,8 @@ const scanMessages = Effect.fn('TraceDecay.scanMessages')(function* (
     if (Result.isFailure(result) && (result.failure.reason === 'invalid-input' || result.failure.reason === 'undeclared'))
       return stop('Message receipts are unavailable from this host.');
     if (Result.isFailure(result) && result.failure.reason !== 'stale') return yield* result.failure;
-    // The change that interrupts a scan also starts the next read of this thread.
     if (Result.isFailure(result) || result.success.revision !== revision)
-      return stop('Message receipts changed while they were being read.');
+      return stop('Message receipts changed while they were being read.', false);
     const page: FeatureEvidencePage = result.success;
     if (page.items.length > messagePageLimit) return stop('Message receipts exceeded the source page limit.');
     for (const row of page.items) {
@@ -212,10 +211,11 @@ const scanMessages = Effect.fn('TraceDecay.scanMessages')(function* (
       return stop('Message receipts lack a continuation for some source records.');
     visited.add(cursor);
   }
-  return stop('Message receipts exceeded the source history limit.', true);
+  return stop('Message receipts exceeded the source history limit.');
 });
 
-// T3 keeps every message of a live thread, so a settled scan holds until another message arrives.
+// T3 keeps every message of a live thread and never changes where one came from. A message that was not a
+// delivery therefore stays one, and a settled scan holds until another message arrives. replay.test.mjs checks the origin.
 const scanHolds = Effect.fn('TraceDecay.scanHolds')(function* (
   source: FeatureEvidence['Service'], scan: MessageScan, watermark: number,
 ) {
@@ -263,10 +263,14 @@ type HistorySnapshot = {
   binding: string;
   files: Map<string, HistoryRecord<FileItem>>;
   tools: Map<string, HistoryRecord<ToolItem>>;
-  messages?: MessageScan;
 };
 
-export type ThreadHistory = { current?: HistorySnapshot };
+export type ThreadHistory = {
+  current?: HistorySnapshot;
+  messages?: MessageScan;
+  /** Keep the result of a cut-short scan for now, because its next attempt is not due. */
+  holdScan?: boolean;
+};
 
 // Older hosts can return only the public record header. Such a header is
 // insufficient to establish that two bodies are equal.
@@ -780,8 +784,9 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     latest.branch !== workspace.branch)
     return yield* new FeatureEvidenceError({ reason: 'stale' });
   // Deliveries come after the thread is verified, so a long scan cannot cost a busy thread its other evidence.
-  let messages = previousHistory?.messages;
-  if (!messages || !(yield* scanHolds(source, messages, watermark))) {
+  let messages = history?.messages;
+  const held = history?.holdScan && messages && !messages.settled;
+  if (!messages || (!held && !(yield* scanHolds(source, messages, watermark)))) {
     const scan = yield* scanMessages(source, threadId, revision, watermark);
     if (!scan.settled) {
       const { threadArchived, threadDeleted, projectArchived, projectDeleted } = yield* source.readWorkspace;
@@ -792,8 +797,10 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   }
   for (const gap of messages.gaps) gaps.add(gap);
   const deliveries = newestDeliveries(messages.receipts.values(), gaps);
-  nextHistory.messages = { ...messages, through: watermark };
-  if (history) history.current = nextHistory;
+  if (history) {
+    history.current = nextHistory;
+    history.messages = { ...messages, through: watermark };
+  }
   return { type: 'thread', threadId, revision, watermark, actors, operations, requests,
     ...(compaction && { compaction }), ...(deliveries.length && { deliveries }), gaps: [...gaps] } satisfies ThreadSummary;
 });

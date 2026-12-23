@@ -573,6 +573,7 @@ function workerStore() {
         }),
         awaitChange: () => Effect.gen(function* () {
           if (options.onReady) yield* Effect.promise(options.onReady);
+          if (options.awaitWake?.()) return yield* Effect.never;
           const next = wakes.shift();
           if (next === undefined) return yield* Effect.fail(stop);
           if (next) return yield* new FeatureEvidenceError({ reason: next });
@@ -1452,6 +1453,126 @@ test('a message arriving during the scan keeps the thread and the known deliveri
   let reads = 0;
   const readWorkspace = Effect.suspend(() => Effect.map(source.readWorkspace, workspace => ({ ...workspace, threadArchived: ++reads > 2 })));
   await assert.rejects(Effect.runPromise(readThread({ ...source, readWorkspace }, 'lead')), { reason: 'invalid-scope' });
+});
+
+test('a scan is repeated whenever nothing proves that no message arrived', async () => {
+  const rows = shuffledReceipts(120).map(({ row }) => row);
+  const created = { subject: 'thread', eventType: 'thread.created', entityId: 'lead' };
+  const quiet = { subject: 'thread', eventType: 'turn-item.updated', entityId: 'item' };
+  const pages = async (changes, options = {}, through) => {
+    const history = {}, queries = [];
+    const read = extra => Effect.runPromise(readThread(sourceFor('lead', { thread: [appThread('lead')], message: rows }, false, false, extra),
+      'lead', undefined, history));
+    await read({ changes: [created] });
+    if (through !== undefined) history.messages = { ...history.messages, through };
+    await read({ changes: [created, ...changes], queries, ...options });
+    return queries.filter(query => query.kind === 'message').length;
+  };
+  assert.equal(await pages([quiet]), 0);
+  assert.equal(await pages([quiet], { changesError: 'unavailable' }), 2, 'the changes could not be read');
+  assert.equal(await pages([{ ...quiet, eventType: 'thread.invalidated' }]), 2);
+  assert.equal(await pages([{ ...quiet, eventType: 'execution-evidence.invalidated' }]), 2);
+  assert.equal(await pages([{ ...quiet, eventType: 'message.updated', entityId: null }]), 2, 'an unnamed message');
+  assert.equal(await pages([quiet], {}, 99), 2, 'a scan from a later history than this one');
+});
+
+test('a held scan keeps its deliveries and gap without reading messages', async () => {
+  const rows = shuffledReceipts(230).map(({ row }) => row);
+  const queries = [], history = {};
+  const read = options => Effect.runPromise(readThread(sourceFor('lead', { thread: [appThread('lead')], message: rows }, false, false,
+    { queries, ...options }), 'lead', undefined, history));
+  const cut = await read({ messageRevision: cursor => cursor && 'core:2:2' });
+  assert.ok(cut.deliveries.length > 0);
+  queries.length = 0;
+  history.holdScan = true;
+  const held = await read({});
+  assert.equal(queries.filter(query => query.kind === 'message').length, 0);
+  assert.deepEqual([held.deliveries, held.gaps], [cut.deliveries, cut.gaps]);
+  history.holdScan = false;
+  assert.doesNotMatch((await read({})).gaps.join(' '), /changed while/);
+});
+
+const present = threadId => ({ sequence: 1, subject: 'thread', eventType: 'turn-item.updated', threadId, membership: 'present' });
+const isScan = query => query.kind === 'message' && query.cursor === undefined;
+
+test('a cut-short scan is finished later without another event in its thread', async () => {
+  const store = workerStore();
+  const rows = shuffledReceipts(230).map(({ row }) => row);
+  let interrupt = true;
+  const threadSource = (id, archived) => sourceFor(id, { message: rows }, archived, false,
+    { messageRevision: cursor => { if (!cursor || !interrupt) return undefined; interrupt = false; return 'core:2:2'; } });
+  const seen = [];
+  let settled = false;
+  await store.run(['lead'], undefined, { threadSource, wakes: Array(1), awaitWake: () => !settled, onReady: async () => {
+    const { threads: [lead] } = await readSquadPage(store);
+    seen.push(/changed while/.test(lead.gaps.join(' ')));
+    settled = !seen.at(-1);
+    if (!settled) assert.deepEqual(checkpointOf(store).unread, ['lead'], 'a restart still owes the scan');
+  } });
+  assert.deepEqual(seen, [true, false]);
+  assert.equal(checkpointOf(store).unread, undefined);
+});
+
+test('events in a busy project do not repeat a cut-short scan before it is due', async () => {
+  for (const active of ['lead', 'other']) {
+    const store = workerStore();
+    const rows = shuffledReceipts(230).map(({ row }) => row);
+    const queries = [];
+    let reads = 0;
+    const threadSource = (id, archived) => {
+      if (id === 'lead') reads++;
+      return sourceFor(id, { message: rows }, archived, false,
+        id === 'lead' ? { queries, messageRevision: cursor => cursor && 'core:2:2' } : {});
+    };
+    const started = performance.now();
+    let turn = 0;
+    await store.run(['lead', 'other'], undefined, { threadSource, wakes: Array(40).fill(null),
+      window: cursor => ({ cursor: 'at-' + turn++, completeness: cursor ? 'complete' : 'resync-required', items: [present(active)] }) });
+    assert.ok(turn > 40);
+    const elapsed = performance.now() - started, scans = queries.filter(isScan).length;
+    // The next attempt waits 100 ms, then 200, 400 and so on.
+    const due = 2 + Math.log2(1 + elapsed / 100);
+    assert.ok(scans <= due, scans + ' scans in ' + elapsed + ' ms');
+    if (active === 'other') assert.ok(reads <= due, reads + ' reads for events of another thread in ' + elapsed + ' ms');
+    else assert.ok(reads > 40, 'its own events still refresh the thread');
+  }
+});
+
+test('a thread that fails again after recovering is marked again', async () => {
+  const store = workerStore();
+  const rows = shuffledReceipts(230).map(({ row }) => row);
+  const steps = ['interrupted', 'failed', 'held', 'failed'];
+  let turn = 0;
+  const threadSource = (id, archived) => {
+    const source = sourceFor(id, { message: rows }, archived, false, { messageRevision: cursor => cursor && 'core:2:2' });
+    return steps[turn - 1] === 'failed' ? { ...source, readWorkspace: Effect.fail(new FeatureEvidenceError({ reason: 'internal' })) } : source;
+  };
+  const marked = [];
+  await store.run(['lead'], undefined, { threadSource, wakes: [null, null, null],
+    window: cursor => ({ cursor: 'at-' + turn++, completeness: cursor ? 'complete' : 'resync-required', items: [present('lead')] }),
+    onReady: async () => { marked.push(/could not be read/.test(JSON.stringify(store.records.get('thread/lead')))); } });
+  assert.deepEqual(marked, [false, true, false, true]);
+});
+
+test('scans of many active threads are all reused', async () => {
+  const store = workerStore();
+  const rows = shuffledReceipts(20).map(({ row }) => row);
+  const ids = Array.from({ length: 20 }, (_, index) => 'thread-' + index);
+  const queries = [];
+  const threadSource = (id, archived) => sourceFor(id, { message: rows.map(row => ({ ...row, threadId: id,
+    message: { ...row.message, threadId: id } })) }, archived, false, { queries });
+  await store.run(ids, undefined, { threadSource, wakes: [null, null],
+    window: cursor => ({ cursor: (cursor ?? '') + '+', completeness: cursor ? 'complete' : 'resync-required', items: ids.map(present) }) });
+  assert.equal(queries.filter(isScan).length, ids.length);
+});
+
+test('missing receipts make only the deliveries partial', async () => {
+  const read = message => Effect.runPromise(readThread(sourceFor('lead', { thread: [appThread('lead')], message }), 'lead'));
+  const complete = squadForProject('project', [await read([])], false).coverage;
+  assert.equal(complete.deliveries, 'complete');
+  const { coverage } = squadForProject('project', [await read(shuffledReceipts(230).map(({ row }) => row))], false);
+  assert.deepEqual([coverage.actors, coverage.requests, coverage.deliveries], ['complete', 'complete', 'partial']);
+  assert.equal(squadForProject('project', [], false, undefined, undefined, true).coverage.deliveries, 'partial');
 });
 
 test('message receipts yield the storage budget to active delegates and pending requests', async () => {

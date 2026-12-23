@@ -631,6 +631,20 @@ describe('SquadView', () => {
     expect(selected().queryByRole('heading', { name: 'Message deliveries' })).toBeNull();
   });
 
+  it('marks deliveries as partial without calling the agents partial', () => {
+    const lead = threadActor('thread-lead', 'Lead'), reviewer = threadActor('thread-review', 'Reviewer');
+    const base = squad({ actors: [lead, reviewer], deliveries: [receipt('one', 'thread-review', 'thread-lead')] });
+    const fixture = (deliveries?: 'complete' | 'partial') => <ControlledSquad initial={lead.id}
+      model={{ ...base, coverage: { ...base.coverage, actors: 'complete', ...(deliveries && { deliveries }) } }} />;
+    const { rerender } = render(fixture('partial'));
+    expect(messageDeliveries().textContent).toContain('Partial. Some deliveries can be missing.');
+    expect(screen.getByRole('button', { name: /^(Agents|Residents)$/ }).textContent).not.toContain('+');
+    for (const coverage of ['complete', undefined] as const) {
+      rerender(fixture(coverage));
+      expect(messageDeliveries().textContent).not.toContain('Partial');
+    }
+  });
+
   it('keeps pages of similarly named senders distinct without exposing thread identifiers', async () => {
     const user = userEvent.setup();
     const lead = threadActor('thread-lead', 'Lead');
