@@ -5,13 +5,16 @@ import type { FeatureFinalizationDeclaration } from '@t3tools/plugin-api/feature
 import type { FeatureProjectCollectionDeclaration } from '@t3tools/plugin-api/feature-project-storage';
 import type { FeatureToolDeclaration } from '@t3tools/plugin-api/feature-release';
 import * as Schema from 'effect/Schema';
-import { generatorFields, Model, providerFields } from '../generationModel.ts';
+import { generationRefusals, generatorFields, Model, providerFields } from '../generationModel.ts';
 
 export const summaryPolicyVersion = 2;
 export const maxSingleStepSources = 12;
 export const maxSummarySources = 32;
 export const maxSummaryLeaves = 8;
 export const maxSummarySteps = maxSummaryLeaves * 2 - 1;
+// A handover can consume a daily slot without dispatching a request.
+export const maxHandovers = 1;
+export const maxModelCalls = (dailySlots: number) => Math.max(0, dailySlots - maxHandovers);
 export const maxHistoryPrevious = 23;
 export const maxHistoryMatches = 5;
 export const maxSourceExcerpt = 4_000;
@@ -36,17 +39,71 @@ const LatestRun = Schema.Union([
     status: Schema.Literals(['failed', 'cancelled', 'interrupted', 'generation-failed']) }),
 ]);
 const latestRun = Schema.optionalKey(LatestRun);
+export const maxPausedRuns = 8;
+const pauseReason = Schema.Literals(['checkout-changed', 'stalled', ...generationRefusals, 'thread-busy', 'thread-changed', 'model-unavailable', 'waiting']);
+const stopReason = Schema.Literals(['sources-missing', 'text-changed', 'records-unreadable', 'restart-failed', 'answer-lost', 'answer-unusable',
+  // An older run's own result, kept here because the latest result belongs to a newer run.
+  ...SummarySkipReason.literals, 'interrupted', 'no-publication', 'generator-unavailable']);
+// Only these two failures allow reusing the plan for an explicitly requested retry.
+export const keepsSteps = (reason: typeof stopReason.Type) => reason === 'answer-lost' || reason === 'answer-unusable';
+const target = Schema.Struct({ runId: RunId, ordinal: Position, completedAt: Schema.String, step: Position, revision: Digest, stamp: Digest,
+  checkpointed: Schema.optionalKey(Schema.Literal(true)) });
+const paused = Schema.optionalKey(Schema.Struct({
+  reason: pauseReason, resuming: Schema.Boolean, runs: Position, savedSteps: Position, dropped: Position, nextCalls: Position,
+  checkout: Schema.optionalKey(Schema.String),
+}));
+const stopped = Schema.optionalKey(Schema.Array(Schema.Struct({
+  runId: RunId, saved: Position, reason: stopReason, calls: Position,
+})));
+const Continuation = Schema.Struct({ key: Digest });
+const dismissal = Schema.Struct({
+  completedAt: Schema.NullOr(Schema.String), checkout: Schema.optionalKey(Schema.String),
+  runId: RunId, ordinal: Position, revision: Digest, collection: Position, saved: Position, confirm: Schema.Boolean,
+  unreadable: Schema.optionalKey(Schema.Literal(true)),
+});
+const stoppedReport = {
+  latestCompletedAt: Schema.optionalKey(Schema.String),
+  suspended: Schema.optionalKey(Schema.Struct({ runId: Schema.optionalKey(RunId), revision: Position, held: Schema.Boolean })),
+  dismissible: Schema.optionalKey(Schema.Array(dismissal)),
+  continuation: Schema.optionalKey(Continuation), stopped, unlisted: Schema.optionalKey(Position),
+  next: Schema.optionalKey(target), current: Schema.optionalKey(target),
+  choices: Schema.optionalKey(Schema.Array(target)), omittedSteps: Schema.optionalKey(Position),
+};
+const runFields = {
+  // A user-initiated run keeps its slot until the action settles, including a late checkpoint.
+  chosen: Schema.optionalKey(Schema.Literal(true)),
+  // A refusal can return to the same pause without changing any answer.
+  lastChoice: Schema.optionalKey(Position),
+  runId: RunId, ordinal: Position, completedAt: Schema.String,
+  restart: Schema.optionalKey(Digest), resend: Schema.optionalKey(Digest),
+};
+export const SummaryRun = Schema.Union([
+  Schema.Struct({ ...runFields, place: Schema.Literal('waiting'), reason: pauseReason, manual: Schema.optionalKey(Schema.Literal(true)) }),
+  Schema.Struct({ ...runFields, place: Schema.Literal('stopped'), reason: stopReason }),
+  // Older reservations did not store the completion time. Never invent it to queue a task.
+  Schema.Struct({ ...runFields, place: Schema.Literal('stopped'), completedAt: Schema.Null, reason: Schema.Literal('sources-missing') }),
+  Schema.Struct({ ...runFields, place: Schema.Literal('active'), ticket: Digest, at: Schema.String, more: Position,
+    // A validated click is applied *after* consuming any starts the panel already counted.
+    from: Schema.optionalKey(Schema.Literals(['waiting', 'stopped'])) }),
+]);
 export const HostedSummaryState = Schema.Struct({
-  generationIssue, latestRun,
+  latestRun, generationIssue,
   configuration: Schema.Union([
     Schema.Struct({ enabled: Schema.Literal(false) }),
     Schema.Struct({ enabled: Schema.Literal(true), ...providerFields, ...evidenceOptions }),
     Schema.Struct({ enabled: Schema.Literal(true), ...generatorFields, ...evidenceOptions }),
   ]),
   enabledSince: Schema.optionalKey(Schema.String),
+  // A release that predates Stop only schedules work when enabledSince is present.
+  suspended: Schema.optionalKey(Schema.Struct({ since: Schema.String, runId: Schema.optionalKey(RunId), revision: Position })),
   optInRevision: Schema.optionalKey(Position),
   publication: Schema.optionalKey(Publication),
   previousPublications: Schema.optionalKey(Schema.Array(Publication).check(Schema.isMaxLength(maxHistoryPrevious))),
+  // Each entry owns exactly one run. Its immutable plan and answers live under run/<scope,id>
+  // and step/<interval>/<index>. Neither counts nor a second copy of the queue are stored here.
+  runs: Schema.optionalKey(Schema.Record(Schema.String, SummaryRun)),
+  through: Schema.optionalKey(Position),
+  omitted: Schema.optionalKey(Schema.Struct({ waiting: Position, stopped: Position, steps: Position })),
 });
 export const initialHostedSummaryState = { configuration: { enabled: false } } as const;
 
@@ -111,9 +168,9 @@ export const HostedSummaryWorkflow = Schema.Struct({
   ])).check(Schema.isMaxLength(maxSummarySteps)),
 });
 export const HostedSummaryStep = Schema.Struct({
-  status: Schema.Literal('summary-step'), interval: Digest, index: stepIndex,
+  status: Schema.Literal('summary-step'), requestId: Schema.optionalKey(Digest), interval: Digest, index: stepIndex,
   outcome: Schema.optionalKey(Schema.Literals(['completed', 'not-dispatched'])),
-  output: Schema.optionalKey(SummaryOutput),
+  output: Schema.optionalKey(SummaryOutput), resend: Schema.optionalKey(Digest),
 });
 const lineage = {
   scope: PluginOperationScope,
@@ -127,6 +184,7 @@ const lineage = {
   coverage: SummaryCoverage,
   // The cited digests cover the messages as T3 holds them. Absent on records from releases that masked them.
   verbatim: Schema.optionalKey(Schema.Literal(true)),
+  restart: Schema.optionalKey(Digest),
 };
 const published = {
   ...SummaryOutput.fields,
@@ -135,7 +193,10 @@ const published = {
   workflow: Schema.optionalKey(HostedSummaryWorkflow),
 };
 const reserved = {
-  status: Schema.Literal('reserved'), outcome: Schema.optionalKey(Schema.Literals(['completed', 'not-dispatched'])),
+  status: Schema.Literal('reserved'), requestId: Schema.optionalKey(Digest), resend: Schema.optionalKey(Digest),
+  origin: Schema.optionalKey(Schema.Struct({ branch: Schema.NullOr(Schema.String), worktreePath: Schema.NullOr(Schema.String),
+    workspaceRoot: Schema.String })),
+  outcome: Schema.optionalKey(Schema.Literals(['completed', 'not-dispatched'])),
   output: Schema.optionalKey(SummaryOutput), workflow: Schema.optionalKey(HostedSummaryWorkflow),
 };
 const Published = Schema.Struct({ ...lineage, ...published });
@@ -146,8 +207,17 @@ export const RetiredSummaryRecord = Schema.Struct({
   scope: PluginOperationScope, runId: RunId, ordinal: Position,
 });
 
+// Keep a terminal marker so a replay or a downgrade scan cannot recreate a dismissed run.
+export const DismissedSummaryRecord = Schema.Struct({
+  status: Schema.Literal('dismissed'), scope: PluginOperationScope, runId: RunId, ordinal: Position,
+});
+
 export const HostedSummaryLatestAttempt = Schema.Struct({
-  status: Schema.Literal('latest-attempt'), runId: RunId, ordinal: Schema.optionalKey(Position),
+  status: Schema.Literal('latest-attempt'),
+  starts: Schema.optionalKey(Schema.Struct({
+    since: Schema.String, sequence: Position, entries: Schema.Array(Schema.Struct({ runId: RunId, sequence: Position })),
+  })),
+  runId: RunId, ordinal: Schema.optionalKey(Position),
 });
 
 const publicEvidenceWorkflow = {
@@ -164,14 +234,25 @@ export const hostedSummaryTask = {
 export const configureHostedSummary = defineFeatureCommand({
   localId: 'configure', version: '1', input: Config, output: Config, error: Schema.Literal('already-enabled'),
 });
+export const resumeHostedSummary = defineFeatureCommand({
+  localId: 'resume', version: '1', input: Schema.Union([
+    Schema.Struct({ continuation: Continuation, target, action: Schema.Literals(['continue', 'stop', 'restart', 'resend']) }),
+    Schema.Struct({ continuation: Continuation, target: dismissal, action: Schema.Literal('dismiss'), confirmed: Schema.Boolean }),
+    Schema.Struct({ continuation: Continuation, target: Schema.Struct({ revision: Position }), action: Schema.Literal('automatic') }),
+  ]),
+  output: Schema.Struct({ state: Schema.Literals(['queued', 'stopped', 'dismissed', 'automatic']), runId: Schema.optionalKey(RunId) }),
+  error: Schema.Literals(['stale-view', 'nothing-paused', 'already-resuming']),
+});
 // V3 completion replaced the aggregate and dropped the opt-in revision and history.
 const preserveSummaryHistory = {
   id: 'preserve-summary-history', fromVersion: 1, toVersion: 2,
   checksum: '240e530615a0b8fb231987060690d35c962a9e2bf248ef545e89739a00023006',
 } as const;
+// Queued finalizations and tasks pin the domain version. The released state
+// remains valid, and reservations are adopted on the first successful settlement.
 export const hostedSummaryDomain = {
   localId: 'summary', stateVersion: 2, migrations: [preserveSummaryHistory], events: [], tasks: [hostedSummaryTask],
-  commands: [{ localId: configureHostedSummary.localId, version: configureHostedSummary.version }],
+  commands: [configureHostedSummary, resumeHostedSummary].map(({ localId, version }) => ({ localId, version })),
 } as const satisfies FeatureDomainDeclaration;
 export const hostedSummaryFinalization = {
   // T3 pins the domain state version in each immutable finalization declaration.
@@ -185,8 +266,8 @@ export const readHostedSummary = defineFeatureOperation({
   input: Schema.Record(Schema.String, Schema.Never),
   output: Schema.Union([
     Schema.Struct({ state: Schema.Literals(['disabled', 'unavailable']) }),
-    Schema.Struct({ state: Schema.Literals(['empty', 'stale']), modelSelection: Model, ...evidenceOptions, generationIssue, latestRun }),
-    Schema.Struct({ state: Schema.Literal('ready'), summary: Published, ...evidenceOptions, generationIssue, latestRun }),
+    Schema.Struct({ state: Schema.Literals(['empty', 'stale']), modelSelection: Model, ...evidenceOptions, generationIssue, latestRun, paused, ...stoppedReport }),
+    Schema.Struct({ state: Schema.Literal('ready'), summary: Published, completedAt: Schema.optionalKey(Schema.String), ...evidenceOptions, generationIssue, latestRun, paused, ...stoppedReport }),
   ]),
   error: Schema.Never,
 });
@@ -207,23 +288,29 @@ export const hostedSummaryHistoryDefinition = defineFeatureOperation({
     Schema.Struct({
       query: Schema.String.check(Schema.isNonEmpty(), Schema.isTrimmed(), Schema.isMaxLength(256)),
       limit: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: maxHistoryMatches }))),
-      runId: Schema.optionalKey(Schema.Never), step: Schema.optionalKey(Schema.Never), revision: Schema.optionalKey(Schema.Never), maxChars: Schema.optionalKey(Schema.Never),
+      ordinal: Schema.optionalKey(Schema.Never), runId: Schema.optionalKey(Schema.Never), step: Schema.optionalKey(Schema.Never), revision: Schema.optionalKey(Schema.Never), maxChars: Schema.optionalKey(Schema.Never),
     }),
     Schema.Struct({
-      runId: RunId.check(sourceIdLength), revision: Schema.optionalKey(Digest), step: Schema.optionalKey(stepIndex),
+      ordinal: Position, runId: Schema.optionalKey(Schema.Never), query: Schema.optionalKey(Schema.Never),
+      limit: Schema.optionalKey(Schema.Never), step: Schema.optionalKey(Schema.Never),
+      revision: Schema.optionalKey(Schema.Never), maxChars: Schema.optionalKey(Schema.Never),
+    }),
+    Schema.Struct({
+      ordinal: Schema.optionalKey(Schema.Never), runId: RunId.check(sourceIdLength), revision: Schema.optionalKey(Digest), step: Schema.optionalKey(stepIndex),
       maxChars: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: maxHistoryExcerpt }))),
       query: Schema.optionalKey(Schema.Never), limit: Schema.optionalKey(Schema.Never),
     }),
   ]),
   output: Schema.Union([
     Schema.Struct({ state: Schema.Literals(['disabled', 'stale', 'unavailable']) }),
+    Schema.Struct({ state: Schema.Literal('saved-step'), step: Schema.Struct({ index: stepIndex, ...SummaryOutput.fields }) }),
     Schema.Struct({
       state: Schema.Literal('matches'), partial: Schema.Boolean,
       summaries: Schema.Array(Schema.Struct({ ...Publication.fields, ...SummaryOutput.fields, coverage: SummaryCoverage }))
         .check(Schema.isMaxLength(maxHistoryMatches)),
     }),
     Schema.Struct({
-      state: Schema.Literal('ready'), summary: Published, truncated: Schema.Boolean,
+      state: Schema.Literal('ready'), summary: Published, completedAt: Schema.optionalKey(Schema.String), truncated: Schema.Boolean,
       step: Schema.optionalKey(Schema.Struct({ index: stepIndex, ...SummaryOutput.fields })),
       excerpts: Schema.Array(Schema.Struct({
         key: Digest, text: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(maxSourceExcerpt)),
@@ -236,5 +323,5 @@ export const hostedSummaryHistoryDefinition = defineFeatureOperation({
 export const hostedSummaryHistoryTool = {
   localId: hostedSummaryHistoryDefinition.localId, access: 'read', operationId: hostedSummaryHistoryDefinition.localId,
   title: 'Search or expand thread summaries',
-  description: 'Find saved summaries from this thread’s current opt-in with {query, limit?}. Search covers recent publications. A partial result can also indicate unverified history. Use {runId, revision?, maxChars?} to expand a saved summary’s current cited excerpts in conversation order. A workflow summary shows ordered leaf and rollup ranges. Add step to expand one step by its zero-based index. This read never starts generation.',
+  description: 'Find saved summaries from this thread’s current opt-in with {query, limit?}. Search covers recent publications. A partial result can also indicate unverified history. Use {ordinal} for a turn number or {runId, revision?, maxChars?} to expand a saved summary’s current cited excerpts in conversation order. A workflow summary shows ordered leaf and rollup ranges. Add step to expand one step by its zero-based index. This read never starts generation.',
 } as const satisfies FeatureToolDeclaration;

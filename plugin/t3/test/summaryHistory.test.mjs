@@ -45,9 +45,10 @@ function fixture() {
   });
   const evidence = {
     readWorkspace: Effect.sync(workspace),
-    query: ({ kind, runId, revision }) => Effect.sync(() => {
+    query: ({ kind, runId, revision, activeOnly }) => Effect.sync(() => {
       assert.equal(revision, workspace().revision);
-      const rows = runs.get(runId)[kind];
+      if (activeOnly) return { revision, watermark: 1, completeness: 'complete', nextCursor: null, items: [] };
+      const rows = kind === 'run' ? [...runs.values()].map(item => item.run) : runs.get(runId)[kind];
       return {
         revision, watermark: 1, completeness: 'complete', nextCursor: null,
         items: rows.map(row => ({
@@ -287,6 +288,15 @@ test('bounds the search window and still expands older saved run IDs from this o
   for (let i = 2; i <= 25; i++) await app.publish(i, 'A newer summary.');
   assert.deepEqual(await app.history({ query: 'first summary' }), { state: 'matches', summaries: [], partial: true });
   assert.equal((await app.history({ runId: 'run-1' })).summary.statements[0].text, 'Only the first summary has this match.');
+  for (const ordinal of [1, 25]) {
+    const expanded = await app.history({ ordinal });
+    assert.equal(expanded.summary.runId, 'run-' + ordinal);
+    assert.equal(expanded.completedAt, completedAt);
+  }
+  assert.deepEqual(await app.history({ ordinal: 26 }), { state: 'unavailable' });
+  assert.equal(app.requests(), 25);
+  assert.throws(() => decodeInput({ ordinal: 1, runId: 'run-25' }));
+  assert.throws(() => decodeInput({ ordinal: 1, query: 'x' }));
   assert.throws(() => decodeInput({ query: 'x', limit: 6 }));
   assert.throws(() => decodeInput({ runId: 'run-1', query: 'x' }));
   assert.throws(() => decodeInput({ runId: 'run-1', maxChars: 8_001 }));
@@ -339,7 +349,7 @@ test('without an opt-in revision a publication needs a live pointer', async () =
   assert.deepEqual(await app.history({ query: 'summary' }), { state: 'matches', summaries: [], partial: true });
 });
 
-test('orders an attempt by its named run and refuses to guess after the run disappears', async () => {
+test('a missing historical publication cannot hold back a new run or change its order', async () => {
   const app = fixture();
   app.configure(true);
   await app.publish(1, 'First publication.');
@@ -348,9 +358,10 @@ test('orders an attempt by its named run and refuses to guess after the run disa
   assert.equal((await app.active()).summary.runId, 'run-2');
   app.omitAttemptOrdinal();
   app.removePublication('run-2');
-  await assert.rejects(app.publish(3, 'Third publication.'),
-    error => error instanceof FeatureProjectStorageError && error.reason === 'invalid-record');
-  assert.equal(app.requests(), 2);
+  await app.publish(3, 'Third publication.');
+  assert.equal(app.requests(), 3);
+  assert.equal((await app.active()).summary.ordinal, 3);
+  assert.equal((await app.history({ runId: 'run-2' })).state, 'stale');
   assert.equal((await app.history({ runId: 'run-1' })).state, 'ready');
 });
 

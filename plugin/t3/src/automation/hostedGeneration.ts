@@ -3,6 +3,7 @@ import {
 } from '@t3tools/plugin-api/feature-generation';
 import * as Effect from 'effect/Effect';
 import * as Result from 'effect/Result';
+import type { GenerationRefusal } from '../generationModel.ts';
 import { assertGenerationBinding, checkpointGeneration } from './generationAdmission.ts';
 
 /** T3 installs this on its task-scoped generation service when adapters can
@@ -26,9 +27,14 @@ export type HostedGenerationReceipt<A> =
 
 export type HostedGenerationResult<A> =
   | { readonly state: 'ready'; readonly output: A }
+  // `claimed`: T3 already counted this task's one call without sending it. A new task can send it.
+  | { readonly state: 'refused'; readonly reason: GenerationRefusal; readonly claimed?: true }
   | { readonly state: 'unavailable' | 'uncertain' | 'invalid-output' }
   | { readonly state: 'stale'; readonly dispatched: boolean };
 
+// Older hosts never send the first two codes and their types omit them, so compare plain strings.
+const refusalFor = (code: string): GenerationRefusal =>
+  code === 'background-off' || code === 'daily-limit' ? code : 'not-started';
 const stale = () => new FeatureGenerationError({ code: 'stale', retryable: false });
 const hostAdmission = (service: FeatureGeneration['Service']) =>
   (service as FeatureGeneration['Service'] & Partial<HostedDispatchAdmission>).withDispatchAdmission;
@@ -98,6 +104,10 @@ export const runHostedAutomationGeneration = Effect.fn('TraceDecay.runHostedAuto
     if (!dispatch.passed && ['invalid-input', 'unsupported', 'unavailable'].includes(code))
       return { state: 'unavailable' };
     if (!dispatch.passed && code === 'stale') return { state: 'stale', dispatched: false };
+    // The host runs the check before every send. Without a reservation there was no send. With one,
+    // even a refusal can follow an earlier send of the same request, so it stays uncertain.
+    if (!dispatch.reservation) return { state: 'refused', reason: refusalFor(code),
+      ...((code as string) === 'dispatch-already-claimed' && { claimed: true as const }) };
     return { state: 'uncertain' };
   }
   if (!dispatch.passed) return { state: 'uncertain' };
