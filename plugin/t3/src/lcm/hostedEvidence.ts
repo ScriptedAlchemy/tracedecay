@@ -151,7 +151,7 @@ const readJson = Effect.fn('TraceDecay.summaryEvidenceJson')(function* (
   return typeof json === 'string' ? json : yield* parseError();
 });
 
-function compatibleMessage(message: Message, item: MessageItem, row: Row, delegatedParent?: string): Provenance | undefined {
+function compatibleMessage(message: Message, item: MessageItem, row: Row, startsRun: boolean, delegatedParent?: string): Provenance | undefined {
   const { message: metadata } = row;
   if (!metadata || message.id !== row.id || message.runId !== row.runId || message.threadId !== metadata.threadId ||
       message.role !== metadata.role || message.createdBy !== metadata.createdBy || message.creationSource !== metadata.creationSource ||
@@ -171,13 +171,16 @@ function compatibleMessage(message: Message, item: MessageItem, row: Row, delega
     return;
   }
   if (message.role !== 'user' || item.createdBy !== message.createdBy || item.creationSource !== message.creationSource ||
-      item.inputIntent !== 'turn_start' || item.senderThreadId !== message.senderThreadId || item.linkedSender !== undefined ||
+      item.senderThreadId !== message.senderThreadId || item.linkedSender !== undefined ||
       item.context !== undefined || item.scheduledTaskId !== undefined || item.workflowScript || item.idleCompaction !== undefined) return;
+  // T3 keeps queued_turn after dispatch. Only the run's initiating human message can use it.
+  if (item.inputIntent !== 'turn_start' &&
+      !(startsRun && item.inputIntent === 'queued_turn' && message.createdBy === 'user')) return;
   if (message.createdBy === 'user' && message.senderThreadId === undefined &&
       (message.creationSource === 'web' || message.creationSource === 'mobile')) {
     return { role: 'user', provenance: message.creationSource };
   }
-  if (message.createdBy === 'agent' && message.creationSource === 'mcp' && message.senderThreadId !== undefined &&
+  if (startsRun && message.createdBy === 'agent' && message.creationSource === 'mcp' && message.senderThreadId !== undefined &&
       message.senderThreadId === delegatedParent) return { role: 'agent', provenance: 'delegated-mcp', senderThreadId: message.senderThreadId };
 }
 
@@ -350,7 +353,7 @@ export const readRunSources = Effect.fn('TraceDecay.summaryRunSources')(function
     characters += row.characters;
     if (characters > maxRunEvidenceCharacters) return yield* evidenceLimit();
     const message = yield* decodeMessage(yield* readJson('message', row.id, revision, row.characters)).pipe(Effect.mapError(parseError));
-    const provenance = compatibleMessage(message, item, row, row.id === run.userMessageId ? delegatedParent : undefined);
+    const provenance = compatibleMessage(message, item, row, row.id === run.userMessageId, delegatedParent);
     if (!provenance) {
       if (row.id === run.userMessageId) return null;
       excludedMessages++;

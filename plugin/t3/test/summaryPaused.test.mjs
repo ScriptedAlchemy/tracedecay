@@ -410,12 +410,31 @@ test('a run that waits after its first answer shows only the calls it still need
   assert.deepEqual(await paused(app), { reason: 'thread-busy', resuming: false, runs: 1, savedSteps: 1, dropped: 0, nextCalls: steps });
 });
 
+test('completed queued turns share the same Continue budget and history as immediate turns', async t => {
+  const app = enabledFixture(t);
+  app.occupy(true);
+  for (let ordinal = 2; ordinal <= 5; ordinal++) {
+    await app.work(app.addRun(ordinal, { ...small, intent: 'queued_turn' }));
+  }
+  assert.equal(app.requests.length, 0);
+  assert.equal((await paused(app)).runs, 4);
+  app.occupy(false);
+  await app.work(...app.resume());
+  assert.equal(app.requests.length, 1);
+  assert.equal((await paused(app)).runs, 3);
+  await continueAll(app);
+  assert.equal(app.requests.length, 4);
+  for (let ordinal = 2; ordinal <= 5; ordinal++) {
+    assert.equal((await app.history({ runId: 'run-' + ordinal })).state, 'ready');
+  }
+});
+
 for (const event of ['a failed run', 'a completed run', 'a click']) test(`waiting runs that cannot be summarized respect the authorization of ${event}`, async t => {
   const app = enabledFixture(t);
   app.occupy(true);
   await app.work({ ...first, key: 'one' });
-  // T3 marks a message sent during a run as queued, and only a message that starts a turn is summarized.
-  for (let ordinal = 2; ordinal <= 5; ordinal++) await app.work(app.addRun(ordinal, { ...small, intent: 'queued_turn' }));
+  // A steer is never the start of a turn. Skipping one must not transfer its authorization.
+  for (let ordinal = 2; ordinal <= 5; ordinal++) await app.work(app.addRun(ordinal, { ...small, intent: 'steer' }));
   assert.equal((await paused(app)).runs, 5);
   app.occupy();
   await app.work(...event === 'a click' ? app.resume() : [app.addRun(6, { ...small, status: event === 'a failed run' ? 'failed' : 'completed' })]);
