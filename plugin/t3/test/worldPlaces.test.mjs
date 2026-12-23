@@ -260,6 +260,17 @@ test('real catalog discovery includes mixed languages beyond the graph sample an
   assert.deepEqual(lua.definitions.map(row => [row.name, row.blocks]), [['gather', []]]);
 });
 
+test('Go declarations name their receiver and are not called static', async t => {
+  const { program } = await fixture(t, {
+    'pool.go': 'package p\n\nvar limit = 4\n\nvar later int\n\ntype Pool[T any] struct{}\n\ntype Bare struct{}\n\n' +
+      'func (p *Pool[T]) Run() int { return limit }\n\nfunc (Bare) Stop() {}\n\nfunc free() {}\n',
+  });
+  const [{ definitions }] = (await program({ path: 'pool.go' })).files;
+  const shown = name => { const { owner, kind } = definitions.find(row => row.name === name); return [owner, kind]; };
+  assert.deepEqual(['Run', 'Stop', 'free', 'limit', 'later'].map(shown),
+    [['Pool', 'method'], ['Bare', 'method'], ['', 'function'], ['', 'var'], ['', 'var']]);
+});
+
 test('unsupported files and unadmitted paths never provide fallback text or search hits', async t => {
   const hidden = 'export function hidden() {}';
   const { query, program, root, temp, write } = await fixture(t, {

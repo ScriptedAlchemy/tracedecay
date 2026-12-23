@@ -54,7 +54,7 @@ export function report(start) { return useCount(start); }
 const languageRooms = [
   ['queue.rs', 'Queue.drain', 'branch · L21', 'open(&source)?'],
   ['jobs.py', 'Store.load', 'loop · L18', 'for row in handle'],
-  ['pool.go', 'Run', 'call · L18', 'defer cancel()'],
+  ['pool.go', 'Pool.Run', 'call · L18', 'defer cancel()'],
   ['panel.jsx', 'useCount', 'call · L4', 'useEffect(() => setCount(start), [start])'],
 ];
 const digest = text => createHash('sha256').update(text).digest('hex');

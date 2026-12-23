@@ -185,6 +185,8 @@ function rustLoop(f, node, at, context) {
 const rust = {
   blockScoped: true,
   ownType: 'Self',
+  // These live beside functions of the same name, and no bare call can mean them.
+  uncallable: set('mod_item type_item trait_item enum_item union_item'),
   transparent: set('parenthesized_expression reference_expression'),
   argumentLists: set('arguments'),
   names: set('identifier self'),

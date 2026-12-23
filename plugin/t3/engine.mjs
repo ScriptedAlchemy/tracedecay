@@ -1317,6 +1317,10 @@ const placeDirty = Effect.fn('TraceDecay.placeDirty')(function* (root, head, fil
     .update(`blob ${file.size}\0`).update(file.source).digest('hex'));
 });
 
+// The engine names a Go method without its receiver and calls every package variable static.
+const goReceiver = /^func\s*\(\s*(?:[\p{L}\p{N}_]+\s+)?\*?\s*([\p{L}\p{N}_]+)/u;
+const goKinds = { static: 'var', struct_method: 'method' };
+
 function nativePlaces(file, view, symbols, relations, interiors) {
   const limitation = `TraceDecay ${view.language} symbols only. Statements, control flow and export status are unavailable.`;
   const definitions = [], limitations = [limitation];
@@ -1332,10 +1336,12 @@ function nativePlaces(file, view, symbols, relations, interiors) {
         !Number.isSafeInteger(row.endByte) || row.startByte < 0 || row.endByte > file.size) continue;
     const node = displaySymbol(row, view);
     if (!node) continue;
-    const { id, name, kind, qualifiedName, startLine, endLine } = row;
+    const { id, name, qualifiedName, startLine, endLine } = row;
+    const go = view.language === 'go', kind = go ? goKinds[row.kind] ?? row.kind : row.kind;
     const prefix = file.path + '::', suffix = '::' + name;
-    const owner = qualifiedName.startsWith(prefix) && qualifiedName.endsWith(suffix)
+    const enclosing = qualifiedName.startsWith(prefix) && qualifiedName.endsWith(suffix)
       ? qualifiedName.slice(prefix.length, -suffix.length) : '';
+    const owner = enclosing || (go && kind === 'method' && goReceiver.exec(row.signature)?.[1]) || '';
     definitions.push({ id, name, kind, owner, line: startLine, endLine, exported: false,
       blocks: [], limitations: interiors ? [] : [limitation] });
     admitted.set(id, { row, node });

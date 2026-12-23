@@ -175,15 +175,13 @@ function drawRoom(frame, shared) {
     return false;
   }
 
-  /** Whether the file binds this name to the declaration, and to nothing but declarations. */
+  /** Whether the file binds this name to the declaration, and to nothing else that a call could mean. */
   function declaredAs(name, id) {
     // Rust's `Self(…)` builds the type around it, which the engine has already found.
     if (name === language.ownType) return true;
-    const declarations = file.binds.get(name), row = shared.symbols.get(id);
-    return Boolean(row && declarations?.every(Boolean)) && declarations.some(node => {
-      const named = node.child('name');
-      return row.name === name && row.startByte <= named.start && named.end <= row.endByte;
-    });
+    const bound = file.binds.get(name)?.filter(node => !node || !language.uncallable?.has(node.kind));
+    const row = shared.symbols.get(id), named = bound?.length === 1 && bound[0]?.child('name');
+    return Boolean(row && named) && row.name === name && row.startByte <= named.start && named.end <= row.endByte;
   }
 
   function classify(syntax) {

@@ -200,6 +200,20 @@ for (const [path, [source, refused, [plain, line]]] of Object.entries(scopes)) {
   });
 }
 
+test('a name the file declares twice is not linked to the one declaration the engine offers', async () => {
+  for (const [path, source] of [
+    ['twice.py', 'def rate():\n    return 1\n\n\ndef rate():\n    return 2\n\n\ndef caller():\n    return rate()\n'],
+    ['twice.rs', '#[cfg(unix)]\nfn rate() -> u8 { 1 }\n\n#[cfg(windows)]\nfn rate() -> u8 { 2 }\n\nfn caller() -> u8 { rate() }\n'],
+  ]) {
+    const drawn = await interiors(path, source, (_, symbols) =>
+      [edgeTo(source, 'rate()', symbols.find(symbol => symbol.name === 'rate'))]);
+    assert.deepEqual(callsIn(drawn, 'caller'), [['rate()', 'unresolved', undefined]], path);
+  }
+  // A module and a function can share a name in Rust. Only the function can be called.
+  const beside = 'mod rate {}\n\nfn rate() -> u8 { 1 }\n\nfn caller() -> u8 { rate() }\n';
+  assert.deepEqual(callsIn(await interiors('beside.rs', beside), 'caller'), [['rate()', 'resolved', 3]]);
+});
+
 test('the call model checks the shipped rule', async () => {
   const read = path => readFile(join(import.meta.dirname, path), 'utf8');
   const rule = await read('../../../dashboard/scripts/bramblewick-index/callLink.mjs');
