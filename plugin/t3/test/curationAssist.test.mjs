@@ -19,7 +19,7 @@ import {
 import { receiptKey, withoutAnswer } from '../src/curation/reviewReceipt.ts';
 import { configureHostedSummary } from '../src/lcm/hostedDefinition.ts';
 import { decisionKey } from '../src/impactHost.ts';
-import { generationStorage } from './generationFixture.mjs';
+import { generationStorage, refusal } from './generationFixture.mjs';
 
 const scope = { environmentId: 'fixture', projectId: 'project', threadId: 'thread' };
 const path = 'src/file.ts';
@@ -360,6 +360,24 @@ test('a lost generation response requires confirmation tied to that review attem
     assert.deepEqual(yield* host.read(), { state: 'ready', ...recommendation });
     yield* host.run(job);
     assert.equal(host.calls.length, 2);
+  })));
+
+test('a T3 refusal names its reason, holds no attempt and allows a new request', () =>
+  Effect.runPromise(Effect.gen(function* () {
+    for (const [code, reason] of [['background-off', 'background-off'], ['daily-limit', 'daily-limit'], ['a-future-code', 'not-started']]) {
+      const host = fixture();
+      const { jobs: [refused] } = yield* host.request();
+      host.live.refuse = true;
+      host.live.generate = () => Effect.fail(refusal(code));
+      yield* host.run(refused);
+      assert.deepEqual(yield* host.read(), { state: 'refused', reason });
+      assert.equal(host.receipts.size, 0);
+      host.live.refuse = false;
+      host.live.generate = () => Effect.succeed(recommendation);
+      const { jobs: [allowed] } = yield* host.request();
+      yield* host.run(allowed);
+      assert.deepEqual(yield* host.read(), { state: 'ready', ...recommendation });
+    }
   })));
 
 test('unsupported, malformed and abandoned generations settle without retries', () =>

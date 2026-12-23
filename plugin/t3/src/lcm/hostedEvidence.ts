@@ -52,8 +52,10 @@ function sourceOf(fields: Omit<CitationFields, 'digest' | 'start' | 'end'>, text
 }
 export const scopeKey = ({ environmentId, projectId, threadId }: PluginOperationScope) =>
   digest([environmentId, projectId, threadId]);
-export const checkoutKey = ({ workspaceRoot, cwd, worktreePath, branch }: FeatureEvidenceWorkspace) =>
+type Origin = Pick<FeatureEvidenceWorkspace, 'workspaceRoot' | 'worktreePath' | 'branch'>;
+export const checkoutKey = ({ workspaceRoot, cwd, worktreePath, branch }: Origin & { readonly cwd: string }) =>
   digest([workspaceRoot, cwd, worktreePath, branch]);
+
 export const workspaceFor = Effect.fn('TraceDecay.summaryWorkspaceFor')(function* (scope: PluginOperationScope) {
   const evidence = yield* FeatureEvidence;
   const workspace = yield* evidence.readWorkspace;
@@ -196,6 +198,27 @@ export const readSummaryRun = Effect.fn('TraceDecay.summaryRun')(function* (
   return run;
 });
 
+// Older publications can outlive the recent history pointers. Only an
+// explicit lookup by turn number pays the cost of resolving an older id.
+export const findSummaryTurn = Effect.fn('TraceDecay.findSummaryTurn')(function* (workspace: FeatureEvidenceWorkspace, ordinal: number) {
+  const evidence = yield* FeatureEvidence;
+  const { revision } = workspace;
+  let cursor: string | undefined;
+  const cursors = new Set<string>();
+  for (;;) {
+    const page: FeatureEvidencePage = yield* evidence.query({ kind: 'run', revision, limit: 100, ...(cursor && { cursor }) });
+    if (page.revision !== revision) return yield* stale();
+    for (const item of page.items) {
+      const run = yield* readSummaryRun(workspace, item.id as RunId);
+      if (run.ordinal === ordinal) return run.id;
+    }
+    if (page.completeness === 'complete' && page.nextCursor === null) return null;
+    if (page.completeness !== 'more' || !page.nextCursor || cursors.has(page.nextCursor)) return yield* parseError();
+    cursor = page.nextCursor;
+    cursors.add(cursor);
+  }
+});
+
 function publicToolEvidence(item: Item) {
   if ((item.status !== 'completed' && item.status !== 'failed') || item.completedAt === null ||
       item.parentItemId !== null || item.deferredWork !== undefined || item.toolNonExecutionKind !== undefined) return null;
@@ -228,6 +251,36 @@ function publicToolEvidence(item: Item) {
   const text = sanitizeMessage(JSON.stringify({ type: item.type, status: item.status, ...body }));
   return text === null ? null : { type: item.type, text };
 }
+
+/** What the thread is doing. `working`: a run writes to it, so T3 would refuse a request, and T3 records the
+ * end of that run even after a crash. `pending`: a run waits for an approval, or a queued one has not
+ * started. It can stay like that for any time. Messages that T3 holds for the user do not count. */
+export const threadActivity = Effect.fn('TraceDecay.threadActivity')(function* (workspace: FeatureEvidenceWorkspace) {
+  const evidence = yield* FeatureEvidence;
+  const { revision } = workspace;
+  const active = Effect.fn('TraceDecay.activeRecords')(function* (kind: 'run' | 'runtime-request', cursor?: string) {
+    const page = yield* evidence.query({ kind, activeOnly: true, limit: 100, revision, ...(cursor !== undefined && { cursor }) });
+    return page.revision === revision ? page : yield* stale();
+  });
+  let activity: 'working' | 'pending' | 'quiet' = 'quiet';
+  let cursor: string | undefined;
+  for (let pageIndex = 0; pageIndex < maxPages; pageIndex++) {
+    const page = yield* active('run', cursor);
+    for (const { id } of page.items) {
+      // A record too large to read still counts as a run that may start.
+      const run = yield* readSummaryRun(workspace, id as RunId).pipe(
+        Effect.catchIf(({ reason }) => reason === 'invalid-input' || reason === 'internal', () => Effect.succeed({ status: 'waiting' as const, queueHeld: undefined })));
+      if (['preparing', 'starting', 'running'].includes(run.status)) {
+        const asking = (yield* active('runtime-request')).items.length > 0;
+        if (!asking) return 'working' as const;
+        activity = 'pending';
+      } else if (run.status !== 'queued' || run.queueHeld !== true) activity = 'pending';
+    }
+    if (page.nextCursor === null) return activity;
+    cursor = page.nextCursor;
+  }
+  return 'pending' as const;
+});
 
 export const readRunSources = Effect.fn('TraceDecay.summaryRunSources')(function* (
   { scope, revision }: FeatureEvidenceWorkspace, run: Effect.Success<ReturnType<typeof readSummaryRun>>, includeTools = false,

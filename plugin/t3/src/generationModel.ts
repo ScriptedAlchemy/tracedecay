@@ -6,6 +6,10 @@ export const ModelTarget = Schema.Struct({
   instanceId: ProviderInstanceId,
   model: Schema.String.check(Schema.isNonEmpty(), Schema.isTrimmed(), Schema.isMaxLength(256)),
 });
+/** T3 ended a request before this plugin's dispatch check, so no reservation is held and nothing
+ * was sent. `not-started` covers every code this release does not know. */
+export const generationRefusals = ['background-off', 'daily-limit', 'not-started'] as const;
+export type GenerationRefusal = (typeof generationRefusals)[number];
 const { revision } = FeatureProviderSelection.fields;
 export const ProviderChoice = Schema.Struct({ ...ModelTarget.fields, revision });
 const selection = Schema.Struct({
