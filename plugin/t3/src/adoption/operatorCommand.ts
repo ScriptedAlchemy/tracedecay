@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import {
   AuthWebSocketTicketResult, ORCHESTRATION_PROTOCOL_HEADER, ORCHESTRATION_PROTOCOL_QUERY_PARAM,
   ORCHESTRATION_PROTOCOL_VERSION, PluginOperationScope, WS_METHODS, WsRpcGroup,
@@ -13,7 +14,8 @@ import * as RpcSerialization from 'effect/rpc/RpcSerialization';
 import * as Socket from 'effect/socket/Socket';
 import { adoptionMaintenanceRelease, adoptionMaintenanceIdentity, adoptionMaintenanceProtocol } from './operator.ts';
 import { readAdoptionArtifact } from './operatorInput.ts';
-import { preservedHandoff } from './schema.ts';
+import { convertForkAdoption, convertForkRetraction } from './fromFork.ts';
+import { parseAdoptionJson, preservedHandoff } from './schema.ts';
 import { reviewAdoption, reviewAdoptionHandoff } from './store.ts';
 
 const decodeTarget = Schema.decodeUnknownSync(Schema.fromJsonString(PluginOperationScope));
@@ -90,8 +92,21 @@ async function run(port: string | undefined) {
 }
 
 async function main() {
-  const [action, argument] = process.argv.slice(2);
-  if (process.argv.length !== 4 || !argument) throw new Error();
+  const [action, argument, output] = process.argv.slice(2);
+  if (!argument || process.argv.length !== (action === 'convert' ? 5 : 4)) throw new Error();
+  if (action === 'convert' || action === 'convert-retraction') {
+    const receipt = parseAdoptionJson(readFileSync(0, 'utf8'));
+    const { json, review, ...report } = action === 'convert'
+      ? await Effect.runPromise(convertForkAdoption(readAdoptionArtifact(argument), receipt))
+      : await Effect.runPromise(convertForkRetraction(receipt));
+    const directory = output ?? argument;
+    mkdirSync(directory, { mode: 0o700 });
+    const write = (name: string, value: string) =>
+      writeFileSync(join(directory, name), value, { flag: 'wx', mode: 0o600 });
+    if (action === 'convert') write('reconciliation.json', JSON.stringify(report));
+    write('adoption.json', json);
+    return review;
+  }
   switch (action) {
     case 'selection': {
       const entry = loopback(argument);

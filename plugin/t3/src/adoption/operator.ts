@@ -18,7 +18,7 @@ import { AdoptionError, sameProject } from './schema.ts';
 import { adoptionCollection, applyAdoption, applyAdoptionHandoff, readAdoption } from './store.ts';
 
 export const adoptionMaintenanceIdentity = {
-  pluginId: 'tracedecay/workspace', releaseId: 'tracedecay-adoption-maintenance-v1',
+  pluginId: 'tracedecay/workspace', releaseId: 'tracedecay-adoption-maintenance-v2',
   hostApiVersion: featureHostCompatibility.hostApiVersion,
 } as const;
 const domainId = 'adoption-maintenance';

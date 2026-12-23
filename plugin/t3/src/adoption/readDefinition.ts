@@ -1,7 +1,7 @@
 import { defineFeatureOperation } from '@t3tools/plugin-api/feature';
 import { FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
 import * as Schema from 'effect/Schema';
-import { forkHistoryEvent, forkVerdict, summaryPosition } from './schema.ts';
+import { evidenceId, forkHistoryEvent, forkVerdict, summaryPosition } from './schema.ts';
 
 const Id = Schema.String.check(Schema.isPattern(/^[^\s\p{Cc}]{1,256}$/u));
 const validId = Schema.is(Id);
@@ -15,8 +15,8 @@ const Count = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: Number.MA
 const Revision = Count.check(Schema.isGreaterThan(0));
 const Digest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
 const Range = Schema.Struct({ start: Count, end: Count, total: Count });
-const MessageReference = Schema.Struct({ kind: Schema.Literal('message'), threadId: Id, messageId: Id,
-  runId: Schema.optionalKey(Id), digest: Digest });
+const MessageReference = Schema.Struct({ kind: Schema.Literal('message'), threadId: Id, messageId: evidenceId,
+  runId: Schema.optionalKey(evidenceId), digest: Digest });
 export const adoptedPageLimit = 64;
 
 /** Identity of the reviewed snapshot and handoff a page was read from. */
@@ -85,9 +85,9 @@ export const readAdoptedDecisions = defineFeatureOperation({
 });
 
 const SummarySource = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal('message'), messageId: Id, runId: Schema.optionalKey(Id), digest: Digest,
+  Schema.Struct({ kind: Schema.Literal('message'), messageId: evidenceId, runId: Schema.optionalKey(evidenceId), digest: Digest,
     range: Schema.optionalKey(Range) }),
-  Schema.Struct({ kind: Schema.Literal('turn_item'), itemId: Id, digest: Digest, range: Schema.optionalKey(Range) }),
+  Schema.Struct({ kind: Schema.Literal('turn_item'), itemId: evidenceId, digest: Digest, range: Schema.optionalKey(Range) }),
   Schema.Struct({ kind: Schema.Literal('summary'), summaryId: Id }),
 ]);
 export const AdoptedSummary = Schema.Struct({
@@ -112,7 +112,7 @@ export const readAdoptedSummaries = defineFeatureOperation({
       summaries: Schema.Array(AdoptedSummary).check(Schema.isMaxLength(adoptedPageLimit)), next: Schema.NullOr(Count) }),
     Schema.Struct({ state: Schema.Literal('verified'), summaryId: Id, revision: Revision, digest: Digest,
       evidenceRevision: Schema.String, sources: Schema.Array(Schema.Struct({
-        messageId: Schema.optionalKey(Id), itemId: Schema.optionalKey(Id), digest: Digest,
+        messageId: Schema.optionalKey(evidenceId), itemId: Schema.optionalKey(evidenceId), digest: Digest,
         range: Schema.optionalKey(Range),
       })) }),
     Schema.Struct({ state: Schema.Literal('refused'), reason: Schema.Literals(['not-found', 'evidence-unavailable']) }),
