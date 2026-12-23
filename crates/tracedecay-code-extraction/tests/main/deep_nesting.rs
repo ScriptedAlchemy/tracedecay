@@ -281,6 +281,28 @@ fn kotlin_string_templates_past_the_grammar_stack_keep_the_process() {
     }
 }
 
+/// A macro body is one flat token tree to the file's parse and is parsed
+/// again as items. That second tree can be deep even when the first is not.
+#[test]
+fn a_macro_body_that_parses_deep_keeps_the_process() {
+    let source = format!(
+        "m! {{\n    fn inner() -> i32 {{ 1{} }}\n}}\nfn after() {{}}\n",
+        " + 1".repeat(LEVELS * 4)
+    );
+    on_a_quarter_of_a_worker_stack("macro body", move || {
+        let registry = LanguageRegistry::new();
+        let extractor = registry.extractor_for_file("deep.rs").expect("extractor");
+        let artifact = extractor.extract_artifact("deep.rs", &source);
+        assert!(
+            artifact
+                .result
+                .nodes
+                .iter()
+                .any(|node| node.name == "after")
+        );
+    });
+}
+
 #[test]
 fn an_ordinary_depth_is_left_alone() {
     let source = format!("fn deep() {{ let a = {}; }}\n", parenthesized(400));
