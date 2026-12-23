@@ -162,6 +162,9 @@ const readLastRun = Effect.fn('TraceDecay.readLastRun')(function* (
   return { status: last.status as NonNullable<Actor['lastRun']>['status'], at: DateTime.formatIso(last.completedAt) };
 });
 
+/** In a saved row, this gap also means that the thread owes another scan. */
+export const interruptedScanGap = 'Message receipts changed while they were being read.';
+
 /** The messages of a thread as of `through`. `null` marks one that is not a delivery. */
 export type MessageScan = {
   readonly through: number;
@@ -192,7 +195,7 @@ const scanMessages = Effect.fn('TraceDecay.scanMessages')(function* (
       return stop('Message receipts are unavailable from this host.');
     if (Result.isFailure(result) && result.failure.reason !== 'stale') return yield* result.failure;
     if (Result.isFailure(result) || result.success.revision !== revision)
-      return stop('Message receipts changed while they were being read.', false);
+      return stop(interruptedScanGap, false);
     const page: FeatureEvidencePage = result.success;
     if (page.items.length > messagePageLimit) return stop('Message receipts exceeded the source page limit.');
     for (const row of page.items) {

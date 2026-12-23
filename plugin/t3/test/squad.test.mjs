@@ -1507,10 +1507,100 @@ test('a cut-short scan is finished later without another event in its thread', a
     const { threads: [lead] } = await readSquadPage(store);
     seen.push(/changed while/.test(lead.gaps.join(' ')));
     settled = !seen.at(-1);
-    if (!settled) assert.deepEqual(checkpointOf(store).unread, ['lead'], 'a restart still owes the scan');
   } });
   assert.deepEqual(seen, [true, false]);
-  assert.equal(checkpointOf(store).unread, undefined);
+});
+
+// Every thread has a scan of several pages. `cut` decides whether a change interrupts one.
+function longThreads(count, cut) {
+  const rows = shuffledReceipts(230).map(({ row }) => row);
+  const ids = Array.from({ length: count }, (_, index) => 'thread-' + String(index).padStart(3, '0'));
+  const scans = [];
+  return { ids, scans, threadSource: (id, archived) => sourceFor(id, { message: rows.map(row => ({ ...row, threadId: id,
+    message: { ...row.message, threadId: id } })) }, archived, false, { messageRevision: cursor => {
+    if (!cursor) scans.push(id);
+    return cursor === '100' && cut(id) ? 'core:2:2' : undefined;
+  } }) };
+}
+const interrupted = store => threadKeys(store).filter(key => /changed while/.test(store.records.get(key).gaps.join(' ')));
+
+test('no number of cut-short scans stops the worker, and every one is finished', { timeout: 60_000 }, async () => {
+  const cut = new Set();
+  const { ids, scans, threadSource } = longThreads(150, id => !cut.has(id) && !!cut.add(id));
+  const store = workerStore();
+  let first, restarts = -1;
+  await store.run(ids, undefined, { threadSource, wakes: [null],
+    onWindow: async cursor => { if (cursor === undefined) restarts++; },
+    awaitWake: () => interrupted(store).length > 0,
+    onReady: async () => {
+      first ??= { rows: threadKeys(store).length, interrupted: interrupted(store).length, scans: scans.length, cursor: checkpointOf(store).cursor };
+      assert.equal(checkpointOf(store).unread, undefined, 'the checkpoint does not grow with cut-short scans');
+      assert.equal((await readSquadPage(store)).state, 'ready');
+    } });
+  assert.deepEqual(first, { rows: 150, interrupted: 150, scans: 150, cursor: 'checkpoint-1' });
+  assert.equal(restarts, 0);
+  assert.deepEqual(interrupted(store), []);
+  assert.equal(scans.length, 300, 'each thread is scanned once more');
+});
+
+test('a restart finishes the scans that were cut short, and only those', { timeout: 30_000 }, async () => {
+  let cutting = true;
+  const { ids, scans, threadSource } = longThreads(100, id => cutting && id < 'thread-070');
+  const store = workerStore();
+  await store.run(ids, undefined, { threadSource });
+  assert.equal(interrupted(store).length, 70);
+  cutting = false;
+  scans.length = 0;
+  await store.run(ids, undefined, { threadSource, awaitWake: () => interrupted(store).length > 0 });
+  assert.deepEqual(interrupted(store), []);
+  assert.deepEqual([...scans].sort(), ids.slice(0, 70));
+});
+
+test('events do not repeat scans early, however many threads are waiting', { timeout: 60_000 }, async t => {
+  const { ids, scans, threadSource } = longThreads(150, () => true);
+  const store = workerStore();
+  const now = performance.now();
+  t.mock.method(performance, 'now', () => now); // No retry falls due.
+  let turn = 0;
+  await store.run(ids, undefined, { threadSource, wakes: [null, null],
+    window: cursor => ({ cursor: 'at-' + turn++, completeness: cursor ? 'complete' : 'resync-required', items: ids.map(present) }) });
+  assert.equal(turn, 3);
+  assert.equal(scans.length, 150);
+});
+
+test('an archived or failing thread that owes a scan does not keep the worker busy', async () => {
+  for (const gone of [true, false]) {
+    let cutting = true, reads = 0;
+    const { ids, threadSource: source } = longThreads(3, () => cutting);
+    const threadSource = (id, archived) => {
+      reads++;
+      const broken = !cutting && !gone;
+      return broken ? { ...source(id, archived), readWorkspace: Effect.fail(new FeatureEvidenceError({ reason: 'internal' })) }
+        : source(id, archived || (!cutting && gone));
+    };
+    const store = workerStore();
+    let ready = 0, settledAt;
+    await store.run(ids, undefined, { threadSource, wakes: [null, null, null, null],
+      onReady: async () => {
+        if (ready++ === 0) { cutting = false; await new Promise(done => setTimeout(done, 150)); }
+        if (ready === 2) settledAt = reads;
+      } });
+    assert.equal(reads, settledAt, 'nothing is due yet');
+    assert.equal(threadKeys(store).length, gone ? 0 : 3);
+  }
+});
+
+test('retried scans take turns with new activity', { timeout: 60_000 }, async () => {
+  const { ids, scans, threadSource } = longThreads(150, () => true);
+  const store = workerStore();
+  const passes = [];
+  let turn = 0;
+  await store.run(ids, undefined, { threadSource, wakes: Array(30).fill(null),
+    onReady: async () => { passes.push(scans.splice(0)); await new Promise(done => setTimeout(done, 20)); },
+    window: cursor => ({ cursor: 'at-' + turn++, completeness: cursor ? 'complete' : 'resync-required', items: [] }) });
+  assert.equal(passes.shift().length, 150);
+  assert.ok(passes.every(pass => pass.length <= 8), 'a pass repeats only a few scans');
+  assert.equal(new Set(passes.flat()).size, 150, 'every thread gets its turn before one has several');
 });
 
 test('events in a busy project do not repeat a cut-short scan before it is due', async () => {

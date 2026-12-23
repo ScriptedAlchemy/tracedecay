@@ -31,7 +31,7 @@ import { decisionReview, decisionReviewReceiptStorage, modelReviewReader } from 
 import { clearLeftoverAnswers } from './curation/leftoverAnswers.ts';
 import { decisionCuration, decisionCurationReader, decisionFeedbackStorage } from './curation/host.ts';
 import { decisionSearch } from './decisionSearch.ts';
-import { maxRefusals, readThread, type MessageScan, type ThreadHistory } from './evidence.ts';
+import { interruptedScanGap, maxRefusals, readThread, type MessageScan, type ThreadHistory } from './evidence.ts';
 import { ProviderChoice } from './generationModel.ts';
 import { Decision, decisions } from './impact.ts';
 import { issueWork } from './threadWork.ts';
@@ -55,12 +55,13 @@ const byteLength = (value: unknown) => new TextEncoder().encode(JSON.stringify(v
 const threadDisplayBudget = 48000;
 const maxMembershipReads = 64;
 const maxRetainedHistories = 8;
-// A scan keeps only message IDs and receipts, so far more threads can keep theirs.
-const maxRetainedScans = 64;
+// A scan keeps only message IDs and receipts. Hundreds of threads can wait for another scan, so only their size counts.
 const maxRetainedMessages = 100_000;
 // More failures than this mean the evidence source is failing, not a thread.
 const maxUnreadThreads = 64;
 const maxUnreadRetryMs = 60_000;
+// Any project event can cut a scan short, so many threads can owe one. A pass repeats a few and then looks for new activity.
+const maxRescans = 8;
 const isStorageKey = Schema.is(FeatureProjectStorageRecord.fields.key);
 
 const isEvidenceError = Schema.is(FeatureEvidenceError);
@@ -72,6 +73,13 @@ const transient = (error: unknown) =>
   (isEvidenceError(error) && ['stale', 'unavailable', 'internal'].includes(error.reason)) ||
   (isWorkerError(error) && ['unavailable', 'storage'].includes(error.reason)) ||
   (isStorageError(error) && ['unavailable', 'storage', 'conflict', 'stale'].includes(error.reason));
+
+type Owed = Map<ThreadId, { dueAt: number; delay: number }>;
+/** Each thread waits for its own time. */
+function readLater(owed: Owed, id: ThreadId) {
+  const delay = owed.get(id)?.delay ?? 100;
+  owed.set(id, { dueAt: performance.now() + delay, delay: Math.min(maxUnreadRetryMs, delay * 2) });
+}
 
 type Progress = {
   state: 'updating' | 'retrying' | 'ready'; delay: number;
@@ -209,13 +217,10 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
   let revision = initial.revision;
   // Rows in this worker's format stay readable during a rebuild. Any others are cleared first.
   let readable = checkpoint?.cache === cache;
-  // Threads that owe another read, each with its own time for it. `marked` means that the saved row says so.
-  const unread = new Map<ThreadId, { dueAt: number; delay: number; marked: boolean }>();
-  for (const id of saved?.unread ?? []) unread.set(id as ThreadId, { dueAt: 0, delay: 100, marked: false });
-  const readLater = (id: ThreadId, marked: boolean) => {
-    const delay = unread.get(id)?.delay ?? 100;
-    unread.set(id, { dueAt: performance.now() + delay, delay: Math.min(maxUnreadRetryMs, delay * 2), marked });
-  };
+  // Threads whose read failed. Their saved rows say so.
+  const unread: Owed = new Map(saved?.unread?.map(id => [id as ThreadId, { dueAt: 0, delay: 100 }]));
+  // Threads whose message scan was cut short.
+  const rescans: Owed = new Map();
   const histories = new Map<ThreadId, ThreadHistory>();
   const scans = new Map<ThreadId, MessageScan>();
   const keepScan = (id: ThreadId, scan: MessageScan) => {
@@ -223,7 +228,7 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
     let messages = 0;
     for (const { receipts } of scans.values()) messages += receipts.size;
     for (const [oldest, { receipts }] of scans) {
-      if (oldest === id || (scans.size <= maxRetainedScans && messages <= maxRetainedMessages)) break;
+      if (oldest === id || messages <= maxRetainedMessages) break;
       scans.delete(oldest);
       messages -= receipts.size;
     }
@@ -239,16 +244,17 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
     readable = true;
   });
   const savedThreads = Effect.fn('TraceDecay.savedThreads')(function* () {
-    const ids: ThreadId[] = [];
+    const rows: { id: ThreadId; interrupted: boolean }[] = [];
     let after: FeatureProjectStoragePage['nextCursor'];
     do {
       const page: FeatureProjectStoragePage = yield* storage.list(collection.localId, {
         prefix: PREFIX, limit: 64, ...(after && { cursor: after }),
       });
-      for (const { key } of page.records) ids.push(key.slice(PREFIX.length) as ThreadId);
+      for (const { key, value } of page.records) rows.push({ id: key.slice(PREFIX.length) as ThreadId,
+        interrupted: JSON.stringify(value).includes(interruptedScanGap) });
       after = page.complete ? undefined : page.nextCursor;
     } while (after);
-    return ids;
+    return rows;
   });
   const checkpointChange = (cursor: string | null) => ({
     type: 'put', key: CHECKPOINT_KEY, value: {
@@ -284,6 +290,10 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
     }
   });
 
+  // The row and the cursor commit together, so the rows of the last run say which scans it still owed.
+  if (cursor !== null) for (const { id, interrupted } of yield* savedThreads())
+    if (interrupted) rescans.set(id, { dueAt: 0, delay: 100 });
+
   while (true) {
     const { page, members } = yield* readWindow(cursor).pipe(
       Effect.catchIf(error => cursor !== null && rejectedCursor(error), () => readWindow(null)),
@@ -294,8 +304,9 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
       scans.clear();
       members.clear();
       unread.clear();
+      rescans.clear();
       // Departed threads go first, so the first commit already drops them.
-      if (readable) for (const id of yield* savedThreads()) members.set(id, 'removed');
+      if (readable) for (const { id } of yield* savedThreads()) members.set(id, 'removed');
       const present: ThreadId[] = [];
       let batch = yield* context.worktrees({ limit: 64 });
       while (true) {
@@ -311,6 +322,9 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
     const changed = members.size > 0;
     const started = performance.now();
     for (const [id, { dueAt }] of unread) if (dueAt <= started && !members.has(id)) members.set(id, 'present');
+    const overdue = [...rescans].filter(([id, { dueAt }]) => dueAt <= started && !members.has(id))
+      .sort(([, a], [, b]) => a.dueAt - b.dueAt);
+    for (const [id] of overdue.slice(0, maxRescans)) members.set(id, 'present');
     // An empty window can advance past other projects' events. Persist that
     // progress so a restart does not replay the window or hit a pruned cursor.
     if (rebuild || members.size > 0 || cursor !== page.cursor) {
@@ -322,7 +336,7 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
         const key = PREFIX + id;
         let change: Change = { type: 'delete', key };
         const scan = scans.get(id);
-        const holdScan = (unread.get(id)?.dueAt ?? 0) > started;
+        const holdScan = (rescans.get(id)?.dueAt ?? 0) > started;
         const history: ThreadHistory = { ...histories.get(id), ...(scan && { messages: scan }), holdScan };
         histories.delete(id);
         scans.delete(id);
@@ -335,11 +349,9 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
             Effect.result,
           );
           if (Result.isSuccess(source)) {
-            if (history.messages?.settled !== false) unread.delete(id);
-            else if (!unread.has(id) && unread.size === maxUnreadThreads)
-              return yield* new FeatureEvidenceError({ reason: 'stale' });
-            else if (holdScan) unread.get(id)!.marked = false;
-            else readLater(id, false);
+            unread.delete(id);
+            if (history.messages?.settled !== false) rescans.delete(id);
+            else if (!holdScan) readLater(rescans, id);
             change = { type: 'put', key, value: bounded(source.success) };
             if (history.messages) keepScan(id, history.messages);
             delete history.messages;
@@ -349,16 +361,22 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
               if (!oldest.done) histories.delete(oldest.value);
             }
           } else if (source.failure._tag !== 'FeatureEvidenceError' || source.failure.reason !== 'invalid-scope') {
-            const owed = unread.get(id);
-            if (!owed && unread.size === maxUnreadThreads) return yield* source.failure;
+            const failing = unread.has(id);
+            if (!failing && unread.size === maxUnreadThreads) return yield* source.failure;
             if (scan) keepScan(id, scan);
             // The marker commits with the cursor, so a restart reads this
             // thread again even though its change event is behind the cursor.
-            readLater(id, true);
-            if (owed?.marked) continue;
+            readLater(unread, id);
+            // Its next successful read scans again.
+            rescans.delete(id);
+            if (failing) continue;
             change = { type: 'put', key, value: yield* unreadThread(id, !clearing) };
-          } else unread.delete(id);
-        } else unread.delete(id);
+          }
+        }
+        if (change.type === 'delete') {
+          unread.delete(id);
+          rescans.delete(id);
+        }
         const size = byteLength(change);
         if (changes.length >= (reset ? 62 : 63) || bytes + size > 230000) {
           yield* publish(checkpointChange(null), changes, reset);
@@ -384,8 +402,8 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
     cursor = page.cursor;
     progress.state = 'ready';
     const wait = evidence.awaitChange(cursor);
-    const nextDue = Math.min(...Array.from(unread.values(), ({ dueAt }) => dueAt));
-    const woke = yield* (unread.size === 0 ? wait
+    const nextDue = Math.min(...Array.from([...unread.values(), ...rescans.values()], ({ dueAt }) => dueAt));
+    const woke = yield* (nextDue === Infinity ? wait
       : wait.pipe(Effect.timeoutOption(Math.max(0, nextDue - performance.now())))).pipe(Effect.result);
     if (Result.isFailure(woke)) {
       if (!rejectedCursor(woke.failure)) return yield* Effect.fail(woke.failure);
