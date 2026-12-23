@@ -54,7 +54,11 @@ const storedReceipts = (host, projectId) => {
   try {
     return db.prepare(`SELECT value_json FROM plugin_project_records
       WHERE collection_id = 'decision-review-receipts' AND project_id = ?`).all(projectId)
-      .map(row => JSON.parse(row.value_json));
+      .map(row => {
+        const { cleared = '', ...receipt } = JSON.parse(row.value_json);
+        assert.match(cleared, /^\.*$/, 'only filler replaces an answer');
+        return receipt;
+      });
   } finally { db.close(); }
 };
 
@@ -577,6 +581,37 @@ test('retracting a decision clears a saved review answer across restart without 
       yield* f.erased(previous, 0);
     }), f.services);
   });
+
+for (const shown of [false, true]) {
+  test(`a retraction leaves no bytes of an answer that ${shown ? 'was already shown' : 'had not settled'}`,
+    { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
+      const hooks = await reviewStorage();
+      // Later writes can reuse part of any space the answer frees. Every fragment must be gone.
+      const f = await retractionHost(t, 'review-bytes-' + shown, { layer: hooks.layer,
+        generate: () => Effect.succeed({ recommendation: 'revise', explanation: 'ZEBRA'.repeat(72) }) });
+      const file = join(dirname(f.host.workspaceRoot), 'host.sqlite');
+      const raw = async () => {
+        const parts = await Promise.all(['', '-wal'].map(suffix => readFile(file + suffix).catch(() => Buffer.alloc(0))));
+        return Buffer.concat(parts).toString('latin1').split('ZEBRA').length - 1;
+      };
+      await f.host.run(Effect.gen(function* () {
+        const binding = yield* f.seed;
+        if (!shown) hooks.loseFirstCheckpointReply();
+        yield* f.ask(binding);
+        yield* f.drainOne;
+        assert.equal((yield* (yield* f.client).read('model-review', binding)).state, shown ? 'ready' : 'pending');
+      }), f.services);
+      assert.ok(await raw() > 0);
+      await f.host.run(Effect.gen(function* () {
+        yield* f.retract(1, 1);
+        yield* f.drain;
+      }), f.services);
+      // Closing T3 empties its write-ahead log.
+      assert.equal(await raw(), 0);
+      assert.deepEqual(f.receipts().map(receipt => [receipt.outcome, receipt.checkpoint]), [['completed', undefined]]);
+      assert.equal(f.sends.length, 1);
+    });
+}
 
 test('retracting one decision keeps another decision\'s unsettled review answer',
   { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {

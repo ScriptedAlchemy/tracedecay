@@ -106,6 +106,11 @@ test('curation reads past newer decisions from another worktree', async () => {
     matches: [{ ...records.at(-1).value, source: 'matching' }],
   });
 
+  const { value: vote } = saved;
+  saved.value = { ...vote, verdict: 'remove' };
+  await assert.rejects(review(), { reason: 'invalid-record' });
+  saved.value = vote;
+
   records.unshift(...[9, 8, 7, 6].map(revision => ({
     key: decisionKey(path, revision), schemaVersion: decisions.schemaVersion,
     value: { ...records[0].value, revision },
@@ -114,6 +119,17 @@ test('curation reads past newer decisions from another worktree', async () => {
   for (const record of records.slice(4)) record.value.worktree = binding.worktree;
   assert.deepEqual(encode(await run(decisionCurationReader, decode(binding))),
     ready(1, [5, 4, 3, 2].map(revision => row(revision, null)), [], true));
+});
+
+test('retraction cleanup refuses a malformed vote', async () => {
+  const key = decisionKey(path, 1);
+  const vote = { path, worktree: 'a'.repeat(64), digest: 'b'.repeat(64), ...row(1, 'unhelpful'), feedbackRevision: 1 };
+  const clear = value => Effect.runPromise(knowledge.tasks[0].run({ path, revision: 1 }).pipe(
+    Effect.provideService(FeatureProjectStorage, { read: collection => Effect.succeed({ revision: 1,
+      record: collection === decisionFeedbackStorage.declaration.localId ? { key, schemaVersion: 1, value } : null }) }),
+  ));
+  assert.equal((await clear(vote)).projectWrites, undefined);
+  await assert.rejects(clear({ ...vote, verdict: 7 }), { reason: 'unavailable' });
 });
 
 test('the T3 command persists idempotent feedback and reviews fresh decisions', {
