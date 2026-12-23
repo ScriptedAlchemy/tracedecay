@@ -7,7 +7,8 @@ import { featureHostCompatibility } from '@t3tools/plugin-api/feature-sharing';
 import { createAdoptionMaintenance } from '../src/adoption/operator.ts';
 import { adoptedDecisions, adoptedSummaries } from '../src/adoption/read.ts';
 import { readAdoptedDecisions, readAdoptedSummaries } from '../src/adoption/readDefinition.ts';
-import { preservedHandoff } from '../src/adoption/schema.ts';
+import { decodeAdoptionExport, preservedHandoff } from '../src/adoption/schema.ts';
+import { snapshotPlan } from '../src/adoption/pages.ts';
 import { adoptionCollection } from '../src/adoption/store.ts';
 import { searchBackgroundConsumers } from '../src/backgroundConsumerSearch.ts';
 import { inspectBoat } from '../src/impactHost.ts';
@@ -260,11 +261,8 @@ test('v2 hands off an inline v1 snapshot without replacing it and fences v1 read
   assert.equal(row.minimum_reader_version, 2);
 });
 
-test('a large project resumes an interrupted import and publishes only a complete, reviewed snapshot', options, async t => {
-  const db = await adoptionHost(t, [message]);
-  const sqlite = new DatabaseSync(db.root + '/host.sqlite');
-  t.after(() => sqlite.close());
-  const read = input => db.read(ordinary, ordinaryPlugin, 'adopted-summaries', input);
+// 37 parts in 10 storage commits.
+function largeProject() {
   const summaries = Array.from({ length: 4000 }, (_, i) => ({
     ...fixture.payload.summaries[0], id: sha('summary' + i), position: String(i + 1),
     sources: [{ ...fixture.payload.summaries[0].sources[0], digest: i ? sha('text' + i) : sha(text) }],
@@ -272,8 +270,94 @@ test('a large project resumes an interrupted import and publishes only a complet
   const facts = Array.from({ length: 518 }, (_, i) => ({
     id: sha('decision' + i), status: 'saved', revision: 1, sources: [], content: sha('value' + i),
   }));
-  const large = { ...fixture, payload: { type: 'snapshot', facts, summaries,
-    counts: { facts: facts.length, summaries: summaries.length } } };
+  return { summaries, large: { ...fixture, payload: { type: 'snapshot', facts, summaries,
+    counts: { facts: facts.length, summaries: summaries.length } } } };
+}
+
+test('a rival batch or retraction between import batches stays invisible and is never this task\'s success', options, async t => {
+  const { large } = largeProject();
+  const snapshot = await approve(large);
+  const handoff = await approve(preservedHandoff({ digest: snapshot.approvalDigest, export: large }), 'handoff');
+  // Plan from the decoded export, exactly as the task does.
+  const { commits: plan } = await Effect.runPromise(decodeAdoptionExport(snapshot.json).pipe(
+    Effect.flatMap(value => snapshotPlan({ digest: snapshot.approvalDigest, export: value }))));
+  const retraction = await approve({ ...fixture, revision: 11, payload: { type: 'retraction', previousRevision: 10 } });
+  const sql = value => "'" + JSON.stringify(value).replaceAll("'", "''") + "'";
+  const where = "collection_id = 'project-adoption' AND project_id = NEW.project_id AND plugin_id = NEW.plugin_id";
+  // Another task's commit lands inside this task's transaction, right after its batch at `revision`.
+  const rival = (sqlite, revision, body) => sqlite.exec(`CREATE TRIGGER rival AFTER INSERT ON plugin_project_commits
+    WHEN NEW.collection_id = 'project-adoption' AND NEW.revision = ${revision} AND NEW.owner_key != 'task:rival' BEGIN
+    ${body}
+    UPDATE plugin_project_collections SET revision = ${revision + 1} WHERE ${where};
+    INSERT INTO plugin_project_commits (plugin_id, collection_id, project_id, owner_key, actor_session_id, mutation_id,
+      command_id, request_hash, revision) VALUES (NEW.plugin_id, NEW.collection_id, NEW.project_id, 'task:rival', NULL,
+      'rival.${revision}', 'rival', 'rival', ${revision + 1});
+    END`);
+  const open = async () => {
+    const db = await adoptionHost(t, [message]);
+    const sqlite = new DatabaseSync(db.root + '/host.sqlite');
+    t.after(() => sqlite.close());
+    const read = input => db.read(ordinary, ordinaryPlugin, 'adopted-summaries', input);
+    return { db, sqlite, read };
+  };
+
+  // The identical import's third batch, written by a rival, is resumed rather than rewritten.
+  {
+    const { db, sqlite, read } = await open();
+    rival(sqlite, 2, plan[2].changes.map(change => `INSERT INTO plugin_project_records
+      (plugin_id, collection_id, project_id, record_key, schema_version, value_json)
+      VALUES (NEW.plugin_id, NEW.collection_id, NEW.project_id, '${change.key}', 2, ${sql(change.value)});`).join('\n'));
+    sqlite.exec(`CREATE TRIGGER interrupt_adoption BEFORE INSERT ON plugin_project_commits
+      WHEN NEW.collection_id = 'project-adoption' AND NEW.revision = 6 BEGIN SELECT RAISE(ABORT, 'fixture interruption'); END`);
+    assert.deepEqual(await db.invoke(prepare(snapshot)), refused('storage-unavailable'));
+    sqlite.exec('DROP TRIGGER interrupt_adoption; DROP TRIGGER rival');
+    assert.equal(db.commits(), 5);
+    assert.deepEqual(await read({}), { state: 'unavailable' });
+    assert.deepEqual(await db.invoke(prepare({ action: 'inspect' })), { status: 'inspected', stored: null });
+    assert.deepEqual(await db.invoke(prepare(handoff)), refused('stale-handoff'));
+    assert.deepEqual(await read({}), { state: 'unavailable' });
+    assert.deepEqual(await db.invoke(prepare(snapshot)), { status: 'applied', collectionRevision: 10, replayed: false });
+    assert.deepEqual(await db.invoke(prepare(snapshot)), { status: 'applied', collectionRevision: 10, replayed: true });
+    assert.deepEqual(await read({}), { state: 'unavailable' });
+    assert.deepEqual(await db.invoke(prepare(handoff)), { status: 'handed-off', collectionRevision: 11, replayed: false });
+    assert.equal((await read({})).summaries.length > 0, true);
+  }
+
+  // A retraction between batches wins; the interrupted import neither resumes nor reports success.
+  {
+    const { db, sqlite, read } = await open();
+    const withdrawn = { clearedRevision: 2, record: { digest: retraction.approvalDigest, export: JSON.parse(retraction.json) } };
+    rival(sqlite, 2, `DELETE FROM plugin_project_records WHERE ${where};
+      INSERT INTO plugin_project_records (plugin_id, collection_id, project_id, record_key, schema_version, value_json)
+      VALUES (NEW.plugin_id, NEW.collection_id, NEW.project_id, 'adoption', 2, ${sql(withdrawn)});`);
+    assert.deepEqual(await db.invoke(prepare(snapshot)), refused('retracted'));
+    sqlite.exec('DROP TRIGGER rival');
+    const retracted = { state: 'retracted', revision: 11, digest: retraction.approvalDigest, collectionRevision: 3 };
+    assert.deepEqual(await read({}), retracted);
+    assert.deepEqual(await db.invoke(prepare(snapshot)), refused('retracted'));
+    assert.deepEqual(await db.invoke(prepare(handoff)), refused('retracted'));
+    assert.deepEqual(await read({}), retracted);
+    assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM plugin_project_records WHERE collection_id = 'project-adoption'").get().n, 1);
+  }
+
+  // Two queued identical imports write one set of batches, in whichever order the worker drains them.
+  {
+    const { db, sqlite } = await open();
+    await db.invoke(prepare(snapshot), scope, { interrupt: true });
+    const { replayed: _, ...applied } = await db.invoke(prepare(snapshot));
+    assert.deepEqual(applied, { status: 'applied', collectionRevision: 10 });
+    assert.deepEqual({ ...sqlite.prepare(`SELECT COUNT(DISTINCT owner_key) AS owners, COUNT(*) AS n FROM plugin_project_commits
+      WHERE collection_id = 'project-adoption'`).get() }, { owners: 1, n: 10 });
+    assert.deepEqual(await db.invoke(prepare(snapshot)), { status: 'applied', collectionRevision: 10, replayed: true });
+  }
+});
+
+test('a large project resumes an interrupted import and publishes only a complete, reviewed snapshot', options, async t => {
+  const db = await adoptionHost(t, [message]);
+  const sqlite = new DatabaseSync(db.root + '/host.sqlite');
+  t.after(() => sqlite.close());
+  const read = input => db.read(ordinary, ordinaryPlugin, 'adopted-summaries', input);
+  const { large, summaries } = largeProject();
   const snapshot = await approve(large);
   const handoff = await approve(preservedHandoff({ digest: snapshot.approvalDigest, export: large }), 'handoff');
   sqlite.exec(`CREATE TRIGGER interrupt_adoption BEFORE INSERT ON plugin_project_commits
