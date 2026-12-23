@@ -5,11 +5,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tracedecay_code_extraction::ExtractedSchemaEvidenceV1;
 use tracedecay_domain::{
-    BoundedSanitizedText, ChunkLogicalIdentityV1, ChunkerRevision, CodeSearchChunkAnchorV1,
+    BoundedChunkText, ChunkLogicalIdentityV1, ChunkerRevision, CodeSearchChunkAnchorV1,
     CodeSearchChunkGrainV1, CodeSearchChunkId, CodeSearchChunkV1, ComplexityAnalysisV1,
     ContentDigest, ExactTechnicalTermKindV1, ExactTechnicalTermV1, FileIdentityDigest,
-    LanguageDescriptorRevision, SensitivityDecision, SourceSpan, SymbolIdentityDigest,
-    SymbolOccurrenceId,
+    LanguageDescriptorRevision, SourceSpan, SymbolIdentityDigest, SymbolOccurrenceId,
 };
 
 use crate::chunks::{
@@ -61,7 +60,8 @@ use super::*;
 /// Revision 25 lets a successor reference the immutable packs of its parent
 /// for unchanged extents. It writes new extents plus the still-required
 /// extents of any inherited pack folded to keep the pack count bounded.
-pub const SEALED_GENERATION_FORMAT_REVISION_V1: u32 = 25;
+/// Revision 26 drops the sanitizer, privacy and sensitivity fields.
+pub const SEALED_GENERATION_FORMAT_REVISION_V1: u32 = 26;
 
 /// The typed refusal for a sealed generation this build no longer reads.
 pub fn superseded_sealed_generation_revision(revision: u32) -> CodeIndexProductionErrorV1 {
@@ -76,7 +76,7 @@ pub const MAX_SEALED_CODE_GENERATION_BYTES_V1: u64 = 2 * 1024 * 1024 * 1024;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct PersistedFileGenerationArtifactsV1 {
-    pub(super) authority: ReceiptBoundCodeFileAuthorityV1,
+    pub(super) authority: BoundCodeFileAuthorityV1,
     pub(super) extraction: ExtractionBatchV1,
     pub(super) artifacts: CodeFileIndexArtifactsV1,
 }
@@ -86,7 +86,7 @@ pub(super) struct PersistedFileGenerationArtifactsV1 {
 ///
 /// Every chunk of one file shares the file's generation and occurrence
 /// (enforced by [`CodeFileChunksV1::validate`]) and, in production, its
-/// descriptor, chunker, sanitizer, and sensitivity decision. The row form
+/// descriptor and chunker. The row form
 /// therefore drops the two anchors, hoists the per-file constants into
 /// `chunk_defaults` (a row still carries its own value when it differs, so
 /// the form is lossless), names a same-file parent by chunk index, and omits
@@ -95,7 +95,7 @@ pub(super) struct PersistedFileGenerationArtifactsV1 {
 /// every restored row then passes the same chunk validation as a revision-1
 /// row before it can be served.
 ///
-/// Every chunk's text is a span of the file's one sanitized source, and a
+/// Every chunk's text is a span of the file's one source, and a
 /// chunk's exact terms are spans of its text, so the file stores the source
 /// its chunks cover once ([`ChunkTextBaseV1`]) and rows keep only spans. A
 /// chunk's content digest is the digest of that text and is recomputed. Clone
@@ -134,10 +134,7 @@ pub(super) struct FileScopeIdentityV1 {
 }
 
 impl FileScopeIdentityV1 {
-    pub(super) fn of(
-        manifest: &CodeGenerationManifestV1,
-        snapshot: &SanitizedCodeSnapshotV1,
-    ) -> Self {
+    pub(super) fn of(manifest: &CodeGenerationManifestV1, snapshot: &CodeSnapshotV1) -> Self {
         Self {
             project_id: manifest.project_id.clone(),
             repository_id: snapshot.repository.clone(),
@@ -236,7 +233,7 @@ struct PersistedFileChunksV2 {
     chunks: Vec<PersistedChunkV2>,
 }
 
-/// The maximal source ranges a file's chunks cover, and the sanitized text of
+/// The maximal source ranges a file's chunks cover, and the text of
 /// those ranges concatenated in order. Overlapping chunks (a body, its
 /// members, its signature) therefore share one stored copy of their bytes.
 #[derive(Serialize)]
@@ -262,7 +259,7 @@ impl ChunkTextBaseV1 {
         let mut derived = vec![false; rows.len()];
         for index in order {
             let chunk = &rows[index];
-            derived[index] = base.admit(chunk.anchor.source_span, chunk.sanitized_text.as_str());
+            derived[index] = base.admit(chunk.anchor.source_span, chunk.text.as_str());
         }
         (base, derived)
     }
@@ -400,11 +397,8 @@ impl<'a> PersistedExactTermRefV1<'a> {
         chunk: &CodeSearchChunkV1,
         term: &'a ExactTechnicalTermV1,
     ) -> Result<Self, CodeIndexProductionErrorV1> {
-        if term_bytes(
-            chunk.sanitized_text.as_str(),
-            chunk.anchor.source_span,
-            term.span(),
-        ) != Some(term.original_bytes())
+        if term_bytes(chunk.text.as_str(), chunk.anchor.source_span, term.span())
+            != Some(term.original_bytes())
         {
             return Err(CodeIndexProductionErrorV1::Contract(
                 "sealed chunk exact term is not its chunk text at its span".to_owned(),
@@ -578,8 +572,6 @@ fn term_bytes(text: &str, chunk_span: SourceSpan, term_span: SourceSpan) -> Opti
 struct PersistedChunkDefaultsRefV2<'a> {
     language_descriptor_revision: &'a LanguageDescriptorRevision,
     chunker_revision: &'a ChunkerRevision,
-    sanitizer_revision: &'a SanitizerRevision,
-    sensitivity: &'a SensitivityDecision,
 }
 
 #[derive(Deserialize)]
@@ -587,8 +579,6 @@ struct PersistedChunkDefaultsRefV2<'a> {
 struct PersistedChunkDefaultsV2 {
     language_descriptor_revision: LanguageDescriptorRevision,
     chunker_revision: ChunkerRevision,
-    sanitizer_revision: SanitizerRevision,
-    sensitivity: SensitivityDecision,
 }
 
 #[derive(Serialize)]
@@ -614,15 +604,11 @@ struct PersistedChunkRefV2<'a> {
     language_descriptor_revision: Option<&'a LanguageDescriptorRevision>,
     #[serde(skip_serializing_if = "Option::is_none")]
     chunker_revision: Option<&'a ChunkerRevision>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    sanitizer_revision: Option<&'a SanitizerRevision>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    sensitivity: Option<&'a SensitivityDecision>,
     exact_terms: Vec<PersistedExactTermRefV1<'a>>,
     subtokens: &'a [String],
     /// Present only when the file's text base does not hold it at its span.
     #[serde(skip_serializing_if = "Option::is_none")]
-    sanitized_text: Option<&'a BoundedSanitizedText>,
+    text: Option<&'a BoundedChunkText>,
 }
 
 #[derive(Deserialize)]
@@ -645,14 +631,10 @@ struct PersistedChunkV2 {
     language_descriptor_revision: Option<LanguageDescriptorRevision>,
     #[serde(default)]
     chunker_revision: Option<ChunkerRevision>,
-    #[serde(default)]
-    sanitizer_revision: Option<SanitizerRevision>,
-    #[serde(default)]
-    sensitivity: Option<SensitivityDecision>,
     exact_terms: Vec<PersistedExactTermV1>,
     subtokens: Vec<String>,
     #[serde(default)]
-    sanitized_text: Option<BoundedSanitizedText>,
+    text: Option<BoundedChunkText>,
 }
 
 impl<'a> PersistedFileGenerationArtifactsRefV2<'a> {
@@ -660,7 +642,7 @@ impl<'a> PersistedFileGenerationArtifactsRefV2<'a> {
     /// generation, rather than persisting a row that restores differently.
     pub(super) fn new(
         scope: &FileScopeIdentityV1,
-        authority: &'a ReceiptBoundCodeFileAuthorityV1,
+        authority: &'a BoundCodeFileAuthorityV1,
         extraction: &'a ExtractionBatchV1,
         artifacts: &'a CodeFileIndexArtifactsV1,
     ) -> Result<Self, CodeIndexProductionErrorV1> {
@@ -676,8 +658,6 @@ impl<'a> PersistedFileGenerationArtifactsRefV2<'a> {
         let defaults = rows.first().map(|first| PersistedChunkDefaultsRefV2 {
             language_descriptor_revision: &first.language_descriptor_revision,
             chunker_revision: &first.chunker_revision,
-            sanitizer_revision: &first.sanitizer_revision,
-            sensitivity: &first.sensitivity,
         });
         let row_index = rows
             .iter()
@@ -744,7 +724,7 @@ impl<'a> PersistedFileGenerationArtifactsRefV2<'a> {
                     grain: chunk.anchor.grain,
                     ordinal: chunk.anchor.ordinal,
                     content_digest: (chunk.content_digest
-                        != content_digest(chunk.sanitized_text.as_str().as_bytes()))
+                        != content_digest(chunk.text.as_str().as_bytes()))
                     .then_some(&chunk.content_digest),
                     language_descriptor_revision: own_unless_default(
                         &chunk.language_descriptor_revision,
@@ -756,23 +736,13 @@ impl<'a> PersistedFileGenerationArtifactsRefV2<'a> {
                         &chunk.chunker_revision,
                         defaults.as_ref().map(|defaults| defaults.chunker_revision),
                     ),
-                    sanitizer_revision: own_unless_default(
-                        &chunk.sanitizer_revision,
-                        defaults
-                            .as_ref()
-                            .map(|defaults| defaults.sanitizer_revision),
-                    ),
-                    sensitivity: own_unless_default(
-                        &chunk.sensitivity,
-                        defaults.as_ref().map(|defaults| defaults.sensitivity),
-                    ),
                     exact_terms: chunk
                         .exact_terms
                         .iter()
                         .map(|term| PersistedExactTermRefV1::new(chunk, term))
                         .collect::<Result<_, _>>()?,
                     subtokens: &chunk.subtokens,
-                    sanitized_text: (!derived_text).then_some(&chunk.sanitized_text),
+                    text: (!derived_text).then_some(&chunk.text),
                 })
             })
             .collect::<Result<_, CodeIndexProductionErrorV1>>()?;
@@ -870,7 +840,7 @@ impl PersistedFileGenerationArtifactsV2 {
         symbol_occurrences: &[SymbolOccurrenceId],
         symbol_identities: &[SymbolIdentityDigest],
     ) -> Result<PersistedFileGenerationArtifactsV1, CodeIndexProductionErrorV1> {
-        let authority = ReceiptBoundCodeFileAuthorityV1 {
+        let authority = BoundCodeFileAuthorityV1 {
             project_id: scope.project_id.clone(),
             repository_id: scope.repository_id.clone(),
             logical_path: self.authority.logical_path,
@@ -943,21 +913,21 @@ impl PersistedFileGenerationArtifactsV2 {
                     ));
                 }
             };
-            let sanitized_text = match chunk.sanitized_text {
+            let text = match chunk.text {
                 Some(explicit) => explicit,
-                None => BoundedSanitizedText::new(text.slice(chunk.source_span)?)
+                None => BoundedChunkText::new(text.slice(chunk.source_span)?)
                     .map_err(|error| CodeIndexProductionErrorV1::Contract(error.to_string()))?,
             };
             let exact_terms = chunk
                 .exact_terms
                 .into_iter()
                 .map(|term| {
-                    let bytes = term_bytes(sanitized_text.as_str(), chunk.source_span, term.span)
+                    let bytes = term_bytes(text.as_str(), chunk.source_span, term.span)
                         .ok_or_else(|| {
-                        CodeIndexProductionErrorV1::Contract(
-                            "sealed chunk exact term span is outside its chunk text".to_owned(),
-                        )
-                    })?;
+                            CodeIndexProductionErrorV1::Contract(
+                                "sealed chunk exact term span is outside its chunk text".to_owned(),
+                            )
+                        })?;
                     let symbol_occurrence_id = match term.symbol_occurrence_id {
                         None if term.kind == ExactTechnicalTermKindV1::WholeSymbol => {
                             chunk.symbol_occurrence_id.clone()
@@ -975,7 +945,7 @@ impl PersistedFileGenerationArtifactsV2 {
                 .collect::<Result<Vec<_>, _>>()?;
             let content_digest = chunk
                 .content_digest
-                .unwrap_or_else(|| content_digest(sanitized_text.as_str().as_bytes()));
+                .unwrap_or_else(|| content_digest(text.as_str().as_bytes()));
             chunks.push(Arc::new(CodeSearchChunkV1 {
                 id: id.clone(),
                 anchor: CodeSearchChunkAnchorV1 {
@@ -1004,25 +974,9 @@ impl PersistedFileGenerationArtifactsV2 {
                             .map(|defaults| defaults.chunker_revision.clone())
                     })
                     .ok_or_else(|| missing_default("chunker_revision"))?,
-                sanitizer_revision: chunk
-                    .sanitizer_revision
-                    .or_else(|| {
-                        defaults
-                            .as_ref()
-                            .map(|defaults| defaults.sanitizer_revision.clone())
-                    })
-                    .ok_or_else(|| missing_default("sanitizer_revision"))?,
-                sensitivity: chunk
-                    .sensitivity
-                    .or_else(|| {
-                        defaults
-                            .as_ref()
-                            .map(|defaults| defaults.sensitivity.clone())
-                    })
-                    .ok_or_else(|| missing_default("sensitivity"))?,
                 exact_terms,
                 subtokens: chunk.subtokens,
-                sanitized_text,
+                text,
             }));
         }
         let symbol_spans = published_symbol_spans(chunks.iter().map(Arc::as_ref));
@@ -1078,7 +1032,7 @@ impl PersistedFileGenerationArtifactsV2 {
 
 pub(super) struct StreamingPersistedPublishedGenerationV1 {
     pub(super) manifest: CodeGenerationManifestV1,
-    pub(super) snapshot: SanitizedCodeSnapshotV1,
+    pub(super) snapshot: CodeSnapshotV1,
     pub(super) repository_parse_identity: CodeIndexRepositoryParseIdentityV1,
     pub(super) ignored_source_admissions: Vec<CodeIndexIgnoredSourceAdmissionV1>,
     pub(super) ignored_source_admissions_digest: ManifestDigest,
@@ -1298,7 +1252,6 @@ pub(super) fn assemble_published_generation(
         attribution_build: Arc::new(Mutex::new(
             tracedecay_domain::ProviderEvaluationStateV1::Indexing,
         )),
-        chunk_policy: OnceLock::new(),
         retained_bytes: OnceLock::new(),
         decode_peak_growth_bytes: None,
     };

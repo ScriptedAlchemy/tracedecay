@@ -1708,6 +1708,41 @@ it('draws the same travelling agent once while the walker stays at the first gat
   expect(bodies()).toHaveLength(0);
 });
 
+it('paces nearby work like the water, and keeps live work and search signs out of a replay', () => {
+  vi.spyOn(performance, 'now').mockImplementation(() => now);
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+  const { scene: world, canvas } = mount();
+  const front = { workshop: 'worker.ts', hall: 'Local', growth: 1 } as const;
+  const entries = Array.from({ length: 40 }, (_, i) => ({ path: `src/a${i}.ts`, folder: false, files: 1, extension: '.ts', changed: 0 }));
+  const sites = districtPlaces([], { checkoutId: 'local', total: entries.length, entries, largest: [] });
+  const site = sites.at(-1)!, road = districtRoute(site);
+  const surface = world.streets(() => coast.render());
+  const coast = coastalScene(surface, front, surface.wake, vi.fn());
+  mounted.push({ close() { coast.close(); } });
+  coast.updateDistrict(sites, [], front, new Map([['lead', road.path]]));
+  const show = (replay?: Parameters<typeof world.update>[7]) =>
+    world.update([[lead('test')]], null, false, false, false, new Map(), null, replay);
+  const agent = { name: 'Lead', actorId: 'lead', threadId: 'thread-lead', active: true, status: 'active' as const, requests: 0, role: 'gate' as const,
+    visit: { scope: 'local', path: site.entry!.path, key: site.key, at: 1, reason: 'Last edit' } };
+  show();
+  coast.cast([agent]);
+  coast.signs([{ key: site.key, path: site.entry!.path, actors: ['lead'] }]);
+  coast.position({ path: road.path, distance: road.length, side: 0, facing: 1 }, 0);
+  firstFrame();
+  coast.render();
+  expect(coast.flowing, 'no water in this view').toBe(false);
+  coast.cast([{ ...agent, work: 'testing' }]);
+  now += 2000;
+  coast.render();
+  expect(coast.flowing).toBe(true);
+  const sign = rendered.get(canvas)!.scene.getObjectByName('search-sign')!;
+  expect(sign.visible).toBe(true);
+  show({ moment: { time: 0, records: [] }, reducedMotion: false });
+  coast.render();
+  expect(coast.flowing).toBe(false);
+  expect(sign.visible).toBe(false);
+});
+
 it('centers on the mounted upper plaza through prop occluders and keeps its grade when dragged', () => {
   const { scene: world, canvas } = mount();
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);

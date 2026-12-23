@@ -41,8 +41,6 @@ test('emitted workspace panel retries an uncertain decision with its original co
         async command(identity, domain, command, input, options) {
           const { scope, commandId } = options;
           const replayed = window.saves.some(save => save.commandId === commandId);
-          if (input.note?.includes('482913')) return { ok: false, commandId, code: 'refused', retryable: false,
-            uncertain: false, pluginError: { reason: 'credentials', note: 'Use [TraceDecay redacted: credential assignment]' } };
           window.saves.push({ domain, command: command.localId, version: command.version, input, scope, commandId });
           if (input.note !== 'Second decision' && !replayed)
             return { ok: false, commandId, code: 'deadline', uncertain: true };
@@ -129,7 +127,7 @@ test('emitted workspace panel retries an uncertain decision with its original co
             digest: 'a'.repeat(64), worktree: (changedCheckout ? 'c' : 'b').repeat(64), sourceDigest: 'sanitized', reused: false,
             omitted: 0, symbols: [], callers: [entry], tests: [], coverage: {
               state: 'partial', scope: 'supplied_files', relationSemantics: 'static_candidates',
-              filesListed: 1, filesIndexed: 1, filesUnsupported: 0, filesWithheld: 0, filesPartial: 0,
+              filesListed: 1, filesIndexed: 1, filesUnsupported: 0, filesPartial: 0,
               testAttributionLimited: false, testProviderState: 'ready', edgeAbstentions: 0, resultLimitReached: false,
             },
           } } };
@@ -249,13 +247,6 @@ test('emitted workspace panel retries an uncertain decision with its original co
     await button('Inspect').click();
     await caller.waitFor();
     assert.equal(await page.getByLabel('Decision for this file').inputValue(), 'Keep this public');
-    const draft = page.getByLabel('Decision for this file');
-    await draft.fill('Use password=482913');
-    await button('Save decision').click();
-    await page.getByText(/not saved because the note appears to contain a credential/).waitFor();
-    assert.equal(await draft.inputValue(), 'Use [TraceDecay redacted: credential assignment]');
-    assert.equal(await button('Save decision').isEnabled(), true, 'the author can reword the draft and save it');
-    await draft.fill('Keep this public');
     await page.getByRole('button', { name: 'Save decision' }).click();
     await page.getByText(/Save status unknown/).waitFor();
     assert.equal(await page.getByLabel('Repository path').isDisabled(), true);
@@ -494,7 +485,7 @@ test('Bramblewick replays recorded work from canonical T3 storage',
     const { outcome, first } = await run(Effect.gen(function* () {
       const end = performance.now() + 10000;
       let response = yield* readRoster();
-      while (response.outcome.status === 'busy' && performance.now() < end) {
+      while (['busy', 'saved'].includes(response.outcome.status) && performance.now() < end) {
         yield* Effect.sleep('35 millis');
         response = yield* readRoster();
       }

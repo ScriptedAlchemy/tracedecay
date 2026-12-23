@@ -28,6 +28,7 @@ import { expandDelegation } from './delegation/expand.ts';
 import { decisionContext } from './context.ts';
 import { keepLand, landStorage, readLand } from './land.ts';
 import { decisionReview, decisionReviewReceiptStorage, modelReviewReader } from './curation/assist.ts';
+import { clearLeftoverAnswers } from './curation/leftoverAnswers.ts';
 import { decisionCuration, decisionCurationReader, decisionFeedbackStorage } from './curation/host.ts';
 import { decisionSearch } from './decisionSearch.ts';
 import { maxRefusals, readThread, type ThreadHistory } from './evidence.ts';
@@ -70,7 +71,11 @@ const transient = (error: unknown) =>
   (isWorkerError(error) && ['unavailable', 'storage'].includes(error.reason)) ||
   (isStorageError(error) && ['unavailable', 'storage', 'conflict', 'stale'].includes(error.reason));
 
-type Progress = { state: 'updating' | 'retrying' | 'ready'; delay: number };
+type Progress = {
+  state: 'updating' | 'retrying' | 'ready'; delay: number;
+  readonly cache: string;
+  readonly worktrees: FeatureProjectWorker['Service']['worktrees'];
+};
 const workers = new Map<string, Progress>();
 const projectKey = (scope: { environmentId: string; projectId: string }) =>
   JSON.stringify([scope.environmentId, scope.projectId]);
@@ -200,6 +205,8 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
   let watermark = saved?.watermark;
   let lastReplayGap = saved?.lastReplayGap;
   let revision = initial.revision;
+  // Rows in this worker's format stay readable during a rebuild. Any others are cleared first.
+  let readable = checkpoint?.cache === cache;
   const unread = new Set<ThreadId>(saved?.unread as readonly ThreadId[] | undefined);
   let unreadDelay = 100;
   const histories = new Map<ThreadId, ThreadHistory>();
@@ -211,6 +218,19 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
       changes: reset ? [{ type: 'clear' }, checkpoint, ...updates] : [checkpoint, ...updates],
     });
     revision = committed.revision;
+    readable = true;
+  });
+  const savedThreads = Effect.fn('TraceDecay.savedThreads')(function* () {
+    const ids: ThreadId[] = [];
+    let after: FeatureProjectStoragePage['nextCursor'];
+    do {
+      const page: FeatureProjectStoragePage = yield* storage.list(collection.localId, {
+        prefix: PREFIX, limit: 64, ...(after && { cursor: after }),
+      });
+      for (const { key } of page.records) ids.push(key.slice(PREFIX.length) as ThreadId);
+      after = page.complete ? undefined : page.nextCursor;
+    } while (after);
+    return ids;
   });
   const checkpointChange = (cursor: string | null) => ({
     type: 'put', key: CHECKPOINT_KEY, value: {
@@ -255,11 +275,18 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
       histories.clear();
       members.clear();
       unread.clear();
+      // Departed threads go first, so the first commit already drops them.
+      if (readable) for (const id of yield* savedThreads()) members.set(id, 'removed');
+      const present: ThreadId[] = [];
       let batch = yield* context.worktrees({ limit: 64 });
       while (true) {
-        for (const row of batch.items) if (!row.archived) members.set(row.threadId, 'present');
+        for (const row of batch.items) if (!row.archived) present.push(row.threadId);
         if (batch.complete) break;
         batch = yield* context.worktrees({ limit: 64, afterThreadId: batch.nextThreadId! });
+      }
+      for (const id of present) {
+        members.delete(id);
+        members.set(id, 'present');
       }
     }
     const changed = members.size > 0;
@@ -268,7 +295,8 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
     // progress so a restart does not replay the window or hit a pruned cursor.
     if (rebuild || members.size > 0 || cursor !== page.cursor) {
       let changes: Change[] = [];
-      let reset = rebuild;
+      const clearing = rebuild && !readable;
+      let reset = clearing;
       let bytes = 0;
       for (const [id, membership] of members) {
         const key = PREFIX + id;
@@ -298,7 +326,7 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
             // thread again even though its change event is behind the cursor.
             unread.add(id);
             unreadDelay = 100;
-            change = { type: 'put', key, value: yield* unreadThread(id, !rebuild) };
+            change = { type: 'put', key, value: yield* unreadThread(id, !clearing) };
           } else unread.delete(id);
         } else unread.delete(id);
         const size = byteLength(change);
@@ -320,7 +348,7 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
       }
       watermark = page.watermark;
       // Another failed retry has nothing to add to the last publication.
-      if (reset || changed || changes.length > 0 || cursor !== page.cursor)
+      if (rebuild || changed || changes.length > 0 || cursor !== page.cursor)
         yield* publish(checkpointChange(page.cursor), changes, reset);
     }
     cursor = page.cursor;
@@ -342,8 +370,9 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
 
 // A durable checkpoint can be behind on restart. Only the current worker can attest to catch-up.
 export const synchronize = Effect.gen(function* () {
-  const key = projectKey((yield* FeatureProjectWorker).project);
-  const progress: Progress = { state: 'updating', delay: 100 };
+  const { project, cache, worktrees } = yield* FeatureProjectWorker;
+  const key = projectKey(project);
+  const progress: Progress = { state: 'updating', delay: 100, cache: cache.revision, worktrees };
   const run = Effect.gen(function* () {
     while (true) {
       const result = yield* follow(progress).pipe(Effect.result);
@@ -364,7 +393,15 @@ export const synchronize = Effect.gen(function* () {
       yield* Effect.sleep('1 second');
     }
   });
-  yield* Effect.all([run, land], { concurrency: 'unbounded', discard: true }).pipe(Effect.ensuring(Effect.sync(() => {
+  // Once per worker start. The project's owner already asked for this by retracting. If storage
+  // stays unavailable, the next start tries again.
+  const leftovers = clearLeftoverAnswers.pipe(
+    Effect.retry({ while: transient, times: 10, schedule: Schedule.min([Schedule.exponential('1 second'), Schedule.spaced('1 minute')]) }),
+    Effect.flatMap(skipped => skipped === 0 ? Effect.void :
+      Effect.logWarning('Cleanup of retracted reviews skipped unreadable records', { projectKey: key, skipped })),
+    Effect.catch(() => Effect.logWarning('Cleanup of retracted reviews stopped', { projectKey: key })),
+  );
+  yield* Effect.all([run, land, leftovers], { concurrency: 'unbounded', discard: true }).pipe(Effect.ensuring(Effect.sync(() => {
     if (workers.get(key) === progress) workers.delete(key);
   })));
 });
@@ -396,6 +433,24 @@ const countProjectActors = Effect.fn('TraceDecay.countProjectActors')(function* 
   return undefined;
 });
 
+// A saved row can outlive its thread's place in the project until the worker commits. Ask T3 now.
+const confirmThreads = Effect.fn('TraceDecay.confirmThreads')(function* (
+  worktrees: Progress['worktrees'], ids: readonly string[], after?: string,
+) {
+  const sought = new Set(ids);
+  const present = new Set<string>();
+  const last = ids.reduce((a, b) => a > b ? a : b, '');
+  let afterThreadId = after as ThreadId | undefined;
+  while (sought.size > 0) {
+    const page = yield* worktrees({ limit: 64, ...(afterThreadId && { afterThreadId }) }).pipe(
+      Effect.mapError(() => new FeatureProjectStorageError({ reason: 'unavailable' })));
+    for (const { threadId, archived } of page.items) if (sought.delete(threadId) && !archived) present.add(threadId);
+    if (page.complete || page.nextThreadId === undefined || page.nextThreadId >= last) break;
+    afterThreadId = page.nextThreadId;
+  }
+  return present;
+});
+
 const read = implementFeatureOperation(readSquad, Effect.fn('TraceDecay.squad')(function* (input) {
   const storage = yield* FeatureProjectStorage;
   const { scope } = yield* FeatureServiceInvocation;
@@ -405,23 +460,31 @@ const read = implementFeatureOperation(readSquad, Effect.fn('TraceDecay.squad')(
   const { revision, record } = yield* storage.read(collection.localId, CHECKPOINT_KEY);
   const invalid = () => new FeatureProjectStorageError({ reason: 'invalid-record' });
   const checkpoint = record && (yield* decodeCheckpoint(record.value).pipe(Effect.mapError(invalid)));
-  if (progress?.state === 'retrying' || (checkpoint && !checkpoint.cursor))
-    return { revision, state: 'retrying' as const, threads: [], next: null };
-  if (checkpoint && !progress) return yield* new FeatureProjectStorageError({ reason: 'unavailable' });
-  if (!progress || workers.get(key) !== progress || progress.state !== 'ready' || !checkpoint?.cursor)
-    return { revision, state: 'updating' as const, threads: [], next: null };
-  if (input.knownRevision === revision && !input.cursor)
+  const nothing = (state: 'updating' | 'retrying') => ({ revision, state, threads: [], next: null });
+  if (!progress) {
+    if (checkpoint?.cursor) return yield* new FeatureProjectStorageError({ reason: 'unavailable' });
+    return nothing(checkpoint ? 'retrying' : 'updating');
+  }
+  const state = progress.state === 'retrying' || (checkpoint && !checkpoint.cursor) ? 'retrying' as const
+    : checkpoint ? progress.state : 'updating' as const;
+  const current = state === 'ready';
+  if (!current && checkpoint?.cache !== progress.cache) return nothing(state);
+  if (current && input.knownRevision === revision && !input.cursor)
     return { revision, state: 'unchanged' as const, threads: [], next: null };
   const page = yield* storage.list(collection.localId, {
     prefix: PREFIX, limit: 32, ...(input.cursor ? { cursor: input.cursor } : {}),
   });
-  if (workers.get(key) !== progress || progress.state !== 'ready' || revision !== page.revision)
+  const moved = () => workers.get(key) !== progress || (current && progress.state !== 'ready');
+  if (moved() || revision !== page.revision)
     return yield* new FeatureProjectStorageError({ reason: 'conflict' });
+  const confirmed = current ? undefined : yield* confirmThreads(progress.worktrees,
+    page.records.map(({ key }) => key.slice(PREFIX.length)), input.cursor?.afterKey.slice(PREFIX.length));
   const threads: ThreadSummary[] = [];
   let references = new Set<string>();
   let next = page.nextCursor ?? null;
   let bytes = 0;
   for (const entry of page.records) {
+    if (confirmed && !confirmed.has(entry.key.slice(PREFIX.length))) continue;
     bytes += byteLength(entry.value);
     const thread = yield* decodeThread(entry.value).pipe(Effect.mapError(invalid));
     if (entry.key !== PREFIX + thread.threadId) return yield* invalid();
@@ -445,9 +508,10 @@ const read = implementFeatureOperation(readSquad, Effect.fn('TraceDecay.squad')(
     references = candidates;
     threads.push(thread);
   }
-  const actorCount = input.countActors && next ? yield* countProjectActors(revision) : undefined;
+  const actorCount = current && input.countActors && next ? yield* countProjectActors(revision) : undefined;
   const members = new Set(threads.map(thread => thread.threadId));
   const absent = new Set<string>();
+  const related: string[] = [];
   let remaining = maxMembershipReads;
   for (const id of references) {
     if (members.has(id) || !id || !isStorageKey(PREFIX + id)) continue;
@@ -461,9 +525,10 @@ const read = implementFeatureOperation(readSquad, Effect.fn('TraceDecay.squad')(
     }
     const owner = yield* decodeThread(member.record.value).pipe(Effect.mapError(invalid));
     if (owner.threadId !== id) return yield* invalid();
-    members.add(id);
+    related.push(id);
   }
-  if (workers.get(key) !== progress || progress.state !== 'ready')
+  for (const id of current ? related : yield* confirmThreads(progress.worktrees, related)) members.add(id);
+  if (moved())
     return yield* new FeatureProjectStorageError({ reason: 'conflict' });
   const visible = threads.map(thread => {
     // A child may have left the project or exceeded the display budget.
@@ -486,8 +551,8 @@ const read = implementFeatureOperation(readSquad, Effect.fn('TraceDecay.squad')(
     return { ...thread, actors, operations, requests, gaps, ...(deliveries && { deliveries }) };
   });
   return {
-    revision, state: 'ready' as const, threads: visible, next,
-    ...(checkpoint.lastReplayGap && { lastReplayGap: checkpoint.lastReplayGap }),
+    revision, state, threads: visible, next,
+    ...(checkpoint?.lastReplayGap && { lastReplayGap: checkpoint.lastReplayGap }),
     ...(actorCount !== undefined && { actorCount }),
   };
 }));

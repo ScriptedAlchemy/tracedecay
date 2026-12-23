@@ -88,7 +88,8 @@ export async function walkDashboard(chromium, url, checkoutId, registry, grant) 
     await button("Projects").click();
     await page.getByLabel("Walk to checkout").selectOption(primary);
     await page.getByRole("region", { name: "Project street" }).waitFor();
-    await gate(JSON.stringify(["path", primary, "lib.rs"])).waitFor();
+    // The road into a project ends at the signpost on its own street.
+    await gate(JSON.stringify(["path", primary, ""])).waitFor();
     await button("Projects").click();
     await page.getByLabel("Walk to checkout").selectOption(checkoutId);
     await gate(second).waitFor();

@@ -91,13 +91,44 @@ export interface BranchTip {
   readonly ahead: number | null;
   readonly behind: number | null;
 }
+/** The row of lanes where a neighbourhood is entered, and the innermost folder entered there. A `post` marks a street that no gate leads to. */
+export type Entrance = { readonly path: string; readonly row: number; readonly post?: boolean };
+/** What stands at the entrance of a directory's own streets. The checkout's root has streets but no gate. */
+export interface Neighbourhood {
+  readonly row: number;
+  /** The folder's gate stands elsewhere. A signpost marks the street of its own files. */
+  readonly post?: boolean;
+  /** Folders entered here, outermost first. More than one when the outer ones hold no files of their own. */
+  readonly begins: readonly string[];
+  /** The package it belongs to, or nothing outside every nested package. */
+  readonly district: string;
+  /** A package's first street, beside its square. */
+  readonly civic: boolean;
+  /** Subfolders to point at, in walking order, and how many more there are. */
+  readonly ways: readonly { readonly path: string; readonly entrance: Entrance }[];
+  readonly further: number;
+  /** Neighbours of this folder that its code links can lead to. */
+  readonly beside: readonly { readonly path: string; readonly folder: boolean }[];
+  /** The streets before and after this one. */
+  readonly previous?: Entrance;
+  readonly next?: Entrance;
+  readonly files: number;
+  readonly changed: number;
+  readonly extension: string;
+}
 export interface RepositoryEntry {
   readonly ordinal?: number;
-  /** Physical slot in the checkout census, independent of query order. */
+  /** Physical slot of a file in the checkout census, independent of query order. */
   readonly parcel?: number;
+  /** Where a surveyed folder is entered. Readers without a census leave it out. */
+  readonly entrance?: Entrance;
   readonly bytes?: number;
   readonly path: string;
+  /** A folder is never a building. It is entered through a gate. */
   readonly folder: boolean;
+  /** A submodule, or a repository inside a plain folder. Its own files are not counted here. */
+  readonly repository?: boolean;
+  /** Zero when a reader lists a folder without counting it. */
   readonly files: number;
   readonly changed: number;
   readonly extension: string;
@@ -112,6 +143,11 @@ export type RepositorySurvey = {
   readonly total: number;
   readonly partial: boolean;
   readonly observedAt: number;
+  /** Where the surveyed directory is entered. Another folder's gate if it holds no files of its own. */
+  readonly entrance?: Entrance;
+  readonly neighbourhood?: Neighbourhood;
+  /** Raised ground in this checkout, as [first block, past the last, how far it rises]. */
+  readonly hills?: readonly (readonly [number, number, number])[];
   readonly tips: readonly BranchTip[];
   readonly entries: readonly RepositoryEntry[];
   readonly largest: readonly RepositoryEntry[];
@@ -179,6 +215,17 @@ export interface GraphQuery extends CheckoutAddress {
   readonly paths: readonly string[];
   readonly projectId?: string;
   readonly generation?: string;
+}
+/**
+ * The one declaration that a thread's latest edit of a file is inside. The edit's saved text still matches the
+ * file with this digest, line for line.
+ */
+export interface SymbolBench {
+  readonly path: string;
+  readonly digest: string;
+  readonly name: string;
+  readonly line: number;
+  readonly endLine: number;
 }
 export interface OperatorVisit {
   readonly actorId: string;
@@ -249,7 +296,7 @@ export interface FileChange extends CheckoutAddress {
     readonly standing: 'landed' | 'already' | 'undone' | 'replaced' | 'changed' | 'absent' | null;
   } | null;
   readonly checkpoint: { readonly commit: string; readonly at: number } | null;
-  readonly shape: 'text' | 'binary' | 'large' | 'filtered' | 'special' | 'withheld';
+  readonly shape: 'text' | 'binary' | 'large' | 'filtered' | 'special';
   readonly added: number | null;
   readonly removed: number | null;
   readonly endings: boolean;
@@ -310,7 +357,7 @@ export interface PlaceHit {
 }
 export type PlaceResult =
   | { state: 'stale' }
-  | { state: 'unavailable'; cause?: 'timeout' }
+  | { state: 'unavailable'; cause?: 'timeout' | 'missing' | 'unreadable' }
   | FileChange
   | FileReach
   | (CheckoutAddress & { state: 'unchanged'; path: string; revision: string })
@@ -358,6 +405,7 @@ export interface ProjectWork {
   readSource?: (query: IndexedAddress & { path: string }, signal: AbortSignal) => Promise<VerifiedSource>;
   readPlaces?: (query: PlaceQuery, signal: AbortSignal) => Promise<PlaceResult>;
   readMap?: (query: MapQuery, signal: AbortSignal) => Promise<RepositorySurvey>;
+  readBench?: (actor: Actor, path: string, signal: AbortSignal) => Promise<SymbolBench | undefined>;
   readGraph?: (query: GraphQuery, signal: AbortSignal) => Promise<RepositoryGraph>;
   readIssues?(signal: AbortSignal): Promise<OpenIssues>;
   readChecks?: (item: PullRequest, signal: AbortSignal) => Promise<BoatReport>;
@@ -402,6 +450,8 @@ export interface Actor {
   readonly quiet?: boolean;
   /** Known missing ordering evidence inside the retained observation window. */
   readonly historyIncomplete?: true;
+  /** How the thread's last run ended. Absent during a run and where no last run is proven. */
+  readonly lastRun?: { readonly status: 'completed' | 'failed' | 'cancelled' | 'interrupted'; readonly at: string };
   readonly files?: readonly FileObservation[];
   /** Edits a person declined. They changed nothing, so they are not activity. */
   readonly refusals?: readonly FileObservation[];

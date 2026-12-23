@@ -121,6 +121,7 @@ export function ProjectNavigation({ environmentId, projectId, navigation, childr
           outcome.actorCount, outcome.lastReplayGap) };
       if (outcome.status === 'failed') return { state: outcome.kind === 'denied' ? 'denied'
         : outcome.kind === 'terminal' ? 'unavailable' : 'waiting' };
+      // Saved threads are of unknown age, so a neighbour stays unread until its server has caught up.
       return { state: outcome.status === 'unchanged' ? 'unchanged' : 'waiting' };
     } : undefined, [read, environmentId]);
   const readLand = useMemo<ProjectTravel['readLand']>(() => read

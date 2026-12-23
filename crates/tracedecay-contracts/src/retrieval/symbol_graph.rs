@@ -4,7 +4,7 @@ use std::pin::Pin;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tracedecay_domain::{
-    ApplicationProblemDetailV1, CursorBindingMismatchV1, EphemeralSanitizedQueryViewV1, UtcMicros,
+    ApplicationProblemDetailV1, CodeQueryTextV1, CursorBindingMismatchV1, UtcMicros,
 };
 
 use crate::context::RequestContext;
@@ -348,7 +348,7 @@ impl SymbolGraphItem for TypeHierarchyRecord {
 
 #[derive(Debug)]
 pub struct SymbolSearchPrimitiveRequest {
-    pub query: EphemeralSanitizedQueryViewV1,
+    pub query: CodeQueryTextV1,
     pub scope: SymbolGraphScope,
     pub lazy_index_ignored_dependencies: bool,
     pub meta: RetrievalRequestMeta,

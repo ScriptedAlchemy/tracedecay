@@ -17,8 +17,8 @@ use tracedecay_code_index::{
     },
 };
 use tracedecay_domain::{
-    FileOccurrenceId, LanguageId, RelationEdgeKindV1, SanitizationReceiptId, SanitizedCodeFileV1,
-    SensitivityLevelV1, SnapshotFileDispositionV1, SymbolOccurrenceId,
+    CodeSnapshotFileV1, FileOccurrenceId, LanguageId, RelationEdgeKindV1,
+    SnapshotFileDispositionV1, SymbolOccurrenceId,
 };
 use tracedecay_graph_db::NeverCancelled;
 
@@ -274,7 +274,6 @@ pub(crate) fn fixture_tree_request(
         "",
     );
     request.snapshot.files.clear();
-    request.snapshot.sanitization_receipts.clear();
     request.captured_files.clear();
     request.changed_files.clone_from(changed);
     let mut identity = Vec::new();
@@ -286,23 +285,16 @@ pub(crate) fn fixture_tree_request(
         };
         let file_occurrence_id = id::<FileOccurrenceId>(&format!("file.{tag}.{suffix}"));
         let bytes = source.as_bytes();
-        request.snapshot.files.push(SanitizedCodeFileV1 {
+        request.snapshot.files.push(CodeSnapshotFileV1 {
             file_occurrence_id: file_occurrence_id.clone(),
             logical_path: path.clone(),
             language: Some(id::<LanguageId>(language_for(path))),
             content_digest: content_digest(bytes),
             disposition: SnapshotFileDispositionV1::Present,
         });
-        request
-            .snapshot
-            .sanitization_receipts
-            .push(id::<SanitizationReceiptId>(&format!(
-                "receipt.{tag}.{suffix}"
-            )));
         request.captured_files.push(CodeIndexCapturedFileV1 {
             file_occurrence_id,
-            sanitized_bytes: Arc::from(bytes),
-            sensitivity_level: SensitivityLevelV1::Public,
+            source_bytes: Arc::from(bytes),
         });
         identity.extend_from_slice(path.as_bytes());
         identity.push(0);

@@ -16,8 +16,8 @@ use tracedecay_code_extraction::{
     TypeScriptReceiverV1, TypeScriptTypeRowV1,
 };
 use tracedecay_domain::{
-    CanonicalRelationEdgeV1, ChangedCodeChunkV1, CodeSearchChunkV1, ExactTechnicalTermV1,
-    ProjectionKeyV1, SanitizedCodeFileV1, SymbolOccurrenceId,
+    CanonicalRelationEdgeV1, ChangedCodeChunkV1, CodeSearchChunkV1, CodeSnapshotFileV1,
+    ExactTechnicalTermV1, ProjectionKeyV1, SymbolOccurrenceId,
 };
 
 use super::{
@@ -170,8 +170,6 @@ pub(super) fn chunk_bytes(chunk: &CodeSearchChunkV1) -> usize {
         .saturating_add(chunk.content_digest.as_str().len())
         .saturating_add(chunk.language_descriptor_revision.as_str().len())
         .saturating_add(chunk.chunker_revision.as_str().len())
-        .saturating_add(chunk.sanitizer_revision.as_str().len())
-        .saturating_add(chunk.sensitivity.policy_revision.as_str().len())
         .saturating_add(vec_bytes(
             &chunk.exact_terms,
             chunk.exact_terms.capacity(),
@@ -183,7 +181,7 @@ pub(super) fn chunk_bytes(chunk: &CodeSearchChunkV1) -> usize {
             String::capacity,
         ))
         .saturating_add(ARC_HEADER_BYTES)
-        .saturating_add(chunk.sanitized_text.as_str().len())
+        .saturating_add(chunk.text.as_str().len())
 }
 
 fn exact_term_bytes(term: &ExactTechnicalTermV1) -> usize {
@@ -402,7 +400,6 @@ pub(super) fn projection_receipt_heap_bound(
 /// from those descriptors; no complete compiled registry is reconstructed.
 pub(super) fn capability_construction_workspace(
     descriptors: &[&tracedecay_domain::LanguageDescriptorV1],
-    snapshot: &tracedecay_domain::SanitizedCodeSnapshotV1,
     manifest: &tracedecay_domain::CodeGenerationManifestV1,
 ) -> usize {
     let mut descriptor_heap = 0_usize;
@@ -445,11 +442,6 @@ pub(super) fn capability_construction_workspace(
                     )
                     .saturating_add(btree_bytes(count, size_of::<String>()))
             });
-    let receipts = vec_bytes(
-        &snapshot.sanitization_receipts,
-        snapshot.sanitization_receipts.len(),
-        |id| id.as_str().len(),
-    );
     let emitter_lists = crate::capabilities::BASE_EXACT_TERM_KINDS
         .len()
         .saturating_mul(size_of::<tracedecay_domain::ExactTechnicalTermKindV1>())
@@ -474,7 +466,6 @@ pub(super) fn capability_construction_workspace(
         // Validation owns normalized keys beside lookup keys. Static descriptor
         // keys are ASCII; these are the same pinned inputs intake admitted.
         .saturating_add(lookup_heap.saturating_mul(3))
-        .saturating_add(receipts.saturating_mul(3))
         .saturating_add(emitter_lists.saturating_mul(2))
         .saturating_add(emitted)
         .saturating_add(
@@ -496,7 +487,6 @@ pub(super) fn capability_construction_workspace(
         )
         .saturating_add(manifest.generation_id.as_str().len())
         .saturating_add(manifest.chunker_revision.as_str().len())
-        .saturating_add(manifest.privacy_domain.as_str().len())
         // Registry revision derivation owns the tagged hash, sixteen hex
         // characters and the prefixed revision concurrently; capability
         // construction also replaces one placeholder tagged digest.
@@ -512,7 +502,6 @@ pub(super) fn capability_heap_bytes(
         .len()
         .saturating_add(capability.chunk_schema_revision.capacity())
         .saturating_add(capability.chunker_revision.as_str().len())
-        .saturating_add(capability.privacy_domain.as_str().len())
         .saturating_add(capability.manifest_digest.as_str().len())
         .saturating_add(vec_bytes(
             &capability.language_descriptor_revisions,
@@ -538,11 +527,6 @@ pub(super) fn capability_heap_bytes(
             &capability.edge_authority_classes,
             capability.edge_authority_classes.capacity(),
             |_| 0,
-        ))
-        .saturating_add(vec_bytes(
-            &capability.sanitization_receipts,
-            capability.sanitization_receipts.capacity(),
-            |id| id.as_str().len(),
         ))
 }
 
@@ -583,7 +567,7 @@ pub(super) fn projection_heap_bytes(projection: &ProjectionPublicationHandoffV1)
     .saturating_add(projection.shared_value_size())
 }
 
-pub(crate) fn snapshot_file_heap_bytes(file: &SanitizedCodeFileV1) -> usize {
+pub(crate) fn snapshot_file_heap_bytes(file: &CodeSnapshotFileV1) -> usize {
     file.file_occurrence_id
         .as_str()
         .len()
@@ -656,7 +640,7 @@ pub(super) fn generation_evidence_descriptor_bytes(
         ))
 }
 
-pub(super) fn snapshot_heap_bytes(snapshot: &tracedecay_domain::SanitizedCodeSnapshotV1) -> usize {
+pub(super) fn snapshot_heap_bytes(snapshot: &tracedecay_domain::CodeSnapshotV1) -> usize {
     snapshot
         .repository
         .as_str()
@@ -664,17 +648,11 @@ pub(super) fn snapshot_heap_bytes(snapshot: &tracedecay_domain::SanitizedCodeSna
         .saturating_add(opt(snapshot.worktree.as_ref().map(|id| id.as_str())))
         .saturating_add(opt(snapshot.reference.as_ref().map(|id| id.as_str())))
         .saturating_add(opt(snapshot.source_revision.as_ref().map(|id| id.as_str())))
-        .saturating_add(snapshot.sanitizer_revision.as_str().len())
         .saturating_add(snapshot.content_identity.as_str().len())
         .saturating_add(vec_bytes(
             &snapshot.files,
             snapshot.files.capacity(),
             snapshot_file_heap_bytes,
-        ))
-        .saturating_add(vec_bytes(
-            &snapshot.sanitization_receipts,
-            snapshot.sanitization_receipts.capacity(),
-            |id| id.as_str().len(),
         ))
         .saturating_add(vec_bytes(
             &snapshot.omitted_sources,
@@ -684,9 +662,6 @@ pub(super) fn snapshot_heap_bytes(snapshot: &tracedecay_domain::SanitizedCodeSna
                     .git_path
                     .capacity()
                     .saturating_add(match &source.reason {
-                        tracedecay_domain::CodeSourceOmissionReasonV1::PrivacyWithheld {
-                            detail,
-                        } => detail.capacity(),
                         tracedecay_domain::CodeSourceOmissionReasonV1::UnrepresentablePath => 0,
                     })
             },
@@ -713,9 +688,7 @@ fn manifest_heap_bytes(manifest: &tracedecay_domain::CodeGenerationManifestV1) -
         .saturating_add(manifest.snapshot_digest.as_str().len())
         .saturating_add(manifest.invalidation_digest.as_str().len())
         .saturating_add(manifest.registry_revision.as_str().len())
-        .saturating_add(manifest.sanitizer_revision.as_str().len())
         .saturating_add(manifest.chunker_revision.as_str().len())
-        .saturating_add(manifest.privacy_domain.as_str().len())
         .saturating_add(opt(manifest
             .parent_generation
             .as_ref()
@@ -755,7 +728,6 @@ pub(super) fn partitioned_manifest_retained_bytes(
         .saturating_add(manifest_heap_bytes(&generation.manifest))
         .saturating_add(snapshot_heap_bytes(&generation.snapshot))
         .saturating_add(capability_heap_bytes(&generation.capability))
-        .saturating_add(chunk_policy_heap_bytes(&generation.chunk_policy))
         .saturating_add(opt(generation
             .repository_parse_identity
             .tree
@@ -837,20 +809,9 @@ pub(super) fn content_pack_roster_workspace_bytes(
         .saturating_add(digest_bytes)
 }
 
-pub(super) fn chunk_policy_heap_bytes(policy: &super::ChunkPolicyRevisionSummaryV1) -> usize {
-    match policy {
-        super::ChunkPolicyRevisionSummaryV1::Uniform(revision) => revision.as_str().len(),
-        super::ChunkPolicyRevisionSummaryV1::Empty | super::ChunkPolicyRevisionSummaryV1::Mixed => {
-            0
-        }
-    }
-}
-
 /// All compact metadata is owned beside the sealed bytes and shared projection.
-/// The policy summary owns one policy identity when the census is uniform.
 pub(super) fn compact_metadata_bytes(
     metadata: &super::VerifiedSealedTextGenerationMetadataV1,
-    policy_bytes: usize,
 ) -> usize {
     ARC_HEADER_BYTES
         .saturating_add(size_of::<super::VerifiedSealedTextGenerationMetadataV1>())
@@ -867,7 +828,6 @@ pub(super) fn compact_metadata_bytes(
             metadata.ignored_source_admissions_capacity(),
             |source| source.logical_path.capacity(),
         ))
-        .saturating_add(policy_bytes)
 }
 
 /// The manifest and metadata outlive construction through one shared charge.
@@ -1049,17 +1009,7 @@ impl CodeIndexPublishedGenerationV1 {
         let projection = projection_heap_bytes(&self.projection);
         let snapshot_bytes = vec_bytes(&snapshot.files, snapshot.files.capacity(), |file| {
             snapshot_file_heap_bytes(file)
-        })
-        .saturating_add(vec_bytes(
-            &snapshot.sanitization_receipts,
-            snapshot.sanitization_receipts.capacity(),
-            |receipt| receipt.as_str().len(),
-        ))
-        .saturating_add(vec_bytes(
-            &self.capability.sanitization_receipts,
-            self.capability.sanitization_receipts.capacity(),
-            |receipt| receipt.as_str().len(),
-        ));
+        });
         size_of::<Self>()
             .saturating_add(chunk_records)
             .saturating_add(symbol_records)

@@ -291,6 +291,32 @@ test('maps updating and retrying states without treating them as complete', asyn
   assert.deepEqual(retrying.result, { status: 'busy', state: 'retrying' });
 });
 
+test('returns saved threads as saved, never as complete', async () => {
+  for (const state of ['updating', 'retrying']) {
+    const next = { revision: 4, afterKey: 'a' };
+    const { result, calls } = await run([
+      page({ state, revision: 4, threads: [thread('a')], next }),
+      page({ state, revision: 4, threads: [thread('b')] }),
+    ], { knownRevision: 4 });
+    assert.equal(calls.length, 2);
+    assert.equal(result.status, 'saved');
+    assert.equal(result.state, state);
+    assert.deepEqual(result.threads, [thread('a'), thread('b')]);
+  }
+});
+
+test('one page that was not current makes the whole roster saved', async () => {
+  const next = { revision: 4, afterKey: 'a' };
+  for (const states of [['ready', 'updating'], ['updating', 'ready']]) {
+    const { result } = await run([
+      page({ state: states[0], revision: 4, threads: [thread('a')], next }),
+      page({ state: states[1], revision: 4, threads: [thread('b')] }),
+    ]);
+    assert.equal(result.status, 'saved');
+    assert.equal(result.state, 'updating');
+  }
+});
+
 test('does not reread unchanged revisions when the caller supplies no cursor', async () => {
   const { result, calls } = await run([
     page({ state: 'unchanged', revision: 12 }),

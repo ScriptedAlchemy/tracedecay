@@ -28,7 +28,7 @@ const natural = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 const positive = Schema.Int.check(Schema.isGreaterThan(0));
 const claim = Schema.Struct({
   gate: natural, settled: natural,
-  land: Schema.Array(Schema.Struct({ band: positive, bands: positive, width: positive })),
+  land: Schema.Array(Schema.Struct({ band: positive, bands: positive, width: positive, layout: Schema.optionalKey(positive) })),
 });
 const Record = Schema.fromJsonString(Schema.Struct({
   format: Schema.Literal(1), places: Schema.Array(Schema.Tuple([sha256Hex, claim])),

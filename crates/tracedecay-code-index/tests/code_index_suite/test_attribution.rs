@@ -1,7 +1,7 @@
 use std::borrow::Borrow;
 
 use tracedecay_code_index::generations::GenerationPlanner;
-use tracedecay_code_index::intake::{CodeIndexIntake, SanitizedCodeIntake};
+use tracedecay_code_index::intake::{CodeIndexIntake, SnapshotCodeIntake};
 use tracedecay_code_index::provider::{
     GenerationProviderContractErrorV1, GenerationProviderCoverageV1, GenerationProviderReadV1,
 };
@@ -11,8 +11,8 @@ use tracedecay_code_index::test_attribution::{
     TestAttributionWatermarkV1,
 };
 use tracedecay_domain::{
-    CodeGenerationManifestV1, ContentDigest, GenerationTestAttributionV1, ManifestDigest,
-    ProviderEvaluationStateV1, SanitizedCodeFileV1, SanitizedCodeSnapshotV1,
+    CodeGenerationManifestV1, CodeSnapshotFileV1, CodeSnapshotV1, ContentDigest,
+    GenerationTestAttributionV1, ManifestDigest, ProviderEvaluationStateV1,
     SnapshotFileDispositionV1, TestAttributionEvidenceClassV1, UtcMicros,
 };
 
@@ -28,24 +28,22 @@ fn manifest_digest(byte: char) -> ManifestDigest {
 }
 
 fn generation() -> (ValidatedCodeSnapshotV1, CodeGenerationManifestV1) {
-    let snapshot = SanitizedCodeSnapshotV1 {
+    let snapshot = CodeSnapshotV1 {
         repository: id("repository.fixture"),
         worktree: Some(id("worktree.fixture")),
         reference: Some(id("ref.main")),
         source_revision: Some(id("commit.fixture")),
-        sanitizer_revision: id("sanitizer.v1"),
-        sanitization_receipts: vec![id("receipt.fixture")],
         content_identity: content('f'),
         captured_at: UtcMicros(10),
         files: vec![
-            SanitizedCodeFileV1 {
+            CodeSnapshotFileV1 {
                 file_occurrence_id: id("file.source"),
                 logical_path: "src/lib.rs".to_owned(),
                 language: Some(id("rust")),
                 content_digest: content('a'),
                 disposition: SnapshotFileDispositionV1::Present,
             },
-            SanitizedCodeFileV1 {
+            CodeSnapshotFileV1 {
                 file_occurrence_id: id("file.test"),
                 logical_path: "tests/lib_test.rs".to_owned(),
                 language: Some(id("rust")),
@@ -55,7 +53,7 @@ fn generation() -> (ValidatedCodeSnapshotV1, CodeGenerationManifestV1) {
         ],
         omitted_sources: Vec::new(),
     };
-    let intake = SanitizedCodeIntake::new(registry(), id("sanitizer.v1"), UtcMicros(20));
+    let intake = SnapshotCodeIntake::new(registry(), UtcMicros(20));
     let validated = intake
         .validate(snapshot)
         .expect("validated fixture snapshot");
@@ -64,8 +62,6 @@ fn generation() -> (ValidatedCodeSnapshotV1, CodeGenerationManifestV1) {
         id("repository.fixture"),
         registry(),
         id("chunker.v1"),
-        id("privacy.fixture"),
-        7,
     )
     .plan_generation(&validated, None, UtcMicros(30))
     .expect("sealed fixture generation");

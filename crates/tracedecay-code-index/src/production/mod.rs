@@ -14,11 +14,10 @@ use tracedecay_code_extraction::incremental::{ParseDocumentIdentity, ParseError}
 use tracedecay_domain::{
     CanonicalRelationEdgeV1, ChangedCodeChunkSetV1, ChangedCodeChunkV1, CodeGenerationId,
     CodeGenerationManifestV1, CodeGenerationSourceCommitmentsV1, CodeIndexCapabilityManifestV1,
-    ComponentVersion, ContentDigest, CoverageSummaryV1, ExtractorRevision, FileOccurrenceId,
-    GenerationTestAttributionV1, ManifestDigest, PolicyRevisionId, PrivacyDomainId, ProjectId,
+    CodeSnapshotFileV1, CodeSnapshotV1, ComponentVersion, ContentDigest, CoverageSummaryV1,
+    ExtractorRevision, FileOccurrenceId, GenerationTestAttributionV1, ManifestDigest, ProjectId,
     ProjectionBatchReceiptV1, ProjectionBatchRequestV1, ProjectionKeyV1, ProjectionReplayReasonV1,
-    ProviderEvaluationStateV1, RefId, RelationEdgeKindV1, RepositoryId, SanitizedCodeFileV1,
-    SanitizedCodeSnapshotV1, SanitizerRevision, SensitivityLevelV1, SnapshotFileDispositionV1,
+    ProviderEvaluationStateV1, RefId, RelationEdgeKindV1, RepositoryId, SnapshotFileDispositionV1,
     SymbolOccurrenceId, TestAttributionEvidenceClassV1, UtcMicros, ValidatedCodeFileV1, WorktreeId,
     canonical_sha256,
 };
@@ -43,8 +42,8 @@ use super::{
     generations::{GenerationPlanner, GenerationPlanningErrorV1, placeholder_digest},
     incremental::{ChunkIncrementErrorV1, GenerationChunkManifestV1},
     intake::{
-        CodeIndexIntake, ReceiptBoundCodeFileAuthorityV1, ReceiptBoundCodeFileV1,
-        SanitizedCodeIntake, SanitizedSnapshotCapabilityV1,
+        AdmittedSnapshotV1, BoundCodeFileAuthorityV1, BoundCodeFileV1, CodeIndexIntake,
+        SnapshotCodeIntake,
     },
     languages::{LanguageRegistry, StaticLanguageRegistry},
     lineage::{GenerationSymbolIndexV1, LineageResolutionErrorV1, SymbolLineageResolver},
@@ -161,11 +160,7 @@ pub struct CodeIndexProductionConfigV1 {
     pub include_submodules: bool,
     pub project_id: ProjectId,
     pub repository: RepositoryId,
-    pub sanitizer_revision: SanitizerRevision,
-    pub policy_revision: PolicyRevisionId,
     pub chunker_revision: tracedecay_domain::ChunkerRevision,
-    pub privacy_domain: PrivacyDomainId,
-    pub privacy_key_epoch: u64,
     /// When set, intake rejects source snapshots older than this bound.
     pub max_snapshot_age_micros: Option<i64>,
 }
@@ -174,10 +169,7 @@ impl CodeIndexProductionConfigV1 {
     fn validate(&self) -> Result<(), CodeIndexProductionOpenErrorV1> {
         if self.project_id.validate().is_err()
             || self.repository.validate().is_err()
-            || self.sanitizer_revision.validate().is_err()
-            || self.policy_revision.validate().is_err()
             || self.chunker_revision.validate().is_err()
-            || self.privacy_domain.validate().is_err()
         {
             return Err(CodeIndexProductionOpenErrorV1::InvalidConfiguration);
         }
@@ -197,13 +189,8 @@ impl CodeIndexProductionConfigV1 {
 pub enum CodeIndexGenerationIncompatibilityV1 {
     Project,
     LanguageRevisions,
-    SanitizerRevision,
-    PolicyRevision,
-    MixedPolicyRevisions,
     SubmodulePolicy,
     ChunkerRevision,
-    PrivacyDomain,
-    PrivacyKeyEpoch,
 }
 
 impl CodeIndexGenerationIncompatibilityV1 {
@@ -211,13 +198,8 @@ impl CodeIndexGenerationIncompatibilityV1 {
         match self {
             Self::Project => "project",
             Self::LanguageRevisions => "language_revisions",
-            Self::SanitizerRevision => "sanitizer_revision",
             Self::SubmodulePolicy => "submodule_policy",
-            Self::PolicyRevision => "policy_revision",
-            Self::MixedPolicyRevisions => "mixed_policy_revisions",
             Self::ChunkerRevision => "chunker_revision",
-            Self::PrivacyDomain => "privacy_domain",
-            Self::PrivacyKeyEpoch => "privacy_key_epoch",
         }
     }
 }
@@ -227,8 +209,8 @@ impl CodeIndexGenerationIncompatibilityV1 {
 ///
 /// Every incompatibility retires the generation from incremental reuse. A
 /// chunker-only mismatch may keep serving while its replacement builds because
-/// its already-sealed bytes still satisfy the same project, sanitizer, policy,
-/// and privacy authorities. Every other mismatch is a fail-closed serving
+/// its already-sealed bytes belong to the same project. Every other
+/// mismatch is a fail-closed serving
 /// refusal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CodeIndexGenerationCompatibilityV1 {
@@ -249,7 +231,7 @@ impl CodeIndexGenerationCompatibilityV1 {
 
     fn for_metadata(
         manifest: &CodeGenerationManifestV1,
-        snapshot: &SanitizedCodeSnapshotV1,
+        snapshot: &CodeSnapshotV1,
         config: &CodeIndexProductionConfigV1,
     ) -> Self {
         let mut incompatibilities = BTreeSet::new();
@@ -259,17 +241,8 @@ impl CodeIndexGenerationCompatibilityV1 {
         if !generation_language_revisions_are_current(manifest, snapshot) {
             incompatibilities.insert(CodeIndexGenerationIncompatibilityV1::LanguageRevisions);
         }
-        if manifest.sanitizer_revision != config.sanitizer_revision {
-            incompatibilities.insert(CodeIndexGenerationIncompatibilityV1::SanitizerRevision);
-        }
         if manifest.chunker_revision != config.chunker_revision {
             incompatibilities.insert(CodeIndexGenerationIncompatibilityV1::ChunkerRevision);
-        }
-        if manifest.privacy_domain != config.privacy_domain {
-            incompatibilities.insert(CodeIndexGenerationIncompatibilityV1::PrivacyDomain);
-        }
-        if manifest.privacy_key_epoch != config.privacy_key_epoch {
-            incompatibilities.insert(CodeIndexGenerationIncompatibilityV1::PrivacyKeyEpoch);
         }
         Self { incompatibilities }
     }
@@ -292,15 +265,14 @@ impl CodeIndexGenerationCompatibilityV1 {
     }
 }
 
-/// One sanitized byte payload paired with immutable snapshot metadata.
+/// One captured byte payload paired with immutable snapshot metadata.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CodeIndexCapturedFileV1 {
     pub file_occurrence_id: FileOccurrenceId,
-    /// Canonical sanitized source allocation retained by the snapshot while
+    /// Canonical source allocation retained by the snapshot while
     /// production reads it. Domain intake materializes only bounded per-file
     /// `Vec` inputs where its serializable contract requires ownership.
-    pub sanitized_bytes: Arc<[u8]>,
-    pub sensitivity_level: SensitivityLevelV1,
+    pub source_bytes: Arc<[u8]>,
 }
 
 /// Successful pre-seal capture, parse, or resolution work before a generation seals.
@@ -394,7 +366,7 @@ pub struct CodeIndexGenerationScopeV1 {
 }
 
 impl CodeIndexGenerationScopeV1 {
-    pub fn for_snapshot(snapshot: &SanitizedCodeSnapshotV1) -> Self {
+    pub fn for_snapshot(snapshot: &CodeSnapshotV1) -> Self {
         Self {
             repository: snapshot.repository.clone(),
             reference: snapshot.reference.clone(),
@@ -665,7 +637,7 @@ fn manifest_hash_workspace(
 
 fn metadata_hash_workspace(
     manifest: &CodeGenerationManifestV1,
-    snapshot: &SanitizedCodeSnapshotV1,
+    snapshot: &CodeSnapshotV1,
 ) -> Result<usize, CodeIndexProductionErrorV1> {
     let snapshot_bytes = partitioned_codec::encoded_json_rows_length(snapshot)?;
     let mut file = 0_usize;
@@ -690,9 +662,8 @@ fn metadata_hash_workspace(
 fn emit_cold_capability(
     memory: &mut ConstructionMemoryV1,
     base: usize,
-    intake: &SanitizedCodeIntake<StaticLanguageRegistry>,
+    intake: &SnapshotCodeIntake<StaticLanguageRegistry>,
     manifest: &CodeGenerationManifestV1,
-    snapshot: &SanitizedCodeSnapshotV1,
     coverage: CoverageSummaryV1,
 ) -> Result<CodeIndexCapabilityManifestV1, CodeIndexProductionErrorV1> {
     // Intake already owns the exact snapshot-scoped registry. Rebuilding the
@@ -703,12 +674,10 @@ fn emit_cold_capability(
         .saturating_mul(std::mem::size_of::<&tracedecay_domain::LanguageDescriptorV1>());
     memory.resize(base.saturating_add(handles) as u64)?;
     let descriptors = intake.registry().descriptors();
-    let workspace =
-        resident_bytes::capability_construction_workspace(&descriptors, snapshot, manifest);
+    let workspace = resident_bytes::capability_construction_workspace(&descriptors, manifest);
     let length = partitioned_codec::encoded_json_rows_length(&(
         manifest,
         &descriptors,
-        &snapshot.sanitization_receipts,
         crate::capabilities::BASE_EXACT_TERM_KINDS,
         crate::capabilities::BASE_EDGE_AUTHORITY_CLASSES,
         tracedecay_domain::CodeSearchChunkGrainV1::ORDER,
@@ -738,7 +707,7 @@ fn emit_cold_capability(
                     .collect(),
             )
             .map_err(|error| CodeIndexProductionErrorV1::Contract(error.to_string()))?;
-            BaseCapabilityEmitter::new(registry, coverage, snapshot.sanitization_receipts.clone())
+            BaseCapabilityEmitter::new(registry, coverage)
                 .emit(manifest)
                 .map_err(CodeIndexProductionErrorV1::Capability)
         },
@@ -858,7 +827,7 @@ impl CodeIndexSealedPublicationV1 {
     pub fn manifest(&self) -> &CodeGenerationManifestV1 {
         self.metadata.manifest()
     }
-    pub fn snapshot(&self) -> &SanitizedCodeSnapshotV1 {
+    pub fn snapshot(&self) -> &CodeSnapshotV1 {
         self.metadata.snapshot()
     }
     pub fn projection(&self) -> &ProjectionPublicationHandoffV1 {
@@ -930,7 +899,7 @@ impl CodeIndexPublishedBuildV1 {
         self.publication.manifest()
     }
 
-    pub fn snapshot(&self) -> &SanitizedCodeSnapshotV1 {
+    pub fn snapshot(&self) -> &CodeSnapshotV1 {
         self.publication.snapshot()
     }
 
@@ -968,7 +937,7 @@ impl CodeIndexPublishedBuildV1 {
 
 #[derive(Clone, Debug)]
 struct FileGenerationArtifactsV1 {
-    authority: ReceiptBoundCodeFileAuthorityV1,
+    authority: BoundCodeFileAuthorityV1,
     extraction: ExtractionBatchV1,
     artifacts: CodeFileIndexArtifactsV1,
     exact_authority: ExactExtractionAuthorityV1,
@@ -1138,7 +1107,7 @@ impl SharedPhysicalCodeArtifactPoolV1 {
     fn reuse(
         &self,
         key: &ManifestDigest,
-        file: &ReceiptBoundCodeFileV1,
+        file: &BoundCodeFileV1,
         extractor_revision: &ExtractorRevision,
     ) -> Option<Arc<FileGenerationArtifactsV1>> {
         crate::observe::measure_hot_loop!("code_index.artifact_pool.reuse", {
@@ -1276,7 +1245,7 @@ impl FileGenerationArtifactsV1 {
 
     fn rematerialize_for_file(
         &self,
-        file: &ReceiptBoundCodeFileV1,
+        file: &BoundCodeFileV1,
         extractor_revision: &ExtractorRevision,
     ) -> Result<Self, ChunkingFailureV1> {
         crate::observe::measure_hot_loop!("code_index.artifact_pool.rematerialize", {
@@ -1320,7 +1289,7 @@ impl FileGenerationArtifactsV1 {
 #[derive(Clone, Debug)]
 pub struct CodeIndexPublishedGenerationV1 {
     manifest: CodeGenerationManifestV1,
-    snapshot: SanitizedCodeSnapshotV1,
+    snapshot: CodeSnapshotV1,
     repository_parse_identity: CodeIndexRepositoryParseIdentityV1,
     ignored_source_roster: IgnoredSourceRosterV1,
     files: Vec<Arc<FileGenerationArtifactsV1>>,
@@ -1370,7 +1339,6 @@ pub struct CodeIndexPublishedGenerationV1 {
     /// needs the one policy revision the chunks were sealed under; scanning
     /// every chunk on each `active_generation` call re-derived a value that is
     /// a pure function of the immutable generation.
-    chunk_policy: OnceLock<ChunkPolicyRevisionSummaryV1>,
     /// [`Self::retained_bytes`] of the immutable decode, measured once.
     retained_bytes: OnceLock<u64>,
     /// How far this process's unreclaimable resident bytes rose above their
@@ -1378,51 +1346,6 @@ pub struct CodeIndexPublishedGenerationV1 {
     /// decode pass boundary. `None` for a generation built in memory, or when
     /// the kernel reports no resident set.
     decode_peak_growth_bytes: Option<u64>,
-}
-
-/// The chunk policy-revision census of one immutable generation: no chunks at
-/// all, one uniform revision, or disagreeing revisions (which no owner
-/// configuration can ever be compatible with).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum ChunkPolicyRevisionSummaryV1 {
-    Empty,
-    Uniform(PolicyRevisionId),
-    Mixed,
-}
-
-impl ChunkPolicyRevisionSummaryV1 {
-    /// The census of a generation whose chunks are this census's plus
-    /// chunks sealed under `revision`.
-    pub(crate) fn with_chunks_under(&self, revision: &PolicyRevisionId) -> Self {
-        match self {
-            Self::Empty => Self::Uniform(revision.clone()),
-            Self::Uniform(current) if current == revision => self.clone(),
-            Self::Uniform(_) | Self::Mixed => Self::Mixed,
-        }
-    }
-
-    /// Insert the incompatibility this census implies for `config`.
-    fn observe(
-        &self,
-        config: &CodeIndexProductionConfigV1,
-        compatibility: &mut CodeIndexGenerationCompatibilityV1,
-    ) {
-        match self {
-            Self::Empty => {}
-            Self::Uniform(revision) if *revision != config.policy_revision => {
-                compatibility
-                    .incompatibilities
-                    .insert(CodeIndexGenerationIncompatibilityV1::PolicyRevision);
-            }
-            Self::Mixed => {
-                compatibility
-                    .incompatibilities
-                    .insert(CodeIndexGenerationIncompatibilityV1::MixedPolicyRevisions);
-            }
-            Self::Uniform(_) => {}
-        }
-    }
 }
 
 pub struct ResolvedImport<'a> {
@@ -1466,7 +1389,7 @@ impl CodeIndexPublishedGenerationV1 {
         &self.manifest
     }
 
-    pub fn snapshot(&self) -> &SanitizedCodeSnapshotV1 {
+    pub fn snapshot(&self) -> &CodeSnapshotV1 {
         &self.snapshot
     }
 
@@ -1648,26 +1571,6 @@ impl CodeIndexPublishedGenerationV1 {
         })
     }
 
-    /// The chunk policy-revision census, computed once per in-memory
-    /// generation. Chunks are immutable after construction, so the census is
-    /// a pure function of the generation and owner-compatibility checks
-    /// reduce to one comparison instead of an O(chunks) scan per call.
-    fn chunk_policy_summary(&self) -> &ChunkPolicyRevisionSummaryV1 {
-        self.chunk_policy.get_or_init(|| {
-            let mut chunks = self.chunks.chunks().iter();
-            let Some(first) = chunks.next() else {
-                return ChunkPolicyRevisionSummaryV1::Empty;
-            };
-            if chunks
-                .any(|chunk| chunk.sensitivity.policy_revision != first.sensitivity.policy_revision)
-            {
-                ChunkPolicyRevisionSummaryV1::Mixed
-            } else {
-                ChunkPolicyRevisionSummaryV1::Uniform(first.sensitivity.policy_revision.clone())
-            }
-        })
-    }
-
     /// Compare every owner-controlled generation input against this immutable
     /// seal and return one canonical compatibility witness.
     #[tracing::instrument(
@@ -1685,8 +1588,6 @@ impl CodeIndexPublishedGenerationV1 {
             config,
         );
         compatibility.observe_submodule_policy(self.repository_parse_identity(), config);
-        self.chunk_policy_summary()
-            .observe(config, &mut compatibility);
         compatibility
     }
 
@@ -2320,7 +2221,7 @@ pub enum CodeIndexProductionOpenErrorV1 {
     InvalidSnapshotAge,
 }
 
-/// Input evidence that cannot be associated with exactly one sanitized,
+/// Input evidence that cannot be associated with exactly one
 /// present snapshot file.
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
 pub enum CodeIndexInputErrorV1 {
@@ -2328,7 +2229,7 @@ pub enum CodeIndexInputErrorV1 {
     NoExtractableFiles,
     #[error("captured source repeats a file occurrence")]
     DuplicateCapturedFile,
-    #[error("a present snapshot file has no captured sanitized bytes")]
+    #[error("a present snapshot file has no captured bytes")]
     MissingCapturedFile,
     #[error("captured source is absent from the present snapshot files")]
     UnexpectedCapturedFile,
@@ -2343,7 +2244,7 @@ pub enum CodeIndexProductionErrorV1 {
     Interrupted(CodeIndexInterruptionV1),
     #[error("captured source input is invalid: {0}")]
     Input(#[from] CodeIndexInputErrorV1),
-    #[error("sanitized intake rejected the snapshot: {0:?}")]
+    #[error("intake rejected the snapshot: {0:?}")]
     Intake(IntakeRejectionV1),
     #[error("generation planning failed: {0}")]
     Generation(GenerationPlanningErrorV1),
@@ -2551,9 +2452,6 @@ where
             &self.config,
         );
         compatibility.observe_submodule_policy(active.repository_parse_identity(), &self.config);
-        active
-            .chunk_policy()
-            .observe(&self.config, &mut compatibility);
         Ok(ActiveGenerationLookupV1 {
             reusable: compatibility.is_reusable().then_some(active),
             cas_incumbent: Some(incumbent),
@@ -2641,8 +2539,6 @@ where
             self.config.repository.clone(),
             registry_for_snapshot(&validated.snapshot)?,
             self.config.chunker_revision.clone(),
-            self.config.privacy_domain.clone(),
-            self.config.privacy_key_epoch,
         );
         let (manifest, increment) = match parent.as_ref() {
             Some(parent) => {
@@ -2693,8 +2589,6 @@ where
         let chunker = DeterministicCodeChunker::new(
             manifest.generation_id.clone(),
             self.config.repository.clone(),
-            self.config.sanitizer_revision.clone(),
-            self.config.policy_revision.clone(),
             self.config.chunker_revision.clone(),
         );
         crate::observe::record_generation_state(if parent.is_some() {
@@ -2810,12 +2704,8 @@ where
         &self,
         reference_time: UtcMicros,
         registry: StaticLanguageRegistry,
-    ) -> SanitizedCodeIntake<StaticLanguageRegistry> {
-        let intake = SanitizedCodeIntake::new(
-            registry,
-            self.config.sanitizer_revision.clone(),
-            reference_time,
-        );
+    ) -> SnapshotCodeIntake<StaticLanguageRegistry> {
+        let intake = SnapshotCodeIntake::new(registry, reference_time);
         match self.config.max_snapshot_age_micros {
             Some(max_age) => intake.with_max_snapshot_age_micros(max_age),
             None => intake,
@@ -2828,14 +2718,14 @@ where
     #[tracing::instrument(name = "code_index.build.materialize_full", level = "trace", skip_all)]
     fn materialize_cold(
         &self,
-        intake: &SanitizedCodeIntake<StaticLanguageRegistry>,
-        capability: &SanitizedSnapshotCapabilityV1,
+        intake: &SnapshotCodeIntake<StaticLanguageRegistry>,
+        capability: &AdmittedSnapshotV1,
         mut manifest: CodeGenerationManifestV1,
         extractor: &TreeSitterExtractor,
         chunker: &DeterministicCodeChunker,
         repository_parse_identity: CodeIndexRepositoryParseIdentityV1,
         ignored_source_roster: IgnoredSourceRosterV1,
-        snapshot: &SanitizedCodeSnapshotV1,
+        snapshot: &CodeSnapshotV1,
         parent: Option<&SealedParentGenerationV1>,
         mut captured_files: BTreeMap<FileOccurrenceId, CodeIndexCapturedFileV1>,
         target_projection_key: ProjectionKeyV1,
@@ -2872,13 +2762,10 @@ where
             );
         let extraction_base = descriptor_bound
             .saturating_add(
-                present_count.saturating_mul(std::mem::size_of::<(usize, &SanitizedCodeFileV1)>()),
+                present_count.saturating_mul(std::mem::size_of::<(usize, &CodeSnapshotFileV1)>()),
             )
             .saturating_add(manifest.project_id.as_str().len())
-            .saturating_add(snapshot.repository.as_str().len())
-            // Advancing the uniform policy census clones its one identity
-            // before the previous census value is dropped.
-            .saturating_add(self.config.policy_revision.as_str().len().saturating_mul(2));
+            .saturating_add(snapshot.repository.as_str().len());
         memory.resize(extraction_base as u64)?;
         let mut present = Vec::with_capacity(present_count);
         present.extend(
@@ -2892,7 +2779,6 @@ where
         let mut chunk_count = 0_usize;
         let scope = sealed_codec::FileScopeIdentityV1::of(&manifest, snapshot);
         let width = crate::parallelism::indexing_workers().max(1);
-        let mut chunk_policy = ChunkPolicyRevisionSummaryV1::Empty;
         let mut clones_reused = 0_u64;
         let mut clones_computed = 0_u64;
         let worker_operation = memory.operation.clone();
@@ -2968,10 +2854,6 @@ where
                     })?;
                 }
                 chunk_count = chunk_count.saturating_add(artifact.artifacts.chunks.chunks.len());
-                for chunk in &artifact.artifacts.chunks.chunks {
-                    chunk_policy =
-                        chunk_policy.with_chunks_under(&chunk.sensitivity.policy_revision);
-                }
                 file_segments.push(descriptor);
                 // The file segment is staged, but no generation has sealed.
                 // Do not count this as a durable lexical or native graph page.
@@ -2994,8 +2876,7 @@ where
         let file_descriptor_bytes = resident_bytes::file_segment_descriptors_bytes(
             &file_segments,
             file_segments.capacity(),
-        )
-        .saturating_add(resident_bytes::chunk_policy_heap_bytes(&chunk_policy));
+        );
         memory.resize(file_descriptor_bytes as u64)?;
         tracing::trace!(
             phase = "extraction",
@@ -3208,7 +3089,6 @@ where
             projection_base,
             intake,
             &manifest,
-            snapshot,
             resolved.coverage,
         )?;
         let capability_bytes = resident_bytes::capability_heap_bytes(&capability);
@@ -3323,7 +3203,6 @@ where
             snapshot,
             statistics: &resolved.statistics,
             chunk_count,
-            chunk_policy: &chunk_policy,
             repository_parse_identity: &repository_parse_identity,
             ignored_source_admissions: ignored_source_roster.admissions(),
             ignored_source_admissions_digest: ignored_source_roster.digest(),
@@ -3362,7 +3241,6 @@ where
         drop(resolved);
         drop(capability);
         drop(manifest);
-        drop(chunk_policy);
         publication.retain_construction_memory(memory)?;
         tracing::trace!(
             phase = "manifest",
@@ -3429,14 +3307,14 @@ fn materialize_present_file(
     config: &CodeIndexProductionConfigV1,
     physical_artifacts: &SharedPhysicalCodeArtifactPoolV1,
     retained_parses: &SharedRetainedParsePool,
-    intake: &SanitizedCodeIntake<StaticLanguageRegistry>,
-    capability: &SanitizedSnapshotCapabilityV1,
+    intake: &SnapshotCodeIntake<StaticLanguageRegistry>,
+    capability: &AdmittedSnapshotV1,
     manifest: &CodeGenerationManifestV1,
     extractor: &TreeSitterExtractor,
     chunker: &DeterministicCodeChunker,
     repository_parse_identity: &CodeIndexRepositoryParseIdentityV1,
     parent: Option<&SealedParentGenerationV1>,
-    file: &SanitizedCodeFileV1,
+    file: &CodeSnapshotFileV1,
     captured_files: &BTreeMap<FileOccurrenceId, CodeIndexCapturedFileV1>,
     control: &dyn CodeIndexExecutionControlV1,
 ) -> Result<
@@ -3483,13 +3361,7 @@ fn materialize_present_file(
             "validated snapshot language has no descriptor".to_owned(),
         )
     })?;
-    let sensitivity = carried
-        .artifacts
-        .chunks
-        .chunks
-        .first()
-        .map_or(SensitivityLevelV1::Public, |chunk| chunk.sensitivity.level);
-    let physical_reuse_key = physical_reuse_key(config, file, descriptor, sensitivity)?;
+    let physical_reuse_key = physical_reuse_key(config, file, descriptor)?;
     let reused = u64::try_from(carried.artifacts.clone_bodies.len()).unwrap_or(u64::MAX);
     physical_artifacts.record_clone_payloads(reused, 0);
     Ok((
@@ -3512,13 +3384,13 @@ fn extract_file(
     physical_artifacts: &SharedPhysicalCodeArtifactPoolV1,
     retained_parses: &SharedRetainedParsePool,
     retain_parse: bool,
-    intake: &SanitizedCodeIntake<StaticLanguageRegistry>,
-    capability: &SanitizedSnapshotCapabilityV1,
+    intake: &SnapshotCodeIntake<StaticLanguageRegistry>,
+    capability: &AdmittedSnapshotV1,
     manifest: &CodeGenerationManifestV1,
     extractor: &TreeSitterExtractor,
     chunker: &DeterministicCodeChunker,
     repository_parse_identity: &CodeIndexRepositoryParseIdentityV1,
-    file: &SanitizedCodeFileV1,
+    file: &CodeSnapshotFileV1,
     prior_clone_bodies: Option<&[CodeIndexCloneBodyV1]>,
     captured_files: &BTreeMap<FileOccurrenceId, CodeIndexCapturedFileV1>,
     control: &dyn CodeIndexExecutionControlV1,
@@ -3535,7 +3407,7 @@ fn extract_file(
         let captured = captured_files
             .get(&file.file_occurrence_id)
             .ok_or(CodeIndexInputErrorV1::MissingCapturedFile)?;
-        let receipt_bound = intake
+        let bound = intake
             .bind_file(
                 capability,
                 &config.project_id,
@@ -3543,7 +3415,7 @@ fn extract_file(
                     generation_id: manifest.generation_id.clone(),
                     file: file.clone(),
                     snapshot_digest: capability.snapshot().intake_digest.clone(),
-                    sanitized_bytes: captured.sanitized_bytes.to_vec(),
+                    source_bytes: captured.source_bytes.to_vec(),
                 },
             )
             .map_err(CodeIndexProductionErrorV1::Intake)?;
@@ -3557,13 +3429,10 @@ fn extract_file(
                 "validated snapshot language has no descriptor".to_owned(),
             )
         })?;
-        let physical_reuse_key =
-            physical_reuse_key(config, file, descriptor, captured.sensitivity_level)?;
-        if let Some(reused) = physical_artifacts.reuse(
-            &physical_reuse_key,
-            &receipt_bound,
-            &descriptor.extractor_revision,
-        ) {
+        let physical_reuse_key = physical_reuse_key(config, file, descriptor)?;
+        if let Some(reused) =
+            physical_artifacts.reuse(&physical_reuse_key, &bound, &descriptor.extractor_revision)
+        {
             physical_artifacts.record_clone_payloads(
                 u64::try_from(reused.artifacts.clone_bodies.len()).unwrap_or(u64::MAX),
                 0,
@@ -3577,7 +3446,7 @@ fn extract_file(
         }
         let snapshot = &capability.snapshot().snapshot;
         let parser = extractor
-            .resolve_parser(receipt_bound.validated_file(), descriptor)
+            .resolve_parser(bound.validated_file(), descriptor)
             .ok_or_else(|| {
                 CodeIndexProductionErrorV1::Extraction(ExtractionFailureV1::GrammarUnavailable {
                     language: descriptor.language.clone(),
@@ -3620,7 +3489,7 @@ fn extract_file(
                 lexical_page_source::checkpoint(control)?;
                 extractor
                     .extract_preparsed(
-                        &receipt_bound,
+                        &bound,
                         descriptor,
                         parse_artifacts,
                         parsed_len,
@@ -3645,10 +3514,9 @@ fn extract_file(
         lexical_page_source::checkpoint(control)?;
         let (artifacts, exact_authority, clone_stats) = chunker
             .index_file_with_authority_from_extraction_reusing(
-                &receipt_bound,
+                &bound,
                 &extraction,
                 descriptor,
-                captured.sensitivity_level,
                 &cancellation,
                 prior_clone_bodies,
             )
@@ -3671,9 +3539,8 @@ fn extract_file(
 
 fn physical_reuse_key(
     config: &CodeIndexProductionConfigV1,
-    file: &SanitizedCodeFileV1,
+    file: &CodeSnapshotFileV1,
     descriptor: &tracedecay_domain::LanguageDescriptorV1,
-    sensitivity_level: SensitivityLevelV1,
 ) -> Result<ManifestDigest, CodeIndexProductionErrorV1> {
     crate::observe::measure_hot_loop!("code_index.materialize.reuse_key", {
         canonical_sha256(&(
@@ -3688,12 +3555,7 @@ fn physical_reuse_key(
             &file.logical_path,
             &file.content_digest,
             descriptor,
-            &config.sanitizer_revision,
-            &config.policy_revision,
             &config.chunker_revision,
-            &config.privacy_domain,
-            config.privacy_key_epoch,
-            sensitivity_level,
         ))
         .map_err(|error| CodeIndexProductionErrorV1::Contract(error.to_string()))
     })

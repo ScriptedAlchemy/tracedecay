@@ -27,7 +27,7 @@ use crate::clones::{
     CloneBodyRenameStatusV1, CodeIndexCloneBodyV1, ConservativeCloneTokenV1,
 };
 use crate::extract::ExtractionBatchV1;
-use crate::intake::ReceiptBoundCodeFileAuthorityV1;
+use crate::intake::BoundCodeFileAuthorityV1;
 
 /// Token codes. `0` closes the innermost open structure; any other code `c`
 /// names string `(c - 1) >> 2` as the syntax kind and carries tag
@@ -135,7 +135,7 @@ impl<'a> PersistedCloneBodiesRefV1<'a> {
     /// so a caller that wants worktree-independent bytes passes an order that
     /// does not depend on occurrence identities.
     pub(super) fn new(
-        authority: &ReceiptBoundCodeFileAuthorityV1,
+        authority: &BoundCodeFileAuthorityV1,
         extraction: &ExtractionBatchV1,
         bodies: &[&'a CodeIndexCloneBodyV1],
     ) -> Result<Self, CodeIndexProductionErrorV1> {
@@ -198,7 +198,7 @@ impl<'a> PersistedCloneBodiesRefV1<'a> {
 impl PersistedCloneBodiesV1 {
     pub(super) fn expand(
         self,
-        authority: &ReceiptBoundCodeFileAuthorityV1,
+        authority: &BoundCodeFileAuthorityV1,
         extraction: &ExtractionBatchV1,
     ) -> Result<Vec<CodeIndexCloneBodyV1>, CodeIndexProductionErrorV1> {
         let Self {

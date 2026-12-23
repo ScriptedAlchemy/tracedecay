@@ -389,7 +389,7 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     use tracedecay_domain::{
-        ContentDigest, LanguageId, SanitizedCodeFileV1, SnapshotFileDispositionV1,
+        CodeSnapshotFileV1, ContentDigest, LanguageId, SnapshotFileDispositionV1,
     };
 
     use super::*;
@@ -439,7 +439,7 @@ mod tests {
     fn fixture_page() -> PersistedCodeGraphPageV1 {
         let occurrence = FileOccurrenceId::new("file.fixture.0").expect("file occurrence");
         PersistedCodeGraphPageV1 {
-            file: SanitizedCodeFileV1 {
+            file: CodeSnapshotFileV1 {
                 file_occurrence_id: occurrence,
                 logical_path: "src/lib.rs".to_owned(),
                 language: Some(LanguageId::new("rust").expect("language")),

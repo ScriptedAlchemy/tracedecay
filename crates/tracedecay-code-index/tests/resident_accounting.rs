@@ -27,10 +27,9 @@ use tracedecay_code_index::production::{
 };
 use tracedecay_domain::test_fixtures::id;
 use tracedecay_domain::{
-    ChunkerRevision, FileOccurrenceId, LanguageId, ManifestDigest, PolicyRevisionId,
-    PrivacyDomainId, ProjectId, ProjectionKeyV1, ProjectionKindV1, RepositoryDirtyStateV1,
-    RepositoryId, SanitizationReceiptId, SanitizedCodeFileV1, SanitizedCodeSnapshotV1,
-    SanitizerRevision, SensitivityLevelV1, SnapshotFileDispositionV1, UtcMicros,
+    ChunkerRevision, CodeSnapshotFileV1, CodeSnapshotV1, FileOccurrenceId, LanguageId,
+    ManifestDigest, ProjectId, ProjectionKeyV1, ProjectionKindV1, RepositoryDirtyStateV1,
+    RepositoryId, SnapshotFileDispositionV1, UtcMicros,
 };
 use tracedecay_graph_db::{GraphGenerationRowSpill, GraphNamespace, GraphProjectorRevision};
 
@@ -113,7 +112,6 @@ fn module_source(ordinal: usize) -> String {
 fn request(files: usize) -> CodeIndexBuildRequestV1 {
     let mut snapshot_files = Vec::new();
     let mut captured = Vec::new();
-    let mut receipts = Vec::new();
     let mut identity = Sha256::new();
     for ordinal in 0..files {
         let source = module_source(ordinal);
@@ -122,7 +120,7 @@ fn request(files: usize) -> CodeIndexBuildRequestV1 {
         identity.update([0]);
         identity.update(source.as_bytes());
         let occurrence = id::<FileOccurrenceId>(&format!("file.accounting.{ordinal:03}"));
-        snapshot_files.push(SanitizedCodeFileV1 {
+        snapshot_files.push(CodeSnapshotFileV1 {
             file_occurrence_id: occurrence.clone(),
             logical_path: path,
             language: Some(id::<LanguageId>("rust")),
@@ -131,24 +129,18 @@ fn request(files: usize) -> CodeIndexBuildRequestV1 {
         });
         captured.push(CodeIndexCapturedFileV1 {
             file_occurrence_id: occurrence,
-            sanitized_bytes: Arc::from(source.as_bytes()),
-            sensitivity_level: SensitivityLevelV1::Public,
+            source_bytes: Arc::from(source.as_bytes()),
         });
-        receipts.push(id::<SanitizationReceiptId>(&format!(
-            "receipt.accounting.{ordinal:03}"
-        )));
     }
     CodeIndexBuildRequestV1 {
         resident_memory: std::sync::Arc::new(ProcessResidentMemoryV1::new(
             detected_process_resident_memory_limit_v1(),
         )),
-        snapshot: SanitizedCodeSnapshotV1 {
+        snapshot: CodeSnapshotV1 {
             repository: id::<RepositoryId>("repository.accounting"),
             worktree: None,
             reference: None,
             source_revision: None,
-            sanitizer_revision: id::<SanitizerRevision>("sanitizer.v1"),
-            sanitization_receipts: receipts,
             content_identity: content_digest(&identity.finalize()),
             captured_at: UtcMicros(1_000_000),
             files: snapshot_files,
@@ -177,11 +169,7 @@ fn config() -> CodeIndexProductionConfigV1 {
         include_submodules: false,
         project_id: id::<ProjectId>("project.accounting"),
         repository: id::<RepositoryId>("repository.accounting"),
-        sanitizer_revision: id::<SanitizerRevision>("sanitizer.v1"),
-        policy_revision: id::<PolicyRevisionId>("policy.v1"),
         chunker_revision: id::<ChunkerRevision>("chunker.v2"),
-        privacy_domain: id::<PrivacyDomainId>("privacy.accounting"),
-        privacy_key_epoch: 1,
         max_snapshot_age_micros: None,
     }
 }

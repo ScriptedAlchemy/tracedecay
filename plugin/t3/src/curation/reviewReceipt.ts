@@ -28,9 +28,22 @@ export const storedReceipt = Effect.fn('TraceDecay.readReviewReceipt')(function*
   return { revision: row.revision, receipt };
 });
 
-// The recommendation is temporary. Replace exactly this stored receipt with its payload-free outcome.
+const storedLength = (receipt: Receipt) => new TextEncoder().encode(JSON.stringify(receipt)).length;
+
+/**
+ * The only way to remove a saved answer. T3 leaves replaced bytes in its database file, but
+ * SQLite overwrites a record in place when its length is unchanged. The replacement is
+ * therefore padded to the stored length of the receipt that held the answer.
+ */
+export function withoutAnswer(saved: Receipt, next: Receipt = { attempt: saved.attempt, outcome: 'completed' }): Receipt {
+  if (!saved.checkpoint) return next;
+  const cleared = '.'.repeat(Math.max(0, storedLength(saved) - storedLength({ ...next, cleared: '' })));
+  return { ...next, cleared };
+}
+
+// The recommendation is temporary. Replace exactly this stored receipt with its answer-free outcome.
 export const clearCheckpoint = (expectedRevision: number, key: string, receipt: Receipt): FeatureProjectStorageWrite => ({
   collectionId, mutationId: 'settle-review', expectedRevision,
   expectedRecord: { key, schemaVersion: decisionReviewReceiptCollection.schemaVersion, value: receipt },
-  changes: [{ type: 'put', key, value: { attempt: receipt.attempt, outcome: 'completed' } }],
+  changes: [{ type: 'put', key, value: withoutAnswer(receipt) }],
 });

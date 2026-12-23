@@ -1,5 +1,5 @@
 //! Bounded read of the same sealed occurrences and relations used by impact.
-//! Byte spans refer exclusively to the sanitized file digest returned with them.
+//! Byte spans refer exclusively to the file digest returned with them.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -12,7 +12,7 @@ use tracedecay_code_index::extract::{SyntaxRead, syntax_rows};
 use tracedecay_code_index::languages::{LanguageRegistry, StaticLanguageRegistry};
 use tracedecay_code_index::lineage::LineageSymbolRecordV1;
 use tracedecay_domain::{
-    CanonicalRelationEdgeV1, SanitizedCodeFileV1, SnapshotFileDispositionV1, SourceSpan,
+    CanonicalRelationEdgeV1, CodeSnapshotFileV1, SnapshotFileDispositionV1, SourceSpan,
     SymbolOccurrenceId,
 };
 
@@ -150,7 +150,7 @@ pub(crate) fn syntax(
     else {
         return Ok(unread("not-indexed"));
     };
-    let source = std::str::from_utf8(&captured.sanitized_bytes).map_err(native_error)?;
+    let source = std::str::from_utf8(&captured.source_bytes).map_err(native_error)?;
     let started = Instant::now();
     let proceed = || control.checkpoint().is_ok() && started.elapsed() < MAX_SYNTAX_TIME;
     let Some(read) = syntax_rows(source, language, MAX_SYNTAX_NODES, &proceed) else {
@@ -170,7 +170,7 @@ pub(crate) fn syntax(
     })
 }
 
-pub(crate) fn file(row: &SanitizedCodeFileV1) -> Result<File> {
+pub(crate) fn file(row: &CodeSnapshotFileV1) -> Result<File> {
     let language = row
         .language
         .as_ref()

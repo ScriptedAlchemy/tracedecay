@@ -50,7 +50,6 @@ const shapes: Record<Exclude<FileChange['shape'], 'text'>, string> = {
   large: 'Larger than 1 MiB. Only its size and identity are compared.',
   filtered: 'Git stores a filtered form of this file, so its lines are not compared.',
   special: 'A link, folder or submodule. It has no lines to compare.',
-  withheld: 'This text could not be cleared of credentials, so its lines are withheld.',
 };
 const verbs = { added: 'Added', removed: 'Removed', changed: 'Changed' } as const;
 const standings = { yes: 'Yes', no: 'No', unknown: 'Unknown' } as const;

@@ -3,7 +3,6 @@ import { AutomationRequest } from '../automation/control.ts';
 import { LlamaCppBinding } from '../automation/llamaCpp.ts';
 import { automationIntervalMs } from '../standaloneAutomation.ts';
 import { decisionRequest } from '../standaloneDecisions.ts';
-import { storedCredentialsRequest } from '../historyCredentials.ts';
 import { standaloneHistoryRequest } from '../standaloneHistory.ts';
 import { deadlineMs, defaultDeadlineMs } from './deadline.ts';
 import { clientMethods } from './standaloneClient.ts';
@@ -93,13 +92,6 @@ export const operations: readonly Operation[] = [
     replaces: [],
   },
   {
-    name: 'stored-credentials', flag: '--stored-credentials', usage: '--history <file> --stored-credentials <json>',
-    input: storedCredentialsRequest, inputFrom: 'argument',
-    summary: 'Report which saved exchanges, summaries and decisions contain a recognizable credential, without ' +
-      'printing it or changing the file. To replace the matches, pass operation "remove" with the scan value just reported.',
-    replaces: [],
-  },
-  {
     name: 'automation', flag: '--automation',
     usage: '[<checkout> --history <file>] --automation <json> --automation-store <file> --automation-config <file> --automation-output <directory>',
     input: AutomationRequest, inputFrom: 'argument',
@@ -154,7 +146,7 @@ export const options: readonly Option[] = [
     summary: 'Directory for generated job files.',
   },
   {
-    name: 'history', flag: '--history', appliesTo: ['file-impact', 'decisions', 'conversation', 'hook', 'adopt-history', 'stored-credentials', 'automation', 'mcp', 'dashboard'],
+    name: 'history', flag: '--history', appliesTo: ['file-impact', 'decisions', 'conversation', 'hook', 'adopt-history', 'automation', 'mcp', 'dashboard'],
     value: Schema.String.check(Schema.isNonEmpty()),
     summary: 'SQLite file, outside the checkout, that holds saved decisions, conversations and a copy of the dashboard map.',
   },

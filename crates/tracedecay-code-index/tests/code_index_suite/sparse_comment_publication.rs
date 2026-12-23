@@ -14,8 +14,8 @@ use tracedecay_code_index::{
     },
 };
 use tracedecay_domain::{
-    FileOccurrenceId, LanguageId, ManifestDigest, RelationEdgeKindV1, SanitizedCodeFileV1,
-    SensitivityLevelV1, SnapshotFileDispositionV1, SymbolOccurrenceId,
+    CodeSnapshotFileV1, FileOccurrenceId, LanguageId, ManifestDigest, RelationEdgeKindV1,
+    SnapshotFileDispositionV1, SymbolOccurrenceId,
 };
 use tracedecay_runtime_core::logging::set_tracing_capture;
 
@@ -105,7 +105,7 @@ fn tree_request(util: &str, sealed_at: i64, phase: &str) -> CodeIndexBuildReques
                 .collect::<String>()
         ));
         identity.update(digest);
-        request.snapshot.files.push(SanitizedCodeFileV1 {
+        request.snapshot.files.push(CodeSnapshotFileV1 {
             file_occurrence_id: occurrence.clone(),
             logical_path: path.clone(),
             language: Some(id::<LanguageId>("rust")),
@@ -114,8 +114,7 @@ fn tree_request(util: &str, sealed_at: i64, phase: &str) -> CodeIndexBuildReques
         });
         request.captured_files.push(CodeIndexCapturedFileV1 {
             file_occurrence_id: occurrence,
-            sanitized_bytes: Arc::from(source.as_bytes()),
-            sensitivity_level: SensitivityLevelV1::Public,
+            source_bytes: Arc::from(source.as_bytes()),
         });
         request.changed_files.insert(path);
     }

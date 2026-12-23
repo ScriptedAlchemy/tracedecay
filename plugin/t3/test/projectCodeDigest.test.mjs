@@ -30,7 +30,7 @@ async function fixture(t) {
   };
 }
 
-test('project symbols cite unchanged declarations after a redacted Context reference', async t => {
+test('project symbols cite unchanged declarations after a Context reference with a long key', async t => {
   const repo = await fixture(t);
   const declaration = 'export function readCache() { return ["🧪", CacheRoot]; }';
   const source = [
@@ -47,7 +47,7 @@ test('project symbols cite unchanged declarations after a redacted Context refer
   const outline = await repo.query({ operation: 'symbols', filePath });
   assert.notEqual(outline.state, 'unavailable');
   assert.equal(outline.operation, 'symbols');
-  assert.equal(outline.nodes.some(node => node.name === 'CacheRoot'), false);
+  assert.ok(outline.nodes.some(node => node.name === 'CacheRoot'));
   const target = outline.nodes.find(node => node.name === 'readCache');
   assert.ok(target);
   assert.deepEqual([target.startLine, target.startColumn, target.endLine, target.endColumn],
@@ -55,52 +55,36 @@ test('project symbols cite unchanged declarations after a redacted Context refer
   assert.deepEqual(outline.sourceDigests, [{ path: filePath, verified: true, digest: digest(source) }]);
   const impact = await repo.impact();
   assert.equal(impact.state, 'ready');
-  assert.notEqual(impact.sourceDigest, 'sha256:' + digest(source));
+  assert.equal(impact.sourceDigest, 'sha256:' + digest(source));
 });
 
-test('a credential-only edit makes a retained generation stale even when its sanitized digest stays the same', async t => {
+test('an edit to a credential line makes a retained generation stale and is answered from the new bytes', async t => {
   const repo = await fixture(t);
-  const first = ['sk', '-test-', '1234567890abcdef'].join('');
-  const second = ['sk', '-test-', 'abcdef1234567890'].join('');
-  const source = credential => 'export const deploymentKey = "' + credential + '";\n';
+  const source = value => 'export const deploymentKey = "' + ['sk', '-test-', value].join('') + '";\n';
+  const first = source('1234567890abcdef'), second = source('abcdef1234567890');
   const outline = { operation: 'symbols', filePath };
-  await repo.write(source(first));
-  const before = await repo.impact();
-  assert.equal(before.state, 'ready');
-  assert.equal(before.digest, digest(source(first)));
-  assert.notEqual(before.sourceDigest, 'sha256:' + before.digest);
-  const original = await repo.query(outline);
-  const current = await repo.query({ operation: 'freshness' });
-  assert.equal(current.index.state, 'partial');
-
-  await repo.write(source(second));
-  const stale = await repo.query({ operation: 'freshness' });
-  assert.equal(stale.index.state, 'stale');
-  assert.deepEqual(stale.index.changedPaths, [filePath]);
-  assert.equal(stale.index.generation, current.index.generation);
-  const edited = await repo.query(outline);
-  const after = await repo.impact();
-  assert.equal(after.state, 'ready');
-  assert.equal(after.digest, digest(source(second)));
-  assert.equal(after.sourceDigest, before.sourceDigest);
-  assert.equal(after.reused, true);
-  const refreshed = await repo.query({ operation: 'freshness' });
-  assert.equal(refreshed.index.state, 'partial');
-  assert.equal(refreshed.index.generation, current.index.generation + 1);
-  assert.deepEqual(original, { state: 'unavailable' });
-  assert.deepEqual(edited, { state: 'unavailable' });
-  const results = JSON.stringify([before, original, edited, after]);
-  assert.ok(!results.includes(first) && !results.includes(second));
+  for (const text of [first, second]) {
+    await repo.write(text);
+    if (text === second) {
+      const stale = await repo.query({ operation: 'freshness' });
+      assert.equal(stale.index.state, 'stale');
+      assert.deepEqual(stale.index.changedPaths, [filePath]);
+    }
+    const impact = await repo.impact();
+    assert.equal(impact.state, 'ready');
+    assert.deepEqual([impact.digest, impact.sourceDigest], [digest(text), 'sha256:' + digest(text)]);
+    const { nodes, sourceDigests } = await repo.query(outline);
+    assert.deepEqual(nodes.map(node => node.name), ['deploymentKey']);
+    assert.deepEqual(sourceDigests, [{ path: filePath, verified: true, digest: digest(text) }]);
+  }
 });
 
-test('a save during extraction invalidates unchanged declarations even if the sanitized digest matches', async t => {
+test('a save during extraction invalidates unchanged declarations', async t => {
   const repo = await fixture(t);
   const source = value => 'export const deploymentKey = "sk-test-' + value + '";\nexport function lookup() {}\n';
   const first = source('1234567890abcdef');
   const second = source('abcdef1234567890');
   await repo.write(first);
-  const before = await repo.impact();
-  assert.equal(before.state, 'ready');
   const { CodeEngine } = createRequire(import.meta.url)(nativeAddon);
   const select = CodeEngine.prototype.selectProjectCodeV1;
   const save = t.mock.method(CodeEngine.prototype, 'selectProjectCodeV1', async function (...args) {
@@ -116,9 +100,9 @@ test('a save during extraction invalidates unchanged declarations even if the sa
   assert.equal(stale.index.state, 'stale');
   assert.deepEqual(stale.index.changedPaths, [filePath]);
   const fresh = await repo.query(query);
-  assert.deepEqual(fresh.nodes.map(node => node.name), ['lookup']);
+  assert.deepEqual(fresh.nodes.map(node => node.name), ['deploymentKey', 'lookup']);
   assert.deepEqual(fresh.sourceDigests, [{ path: filePath, verified: true, digest: digest(second) }]);
-  assert.equal((await repo.impact()).sourceDigest, before.sourceDigest);
+  assert.equal((await repo.impact()).sourceDigest, 'sha256:' + digest(second));
 });
 
 test('impact jumps carry the digest of each destination even when only a caller changes', async t => {

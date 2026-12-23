@@ -248,8 +248,9 @@ test('installed rooms follow calls, replay local probes and reject changed sourc
       const mountedMachines = () => page.evaluate(() => window.mountedMachines);
       async function parcels() {
         const { value } = await surveyRoot();
-        const lots = value.entries.map(({ path, parcel }) => [path, parcel]);
-        assert.ok(lots.length > 1 && lots.every(([, parcel]) => Number.isSafeInteger(parcel)));
+        // Files stand on lots. A folder is entered at a row of its own.
+        const lots = value.entries.map(({ path, folder, parcel, entrance }) => [path, folder ? entrance.row : parcel]);
+        assert.ok(lots.length > 1 && lots.every(([, place]) => Number.isSafeInteger(place)));
         return lots;
       }
       try {

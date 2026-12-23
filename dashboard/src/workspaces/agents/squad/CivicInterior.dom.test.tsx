@@ -25,7 +25,7 @@ vi.mock('./village/coastalScene.ts', () => ({
       status?.('ready');
     },
     pickDefinition: () => undefined, pickCivic: house.pick,
-    position: house.position, cast() {}, moor() {}, close() {},
+    position: house.position, cast() {}, signs() {}, attend() {}, moor() {}, close() {},
   }),
 }));
 
@@ -154,14 +154,14 @@ it.each(['immediately', 'before Space', 'while inside'])('keeps keyboard focus a
 
   await user.tab();
   await user.tab();
-  expect(document.activeElement).toBe(ui.getByRole('button', { name: 'Look inside' }));
+  expect(document.activeElement).toBe(ui.getByRole('button', { name: 'Read the gate board' }));
   if (timing === 'before Space') await act(async () => { deliver(survey([])); });
   await user.keyboard(' ');
   if (timing === 'while inside') {
-    expect(document.activeElement).toBe(ui.getByRole('region', { name: 'Project gatehouse' }));
+    expect(document.activeElement).toBe(ui.getByRole('region', { name: 'Town gate' }));
     await act(async () => { deliver(survey([])); });
   }
-  expect(document.activeElement).toBe(ui.getByRole('region', { name: 'Project gatehouse' }));
+  expect(document.activeElement).toBe(ui.getByRole('region', { name: 'Town gate' }));
   await user.keyboard('{Escape}');
   expect(document.activeElement).toBe(walk);
   expect(walk.dataset.zone).toBe('Gate');
@@ -184,7 +184,7 @@ async function holdAtHarborGate(readRegion: (id: string) => Promise<RepositorySu
   return walk;
 }
 
-it('stays at the project gate when its gatehouse opens before a held crossing has read the street', async () => {
+it('stays at the project gate when its board opens before a held crossing has read the street', async () => {
   let admit!: (page: RepositorySurvey) => void;
   const readRegion = vi.fn(() => new Promise<RepositorySurvey>(resolve => { admit = resolve; }));
   const walk = await holdAtHarborGate(readRegion);
@@ -193,9 +193,9 @@ it('stays at the project gate when its gatehouse opens before a held crossing ha
   // Approaching the gate may already be reading the street. The crossing asks for it again.
   expect(readRegion).toHaveBeenCalled();
   const road = walk.dataset.road;
-  fireEvent.click(within(walk).getByRole('button', { name: 'Look inside' }));
+  fireEvent.click(within(walk).getByRole('button', { name: 'Read the gate board' }));
   await act(async () => { admit(survey([entry('charts', true)])); });
-  expect(within(walk).getByRole('region', { name: 'Project gatehouse' })).toBeTruthy();
+  expect(within(walk).getByRole('region', { name: 'Town gate' })).toBeTruthy();
   expect(walk.dataset.follow).toBeUndefined();
   expect(walk.dataset.zone).toBe('Gate');
   expect(walk.dataset.road).toBe(road);
@@ -224,7 +224,7 @@ it('walks through a project gate once forward stays held for the rest of the sto
   expect(walk.dataset.follow).toBe('walking');
 });
 
-it('keeps Enter folder on the folder gate and offers a separate look inside its archive', async () => {
+it('gives a folder’s gate no interior, even where it has to open its own list', async () => {
   const readMap = vi.fn(async ({ directory }: MapQuery) => survey(directory === 'docs'
     ? [entry('docs/guide.ts')] : [entry('docs', true), entry('main.ts')]));
   render(<SquadView model={live} selectedId={null} onSelect={vi.fn()} projectWork={{ readMap }} />);
@@ -232,39 +232,8 @@ it('keeps Enter folder on the folder gate and offers a separate look inside its 
   await within(walk).findByRole('option', { name: 'docs' });
   choose(walk, 'docs');
   walkToGate(walk);
-  const look = within(walk).getByRole('button', { name: 'Look inside' });
-  expect(look.dataset.buildingDoor).toBeUndefined();
-  fireEvent.click(look);
-  const panel = within(walk).getByRole('region', { name: 'Folder archive' });
-  expect(within(panel).getByRole('button', { name: /^docs12 files · 2 changed$/ })).toBeTruthy();
-  expect(civicViews().at(-1)).toMatchObject({ civic: { theme: 'archive', title: 'docs' } });
-  // Selecting the ledger in the building shows its record.
-  house.pick.mockReturnValue('ledger:docs');
-  fireEvent.click(walk.querySelector('.td-file-front')!);
-  expect(within(panel).getByRole('button', { name: 'Back' })).toBeTruthy();
-  fireEvent.click(within(panel).getByRole('button', { name: 'Back' }));
-  fireEvent.click(within(panel).getByRole('button', { name: 'Enter folder' }));
+  expect(within(walk).queryByRole('button', { name: 'Look inside' })).toBeNull();
+  fireEvent.click(within(walk).getByRole('button', { name: 'Enter folder' }));
   await within(walk).findByRole('option', { name: 'docs/guide.ts' });
   expect(readMap.mock.calls.map(([query]) => query.directory)).toEqual(['', 'docs']);
-  expect(within(walk).queryByRole('region', { name: 'Folder archive' })).toBeNull();
-});
-
-it('closes an open archive when the checkout revision changes under it', async () => {
-  let head = 'head-1';
-  const readMap = vi.fn(async () => survey([entry('docs', true)], head));
-  const readGraph = vi.fn(async () => { throw new Error('offline'); });
-  render(<SquadView model={live} selectedId={null} onSelect={vi.fn()} projectWork={{ readMap, readGraph }} />);
-  const walk = await openWalk();
-  await within(walk).findByRole('option', { name: 'docs' });
-  choose(walk, 'docs');
-  walkToGate(walk);
-  const retry = await within(walk).findByRole('button', { name: 'Retry connections' });
-  fireEvent.click(within(walk).getByRole('button', { name: 'Look inside' }));
-  expect(within(walk).getByRole('region', { name: 'Folder archive' })).toBeTruthy();
-  head = 'head-2';
-  fireEvent.click(retry);
-  await act(() => vi.waitFor(() => expect(readMap).toHaveBeenCalledTimes(2)));
-  await act(async () => {});
-  expect(within(walk).queryByRole('region', { name: 'Folder archive' })).toBeNull();
-  expect(within(walk).getByRole('button', { name: 'Look inside' })).toBeTruthy();
 });

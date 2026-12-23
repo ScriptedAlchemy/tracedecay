@@ -2,6 +2,7 @@ import { actorLabel, sessionDiscriminators } from '../model.ts';
 import type { FileVisit, ResidentPost } from './residentTravel.ts';
 import type { OperatorAction } from './operator.ts';
 import { working, type Resident } from './residents.ts';
+import { placed, searchMatches, workLines, workOf, type WorkKind } from './workState.ts';
 
 export const residentStatusLabels = {
   request: 'Request pending',
@@ -9,6 +10,7 @@ export const residentStatusLabels = {
   waiting: 'Waiting',
   active: 'Working',
   complete: 'Completed',
+  stopped: 'Interrupted',
   idle: 'Idle',
   unknown: 'Status unavailable',
 };
@@ -19,7 +21,10 @@ export function residentStatus(row: Resident): ResidentStatus {
   if (row.actor.status === 'failed') return 'failed';
   if (row.actor.status === 'waiting') return 'waiting';
   if (working(row)) return 'active';
-  if (row.actor.status === 'completed') return 'complete';
+  const work = workOf(row);
+  if (work === 'failed') return 'failed';
+  if (work === 'finished') return 'complete';
+  if (work === 'interrupted') return 'stopped';
   if (row.actor.quiet || row.actor.settled || row.actor.status === 'idle') return 'idle';
   return 'unknown';
 }
@@ -40,9 +45,19 @@ export interface WalkCharacter {
   status: ResidentStatus;
   active: boolean;
   requests: number;
-  /** Each call still running, in its own words. */
+  work?: WorkKind;
+  /** The present work in words, one line for each kind. */
   doing?: readonly string[];
+  /** The present work names the file of this visit. */
+  placed?: boolean;
+  /** Files matched by the thread's latest search. */
+  matches?: number;
+  /** Other threads whose latest work is at this file, without room for a body here. */
+  others?: number;
 }
+
+// One street can hold this many visiting bodies, and one doorstep this many of them.
+const streetGuests = 16, doorGuests = 3;
 
 export function walkPeople(
   traveller: Resident | undefined,
@@ -53,7 +68,8 @@ export function walkPeople(
 ) {
   const assigned = new Set<string>();
   const visits = new Map(posts.map(({ row, visit }) => [row.actor.id, visit]));
-  const occupied = new Set<string>();
+  const doorsteps = new Map<string, WalkCharacter[]>();
+  let guests = 0;
   const roster = new Map<string, Resident>();
   for (const row of [traveller, ...shop, ...gate, ...posts.map(p => p.row)]) {
     if (row?.actor.threadId) roster.set(row.actor.id, row);
@@ -66,18 +82,26 @@ export function walkPeople(
     const key = residentThread(row)!;
     if (assigned.has(key)) return;
     const visit = role !== 'traveller' && visits.get(actor.id);
-    if (visit) {
-      const spot = JSON.stringify([visit.key, visit.path !== undefined]);
-      if (occupied.has(spot)) return;
-      occupied.add(spot);
+    const spot = visit && JSON.stringify([visit.key, visit.path !== undefined]);
+    const here = spot ? doorsteps.get(spot) ?? [] : [];
+    // A caller has the one free side of a doorstep. A file's own workers share the other.
+    if (visit && here.length >= (visit.path === undefined ? 1 : doorGuests)) {
+      if (visit.path !== undefined) here[0]!.others = (here[0]!.others ?? 0) + 1;
+      return;
     }
     assigned.add(key);
-    people.push({
+    const work = workOf(row), matches = searchMatches(row)?.length;
+    const person: WalkCharacter = {
       role, actorId: actor.id, threadId: actor.threadId, name: actorLabel(actor, names),
-      ...(visit && { visit }), ...(row.active.length && { doing: row.active.map(({ label }) => label) }),
+      ...(visit && { visit }), ...(work && { work, doing: workLines(row, work), placed: placed(row, work) }),
+      ...(matches && { matches }),
       status: residentStatus(row), active: working(row), requests: row.requests,
       ...(role === 'traveller' && operator && { action: operator }),
-    });
+    };
+    people.push(person);
+    if (!spot) return;
+    guests++;
+    doorsteps.set(spot, [...here, person]);
   }
   function available(row: Resident) {
     const key = residentThread(row);
@@ -100,11 +124,17 @@ export function walkPeople(
   assign('fox', keepers[0]);
   assign('rabbit', keepers.find(available));
   assign('gate', guest);
-  // Bound detail on streamed pages. One body per landing keeps neighboring
-  // users accessible via the roster without stacking them at the same point.
-  for (const { row } of [...posts].sort((a, b) => order(a.row, b.row))) {
-    if (occupied.size >= 16) break;
-    assign(`file-${occupied.size}`, row);
+  // Bound detail on streamed pages. Everyone else stays accessible via the roster.
+  for (const { row } of [...posts].sort((a, b) =>
+    priority(b.row) - priority(a.row) || b.visit.at - a.visit.at || order(a.row, b.row))) {
+    if (guests >= streetGuests) break;
+    assign(`file-${guests}`, row);
+  }
+  // A place in the line follows the thread. A change of urgency must not send neighbors past each other.
+  for (const line of doorsteps.values()) {
+    line.sort((a, b) => a.actorId.localeCompare(b.actorId)).forEach((person, rank) => {
+      if (rank) person.visit = { ...person.visit!, rank };
+    });
   }
   return people;
 }

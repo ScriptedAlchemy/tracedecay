@@ -15,7 +15,7 @@ impl ExtractionCancellation for AlwaysCancelled {
 }
 
 #[test]
-fn extraction_reports_cancellation_after_sanitized_intake() {
+fn extraction_reports_cancellation_after_intake() {
     let extractor = TreeSitterExtractor::new();
     let descriptor = rust_descriptor();
     let source = validated_rust_file(RUST_SOURCE.as_bytes());

@@ -1,6 +1,6 @@
 //! Language extractor port (Plan 25 phase 3): `languages.rs` owns the
 //! descriptors; this module owns the extractor contract
-//! `LanguageExtractor::extract(&ReceiptBoundCodeFileV1, &LanguageDescriptorV1,
+//! `LanguageExtractor::extract(&BoundCodeFileV1, &LanguageDescriptorV1,
 //! &CancellationToken) -> Result<ExtractionBatchV1, ExtractionFailureV1>`.
 //!
 //! Extraction acquires one tree-sitter parser from the descriptor's pinned
@@ -22,7 +22,7 @@ use tracedecay_domain::{
 };
 
 use super::{
-    intake::{ReceiptBoundCodeFileAuthorityV1, ReceiptBoundCodeFileV1},
+    intake::{BoundCodeFileAuthorityV1, BoundCodeFileV1},
     languages::canonical_language_id,
 };
 
@@ -150,12 +150,12 @@ impl ExtractionCancellation for NeverCancelled {
     }
 }
 
-/// One canonical extraction batch paired with the sanitized parser rows that
+/// One canonical extraction batch paired with the parser rows that
 /// produced it. The parser rows remain code-index-local so downstream
 /// chunking can reuse them without widening the durable domain contract.
 #[derive(Debug)]
 pub struct ExtractedCodeFileV1 {
-    authority: ReceiptBoundCodeFileAuthorityV1,
+    authority: BoundCodeFileAuthorityV1,
     batch: ExtractionBatchV1,
     parse_artifact: ExtractionArtifactV1,
 }
@@ -170,7 +170,7 @@ impl ExtractedCodeFileV1 {
         &self.authority.logical_path
     }
 
-    pub fn authority(&self) -> &ReceiptBoundCodeFileAuthorityV1 {
+    pub fn authority(&self) -> &BoundCodeFileAuthorityV1 {
         &self.authority
     }
 
@@ -181,7 +181,7 @@ impl ExtractedCodeFileV1 {
     pub(crate) fn into_parts(
         self,
     ) -> (
-        ReceiptBoundCodeFileAuthorityV1,
+        BoundCodeFileAuthorityV1,
         ExtractionBatchV1,
         ExtractionArtifactV1,
     ) {
@@ -196,7 +196,7 @@ impl ExtractedCodeFileV1 {
     /// reuse another file's parser rows.
     pub fn rebind_file_occurrence(
         &mut self,
-        file: &ReceiptBoundCodeFileV1,
+        file: &BoundCodeFileV1,
     ) -> Result<(), ExtractionFailureV1> {
         self.batch = rebind_extraction_batch(&self.authority, &self.batch, file)?;
         Ok(())
@@ -204,9 +204,9 @@ impl ExtractedCodeFileV1 {
 }
 
 pub(crate) fn rebind_extraction_batch(
-    authority: &ReceiptBoundCodeFileAuthorityV1,
+    authority: &BoundCodeFileAuthorityV1,
     batch: &ExtractionBatchV1,
-    file: &ReceiptBoundCodeFileV1,
+    file: &BoundCodeFileV1,
 ) -> Result<ExtractionBatchV1, ExtractionFailureV1> {
     let target_authority = file.authority();
     if authority.project_id != target_authority.project_id
@@ -232,13 +232,13 @@ pub(crate) fn rebind_extraction_batch(
 /// behind this small interface while identity, lineage, and output contracts
 /// are shared.
 pub trait LanguageExtractor {
-    /// Extract one canonical batch and its parser rows from one receipt-bound
+    /// Extract one canonical batch and its parser rows from one bound
     /// file under one descriptor. Identical input, registry, and extractor
     /// revisions produce stable canonical rows and digests on every supported
     /// host.
     fn extract(
         &self,
-        file: &ReceiptBoundCodeFileV1,
+        file: &BoundCodeFileV1,
         descriptor: &LanguageDescriptorV1,
         cancellation: &dyn ExtractionCancellation,
     ) -> Result<ExtractedCodeFileV1, ExtractionFailureV1>;
@@ -258,7 +258,7 @@ pub const MAX_EXTRACTION_SOURCE_BYTES: usize = 1024 * 1024;
 ///
 /// Operational timestamps (`Node::updated_at`, `ExtractionResult::
 /// duration_ms`) are excluded from the canonical rows digest, and rows are
-/// canonically ordered before hashing, so identical sanitized input under
+/// canonically ordered before hashing, so identical input under
 /// identical descriptor revisions produces identical digests.
 pub struct TreeSitterExtractor {
     parsers: tracedecay_code_extraction::LanguageRegistry,
@@ -291,7 +291,7 @@ impl TreeSitterExtractor {
 
     pub(crate) fn extract_preparsed(
         &self,
-        file: &ReceiptBoundCodeFileV1,
+        file: &BoundCodeFileV1,
         descriptor: &LanguageDescriptorV1,
         artifact: ExtractionArtifactV1,
         parsed_len: usize,
@@ -305,7 +305,7 @@ impl TreeSitterExtractor {
             let file = file.validated_file();
             validate_descriptor(file, descriptor)?;
             let admitted_prefix = file
-                .sanitized_bytes
+                .source_bytes
                 .get(..parsed_len)
                 .and_then(|bytes| std::str::from_utf8(bytes).ok());
             if admitted_prefix.is_none() {
@@ -319,7 +319,7 @@ impl TreeSitterExtractor {
                 descriptor,
                 artifact,
                 parsed_len,
-                parsed_len < file.sanitized_bytes.len(),
+                parsed_len < file.source_bytes.len(),
                 cancellation,
             )
         })
@@ -536,7 +536,7 @@ pub(crate) fn parser_import_rows_digest(
 impl LanguageExtractor for TreeSitterExtractor {
     fn extract(
         &self,
-        file: &ReceiptBoundCodeFileV1,
+        file: &BoundCodeFileV1,
         descriptor: &LanguageDescriptorV1,
         cancellation: &dyn ExtractionCancellation,
     ) -> Result<ExtractedCodeFileV1, ExtractionFailureV1> {
@@ -563,9 +563,9 @@ impl LanguageExtractor for TreeSitterExtractor {
                 });
             }
 
-            let source = std::str::from_utf8(&file.sanitized_bytes).map_err(|error| {
+            let source = std::str::from_utf8(&file.source_bytes).map_err(|error| {
                 ExtractionFailureV1::ParseFailed {
-                    detail: format!("sanitized bytes are not valid UTF-8: {error}"),
+                    detail: format!("source bytes are not valid UTF-8: {error}"),
                 }
             })?;
             let parsed_len =
@@ -605,7 +605,7 @@ fn validate_descriptor(
 }
 
 fn finish_extraction(
-    authority: ReceiptBoundCodeFileAuthorityV1,
+    authority: BoundCodeFileAuthorityV1,
     file: &ValidatedCodeFileV1,
     descriptor: &LanguageDescriptorV1,
     mut artifact: ExtractionArtifactV1,
@@ -648,7 +648,7 @@ fn finish_extraction(
         }
     };
 
-    let file_len = file.sanitized_bytes.len() as u64;
+    let file_len = file.source_bytes.len() as u64;
     let parsed_ranges = if parsed_len > 0 {
         vec![SourceSpan {
             start_byte: 0,
@@ -702,12 +702,11 @@ fn finish_extraction(
 mod tests {
     use super::*;
     use tracedecay_domain::{
-        CodeGenerationId, FileOccurrenceId, ProjectId, RepositoryId, SanitizationReceiptId,
-        SanitizedCodeFileV1, SanitizedCodeSnapshotV1, SanitizerRevision, SnapshotFileDispositionV1,
-        UtcMicros, ValidatedCodeFileV1, WorktreeId,
+        CodeGenerationId, CodeSnapshotFileV1, CodeSnapshotV1, FileOccurrenceId, ProjectId,
+        RepositoryId, SnapshotFileDispositionV1, UtcMicros, ValidatedCodeFileV1, WorktreeId,
     };
 
-    use crate::intake::{CodeIndexIntake, SanitizedCodeIntake};
+    use crate::intake::{CodeIndexIntake, SnapshotCodeIntake};
     use crate::languages::{LanguageRegistry, StaticLanguageRegistry};
 
     struct AlwaysCancelled;
@@ -718,7 +717,7 @@ mod tests {
         }
     }
 
-    fn validated_file(path: &str, bytes: &[u8]) -> ReceiptBoundCodeFileV1 {
+    fn validated_file(path: &str, bytes: &[u8]) -> BoundCodeFileV1 {
         validated_file_in_worktree(path, bytes, None)
     }
 
@@ -726,29 +725,21 @@ mod tests {
         path: &str,
         bytes: &[u8],
         worktree: Option<WorktreeId>,
-    ) -> ReceiptBoundCodeFileV1 {
-        let file = SanitizedCodeFileV1 {
+    ) -> BoundCodeFileV1 {
+        let file = CodeSnapshotFileV1 {
             file_occurrence_id: FileOccurrenceId::new("file.fixture").expect("valid id"),
             logical_path: path.to_owned(),
             language: Some(tracedecay_domain::LanguageId::new("rust").expect("valid id")),
             content_digest: crate::chunks::content_digest(bytes),
             disposition: SnapshotFileDispositionV1::Present,
         };
-        let intake = SanitizedCodeIntake::new(
-            StaticLanguageRegistry::new(),
-            SanitizerRevision::new("sanitizer.v1").expect("valid id"),
-            UtcMicros(1_000_000),
-        );
+        let intake = SnapshotCodeIntake::new(StaticLanguageRegistry::new(), UtcMicros(1_000_000));
         let capability = intake
-            .admit(SanitizedCodeSnapshotV1 {
+            .admit(CodeSnapshotV1 {
                 repository: RepositoryId::new("repo.fixture").expect("valid id"),
                 worktree,
                 reference: None,
                 source_revision: None,
-                sanitizer_revision: SanitizerRevision::new("sanitizer.v1").expect("valid id"),
-                sanitization_receipts: vec![
-                    SanitizationReceiptId::new("receipt.fixture").expect("valid id"),
-                ],
                 content_identity: crate::chunks::content_digest(bytes),
                 captured_at: UtcMicros(1_000_000),
                 files: vec![file.clone()],
@@ -763,10 +754,10 @@ mod tests {
                     generation_id: CodeGenerationId::new("generation.fixture").expect("valid id"),
                     file,
                     snapshot_digest: capability.snapshot().intake_digest.clone(),
-                    sanitized_bytes: bytes.to_vec(),
+                    source_bytes: bytes.to_vec(),
                 },
             )
-            .expect("receipt-bound file")
+            .expect("bound file")
     }
 
     fn rust_descriptor() -> LanguageDescriptorV1 {

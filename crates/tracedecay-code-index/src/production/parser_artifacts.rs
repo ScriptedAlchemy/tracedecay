@@ -4,7 +4,7 @@ use tracedecay_code_extraction::incremental::{
 use tracedecay_code_extraction::{
     ExtractionArtifactV1, LanguageExtractor as ParserLanguageExtractor, SchemaEvidenceIssueV1,
 };
-use tracedecay_domain::{ExtractorRevision, SanitizedCodeFileV1};
+use tracedecay_domain::{CodeSnapshotFileV1, ExtractorRevision};
 
 use crate::retained_parse::SharedRetainedParsePool;
 
@@ -16,7 +16,7 @@ pub(super) fn parse_for_indexing(
     retained_parses: &SharedRetainedParsePool,
     retain_parse: bool,
     identity: ParseDocumentIdentity,
-    file: &SanitizedCodeFileV1,
+    file: &CodeSnapshotFileV1,
     captured: &CodeIndexCapturedFileV1,
     parser: &dyn ParserLanguageExtractor,
     extractor_revision: &ExtractorRevision,
@@ -27,10 +27,8 @@ pub(super) fn parse_for_indexing(
             "present snapshot file has no declared language".to_owned(),
         )
     })?;
-    let source = std::str::from_utf8(&captured.sanitized_bytes).map_err(|error| {
-        CodeIndexProductionErrorV1::Contract(format!(
-            "admitted sanitized source is not UTF-8: {error}"
-        ))
+    let source = std::str::from_utf8(&captured.source_bytes).map_err(|error| {
+        CodeIndexProductionErrorV1::Contract(format!("admitted source is not UTF-8: {error}"))
     })?;
     let parsed_len = crate::chunks::snap_down(
         source,

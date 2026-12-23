@@ -13,7 +13,7 @@ entry point to its tests.
 | --- | --- | --- |
 | Source, callers and tests | The reader checks checkout identity and verifies the bytes behind displayed evidence. Receiver-name suggestions cannot establish reachability. | A bounded reader owns native generations. LSP document revisions live only in the editor connection. |
 | Decisions | File impact, citation status, lexical matching, context selection and review use the same policies. | Standalone stores decisions by Git project in the selected private history file. T3 owns its project records and thread provenance. |
-| A file's change in Bramblewick | The worker compares exact Git blobs and working bytes. It runs no filter and withholds text that credential screening alters. | T3 adds recorded edits, linked PR checks and access. The page holds the lines only while its reads succeed. |
+| A file's change in Bramblewick | The worker compares exact Git blobs and working bytes. It runs none of the checkout's Git filters. | T3 adds recorded edits, linked PR checks and access. The page holds the lines only while its reads succeed. |
 | Places on the Bramblewick map | Both hosts settle a project's gate and land with the same rules. A settled place only gains an annex. | T3 stores each place with its own project, written by that project's worker. A standalone dashboard keeps places while it runs and settles its authorized checkouts in a fixed order. |
 | Conversations | Retrieval expands current, cited source revisions. A gap cannot stand in for an observed message. | Standalone binds consent and messages to the physical checkout, provider and session. T3 supplies thread events and consent. |
 | Generation | Recheck the selected source and permission before dispatch. Preserve uncertainty after a possible send. | Standalone holds a lease in the automation database. T3 uses its task and generation services. |
@@ -87,6 +87,27 @@ reached the provider still needs an explicit acknowledgement. A new capture
 grant cannot authorize a summary prepared against an earlier revision.
 Withdrawing capture stops future collection. To remove content, redact the
 exchange, erase the session or retract the decision.
+
+In T3, retracting a decision also clears any answer its model review saved.
+Earlier releases could leave that answer in project storage. Each project's
+worker looks for such answers when it starts and clears those whose decision
+was retracted. It asks for no confirmation, because the retraction already
+did, and it makes no model call. The record that a review ran stays. An
+answer is kept if its decision still exists or cannot be identified. A
+record with unexpected contents is skipped with a warning. T3 cannot list
+records past one that is not valid JSON, so such a record stops the cleanup
+until it is repaired. The worker does not run for an archived project until
+it is restored.
+
+An answer is replaced by filler of the same length, so SQLite overwrites the
+stored copy in the database file. That happens when SQLite next copies its
+write-ahead log into the file. Until then the file still holds the answer, and
+the log can hold an older copy until T3 reuses that space or closes. SQLite may
+have made other copies earlier, while moving records between pages. Only
+rebuilding the file clears those, and a plugin cannot rebuild T3's database.
+`t3 doctor` rebuilds it when it offers to reclaim database space. Backups and
+filesystem snapshots are not changed. The standalone history file has never
+held review answers.
 
 ### Existing installations
 

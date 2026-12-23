@@ -21,15 +21,28 @@ export const standaloneSurveyInput = surveyFields.mapFields(fields => ({
     description: 'Required with a positive offset. Copy offset and continuation from the previous page’s next field.',
   })),
 })).check(locateMode);
+/** The row of lanes where a neighbourhood is entered, and the innermost folder entered there. A `post` marks a street that no gate leads to. */
+const entrance = Schema.Struct({ path: Schema.Union([Schema.Literal(''), codePath]), row: nonnegative, post: Schema.optionalKey(Schema.Boolean) });
 const repositoryEntry = Schema.Struct({
   ordinal: Schema.optionalKey(nonnegative),
   parcel: Schema.optionalKey(nonnegative),
+  entrance: Schema.optionalKey(entrance),
   bytes: Schema.optionalKey(nonnegative),
+  repository: Schema.optionalKey(Schema.Boolean),
   path: codePath, folder: Schema.Boolean, files: nonnegative, changed: nonnegative, extension: Schema.String.check(Schema.isMaxLength(16)),
 });
 export const Survey = Schema.Struct({
   source: Schema.optionalKey(Schema.Literal('workspace')),
   directoryRevision: Schema.optionalKey(checkoutId),
+  entrance: Schema.optionalKey(entrance),
+  hills: Schema.optionalKey(Schema.Array(Schema.Tuple([nonnegative, nonnegative, Schema.Finite])).check(Schema.isMaxLength(256))),
+  neighbourhood: Schema.optionalKey(Schema.Struct({
+    row: nonnegative, post: Schema.optionalKey(Schema.Boolean), begins: Schema.Array(codePath), district: Schema.Union([Schema.Literal(''), codePath]), civic: Schema.Boolean,
+    ways: Schema.Array(Schema.Struct({ path: codePath, entrance })).check(Schema.isMaxLength(12)), further: nonnegative,
+    previous: Schema.optionalKey(entrance), next: Schema.optionalKey(entrance),
+    beside: Schema.Array(Schema.Struct({ path: codePath, folder: Schema.Boolean })).check(Schema.isMaxLength(11)),
+    files: nonnegative, changed: nonnegative, extension: Schema.String.check(Schema.isMaxLength(16)),
+  })),
   checkoutId, branch: nullable, head, baseline: nullable, shallow: Schema.Boolean,
   count: nonnegative, total: nonnegative, partial: Schema.Boolean, observedAt: nonnegative,
   tips: Schema.Array(Schema.Struct({
@@ -202,13 +215,13 @@ export const FileChange = Schema.Struct({
   base: Schema.NullOr(Schema.Struct({ name: Schema.String, commit: objectId, remote: Schema.Boolean,
     standing: Schema.NullOr(Schema.Literals(['landed', 'already', 'undone', 'replaced', 'changed', 'absent'])) })),
   checkpoint: Schema.NullOr(Schema.Struct({ commit: objectId, at: Schema.Int })),
-  shape: Schema.Literals(['text', 'binary', 'large', 'filtered', 'special', 'withheld']),
+  shape: Schema.Literals(['text', 'binary', 'large', 'filtered', 'special']),
   added: Schema.NullOr(nonnegative), removed: Schema.NullOr(nonnegative), endings: Schema.Boolean,
   rows: Schema.Array(changedLine), total: nonnegative, hunks: nonnegative, offset: nonnegative, next: Schema.NullOr(nonnegative),
   declarations: Schema.NullOr(Schema.Array(changedDeclaration).check(Schema.isMaxLength(64))), declarationsOmitted: nonnegative,
   outside: Schema.NullOr(Schema.Struct({ added: nonnegative, removed: nonnegative })),
 }).check(Schema.makeFilter(change => change.shape === 'text' || (!change.rows.length && change.declarations === null) ||
-  'Only a released text comparison can carry source.'));
+  'Only a text comparison can carry source.'));
 const reached = Schema.Struct({ path: codePath, name: Schema.String.check(Schema.isMaxLength(512)), line: sourceLine,
   digest: Schema.optionalKey(checkoutId) });
 export const FileReach = Schema.Struct({
@@ -224,7 +237,7 @@ export const Places = Schema.Union([
     touches: Schema.NullOr(Schema.Boolean) }),
   Schema.Struct({ ...address, state: Schema.Literal('unchanged'), path: codePath, revision: checkoutId }),
   Schema.Struct({ state: Schema.Literal('stale') }),
-  Schema.Struct({ state: Schema.Literal('unavailable'), cause: Schema.optionalKey(Schema.Literal('timeout')) }),
+  Schema.Struct({ state: Schema.Literal('unavailable'), cause: Schema.optionalKey(Schema.Literals(['timeout', 'missing', 'unreadable'])) }),
   Schema.Struct({ ...sourceSpan, state: Schema.Literal('source'), text: Schema.String, truncated: Schema.Boolean,
     nextLine: Schema.NullOr(sourceLine), eofLine: Schema.optionalKey(sourceLine) }),
   Schema.Struct({ ...address, state: Schema.Literal('page'), generation: checkoutId, gzip: Schema.Boolean,

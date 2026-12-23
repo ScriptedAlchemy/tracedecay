@@ -5,6 +5,7 @@ import { dispose } from './models.ts';
 const assets = {
   streets: () => new URL('./interiors/streets.glb.gz', import.meta.url),
   workshop: () => new URL('./interiors/workshop.glb.gz', import.meta.url),
+  gate: () => new URL('./interiors/gate.glb.gz', import.meta.url),
 };
 type Asset = keyof typeof assets;
 export type Loading = 'loading' | 'unavailable' | 'ready';

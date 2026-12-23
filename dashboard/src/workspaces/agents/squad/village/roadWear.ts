@@ -17,7 +17,7 @@ const flags = ['#e0a63f', '#cf8f30', '#ecb95a', '#d99a38'];
 export type WornStretch = { a: T.Vector3; b: T.Vector3; grade: RoadGrade };
 
 /** Turn and pitch a frame along one stretch of road. Local z runs from a to b. */
-export function stretch(parent: T.Object3D, a: T.Vector3, b: T.Vector3) {
+function stretch(parent: T.Object3D, a: T.Vector3, b: T.Vector3) {
   const size = a.distanceTo(b);
   const run = group(parent, (a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2);
   run.rotation.set(-Math.asin((b.y - a.y) / size), Math.atan2(b.x - a.x, b.z - a.z), 0, 'YXZ');

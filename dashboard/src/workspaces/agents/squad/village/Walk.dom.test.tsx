@@ -428,6 +428,31 @@ it('opens the character’s own agent details and retires the label when the thr
   expect(graphics.cast).toHaveBeenLastCalledWith([], []);
 });
 
+it('says where work without a file was last seen, and who matched the file at this door', () => {
+  const { rerender, props } = mount();
+  const { key, entry } = sites[0]!;
+  const post = (target: boolean) => ({
+    row: { place: 0, requests: 0, actor: { id: 'scout', threadId: 'scout', name: 'Scout', provider: 'test', link: 'root' as const, parentId: null,
+      status: 'running', startedAt: null, endedAt: null },
+      active: [{ id: 'call', actorId: 'scout', kind: target ? 'file_change' : 'test', label: 'Work', status: 'running',
+        ...(target && { target: { path: entry!.path, checkoutId: 'fixture', at: '2026-12-22T00:00:00Z' } }) }] },
+    visit: { key, path: entry!.path, scope: 's', at: 1, reason: target ? 'Editing now' : 'Last edit' },
+  });
+  const village = { ...props.village, matched: [{ key, path: entry!.path, actors: ['scout'] }] };
+  const show = (target: boolean, more = {}) => rerender(<GuidedWalk {...props} village={{ ...village, posts: [post(target)], ...more }} />);
+  show(false);
+  const label = () => screen.getByRole('button', { name: /Visit Scout/ }).textContent;
+  expect(label()).toContain('Running tests');
+  expect(label()).toContain('Last edit was here');
+  show(true);
+  expect(label()).not.toContain('was here');
+  expect(screen.queryByText(/^Matched by/)).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Go to gate' }));
+  expect(screen.getByText('Matched by the last search of Scout')).toBeTruthy();
+  show(true, { attending: { actorId: 'scout', path: entry!.path, digest: 'd', name: 'load', line: 1, endLine: 3 } });
+  expect(screen.queryByText(/^Matched by/)).toBeNull();
+});
+
 function holdControl(name: string) {
   const button = screen.getByRole('button', { name });
   button.setPointerCapture = vi.fn();

@@ -18,6 +18,7 @@ const floorDetails = new WeakSet<Object3D>();
 export function markFloorDetail(root: Object3D) {
   floorDetails.add(root);
 }
+export const isFloorDetail = (part: Object3D) => floorDetails.has(part);
 
 export function walkStep(pose: WalkPose, controls: ReadonlySet<WalkControl>, seconds: number,
   surface: ReturnType<typeof walkSurface>): WalkPose {
@@ -240,7 +241,7 @@ export function walkingObstacles(root: Object3D) {
   const boxes: WalkObstacle[] = [];
   const measured = new Set<BufferGeometry>();
   function visit(part: Object3D) {
-    if (floorDetails.has(part)) return;
+    if (isFloorDetail(part)) return;
     if (part instanceof Mesh) {
       // Repeated trim and roof pieces share geometry; each placement still gets
       // its own obstacle, and every new collection refreshes changed vertices.

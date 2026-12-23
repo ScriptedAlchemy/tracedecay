@@ -938,8 +938,9 @@ Unmeasured speculative optimizations and placeholder benchmarks do not ship.
 ## Compact owner reference
 
 - Capture, storage, and memory: [Plans 01](01-domain-crate.md), [02](02-store-crate.md),
-  [03](03-capture-crate.md), [04](04-projectors-crate.md), and
-  [18](18-secret-detection-redaction-and-private-data-safety.md).
+  [03](03-capture-crate.md), and [04](04-projectors-crate.md).
+  [Plan 18](18-secret-detection-redaction-and-private-data-safety.md) is
+  retired and archival.
 - Temporal, lexical, and shared-code retrieval: [Plans 05](05-query-crate.md),
   [15](15-search-quality-evaluation-and-retrieval-research.md),
   [23](23-session-lcm-temporal-retrieval-and-evaluation.md), and

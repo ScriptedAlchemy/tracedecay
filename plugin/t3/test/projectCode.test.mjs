@@ -870,9 +870,9 @@ test('large checkout discovery reports its scope and keeps explicit untracked en
   assert.deepEqual((await run({ operation: 'freshness' })).index.changedPaths, [symbol.filePath]);
 });
 
-test('redacted lines cannot supply declarations or shift verified call sites on later lines', async t => {
+test('a line that holds a credential supplies its declaration and leaves later call sites in place', async t => {
   const { root, run } = await fixture(t);
-  const filePath = 'src/partially-redacted.ts';
+  const filePath = 'src/deployment.ts';
   const credential = ['sk', '-test-', '1234567890abcdef'].join('');
   const call = 'export function invoke() { const label = "😀"; return lookup(); }';
   const source = [
@@ -883,8 +883,7 @@ test('redacted lines cannot supply declarations or shift verified call sites on 
   ].join('\n');
   await writeFile(join(root, filePath), source);
   const outline = await run({ operation: 'symbols', filePath });
-  assert.deepEqual(names(outline), ['lookup', 'invoke']);
-  assert.equal(outline.coverage.state, 'partial');
+  assert.deepEqual(names(outline), ['lookup', 'deploymentKey', 'invoke']);
   assert.deepEqual(outline.sourceDigests, [{ path: filePath, verified: true,
     digest: createHash('sha256').update(source).digest('hex') }]);
   const calls = await run({ operation: 'callers', symbol: { name: 'lookup', filePath } });
@@ -892,9 +891,8 @@ test('redacted lines cannot supply declarations or shift verified call sites on 
   assert.deepEqual(calls.edges.map(edge => [edge.line, edge.column, edge.referenceName]),
     [[3, call.indexOf('lookup()'), 'lookup']]);
   const refs = await run({ operation: 'references', symbol: { name: 'lookup', filePath } });
-  assert.deepEqual(refs.edges.map(edge => edge.kind), ['calls']);
-  assert.deepEqual(names(refs), ['lookup', 'invoke']);
-  assert.ok(!JSON.stringify([outline, calls, refs]).includes(credential));
+  assert.deepEqual(refs.edges.map(edge => edge.kind), ['calls', 'contains']);
+  assert.deepEqual(names(refs).filter(name => name !== 'deployment.ts'), ['lookup', 'invoke']);
 });
 
 test('world review checks private declarations across files before display limits and rechecks Git-visible text', async t => {

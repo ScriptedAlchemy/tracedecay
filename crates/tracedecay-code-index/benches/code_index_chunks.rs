@@ -12,16 +12,14 @@ use sha2::{Digest, Sha256};
 use tracedecay_code_index::chunks::{CodeFileChunksV1, DeterministicCodeChunker, content_digest};
 use tracedecay_code_index::extract::{LanguageExtractor, NeverCancelled, TreeSitterExtractor};
 use tracedecay_code_index::incremental::{GenerationChunkManifestV1, plan_chunk_increment};
-use tracedecay_code_index::intake::{CodeIndexIntake, ReceiptBoundCodeFileV1, SanitizedCodeIntake};
+use tracedecay_code_index::intake::{BoundCodeFileV1, CodeIndexIntake, SnapshotCodeIntake};
 use tracedecay_code_index::languages::{LanguageRegistry, StaticLanguageRegistry};
 use tracedecay_code_index::projection::{expected_request_digest, project_for_publication};
 use tracedecay_domain::{
-    ChangedCodeChunkSetV1, ChunkerRevision, CodeGenerationId, FileOccurrenceId,
-    LanguageDescriptorV1, LanguageId, ManifestDigest, PolicyRevisionId, ProjectId,
+    ChangedCodeChunkSetV1, ChunkerRevision, CodeGenerationId, CodeSnapshotFileV1, CodeSnapshotV1,
+    FileOccurrenceId, LanguageDescriptorV1, LanguageId, ManifestDigest, ProjectId,
     ProjectionBatchRequestV1, ProjectionKeyV1, ProjectionKindV1, ProjectionReplayReasonV1,
-    RepositoryId, SanitizationReceiptId, SanitizedCodeFileV1, SanitizedCodeSnapshotV1,
-    SanitizerRevision, SensitivityLevelV1, SnapshotFileDispositionV1, UtcMicros,
-    ValidatedCodeFileV1,
+    RepositoryId, SnapshotFileDispositionV1, UtcMicros, ValidatedCodeFileV1,
 };
 
 const WORKLOAD_PATH: &str = "benchmark_data/query-code-index/workload-v1.json";
@@ -737,18 +735,12 @@ fn build_artifact(
     extractor: &TreeSitterExtractor,
     chunker: &DeterministicCodeChunker,
 ) -> Result<FileArtifact, String> {
-    let file = receipt_bound_file(source, generation_id)?;
+    let file = bound_file(source, generation_id)?;
     let extraction = extractor
         .extract(&file, descriptor, &NeverCancelled)
         .map_err(|error| format!("extract {}: {error:?}", source.logical_path))?;
     let (artifacts, _) = chunker
-        .index_file_with_authority_from_extraction(
-            &file,
-            &extraction,
-            descriptor,
-            SensitivityLevelV1::Public,
-            &NeverCancelled,
-        )
+        .index_file_with_authority_from_extraction(&file, &extraction, descriptor, &NeverCancelled)
         .map_err(|error| format!("chunk {}: {error}", source.logical_path))?;
     Ok(FileArtifact {
         source: source.clone(),
@@ -818,39 +810,28 @@ fn chunker(
     Ok(DeterministicCodeChunker::new(
         generation_id,
         id::<RepositoryId>("repo.query-code-index-benchmark")?,
-        id::<SanitizerRevision>("sanitizer.query-benchmark.v1")?,
-        id::<PolicyRevisionId>("policy.query-benchmark.v1")?,
         chunker_revision,
     ))
 }
 
-fn receipt_bound_file(
+fn bound_file(
     source: &WorkloadFile,
     generation_id: &CodeGenerationId,
-) -> Result<ReceiptBoundCodeFileV1, String> {
-    let file = SanitizedCodeFileV1 {
+) -> Result<BoundCodeFileV1, String> {
+    let file = CodeSnapshotFileV1 {
         file_occurrence_id: file_occurrence(&source.logical_path, generation_id)?,
         logical_path: source.logical_path.clone(),
         language: Some(id::<LanguageId>("rust")?),
         content_digest: content_digest(&source.bytes),
         disposition: SnapshotFileDispositionV1::Present,
     };
-    let sanitizer_revision = id::<SanitizerRevision>("sanitizer.query-benchmark.v1")?;
-    let intake = SanitizedCodeIntake::new(
-        StaticLanguageRegistry::new(),
-        sanitizer_revision.clone(),
-        UtcMicros(1_000_000),
-    );
+    let intake = SnapshotCodeIntake::new(StaticLanguageRegistry::new(), UtcMicros(1_000_000));
     let capability = intake
-        .admit(SanitizedCodeSnapshotV1 {
+        .admit(CodeSnapshotV1 {
             repository: id::<RepositoryId>("repo.query-code-index-benchmark")?,
             worktree: None,
             reference: None,
             source_revision: None,
-            sanitizer_revision,
-            sanitization_receipts: vec![id::<SanitizationReceiptId>(
-                "receipt.query-code-index-benchmark.v1",
-            )?],
             content_identity: content_digest(&source.bytes),
             captured_at: UtcMicros(1_000_000),
             files: vec![file.clone()],
@@ -865,7 +846,7 @@ fn receipt_bound_file(
                 generation_id: generation_id.clone(),
                 file,
                 snapshot_digest: capability.snapshot().intake_digest.clone(),
-                sanitized_bytes: source.bytes.clone(),
+                source_bytes: source.bytes.clone(),
             },
         )
         .map_err(|error| format!("bind {}: {error:?}", source.logical_path))

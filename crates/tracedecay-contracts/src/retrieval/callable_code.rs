@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tracedecay_domain::{
-    CodeGenerationId, CodeSearchChunkId, EphemeralSanitizedQueryViewV1, ExactTechnicalTermKindV1,
+    CodeGenerationId, CodeQueryTextV1, CodeSearchChunkId, ExactTechnicalTermKindV1,
     FileOccurrenceId, QueryFallbackSubpayload, SourceSpan, SymbolOccurrenceId, UtcMicros,
 };
 
@@ -256,7 +256,7 @@ impl ExactOccurrenceRequest {
 
 #[derive(Debug)]
 pub struct PhraseSearchRequest {
-    pub query: EphemeralSanitizedQueryViewV1,
+    pub query: CodeQueryTextV1,
     pub phrases: Vec<String>,
     pub field_filters: Vec<CodeLexicalFieldFilter>,
     pub fuzzy_budget: u32,
@@ -266,7 +266,7 @@ pub struct PhraseSearchRequest {
 
 impl PhraseSearchRequest {
     pub fn new(
-        query: EphemeralSanitizedQueryViewV1,
+        query: CodeQueryTextV1,
         phrases: Vec<String>,
         field_filters: Vec<CodeLexicalFieldFilter>,
         fuzzy_budget: u32,
@@ -312,7 +312,7 @@ pub struct CodeLexicalFieldFilter {
 
 #[derive(Debug)]
 pub struct CodeSymbolSearchRequest {
-    pub query: EphemeralSanitizedQueryViewV1,
+    pub query: CodeQueryTextV1,
     pub scope: CodeQueryScope,
     pub meta: RetrievalRequestMeta,
 }

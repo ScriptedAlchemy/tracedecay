@@ -716,15 +716,13 @@ pub enum CodeIndexSourceOmissionReasonV1 {
     /// No logical path can carry the Git path: not UTF-8, a backslash, a
     /// control character, or leading or trailing whitespace.
     UnrepresentablePath,
-    /// The privacy boundary withheld the file's bytes.
-    PrivacyWithheld { detail: String },
 }
 
 impl CodeIndexOmittedSourcesV1 {
     /// The projection of one sealed snapshot's omitted sources, `None` when
     /// it omits none.
     #[must_use]
-    pub fn from_snapshot(snapshot: &tracedecay_domain::SanitizedCodeSnapshotV1) -> Option<Self> {
+    pub fn from_snapshot(snapshot: &tracedecay_domain::CodeSnapshotV1) -> Option<Self> {
         if snapshot.omitted_sources.is_empty() {
             return None;
         }
@@ -741,11 +739,6 @@ impl CodeIndexOmittedSourcesV1 {
                         tracedecay_domain::CodeSourceOmissionReasonV1::UnrepresentablePath => {
                             CodeIndexSourceOmissionReasonV1::UnrepresentablePath
                         }
-                        tracedecay_domain::CodeSourceOmissionReasonV1::PrivacyWithheld {
-                            detail,
-                        } => CodeIndexSourceOmissionReasonV1::PrivacyWithheld {
-                            detail: detail.clone(),
-                        },
                     },
                 })
                 .collect(),

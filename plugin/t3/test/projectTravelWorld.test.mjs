@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { createReader, createWorker } from '../engine.mjs';
 import { nativeAddon } from './engineResources.mjs';
 import {
-  builtInTour, checkGraphReads, hasSource, placeProgram, plant, sha256, street, streetLandings, tourWorkshops, workshopFolders,
+  builtInTour, checkGraphReads, hasSource, placeProgram, plant, sha256, street, streetLandings, streetSize, tourWorkshops, workshopFolders,
 } from './projectTravelWorld.mjs';
 
 const environmentId = 'project-travel-world';
@@ -74,10 +74,11 @@ test('streets without source have no graph, whatever their entries are named', a
     } else assert.ok(value.coverage.filesIndexed > 0);
   }
   // A folder holding only a document and a street of stylesheets, beside a street with source.
+  // Every street lists its folder's own files before the folders that lead on from it.
   assert.deepEqual(seen, {
-    '': [['docs', 'lib', 'styles', 'README.md'], 'partial'],
+    '': [['README.md', 'docs', 'lib', 'styles'], 'partial'],
     docs: [['docs/guide.md'], 'unavailable'],
-    lib: [['lib/notes', 'lib/tree.ts'], 'partial'],
+    lib: [['lib/tree.ts', 'lib/notes'], 'partial'],
     'lib/notes': [['lib/notes/todo.md'], 'unavailable'],
     styles: [['styles/park.css', 'styles/path.css'], 'unavailable'],
   });
@@ -89,9 +90,11 @@ test('the built-in tour plants destinations whose bytes, definitions and links t
   assert.deepEqual(routes.get(origin), ['src', 'src/app']);
   assert.deepEqual(routes.get(third), ['src', 'src/app']);
   assert.deepEqual(streetLandings(origin.paths, origin.destination.path), []);
-  assert.deepEqual(streetLandings(third.paths, third.destination.path).map(gate => gate.path), ['src/app/file-9.ts']);
+  // The workshop stands at the thirteenth door, the first of a second page.
+  const [landing, ...rest] = streetLandings(third.paths, third.destination.path);
+  assert.deepEqual([landing.path, rest], [third.destination.path, []]);
   for (const project of builtInTour.projects) {
-    const { root, head, graph, program } = await world(t, project);
+    const { root, head, survey, graph, program } = await world(t, project);
     for (const [directory, state] of Object.entries(project.graphs ?? {})) {
       const { paths, graph: value } = await graph(directory);
       assert.equal(value.state, state, project.id + ' ' + (directory || 'root'));
@@ -109,6 +112,16 @@ test('the built-in tour plants destinations whose bytes, definitions and links t
     checkGraphReads({ id: project.id, paths: project.paths, head, links: project.links, calls: project.calls }, reads);
     const { destination } = project;
     if (!destination) continue;
+    // The engine pages the workshop's street as the tour expects, each door once, and shows the workshop where the tour lands.
+    const folder = destination.path.split('/').slice(0, -1).join('/');
+    const expected = street(project.paths, folder).all.map(entry => entry.path), doors = [];
+    for (let offset = 0; offset < expected.length; offset += streetSize) {
+      const page = await survey(folder, offset);
+      assert.equal(page.total, expected.length);
+      doors.push(...page.entries.map(entry => entry.path));
+    }
+    assert.deepEqual(doors, expected);
+    assert.equal(new Set(doors).size, doors.length);
     const bytes = await readFile(join(root, destination.path));
     assert.ok(bytes.length > 0);
     assert.equal(bytes.toString('utf8'), project.sources[destination.path]);
@@ -266,7 +279,7 @@ test('a folder without Git keeps its tracked sibling repositories as separate ch
   const folder = await ask({ survey: root });
   assert.equal(folder.source, 'workspace');
   assert.equal(folder.head, null);
-  assert.deepEqual(folder.entries.map(entry => entry.path), ['api', 'web', 'loose.ts', 'notes.md']);
+  assert.deepEqual(folder.entries.map(entry => entry.path), ['loose.ts', 'notes.md', 'api', 'web']);
   const folderInput = { checkoutId: folder.checkoutId, head: null, paths: folder.entries.map(entry => entry.path) };
   const folderGraph = await ask({ worldGraph: { environmentId, ...folderInput } });
   assert.ok(hasSource(loose.paths, folderInput.paths), 'loose.ts is source, but a folder without Git has no graph');

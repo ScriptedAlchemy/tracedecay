@@ -11,15 +11,15 @@ use tracedecay_code_index::production::{
     MemorySealedPublicationStoreV1,
 };
 use tracedecay_domain::{
-    ChunkerRevision, CommitId, PolicyRevisionId, PrivacyDomainId, ProjectionKeyV1,
-    ProjectionKindV1, RepositoryDirtyStateV1, SnapshotFileDispositionV1, canonical_sha256,
+    ChunkerRevision, CommitId, ProjectionKeyV1, ProjectionKindV1, RepositoryDirtyStateV1,
+    SnapshotFileDispositionV1, canonical_sha256,
 };
 use tracedecay_process_resources::resident_memory::{
     ProcessResidentMemoryV1, ResidentMemoryComponentIdV1, ResidentMemoryKeyV1,
     ResidentMemoryReservationV1,
 };
 
-use crate::capture::{Capture, PreparedFile, SourceFile, SourceWindow, capture};
+use crate::capture::{Capture, PreparedFile, SourceFile, capture};
 use crate::facts::{self, Facts, Syntax};
 use crate::selector::{GenerationIndex, Query, Selection};
 use crate::traversal::{Direction, Follow, Graph, Node};
@@ -37,7 +37,6 @@ pub struct Coverage {
     pub files_indexed: u32,
     pub files_partial: u32,
     pub files_unsupported: u32,
-    pub files_withheld: u32,
     pub edge_abstentions: u32,
     pub test_provider_state: String,
     pub test_attribution_limited: bool,
@@ -48,7 +47,6 @@ pub struct Coverage {
 pub struct Indexed {
     pub generation: String,
     pub head_commit: Option<String>,
-    pub source_windows: Vec<SourceWindow>,
     pub partial_paths: Vec<String>,
     pub coverage: Coverage,
 }
@@ -88,11 +86,7 @@ pub(crate) fn build_generation(
     memory: &Arc<ProcessResidentMemoryV1>,
     control: &Control,
 ) -> Result<(Generation, Indexed)> {
-    let Capture {
-        snapshot,
-        source_windows,
-        prepared,
-    } = capture(
+    let Capture { snapshot, prepared } = capture(
         files,
         previous.map(|generation| &generation.prepared),
         scope.repository.clone(),
@@ -104,11 +98,7 @@ pub(crate) fn build_generation(
         include_submodules: false,
         project_id: scope.project.clone(),
         repository: scope.repository.clone(),
-        sanitizer_revision: snapshot.sanitizer_revision.clone(),
-        policy_revision: PolicyRevisionId::new("policy.node-source.v1").map_err(native_error)?,
         chunker_revision: ChunkerRevision::new("chunker.node.v1").map_err(native_error)?,
-        privacy_domain: PrivacyDomainId::new(scope.repository.as_str()).map_err(native_error)?,
-        privacy_key_epoch: 1,
         max_snapshot_age_micros: None,
     };
     let generation_scope = CodeIndexGenerationScopeV1::for_snapshot(&snapshot);
@@ -235,10 +225,6 @@ pub(crate) fn build_generation(
             .iter()
             .filter(|file| file.disposition == SnapshotFileDispositionV1::UnsupportedLanguage)
             .count() as u32,
-        files_withheld: files
-            .iter()
-            .filter(|file| file.disposition == SnapshotFileDispositionV1::Ignored)
-            .count() as u32,
         edge_abstentions: u32::try_from(sealed.edge_abstentions().len()).map_err(native_error)?,
         test_provider_state,
         test_attribution_limited,
@@ -251,7 +237,6 @@ pub(crate) fn build_generation(
             .source_revision
             .as_ref()
             .map(ToString::to_string),
-        source_windows,
         partial_paths: sealed
             .analysis_coverage()
             .filter(|(_, batch)| matches!(batch.parse_outcome, ParseOutcomeV1::Partial { .. }))
@@ -358,7 +343,6 @@ impl Generation {
         if targets.is_empty() || (name.is_some() && targets.len() > 1) {
             return Ok(result);
         }
-        // Sanitized declarations outside the verified window still take part.
         let mut calls = Graph::collect(
             &self.index,
             Direction::Incoming,

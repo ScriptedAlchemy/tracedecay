@@ -67,11 +67,11 @@ export async function installStandalone(scratch, { withAddon = true } = {}) {
   await Promise.all([mkdir(join(plugin, 'src/lcm'), { recursive: true }), mkdir(modules, { recursive: true }),
     mkdir(dirname(addon), { recursive: true }), mkdir(home)]);
   await Promise.all([
-    copyFile(join(source, 'standalone.mjs'), cli),
+    ...['standalone.mjs', 'hook.mjs', 'application.mjs'].map(name => copyFile(join(source, name), join(plugin, name))),
     ...mapRules.map(name => cp(join(source, '../..', name), join(root, name))),
     cp(join(source, 'src/automation'), join(plugin, 'src/automation'), { recursive: true, dereference: true }),
     cp(join(source, 'src/recall'), join(plugin, 'src/recall'), { recursive: true, dereference: true }),
-    ...['standaloneAutomation.ts', 'standaloneDecisions.ts', 'standaloneHistory.ts', 'historyArchive.ts', 'historyCapture.ts', 'historyCredentials.ts', 'historyExport.ts', 'historyFile.ts', 'historyImport.ts'].map(name =>
+    ...['standaloneAutomation.ts', 'standaloneDecisions.ts', 'standaloneHistory.ts', 'historyArchive.ts', 'historyCapture.ts', 'historyExport.ts', 'historyFile.ts', 'historyImport.ts'].map(name =>
       copyFile(join(source, 'src', name), join(plugin, 'src', name))),
     ...['plan.ts', 'read.ts', 'standalone.ts', 'standaloneConversation.ts'].map(name =>
       copyFile(join(source, 'src/lcm', name), join(plugin, 'src/lcm', name))),
@@ -114,7 +114,7 @@ export function runCli({ cli, env, root }, scratch, label, args, { input, status
 /** The smallest bundle the listener serves. These tests call its API and never draw the world. */
 export async function installDashboard({ root }) {
   const directory = join(root, 'plugin/t3/node_modules/@tracedecay/dashboard');
-  const files = ['index.html', 'standalone.css', 'standalone.js', 'streets.glb.pack', 'workshop.glb.pack'];
+  const files = ['gate.glb.pack', 'index.html', 'standalone.css', 'standalone.js', 'streets.glb.pack', 'workshop.glb.pack'];
   await mkdir(join(directory, 'app-dist'), { recursive: true });
   const digest = createHash('sha256').update('tracedecay-dashboard-bundle-v1\0');
   for (const name of files) {

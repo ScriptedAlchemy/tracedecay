@@ -13,7 +13,9 @@ import { working, type Resident } from './residents.ts';
 import { distress } from './signals.ts';
 import { yard } from './workshops.ts';
 import { stepResident } from './residentTravel.ts';
-import { residentThread } from './walkPeople.ts';
+import { residentStatus, residentThread } from './walkPeople.ts';
+import { lively, workScene } from './workScene.ts';
+import { workOf } from './workState.ts';
 
 type Stance = { x: number; z: number; turn: number; step: number };
 export type Gate = { at: T.Vector3; facing: number };
@@ -21,7 +23,7 @@ type Occupant = {
   root: T.Group;
   work: T.Group;
   key: string;
-  rig?: ReturnType<typeof creature>;
+  rig?: ReturnType<typeof creature> & { scene: ReturnType<typeof workScene> };
   task?: string | undefined;
   motion?: { goal: string; from: Stance; drawn: Stance; start: number; duration: number };
 };
@@ -183,8 +185,9 @@ export function coastalResidents(parent: T.Group) {
         continue;
       }
       if (!resident.rig) {
-        resident.rig = creature(home.seed % 4, home.seed);
-        root.add(resident.rig.root);
+        const body = creature(home.seed % 4, home.seed);
+        resident.rig = { ...body, scene: workScene(body.root) };
+        root.add(body.root);
       }
       const rig = resident.rig;
       rig.root.userData = { actorId: id, threadId: actor.threadId };
@@ -194,6 +197,7 @@ export function coastalResidents(parent: T.Group) {
         const state = replay.pose(id, time);
         stance = state;
         animate ||= replay.walking(id);
+        rig.scene.follow(undefined, time * 1000, { still: true });
         rig.pose(time, state.busy && !(task && setback(outcomes[task])), id === chosen, false, false, false);
       } else {
         const current = tasks.find(t => t === resident.motion?.goal) ?? tasks[0]!;
@@ -219,9 +223,13 @@ export function coastalResidents(parent: T.Group) {
           turn: turnToward(turnToward(from.turn, heading, T.MathUtils.smoothstep(u, 0, .2)),
             goal.turn, T.MathUtils.smoothstep(u, .75, 1)),
         };
-        animate ||= u < 1 || working(row);
-        const attention = row.requests ? true : actor.status === 'failed' ? 'failed' : false;
-        rig.pose(time, working(row), id === chosen, attention, current === 'settled');
+        const status = residentStatus(row), asleep = current === 'settled';
+        const view = { still: frozen, yard: !!task, away: u < 1 || Math.abs(goal.step) > .01 };
+        const pending = rig.scene.follow(asleep ? undefined : workOf(row), time * 1000, view);
+        animate ||= u < 1 || working(row) || pending || lively(rig.scene.kind);
+        rig.pose(time, working(row), id === chosen, status === 'request' ? true : status === 'failed' ? 'failed' : false,
+          asleep, view.away ? working(row) : rig.scene.kind === 'working');
+        rig.scene.pose(time, view);
       }
       rig.root.position.set(stance.x, .105 * Math.abs(stance.step), stance.z);
       rig.root.rotation.y = stance.turn;

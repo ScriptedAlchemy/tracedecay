@@ -96,3 +96,37 @@ and block I/O in 512-byte units. The runner stops on a failed workload, missing 
 CPU count or change in the guest process list. Compare the load readings before reporting a difference.
 Summaries report the median, range and nearest-rank p95. `ackPerSec` covers hook submissions
 through acknowledgement. `hostedBurstPerSec` covers the event sink write through the next worker wait.
+Pass `--iterations 1` for a short check of all three modes on one and four CPUs.
+Each reading also carries `stealTicks` and `calibrationMs`, the time for a fixed CPU loop.
+Reject a comparison whose calibration moved. The host was busy even if the guest was quiet.
+
+## Run the soak
+
+[ingestionSoak.mjs](test/ingestionSoak.mjs) keeps both installations open and repeats one round until time runs out.
+It needs both installations. A short run takes about three minutes with the defaults.
+
+```sh
+TD_PARITY_BENCH=1 TD_INGESTION_SOAK_MS=3600000 TD_INGESTION_ROUND_MS=15000 \
+TD_INGESTION_REPORT="$PWD/soak.jsonl" node --test plugin/t3/test/ingestionSoak.mjs
+```
+
+Each round reads one unedited symbol through every surface, first with nothing else running and then while hooks,
+T3 events and context sends arrive. It then edits the checkout, verifies the new events and rests.
+`latency` keeps `quiet`, `busy` and `edited` reads apart. `ratio` divides the busy median by the quiet one.
+`TD_INGESTION_BURST` sets the pairs per round, 2 by default. The report gets one JSON line per round and a summary per phase.
+A loopback server stands in for the model. It counts requests, so a repeated send is visible.
+
+`ownership` is one record of who did the work, taken from outside the installed processes:
+
+- `writers` lists the roles that held each store open for writing, with the most seen at once.
+  `writersAtOnce` adds the roles together. Only one process may hold the job store or T3's database.
+- `indexers` lists the roles with the native engine loaded. `projectWorkers` is T3's own count.
+- `schedulers` is the most schedulers alive at once. A second one is started on purpose and must stop.
+  The first is then killed, and `takeoverMs` is the wait for its successor.
+- `receipts.newestMissing` counts new T3 deliveries absent from the roster. It can rise once a thread passes 200 messages,
+  because the plugin reads only the first 200 in ID order. The run then requires the roster to report that gap.
+- `duplicateSends` compares what left with what was recorded, for context, file jobs and summaries.
+
+The run fails on a second indexer or scheduler, a duplicate send, a lost event, a worker that wakes with nothing changed,
+or a surface whose busy median is four times its quiet one. After eight rounds it also compares the first and last quarter
+for descriptors, threads, memory and latency.

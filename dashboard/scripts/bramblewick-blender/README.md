@@ -1,6 +1,6 @@
 # Blender assets for the playable town
 
-Bramblewick loads two self-contained GLBs. The street kit supplies six building styles, shared by file and folder streets and the nearby resident homes. Each building has six open study bays built into its front. A workshop holds the selected declaration. The game mounts source labels, operation benches and controls using the current checkout and file digest. Keep repository data out of the asset files.
+Bramblewick loads three self-contained GLBs. The street kit supplies six building styles, shared by file streets and the nearby resident homes. Each building has six open study bays built into its front. A workshop holds the selected declaration. The town gate marks each project's entrance. The game mounts source labels, operation benches and controls using the current checkout and file digest. Keep repository data out of the asset files.
 
 ## Browse the models in Blender
 
@@ -68,6 +68,17 @@ The file house is an intermediate Blender export. The final street pass in `porc
 
 Each `<style>_studies` node has a uniform scale of 0.459 and an offset of (0, 0, 0.99) in game coordinates. Mount the file’s live signs and workbenches with this same transform. Keep the filename plaque at (0, 1.88, 1.85) relative to the building. The generator reimports the finished kit and checks the open frontage, study placement, shared geometry and digests of all four embedded street textures.
 
+## Town gate
+
+`gate.py` authors the project gate from original geometry, so it needs no downloaded library. Each named root is one part: two tower bodies, three crowns, the arch, the gallery and the fittings. Paint holds only light and wear, except on the gallery. `townGate.ts` tints the parts and picks a tower, crown, tree and banner from the project's identifier. Keep |x| < 1 clear below 1.7, because the walker passes under the arch. The export fails if a part that spans the passage hangs lower.
+
+```sh
+"${BLENDER_BIN:-blender}" --background --factory-startup --disable-autoexec --python-exit-code 1 \
+  --python scripts/bramblewick-blender/gate.py -- "$BUILD/gate"
+python3 scripts/bramblewick-blender/pack.py "$BUILD/gate/gate.glb"
+node_modules/.bin/vitest run townGate.test.ts coastalStreets.test.ts
+```
+
 ## Rebuild
 
 Run from the dashboard directory with Blender 5.2.3 for the source scenes, Blender 4.3.2 for the final street pass and Python 3.13 for packaging. Set MODELS to the downloaded source directory and BUILD to an empty directory outside the checkout. Set BLENDER_BIN and PORCH_BLENDER_BIN to the respective Blender executables. The source generators save packed editable scenes, game GLBs and inspection renders.
@@ -92,7 +103,7 @@ node_modules/.bin/vitest run coastalStreets.test.ts parcelClearance.test.ts coas
   functionRoom.test.ts CoastalDistrict.dom.test.tsx
 ```
 
-Commit the two compressed runtime assets under `src/workspaces/agents/squad/village/interiors` with any generator changes. Preserve the named roots, embedded textures, vertex colors and ground plane. The street faces positive Z. The first stone step reaches Z 1.5516, about 0.488 units from the player's stopping point. Inspect both orientations, sight lines across the alley, and the clearance around each workbench.
+Commit the compressed runtime assets under `src/workspaces/agents/squad/village/interiors` with any generator changes. Preserve the named roots, embedded textures, vertex colors and ground plane. The street faces positive Z. The first stone step reaches Z 1.5516, about 0.488 units from the player's stopping point. Inspect both orientations, sight lines across the alley, and the clearance around each workbench.
 
 ## Verify in the game
 

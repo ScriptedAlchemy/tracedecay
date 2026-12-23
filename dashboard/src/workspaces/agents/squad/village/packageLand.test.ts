@@ -1,11 +1,11 @@
 import { expect, it } from 'vitest';
-import { bandRows, districtSurvey, parcelLand, streetDoors, type DistrictSurvey } from '../../../../../scripts/bramblewick-index/districts.mjs';
+import { bandRows, districtSurvey, inStreetOrder, neighbourhood, parcelLand, streetDoors, type DistrictSurvey } from '../../../../../scripts/bramblewick-index/districts.mjs';
 import { brush } from './paint.ts';
 
 const files = (folder: string, count: number, type = '.txt') =>
   Array.from({ length: count }, (_, i) => folder + '/f' + i + type);
 const row = (survey: DistrictSurvey, path: string) => Math.floor(parcelLand(survey.parcels.get(path)!).slot / streetDoors);
-/** Rows of the streets inside a folder. The folder's own building stands on its parent's street. */
+/** Rows of the streets inside a folder. */
 const rowsIn = (survey: DistrictSurvey, folder: string) =>
   [...new Set([...survey.parcels.keys()].filter(path => path.startsWith(folder + '/')).map(path => row(survey, path)))]
     .sort((a, b) => a - b);
@@ -119,7 +119,8 @@ it('uses top folders where a repository has no manifest, and sizes the square by
   const survey = districtSurvey(['Makefile', ...files('kernel', 300, '.c'), ...files('drivers/net', 40, '.c'), 'lib/one.c']);
   const square = (path: string) => parcelLand(survey.parcels.get(path)!).square?.lots;
   for (const folder of ['kernel', 'drivers', 'lib']) contiguous(survey, folder);
-  expect([square('kernel/f0.c'), square('drivers/net'), square('lib/one.c')]).toEqual([3, 2, 1]);
+  // drivers holds no file itself, so its square stands on the first street inside it.
+  expect([square('kernel/f0.c'), square('drivers/net/f0.c'), square('lib/one.c')]).toEqual([3, 2, 1]);
   const single = districtSurvey(['main.go']);
   expect(single.parcels.size).toBe(1);
   // The only file faces the square across the street.
@@ -171,18 +172,163 @@ it('gives up the lots gone longest at its limit, and builds on them before the t
   }
   expect(rows.at(-1)).toBe(rows[39]);
   // The latest departure still has its place. The first gave it up long ago.
-  expect(survey.gone.has('build119')).toBe(true);
-  expect(survey.gone.has('build1')).toBe(false);
+  expect(survey.gone.has('build119/f0.txt')).toBe(true);
+  expect(survey.gone.has('build1/f0.txt')).toBe(false);
   for (const path of steady) expect(survey.parcels.get(path)).toBe(seen.get(path));
 });
 
-it('loads a survey saved before departures were kept, without moving a door', () => {
-  const { paths } = repository(9);
+/** The folder that owns each occupied row. Lots belong to files, so this is every street. */
+function streetsOf(survey: DistrictSurvey) {
+  const owners = new Map<number, Set<string>>();
+  for (const path of survey.parcels.keys()) {
+    const at = row(survey, path), folder = path.slice(0, Math.max(0, path.lastIndexOf('/')));
+    owners.set(at, (owners.get(at) ?? new Set()).add(folder));
+  }
+  return owners;
+}
+
+it.each(Array.from({ length: 12 }, (_, i) => i))('gives lots to files only, and every folder one entrance on a street with files (seed %i)', seed => {
+  const { paths } = repository(seed);
+  const survey = districtSurvey(paths);
+  expect([...survey.parcels.keys()].sort()).toEqual([...new Set(paths)].sort());
+  const owners = streetsOf(survey);
+  for (const folders of owners.values()) expect(folders.size).toBe(1);
+  for (const [folder, gate] of survey.entrances) {
+    expect(owners.get(gate.row), folder).toEqual(new Set([gate.path]));
+    expect((gate.path + '/').startsWith(folder && folder + '/'), folder).toBe(true);
+    // It is the first street of everything inside the folder.
+    const inside = [...survey.parcels.keys()].filter(path => path.startsWith(folder && folder + '/') &&
+      (path.slice(folder ? folder.length + 1 : 0).includes('/') || folder === gate.path));
+    if (folder) expect(gate.row).toBe(Math.min(...inside.map(path => row(survey, path)), ...rowsIn(survey, folder)));
+  }
+});
+
+it('walks a folder before its subfolders, and makes one gate of a chain or a folder of folders', () => {
+  const survey = districtSurvey(['README', 'package.json', ...files('src/main/java/com/example', 14), ...files('src/main/java/com/example/util', 3),
+    ...files('src/test/java/com/example', 2), 'packages/api/package.json', ...files('packages/api/src', 30), 'packages/web/package.json', ...files('packages/web/src', 30)]);
+  const gate = (path: string) => survey.entrances.get(path)!.path;
+  for (const path of ['src', 'src/main', 'src/main/java', 'src/main/java/com']) expect(gate(path)).toBe('src/main/java/com/example');
+  expect(gate('packages')).toBe('packages/api');
+  expect([...new Set([...survey.entrances.values()])].sort((a, b) => a.row - b.row).map(({ path }) => path)).toEqual(['', 'src/main/java/com/example',
+    'src/main/java/com/example/util', 'src/test/java/com/example', 'packages/api', 'packages/api/src', 'packages/web', 'packages/web/src']);
+  const example = neighbourhood(survey, 'src/main/java/com/example')!;
+  expect(example.begins).toEqual(['src', 'src/main', 'src/main/java', 'src/main/java/com', 'src/main/java/com/example']);
+  // Its fingerpost also names the folders beside it that have no parent street of their own.
+  expect(example.ways.map(({ path }) => path)).toEqual(['src/main/java/com/example/util', 'src/test']);
+  expect(neighbourhood(survey, 'packages/api')).toMatchObject({ begins: ['packages', 'packages/api'], district: 'packages/api', civic: true,
+    previous: { path: 'src/test/java/com/example' }, next: { path: 'packages/api/src' } });
+  expect(neighbourhood(survey, '')!.ways.map(({ path }) => path)).toEqual(['src', 'packages']);
+  expect(neighbourhood(survey, 'packages')).toBeUndefined();
+});
+
+it('stands hidden files and folders after the ones a visitor looks for', () => {
+  const survey = districtSurvey(['.gitignore', 'README', 'src/a', 'src/.env', 'src/.cache/x', 'src/lib/y', '.github/ci/z', '.github/w', 'zeta/v', 'package.json']);
+  expect([...new Set(survey.entrances.values())].sort((a, b) => a.row - b.row).map(({ path }) => path))
+    .toEqual(['', 'src', 'src/lib', 'src/.cache', 'zeta', '.github', '.github/ci']);
+});
+
+it('lists a folder in the order its doors stand, so the first page belongs to the lane at its gate', () => {
+  const names = Array.from({ length: 40 }, (_, i) => 'src/' + (i % 2 ? 'Zed' : 'alpha') + i);
+  const survey = districtSurvey([...names, 'src/lib/x']);
+  const listed = inStreetOrder(survey, [{ path: 'src/lib', folder: true }, ...names.map(path => ({ path, folder: false }))]);
+  const rows = listed.map(({ path, folder }) => folder ? survey.entrances.get(path)!.row : row(survey, path));
+  expect(rows).toEqual([...rows].sort((a, b) => a - b));
+  expect(rows[0]).toBe(survey.entrances.get('src')!.row);
+  expect(listed.at(-1)!.path).toBe('src/lib');
+});
+
+it('keeps a neighbourhood for a folder that empties and returns', () => {
+  const paths = ['package.json', ...files('src', 9), ...files('lib/a/one', 4), ...files('lib/b', 5), ...files('tools', 3)];
+  const first = districtSurvey(paths, { key });
+  const away = districtSurvey(paths.filter(path => !path.startsWith('lib/a/')), { previous: stored(first), key });
+  expect(away.entrances.has('lib/a')).toBe(false);
+  // The gate stays where it stood, over a lane that is empty for now.
+  expect(first.entrances.get('lib')!.path).toBe('lib/a/one');
+  expect(away.entrances.get('lib')).toEqual({ path: 'lib', row: first.entrances.get('lib')!.row });
+  const back = districtSurvey(paths, { previous: stored(away), key });
+  unmoved(first, back);
+  expect(back.entrances.get('lib/a')).toEqual(first.entrances.get('lib/a'));
+  expect(back.entrances.get('lib')).toEqual(first.entrances.get('lib'));
+});
+
+it('never moves a gate when a folder gains its first file, loses its last one, or its lane empties', () => {
+  const paths = ['package.json', ...files('libs/one', 30), ...files('libs/two', 30), ...files('src', 20), ...files('src/deep', 20)];
+  const first = districtSurvey(paths, { key }), at = (survey: DistrictSurvey, folder: string) => survey.entrances.get(folder)!;
+  expect(at(first, 'libs').path).toBe('libs/one');
+  const filled = districtSurvey([...paths, 'libs/README'], { previous: stored(first), key });
+  expect(at(filled, 'libs')).toEqual(at(first, 'libs'));
+  // Its own files stand elsewhere. A post on that lane keeps them on the road from door to door.
+  const post = row(filled, 'libs/README');
+  expect(post).not.toBe(at(first, 'libs').row);
+  expect(neighbourhood(filled, 'libs')).toMatchObject({ row: post, post: true, begins: ['libs'], ways: [{ path: 'libs/one' }, { path: 'libs/two' }] });
+  const stops = [...filled.entrances.values()].filter(({ row }) => row < post).sort((a, b) => b.row - a.row);
+  expect(neighbourhood(filled, stops[0]!.path)!.next).toEqual({ path: 'libs', row: post, post: true });
+  expect(neighbourhood(filled, 'libs/one')!.begins).toEqual(['libs', 'libs/one']);
+  // The folder it shared the gate with leaves, then everything beside its subfolder does.
+  const emptied = districtSurvey(paths.filter(path => !path.startsWith('libs/one/') && !/^src\/f/.test(path)), { previous: stored(filled), key });
+  expect(at(emptied, 'libs')).toEqual({ path: 'libs', row: at(first, 'libs').row });
+  expect(at(emptied, 'src')).toEqual(at(first, 'src'));
+  expect(neighbourhood(emptied, 'src')).toMatchObject({ row: at(first, 'src').row, ways: [{ path: 'src/deep' }] });
+  const back = districtSurvey(paths, { previous: stored(emptied), key });
+  expect([...back.entrances].sort()).toEqual([...first.entrances].sort());
+  // However many files come and go, nothing else is built on a lane with a gate.
+  let survey = emptied;
+  for (let i = 0; i < 60; i++) survey = districtSurvey(['package.json', ...files('libs/two', 30), ...files('src/deep', 20), ...files('run' + i, 40)], { previous: survey, key });
+  expect(survey.gone.has(key('libs/one/f0.txt'))).toBe(false);
+  expect(at(survey, 'libs')).toEqual(at(emptied, 'libs'));
+  expect(streetsOf(survey).get(at(survey, 'libs').row)).toBeUndefined();
+});
+
+it('gives up the same lots in whatever order the files that left were listed', () => {
+  const rounds = Array.from({ length: 12 }, (_, i) => [...files('src', 6), ...files('src/run' + i % 5, 9), ...files('a' + i, 7)]);
+  const replay = (order: (paths: string[]) => string[]) =>
+    rounds.reduce<DistrictSurvey | undefined>((previous, paths) => districtSurvey(order([...paths]), { ...(previous && { previous }), key }), undefined)!;
+  const plain = replay(paths => paths.sort()), turned = replay(paths => paths.sort().reverse());
+  expect([...turned.parcels].sort()).toEqual([...plain.parcels].sort());
+  expect([...turned.gone]).toEqual([...plain.gone]);
+  expect(districtSurvey(rounds[0]!, { history: rounds.map(paths => paths.reverse()), key }).gone).toEqual(districtSurvey(rounds[0]!, { history: rounds, key }).gone);
+});
+
+it('raises the new streets of a project that grew, and leaves the ground it stood on', () => {
+  const folders = Array.from({ length: 12 }, (_, i) => 'src/m' + i);
+  let survey = districtSurvey(['package.json', 'src/m0/f0.txt']);
+  const raised = ({ hills, parcels }: DistrictSurvey) => [...parcels.values()].filter(parcel => {
+    const cell = Math.floor(parcelLand(parcel).slot / streetDoors / bandRows);
+    return hills.some(([from, to]) => cell >= from && cell < to);
+  }).length;
+  for (let size = 1; size < 420; size = Math.ceil(size * 1.3)) {
+    const { hills, next } = survey;
+    survey = districtSurvey(['package.json', ...folders.flatMap(folder => files(folder, size))], { previous: survey });
+    expect(survey.hills.slice(0, hills.length)).toEqual(hills);
+    for (const [from] of survey.hills.slice(hills.length)) expect(from * bandRows).toBeGreaterThanOrEqual(next);
+  }
+  expect(raised(survey) / survey.parcels.size).toBeGreaterThan(.6);
+  // A survey reply holds 256 hills.
+  let previous = survey;
+  for (let i = 0; i < 330; i++) previous = districtSurvey([...previous.parcels.keys(), 'p' + i + '/go.mod', ...files('p' + i, 260)].slice(-9000), { previous });
+  expect(previous.hills.length).toBeLessThan(256);
+});
+
+it('raises one hill under each large part of a codebase and never reshapes ground that is built on', () => {
+  const paths = ['package.json', ...files('a-small', 20), ...files('web/src', 200), ...files('web/src/deep/er/still', 160), ...files('api', 180), ...files('notes', 8),
+    ...files('huge', 900)];
   const first = districtSurvey(paths);
-  const { parcels, next } = stored(first);
-  const streets = new Map([...stored(first).streets].map(([id, { runs: _runs, wide: _wide, ...street }]) => [id, street]));
-  const loaded = districtSurvey(paths, { previous: { keyed: true, parcels, streets, next }, key });
-  expect(loaded.parcels).toEqual(first.parcels);
-  const away = districtSurvey(paths.slice(0, 9), { previous: { keyed: true, parcels, streets, next }, key });
-  expect(districtSurvey(paths, { previous: away, key }).parcels).toEqual(new Map(first.parcels));
+  const cellOf = (survey: DistrictSurvey, path: string) => Math.floor(row(survey, path) / bandRows);
+  const over = (survey: DistrictSurvey, path: string) => survey.hills.filter(([from, to]) => cellOf(survey, path) >= from && cellOf(survey, path) < to);
+  expect(first.hills).toHaveLength(3);
+  // A folder past the size of one hill still raises its own long street.
+  expect(over(first, 'huge/f0.txt')[0]![2]).toBe(12);
+  // Size decides. Depth adds nothing, and the bigger part stands higher.
+  expect(over(first, 'web/src/deep/er/still/f0.txt')).toEqual(over(first, 'web/src/f0.txt'));
+  expect(over(first, 'web/src/f0.txt')[0]![2]).toBeGreaterThan(over(first, 'api/f0.txt')[0]![2]);
+  expect(over(first, 'a-small/f0.txt')).toEqual([]);
+  // A small folder that grows large and a large one that empties both leave the ground as it was.
+  const grown = districtSurvey([...paths, ...files('a-small', 900)], { previous: stored(first), key });
+  expect(grown.hills.slice(0, 3)).toEqual(first.hills);
+  for (const path of paths) expect(over(grown, path), path).toEqual(over(first, path));
+  const shrunk = districtSurvey(paths.filter(path => !path.startsWith('api/')), { previous: grown, key });
+  expect(shrunk.hills).toEqual(grown.hills);
+  // A large package that arrives later stands on new ground, so it can have a hill.
+  const later = districtSurvey([...paths, 'data/go.mod', ...files('data/cmd', 700)], { previous: first });
+  expect(over(later, 'data/cmd/f0.txt')).toHaveLength(1);
 });

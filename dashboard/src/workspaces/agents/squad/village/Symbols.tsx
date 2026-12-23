@@ -726,7 +726,7 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
           Choose world.json here. Source expressions stay in this window.</p>}
         {program && directory && !results && <section aria-label="Indexed symbols" className="td-place-file">
           {live && fileHere && <>
-            <small>{fileHere.status} · {fileHere.definitions.length} {fileHere.definitions.length === 1 ? 'declaration' : 'declarations'} · Verified on read</small>
+            <small>{fileHere.status} · {fileHere.definitions.length} {fileHere.definitions.length === 1 ? 'declaration' : 'declarations'} · {fileHere.read === false ? 'Contents not read' : 'Verified on read'}</small>
             {!fileHere.definitions.length && <p>{fileHere.limitations.join(' ') || 'No declarations found in this file.'}</p>}
           </>}
           {house?.definitions.some(item => item.blocks.some(body => body.operations.length)) &&

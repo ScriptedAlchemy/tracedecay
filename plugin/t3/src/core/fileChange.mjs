@@ -3,7 +3,6 @@ import { lstat, readlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import * as Effect from 'effect/Effect';
 import { git } from './git.mjs';
-import { redactCredentials } from './credentials.ts';
 import { diffLines, hunksOf } from './lineDiff.ts';
 import { maxSourceBytes } from './path.ts';
 import { digest, readSource } from './workerSources.mjs';
@@ -262,7 +261,7 @@ const side = entry => entry && { path: entry.path, blob: entry.blob, size: entry
 /**
  * One file's change, compared by content. `working` sets HEAD against the working tree and `commit`
  * sets the last commit that touched the path against its parent. Returns null for a path Git does not list.
- * `inspect` screens a text for release and names its declarations. `confirm` rechecks the checkout.
+ * `inspect` names a text's declarations, or returns null when no analyzer covers it. `confirm` rechecks the checkout.
  */
 export const readFileChange = Effect.fn('TraceDecay.readFileChange')(function* (root, head, request, { inspect, confirm }) {
   const { path } = request;
@@ -354,15 +353,9 @@ export const readFileChange = Effect.fn('TraceDecay.readFileChange')(function* (
   // A checkout can hold CRLF where Git stores LF, or gain a final newline. Report that apart from edited lines.
   const endings = lines.some(line => line.kind === ' ' && raw[0][line.old - 1] !== raw[1][line.new - 1]) ||
     texts.every(bytes => bytes.length) && (texts[0].at(-1) === 10) !== (texts[1].at(-1) === 10);
-  const inspected = [];
-  for (const [index, bytes] of texts.entries()) {
-    const text = bytes.toString('utf8');
-    const read = !text ? { released: true, definitions: [] } : yield* inspect(bytes, digest(bytes));
-    inspected[index] = read ?? { released: redactCredentials(text) === text, definitions: null };
-  }
-  if (inspected.some(read => !read.released)) return yield* finish({ ...plain, ...counts, endings, shape: 'withheld' });
-  const named = inspected.every(read => read.definitions)
-    ? changedDeclarations(lines, inspected[0].definitions, inspected[1].definitions) : {};
+  const definitions = [];
+  for (const bytes of texts) definitions.push(bytes.length ? yield* inspect(bytes, digest(bytes)) : []);
+  const named = definitions.every(Boolean) ? changedDeclarations(lines, ...definitions) : {};
   const { rows, hunks } = hunksOf(lines);
   const offset = request.offset ?? 0;
   const page = [];

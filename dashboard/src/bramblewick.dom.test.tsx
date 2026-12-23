@@ -58,7 +58,7 @@ it.each(['parent', 'previous', 'loading'] as const)('restores the verified saved
   await choose('west');
   expect(read).toHaveBeenCalledTimes(visible === 'loading' ? 2 : 1);
   expect(walk).toHaveBeenCalledWith(places[0], {
-    gate, page: located, query: { directory: 'src', offset: 24, branches: false }, parents: [{ directory: '', offset: 0 }],
+    gate, page: located, query: { directory: 'src', offset: 24, branches: false },
   });
   expect(withdraw).not.toHaveBeenCalled();
   expect(gates.get('west')).toBe(gate);

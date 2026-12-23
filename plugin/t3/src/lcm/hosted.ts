@@ -21,7 +21,6 @@ import {
   readHostedSummary, RetiredSummaryRecord,
   maxSummarySteps, SummaryOutput, summaryPolicyVersion,
 } from './hostedDefinition.ts';
-import { redactCredentials } from '../core/credentials.ts';
 import { runHostedAutomationGeneration } from '../automation/hostedGeneration.ts';
 import { configuredModel, sameGenerationConsent, storeModel } from '../generationModel.ts';
 import { checkoutKey, digest, readRunSources, readSummaryRun, sameWorkspace, scopeKey, workspaceFor } from './hostedEvidence.ts';
@@ -73,16 +72,6 @@ const validCitations = (output: typeof SummaryOutput.Type, sources: readonly Rec
   return output.statements.every(({ sourceKeys }) => new Set(sourceKeys).size === sourceKeys.length &&
     sourceKeys.every(key => keys.has(key)));
 };
-
-// A model can repeat a credential it was not sent, and an older summary may hold one. A marker
-// can be longer than the secret, so an answer that no longer fits its limit is cut back.
-function withoutCredentials(output: typeof SummaryOutput.Type, maxBytes = Infinity): typeof SummaryOutput.Type {
-  const redact = (limit?: number) => ({ statements: output.statements.map(({ text, sourceKeys }) => ({
-    text: summaryExcerpt(redactCredentials(text), limit ?? text.length).trim(), sourceKeys,
-  })) });
-  const redacted = redact(600);
-  return Buffer.byteLength(JSON.stringify(redacted)) <= maxBytes ? redacted : redact();
-}
 
 function rowReader<S extends Schema.ConstraintDecoder<unknown>>(schema: S) {
   const decode = Schema.decodeUnknownEffect(schema);
@@ -223,7 +212,7 @@ const summarizeCompletedRun = defineFeatureTask({
     const promptLimit = recovered?.workflow?.promptLimit ?? limits.promptLimit;
     const budget = workflowSourceBytes(promptLimit);
     const selected = recovered
-      ? revalidateSummarySources(evidence, recovered.sources, recovered.coverage)
+      ? revalidateSummarySources(evidence, recovered.sources, recovered.coverage, recovered.verbatim === true)
       : configuration.multiStep ? selectWorkflowSources(evidence, budget) : selectSummarySources(evidence, budget);
     if (!selected) return skipped(recovered ? 'sources-changed' : 'prompt-limit');
     const [head, ...tail] = selected.sources;
@@ -232,6 +221,7 @@ const summarizeCompletedRun = defineFeatureTask({
     const checkout = checkoutKey(workspace);
     const optIn = optInKey(state);
     const { coverage } = selected;
+    const verbatim = !recovered || recovered.verbatim === true;
     const lineage = { sources: citations, coverage, policyVersion: summaryPolicyVersion } as const;
     const interval = intervalKey(scope, checkout, lineage, optIn);
     if (recovered && (recovered.interval !== interval || !sameGenerationConsent(modelSelection, recovered.modelSelection))) return unchanged;
@@ -241,7 +231,10 @@ const summarizeCompletedRun = defineFeatureTask({
     const first = nodes?.[0];
     if (!nodes || !first || (nodes.length > 1 && workflowOutputBytes(promptLimit) <= 0)) return skipped('prompt-limit');
     const plannedNodes = [first, ...nodes.slice(1)] as const;
-    if (recovered?.workflow && !sameNodes(recovered.workflow.nodes, plannedNodes)) return yield* storageReadError();
+    if (recovered?.workflow && !sameNodes(recovered.workflow.nodes, plannedNodes)) {
+      // Unmasked text can need another plan than the one an earlier release started.
+      return verbatim ? yield* storageReadError() : skipped('sources-changed');
+    }
     const workflow = recovered?.workflow ??
       (configuration.multiStep ? { current: 0, nodes: plannedNodes, promptLimit } : undefined);
     const node = nodes[stepIndex];
@@ -249,6 +242,7 @@ const summarizeCompletedRun = defineFeatureTask({
     const reservation = {
       status: 'reserved', scope, checkout, interval, policyVersion: summaryPolicyVersion,
       sources: citations, coverage, runId: run.id, ordinal: run.ordinal, modelSelection,
+      ...(verbatim && { verbatim }),
       ...(workflow && { workflow }),
     } as const satisfies RecordValue;
     if (!recordIs(reservation) || !storageValueIs(reservation)) return skipped('evidence-limit');
@@ -264,7 +258,7 @@ const summarizeCompletedRun = defineFeatureTask({
         if (!range || index >= stepIndex || child?.outcome !== 'completed' || child.output === undefined ||
             !validCitations(child.output, citations.slice(range.start, range.end)) ||
             Buffer.byteLength(JSON.stringify(child.output)) > outputBytes) return yield* storageReadError();
-        children.push(withoutCredentials(child.output, outputBytes));
+        children.push(child.output);
       }
       const keys = new Set(children.flatMap(child => child.statements.flatMap(statement => statement.sourceKeys)));
       allowedCitations = allowedCitations.filter(citation => keys.has(citation.key));
@@ -372,13 +366,13 @@ const summarizeCompletedRun = defineFeatureTask({
           DateTime.toEpochMillis(freshRun.completedAt) !== completedAt ||
           DateTime.toEpochMillis(freshRun.requestedAt) !== DateTime.toEpochMillis(run.requestedAt)) return null;
       const fresh = yield* readRunSources(refreshed, freshRun, configuration.includeTools);
-      if (!fresh || !revalidateSummarySources(fresh, citations, coverage)) return null;
+      if (!fresh || !revalidateSummarySources(fresh, citations, coverage, verbatim)) return null;
       if (node.kind === 'rollup') {
         const children = [];
         for (const index of node.children) {
           const child = (yield* loadStep(interval, index)).value;
           if (child?.outcome !== 'completed' || !child.output) return null;
-          children.push(withoutCredentials(child.output, outputBytes));
+          children.push(child.output);
         }
         if (rollupPromptPrefix + JSON.stringify(children) !== prompt) return null;
       }
@@ -395,7 +389,7 @@ const summarizeCompletedRun = defineFeatureTask({
         : { route: 'configured' as const, request: { ...request, modelSelection: selection, policy, maxOutputTokens: outputLimit } }),
       binding, readBinding, reserve, accepts: validOutput,
       receipt: savedOutput ? { state: 'completed', output: savedOutput } : { state: 'ready' },
-      checkpoint: (output: Output) => complete('completed', withoutCredentials(output, outputBytes)).pipe(Effect.tap(Effect.sync(() => { publishing = true; }))),
+      checkpoint: (output: Output) => complete('completed', output).pipe(Effect.tap(Effect.sync(() => { publishing = true; }))),
     });
     if (outcome.state === 'uncertain') return ownsDispatch ? failedGeneration('interrupted') : refused;
     if (outcome.state === 'unavailable' || (outcome.state === 'stale' && !outcome.dispatched)) {
@@ -410,7 +404,7 @@ const summarizeCompletedRun = defineFeatureTask({
       if (ownsDispatch) yield* complete('completed');
       return failedGeneration('no-publication');
     }
-    const generated = withoutCredentials(outcome.output, outputBytes);
+    const generated = outcome.output;
     const latest = yield* loadRecord(key);
     if (latest.value?.status !== 'reserved' || latest.value.interval !== interval ||
         latest.revision < reservedRevision || !sameWorkspace(refreshed, yield* workspaceFor(scope))) return unchanged;
@@ -558,7 +552,7 @@ export const loadHostedPublication = Effect.fn('TraceDecay.loadHostedPublication
       publicationRevision(value) !== value.revision) return null;
   if (intervalKey(scope, value.checkout, value, optInKey(domain)) !== value.interval) return null;
   // Without an opt-in revision, enabledSince alone can also match a withdrawn opt-in.
-  return domain.optInRevision !== undefined || pointer !== undefined ? { ...value, ...withoutCredentials(value) } : null;
+  return domain.optInRevision !== undefined || pointer !== undefined ? value : null;
 });
 
 export const readHostedStep = Effect.fn('TraceDecay.readHostedStep')(function* (publication: Published, index: number) {
@@ -567,7 +561,7 @@ export const readHostedStep = Effect.fn('TraceDecay.readHostedStep')(function* (
   const { value } = yield* loadStep(publication.interval, index);
   const output = value?.outcome === 'completed' ? value.output : undefined;
   return output && validCitations(output, publication.sources.slice(node.start, node.end))
-    ? { index, ...withoutCredentials(output) } : null;
+    ? { index, statements: output.statements } : null;
 });
 
 export const validateHostedPublication = Effect.fn('TraceDecay.validateHostedPublication')(function* (
@@ -578,7 +572,7 @@ export const validateHostedPublication = Effect.fn('TraceDecay.validateHostedPub
       DateTime.toEpochMillis(run.completedAt) <= read.enabledAt) return staleRead;
   const current = yield* readRunSources(read.workspace, run, read.domain.configuration.enabled && read.domain.configuration.includeTools).pipe(Effect.catch(error =>
     ['invalid-input', 'not-found', 'internal'].includes(error.reason) ? Effect.succeed(null) : Effect.fail(error)));
-  const verified = current === null ? null : revalidateSummarySources(current, value.sources, value.coverage);
+  const verified = current === null ? null : revalidateSummarySources(current, value.sources, value.coverage, value.verbatim === true);
   if (verified === null) return staleRead;
   return { state: 'ready', summary: value, ...verified } as const;
 });

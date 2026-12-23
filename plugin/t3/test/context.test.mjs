@@ -1,12 +1,9 @@
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { inspect } from 'node:util';
 import * as DateTime from 'effect/DateTime';
 import * as Effect from 'effect/Effect';
-import { redactCredentials } from '../src/core/credentials.ts';
 import { remember } from '../src/impact.ts';
 import { recall } from '../src/release.ts';
 import { identity } from '../src/schema.ts';
@@ -322,49 +319,19 @@ for (const change of ['edit', 'note', 'checkout']) {
   });
 }
 
-test('T3 refuses a decision note holding a credential before anything about it is stored', options, async t => {
-  const { run, scope, checkout, inspectImpact, Domain, Runtime, principal, workspaceRoot } = await setupContext(t);
+test('T3 saves a decision note as written, whatever it contains', options, async t => {
+  const { run, scope, checkout, inspectImpact, Domain, Runtime, principal } = await setupContext(t);
   const author = { ...scope, threadId: 'author' };
   const analysis = { path, worktree: sha256(checkout), digest: sha256(await readFile(join(checkout, path), 'utf8')) };
-  const root = join(workspaceRoot, '..');
-  const secrets = ['482913', 'hunter-2'];
-  const logged = [];
-  for (const name of ['log', 'warn', 'error', 'info', 'debug']) {
-    const original = console[name];
-    t.mock.method(console, name, (...args) => { logged.push(inspect(args, { depth: 9 })); original(...args); });
-  }
+  const note = 'Use password=482913 with postgres://app:hunter-2@db.example.test/main.';
   await run(Effect.gen(function* () {
     const { generation } = (yield* Runtime.FeatureRuntime).catalog[0];
-    const save = (commandId, note, projectRevision = 0) => Domain.DomainCommit.pipe(Effect.flatMap(commits => commits.execute({
-      ...identity, generation, domainId: 'knowledge', scope: author, commandId, requestId: commandId,
-      commandName: remember.localId, commandVersion: remember.version, input: { ...analysis, note, projectRevision },
-    }, principal)));
-    const files = () => readdirSync(root).filter(name => name.startsWith('host.sqlite'));
-    const stored = () => Buffer.concat(files().map(name => readFileSync(join(root, name))));
-    const raw = 'Use password=482913 with postgres://app:hunter-2@db.example.test/main.';
-    const refused = yield* save('with-credential', raw).pipe(Effect.flip);
-    assert.equal(refused.code, 'refused');
-    assert.deepEqual(refused.pluginError, { reason: 'credentials', note: redactCredentials(raw) });
-    assert.equal((yield* inspectImpact(author, { path })).projectRevision, 0);
-    assert.ok(files().includes('host.sqlite-wal'));
-    const bytes = stored();
-    for (const text of [...secrets, 'with-credential']) assert.ok(!bytes.includes(text), 'the refused command leaves no receipt');
-
-    // The redacted draft saves under a new command, and a retry returns that receipt.
-    const saved = yield* save('redacted', refused.pluginError.note);
+    const commits = yield* Domain.DomainCommit;
+    const saved = yield* commits.execute({
+      ...identity, generation, domainId: 'knowledge', scope: author, commandId: 'save', requestId: 'save',
+      commandName: remember.localId, commandVersion: remember.version, input: { ...analysis, note, projectRevision: 0 },
+    }, principal);
     assert.deepEqual(saved.value, { decisionRevision: 1 });
-    const retried = yield* save('redacted', refused.pluginError.note);
-    assert.equal(retried.replayed, true);
-    assert.deepEqual(retried.value, saved.value);
-    const ordinary = 'Keep commit be164d8dd9d787904fb15568328dea1041f90b04 and 123e4567-e89b-12d3-a456-426614174000.';
-    yield* save('ordinary', ordinary, 1);
-    const { decisions } = yield* inspectImpact(author, { path });
-    assert.deepEqual(decisions.map(({ note }) => note), [ordinary, redactCredentials(raw)]);
-    const after = stored();
-    for (const secret of secrets) {
-      assert.ok(!after.includes(secret));
-      assert.ok(!JSON.stringify([refused, saved, retried, decisions]).includes(secret));
-      assert.ok(!logged.join('').includes(secret));
-    }
+    assert.deepEqual((yield* inspectImpact(author, { path })).decisions.map(row => row.note), [note]);
   }));
 });

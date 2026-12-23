@@ -73,7 +73,7 @@ export const SummaryCitation = Schema.Union([
 ]);
 export const SummaryCoverage = Schema.Struct({
   omittedMessages: Position, clippedMessages: Position, excludedMessages: Position, otherItems: Position,
-  // Cited messages or tool results that held a credential the model did not receive.
+  // Written by releases that removed credentials: cited sources the model received redacted.
   redactedMessages: Schema.optionalKey(Position),
 });
 const workOutcome = Schema.Struct({ completed: Schema.optionalKey(Position), failed: Schema.optionalKey(Position) });
@@ -125,6 +125,8 @@ const lineage = {
   sources: Schema.NonEmptyArray(SummaryCitation).check(Schema.isMaxLength(maxSummarySources)),
   policyVersion: Schema.Literal(summaryPolicyVersion),
   coverage: SummaryCoverage,
+  // The cited digests cover the messages as T3 holds them. Absent on records from releases that masked them.
+  verbatim: Schema.optionalKey(Schema.Literal(true)),
 };
 const published = {
   ...SummaryOutput.fields,

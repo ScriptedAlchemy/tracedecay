@@ -59,7 +59,7 @@ fn request_with_ignored_sources(
     let complete_content = request
         .captured_files
         .iter()
-        .flat_map(|file| file.sanitized_bytes.iter().copied())
+        .flat_map(|file| file.source_bytes.iter().copied())
         .collect::<Vec<_>>();
     request.snapshot.content_identity = content_digest(&complete_content);
     request.snapshot.source_revision = None;

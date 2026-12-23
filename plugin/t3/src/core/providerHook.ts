@@ -4,7 +4,6 @@ import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { captureCursor, ConversationError, conversationId, exchangeRequest, hash } from '../lcm/standaloneConversation.ts';
 import { captureHistory, parseHistoryFrame } from '../standaloneHistory.ts';
-import { redactCredentials } from './credentials.ts';
 import { isRetainableMessage, maxMessageCharacters } from './messageText.ts';
 import { checkoutIdentity, queryCheckout } from './standaloneIdentity.ts';
 
@@ -113,6 +112,10 @@ const validRecord = Schema.is(exchangeRequest);
 // killed hook reports nothing. The process clock starts when the host launches
 // the hook, so this leaves time to recheck the checkout, commit and answer.
 const lastWaitMs = 4_000;
+// A delivery that gave up on the lock may still find its native event saved by
+// another delivery of it. It stops looking at this time on the process clock,
+// which still leaves time to answer before the host stops it.
+const answerByMs = 4_300;
 
 export const captureHook = Effect.fn('TraceDecay.captureHook')(function* (
   root: string, history: string | undefined, provider: unknown, frame: Uint8Array,
@@ -143,16 +146,13 @@ export const captureHook = Effect.fn('TraceDecay.captureHook')(function* (
   };
   // A legacy OpenCode ID can itself be any digest or sequence-prefixed string.
   const nativeRunId = nativeId && runId((provider === 'opencode' ? 'member:' : 'id:') + nativeId);
-  // Redact before anything opens the history for writing. Digests and receipts
-  // then cover only the stored text.
-  const retained = message && isRetainableMessage(message.text)
-    ? { ...message, text: redactCredentials(message.text) } : undefined;
-  const redacted = retained !== undefined && retained.text !== message?.text;
+  const retained = message && isRetainableMessage(message.text) ? message : undefined;
   return yield* captureHistory(file, session, checkout, ({ cursor, consentRevision }) => {
     const run = { ...session, runId: nativeRunId ?? runId('cursor:' + cursor), revision: null, cursor, consentRevision };
     const record = retained && { ...run, operation: 'record', messages: [retained] };
     const gap = !message ? 'source-unavailable' :
-      message.text.length > maxMessageCharacters || (record && !redacted) ? 'source-truncated' : 'source-withheld';
+      message.text.length > maxMessageCharacters || record ? 'source-truncated' : 'source-withheld';
     return record && validRecord(record) ? record : { ...run, operation: 'capture-gap', gap };
-  }, provider === 'opencode' ? nativeRunId : undefined, lastWaitMs);
+  }, provider === 'opencode' ? nativeRunId : undefined, lastWaitMs,
+  nativeRunId === undefined ? undefined : { runId: nativeRunId, answerBy: answerByMs });
 });

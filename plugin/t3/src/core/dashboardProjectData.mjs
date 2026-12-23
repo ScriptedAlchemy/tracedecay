@@ -127,10 +127,13 @@ export function dashboardProjectMethods(projects, useReader, run, invalidInput, 
     routes: read(addressed(route), (reader, query) => candidateGraph(reader, query)),
     places: read(placesInputFor({ projectId: sha256Hex }), (reader, query, root) => Effect.gen(function* () {
       if (query.path) {
+        // The policy classifies a link by its target. The reader names a listed link without
+        // opening it, says why a listed file is missing, and refuses a path that is not a file.
         const entry = yield* makeReadPolicy(root).pipe(Effect.flatMap(policy => policy.inspect(query.path)),
-          Effect.catchIf(error => error.policy === 'timeout', () => Effect.succeed(null)));
-        if (!entry) return { state: 'unavailable', cause: 'timeout' };
-        if (entry.class !== 'tracked' && entry.class !== 'untracked') return { state: 'unavailable' };
+          Effect.catchIf(error => error.policy === 'timeout' || error.reason === 'invalid-input',
+            error => Effect.succeed({ class: error.policy === 'timeout' ? 'timeout' : 'missing' })));
+        if (entry.class === 'timeout') return { state: 'unavailable', cause: 'timeout' };
+        if (!entry.link && !['tracked', 'untracked', 'missing'].includes(entry.class)) return { state: 'unavailable' };
       }
       return yield* reader.worldPlaces(query);
     })),

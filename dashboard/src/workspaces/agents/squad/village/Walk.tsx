@@ -11,10 +11,13 @@ import type { Vessel } from './harbor.ts';
 import type { Look } from './springRoutes.ts';
 import { roadPosition, streetDoors, walkCourse, type Journey, type Street } from './threadTravel.ts';
 import type { useRegionWalk } from './RegionWalk.tsx';
+import { openable } from './coastalDistrict.ts';
 import { quayPlace } from './neighborhood.ts';
 import { placeAt } from './worldPlan.ts';
 import { routeFailures, type useThreadTravel } from './useThreadTravel.ts';
 import type { ResidentPost } from './residentTravel.ts';
+import type { SearchSign } from './searchSigns.ts';
+import type { Attendance } from './useSymbolBench.ts';
 import { residentStatusLabels, walkPeople, type WalkCharacter } from './walkPeople.ts';
 import { advance, restorePose, runPace, square, walkZone, type RoadBounds, type WalkPose } from './walkRoad.ts';
 
@@ -57,6 +60,13 @@ type GuidedProps = {
   review: Review;
   village: {
     posts?: readonly ResidentPost[];
+    /** Doors that a latest search matched. */
+    matched?: readonly SearchSign[];
+    /** The declaration that the guest at this door last edited. */
+    bench?: Attendance | undefined;
+    attending?: Attendance | undefined;
+    /** The door the walker stands at, or nothing on the way. */
+    stand?: (key: string | undefined) => void;
     workspace: boolean;
     projects: boolean;
     requests?: ReactNode;
@@ -180,8 +190,14 @@ export function GuidedWalk({
   const settle = useRef(village.settle);
   useLayoutEffect(() => { settle.current = village.settle; });
   useLayoutEffect(() => { if (settled) settle.current?.(settled); }, [settled]);
+  const stand = useRef(village.stand);
+  useLayoutEffect(() => { stand.current = village.stand; });
+  useLayoutEffect(() => { stand.current?.(settled); }, [settled]);
+  const matchedHere = settled === undefined ? undefined : village.matched?.find(sign => sign.key === settled);
+  const nameOf = (id: string) => characters.find(person => person.actorId === id)?.name ??
+    village.posts?.find(({ row }) => row.actor.id === id)?.row.actor.name;
   const canVisit = !course && !view.camera && view.zone === 'Gate' && selected?.entry &&
-    (selected.entry.folder || (inspectable && selected.entry.path.trim() === selected.entry.path));
+    (selected.gateway ? openable(selected) : (inspectable && selected.entry.path.trim() === selected.entry.path));
   useLayoutEffect(() => {
     const returning = wasOverview.current;
     wasOverview.current = overview;
@@ -741,7 +757,8 @@ export function GuidedWalk({
           event.preventDefault();
           // Doorstep controls unmount on the first step away. Keep held
           // movement and its keyup on the walk after a source return.
-          const resumed = !opening && resumable.current.delete(event.key) && !keys.current.has(event.key);
+          // A key carried from the last surface waits for the coast. A new press of it does not.
+          const resumed = (!opening || !event.repeat) && resumable.current.delete(event.key) && !keys.current.has(event.key);
           if (!event.repeat || resumed) {
             event.currentTarget.focus({ preventScroll: true });
             move.current(event.key, true, event.code || event.key);
@@ -783,7 +800,7 @@ export function GuidedWalk({
     >
       {village.symbols(view.zone === 'Gate' && !selected?.entry?.folder ? selected?.entry?.path : undefined, view.path, view.zone === 'Gate')}
       <div className="td-walk-sign" role="status">
-        Bramblewick
+        <span className="td-walk-caption">Bramblewick</span>
         {blocked && <small>Footing unavailable here.</small>}
         {view.zone === square ? (
           <label className="td-walk-footpath">
@@ -792,10 +809,12 @@ export function GuidedWalk({
               {plots.map(plot => <option key={plot.key} value={plot.key}>{sign(plot)}</option>)}
             </select>
           </label>
-        ) : <strong title={selected?.key}>{selected && sign(selected)}</strong>}
-        <small>{paused && !follow ? 'Walk paused' : view.zone} · {routeCount} footpaths
+        ) : <strong className="td-walk-caption" title={selected?.key}>{selected && sign(selected)}</strong>}
+        <small className={paused && !follow ? undefined : 'td-walk-caption'}>{paused && !follow ? 'Walk paused' : view.zone} · {routeCount} footpaths
           {!!changed && ` · ${changed} ${changed === 1 ? 'file' : 'files'} changed`}
         </small>
+        {selected?.gateway && view.zone === 'Gate' && <small className="td-walk-caption">{selected.gateway.kind === 'signpost' ? selected.gateway.begins.length ? 'The folder’s own street' : 'The project’s own street'
+          : 'Entrance to the ' + selected.label.split('/').at(-1) + ' neighbourhood'}</small>}
         {course && view.express && <small>Fast travel · following the road</small>}
         {follow && <div className="td-coast-pages">
           {follow.phase === 'walking' || follow.phase === 'finding' || follow.phase === 'unknown' ? <>
@@ -851,21 +870,33 @@ export function GuidedWalk({
         <div ref={compass}>{['E', 'S', 'W', 'N', 'E', 'S', 'W'].map((name, i) =>
           <b key={i} style={{ left: (i - 3) * 100 + '%' }}>{name}</b>)}</div>
       </div>
-      {characters.map(({ role, actorId, name, threadId, requests, action, status, visit, doing = [] }) => (
+      {characters.map(({ role, actorId, name, threadId, requests, action, status, visit, doing = [], placed, matches, others }) => (
         <button key={actorId} type="button" data-character={role} data-status={status}
           aria-description={residentStatusLabels[status]}
           title={(visit ? [visit.reason, visit.path, ''].filter(part => part !== undefined).join(' · ') : '') +
-            (action ? operatorLabels[action] + ' · ' : '') + [name, residentStatusLabels[status], ...doing, threadId].join(' · ')}
+            (action ? operatorLabels[action] + ' · ' : '') + [name, residentStatusLabels[status], ...doing, threadId].join(' · ') +
+              (matches ? ` · Last search matched ${matches} files. A sign marks each one on the loaded streets.` : '')}
           aria-label={'Visit ' + name + ' · ' + (!role.startsWith('file-') ? role : visit?.path === undefined ? 'doorstep' : 'file gate') + ' · ' + threadId}
           onClick={() => visitResident(actorId)}>
           {action && 'You · '}{name}
           {visit && <small data-inferred style={{ display: 'none' }}>Inferred travel</small>}
-          {status !== 'unknown' && <small>{requests > 0 ? requests + (requests === 1 ? ' request' : ' requests') :
+          {status !== 'unknown' && !(status === 'active' && doing.length) && <small>{requests > 0 ? requests + (requests === 1 ? ' request' : ' requests') :
             residentStatusLabels[status]}</small>}
-          {doing.length > 1 && doing.slice(0, 3).map((label, i) => <small key={i}>{label}</small>)}
+          {doing.slice(0, 3).map(line => (status === 'active' || line !== residentStatusLabels[status]) && <small key={line} data-work>{line}</small>)}
+          {visit?.path !== undefined && doing.length > 0 && status !== 'complete' && !placed && <small>{visit.reason} was here</small>}
+          {village.bench?.actorId === actorId && <small>Last edit in {village.bench.name}</small>}
+          {matches !== undefined && <small>{matches} files matched</small>}
+          {others !== undefined && <small>+{others} more at this file</small>}
         </button>
       ))}
       <div className="td-walk-actions" aria-disabled={false}>{village.requests}</div>
+      {village.attending && <p className="td-walk-work td-walk-attending" role="status">
+        {nameOf(village.attending.actorId) ?? 'An agent'} last edited {village.attending.name} · L{village.attending.line}–{village.attending.endLine}
+      </p>}
+      {!village.attending && matchedHere && !course && !view.camera && <p className="td-walk-work" role="status">
+        {matchedHere.actors.length === 1 ? `Matched by the last search of ${nameOf(matchedHere.actors[0]!) ?? 'an agent elsewhere'}`
+          : `Matched by the last searches of ${matchedHere.actors.length} agents`}
+      </p>}
       {view.camera === 'harbor' && village.harbor}
       {!course && !view.camera && view.zone === 'Gate' && village.gate(view.path, present, to => {
         if (!to || !selected?.entry) return;
@@ -921,7 +952,7 @@ export function GuidedWalk({
         </div>
         <div className="td-walk-hint">
           {roaming ? '← → Turn · ↑ ↓ Walk · Map trips rejoin the road' : destination ? '↓ Take the turning · ↑ Continue' : neighbors?.previous || neighbors?.next
-            ? [neighbors.previous && '← Previous door', neighbors.next && '→ Next door', '↓ Back'].filter(Boolean).join(' · ')
+            ? [neighbors.previous && '← Previous', neighbors.next && '→ Next', '↓ Back'].filter(Boolean).join(' · ')
             : view.zone === 'Gate' && village.enterRegion?.(view.path)
             ? 'Hold ↑ to enter · ↓ Back to square' : view.zone === square && routeCount > 1 ? '← → Choose road · ↑ Walk' : '↑ Forward · ↓ Back to square'}
         </div>

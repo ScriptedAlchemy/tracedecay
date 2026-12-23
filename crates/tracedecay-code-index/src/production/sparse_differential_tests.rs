@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use tracedecay_domain::{EdgeAuthorityV1, LanguageId, SanitizationReceiptId, SensitivityLevelV1};
+use tracedecay_domain::{EdgeAuthorityV1, LanguageId};
 
 use super::helpers::{edge_evidence, resolve_cross_file_references_charged};
 use super::worker_tests::{
@@ -85,7 +85,6 @@ fn fixture_request(
 ) -> CodeIndexBuildRequestV1 {
     let mut request = worker_request_with_source("file.changed.seed", sealed_at, b"");
     request.snapshot.files.clear();
-    request.snapshot.sanitization_receipts.clear();
     request.captured_files.clear();
     let mut identity = Vec::new();
     for (ordinal, (path, source)) in files.iter().enumerate() {
@@ -97,24 +96,17 @@ fn fixture_request(
         let file_occurrence_id =
             worker_id::<FileOccurrenceId>(&format!("file.changed.{ordinal:03}{edit}"));
         let bytes = source.as_bytes();
-        request.snapshot.files.push(SanitizedCodeFileV1 {
+        request.snapshot.files.push(CodeSnapshotFileV1 {
             file_occurrence_id: file_occurrence_id.clone(),
             logical_path: path.clone(),
             language: Some(worker_id::<LanguageId>(language_for(path))),
             content_digest: content_digest(bytes),
             disposition: SnapshotFileDispositionV1::Present,
         });
-        request
-            .snapshot
-            .sanitization_receipts
-            .push(worker_id::<SanitizationReceiptId>(&format!(
-                "receipt.changed.{ordinal:03}"
-            )));
         if !over_parent || fresh == Some(ordinal) {
             request.captured_files.push(CodeIndexCapturedFileV1 {
                 file_occurrence_id,
-                sanitized_bytes: Arc::from(bytes),
-                sensitivity_level: SensitivityLevelV1::Public,
+                source_bytes: Arc::from(bytes),
             });
         }
         identity.extend_from_slice(path.as_bytes());

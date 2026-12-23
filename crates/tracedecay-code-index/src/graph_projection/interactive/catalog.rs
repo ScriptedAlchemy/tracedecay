@@ -7,7 +7,7 @@ use std::mem::{size_of, size_of_val};
 use std::sync::Arc;
 
 use serde::Deserialize;
-use tracedecay_domain::{RelationEdgeKindV1, SanitizedCodeFileV1, SymbolOccurrenceId};
+use tracedecay_domain::{CodeSnapshotFileV1, RelationEdgeKindV1, SymbolOccurrenceId};
 use tracedecay_graph_db::{
     GraphCancellation, GraphEntity, GraphEntityId, GraphGenerationId, GraphLayeredRowsV1,
     GraphProjectionIdentity, GraphProjectionReadRequest, GraphRelation, GraphRelationId,
@@ -325,7 +325,7 @@ impl CatalogRecord for DependencyEdgeRecord {
     const PROPERTY: &'static str = EDGE_RECORD_PROPERTY;
 }
 
-impl CatalogRecord for SanitizedCodeFileV1 {
+impl CatalogRecord for CodeSnapshotFileV1 {
     const PROPERTY: &'static str = FILE_RECORD_PROPERTY;
 }
 
@@ -713,8 +713,8 @@ impl<K: Ord> SymbolDegreeCounts<K> {
 pub(super) fn decode_file_record(
     entity: &GraphEntity,
     admit: &mut dyn FnMut(usize) -> Result<(), CodeGraphProjectionError>,
-) -> Result<SanitizedCodeFileV1, CodeGraphProjectionError> {
-    let record: SanitizedCodeFileV1 = deserialize_catalog_property(&entity.properties, admit)?;
+) -> Result<CodeSnapshotFileV1, CodeGraphProjectionError> {
+    let record: CodeSnapshotFileV1 = deserialize_catalog_property(&entity.properties, admit)?;
     record
         .validate()
         .map_err(|error| CodeGraphProjectionError::Contract(error.to_string()))?;
@@ -779,7 +779,7 @@ pub(super) fn decode_import_record(
 /// names the import.
 pub(super) fn validate_import_link(
     import: &CodeIndexImportEvidenceV1,
-    file: Option<&SanitizedCodeFileV1>,
+    file: Option<&CodeSnapshotFileV1>,
     relation: Option<&GraphRelation>,
 ) -> Result<(), CodeGraphProjectionError> {
     let file = file.ok_or_else(|| {

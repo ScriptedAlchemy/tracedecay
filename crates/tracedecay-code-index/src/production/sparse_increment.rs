@@ -24,8 +24,8 @@ use tracedecay_process_resources::resident_memory::ResidentMemoryOperationV1;
 use sha2::{Digest, Sha256};
 use tracedecay_domain::{
     ChangedCodeChunkSetV1, ChangedCodeChunkV1, CodeGenerationId, CodeGenerationManifestV1,
-    CodeGenerationSourceCommitmentsV1, FileOccurrenceId, ManifestDigest, ProjectionKeyV1,
-    SanitizedCodeFileV1, SanitizedCodeSnapshotV1, SnapshotFileDispositionV1,
+    CodeGenerationSourceCommitmentsV1, CodeSnapshotFileV1, CodeSnapshotV1, FileOccurrenceId,
+    ManifestDigest, ProjectionKeyV1, SnapshotFileDispositionV1,
 };
 
 use super::ignored_sources::IgnoredSourceRosterV1;
@@ -88,8 +88,8 @@ pub(super) struct SparseBuildV1<'a> {
     pub(super) config: &'a CodeIndexProductionConfigV1,
     pub(super) physical_artifacts: &'a SharedPhysicalCodeArtifactPoolV1,
     pub(super) retained_parses: &'a SharedRetainedParsePool,
-    pub(super) intake: &'a SanitizedCodeIntake<StaticLanguageRegistry>,
-    pub(super) capability: &'a SanitizedSnapshotCapabilityV1,
+    pub(super) intake: &'a SnapshotCodeIntake<StaticLanguageRegistry>,
+    pub(super) capability: &'a AdmittedSnapshotV1,
     pub(super) extractor: &'a TreeSitterExtractor,
     pub(super) chunker: &'a DeterministicCodeChunker,
     pub(super) repository_parse_identity: &'a CodeIndexRepositoryParseIdentityV1,
@@ -100,7 +100,7 @@ pub(super) struct SparseBuildV1<'a> {
     pub(super) construction_operation: &'a ResidentMemoryOperationV1,
 }
 
-fn present_paths(files: &[SanitizedCodeFileV1]) -> BTreeSet<&str> {
+fn present_paths(files: &[CodeSnapshotFileV1]) -> BTreeSet<&str> {
     files
         .iter()
         .filter(|file| file.disposition == SnapshotFileDispositionV1::Present)
@@ -111,7 +111,7 @@ fn present_paths(files: &[SanitizedCodeFileV1]) -> BTreeSet<&str> {
 /// One edited file: its successor snapshot row, and its artifacts before
 /// and after the edit.
 pub(super) struct EditedFileV1<'s> {
-    pub(super) file: &'s SanitizedCodeFileV1,
+    pub(super) file: &'s CodeSnapshotFileV1,
     pub(super) before: Arc<FileGenerationArtifactsV1>,
     pub(super) after: Arc<FileGenerationArtifactsV1>,
     clone_stats: ClonePayloadBuildStatsV1,
@@ -161,7 +161,7 @@ impl SparseBuildV1<'_> {
         parent: &SealedParentGenerationV1,
         plan: &GenerationIncrementPlanV1,
         mut manifest: CodeGenerationManifestV1,
-        snapshot: &SanitizedCodeSnapshotV1,
+        snapshot: &CodeSnapshotV1,
         preparation: &mut impl CodeIndexPreparationPort,
     ) -> Result<
         Result<CodeIndexSealedPublicationV1, CodeIndexColdBuildReasonV1>,
@@ -263,13 +263,9 @@ impl SparseBuildV1<'_> {
             edited.iter().map(|file| file.before.as_ref()),
             edited.iter().map(|file| file.after.as_ref()),
         )?;
-        let capability = BaseCapabilityEmitter::new(
-            registry_for_snapshot(snapshot)?,
-            coverage,
-            snapshot.sanitization_receipts.clone(),
-        )
-        .emit(&manifest)
-        .map_err(CodeIndexProductionErrorV1::Capability)?;
+        let capability = BaseCapabilityEmitter::new(registry_for_snapshot(snapshot)?, coverage)
+            .emit(&manifest)
+            .map_err(CodeIndexProductionErrorV1::Capability)?;
         let sealed = SealedSuccessorV1::new(parent, &manifest, snapshot, &edited)?;
         let resolution = sealed.resolve(parent, &edited, self.construction_operation)?;
         lexical_page_source::checkpoint(control)?;
@@ -343,17 +339,6 @@ impl SparseBuildV1<'_> {
             &mut publish,
         )?;
         drop(rosters);
-        let chunk_policy = edited
-            .iter()
-            .flat_map(|file| file.after.artifacts.chunks.chunks.iter())
-            .fold(
-                if changes.carried_chunks > 0 {
-                    parent.chunk_policy().clone()
-                } else {
-                    ChunkPolicyRevisionSummaryV1::Empty
-                },
-                |census, chunk| census.with_chunks_under(&chunk.sensitivity.policy_revision),
-            );
         let manifest_base = usize::try_from(memory.charged_bytes)
             .map_err(|_| contract("sparse manifest charge exceeds address space"))?;
         let roster_workspace = super::resident_bytes::content_pack_roster_workspace_bytes(
@@ -380,7 +365,6 @@ impl SparseBuildV1<'_> {
                 snapshot,
                 statistics: &statistics,
                 chunk_count: changes.chunk_count,
-                chunk_policy: &chunk_policy,
                 repository_parse_identity: self.repository_parse_identity,
                 ignored_source_admissions: self.ignored_source_roster.admissions(),
                 ignored_source_admissions_digest: self.ignored_source_roster.digest(),
@@ -428,7 +412,6 @@ impl SparseBuildV1<'_> {
         drop(parent_rows);
         drop(capability);
         drop(manifest);
-        drop(chunk_policy);
         publication.retain_construction_memory(memory)?;
         Ok(Ok(publication))
     }
@@ -437,7 +420,7 @@ impl SparseBuildV1<'_> {
     fn extract_edited<'s>(
         &self,
         parent: &SealedParentGenerationV1,
-        rows: &[&'s SanitizedCodeFileV1],
+        rows: &[&'s CodeSnapshotFileV1],
         manifest: &CodeGenerationManifestV1,
     ) -> Result<Vec<EditedFileV1<'s>>, CodeIndexProductionErrorV1> {
         let extracted = collect_source_files_bounded_ordered(
@@ -493,7 +476,6 @@ impl SparseBuildV1<'_> {
 struct EditedChunkChangesV1 {
     set: ChangedCodeChunkSetV1,
     chunk_count: u64,
-    carried_chunks: u64,
 }
 
 fn edited_chunk_changes(
@@ -580,11 +562,7 @@ fn edited_chunk_changes(
     ));
     retain_changes(count(changed_bytes)?)?;
     set.seal().map_err(|error| contract(&error.to_string()))?;
-    Ok(EditedChunkChangesV1 {
-        set,
-        chunk_count,
-        carried_chunks,
-    })
+    Ok(EditedChunkChangesV1 { set, chunk_count })
 }
 
 /// Lineage of the edited files' symbols against their parent symbols, in
@@ -687,7 +665,7 @@ fn successor_statistics(
 /// its file segments, and its graph pages, which hold every edge. Cold and
 /// sparse seals of one tree agree on it.
 pub(super) fn lane_digest(
-    snapshot: &SanitizedCodeSnapshotV1,
+    snapshot: &CodeSnapshotV1,
     file_segments: &[PartitionedFileSegmentDescriptorV1],
     pages: &[PartitionedCodeGraphPageDescriptorV1],
 ) -> Result<ManifestDigest, CodeIndexProductionErrorV1> {

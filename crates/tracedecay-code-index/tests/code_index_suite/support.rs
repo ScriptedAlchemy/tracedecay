@@ -12,7 +12,7 @@ use tracedecay_code_index::chunks::content_digest;
 use tracedecay_code_index::graph_projection::{
     SealedCodeGraphRowsError, build_sealed_code_graph_rows,
 };
-use tracedecay_code_index::intake::{CodeIndexIntake, ReceiptBoundCodeFileV1, SanitizedCodeIntake};
+use tracedecay_code_index::intake::{BoundCodeFileV1, CodeIndexIntake, SnapshotCodeIntake};
 use tracedecay_code_index::languages::{LanguageRegistry, StaticLanguageRegistry};
 use tracedecay_code_index::production::{
     CodeIndexAtomicPublicationPort, CodeIndexGenerationScopeV1, CodeIndexPreparationPort,
@@ -23,9 +23,9 @@ use tracedecay_code_index::production::{
     SharedDecodedContentPoolV1, VerifiedSealedLexicalPageSourceV1,
 };
 use tracedecay_domain::{
-    CodeGenerationId, FileOccurrenceId, LanguageDescriptorV1, LanguageId, ManifestDigest,
-    ProjectId, RepositoryId, SanitizationReceiptId, SanitizedCodeFileV1, SanitizedCodeSnapshotV1,
-    SanitizerRevision, SnapshotFileDispositionV1, UtcMicros, ValidatedCodeFileV1,
+    CodeGenerationId, CodeSnapshotFileV1, CodeSnapshotV1, FileOccurrenceId, LanguageDescriptorV1,
+    LanguageId, ManifestDigest, ProjectId, RepositoryId, SnapshotFileDispositionV1, UtcMicros,
+    ValidatedCodeFileV1,
 };
 use tracedecay_graph_db::{
     GraphDbError, GraphGenerationManifest, GraphGenerationRowSpill, GraphProjectionIdentity,
@@ -52,27 +52,21 @@ pub fn rust_descriptor() -> LanguageDescriptorV1 {
         .clone()
 }
 
-pub fn validated_rust_file(source: &[u8]) -> ReceiptBoundCodeFileV1 {
-    let file = SanitizedCodeFileV1 {
+pub fn validated_rust_file(source: &[u8]) -> BoundCodeFileV1 {
+    let file = CodeSnapshotFileV1 {
         file_occurrence_id: id::<FileOccurrenceId>("file.fixture"),
         logical_path: "src/lib.rs".to_owned(),
         language: Some(id::<LanguageId>("rust")),
         content_digest: content_digest(source),
         disposition: SnapshotFileDispositionV1::Present,
     };
-    let intake = SanitizedCodeIntake::new(
-        registry(),
-        id::<SanitizerRevision>("sanitizer.v1"),
-        UtcMicros(1_000_000),
-    );
+    let intake = SnapshotCodeIntake::new(registry(), UtcMicros(1_000_000));
     let capability = intake
-        .admit(SanitizedCodeSnapshotV1 {
+        .admit(CodeSnapshotV1 {
             repository: id::<RepositoryId>("repo.fixture"),
             worktree: None,
             reference: None,
             source_revision: None,
-            sanitizer_revision: id::<SanitizerRevision>("sanitizer.v1"),
-            sanitization_receipts: vec![id::<SanitizationReceiptId>("receipt.fixture")],
             content_identity: content_digest(source),
             captured_at: UtcMicros(1_000_000),
             files: vec![file.clone()],
@@ -87,10 +81,10 @@ pub fn validated_rust_file(source: &[u8]) -> ReceiptBoundCodeFileV1 {
                 generation_id: id::<CodeGenerationId>("generation.fixture"),
                 file,
                 snapshot_digest: capability.snapshot().intake_digest.clone(),
-                sanitized_bytes: source.to_vec(),
+                source_bytes: source.to_vec(),
             },
         )
-        .expect("receipt-bound rust source")
+        .expect("bound rust source")
 }
 
 /// Decode the published generation explicitly through its canonical sealed reader.

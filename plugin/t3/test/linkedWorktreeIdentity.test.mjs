@@ -155,7 +155,7 @@ test('a linked worktree repointed during the final read of a delivery cannot adv
   final = reads.length;
   assert.ok(final >= 2, 'a delivery reads its identity at admission and again before commit');
 
-  for (const [turn, text, cursor] of [['message', 'Linked answer.', 1], ['withheld', 'kept [redacted] out', 2]]) {
+  for (const [turn, text, cursor] of [['message', 'Linked answer.', 1], ['withheld', '[redacted]', 2]]) {
     reads.length = 0;
     held = await holdHead(head);
     const pending = deliver(turn, text);
