@@ -231,3 +231,36 @@ test('Stop before an authorized resend keeps its second-charge warning until a f
   assert.equal(stopped.dismissible[0].confirm, true);
   assert.equal(app.requests.length, 1);
 });
+
+// A run named by Stop whose in-flight step may have been charged keeps automatic summaries held until
+// the user resolves it, even after another explicit Continue commits the projection.
+test('a stopped run whose answer was lost keeps Resume automatic summaries unavailable until resolved', async t => {
+  const hang = { value: true };
+  const app = enabledFixture(t, { toolCount: 4, textRepeats: 400,
+    generate: (output, { index }) => index === 1 && hang.value ? Effect.never : Effect.succeed(output) });
+  const [job] = (await app.execute(first)).jobs;
+  assert.ok(job, 'run 1 has a second step');
+  await app.work(app.addRun(2, small));
+  const running = Effect.runFork(Effect.scoped(app.effect(job)));
+  t.after(() => Effect.runPromise(Fiber.interrupt(running)));
+  while (app.requests.length < 2) await tick();
+  const view = await app.read();
+  assert.equal(view.current?.runId, 'run');
+  assert.ok(Array.isArray(app.resume(undefined, { action: 'stop', target: view.current, continuation: view.continuation })));
+  // T3's work.cancel interrupts the request already under way; its answer is lost.
+  hang.value = false;
+  await Effect.runPromise(Fiber.interrupt(running));
+  const sent = app.requests.length;
+  const stopped = await app.read();
+  assert.equal(stopped.suspended?.runId, 'run');
+  assert.equal(stopped.next?.runId, 'run-2');
+  // The user continues the other waiting run. Its task commits run 1 as possibly charged.
+  await app.work(...app.resume(undefined, { target: stopped.next, continuation: stopped.continuation }));
+  assert.equal(app.state().runs?.run?.place, 'stopped', JSON.stringify(app.state().runs));
+  const after = await app.read();
+  assert.ok(after.stopped?.some(run => run.runId === 'run' && run.reason === 'answer-lost'));
+  assert.equal(after.suspended?.held, true, 'the stopped run still needs a decision');
+  assert.notDeepEqual(app.resume(undefined, { action: 'automatic', target: after.suspended, continuation: after.continuation }), [],
+    'automatic summaries cannot be re-enabled past an unresolved stopped run');
+  assert.ok(app.requests.length > sent, 'run 2 was summarised on request');
+});

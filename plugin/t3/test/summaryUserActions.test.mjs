@@ -499,3 +499,35 @@ test('a removed linked worktree keeps a paid run dismissible', async t => {
   assert.equal((await app.read()).paused, undefined);
   assert.equal(app.requests.length, 1);
 });
+
+test('a stopped run on another checkout does not block continuing a paid run here', async t => {
+  const { root, workspaceRoot, git } = repository(t);
+  const tree = join(root, 'linked');
+  git('-C', workspaceRoot, 'worktree', 'add', '-b', 'other', tree);
+  const linked = { workspaceRoot, branch: 'other', cwd: tree, worktreePath: tree };
+  const main = { workspaceRoot, branch: 'main', cwd: workspaceRoot };
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse(first.payload.completedAt) + 61_000 });
+  const app = enabledFixture(t, { toolCount: 4, textRepeats: 400 });
+  // Run 1 pays one step in the linked worktree, then hits the daily limit.
+  app.checkout(linked);
+  Object.assign(app.policy, { code: 'daily-limit', after: 1 });
+  await app.work(first);
+  app.policy.code = undefined;
+  // Run 2 starts on main, and the user stops it between steps.
+  app.checkout(main);
+  const [job] = (await app.execute(app.addRun(2, { tools: 4, repeats: 400 }))).jobs;
+  assert.ok(job, 'run 2 has more steps');
+  const view = await app.read();
+  assert.equal(view.current?.runId, 'run-2');
+  assert.ok(Array.isArray(app.resume(undefined, { action: 'stop', target: view.current, continuation: view.continuation })));
+  // Back in the linked worktree, run 2's checkout is the missing one.
+  app.checkout(linked);
+  const back = await app.read();
+  assert.equal(back.suspended?.runId, 'run-2');
+  assert.equal(back.next?.runId, 'run', `Continue offers ${back.next?.runId}, whose checkout is not here`);
+  assert.equal(back.paused.checkout, undefined, 'Continue is available');
+  const sent = app.requests.length;
+  await app.work(...app.resume(undefined, { target: back.next, continuation: back.continuation }));
+  assert.ok(app.requests.length > sent);
+  assert.equal((await app.history({ runId: 'run' })).state, 'ready');
+});
