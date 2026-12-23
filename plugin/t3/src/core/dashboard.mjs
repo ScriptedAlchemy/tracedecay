@@ -4,7 +4,6 @@ import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
-import { isDeepStrictEqual } from 'node:util';
 import { deadlineState } from './deadline.ts';
 import { queryFrameBytes } from './queryFrame.ts';
 import { standaloneServerInfo } from './standaloneServerInfo.ts';
@@ -16,6 +15,38 @@ export class DashboardPackageError extends Error {
   }
 }
 
+// Every file the page needs, by name. A new packed model must be named here,
+// or every installed dashboard is refused. `//dashboard:standalone_files_test`
+// checks the real build against this list.
+const named = ['gate.glb.pack', 'index.html', 'standalone.css', 'standalone.js', 'streets.glb.pack', 'workshop.glb.pack'];
+const chunk = name => typeof name === 'string' && (/^world-[a-z0-9]+\.js(?:\.LICENSE\.txt)?$/.test(name) ||
+  /^static\/css\/async\/[a-z0-9]+\.[a-f0-9]{10}\.css$/.test(name));
+
+function servedFiles({ allFiles, gzip }) {
+  const sources = [...new Set([...named, ...allFiles.filter(chunk)])].sort();
+  const pairs = sources.filter(name => Object.hasOwn(gzip, name)).map(name => [name, name + '.gz']);
+  return { sources, pairs, files: [...sources, ...pairs.map(([, encoded]) => encoded)].sort() };
+}
+
+/**
+ * The names in a built dashboard's `asset-manifest.json` that make the
+ * standalone reader refuse it: a file it would not serve, a file it serves
+ * that the build lacks, a compressed copy mapped to the wrong file, and a name
+ * listed twice or out of order. The reader accepts the manifest only when
+ * this is empty.
+ */
+export function refusedDashboardFiles(manifest) {
+  const { pairs, files } = servedFiles(manifest);
+  const { allFiles, gzip } = manifest;
+  const expected = new Set(files), listed = new Set(allFiles), compressed = Object.fromEntries(pairs);
+  return [...new Set([
+    ...allFiles.filter(name => !expected.has(name)),
+    ...files.filter(name => !listed.has(name)),
+    ...Object.keys(gzip).filter(name => gzip[name] !== compressed[name]),
+    ...allFiles.filter((name, index) => index && !(allFiles[index - 1] < name)),
+  ].map(String))].sort();
+}
+
 // Match scripts/check-dashboard-bundle.py on the bytes we will serve.
 async function readDashboard() {
   const file = createRequire(import.meta.url).resolve('@tracedecay/dashboard/package.json');
@@ -23,16 +54,9 @@ async function readDashboard() {
   if (bundle?.formatVersion !== 1 || (standaloneServerInfo.version !== 'development' && version !== standaloneServerInfo.version))
     throw new DashboardPackageError('incompatible');
   const directory = join(dirname(file), 'app-dist');
-  const { allFiles, gzip } = JSON.parse(await readFile(join(directory, 'asset-manifest.json'), 'utf8'));
-  const chunks = allFiles.filter(name => typeof name === 'string' &&
-    (/^world-[a-z0-9]+\.js(?:\.LICENSE\.txt)?$/.test(name) ||
-      /^static\/css\/async\/[a-z0-9]+\.[a-f0-9]{10}\.css$/.test(name)));
-  const sources = ['index.html', 'standalone.css', 'standalone.js', 'gate.glb.pack', 'streets.glb.pack', 'workshop.glb.pack',
-    ...new Set(chunks)].sort();
-  const pairs = sources.filter(name => Object.hasOwn(gzip, name)).map(name => [name, name + '.gz']);
-  const files = [...sources, ...pairs.map(([, encoded]) => encoded)].sort();
-  if (!isDeepStrictEqual(gzip, Object.fromEntries(pairs)) || !isDeepStrictEqual(allFiles, files))
-    throw new DashboardPackageError('invalid-record');
+  const manifest = JSON.parse(await readFile(join(directory, 'asset-manifest.json'), 'utf8'));
+  if (refusedDashboardFiles(manifest).length) throw new DashboardPackageError('invalid-record');
+  const { sources, pairs, files } = servedFiles(manifest);
   const digest = createHash('sha256').update('tracedecay-dashboard-bundle-v1\0');
   const size = n => {
     const encoded = Buffer.alloc(8);
