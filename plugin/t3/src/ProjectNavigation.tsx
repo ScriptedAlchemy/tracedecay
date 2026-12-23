@@ -12,9 +12,15 @@ const projectPage = 'tracedecay/workspace/squad';
 const regionSquadPages = 4;
 
 const Travel = createContext<ProjectTravel | undefined>(undefined);
+const Settling = createContext(false);
 
 export function useProjectTravel() {
   return useContext(Travel);
+}
+
+/** T3 fills a fresh project list in a layout effect. Until the update that follows, an empty list says nothing about access. */
+export function useProjectsSettling() {
+  return useContext(Settling);
 }
 
 // Newer hosts name each project incarnation. The pinned SDK predates that field.
@@ -32,6 +38,9 @@ export function ProjectNavigation({ environmentId, projectId, navigation, childr
   const selector = useRef<HTMLSelectElement>(null);
   const projects: readonly Destination[] = useSyncExternalStore(navigation?.subscribe ?? idle,
     navigation?.getSnapshot ?? empty, navigation?.getSnapshot ?? empty);
+  const [bound, bind] = useState(navigation);
+  useLayoutEffect(() => bind(navigation), [navigation]);
+  const settling = !!navigation && bound !== navigation;
   // A new generation renames the region, so a replaced root withdraws its streets and rooms.
   const places = useMemo(() => projects.map(({ projectId: id, label, generation }) =>
     ({ id, label, group: environmentId, ...(generation !== undefined && { generation }) })),
@@ -112,6 +121,7 @@ export function ProjectNavigation({ environmentId, projectId, navigation, childr
           outcome.actorCount, outcome.lastReplayGap) };
       if (outcome.status === 'failed') return { state: outcome.kind === 'denied' ? 'denied'
         : outcome.kind === 'terminal' ? 'unavailable' : 'waiting' };
+      // Saved threads are of unknown age, so a neighbour stays unread until its server has caught up.
       return { state: outcome.status === 'unchanged' ? 'unchanged' : 'waiting' };
     } : undefined, [read, environmentId]);
   const readLand = useMemo<ProjectTravel['readLand']>(() => read
@@ -160,6 +170,6 @@ export function ProjectNavigation({ environmentId, projectId, navigation, childr
   </div>;
   return <div className="td-project-navigation-shell">
     {controls}
-    <div className="td-project-navigation-content"><Travel value={travel}>{children}</Travel></div>
+    <div className="td-project-navigation-content"><Settling value={settling}><Travel value={travel}>{children}</Travel></Settling></div>
   </div>;
 }

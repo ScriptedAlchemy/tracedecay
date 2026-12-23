@@ -129,9 +129,10 @@ A branch name or a green check alone says nothing about unsaved edits.
 
 The [canonical feed test](test/canonicalFeedCoverage.test.mjs) replays
 T3's recorded provider transcripts through T3's own adapters. It then
-reads them through the project worker, either built or installed. No live
-provider is contacted. The roster status must match the newest canonical
-compaction row, and no provider summary text may appear in derived records.
+reads them through the project worker. CI runs it against the built plugin
+and again against the installed package. No live provider is contacted. The
+roster status must match the newest canonical compaction row, and no provider
+summary text may appear in derived records.
 
 | Provider | Recorded inputs | Roster result |
 | --- | --- | --- |
@@ -189,9 +190,10 @@ and confirmed cache writes before the worker returns to `awaitChange`.
 Response bytes are the UTF-8 size of the JSON values at the host API boundary.
 Record bytes count the UTF-8 body chunks returned by `readRecord`. The test
 records process CPU time and elapsed time through publication and the first
-successful roster read. Set `TD_HOSTED_EVIDENCE_LEGACY=1` to suppress record
-revisions at the same host boundary, or `TD_HOSTED_EVIDENCE_REVISIONS=1` to
-require revision support.
+successful roster read. The test fails if the host leaves the record revision
+out of any finished tool header. Set `TD_HOSTED_EVIDENCE_LEGACY=1` to suppress
+the revisions before the worker sees them, which measures the reads a host
+without them would need.
 
 A message append can advance the thread revision while leaving finished
 tools intact. The test also changes tool exit codes without changing their

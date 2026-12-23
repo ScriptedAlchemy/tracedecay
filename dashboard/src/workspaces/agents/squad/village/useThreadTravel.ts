@@ -16,7 +16,6 @@ type Guidance = {
   room?: RoomAddress;
   failure?: RouteFailure;
 };
-type Location = { directory: string; offset: number };
 
 /** Every reason a file route can fail. Only these words are shown, never an error's own text. */
 export const routeFailures = {
@@ -77,7 +76,7 @@ type Input = {
   travel: ProjectTravel | undefined;
   names: ReadonlyMap<string, string>;
   homes: ReadonlyMap<string, string> | undefined;
-  enter: (page: RepositorySurvey, query: MapQuery, parents: Location[]) => void;
+  enter: (page: RepositorySurvey, query: MapQuery) => void;
 };
 
 export function useThreadTravel({ destination, following, thread, followDigest, people, suspended, work, owner, neighbors, survey, value,
@@ -90,9 +89,17 @@ export function useThreadTravel({ destination, following, thread, followDigest, 
   const lastWork = owner && observedDestination(owner, value?.head);
   // The tab displaced on arrival is a starting point. Newer observed work
   // takes precedence, even if the old file is still open behind the game.
-  const [visit, setVisit] = useState<Visit | undefined>(() => {
+  function displaced(): Visit | undefined {
     if (work?.followFile && owner) return { actor: owner.actor.id, file: work.followFile, at: lastWork?.at };
-  });
+  }
+  const [visit, setVisit] = useState(displaced);
+  // Until the first roster arrives there is no resident to start from.
+  const arriving = !!work?.arriving;
+  const [waiting, wait] = useState(arriving);
+  if (waiting && !arriving) {
+    wait(false);
+    setVisit(displaced());
+  }
   const [paused, pause] = useState(false);
   const [guidance, guide] = useState<Guidance>();
   const [attempt, retry] = useState(0);
@@ -142,11 +149,12 @@ export function useThreadTravel({ destination, following, thread, followDigest, 
   const targetId = JSON.stringify([following, followDigest, actor?.id, actor?.threadId, actor?.checkout?.id, actor?.checkout?.branch,
     path, destination, deniedLocation, path ? undefined : home, withoutMap && local, attempt]);
   const initial = useRef(targetId);
+  if (waiting) initial.current = targetId;
   const automatic = !!(explicit || destination || journey?.switched || visit || initial.current !== targetId || attempt);
   // A refresh may replace the checkout or remove a working file without a new observation.
   // Revalidate an existing course without turning the initial survey into an automatic visit.
   const id = JSON.stringify([targetId, value?.checkoutId, value?.branch, value?.head, value?.source]);
-  const present = !path || value?.entries.some(entry => !entry.folder && entry.path === path);
+  const present = !path || value?.entries.some(entry => (!entry.folder || entry.repository) && entry.path === path);
   const freshAfterBlock = guidance?.phase === 'blocked' && observationAt !== undefined &&
     (guidance.checkedAt === undefined || observationAt > guidance.checkedAt);
   const current = guidance?.id === id && !freshAfterBlock && (!guidance.course || present) ? guidance : undefined;
@@ -188,7 +196,7 @@ export function useThreadTravel({ destination, following, thread, followDigest, 
         if (failure === 'changed') latest.current.refresh?.();
         return;
       }
-      latest.current.enter(street.page, street.query, street.parents);
+      latest.current.enter(street.page, street.query);
       go(fileAddress(value.checkoutId, path));
     }, () => { if (!signal.aborted) blocked('lookup'); });
     return () => controller.abort();

@@ -1,6 +1,6 @@
-import { bandRows } from '../../../../../scripts/bramblewick-index/districts.mjs';
+import { bandRows, type Hill } from '../../../../../scripts/bramblewick-index/districts.mjs';
 import { retainAssignments } from '../layout.ts';
-import { avenueColumn, firstLane, laneSpacing } from './avenue.ts';
+import { avenueColumn, bandSpan, firstLane, laneSpacing } from './avenue.ts';
 import { estateEnd, nextRun, standingClaims, type Estate, type LandClaim } from './landClaims.ts';
 
 // The coast avenue runs inland through bands. Each band is a shore lane and
@@ -9,7 +9,7 @@ import { estateEnd, nextRun, standingClaims, type Estate, type LandClaim } from 
 // first band holds a gate for every project. Behind it, each project owns one
 // unbroken block of bands and avenues.
 export const bandLanes = bandRows;
-export const bandSpan = bandLanes + 1;
+export { bandSpan };
 const laneDoors = 12;
 const bandGates = laneDoors * bandSpan;
 const shoreHomes = laneDoors - 1;
@@ -75,8 +75,7 @@ export function sharedRegions(claims: Iterable<readonly [string, LandClaim]>, re
   return { gates, land: new Map([...standing].map(([id, { land }]) => [id, land])), shared: true };
 }
 
-/** How many avenues the plan carries through each band. */
-export function landWidth({ land }: RegionTable) {
+function landWidth({ land }: RegionTable) {
   const runs = [...land.values()].flat();
   return (band: number) => runs.find(run => band >= run.band && band < run.band + run.bands)?.width ?? 1;
 }
@@ -129,10 +128,31 @@ export function laneOwner(estates: Iterable<readonly [string, Estate]>, { index,
   }
 }
 
-export const nestingDepth = (path: string) => path.split('/').length - 1;
-/** Height gained by a terrace for each directory level, capped for a walkable ramp. */
-export const nestingRise = 0.3;
-export const maximumLift = 1.2;
-/** Run of the cobbled ramp from the avenue's lip up to a raised terrace. */
-export const rampRun = 3.5;
-export const terraceLift = (depth: number) => Math.min(maximumLift, Math.max(0, depth) * nestingRise);
+/** How far the ground of a block rises, and which hill it belongs to. */
+export type Rise = { readonly height: number; readonly hill: string };
+export type LandShape = {
+  /** How many avenues the plan carries through a band. */
+  readonly width: (band: number) => number;
+  readonly rise: (band: number, column: number) => Rise | undefined;
+};
+/** The coast avenue keeps to the valley. A hill's side avenues climb from it. */
+export function riseOf(hills: readonly Hill[] | undefined, row: number, column: number) {
+  const cell = Math.floor(row / bandLanes);
+  return column ? hills?.find(([first, end]) => cell >= first && cell < end)?.[2] ?? 0 : 0;
+}
+export function landShape(table: RegionTable, hills: ReadonlyMap<string, readonly Hill[]> = new Map()): LandShape {
+  const known = new Map<string, Rise | undefined>();
+  return {
+    width: landWidth(table),
+    rise(band, column) {
+      const key = band + ',' + column;
+      if (!column || known.has(key)) return known.get(key);
+      const owner = laneOwner(table.land, { index: band * bandSpan + 1, column });
+      const cell = owner && Math.floor(owner.row! / bandLanes);
+      const hill = owner && hills.get(owner.id)?.find(([first, end]) => cell! >= first && cell! < end);
+      const rise = hill && { height: hill[2], hill: owner.id + ':' + hill[0] };
+      known.set(key, rise);
+      return rise;
+    },
+  };
+}

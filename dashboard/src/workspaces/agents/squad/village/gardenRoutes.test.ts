@@ -18,7 +18,7 @@ function file(path: string) {
   return { path, extension: '.ts', folder: false, changed: 1, files: 1 };
 }
 const root = { checkoutId: 'app', total: 1, entries: [file('index.ts')], largest: [] };
-const neighbors = [...root.entries, file('main.ts'), { ...file('src'), files: 1420, folder: true }, file('menu.ts')];
+const neighbors = [...root.entries, file('main.ts'), file('src.ts'), file('menu.ts')];
 const remote = [file('index.ts'), file('view.ts'), file('helpers.ts'), file('events.ts')];
 // Keep the coast short enough to mount whole: two estates and a gate on the lane between them.
 const table = { gates: new Map([[project.id, 8 * surveySize]]),

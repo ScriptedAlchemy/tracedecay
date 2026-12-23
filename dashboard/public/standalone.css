@@ -11,7 +11,8 @@ main { max-width: 62rem; margin: auto; padding: 2rem 5vw;
   input, textarea { display: block; box-sizing: border-box; margin-top: .3rem; width: 100%; }
   button { align-self: end; font-weight: 600; background: var(--accent); color: light-dark(white, #15231f); cursor: pointer; }
   pre { background: #16251f; color: #e3f9ec; overflow: auto; font: .95rem/1.6 monospace; }
-  li, h2 { overflow-wrap: anywhere; }
+  li, h2, p { overflow-wrap: anywhere; }
+  select { max-width: 100%; }
   ul, ol { padding-left: 1.3rem; }
 }
 

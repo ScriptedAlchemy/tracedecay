@@ -4,7 +4,7 @@ import type { RepositoryEntry } from '../model.ts';
 
 function entries(start: number, count: number): RepositoryEntry[] {
   return Array.from({ length: count }, (_, i) => ({
-    path: 'package-' + (start + i), folder: true, files: 30 + i, changed: 0, extension: '.ts',
+    path: 'package-' + (start + i), folder: false, files: 1, changed: 0, extension: '.ts',
   }));
 }
 

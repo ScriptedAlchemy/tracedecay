@@ -45,7 +45,7 @@ function crossing(scene: Scene, seed: number) {
   batch(stone);
 
   const harbor = coastalHarbor(fleet);
-  harbor.moor([{ id: 'boat', label: 'PR', scale: 1.14, state: 'open' }]);
+  harbor.moor([{ id: 'boat', berth: 0, label: 'PR', scale: 1.14, state: 'open' }]);
   const carrier = fleet.children.find(child => child.children.length);
   if (!carrier || !harbor.sail('boat', 0)) throw new Error('No boat to sail');
   const frames = [];

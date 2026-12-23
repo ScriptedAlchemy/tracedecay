@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { ProjectTravel, ProjectWork, RepositorySurvey, TravelPlace } from '../model.ts';
-import { gateAddress, regionStreet, surveySize, type DistrictSite } from './coastalDistrict.ts';
+import { fileAddress, gateAddress, openable, regionStreet, surveySize, withoutGlimpses, type DistrictSite } from './coastalDistrict.ts';
 import { useRegionLand } from './regionLand.ts';
-import { FolderScale } from './FolderScale.tsx';
+import { EntranceCard } from './EntranceCard.tsx';
 import { buildingDescription, type BuildingProfile } from './buildingProfile.ts';
 import { worldMap } from './worldmap.ts';
 import { discoveryBudget, guessCost, landNeeded, pageBudget, pageRows, reach, retention, rowDistance, rowsNear, streetIndex,
@@ -38,9 +38,10 @@ export type HomeStreets = {
   pending?: PageAddress | undefined;
 };
 const root: PageAddress = { directory: '', offset: 0 };
+const noStreets: Street[] = [];
 const settleDelay = 120, retryDelay = 10_000, freshFor = 120_000;
 const addresses = (page: RepositorySurvey) =>
-  JSON.stringify(page.entries.map(({ path, folder, parcel }) => [path, folder, parcel]));
+  JSON.stringify([page.neighbourhood?.row, page.entries.map(({ path, folder, parcel, entrance }) => [path, folder, parcel ?? entrance?.row])]);
 
 function sameCheckout(a: RepositorySurvey, b: RepositorySurvey) {
   return a.checkoutId === b.checkoutId && a.head === b.head && a.branch === b.branch &&
@@ -53,20 +54,25 @@ function sameDirectory(a: RepositorySurvey, b: RepositorySurvey) {
 
 const sameAddress = (a: PageAddress, b: PageAddress | undefined) => a.directory === b?.directory && a.offset === b.offset;
 
-/** Sites follow the order of their page's entries. Buildings keep their last profile until a new one arrives. */
-function decorated(sites: DistrictSite[], profile: (path: string, index: number) => BuildingProfile | undefined) {
-  return sites.map((site, i) => {
-    const known = profile((site.region?.entry ?? site.entry)!.path, i);
+/** Buildings keep their last profile until a new one arrives. A gate has none. */
+function decorated(sites: DistrictSite[], profile: (path: string) => BuildingProfile | undefined, before: readonly DistrictSite[] = []) {
+  const prior = new Map(before.map(site => [site.key, site.profile]));
+  return sites.map(site => {
+    const known = site.gateway ? undefined : profile((site.region?.entry ?? site.entry)!.path) ?? prior.get(site.key);
     return known ? { ...site, profile: known } : site;
   });
 }
 
-function overlapping(sites: readonly DistrictSite[]) {
+/** A gate seen from another street gives way to the one on its own page. */
+function overlapping(all: readonly DistrictSite[]) {
+  const sites = all.filter(site => !site.gateway?.glimpse);
   return new Set(sites.map(s => s.key)).size !== sites.length ||
     new Set(sites.map(s => [s.lane, s.x, s.side].join(','))).size !== sites.length;
 }
 
-export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, home?: HomeStreets, homeRows = 0) {
+export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, home?: HomeStreets, homeRows = 0,
+  /** The host has not listed yet what the page's new owner can read. */
+  holding = false) {
   const { places, currentId, readRegion, readRegionGraph: readGraph, regionPlaces } = travel ?? {};
   const canRead = !!readRegion;
   const activeId = currentId ?? '';
@@ -75,8 +81,8 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
   const homeReader = home?.reader;
   const claim = (project: TravelPlace, address: PageAddress, survey: RepositorySurvey, first: number) =>
     land.claim(project.id, landNeeded(address, survey, first));
+  const current = places?.find(place => place.id === currentId);
   const { projects, registry, scopeKey, activeProject } = useMemo(() => {
-    const current = places?.find(place => place.id === currentId);
     const ordered = (places ?? []).filter(place => place.id !== currentId)
       .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
     return {
@@ -90,7 +96,8 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
   const pending = useRef(new Map<Street, AbortController>());
   const [world, setWorld] = useState<{
     scopeKey: string; registry: string; readGraph: typeof readGraph; regionPlaces: typeof regionPlaces; streets: Street[];
-  }>({ scopeKey, registry, readGraph, regionPlaces, streets: [] });
+    canRead: boolean; waiting: boolean;
+  }>({ scopeKey, registry, readGraph, regionPlaces, canRead, waiting: holding, streets: [] });
   const [course, walk] = useState<Course>();
   const [notice, tell] = useState('');
   const streets = world.streets;
@@ -101,19 +108,29 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
     held.current = next;
     setWorld(previous => ({ ...previous, streets: next }));
   }
-  const sites = useMemo(() => streets.flatMap(street => street.sites), [streets]);
+  const open = holding ? noStreets : streets;
+  const sites = useMemo(() => withoutGlimpses(open.flatMap(street => street.sites)), [open]);
   // T3 recreates readRegion on render. Its graph and room readers follow the host read capability.
   const sameAuthority = scopeKey === world.scopeKey && readGraph === world.readGraph && regionPlaces === world.regionPlaces;
-  if (!sameAuthority || registry !== world.registry) {
-    const retained = sameAuthority ? streets.flatMap(street => {
+  // Travel changes which project's doors open, not what stands in the world. The new owner's own list
+  // says which projects it can read. Hosts name generations per visit, so every kept street is read again.
+  const travelled = world.waiting && !!current && canRead && world.canRead;
+  if (holding) {
+    if (!world.waiting) setWorld({ ...world, waiting: true });
+  } else if (world.waiting || !sameAuthority || registry !== world.registry) {
+    const retained = sameAuthority || travelled ? streets.flatMap(street => {
       const active = street.project.id === activeId;
       const project = active ? activeProject : projects.get(street.project.id);
-      if (!project || !active && !project.generation || project.generation !== street.project.generation) return [];
+      if (!project || (travelled ? project.label !== street.project.label
+        : !active && !project.generation || project.generation !== street.project.generation)) return [];
+      // Only a census fixes a door for good. Streets without one belong to the visit that read them.
+      if (travelled && !street.rows) return [];
       const sites = decorated(regionStreet(project, street.survey.checkoutId, street.survey.entries,
-        table, street.occupied, active), (_, i) => street.sites[i]?.profile);
-      return [{ ...street, project, sites }];
+        table, street.occupied, active, street.survey, street.offset), () => undefined, street.sites);
+      return [{ ...street, project, sites,
+        ...(travelled && { readAt: 0, read: active || street.survey.source === 'workspace' ? undefined : regionPlaces?.(project.id) }) }];
     }) : [];
-    setWorld({ scopeKey, registry, readGraph, regionPlaces, streets: retained });
+    setWorld({ scopeKey, registry, readGraph, regionPlaces, canRead, waiting: false, streets: retained });
     // The walk samples geometry per course. Replan if its door still exists.
     walk(course && retained.some(street => street.sites.some(site => site.key === course.to)) ? { ...course } : undefined);
     tell('');
@@ -167,14 +184,18 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
     }
     return rowsNear(centre, distance, estates, (id, row) => {
       const index = indexOf(id);
-      return index.settled(row) || eager && !index.complete && (spent.current.get(id) ?? 0) < discoveryBudget;
+      return index.inhabited(row) || eager && !index.complete && (spent.current.get(id) ?? 0) < discoveryBudget;
     });
   }
   const estateFor = (id: string) => id === activeId ? estateOf(table, id) : land.latest(id);
   const atGate = (id: string) => walker.current?.path === gateAddress(id);
   // Keep the street underfoot, the one ahead of a course and the first street behind a gate.
+  // A gate seen from another street keeps that street only until its own page is here.
   const occupied = (street: Street) => atGate(street.project.id) && sameAddress(street, root) ||
-    street.sites.some(site => site.key === walker.current?.path || site.key === destination.current);
+    [walker.current?.path, destination.current].some(key => {
+      const site = key && street.sites.find(site => site.key === key);
+      return !!site && !(site.gateway?.glimpse && held.current.some(other => other.sites.some(own => own.key === key && !own.gateway?.glimpse)));
+    });
   const streetAt = (id: string, address: PageAddress) =>
     held.current.find(street => street.project.id === id && sameAddress(street, address));
   function withdraw(id: string) {
@@ -201,7 +222,7 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
     publish(held.current.filter(street => !street.rows || occupied(street) || kept.has(street)));
   }
   function admit(project: TravelPlace, address: PageAddress, survey: RepositorySurvey, profiles?: ReadonlyMap<string, BuildingProfile>) {
-    const rows = pageRows(survey);
+    const rows = pageRows(survey, address.offset);
     if (!rows) return;
     let prior = held.current.filter(street => street.project.id === project.id);
     const same = streetAt(project.id, address);
@@ -214,8 +235,9 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
     indexOf(project.id).record(address, survey, rows);
     const known = prior.length ? same : undefined;
     const active = project.id === activeId;
-    const sites = decorated(regionStreet(project, survey.checkoutId, survey.entries, claim(project, address, survey, 0), 0, active),
-      (path, i) => profiles?.get(path) ?? known?.sites[i]?.profile);
+    const sites = decorated(regionStreet(project, survey.checkoutId, survey.entries, claim(project, address, survey, 0), 0, active,
+      survey, address.offset),
+      path => profiles?.get(path), known?.sites);
     if (!sites.length) return;
     const others = held.current.filter(street => street !== known);
     if (overlapping(others.flatMap(street => street.sites).concat(sites))) {
@@ -267,7 +289,7 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
       const anchor = project.id === activeId ? home?.page : undefined;
       if (survey.entries.length > surveySize || survey.source === 'indexed' && survey.projectId !== project.id ||
           anchor && !sameCheckout(anchor, survey)) throw new Error('Wrong street');
-      if (!pageRows(survey)) {
+      if (!pageRows(survey, address.offset)) {
         resting.current.set(project.id, Infinity);
         return;
       }
@@ -358,7 +380,12 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
       stream.current();
     };
   });
-  useLayoutEffect(() => () => {
+  const authority = useRef({ homeReader, activeId });
+  useLayoutEffect(() => {
+    const before = authority.current;
+    authority.current = { homeReader, activeId };
+    // Travel has already kept the streets that its new owner can read.
+    if (before.homeReader === homeReader || before.activeId !== activeId) return;
     job.current?.controller.abort();
     job.current = undefined;
     resting.current.delete(activeId);
@@ -416,10 +443,11 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
       if (survey.entries.length > surveySize) throw new Error('Street exceeds the survey limit');
       const last = prior.at(-1);
       const nextLot = last ? last.occupied + last.sites.length : 0;
-      const occupied = known?.occupied ?? (last?.directory === directory ? nextLot : Math.ceil(nextLot / surveySize) * surveySize);
+      const rows = pageRows(survey, offset);
+      const occupied = rows ? 0 : known?.occupied ?? (last?.directory === directory ? nextLot : Math.ceil(nextLot / surveySize) * surveySize);
       const settled = claim(project, { directory, offset }, survey, occupied);
       if (!settled.land.get(project.id)?.length) return tell(project.label + ' has no place on the map yet. Try again shortly.');
-      const next = regionStreet(project, survey.checkoutId, survey.entries, settled, occupied);
+      const next = regionStreet(project, survey.checkoutId, survey.entries, settled, occupied, false, survey, offset);
       if (!next.length) return tell(survey.partial ? 'No surveyed doors in this partial survey.' : 'No surveyed doors here.');
       const others = held.current.filter(street => street !== known).flatMap(street => street.sites);
       if (others.some(site => site.region?.project.id !== project.id && next.some(door => door.key === site.key))) {
@@ -432,7 +460,6 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
       }
       // A visit admits doors immediately. A slow or refused graph read must
       // neither stall the walk nor reuse the previous visit's evidence.
-      const rows = pageRows(survey);
       if (rows) indexOf(project.id).record({ directory, offset }, survey, rows);
       if (rows) resting.current.delete(project.id);
       else resting.current.set(project.id, Infinity);
@@ -440,7 +467,8 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
         read: survey.source === 'workspace' ? undefined : regionPlaces?.(project.id) };
       if (known) retireGraph(known);
       publish(known ? held.current.map(row => row === known ? fresh : row) : [...held.current, fresh]);
-      go(next[0]!.key);
+      const gate = survey.entrance && fileAddress(survey.checkoutId, survey.entrance.path);
+      go((next.find(site => site.key === gate) ?? next[0]!).key);
       if (!readGraph || survey.source === 'workspace') return;
       const request = new AbortController();
       pending.current.set(fresh, request);
@@ -463,20 +491,20 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
       if (!controller.signal.aborted) invalidate('Project streets unavailable. Try again.');
     }
   }
-  /** `called` means a colleague stands on the walker's other side, so the card has no free side. */
-  function gate(site: DistrictSite, life?: ReactNode, called = false) {
+  function gate(site: DistrictSite, life?: ReactNode) {
     if (!site.region) return;
     const { project, entry } = site.region;
     const { street } = directories.get(site.key)!;
     const next = street.offset + street.sites.length;
-    return <section className={'td-coast-card td-gate-card' + (called ? ' td-gate-card-low' : '')} aria-label="Project street">
-      <strong>{project.label} · {entry.path}</strong>
+    return <section className="td-coast-card td-gate-card" aria-label="Project street">
+      <strong>{site.label}</strong>
       <small>{project.id} · {street.survey.branch ?? street.survey.checkoutId}
         {!entry.folder && street.survey.partial && ' · Partial survey'}</small>
-      {entry.folder && <FolderScale entry={entry} partial={street.survey.partial} />}
+      <EntranceCard site={site} partial={street.survey.partial} listed={street.survey.source === 'workspace'}
+        reachable={key => directories.has(key)} go={go} />
       {site.profile && <small>{buildingDescription(site.profile)}</small>}
       <div>
-        {entry.folder && <button type="button" onClick={() => void enter(project, entry.path)}>Walk into folder</button>}
+        {openable(site, entry) && <button type="button" onClick={() => void enter(project, entry.path)}>Walk into folder</button>}
         {!street.rows && next < street.survey.total && <button type="button"
           onClick={() => void enter(project, street.directory, next)}>Walk to next street</button>}
         <button type="button" onClick={() => go(JSON.stringify(['project', project.id]))}>Walk back to gate</button>
@@ -485,10 +513,14 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
       {notice && <small role="status">{notice}</small>}
     </section>;
   }
-  const homeStreets = useMemo(() => streets.filter(street => street.project.id === activeId), [streets, activeId]);
-  const directories = useMemo(() => new Map(streets.filter(street => street.project.id !== activeId).flatMap(street =>
-    street.sites.map(site => [site.key, { site, street, survey: street.survey, read: street.read }] as const))), [streets, activeId]);
-  return { approach, adopt, homeStreets, sites, gate, enter, notice, course, cancel, go, directories, table, withdraw, settled: land.settled, landFailed: land.failed,
+  // Each page repeats its project's hills. The latest reading holds every earlier one.
+  const hills = useMemo(() => new Map(open.flatMap(({ project, survey }) => survey.hills ? [[project.id, survey.hills] as const] : [])), [open]);
+  const homeStreets = useMemo(() => open.filter(street => street.project.id === activeId), [open, activeId]);
+  // A gate's own page comes last, so it replaces a glimpse of the same gate.
+  const directories = useMemo(() => new Map([true, false].flatMap(glimpse => open.filter(street => street.project.id !== activeId)
+    .flatMap(street => street.sites.filter(site => !!site.gateway?.glimpse === glimpse)
+      .map(site => [site.key, { site, street, survey: street.survey, read: street.read }] as const)))), [open, activeId]);
+  return { approach, adopt, homeStreets, sites, hills, gate, enter, notice, course, cancel, go, directories, table, withdraw, settled: land.settled, landFailed: land.failed,
     finish(success: boolean) {
       walk(undefined);
       if (!success) tell('Route unavailable. ' + routeFailures.road);

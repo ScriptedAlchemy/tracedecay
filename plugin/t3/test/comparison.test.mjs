@@ -31,7 +31,8 @@ test('selected host and direct reader agree on changed declarations, callers and
         assert.deepEqual(result.index.changedPaths, local.index.changedPaths);
         assert.deepEqual(result.coverage, local.coverage);
         assert.deepEqual(result.sourceDigests, local.sourceDigests);
-        assert.deepEqual(result.nodes, local.nodes);
+        // T3's result has no field for the logical identity that the engine adds.
+        assert.deepEqual(result.nodes, local.nodes.map(({ identity: _identity, ...node }) => node));
         assert.deepEqual(result.edges, local.edges);
         assert.deepEqual(result.symbolGroups, local.symbolGroups);
         return result;

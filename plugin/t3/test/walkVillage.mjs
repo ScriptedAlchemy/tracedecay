@@ -24,7 +24,8 @@ export async function walkVillage(t, page, { target, touch, advance, checkSource
   const walk = page.locator('.td-walk');
   const sign = walk.locator('.td-walk-sign strong');
   const footpath = walk.getByLabel('Village footpath');
-  const zone = name => page.locator('.td-walk[data-zone="' + name + '"]');
+  // The walk is disabled until its coast stands. Keys pressed before that are dropped.
+  const zone = name => page.locator('.td-walk[data-zone="' + name + '"]:not([aria-disabled="true"])');
   const fallback = page.locator('.td-squad[data-display="fallback"] .td-squad-fallback');
   const importer = 'src/consumer.ts';
   const folder = 'src';
@@ -109,9 +110,19 @@ export async function walkVillage(t, page, { target, touch, advance, checkSource
   assert.equal(await address(), folder);
   const folderGate = await sign.getAttribute('title');
   await capture('00-folder-gate');
-  await choose(button('Enter folder', walk));
+  // Nothing opens a folder. Step on under its gate to the files inside.
+  assert.equal(await button('Enter folder', walk).count(), 0);
+  await walk.getByRole('region', { name: 'Neighbourhood entrance' }).waitFor();
+  for (let steps = 0; await address() !== importer; steps++) {
+    assert.ok(steps < 12, importer + ' stands inside ' + folder);
+    const from = await sign.getAttribute('title');
+    await choose(button('Walk to next door', walk));
+    await page.waitForFunction(from => {
+      const stopped = document.querySelector('.td-walk[data-zone="Gate"]:not([data-follow="walking"])');
+      return stopped && stopped.dataset.road !== from;
+    }, from, { timeout: 35000 });
+  }
   await button('Inspect file', walk).waitFor({ timeout: 35000 });
-  assert.equal(await address(), importer);
 
   // Follow the same dependency from both ends. The arrow points at the
   // library even when we read the link from the library's doorstep.
@@ -247,15 +258,22 @@ export async function walkVillage(t, page, { target, touch, advance, checkSource
   await hold('ArrowUp', 'Gate');
   if (touch) await button('Enter building', walk).tap();
   const hall = touch ? walk.locator('[data-interior="civic"]') : walk;
-  // Going up surveys the parent street with Git, as entering a folder does.
+  // Going up walks to the enclosing folder's gate. This project has no files at its root, which shares the first gate inside it.
+  const parentGate = JSON.stringify(['path', checkout, 'app']);
+  // Going up surveys the parent street with Git. That read has twenty seconds of its own.
   await activate(button('Parent folder', hall));
+  const upward = Date.now();
   await page.waitForFunction(key => {
     const stopped = document.querySelector('.td-walk[data-zone="Gate"]:not([data-follow="walking"])');
     return stopped?.dataset.road === key && document.querySelector('.td-town canvas')?.dataset.gate === key;
-  }, folderGate, { timeout: 35000 });
-  assert.equal(await address(), folder);
+  }, parentGate, { timeout: 20000 });
+  console.log('Waited for the parent street', Date.now() - upward, 'ms');
   assert.ok(await walk.evaluate(node => node === document.activeElement));
   await capture('08-folder-return');
+  await hold('ArrowDown', square);
+  await take(importer, 'app');
+  await hold('ArrowUp', 'Gate');
+  const fileGate = await sign.getAttribute('title');
   async function tapAfterLook(control) {
     const point = await walk.evaluate(node => {
       const { x, y, width, height } = node.getBoundingClientRect();
@@ -292,21 +310,21 @@ export async function walkVillage(t, page, { target, touch, advance, checkSource
   if (touch) await free.tap();
   else await free.press('Enter');
   await zone('Free walk').waitFor();
-  assert.equal(await button('Enter folder', walk).count(), 0);
+  assert.equal(await button('Inspect file', walk).count(), 0);
   for (let step = 0; step < (touch ? 3 : 12); ++step) {
     if (touch) await button('Walk back', walk).tap();
     else await page.keyboard.press('ArrowDown');
   }
   await capture('09-free-approach');
   await hold('ArrowUp', 'Gate');
-  assert.equal(await sign.getAttribute('title'), folderGate);
-  await button('Enter folder', walk).waitFor();
+  assert.equal(await sign.getAttribute('title'), fileGate);
+  await button('Inspect file', walk).waitFor();
   assert.ok(await walk.evaluate(node => node === document.activeElement));
   await capture('10-free-return');
   if (touch) {
     await tapAfterLook(button('Return to square', walk));
     await zone(square).waitFor();
-    assert.equal(await footpath.inputValue(), folderGate);
+    assert.equal(await footpath.inputValue(), fileGate);
   }
   await choose(button('Map overview', walk));
   await walk.waitFor({ state: 'detached' });

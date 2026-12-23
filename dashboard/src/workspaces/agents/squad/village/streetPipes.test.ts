@@ -2,7 +2,7 @@ import * as T from 'three';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { districtPlan } from '../../../../../scripts/bramblewick-index/districts.mjs';
 import { streetWalking } from './streetWalking.ts';
-import { districtPlaces, districtRoute, laneBend, laneFloor, laneLift, surveySize, type DistrictSite } from './coastalDistrict.ts';
+import { districtPlaces, districtRoute, laneBend, streetHeight, surveySize, type DistrictSite } from './coastalDistrict.ts';
 import { avenueHeight } from './avenue.ts';
 import { avenueX } from './streetDistance.ts';
 import { coastalStreets } from './coastalStreets.ts';
@@ -31,7 +31,7 @@ async function mount() {
 
 function survey(imports: number[] = [], journeys: readonly RouteTravel[] = []) {
   const entries = ['lib', 'main.ts', 'tests', 'shared.ts'].map(path => ({
-    path, files: path.includes('.') ? 1 : 2048, folder: !path.includes('.'), changed: 1, extension: '',
+    path, files: 1, folder: false, changed: 1, extension: '',
   }));
   const identity = { checkoutId: 'home', head: 'rev' };
   const travel: TravelSummary = {
@@ -259,7 +259,7 @@ it('lets a selected pipe go idle off road and replaces or withdraws it while roa
   expect(street.trace(6200, false)).toBe(false);
 });
 
-it('walks a selected cross-lane pipe up and down the actual nested street ramp', async () => {
+it('walks a selected cross-lane pipe into a nested street and back', async () => {
   const { scene, street } = await mount();
   const paths = ['main.ts', 'src/pkg/index.ts'];
   const plan = districtPlan(paths);
@@ -276,10 +276,8 @@ it('walks a selected cross-lane pipe up and down the actual nested street ramp',
     coverage: { filesIndexed: 2, filesListed: 2, unresolved: 0, truncated: false, limitations: [] },
   });
   expect(routes).toHaveLength(1);
-  const lift = laneLift(high);
-  expect(lift).toBeCloseTo(.6);
   const lip = avenueX(high.lane);
-  const point = (distance: number) => v(lip - distance, laneFloor(lip - distance, high.lane, lift), high.lane);
+  const point = (distance: number) => v(lip - distance, streetHeight(high.lane), high.lane);
   street.update(sites, [{ ...routes[0]!, traceFrom: low.label }]);
   street.focus(point(2), '');
   scene.updateMatrixWorld(true);
@@ -288,7 +286,7 @@ it('walks a selected cross-lane pipe up and down the actual nested street ramp',
   for (const direction of [1, -1]) {
     const start = direction > 0 ? .24 : 4.8;
     let pose = walking.start(point(start), -direction * Math.PI / 2)!;
-    expect(pose, 'ramp approach').toBeDefined();
+    expect(pose, 'street mouth').toBeDefined();
     for (let i = 1; i <= 19; ++i) {
       const expected = point(start + direction * i * .24);
       pose = walking.step(pose, 1, 0, .1)!;

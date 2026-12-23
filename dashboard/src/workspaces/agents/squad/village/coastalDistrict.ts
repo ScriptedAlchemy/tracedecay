@@ -1,9 +1,9 @@
 import { MathUtils, type PerspectiveCamera, Vector3 } from 'three';
 import { parcelLand, type PackageSquare } from '../../../../../scripts/bramblewick-index/districts.mjs';
-import type { Checkout, RepositoryEntry, RepositorySurvey, TravelPlace } from '../model.ts';
+import type { Checkout, Entrance, Neighbourhood, RepositoryEntry, RepositorySurvey, TravelPlace } from '../model.ts';
 import type { HomeStyle } from './architecture.ts';
 import type { WalkPose } from './walkRoad.ts';
-import { folderLandmark } from './estateLayout.ts';
+import type { Gateway, Quarter } from './quarter.ts';
 import { profileStyle, type BuildingProfile } from './buildingProfile.ts';
 import { fileWorkshop } from './history.ts';
 import { coastalCamera } from './coastalRoutes.ts';
@@ -11,9 +11,9 @@ import type { Look } from './springRoutes.ts';
 import { townView } from './townView.ts';
 import type { TownFacts } from './townFacts.ts';
 import { avenueColumn, avenueHeight as streetHeight, avenuePitch, firstLane, laneSpacing } from './avenue.ts';
-import { crossLane, estateOf, gateLot, homeParcel, laneOwner, nestingDepth, placeAt, rampRun, regionTable, shoreLane, terraceLane, terraceLift,
-  type LaneSite, type RegionTable } from './worldPlan.ts';
-import { avenue, avenueAt, avenueDistance, avenuePosition, avenueX, crossStreet, firstParcel, laneBend, parcelSpacing, rampHeight, rampLip, terrace } from './streetDistance.ts';
+import { crossLane, estateOf, gateLot, homeParcel, laneOwner, placeAt, regionTable, riseOf, shoreLane, terraceLane,
+  type Estate, type LaneSite, type RegionTable } from './worldPlan.ts';
+import { avenue, avenueAt, avenueDistance, avenuePosition, avenueX, bendStyle, crossDistance, crossStreet, firstParcel, laneBend, laneLength, laneMouth, parcelSpacing } from './streetDistance.ts';
 
 export { avenue, laneBend, laneSpacing, parcelSpacing, streetHeight };
 
@@ -44,18 +44,30 @@ export type DistrictSite = {
   /** The package square reserved on this door's street. */
   square?: PackageSquare;
   profile?: BuildingProfile;
+  /** A folder's gate. It stands at the mouth of the folder's first lane and has no building. */
+  gateway?: Gateway;
+  /** The road of a gate whose name is gone. It still ends on the lane. */
+  through?: boolean;
+  /** The folder whose files stand on this lane. */
+  quarter?: Quarter;
+  /** How far the hill under this lane rises at its highest. */
+  rise?: number;
 };
 
 export function streetStyle({ entry, home, landing, facade, region, profile }: DistrictSite) {
   entry ??= region?.entry;
-  if (entry?.folder) return folderLandmark(entry).style;
   if (entry) return profile ? profileStyle(profile) : fileWorkshop(entry.path);
   return home?.style ?? landing?.style ?? facade ?? 'library';
 }
 
+/** A gate is passed through, so its road ends on the lane instead of at a doorstep. */
+export const onLane = ({ gateway, through }: DistrictSite) => !!through || !!gateway && gateway.kind !== 'wayside';
+
+/** The same road without its name. It keeps its length and its height on a hill, so nobody on it moves. */
 export function departingLane(site: DistrictSite): DistrictSite {
-  const { x, y, z, lane, side } = site;
-  return { key: 'departure', x, y, z, lane, side, label: 'Connecting road', facade: streetStyle(site) };
+  const { x, y, z, lane, side, rise } = site;
+  return { key: 'departure', x, y, z, lane, side, label: 'Connecting road', facade: streetStyle(site),
+    ...(rise && { rise }), ...(onLane(site) && { through: true }) };
 }
 
 export const surveySize = 12;
@@ -75,42 +87,25 @@ export function setback({ x, lane, side }: Pick<DistrictSite, 'x' | 'lane' | 'si
   return 3.375 + .575 * Math.sin(x * 1.73 + lane * .51 + side * 1.12);
 }
 
-function plot(slot: number, { lane, column }: LaneSite, lift = 0) {
+function plot(slot: number, { lane, column }: LaneSite, rise = 0) {
   const side = slot % 2 ? 1 : -1;
   const x = parcelX(slot) + avenueX(lane) - avenue + column * avenuePitch;
   const z = lane + laneBend(x, lane) + side * setback({ x, lane, side });
-  return { x, y: streetHeight(lane) + lift, z, lane, side };
+  return { x, y: streetHeight(lane, rise), z, lane, side, ...(rise && { rise }) };
 }
 
-/** Directory nesting raises a whole terrace; every door on it shares one owner. */
-const entryLift = (entry: RepositoryEntry) => terraceLift(nestingDepth(entry.path));
 /** The avenue a site's lane opens from. */
 export const siteColumn = ({ x, lane }: Pick<DistrictSite, 'x' | 'lane'>) => avenueColumn(x, lane);
-/** How far a site's terrace stands above the avenue where its lane joins. */
-export const laneLift = (site: Pick<DistrictSite, 'y' | 'lane'>) => Math.max(0, site.y - streetHeight(site.lane));
-
-// A raised terrace meets the avenue at the avenue's own height, then climbs a
-// short cobbled ramp before the first parcel. Paving, soil, walking and
-// picking all read this one profile.
-export function laneFloor(x: number, lane: number, lift: number) {
-  return streetHeight(lane) + rampHeight(avenueAt(x, lane) - x, lift);
-}
-/** The two creases of a ramp off the coast avenue. Meshes place vertices on them so no facet cuts a corner. */
-export function rampCreases(lane: number) {
-  const lip = avenueX(lane) - rampLip;
-  return [lip - rampRun, lip] as const;
-}
-
 export type SquareGround = PackageSquare & { left: number; right: number; depth: number; outer: number };
 /**
  * The level ground of a package square, in the x of its own avenue. It opens off the lane
- * between the foot of the ramp and the garden of the next occupied lot.
+ * between the avenue's verge and the garden of the next occupied lot.
  * Terrain, paving, walking and picking all take their extent from here.
  */
 export function squareGround(lane: number, square: PackageSquare): SquareGround {
   const outer = avenueX(lane) - avenue + parcelX(2 * (square.lots - 1));
   return { ...square, outer, left: outer - parcelSpacing / 2 + .35,
-    right: rampCreases(lane)[0] - .15, depth: 7.2 };
+    right: avenueX(lane) - 4.45, depth: 7.2 };
 }
 
 export function streetClearance(x: number, z: number) {
@@ -127,7 +122,7 @@ export function matchesCheckout(
 
 export type HomeGate = { id: string; label: string; style: HomeStyle; slot: number; kind?: 'landing' };
 
-type Census = Pick<RepositorySurvey, 'entries' | 'checkoutId' | 'largest' | 'total'>;
+type Census = Pick<RepositorySurvey, 'entries' | 'checkoutId' | 'largest' | 'total' | 'neighbourhood' | 'hills'>;
 
 /** One door, one key, whether its project is active or being visited. */
 export function fileAddress(checkoutId: string, path: string) {
@@ -156,22 +151,19 @@ export function districtPlaces(projects: readonly TravelPlace[], census?: Census
   const places: DistrictSite[] = [];
   const local = estateOf(table, active);
   function place(slot: number, lane: LaneSite | undefined, key: string, label: string,
-    source: { project: TravelPlace } | { entry: RepositoryEntry } | { home: HomeGate }, lift = 0, square?: PackageSquare) {
+    source: { project: TravelPlace } | { home: HomeGate }) {
     if (lane === undefined) return;
     const site = 'home' in source && source.home.kind === 'landing' ? { landing: source.home } : source;
-    places.push({ key, label, ...site, ...plot(slot, lane, lift), ...(square && { square }) });
+    places.push({ key, label, ...site, ...plot(slot, lane) });
   }
   if (census) {
-    const add = (entry: RepositoryEntry, fallback: number) => {
-      const { slot, square } = address(entry, fallback);
-      place(slot, terraceLane(local, Math.floor(slot / surveySize)),
-        fileAddress(census.checkoutId, entry.path), entry.path, { entry }, entryLift(entry), square);
-    };
-    census.entries.forEach((entry, i) => add(entry, offset + i));
+    places.push(...pageSites(census.checkoutId, census, offset, offset, local, entry => ({ label: entry.path || rootName, entry })));
+    const shown = new Set(places.map(({ key }) => key));
     for (const entry of census.largest) {
       const slot = entry.ordinal;
       if (slot === undefined || slot < 0 || slot >= census.total || slot >= offset && slot < offset + census.entries.length) continue;
-      add(entry, slot);
+      places.push(...pageSites(census.checkoutId, { ...census, entries: [entry], neighbourhood: undefined }, slot, slot, local, entry => ({ label: entry.path, entry }))
+        .filter(({ key }) => !shown.has(key)));
     }
   }
   const names = new Set<string>(), duplicates = new Set<string>();
@@ -206,19 +198,84 @@ export function focusedGraphSample(census: Census, offset: number, path: string,
 }
 
 export function regionStreet(project: TravelPlace, checkoutId: string, entries: readonly RepositoryEntry[],
-  table: RegionTable, occupied: number, active = false): DistrictSite[] {
+  table: RegionTable, occupied: number, active = false, page: Pick<RepositorySurvey, 'neighbourhood' | 'hills'> = {}, offset = 0): DistrictSite[] {
   // Survey pages are a transport boundary. A census parcel fixes the door;
   // older readers without one fill the next vacant doorstep of this region.
   const estate = active ? estateOf(table, project.id) : table.land.get(project.id);
   if (!estate) return [];
-  return entries.flatMap((entry, index) => {
-    const { slot, square } = address(entry, occupied + index);
-    const lane = terraceLane(estate, Math.floor(slot / surveySize));
+  return pageSites(checkoutId, { ...page, entries }, occupied, offset, estate, entry => active
+    ? { label: entry.path || rootName, entry }
+    : { label: project.label + ' · ' + (entry.path || rootName), region: { project, entry } });
+}
+
+/** The sign on the checkout's own street, which belongs to no folder. */
+export const rootName = 'Project root';
+/** Where a walker stops, just outside the arch, so the whole gate is in view. */
+export const gateStop = .8;
+
+function pageSites(checkoutId: string, { entries, neighbourhood, hills }: {
+  entries: readonly RepositoryEntry[]; neighbourhood?: Neighbourhood | undefined; hills?: RepositorySurvey['hills'] | undefined },
+  first: number, offset: number, estate: Estate, describe: (entry: RepositoryEntry) => Pick<DistrictSite, 'label' | 'entry' | 'region'>) {
+  const gates = new Map<string, DistrictSite>();
+  const mouth = (row: number) => {
+    const at = terraceLane(estate, row);
+    return at && { ...at, x: avenueX(at.lane) + at.column * avenuePitch - gateStop };
+  };
+  function gate({ path, row }: Omit<Entrance, 'post'>, entry: RepositoryEntry, gateway: Gateway) {
+    const at = mouth(row);
+    const key = fileAddress(checkoutId, path);
+    if (!at || gates.has(key)) return;
+    const { x, lane, column } = at, rise = riseOf(hills, row, column);
+    gates.set(key, { key, ...describe(entry), x, y: streetHeight(lane, rise), z: lane + laneBend(x, lane), lane, side: 1,
+      ...(rise && { rise }), gateway,
+      ...(neighbourhood && !gateway.glimpse && { quarter: { folder: path, district: neighbourhood.district } }) });
+  }
+  if (neighbourhood && !offset) {
+    const { row, post, begins, civic, ways, further, beside, files, changed, extension } = neighbourhood;
+    const path = begins.at(-1) ?? '';
+    const lying = ways.flatMap(way => {
+      const at = mouth(way.entrance.row);
+      return at ? [{ ...way, key: fileAddress(checkoutId, way.entrance.path), x: at.x, z: at.lane }] : [];
+    });
+    gate({ path, row }, { path, folder: true, files, changed, extension },
+      { kind: path && !post ? 'gate' : 'signpost', begins, civic, ways: lying, further: further + ways.length - lying.length, beside });
+  }
+  // A gate on another street is known before that street is read. Its count is
+  // known only when the folder itself is listed here.
+  const glimpse = (entrance: Entrance, listed?: RepositoryEntry) =>
+    gate(entrance, { files: 0, changed: 0, extension: '', ...(listed?.path === entrance.path && listed), path: entrance.path, folder: true },
+      { kind: entrance.path && !entrance.post ? 'gate' : 'signpost', begins: entrance.path ? [entrance.path] : [], civic: false, ways: [], further: 0, beside: [], glimpse: true });
+  const doors = entries.flatMap((entry, index): DistrictSite[] => {
+    if (entry.entrance) {
+      glimpse(entry.entrance, entry);
+      return [];
+    }
+    const { slot, square } = address(entry, first + index);
+    const row = Math.floor(slot / surveySize), lane = terraceLane(estate, row);
     if (lane === undefined) return [];
-    return [{ key: fileAddress(checkoutId, entry.path),
-      ...(active ? { label: entry.path, entry } : { label: project.label + ' · ' + entry.path, region: { project, entry } }),
-      ...plot(slot, lane, entryLift(entry)), ...(square && { square }) }];
+    const folder = entry.path.slice(0, Math.max(0, entry.path.lastIndexOf('/')));
+    return [{ key: fileAddress(checkoutId, entry.path), ...describe(entry), ...plot(slot, lane, riseOf(hills, row, lane.column)),
+      ...(square && { square }), ...(neighbourhood && folder && { quarter: { folder, district: neighbourhood.district } }),
+      ...(entry.folder && { gateway: { kind: 'wayside', begins: [entry.path], civic: false, ways: [], further: 0, beside: [] } }) }];
   });
+  for (const { entrance } of neighbourhood?.ways ?? []) glimpse(entrance);
+  for (const entrance of [neighbourhood?.previous, neighbourhood?.next]) if (entrance) glimpse(entrance);
+  const [own, seen] = [false, true].map(glimpse => [...gates.values()].filter(site => !!site.gateway!.glimpse === glimpse));
+  return [...own!, ...doors, ...seen!];
+}
+
+/** Without a census a folder's streets have no place yet, so its gate has to open them. A nested repository has a lot, and nothing to open. */
+export const openable = ({ gateway, entry }: Pick<DistrictSite, 'gateway' | 'entry'>, listed = entry) =>
+  gateway?.kind === 'wayside' && listed?.parcel === undefined;
+
+/** One site for each key. A street's own page knows more about its gate than any street that points to it. */
+export function withoutGlimpses(sites: readonly DistrictSite[]) {
+  const known = new Map<string, DistrictSite>();
+  for (const site of sites) {
+    const prior = known.get(site.key);
+    if (!prior || prior.gateway?.glimpse && !site.gateway?.glimpse) known.set(site.key, site);
+  }
+  return known.size === sites.length ? sites : [...known.values()];
 }
 
 // Every road begins at the quay and follows the coast avenue. A side avenue
@@ -227,16 +284,16 @@ export function regionStreet(project: TravelPlace, checkoutId: string, entries: 
 function approach(site: DistrictSite) {
   const { x, lane } = site;
   const column = siteColumn(site), shift = column * avenuePitch;
-  const lift = laneLift(site);
-  const contour = terrace(lift);
   const turn = column ? crossLane(lane) : lane;
   const beside = column > 0 && turn === lane;
-  const along = beside ? crossStreet.distance(x - avenueX(lane) - shift + avenuePitch) - crossStreet.length : 0;
-  const across = column * crossStreet.length + along;
+  const last = crossStreet(column);
+  const along = beside ? last.distance(x - avenueX(lane) - shift + avenuePitch) - last.length : 0;
+  const across = crossDistance(column) + along;
   const trunk = avenueDistance(turn);
   const fork = trunk + across + (column && !beside ? avenueDistance(lane) - avenueDistance(turn) : 0);
-  const reach = beside ? 0 : contour.distance(avenueX(lane) + shift - x);
-  return { column, shift, lift, contour, turn, beside, across, trunk, fork, reach };
+  const street = laneLength(bendStyle(x, lane));
+  const reach = beside ? 0 : street.distance(avenueX(lane) + shift - x);
+  return { column, shift, street, turn, beside, across, trunk, fork, reach };
 }
 
 /** How far two roads run together, from the quay. */
@@ -248,15 +305,16 @@ export function streetFork(a: DistrictSite, b: DistrictSite) {
 }
 
 export function districtRoute(site: DistrictSite) {
-  const { x, lane, side, key: path } = site;
-  const { column, shift, lift, contour, turn, beside, across, trunk, fork, reach } = approach(site);
+  const { x, lane, side, rise = 0, key: path } = site;
+  const { column, shift, street, turn, beside, across, trunk, fork, reach } = approach(site);
   const junction = avenueX(lane) + shift;
   const garden = fork + reach;
-  const span = garden + setback(site);
+  const span = garden + (onLane(site) ? 0 : setback(site));
   const length = span / 16;
   const near = (z: number) => Math.abs(z - lane) < laneSpacing / 2;
-  const floor = (px: number, z: number) => px >= avenueX(z) + shift - rampLip ? streetHeight(z)
-    : near(z) && px > junction - avenuePitch ? laneFloor(px, lane, lift) : streetHeight(column ? turn : z);
+  // The coast avenue and its cross streets stay level where a hill rises beside them.
+  const floor = (px: number, z: number) => px >= avenueX(z) + shift - laneMouth ? streetHeight(z, rise)
+    : near(z) && px > junction - avenuePitch ? streetHeight(lane, rise) : streetHeight(column ? turn : z);
   function point(distance: number) {
     if (distance <= trunk) {
       const z = avenuePosition(distance);
@@ -264,16 +322,17 @@ export function districtRoute(site: DistrictSite) {
     }
     if (distance >= garden) return new Vector3(x, site.y, site.z + side * (distance - span));
     if (distance <= trunk + across) {
-      const streets = Math.min(Math.floor((distance - trunk) / crossStreet.length), column - 1);
-      const px = avenueX(turn) + streets * avenuePitch + crossStreet.east(distance - trunk - streets * crossStreet.length);
+      let streets = 0, left = distance - trunk;
+      while (streets < column - 1 && left >= crossStreet(streets + 1).length) left -= crossStreet(++streets).length;
+      const px = avenueX(turn) + streets * avenuePitch + crossStreet(streets + 1).east(left);
       return new Vector3(px, streetHeight(turn), turn + laneBend(px, turn));
     }
     if (distance <= fork) {
       const z = avenuePosition(distance - across);
-      return new Vector3(avenueX(z) + shift, streetHeight(z), z);
+      return new Vector3(avenueX(z) + shift, streetHeight(z, rise), z);
     }
-    const px = junction - contour.parameter(distance - fork);
-    return new Vector3(px, laneFloor(px, lane, lift), lane + laneBend(px, lane));
+    const px = junction - street.parameter(distance - fork);
+    return new Vector3(px, streetHeight(lane, rise), lane + laneBend(px, lane));
   }
   return {
     path, length, near: length, far: length, floor, site,
@@ -285,7 +344,7 @@ export function districtRoute(site: DistrictSite) {
       const direction = point(Math.min(span, distance + 0.9)).sub(point(Math.max(0, distance - 0.9))).normalize();
       at.x -= direction.z * pose.side * 16;
       at.z += direction.x * pose.side * 16;
-      at.y = beside && distance < garden && distance > trunk ? streetHeight(lane) : floor(at.x, at.z);
+      at.y = beside && distance < garden && distance > trunk ? streetHeight(lane, rise) : floor(at.x, at.z);
       return { at, yaw: Math.atan2(direction.x, -direction.z), facing: Math.atan2(direction.x, direction.z) };
     },
   };
@@ -303,12 +362,22 @@ export function streetCamera(site: DistrictSite, at: Vector3, yaw: number, aspec
   const offset = at.z > firstLane ? at.x : 0;
   const view = coastalCamera(offset ? new Vector3(0, at.y, at.z) : at, yaw, aspect, look);
   view.x += offset;
+  if (onLane(site)) {
+    // Step back across the avenue as the walker stops, so the whole arch and its name are in view.
+    // A narrow panel has its buttons above the arch, so look up until the name hangs below them.
+    const near = 1 - MathUtils.smoothstep(Math.hypot(at.x - site.x, at.z - site.z), .2, 2.2);
+    view.x += (view.x - at.x) * .62 * near;
+    view.z += (view.z - at.z) * .62 * near;
+    view.y += .2 * near;
+    view.pitch += (aspect < 1 ? .36 : .16) * near;
+    view.fov += (aspect < 1 ? 14 : 9) * near;
+  }
   if (!onTerrace(site, at)) return view;
   const laneEdge = avenueX(at.z) + siteColumn(site) * avenuePitch - .8;
-  // Off-center walkers cross a small step from the ramp to the flat lane.
+  // Off-center walkers cross a small step from the avenue to the flat lane.
   // Ease the camera onto the terrace and into its narrower sight line together.
   const lane = MathUtils.smoothstep(laneEdge - at.x, 0, 1);
-  if (lane < 1) view.y += (streetHeight(at.z) - at.y) * (1 - lane);
+  if (lane < 1) view.y += (streetHeight(at.z, site.rise) - at.y) * (1 - lane);
   const center = site.lane + laneBend(site.x, site.lane);
   const doorstep = MathUtils.smoothstep(site.x + 1 - at.x, 0, .5)
     * MathUtils.smoothstep((at.z - center) * site.side, 0, setback(site));
@@ -362,7 +431,7 @@ export function frameWalk(camera: PerspectiveCamera, ground: ReturnType<typeof c
     const pan = MathUtils.smoothstep(lift, .18, .94);
     const inward = MathUtils.smoothstep(lift, 0, .49);
     const street = MathUtils.smoothstep(at.z, 2, 9);
-    const avenueView = MathUtils.smoothstep(at.x - avenueColumn(at.x, at.z) * avenuePitch, -5, avenue);
+    const avenueView = MathUtils.smoothstep(at.x - avenueAt(at.x, at.z), -4.6, 0);
     // Track on the inside of the terrace. The outside line runs through
     // the oak above the stairs and the cherry canopy below the landing.
     const terrace = MathUtils.smoothstep(-at.z, 12, 16) * MathUtils.smoothstep(-at.x, .5, 3.5);

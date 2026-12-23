@@ -16,7 +16,7 @@ Start with a question the route should answer. For example, can I get from a roa
 ## Walk to the door
 
 - Focus **Walk Bramblewick**. At Market square choose **Village footpath** or press Left or Right. Hold Up to advance, release, then hold Down to retrace. Release keys on failure too. Touch users hold the on-screen arrows. Drag to look around. Check the sign, road and gate at each turn.
-- For a known address use **Find file**, enter the repository-relative **Project file path** and choose **Walk to file**. For a manual route keep pressing Right at a gate. It walks door to door through streets, folders and projects as they load. **Enter folder** and **Parent folder** are shortcuts. **Next street** appears only for indexes without permanent lots. Verify the complete file path at the gate. Record any **Go to gate** or **Return to square** shortcut.
+- For a known address use **Find file**, enter the repository-relative **Project file path** and choose **Walk to file**. For a manual route keep pressing Right at a gate. It walks door to door through streets, neighbourhoods and projects as they load. Files are buildings. A folder is a neighbourhood, and you walk in under its gate. The gate’s card gives the full path, counts, changes, links, agents and **Walk to** its subfolders. **Parent folder** at the guild hall walks to the enclosing folder’s gate. **Enter folder** appears only in a plain folder without Git. **Next street** appears only for indexes without permanent lots. Verify the complete file path at the gate. Record any **Go to gate** or **Return to square** shortcut.
 - For a continuity check use ordinary movement. Capture departure, intermediate steps, the crossing and arrival. Follow the same road back. Compare overview and street at the same gate and water crossing. A path across a bridge alone says nothing about code dependencies.
 
 ## Check a dependency at both gates
@@ -44,10 +44,10 @@ Verify these source anchors against the selected revision before walking.
 | Rspack | `packages/rspack/src/Compiler.ts` → `Compiler.run` | Can you find the running guard and distinguish a hook dispatch from a resolved callee? |
 | Module Federation | `packages/runtime-core/src/utils/load.ts` → `getRemoteEntry` | Where is a pending load reused, and which paths clear it? Use a trace to confirm any observed rejection. |
 
-For each route record project, path, symbol, action, observed line, return address and missing evidence. If the build exposes an agent controller, replay the same route and compare its result with visible movement. Report controller availability. Under concurrent activity record read counts and latency where observable. For phone layouts keep the graph card open and test the folder and square actions separately.
+For each route record project, path, symbol, action, observed line, return address and missing evidence. If the build exposes an agent controller, replay the same route and compare its result with visible movement. Report controller availability. Under concurrent activity record read counts and latency where observable. For phone layouts keep the graph card open and test the gate and square actions separately.
 
 ## Continue into another project
 
-Use **Projects** and walk to the named gate. Choose **Walk into …**, follow **Project street**, enter a folder, change doors and **Walk back to gate**. Track project and checkout alongside the road even when two files share a name. Record any camera reset, remount, route change or loss of control. **Open workspace · …** and **Visit project** explicitly open a project scope. Test them separately from walking.
+Use **Projects** and walk to the named gate. Choose **Walk into …**, follow **Project street**, walk in under a folder’s gate, change doors and **Walk back to gate**. Track project and checkout alongside the road even when two files share a name. Record any camera reset, remount, route change or loss of control. **Open workspace · …** and **Visit project** explicitly open a project scope. Test them separately from walking.
 
 Finish with a short route, expected and observed addresses, and the first divergence. Include before, during and return evidence where authorized. For request, source and decision journeys see the [feature map](../verify-bramblewick/features/README.md).
