@@ -363,8 +363,8 @@ test('a file that Git calls clean never reads as changed', async t => {
   assert.equal((await change('auto.md')).dirty, true);
 });
 
-test('many scattered edits keep exact counts', async t => {
-  const lines = Array.from({ length: 6000 }, (_, i) => `row ${i}`);
+for (const distinct of [7, 6000]) test(`many scattered edits keep exact counts with ${distinct} distinct lines`, async t => {
+  const lines = Array.from({ length: 6000 }, (_, i) => `row ${i % distinct}`);
   const { git, write, change } = await fixture(t, { 'big.md': lines.join('\n') + '\n' });
   await write('big.md', lines.map((line, i) => i % 6 ? line : line + ' edited').join('\n') + '\n');
   const { added, removed } = await change('big.md');

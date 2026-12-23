@@ -1,7 +1,7 @@
 export type DiffLine = { readonly kind: ' ' | '+' | '-'; readonly old?: number; readonly new?: number; readonly text: string };
 
 // Myers keeps one frontier per edit. Past this many edits, lines that occur once on each side
-// divide the work. Only a stretch without such a line reads as a whole replacement.
+// divide the work. Repeated lines can also match directly when the alignment is exact.
 const maxEdits = 1500;
 
 function edits(a: readonly string[], b: readonly string[]) {
@@ -20,6 +20,15 @@ function edits(a: readonly string[], b: readonly string[]) {
     }
   }
   return undefined;
+}
+
+// If no removed line also appears among the additions, matching equal lines in
+// place uses every possible common occurrence, even when no line is unique.
+function aligned(a: readonly string[], b: readonly string[]) {
+  if (a.length !== b.length) return false;
+  const removed = new Set<string>();
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) removed.add(a[i]!);
+  return b.every((line, i) => line === a[i] || !removed.has(line));
 }
 
 /** The longest run of lines that occur exactly once on each side and keep their order. */
@@ -79,6 +88,11 @@ export function diffLines(a: readonly string[], b: readonly string[]): DiffLine[
       else middle.push(removed(--x));
     }
     middle.reverse();
+  } else if (aligned(left, right)) {
+    for (let i = 0; i < left.length; i++) {
+      if (left[i] === right[i]) middle.push({ kind: ' ', old: head + i + 1, new: head + i + 1, text: left[i]! });
+      else middle.push(removed(i), added(i));
+    }
   } else {
     let x = 0, y = 0;
     const kept = left.length && right.length ? anchors(left, right) : [];
