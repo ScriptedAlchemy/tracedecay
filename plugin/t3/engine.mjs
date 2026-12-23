@@ -21,8 +21,8 @@ import { observeCheckout } from './src/core/standaloneIdentity.ts';
 import { acquireReader } from './src/core/standaloneQuerySession.ts';
 import { git } from './src/core/git.mjs';
 import { readFileChange, readProposal } from './src/core/fileChange.mjs';
-import { capture, digest, extensions, logicalPath, placeSuffix, readHead, readSource, sample, searchTerms, source,
-  stillSample, testPath, verified } from './src/core/workerSources.mjs';
+import { capture, digest, extensions, logicalPath, nameScorer, placeSuffix, readHead, readSource, sample, searchTerms,
+  source, stillSample, testPath, verified } from './src/core/workerSources.mjs';
 import { ProjectCodeQuery, ProjectCodeQueryResult, untracedTests } from './src/core/projectCode.ts';
 import { queryFrameBytes as frameBytes, queryResultBytes as resultBytes } from './src/core/queryFrame.ts';
 import { readSourceRange } from './src/core/sourceRange.ts';
@@ -900,7 +900,13 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
         .filter(name => name && /^[A-Za-z_$][\w$]*$/.test(name)),
       search: code?.operation === 'search',
     };
+    const withParser = use => {
+      const scan = native => use(files => native(engine => engine.declarationNames(files)));
+      return previous ? scan(work => engines.runNative(previous, work)) : engines.temporary(root, scan);
+    };
     const snapshot = yield* capture(root, path, { other, compare, partial: code?.operation === 'search' && input.partial === true, terms,
+      inventory: inspect && (retained?.directoryOnly || (!compare && !retained?.agent)),
+      withParser: code ? withParser : undefined,
       retained: graph && retained?.agent ? undefined : retained, visiblePaths: graph?.paths, editorDocuments });
     if (graph && snapshot && graph.head !== (snapshot.head ?? null)) return unavailableGraph(graph, 'stale');
     // A map may warm the engine before the first code query. Its visible
@@ -912,15 +918,23 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
     if (!snapshot || !snapshot.files.length || (other && !snapshot.files.some(file => file.path === other))) {
       return graph ? unavailableGraph(graph, 'unavailable', snapshot?.listed, snapshot?.candidates === 0) : code ? unavailable : yield* unavailableImpact(root, path);
     }
-    if (graph && retained?.agent && retained.fingerprint !== snapshot.fingerprint) {
+    if (snapshot.directoryOnly) {
+      if (!(yield* confirmSample(snapshot.head, snapshot.files))) return unavailable;
+      const current = retained?.directoryOnly && retained.fingerprint === snapshot.fingerprint
+        ? Object.assign(retained, { declarations: snapshot.declarations, listed: snapshot.listed, failed: snapshot.failed,
+          oversized: snapshot.oversized, limited: snapshot.limited })
+        : yield* engines.indexDirectory(checkout, snapshot);
+      return projectReport(checkoutPath, code.operation, languages, snapshot, current);
+    }
+    if (graph && retained?.agent && (retained.directoryOnly || retained.fingerprint !== snapshot.fingerprint)) {
       return yield* readMapSample(checkout, graph, snapshot, retained, confirmSample);
     }
-    const reused = retained?.fingerprint === snapshot.fingerprint;
+    const reused = !retained?.directoryOnly && retained?.fingerprint === snapshot.fingerprint;
     const slot = reused ? previous : yield* engines.index(checkout, snapshot);
     const { current } = slot;
     const native = use => engines.runNative(slot, use);
     // Identical samples can have distinct selectors. Refresh follows the most recent one.
-    if (!graph) Object.assign(current, { agent: true, path, other, terms,
+    if (!graph) Object.assign(current, { agent: true, path, other, terms, declarations: snapshot.declarations, limited: snapshot.limited,
       listed: snapshot.listed, failed: snapshot.failed, relevant: snapshot.relevant });
     const verifySnapshot = verified(root, snapshot, confirmSample).pipe(Effect.tap(checked => Effect.sync(() => {
       // The retained hint contains no raw source. Render only from checked bytes.
@@ -1496,12 +1510,15 @@ function projectReport(checkoutPath, operation, languages, snapshot, current) {
     }
   }
   const stale = indexed && snapshot.fingerprint !== current.fingerprint;
-  const limitations = [
-    'Only a bounded sample of Git-listed source files is analyzed. Freshness compares the sampled roster and HEAD.',
-    'Static relations may miss or misresolve shadowed names. Test reachability does not establish execution.',
-    'Unresolved sites belong to the returned declarations. They do not establish edges to the selection.',
-    'Declaration spans use TraceDecay symbol anchors. Export flags reflect extractor public visibility.',
-  ];
+  const limitations = current?.directoryOnly
+    ? ['Indexed declaration names across Git-listed sources. Nodes count distinct names per file. No relation graph was built.']
+    : [
+      'Only a bounded sample of Git-listed source files is analyzed. Freshness compares the sampled roster and HEAD.' +
+        (current?.declarations?.size ? ` Declaration hints for ${current.declarations.size} files are cached separately.` : ''),
+      'Static relations may miss or misresolve shadowed names. Test reachability does not establish execution.',
+      'Unresolved sites belong to the returned declarations. They do not establish edges to the selection.',
+      'Declaration spans use TraceDecay symbol anchors. Export flags reflect extractor public visibility.',
+    ];
   if (!indexed) limitations.push('This worker has no retained generation for this checkout.');
   if (stale) limitations.push('The checkout differs from the retained generation.');
   if (coverage?.filesPartial) limitations.push(coverage.filesPartial + ' files have partial extraction.');
@@ -1509,6 +1526,9 @@ function projectReport(checkoutPath, operation, languages, snapshot, current) {
   if (coverage?.testAttributionLimited) limitations.push('Native test attribution exceeded its work budget.');
   const filesListed = stale ? current.listed : snapshot.listed;
   const filesFailed = stale ? current.failed : snapshot.failed;
+  const { oversized, limited } = stale ? current : snapshot;
+  if (oversized) limitations.push(`${oversized} source ${oversized === 1 ? 'file' : 'files'} exceeded the 1 MiB per-file limit.`);
+  if (limited) limitations.push('Declaration discovery reached its input budget. Some source files were omitted.');
   const relevant = stale ? current.relevant : snapshot.relevant;
   if (relevant?.prefix) limitations.push('Untracked file discovery and query matching were scoped to ' + relevant.prefix +
     '. Other tracked files may contribute nearby context.');
@@ -2005,27 +2025,6 @@ const unusedFunctions = Effect.fn('TraceDecay.unusedFunctions')(function* (root,
   return { ids: new Set(batch.filter(row => counts.get(row.name) === 1).map(row => row.id)),
     limited: eligible.size < paths.length || candidates.length > batch.length };
 });
-
-// Scores a lowercase declaration name. With several words, a name that is
-// exactly one of them ranks high only when its qualified name has the rest.
-function nameScorer(terms) {
-  const words = terms.map(term => term.toLowerCase());
-  if (words.length === 1) {
-    const [text] = words;
-    return (name, qualified) => ({ covered: 1, score: name === text ? 4 : name.startsWith(text) ? 3 :
-      name.includes(text) ? 2 : qualified.includes(text) ? 1 : 0 });
-  }
-  const joined = words.join('');
-  return (name, qualified) => {
-    const compact = name.replace(/[\s_-]+/g, '');
-    const named = words.filter(word => name.includes(word)).length;
-    const covered = words.filter(word => name.includes(word) || qualified.includes(word)).length;
-    const every = covered === words.length;
-    const score = compact === joined ? 7 : every && words.includes(name) ? 6 : compact.startsWith(joined) ? 5 :
-      named === words.length ? 4 : words.includes(name) ? 3 : named ? 2 : covered ? 1 : 0;
-    return { score, covered };
-  };
-}
 
 // File-wide reads that rank or list declarations. They never follow edges.
 function projectQuery(query, report, facts, snapshot, unused) {

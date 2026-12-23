@@ -18,6 +18,7 @@ function addon() {
       api.owners.push(this);
       api.peak = Math.max(api.peak, ++api.live);
     }
+    declarationNames() { throw new Error('This fixture uses impact'); }
     selectProjectCodeV1() { throw new Error('This fixture uses impact'); }
     async index() {
       if (this.closed) throw new Error('Closed owner was reused');

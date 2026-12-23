@@ -33,6 +33,7 @@ async function fixture(t) {
   await writeFile(adapter, `
     exports.log = [];
     exports.CodeEngine = class {
+      declarationNames() { throw new Error('This fixture uses impact'); }
       selectProjectCodeV1() { throw new Error('This fixture uses impact'); }
       async index() {
         exports.log.push('index');

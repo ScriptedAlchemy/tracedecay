@@ -60,13 +60,27 @@ export const makeCodeEngines = ({ open, capacity = retainedCheckouts }) => Effec
 
   const retain = root => ScopedCache.get(slots, root);
   const runNative = (slot, use) => drain(() => use(slot.engine), slot.cancel);
+  const indexDirectory = Effect.fn('TraceDecay.indexDirectory')(function* (checkout, snapshot) {
+    const slot = yield* retain(checkout.root);
+    const { files, head, fingerprint, declarations, listed, failed, oversized, limited } = snapshot;
+    const indexedAt = yield* Clock.currentTimeMillis;
+    const supported = files.filter(file => file.language);
+    const coverage = { filesIndexed: supported.length, filesUnsupported: files.length - supported.length,
+      filesPartial: supported.filter(file => file.partial).length };
+    slot.current = { checkout, agent: true, directoryOnly: true, declarations, fingerprint, roster: roster(snapshot),
+      generation: ++generation, indexedAt, indexed: { headCommit: head, coverage }, listed, failed, oversized, limited,
+      indexedLanguages: [...new Set(supported.map(file => file.language))].sort(),
+      stats: { nodes: supported.reduce((total, file) => total + file.names.length, 0), edges: 0,
+        files: supported.length, lastUpdated: indexedAt } };
+    return slot.current;
+  });
   const index = Effect.fn('TraceDecay.indexSample')(function* (checkout, snapshot) {
     const { root } = checkout;
     const slot = yield* retain(root);
     const { current } = slot;
     const changed = [], unchanged = [];
     for (const { path, source, sha, pathRank } of rankedSources(snapshot.files)) {
-      if (current?.roster.get(path) === sha) unchanged.push({ path, digest: 'sha256:' + sha, pathRank });
+      if (!current?.directoryOnly && current?.roster.get(path) === sha) unchanged.push({ path, digest: 'sha256:' + sha, pathRank });
       else changed.push({ path, source, pathRank });
     }
     const indexed = yield* runNative(slot, engine => unchanged.length
@@ -80,21 +94,25 @@ export const makeCodeEngines = ({ open, capacity = retainedCheckouts }) => Effec
     return slot;
   });
 
-  const temporary = (root, use) => Effect.flatMap(peek(root), slot => Effect.acquireUseRelease(
-    Effect.sync(() => {
-      if (!slot) return openSlot(open, root);
-      slot.engine.beginSample();
-      return slot;
-    }),
-    sample => use(work => runNative(sample, work)),
-    ({ engine }, exit) => !slot ? Effect.sync(() => engine.close()) : Effect.flatMap(peek(root), current => {
-      if (current !== slot) return Effect.void;
-      return Exit.hasInterrupts(exit) ? release(root) : Effect.sync(() => engine.endSample());
-    }),
-  ));
+  const temporary = (root, use) => Effect.flatMap(peek(root), retained => {
+    // A name index owns no sealed graph for beginSample to suspend.
+    const slot = retained?.current?.directoryOnly ? undefined : retained;
+    return Effect.acquireUseRelease(
+      Effect.sync(() => {
+        if (!slot) return openSlot(open, root);
+        slot.engine.beginSample();
+        return slot;
+      }),
+      sample => use(work => runNative(sample, work)),
+      ({ engine }, exit) => !slot ? Effect.sync(() => engine.close()) : Effect.flatMap(peek(root), current => {
+        if (current !== slot) return Effect.void;
+        return Exit.hasInterrupts(exit) ? release(root) : Effect.sync(() => engine.endSample());
+      }),
+    );
+  });
 
   return {
-    runNative, index, temporary, peek, release, retain,
+    runNative, index, indexDirectory, temporary, peek, release, retain,
     releaseWhere: predicate => Effect.flatMap(ScopedCache.entries(slots), entries =>
       Effect.forEach(entries.filter(([, slot]) => predicate(slot)), ([root]) => release(root), { discard: true })),
   };

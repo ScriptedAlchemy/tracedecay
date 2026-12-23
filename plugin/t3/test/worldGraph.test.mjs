@@ -74,6 +74,7 @@ async function fixture(t, contents = files) {
     exports.catalog = () => ({ revision: 'test', languages: [{ name: 'typescript', extensions: ['ts'] }] });
     exports.CodeEngine = class {
       constructor() { this.rows = new Map(); exports.owners.push(this); }
+      declarationNames() { throw new Error('Graph reads use canonical facts'); }
       selectProjectCodeV1() { throw new Error('Graph reads use canonical facts'); }
       async index(changed) { this.rows = new Map(changed.map(row => [row.path, row]));
         exports.indexes++; return { coverage: exports.coverage ?? {}, partialPaths: exports.partialPaths }; }

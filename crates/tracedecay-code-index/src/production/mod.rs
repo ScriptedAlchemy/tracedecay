@@ -85,7 +85,7 @@ mod import_evidence;
 use import_evidence::{derive_import_evidence, validate_import_evidence};
 mod parser_artifacts;
 use crate::chunks::CodeSearchEligibilityV1;
-use crate::extract::{ExtractionBatchV1, ExtractionFailureV1};
+use crate::extract::{DeclarationNames, ExtractionBatchV1, ExtractionFailureV1};
 use crate::intake::{IntakeRejectionV1, ValidatedCodeSnapshotV1};
 use crate::lineage::SymbolLineageCandidateV1;
 use parser_artifacts::parse_for_indexing;
@@ -957,6 +957,18 @@ const MAX_PHYSICAL_CODE_ARTIFACTS: usize = 1_024;
 /// predict that cost: 4,000 tests of one function reach 8,001 occurrences, and 1,000 tests that
 /// each call the next reach 500,501. The largest of 107 samples from three repositories reached 12,801.
 const MAX_RETAINED_TEST_OCCURRENCES: usize = 128 * 1024;
+
+/// Return discovery hints in source order without resolving or publishing a graph.
+pub fn discover_declarations(
+    files: &[(&str, &str)],
+    control: &dyn CodeIndexExecutionControlV1,
+) -> Result<Vec<Option<DeclarationNames>>, CodeIndexProductionErrorV1> {
+    let extractor = TreeSitterExtractor::new();
+    collect_bounded_ordered(files, |(path, source)| {
+        lexical_page_source::checkpoint(control)?;
+        Ok(extractor.declaration_names(path, source))
+    })
+}
 
 /// Fan `operation` across every file at once on the reserved-width indexing
 /// pool (see [`crate::parallelism`]), preserving input order in the output.

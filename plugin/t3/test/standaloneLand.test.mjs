@@ -103,7 +103,7 @@ test('a restart keeps the lots inside a project after its history has moved on',
   };
   await commit(['m.ts', 'n.ts', 'o.ts']);
   const adapter = join(root, '..', 'addon.cjs');
-  await writeFile(adapter, "exports.CodeEngine = class { selectProjectCodeV1() { throw Error(); } indexRetained() { throw Error(); } };");
+  await writeFile(adapter, "exports.CodeEngine = class { declarationNames() { throw Error(); } selectProjectCodeV1() { throw Error(); } indexRetained() { throw Error(); } };");
   /** A new reader, as after a restart. The lots it knows can only come from the store it is given. */
   const doors = async (file, roots = [root]) => {
     const unsaved = [];
