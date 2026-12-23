@@ -176,7 +176,7 @@ test('a renamed branch stays paused until the original name returns', async t =>
   const report = await app.read();
   assert.equal(report.stopped, undefined);
   assert.equal(report.paused.reason, 'checkout-changed');
-  assert.match(report.paused.checkout, /^other · /);
+  assert.equal(report.paused.checkout, 'branch other');
   app.checkout({ workspaceRoot, branch: 'renamed', cwd: workspaceRoot });
   app.policy.code = undefined;
   await app.work(...app.resume(undefined, { target: report.next, continuation: report.continuation }));

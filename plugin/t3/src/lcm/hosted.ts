@@ -293,8 +293,13 @@ const inspectRun = Effect.fn('TraceDecay.inspectSummaryRun')(function* (scope: P
   const step = value.workflow?.current ?? 0;
   const answer = value.workflow ? (yield* loadStep(value.interval, step)).value : null;
   const marker = stepMarker(value, answer);
-  const checkout = value.checkout === checkoutKey(workspace) ? undefined : value.origin
-    ? [value.origin.branch, value.origin.worktreePath ?? value.origin.workspaceRoot].filter(Boolean).join(' · ') : 'the original branch or worktree';
+  // T3 identifies the current checkout only. A mismatch says nothing about whether the original still exists.
+  const { origin } = value;
+  const path = origin?.worktreePath ?? origin?.workspaceRoot;
+  const checkout = value.checkout === checkoutKey(workspace) ? undefined
+    : !origin ? 'the original branch or worktree'
+    : !origin.branch ? `the original checkout at ${path}`
+    : `branch ${origin.branch}${path === workspace.cwd ? '' : ' in worktree ' + path}`;
   const progress = { ...progressOf(step, marker?.outcome === 'completed' && !!marker.output, value.workflow?.nodes.length ?? 1, checkout),
     stamp: runStamp(value, answer), uncertain: !!marker && marker.outcome !== 'not-dispatched' && !marker.output };
   const unknown = marker && marker.outcome !== 'not-dispatched' && !marker.output && (!run.resend || marker.resend === run.resend);
@@ -1023,7 +1028,7 @@ export const hostedSummary = {
       const { latestRun, generationIssue, ...rest } = projectRuns(state, undefined, [runId]).state;
       const kept = latestRun && latestRun.runId !== runId ? { ...rest, latestRun, ...(generationIssue && { generationIssue }) } : rest;
       return Result.succeed({
-        ...emptyPlan(releaseHold(kept, runId), { state: 'dismissed', runId }),
+        ...emptyPlan(kept, { state: 'dismissed', runId }),
         projectWrites: [{ collectionId: hostedSummaryCollection.localId, expectedRevision: target.collection,
           mutationId: 'dismiss-' + target.revision,
           changes: [{ type: 'put', key: runKey(scope, runId), value: { status: 'dismissed', scope, runId, ordinal } }] }],

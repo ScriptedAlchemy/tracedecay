@@ -25,7 +25,7 @@ type LatestRun = NonNullable<Extract<Report, { state: 'ready' }>['latestRun']>;
 type Paused = NonNullable<Extract<Report, { state: 'ready' }>['paused']>;
 type Dismissal = NonNullable<Extract<Report, { state: 'ready' }>['dismissible']>[number];
 type Turn = { ordinal: number; completedAt?: string | null | undefined };
-const timeFormat = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+const timeFormat = new Intl.DateTimeFormat(undefined, { timeStyle: 'short' });
 const dateFormat = new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
 
 function turnName({ ordinal, completedAt }: Turn, prefix = 'Turn') {
@@ -143,7 +143,15 @@ function FinishedSteps({ scope, runId, saved }: Pick<Props, 'scope'> & Pick<Stop
   </>;
 }
 
-function StoppedRuns({ stopped, runs, unlisted, onChoose }: {
+function CheckoutNotice({ scope, run, reason }: Pick<Props, 'scope'> & { run: Dismissal; reason?: Stopped['reason'] }) {
+  return <>
+    <p>{reason ? 'It' : turnName(run)} belongs to {run.checkout}.
+      {(!reason || !settledCauses.includes(reason)) && (reason && !keepsSteps(reason) ? ' Switch back to start again.' : ' Switch back to continue.')}</p>
+    {run.saved > 0 && <FinishedSteps scope={scope} runId={run.runId} saved={run.saved} />}
+  </>;
+}
+
+function StoppedRuns({ scope, stopped, runs, unlisted, onChoose }: Pick<Props, 'scope'> & {
   stopped: readonly Stopped[]; runs: readonly Dismissal[]; unlisted: number; onChoose: ((choice: Choice) => void) | undefined;
 }) {
   const lost = stopped.some(({ reason }) => keepsSteps(reason));
@@ -153,7 +161,8 @@ function StoppedRuns({ stopped, runs, unlisted, onChoose }: {
       const run = runs.find(item => item.runId === runId);
       return <div key={runId}>
         <p>{run ? turnName(run) : 'This summary'} stopped{saved > 0 && ` after ${count(saved, 'finished step', 'finished steps')}`}. {stopCauses[reason]}</p>
-        {run && !run.checkout && onChoose && !settledCauses.includes(reason) && (keepsSteps(reason)
+        {run?.checkout ? <CheckoutNotice scope={scope} run={run} reason={reason} /> :
+          run && onChoose && !settledCauses.includes(reason) && (keepsSteps(reason)
           ? <button type="button" onClick={() => onChoose({ resend: runId })}>Request the missing step again for {turnName(run, 'turn')} ({calls(most)})</button>
           : <button type="button" onClick={() => onChoose({ restart: runId })}>Start again for {turnName(run, 'turn')} ({calls(most)})</button>)}
       </div>;
@@ -432,15 +441,13 @@ function SummaryDetails({ scope: { environmentId, projectId, threadId }, activit
           paused.nextCalls ? `This can use ${calls(paused.nextCalls)}. ${unsent}` : 'No model calls are needed.'}</small>
       {paused.runs > 1 && <><br />{count(paused.runs - 1, 'more summary is', 'more summaries are')} waiting.</>}
     </p>}
-    {report && stopped && !busy && <StoppedRuns stopped={stopped} runs={dismissible ?? []} unlisted={'unlisted' in report ? report.unlisted ?? 0 : 0}
+    {report && stopped && !busy && <StoppedRuns scope={scope} stopped={stopped} runs={dismissible ?? []} unlisted={'unlisted' in report ? report.unlisted ?? 0 : 0}
       onChoose={canResume && !pending && !paused?.resuming ? choice => {
         const target = choices?.find(run => run.runId === ('resend' in choice ? choice.resend : choice.restart));
         if (target) void send({ id: crypto.randomUUID(), resume: { continuation, target, action: 'resend' in choice ? 'resend' : 'restart' } });
       } : undefined} />}
-    {dismissible?.map(run => run.checkout && <div key={run.runId}>
-      <p>{turnName(run)} is waiting. Its branch or worktree can't be found. Return to <code>{run.checkout}</code> to continue.</p>
-      {run.saved > 0 && <FinishedSteps scope={scope} runId={run.runId} saved={run.saved} />}
-    </div>)}
+    {dismissible?.map(run => run.checkout && !stopped?.some(item => item.runId === run.runId) &&
+      <CheckoutNotice key={run.runId} scope={scope} run={run} />)}
     {canResume && !pending && !busy && !paused?.resuming && dismissible?.map(target => <DismissRun
       key={target.runId + target.revision + target.collection} run={target} onDismiss={confirmed =>
         void send({ id: crypto.randomUUID(), resume: { continuation, target, action: 'dismiss', confirmed } })} />)}

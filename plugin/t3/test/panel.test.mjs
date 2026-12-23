@@ -18,9 +18,9 @@ async function hasEngine(remote) {
   return true;
 }
 
-async function openWorkspace(t) {
+async function openWorkspace(t, locale) {
   const remote = process.env.TRACEDECAY_WEB_DIST ?? resolve(import.meta.dirname, '../dist/web');
-  const page = await openPanel(t, { remote, pageOptions: { reducedMotion: 'reduce' } });
+  const page = await openPanel(t, { remote, pageOptions: { reducedMotion: 'reduce', locale } });
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   return { page, remote, errors };
@@ -695,10 +695,10 @@ test('the emitted summary panel requests consent, retries one change and hides w
     assert.deepEqual(errors, []);
   });
 
-for (const [layout, width] of [['desktop', 1280], ['phone', 390]]) {
+for (const [layout, width, locale, clock] of [['desktop', 1280, 'en-GB', '14:32'], ['phone', 390, 'en-US', '2:32 PM']]) {
   test('the emitted summary panel explains each pause and continues the named turn on ' + layout,
     { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
-      const { page, errors } = await openWorkspace(t);
+      const { page, errors } = await openWorkspace(t, locale);
       await page.setViewportSize({ width, height: 900 });
       const today = await page.evaluate(async () => {
         window.commands = [];
@@ -766,6 +766,7 @@ for (const [layout, width] of [['desktop', 1280], ['phone', 390]]) {
         await page.evaluate(value => { window.summary = value; }, value);
         await button('Refresh summary').click();
         await page.getByText('Checking this thread…').waitFor({ state: 'detached' });
+        assert.deepEqual(errors, [], name);
         return capture(name);
       };
       const waiting = { resuming: false, runs: 1, savedSteps: 0, dropped: 0, nextCalls: 16, reason: 'waiting' };
@@ -774,7 +775,7 @@ for (const [layout, width] of [['desktop', 1280], ['phone', 390]]) {
       const paid = dismissal(7, 2);
       const free = dismissal(2);
       const next = target(7, 2);
-      const resume = button('Continue turn 7 · 14:32');
+      const resume = button(`Continue turn 7 · ${clock}`);
       const advice = /disable summaries and then enable/;
       for (const [reason, cause] of [
         ['background-off', 'model use is off for TraceDecay or paused for all plugins. T3 did not send the request. To allow it, open T3 Settings → Labs → Zack → Plugin model use.'],
@@ -783,7 +784,7 @@ for (const [layout, width] of [['desktop', 1280], ['phone', 390]]) {
         ['thread-changed', 'this thread changed while T3 was starting the next request. T3 did not send it.'],
         ['model-unavailable', 'T3 could not use the selected model for the next step.'],
         ['stalled', 'A summary made no progress, and T3 recorded no reason.'],
-        ['waiting', 'Continue turn 7 · 14:32'],
+        ['waiting', `Continue turn 7 · ${clock}`],
       ]) {
         const text = await show(reason, { ...waitingTurn, paused: { ...waiting, reason } });
         assert.ok(text.includes(cause), text);
@@ -795,13 +796,13 @@ for (const [layout, width] of [['desktop', 1280], ['phone', 390]]) {
       }
       const kept = await show('daily-limit-with-saved-summary', { ...saved, next, dismissible: [free, paid],
         paused: { ...more, reason: 'daily-limit', runs: 8, savedSteps: 5, dropped: 2, nextCalls: 2 } });
-      assert.match(kept, /Continue turn 7 · 14:32 This can use up to 1 model call\./);
+      assert.ok(kept.includes(`Continue turn 7 · ${clock} This can use up to 1 model call.`), kept);
       assert.match(kept, /7 more summaries are waiting\./);
       assert.match(kept, /5 finished steps are saved and won’t be requested again\. 2 older runs were left out because at most 8 can wait\./);
       assert.match(kept, /Summary for turn 1 · .*2025.*Persist the decision\./);
       const newer = await show('background-off-after-unavailable', { ...waitingTurn, paused: { ...waiting, reason: 'background-off' },
         generationIssue: 'generator-unavailable', latestCompletedAt: today, latestRun: { runId: id(9), ordinal: 9, status: 'generation-failed' } });
-      assert.match(newer, /Turn 9 · 14:32 has no summary/);
+      assert.ok(newer.includes(`Turn 9 · ${clock} has no summary`), newer);
       assert.doesNotMatch(newer, advice);
       await resume.click();
       await button('Retry the same change').waitFor();
@@ -819,7 +820,7 @@ for (const [layout, width] of [['desktop', 1280], ['phone', 390]]) {
       const commandCount = () => page.evaluate(() => window.commands.length);
       const held = { ...empty, next, paused: more, suspended: { runId: id(7), revision: 3, held: true }, dismissible: [free, paid] };
       const label = await show('held', held);
-      assert.match(label, /Stopped the summary of turn 7 · 14:32/);
+      assert.ok(label.includes(`Stopped the summary of turn 7 · ${clock}`), label);
       assert.match(label, /1 more summary is waiting/);
       assert.match(label, /Summaries use T3 provider/);
       assert.doesNotMatch(label, /quiet starts at most two|Automatic summaries use/);
@@ -835,7 +836,7 @@ for (const [layout, width] of [['desktop', 1280], ['phone', 390]]) {
       assert.match(busy, /Available when the current run ends\./);
       assert.equal(await resume.isDisabled(), true);
       const working = await show('resuming-two-more', { ...saved, next, current: target(8), paused: { ...more, resuming: true } });
-      assert.match(working, /T3 is working on turn 8 · 14:32.*1 more summary is waiting/);
+      assert.match(working, new RegExp(`T3 is working on turn 8 · ${clock}.*1 more summary is waiting`));
       assert.equal(await resume.isDisabled(), true);
       const last = await show('resuming-last', { ...saved, current: target(8), paused: { ...waiting, resuming: true, runs: 0 } });
       assert.doesNotMatch(last, /waiting|Continue turn/);
@@ -843,18 +844,24 @@ for (const [layout, width] of [['desktop', 1280], ['phone', 390]]) {
       await page.getByText('This summary changed. Refresh before continuing.').waitFor();
       assert.deepEqual(await lastInput(), { continuation, target: target(8), action: 'stop' });
       await capture('stale-view');
-      const checkout = 'feature/saved-summary-continuation · /workspaces/development/linked-project-checkouts/summary-continuation';
+      const checkout = 'branch feature/saved-summary-continuation in worktree /workspaces/development/linked-project-checkouts/summary-continuation';
       const beforeRead = await commandCount();
-      const moved = await show('missing-checkout', { ...waitingTurn, next, paused: { ...waiting, reason: 'checkout-changed', checkout, savedSteps: 2 },
+      const moved = await show('switched-checkout', { ...waitingTurn, next, paused: { ...waiting, reason: 'checkout-changed', checkout, savedSteps: 2 },
         dismissible: [{ ...paid, checkout }] });
-      assert.ok(moved.includes("Its branch or worktree can't be found. Return to " + checkout + ' to continue.'));
-      assert.doesNotMatch(moved, /This summary changed/);
+      assert.ok(moved.includes(`Turn 7 · ${clock} belongs to ${checkout}. Switch back to continue.`), moved);
+      assert.doesNotMatch(moved, /This summary changed|can't be found/);
       assert.equal(await resume.isDisabled(), true);
       await button('Read step 1').click();
       await page.getByText('Verified finished step.', { exact: true }).waitFor();
       assert.deepEqual(await page.evaluate(() => window.stepInput), { runId: id(7), step: 0 });
       assert.equal(await commandCount(), beforeRead);
       await capture('read-step');
+      const fallback = 'the original branch or worktree';
+      const older = await show('unknown-checkout', { ...waitingTurn, next: { ...target(7), completedAt: 'invalid' },
+        paused: { ...waiting, reason: 'checkout-changed', checkout: fallback },
+        dismissible: [dismissal(7, 0, { completedAt: 'invalid', checkout: fallback })] });
+      assert.match(older, /Turn 7 belongs to the original branch or worktree\. Switch back to continue/);
+      assert.equal(await panel.locator('code', { hasText: fallback }).count(), 0);
       const drained = await show('drained', { ...empty, paused: { ...waiting, runs: 0, dropped: 2 }, omittedSteps: 3, unlisted: 1 });
       assert.match(drained, /2 older runs were left out/);
       assert.match(drained, /1 older stopped run is no longer listed/);
@@ -881,7 +888,7 @@ for (const [layout, width] of [['desktop', 1280], ['phone', 390]]) {
         const text = await show('stopped-' + reason, { ...saved, stopped: [{ runId: id(7), saved: steps, reason, calls: footer === lost ? 3 : 16 }],
           choices: [choice], dismissible: [dismissal(7, steps, { confirm: true })],
           latestRun: { runId: id(7), ordinal: 7, status: 'generation-failed' }, ...(reason === 'answer-lost' && { generationIssue: 'interrupted' }) });
-        assert.ok(text.includes('Turn 7 · 14:32 stopped' + cause), text);
+        assert.ok(text.includes(`Turn 7 · ${clock} stopped` + cause), text);
         assert.doesNotMatch(text, /has no summary|no confirmed outcome for the latest|16 model calls/);
         assert.match(text, /Persist the decision\./);
         if (footer) assert.match(text, footer); else assert.doesNotMatch(text, /Starting again|Start again for turn|missing step/);
@@ -889,7 +896,7 @@ for (const [layout, width] of [['desktop', 1280], ['phone', 390]]) {
         if (footer === lost) assert.equal(text.match(/may cost you a second time/g).length, 1);
         if (!footer) continue;
         const action = footer === lost ? 'resend' : 'restart';
-        const name = action === 'resend' ? 'Request the missing step again for turn 7 · 14:32 (up to 2 model calls)' : 'Start again for turn 7 · 14:32 (up to 15 model calls)';
+        const name = action === 'resend' ? `Request the missing step again for turn 7 · ${clock} (up to 2 model calls)` : `Start again for turn 7 · ${clock} (up to 15 model calls)`;
         assert.equal(await button(name).count(), 1);
         if (reason !== 'text-changed' && reason !== 'answer-lost') continue;
         const before = await commandCount();
@@ -899,12 +906,23 @@ for (const [layout, width] of [['desktop', 1280], ['phone', 390]]) {
         assert.equal(await commandCount(), before + 1, 'one click sends one command');
       }
       const stopped = [{ runId: id(7), saved: 2, reason: 'answer-lost', calls: 2 }];
+      const away = await show('stopped-on-another-branch', { ...empty, stopped, choices: [next],
+        dismissible: [{ ...paid, checkout: 'branch feature/saved-summary' }] });
+      assert.equal(away.match(/belongs to branch feature\/saved-summary/g)?.length, 1);
+      assert.match(away, /may already have been charged.*may cost you a second time/);
+      assert.doesNotMatch(away, /is waiting|can't be found|Request the missing step again/);
+      assert.equal(await button('Read step 1').count(), 1);
+      assert.equal(await button(`Dismiss turn 7 · ${clock}`).count(), 1);
+      const restart = await show('restart-on-another-branch', { ...empty, choices: [next],
+        stopped: [{ ...stopped[0], reason: 'sources-changed' }], dismissible: [{ ...paid, checkout: 'branch main' }] });
+      assert.match(restart, /belongs to branch main\. Switch back to start again/);
+      assert.doesNotMatch(restart, /Start again for turn|Switch back to continue/);
       const many = await show('stopped-more-than-listed', { ...saved, unlisted: 2, stopped, dismissible: [paid], choices: [next] });
       assert.match(many, /2 older stopped runs are no longer listed because at most 8 are shown\./);
       await show('stopped-while-resuming', { ...empty, paused: { ...waiting, runs: 0, resuming: true }, current: target(9),
         stopped: [...stopped, { runId: id(8), saved: 0, reason: 'records-unreadable', calls: 16 }], dismissible: [paid, dismissal(8)] });
       assert.equal(await page.getByRole('button', { name: /Start again for turn|Request the missing step/ }).count(), 0);
-      const dismiss = button('Dismiss turn 7 · 14:32');
+      const dismiss = button(`Dismiss turn 7 · ${clock}`);
       for (const [name, view] of [['paid', held], ['unclear', { ...empty, suspended: held.suspended, stopped, dismissible: [paid], choices: [next] }]]) {
         await show(name, view);
         const before = await commandCount();
@@ -917,11 +935,11 @@ for (const [layout, width] of [['desktop', 1280], ['phone', 390]]) {
       }
       await dismiss.click();
       await button('Dismiss summary').click();
-      await page.getByText(/Dismissed the summary of turn 7 · 14:32/).waitFor();
+      await page.getByText(`Dismissed the summary of turn 7 · ${clock}`).waitFor();
       assert.deepEqual(await lastInput(), { continuation, target: paid, action: 'dismiss', confirmed: true });
       await capture('dismissed');
       await show('unpaid', { ...waitingTurn, next: target(2), paused: { ...waiting, reason: 'not-started' }, dismissible: [free] });
-      await button('Dismiss turn 2 · 14:32').click();
+      await button(`Dismiss turn 2 · ${clock}`).click();
       await page.getByText(/Dismissed the summary of turn 2/).waitFor();
       assert.deepEqual(await lastInput(), { continuation, target: free, action: 'dismiss', confirmed: false });
       await show('resume', { ...empty, suspended: { revision: 5, held: false } });
