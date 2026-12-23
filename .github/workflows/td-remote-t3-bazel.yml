@@ -162,7 +162,7 @@ jobs:
             plugin/t3/test/peerActivityPaired.test.mjs \
             plugin/t3/test/standalone{Conversation,Decisions,HistoryCommands}.test.mjs \
             plugin/t3/test/storedCredentials.test.mjs \
-            plugin/t3/test/providerHook.test.mjs plugin/t3/test/hook{Admission,Credentials}.test.mjs plugin/t3/test/openCodeHook.test.mjs \
+            plugin/t3/test/providerHook.test.mjs plugin/t3/test/hook{Admission,Boundary,Credentials}.test.mjs plugin/t3/test/openCodeHook.test.mjs \
             plugin/t3/test/automation*.test.mjs plugin/t3/test/codegraph.test.mjs
 
       - name: Exercise editor snapshots, MCP, cancellation and worker teardown

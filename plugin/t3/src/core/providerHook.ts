@@ -113,6 +113,10 @@ const validRecord = Schema.is(exchangeRequest);
 // killed hook reports nothing. The process clock starts when the host launches
 // the hook, so this leaves time to recheck the checkout, commit and answer.
 const lastWaitMs = 4_000;
+// A delivery that gave up on the lock may still find its native event saved by
+// another delivery of it. It stops looking at this time on the process clock,
+// which still leaves time to answer before the host stops it.
+const answerByMs = 4_300;
 
 export const captureHook = Effect.fn('TraceDecay.captureHook')(function* (
   root: string, history: string | undefined, provider: unknown, frame: Uint8Array,
@@ -154,5 +158,6 @@ export const captureHook = Effect.fn('TraceDecay.captureHook')(function* (
     const gap = !message ? 'source-unavailable' :
       message.text.length > maxMessageCharacters || (record && !redacted) ? 'source-truncated' : 'source-withheld';
     return record && validRecord(record) ? record : { ...run, operation: 'capture-gap', gap };
-  }, provider === 'opencode' ? nativeRunId : undefined, lastWaitMs);
+  }, provider === 'opencode' ? nativeRunId : undefined, lastWaitMs,
+  nativeRunId === undefined ? undefined : { runId: nativeRunId, answerBy: answerByMs });
 });
