@@ -611,7 +611,7 @@ test('installed rooms follow calls, replay local probes and reject changed sourc
         await button('Back').click();
         await rm(join(root, twin));
         await button('Refresh file').click();
-        await room.getByRole('alert').filter({ hasText: /could not be verified/ }).waitFor();
+        await room.getByRole('alert').filter({ hasText: /no longer in the checkout/ }).waitFor();
         assert.equal(places.at(-1).value.state, 'unavailable');
         assert.equal(await room.getAttribute('data-interior'), null);
         assert.equal(await room.getByRole('region', { name: 'Indexed symbols' }).count(), 0);
