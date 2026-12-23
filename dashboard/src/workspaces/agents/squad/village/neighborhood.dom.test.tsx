@@ -1,7 +1,7 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { districtPlan, parcelLand } from '../../../../../scripts/bramblewick-index/districts.mjs';
-import type { MapQuery, ProjectTravel, TravelPlace } from '../model.ts';
+import type { MapQuery, ProjectTravel, TravelPlace, RepositorySurvey } from '../model.ts';
 import { districtPlaces, districtRoute, surveySize, withoutGlimpses, type DistrictSite } from './coastalDistrict.ts';
 import { surveyPages } from './surveyPage.testHelper.ts';
 import { landNeeded, pageBudget, reach, rowsNear, streetIndex, pageRows } from './neighborhood.ts';
@@ -198,4 +198,15 @@ it('reports a project as finished only after every named page is read', async ()
   expect(index.complete).toBe(true);
   expect(index.settled(0)).toBe(true);
   expect(index.unread({ low: 0, high: 9 })).toBeUndefined();
+});
+
+it('never reads the entrance of another repository as a folder of this one', () => {
+  const entry = { files: 0, changed: 0, extension: '', folder: true };
+  const page = { count: 1, total: 2, entries: [{ ...entry, path: 'api', repository: true, parcel: 0 },
+    { ...entry, path: 'src', files: 1, entrance: { path: 'src', row: 1 } }] };
+  const index = streetIndex();
+  index.record({ directory: '', offset: 0 }, page as unknown as RepositorySurvey, new Set([0]));
+  expect(index.unread({ low: 0, high: 9 })?.directory).toBe('src');
+  index.record({ directory: 'src', offset: 0 }, { ...page, entries: [], total: 0 } as unknown as RepositorySurvey, new Set([1]));
+  expect(index.complete).toBe(true);
 });

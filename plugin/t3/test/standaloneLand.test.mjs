@@ -107,8 +107,8 @@ test('a restart keeps the lots inside a project after its history has moved on',
   /** A new reader, as after a restart. The lots it knows can only come from the store it is given. */
   const doors = async (file, roots = [root]) => {
     const unsaved = [];
-    const lots = file && dashboardLand({ history: file }, roots.map(root => ({ root, placeId: '' })), reason => { unsaved.push(reason); }).lots;
-    const reader = createReader({ workspaceRoot: root, projectId: 'fixture' }, adapter, undefined, undefined, { lots: lots ?? { previous: async () => undefined, save: async () => {} } });
+    const lots = file && dashboardLand({ history: file }, roots.map(root => ({ root, placeId: '', mapId: 'a'.repeat(64) })), reason => { unsaved.push(reason); }).lots;
+    const reader = createReader({ workspaceRoot: root, projectId: 'fixture' }, adapter, undefined, undefined, { map: 'a'.repeat(64), lots: lots ?? { previous: async () => undefined, save: async () => {} } });
     try {
       const found = new Map();
       for (let offset = 0, total = 1; offset < total; offset += 12) {
@@ -226,8 +226,8 @@ test('without a usable store the map still opens, says so and never touches a ch
   };
   const later = change('{"format":2,"places":[]}');
   const older = await launch('one', ['two']);
-  assertApart(await older.map());
-  assert.deepEqual(older.unsaved, ['invalid-record']);
+  await assert.rejects(older.map());
+  assert.deepEqual(older.unsaved, ['newer']);
   assert.equal(change(), later);
 });
 

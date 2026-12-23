@@ -33,7 +33,7 @@ const frontage = streetDoors / 2;
 // The first street of a package reserves its innermost lots for a square.
 // Every door on that street carries the reservation above its lot number, so
 // any page that shows one of those doors can lay out the same square.
-const squareUnit = 2 ** 40;
+export const squareUnit = 2 ** 40;
 const squareCode = (lots, side) => 2 * lots - 1 + side;
 export function parcelLand(parcel) {
   const code = Math.floor(parcel / squareUnit);
@@ -118,6 +118,8 @@ const roomFor = (rows, end) =>
 const reservation = 2;
 /** The most paths a survey remembers, so that its saved form stays within the reader's cache. */
 const memory = 160_000;
+/** How many paths may hold lots before the ones gone longest give theirs up. */
+export const lotLimit = peak => Math.min(reservation * peak, memory);
 
 /** The most a hill rises. Its steepest road climbs one in five. */
 const hillTop = 12;
@@ -146,8 +148,9 @@ export function districtPlan(paths) {
 /**
  * `key` names departed paths, which a saved survey knows only by digest. A
  * `keyed` previous survey uses it for the paths that were present too.
+ * `held` says which departed names still stand in another worktree. Their lots are never given up.
  */
-export function districtSurvey(paths, { previous, history = [], key = path => path } = {}) {
+export function districtSurvey(paths, { previous, history = [], key = path => path, held = () => false } = {}) {
   const parcels = new Map();
   const streets = new Map();
   const vacant = [];
@@ -191,13 +194,15 @@ export function districtSurvey(paths, { previous, history = [], key = path => pa
 
   /** Give up the lots gone longest once more are reserved than the town may keep. */
   function release() {
-    let excess = gone.size + present - Math.min(reservation * peak, memory);
+    let excess = gone.size + present - lotLimit(peak);
     if (excess <= 0) return;
     const owners = new Map();
     for (const street of [...streets.values(), ...closed.values()])
       for (const [from, to] of street.runs ?? []) for (let row = from; row < to; row++) owners.set(row, street);
     for (const [id, parcel] of gone) {
-      if (!excess--) break;
+      if (!excess) break;
+      if (held(id)) continue;
+      excess--;
       gone.delete(id);
       const street = owners.get(rowOf(parcel));
       if (street) (street.free ??= []).push(parcel);
@@ -409,7 +414,9 @@ export function districtSurvey(paths, { previous, history = [], key = path => pa
     for (const [present, departed] of [[streets, closed], [parcels, gone]]) {
       const left = [...present].filter(([name]) => !active.has(name));
       for (const [name] of left) present.delete(name);
-      for (const [id, held] of left.map(([name, held]) => [key(name), held]).sort(byName)) departed.set(id, held);
+      // By lot, which is the same on every machine. A key can be salted. The order of streets decides nothing.
+      if (present === parcels) left.sort((a, b) => a[1] % squareUnit - b[1] % squareUnit);
+      for (const [name, held] of left) departed.set(key(name), held);
     }
     release();
   }

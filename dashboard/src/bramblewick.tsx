@@ -1,5 +1,5 @@
 import type { LandClaim } from './workspaces/agents/squad/village/landClaims.ts';
-import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { LocalReplay } from './workspaces/agents/squad/LocalReplay.tsx';
 import { SquadView } from './workspaces/agents/squad/SquadView.tsx';
@@ -10,7 +10,7 @@ import type {
 } from './workspaces/agents/squad/model.ts';
 
 type Address = { projectId: string; checkoutId: string };
-type Checkout = Address & { label: string };
+type Checkout = Address & { label: string; within?: string; path?: string };
 type Query = <T>(method: string, input: object, signal: AbortSignal) => Promise<T>;
 type Cursor = { offset: number; continuation: string } | null;
 type Directory = Exclude<RepositorySurvey, { source: 'indexed' }> & {
@@ -151,12 +151,15 @@ export function WalkPicker({ current, places, query, gates, home, location, walk
   </select>;
 }
 
-function CheckoutWorld({ projects, current: id, query, gates, close, source }: Options) {
+function CheckoutWorld({ projects: opened, current: id, query, gates, close, source }: Options) {
+  // Repositories come and go inside a folder while its streets stay open.
+  const [projects, setProjects] = useState(opened);
   const { travel, work, model } = useMemo(() => {
     const withdraw = () => close(id, true);
     const readers = new Map(projects.map(row => [row.checkoutId, checkoutReaders(row, query, withdraw)]));
-    const places = projects.map(({ label, checkoutId }) => ({
+    const places = projects.map(({ label, checkoutId, within, path }): TravelPlace => ({
       id: checkoutId, label, group: 'Local checkouts', generation: checkoutId,
+      ...(within && { within, project: rootOf(projects, within) }), ...(path !== undefined && { path }),
     }));
     const selected = projects.find(row => row.checkoutId === id)!;
     const travel: ProjectTravel = {
@@ -198,8 +201,12 @@ function CheckoutWorld({ projects, current: id, query, gates, close, source }: O
       const { signal } = active = new AbortController();
       try {
         const listed = await query<Checkout[]>('projects', {}, signal);
-        if (!signal.aborted && projects.some(row => !listed.some(other =>
-          row.projectId === other.projectId && row.checkoutId === other.checkoutId))) close(id, true);
+        if (signal.aborted) return;
+        const kept = (row: Checkout) => listed.some(other => row.projectId === other.projectId && row.checkoutId === other.checkoutId);
+        // Losing a grant ends the visit. Losing a repository inside a folder takes only its own streets away.
+        if (projects.some(row => (!row.within || row.checkoutId === id) && !kept(row))) return close(id, true);
+        const members = (rows: Checkout[]) => JSON.stringify(rows.filter(row => row.within).map(row => row.checkoutId).sort());
+        if (members(projects) !== members(listed)) setProjects(listed);
       } catch {
         if (!signal.aborted) close(id, true);
       }
@@ -220,6 +227,12 @@ function CheckoutWorld({ projects, current: id, query, gates, close, source }: O
         projectTravel={travel} projectWork={work} />
     </LocalReplay>
   </>;
+}
+
+/** The granted checkout or folder that a member belongs to. */
+function rootOf(projects: readonly Checkout[], id: string): string {
+  const within = projects.find(row => row.checkoutId === id)?.within;
+  return within ? rootOf(projects, within) : id;
 }
 
 export function openWorld(dialog: HTMLDialogElement, options: Options) {

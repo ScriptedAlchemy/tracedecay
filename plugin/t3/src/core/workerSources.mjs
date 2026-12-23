@@ -177,7 +177,7 @@ export const verified = Effect.fn('TraceDecay.verifySample')(function* (root, sn
 });
 
 export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
-  root, path, { other, compare = false, partial = false, terms, retained, visiblePaths, placeExtensions, editorDocuments },
+  root, path, { other, compare = false, partial = false, terms, retained, visiblePaths, placeExtensions, editorDocuments, own },
 ) {
   const include = placeExtensions ? name => name === path || placeExtensions.has(placeSuffix(name)) : source;
   const tagged = !path && terms?.literals?.length;
@@ -278,7 +278,7 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
     }
     candidates = ordered;
   }
-  const files = [];
+  let files = [];
   let size = 0, failed = 0, opens = 0, matched = 0, relevantOmitted = 0;
   for (const { name, priority } of candidates) {
     if (editorDocuments?.has(name)) continue;
@@ -313,6 +313,9 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
       files.push({ path, source: document.text, size: document.size, sha: document.digest, editor: true });
     }
   }
+  // The index can still name files of a folder that became another checkout.
+  if (own) files = yield* own(files);
+  if (own && !compare && [path, other].some(name => name && !files.some(file => file.path === name))) return null;
   const fingerprint = digest(JSON.stringify([root, head, files.map(file => [file.path, file.sha]).sort()]));
   return { files, head, fingerprint, omitted: paths.size - files.length, listed: listed.size, candidates: candidates.length, failed,
     relevant: { matched, omitted: relevantOmitted, prefix, timedOut: hints.timedOut } };

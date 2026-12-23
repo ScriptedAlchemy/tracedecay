@@ -10,6 +10,7 @@ import {
   hostedSummaryHistoryTool, hostedSummarySourceDefinition, readHostedSummary,
 } from './lcm/hostedDefinition.ts';
 import { landCollection } from './land.ts';
+import { mapCollection } from './savedMaps.ts';
 import { comparePeerActivity, comparePeerActivityTool, readActivity, threadActivityTool } from './peerActivity.ts';
 import { readCode, readRepositories } from './codeQueryDefinition.ts';
 import { readCodeLineage } from './lineage/definition.ts';
@@ -17,7 +18,7 @@ import { discoverDelegationTool, readDelegationDiscovery } from './delegation/di
 import { readDelegation } from './delegation/expand.ts';
 import { readDecisions } from './decisionSearchDefinition.ts';
 import { boatChecks, decisionDomain, decisions, readImpact } from './impact.ts';
-import { generationModels, identity, openIssues, readSquad, projectRepositories, projectSurvey, projectLand, threadSurvey, projectGraph, threadGraph, projectPlaces, threadPlaces } from './schema.ts';
+import { generationModels, identity, openIssues, readSquad, projectRepositories, projectMembers, projectSurvey, projectLand, threadSurvey, projectGraph, threadGraph, projectPlaces, threadPlaces } from './schema.ts';
 import { memoryPlanToken, summaryPlanToken, summaryReadToken } from './services.ts';
 import { backgroundConsumerInventoryToken, backgroundConsumerPlanToken } from './backgroundConsumer.ts';
 
@@ -34,19 +35,22 @@ declare const __TRACEDECAY_RESOURCES__: readonly FeatureProjectWorkerResource[];
 function projectWorker(resources: readonly FeatureProjectWorkerResource[]) {
   return {
     ...(resources[0] && { resources: [resources[0], ...resources.slice(1)] as const }),
+    // Raising this deletes the worker's cache, where development builds kept their lots.
     localId: 'project', version: 18, evidence: { version: '2' },
     restart: { attempts: 3, delayMs: 500 },
   } as const;
 }
+/** Also runs for an archived project, whose land nobody else would know. */
+export const landWorker = { localId: 'land', version: 1, includeArchived: true, restart: { attempts: 3, delayMs: 500 } } as const;
 export const worker = projectWorker(typeof __TRACEDECAY_RESOURCES__ === 'undefined' ? [] : __TRACEDECAY_RESOURCES__);
 
 export function traceDecayRelease(nodeEntry: string, webEntry: string, resources: readonly FeatureProjectWorkerResource[] = []): FeaturePluginRelease {
   return {
     ...identity, ...featureHostCompatibility, format: 29,
     evidence: { version: '3', openIssues: true },
-    projectWorkers: [projectWorker(resources)],
+    projectWorkers: [projectWorker(resources), landWorker],
     projectStorage: [collection, decisions, hostedSummaryCollection, adoptionCollection.declaration, decisionFeedbackCollection,
-      decisionReviewReceiptCollection, landCollection],
+      decisionReviewReceiptCollection, landCollection, mapCollection],
     domains: [decisionDomain, hostedSummaryDomain, decisionCurationDomain, decisionReviewDomain], contexts: [recall],
     finalizations: [hostedSummaryFinalization],
     providedServices: [
@@ -86,7 +90,7 @@ export function traceDecayRelease(nodeEntry: string, webEntry: string, resources
       description: 'Read the latest cited summary of this thread with empty input. Summaries require explicit opt-in. Check the state before using the result. This read never starts generation.',
     }, discoverDelegationTool, { ...hostedSummaryHistoryTool, descendantRead: true }, threadActivityTool, comparePeerActivityTool],
     operations: [
-      projectRepositories, projectSurvey, projectLand, threadSurvey, projectGraph, threadGraph, projectPlaces, threadPlaces, openIssues, boatChecks, readSquad, readImpact, readCode, readRepositories, readCodeLineage, readDelegationDiscovery, readDelegation, readDecisions,
+      projectRepositories, projectMembers, projectSurvey, projectLand, threadSurvey, projectGraph, threadGraph, projectPlaces, threadPlaces, openIssues, boatChecks, readSquad, readImpact, readCode, readRepositories, readCodeLineage, readDelegationDiscovery, readDelegation, readDecisions,
       readActivity, comparePeerActivity, readHostedSummary, hostedSummarySourceDefinition,
       hostedSummaryHistoryDefinition, readDecisionCuration, readModelReview, generationModels,
       readAdoptedDecisions, readAdoptedSummaries,

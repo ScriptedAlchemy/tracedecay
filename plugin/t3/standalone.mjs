@@ -9,7 +9,7 @@ const hooked = hook !== undefined && await hook.runHookCommand(args);
 const application = hooked ? undefined : await import(/* webpackIgnore: true */ './application.mjs');
 
 export const {
-  adoptHistory, createClient, openStandaloneQueries, runCommand, standalone, standaloneAutomation, standaloneConversation,
+  adoptHistory, checkoutSessions, createClient, openStandaloneQueries, runCommand, standalone, standaloneAutomation, standaloneConversation,
   standaloneDecisions,
 } = application ?? {};
 

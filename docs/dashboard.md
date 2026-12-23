@@ -61,15 +61,21 @@ as the map file was in use.
 
 If the map cannot be saved, the dashboard still opens and prints one
 `map-not-saved` line with the file and the reason. It never replaces a file it
-cannot read. The file keeps the 1,024 most recently opened checkouts, and about
+cannot read. If a newer TraceDecay saved the map, the dashboard prints
+`map-refused` and does not open its streets, because planning them again would
+move every building. Update TraceDecay, or name another file.
+
+Worktrees of one repository share its file positions, so a branch keeps its
+buildings when it merges. A map file from a development build is brought over
+once. If its worktrees had different maps, the first checkout you name wins.
+The file keeps the 1,024 most recently opened checkouts, and about
 64 MB of file positions. Access still comes only from the command and
 `--dashboard-projects`; a saved place never opens a checkout.
 
 What stays in place:
 
 - A project keeps its place, a file keeps its lot, and a folder keeps its streets
-  and its hill, for as long as the map remembers it. Maps saved by development
-  builds are planned once more. From the first beta on, nothing moves.
+  and its hill, for as long as the map remembers it. From the first beta on, nothing moves.
 - A path that leaves the checkout keeps its lot reserved. Switch branches, stash,
   rebase or check out an old commit, and the path stands where it stood when it
   returns. New files are never built on a reserved lot.
@@ -79,12 +85,32 @@ What stays in place:
   of a file that is present is never given up.
 
 What counts as new: a renamed or moved file, and a checkout you move, copy or
-clone again. Each linked worktree is a checkout with its own place and lots. Two
-dashboards on the same checkout share one map.
+clone again. Each linked worktree has its own place on the coast, and the lots
+of its repository. Two dashboards on the same checkout share one map.
+
+## Open a folder of repositories
+
+The path you open can be a folder that is not a Git checkout. The dashboard
+finds the repositories inside it and reads each one as its own checkout, with
+its own revision, land and files. A checkout can also hold submodules and nested
+repositories. Choose one in the **Checkout** picker, or open its entrance.
+
+- A repository is opened only if its `.git` folder is inside its own folder, or
+  its Git data names that folder. A link that leaves the folder is never followed.
+- A submodule that isn't checked out keeps an entrance that says so.
+- A repository that `ignoreRepositories` in the folder's `t3.json` names stays
+  closed, however the file spells its path. So does a bare repository, which has
+  no files checked out.
+- Files of the folder itself show names and sizes. There is no revision, so they
+  have no source view or code links. Hidden files and `node_modules` are left out.
+- Up to 128 repositories and 20,000 loose files are listed, nearest the top first.
+- A repository you add appears after **Refresh checkout**. It gets new land, and
+  nothing else moves.
+- Withdrawing the folder withdraws everything inside it.
 
 To authorize additional checkouts for this listener, pass
-`--dashboard-projects /path/to/projects.json` at launch. Use absolute Git
-worktree roots in the operator-owned JSON file. For example:
+`--dashboard-projects /path/to/projects.json` at launch. Use absolute paths of
+Git worktrees or folders in the operator-owned JSON file. For example:
 
 ```json
 [

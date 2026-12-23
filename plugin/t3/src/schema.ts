@@ -4,7 +4,8 @@ import { FeatureProjectStorageCursor, FeatureProjectStorageError } from '@t3tool
 import * as Schema from 'effect/Schema';
 import * as SchemaGetter from 'effect/SchemaGetter';
 import { ProviderChoice } from './generationModel.ts';
-import { Places, RepositoryGraph, Survey, graphInput, placesInputFor, surveyInput } from './core/survey.ts';
+import { codePath } from './core/path.ts';
+import { Places, RepositoryGraph, Survey, closedMember, graphInput, placesInputFor, submoduleSteps, surveyInput } from './core/survey.ts';
 
 export { Places, RepositoryGraph, Survey };
 
@@ -168,7 +169,11 @@ const survey = {
   version: '1', access: 'read', input: surveyInput, output: Survey, error: FeatureProjectStorageError,
 } as const;
 const projectRepositoryId = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}\.[a-f0-9]{64}$/));
-const projectSelection = Schema.fieldsAssign({ repository: Schema.optionalKey(projectRepositoryId) });
+/** A checkout inside the project: a repository T3 lists, then submodules that it or the project's own checkout records. */
+export const memberSelection = {
+  repository: Schema.optionalKey(projectRepositoryId), submodule: Schema.optionalKey(submoduleSteps),
+};
+const projectSelection = Schema.fieldsAssign(memberSelection);
 export const projectRepositories = defineFeatureOperation({
   localId: 'project-repositories', version: '1', scope: 'project', access: 'read',
   input: Schema.Record(Schema.String, Schema.Never),
@@ -179,15 +184,42 @@ export const projectRepositories = defineFeatureOperation({
   error: FeatureProjectStorageError,
 });
 
+const memberKey = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
+/**
+ * Every checkout inside a project. `key` names the place it stands at, and its
+ * land is saved under it. `generation` changes with the checkout. A repository
+ * T3 tracks outside the project's folder has no path there.
+ */
+export const ProjectMember = Schema.Struct({
+  key: memberKey, name: Schema.String.check(Schema.isMaxLength(96)),
+  /** The entrance: a path in the checkout or folder that contains this one. `within` names it, unless it is the project itself. */
+  path: Schema.optionalKey(codePath), within: Schema.optionalKey(memberKey),
+  ...memberSelection,
+  generation: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(129))),
+  checkoutId: Schema.optionalKey(memberKey), closed: Schema.optionalKey(closedMember),
+});
+export const projectMembers = defineFeatureOperation({
+  localId: 'project-members', version: '1', scope: 'project', access: 'read',
+  input: Schema.Record(Schema.String, Schema.Never),
+  output: Schema.Struct({
+    /** The address of the project's own folder, when it can be read. */
+    checkoutId: Schema.optionalKey(memberKey),
+    members: Schema.Array(ProjectMember).check(Schema.isMaxLength(128)),
+    /** Some checkouts were not reached in time or did not fit. Asking again continues. */
+    partial: Schema.Boolean,
+  }),
+  error: FeatureProjectStorageError,
+});
+
 const checkoutRepositoryId = Schema.String.check(Schema.isBetweenLength(1, 512));
 const selectable = Schema.fieldsAssign({ repository: Schema.optionalKey(checkoutRepositoryId) });
 // Only add a selector. The locate check still applies to the original survey fields.
-const repositorySurvey = (id: typeof projectRepositoryId) => surveyInput.mapFields(
-  fields => ({ ...fields, repository: Schema.optionalKey(id) }), { unsafePreserveChecks: true },
-);
-export const projectSurvey = defineFeatureOperation({ ...survey, input: repositorySurvey(projectRepositoryId), localId: 'project-map', scope: 'project' });
+export const projectSurvey = defineFeatureOperation({
+  ...survey, input: surveyInput.mapFields(fields => ({ ...fields, ...memberSelection }), { unsafePreserveChecks: true }),
+  localId: 'project-map', scope: 'project',
+});
 export const threadSurvey = defineFeatureOperation({
-  ...survey, input: repositorySurvey(checkoutRepositoryId), localId: 'checkout-map', scope: 'thread',
+  ...survey, input: surveyInput.mapFields(fields => ({ ...fields, repository: Schema.optionalKey(checkoutRepositoryId) }), { unsafePreserveChecks: true }), localId: 'checkout-map', scope: 'thread',
 });
 
 const landCount = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
@@ -200,7 +232,7 @@ export const LandRecord = Schema.Struct({
 });
 export const projectLand = defineFeatureOperation({
   localId: 'project-land', version: '1', scope: 'project', access: 'read',
-  input: Schema.Struct({ more: Schema.optionalKey(Schema.Boolean) }),
+  input: Schema.Struct({ more: Schema.optionalKey(Schema.Boolean), ...memberSelection }),
   output: LandRecord,
   error: FeatureProjectStorageError,
 });
@@ -217,7 +249,7 @@ const places = {
   version: '2', access: 'read', output: Places, error: FeatureProjectStorageError,
 } as const;
 export const projectPlaces = defineFeatureOperation({
-  ...places, input: placesInputFor({ repository: Schema.optionalKey(projectRepositoryId) }),
+  ...places, input: placesInputFor(memberSelection),
   localId: 'project-places', scope: 'project',
 });
 export const threadPlaces = defineFeatureOperation({

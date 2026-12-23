@@ -49,6 +49,7 @@ export type SavedDistrictSurvey = Omit<DistrictSurvey, 'entrances' | 'posts'> & 
 
 export const streetDoors: number;
 export const bandRows: number;
+export const squareUnit: number;
 export function parcelLand(parcel: number): { readonly slot: number; readonly square?: PackageSquare };
 export function districtPlan(paths: Iterable<string>): ReadonlyMap<string, number>;
 export function districtSurvey(paths: Iterable<string>, options?: {
@@ -56,7 +57,11 @@ export function districtSurvey(paths: Iterable<string>, options?: {
   history?: readonly Iterable<string>[];
   /** Names a departed path. It must stay the same for as long as the survey is retained. */
   key?: (path: string) => string;
+  /** Departed names that still stand in another worktree. Their lots are never given up. */
+  held?: (name: string) => boolean;
 }): DistrictSurvey;
+/** How many paths may hold lots before the ones gone longest give theirs up. */
+export function lotLimit(peak: number): number;
 export function inStreetOrder<E extends { readonly path: string; readonly folder: boolean }>(survey: DistrictSurvey, entries: E[]): E[];
 export function neighbourhood(survey: DistrictSurvey, directory: string): {
   readonly row: number; readonly post?: boolean; readonly begins: readonly string[]; readonly district: string; readonly civic: boolean;
