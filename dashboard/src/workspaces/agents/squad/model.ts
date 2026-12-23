@@ -562,7 +562,6 @@ export interface SquadViewProps {
   readonly renderEvidence?: (actor: Actor) => ReactNode;
   readonly onInspectFile?: (actor: Actor, path: string, camera?: VillageViewpoint) => void;
   readonly onOpenRequest?: (owner: RequestOwner) => Promise<void>;
-  readonly utilityControls?: ReactNode;
   readonly projectTravel?: ProjectTravel | undefined;
 }
 
