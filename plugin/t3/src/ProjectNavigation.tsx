@@ -2,6 +2,7 @@ import type { PluginProjectDestination, PluginProjectNavigation, WorkspaceAction
 import type { ProjectTravel } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import { createContext, useCallback, useContext, useMemo, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 
+import { mapNotice, noteMap, noticeScope } from './mapNotice.ts';
 import { squadForProject } from './projection.ts';
 import { readPages } from './readPages.ts';
 import { identity, projectGraph, projectPlaces, projectLand, projectSurvey, readSquad } from './schema.ts';
@@ -135,6 +136,7 @@ export function ProjectNavigation({ environmentId, projectId, navigation, childr
       if (!result.ok) throw new Error('Project land unavailable');
       return result.value;
     } : undefined, [read, select]);
+  const saved = useSyncExternalStore(mapNotice.subscribe, () => mapNotice.get(noticeScope(environmentId, projectId)));
   const travel: ProjectTravel | undefined = current ? {
     title: current.label,
     currentId: projectId,
@@ -144,6 +146,7 @@ export function ProjectNavigation({ environmentId, projectId, navigation, childr
       async readRegion(id, query, signal) {
         const { scope, selection } = select(id);
         const result = await read(identity, projectSurvey, { ...query, ...selection }, { scope, signal, deadlineMs: 20000 });
+        if (!query.search && !query.filesOnly && !query.branches) noteMap(noticeScope(environmentId, scope.projectId), result);
         if (!result.ok) throw new Error('Project streets unavailable');
         return result.value;
       },
@@ -172,6 +175,7 @@ export function ProjectNavigation({ environmentId, projectId, navigation, childr
   </div>;
   return <div className="td-project-navigation-shell">
     {controls}
+    {saved && <p className="td-project-map-notice" role="status">{saved}</p>}
     <div className="td-project-navigation-content"><Travel value={travel}>{children}</Travel></div>
   </div>;
 }

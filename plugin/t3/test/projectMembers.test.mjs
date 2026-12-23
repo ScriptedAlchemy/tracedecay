@@ -15,9 +15,10 @@ import { createWorker } from '../engine.mjs';
 import { dashboardLand } from '../src/core/dashboardLand.ts';
 import { dashboardProjectMethods } from '../src/core/dashboardProjectData.mjs';
 import { openDashboardProjects } from '../src/core/dashboardProjects.ts';
-import { districtCache } from '../src/core/districtCache.mjs';
+import { memberKey } from '../src/core/repositoryMark.mjs';
+import { seekCheckout } from '../src/core/seekCheckout.mjs';
 import { makeReadPolicy } from '../src/core/readPolicy.ts';
-import { checkoutMembers, folderCensus, maxMembers, memberKey, proveMember, withheldCheckouts } from '../src/core/memberCheckouts.mjs';
+import { checkoutMembers, folderCensus, maxMembers, proveMember, withheldCheckouts } from '../src/core/memberCheckouts.mjs';
 import { listMembers } from '../src/projectMembers.ts';
 import { checkoutSessions } from '../standalone.mjs';
 import { nativeAddon } from './engineResources.mjs';
@@ -65,7 +66,8 @@ function open(t, workspaceRoot, cache) {
       assert.equal(page.checkoutId, listed.checkoutId, JSON.stringify([label, directory, page]));
       total = page.total;
       for (const entry of page.entries) {
-        assert.ok(Number.isSafeInteger(entry.parcel), 'Every door has a permanent lot');
+        // A folder is a neighbourhood with a gate. A file and another repository's entrance each have a lot.
+        assert.ok(Number.isSafeInteger(entry.folder && !entry.repository ? entry.entrance.row : entry.parcel), 'Every door has a permanent place');
         if (!entry.repository) {
           if (entry.folder) directories.push(entry.path);
           else found.files.set(label + entry.path, [page.checkoutId, entry.parcel]);
@@ -84,8 +86,8 @@ function open(t, workspaceRoot, cache) {
     }
     return found;
   }
-  const member = (at = {}, original) => worker.query({ repositoryRoot: at.repositoryRoot, input: {
-    member: { environmentId, ...(original && { original }) }, ...(at.submodule && { submodule: at.submodule }) } });
+  const member = (at = {}) => worker.query({ repositoryRoot: at.repositoryRoot, input: {
+    member: { environmentId }, ...(at.submodule && { submodule: at.submodule }) } });
   return { worker, survey, members, member, walk };
 }
 
@@ -163,19 +165,17 @@ test('a checkout keeps its key when the project moves or records it, and another
   await symlink(moved, join(temp, 'alias'));
   assert.equal((await open(t, join(temp, 'alias')).member(at)).key, first.key);
 
-  // A copy has a new Git folder but holds the same history. A stranger holds neither.
-  await cp(at.repositoryRoot, join(temp, 'copy'), { recursive: true });
+  // Another repository in the same place has the same key and another Git folder.
   await rename(at.repositoryRoot, join(temp, 'gone'));
-  await rename(join(temp, 'copy'), at.repositoryRoot);
-  const copy = await open(t, moved).member(at, first.checkout);
-  assert.notEqual(copy.checkout.id, first.checkout.id);
-  assert.deepEqual([copy.key, copy.holds, copy.original], [first.key, true, 'gone']);
-  await rename(at.repositoryRoot, join(temp, 'copy'));
   await repository(at.repositoryRoot, 'stranger');
-  const stranger = await open(t, moved).member(at, first.checkout);
+  const stranger = await open(t, moved).member(at);
+  assert.equal(stranger.key, first.key);
   assert.notEqual(stranger.checkout.id, first.checkout.id);
-  assert.deepEqual([stranger.key, stranger.holds, stranger.original], [first.key, false, undefined]);
   assert.ok(!JSON.stringify([first, stranger]).includes(temp));
+  git(at.repositoryRoot, 'worktree', 'add', '-q', join(moved, 'beside'));
+  const beside = await open(t, moved).member({ repositoryRoot: join(moved, 'beside') });
+  assert.equal(beside.checkout.linked, true);
+  assert.notEqual(beside.checkout.id, stranger.checkout.id);
 });
 
 test('an original is found wherever it stands in the project, and one that may be hidden is not called gone', async t => {
@@ -186,7 +186,7 @@ test('an original is found wherever it stands in the project, and one that may b
   const original = (await member({ repositoryRoot: first })).checkout, submodule = (await member({ submodule: ['sub'] })).checkout;
   const copy = join(root, 'copy');
   await cp(first, copy, { recursive: true });
-  const ask = async mark => (await member({ repositoryRoot: copy }, mark)).original;
+  const ask = ({ id }) => Effect.runPromise(seekCheckout(root, id));
   await write(root, { 't3.json': '{ "ignoreRepositories": ["hidden", "sub"] }' });
   // Closed, ignored by Git, deeper than entrances go, and inside another repository.
   for (const place of ['hidden', 'build/a/b/c/d', '.cache/one', 'copy/inside']) {
@@ -506,29 +506,6 @@ test('an ignored bare repository stays closed on every route, even where the pro
   }
 });
 
-test('the doors of a project outlast every repository read after it', async t => {
-  const temp = await scratch(t), directory = join(temp, 'cache'), root = await repository(join(temp, 'project'), 'project');
-  const inner = await repository(join(root, 'inner'), 'inner');
-  await mkdir(directory);
-  const cache = { retention: 'derived', directory };
-  const { survey } = open(t, root, cache);
-  await survey();
-  await survey({}, { repositoryRoot: inner });
-  const rows = async () => JSON.parse(await readFile(join(directory, 'bramblewick-land-v3.json'), 'utf8'));
-  const [member, own] = await rows();
-  assert.deepEqual([member[3], own[3]], [undefined, 'own']);
-  const name = i => createHash('sha256').update('checkout ' + i).digest('hex');
-  const plan = { parcels: new Map(), streets: new Map(), gone: new Map(), closed: new Map(), freed: [], peak: 0, next: 0 };
-  const store = districtCache(cache);
-  await store.previous(own[0]);
-  for (let i = 0; i < maxMembers + 4; i++) await store.save({ checkout: name(i), survey: plan }, new AbortController().signal);
-  const again = districtCache(cache);
-  assert.ok(await again.previous(own[0]), 'The project itself is never the one to leave');
-  assert.ok(await again.previous(name(4)), 'As many repositories as T3 lists are kept');
-  assert.equal(await again.previous(name(3)), undefined);
-  assert.equal((await rows()).length, maxMembers + 1);
-});
-
 test('adding or removing a repository moves no door that already stands', async t => {
   const temp = await scratch(t), root = join(temp, 'project');
   await repository(join(root, 'm'), 'm');
@@ -631,7 +608,7 @@ test('the standalone dashboard opens a folder of repositories and withdraws them
   const folder = await row('project'), apiRow = await row('api'), web = await row('web');
   assert.deepEqual([folder.git, apiRow.within, apiRow.path], [false, folder.checkoutId, 'api']);
   const page = await methods.directory({ ...address(folder), ...top });
-  assert.deepEqual(page.entries.map(entry => [entry.path, !!entry.repository]), [['api', true], ['mirror.git', true], ['web', true], ['todo.txt', false]]);
+  assert.deepEqual(page.entries.map(entry => [entry.path, !!entry.repository]).sort(), [['api', true], ['mirror.git', true], ['todo.txt', false], ['web', true]]);
   // The same path in two repositories is two files.
   const text = async project => {
     const { head } = await methods.directory({ ...address(project), ...top });

@@ -1,5 +1,5 @@
 import { parcelLand } from '../../../../../scripts/bramblewick-index/districts.mjs';
-import type { RepositorySurvey } from '../model.ts';
+import type { Entrance, RepositorySurvey } from '../model.ts';
 import { surveySize } from './coastalDistrict.ts';
 import { avenuePitch, laneSpacing } from './avenue.ts';
 import { censusRows } from './landClaims.ts';
@@ -19,14 +19,15 @@ export type PageAddress = { readonly directory: string; readonly offset: number 
 type Span = { low: number; high: number };
 
 const pageKey = ({ directory, offset }: PageAddress) => JSON.stringify([directory, offset]);
-const order = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
-const prefix = ({ directory }: PageAddress) => directory && directory + '/';
-const byAddress = (a: PageAddress, b: PageAddress) => order(prefix(a), prefix(b)) || a.offset - b.offset;
 
-/** The census lots of a page. Readers without a census have no permanent address to stream. */
-export function pageRows({ entries }: Pick<RepositorySurvey, 'entries'>) {
-  const rows = new Set<number>();
-  for (const { parcel } of entries) {
+/**
+ * The census lots of a page, and its folder's gate on the first one. A subfolder stands on its own
+ * page's rows. Readers without a census have no permanent address to stream.
+ */
+export function pageRows({ entries, neighbourhood }: Pick<RepositorySurvey, 'entries' | 'neighbourhood'>, offset = 0) {
+  const rows = new Set<number>(neighbourhood && !offset ? [neighbourhood.row] : []);
+  for (const { parcel, entrance } of entries) {
+    if (entrance) continue;
     if (parcel === undefined || !Number.isSafeInteger(parcel) || parcel < 0) return;
     rows.add(Math.floor(parcelLand(parcel).slot / surveySize));
   }
@@ -34,9 +35,10 @@ export function pageRows({ entries }: Pick<RepositorySurvey, 'entries'>) {
 }
 
 /** The terraces a project must own before this page can stand on its land. */
-export function landNeeded({ directory }: PageAddress, survey: RepositorySurvey, first: number) {
-  return Math.max(directory ? 0 : censusRows(survey.count), Math.ceil((first + survey.entries.length) / surveySize),
-    ...[...pageRows(survey) ?? []].map(row => row + 1));
+export function landNeeded({ directory, offset }: PageAddress, survey: RepositorySurvey, first: number) {
+  const rows = pageRows(survey, offset);
+  return Math.max(directory ? 0 : censusRows(survey.count), rows ? 0 : Math.ceil((first + survey.entries.length) / surveySize),
+    ...[...rows ?? [], ...known(survey).map(({ row }) => row)].map(row => row + 1));
 }
 
 /** Lanes walked between two places. Another avenue is reached along the cross street of its band. */
@@ -103,19 +105,32 @@ export function rowsNear(centre: Place, distance: number, estates: ReadonlyMap<s
   return spans;
 }
 
-// A street page says which terraces it occupies, but no reader can say which
-// directory owns a terrace. Remember where visited pages stand and which
-// directories they name. A package lays its folders out in this same
-// depth-first order, so the pages already read point to the terrace ahead.
+/** Every street a page names: its subfolders, the ones its gate points to, and those before and after it. */
+function known({ entries, neighbourhood }: Pick<RepositorySurvey, 'entries' | 'neighbourhood'>): Entrance[] {
+  const { ways = [], previous, next } = neighbourhood ?? {};
+  return [...entries, ...ways].flatMap(({ entrance }) => entrance ?? []).concat(previous ?? [], next ?? []);
+}
+
+// A page says which terraces it occupies and which streets begin near it, each
+// with its first terrace. Remember both. The street that begins last before a
+// terrace owns it, or an annex does, which only reading on can tell.
 export function streetIndex() {
-  const pages = new Map<string, PageAddress & { rows: ReadonlySet<number> }>();
-  const frontier = new Map<string, PageAddress>();
+  type Page = PageAddress & { rows: ReadonlySet<number> };
+  const pages = new Map<string, Page>();
+  // `folders` marks a directory listing that goes on with more subfolders.
+  const frontier = new Map<string, PageAddress & { row: number; folders?: boolean }>();
   let settled: Set<number> | undefined;
-  function expect(address: PageAddress) {
+  function expect(address: PageAddress, row: number, folders = false) {
     const key = pageKey(address);
-    if (!pages.has(key) && pages.size + frontier.size < addressBudget) frontier.set(key, address);
+    if (!pages.has(key) && pages.size + frontier.size < addressBudget) frontier.set(key, { ...address, row, folders });
   }
-  expect({ directory: '', offset: 0 });
+  expect({ directory: '', offset: 0 }, 0);
+  /** Where a street goes on past the pages already read, while those still hold files. */
+  function onward(directory: string) {
+    const next = [...frontier.values()].find(page => page.directory === directory && page.offset > 0);
+    const last = next && [...pages.values()].filter(page => page.directory === directory).reduce((a, b) => a.offset > b.offset ? a : b);
+    return last?.rows.size ? { next: next!, reached: Math.max(...last.rows) } : undefined;
+  }
   return {
     record(address: PageAddress, survey: RepositorySurvey, rows: ReadonlySet<number>) {
       const key = pageKey(address);
@@ -123,11 +138,16 @@ export function streetIndex() {
       pages.set(key, { ...address, rows });
       settled = undefined;
       const next = address.offset + survey.entries.length;
-      if (survey.entries.length && next < survey.total) expect({ directory: address.directory, offset: next });
-      // The streets behind another repository's entrance are read through that repository.
-      for (const entry of survey.entries) if (entry.folder && !entry.repository) expect({ directory: entry.path, offset: 0 });
+      const start = survey.neighbourhood?.row ?? survey.entrance?.row ?? Math.min(...rows, Infinity);
+      if (survey.entries.length && next < survey.total) expect({ directory: address.directory, offset: next }, start,
+        !!survey.entries.at(-1)!.entrance);
+      for (const { path, row } of known(survey)) expect({ directory: path, offset: 0 }, row);
     },
     settled: (row: number) => (settled ??= new Set([...pages.values()].flatMap(({ rows }) => [...rows]))).has(row),
+    /** Whether anyone lives on a terrace: a street that was read, or one that another street names. */
+    inhabited(row: number) {
+      return this.settled(row) || [...frontier.values()].some(page => !page.offset && page.row === row);
+    },
     get complete() { return !frontier.size; },
     near({ low, high }: Span) {
       return [...pages.values()].filter(({ rows }) => [...rows].some(row => row >= low && row <= high));
@@ -135,29 +155,31 @@ export function streetIndex() {
     /** The next unread page that could stand on these terraces. */
     unread(span: Span): PageAddress & { guess: boolean } | undefined {
       const { low, high } = span;
+      const page = ({ directory, offset }: PageAddress, guess = false) => ({ directory, offset, guess });
       for (const { directory } of this.near(span)) {
-        const next = [...frontier.values()].find(page => page.directory === directory && page.offset > 0);
-        if (!next) continue;
-        const last = [...pages.values()].filter(page => page.directory === directory)
-          .reduce((a, b) => a.offset > b.offset ? a : b);
-        if (Math.min(...last.rows) <= high) return { ...next, guess: false };
+        const more = onward(directory);
+        if (more && more.reached <= high) return page(more.next);
       }
-      const known = [...pages.values()].filter(({ rows }) => rows.size).sort(byAddress);
-      const ahead = [...frontier.values()].sort(byAddress);
+      const read = [...pages.values()].filter(({ offset, rows }) => !offset && rows.size)
+        .map(({ directory, rows }) => ({ directory, row: Math.min(...rows) }));
+      const gates = [...frontier.values()].filter(({ offset }) => !offset);
       let unexplained = false;
       for (let target = low; target <= high; target++) {
         if (this.settled(target)) continue;
-        // Pages already read bracket the target. Halve the gap to reach a
-        // distant terrace in a few reads. An empty gap is spare land.
-        const below = known.filter(({ rows }) => Math.max(...rows) < target).at(-1);
-        const above = known.find(page => Math.min(...page.rows) > target && (!below || byAddress(page, below) > 0));
-        const between = ahead.filter(page => (!below || byAddress(page, below) > 0) && (!above || byAddress(page, above) < 0));
-        if (between.length)
-          return { ...between[below?.rows.has(target - 1) || !below ? 0 : Math.floor((between.length - 1) / 2)]!, guess: false };
+        const last = <R extends { row: number }>(rows: readonly R[]) =>
+          rows.reduce<R | undefined>((best, item) => item.row <= target && !(best && best.row >= item.row) ? item : best, undefined);
+        const ahead = last(gates), owner = last(read);
+        // After a long jump the rest of a folder list leads there sooner than street after street.
+        const list = last([...frontier.values()].filter(({ folders }) => folders));
+        if (list && target - Math.max(ahead?.row ?? -Infinity, owner?.row ?? -Infinity) > bandLanes) return page(list);
+        if (ahead && !(owner && owner.row >= ahead.row)) return page(ahead);
+        const more = owner && onward(owner.directory);
+        if (more && more.reached < target) return page(more.next);
         unexplained = true;
       }
-      // Nested packages and later growth stand out of order.
-      return unexplained && ahead[0] ? { ...ahead[0], guess: true } : undefined;
+      // Spare land, or an annex of a street that is still to be read.
+      const first = [...frontier.values()].sort((a, b) => a.row - b.row || a.offset - b.offset)[0];
+      return unexplained && first ? page(first, true) : undefined;
     },
   };
 }

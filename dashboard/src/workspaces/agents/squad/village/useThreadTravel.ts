@@ -17,7 +17,6 @@ type Guidance = {
   room?: RoomAddress;
   failure?: RouteFailure;
 };
-type Location = { directory: string; offset: number };
 
 /** Every reason a file route can fail. Only these words are shown, never an error's own text. */
 export const routeFailures = {
@@ -78,7 +77,7 @@ type Input = {
   travel: ProjectTravel | undefined;
   names: ReadonlyMap<string, string>;
   homes: ReadonlyMap<string, string> | undefined;
-  enter: (page: RepositorySurvey, query: MapQuery, parents: Location[]) => void;
+  enter: (page: RepositorySurvey, query: MapQuery) => void;
   /** Load the street of a file in another checkout of this project, and return its door. */
   find: (place: TravelPlace, path: string, signal: AbortSignal) => Promise<string | undefined>;
 };
@@ -151,7 +150,7 @@ export function useThreadTravel({ destination, following, thread, followDigest, 
   const id = JSON.stringify([targetId, value?.checkoutId, value?.branch, value?.head, value?.source]);
   // A path inside a member checkout is that checkout's file, even when this one has the same path.
   const inner = path && value && (destination || !mismatch) ? ownerOf(travel?.places, travel?.currentId, path, value.checkoutId) : undefined;
-  const present = !path || !!inner || value?.entries.some(entry => !entry.folder && entry.path === path);
+  const present = !path || !!inner || value?.entries.some(entry => (!entry.folder || entry.repository) && entry.path === path);
   const freshAfterBlock = guidance?.phase === 'blocked' && observationAt !== undefined &&
     (guidance.checkedAt === undefined || observationAt > guidance.checkedAt);
   const current = guidance?.id === id && !freshAfterBlock && (!guidance.course || present) ? guidance : undefined;
@@ -202,7 +201,7 @@ export function useThreadTravel({ destination, following, thread, followDigest, 
         if (failure === 'changed') latest.current.refresh?.();
         return;
       }
-      latest.current.enter(street.page, street.query, street.parents);
+      latest.current.enter(street.page, street.query);
       go(fileAddress(value.checkoutId, path));
     }, () => { if (!signal.aborted) blocked('lookup'); });
     return () => controller.abort();

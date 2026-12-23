@@ -14,7 +14,7 @@ import { openPanel } from './openPanel.mjs';
 import { ownProcessTest } from './ownProcess.mjs';
 import { navigationHost } from './projectNavigationHost.mjs';
 import {
-  builtInTour, checkGraphReads, placeProgram, plant, sha256, street, streetSize, tourWorkshops,
+  builtInTour, checkGraphReads, gateOf, placeProgram, plant, sha256, street, streetSize, tourWorkshops,
 } from './projectTravelWorld.mjs';
 
 // What is real here and what stands in for T3's web shell.
@@ -301,7 +301,8 @@ async function travel(t, id) {
           const building = frame?.getObjectByName(key);
           if (stopped && (!canvas?.isConnected || canvas.dataset.scene !== 'street' ||
             canvas.dataset.gate !== key || canvas.dataset.building !== building?.uuid)) return;
-          const sign = building?.getObjectByName('directory-sign-' + key);
+          // An entrance has no house sign. Its arch is the first thing built on the spot.
+          const sign = building?.getObjectByName('directory-sign-' + key) ?? building?.children[0];
           const walker = window.renderedWalker(stopped);
           if (walker && sign) return { ...walker, door: building.id, sign: sign.id, foundation: building.matrixWorld.toArray() };
         };
@@ -406,9 +407,12 @@ async function travel(t, id) {
         assert.ok(index >= 0);
         const offset = index - index % streetSize;
         const expected = all.slice(offset, offset + streetSize);
+        // The root has a signpost. A folder is listed by the gate that opens on it.
+        const signs = [...(directory || offset ? [] : ['Project root']),
+          ...expected.map(entry => entry.folder ? gateOf(project.paths, entry.path) : entry.path)];
         await street$.getByRole('navigation', { name: 'Repository streets' }).waitFor({ state: 'attached' });
         await page.waitForFunction(first => [...document.querySelectorAll('[aria-label="Village footpath"] option')]
-          .some(option => option.textContent === first), expected[0].path);
+          .some(option => option.textContent === first), signs[0]);
         // A street the walker approached earlier was already read.
         const read = located ?? mapReads(since, project, operationId, directory)[0] ??
           mapReads(0, project, operationId, directory).at(-1);
@@ -419,10 +423,11 @@ async function travel(t, id) {
         assert.equal(value.total, all.length);
         assert.deepEqual(value.entries.map(({ path, folder, files }) => ({ path, folder, files })), expected);
         const shown = (await roads()).filter(road => road.path !== undefined);
-        assert.deepEqual(shown.slice(0, expected.length).map(road => road.label), expected.map(entry => entry.path));
+        const own = shown.filter(road => road.checkoutId === value.checkoutId).map(road => road.label);
+        assert.deepEqual(own.filter(label => signs.includes(label)), signs, 'every address of the street is listed in order');
         // Neighbouring streets of this checkout and of other projects may be loaded too, each door once.
         assert.equal(new Set(shown.map(road => road.value)).size, shown.length, 'no door is listed twice');
-        for (const road of shown.filter(road => road.checkoutId === value.checkoutId))
+        for (const road of shown.filter(road => road.path && road.checkoutId === value.checkoutId))
           assert.ok(project.paths.some(path => path === road.path || path.startsWith(road.path + '/')),
             `${road.path} is not in ${project.id}`);
         return value;
@@ -509,21 +514,29 @@ async function travel(t, id) {
         await zone('Market square').waitFor();
       }
 
-      async function enterFolder(project, folder, operationId, checkoutId) {
+      /** Walks to a folder's gate and in under it, to the first file inside. No control opens the folder. */
+      async function enterFolder(project, named, operationId, checkoutId) {
+        const folder = gateOf(project.paths, named);
         await strollTo(project, folder, checkoutId);
         const road = (await roads()).find(candidate => candidate.path === folder);
-        assert.ok(road, folder + ' has an address on this street');
+        assert.ok(road, folder + ' has a gate on this street');
         await walkTo(road.value);
-        assert.equal(await street$.locator('.td-walk-enter').textContent(), 'Enter folder');
+        assert.equal(await button('Enter folder', street$).count(), 0);
+        await street$.getByRole('region', { name: 'Neighbourhood entrance' }).waitFor();
         const gate = await renderedGate({ address: road.value });
         await shot(project.id + '-folder-gate');
-        const since = calls.length;
+        await street$.getByRole('button', { name: 'Walk to next door' }).waitFor();
         await street$.focus();
-        await page.keyboard.press('Enter');
-        await checkLanding(road.checkoutId, street(project.paths, folder).first[0]);
+        await page.keyboard.press('ArrowRight');
+        const landed = await page.waitForFunction(from => {
+          const at = document.querySelector('.td-walk[data-zone="Gate"]:not([data-follow="walking"])')?.dataset.road;
+          return at !== from && at;
+        }, road.value, { timeout: strideMs }).then(handle => handle.jsonValue());
+        const [, , path] = JSON.parse(landed);
+        assert.ok(project.paths.includes(path) && path.slice(0, path.lastIndexOf('/')) === folder, path + ' stands inside ' + folder);
         await button('Return to square', street$).press('Enter');
         await zone('Market square').waitFor();
-        assert.equal((await surveyed(project, folder, operationId, since)).checkoutId, checkoutId);
+        assert.equal((await surveyed(project, folder, operationId, 0)).checkoutId, checkoutId);
         return gate;
       }
 
@@ -699,8 +712,8 @@ async function travel(t, id) {
         await reachable('square', toggle);
         const before = await page.waitForFunction(() => {
           const { ready, presented, size } = window.squareFrame();
-          // The canvas follows a new viewport a few frames later.
-          return ready && size[0] === innerWidth && Math.abs(presented.matrix[14]) < .001 && { ...presented, size };
+          // The canvas follows a new viewport a few frames later, and its drawing buffer after that.
+          return ready && size[0] === innerWidth && Math.abs(size[2] / size[3] - size[0] / size[1]) < .01 && Math.abs(presented.matrix[14]) < .001 && { ...presented, size };
         });
         const start = await before.jsonValue();
         record.start = start;
@@ -795,24 +808,24 @@ async function travel(t, id) {
         t.diagnostic('free-walk ' + JSON.stringify(record));
       }
 
-      async function returnFromHall(project, folder, checkoutId, gate, touch) {
-        const key = JSON.stringify(['path', checkoutId, folder]);
+      /** From inside a folder, the hall leads to the gate of the folder around it. */
+      async function returnFromHall(project, named, checkoutId, gate, touch) {
+        const folder = gateOf(project.paths, named), around = folder.slice(0, Math.max(0, folder.lastIndexOf('/')));
+        const parent = around && gateOf(project.paths, around);
+        const key = JSON.stringify(['path', checkoutId, parent]);
         const hall = touch ? street$.locator('[data-interior="civic"]') : hallGate;
         if (touch) await button('Enter building', street$).tap();
-        const parent = button('Parent folder', hall);
-        if (touch) await parent.tap();
-        else await parent.press('Enter');
+        const up = button('Parent folder', hall);
+        if (touch) await up.tap();
+        else await up.press('Enter');
         await street$.and(page.locator('[data-follow="walking"]')).waitFor();
         const returned = await renderedGate({ address: key });
-        for (const name of ['scene', 'camera', 'actor', 'matrix', 'foundation', 'eye', 'world', 'projection', 'feet'])
-          assert.deepEqual(returned[name], gate[name], name + ' changed on returning to ' + folder);
-        assert.equal(await sign.textContent(), folder);
+        for (const name of ['scene', 'camera', 'actor'])
+          assert.deepEqual(returned[name], gate[name], name + ' changed on returning to ' + (parent || 'the project root'));
+        assert.equal(await sign.textContent(), parent || 'Project root');
         assert.ok(await street$.evaluate(element => element === document.activeElement));
         await shot(project.id + '-parent-gate');
         t.diagnostic('folder-return ' + JSON.stringify({ project: project.id, key, touch, gate, returned }));
-        if (touch) await button('Enter folder', street$).tap();
-        else await page.keyboard.press('Enter');
-        await checkLanding(checkoutId, street(project.paths, folder).first[0]);
         await button('Return to square', street$).click();
       }
 
@@ -976,7 +989,7 @@ async function travel(t, id) {
             await page.keyboard.up('ArrowDown');
           }
           await button('Projects', street$).click();
-          await hallGate.getByText(folders.at(-1), { exact: true }).waitFor();
+          await hallGate.getByText(gateOf(origin.paths, folders.at(-1)), { exact: true }).waitFor();
           await button('Parent folder', hallGate).waitFor();
           await button('Return to square', street$).click();
 
@@ -1009,7 +1022,7 @@ async function travel(t, id) {
           await street$.focus();
           await page.keyboard.down('ArrowUp');
           try {
-            await street$.locator('[aria-label="Project street"]').waitFor();
+            await street$.locator('[aria-label="Project street"]').waitFor({ timeout: strideMs });
           } finally {
             await page.keyboard.up('ArrowUp');
           }
@@ -1017,7 +1030,8 @@ async function travel(t, id) {
           const arrival = mapReads(beforeWalk, second, 'project-map', '')[0].result.value;
           assert.equal(arrival.head, planted.get(second.id).head);
           assert.notEqual(arrival.checkoutId, originRoot.checkoutId);
-          const address = JSON.stringify(['path', arrival.checkoutId, arrival.entries[0].path]);
+          // The road into a project ends at the signpost on its own street.
+          const address = JSON.stringify(['path', arrival.checkoutId, '']);
           const across = await renderedGate({ address });
           assert.equal(across.scene, departure.scene);
           assert.equal(across.actor, departure.actor);
@@ -1104,14 +1118,13 @@ async function travel(t, id) {
           // A resident chosen here must not follow the walker to the next project.
           if (second.resident) await chooseSecondResident(settled);
 
-          // ---- Change scope from inside a folder with the hall’s picker. The page stays mounted and gets new props.
+          // ---- Change scope with the hall’s picker, after a walk into a folder and back out. The page stays mounted and gets new props.
           const secondFolder = firstFolder(second.paths);
           const secondGate = await enterFolder(second, secondFolder, 'project-map', secondRoot.checkoutId);
           await walkTo('hall');
           await returnFromHall(second, secondFolder, secondRoot.checkoutId, secondGate, false);
           await button('Projects', street$).click();
-          await hallGate.getByText(secondFolder, { exact: true }).waitFor();
-          await shot('second-hall-inside-folder');
+          await shot('second-hall');
           onlyReads(settled, second);
           const since = calls.length;
           await button('Choose project', hallGate).click();
@@ -1168,7 +1181,7 @@ async function travel(t, id) {
             assert.equal(visits.length, before + 1, 'walking back to the surveyed door does not visit a workspace');
 
             await walkToAnother.selectOption('hall');
-            await hallGate.getByText(thirdFolder, { exact: true }).waitFor();
+            await hallGate.getByText(gateOf(third.paths, thirdFolder), { exact: true }).waitFor();
             assert.equal(await hallGate.locator('strong').textContent(), third.label);
             await shot('third-refused');
             // Clear the extra status row through the picker before comparing the camera

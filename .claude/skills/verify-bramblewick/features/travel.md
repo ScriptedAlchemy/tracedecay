@@ -6,7 +6,7 @@ Walk to neighboring streets, return to the same address and distinguish an expli
 
 ## How to get to it (user POV)
 
-At a file gate press M, zoom in, then choose Walk Bramblewick. Check the original pose. Walk to a project gate and choose Walk into the destination. Use Project street, Walk into folder, Walk to another door and Walk back to gate. Separately try Open workspace and the Project selector with Visit project.
+At a file gate press M, zoom in, then choose Walk Bramblewick. Check the original pose. Walk to a project gate and choose Walk into the destination. Use Project street, walk past a folder's entrance into its neighbourhood, then use Walk to another door and Walk back to gate. Separately try Open workspace and the Project selector with Visit project.
 
 ## Driving it with Playwright
 

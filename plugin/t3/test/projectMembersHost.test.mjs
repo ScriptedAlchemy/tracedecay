@@ -25,6 +25,14 @@ async function repository(root, name) {
   return root;
 }
 
+/** Another repository. With the same file paths it would count as the old one with its history restarted. */
+async function stranger(root) {
+  await repository(root, 'stranger');
+  for (let i = 0; i < 4; i++) await writeFile(join(root, 'other' + i + '.md'), '');
+  git(root, 'add', '-A');
+  git(root, 'commit', '-qm', 'others');
+}
+
 const top = { directory: '', offset: 0, branches: false };
 const select = ({ repository, submodule }) => ({ ...(repository && { repository }), ...(submodule && { submodule }) });
 function client(host) {
@@ -89,7 +97,7 @@ test('T3 reads every checkout in a project folder, keeps their land and refuses 
 
       const home = yield* patient(invoke('project-map', top));
       assert.equal(home.checkoutId, checkoutId);
-      assert.ok(home.entries.every(entry => Number.isSafeInteger(entry.parcel)));
+      assert.ok(home.entries.every(entry => Number.isSafeInteger(entry.folder && !entry.repository ? entry.entrance.row : entry.parcel)));
       assert.equal(home.entries.find(entry => entry.path === 'private').checkoutId, undefined);
       const land = { alpha: yield* patient(invoke('project-land')) };
       const seen = new Set([checkoutId]);
@@ -118,7 +126,7 @@ test('T3 reads every checkout in a project folder, keeps their land and refuses 
     await repository(join(folder, 'aaa'), 'aaa');
     await rename(join(folder, 'web'), join(root, 'web'));
     await rename(join(folder, 'swapped'), join(root, 'swapped'));
-    await repository(join(folder, 'swapped'), 'stranger');
+    await stranger(join(folder, 'swapped'));
     // The land registry lives as long as its process, so only another process has to read what was saved.
     const { NODE_TEST_CONTEXT: _runner, ...inherited } = process.env;
     const { stdout } = await promisify(execFile)(process.execPath,
@@ -143,8 +151,8 @@ if (process.env.TD_MEMBERS_RESTART) test(restarted, { timeout: 170000 }, async t
     const again = { alpha: yield* patient(invoke('project-land')) };
     for (const path of ['api', 'vendor/library']) again[path] = yield* patient(invoke('project-land', select(by(path))));
     for (const path of Object.keys(again)) assert.deepEqual(again[path], before.land[path], path);
-    const stranger = yield* patient(invoke('project-land', select(by('swapped'))));
-    assert.equal(sharedRegions([...Object.entries(before.land), ['aaa', added], ['stranger', stranger]]).land.size, 7);
+    const swapped = yield* patient(invoke('project-land', select(by('swapped'))));
+    assert.equal(sharedRegions([...Object.entries(before.land), ['aaa', added], ['swapped now', swapped]]).land.size, 7);
     yield* Effect.promise(() => rename(join(root, 'web'), join(folder, 'web')));
     const web = (yield* listing).members.find(row => row.path === 'web');
     assert.equal(web.key, before.web.key);
@@ -233,7 +241,7 @@ test('a member keeps its land when the project moves or records it, and a strang
       assert.deepEqual(yield* look, before);
       yield* Effect.promise(async () => {
         await rename(join(moved, 'steady'), join(root, 'gone'));
-        await repository(join(moved, 'steady'), 'stranger');
+        await stranger(join(moved, 'steady'));
       });
       const after = yield* look;
       assert.equal(after.steady.key, before.steady.key);
@@ -277,5 +285,68 @@ test('a copy takes no land from an original that stands in a folder added from o
       const copy = yield* land(steady);
       assert.equal(sharedRegions([['town', town], ['original', before], ['copy', copy]]).land.size, 3);
       assert.deepEqual(yield* land(beside), before, 'The original keeps its land');
+    }));
+  });
+
+test('map and land follow the same repository after a squash, a restarted history and a shallow clone',
+  { skip: !process.env.T3_ROOT, timeout: 240000 }, async t => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'td-members-follow-')));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const host = await fixtureHost(t, 'alpha', undefined, join(root, 'host'));
+    const folder = host.workspaceRoot;
+    await repository(folder, 'town');
+    const names = ['squashed', 'restarted', 'shallow', 'stranger'];
+    const fill = async (path, prefix = 'file') => {
+      for (let i = 0; i < 6; i++) await writeFile(join(path, 'src', prefix + i + '.ts'), '');
+      git(path, 'add', '-A');
+      git(path, 'commit', '-qm', 'files');
+    };
+    // Each stands on a branch, so the commit checked out is not one that its remote keeps.
+    for (const name of names) {
+      const remote = await repository(join(root, name), name);
+      await fill(remote);
+      git(folder, 'clone', '-q', remote, name);
+      git(join(folder, name), 'checkout', '-qb', 'feature');
+      await writeFile(join(folder, name, 'src/feature.ts'), '');
+      git(join(folder, name), 'add', '-A');
+      git(join(folder, name), 'commit', '-qm', 'feature');
+    }
+    const { invoke, patient, listing } = client(host);
+    const look = Effect.gen(function* () {
+      const { members } = yield* listing, seen = {};
+      for (const name of names) {
+        const at = select(members.find(row => row.path === name));
+        const land = yield* patient(invoke('project-land', at));
+        const page = yield* patient(invoke('project-map', { ...top, directory: 'src', ...at }));
+        seen[name] = { land, doors: Object.fromEntries(page.entries.filter(entry => !entry.path.includes('feature')).map(entry => [entry.path, entry.parcel])) };
+      }
+      return seen;
+    });
+    await host.run(host.createProject, host.infrastructure);
+    await host.run(Effect.gen(function* () {
+      const before = yield* look;
+      assert.equal(sharedRegions(names.map(name => [name, before[name].land])).land.size, 4);
+      yield* Effect.promise(async () => {
+        for (const name of names) await rm(join(folder, name), { recursive: true });
+        // The branch was squashed on the remote. A new clone never has the commit that was checked out.
+        const squashed = join(root, 'squashed');
+        await writeFile(join(squashed, 'src/feature.ts'), '');
+        git(squashed, 'add', '-A');
+        git(squashed, 'commit', '-qm', 'squashed feature');
+        git(folder, 'clone', '-q', squashed, 'squashed');
+        await repository(join(folder, 'restarted'), 'restarted');
+        await fill(join(folder, 'restarted'));
+        await fill(join(root, 'shallow'), 'later');
+        git(folder, 'clone', '-q', '--depth', '1', 'file://' + join(root, 'shallow'), 'shallow');
+        await repository(join(folder, 'stranger'), 'stranger');
+        await fill(join(folder, 'stranger'), 'other');
+      });
+      const after = yield* look;
+      for (const name of ['squashed', 'restarted', 'shallow']) {
+        assert.deepEqual(after[name].land, before[name].land, name);
+        for (const [path, lot] of Object.entries(before[name].doors)) assert.equal(after[name].doors[path], lot, path);
+      }
+      assert.equal(sharedRegions([...names.map(name => [name, before[name].land]), ['new', after.stranger.land]]).land.size, 5);
+      assert.deepEqual(yield* look, after);
     }));
   });

@@ -10,6 +10,7 @@ import {
   hostedSummaryHistoryTool, hostedSummarySourceDefinition, readHostedSummary,
 } from './lcm/hostedDefinition.ts';
 import { landCollection } from './land.ts';
+import { mapCollection } from './savedMaps.ts';
 import { comparePeerActivity, comparePeerActivityTool, readActivity, threadActivityTool } from './peerActivity.ts';
 import { readCode, readRepositories } from './codeQueryDefinition.ts';
 import { readCodeLineage } from './lineage/definition.ts';
@@ -34,6 +35,7 @@ declare const __TRACEDECAY_RESOURCES__: readonly FeatureProjectWorkerResource[];
 function projectWorker(resources: readonly FeatureProjectWorkerResource[]) {
   return {
     ...(resources[0] && { resources: [resources[0], ...resources.slice(1)] as const }),
+    // Raising this deletes the worker's cache, where development builds kept their lots.
     localId: 'project', version: 18, evidence: { version: '2' },
     restart: { attempts: 3, delayMs: 500 },
   } as const;
@@ -46,7 +48,7 @@ export function traceDecayRelease(nodeEntry: string, webEntry: string, resources
     evidence: { version: '3', openIssues: true },
     projectWorkers: [projectWorker(resources)],
     projectStorage: [collection, decisions, hostedSummaryCollection, adoptionCollection.declaration, decisionFeedbackCollection,
-      decisionReviewReceiptCollection, landCollection],
+      decisionReviewReceiptCollection, landCollection, mapCollection],
     domains: [decisionDomain, hostedSummaryDomain, decisionCurationDomain, decisionReviewDomain], contexts: [recall],
     finalizations: [hostedSummaryFinalization],
     providedServices: [

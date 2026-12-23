@@ -16,9 +16,17 @@ import { createRepositorySelection, repositoryLabels } from '../src/repositorySe
 import { projectGraph, projectPlaces, projectSurvey, threadGraph, threadPlaces, threadSurvey } from '../src/schema.ts';
 import { featurePlugin } from '../src/server.ts';
 import { nativeAddon } from './engineResources.mjs';
+import { mapHost, noRecords } from './mapHost.mjs';
 
 const scope = { environmentId: 'local', projectId: 'project', threadId: 'thread' };
 const root = { directory: '', offset: 0, branches: false };
+/** T3's storage and the plugin's own worker, which saves the maps that these pages stand on. */
+async function maps(t) {
+  const directory = await mkdtemp(join(tmpdir(), 'td-repository-maps-'));
+  const host = mapHost(noRecords(), directory, scope);
+  t.after(async () => { await host.close(); await rm(directory, { recursive: true, force: true }); });
+  return host.provide;
+}
 const repositoryId = name => (name.charCodeAt(0) % 16).toString(16).repeat(64) + '.' + 'f'.repeat(64);
 
 async function repositories(t) {
@@ -59,11 +67,11 @@ async function repositories(t) {
 
 test('a thread reads a registered repository through its host ID and nothing else', async t => {
   const { temp, api, web, registered, readers, asked, queryProjectWorker } = await repositories(t);
-  const operations = await Effect.runPromise(featurePlugin.activate);
+  const operations = await Effect.runPromise(featurePlugin.activate), provide = await maps(t);
   const invoke = (localId, input) => {
     const { definition, handle } = operations.find(row => row.definition.localId === localId);
-    return Effect.runPromise(handle(Schema.decodeUnknownSync(definition.input, { onExcessProperty: 'error' })(input))
-      .pipe(Effect.provideService(FeatureInvocation, { scope, queryProjectWorker })));
+    return Effect.runPromise(provide(handle(Schema.decodeUnknownSync(definition.input, { onExcessProperty: 'error' })(input))
+      .pipe(Effect.provideService(FeatureInvocation, { scope, queryProjectWorker }))));
   };
 
   const folder = await invoke('checkout-map', root);
@@ -125,13 +133,13 @@ const digest = value => createHash('sha256').update(JSON.stringify(value)).diges
 const token = (name, checkout = name) => digest(['project', project.environmentId, project.projectId, name]) + '.' + digest(checkout);
 const unavailable = { _tag: 'FeatureProjectStorageError', reason: 'unavailable' };
 
-async function projectReads(invocation) {
+async function projectReads(invocation, provide = effect => effect) {
   const operations = validateFeatureOperationHandlers(await Effect.runPromise(featurePlugin.activate),
     traceDecayRelease('node.js', 'web.js'));
   return async (localId, input) => {
     const { definition, handle } = operations.find(row => row.definition.localId === localId);
     const decoded = Schema.decodeUnknownSync(definition.input, { onExcessProperty: 'error' })(input);
-    const value = await Effect.runPromise(handle(decoded).pipe(Effect.provideService(FeatureServiceInvocation, invocation)));
+    const value = await Effect.runPromise(provide(handle(decoded).pipe(Effect.provideService(FeatureServiceInvocation, invocation))));
     return Schema.decodeUnknownSync(PluginOperationJson)(Schema.encodeSync(definition.output)(value));
   };
 }
@@ -153,7 +161,7 @@ test('an opened project can survey a registered checkout and inspect its graph a
       assert.equal(Object.values(input)[0].environmentId, project.environmentId);
       return queryProjectWorker(worker, resource, input, row.id);
     },
-  });
+  }, await maps(t));
   assert.equal((await invoke('project-map', root)).source, 'workspace');
   const { repositories: choices } = await invoke('project-repositories', {});
   assert.deepEqual(choices, [{ id: token('api'), name: 'app' }, { id: token('web'), name: 'app' }]);
@@ -190,7 +198,8 @@ test('an opened project can survey a registered checkout and inspect its graph a
   await assert.rejects(invoke('project-map', { ...root, repository: choices[1].id }), unavailable);
 });
 
-test('a project requires both repository capabilities and never routes a selection through the root', async () => {
+test('a project requires both repository capabilities and never routes a selection through the root', async t => {
+  const provide = await maps(t);
   const repository = token('api');
   const address = { checkoutId: 'a'.repeat(64), head: null, repository };
   const calls = [];
@@ -202,7 +211,7 @@ test('a project requires both repository capabilities and never routes a selecti
   };
   for (const capabilities of [{}, { readProjectRepositories }, { queryProjectRepository },
     { scope: { type: 'thread', ...scope }, queryProjectRepository, readProjectRepositories }]) {
-    const invoke = await projectReads({ scope: project, queryProjectRoot, ...capabilities });
+    const invoke = await projectReads({ scope: project, queryProjectRoot, ...capabilities }, provide);
     await assert.rejects(invoke('project-repositories', {}), unavailable);
     await assert.rejects(invoke('project-map', { ...root, repository }), unavailable);
     assert.equal((await invoke('project-graph', { ...address, paths: ['app.ts'] })).state, 'unavailable');
@@ -210,7 +219,7 @@ test('a project requires both repository capabilities and never routes a selecti
     assert.deepEqual(calls, []);
     if (!capabilities.scope) {
       assert.equal((await invoke('project-map', root)).source, 'workspace');
-      assert.deepEqual(calls.splice(0), [['project', 'engine', { survey: { ...root, environmentId: project.environmentId } }]]);
+      assert.deepEqual(calls.splice(0), [['project', 'engine', { survey: { ...root, environmentId: project.environmentId }, map: { revision: 0, member: 'project' } }]]);
     }
   }
 });

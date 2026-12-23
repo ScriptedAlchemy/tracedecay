@@ -32,7 +32,7 @@ node scripts/bramblewick-blender/catalog.cjs spring-traveller operator-feather 4
 node scripts/bramblewick-blender/catalog.cjs building-facades cottage-study 42 cottage_studies
 node scripts/bramblewick-blender/catalog.cjs spring-bridge bridge-deck 17 deck
 node scripts/bramblewick-blender/catalog.cjs operation-await holding-glass
-node scripts/bramblewick-blender/catalog.cjs folder docs-source --path docs --files 730
+node scripts/bramblewick-blender/catalog.cjs gate docs-gate --path docs --files 730
 node scripts/bramblewick-blender/catalog.cjs observatory tower-source --stage 3 --wear 2
 ```
 

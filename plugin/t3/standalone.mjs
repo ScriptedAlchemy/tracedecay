@@ -148,7 +148,7 @@ export const checkoutSessions = Effect.fn('TraceDecay.checkoutSessions')(functio
   const owner = yield* Effect.scope;
   const sessions = new Map();
   const open = Effect.fn('TraceDecay.openCheckoutSession')(function* (root) {
-    const { checkoutId, placeId, git, projectFolder } = projects.checkouts.findLast(row => row.root === root);
+    const { checkoutId, mapId, git, projectFolder } = projects.checkouts.findLast(row => row.root === root);
     const held = sessions.get(root);
     sessions.delete(root);
     if (held?.checkoutId === checkoutId) {
@@ -156,7 +156,7 @@ export const checkoutSessions = Effect.fn('TraceDecay.checkoutSessions')(functio
       return held;
     }
     if (held) yield* Effect.forkIn(Scope.close(held.scope, Exit.void), owner);
-    const cache = saved && { lots: saved.lots, checkout: placeId };
+    const cache = saved && { lots: saved.lots, map: mapId };
     const reads = makeReads({ ...standaloneReads, deadlineMs: budget });
     const scope = yield* Scope.fork(owner);
     const session = { checkoutId, scope, active: 0 };
@@ -657,7 +657,9 @@ async function main() {
         history: history === undefined ? undefined : resolve(history),
       };
       const saved = (files.map ?? files.history) === undefined ? undefined : dashboardLand(files, projects.checkouts, (reason, role) => {
-        streams.stderr.write(JSON.stringify({ state: 'map-not-saved', file: files[role], reason,
+        streams.stderr.write(JSON.stringify(reason === 'newer' ? { state: 'map-refused', file: files[role], reason,
+          recovery: 'A newer TraceDecay saved this map. Update TraceDecay to open its streets. The file is unchanged. ' +
+            'Name another with --dashboard-map FILE to start a separate map.' } : { state: 'map-not-saved', file: files[role], reason,
           recovery: 'Buildings can move when this dashboard restarts. Keep this file private and writable, or name another ' +
             'outside every checkout with --dashboard-map FILE. Use --dashboard-map off to stop saving it.' }) + '\n');
       });

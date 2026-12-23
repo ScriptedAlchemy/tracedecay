@@ -7,7 +7,7 @@ import './CivicInterior.css';
 
 // Travel and resident visits leave the building. Requests, source and file
 // inspection open on top of it and return here.
-const leaves = new Set<CivicAction['kind']>(['walk-to', 'enter-folder', 'enter-region', 'visit-project', 'parent-folder', 'visit-resident']);
+const leaves = new Set<CivicAction['kind']>(['walk-to', 'enter-region', 'visit-project', 'parent-folder', 'visit-resident']);
 
 type Props = {
   plan: CivicPlan;

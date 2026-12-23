@@ -23,6 +23,8 @@ type Place = DashboardCheckout & {
   readonly root: string;
   /** Without Git there is no revision, so only names and sizes can be read. */
   readonly git: boolean;
+  /** The Git folder, whose worktrees share one map. */
+  readonly commonDirectory?: string;
 };
 /** `within` names the checkout or folder whose own files hold this one. */
 type Entry = { readonly place: Place; readonly grant: string | null; readonly within?: Entry; readonly path?: string;
@@ -38,6 +40,7 @@ const registryBytes = 65_536;
 
 // A checkout's identity includes its device number, which can change when the
 // computer restarts or a drive is mounted again. The saved map must outlast that.
+// Worktrees share the lots of their Git folder. Each has a place of its own.
 const placeIdentity = (root: string) => Effect.tryPromise({
   try: async () => {
     const { ino, birthtimeNs } = await lstat(root, { bigint: true });
@@ -63,7 +66,7 @@ const folderPlace = (named: string) => Effect.tryPromise({
 });
 /** A checkout, or a folder that lies in none. A path inside a checkout is still refused with that checkout's root. */
 const openPlace = (named: string) => checkoutIdentity(named).pipe(
-  Effect.map(({ root, projectId, checkoutId }): Place => ({ root, projectId, checkoutId, git: true })),
+  Effect.map(({ root, projectId, checkoutId, commonDirectory }): Place => ({ root, projectId, checkoutId, commonDirectory, git: true })),
   Effect.catchIf(error => 'problem' in error.diagnostic && error.diagnostic.problem === 'not-git',
     refusal => Effect.flatMap(folderPlace(named), place => place ? Effect.succeed(place) : Effect.fail(refusal))));
 
@@ -132,11 +135,11 @@ export const openDashboardProjects = Effect.fn('TraceDecay.openDashboardProjects
   });
 
   // Every checkout this listener has admitted, for the saved map.
-  const checkouts: { root: string; checkoutId: string; placeId: string; git: boolean; projectFolder: string; inner: boolean }[] = [];
-  const remember = Effect.fn('TraceDecay.rememberDashboardPlace')(function* ({ root, checkoutId, git }: Place, projectFolder: string, inner: boolean) {
+  const checkouts: { root: string; checkoutId: string; placeId: string; mapId: string; git: boolean; projectFolder: string; inner: boolean }[] = [];
+  const remember = Effect.fn('TraceDecay.rememberDashboardPlace')(function* ({ root, checkoutId, git, commonDirectory }: Place, projectFolder: string, inner: boolean) {
     if (checkouts.some(row => row.checkoutId === checkoutId)) return;
-    const placeId = yield* placeIdentity(root);
-    if (!checkouts.some(row => row.checkoutId === checkoutId)) checkouts.push({ root, checkoutId, placeId, git, projectFolder, inner });
+    const placeId = yield* placeIdentity(root), mapId = yield* placeIdentity(commonDirectory ?? root);
+    if (!checkouts.some(row => row.checkoutId === checkoutId)) checkouts.push({ root, checkoutId, placeId, mapId, git, projectFolder, inner });
   });
   yield* Effect.forEach(granted, ({ place }) => remember(place, place.root, false), { discard: true });
 
@@ -166,7 +169,7 @@ export const openDashboardProjects = Effect.fn('TraceDecay.openDashboardProjects
         Effect.orElseSucceed(() => []));
       for (const { path, kind, checkout } of rows) {
         if (!checkout || seen.has(checkout.checkoutId) || room-- <= 0) continue;
-        const place = { root: checkout.root, projectId: checkout.projectId, checkoutId: checkout.checkoutId, git: true };
+        const place = { root: checkout.root, projectId: checkout.projectId, checkoutId: checkout.checkoutId, commonDirectory: checkout.commonDirectory, git: true };
         const entry = { place, grant: null, within, path, submodule: kind === 'submodule' };
         const recorded = yield* remember(place, projectOf(within), true).pipe(Effect.as(true), Effect.orElseSucceed(() => false));
         if (!recorded) continue;

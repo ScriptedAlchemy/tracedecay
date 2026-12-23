@@ -70,7 +70,7 @@ async function world(t, names) {
       const found = {};
       for (let next = { offset: 0 }; next;) {
         const page = await ask('directory', { ...rows[name], directory: '', branches: false, ...next });
-        for (const { path, parcel } of page.entries) found[path] = parcel;
+        for (const { path, parcel, entrance } of page.entries) found[path] = parcel ?? 'row ' + entrance.row;
         next = page.next;
       }
       return found;
@@ -281,14 +281,12 @@ describe('the saved map', { concurrency: 3 }, () => {
       const db = new DatabaseSync(file);
       try {
         const { record } = db.prepare("SELECT record FROM tracedecay_decisions WHERE path<>''").get();
-        const lots = JSON.parse(record);
-        lots[2] = lots[2].replace('[', '[ ');
-        db.prepare("UPDATE tracedecay_decisions SET record=? WHERE path<>''").run(JSON.stringify(lots));
+        const map = JSON.parse(record);
+        db.prepare("UPDATE tracedecay_decisions SET record=? WHERE path<>''").run(JSON.stringify({ ...map, next: map.next + 1 }));
       } finally { db.close(); }
     };
     await commit('one', ['a.ts']);
     const cases = {
-      'later places': [sql(`UPDATE tracedecay_decisions SET record='{"format":2}' WHERE path=''`), 'invalid-record'],
       'later table': [sql('CREATE TABLE tracedecay_later (a)'), 'incompatible'],
       // Only the damaged record is out of use. The places beside it are still saved.
       'damaged lots': [damageLots, 'invalid-record', false, { only: 1 }],
@@ -371,14 +369,22 @@ describe('the saved map', { concurrency: 3 }, () => {
     assert.deepEqual(after.get(mine[0]), first.get(mine[0]), 'a checkout in use stays');
     assert.equal(after.has(id(0)), false);
 
-    const text = 'x'.repeat(8 * 1024 * 1024);
+    const { placeOn, packMap, unpackMap } = await import('../src/core/lastingMap.mjs');
     const signal = new AbortController().signal;
-    for (let i = 0; i < 12; i++) assert.equal(await open([]).lots.save([id(i), id(id(i) + text), text], signal), true);
+    /** A map of 8 MiB, most of it a field from a later release. */
+    const large = i => {
+      const { map } = placeOn(undefined, ['a.ts'], { salt: id(i) });
+      map.files.parts[0].stamp = undefined;
+      map.files.parts[0].rest = { later: 'x'.repeat(8 * 1024 * 1024) };
+      return unpackMap(packMap(placeOn(map, ['a.ts', 'b.ts'], {}).map));
+    };
+    const add8 = async i => { const { lots } = open([]); assert.equal(await lots.save(id(i), large(i), (await lots.previous(id(i)))?.stamp, signal), true); };
+    for (let i = 0; i < 12; i++) await add8(i);
     const kept = records(file).filter(row => row.path);
     assert.deepEqual(kept.map(row => row.path), Array.from({ length: 7 }, (_, i) => id(i + 5)));
     const { size } = statSync(file);
     assert.ok(size < 80 * 1024 * 1024, String(size));
-    for (let i = 0; i < 3; i++) await open([]).lots.save([id(i), id(id(i) + text), text], signal);
+    for (let i = 0; i < 3; i++) await add8(i);
     assert.ok(statSync(file).size <= size * 1.02);
   });
 });

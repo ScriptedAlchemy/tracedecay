@@ -285,28 +285,84 @@ export type SurveyResult = {
     checkoutId: string;
     count: number;
     directoryRevision?: string | undefined;
+    entrance?: {
+        path: "" | string;
+        post?: boolean | undefined;
+        row: number;
+    } | undefined;
     entries: Array<{
         bytes?: number | undefined;
         changed: number;
+        checkoutId?: string | undefined;
+        closed?: "bare" | "limit" | "missing" | "not-initialised" | "not-listed" | "outside" | "unproven" | "unreadable" | "worktree" | undefined;
+        entrance?: {
+            path: "" | string;
+            post?: boolean | undefined;
+            row: number;
+        } | undefined;
         extension: string;
         files: number;
         folder: boolean;
         ordinal?: number | undefined;
         parcel?: number | undefined;
         path: string;
+        repository?: boolean | undefined;
     }>;
+    fileLimit?: number | undefined;
     generation: string;
     head: string | null;
+    hills?: Array<Array<unknown>> | undefined;
     largest: Array<{
         bytes?: number | undefined;
         changed: number;
+        checkoutId?: string | undefined;
+        closed?: "bare" | "limit" | "missing" | "not-initialised" | "not-listed" | "outside" | "unproven" | "unreadable" | "worktree" | undefined;
+        entrance?: {
+            path: "" | string;
+            post?: boolean | undefined;
+            row: number;
+        } | undefined;
         extension: string;
         files: number;
         folder: boolean;
         ordinal?: number | undefined;
         parcel?: number | undefined;
         path: string;
+        repository?: boolean | undefined;
     }>;
+    neighbourhood?: {
+        begins: Array<string>;
+        beside: Array<{
+            folder: boolean;
+            path: string;
+        }>;
+        changed: number;
+        civic: boolean;
+        district: "" | string;
+        extension: string;
+        files: number;
+        further: number;
+        next?: {
+            path: "" | string;
+            post?: boolean | undefined;
+            row: number;
+        } | undefined;
+        post?: boolean | undefined;
+        previous?: {
+            path: "" | string;
+            post?: boolean | undefined;
+            row: number;
+        } | undefined;
+        row: number;
+        ways: Array<{
+            entrance: {
+                path: "" | string;
+                post?: boolean | undefined;
+                row: number;
+            };
+            path: string;
+        }>;
+    } | undefined;
     next: {
         continuation: string;
         offset: number;
@@ -314,6 +370,7 @@ export type SurveyResult = {
     observedAt: number;
     partial: boolean;
     shallow: boolean;
+    source?: "workspace" | undefined;
     tips: Array<{
         ahead: number | null;
         at: number | null;
@@ -326,6 +383,7 @@ export type SurveyResult = {
         worktree: string | null;
     }>;
     total: number;
+    unkept?: "damaged" | "limit" | "newer" | "storage" | undefined;
 };
 export type FileImpactInput = {
     path: string;

@@ -23,9 +23,12 @@ export const standaloneSurveyInput = surveyFields.mapFields(fields => ({
 })).check(locateMode);
 /** Why a checkout inside a project cannot be entered. */
 export const closedMember = Schema.Literals(['missing', 'outside', 'not-initialised', 'unproven', 'worktree', 'unreadable', 'limit', 'bare', 'not-listed']);
+/** The row of lanes where a neighbourhood is entered, and the innermost folder entered there. A `post` marks a street that no gate leads to. */
+const entrance = Schema.Struct({ path: Schema.Union([Schema.Literal(''), codePath]), row: nonnegative, post: Schema.optionalKey(Schema.Boolean) });
 const repositoryEntry = Schema.Struct({
   ordinal: Schema.optionalKey(nonnegative),
   parcel: Schema.optionalKey(nonnegative),
+  entrance: Schema.optionalKey(entrance),
   bytes: Schema.optionalKey(nonnegative),
   path: codePath, folder: Schema.Boolean, files: nonnegative, changed: nonnegative, extension: Schema.String.check(Schema.isMaxLength(16)),
   /** The entrance of another checkout. Its files are counted there. */
@@ -39,6 +42,17 @@ export const Survey = Schema.Struct({
   directoryRevision: Schema.optionalKey(checkoutId),
   /** Set when a folder without Git holds more files than are surveyed. */
   fileLimit: Schema.optionalKey(nonnegative),
+  entrance: Schema.optionalKey(entrance),
+  /** Why the doors on this page are not saved and can move: storage failed, or the saved map cannot be replaced. */
+  unkept: Schema.optionalKey(Schema.Literals(['storage', 'newer', 'damaged', 'limit'])),
+  hills: Schema.optionalKey(Schema.Array(Schema.Tuple([nonnegative, nonnegative, Schema.Finite])).check(Schema.isMaxLength(256))),
+  neighbourhood: Schema.optionalKey(Schema.Struct({
+    row: nonnegative, post: Schema.optionalKey(Schema.Boolean), begins: Schema.Array(codePath), district: Schema.Union([Schema.Literal(''), codePath]), civic: Schema.Boolean,
+    ways: Schema.Array(Schema.Struct({ path: codePath, entrance })).check(Schema.isMaxLength(12)), further: nonnegative,
+    previous: Schema.optionalKey(entrance), next: Schema.optionalKey(entrance),
+    beside: Schema.Array(Schema.Struct({ path: codePath, folder: Schema.Boolean })).check(Schema.isMaxLength(11)),
+    files: nonnegative, changed: nonnegative, extension: Schema.String.check(Schema.isMaxLength(16)),
+  })),
   checkoutId, branch: nullable, head, baseline: nullable, shallow: Schema.Boolean,
   count: nonnegative, total: nonnegative, partial: Schema.Boolean, observedAt: nonnegative,
   tips: Schema.Array(Schema.Struct({
@@ -162,25 +176,41 @@ export const workerSurveyInput = surveyFields
     standalone: Schema.optionalKey(Schema.Struct({ continuation: Schema.NullOr(checkoutId) })),
   }))
   .check(locateMode);
+/** What the host tells a reader about the saved maps of a project. */
+export const workerMapSelection = Schema.Struct({
+  revision: nonnegative,
+  /** Whether the read names a place in the project: its own folder, or a repository listed in it. The reader works out the key. */
+  member: Schema.optionalKey(Schema.Literals(['project', 'repository'])),
+  unkept: Schema.optionalKey(Schema.Literals(['storage', 'newer', 'damaged', 'limit'])),
+  /** Asks only whether this is the repository with that Git folder. */
+  seek: Schema.optionalKey(checkoutId),
+  /** What the project's other repositories answered to that, by Git folder. */
+  sought: Schema.optionalKey(Schema.Record(checkoutId, Schema.Literals(['here', 'gone', 'unsure']))),
+});
+/** A reader's answer when the host has to act on the map before a page can be shown. */
+export const WorkerMapReply = Schema.Struct({
+  state: Schema.Literal('map'),
+  need: Schema.optionalKey(Schema.Literals(['maps', 'parts', 'save', 'original'])),
+  /** The Git folder to look for among the project's other repositories. */
+  original: Schema.optionalKey(checkoutId),
+  /** The answer to `seek`. */
+  stands: Schema.optionalKey(Schema.Boolean),
+  id: Schema.optionalKey(Schema.String), stamp: Schema.optionalKey(Schema.String),
+  refused: Schema.optionalKey(Schema.Literal('newer')),
+});
 const environment = { environmentId: Schema.NonEmptyString.check(Schema.isMaxLength(2048)) };
 export const workerMembersInput = Schema.Struct(environment);
-const commit = Schema.String.check(Schema.isPattern(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/));
-/**
- * Asks which member the selected checkout is. With `original`, a saved mark, it
- * also asks whether this one holds its commit and, if so, where that one is now.
- */
-export const workerMemberInput = Schema.Struct({ ...environment, original: Schema.optionalKey(Schema.Struct({ id: checkoutId, commit })) });
+/** Asks which member the selected checkout is. */
+export const workerMemberInput = Schema.Struct(environment);
 /** Where a checkout stands in its project, as `memberKey` computes it. '' is the project's own folder. */
 export const memberKey = Schema.String.check(Schema.isPattern(/^(?:[a-f0-9]{64})?$/));
-/** Saved beside a key, to notice another repository at the same place. */
-export const CheckoutMark = Schema.Struct({ id: checkoutId, commit: Schema.NullOr(commit) });
 export const MemberIdentity = Schema.Struct({
   checkoutId, key: memberKey,
-  /** Absent for a folder without Git. */
-  checkout: Schema.optionalKey(CheckoutMark), holds: Schema.optionalKey(Schema.Boolean),
-  /** Whether the original still stands in the project's folder. */
-  original: Schema.optionalKey(Schema.Literals(['here', 'gone', 'unsure'])),
+  /** The physical Git folder. Absent for a folder without Git. A linked worktree has one of its own. */
+  checkout: Schema.optionalKey(Schema.Struct({ id: checkoutId, linked: Schema.optionalKey(Schema.Boolean) })),
 });
+/** The saved map that a page stands on. An unsure one may belong to another repository. */
+export const MappedPage = Schema.Struct({ mapped: Schema.optionalKey(Schema.Struct({ id: Schema.String, unsure: Schema.optionalKey(Schema.Boolean) })) });
 /** Submodule paths, outermost first. Each is relative to the checkout that records it. */
 export const submoduleSteps = Schema.Array(codePath).check(Schema.isMinLength(1), Schema.isMaxLength(8));
 export const Members = Schema.Struct({

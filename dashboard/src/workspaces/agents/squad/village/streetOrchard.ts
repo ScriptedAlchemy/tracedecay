@@ -1,11 +1,13 @@
 import { BoxGeometry, IcosahedronGeometry, type Group } from 'three';
 import { avenue, laneBend } from './coastalDistrict.ts';
-import { avenueHeight, avenueOffset, laneSpacing } from './avenue.ts';
+import { avenueOffset, laneSpacing } from './avenue.ts';
 import { box, disc, group, shape, tau } from './models.ts';
 import { surface } from './surfaces.ts';
 import { brush } from './paint.ts';
 import { canopyMass, canopyTree, meadowClump } from './vegetation.ts';
 
+/** The height of the avenue a planting stands beside. */
+type Height = (z: number) => number;
 const stone = ['#ad8973', '#b29881', '#957868', '#c1a68a'];
 const petals = ['#fff1cb', '#f3a5ab', '#ffd97b'];
 const plantingSalt = 0x5bd1e995;
@@ -57,9 +59,9 @@ function plantedWall(parent: Group, seed: number, count: number, base: number, n
 
 // Keep the end garden entirely beyond the last foundation. A longer street
 // moves this wall, leaving all of the existing doors in place.
-export function streetEnd(parent: Group, seed: number, lane: number, start: number, edge: number, lift = 0) {
+export function streetEnd(parent: Group, seed: number, lane: number, start: number, edge: number, height: Height, east = 0) {
   const x = edge - 2.75;
-  const end = group(parent, x, avenueHeight(lane) + lift, lane - start + laneBend(x, lane));
+  const end = group(parent, x, height(lane), lane - start + laneBend(x + east, lane));
   end.name = 'street-end-garden';
   end.rotation.y = Math.PI / 2;
   plantedWall(end, seed ^ Math.imul(lane, 0x53ac7), 4, .97, 'street-end-bed');
@@ -109,8 +111,8 @@ function bed(parent: Group, seed: number, width: number, depth: number, lift: nu
   tree.position.set((random() - .5) * .65, lift + .06 - .03 * tree.scale.y, -.1);
 }
 
-export function streetOrchard(parent: Group, seed: number, lane: number, start: number, occupied: boolean, crossing = false) {
-  const garden = group(parent, avenueOffset(lane), avenueHeight(lane), lane - start);
+export function streetOrchard(parent: Group, seed: number, lane: number, start: number, occupied: boolean, height: Height, crossing = false) {
+  const garden = group(parent, avenueOffset(lane), height(lane), lane - start);
   garden.name = 'street-orchard';
   const stamp = seed ^ Math.imul(lane, 0x45d9f3b);
   const random = brush(stamp);
@@ -120,7 +122,7 @@ export function streetOrchard(parent: Group, seed: number, lane: number, start: 
     const planting = brush(stamp ^ plantingSalt);
     // Keep tall crowns outside the camera sweep back down the avenue.
     // The verge at the fork can still carry low flower beds.
-    flowerFields(parent, seed, lane, start, true);
+    flowerFields(parent, seed, lane, start, height, true);
     for (const side of [-1, 1]) {
       const z = side * laneSpacing * .32;
       const bank = group(garden, avenue + 8.3 + avenueOffset(lane + z) - avenueOffset(lane), 0, z);
@@ -136,7 +138,7 @@ export function streetOrchard(parent: Group, seed: number, lane: number, start: 
 
 // Long approaches between surveyed streets have no addresses here. Plant
 // the verge without creating a building, agent, graph edge or destination.
-export function flowerFields(parent: Group, seed: number, lane: number, start: number, eastOnly = false, crossing = false) {
+export function flowerFields(parent: Group, seed: number, lane: number, start: number, height: Height, eastOnly = false, crossing = false) {
   const random = brush(seed ^ Math.imul(lane, 0x71c3));
   const flowers = ['#f28cab', '#ffbb52', '#efe3bc', '#c498ee'];
   const petal = flowers[Math.floor(random() * flowers.length)]!;
@@ -148,7 +150,7 @@ export function flowerFields(parent: Group, seed: number, lane: number, start: n
     const inset = 2 + random() * .65;
     for (let i = 0; i < rows; i++) {
       const z = (i - (rows - 1) / 2) * 3;
-      const y = avenueHeight(lane + z - laneSpacing / 2) + .36 + i * .14;
+      const y = Math.min(height(lane + z - laneSpacing / 2), height(lane + z + laneSpacing / 2)) + .36 + i * .14;
       const length = (side < 0 ? 9 : 3) + random() * 1.5;
       const x = side * (inset + length / 2) + avenueOffset(lane + z) - avenueOffset(lane);
       const bed = group(bank, x, y, z);

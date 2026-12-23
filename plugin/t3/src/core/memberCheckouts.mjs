@@ -1,11 +1,13 @@
 import { realpathSync } from 'node:fs';
-import { lstat, opendir, readFile, realpath, stat } from 'node:fs/promises';
+import { lstat, readFile, realpath, stat } from 'node:fs/promises';
 import { isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 import * as Effect from 'effect/Effect';
 import { git } from './git.mjs';
 import { queryCheckout } from './standaloneIdentity.ts';
 import { drain } from './codeEngines.mjs';
-import { digest, logicalPath, readHead } from './workerSources.mjs';
+import { folderMark, isLinked } from './repositoryMark.mjs';
+import { below, openFolders, readLevel } from './seekCheckout.mjs';
+import { logicalPath } from './workerSources.mjs';
 
 // A project's folder can hold other checkouts: repositories, and submodules of
 // the checkout at its root. Each is read as its own checkout. A `.git` entry can
@@ -29,74 +31,14 @@ const entryAt = path => attempt(() => lstat(path)).pipe(Effect.catch(error =>
 const leaves = path => path === '..' || path.startsWith('..' + sep) || isAbsolute(path);
 
 /**
- * The key a checkout's land and map are saved under: where it stands in its
- * project. The project's own folder is ''. A checkout inside it is known by its
- * path from that folder, so moving the project keeps every key, and a nested
- * repository keeps its key when it becomes a submodule. A checkout elsewhere is
- * known by its full path, whatever happens to the project's folder. Both roots
- * must be canonical.
- */
-export function memberKey(project, root) {
-  const path = relative(project, root);
-  if (!path) return '';
-  return digest(JSON.stringify(leaves(path) ? ['outside', root] : ['inside', path.split(sep).join('/')]));
-}
-
-/**
- * What is saved beside the key, to notice another repository at the same place.
- * `id` is the physical Git folder. It outlives a move on the same disk. `commit`
- * recognises a copy on another disk or a new clone, which hold it too. A linked
- * worktree stands beside its repository, so it is known by its own Git folder.
+ * What recognises a checkout: its physical Git folder. A linked worktree shares
+ * the repository's, so it is known by its own and has land of its own beside it.
  */
 export const checkoutMark = Effect.fn('TraceDecay.checkoutMark')(function* ({ root, commonDirectory }) {
-  // The device number is left out. It can change when a drive is mounted again.
-  const linked = (yield* entryAt(join(root, '.git')))?.isFile();
-  const folder = linked ? (yield* git(root, ['rev-parse', '--path-format=absolute', '--absolute-git-dir'])).trim() : commonDirectory;
-  return { id: yield* attempt(() => folderId(folder)), commit: (yield* readHead(root)) ?? null };
+  if (!(yield* isLinked(root, commonDirectory))) return { id: yield* folderMark(commonDirectory) };
+  const own = (yield* git(root, ['rev-parse', '--path-format=absolute', '--absolute-git-dir'])).trim();
+  return { id: yield* folderMark(yield* attempt(() => realpath(own))), linked: true };
 });
-async function folderId(folder) {
-  const { ino, birthtimeNs } = await lstat(folder, { bigint: true });
-  return digest(JSON.stringify(['checkout', String(ino), String(birthtimeNs)]));
-}
-
-const maxPointerBytes = 8192, maxSoughtEntries = 200_000;
-/** The mark of whatever a folder's `.git` leads to, without asking Git about it. */
-async function pointedId(folder) {
-  const pointer = join(folder, '.git'), info = await stat(pointer);
-  if (info.isDirectory()) return folderId(await realpath(pointer));
-  if (!info.isFile() || info.size > maxPointerBytes) return null;
-  const [, target] = /^gitdir: (.+?)\s*$/.exec(await readFile(pointer, 'utf8')) ?? [];
-  return target ? folderId(await realpath(resolve(folder, target))) : null;
-}
-async function seek(root, id, signal) {
-  const budget = { entries: maxSoughtEntries };
-  let level = [''], unsure = false;
-  while (level.length) {
-    const listings = await readLevel(root, level, budget, signal), next = [];
-    unsure ||= listings.length < level.length || budget.entries <= 0;
-    for (const { directory, children } of listings) {
-      if (children.some(child => child.name === '.git')) {
-        const found = await pointedId(join(root, directory)).catch(error => {
-          unsure ||= error.code !== 'ENOENT' && error.code !== 'ENOTDIR';
-        });
-        if (found === id) return 'here';
-      }
-      for (const child of children) if (child.isDirectory() && child.name !== '.git' && child.name !== 'node_modules') next.push(below(directory, child.name));
-    }
-    level = next;
-  }
-  return unsure ? 'unsure' : 'gone';
-}
-/**
- * Whether the repository with this mark still stands anywhere in the project's
- * folder, open or closed. A copy takes over the land of its original only when
- * that is certainly gone. A folder that cannot be read leaves it unsure.
- */
-export const seekCheckout = (project, id) => drain(signal => seek(project, id, signal));
-
-/** Whether a repository holds a commit. Only a clear answer counts: a slow or failed read is an error. */
-export const holdsCommit = (root, commit) => git(root, ['rev-parse', '--quiet', '--verify', '--end-of-options', commit + '^{commit}']).pipe(
-  Effect.as(true), Effect.catchIf(error => error.code === 1, () => Effect.succeed(false)));
 
 /** The folder as the disk spells it, without links. One that cannot be resolved keeps its name. */
 const physical = path => {
@@ -194,44 +136,6 @@ export const submoduleCheckout = Effect.fn('TraceDecay.submoduleCheckout')(funct
   }
   return checkout;
 });
-
-const openFolders = 16;
-function holdsRepository(children) {
-  const bare = { HEAD: false, objects: false, refs: false };
-  for (const child of children) {
-    if (child.name === '.git') return true;
-    if (child.name in bare) bare[child.name] = child.name === 'HEAD' ? !child.isDirectory() : child.isDirectory();
-  }
-  return bare.HEAD && bare.objects && bare.refs;
-}
-/**
- * Read the folders of one level together. A folder that lists `.git`, or is a
- * bare repository, is not looked into. One that disappears or is closed to us is left out.
- */
-async function readLevel(root, level, budget, signal) {
-  const listings = new Array(level.length);
-  let next = 0;
-  await Promise.all(Array.from({ length: Math.min(openFolders, level.length) }, async () => {
-    while (next < level.length && budget.entries > 0) {
-      const index = next++, directory = level[index], children = [];
-      try {
-        for await (const child of await opendir(join(root, directory))) {
-          signal.throwIfAborted();
-          if (budget.entries-- <= 0) break;
-          children.push(child);
-        }
-        // Half a listing could miss `.git` and show another checkout's files as loose ones.
-        if (directory && budget.entries <= 0) return;
-        listings[index] = { directory, children, repository: !!directory && holdsRepository(children) };
-      } catch (error) {
-        signal.throwIfAborted();
-        if (!directory || (error.code !== 'ENOENT' && error.code !== 'EACCES')) throw error;
-      }
-    }
-  }));
-  return listings.filter(Boolean);
-}
-const below = (directory, name) => directory ? directory + '/' + name : name;
 
 /** Folders below `root` that hold a repository of their own, whether or not Git ignores them. */
 async function scanRepositories(root, signal) {
