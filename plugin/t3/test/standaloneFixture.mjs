@@ -114,7 +114,7 @@ export function runCli({ cli, env, root }, scratch, label, args, { input, status
 /** The smallest bundle the listener serves. These tests call its API and never draw the world. */
 export async function installDashboard({ root }) {
   const directory = join(root, 'plugin/t3/node_modules/@tracedecay/dashboard');
-  const files = ['index.html', 'standalone.css', 'standalone.js', 'gate.glb.pack', 'streets.glb.pack', 'workshop.glb.pack'];
+  const files = ['gate.glb.pack', 'index.html', 'standalone.css', 'standalone.js', 'streets.glb.pack', 'workshop.glb.pack'];
   await mkdir(join(directory, 'app-dist'), { recursive: true });
   const digest = createHash('sha256').update('tracedecay-dashboard-bundle-v1\0');
   for (const name of files) {
