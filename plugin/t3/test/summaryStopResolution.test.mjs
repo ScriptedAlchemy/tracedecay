@@ -101,3 +101,133 @@ for (const fresh of [false, true]) for (const order of permutations(['stop', 'co
     t.diagnostic(JSON.stringify({ done, sent, suspended: report.suspended, publication: app.state().publication?.runId }));
   });
 }
+
+test('Stop names a verified first summary before settlement, even from a stale panel', async t => {
+  const app = enabledFixture(t, { toolCount: 0 });
+  let atCommit = false;
+  app.beforeAccept(Effect.sync(() => { atCommit = true; }).pipe(Effect.andThen(Effect.never)));
+  const running = Effect.runFork(Effect.scoped(app.effect(first)));
+  t.after(() => Effect.runPromise(Fiber.interrupt(running)));
+  while (!atCommit) await tick();
+  assert.equal(app.state().runs, undefined);
+  const { continuation } = await app.read();
+  const stale = { ...anyTarget, runId: 'previous' };
+  assert.deepEqual(app.resume(undefined, { action: 'stop', target: stale, continuation }), []);
+  await Effect.runPromise(Fiber.interrupt(running));
+  app.restart();
+  const view = await app.read();
+  assert.equal(view.suspended.runId, 'run');
+  assert.equal(view.next.runId, 'run');
+  assert.equal(view.paused.savedSteps, 1);
+  assert.equal(app.resume(undefined, { action: 'automatic', target: view.suspended, continuation }), 'stale-view');
+  assert.deepEqual(app.resume(undefined, { action: 'dismiss', target: view.dismissible[0], continuation, confirmed: true }), []);
+  const after = await app.read();
+  assert.equal(after.suspended.held, false);
+  assert.deepEqual(app.resume(undefined, { action: 'automatic', target: after.suspended, continuation }), []);
+  assert.equal(app.requests.length, 1);
+});
+
+test('an obsolete Stop label cannot hold a thread with or without other waiting work', async t => {
+  const app = enabledFixture(t, { toolCount: 0 });
+  Object.assign(app.policy, { code: 'daily-limit', after: 1 });
+  await app.work(first);
+  const { enabledSince, ...state } = app.state();
+  for (const runs of [state.runs, {}]) {
+    app.setState({ ...state, runs, suspended: { since: enabledSince, runId: 'interrupted', revision: 1 } });
+    const { suspended, continuation } = await app.read();
+    assert.equal(suspended.runId, undefined);
+    assert.equal(suspended.held, false);
+    assert.deepEqual(app.resume(undefined, { action: 'automatic', target: suspended, continuation }), []);
+  }
+  assert.equal(app.requests.length, 1);
+});
+
+test('Dismiss cannot change the thread while another task is settling', async t => {
+  const app = enabledFixture(t, { toolCount: 0 });
+  Object.assign(app.policy, { code: 'daily-limit', after: 1 });
+  await app.work(first);
+  const { dismissible: [target], continuation } = await app.read();
+  let atCommit = false;
+  app.beforeAccept(Effect.sync(() => { atCommit = true; }).pipe(Effect.andThen(Effect.never)));
+  const failed = app.addRun(2, { ...small, status: 'failed' });
+  const running = Effect.runFork(Effect.scoped(app.effect(failed)));
+  t.after(() => Effect.runPromise(Fiber.interrupt(running)));
+  while (!atCommit) await tick();
+  assert.equal(app.resume(undefined, { action: 'dismiss', target, continuation, confirmed: true }), 'already-resuming');
+  assert.equal((await app.read()).paused.savedSteps, 1);
+});
+
+test('a dismissed first step never returns from an unconsumed start record', async t => {
+  const app = enabledFixture(t, { toolCount: 0 });
+  app.beforeSettlement(() => { throw Error('lost settlement'); });
+  await assert.rejects(app.execute(first), /lost settlement/);
+  const { dismissible: [target], continuation } = await app.read();
+  const dismiss = { action: 'dismiss', continuation };
+  assert.equal(target.saved, 1);
+  assert.equal(app.resume(undefined, { ...dismiss, target: { ...target, confirm: false, saved: 0 } }), 'stale-view');
+  assert.deepEqual(app.resume(undefined, { ...dismiss, target, confirmed: true }), []);
+  app.restart();
+  assert.equal((await app.read()).dismissible, undefined);
+  assert.equal(app.requests.length, 1);
+});
+
+test('a confirmed dismissal of an unreadable reservation cannot overwrite a published summary', async t => {
+  const app = enabledFixture(t, { toolCount: 0 });
+  Object.assign(app.policy, { code: 'daily-limit', after: 1 });
+  await app.work(first);
+  const [key] = app.rows().find(([, value]) => value.status === 'reserved');
+  app.put(key, { broken: true });
+  const { continuation, dismissible: [target] } = await app.read();
+  assert.equal(target.unreadable, true);
+  // A different release restored the publication pointer without changing
+  // the damaged row or the paused entry on which the window's stamp depends.
+  const pointer = { runId: target.runId, ordinal: target.ordinal, revision: 'b'.repeat(64) };
+  const state = app.state();
+  for (const publication of [{ publication: pointer }, { previousPublications: [pointer] }]) {
+    app.setState({ ...state, ...publication });
+    assert.equal(app.resume(undefined, { action: 'dismiss', target, continuation, confirmed: true }), 'stale-view');
+    assert.ok(app.state().runs.run);
+    assert.deepEqual(app.rows().find(([id]) => id === key)[1], { broken: true });
+  }
+});
+
+test('Continue while suspended gives exactly the named turn a ticket and no handoff', async t => {
+  const app = enabledFixture(t, { toolCount: 0, textRepeats: 1 });
+  Object.assign(app.policy, { code: 'daily-limit', after: 0 });
+  await app.work(first, app.addRun(2, small), app.addRun(3, small));
+  const { next, continuation } = await app.read();
+  assert.equal(next.ordinal, 3);
+  const [cancelled] = app.resume(undefined, { target: next, continuation });
+  assert.deepEqual(app.resume(undefined, { action: 'stop', target: next, continuation }), []);
+  app.restart();
+  app.policy.code = undefined;
+  await app.work(cancelled);
+  const parked = await app.read();
+  assert.equal(parked.next.runId, next.runId);
+  assert.equal(parked.paused.runs, 3);
+  const [chosen] = app.resume(undefined, { target: parked.next, continuation });
+  assert.equal(chosen.payload.runId, next.runId);
+  const plan = await app.execute(chosen);
+  assert.deepEqual(plan.jobs, [], 'a click cannot queue another summary');
+  assert.equal(plan.state.publication.runId, next.runId);
+  const after = await app.read();
+  assert.equal(after.suspended.held, false);
+  assert.equal(after.paused.runs, 2);
+  assert.equal(app.requests.length, 1);
+});
+
+test('Stop before an authorized resend keeps its second-charge warning until a fresh choice', async t => {
+  const app = enabledFixture(t, { toolCount: 0, textRepeats: 1, generate: () => Effect.succeed({ statements: [] }) });
+  await app.work(first);
+  const initial = await app.read();
+  assert.equal(initial.stopped[0].reason, 'answer-unusable');
+  const [retry] = app.resume(undefined, { resend: 'run' });
+  assert.deepEqual(app.resume(undefined, { action: 'stop', target: initial.choices[0], continuation: initial.continuation }), []);
+  app.restart();
+  await app.work(retry, app.addRun(2, small));
+  const stopped = await app.read();
+  assert.equal(stopped.stopped?.[0]?.reason, 'answer-unusable');
+  assert.equal(stopped.next, undefined);
+  assert.equal(stopped.dismissible[0].confirm, true);
+  assert.equal(app.requests.length, 1);
+});

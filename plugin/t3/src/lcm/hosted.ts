@@ -21,18 +21,18 @@ import {
   configureHostedSummary, DismissedSummaryRecord, hostedSummaryCollection, hostedSummaryDomain, hostedSummarySourceDefinition, hostedSummaryTask,
   HostedSummaryLatestAttempt, HostedSummaryRecord, HostedSummaryState, HostedSummaryStep, SummarySkipReason, initialHostedSummaryState, maxHistoryPrevious, maxSourceExcerpt,
   keepsSteps, readHostedSummary, resumeHostedSummary, RetiredSummaryRecord,
-  maxSummarySteps, SummaryOutput, summaryPolicyVersion,
+  maxHandovers, maxSummarySteps, SummaryOutput, summaryPolicyVersion,
 } from './hostedDefinition.ts';
 import { runHostedAutomationGeneration } from '../automation/hostedGeneration.ts';
 import { configuredModel, sameGenerationConsent, storeModel } from '../generationModel.ts';
-import { checkoutDeleted, checkoutKey, digest, readRunSources, readSummaryRun, sameWorkspace, scopeKey, threadActivity, workspaceFor } from './hostedEvidence.ts';
+import { checkoutKey, digest, readRunSources, readSummaryRun, sameWorkspace, scopeKey, threadActivity, workspaceFor } from './hostedEvidence.ts';
 import { promptRow, revalidateSummarySources, selectSummarySources, selectWorkflowSources, summaryExcerpt } from './hostedSelection.ts';
 import {
   leafPromptPrefix, planHostedSummary, rollupPromptPrefix, summaryOutputTokens,
   summaryPromptBytes, summarySchemaBytes, summaryTimeoutMs, workflowOutputBytes, workflowSourceBytes,
 } from './hostedWorkflow.ts';
 import { expansionBudget } from './read.ts';
-import { inThreadTurn, taskEnded, threadBusy, workingRun } from './threadTurn.ts';
+import { identifySummary, inThreadTurn, taskEnded, threadBusy, workingSummary } from './threadTurn.ts';
 
 import { identity, initialProgress, progressOf, projectRuns, waiting,
   type Active, type Identity, type Progress, type Run, type Stopped, type Waiting } from './summaryRuns.ts';
@@ -67,10 +67,9 @@ const isLive = ({ at, ticket }: Active, scope: PluginOperationScope, now: number
   now - Date.parse(at) < startGraceMs && !taskEnded(scopeKey(scope), ticket);
 const activate = (run: Identity, job: SummaryJob, at: string, more: number): Active =>
   ({ ...identity(run), place: 'active', at, ticket: job.payload.ticket, more, ...(job.payload.asked && { chosen: true as const }) });
-// Automatic mode is independent of one explicit Continue. A pending stop of
-// an unaccepted task also covers the start journal until the user resolves it.
-const held = (state: State) => !!state.suspended?.runId ||
-  Object.values(state.runs ?? {}).some(run => run.place === 'waiting' && run.manual);
+// A display label alone must never prevent re-enabling automatic summaries.
+const held = (state: State) => Object.values(state.runs ?? {}).some(run =>
+  run.place === 'waiting' ? run.manual : run.place === 'stopped' && run.runId === state.suspended?.runId);
 const releaseHold = (state: State, id: RunId): State => {
   if (state.suspended?.runId !== id) return state;
   const { runId: _resolved, ...suspended } = state.suspended;
@@ -79,7 +78,7 @@ const releaseHold = (state: State, id: RunId): State => {
 const startNext = (state: State, progress: ReadonlyMap<RunId, Progress>, more: number, at: string, jobFor: (run: Run) => SummaryJob, except?: RunId) => {
   const view = projectRuns(state, progress);
   const through = Math.max(state.publication?.ordinal ?? 0, state.latestRun?.ordinal ?? 0);
-  const next = !state.suspended && more > 0 && !view.active ? view.paused.findLast(run => run.runId !== except && !run.checkout &&
+  const next = more > 0 && !view.active ? view.paused.findLast(run => run.runId !== except && !run.checkout &&
     // A later start cancelled while waiting for this task is not part of this event.
     (run.reason !== 'stalled' || run.ordinal <= through)) : undefined;
   if (!next) return { state: view.state, jobs: [] };
@@ -98,9 +97,6 @@ const summaryJob = (scope: PluginOperationScope, { runId, completedAt }: Pick<Ru
 const resumeJob = (scope: PluginOperationScope, run: Pick<Run, 'runId' | 'completedAt' | 'step'>, cause: string | number, options?: JobOptions) =>
   summaryJob(scope, run, run.step, digest(['resume', run.runId, run.step, cause]), options);
 type SummaryJob = ReturnType<typeof summaryJob>;
-// T3 can refuse a step only because the thread moved. It was not sent, but its task cannot send it any
-// more, and T3 may count it toward the daily limit. One new task per action can take over such a step.
-const maxHandovers = 1;
 /** The most one action can add to T3's daily count for a run with this many steps left. A second refused
  * request ends the action with its step unsent, so there is never more than one extra. */
 const countedCalls = (left: number) => left === 0 ? 0 : left + maxHandovers;
@@ -303,8 +299,6 @@ const inspectRun = Effect.fn('TraceDecay.inspectSummaryRun')(function* (scope: P
     stamp: runStamp(value, answer), uncertain: !!marker && marker.outcome !== 'not-dispatched' && !marker.output };
   const unknown = marker && marker.outcome !== 'not-dispatched' && !marker.output && (!run.resend || marker.resend === run.resend);
   if (run.completedAt === null) return { run, progress };
-  if (checkout && value.origin && (yield* checkoutDeleted(workspace, value.origin)))
-    return { run: { ...identity(run), place: 'stopped', reason: 'checkout-deleted' } as Stopped, progress };
   if (unknown && (run.place !== 'stopped' || keepsSteps(run.reason))) {
     return { run: { ...identity(run), place: 'stopped', reason: marker.outcome ? 'answer-unusable' : 'answer-lost' } as Stopped, progress };
   }
@@ -376,8 +370,7 @@ const readRuns = Effect.fn('TraceDecay.readSummaryRuns')(function* (
         Effect.succeed({ run: entry.completedAt === null ? entry : { ...identity(entry), place: 'stopped', reason: 'records-unreadable' } as Stopped,
           progress: { ...initialProgress, stamp: unreadableStamp } })));
     if (!result) { changes.push(entry.runId); continue; }
-    const run = result.run.place === 'waiting' && state.suspended?.runId === result.run.runId
-      ? { ...result.run, manual: true as const } : result.run;
+    const { run } = result;
     progress.set(run.runId, result.progress);
     if (run.place === 'active' && run.from) {
       const { from, ...activated } = run;
@@ -389,7 +382,7 @@ const readRuns = Effect.fn('TraceDecay.readSummaryRuns')(function* (
     } else changes.push(run);
   }
   // An in-flight dispatch is not an unanswered request until its task has ended.
-  const working = own ? undefined : workingRun(scopeKey(scope));
+  const working = own ? undefined : workingSummary(scopeKey(scope))?.runId;
   let projected = projectRuns({ ...state, through: starts.sequence }, progress, changes, working);
   if (chosen && projected.state.runs?.[chosen.runId]) {
     const live = chosen.ticket === own?.ticket || isLive(chosen, scope, now);
@@ -446,6 +439,7 @@ const summarizeCompletedRun = defineFeatureTask({
     // T3 allows one refresh per task. A plan without jobs can then commit although the thread moved.
     const refresh = Effect.suspend(() => threadRefreshed ? Effect.succeed(true) : beginThreadRevalidation
       ? beginThreadRevalidation.pipe(Effect.tap(done => Effect.sync(() => { threadRefreshed = done; }))) : Effect.succeed(false));
+    // While suspended only explicit tickets enter here. A click always starts with zero follow-ups.
     const more = payload.ticket === undefined ? 1 : active?.more ?? 0;
     const finish = (plan: FeatureDomainPlan, allowed = more) => {
       if (!stateIs(plan.state)) return plan;
@@ -541,6 +535,7 @@ const summarizeCompletedRun = defineFeatureTask({
         return { ...emptyPlan(change(joined, activate(older, job, logicalTime, 1))), jobs: [job] };
       }
     }
+    identifySummary(scopeKey(scope), own);
     // Keep the run and its finished steps without scheduling anything. The current workspace may have
     // moved while T3 prepared the request, and this outcome depends only on the run.
     const pause = Effect.fn('TraceDecay.pauseSummary')(function* (reason: Waiting['reason'], refused = true) {
@@ -987,13 +982,22 @@ export const hostedSummary = {
     const state: State = snapshot.state;
     const owner = Object.values(state.runs ?? {}).find(run => run.place === 'active');
     if (action === 'stop') {
-      const working = workingRun(scopeKey(scope));
-      const runId = working && !settledRun(state, working) ? working : owner?.runId;
+      const working = workingSummary(scopeKey(scope));
+      const stopping = working && !settledRun(state, working.runId) ? working : owner;
+      const runId = stopping?.runId;
       const start = since(state);
       if (!start) return Result.fail('stale-view' as const);
-      // Park the actual ticket even when the displayed run has just handed off.
-      // An unaccepted first task remains discoverable through its start record.
-      const { enabledSince: _enabled, ...parked } = projectRuns(state, undefined, owner ? [{ ...waiting(owner), manual: true }] : []).state;
+      // Record the verified first task even if T3 never accepts its result.
+      // Cancel and park the ticket too if it belongs to a different summary.
+      const park = (run: Identity): Waiting => {
+        // Stop withdraws an unused retry choice. A still-missing answer must
+        // show its charge warning again before it can be requested.
+        const { resend: _withdrawn, ...paused } = waiting(run);
+        return { ...paused, manual: true };
+      };
+      const changes = owner ? [park(owner)] : [];
+      if (stopping && stopping.runId !== owner?.runId) changes.push(park(stopping));
+      const { enabledSince: _enabled, ...parked } = projectRuns(state, undefined, changes).state;
       const stoppedId = runId ?? state.suspended?.runId;
       const stopped = { ...parked, suspended: { since: start, revision: snapshot.revision,
         ...(stoppedId && { runId: stoppedId }) } };
@@ -1086,12 +1090,17 @@ const readLatestResult = Effect.fn('TraceDecay.summaryLatestResult')(function* (
   });
   const unanswered = stopped.findLast(run => keepsSteps(run.reason) &&
     run.ordinal > Math.max(domain.publication?.ordinal ?? 0, domain.latestRun?.ordinal ?? 0));
+  const latestRun = domain.latestRun;
+  const latestEvidence = latestRun && !unanswered && !stopped.some(item => item.runId === latestRun.runId)
+    ? yield* readSummaryRun(workspace, latestRun.runId).pipe(Effect.catchIf(
+      error => permanentEvidence.includes(error.reason), () => Effect.succeed(null))) : null;
   return {
+    ...(latestEvidence?.completedAt && { latestCompletedAt: DateTime.formatIso(latestEvidence.completedAt) }),
     ...((next || stopped.length || current || domain.suspended) && { continuation: { key: scopeKey(scope) } }),
     ...(domain.suspended && { suspended: { revision: read.revision, held: held(domain),
-      ...(domain.suspended.runId && { runId: domain.suspended.runId }) } }),
-    ...((next || stopped.length) && { dismissible: [...paused, ...stopped].map(({ runId, ordinal, saved, uncertain, stamp }) => ({
-      runId, ordinal, saved, revision: runRevision(domain, runId, read.revision), collection: latest.revision,
+      ...(domain.suspended.runId && domain.runs?.[domain.suspended.runId] && { runId: domain.suspended.runId }) } }),
+    ...((next || stopped.length) && { dismissible: [...paused, ...stopped].map(({ runId, ordinal, completedAt, checkout, saved, uncertain, stamp }) => ({
+      runId, ordinal, completedAt, ...(checkout && { checkout }), saved, revision: runRevision(domain, runId, read.revision), collection: latest.revision,
       confirm: saved > 0 || !!uncertain || stamp === unreadableStamp, ...(stamp === unreadableStamp && { unreadable: true as const }),
     })) }),
     ...(next && { next: target(next) }), ...(current && { current: target(current) }),
@@ -1145,7 +1154,7 @@ const verifySummarySources = Effect.fn('TraceDecay.verifySummarySources')(functi
   const current = yield* readRunSources(read.workspace, run, read.domain.configuration.enabled && read.domain.configuration.includeTools).pipe(Effect.catch(error =>
     ['invalid-input', 'not-found', 'internal'].includes(error.reason) ? Effect.succeed(null) : Effect.fail(error)));
   const verified = current === null ? null : revalidateSummarySources(current, value.sources, value.coverage, value.verbatim === true);
-  return verified === null ? staleRead : { state: 'ready', ...verified } as const;
+  return verified === null ? staleRead : { state: 'ready', completedAt: DateTime.formatIso(run.completedAt), ...verified } as const;
 });
 
 export const validateHostedPublication = Effect.fn('TraceDecay.validateHostedPublication')(function* (read: SummaryRead, value: Published) {
@@ -1153,15 +1162,15 @@ export const validateHostedPublication = Effect.fn('TraceDecay.validateHostedPub
   return verified.state === 'ready' ? { ...verified, summary: { ...value, coverage: verified.liveCoverage } } : verified;
 });
 
-// Finished steps from a deleted checkout stay readable in this thread. They
+// Finished steps from an unavailable checkout stay readable in this thread. They
 // never become publications, handoffs or search results merely by being read.
 export const readRetainedStep = Effect.fn('TraceDecay.readRetainedStep')(function* (read: SummaryRead, runId: RunId, index: number) {
   const { scope, workspace, modelSelection, domain } = read;
   const value = yield* loadAttemptRun(scope, { runId });
-  if (value?.status !== 'reserved' || !value.origin || domain.optInRevision === undefined ||
+  if (value?.status !== 'reserved' || domain.optInRevision === undefined ||
       !sameGenerationConsent(modelSelection, value.modelSelection) ||
       intervalKey(scope, value.checkout, value, optInKey(domain)) !== value.interval ||
-      !(yield* checkoutDeleted(workspace, value.origin)) || (yield* verifySummarySources(read, value)).state !== 'ready') return null;
+      value.checkout === checkoutKey(workspace) || (yield* verifySummarySources(read, value)).state !== 'ready') return null;
   if (value.workflow) return index <= value.workflow.current ? yield* readHostedStep(value, index) : null;
   return index === 0 && value.outcome === 'completed' && value.output && validCitations(value.output, value.sources)
     ? { index, statements: value.output.statements } : null;

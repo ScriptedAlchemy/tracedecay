@@ -144,7 +144,7 @@ test('a conflict is not tried again once the run can no longer be summarized', a
       assert.equal(thread.requests().calls, 0);
       assert.equal(thread.stored(), scenario.record);
       if (scenario.issue) assert.deepEqual(await thread.read(),
-        { state: 'empty', modelSelection, generationIssue: scenario.issue, latestRun: thread.failed });
+        { state: 'empty', modelSelection, generationIssue: scenario.issue, latestCompletedAt: '2026-12-12T00:02:00.000Z', latestRun: thread.failed });
     });
   }
 });
@@ -231,7 +231,7 @@ test('another thread that commits while a request ends does not cost the summary
     assert.equal(thread.stored(), undefined);
     assert.equal(thread.requests().calls, 0);
     assert.deepEqual(await thread.read(),
-      { state: 'empty', modelSelection, generationIssue: 'generator-unavailable', latestRun: thread.failed });
+      { state: 'empty', modelSelection, generationIssue: 'generator-unavailable', latestCompletedAt: '2026-12-12T00:02:00.000Z', latestRun: thread.failed });
   });
 });
 

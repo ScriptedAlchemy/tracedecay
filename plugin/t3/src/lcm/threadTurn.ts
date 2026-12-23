@@ -14,7 +14,8 @@ import * as Scope from 'effect/Scope';
  * summary state in between. T3 runs all of these tasks in one process and commits a result before it
  * closes the task's scope, so the turn ends there.
  */
-interface Turn { readonly runId: RunId; readonly ended: Deferred.Deferred<void>; tasks: number; waiting: number }
+interface Summary { readonly runId: RunId; readonly ordinal: number; readonly completedAt: string }
+interface Turn { readonly runId: RunId; summary?: Summary; readonly ended: Deferred.Deferred<void>; tasks: number; waiting: number }
 interface Promised { readonly runId: RunId; readonly taken: Deferred.Deferred<void>; readonly until: number }
 const turns = new Map<string, Turn>();
 const promised = new Map<string, Promised>();
@@ -31,7 +32,13 @@ const retryPausesMs = [500, 3_000];
  * task saved no result, and nothing else will continue its run. */
 export const taskEnded = (thread: string, ticket: string | undefined) => ticket !== undefined && last.get(thread)?.ticket === ticket;
 
-export const workingRun = (thread: string) => turns.get(thread)?.runId;
+// Failed and interrupted finalizations also take the lock. Only a verified
+// summary can be parked by Stop, including a first task before its settlement.
+export const workingSummary = (thread: string) => turns.get(thread)?.summary;
+export function identifySummary(thread: string, summary: Summary) {
+  const turn = turns.get(thread);
+  if (turn?.runId === summary.runId) turn.summary = summary;
+}
 
 export const threadBusy = (thread: string) => turns.has(thread) || (promised.get(thread)?.until ?? 0) > Date.now();
 

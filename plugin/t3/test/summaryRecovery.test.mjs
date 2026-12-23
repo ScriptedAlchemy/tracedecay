@@ -67,7 +67,7 @@ test('Stop of a running paid chain is not refused by another thread committing t
   assert.ok(Array.isArray(stopped), `Stop was refused: ${stopped}`);
 });
 
-for (const kind of ['branch', 'worktree']) test('a deleted ' + kind + ' ends a pause and keeps its verified step readable', async t => {
+for (const kind of ['branch', 'worktree']) test('a deleted ' + kind + ' keeps a pause and its verified step readable', async t => {
   const root = mkdtempSync(join(tmpdir(), 'summary-checkout-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const workspaceRoot = join(root, 'repo');
@@ -91,9 +91,11 @@ for (const kind of ['branch', 'worktree']) test('a deleted ' + kind + ' ends a p
   else git('-C', workspaceRoot, 'worktree', 'remove', tree);
   app.restart();
   const report = await app.read();
-  assert.equal(report.paused, undefined);
-  assert.equal(report.stopped[0].reason, 'checkout-deleted');
-  assert.equal(report.stopped[0].saved, 1);
+  assert.equal(report.stopped, undefined);
+  assert.equal(report.paused.reason, 'checkout-changed');
+  assert.equal(report.paused.savedSteps, 1);
+  assert.equal(report.dismissible[0].checkout, report.paused.checkout);
+  assert.equal(report.dismissible[0].confirm, true);
   const before = await app.history({ runId: 'run', step: 0 });
   assert.equal(before.state, 'saved-step');
   assert.deepEqual(before.step.statements, app.records().find(row => row.status === 'summary-step').output.statements);

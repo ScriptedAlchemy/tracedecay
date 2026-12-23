@@ -12,6 +12,9 @@ export const maxSingleStepSources = 12;
 export const maxSummarySources = 32;
 export const maxSummaryLeaves = 8;
 export const maxSummarySteps = maxSummaryLeaves * 2 - 1;
+// A handover can consume a daily slot without dispatching a request.
+export const maxHandovers = 1;
+export const maxModelCalls = (dailySlots: number) => Math.max(0, dailySlots - maxHandovers);
 export const maxHistoryPrevious = 23;
 export const maxHistoryMatches = 5;
 export const maxSourceExcerpt = 4_000;
@@ -38,7 +41,7 @@ const LatestRun = Schema.Union([
 const latestRun = Schema.optionalKey(LatestRun);
 export const maxPausedRuns = 8;
 const pauseReason = Schema.Literals(['checkout-changed', 'stalled', ...generationRefusals, 'thread-busy', 'thread-changed', 'model-unavailable', 'waiting']);
-const stopReason = Schema.Literals(['checkout-deleted', 'sources-missing', 'text-changed', 'records-unreadable', 'restart-failed', 'answer-lost', 'answer-unusable',
+const stopReason = Schema.Literals(['sources-missing', 'text-changed', 'records-unreadable', 'restart-failed', 'answer-lost', 'answer-unusable',
   // An older run's own result, kept here because the latest result belongs to a newer run.
   ...SummarySkipReason.literals, 'interrupted', 'no-publication', 'generator-unavailable']);
 // Only these two failures allow reusing the plan for an explicitly requested retry.
@@ -54,10 +57,12 @@ const stopped = Schema.optionalKey(Schema.Array(Schema.Struct({
 })));
 const Continuation = Schema.Struct({ key: Digest });
 const dismissal = Schema.Struct({
+  completedAt: Schema.NullOr(Schema.String), checkout: Schema.optionalKey(Schema.String),
   runId: RunId, ordinal: Position, revision: Digest, collection: Position, saved: Position, confirm: Schema.Boolean,
   unreadable: Schema.optionalKey(Schema.Literal(true)),
 });
 const stoppedReport = {
+  latestCompletedAt: Schema.optionalKey(Schema.String),
   suspended: Schema.optionalKey(Schema.Struct({ runId: Schema.optionalKey(RunId), revision: Position, held: Schema.Boolean })),
   dismissible: Schema.optionalKey(Schema.Array(dismissal)),
   continuation: Schema.optionalKey(Continuation), stopped, unlisted: Schema.optionalKey(Position),
@@ -262,7 +267,7 @@ export const readHostedSummary = defineFeatureOperation({
   output: Schema.Union([
     Schema.Struct({ state: Schema.Literals(['disabled', 'unavailable']) }),
     Schema.Struct({ state: Schema.Literals(['empty', 'stale']), modelSelection: Model, ...evidenceOptions, generationIssue, latestRun, paused, ...stoppedReport }),
-    Schema.Struct({ state: Schema.Literal('ready'), summary: Published, ...evidenceOptions, generationIssue, latestRun, paused, ...stoppedReport }),
+    Schema.Struct({ state: Schema.Literal('ready'), summary: Published, completedAt: Schema.optionalKey(Schema.String), ...evidenceOptions, generationIssue, latestRun, paused, ...stoppedReport }),
   ]),
   error: Schema.Never,
 });
@@ -283,10 +288,15 @@ export const hostedSummaryHistoryDefinition = defineFeatureOperation({
     Schema.Struct({
       query: Schema.String.check(Schema.isNonEmpty(), Schema.isTrimmed(), Schema.isMaxLength(256)),
       limit: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: maxHistoryMatches }))),
-      runId: Schema.optionalKey(Schema.Never), step: Schema.optionalKey(Schema.Never), revision: Schema.optionalKey(Schema.Never), maxChars: Schema.optionalKey(Schema.Never),
+      ordinal: Schema.optionalKey(Schema.Never), runId: Schema.optionalKey(Schema.Never), step: Schema.optionalKey(Schema.Never), revision: Schema.optionalKey(Schema.Never), maxChars: Schema.optionalKey(Schema.Never),
     }),
     Schema.Struct({
-      runId: RunId.check(sourceIdLength), revision: Schema.optionalKey(Digest), step: Schema.optionalKey(stepIndex),
+      ordinal: Position, runId: Schema.optionalKey(Schema.Never), query: Schema.optionalKey(Schema.Never),
+      limit: Schema.optionalKey(Schema.Never), step: Schema.optionalKey(Schema.Never),
+      revision: Schema.optionalKey(Schema.Never), maxChars: Schema.optionalKey(Schema.Never),
+    }),
+    Schema.Struct({
+      ordinal: Schema.optionalKey(Schema.Never), runId: RunId.check(sourceIdLength), revision: Schema.optionalKey(Digest), step: Schema.optionalKey(stepIndex),
       maxChars: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: maxHistoryExcerpt }))),
       query: Schema.optionalKey(Schema.Never), limit: Schema.optionalKey(Schema.Never),
     }),
@@ -300,7 +310,7 @@ export const hostedSummaryHistoryDefinition = defineFeatureOperation({
         .check(Schema.isMaxLength(maxHistoryMatches)),
     }),
     Schema.Struct({
-      state: Schema.Literal('ready'), summary: Published, truncated: Schema.Boolean,
+      state: Schema.Literal('ready'), summary: Published, completedAt: Schema.optionalKey(Schema.String), truncated: Schema.Boolean,
       step: Schema.optionalKey(Schema.Struct({ index: stepIndex, ...SummaryOutput.fields })),
       excerpts: Schema.Array(Schema.Struct({
         key: Digest, text: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(maxSourceExcerpt)),
@@ -313,5 +323,5 @@ export const hostedSummaryHistoryDefinition = defineFeatureOperation({
 export const hostedSummaryHistoryTool = {
   localId: hostedSummaryHistoryDefinition.localId, access: 'read', operationId: hostedSummaryHistoryDefinition.localId,
   title: 'Search or expand thread summaries',
-  description: 'Find saved summaries from this thread’s current opt-in with {query, limit?}. Search covers recent publications. A partial result can also indicate unverified history. Use {runId, revision?, maxChars?} to expand a saved summary’s current cited excerpts in conversation order. A workflow summary shows ordered leaf and rollup ranges. Add step to expand one step by its zero-based index. This read never starts generation.',
+  description: 'Find saved summaries from this thread’s current opt-in with {query, limit?}. Search covers recent publications. A partial result can also indicate unverified history. Use {ordinal} for a turn number or {runId, revision?, maxChars?} to expand a saved summary’s current cited excerpts in conversation order. A workflow summary shows ordered leaf and rollup ranges. Add step to expand one step by its zero-based index. This read never starts generation.',
 } as const satisfies FeatureToolDeclaration;

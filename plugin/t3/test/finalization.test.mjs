@@ -209,6 +209,7 @@ test('a missing T3 generator leaves a visible failure and never falls back to an
       const { value } = yield* runtime.invoke({ ...target, requestId: 'check', operationId: readHostedSummary.localId,
         operationVersion: readHostedSummary.version, input: {} }, host.principal);
       assert.deepEqual(value, { state: 'empty', modelSelection, generationIssue: 'generator-unavailable',
+        latestCompletedAt: DateTime.formatIso(turn.duplicate.occurredAt),
         latestRun: { runId: turn.started.runId, ordinal: 1, status: 'generation-failed' } });
     }));
   });
@@ -428,6 +429,50 @@ test('Stop cancels the real queued task despite newer steps and unrelated writes
       yield* settle;
       assert.equal((yield* invoke()).state, 'ready');
       assert.deepEqual([prompts.length, yield* calls, new Set(prompts).size], [3, 3, 3]);
+    }));
+  });
+
+test('Stop during real failed-turn settlement leaves automatic summaries resumable',
+  { skip: !process.env.T3_ROOT, timeout: 60000 }, async (t, { root, phase }) => {
+    const prompts = [];
+    const entered = Deferred.makeUnsafe();
+    const release = Deferred.makeUnsafe();
+    let block = false;
+    const { host, scope, step, settle, invoke, configure, complete, calls } =
+      await summaryThread(t, { projectId: 'summary-stop-settling', root, phase, prompts,
+        beforeCommit: () => block ? Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(release))) : Effect.void });
+    await host.run(Effect.gen(function* () {
+      yield* host.createProject;
+      yield* (yield* host.Sink.EventSinkV2).write({ events: [host.threadCreated(scope)] });
+      yield* configure(true);
+      yield* complete(longTurn(1, yield* DateTime.now));
+      assert.equal(yield* step, 1);
+      const { current, continuation } = yield* invoke();
+      assert.equal(current.runId, 'run-1');
+      yield* settle;
+      assert.equal((yield* invoke()).summary.runId, 'run-1');
+      yield* complete(exchange(scope.threadId, 2, yield* DateTime.now, { status: 'failed', replies: [] }));
+      block = true;
+      const settling = yield* Effect.forkChild(step);
+      yield* Deferred.await(entered).pipe(Effect.timeout('8 seconds'));
+      const runtime = yield* host.Runtime.FeatureRuntime;
+      const command = (action, target) => Effect.gen(function* () {
+        return yield* (yield* host.Domain.DomainCommit).execute({ ...identity, generation: runtime.catalog[0].generation, scope,
+          commandId: action, requestId: action, domainId: 'summary', commandName: 'resume', commandVersion: '1',
+          input: { action, continuation, target } }, host.principal);
+      });
+      yield* command('stop', current);
+      block = false;
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(settling);
+      yield* settle;
+      const stopped = yield* invoke();
+      assert.equal(stopped.suspended.runId, undefined);
+      assert.equal(stopped.suspended.held, false);
+      assert.equal(stopped.dismissible, undefined);
+      yield* command('automatic', { revision: stopped.suspended.revision });
+      assert.equal((yield* invoke()).suspended, undefined);
+      assert.deepEqual([prompts.length, yield* calls], [3, 3]);
     }));
   });
 

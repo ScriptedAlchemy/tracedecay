@@ -362,7 +362,7 @@ test('saved summary lookup checks the run on demand and hides withdrawn excerpts
           if (operation.localId !== 'thread-summary-history') return { ok: false, code: 'unavailable' };
           window.lookups.push({ id: operation.localId, input, scope: options.scope });
           return { ok: true, value: window.withdrawn ? { state: 'stale' } : {
-            state: 'ready', summary: { runId: input.runId, sources: [{ role: 'user', key: 'key' }],
+            state: 'ready', completedAt: '2026-12-12T14:32:00.000Z', summary: { ordinal: input.ordinal, runId: 'run-1', sources: [{ role: 'user', key: 'key' }],
               coverage: { omittedMessages: 0, clippedMessages: 0, excludedMessages: 0, otherItems: 0 },
               statements: [{ text: 'Earlier decision.', sourceKeys: ['key'] }] },
             excerpts: [{ key: 'key', text: 'Earlier question 🌱' }], truncated: true,
@@ -373,9 +373,9 @@ test('saved summary lookup checks the run on demand and hides withdrawn excerpts
     await openTools(page);
     await page.getByText('Thread summary', { exact: true }).click();
     await page.getByText('Open a saved summary').click();
-    const input = page.getByLabel('Saved run ID');
+    const input = page.getByLabel('Turn number');
     const open = page.getByRole('button', { name: 'Open summary', exact: true });
-    await input.fill('run-1');
+    await input.fill('1');
     assert.deepEqual(await page.evaluate(() => window.lookups), []);
     await open.click();
     await page.getByText('Earlier decision.').waitFor();
@@ -393,5 +393,5 @@ test('saved summary lookup checks the run on demand and hides withdrawn excerpts
     await page.getByText('Earlier decision.').waitFor({ state: 'detached' });
     assert.equal(await input.count(), 0);
     assert.deepEqual(await page.evaluate(() => window.lookups),
-      Array(3).fill({ id: 'thread-summary-history', input: { runId: 'run-1' }, scope }));
+      Array(3).fill({ id: 'thread-summary-history', input: { ordinal: 1 }, scope }));
   });

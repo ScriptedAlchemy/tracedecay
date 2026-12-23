@@ -7,6 +7,7 @@ import {
 import {
   hostedSummaryHistoryDefinition, maxHistoryExcerpt, maxHistoryMatches, maxHistoryPrevious, maxSourceExcerpt,
 } from './hostedDefinition.ts';
+import { findSummaryTurn } from './hostedEvidence.ts';
 import { expansionBudget } from './read.ts';
 
 const unavailable = { state: 'unavailable' } as const;
@@ -24,11 +25,13 @@ export const hostedSummaryHistory = implementFeatureOperation(hostedSummaryHisto
     if (read.state !== 'enabled') return read;
     const { publication, previousPublications = [], optInRevision } = read.domain;
     const pointers = publication === undefined ? [] : [publication, ...previousPublications];
-    if (input.runId !== undefined) {
-      const pointer = pointers.find(({ runId }) => runId === input.runId);
-      const value = yield* loadHostedPublication(read, input.runId, pointer);
+    if (input.query === undefined) {
+      const pointer = pointers.find(item => input.ordinal === undefined ? item.runId === input.runId : item.ordinal === input.ordinal);
+      const id = input.runId ?? pointer?.runId ?? (yield* findSummaryTurn(read.workspace, input.ordinal));
+      if (!id) return unavailable;
+      const value = yield* loadHostedPublication(read, id, pointer);
       if (value === null && !pointer && input.step !== undefined && input.revision === undefined) {
-        const step = yield* readRetainedStep(read, input.runId, input.step);
+        const step = yield* readRetainedStep(read, id, input.step);
         if (step && (yield* hostedSummaryReadCurrent(read, invocation))) return { state: 'saved-step', step } as const;
       }
       if (value === null) return pointer === undefined ? unavailable : stale;
@@ -43,7 +46,7 @@ export const hostedSummaryHistory = implementFeatureOperation(hostedSummaryHisto
       const budget = expansionBudget(input.maxChars ?? maxHistoryExcerpt);
       let truncated = false;
       const excerpts: { key: string; text: string }[] = [];
-      const response = { state: 'ready', summary: result.summary, ...(step && { step }), excerpts, truncated: false } as const;
+      const response = { state: 'ready', summary: result.summary, completedAt: result.completedAt, ...(step && { step }), excerpts, truncated: false } as const;
       let remainingBytes = PLUGIN_OPERATION_MAX_BYTES - wireBytes(response);
       if (remainingBytes < 0) return unavailable;
       for (const { citation: { key }, text } of result.sources) {

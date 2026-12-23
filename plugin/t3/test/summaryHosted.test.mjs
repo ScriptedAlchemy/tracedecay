@@ -452,7 +452,7 @@ test('an older host cannot mistake a provider opt-in for a same-ID text generato
   assert.deepEqual(app.configuration(), { enabled: true, providerSelection: selected });
   await Effect.runPromise(app.execute());
   assert.deepEqual(await app.read(), {
-    state: 'empty', modelSelection: selected, generationIssue: 'generator-unavailable', latestRun: generationFailed,
+    state: 'empty', modelSelection: selected, generationIssue: 'generator-unavailable', latestCompletedAt: completedAt, latestRun: generationFailed,
   });
   assert.equal(app.requests().calls, 0);
   assert.deepEqual(app.records(), []);

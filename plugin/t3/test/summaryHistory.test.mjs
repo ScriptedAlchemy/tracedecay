@@ -48,7 +48,7 @@ function fixture() {
     query: ({ kind, runId, revision, activeOnly }) => Effect.sync(() => {
       assert.equal(revision, workspace().revision);
       if (activeOnly) return { revision, watermark: 1, completeness: 'complete', nextCursor: null, items: [] };
-      const rows = runs.get(runId)[kind];
+      const rows = kind === 'run' ? [...runs.values()].map(item => item.run) : runs.get(runId)[kind];
       return {
         revision, watermark: 1, completeness: 'complete', nextCursor: null,
         items: rows.map(row => ({
@@ -288,6 +288,15 @@ test('bounds the search window and still expands older saved run IDs from this o
   for (let i = 2; i <= 25; i++) await app.publish(i, 'A newer summary.');
   assert.deepEqual(await app.history({ query: 'first summary' }), { state: 'matches', summaries: [], partial: true });
   assert.equal((await app.history({ runId: 'run-1' })).summary.statements[0].text, 'Only the first summary has this match.');
+  for (const ordinal of [1, 25]) {
+    const expanded = await app.history({ ordinal });
+    assert.equal(expanded.summary.runId, 'run-' + ordinal);
+    assert.equal(expanded.completedAt, completedAt);
+  }
+  assert.deepEqual(await app.history({ ordinal: 26 }), { state: 'unavailable' });
+  assert.equal(app.requests(), 25);
+  assert.throws(() => decodeInput({ ordinal: 1, runId: 'run-25' }));
+  assert.throws(() => decodeInput({ ordinal: 1, query: 'x' }));
   assert.throws(() => decodeInput({ query: 'x', limit: 6 }));
   assert.throws(() => decodeInput({ runId: 'run-1', query: 'x' }));
   assert.throws(() => decodeInput({ runId: 'run-1', maxChars: 8_001 }));

@@ -10,7 +10,6 @@ import {
 import * as DateTime from 'effect/DateTime';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
-import { git } from '../core/git.mjs';
 import { sanitizeMessage } from '../core/messageText.ts';
 import type { SummaryCitation } from './hostedDefinition.ts';
 import { workLedger } from './hostedWork.ts';
@@ -56,28 +55,6 @@ export const scopeKey = ({ environmentId, projectId, threadId }: PluginOperation
 type Origin = Pick<FeatureEvidenceWorkspace, 'workspaceRoot' | 'worktreePath' | 'branch'>;
 export const checkoutKey = ({ workspaceRoot, cwd, worktreePath, branch }: Origin & { readonly cwd: string }) =>
   digest([workspaceRoot, cwd, worktreePath, branch]);
-// Query only the host's current project root. A saved path is comparison
-// data, never a directory to open. Git errors do not prove deletion.
-export const checkoutDeleted = Effect.fn('TraceDecay.summaryCheckoutDeleted')(function* (
-  workspace: FeatureEvidenceWorkspace, origin: Origin,
-) {
-  if (workspace.workspaceRoot !== origin.workspaceRoot || !isAbsolute(workspace.workspaceRoot)) return false;
-  if (origin.worktreePath && workspace.worktreePath !== origin.worktreePath) {
-    const list = yield* git(workspace.workspaceRoot, ['worktree', 'list', '--porcelain', '-z']).pipe(Effect.option);
-    if (list._tag === 'Some' && list.value.startsWith('worktree ') &&
-        !list.value.split('\0\0').some(entry => entry.split('\0')[0] === 'worktree ' + origin.worktreePath)) return true;
-  }
-  if (!origin.branch || workspace.branch === origin.branch) return false;
-  const ref = 'refs/heads/' + origin.branch;
-  const missing = yield* git(workspace.workspaceRoot, ['show-ref', '--verify', '--quiet', ref]).pipe(
-    Effect.match({ onSuccess: () => false, onFailure: error => error.code === 1 }));
-  if (!missing) return false;
-  // Git moves the branch's reflog on rename. Never follow the new name for generation.
-  const renamed = 'Branch: renamed ' + ref + ' to ';
-  const log = yield* git(workspace.workspaceRoot, ['reflog', 'show', '--all', '--format=%gs',
-    '--fixed-strings', '--grep-reflog=' + renamed, '-1']).pipe(Effect.option);
-  return log._tag === 'Some' && !log.value.startsWith(renamed);
-});
 
 export const workspaceFor = Effect.fn('TraceDecay.summaryWorkspaceFor')(function* (scope: PluginOperationScope) {
   const evidence = yield* FeatureEvidence;
@@ -219,6 +196,27 @@ export const readSummaryRun = Effect.fn('TraceDecay.summaryRun')(function* (
   const run = yield* decodeRun(yield* readJson('run', runId, revision)).pipe(Effect.mapError(parseError));
   if (run.id !== runId || run.threadId !== scope.threadId) return yield* parseError();
   return run;
+});
+
+// Older publications can outlive the recent history pointers. Only an
+// explicit lookup by turn number pays the cost of resolving an older id.
+export const findSummaryTurn = Effect.fn('TraceDecay.findSummaryTurn')(function* (workspace: FeatureEvidenceWorkspace, ordinal: number) {
+  const evidence = yield* FeatureEvidence;
+  const { revision } = workspace;
+  let cursor: string | undefined;
+  const cursors = new Set<string>();
+  for (;;) {
+    const page: FeatureEvidencePage = yield* evidence.query({ kind: 'run', revision, limit: 100, ...(cursor && { cursor }) });
+    if (page.revision !== revision) return yield* stale();
+    for (const item of page.items) {
+      const run = yield* readSummaryRun(workspace, item.id as RunId);
+      if (run.ordinal === ordinal) return run.id;
+    }
+    if (page.completeness === 'complete' && page.nextCursor === null) return null;
+    if (page.completeness !== 'more' || !page.nextCursor || cursors.has(page.nextCursor)) return yield* parseError();
+    cursor = page.nextCursor;
+    cursors.add(cursor);
+  }
 });
 
 function publicToolEvidence(item: Item) {

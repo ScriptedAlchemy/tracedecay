@@ -462,7 +462,7 @@ test('a renamed branch stays paused in a repository that keeps no reflog', async
   assert.equal(back.paused?.savedSteps, 1);
 });
 
-test('a deleted branch ends a paid run with its reason, even after an unrelated rename', async t => {
+test('a deleted branch keeps a paid run waiting, even after an unrelated rename', async t => {
   const { workspaceRoot, git } = repository(t);
   git('-C', workspaceRoot, 'switch', '-c', 'other');
   const app = await pausedOn(t, workspaceRoot, { branch: 'other', cwd: workspaceRoot, worktreePath: null });
@@ -472,10 +472,18 @@ test('a deleted branch ends a paid run with its reason, even after an unrelated 
   git('-C', workspaceRoot, 'branch', '-D', 'other');
   app.restart();
   const report = await app.read();
-  assert.deepEqual(report.stopped?.map(run => [run.reason, run.saved]), [['checkout-deleted', 1]]);
+  assert.equal(report.paused.reason, 'checkout-changed');
+  assert.equal(report.paused.savedSteps, 1);
+  assert.equal(report.stopped, undefined);
+  git('-C', workspaceRoot, 'switch', '-c', 'other');
+  app.checkout({ workspaceRoot, branch: 'other', cwd: workspaceRoot });
+  app.policy.code = undefined;
+  await app.work(...app.resume());
+  assert.equal((await app.read()).state, 'ready');
+  assert.equal(app.requests.length, 3);
 });
 
-test('a removed linked worktree ends a paid run with its reason', async t => {
+test('a removed linked worktree keeps a paid run dismissible', async t => {
   const { root, workspaceRoot, git } = repository(t);
   const tree = join(root, 'linked');
   git('-C', workspaceRoot, 'worktree', 'add', '-b', 'other', tree);
@@ -484,5 +492,10 @@ test('a removed linked worktree ends a paid run with its reason', async t => {
   git('-C', workspaceRoot, 'branch', '-D', 'other');
   app.restart();
   const report = await app.read();
-  assert.deepEqual(report.stopped?.map(run => run.reason), ['checkout-deleted']);
+  assert.equal(report.paused.reason, 'checkout-changed');
+  const { continuation, dismissible: [target] } = report;
+  assert.equal(target.saved, 1);
+  assert.deepEqual(app.resume(undefined, { action: 'dismiss', continuation, target, confirmed: true }), []);
+  assert.equal((await app.read()).paused, undefined);
+  assert.equal(app.requests.length, 1);
 });

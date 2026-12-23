@@ -655,7 +655,7 @@ test('the emitted summary panel requests consent, retries one change and hides w
     await page.getByText(/Larger runs may use up to fifteen sequential model requests/).waitFor();
     await page.evaluate(() => {
       window.summary = { state: 'ready', includeTools: false, multiStep: true, summary: {
-        revision: 'a'.repeat(64), modelSelection: window.saves[0].input.modelSelection,
+        ordinal: 1, revision: 'a'.repeat(64), modelSelection: window.saves[0].input.modelSelection,
         coverage: { omittedMessages: 2, clippedMessages: 0, excludedMessages: 0, otherItems: 0 },
         statements: [{ text: 'Persist the decision.', sourceKeys: ['b'.repeat(64)] }],
         sources: [{ key: 'b'.repeat(64), role: 'user', ordinal: 2 }],
@@ -695,218 +695,245 @@ test('the emitted summary panel requests consent, retries one change and hides w
     assert.deepEqual(errors, []);
   });
 
-test('the emitted summary panel explains each pause and continues it without touching the opt-in',
-  { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
-    const { page, errors } = await openWorkspace(t);
-    await page.evaluate(async () => {
-      const scope = { environmentId: 'env', projectId: 'project', threadId: 'conversation' };
-      const modelSelection = { instanceId: 'fixture', model: 'simulated', source: 'provider' };
-      window.commands = [];
-      window.saved = { state: 'ready', multiStep: true, summary: {
-        runId: 'run-1', revision: 'a'.repeat(64), modelSelection,
+for (const [layout, width] of [['desktop', 1280], ['phone', 390]]) {
+  test('the emitted summary panel explains each pause and continues the named turn on ' + layout,
+    { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
+      const { page, errors } = await openWorkspace(t);
+      await page.setViewportSize({ width, height: 900 });
+      const today = await page.evaluate(async () => {
+        window.commands = [];
+        await window.mount({
+          commandAvailability: () => ({ available: true }),
+          async command(identity, domain, command, input, { commandId }) {
+            window.commands.push({ domain, command: command.localId, commandId, input });
+            if (window.commands.length === 1) return { ok: false, uncertain: true, code: 'deadline', commandId };
+            if (input.action === 'stop') return { ok: false, code: 'conflict', commandId };
+            if (input.action === 'dismiss') {
+              window.summary = { state: 'empty', modelSelection: window.summary.modelSelection };
+              return { ok: true, commandId, value: { state: 'dismissed', runId: input.target.runId } };
+            }
+            window.summary = { ...window.summary, paused: { ...window.summary.paused, resuming: true } };
+            return { ok: true, commandId, value: { state: 'queued' } };
+          },
+          async invoke(identity, operation, input) {
+            if (operation.localId === 'squad') return { ok: true, value: { revision: 1, state: 'ready', threads: [], next: null } };
+            if (operation.localId === 'thread-summary') return { ok: true, value: window.summary ?? { state: 'disabled' } };
+            if (operation.localId === 'thread-summary-history' && input.step === 0) {
+              window.stepInput = input;
+              return { ok: true, value: { state: 'saved-step', step: { index: 0, statements: [{ text: 'Verified finished step.', sourceKeys: ['b'.repeat(64)] }] } } };
+            }
+            return { ok: false, code: 'unavailable' };
+          },
+        }, { scope: { environmentId: 'env', projectId: 'project', threadId: 'conversation' }, actions: {}, activity: { subscribe: () => () => {} } });
+        const now = new Date();
+        now.setHours(14, 32, 0, 0);
+        return now.toISOString();
+      });
+      await openTools(page);
+      const button = name => page.getByRole('button', { name, exact: true });
+      await page.getByText('Thread summary', { exact: true }).click();
+      const panel = page.locator('details.td-impact', { has: page.getByText('Thread summary', { exact: true }) });
+      const id = n => 'b31a864c-7bca-48f8-b8c7-' + String(n).padStart(12, '0');
+      const target = (ordinal, step = 0) => ({ runId: id(ordinal), ordinal, completedAt: today, stamp: 'b'.repeat(64), revision: 'c'.repeat(64), step });
+      const dismissal = (ordinal, saved = 0, extra = {}) => ({ runId: id(ordinal), ordinal, completedAt: today, saved,
+        confirm: saved > 0, revision: 'c'.repeat(64), collection: 10, ...extra });
+      const continuation = { key: 'a'.repeat(64) };
+      const modelSelection = { instanceId: 'work-account', model: 'example-reasoning-model-2026-12-01', source: 'provider' };
+      const empty = { state: 'empty', multiStep: true, modelSelection, continuation };
+      const saved = { state: 'ready', multiStep: true, continuation, completedAt: '2025-12-12T00:02:00.000Z', summary: {
+        runId: id(1), ordinal: 1, revision: 'a'.repeat(64), modelSelection,
         coverage: { omittedMessages: 0, clippedMessages: 0, excludedMessages: 0, otherItems: 0 },
         statements: [{ text: 'Persist the decision.', sourceKeys: ['b'.repeat(64)] }],
         sources: [{ key: 'b'.repeat(64), role: 'user', ordinal: 2 }],
       } };
-      window.empty = { state: 'empty', multiStep: true, modelSelection };
-      window.summary = window.empty;
-      await window.mount({
-        commandAvailability: () => ({ available: true }),
-        async command(identity, domain, command, input, { commandId }) {
-          window.commands.push({ domain, command: command.localId, commandId, input });
-          if (window.commands.length === 1) return { ok: false, uncertain: true, code: 'deadline', commandId };
-          if (input.action === 'stop') return { ok: false, code: 'conflict', commandId };
-          window.summary = { ...window.summary, paused: { ...window.summary.paused, resuming: true } };
-          return { ok: true, commandId, value: { state: 'queued' } };
-        },
-        async invoke(identity, operation, input) {
-          if (operation.localId === 'squad') return { ok: true, value: { revision: 1, state: 'ready', threads: [], next: null } };
-          if (operation.localId === 'thread-summary') return { ok: true, value: window.summary };
-          if (operation.localId === 'thread-summary-history' && input.runId === 'run-7' && input.step === 0)
-            return { ok: true, value: { state: 'saved-step', step: { index: 0, statements: [{ text: 'Verified finished step.', sourceKeys: ['b'.repeat(64)] }] } } };
-          return { ok: false, code: 'unavailable' };
-        },
-      }, { scope, actions: {}, activity: { subscribe: () => () => {} } });
-    });
-    await openTools(page);
-    const button = name => page.getByRole('button', { name, exact: true });
-    await page.getByText('Thread summary', { exact: true }).click();
-    const panel = page.locator('details.td-impact', { has: page.getByText('Thread summary', { exact: true }) });
-    const show = async (name, base, paused, extra = {}) => {
-      await page.evaluate(([base, paused, extra]) => { window.summary = { ...window[base], continuation: { key: 'a'.repeat(64) },
-        next: { runId: 'run-1', ordinal: 1, completedAt: '2026-12-12T00:02:00.000Z', stamp: 'b'.repeat(64), revision: 'c'.repeat(64), step: paused?.savedSteps ?? 0 },
-        choices: [{ runId: 'run-7', ordinal: 7, completedAt: '2026-12-12T00:02:00.000Z', stamp: 'b'.repeat(64), revision: 'c'.repeat(64), step: 3 }], ...extra, ...(paused && { paused }) }; }, [base, paused, extra]);
-      await button('Refresh summary').click();
-      await page.getByText('Checking this thread…').waitFor({ state: 'detached' });
-      await button('Refresh summary').waitFor();
-      if (process.env.TD_PAUSE_SHOTS) await panel.screenshot({ path: `${process.env.TD_PAUSE_SHOTS}/summary-${name}.png` });
-      return (await panel.innerText()).replace(/\s+/g, ' ');
-    };
-    const waiting = { resuming: false, runs: 1, savedSteps: 0, dropped: 0, nextCalls: 16 };
-    const advice = /disable summaries and then enable/;
-    for (const [reason, cause] of [
-      ['background-off', 'model use is off for TraceDecay or paused for all plugins. T3 did not send the request. To allow it, open T3 Settings → Labs → Zack → Plugin model use.'],
-      ['daily-limit', 'TraceDecay reached its daily model call limit. T3 did not send the request. The count resets at midnight on the T3 server.'],
-      ['not-started', 'T3 did not start the next request. TraceDecay has no record of sending it.'],
-      ['thread-changed', 'this thread changed while T3 was starting the next request. T3 did not send it.'],
-      ['model-unavailable', 'T3 could not use the selected model for the next step.'],
-      ['stalled', 'A summary made no progress, and T3 recorded no reason.'],
-      ['waiting', 'Some runs in this thread still need a summary.'],
-    ]) {
-      const text = await show(reason, 'empty', { ...waiting, reason, savedSteps: reason === 'model-unavailable' ? 4 : 0 });
-      assert.ok(text.includes(cause), text);
-      assert.match(text, /1 run is waiting for a summary\./);
-      assert.match(text, /a run that completes or fails and leaves this thread quiet starts at most two summaries, newest first\. Stopping a run starts none\. Other runs wait until you continue them or another run completes\. Your opt-in and saved summaries are unchanged\./i);
-      assert.match(text, /One click resumes one run and can use up to 16 model calls\. T3 may count one call toward the daily limit without sending it\./);
-      assert.doesNotMatch(text, advice);
-      assert.doesNotMatch(text, /No summary yet/);
-      assert.equal(await button('Continue summaries').count(), 1);
-    }
-    const kept = await show('daily-limit-with-saved-summary', 'saved',
-      { ...waiting, reason: 'daily-limit', runs: 8, savedSteps: 5, dropped: 2, nextCalls: 2 });
-    assert.match(kept, /Continue summaries \(8 waiting\) One click resumes one run and can use up to 2 model calls\./);
-    assert.match(kept, /8 runs are waiting for a summary\. 5 finished steps are saved and won’t be requested again\. 2 older runs were left out because at most 8 can wait\./);
-    assert.match(kept, /Persist the decision\./);
-    const newer = await show('background-off-after-unavailable', 'empty', { ...waiting, reason: 'background-off' },
-      { generationIssue: 'generator-unavailable', latestRun: { runId: 'run-2', ordinal: 2, status: 'generation-failed' } });
-    assert.doesNotMatch(newer, advice);
-
-    await button('Continue summaries').click();
-    await button('Retry the same change').click();
-    await page.getByText(/T3 is working on one summary/).waitFor();
-    assert.equal(await button('Continue summaries').isDisabled(), true);
-    await page.getByText('Available when the current summary ends.').waitFor();
-    if (process.env.TD_PAUSE_SHOTS) await panel.screenshot({ path: `${process.env.TD_PAUSE_SHOTS}/summary-resuming.png` });
-    const commands = await page.evaluate(() => window.commands);
-    assert.equal(commands.length, 2);
-    assert.deepEqual(commands[0], commands[1]);
-    const continuation = { key: 'a'.repeat(64) };
-    const target = { runId: 'run-1', ordinal: 1, completedAt: '2026-12-12T00:02:00.000Z', stamp: 'b'.repeat(64), revision: 'c'.repeat(64), step: 0 };
-    assert.deepEqual({ ...commands[0], commandId: '' }, { domain: 'summary', command: 'resume', commandId: '', input: { continuation, target, action: 'continue' } });
-
-    const unfinished = { runs: [{ runId: 'run-1', ordinal: 1, completedAt: '2026-12-12T00:02:00.000Z', stamp: 'b'.repeat(64), revision: 'c'.repeat(64), step: 3, saved: 3 }] };
-    await show('unfinished', 'empty', { ...waiting, reason: 'stalled', savedSteps: 3, unfinished });
-    await button('Continue summaries').click();
-    await page.getByText(/T3 is working on one summary/).waitFor();
-    assert.deepEqual(await page.evaluate(() => window.commands.at(-1).input), { continuation, target: { ...target, step: 3 }, action: 'continue' });
-
-    const busy = await show('thread-busy', 'saved', { ...waiting, reason: 'thread-busy', runs: 2, savedSteps: 1 });
-    assert.match(busy, /Summaries wait while this thread is working\./);
-    assert.match(busy, /Available when the current run ends\./);
-    assert.equal(await button('Continue summaries (2 waiting)').isDisabled(), true);
-    const working = await show('resuming-two-more', 'saved', { ...waiting, reason: 'waiting', resuming: true, runs: 2, nextCalls: 7 });
-    assert.match(working, /T3 is working on one summary\..*2 runs are waiting/);
-    assert.equal(await button('Continue summaries (2 waiting)').isDisabled(), true);
-    const last = await show('resuming-last', 'saved', { ...waiting, reason: 'waiting', resuming: true, runs: 0 });
-    assert.doesNotMatch(last, /waiting|Continue summaries/);
-
-    await show('stopping', 'empty', { ...waiting, reason: 'waiting', resuming: true, runs: 0 }, { current: target });
-    await button('Stop summary').click();
-    await page.getByText('This summary changed. Refresh before continuing.').waitFor();
-    assert.deepEqual(await page.evaluate(() => window.commands.at(-1).input), { continuation, target, action: 'stop' });
-    const moved = await show('branch-changed', 'empty', { ...waiting, reason: 'checkout-changed', checkout: 'main · /fixture', savedSteps: 2 });
-    assert.match(moved, /Return to main · \/fixture to continue/);
-    assert.equal(await button('Continue summaries').isDisabled(), true);
-    const drained = await show('drained', 'empty', { ...waiting, reason: 'waiting', runs: 0, dropped: 2 }, { omittedSteps: 3, unlisted: 1 });
-    assert.match(drained, /2 older runs were left out/);
-    assert.match(drained, /1 older stopped run is no longer listed/);
-    assert.match(drained, /left out include 3 finished steps/);
-
-    const again = /Starting again sends the whole run to your model\. Your provider may charge for each call, and finished steps are not reused\./;
-    const lost = /T3 won’t request a missing step again on its own, because it may already have been sent and charged for\. The finished steps are kept\. If you request it again, the rest of the summary continues\./;
-    for (const [reason, saved, cause, name, footer] of [
-      ['text-changed', 3, ' after 3 finished steps. The changed source text no longer fits the saved request size.', 'Start run run-7 again (up to 16 model calls)', again],
-      ['records-unreadable', 0, '. TraceDecay could not read its saved records.', 'Start run run-7 again (up to 16 model calls)', again],
-      ['restart-failed', 0, '. It did not finish after you started it again. The provider may have charged for requests T3 sent.', 'Start run run-7 again (up to 16 model calls)', again],
-      ['sources-changed', 2, ' after 2 finished steps. The sources changed before the summary could be saved.', 'Start run run-7 again (up to 16 model calls)', again],
-      ['answer-lost', 3, ' after 3 finished steps. The next step has no saved answer. You may already have been charged for it. Requesting it again may cost you a second time. Your finished steps are kept.', 'Request the missing step of run run-7 again (up to 3 model calls)', lost],
-      ['answer-unusable', 1, ' after 1 finished step. The model answered the next step, but the answer could not be used. You may have been charged. Requesting it again may cost you a second time.', 'Request the missing step of run run-7 again (up to 3 model calls)', lost],
-      ['no-verified-exchange', 0, '. No verified exchange was available for this run.', undefined, undefined],
-    ]) {
-      const text = await show('stopped-' + reason, 'saved', undefined, { stopped: [{ runId: 'run-7', saved, reason, calls: reason.startsWith('answer-') ? 3 : 16 }],
-        latestRun: { runId: 'run-7', ordinal: 7, status: 'generation-failed' }, ...(reason === 'answer-lost' && { generationIssue: 'interrupted' }) });
-      assert.ok(text.includes('The summary of run run-7 stopped' + cause), text);
-      assert.doesNotMatch(text, /Run run-7 has no summary|no confirmed outcome for the latest/);
-      assert.match(text, /Persist the decision\./);
-      if (footer) assert.match(text, footer); else assert.doesNotMatch(text, /Starting again|Start run|missing step/);
-      assert.equal(/T3 may count one call toward the daily limit without sending it\./.test(text), footer !== undefined);
-      if (name) assert.equal(await button(name).count(), 1);
-    }
-    const beforeRead = await page.evaluate(() => window.commands.length);
-    const deleted = await show('deleted-checkout', 'empty', undefined, {
-      stopped: [{ runId: 'run-7', saved: 1, reason: 'checkout-deleted', calls: 0 }], next: undefined,
-    });
-    assert.match(deleted, /The original branch or worktree was deleted/);
-    assert.doesNotMatch(deleted, /Start run|Request the missing step|Continue summaries/);
-    await button('Read step 1').click();
-    await page.getByText('Verified finished step.', { exact: true }).waitFor();
-    assert.equal(await page.evaluate(() => window.commands.length), beforeRead);
-    const missing = { runId: 'run-7', ordinal: 7, completedAt: '2026-12-12T00:02:00.000Z', stamp: 'b'.repeat(64), revision: 'c'.repeat(64), step: 3, saved: 3, calls: 2 };
-    for (const [reason, name, input] of [['text-changed', 'Start run run-7 again (up to 16 model calls)', { restart: 'run-7' }],
-      ['answer-lost', 'Request the missing step of run run-7 again (up to 3 model calls)', { resend: 'run-7', lost: missing }]]) {
-      await show('stopped-' + reason, 'saved', undefined, { stopped: [{ runId: 'run-7', saved: 3, reason, calls: reason === 'answer-lost' ? 3 : 16 }], ...(reason === 'answer-lost' && { lost: missing }) });
-      const before = await page.evaluate(() => window.commands.length);
-      await button(name).click();
+      const capture = async name => {
+        const text = (await panel.innerText()).replace(/\s+/g, ' ');
+        assert.doesNotMatch(text, /b31a864c|run ID|Other summaries are unchanged|Some runs in this thread/);
+        assert.ok(await panel.evaluate(node => node.scrollWidth <= node.clientWidth && node.clientWidth <= innerWidth), 'the summary fits the viewport');
+        if (process.env.TD_PAUSE_SHOTS) {
+          const path = process.env.TD_PAUSE_SHOTS + '/' + layout + '-' + name;
+          const drawer = page.locator('.td-world-tools-content');
+          await panel.evaluate(node => node.scrollIntoView({ block: 'start' }));
+          await drawer.screenshot({ path: path + '.png' });
+          if (await panel.evaluate(node => node.clientHeight > node.parentElement.clientHeight)) {
+            await panel.evaluate(node => node.scrollIntoView({ block: 'end' }));
+            await drawer.screenshot({ path: path + '-bottom.png' });
+          }
+        }
+        return text;
+      };
+      const show = async (name, value) => {
+        await page.evaluate(value => { window.summary = value; }, value);
+        await button('Refresh summary').click();
+        await page.getByText('Checking this thread…').waitFor({ state: 'detached' });
+        return capture(name);
+      };
+      const waiting = { resuming: false, runs: 1, savedSteps: 0, dropped: 0, nextCalls: 16, reason: 'waiting' };
+      const waitingTurn = { ...empty, next: target(7), paused: waiting, dismissible: [dismissal(7)] };
+      const more = { ...waiting, runs: 2, savedSteps: 2, nextCalls: 3 };
+      const paid = dismissal(7, 2);
+      const free = dismissal(2);
+      const next = target(7, 2);
+      const resume = button('Continue turn 7 · 14:32');
+      const advice = /disable summaries and then enable/;
+      for (const [reason, cause] of [
+        ['background-off', 'model use is off for TraceDecay or paused for all plugins. T3 did not send the request. To allow it, open T3 Settings → Labs → Zack → Plugin model use.'],
+        ['daily-limit', 'TraceDecay reached its daily model call limit. T3 did not send the request. The count resets at midnight on the T3 server.'],
+        ['not-started', 'T3 did not start the next request. TraceDecay has no record of sending it.'],
+        ['thread-changed', 'this thread changed while T3 was starting the next request. T3 did not send it.'],
+        ['model-unavailable', 'T3 could not use the selected model for the next step.'],
+        ['stalled', 'A summary made no progress, and T3 recorded no reason.'],
+        ['waiting', 'Continue turn 7 · 14:32'],
+      ]) {
+        const text = await show(reason, { ...waitingTurn, paused: { ...waiting, reason } });
+        assert.ok(text.includes(cause), text);
+        assert.match(text, /a run that completes or fails and leaves this thread quiet starts at most two summaries, newest first\. Stopping a run starts none\. Other runs wait until you continue them or another run completes\./i);
+        assert.match(text, /This can use up to 15 model calls\. T3 can count an unsent request toward the daily limit\./);
+        assert.doesNotMatch(text, /No summary yet|16 model calls|fifteen|more summaries/);
+        assert.doesNotMatch(text, advice);
+        assert.equal(await resume.count(), 1);
+      }
+      const kept = await show('daily-limit-with-saved-summary', { ...saved, next, dismissible: [free, paid],
+        paused: { ...more, reason: 'daily-limit', runs: 8, savedSteps: 5, dropped: 2, nextCalls: 2 } });
+      assert.match(kept, /Continue turn 7 · 14:32 This can use up to 1 model call\./);
+      assert.match(kept, /7 more summaries are waiting\./);
+      assert.match(kept, /5 finished steps are saved and won’t be requested again\. 2 older runs were left out because at most 8 can wait\./);
+      assert.match(kept, /Summary for turn 1 · .*2025.*Persist the decision\./);
+      const newer = await show('background-off-after-unavailable', { ...waitingTurn, paused: { ...waiting, reason: 'background-off' },
+        generationIssue: 'generator-unavailable', latestCompletedAt: today, latestRun: { runId: id(9), ordinal: 9, status: 'generation-failed' } });
+      assert.match(newer, /Turn 9 · 14:32 has no summary/);
+      assert.doesNotMatch(newer, advice);
+      await resume.click();
+      await button('Retry the same change').waitFor();
+      await capture('unconfirmed');
+      await button('Retry the same change').click();
       await page.getByText(/T3 is working on one summary/).waitFor();
-      assert.deepEqual(await page.evaluate(() => window.commands.slice(-1)[0].input), { continuation, action: input.resend ? 'resend' : 'restart', target: { ...target, step: 3, ordinal: 7, runId: 'run-7' } });
-      assert.equal(await page.evaluate(() => window.commands.length), before + 1, 'one click sends one command');
-    }
-    await show('stopped-while-resuming', 'empty', { ...waiting, reason: 'waiting', resuming: true }, { stopped: [
-      { runId: 'run-7', saved: 3, reason: 'answer-lost', calls: 3 }, { runId: 'run-8', saved: 0, reason: 'records-unreadable', calls: 16 }] });
-    const many = await show('stopped-more-than-listed', 'saved', undefined, { unlisted: 2, stopped: [{ runId: 'run-7', saved: 3, reason: 'answer-unusable', calls: 3 }] });
-    assert.match(many, /2 older stopped runs are no longer listed because at most 8 are shown\./);
-    await show('stopped-while-resuming', 'empty', { ...waiting, reason: 'waiting', resuming: true }, { stopped: [{ runId: 'run-7', saved: 3, reason: 'answer-lost', calls: 3 }] });
-    assert.equal(await page.getByRole('button', { name: /run run-\d again/ }).count(), 0, 'a choice waits until the current summary ends');
-
-    const paid = { runId: 'run-7', ordinal: 7, saved: 2, confirm: true, revision: 'c'.repeat(64), collection: 10 };
-    const free = { ...paid, runId: 'run-1', ordinal: 1, saved: 0, confirm: false };
-    const capture = async name => {
-      assert.ok(await panel.evaluate(node => node.scrollWidth <= node.clientWidth), 'the summary fits the viewport');
-      const confirmation = page.getByRole('group', { name: 'Confirm dismissal' });
-      await button('Keep summary').waitFor();
-      assert.equal(await button('Keep summary').evaluate(node => document.activeElement === node), true);
-      if (process.env.TD_PAUSE_SHOTS) await confirmation.screenshot({ path: `${process.env.TD_PAUSE_SHOTS}/${name}.png` });
-    };
-    for (const [layout, width] of [['desktop', 1280], ['phone', 390]]) {
-      await page.setViewportSize({ width, height: 900 });
-      const text = await show('held-' + layout, 'empty', { ...waiting, reason: 'waiting', runs: 2, savedSteps: 2 },
-        { next: { ...target, runId: 'run-7' }, suspended: { runId: 'run-7', revision: 3, held: true }, dismissible: [paid, free] });
-      assert.match(text, /Stopped the summary of run run-7/);
-      assert.doesNotMatch(text, /quiet starts at most two/);
+      assert.equal(await resume.isDisabled(), true);
+      await page.getByText('Available when the current summary ends.').waitFor();
+      await capture('resuming');
+      const commands = await page.evaluate(() => window.commands);
+      assert.equal(commands.length, 2);
+      assert.deepEqual(commands[0], commands[1]);
+      assert.deepEqual({ ...commands[0], commandId: '' }, { domain: 'summary', command: 'resume', commandId: '', input: { continuation, target: target(7), action: 'continue' } });
+      const lastInput = () => page.evaluate(() => window.commands.at(-1).input);
+      const commandCount = () => page.evaluate(() => window.commands.length);
+      const held = { ...empty, next, paused: more, suspended: { runId: id(7), revision: 3, held: true }, dismissible: [free, paid] };
+      const label = await show('held', held);
+      assert.match(label, /Stopped the summary of turn 7 · 14:32/);
+      assert.match(label, /1 more summary is waiting/);
+      assert.match(label, /Summaries use T3 provider/);
+      assert.doesNotMatch(label, /quiet starts at most two|Automatic summaries use/);
       assert.equal(await button('Resume automatic summaries').count(), 0);
-      const before = await page.evaluate(() => window.commands.length);
-      await button('Dismiss run run-7').click();
-      await page.getByText(/2 finished steps will no longer be available/).waitFor();
-      await capture('confirm-' + layout);
-      await button('Keep summary').click();
-      assert.equal(await page.evaluate(() => window.commands.length), before);
-      await button('Dismiss run run-7').click();
-      await button('Dismiss summary').click();
+      await resume.click();
       await page.getByText(/T3 is working on one summary/).waitFor();
-      assert.deepEqual(await page.evaluate(() => window.commands.at(-1).input), { continuation, target: paid, action: 'dismiss', confirmed: true });
-      await show('checkout-' + layout, 'empty', { ...waiting, reason: 'checkout-changed', savedSteps: 2, checkout: 'feature · /worktrees/checkout' },
-        { dismissible: [paid] });
-      await page.getByText(/original checkout isn’t available/).waitFor();
-      await show('unpaid-' + layout, 'empty', { ...waiting, reason: 'not-started' }, { dismissible: [free] });
-      await button('Dismiss run run-1').click();
-      await page.getByText(/T3 is working on one summary/).waitFor();
-      assert.deepEqual(await page.evaluate(() => window.commands.at(-1).input), { continuation, target: free, action: 'dismiss', confirmed: false });
-      await show('unclear-' + layout, 'empty', undefined, { stopped: [{ runId: 'run-7', saved: 2, reason: 'answer-lost', calls: 2 }],
-        dismissible: [paid], suspended: { runId: 'run-7', revision: 4, held: true } });
-      await button('Dismiss run run-7').click();
-      await capture('unclear-confirm-' + layout);
-      await button('Keep summary').click();
-      await show('resume-' + layout, 'empty', undefined, { suspended: { revision: 5, held: false } });
-      await button('Resume automatic summaries').click();
-      assert.deepEqual(await page.evaluate(() => window.commands.at(-1).input), { continuation, action: 'automatic', target: { revision: 5 } });
-    }
+      assert.deepEqual(await lastInput(), { continuation, target: next, action: 'continue' });
+      const zero = await show('publish-saved-answer', { ...waitingTurn, paused: { ...waiting, reason: 'stalled', savedSteps: 1, nextCalls: 0 } });
+      assert.match(zero, /No model calls are needed/);
+      assert.doesNotMatch(zero, /up to \d+ model calls/);
+      const busy = await show('thread-busy', { ...saved, next, paused: { ...more, reason: 'thread-busy' }, dismissible: [free, paid] });
+      assert.match(busy, /Summaries wait while this thread is working\./);
+      assert.match(busy, /Available when the current run ends\./);
+      assert.equal(await resume.isDisabled(), true);
+      const working = await show('resuming-two-more', { ...saved, next, current: target(8), paused: { ...more, resuming: true } });
+      assert.match(working, /T3 is working on turn 8 · 14:32.*1 more summary is waiting/);
+      assert.equal(await resume.isDisabled(), true);
+      const last = await show('resuming-last', { ...saved, current: target(8), paused: { ...waiting, resuming: true, runs: 0 } });
+      assert.doesNotMatch(last, /waiting|Continue turn/);
+      await button('Stop summary').click();
+      await page.getByText('This summary changed. Refresh before continuing.').waitFor();
+      assert.deepEqual(await lastInput(), { continuation, target: target(8), action: 'stop' });
+      await capture('stale-view');
+      const checkout = 'feature/saved-summary-continuation · /workspaces/development/linked-project-checkouts/summary-continuation';
+      const beforeRead = await commandCount();
+      const moved = await show('missing-checkout', { ...waitingTurn, next, paused: { ...waiting, reason: 'checkout-changed', checkout, savedSteps: 2 },
+        dismissible: [{ ...paid, checkout }] });
+      assert.ok(moved.includes("Its branch or worktree can't be found. Return to " + checkout + ' to continue.'));
+      assert.doesNotMatch(moved, /This summary changed/);
+      assert.equal(await resume.isDisabled(), true);
+      await button('Read step 1').click();
+      await page.getByText('Verified finished step.', { exact: true }).waitFor();
+      assert.deepEqual(await page.evaluate(() => window.stepInput), { runId: id(7), step: 0 });
+      assert.equal(await commandCount(), beforeRead);
+      await capture('read-step');
+      const drained = await show('drained', { ...empty, paused: { ...waiting, runs: 0, dropped: 2 }, omittedSteps: 3, unlisted: 1 });
+      assert.match(drained, /2 older runs were left out/);
+      assert.match(drained, /1 older stopped run is no longer listed/);
+      assert.match(drained, /left out include 3 finished steps/);
 
-    const large = await show('omitted-tool-results', 'saved', undefined, { includeTools: true, summary: { ...(await page.evaluate(() => window.saved.summary)),
-      coverage: { omittedMessages: 12, clippedMessages: 0, excludedMessages: 0, otherItems: 0 } } });
-    assert.match(large, /12 eligible messages and tool results omitted/);
-    const skipped = await show('too-large', 'empty', undefined, { latestRun: { runId: 'run-3', ordinal: 3, status: 'skipped', reason: 'prompt-limit' } });
-    assert.match(skipped, /The run did not fit the summary size limits, so T3 sent no request for it\./);
-    assert.match(await show('unavailable-unpaused', 'empty', undefined, { generationIssue: 'generator-unavailable',
-      latestRun: { runId: 'run-2', ordinal: 2, status: 'generation-failed' } }), advice);
-    assert.deepEqual(errors, []);
-  });
+      const again = /Starting again sends the whole run to your model\. Your provider may charge for each call, and finished steps are not reused\./;
+      const lost = /T3 won’t request a missing step again on its own\. If you request it again, the rest of the summary continues\./;
+      for (const [reason, steps, cause, footer] of [
+        ['text-changed', 3, ' after 3 finished steps. The changed source text no longer fits the saved request size.', again],
+        ['records-unreadable', 0, '. TraceDecay could not read its saved records.', again],
+        ['restart-failed', 0, '. It did not finish after you started it again. The provider may have charged for requests T3 sent.', again],
+        ['sources-changed', 2, ' after 2 finished steps. The sources changed before the summary could be saved.', again],
+        ['answer-lost', 3, ' after 3 finished steps. The next step has no saved answer. You may already have been charged for it. Requesting it again may cost you a second time. Your finished steps are kept.', lost],
+        ['answer-unusable', 1, ' after 1 finished step. The model answered the next step, but the answer could not be used. You may have been charged. Requesting it again may cost you a second time.', lost],
+        ['no-verified-exchange', 0, '. No verified exchange was available for this run.'],
+        ['sources-missing', 1, ' after 1 finished step. T3 could not return the source run. Its saved steps are kept.'],
+        ['evidence-limit', 0, '. This run exceeded the evidence read limit.'],
+        ['prompt-limit', 0, '. The run did not fit the summary size limits, so T3 sent no request for it.'],
+        ['interrupted', 1, ' after 1 finished step. TraceDecay has no answer for its request.', again],
+        ['no-publication', 1, ' after 1 finished step. It produced no usable summary.', again],
+        ['generator-unavailable', 1, ' after 1 finished step. T3 could not use the selected model.', again],
+      ]) {
+        const choice = target(7, steps);
+        const text = await show('stopped-' + reason, { ...saved, stopped: [{ runId: id(7), saved: steps, reason, calls: footer === lost ? 3 : 16 }],
+          choices: [choice], dismissible: [dismissal(7, steps, { confirm: true })],
+          latestRun: { runId: id(7), ordinal: 7, status: 'generation-failed' }, ...(reason === 'answer-lost' && { generationIssue: 'interrupted' }) });
+        assert.ok(text.includes('Turn 7 · 14:32 stopped' + cause), text);
+        assert.doesNotMatch(text, /has no summary|no confirmed outcome for the latest|16 model calls/);
+        assert.match(text, /Persist the decision\./);
+        if (footer) assert.match(text, footer); else assert.doesNotMatch(text, /Starting again|Start again for turn|missing step/);
+        assert.equal(text.includes('T3 can count an unsent request toward the daily limit.'), !!footer);
+        if (footer === lost) assert.equal(text.match(/may cost you a second time/g).length, 1);
+        if (!footer) continue;
+        const action = footer === lost ? 'resend' : 'restart';
+        const name = action === 'resend' ? 'Request the missing step again for turn 7 · 14:32 (up to 2 model calls)' : 'Start again for turn 7 · 14:32 (up to 15 model calls)';
+        assert.equal(await button(name).count(), 1);
+        if (reason !== 'text-changed' && reason !== 'answer-lost') continue;
+        const before = await commandCount();
+        await button(name).click();
+        await page.getByText(/T3 is working on one summary/).waitFor();
+        assert.deepEqual(await lastInput(), { continuation, action, target: choice });
+        assert.equal(await commandCount(), before + 1, 'one click sends one command');
+      }
+      const stopped = [{ runId: id(7), saved: 2, reason: 'answer-lost', calls: 2 }];
+      const many = await show('stopped-more-than-listed', { ...saved, unlisted: 2, stopped, dismissible: [paid], choices: [next] });
+      assert.match(many, /2 older stopped runs are no longer listed because at most 8 are shown\./);
+      await show('stopped-while-resuming', { ...empty, paused: { ...waiting, runs: 0, resuming: true }, current: target(9),
+        stopped: [...stopped, { runId: id(8), saved: 0, reason: 'records-unreadable', calls: 16 }], dismissible: [paid, dismissal(8)] });
+      assert.equal(await page.getByRole('button', { name: /Start again for turn|Request the missing step/ }).count(), 0);
+      const dismiss = button('Dismiss turn 7 · 14:32');
+      for (const [name, view] of [['paid', held], ['unclear', { ...empty, suspended: held.suspended, stopped, dismissible: [paid], choices: [next] }]]) {
+        await show(name, view);
+        const before = await commandCount();
+        await dismiss.click();
+        await page.getByText(/2 finished steps will no longer be available/).waitFor();
+        assert.equal(await button('Keep summary').evaluate(node => document.activeElement === node), true);
+        await capture('confirm-' + name);
+        await button('Keep summary').click();
+        assert.equal(await commandCount(), before);
+      }
+      await dismiss.click();
+      await button('Dismiss summary').click();
+      await page.getByText(/Dismissed the summary of turn 7 · 14:32/).waitFor();
+      assert.deepEqual(await lastInput(), { continuation, target: paid, action: 'dismiss', confirmed: true });
+      await capture('dismissed');
+      await show('unpaid', { ...waitingTurn, next: target(2), paused: { ...waiting, reason: 'not-started' }, dismissible: [free] });
+      await button('Dismiss turn 2 · 14:32').click();
+      await page.getByText(/Dismissed the summary of turn 2/).waitFor();
+      assert.deepEqual(await lastInput(), { continuation, target: free, action: 'dismiss', confirmed: false });
+      await show('resume', { ...empty, suspended: { revision: 5, held: false } });
+      await button('Resume automatic summaries').click();
+      assert.deepEqual(await lastInput(), { continuation, action: 'automatic', target: { revision: 5 } });
+      const large = await show('omitted-tool-results', { ...saved, includeTools: true, summary: { ...saved.summary,
+        coverage: { omittedMessages: 12, clippedMessages: 0, excludedMessages: 0, otherItems: 0 } } });
+      assert.match(large, /12 eligible messages and tool results omitted/);
+      const skipped = await show('too-large', { ...empty, latestCompletedAt: today, latestRun: { runId: id(3), ordinal: 3, status: 'skipped', reason: 'prompt-limit' } });
+      assert.match(skipped, /The run did not fit the summary size limits, so T3 sent no request for it\./);
+      assert.match(await show('unavailable-unpaused', { ...empty, generationIssue: 'generator-unavailable', latestCompletedAt: today,
+        latestRun: { runId: id(2), ordinal: 2, status: 'generation-failed' } }), advice);
+      assert.deepEqual(errors, []);
+    });
+}
