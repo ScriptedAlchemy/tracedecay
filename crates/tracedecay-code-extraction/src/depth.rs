@@ -6,7 +6,6 @@
 //! the limit is parsed again as a single literal of the same bytes, which keeps
 //! every other declaration and every source position.
 
-use std::borrow::Cow;
 use std::ops::Range;
 
 use tree_sitter::Tree;
@@ -19,54 +18,9 @@ pub const MAX_TREE_DEPTH: usize = 1_000;
 /// touches are ever backed by memory.
 pub const EXTRACTION_STACK_BYTES: usize = 16 * 1024 * 1024;
 
-/// The Markdown grammar saves its open quotes and list items in a fixed buffer
-/// of 254 entries and writes past it without a check.
-const MAX_MARKDOWN_BLOCKS: usize = 200;
-
-/// The text to parse with `language_key`: `source` itself, or a copy of the
-/// same shape without the lines its grammar cannot hold.
-pub(crate) fn within_grammar<'a>(language_key: &str, source: &'a str) -> Cow<'a, str> {
-    if language_key != "markdown" {
-        return Cow::Borrowed(source);
-    }
-    let mut text: Option<Vec<u8>> = None;
-    let mut open = 0;
-    let mut start = 0;
-    for line in source.split_inclusive('\n') {
-        let content = line.trim_end_matches(['\r', '\n']).len();
-        // Every quote and list marker at the head of a line can open a block.
-        // Blocks opened above stay open below a marker or two columns each.
-        let (mut markers, mut columns) = (0, 0);
-        let mut head = line.bytes().peekable();
-        while let Some(byte) = head.next() {
-            match byte {
-                b' ' => columns += 1,
-                b'\t' => columns += 4,
-                b'>' => markers += 1,
-                b'0'..=b'9' => {}
-                // A list marker ends at a blank. `-----` is a rule.
-                b'-' | b'+' | b'*' | b'.' | b')'
-                    if head.peek().is_none_or(u8::is_ascii_whitespace) =>
-                {
-                    markers += 1;
-                }
-                _ => break,
-            }
-        }
-        let blocks = markers + open.min(columns / 2);
-        if blocks > MAX_MARKDOWN_BLOCKS {
-            text.get_or_insert_with(|| source.as_bytes().to_vec())[start..start + content]
-                .fill(b' ');
-        } else if content > 0 {
-            open = blocks;
-        }
-        start += line.len();
-    }
-    match text {
-        Some(text) => Cow::Owned(String::from_utf8_lossy(&text).into_owned()),
-        None => Cow::Borrowed(source),
-    }
-}
+/// Where a part that is both malformed and too deep is cut. Recovering from the
+/// errors in what a deeper cut leaves can take as long as the first parse.
+const MALFORMED_DEPTH: usize = 50;
 
 /// Whether some node of `tree` lies past [`MAX_TREE_DEPTH`].
 pub(crate) fn is_too_deep(tree: &Tree) -> bool {
@@ -106,14 +60,22 @@ pub(crate) fn limit<E>(
 }
 
 /// The ancestors at `level` of every node past the limit, in source order.
+/// At the limit itself, a malformed part is owned by a higher ancestor.
 fn owners_of_deep_nodes(tree: &Tree, level: usize) -> Vec<Range<usize>> {
     let mut owners = Vec::new();
     let mut owner = 0..0;
+    let mut malformed = None;
     let mut cursor = tree.walk();
     let mut depth = 0;
     loop {
+        if depth == MALFORMED_DEPTH && level == MAX_TREE_DEPTH {
+            let node = cursor.node();
+            malformed = node.has_error().then(|| node.byte_range());
+        }
         if depth == level {
-            owner = cursor.node().byte_range();
+            owner = malformed
+                .clone()
+                .unwrap_or_else(|| cursor.node().byte_range());
         }
         if depth < MAX_TREE_DEPTH {
             if cursor.goto_first_child() {
@@ -134,31 +96,50 @@ fn owners_of_deep_nodes(tree: &Tree, level: usize) -> Vec<Range<usize>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_MARKDOWN_BLOCKS, within_grammar};
+    use std::ops::ControlFlow;
 
+    use tree_sitter::{ParseOptions, Parser};
+
+    /// Recovering from errors is most of the work in a malformed file, and
+    /// what is left after the cut must not repeat it.
     #[test]
-    fn markdown_loses_only_the_lines_its_grammar_cannot_hold() {
-        let rule = format!("Title\n{}\n", "-".repeat(400));
-        let code = format!("- a\n{}deep code\n", " ".repeat(900));
-        let nested = "> ".repeat(MAX_MARKDOWN_BLOCKS) + "a\n";
-        for kept in [&rule, &code, &nested] {
-            assert_eq!(within_grammar("markdown", kept), kept.as_str());
+    fn cutting_a_deep_part_costs_little_beside_the_first_parse() {
+        let shapes = [
+            ("rust", "{-", " x ", "-}", 1_000),
+            ("rust", "(", "1", " + 1)", 3_000),
+        ];
+        for (language, open, inner, close, levels) in shapes {
+            let source = format!(
+                "fn deep() {{ let a = {}{inner}{}; }}\nfn after() {{ b(); }}\n",
+                open.repeat(levels),
+                close.repeat(levels)
+            );
+            let mut parser = Parser::new();
+            parser
+                .set_language(&crate::ts_provider::try_language(language).expect("language"))
+                .expect("grammar");
+            let mut steps = Vec::new();
+            let mut parse = |text: &str| {
+                let mut count = 0u32;
+                let mut progress = |_: &tree_sitter::ParseState| {
+                    count += 1;
+                    ControlFlow::Continue(())
+                };
+                let tree = parser
+                    .parse_with_options(
+                        &mut |offset, _| text.as_bytes().get(offset..).unwrap_or_default(),
+                        None,
+                        Some(ParseOptions::new().progress_callback(&mut progress)),
+                    )
+                    .ok_or(());
+                steps.push(count);
+                tree
+            };
+            let tree = parse(&source).expect("parse");
+            let (tree, cut) = super::limit(&source, tree, &mut parse).expect("limit");
+            assert!(cut && !super::is_too_deep(&tree), "{open}");
+            let (first, again) = (steps[0], steps[1..].iter().sum::<u32>());
+            assert!(again * 2 <= first, "{open}: {first} steps, then {again}");
         }
-        let quotes = ">".repeat(MAX_MARKDOWN_BLOCKS + 1);
-        let source = format!("# Before\r\n{quotes} \u{e9}\r\n# After\r\n");
-        let read = within_grammar("markdown", &source);
-        assert_eq!(read.len(), source.len());
-        assert!(read.starts_with("# Before\r\n ") && read.ends_with("\r\n# After\r\n"));
-        assert!(!read.contains('>'));
-        assert_eq!(within_grammar("python", &source), source);
-        // A list can also nest one line at a time.
-        let steps = (0..400).fold(String::new(), |list, level| {
-            list + &"  ".repeat(level) + "- a\n"
-        });
-        let kept = within_grammar("markdown", &steps).matches('-').count();
-        assert!(
-            (MAX_MARKDOWN_BLOCKS / 2..=MAX_MARKDOWN_BLOCKS).contains(&kept),
-            "{kept}"
-        );
     }
 }

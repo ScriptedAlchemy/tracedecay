@@ -91,10 +91,6 @@ pub fn count_complexity_bounded(
         !config.branch_types.is_empty() || !config.loop_types.is_empty(),
         "count_complexity called with config that has no branch or loop types"
     );
-    debug_assert!(
-        node.child_count() > 0,
-        "count_complexity called on a node with no children"
-    );
     let mut metrics = ComplexityMetrics::default();
     let root = node.id();
     let mut cursor = node.walk();

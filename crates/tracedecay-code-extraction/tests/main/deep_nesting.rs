@@ -281,6 +281,61 @@ fn kotlin_string_templates_past_the_grammar_stack_keep_the_process() {
     }
 }
 
+/// Other files that ask a grammar's scanner to save more than it has room for.
+/// Each ended the process, or wrote past a buffer, before it was fitted.
+#[test]
+fn no_file_overruns_the_state_of_its_scanner() {
+    let blocks = (1..=520).fold("def deep():\n".to_owned(), |text, level| {
+        text + &" ".repeat(level) + "if a:\n"
+    });
+    let line = "A".repeat(3_000);
+    let text = "some words ".repeat(300);
+    let sources = [
+        // Each malformed template leaves one string open for good.
+        (
+            "kt",
+            "fun deep() { val a = \"${ ) }\" }\n".repeat(3_000) + "fun after() { b() }\n",
+            false,
+        ),
+        (
+            "py",
+            format!(
+                "{blocks}{}c = \"x\"\ndef after():\n    b()\n",
+                " ".repeat(521)
+            ),
+            true,
+        ),
+        (
+            "pl",
+            format!("sub deep {{ my $a = <<EOT;\n{line}\nEOT\n}}\nsub after {{ b(); }}\n"),
+            true,
+        ),
+        (
+            "pl",
+            format!("sub deep {{ my $a = <<{line};\nx\n}}\nsub after {{ b(); }}\n"),
+            false,
+        ),
+        (
+            "rb",
+            format!("def deep(out)\n  out <<\"{text}\"\nend\ndef after\n  b\nend\n"),
+            true,
+        ),
+    ];
+    for (extension, source, keeps_after) in sources {
+        on_a_quarter_of_a_worker_stack(extension, move || {
+            let path = format!("deep.{extension}");
+            let registry = LanguageRegistry::new();
+            let extractor = registry.extractor_for_file(&path).expect("extractor");
+            let nodes = extractor.extract_artifact(&path, &source).result.nodes;
+            assert!(
+                !keeps_after || nodes.iter().any(|node| node.name == "after"),
+                "{path}: {:?}",
+                nodes.iter().map(|node| &node.name).collect::<Vec<_>>()
+            );
+        });
+    }
+}
+
 /// A macro body is one flat token tree to the file's parse and is parsed
 /// again as items. That second tree can be deep even when the first is not.
 #[test]

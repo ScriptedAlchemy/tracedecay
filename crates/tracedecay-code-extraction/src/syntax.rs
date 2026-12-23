@@ -60,7 +60,9 @@ pub fn syntax_rows(
     max_nodes: usize,
     proceed: &dyn Fn() -> bool,
 ) -> Result<SyntaxRead, String> {
-    let source = &*crate::depth::within_grammar(language_key, source);
+    let recovery = crate::incremental::recovery::Grammar::for_key(language_key);
+    let fitted = crate::grammar_limits::fit(recovery, source);
+    let source = fitted.as_ref().map_or(source, |fit| fit.text.as_str());
     let mut parser = Parser::new();
     let grammar = try_language(language_key)?;
     parser
@@ -83,9 +85,7 @@ pub fn syntax_rows(
             )
             .ok_or_else(|| "tree-sitter parse returned None".to_string())
     };
-    let parsed = parse(source).and_then(|tree| {
-        crate::incremental::recovery::Grammar::for_key(language_key).retry(source, tree, parse)
-    });
+    let parsed = parse(source).and_then(|tree| recovery.retry(source, tree, parse));
     let (tree, _) = match parsed {
         Ok(tree) => tree,
         Err(_) if !proceed() => return Ok(SyntaxRead::Stopped),

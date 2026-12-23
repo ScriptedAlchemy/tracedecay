@@ -307,7 +307,7 @@ pub struct RetainedParseDocument {
     // to it, even if an edit appears to be outside the repaired region.
     recovered: bool,
     /// Whether the tree leaves out source past the nesting limit.
-    nested_too_deeply: bool,
+    cut: Option<ParsePartialReason>,
     tree: Tree,
     limits: ParseLimits,
     state_epoch: u64,
@@ -318,7 +318,7 @@ struct ParsedTree {
     tree: Tree,
     /// The tree was built from temporary bytes, not from the source itself.
     recovered: bool,
-    nested_too_deeply: bool,
+    cut: Option<ParsePartialReason>,
     elapsed: Duration,
 }
 
@@ -448,7 +448,7 @@ impl RetainedParseDocument {
                 language,
                 grammar,
                 recovered: parsed.recovered,
-                nested_too_deeply: parsed.nested_too_deeply,
+                cut: parsed.cut,
                 tree: parsed.tree,
                 limits,
                 state_epoch: 1,
@@ -534,7 +534,7 @@ impl RetainedParseDocument {
             self.state_epoch = self.state_epoch.saturating_add(1);
             return Ok(ParseReport {
                 reuse: ParseReuse::Noop,
-                completeness: completeness_for(&self.tree, self.nested_too_deeply, None, None),
+                completeness: completeness_for(&self.tree, self.cut.as_ref(), None, None),
                 syntax: syntax_recovery(&self.tree),
                 changed_ranges: Vec::new(),
                 extraction_ranges: Vec::new(),
@@ -755,7 +755,7 @@ impl RetainedParseDocument {
         self.parsed_source = new_parsed_source;
         self.tree = parsed.tree;
         self.recovered = parsed.recovered;
-        self.nested_too_deeply = parsed.nested_too_deeply;
+        self.cut = parsed.cut;
         self.state_epoch = report.state_epoch;
         report
     }
@@ -804,6 +804,12 @@ fn parse_with_deadline(
 ) -> Result<ParsedTree, ParseError> {
     crate::observe::measure_parse_file(|| {
         let started = Instant::now();
+        let fitted = crate::grammar_limits::fit(grammar, source);
+        // The prior tree describes the author's bytes.
+        let old_tree = old_tree.filter(|_| fitted.is_none());
+        let (source, incomplete) = fitted
+            .as_ref()
+            .map_or((source, false), |fit| (fit.text.as_str(), fit.incomplete));
         let tree =
             parse_with_deadline_unmeasured(parser, source, old_tree, limits, control, started)?;
         let mut parse = |candidate: &str| {
@@ -811,10 +817,17 @@ fn parse_with_deadline(
         };
         let (tree, repaired) = grammar.retry(source, tree, &mut parse)?;
         let (tree, nested_too_deeply) = crate::depth::limit(source, tree, parse)?;
+        // What an extractor will not find, although the tree has no error for it.
+        let cut = if nested_too_deeply || incomplete {
+            Some(ParsePartialReason::NestedTooDeeply)
+        } else {
+            (repaired && matches!(grammar, recovery::Grammar::Fortran))
+                .then_some(ParsePartialReason::SyntaxErrors)
+        };
         Ok(ParsedTree {
             tree,
-            recovered: repaired || nested_too_deeply,
-            nested_too_deeply,
+            recovered: repaired || fitted.is_some() || cut.is_some(),
+            cut,
             elapsed: started.elapsed(),
         })
     })
@@ -1069,7 +1082,7 @@ fn report_for(
         reuse,
         completeness: completeness_for(
             &parsed.tree,
-            parsed.nested_too_deeply,
+            parsed.cut.as_ref(),
             changed_truncated.map(|total| (changed_ranges.len(), total)),
             extraction_truncated.map(|total| (extraction_ranges.len(), total)),
         ),
@@ -1094,7 +1107,7 @@ fn report_for(
 
 fn completeness_for(
     tree: &Tree,
-    nested_too_deeply: bool,
+    cut: Option<&ParsePartialReason>,
     changed_truncated: Option<(usize, usize)>,
     extraction_truncated: Option<(usize, usize)>,
 ) -> ParseCompleteness {
@@ -1102,9 +1115,7 @@ fn completeness_for(
     if tree.root_node().has_error() {
         reasons.push(ParsePartialReason::SyntaxErrors);
     }
-    if nested_too_deeply {
-        reasons.push(ParsePartialReason::NestedTooDeeply);
-    }
+    reasons.extend(cut.cloned());
     if let Some((returned, total)) = changed_truncated {
         reasons.push(ParsePartialReason::ChangedRangesTruncated { returned, total });
     }

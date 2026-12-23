@@ -637,10 +637,6 @@ impl crate::LanguageExtractor for MarkdownExtractor {
         "Markdown"
     }
 
-    fn prepare_parse_source<'a>(&self, source: &'a str) -> std::borrow::Cow<'a, str> {
-        crate::depth::within_grammar("markdown", source)
-    }
-
     /// Links need the inline grammar's second parse, which only the
     /// extractor-owned parse performs, so the own-parser path stays distinct
     /// from the supplied-tree path.
