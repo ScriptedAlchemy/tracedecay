@@ -224,7 +224,9 @@
   /* The title and the street controls fill both upper corners. */
   .td-walk-work { top: 252px; font-size: 12px; }
   .td-walk > .td-walk-attending { top: 52px; }
-  .td-town-viewport:has(> .td-walk-action) .td-walk-work:not(.td-walk-attending) { top: 252px; }
+  /* The street's title and buttons fill the top of a phone. */
+  .td-town-viewport:not(:has(.td-symbols)) > .td-walk-action { top: 247px; }
+  .td-town-viewport:has(> .td-walk-action) .td-walk-work:not(.td-walk-attending) { top: 288px; }
   .td-town-viewport:has(> .td-walk-action) .td-walk > .td-walk-attending { top: 106px; }
   .td-walk-compass, .td-walk-look, .td-walk-hint, .td-walk-dock kbd { display: none; }
   .td-walk-actions { flex-direction: column; align-items: flex-end; max-width: 42%; }
