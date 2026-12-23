@@ -40,13 +40,15 @@ function projectWorker(resources: readonly FeatureProjectWorkerResource[]) {
     restart: { attempts: 3, delayMs: 500 },
   } as const;
 }
+/** Also runs for an archived project, whose land nobody else would know. */
+export const landWorker = { localId: 'land', version: 1, includeArchived: true, restart: { attempts: 3, delayMs: 500 } } as const;
 export const worker = projectWorker(typeof __TRACEDECAY_RESOURCES__ === 'undefined' ? [] : __TRACEDECAY_RESOURCES__);
 
 export function traceDecayRelease(nodeEntry: string, webEntry: string, resources: readonly FeatureProjectWorkerResource[] = []): FeaturePluginRelease {
   return {
     ...identity, ...featureHostCompatibility, format: 29,
     evidence: { version: '3', openIssues: true },
-    projectWorkers: [projectWorker(resources)],
+    projectWorkers: [projectWorker(resources), landWorker],
     projectStorage: [collection, decisions, hostedSummaryCollection, adoptionCollection.declaration, decisionFeedbackCollection,
       decisionReviewReceiptCollection, landCollection, mapCollection],
     domains: [decisionDomain, hostedSummaryDomain, decisionCurationDomain, decisionReviewDomain], contexts: [recall],

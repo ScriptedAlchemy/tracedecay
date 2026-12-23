@@ -8,6 +8,7 @@ import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
 import * as Option from 'effect/Option';
 import * as Queue from 'effect/Queue';
+import * as Schedule from 'effect/Schedule';
 import * as Schema from 'effect/Schema';
 import * as Semaphore from 'effect/Semaphore';
 import { landCoast, validClaim, type LandClaim } from '../../../dashboard/src/workspaces/agents/squad/village/landClaims.ts';
@@ -37,7 +38,11 @@ type Places = Map<string, Held>;
 type Coast = {
   land: ReturnType<typeof landCoast>;
   lock: Semaphore.Semaphore;
-  adopted: number;
+  /** When the first worker of this process started, and when one last started or read what it had saved. */
+  began?: number;
+  heard: number;
+  /** Projects whose saved land has not been read yet. Nobody takes new land while one is missing. */
+  awaited: Set<string>;
   /** The records of the checkouts inside each project, by storage key. */
   places: Map<string, Places>;
   workers: Map<string, Queue.Queue<Census | 'coast'>>;
@@ -48,7 +53,7 @@ const coasts = new Map<string, Coast>();
 function coastOf(environmentId: string) {
   let coast = coasts.get(environmentId);
   if (!coast) coasts.set(environmentId, coast = {
-    land: landCoast(), lock: Semaphore.makeUnsafe(1), adopted: 0, places: new Map(), workers: new Map(), newer: new Set(),
+    land: landCoast(), lock: Semaphore.makeUnsafe(1), heard: 0, awaited: new Set(), places: new Map(), workers: new Map(), newer: new Set(),
   });
   return coast;
 }
@@ -57,8 +62,21 @@ const key = 'place';
 const claimant = (projectId: string, record: string) => record === key ? projectId : JSON.stringify([projectId, record]);
 /** T3 lists 129 checkouts at most. Places of the ones that left are kept too. */
 const maxPlaces = 512;
-/** Workers restore their claims together at startup. A new project waits for them. */
-const quietMillis = 1500;
+/**
+ * T3 starts the workers of every project in turn, and says neither how many
+ * there are nor when it is done. It follows new projects only after that. New
+ * land waits until every worker that started has read its project's saved land
+ * and no other has started for a while: a longer one while T3 itself starts.
+ */
+const quietMillis = 1500, startupMillis = 60_000, startupQuietMillis = 5000;
+const waitFor = (coast: Coast, now: number) => coast.awaited.size ? 100
+  : coast.heard + (now - (coast.began ?? now) < startupMillis ? startupQuietMillis : quietMillis) - now;
+/** Until no project can still turn up with land of its own. */
+const everyoneHeard = Effect.fn('TraceDecay.everyoneHeard')(function* (coast: Coast) {
+  for (let wait; (wait = waitFor(coast, yield* Clock.currentTimeMillis)) > 0;) yield* Effect.sleep(wait);
+});
+/** The record of a project without land: how far the coast was in use, for the next start. */
+const floorKey = 'coast';
 const unavailable = () => new FeatureProjectStorageError({ reason: 'unavailable' });
 type Saved = { readonly claim?: unknown; readonly coast?: unknown; readonly checkout?: unknown; readonly map?: unknown };
 const text = (value: unknown) => typeof value === 'string' && value ? value : undefined;
@@ -66,49 +84,83 @@ const heldIn = (saved: Saved, readable: boolean): Held => ({
   map: text(saved.map), checkout: text(over(saved.checkout, {} as { id?: unknown }).id), readable,
 });
 
+const listSaved = Effect.fn('TraceDecay.listSavedLand')(function* () {
+  const storage = yield* FeatureProjectStorage;
+  const rows: (readonly [string, Saved])[] = [];
+  let cursor: FeatureProjectStoragePage['nextCursor'];
+  while (true) {
+    const page: FeatureProjectStoragePage = yield* storage.list(landCollection.localId, { limit: 64, ...(cursor && { cursor }) });
+    for (const { key, value } of page.records) rows.push([key, over(value, {}) as Saved]);
+    if (page.complete) return { revision: page.revision, rows };
+    cursor = page.nextCursor;
+  }
+});
+/** Put a saved record on the coast. False when another release has to read it. */
+function restore({ land }: Coast, projectId: string, record: string, saved: Saved) {
+  const claim = claimIn(saved.claim), mark = markIn(saved.coast), readable = !!claim && !!mark && validClaim(claim);
+  land.adopt(claimant(projectId, record), readable ? claim : undefined, mark);
+  return readable;
+}
+
+/**
+ * Run for every project, archived or not. T3 runs no other worker for an
+ * archived one, so nobody would know its land and a new project could take it.
+ * This reads that project's saved land, tells the others, and does nothing else.
+ */
+export const announceLand = Effect.gen(function* () {
+  const { project: { environmentId, projectId } } = yield* FeatureProjectWorker;
+  const coast = coastOf(environmentId), now = Clock.currentTimeMillis;
+  coast.awaited.add(projectId);
+  coast.began ??= coast.heard = yield* now;
+  yield* listSaved().pipe(
+    // Until storage answers, that land is unknown and stays out of reach.
+    Effect.retry({ while: ({ reason }) => reason === 'unavailable' || reason === 'storage' || reason === 'conflict' || reason === 'stale',
+      schedule: Schedule.spaced('1 second') }),
+    Effect.tap(({ rows }) => Effect.sync(() => { for (const [record, saved] of rows) restore(coast, projectId, record, saved); })),
+    Effect.tapError(({ reason }) => Effect.logWarning('The saved land of a project cannot be read', { projectId, reason })), Effect.ignore,
+    Effect.ensuring(Effect.andThen(now, at => Effect.sync(() => { coast.heard = at; coast.awaited.delete(projectId); }))));
+  // T3 counts a worker that ends as failed.
+  return yield* Effect.never;
+});
+
 export const keepLand = Effect.gen(function* () {
   const { project: { environmentId, projectId }, generation } = yield* FeatureProjectWorker;
-  const storage = yield* FeatureProjectStorage;
   const writer = yield* FeatureProjectStorageWriter;
   const coast = coastOf(environmentId);
   const { land } = coast;
-  const written = new Map<string, Saved>();
   const places: Places = new Map();
-  let revision = 0;
-  let cursor: FeatureProjectStoragePage['nextCursor'];
-  do {
-    const page: FeatureProjectStoragePage = yield* storage.list(landCollection.localId, { prefix: key, limit: 64, ...(cursor && { cursor }) });
-    revision = page.revision;
-    for (const record of page.records) {
-      const saved = over(record.value, {}) as Saved;
-      const claim = claimIn(saved.claim), mark = markIn(saved.coast), readable = !!claim && !!mark && validClaim(claim);
-      written.set(record.key, saved);
-      land.adopt(claimant(projectId, record.key), readable ? claim : undefined, mark);
-      if (record.key !== key) places.set(record.key, heldIn(saved, readable));
-      else if (!readable) coast.newer.add(projectId);
-    }
-    cursor = page.complete ? undefined : page.nextCursor;
-  } while (cursor);
+  coast.began ??= yield* Clock.currentTimeMillis;
+  const listed = yield* listSaved();
+  let { revision } = listed;
+  const written = new Map(listed.rows);
+  for (const [record, saved] of written) {
+    const readable = restore(coast, projectId, record, saved);
+    if (record.startsWith(key + '/')) places.set(record, heldIn(saved, readable));
+    else if (record === key && !readable) coast.newer.add(projectId);
+  }
   coast.places.set(projectId, places);
-  coast.adopted = yield* Clock.currentTimeMillis;
+  coast.heard = yield* Clock.currentTimeMillis;
   if (coast.newer.has(projectId)) {
     yield* Effect.addFinalizer(() => Effect.sync(() => { coast.newer.delete(projectId); }));
     yield* Effect.logWarning('A newer release saved the place of this project. It is left as it is.', { projectId });
     return yield* Effect.never;
   }
 
-  const save = Effect.fn('TraceDecay.saveLand')(function* (record: string, claim: LandClaim, mark: ReturnType<typeof landCoast>['mark'], member?: Member) {
-    const before = written.get(record);
-    const value = over(before, { claim: claimOver(before?.claim, claim), coast: over(before?.coast, mark),
-      ...(member?.map !== undefined && { map: member.map }),
-      // One that may be another repository changes nothing the record says about its own.
-      ...(member && !member.unsure && { checkout: over(before?.checkout, { id: member.checkout }) }) }) as FeatureProjectStorageJson;
+  const put = Effect.fn('TraceDecay.putLand')(function* (record: string, change: object) {
+    const before = written.get(record), value = over(before, change) as FeatureProjectStorageJson;
     if (JSON.stringify(before) === JSON.stringify(value)) return;
     const committed = yield* writer.commit(landCollection.localId, {
       mutationId: `${generation}.land.${revision}`, expectedRevision: revision, changes: [{ type: 'put', key: record, value }],
     });
     revision = committed.revision;
     written.set(record, value as Saved);
+  });
+  const save = Effect.fn('TraceDecay.saveLand')(function* (record: string, claim: LandClaim, mark: ReturnType<typeof landCoast>['mark'], member?: Member) {
+    const before = written.get(record);
+    yield* put(record, { claim: claimOver(before?.claim, claim), coast: over(before?.coast, mark),
+      ...(member?.map !== undefined && { map: member.map }),
+      // One that may be another repository changes nothing the record says about its own.
+      ...(member && !member.unsure && { checkout: over(before?.checkout, { id: member.checkout }) }) });
   });
   const settle = Effect.fn('TraceDecay.settleLand')(function* ({ member, files, more }: Census) {
     let record: string | undefined = key;
@@ -121,19 +173,19 @@ export const keepLand = Effect.gen(function* () {
     }
     const held = places.get(record), id = claimant(projectId, record);
     if (held && !held.readable) return { refused: 'incompatible' } satisfies Settled;
-    while (!land.get(id)) {
-      const wait = coast.adopted + quietMillis - (yield* Clock.currentTimeMillis);
-      if (wait <= 0) break;
-      yield* Effect.sleep(wait);
-    }
+    /** The claim that this census asks for, beside everything known now. */
+    const draft = Effect.map(Clock.currentTimeMillis, now => {
+      const before = land.get(id), preview = landCoast();
+      preview.adopt(id, before, land.mark);
+      return { before, preview, claim: preview.propose(id, files, now, more, member !== undefined) };
+    });
+    const { before, claim } = yield* draft;
+    if (claim !== before) yield* everyoneHeard(coast);
     return yield* coast.lock.withPermits(1)(Effect.gen(function* () {
-      const before = land.get(id);
+      const { before, preview, claim } = yield* draft;
       // An entrance stands on its own shore, so it has to know how much land that is.
       if (member && !before && files === undefined) return { refused: 'unavailable' } satisfies Settled;
       if (!written.has(record) && written.size >= maxPlaces) return { refused: 'unavailable' } satisfies Settled;
-      const preview = landCoast();
-      preview.adopt(id, before, land.mark);
-      const claim = preview.propose(id, files, yield* Clock.currentTimeMillis, more, member !== undefined);
       const next = member && { map: member.map ?? held?.map, checkout: member.unsure ? held?.checkout : member.checkout };
       if (claim === before && held?.map === next?.map && held?.checkout === next?.checkout) return { claim } satisfies Settled;
       // Storage decides. The process learns of a claim only once it is durable.
@@ -151,11 +203,14 @@ export const keepLand = Effect.gen(function* () {
     Effect.sync(() => { coast.workers.set(projectId, inbox); }),
     () => Effect.sync(() => { if (coast.workers.get(projectId) === inbox) coast.workers.delete(projectId); }),
   );
+  // A project without land learns how far the coast is in use, and saves that for the next start.
+  yield* everyoneHeard(coast).pipe(Effect.andThen(Queue.offer(inbox, 'coast')), Effect.forkScoped);
   while (true) {
     const message = yield* Queue.take(inbox);
     if (message === 'coast') {
       const claim = land.get(projectId);
       if (claim) yield* save(key, claim, land.mark);
+      else yield* put(floorKey, { coast: over(written.get(floorKey)?.coast, land.mark) });
       continue;
     }
     const outcome = yield* Effect.exit(settle(message));

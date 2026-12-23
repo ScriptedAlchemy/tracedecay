@@ -288,7 +288,7 @@ async function lineageHost(t, projectId) {
   const host = await fixtureHost(t, projectId, release, root);
   const selected = host.Runtime.layerFromSelection({ format: 1, plugins: [{ enabled: true, release }] },
     async () => ({ featurePlugin: { ...featurePlugin,
-      projectWorkers: [{ ...featurePlugin.projectWorkers[0], declaration: release.projectWorkers[0] }],
+      projectWorkers: featurePlugin.projectWorkers.map((worker, i) => ({ ...worker, declaration: release.projectWorkers[i] })),
     } })).pipe(
       Layer.provide(Layer.succeed(host.Runtime.FeatureResourceRoots, new Map([[release.pluginId, resourceRoot]]))),
       Layer.provideMerge(host.infrastructure),

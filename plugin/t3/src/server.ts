@@ -26,7 +26,7 @@ import { codeLineage } from './lineage/host.ts';
 import { delegationDiscovery } from './delegation/discover.ts';
 import { expandDelegation } from './delegation/expand.ts';
 import { decisionContext } from './context.ts';
-import { keepLand, landStorage, readLand } from './land.ts';
+import { announceLand, keepLand, landStorage, readLand } from './land.ts';
 import { keepMaps, mapStorage, readPlaced, savedMapOf } from './savedMaps.ts';
 import { decisionReview, decisionReviewReceiptStorage, modelReviewReader } from './curation/assist.ts';
 import { decisionCuration, decisionCurationReader, decisionFeedbackStorage } from './curation/host.ts';
@@ -37,7 +37,7 @@ import { Decision, decisions } from './impact.ts';
 import { issueWork } from './threadWork.ts';
 import { impact, inspectBoat, knowledge } from './impactHost.ts';
 import { fileOrder, toolOrder } from './projection.ts';
-import { collection, worker } from './release.ts';
+import { collection, landWorker, worker } from './release.ts';
 import { adoptedDecisions, adoptedSummaries } from './adoption/read.ts';
 import { adoptionCollection } from './adoption/store.ts';
 import { hostedSummary, hostedSummaryReader, hostedSummarySource, hostedSummaryStorage } from './lcm/hosted.ts';
@@ -655,7 +655,7 @@ export const featurePlugin = {
     { declaration: decisions, schema: Decision, migrations: [] },
     hostedSummaryStorage, adoptionCollection, decisionFeedbackStorage, decisionReviewReceiptStorage, landStorage, mapStorage,
   ],
-  projectWorkers: [{ declaration: worker, run: synchronize }],
+  projectWorkers: [{ declaration: worker, run: synchronize }, { declaration: landWorker, run: announceLand }],
   activate: Effect.succeed([read, impact, orchard, inspectBoat, listProjectRepositories, listProjectMembers, projectMap, landReader, checkoutMap, projectWorldGraph, checkoutWorldGraph, projectDirectory, checkoutDirectory,
     codeQuery, codeRepositories, codeLineage, delegationDiscovery, expandDelegation, decisionSearch, threadActivity, peerActivity, hostedSummaryReader, hostedSummarySource,
     hostedSummaryHistory, decisionCurationReader, modelReviewReader, modelChoices, adoptedDecisions, adoptedSummaries]),

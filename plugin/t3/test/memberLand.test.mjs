@@ -4,6 +4,8 @@ import { setTimeout as pause } from 'node:timers/promises';
 import { test } from 'node:test';
 import { FeatureProjectStorage, FeatureProjectStorageWriter } from '@t3tools/plugin-api/feature-project-storage';
 import { FeatureProjectWorker } from '@t3tools/plugin-api/feature-project-workers';
+import * as Clock from 'effect/Clock';
+import * as Duration from 'effect/Duration';
 import * as Effect from 'effect/Effect';
 import * as Fiber from 'effect/Fiber';
 import { sharedRegions } from '../../../dashboard/src/workspaces/agents/squad/village/worldPlan.ts';
@@ -12,12 +14,17 @@ const sha = text => createHash('sha256').update(text).digest('hex');
 const copy = value => JSON.parse(JSON.stringify(value));
 const empty = () => ({ revision: 0, rows: new Map() });
 let processes = 0;
+/** T3's start is slow to wait for. This clock runs twenty times as fast. */
+const pace = 20, began = Date.now(), fast = () => began + (Date.now() - began) * pace;
+const quick = { currentTimeMillisUnsafe: fast, currentTimeMillis: Effect.sync(fast),
+  currentTimeNanosUnsafe: () => BigInt(fast()) * 1_000_000n, currentTimeNanos: Effect.sync(() => BigInt(fast()) * 1_000_000n),
+  sleep: duration => Effect.promise(signal => pause(Duration.toMillis(duration) / pace, undefined, { signal }).catch(() => {})) };
 
 /** One T3 process over saved records. The land registry is loaded afresh, as a restart does. */
 async function start(t, store) {
   const { keepLand, readLand } = await import('../src/land.ts?process=' + ++processes);
-  const storage = { list: (_, { prefix }) => Effect.sync(() => ({ revision: store.revision, complete: true,
-    records: [...store.rows].filter(([key]) => key.startsWith(prefix)).sort().map(([key, value]) => ({ key, value: copy(value) })) })) };
+  const storage = { list: (_, { prefix } = {}) => Effect.sync(() => ({ revision: store.revision, complete: true,
+    records: [...store.rows].filter(([key]) => key.startsWith(prefix ?? '')).sort().map(([key, value]) => ({ key, value: copy(value) })) })) };
   const writer = { commit: (_, { changes }) => Effect.sync(() => {
     for (const { key, value } of changes) store.rows.set(key, copy(value));
     return { revision: ++store.revision, replayed: false };
@@ -26,7 +33,7 @@ async function start(t, store) {
   const fiber = Effect.runFork(Effect.scoped(keepLand).pipe(
     Effect.provideService(FeatureProjectWorker, { project: { environmentId: 'e', projectId: 'p' }, generation: 'g' + processes }),
     Effect.provideService(FeatureProjectStorage, storage), Effect.provideService(FeatureProjectStorageWriter, writer),
-    Effect.exit, Effect.tap(() => Effect.sync(() => { worker.ended = true; }))));
+    Effect.provideService(Clock.Clock, quick), Effect.exit, Effect.tap(() => Effect.sync(() => { worker.ended = true; }))));
   const stop = () => Effect.runPromise(Fiber.interrupt(fiber));
   t.after(stop);
   await pause(20);

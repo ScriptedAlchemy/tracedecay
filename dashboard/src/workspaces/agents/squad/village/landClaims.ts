@@ -82,6 +82,8 @@ export const claimMark = ({ gate, land }: LandClaim): CoastMark =>
 
 /** One coast, in the process that serves every project of an environment. */
 export function landCoast() {
+  // A claim that has to give way is remembered. A third one can arrive and clear its land again.
+  const known = new Map<string, LandClaim>();
   let claims = new Map<string, LandClaim>();
   let mark: CoastMark = { gate: 0, band: 1 };
   function reserve(next: CoastMark) {
@@ -95,7 +97,7 @@ export function landCoast() {
       if (remembered && natural(remembered.gate) && natural(remembered.band)) reserve(remembered);
       if (!claim || !validClaim(claim)) return;
       reserve(claimMark(claim));
-      claims = standingClaims(new Map(claims).set(id, claim));
+      claims = standingClaims(known.set(id, claim));
     },
     /** The claim a project should hold for this census. `more` adds an annex when a page did not fit. */
     propose(id: string, files: number | undefined, now: number, more = false, inner = false): LandClaim {
