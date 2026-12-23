@@ -349,7 +349,32 @@ function diagnostic(source, item) {
  * @param {{revision?: string | null, dirty?: boolean | null, limitations?: string[], entryPath?: string}} [input]
  * @returns {Program}
  */
-export function analyze(entries, { revision = null, dirty = null, limitations = [], entryPath } = {}) {
+export function analyze(entries, options) {
+  entries = [...entries];
+  try {
+    return analyzeTogether(entries, options);
+  } catch (error) {
+    // The compiler walks syntax recursively, so one deep file overflows the
+    // stack for all of them. Leave out the files that overflow it alone.
+    if (!(error instanceof RangeError)) throw error;
+    const readable = entries.map(entry => overflows(entry) ?
+      { ...entry, status: 'failed', limitation: 'This file is nested too deeply to analyze.' } : entry);
+    if (readable.every((entry, i) => entry === entries[i])) throw error;
+    return analyzeTogether(readable, options);
+  }
+}
+
+function overflows(entry) {
+  try {
+    analyzeTogether([entry]);
+    return false;
+  } catch (error) {
+    if (error instanceof RangeError) return true;
+    throw error;
+  }
+}
+
+function analyzeTogether(entries, { revision = null, dirty = null, limitations = [], entryPath } = {}) {
   const sources = [];
   /** @type {Map<string, ProgramFile>} */
   const files = new Map();

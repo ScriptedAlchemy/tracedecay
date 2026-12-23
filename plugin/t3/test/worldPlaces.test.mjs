@@ -273,12 +273,17 @@ test('Go declarations name their receiver and are not called static', async t =>
 
 test('a deeply nested script costs its own room, not the rooms of the scripts beside it', async t => {
   const levels = 900;
-  const { query } = await fixture(t, {
+  const { query, program } = await fixture(t, {
     'plain.ts': 'export function plain() { return 1; }\nexport function other() { return plain(); }\n',
     'deep.ts': `export function deep() { return ${'('.repeat(levels)}1${' + 1)'.repeat(levels)}; }\n`,
   });
   const page = await query({ path: 'plain.ts' });
   assert.equal(page.state, 'page');
+  const { files } = await program({ path: 'plain.ts' });
+  assert.deepEqual(files.find(file => file.path === 'plain.ts').definitions.map(row => row.name), ['plain', 'other']);
+  const deep = files.find(file => file.path === 'deep.ts');
+  assert.deepEqual([deep.status, deep.definitions, deep.limitations],
+    ['failed', [], ['This file is nested too deeply to analyze.']]);
 });
 
 test('unsupported files and unadmitted paths never provide fallback text or search hits', async t => {
