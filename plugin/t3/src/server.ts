@@ -15,6 +15,7 @@ import {
   FeatureInvocation, implementFeatureOperation, type ServerFeaturePlugin,
 } from '@t3tools/plugin-api/feature-server';
 import { FeatureServiceError, FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
+import * as Clock from 'effect/Clock';
 import * as Effect from 'effect/Effect';
 import * as Result from 'effect/Result';
 import * as Schedule from 'effect/Schedule';
@@ -75,11 +76,13 @@ const transient = (error: unknown) =>
   (isStorageError(error) && ['unavailable', 'storage', 'conflict', 'stale'].includes(error.reason));
 
 type Owed = Map<ThreadId, { dueAt: number; delay: number }>;
+/** The clock of every retry. Timeouts use the same one, and it never goes back. */
+const nowMs = Effect.map(Clock.monotonicTimeNanos, nanos => Number(nanos) / 1e6);
 /** Each thread waits for its own time. */
-function readLater(owed: Owed, id: ThreadId) {
+const readLater = (owed: Owed, id: ThreadId) => Effect.map(nowMs, now => {
   const delay = owed.get(id)?.delay ?? 100;
-  owed.set(id, { dueAt: performance.now() + delay, delay: Math.min(maxUnreadRetryMs, delay * 2) });
-}
+  owed.set(id, { dueAt: now + delay, delay: Math.min(maxUnreadRetryMs, delay * 2) });
+});
 
 type Progress = {
   state: 'updating' | 'retrying' | 'ready'; delay: number;
@@ -320,7 +323,7 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
       }
     }
     const changed = members.size > 0;
-    const started = performance.now();
+    const started = yield* nowMs;
     for (const [id, { dueAt }] of unread) if (dueAt <= started && !members.has(id)) members.set(id, 'present');
     const overdue = [...rescans].filter(([id, { dueAt }]) => dueAt <= started && !members.has(id))
       .sort(([, a], [, b]) => a.dueAt - b.dueAt);
@@ -351,7 +354,7 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
           if (Result.isSuccess(source)) {
             unread.delete(id);
             if (history.messages?.settled !== false) rescans.delete(id);
-            else if (!holdScan) readLater(rescans, id);
+            else if (!holdScan) yield* readLater(rescans, id);
             change = { type: 'put', key, value: bounded(source.success) };
             if (history.messages) keepScan(id, history.messages);
             delete history.messages;
@@ -366,7 +369,7 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
             if (scan) keepScan(id, scan);
             // The marker commits with the cursor, so a restart reads this
             // thread again even though its change event is behind the cursor.
-            readLater(unread, id);
+            yield* readLater(unread, id);
             // Its next successful read scans again.
             rescans.delete(id);
             if (failing) continue;
@@ -404,7 +407,7 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
     const wait = evidence.awaitChange(cursor);
     const nextDue = Math.min(...Array.from([...unread.values(), ...rescans.values()], ({ dueAt }) => dueAt));
     const woke = yield* (nextDue === Infinity ? wait
-      : wait.pipe(Effect.timeoutOption(Math.max(0, nextDue - performance.now())))).pipe(Effect.result);
+      : wait.pipe(Effect.timeoutOption(Math.max(0, nextDue - (yield* nowMs))))).pipe(Effect.result);
     if (Result.isFailure(woke)) {
       if (!rejectedCursor(woke.failure)) return yield* Effect.fail(woke.failure);
       cursor = null;

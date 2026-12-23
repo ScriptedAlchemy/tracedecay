@@ -9,6 +9,8 @@ import {
   FeatureProjectStorage, FeatureProjectStorageCommit, FeatureProjectStorageWriter,
 } from '@t3tools/plugin-api/feature-project-storage';
 import { FeatureProjectWorker, FeatureProjectWorkerError } from '@t3tools/plugin-api/feature-project-workers';
+import * as Clock from 'effect/Clock';
+import * as Duration from 'effect/Duration';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 
@@ -511,6 +513,38 @@ function listRecords(store, { prefix = '', cursor, limit = 32 }) {
     ...(rows.length > limit && { nextCursor: { afterKey: records.at(-1).key, revision } }) };
 }
 
+// Time moves only when a test moves it, so a slow machine cannot make a retry due.
+function manualClock() {
+  let ms = 0;
+  const sleepers = new Set();
+  const millis = () => ms, nanos = () => BigInt(Math.round(ms * 1e6));
+  return {
+    now: millis,
+    /** Move time without waking anything. The next pass sees it. */
+    advance(by) { ms += by; },
+    /** Move time from one wait to the next until the caller itself is woken. */
+    async run(signal) {
+      while (!signal.aborted) {
+        await new Promise(setImmediate);
+        if (signal.aborted || !sleepers.size) continue;
+        const next = [...sleepers].reduce((a, b) => a.at <= b.at ? a : b);
+        ms = Math.max(ms, next.at);
+        next.wake();
+      }
+    },
+    service: {
+      currentTimeMillisUnsafe: millis, currentTimeMillis: Effect.sync(millis),
+      currentTimeNanosUnsafe: nanos, currentTimeNanos: Effect.sync(nanos),
+      monotonicTimeNanosUnsafe: nanos, monotonicTimeNanos: Effect.sync(nanos),
+      sleep: duration => Effect.callback(resume => {
+        const sleeper = { at: ms + Duration.toMillis(duration), wake() { sleepers.delete(sleeper); resume(Effect.void); } };
+        sleepers.add(sleeper);
+        return Effect.sync(() => sleepers.delete(sleeper));
+      }),
+    },
+  };
+}
+
 function workerStore() {
   const records = new Map();
   const commits = [];
@@ -573,14 +607,15 @@ function workerStore() {
         }),
         awaitChange: () => Effect.gen(function* () {
           if (options.onReady) yield* Effect.promise(options.onReady);
-          if (options.awaitWake?.()) return yield* Effect.never;
+          if (options.awaitWake?.()) return yield* Effect.promise(signal => options.clock.run(signal));
           const next = wakes.shift();
           if (next === undefined) return yield* Effect.fail(stop);
           if (next) return yield* new FeatureEvidenceError({ reason: next });
         }),
       }),
     );
-    const observed = await Effect.runPromise(Effect.flip(task));
+    const observed = await Effect.runPromise(Effect.flip(options.clock
+      ? Effect.provideService(task, Clock.Clock, options.clock.service) : task));
     assert.equal(observed, failAt === undefined ? stop : interrupted);
   };
   return { records, commits, cursors, run };
@@ -1503,7 +1538,7 @@ test('a cut-short scan is finished later without another event in its thread', a
     { messageRevision: cursor => { if (!cursor || !interrupt) return undefined; interrupt = false; return 'core:2:2'; } });
   const seen = [];
   let settled = false;
-  await store.run(['lead'], undefined, { threadSource, wakes: Array(1), awaitWake: () => !settled, onReady: async () => {
+  await store.run(['lead'], undefined, { clock: manualClock(), threadSource, awaitWake: () => !settled, onReady: async () => {
     const { threads: [lead] } = await readSquadPage(store);
     seen.push(/changed while/.test(lead.gaps.join(' ')));
     settled = !seen.at(-1);
@@ -1529,7 +1564,7 @@ test('no number of cut-short scans stops the worker, and every one is finished',
   const { ids, scans, threadSource } = longThreads(150, id => !cut.has(id) && !!cut.add(id));
   const store = workerStore();
   let first, restarts = -1;
-  await store.run(ids, undefined, { threadSource, wakes: [null],
+  await store.run(ids, undefined, { clock: manualClock(), threadSource,
     onWindow: async cursor => { if (cursor === undefined) restarts++; },
     awaitWake: () => interrupted(store).length > 0,
     onReady: async () => {
@@ -1551,18 +1586,16 @@ test('a restart finishes the scans that were cut short, and only those', { timeo
   assert.equal(interrupted(store).length, 70);
   cutting = false;
   scans.length = 0;
-  await store.run(ids, undefined, { threadSource, awaitWake: () => interrupted(store).length > 0 });
+  await store.run(ids, undefined, { clock: manualClock(), threadSource, awaitWake: () => interrupted(store).length > 0 });
   assert.deepEqual(interrupted(store), []);
   assert.deepEqual([...scans].sort(), ids.slice(0, 70));
 });
 
-test('events do not repeat scans early, however many threads are waiting', { timeout: 60_000 }, async t => {
+test('events do not repeat scans early, however many threads are waiting', { timeout: 60_000 }, async () => {
   const { ids, scans, threadSource } = longThreads(150, () => true);
   const store = workerStore();
-  const now = performance.now();
-  t.mock.method(performance, 'now', () => now); // No retry falls due.
   let turn = 0;
-  await store.run(ids, undefined, { threadSource, wakes: [null, null],
+  await store.run(ids, undefined, { clock: manualClock(), threadSource, wakes: [null, null],
     window: cursor => ({ cursor: 'at-' + turn++, completeness: cursor ? 'complete' : 'resync-required', items: ids.map(present) }) });
   assert.equal(turn, 3);
   assert.equal(scans.length, 150);
@@ -1570,22 +1603,28 @@ test('events do not repeat scans early, however many threads are waiting', { tim
 
 test('an archived or failing thread that owes a scan does not keep the worker busy', async () => {
   for (const gone of [true, false]) {
-    let cutting = true, reads = 0;
+    const clock = manualClock();
+    let cutting = true, turn = 0;
     const { ids, threadSource: source } = longThreads(3, () => cutting);
+    const reads = [];
     const threadSource = (id, archived) => {
-      reads++;
-      const broken = !cutting && !gone;
-      return broken ? { ...source(id, archived), readWorkspace: Effect.fail(new FeatureEvidenceError({ reason: 'internal' })) }
-        : source(id, archived || (!cutting && gone));
+      reads[turn - 1].push(id);
+      if (cutting) return source(id, archived);
+      return gone ? source(id, true)
+        : { ...source(id, archived), readWorkspace: Effect.fail(new FeatureEvidenceError({ reason: 'internal' })) };
     };
     const store = workerStore();
-    let ready = 0, settledAt;
-    await store.run(ids, undefined, { threadSource, wakes: [null, null, null, null],
+    await store.run(ids, undefined, { clock, threadSource, wakes: [null, null, null, null],
       onReady: async () => {
-        if (ready++ === 0) { cutting = false; await new Promise(done => setTimeout(done, 150)); }
-        if (ready === 2) settledAt = reads;
+        cutting = false;
+        // The scans fall due after the first pass, and the failed reads after the fourth.
+        if (turn === 1 || turn === 4) clock.advance(100);
+      },
+      window: cursor => {
+        reads.push([]);
+        return { cursor: 'at-' + turn++, completeness: cursor ? 'complete' : 'resync-required', items: [] };
       } });
-    assert.equal(reads, settledAt, 'nothing is due yet');
+    assert.deepEqual(reads, [ids, ids, [], [], gone ? [] : ids], gone ? 'archived' : 'failing');
     assert.equal(threadKeys(store).length, gone ? 0 : 3);
   }
 });
@@ -1593,38 +1632,42 @@ test('an archived or failing thread that owes a scan does not keep the worker bu
 test('retried scans take turns with new activity', { timeout: 60_000 }, async () => {
   const { ids, scans, threadSource } = longThreads(150, () => true);
   const store = workerStore();
+  const clock = manualClock();
   const passes = [];
   let turn = 0;
-  await store.run(ids, undefined, { threadSource, wakes: Array(30).fill(null),
-    onReady: async () => { passes.push(scans.splice(0)); await new Promise(done => setTimeout(done, 20)); },
+  await store.run(ids, undefined, { clock, threadSource, wakes: Array(20).fill(null),
+    onReady: async () => {
+      passes.push(scans.splice(0));
+      // After four passes the first threads fall due again. The others have waited longer.
+      if (passes.length === 1) clock.advance(100);
+      if (passes.length === 5) clock.advance(200);
+    },
     window: cursor => ({ cursor: 'at-' + turn++, completeness: cursor ? 'complete' : 'resync-required', items: [] }) });
-  assert.equal(passes.shift().length, 150);
-  assert.ok(passes.every(pass => pass.length <= 8), 'a pass repeats only a few scans');
-  assert.equal(new Set(passes.flat()).size, 150, 'every thread gets its turn before one has several');
+  assert.deepEqual(passes.shift(), ids);
+  assert.ok(passes.every(pass => pass.length === 8), 'a pass repeats only a few scans');
+  assert.deepEqual(passes.flat().slice(0, 150), ids, 'the longest overdue go first');
 });
 
 test('events in a busy project do not repeat a cut-short scan before it is due', async () => {
   for (const active of ['lead', 'other']) {
     const store = workerStore();
+    const clock = manualClock();
     const rows = shuffledReceipts(230).map(({ row }) => row);
-    const queries = [];
-    let reads = 0;
+    const scannedAt = [], readAt = [];
     const threadSource = (id, archived) => {
-      if (id === 'lead') reads++;
+      if (id !== 'lead') return sourceFor(id, { message: rows }, archived);
+      readAt.push(clock.now());
       return sourceFor(id, { message: rows }, archived, false,
-        id === 'lead' ? { queries, messageRevision: cursor => cursor && 'core:2:2' } : {});
+        { messageRevision: cursor => { if (cursor) return 'core:2:2'; scannedAt.push(clock.now()); } });
     };
-    const started = performance.now();
     let turn = 0;
-    await store.run(['lead', 'other'], undefined, { threadSource, wakes: Array(40).fill(null),
+    await store.run(['lead', 'other'], undefined, { clock, threadSource, wakes: Array(40).fill(null),
+      onReady: async () => clock.advance(10),
       window: cursor => ({ cursor: 'at-' + turn++, completeness: cursor ? 'complete' : 'resync-required', items: [present(active)] }) });
-    assert.ok(turn > 40);
-    const elapsed = performance.now() - started, scans = queries.filter(isScan).length;
-    // The next attempt waits 100 ms, then 200, 400 and so on.
-    const due = 2 + Math.log2(1 + elapsed / 100);
-    assert.ok(scans <= due, scans + ' scans in ' + elapsed + ' ms');
-    if (active === 'other') assert.ok(reads <= due, reads + ' reads for events of another thread in ' + elapsed + ' ms');
-    else assert.ok(reads > 40, 'its own events still refresh the thread');
+    assert.equal(turn, 41);
+    assert.deepEqual(scannedAt, [0, 100, 300], 'the wait doubles from 100 ms');
+    if (active === 'other') assert.deepEqual(readAt, scannedAt, 'events of another thread do not repeat the read');
+    else assert.equal(readAt.length, 41, 'its own events still refresh the thread');
   }
 });
 
@@ -1638,7 +1681,7 @@ test('a thread that fails again after recovering is marked again', async () => {
     return steps[turn - 1] === 'failed' ? { ...source, readWorkspace: Effect.fail(new FeatureEvidenceError({ reason: 'internal' })) } : source;
   };
   const marked = [];
-  await store.run(['lead'], undefined, { threadSource, wakes: [null, null, null],
+  await store.run(['lead'], undefined, { clock: manualClock(), threadSource, wakes: [null, null, null],
     window: cursor => ({ cursor: 'at-' + turn++, completeness: cursor ? 'complete' : 'resync-required', items: [present('lead')] }),
     onReady: async () => { marked.push(/could not be read/.test(JSON.stringify(store.records.get('thread/lead')))); } });
   assert.deepEqual(marked, [false, true, false, true]);
