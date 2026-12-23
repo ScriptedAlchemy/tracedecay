@@ -100,7 +100,7 @@ describe('civic house', () => {
   it('draws one pickable room per bay and keeps an empty building furnished', () => {
     const plan = civicPlan({ kind: 'home', key: 'k', home, residents: [resident('a'), resident('b')] });
     const root = new T.Group();
-    civicHouse(root, civicPage(plan, 0, 6));
+    civicHouse(root, civicPage(plan, 0, 6), 'library');
     const rooms: string[] = [];
     root.traverse(part => { if (typeof part.userData.civicRoom === 'string') rooms.push(part.userData.civicRoom); });
     expect(rooms).toEqual(plan.rooms.map(room => room.id));
@@ -109,7 +109,7 @@ describe('civic house', () => {
     dispose(root);
     const vacant = new T.Group();
     civicHouse(vacant, civicPage(civicPlan({ kind: 'home', key: 'h', home: { id: 'h', label: 'Home', style: 'mill', slot: 0 },
-      residents: [] }), 0, 6));
+      residents: [] }), 0, 6), 'home');
     let meshes = 0, picks = 0;
     vacant.traverse(part => {
       if (part instanceof T.Mesh) meshes++;

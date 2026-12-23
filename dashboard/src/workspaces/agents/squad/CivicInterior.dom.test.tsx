@@ -154,14 +154,14 @@ it.each(['immediately', 'before Space', 'while inside'])('keeps keyboard focus a
 
   await user.tab();
   await user.tab();
-  expect(document.activeElement).toBe(ui.getByRole('button', { name: 'Look inside' }));
+  expect(document.activeElement).toBe(ui.getByRole('button', { name: 'Read the gate board' }));
   if (timing === 'before Space') await act(async () => { deliver(survey([])); });
   await user.keyboard(' ');
   if (timing === 'while inside') {
-    expect(document.activeElement).toBe(ui.getByRole('region', { name: 'Project gatehouse' }));
+    expect(document.activeElement).toBe(ui.getByRole('region', { name: 'Town gate' }));
     await act(async () => { deliver(survey([])); });
   }
-  expect(document.activeElement).toBe(ui.getByRole('region', { name: 'Project gatehouse' }));
+  expect(document.activeElement).toBe(ui.getByRole('region', { name: 'Town gate' }));
   await user.keyboard('{Escape}');
   expect(document.activeElement).toBe(walk);
   expect(walk.dataset.zone).toBe('Gate');
@@ -184,7 +184,7 @@ async function holdAtHarborGate(readRegion: (id: string) => Promise<RepositorySu
   return walk;
 }
 
-it('stays at the project gate when its gatehouse opens before a held crossing has read the street', async () => {
+it('stays at the project gate when its board opens before a held crossing has read the street', async () => {
   let admit!: (page: RepositorySurvey) => void;
   const readRegion = vi.fn(() => new Promise<RepositorySurvey>(resolve => { admit = resolve; }));
   const walk = await holdAtHarborGate(readRegion);
@@ -193,9 +193,9 @@ it('stays at the project gate when its gatehouse opens before a held crossing ha
   // Approaching the gate may already be reading the street. The crossing asks for it again.
   expect(readRegion).toHaveBeenCalled();
   const road = walk.dataset.road;
-  fireEvent.click(within(walk).getByRole('button', { name: 'Look inside' }));
+  fireEvent.click(within(walk).getByRole('button', { name: 'Read the gate board' }));
   await act(async () => { admit(survey([entry('charts', true)])); });
-  expect(within(walk).getByRole('region', { name: 'Project gatehouse' })).toBeTruthy();
+  expect(within(walk).getByRole('region', { name: 'Town gate' })).toBeTruthy();
   expect(walk.dataset.follow).toBeUndefined();
   expect(walk.dataset.zone).toBe('Gate');
   expect(walk.dataset.road).toBe(road);

@@ -24,6 +24,7 @@ import { laneBend, frameWalk, departingLane, districtRoute, onLane, onTerrace, s
 import type { mountWorld } from './world.ts';
 import { coastalStreets } from './coastalStreets.ts';
 import { functionRoom, pickWorkshop } from './functionRoom.ts';
+import { gateBoard } from './townGate.ts';
 import { interiors, type Loading } from './interiors.ts';
 import { fitRoom, frameRoom, indoors, pace } from './streetRooms.ts';
 import { changeBoard } from './changeBoard.ts';
@@ -299,7 +300,9 @@ export function coastalScene(
       }
       else fileHouse(workshop, view.file, view.definitions);
     } else if ('civic' in view) {
-      civicHouse(workshop, view);
+      const { theme } = view.civic;
+      if (theme === 'gatehouse') gateBoard(workshop, view);
+      else civicHouse(workshop, view, theme);
     } else {
       anchor.add(buildings.stage);
       fitRoom(buildings.stage, false);

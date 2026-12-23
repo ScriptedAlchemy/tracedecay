@@ -5,6 +5,7 @@ import { streetStyle, type DistrictSite, onLane } from './coastalDistrict.ts';
 import type { WorldRoute } from './worldmap.ts';
 import { ball, batch, box, dispose, group, panel, point, shape } from './models.ts';
 import { streetKit, type Facades, type StreetKit } from './streetKit.ts';
+import { townLot } from './townLot.ts';
 import { brush } from './paint.ts';
 import { meadowClump } from './vegetation.ts';
 import { flag } from './fileStreet.ts';
@@ -281,7 +282,7 @@ function parcel(parent: T.Object3D, site: DistrictSite, seed: number, title?: st
 
 export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material, ready?: (available: boolean) => void,
   shared?: StreetKit) {
-  const homes = new Map<string, ReturnType<typeof parcel> | ReturnType<typeof gateway>>();
+  const homes = new Map<string, ReturnType<typeof parcel> | ReturnType<typeof gateway> | ReturnType<typeof townLot>>();
   const kit = shared ?? streetKit();
   let facades = kit.current;
   let loading = false;
@@ -396,7 +397,8 @@ export function coastalStreets(scene: T.Scene, seed: number, paving: T.Material,
               // The road of a departed gate has no building to keep.
               if (homes.has(site.key) || site.facade && (path !== site.key || site.through)) continue;
               if (Math.hypot(at.x - site.x, at.z - site.z) >= mountRadius && !mapped(site)) continue;
-              const home = onLane(site) ? gateway(scene, site, seed, signs.get(site.key)) : parcel(scene, site, seed, signs.get(site.key));
+              const home = site.project ? townLot(scene, site, kit, signs.get(site.key), () => facades && ready?.(true))
+                : onLane(site) ? gateway(scene, site, seed, signs.get(site.key)) : parcel(scene, site, seed, signs.get(site.key));
               homes.set(site.key, home);
               if (facades) home.furnish(facades);
               else if (!loading) void load();

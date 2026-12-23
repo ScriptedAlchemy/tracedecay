@@ -3,6 +3,7 @@ import { actorLabel, type Checkout, type FileGate, type ProjectWork, type Reposi
 import { nameParts } from './fileName.ts';
 import { useScopedRef, useScopedState } from '../scopedState.ts';
 import { locateStreet, roadPosition, type Passage, type Stance, type Stride } from './threadTravel.ts';
+import { townFacts } from './townFacts.ts';
 import { landingResidents, tipKind, worktreeDoor, worktreeLanding } from './checkoutLandings.ts';
 import { useCheckoutLandings } from './useCheckoutLandings.tsx';
 import { tipLabel } from './wear.ts';
@@ -27,7 +28,7 @@ import { civicBuilding, civicPlan, type CivicAction, type CivicSource } from './
 import { GuidedWalk, type WalkBookmark } from './Walk.tsx';
 import type { coastalScene, PublicCoast, raiseCoast } from './coastalScene.ts';
 import { addresses, coastalRoute, type Address } from './coastalRoutes.ts';
-import { RegionAgents, RunningWork, useRegionLife } from './RegionLife.tsx';
+import { RegionAgents, RunningWork, squadRoster, useRegionLife } from './RegionLife.tsx';
 import { useResidentPosts } from './useResidentPosts.ts';
 import { doorstepFile, homeGates, streetResidents } from './coast.ts';
 import { harborFleet, type Vessel } from './harbor.ts';
@@ -185,7 +186,7 @@ function shortName(label: string) {
 }
 
 export default function CoastalWalk({ world, bridge, stance, outing, returnGate, overview, mapTags, resume, pullRequestVisit, replay,
-  people, actorsAvailable, partialRoster, ownerId, travellerId, exit, visit, inspect, selectedId, arrive,
+  people, actorsAvailable, partialRoster, requestCount, partialRequests, ownerId, travellerId, exit, visit, inspect, selectedId, arrive,
   agentsControl, requests, visitBoat, discriminators, survey, projectWork, projectTravel, scope, unavailable }: {
   world: World | null;
   bridge?: Passage | undefined;
@@ -203,6 +204,8 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
   people: readonly Resident[];
   actorsAvailable: boolean;
   partialRoster: boolean;
+  requestCount: number | undefined;
+  partialRequests: boolean;
   ownerId: string | undefined;
   survey?: CoastalSurvey | undefined;
   projectTravel?: SquadViewProps['projectTravel'];
@@ -603,7 +606,21 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
   const [underway, setSailing] = useScopedState<string | undefined>(scope, () => undefined);
   // Between two project lists the road underfoot is still the one last admitted.
   const mapped = holding ? underfoot.current : sites;
-  const district = useMemo(() => location.lane ? [...mapped, location.lane] : mapped, [mapped, location.lane]);
+  const life = useRegionLife(projectTravel?.readRegionSquad, region, actorsAvailable && !replay);
+  // Each gate reports only what this walk has read about its own project.
+  const towns = useMemo(() => {
+    if (holding) return mapped;
+    const roster = !replay && actorsAvailable ? { people, partial: partialRoster, requests: requestCount, partialRequests } : undefined;
+    return mapped.map(site => {
+      if (!site.project) return site;
+      const { id } = site.project, near = life.projects.get(id);
+      const read = near?.roster === 'unavailable' ? undefined : near?.roster;
+      const town = id === projectTravel?.currentId ? townFacts(rechecking ? undefined : value, roster)
+        : townFacts(near?.survey, read?.live ? squadRoster(read) : undefined);
+      return town ? { ...site, town } : site;
+    });
+  }, [holding, mapped, people, partialRoster, requestCount, partialRequests, replay, actorsAvailable, life, projectTravel?.currentId, rechecking, value]);
+  const district = useMemo(() => location.lane ? [...towns, location.lane] : towns, [towns, location.lane]);
   // Pin an inspection to the exact admitted reading. Stale routes cannot
   // light back up if a later census reuses the same pair of addresses.
   const [trace, setTrace] = useScopedState<{ graph: typeof graph; id: string; from: string } | undefined>(scope, () => undefined);
@@ -679,7 +696,6 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
   const evidence = actorsAvailable && !replay && !rechecking && !survey?.error ? value : undefined;
   const localSites = useMemo(() => sites.filter(site => !site.region), [sites]);
   const posts = useResidentPosts(people, localSites, evidence, scope, housing.doors);
-  const life = useRegionLife(projectTravel?.readRegionSquad, region, actorsAvailable && !replay);
   const everyone = useMemo(() => [...posts, ...life.posts], [posts, life.posts]);
   /** Agents whose latest file stands somewhere inside a folder. */
   const within = (path: string) => !actorsAvailable || replay ? []
@@ -732,7 +748,7 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
     }
     const project = site?.project;
     if (project && projectTravel?.visit) return (
-      <section className="td-coast-card td-gate-card" aria-label="Project gate">
+      <section className="td-coast-card td-gate-card td-gate-card-low td-town-card" aria-label="Project gate">
         <strong>{project.label}</strong>
         <small>{project.group} · {project.id}</small>
         {project.id !== projectTravel.currentId && projectTravel.readRegion &&

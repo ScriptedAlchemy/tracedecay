@@ -796,6 +796,8 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
                 survey={readMap ? survey : undefined}
                 actorsAvailable={coverage.actors !== 'unavailable'}
                 partialRoster={coverage.actors !== 'complete'}
+                requestCount={coverage.requests === 'unavailable' ? undefined : model.requests.length}
+                partialRequests={coverage.requests === 'partial'}
                 projectWork={projectWork}
                 inspect={onInspectFile}
                 selectedId={selectedId}
