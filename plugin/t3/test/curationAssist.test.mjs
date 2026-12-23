@@ -16,7 +16,7 @@ import { decisionReview, decisionReviewReceiptStorage, modelReviewReader } from 
 import {
   cancelReview, decisionReviewDomain, decisionReviewReceiptCollection, readModelReview, requestReview, ReviewReceipt,
 } from '../src/curation/assistDefinition.ts';
-import { receiptKey } from '../src/curation/reviewReceipt.ts';
+import { receiptKey, withoutAnswer } from '../src/curation/reviewReceipt.ts';
 import { configureHostedSummary } from '../src/lcm/hostedDefinition.ts';
 import { decisionKey } from '../src/impactHost.ts';
 import { generationStorage, refusal } from './generationFixture.mjs';
@@ -46,6 +46,15 @@ function fixture() {
   let revision = 0;
   let receiptRevision = 0;
   const receipts = new Map();
+  // Removing an answer must keep the stored length. The tests compare receipts without that filler.
+  const keep = (key, value) => {
+    const saved = receipts.get(key);
+    const length = receipt => Buffer.byteLength(JSON.stringify(receipt));
+    if (saved?.checkpoint && !value.checkpoint) assert.equal(length(value), length(saved));
+    const { cleared = '', ...receipt } = decodeReceipt(value);
+    assert.match(cleared, /^\.*$/);
+    receipts.set(key, receipt);
+  };
   const live = {
     digest, worktree, feedbackRevision: 8, verdict: 'unhelpful', exists: true,
     checkoutBinding: 'c'.repeat(64),
@@ -138,7 +147,7 @@ function fixture() {
             receiptRevision += live.competingReceiptWrite?.(changes[0].value.outcome) ? 1 : 0;
             if (original.revision !== revision || expectedRevision !== receiptRevision)
               return yield* Effect.fail(live.conflict ?? new FeatureProjectStorageError({ reason: 'conflict' }));
-            for (const { key, value } of changes) receipts.set(key, decodeReceipt(value));
+            for (const { key, value } of changes) keep(key, value);
             live.onReceiptCommit?.();
             receiptRevision++;
             if (live.loseReceiptReply?.(changes[0].value))
@@ -169,9 +178,10 @@ function fixture() {
           assert.equal(write.expectedRecord.schemaVersion, decisionReviewReceiptCollection.schemaVersion);
           assert.deepEqual(write.expectedRecord.value, receipts.get(write.expectedRecord.key));
           assert.deepEqual(write.changes, [{
-            type: 'put', key: write.expectedRecord.key, value: { attempt: job.payload.key, outcome: 'completed' },
+            type: 'put', key: write.expectedRecord.key,
+            value: withoutAnswer(write.expectedRecord.value, { attempt: job.payload.key, outcome: 'completed' }),
           }]);
-          receipts.set(write.expectedRecord.key, decodeReceipt(write.changes[0].value));
+          keep(write.expectedRecord.key, write.changes[0].value);
           receiptRevision++;
         }
         commit(plan);
@@ -599,8 +609,8 @@ test('Stop after a lost checkpoint reply clears only that attempt\'s saved answe
         stateVersion: 1, revision: -1, state: pendingOther, relations: [] },
     });
     assert.deepEqual(settled.state, pendingOther, 'the newer request keeps its state');
-    assert.deepEqual(settled.projectWrites?.map(({ expectedRecord, changes }) => [expectedRecord.key, changes]),
-      [[stoppedKey, [{ type: 'put', key: stoppedKey, value: { attempt: stopped.key, outcome: 'completed' } }]]]);
+    assert.deepEqual(settled.projectWrites?.map(({ expectedRecord, changes }) => [expectedRecord.key, changes[0].value.attempt, changes[0].value.checkpoint]),
+      [[stoppedKey, stopped.key, undefined]]);
     assert.equal(newer.calls.length, 1);
 
     // The settlement job never replaces a receipt that now belongs to another attempt.
@@ -709,6 +719,28 @@ test('a refused retry retains the original unacknowledged attempt and requires i
     assert.equal(host.calls.length, 1);
   })));
 
+test('a malformed vote or receipt stops a review request', () =>
+  Effect.runPromise(Effect.gen(function* () {
+    const host = fixture();
+    host.live.verdict = 7;
+    assert.equal(yield* host.validate().pipe(Effect.flip), 'unavailable');
+    host.live.verdict = 'unhelpful';
+    host.receipts.set(receiptKey(binding), { attempt: 'earlier', outcome: 'completed', checkpoint: 'damaged' });
+    assert.equal(yield* host.validate().pipe(Effect.flip), 'unavailable');
+  })));
+
+test('a new review pads over an answer an earlier attempt left', () =>
+  Effect.runPromise(Effect.gen(function* () {
+    const host = fixture();
+    host.receipts.set(receiptKey(binding), { attempt: 'earlier', outcome: 'completed',
+      checkpoint: { binding: digest, output: recommendation } });
+    const { jobs: [job] } = yield* host.request();
+    // The fixture's writer checks the stored length whenever an answer is replaced.
+    yield* host.run(job);
+    assert.equal(host.calls.length, 1);
+    assert.deepEqual(yield* host.read(), { state: 'ready', ...recommendation });
+  })));
+
 test('a host without a transport admission hook cannot receive a review note', () =>
   Effect.runPromise(Effect.gen(function* () {
     const host = fixture();
@@ -732,7 +764,6 @@ test('the host preserves v1 review receipts and fences old readers after a v2 ch
     const outcomes = ['dispatched', 'not-dispatched', 'completed'];
     const receipts = outcomes.map(outcome => ({ type: 'put', key: outcome, value: { attempt: 'old-' + outcome, outcome } }));
     const checkpoint = { attempt: 'new', outcome: 'completed', checkpoint: { binding: digest, output: recommendation } };
-    assert.ok(Result.isFailure(decisionReviewReceiptStorage.migrations[0].migrate(checkpoint)));
     await runHost(Effect.gen(function* () {
       const old = bind(yield* Storage.FeatureProjectStorageStore, legacy);
       yield* old.writer.commit(localId, { mutationId: 'old-review', expectedRevision: 0, changes: receipts });

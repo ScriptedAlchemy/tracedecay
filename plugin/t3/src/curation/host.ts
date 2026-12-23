@@ -33,7 +33,8 @@ function active(workspace: FeatureEvidenceWorkspace, scope: PluginOperationScope
 }
 
 export const decisionFeedbackStorage = {
-  declaration: decisionFeedbackCollection, schema: DecisionFeedback, migrations: [],
+  // T3 fails a whole page if this schema rejects one record. Every reader decodes the votes it uses.
+  declaration: decisionFeedbackCollection, schema: Schema.Json, migrations: [],
 };
 
 export const decisionCuration: FeatureDomainImplementation = {

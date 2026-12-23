@@ -2,10 +2,12 @@ plugin/t3/test/checkoutIdentity.test.mjs
 plugin/t3/test/citationHost.test.mjs
 plugin/t3/test/compactionHost.test.mjs
 plugin/t3/test/comparison.test.mjs
+plugin/t3/test/deliveryScanRetry.test.mjs
 plugin/t3/test/host.test.mjs
 plugin/t3/test/hostCode.test.mjs
 plugin/t3/test/hostDelegation.test.mjs
 plugin/t3/test/hostEditLineage.test.mjs
+plugin/t3/test/leftoverAnswers.test.mjs
 plugin/t3/test/projectLand.test.mjs
 plugin/t3/test/providerAccounting.test.mjs
 plugin/t3/test/reproducibleBuild.test.mjs

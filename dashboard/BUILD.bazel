@@ -80,6 +80,17 @@ rsbuild_bin.rsbuild(
     out_dirs = ["app-dist"],
 )
 
+js_test(
+    name = "standalone_files_test",
+    size = "small",
+    entry_point = "scripts/check-standalone-files.mjs",
+    args = ["$(rootpath :app_dist)"],
+    data = [
+        ":app_dist",
+        "//:standalone_dashboard_reader",
+    ],
+)
+
 _DASHBOARD_FONT_DIRS = [
     ":node_modules/@fontsource-variable/archivo/dir",
     ":node_modules/@fontsource-variable/ibm-plex-sans/dir",
