@@ -429,6 +429,44 @@ test('Stop cancels the real queued task despite newer steps and unrelated writes
     }));
   });
 
+// Review 2 of #5541, item 9: the real host must refuse Continue on a run that only offers Start again.
+test('the real host refuses Continue for a stopped run that only offers Start again', { skip: !process.env.T3_ROOT, timeout: 60000 },
+  async (t, { root, phase }) => {
+    const prompts = [];
+    const { host, scope, SqlClient, step, settle, invoke, configure, complete, calls } =
+      await summaryThread(t, { projectId: 'summary-start-again', root, phase, prompts });
+    await host.run(Effect.gen(function* () {
+      yield* host.createProject;
+      yield* (yield* host.Sink.EventSinkV2).write({ events: [host.threadCreated(scope)] });
+      yield* configure(true);
+      yield* complete(longTurn(1, yield* DateTime.now));
+      assert.equal(yield* step, 1);
+      const runtime = yield* host.Runtime.FeatureRuntime;
+      const execute = (id, input) => Effect.gen(function* () {
+        yield* (yield* host.Domain.DomainCommit).execute({ ...identity, generation: runtime.catalog[0].generation, scope,
+          commandId: id, requestId: id, domainId: 'summary', commandName: 'resume', commandVersion: '1', input }, host.principal);
+      });
+      const { continuation, current } = yield* invoke();
+      yield* execute('stop', { continuation, target: current, action: 'stop' });
+      yield* settle;
+      const sent = prompts.length;
+      // The run ends with a reason that only allows Start again (as text-changed does after an upgrade).
+      const sql = yield* SqlClient;
+      const path = `$.state.runs."${current.runId}"`;
+      yield* sql`UPDATE plugin_domain_aggregates SET snapshot_json =
+        json_set(snapshot_json, ${path + '.place'}, 'stopped', ${path + '.reason'}, 'text-changed')
+        WHERE domain_id = 'summary'`;
+      const view = yield* invoke();
+      assert.deepEqual(view.stopped?.map(run => run.reason), ['text-changed']);
+      const target = view.choices.find(run => run.runId === current.runId);
+      const exit = yield* Effect.exit(execute('forged-continue', { continuation: view.continuation, target, action: 'continue' }));
+      assert.equal(exit._tag, 'Failure', 'the host accepted Continue on a run that only offers Start again');
+      assert.equal(exit.cause.reasons?.[0]?.error?.pluginError ?? JSON.stringify(exit.cause).match(/nothing-paused/)?.[0], 'nothing-paused');
+      yield* settle;
+      assert.deepEqual([prompts.length, yield* calls], [sent, sent]);
+    }));
+  });
+
 for (const paid of [0, 1]) test(`a task queued by beta.142 with ${paid} accepted step${paid === 1 ? '' : 's'} runs after the upgrade`,
   { skip: !process.env.T3_ROOT, timeout: 60000, phases: 2 }, async (t, { root, phase }) => {
     const prompts = [];
