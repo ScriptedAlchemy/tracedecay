@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { npmEnvironment, runNpm, startRegistry } from '../../../scripts/npm-registry-fixture.mjs';
 
@@ -74,6 +75,25 @@ async function addLater({ registry, scratch }, tag = 'beta') {
   }
 }
 
+/** Only `runCommand` stays behind. The launcher calls it. */
+async function forwardsEverything(launcher, application) {
+  const { runCommand: _, ...exported } = await import(pathToFileURL(application));
+  assert.deepEqual({ ...await import(pathToFileURL(launcher)) }, exported);
+}
+
+// The installed packages are compared below too, but only where they were packed.
+test('the launcher forwards everything the application exports', async t => {
+  const scratch = await realpath(await mkdtemp(join(tmpdir(), 'td-npm-launcher-')));
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  const source = resolve(import.meta.dirname, '..'), installed = join(scratch, 'node_modules', platform);
+  for (const root of [scratch, installed]) await mkdir(join(root, dirname(entry)), { recursive: true });
+  await writeFile(join(scratch, 'package.json'), JSON.stringify({ name: main, version: later, engines: { node: '>=26' }, optionalDependencies: { [platform]: later } }));
+  await writeFile(join(installed, 'package.json'), JSON.stringify({ name: platform, version: later }));
+  await copyFile(join(source, 'npm/launcher.mjs'), join(scratch, entry));
+  await writeFile(join(installed, entry), `export * from ${JSON.stringify(pathToFileURL(join(source, 'standalone.mjs')).href)};\n`);
+  await forwardsEverything(join(scratch, entry), join(source, 'standalone.mjs'));
+});
+
 const skip = !packages && 'Supply TD_NPM_PACKAGES with the packed npm packages to test.';
 const npmTest = (name, body) => test(name, { skip, timeout: 120_000 }, body);
 
@@ -93,9 +113,7 @@ npmTest('a global install downloads one engine, runs no scripts and answers a re
     .flatMap(target => target.npm).map(name => '@tracedecay/' + name).filter(name => name !== main).sort();
   assert.deepEqual(installed.optionalDependencies, Object.fromEntries(targets.map(name => [name, installed.version])));
   // The SDK and other callers import the same functions from the main package.
-  const application = await import(new URL('file:' + join(modules, main, entry)));
-  const { runCommand: _, ...exported } = await import(new URL('file:' + join(dirname(engine), entry)));
-  assert.deepEqual({ ...application }, exported);
+  await forwardsEverything(join(modules, main, entry), join(dirname(engine), entry));
   assert.equal((await command('--help')).stdout.includes('tracedecay'), true);
   await assert.rejects(command('--no-such-option'), error => error.code === 2 && /^Usage: /.test(error.stderr));
 });
