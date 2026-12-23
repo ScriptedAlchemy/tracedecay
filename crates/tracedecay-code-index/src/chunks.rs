@@ -2278,6 +2278,18 @@ fn resolve_file_references(
         .filter(|binding| !binding.is_public)
         .filter_map(|binding| binding.local_name.as_deref())
         .collect::<HashSet<&str>>();
+    // A Python import inside a function binds its name for that function, so
+    // a same-named module-scope function is not the callee there; the call
+    // binds cross-file through the import instead.
+    let python_imports = if language == "python" {
+        imports
+            .iter()
+            .filter(|binding| !binding.is_public)
+            .filter_map(|binding| Some((binding.local_name.as_deref()?, binding.span)))
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
     let typescript = is_typescript_family(language);
     let mut typescript_imports: HashMap<&str, Vec<ImportNamespaceV1>> = HashMap::new();
     if typescript {
@@ -2429,17 +2441,27 @@ fn resolve_file_references(
                             _ => *namespace != ImportNamespaceV1::SideEffect,
                         })
                 });
-        let from_span = by_node_id
+        let from = by_node_id
             .get(reference.from_node_id.as_str())
             .copied()
-            .flatten()
-            .map(|from| from.span);
+            .flatten();
+        let from_span = from.map(|from| from.span);
+        let hidden_by_function_import = reference.reference_kind == EdgeKind::Calls
+            && from.is_some_and(|from| {
+                from.kind != NodeKind::File.as_str()
+                    && python_imports.iter().any(|(local, span)| {
+                        *local == reference.reference_name
+                            && from.span.start_byte <= span.start_byte
+                            && span.end_byte <= from.span.end_byte
+                    })
+            });
         let compatible = candidates.map_or_default(|candidates| {
             candidates
                 .iter()
                 .copied()
                 .filter(|target| {
                     reference_target_kind_is_compatible(reference.reference_kind, &target.kind)
+                        && !hidden_by_function_import
                         && (language != "rust"
                             || reference.reference_kind != EdgeKind::Calls
                             || target.kind != NodeKind::Struct.as_str()
@@ -3304,10 +3326,14 @@ mod tests {
     }
 
     fn validated_file(path: &str, bytes: &[u8]) -> BoundCodeFileV1 {
+        validated_file_in("rust", path, bytes)
+    }
+
+    fn validated_file_in(language: &str, path: &str, bytes: &[u8]) -> BoundCodeFileV1 {
         let file = CodeSnapshotFileV1 {
             file_occurrence_id: id("file.fixture"),
             logical_path: path.to_owned(),
-            language: Some(id::<LanguageId>("rust")),
+            language: Some(id::<LanguageId>(language)),
             content_digest: content_digest(bytes),
             disposition: SnapshotFileDispositionV1::Present,
         };
@@ -4724,6 +4750,147 @@ pub fn real_symbol() {}
             ],
             "a bare receiver must not add a same-file caller; self and typed \
              bindings still bind: {calls:?}"
+        );
+    }
+
+    /// Same-file Calls edges for one file, as `(caller, callee)` short names.
+    fn same_file_calls(path: &str, language: &str, source: &str) -> Vec<(String, String)> {
+        let file = validated_file_in(language, path, source.as_bytes());
+        let descriptor = StaticLanguageRegistry::new()
+            .descriptor(&id::<LanguageId>(language))
+            .expect("descriptor")
+            .clone();
+        let extraction = TreeSitterExtractor::new()
+            .extract(&file, &descriptor, &NeverCancelled)
+            .expect("fixture extraction");
+        let artifacts = chunker()
+            .index_file_with_authority_from_extraction(
+                &file,
+                &extraction,
+                &descriptor,
+                &NeverCancelled,
+            )
+            .expect("indexing succeeds")
+            .0;
+        let name = |occurrence: &SymbolOccurrenceId| {
+            artifacts
+                .symbols
+                .iter()
+                .find(|symbol| &symbol.occurrence == occurrence)
+                .and_then(|symbol| symbol.qualified_name.rsplit("::").next())
+                .unwrap_or("<missing>")
+                .to_owned()
+        };
+        let mut calls = artifacts
+            .edges
+            .iter()
+            .filter(|edge| edge.kind == RelationEdgeKindV1::Calls)
+            .map(|edge| (name(&edge.from_occurrence), name(&edge.to_occurrence)))
+            .collect::<Vec<_>>();
+        calls.sort();
+        calls
+    }
+
+    /// A parameter, local or import that binds a bare name hides the
+    /// file-level function of that name, so the call stays unresolved.
+    #[test]
+    fn go_bare_call_hidden_by_a_local_binding_does_not_bind_the_file_function() {
+        let source = concat!(
+            "package p\n",
+            "\n",
+            "func double(n int) int { return n * 2 }\n",
+            "\n",
+            "func byParam(double func(int) int) int { return double(1) }\n",
+            "\n",
+            "func byLocal() int {\n",
+            "\tdouble := func(n int) int { return n }\n",
+            "\treturn double(2)\n",
+            "}\n",
+            "\n",
+            "func byVar() int {\n",
+            "\tvar double = func(n int) int { return n }\n",
+            "\treturn double(3)\n",
+            "}\n",
+            "\n",
+            "func byRange(fs []func(int) int) {\n",
+            "\tfor _, double := range fs {\n",
+            "\t\tdouble(4)\n",
+            "\t}\n",
+            "}\n",
+            "\n",
+            "func byClosureParam() {\n",
+            "\tapply(func(double func(int) int) { double(5) })\n",
+            "}\n",
+            "\n",
+            "type T struct{}\n",
+            "\n",
+            "func (t T) byMethodParam(double func(int) int) int { return double(6) }\n",
+            "\n",
+            "func (t T) direct() int { return double(7) }\n",
+            "\n",
+            "func apply(f func(func(int) int)) {}\n",
+            "\n",
+            "func plain(other func(int) int) int { return double(other(8)) }\n",
+        );
+        assert_eq!(
+            same_file_calls("p/p.go", "go", source),
+            vec![
+                ("byClosureParam".to_owned(), "apply".to_owned()),
+                ("direct".to_owned(), "double".to_owned()),
+                ("plain".to_owned(), "double".to_owned()),
+            ],
+        );
+    }
+
+    #[test]
+    fn python_bare_call_hidden_by_a_local_binding_does_not_bind_the_file_function() {
+        let source = concat!(
+            "def price(x):\n",
+            "    return x\n",
+            "\n",
+            "def by_parameter(price):\n",
+            "    return price(1)\n",
+            "\n",
+            "def by_local_import():\n",
+            "    from other import price\n",
+            "    return price(2)\n",
+            "\n",
+            "def by_aliased_import():\n",
+            "    from other import cost as price\n",
+            "    return price(3)\n",
+            "\n",
+            "def by_assignment():\n",
+            "    price = other.make()\n",
+            "    return price(4)\n",
+            "\n",
+            "def by_loop(fs):\n",
+            "    for price in fs:\n",
+            "        price(5)\n",
+            "\n",
+            "def by_lambda():\n",
+            "    return lambda price: price(6)\n",
+            "\n",
+            "class Shop:\n",
+            "    def by_method_parameter(self, price):\n",
+            "        return price(7)\n",
+            "\n",
+            "    def direct(self):\n",
+            "        return price(8)\n",
+            "\n",
+            "def plain(other):\n",
+            "    return price(other(9))\n",
+            "\n",
+            "def import_of_another_name():\n",
+            "    from other import cost\n",
+            "    return price(cost(10))\n",
+        );
+        assert_eq!(
+            same_file_calls("p.py", "python", source),
+            vec![
+                ("direct".to_owned(), "price".to_owned()),
+                ("import_of_another_name".to_owned(), "price".to_owned()),
+                ("plain".to_owned(), "price".to_owned()),
+            ],
         );
     }
 

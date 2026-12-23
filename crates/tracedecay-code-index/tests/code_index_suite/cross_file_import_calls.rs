@@ -715,3 +715,61 @@ fn unbindable_project_calls_are_disclosed_and_external_calls_are_not() {
         );
     }
 }
+
+/// An import inside a function hides the same-named module-scope function
+/// there, so the call binds through that import, while a call the function's
+/// own parameter hides binds nothing at all.
+#[test]
+fn python_function_scope_bindings_hide_the_module_function() {
+    let files = [
+        ("app/__init__.py", ""),
+        ("app/pricing.py", "def price(x):\n    return x\n"),
+        (
+            "app/shop.py",
+            concat!(
+                "def price(x):\n",
+                "    return x\n",
+                "\n",
+                "def by_local_import():\n",
+                "    from .pricing import price\n",
+                "    return price(1)\n",
+                "\n",
+                "def by_parameter(price):\n",
+                "    return price(2)\n",
+                "\n",
+                "def direct():\n",
+                "    return price(3)\n",
+            ),
+        ),
+    ]
+    .map(|(path, source)| (path.to_owned(), source.to_owned()));
+    let changed = files.iter().map(|(path, _)| path.clone()).collect();
+    let generation = cold_generation(
+        &applying_owner()
+            .build_and_publish(
+                fixture_tree_request("calls-python-scope", 1, &files, &changed),
+                &ActiveControl,
+            )
+            .expect("fixture generation publishes"),
+    );
+    let symbols = &generation.symbols().symbols;
+    let name = |occurrence: &SymbolOccurrenceId| {
+        symbols
+            .iter()
+            .find(|symbol| &symbol.occurrence == occurrence)
+            .map_or("<missing>", |symbol| symbol.qualified_name.as_str())
+    };
+    let calls = generation
+        .edges()
+        .iter()
+        .filter(|edge| edge.kind == RelationEdgeKindV1::Calls)
+        .map(|edge| (name(&edge.from_occurrence), name(&edge.to_occurrence)))
+        .collect::<BTreeSet<_>>();
+    assert_eq!(
+        calls,
+        BTreeSet::from([
+            ("app/shop.py::by_local_import", "app/pricing.py::price"),
+            ("app/shop.py::direct", "app/shop.py::price"),
+        ])
+    );
+}
