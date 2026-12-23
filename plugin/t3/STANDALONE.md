@@ -41,12 +41,13 @@ asks for the Git checkout to serve and runs
 Use Node 26 or newer. Run `pnpm install --frozen-lockfile` from the workspace
 root to get the pinned standalone Effect package and dashboard build tools.
 Build the native addon for the machine that will run the CLI. From the checkout,
-pack the CLI into a fresh directory outside the repository.
+pack the CLI into a fresh directory outside the repository. Run `npm pack`
+inside the staged package so npm includes the bundled Effect runtime.
 
 ```sh
 out=$(mktemp -d)
 node plugin/t3/package-standalone.mjs "$out/package"
-npm pack "$out/package" --pack-destination "$out" --ignore-scripts
+(cd "$out/package" && npm pack --pack-destination "$out" --ignore-scripts --offline)
 ```
 
 To use a prebuilt addon, pass `--addon <path> --addon-sha256 <trusted-digest>`
