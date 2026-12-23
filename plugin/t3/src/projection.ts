@@ -17,6 +17,7 @@ export function sourceOwner(actor: Actor) {
 export const toolOrder = (a: Pick<ToolObservation, 'at' | 'id'>, b: Pick<ToolObservation, 'at' | 'id'>) =>
   a.at.localeCompare(b.at) || a.id.localeCompare(b.id);
 export const fileOrder = (a: FileObservation, b: FileObservation) => toolOrder(a, b) || a.path.localeCompare(b.path);
+export const unreadGap = 'The latest activity in a thread could not be read. TraceDecay is retrying.';
 export const deliveryOrder = (a: DeliveryReceipt, b: DeliveryReceipt) =>
   a.at.localeCompare(b.at) || a.messageId.localeCompare(b.messageId);
 export const sameDelivery = (a: DeliveryReceipt, b: DeliveryReceipt) =>
@@ -151,6 +152,7 @@ export function squadForProject(
   }
   deliveries.sort(deliveryOrder);
   if (saved) reasons.add('This is saved activity. T3 is still catching up, so newer threads and activity can be missing.');
+  const receiptsPartial = incomplete || saved || reasons.has(unreadGap) || [...reasons].some(reason => reason.startsWith('Message receipts'));
   const coverage = incomplete || [...reasons].some(reason => !reason.startsWith('Message receipts')) ? 'partial' : 'complete';
   if (lastReplayGap) {
     const { afterSequence, throughSequence } = lastReplayGap;
@@ -163,7 +165,7 @@ export function squadForProject(
     requests,
     ...(deliveries.length && { deliveries }),
     coverage: {
-      actors: coverage, requests: coverage, operations: 'partial',
+      actors: coverage, requests: coverage, operations: 'partial', deliveries: receiptsPartial ? 'partial' : 'complete',
       ...(incomplete && actorCount !== undefined && actorCount >= actors.length &&
         { omittedActors: actorCount - actors.length }),
       stale: threads.some(thread => thread.watermark === undefined),

@@ -389,8 +389,9 @@ function Roster({ roster, agents, selectedId, onSelect, coverage, omissions, dis
   );
 }
 
-function MessageDeliveries({ deliveries, selectedId, onSelect, discriminators, slots }: {
+function MessageDeliveries({ deliveries, partial, selectedId, onSelect, discriminators, slots }: {
   deliveries: readonly AgentDelivery[];
+  partial: boolean;
   selectedId: string;
   onSelect: SquadViewProps['onSelect'];
   discriminators: ReadonlyMap<string, string>;
@@ -413,6 +414,7 @@ function MessageDeliveries({ deliveries, selectedId, onSelect, discriminators, s
   return (
     <section className="td-squad-deliveries" aria-labelledby={heading}>
       <h4 id={heading}>Message deliveries</h4>
+      {partial && <p className="td-squad-muted">Partial. Some deliveries can be missing.</p>}
       <ul role="list">
         {deliveries.slice(index * DELIVERY_PAGE_SIZE, (index + 1) * DELIVERY_PAGE_SIZE).map(({ receipt, sender, recipient }) => (
           <li key={receipt.messageId}>
@@ -920,6 +922,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
                 headingRef={selectedHeading}
                 deliveries={deliveries && <MessageDeliveries
                   deliveries={deliveries}
+                  partial={coverage.deliveries === 'partial'}
                   selectedId={selected.actor.id}
                   onSelect={(id) => {
                     deliveryFocus.current = id;
