@@ -4,9 +4,16 @@ import { createRequire } from 'node:module';
 import { checkoutAddon } from './engineResources.mjs';
 
 const { CodeEngine } = createRequire(import.meta.url)(checkoutAddon());
-const index = CodeEngine.prototype.index;
-CodeEngine.prototype.index = function (...args) {
-  const job = index.apply(this, args);
-  process.send('indexing');
-  return job;
-};
+// Large checkouts discover declarations in batches before building a graph.
+let signalled = false;
+for (const method of ['index', 'declarationNames']) {
+  const start = CodeEngine.prototype[method];
+  CodeEngine.prototype[method] = function (...args) {
+    const job = start.apply(this, args);
+    if (!signalled) {
+      signalled = true;
+      process.send('indexing');
+    }
+    return job;
+  };
+}
