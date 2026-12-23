@@ -40,6 +40,7 @@ async function fixture(t) {
         this.closed = 0;
         exports.owners.push(this);
       }
+      declarationNames() { throw new Error('This fixture uses impact'); }
       selectProjectCodeV1() { throw new Error('This fixture uses impact'); }
       async index() {
         if (this.closed) throw new Error('Closed owner was reused');

@@ -30,6 +30,7 @@ test('a linked survey retains the registered project resident and keeps its own 
   const addon = join(temp, 'addon.cjs');
   await writeFile(addon, `
     exports.CodeEngine = class {
+      declarationNames() {}
       selectProjectCodeV1() {}
       indexRetained() {}
       index() { return {}; }

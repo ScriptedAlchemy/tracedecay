@@ -41,12 +41,13 @@ asks for the Git checkout to serve and runs
 Use Node 26 or newer. Run `pnpm install --frozen-lockfile` from the workspace
 root to get the pinned standalone Effect package and dashboard build tools.
 Build the native addon for the machine that will run the CLI. From the checkout,
-pack the CLI into a fresh directory outside the repository.
+pack the CLI into a fresh directory outside the repository. Run `npm pack`
+inside the staged package so npm includes the bundled Effect runtime.
 
 ```sh
 out=$(mktemp -d)
 node plugin/t3/package-standalone.mjs "$out/package"
-npm pack "$out/package" --pack-destination "$out" --ignore-scripts
+(cd "$out/package" && npm pack --pack-destination "$out" --ignore-scripts --offline)
 ```
 
 To use a prebuilt addon, pass `--addon <path> --addon-sha256 <trusted-digest>`
@@ -415,6 +416,12 @@ graph query, reuse a reader in an [Effect scope](#read-within-an-effect-scope)
 or use one MCP session. The hosted project worker also retains its reader
 across requests. See
 [Comparing results after a save](CODEGRAPH.md#comparing-results-after-a-save).
+
+On a large checkout an initial `status` indexes declaration names in batches.
+The first scan can take longer than a focused lookup. You can start with
+`search` or `symbols` directly. Keep one MCP session open to reuse parsed
+names. After a focused query, `status` reports the selected graph and identifies
+cached discovery hints separately. See [what the counts cover](CODEGRAPH.md#what-the-counts-cover).
 
 Graph coverage describes a bounded sample in both environments. Survey checkout
 IDs are scoped to the environment. Native generation and graph symbol IDs are

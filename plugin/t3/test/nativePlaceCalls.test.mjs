@@ -36,6 +36,7 @@ test('native rooms keep only same-file static call evidence and reject a changed
       async index() { return {}; }
       async facts() { return exports.sample; }
       async syntax() { return { state: 'timed-out', names: [], nodes: new Uint32Array() }; }
+      declarationNames() { throw Error('not a native code query'); }
       selectProjectCodeV1() { throw Error('not a native code query'); }
       indexRetained() { throw Error('not a retained sample'); }
       cancel() {}

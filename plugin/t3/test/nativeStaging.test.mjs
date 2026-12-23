@@ -40,7 +40,7 @@ test('concurrent and replacement workers load the staged addon without filesyste
     process.dlopen = (module, filename) => {
       assert.equal(filename, process.argv[1]);
       assert.equal(readFileSync(filename, 'utf8'), process.argv[2]);
-      module.exports.CodeEngine = class { indexRetained() {} selectProjectCodeV1() {} };
+      module.exports.CodeEngine = class { indexRetained() {} declarationNames() {} selectProjectCodeV1() {} };
     };
     const reader = createReader({ workspaceRoot: process.cwd(), projectId: 'fixture' });
     await reader.ready;

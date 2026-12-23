@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use napi::Result;
 use napi_derive::napi;
 use tracedecay_code_index::chunks::CodeIndexUnresolvedReferenceV1;
+use tracedecay_code_index::extract::is_declaration_kind;
 use tracedecay_code_index::lineage::LineageSymbolRecordV1;
 use tracedecay_code_index::production::CodeIndexPublishedGenerationV1;
 use tracedecay_code_index::test_attribution::GenerationTestJoinDispositionV1;
@@ -21,13 +22,6 @@ use crate::{Control, native_error};
 const VISIT_LIMIT: usize = 2000;
 const MEMBER_CALL_LIMIT: usize = 200;
 const GROUP_LIMIT: usize = 20;
-
-pub(crate) fn is_declaration_kind(kind: &str) -> bool {
-    !matches!(
-        kind,
-        "file" | "use" | "annotation_usage" | "include" | "decorator" | "export"
-    )
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Operation {
