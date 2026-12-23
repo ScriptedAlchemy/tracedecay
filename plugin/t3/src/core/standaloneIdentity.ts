@@ -104,7 +104,8 @@ const gitEntry = (root: string) => Effect.tryPromise({
 // replaced, moved or retargeted, or a linked worktree repointed, while Git
 // runs is refused. `null` means a directory that did not change was not named
 // as a top level, or could not be stamped at all, and only the resolver can
-// explain why.
+// explain why. A Git process that ran out of time says nothing about the
+// checkout, so that failure is passed on.
 const topology = Effect.fn('TraceDecay.checkoutTopology')(function* (named: string) {
   const stamped = yield* stamp(named, named).pipe(Effect.option);
   if (stamped._tag === 'None') return null;
@@ -116,9 +117,9 @@ const topology = Effect.fn('TraceDecay.checkoutTopology')(function* (named: stri
     return after._tag === 'Some' && same(before, after.value) ? null : yield* changed(before.path);
   });
   const paths = yield* git(before.path, ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'])
-    .pipe(Effect.option);
-  if (paths._tag === 'None') return yield* refused;
-  const [top, common, extra] = paths.value.replace(/\r?\n$/, '').split(/\r?\n/);
+    .pipe(Effect.catchIf(error => error.code !== 'ETIMEDOUT', () => Effect.succeed(null)));
+  if (paths === null) return yield* refused;
+  const [top, common, extra] = paths.replace(/\r?\n$/, '').split(/\r?\n/);
   if (!top || !common || extra !== undefined) return yield* refused;
   const checkout = yield* stamp(top, before.path);
   if (directoryId(checkout) !== directoryId(before)) return yield* refused;
@@ -131,7 +132,8 @@ const topology = Effect.fn('TraceDecay.checkoutTopology')(function* (named: stri
 
 const read = Effect.fn('TraceDecay.checkoutIdentity')(function* (argument: string) {
   if (isCheckoutArgument(argument)) {
-    const found = yield* topology(resolve(argument));
+    const found = yield* topology(resolve(argument)).pipe(
+      Effect.catch(error => error instanceof CheckoutIdentityError ? Effect.fail(error) : Effect.succeed(null)));
     if (found) return { projectId: found.projectId, checkoutId: found.checkoutId, root: found.root,
       commonDirectory: found.commonDirectory } satisfies CheckoutIdentity;
   }
@@ -143,12 +145,16 @@ const read = Effect.fn('TraceDecay.checkoutIdentity')(function* (argument: strin
 
 export const checkoutIdentity = (root: string, signal?: AbortSignal) => abortable(read(root), signal);
 
-// A running session already admitted its checkout, so any refusal reads as a change.
-export const queryCheckout = Effect.fn('TraceDecay.queryCheckout')(function* (root: string) {
+// A running session already admitted its checkout, so a refusal reads as a
+// change. A slow Git process fails with its own timeout instead.
+export const observeCheckout = Effect.fn('TraceDecay.observeCheckout')(function* (root: string) {
   const named = resolve(root);
   const found = yield* topology(named);
   return found ?? (yield* changed(named));
 });
+
+export const queryCheckout = (root: string) => observeCheckout(root).pipe(
+  Effect.mapError(error => error instanceof CheckoutIdentityError ? error : changed(resolve(root))));
 
 export const verifyQueryCheckout = Effect.fn('TraceDecay.verifyQueryCheckout')(function* (
   root: string, checkoutId: string,

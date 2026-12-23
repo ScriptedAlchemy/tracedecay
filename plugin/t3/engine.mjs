@@ -17,7 +17,7 @@ import { drain, ownCodeEngines, rankedSources, retainedCheckouts, roster } from 
 import { readFrameLines, writeFrames } from './src/core/stdioFrames.ts';
 import { DeadlineExceeded } from './src/core/deadline.ts';
 import { workerReads } from './src/core/readLimits.ts';
-import { queryCheckout } from './src/core/standaloneIdentity.ts';
+import { observeCheckout } from './src/core/standaloneIdentity.ts';
 import { acquireReader } from './src/core/standaloneQuerySession.ts';
 import { git } from './src/core/git.mjs';
 import { readFileChange, readProposal } from './src/core/fileChange.mjs';
@@ -73,8 +73,11 @@ function directoryIdentity(path) {
 }
 
 function repository(path) {
-  return typeof path === 'string' && isAbsolute(path) ? queryCheckout(path) : Effect.succeed(null);
+  return typeof path === 'string' && isAbsolute(path) ? observeCheckout(path) : Effect.succeed(null);
 }
+
+// A checkout that is gone or replaced is null. A slow Git process proves neither, so its timeout is passed on.
+const lookup = path => repository(path).pipe(Effect.catchIf(error => !timedOutError(error), () => Effect.succeed(null)));
 
 export async function repositoryIdentity(path, signal = new AbortController().signal) {
   const checkout = await Effect.runPromise(repository(path), { signal });
@@ -717,9 +720,8 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
   const { catalog, rankBatch } = api;
   let languages, placePage;
   const land = { cache, projectId };
-  const lookup = path => repository(path).pipe(Effect.orElseSucceed(() => null));
   const folder = folderBinding(workspaceRoot);
-  const binding = selection ? Promise.resolve(selection) : owner.start(lookup(workspaceRoot));
+  const binding = selection ? Promise.resolve(selection) : owner.start(lookup(workspaceRoot).pipe(Effect.orElseSucceed(() => null)));
   function present({ root, rootIdentity, commonDirectory, commonIdentity }) {
     try {
       return realpathSync.native(root) === root && directoryIdentity(root) === rootIdentity &&
@@ -1189,7 +1191,8 @@ export function createWorker(project, api, editorDocuments, cache, limits = work
 
     // Only the host envelope authorizes a fresh selection. This replaces the
     // reader's initial checkout lookup. Its final check stays pinned.
-    const checkout = yield* repository(root).pipe(Effect.orElseSucceed(() => null));
+    const checkout = yield* lookup(root).pipe(Effect.catch(() => Effect.succeed(undefined)));
+    if (checkout === undefined) return input?.worldPlaces !== undefined ? timedOut : unavailable;
     let entry = repositories.get(root);
     repositories.delete(root);
     if (entry && !sameCheckout(entry.checkout, checkout)) {
