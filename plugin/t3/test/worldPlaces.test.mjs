@@ -271,6 +271,16 @@ test('Go declarations name their receiver and are not called static', async t =>
     [['Pool', 'method'], ['Bare', 'method'], ['', 'function'], ['', 'var'], ['', 'var']]);
 });
 
+test('a deeply nested script costs its own room, not the rooms of the scripts beside it', async t => {
+  const levels = 900;
+  const { query } = await fixture(t, {
+    'plain.ts': 'export function plain() { return 1; }\nexport function other() { return plain(); }\n',
+    'deep.ts': `export function deep() { return ${'('.repeat(levels)}1${' + 1)'.repeat(levels)}; }\n`,
+  });
+  const page = await query({ path: 'plain.ts' });
+  assert.equal(page.state, 'page');
+});
+
 test('unsupported files and unadmitted paths never provide fallback text or search hits', async t => {
   const hidden = 'export function hidden() {}';
   const { query, program, root, temp, write } = await fixture(t, {

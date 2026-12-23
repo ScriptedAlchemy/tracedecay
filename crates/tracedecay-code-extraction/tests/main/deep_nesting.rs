@@ -255,6 +255,32 @@ fn no_shape_of_nesting_overflows_any_extractor() {
     });
 }
 
+/// The Kotlin grammar keeps open string templates on a stack of 1,024 and
+/// aborts past it, far below the nesting limit. A file must not end the process.
+#[test]
+fn kotlin_string_templates_past_the_grammar_stack_keep_the_process() {
+    for levels in [1_024, 1_025, 3_000] {
+        let source = format!(
+            "fun deep() {{ val a = {}1{} }}\nfun after() {{ b() }}\n",
+            "\"${".repeat(levels),
+            "}\"".repeat(levels)
+        );
+        on_a_quarter_of_a_worker_stack("kotlin templates", move || {
+            let registry = LanguageRegistry::new();
+            let extractor = registry.extractor_for_file("deep.kt").expect("extractor");
+            let artifact = extractor.extract_artifact("deep.kt", &source);
+            assert!(
+                artifact
+                    .result
+                    .nodes
+                    .iter()
+                    .any(|node| node.name == "after"),
+                "{levels}"
+            );
+        });
+    }
+}
+
 #[test]
 fn an_ordinary_depth_is_left_alone() {
     let source = format!("fn deep() {{ let a = {}; }}\n", parenthesized(400));
