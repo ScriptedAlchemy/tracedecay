@@ -40,8 +40,9 @@ const stamp = (date: DateTime.Utc | null) => date === null ? null : DateTime.for
 const maxRecordCharacters = 131072;
 const itemHeaderCharacters = 2048;
 const historyCharacters = 524288;
-const messagePageLimit = 50;
-const maxMessagePages = 4;
+const messagePageLimit = 100;
+const maxMessagePages = 100;
+const maxChangePages = 4;
 const maxDeliveries = 32;
 const deliveryBytes = 4096;
 export const maxRefusals = 8;
@@ -161,51 +162,83 @@ const readLastRun = Effect.fn('TraceDecay.readLastRun')(function* (
   return { status: last.status as NonNullable<Actor['lastRun']>['status'], at: DateTime.formatIso(last.completedAt) };
 });
 
-const readDeliveries = Effect.fn('TraceDecay.readDeliveries')(function* (
-  source: FeatureEvidence['Service'], threadId: ThreadId, revision: string, gaps: Set<string>,
+/** The messages of a thread as of `through`. `null` marks one that is not a delivery. */
+type MessageScan = {
+  readonly through: number;
+  /** False when the scan was cut short, so the next read must scan again. */
+  readonly settled: boolean;
+  readonly receipts: ReadonlyMap<string, DeliveryReceipt | null>;
+  readonly gaps: ReadonlySet<string>;
+};
+
+// T3 lists messages by ID, which says nothing about their age. Only a complete scan finds the newest delivery.
+const scanMessages = Effect.fn('TraceDecay.scanMessages')(function* (
+  source: FeatureEvidence['Service'], threadId: ThreadId, revision: string, through: number,
 ) {
-  const byId = new Map<string, DeliveryReceipt | null>();
+  const gaps = new Set<string>();
+  const receipts = new Map<string, DeliveryReceipt | null>();
   const visited = new Set<string>();
+  const stop = (gap?: string, settled = gap === undefined): MessageScan => {
+    if (gap) gaps.add(gap);
+    return { through, settled, receipts, gaps };
+  };
   let cursor: string | null = null;
   for (let i = 0; i < maxMessagePages; i++) {
     const result: Result.Result<FeatureEvidencePage, FeatureEvidenceError> = yield* source.query({
       kind: 'message', messageMetadata: true, revision, limit: messagePageLimit,
       ...(cursor === null ? {} : { cursor }),
     }).pipe(Effect.result);
-    if (Result.isFailure(result)) {
-      if (result.failure.reason !== 'invalid-input' && result.failure.reason !== 'undeclared')
-        return yield* result.failure;
-      gaps.add('Message receipts are unavailable from this host.');
-      break;
-    }
+    if (Result.isFailure(result) && (result.failure.reason === 'invalid-input' || result.failure.reason === 'undeclared'))
+      return stop('Message receipts are unavailable from this host.');
+    if (Result.isFailure(result) && result.failure.reason !== 'stale') return yield* result.failure;
+    // The change that interrupts a scan also starts the next read of this thread.
+    if (Result.isFailure(result) || result.success.revision !== revision)
+      return stop('Message receipts changed while they were being read.');
     const page: FeatureEvidencePage = result.success;
-    if (page.revision !== revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
-    if (page.items.length > messagePageLimit) {
-      gaps.add('Message receipts exceeded the source page limit.');
-      break;
-    }
+    if (page.items.length > messagePageLimit) return stop('Message receipts exceeded the source page limit.');
     for (const row of page.items) {
       const receipt = receiptFor(row, threadId, gaps);
-      const previous = byId.get(row.id);
-      if (previous === undefined) byId.set(row.id, receipt);
+      const previous = receipts.get(row.id);
+      if (previous === undefined) receipts.set(row.id, receipt);
       else if ((previous === null) !== (receipt === null) || (previous && receipt && !sameDelivery(previous, receipt))) {
-        byId.set(row.id, null);
+        receipts.set(row.id, null);
         gaps.add('Message receipts with conflicting source identities were omitted.');
       }
     }
     cursor = page.nextCursor;
-    if (cursor === null) {
-      if (page.completeness === 'more') gaps.add('Message receipts lack a continuation for some source records.');
-      break;
-    }
-    if (!page.items.length || visited.has(cursor) || page.completeness !== 'more') {
-      gaps.add('Message receipts lack a continuation for some source records.');
-      break;
-    }
+    if (cursor === null)
+      return stop(page.completeness === 'more' ? 'Message receipts lack a continuation for some source records.' : undefined);
+    if (!page.items.length || visited.has(cursor) || page.completeness !== 'more')
+      return stop('Message receipts lack a continuation for some source records.');
     visited.add(cursor);
-    if (i + 1 === maxMessagePages) gaps.add('Message receipts exceeded the source history limit.');
   }
-  const receipts = [...byId.values()].filter(receipt => receipt !== null).sort((a, b) => deliveryOrder(b, a));
+  return stop('Message receipts exceeded the source history limit.', true);
+});
+
+// T3 keeps every message of a live thread, so a settled scan holds until another message arrives.
+const scanHolds = Effect.fn('TraceDecay.scanHolds')(function* (
+  source: FeatureEvidence['Service'], scan: MessageScan, watermark: number,
+) {
+  if (!scan.settled || scan.through > watermark) return false;
+  let afterSequence = scan.through;
+  for (let i = 0; afterSequence < watermark; i++) {
+    if (i === maxChangePages) return false;
+    const read = yield* source.readChanges({ afterSequence, throughSequence: watermark, limit: 100 }).pipe(Effect.result);
+    if (Result.isFailure(read)) return false;
+    const { items, nextSequence, completeness } = read.success;
+    if (completeness === 'resync-required' || nextSequence <= afterSequence) return false;
+    for (const { eventType, entityId } of items) {
+      if (eventType.endsWith('.invalidated')) return false;
+      // Text streams into a known message. A new message, or a changed delivery, needs a scan.
+      if (eventType.startsWith('message.') && (entityId === null || scan.receipts.get(entityId) !== null)) return false;
+    }
+    afterSequence = nextSequence;
+  }
+  return true;
+});
+
+function newestDeliveries(all: Iterable<DeliveryReceipt | null>, gaps: Set<string>) {
+  const receipts = [...all].filter(receipt => receipt !== null).sort((a, b) => deliveryOrder(b, a));
   const encoder = new TextEncoder();
   const retained: DeliveryReceipt[] = [];
   let remaining = deliveryBytes - encoder.encode(JSON.stringify({ deliveries: [] })).length;
@@ -218,7 +251,7 @@ const readDeliveries = Effect.fn('TraceDecay.readDeliveries')(function* (
   }
   if (retained.length < receipts.length) gaps.add('Message receipts exceeded the thread metadata limit.');
   return retained.reverse();
-});
+}
 
 type HistoryRecord<Item> = {
   revision: string;
@@ -230,6 +263,7 @@ type HistorySnapshot = {
   binding: string;
   files: Map<string, HistoryRecord<FileItem>>;
   tools: Map<string, HistoryRecord<ToolItem>>;
+  messages?: MessageScan;
 };
 
 export type ThreadHistory = { current?: HistorySnapshot };
@@ -738,7 +772,6 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   });
   if (actors.some((actor) => actor.link === 'missing_parent')) gaps.add('Some delegation links were unavailable.');
   if (operations.some((operation) => operation.actorId === null)) gaps.add('Some operations have no known actor.');
-  const deliveries = yield* readDeliveries(source, threadId, revision, gaps);
   const latest = yield* source.readWorkspace;
   if (latest.revision !== revision || latest.threadArchived || latest.projectArchived || latest.threadDeleted || latest.projectDeleted ||
     latest.scope.threadId !== threadId || latest.scope.environmentId !== scope.environmentId ||
@@ -746,6 +779,20 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     latest.workspaceRoot !== workspace.workspaceRoot || latest.worktreePath !== workspace.worktreePath ||
     latest.branch !== workspace.branch)
     return yield* new FeatureEvidenceError({ reason: 'stale' });
+  // Deliveries come after the thread is verified, so a long scan cannot cost a busy thread its other evidence.
+  let messages = previousHistory?.messages;
+  if (!messages || !(yield* scanHolds(source, messages, watermark))) {
+    const scan = yield* scanMessages(source, threadId, revision, watermark);
+    if (!scan.settled) {
+      const { threadArchived, threadDeleted, projectArchived, projectDeleted } = yield* source.readWorkspace;
+      if (threadArchived || threadDeleted || projectArchived || projectDeleted)
+        return yield* new FeatureEvidenceError({ reason: 'invalid-scope' });
+    }
+    messages = scan.settled ? scan : { ...scan, receipts: new Map([...messages?.receipts ?? [], ...scan.receipts]) };
+  }
+  for (const gap of messages.gaps) gaps.add(gap);
+  const deliveries = newestDeliveries(messages.receipts.values(), gaps);
+  nextHistory.messages = { ...messages, through: watermark };
   if (history) history.current = nextHistory;
   return { type: 'thread', threadId, revision, watermark, actors, operations, requests,
     ...(compaction && { compaction }), ...(deliveries.length && { deliveries }), gaps: [...gaps] } satisfies ThreadSummary;
