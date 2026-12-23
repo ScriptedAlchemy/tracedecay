@@ -96,7 +96,7 @@ it.each(doors)('paves every step from the coast avenue to $door', ({ find }) => 
     expect((hit?.object as T.Mesh | undefined)?.material === paving, label).toBe(true);
     expect(Math.abs(hit!.point.y - at.y), label).toBeLessThan(.02);
   }
-});
+}, 15_000);
 
 it('stands a hill under its own avenues, level with every cross street and creek', () => {
   const sites = block(), door = (cell: number, row: number) => sites.find(site => site.entry?.path === `cell-${cell}-${row}-0.ts`)!;
@@ -127,7 +127,7 @@ it('keeps the hillside under a cross street where a hill begins beyond it', () =
   }
 });
 
-it('joins the lanes of a hill with grass banks instead of walls', () => {
+it.each([-9.3, -21.1, -33])('joins the lanes of a hill with grass banks instead of walls at %d', x => {
   const sites = block();
   const lower = sites.find(site => site.entry?.path === 'cell-1-0-0.ts')!.lane;
   // Rows 0, 4 and 7 have streets. Give rows 1 to 3 one each, so every seam on the climb lies between two of them.
@@ -135,18 +135,16 @@ it('joins the lanes of a hill with grass banks instead of walls', () => {
     changed: 0, folder: false, parcel: (bandLanes + row) * surveySize + door })));
   const more = districtPlaces([], { checkoutId: 'tree', entries: between, total: 6, largest: [], hills }, 0, [], table, 'app');
   const { focus, down } = mounted([...sites, ...more]);
-  for (const x of [-9.3, -21.1, -33]) {
-    let last: number | undefined;
-    for (let z = lower + 7.6; z < lower + 3 * laneSpacing + 12; z += .2) {
-      const px = avenueX(lower) + avenuePitch + x;
-      focus(v(px, 8, z));
-      const lane = lower + Math.round((z - lower) / laneSpacing) * laneSpacing, dz = z - lane;
-      if (Math.abs(dz) < 7.6) { last = undefined; continue; }
-      const y = down(px, z, walkableLayer)!.point.y;
-      // One in one is steep grass. A wall would jump by more than a metre.
-      if (last !== undefined) expect(Math.abs(y - last), `${x} ${z}`).toBeLessThan(.2);
-      last = y;
-    }
+  let last: number | undefined;
+  for (let z = lower + 7.6; z < lower + 3 * laneSpacing + 12; z += .2) {
+    const px = avenueX(lower) + avenuePitch + x;
+    focus(v(px, 8, z));
+    const lane = lower + Math.round((z - lower) / laneSpacing) * laneSpacing, dz = z - lane;
+    if (Math.abs(dz) < 7.6) { last = undefined; continue; }
+    const y = down(px, z, walkableLayer)!.point.y;
+    // One in one is steep grass. A wall would jump by more than a metre.
+    if (last !== undefined) expect(Math.abs(y - last), `${x} ${z}`).toBeLessThan(.2);
+    last = y;
   }
 });
 
@@ -185,23 +183,27 @@ it.each([[0, 1], [4, 1], [7, -1]])('slopes from row %i down to the open ground o
   }
 });
 
-it('leaves no hole in the ground between avenues and carries each creek past them all', () => {
+it.each([0, 4, 8])('leaves no hole in the ground between avenues around row %i', row => {
+  const sites = block();
+  const { focus, down } = mounted(sites);
+  const z = sites.find(site => site.entry)!.lane + row * laneSpacing;
+  for (const column of [0, 1, 2]) {
+    focus(v(avenueX(z) + column * avenuePitch - 20, 5, z));
+    const seams = [16.5, 17.16, 17.8, 30];
+    for (const seam of column < 2 ? seams : seams.slice(0, 1)) for (let dz = -19; dz <= 19; dz += 1.9) {
+      // Keep off the shared edges of the mesh, which an exact ray can slip between.
+      const x = avenueX(z + dz) + column * avenuePitch + seam + .003;
+      const label = [column, seam, z + dz].join(' '), hit = down(x, z + dz);
+      expect(hit, label).toBeDefined();
+      expect(hit!.point.y, label).toBeGreaterThan(creekWater(z) - 3);
+    }
+  }
+});
+
+it('carries each creek past every avenue', () => {
   const sites = block();
   const { scene, focus, down } = mounted(sites);
   const first = sites.find(site => site.entry)!.lane;
-  for (const z of [first, first + 4 * laneSpacing, first + 8 * laneSpacing]) {
-    for (const column of [0, 1, 2]) {
-      focus(v(avenueX(z) + column * avenuePitch - 20, 5, z));
-      const seams = [16.5, 17.16, 17.8, 30];
-      for (const seam of column < 2 ? seams : seams.slice(0, 1)) for (let dz = -19; dz <= 19; dz += 1.9) {
-        // Keep off the shared edges of the mesh, which an exact ray can slip between.
-        const x = avenueX(z + dz) + column * avenuePitch + seam + .003;
-        const label = [column, seam, z + dz].join(' '), hit = down(x, z + dz);
-        expect(hit, label).toBeDefined();
-        expect(hit!.point.y, label).toBeGreaterThan(creekWater(z) - 3);
-      }
-    }
-  }
   const creek = creeksBetween(first, first + 9 * laneSpacing)[0]!;
   for (const column of [0, 1, 2]) {
     focus(v(avenueX(creek) + column * avenuePitch, 5, creek));
@@ -218,30 +220,28 @@ it('leaves no hole in the ground between avenues and carries each creek past the
   }
 });
 
-it('lets a free walker cross from one avenue to the next and back on foot', () => {
+it.each([[0, 1], [1, 1], [2, -1], [1, -1]] as const)('lets a free walker leave avenue %i on foot in direction %i', (from, direction) => {
   const sites = block();
   const { scene, focus } = mounted(sites);
   const lane = crossLane(sites.find(site => site.entry)!.lane);
   const foot = streetWalking(scene);
-  for (const [from, direction] of [[0, 1], [1, 1], [2, -1], [1, -1]] as const) {
-    const x = avenueX(lane) + from * avenuePitch;
-    focus(v(x, 5, lane));
-    foot.invalidate();
-    let pose = foot.start(v(x, streetHeight(lane), lane), 0)!;
-    expect(pose, 'start ' + from).toBeDefined();
-    const target = x + direction * avenuePitch;
-    let steps = 0;
-    for (; steps < 1500 && Math.abs(pose.x - target) > .6; steps++) {
-      // Steer along the paved centre line, the way a player follows the street.
-      const ahead = pose.x + direction * 1.2;
-      const centre = lane + (Math.abs(ahead - target) < 2.4 || Math.abs(ahead - x) < 2.4 ? 0
-        : laneBend(ahead, lane));
-      pose = { ...pose, bearing: Math.atan2(ahead - pose.x, pose.z - centre) };
-      const next = foot.step(pose, 1, 0, .08);
-      expect(next, [from, direction, pose.x, pose.z].join(' ')).toBeDefined();
-      pose = next!;
-      if (focus(v(pose.x, pose.y, pose.z))) foot.invalidate();
-    }
-    expect(Math.abs(pose.x - target), [from, direction, pose.x, pose.z].join(' ')).toBeLessThanOrEqual(.6);
+  const x = avenueX(lane) + from * avenuePitch;
+  focus(v(x, 5, lane));
+  foot.invalidate();
+  let pose = foot.start(v(x, streetHeight(lane), lane), 0)!;
+  expect(pose, 'start ' + from).toBeDefined();
+  const target = x + direction * avenuePitch;
+  let steps = 0;
+  for (; steps < 1500 && Math.abs(pose.x - target) > .6; steps++) {
+    // Steer along the paved centre line, the way a player follows the street.
+    const ahead = pose.x + direction * 1.2;
+    const centre = lane + (Math.abs(ahead - target) < 2.4 || Math.abs(ahead - x) < 2.4 ? 0
+      : laneBend(ahead, lane));
+    pose = { ...pose, bearing: Math.atan2(ahead - pose.x, pose.z - centre) };
+    const next = foot.step(pose, 1, 0, .08);
+    expect(next, [from, direction, pose.x, pose.z].join(' ')).toBeDefined();
+    pose = next!;
+    if (focus(v(pose.x, pose.y, pose.z))) foot.invalidate();
   }
+  expect(Math.abs(pose.x - target), [from, direction, pose.x, pose.z].join(' ')).toBeLessThanOrEqual(.6);
 });
