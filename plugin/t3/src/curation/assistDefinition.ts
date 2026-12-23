@@ -30,13 +30,15 @@ const recommendation = {
 };
 export const ReviewRecommendation = exact(recommendation);
 export const ReviewProviderOutput = Schema.Struct(recommendation);
+// Filler that keeps a receipt at the length it had with its answer. Earlier releases ignore it.
+const cleared = Schema.optionalKey(Schema.String);
 export const ReviewReceipt = Schema.Union([
   Schema.Struct({
     attempt: FeatureDomainIdentifier, outcome: Schema.Literals(['dispatched', 'not-dispatched']),
-    checkpoint: Schema.optionalKey(Schema.Never),
+    checkpoint: Schema.optionalKey(Schema.Never), cleared,
   }),
   Schema.Struct({
-    attempt: FeatureDomainIdentifier, outcome: Schema.Literal('completed'),
+    attempt: FeatureDomainIdentifier, outcome: Schema.Literal('completed'), cleared,
     checkpoint: Schema.optionalKey(Schema.Struct({ binding: digest, output: ReviewRecommendation })),
   }),
 ]);

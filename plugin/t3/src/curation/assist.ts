@@ -23,9 +23,9 @@ import { Decision, decisions } from '../impact.ts';
 import { decisionKey } from '../impactHost.ts';
 import {
   cancelReview, decisionReviewDomain, decisionReviewReceiptCollection, decisionReviewTask, readModelReview, requestReview,
-  ReviewBinding, ReviewJob, ReviewProviderOutput, ReviewReceipt, ReviewRecommendation, ReviewState,
+  ReviewBinding, ReviewJob, ReviewProviderOutput, ReviewRecommendation, ReviewState,
 } from './assistDefinition.ts';
-import { clearCheckpoint, collectionId, receiptKey, storedReceipt, type Receipt } from './reviewReceipt.ts';
+import { clearCheckpoint, collectionId, receiptKey, storedReceipt, withoutAnswer, type Receipt } from './reviewReceipt.ts';
 import { DecisionFeedback, decisionFeedbackCollection } from './definition.ts';
 
 type Binding = typeof ReviewBinding.Type;
@@ -168,7 +168,7 @@ const reviewTask = defineFeatureTask({
         if (receipt?.attempt !== key || !receipt.checkpoint) return;
         yield* writer.commit(collectionId, {
           mutationId: 'retracted', expectedRevision: revision,
-          changes: [{ type: 'put', key: recordKey, value: { attempt: key, outcome: 'completed' } }],
+          changes: [{ type: 'put', key: recordKey, value: withoutAnswer(receipt) }],
         });
       }).pipe(retryReceiptConflict);
       // Clear the saved answer in the same commit as the domain result, including an expired recovery.
@@ -232,7 +232,9 @@ const reviewTask = defineFeatureTask({
         if (!active && activeAttempts.has(key)) return false;
         activeAttempts.add(key);
         active = true;
-        const result = yield* save('dispatched', current.revision, { attempt: key, outcome: 'dispatched' });
+        const dispatched = { attempt: key, outcome: 'dispatched' } as const;
+        const result = yield* save('dispatched', current.revision,
+          current.receipt ? withoutAnswer(current.receipt, dispatched) : dispatched);
         previousUncertainty = current.receipt?.outcome === 'dispatched' ? current.receipt : undefined;
         reserved = !result.replayed;
         return reserved;
@@ -319,9 +321,9 @@ const settlementJob = (current: State, key: string | undefined) =>
   }] : [];
 
 export const decisionReviewReceiptStorage = {
-  declaration: decisionReviewReceiptCollection, schema: ReviewReceipt,
-  migrations: [{ ...decisionReviewReceiptCollection.migrations[0], migrate: value =>
-    Schema.is(Schema.Struct({ checkpoint: Schema.optionalKey(Schema.Never) }))(value) ? Result.succeed(value) : Result.fail(unavailable) }],
+  // T3 fails a whole page if this schema or migration rejects one record. `storedReceipt` checks each record instead.
+  declaration: decisionReviewReceiptCollection, schema: Schema.Json,
+  migrations: [{ ...decisionReviewReceiptCollection.migrations[0], migrate: value => Result.succeed(value) }],
 } satisfies FeatureProjectCollectionImplementation;
 
 export const decisionReview = {
