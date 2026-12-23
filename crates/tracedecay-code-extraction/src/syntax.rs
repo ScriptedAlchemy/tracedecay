@@ -60,6 +60,7 @@ pub fn syntax_rows(
     max_nodes: usize,
     proceed: &dyn Fn() -> bool,
 ) -> Result<SyntaxRead, String> {
+    let source = &*crate::depth::within_grammar(language_key, source);
     let mut parser = Parser::new();
     let grammar = try_language(language_key)?;
     parser

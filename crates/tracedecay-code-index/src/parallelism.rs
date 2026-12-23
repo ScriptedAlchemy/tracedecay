@@ -12,6 +12,7 @@ use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
+use tracedecay_code_extraction::depth::EXTRACTION_STACK_BYTES;
 use tracedecay_domain::configuration::{
     CodeIndexWorkerLimitingReasonV1, CodeIndexWorkerSelectionV1, CodeIndexWorkerStatusV1,
 };
@@ -352,6 +353,7 @@ impl CodeIndexWorkerRuntimeV1 {
             let owner = Arc::clone(&owner);
             rayon::ThreadPoolBuilder::new()
                 .num_threads(plan.effective_workers)
+                .stack_size(EXTRACTION_STACK_BYTES)
                 .thread_name(move |index| format!("{name}-{index}"))
                 .start_handler(move |_| {
                     POOL_RUNTIME.with(|slot| *slot.borrow_mut() = Some(Arc::clone(&owner)));
@@ -895,6 +897,7 @@ fn standalone_pool_in(
     }
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(indexing_worker_target(detected_cores()))
+        .stack_size(EXTRACTION_STACK_BYTES)
         .thread_name(move |index| format!("{thread_name}-{index}"))
         .build()
         .map_err(|error| CodeIndexParallelismErrorV1::PoolBuild {

@@ -23,6 +23,7 @@ mod cpp;
 mod csharp;
 #[cfg(feature = "lang-dart")]
 mod dart;
+mod deep_nesting;
 #[cfg(feature = "lang-dockerfile")]
 mod dockerfile;
 mod fixture;

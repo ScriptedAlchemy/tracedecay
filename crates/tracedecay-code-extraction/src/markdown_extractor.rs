@@ -133,7 +133,9 @@ impl<'s> ExtractionState<'s> {
         if parser.set_included_ranges(&[range]).is_err() {
             return None;
         }
-        parser.parse(self.source, None)
+        parser
+            .parse(self.source, None)
+            .filter(|tree| !crate::depth::is_too_deep(tree))
     }
 }
 
@@ -633,6 +635,10 @@ impl crate::LanguageExtractor for MarkdownExtractor {
 
     fn language_name(&self) -> &'static str {
         "Markdown"
+    }
+
+    fn prepare_parse_source<'a>(&self, source: &'a str) -> std::borrow::Cow<'a, str> {
+        crate::depth::within_grammar("markdown", source)
     }
 
     /// Links need the inline grammar's second parse, which only the

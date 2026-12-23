@@ -30,6 +30,7 @@ pub(crate) mod annotations;
 pub(crate) mod basic_common;
 pub(crate) mod common;
 pub mod complexity;
+pub mod depth;
 mod extraction_artifact;
 pub mod incremental;
 pub(crate) mod observe;
