@@ -461,3 +461,28 @@ test('a renamed branch stays paused in a repository that keeps no reflog', async
   assert.equal(back.next?.runId, 'run');
   assert.equal(back.paused?.savedSteps, 1);
 });
+
+test('a deleted branch ends a paid run with its reason, even after an unrelated rename', async t => {
+  const { workspaceRoot, git } = repository(t);
+  git('-C', workspaceRoot, 'switch', '-c', 'other');
+  const app = await pausedOn(t, workspaceRoot, { branch: 'other', cwd: workspaceRoot, worktreePath: null });
+  git('-C', workspaceRoot, 'switch', 'main');
+  git('-C', workspaceRoot, 'branch', 'spare');
+  git('-C', workspaceRoot, 'branch', '-m', 'spare', 'kept');
+  git('-C', workspaceRoot, 'branch', '-D', 'other');
+  app.restart();
+  const report = await app.read();
+  assert.deepEqual(report.stopped?.map(run => [run.reason, run.saved]), [['checkout-deleted', 1]]);
+});
+
+test('a removed linked worktree ends a paid run with its reason', async t => {
+  const { root, workspaceRoot, git } = repository(t);
+  const tree = join(root, 'linked');
+  git('-C', workspaceRoot, 'worktree', 'add', '-b', 'other', tree);
+  const app = await pausedOn(t, workspaceRoot, { branch: 'other', cwd: tree, worktreePath: tree });
+  git('-C', workspaceRoot, 'worktree', 'remove', tree);
+  git('-C', workspaceRoot, 'branch', '-D', 'other');
+  app.restart();
+  const report = await app.read();
+  assert.deepEqual(report.stopped?.map(run => run.reason), ['checkout-deleted']);
+});
