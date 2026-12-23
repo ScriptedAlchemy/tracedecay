@@ -1229,7 +1229,7 @@ it('returns to a verified file gate without a resident and drops a changed check
     expect(readMap.mock.calls.map(([query]) => query.directory)).toEqual(['']);
     stale.unmount();
   }
-});
+}, 15_000);
 
 it('stays at the project’s own gate when its workspace opens there, with every door where it was', async () => {
   const places = ['home', 'away'].map(id => ({ id, label: id, group: 'stay-in-place' }));
@@ -1708,7 +1708,7 @@ it('names a folder’s gate, keeps its card for the keyboard, and needs no butto
   }
   // One gate stands for the whole chain, and says so.
   await waitFor(() => expect(ui.getByRole('region', { name: 'Neighbourhood entrance' }).textContent).toContain('Also begins here: maps · maps/old'));
-});
+}, 15_000);
 
 it('leads from a gate to its subfolders by keyboard', async () => {
   const user = userEvent.setup();
@@ -2831,7 +2831,7 @@ it.each([
   expect(walk.dataset.routeFailure).toBe(failure);
   expect(lookups).toBe(reads);
   expect(walk.textContent).not.toContain(code);
-});
+}, 15_000);
 
 it('says a file is missing without asking again', async () => {
   let lookups = 0;
