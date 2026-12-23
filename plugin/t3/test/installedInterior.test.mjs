@@ -179,7 +179,7 @@ test('installed rooms follow calls, replay local probes and reject changed sourc
             after.call(this, renderer, world, camera);
             const actor = scene.getObjectByName('actor');
             if (!actor || !camera.isPerspectiveCamera) return;
-            window.walkerPose = actor.matrixWorld.toArray();
+            window.drawnWalker = { actor, canvas: renderer.domElement, pose: actor.matrixWorld.toArray() };
             const mounted = name => {
               const kinds = [];
               scene.traverse(part => { if (part.name === name) kinds.push(part.userData.kind); });
@@ -224,7 +224,7 @@ test('installed rooms follow calls, replay local probes and reject changed sourc
         await button('Enter building').waitFor();
         const [kind, , address] = JSON.parse(await street.getAttribute('data-road'));
         assert.deepEqual([kind, address], ['path', path]);
-        const pose = await walkerAtRest();
+        const pose = await walkerAtGate();
         if (path === 'tally.mjs') await frame('tally-gate', 'street');
         await street.focus();
         await page.keyboard.press('Enter');
@@ -235,11 +235,20 @@ test('installed rooms follow calls, replay local probes and reject changed sourc
         await ready('file');
         return pose;
       }
-      async function walkerAtRest() {
+      // The walker stands in rooms and at gates of the same scene, and a slow
+      // renderer keeps its last frame on screen meanwhile. Read the figure only
+      // once this gate's street is presented and nothing has moved it since.
+      async function walkerAtGate() {
+        const gate = await street.getAttribute('data-road');
         let pose, last;
         await t.waitFor(async () => {
           last = pose;
-          pose = await page.evaluate(() => window.walkerPose);
+          pose = await page.evaluate(gate => {
+            const { actor, canvas, pose } = window.drawnWalker ?? {};
+            if (!canvas?.isConnected || canvas.dataset.scene !== 'street' || canvas.dataset.gate !== gate) return;
+            actor.updateWorldMatrix(true, false);
+            return actor.matrixWorld.elements.every((value, i) => value === pose[i]) ? pose : undefined;
+          }, gate);
           assert.ok(pose && last);
           assert.deepEqual(pose, last);
         }, { interval: 200, timeout: 8000 });
@@ -530,7 +539,7 @@ test('installed rooms follow calls, replay local probes and reject changed sourc
         await button('Street').click();
         assert.equal(await street.getAttribute('data-road'), gate);
         assert.ok(await street.evaluate(node => node === document.activeElement));
-        assert.deepEqual(await walkerAtRest(), doorstep);
+        assert.deepEqual(await walkerAtGate(), doorstep);
         await button('Return to square').click();
         await enter('census.py');
         await button(/^Census.enroll census/).click();
