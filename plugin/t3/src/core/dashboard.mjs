@@ -27,7 +27,7 @@ async function readDashboard() {
   const chunks = allFiles.filter(name => typeof name === 'string' &&
     (/^world-[a-z0-9]+\.js(?:\.LICENSE\.txt)?$/.test(name) ||
       /^static\/css\/async\/[a-z0-9]+\.[a-f0-9]{10}\.css$/.test(name)));
-  const sources = ['index.html', 'standalone.css', 'standalone.js', 'streets.glb.pack', 'workshop.glb.pack',
+  const sources = ['index.html', 'standalone.css', 'standalone.js', 'gate.glb.pack', 'streets.glb.pack', 'workshop.glb.pack',
     ...new Set(chunks)].sort();
   const pairs = sources.filter(name => Object.hasOwn(gzip, name)).map(name => [name, name + '.gz']);
   const files = [...sources, ...pairs.map(([, encoded]) => encoded)].sort();
