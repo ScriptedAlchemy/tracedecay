@@ -2,6 +2,7 @@
 // Entry of the npm package `@tracedecay/standalone`. npm installs the matching
 // platform package beside it, which holds the application and its engine. This
 // file finds that package, or says why there is none, and runs it in process.
+// A hook loads the package's hook.mjs alone, as its standalone.mjs does.
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
@@ -40,23 +41,29 @@ function findApplication() {
   const installed = JSON.parse(readFileSync(manifest, 'utf8')).version;
   if (installed !== version)
     throw new Error(`${name} is ${version}, but its engine package ${dependency} is ${installed}. Reinstall with: ${install}`);
-  return pathToFileURL(join(dirname(manifest), 'plugin/t3/standalone.mjs')).href;
+  return name => pathToFileURL(join(dirname(manifest), 'plugin/t3', name)).href;
 }
 
 // Older Node versions leave `import.meta.main` undefined.
 const command = import.meta.main ?? true;
-let application;
-try {
-  application = await import(findApplication());
-} catch (error) {
-  if (!command) throw error;
-  console.error(`tracedecay: ${error.message}`);
-  process.exit(1);
+const args = process.argv.slice(2);
+const hookFlag = argument => argument === '--hook' || argument.startsWith('--hook=');
+async function load(name) {
+  try {
+    return await import(findApplication()(name));
+  } catch (error) {
+    if (!command) throw error;
+    console.error(`tracedecay: ${error.message}`);
+    process.exit(1);
+  }
 }
+const hook = command && args.some(hookFlag) ? await load('hook.mjs') : undefined;
+const hooked = hook !== undefined && await hook.runHookCommand(args);
+const application = hooked ? undefined : await load('standalone.mjs');
 
 export const {
   adoptHistory, createClient, openStandaloneQueries, standalone, standaloneAutomation, standaloneConversation,
   standaloneDecisions,
-} = application;
+} = application ?? {};
 
-if (command) await application.runCommand();
+if (command && application) await application.runCommand();

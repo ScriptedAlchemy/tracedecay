@@ -4,6 +4,7 @@ set -euo pipefail
 : "${T3_ROOT:?Set T3_ROOT to the pinned host checkout}"
 : "${GITHUB_SHA:?Set GITHUB_SHA to the TraceDecay build revision}"
 : "${T3_PIN_SHA:?Set T3_PIN_SHA to the T3 build revision}"
+: "${T3_PR_LENS_DIST:?Set T3_PR_LENS_DIST to the PR Lens web remote built from that host}"
 [[ $GITHUB_SHA =~ ^[0-9a-f]{40}$ && $T3_PIN_SHA =~ ^[0-9a-f]{40}$ ]]
 mkdir "$1"
 out=$(cd "$1" && pwd)
@@ -48,6 +49,9 @@ TD_INSTALLED_TEST_STATE="$stage/state" T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE="$s
     plugin/t3/test/installedWorkerRecovery.test.mjs plugin/t3/test/hostedEvidenceReads.test.mjs plugin/t3/test/portableParity.test.mjs \
     plugin/t3/test/peerActivity.test.mjs \
     plugin/t3/test/modelReviewHost.test.mjs plugin/t3/test/finalization.test.mjs
+# One file per line, so concurrent PRs can add files.
+T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE="$store" \
+  xargs bash .github/tools/remote-canary/node-test.sh < .github/tools/remote-canary/tests/installed.txt
 # Mount the installed web tree, not dist/web, so a missing manifest or chunk fails here.
 web=$(node -e 'const s = require(process.argv[1]); const [{ release }] = JSON.parse(s.environment.T3CODE_FEATURE_PLUGINS).plugins
   console.log(require("node:path").dirname(release.artifacts.web.entry))' "$stage/verified/plugin-artifacts/selection.json")
@@ -55,9 +59,10 @@ test -s "$stage/verified/public$web/mf-manifest.json"
 T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE="$store" TRACEDECAY_INSTALLED_SELECTION="$store/selection.json" \
   TRACEDECAY_WEB_DIST="$stage/verified/public$web" bash .github/tools/remote-canary/node-test.sh \
   plugin/t3/test/runtimeImpact.test.mjs plugin/t3/test/linkedPullRequest.test.mjs plugin/t3/test/panelChecksProvenance.test.mjs \
-  plugin/t3/test/panel.test.mjs plugin/t3/test/panelOperatorPresence.test.mjs plugin/t3/test/panelSelection.test.mjs plugin/t3/test/panelDecisionResult.test.mjs \
+  plugin/t3/test/panel.test.mjs plugin/t3/test/panelOperatorPresence.test.mjs plugin/t3/test/panelSelection.test.mjs plugin/t3/test/panelDecisionResult.test.mjs plugin/t3/test/prLens.test.mjs \
   plugin/t3/test/installedJourney.test.mjs plugin/t3/test/installedWorld.test.mjs \
-  plugin/t3/test/installedProjectTravel.test.mjs plugin/t3/test/installedInterior.test.mjs
+  plugin/t3/test/installedProjectTravel.test.mjs plugin/t3/test/installedWorldWalk.test.mjs plugin/t3/test/installedInterior.test.mjs \
+  plugin/t3/test/installedWork.test.mjs plugin/t3/test/installedChange.test.mjs
 (cd "$out" && shasum -a 256 "$name" > SHA256SUMS)
 printf '%s\n' "$pin" > "$out/manifest.sha256"
 if [[ $# == 2 ]]; then

@@ -1,27 +1,24 @@
-//! Sanitized intake port (Plan 25, "Sanitized intake"): accept only
-//! receipt-bound sanitized snapshots carrying repository, checkout, worktree,
-//! ref, source revision, sanitizer revision, and content identity; reject
-//! missing, stale, mixed-snapshot, or unsanitized input before parsing.
+//! Snapshot intake: accept only a single, current, canonical repository
+//! snapshot, and bind each file's bytes to it before parsing.
 //!
-//! Filesystem watching, repository reads, snapshot coalescing, and redaction
-//! belong to capture, not this boundary (Plan 25, "Does not own").
+//! Filesystem watching, repository reads, and snapshot coalescing belong to
+//! capture, not this boundary.
 
 use std::ops::Deref;
 
 use serde::{Deserialize, Serialize};
 use tracedecay_domain::{
-    ContentDigest, DomainError, ManifestDigest, ProjectId, RepositoryId, SanitizedCodeSnapshotV1,
-    SanitizerRevision, SnapshotFileDispositionV1, UtcMicros, ValidatedCodeFileV1, canonical_sha256,
+    CodeSnapshotV1, ContentDigest, DomainError, ManifestDigest, ProjectId, RepositoryId,
+    SnapshotFileDispositionV1, UtcMicros, ValidatedCodeFileV1, canonical_sha256,
 };
 
 use super::languages::LanguageRegistry;
 
-/// A snapshot that passed intake validation: receipt-bound, single-snapshot,
-/// and sanitized. Constructed only by [`CodeIndexIntake::validate`].
+/// A snapshot that passed intake validation. Constructed only by [`CodeIndexIntake::validate`].
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ValidatedCodeSnapshotV1 {
-    pub snapshot: SanitizedCodeSnapshotV1,
+    pub snapshot: CodeSnapshotV1,
     pub intake_digest: ManifestDigest,
     pub validated_at: UtcMicros,
 }
@@ -30,72 +27,67 @@ pub struct ValidatedCodeSnapshotV1 {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[serde(tag = "rejection", content = "detail", rename_all = "snake_case")]
 pub enum IntakeRejectionV1 {
-    MissingReceipt,
-    UnsanitizedInput,
+    InvalidSnapshot,
     StaleSnapshot,
     MixedSnapshot,
-    IncompatibleSanitizerRevision,
 }
 
 /// The intake validation contract (Plan 25 phase 2). This is the only legal
 /// entry into the indexer: architecture tests construct the indexer through
 /// `CodeIndexIntake` and the projection sink only.
 pub trait CodeIndexIntake {
-    /// Validate one sanitized snapshot, rejecting missing, stale,
-    /// mixed-snapshot, or unsanitized input before any parsing occurs.
+    /// Validate one snapshot, rejecting stale, mixed, or invalid
+    /// input before any parsing occurs.
     fn validate(
         &self,
-        snapshot: SanitizedCodeSnapshotV1,
+        snapshot: CodeSnapshotV1,
     ) -> Result<ValidatedCodeSnapshotV1, IntakeRejectionV1>;
 
-    /// Mint an opaque capability for one admitted sanitized snapshot.
-    fn admit(
-        &self,
-        snapshot: SanitizedCodeSnapshotV1,
-    ) -> Result<SanitizedSnapshotCapabilityV1, IntakeRejectionV1>;
+    /// Mint an opaque capability for one admitted snapshot.
+    fn admit(&self, snapshot: CodeSnapshotV1) -> Result<AdmittedSnapshotV1, IntakeRejectionV1>;
 
     /// Bind one raw extraction input to an admitted snapshot capability.
     fn bind_file(
         &self,
-        capability: &SanitizedSnapshotCapabilityV1,
+        capability: &AdmittedSnapshotV1,
         project_id: &ProjectId,
         file: ValidatedCodeFileV1,
-    ) -> Result<ReceiptBoundCodeFileV1, IntakeRejectionV1>;
+    ) -> Result<BoundCodeFileV1, IntakeRejectionV1>;
 }
 
 /// Domain separator for the canonical intake digest (Plan 25: digests are
 /// domain-separated so cross-contract collisions are impossible).
 pub const INTAKE_DIGEST_SEPARATOR: &str = "tracedecay.code-index-intake.v1";
 
-/// Content digest over byte-exact sanitized source.
+/// Content digest over byte-exact source.
 pub fn content_digest(bytes: &[u8]) -> ContentDigest {
     ContentDigest::of_bytes(bytes)
 }
 
-/// Opaque proof that [`CodeIndexIntake::admit`] accepted one exact sanitized
+/// Opaque proof that [`CodeIndexIntake::admit`] accepted one exact
 /// snapshot. It is intentionally neither deserializable nor publicly
 /// constructible: only the intake boundary can mint source authority.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SanitizedSnapshotCapabilityV1 {
+pub struct AdmittedSnapshotV1 {
     snapshot: ValidatedCodeSnapshotV1,
 }
 
-impl SanitizedSnapshotCapabilityV1 {
+impl AdmittedSnapshotV1 {
     /// The immutable validated snapshot bound to this capability.
     pub fn snapshot(&self) -> &ValidatedCodeSnapshotV1 {
         &self.snapshot
     }
 }
 
-/// Opaque extraction input whose bytes, file digest, snapshot digest, and
-/// sanitization receipts were bound by [`CodeIndexIntake::bind_file`].
+/// Opaque extraction input whose bytes, file digest, and snapshot digest were
+/// bound by [`CodeIndexIntake::bind_file`].
 ///
 /// It names repository content, never the worktree or branch holding it:
 /// linked worktrees sealing identical files hold identical file pages, and
 /// each generation binds its own snapshot's worktree and reference.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct ReceiptBoundCodeFileAuthorityV1 {
+pub struct BoundCodeFileAuthorityV1 {
     pub project_id: ProjectId,
     pub repository_id: RepositoryId,
     pub logical_path: String,
@@ -103,18 +95,18 @@ pub struct ReceiptBoundCodeFileAuthorityV1 {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ReceiptBoundCodeFileV1 {
+pub struct BoundCodeFileV1 {
     file: ValidatedCodeFileV1,
-    authority: ReceiptBoundCodeFileAuthorityV1,
+    authority: BoundCodeFileAuthorityV1,
 }
 
-impl ReceiptBoundCodeFileV1 {
-    /// The byte-exact sanitized source authorized for extraction and chunking.
-    pub fn sanitized_bytes(&self) -> &[u8] {
-        &self.file.sanitized_bytes
+impl BoundCodeFileV1 {
+    /// The byte-exact source authorized for extraction and chunking.
+    pub fn source_bytes(&self) -> &[u8] {
+        &self.file.source_bytes
     }
 
-    pub fn authority(&self) -> &ReceiptBoundCodeFileAuthorityV1 {
+    pub fn authority(&self) -> &BoundCodeFileAuthorityV1 {
         &self.authority
     }
 
@@ -123,7 +115,7 @@ impl ReceiptBoundCodeFileV1 {
     }
 }
 
-impl Deref for ReceiptBoundCodeFileV1 {
+impl Deref for BoundCodeFileV1 {
     type Target = ValidatedCodeFileV1;
 
     fn deref(&self) -> &Self::Target {
@@ -131,46 +123,37 @@ impl Deref for ReceiptBoundCodeFileV1 {
     }
 }
 
-/// Registry-backed sanitized intake validator.
+/// Registry-backed intake validator.
 ///
 /// Admission checks, in order:
 ///
-/// 1. `MissingReceipt`, no sanitization receipts bind the snapshot.
-/// 2. `IncompatibleSanitizerRevision`, the snapshot's sanitizer revision is
-///    not the revision this indexer was built for.
-/// 3. `StaleSnapshot`, the snapshot is older than the configured maximum
+/// 1. `StaleSnapshot`, the snapshot is older than the configured maximum
 ///    age relative to the validator's reference time (only when a staleness
 ///    bound is configured).
-/// 4. `MixedSnapshot`, the snapshot fails single-snapshot canonical
-///    structure: duplicate or unordered receipts, duplicate file occurrence
+/// 2. `MixedSnapshot`, the snapshot fails single-snapshot canonical
+///    structure: duplicate file occurrence
 ///    identities or logical paths, or non-canonical file ordering (the
 ///    domain contract's snapshot validation owns these rules).
-/// 5. `UnsanitizedInput`, the snapshot fails sanitized-file canonical
+/// 3. `InvalidSnapshot`, the snapshot fails file canonical
 ///    structure (empty or non-canonical logical path, a `Present` file with
 ///    no declared language), or a `Present` file declares a language the
 ///    language registry does not know, capture must mark such files
 ///    `UnsupportedLanguage`, `Ignored`, `Binary`, or `Generated` instead of
-///    presenting them as sanitized source.
+///    presenting them as source.
 ///
 /// The validator is pure: `reference_time` is supplied at construction so
 /// validation is deterministic for a given validator instance.
-pub struct SanitizedCodeIntake<R: LanguageRegistry> {
+pub struct SnapshotCodeIntake<R: LanguageRegistry> {
     registry: R,
-    expected_sanitizer_revision: SanitizerRevision,
     reference_time: UtcMicros,
     max_snapshot_age_micros: Option<i64>,
 }
 
-impl<R: LanguageRegistry> SanitizedCodeIntake<R> {
+impl<R: LanguageRegistry> SnapshotCodeIntake<R> {
     /// Create an intake validator with no staleness bound.
-    pub fn new(
-        registry: R,
-        expected_sanitizer_revision: SanitizerRevision,
-        reference_time: UtcMicros,
-    ) -> Self {
+    pub fn new(registry: R, reference_time: UtcMicros) -> Self {
         Self {
             registry,
-            expected_sanitizer_revision,
             reference_time,
             max_snapshot_age_micros: None,
         }
@@ -191,14 +174,8 @@ impl<R: LanguageRegistry> SanitizedCodeIntake<R> {
 
     fn validate_snapshot(
         &self,
-        snapshot: SanitizedCodeSnapshotV1,
+        snapshot: CodeSnapshotV1,
     ) -> Result<ValidatedCodeSnapshotV1, IntakeRejectionV1> {
-        if snapshot.sanitization_receipts.is_empty() {
-            return Err(IntakeRejectionV1::MissingReceipt);
-        }
-        if snapshot.sanitizer_revision != self.expected_sanitizer_revision {
-            return Err(IntakeRejectionV1::IncompatibleSanitizerRevision);
-        }
         if let Some(max_age) = self.max_snapshot_age_micros {
             let age = self.reference_time.0.saturating_sub(snapshot.captured_at.0);
             if age > max_age {
@@ -206,7 +183,7 @@ impl<R: LanguageRegistry> SanitizedCodeIntake<R> {
             }
         }
 
-        // Single-snapshot canonical structure and per-file sanitized form
+        // Single-snapshot canonical structure and per-file form
         // are owned by the domain contract; map its errors to typed
         // rejections.
         snapshot.validate().map_err(|error| rejection_for(&error))?;
@@ -221,11 +198,11 @@ impl<R: LanguageRegistry> SanitizedCodeIntake<R> {
                     .is_some_and(|language| self.registry.descriptor(language).is_some())
         });
         if !admitted {
-            return Err(IntakeRejectionV1::UnsanitizedInput);
+            return Err(IntakeRejectionV1::InvalidSnapshot);
         }
 
         let intake_digest = canonical_sha256(&(INTAKE_DIGEST_SEPARATOR, &snapshot))
-            .expect("sanitized snapshots serialize canonically");
+            .expect("snapshots serialize canonically");
         Ok(ValidatedCodeSnapshotV1 {
             snapshot,
             intake_digest,
@@ -237,28 +214,22 @@ impl<R: LanguageRegistry> SanitizedCodeIntake<R> {
 /// Map a domain snapshot-validation error to the typed intake rejection.
 fn rejection_for(error: &DomainError) -> IntakeRejectionV1 {
     match error {
-        // Duplicate or non-canonically-ordered receipts, occurrences, or
+        // Duplicate or non-canonically-ordered occurrences or
         // paths mean the input mixes snapshots.
         DomainError::DuplicateId { .. } => IntakeRejectionV1::MixedSnapshot,
-        DomainError::NonCanonical { field }
-            if *field == "snapshot sanitization receipt order"
-                || *field == "snapshot file order" =>
-        {
+        DomainError::NonCanonical { field } if *field == "snapshot file order" => {
             IntakeRejectionV1::MixedSnapshot
         }
-        DomainError::Empty { field } if *field == "snapshot sanitization receipts" => {
-            IntakeRejectionV1::MissingReceipt
-        }
         // Everything else (logical-path form, present-without-language,
-        // non-canonical identities) is unsanitized input.
-        _ => IntakeRejectionV1::UnsanitizedInput,
+        // non-canonical identities) is invalid input.
+        _ => IntakeRejectionV1::InvalidSnapshot,
     }
 }
 
-impl<R: LanguageRegistry> CodeIndexIntake for SanitizedCodeIntake<R> {
+impl<R: LanguageRegistry> CodeIndexIntake for SnapshotCodeIntake<R> {
     fn validate(
         &self,
-        snapshot: SanitizedCodeSnapshotV1,
+        snapshot: CodeSnapshotV1,
     ) -> Result<ValidatedCodeSnapshotV1, IntakeRejectionV1> {
         {
             let _span = tracing::trace_span!("code_index.intake.validation").entered();
@@ -266,33 +237,30 @@ impl<R: LanguageRegistry> CodeIndexIntake for SanitizedCodeIntake<R> {
         }
     }
 
-    fn admit(
-        &self,
-        snapshot: SanitizedCodeSnapshotV1,
-    ) -> Result<SanitizedSnapshotCapabilityV1, IntakeRejectionV1> {
+    fn admit(&self, snapshot: CodeSnapshotV1) -> Result<AdmittedSnapshotV1, IntakeRejectionV1> {
         {
             let _span = tracing::trace_span!("code_index.intake.admission").entered();
             self.validate_snapshot(snapshot)
-                .map(|snapshot| SanitizedSnapshotCapabilityV1 { snapshot })
+                .map(|snapshot| AdmittedSnapshotV1 { snapshot })
         }
     }
 
     fn bind_file(
         &self,
-        capability: &SanitizedSnapshotCapabilityV1,
+        capability: &AdmittedSnapshotV1,
         project_id: &ProjectId,
         file: ValidatedCodeFileV1,
-    ) -> Result<ReceiptBoundCodeFileV1, IntakeRejectionV1> {
+    ) -> Result<BoundCodeFileV1, IntakeRejectionV1> {
         crate::observe::measure_hot_loop!("code_index.intake.bind_file", {
             if project_id.validate().is_err() {
-                return Err(IntakeRejectionV1::UnsanitizedInput);
+                return Err(IntakeRejectionV1::InvalidSnapshot);
             }
             if file.snapshot_digest != capability.snapshot.intake_digest
                 || file.file.disposition != SnapshotFileDispositionV1::Present
-                || content_digest(&file.sanitized_bytes) != file.file.content_digest
-                || std::str::from_utf8(&file.sanitized_bytes).is_err()
+                || content_digest(&file.source_bytes) != file.file.content_digest
+                || std::str::from_utf8(&file.source_bytes).is_err()
             {
-                return Err(IntakeRejectionV1::UnsanitizedInput);
+                return Err(IntakeRejectionV1::InvalidSnapshot);
             }
             let snapshot = &capability.snapshot.snapshot;
             // Admission validates unique paths in canonical order. Full row
@@ -303,15 +271,15 @@ impl<R: LanguageRegistry> CodeIndexIntake for SanitizedCodeIntake<R> {
                 .ok()
                 .map(|index| &snapshot.files[index]);
             if admitted_file != Some(&file.file) {
-                return Err(IntakeRejectionV1::UnsanitizedInput);
+                return Err(IntakeRejectionV1::InvalidSnapshot);
             }
-            let authority = ReceiptBoundCodeFileAuthorityV1 {
+            let authority = BoundCodeFileAuthorityV1 {
                 project_id: project_id.clone(),
                 repository_id: snapshot.repository.clone(),
                 logical_path: file.file.logical_path.clone(),
                 content_digest: file.file.content_digest.clone(),
             };
-            Ok(ReceiptBoundCodeFileV1 { file, authority })
+            Ok(BoundCodeFileV1 { file, authority })
         })
     }
 }
@@ -320,8 +288,8 @@ impl<R: LanguageRegistry> CodeIndexIntake for SanitizedCodeIntake<R> {
 mod tests {
     use super::*;
     use tracedecay_domain::{
-        CommitId, ContentDigest, FileOccurrenceId, LanguageId, RefId, RepositoryId,
-        SanitizationReceiptId, SanitizedCodeFileV1, WorktreeId,
+        CodeSnapshotFileV1, CommitId, ContentDigest, FileOccurrenceId, LanguageId, RefId,
+        RepositoryId, WorktreeId,
     };
 
     use crate::languages::StaticLanguageRegistry;
@@ -330,16 +298,12 @@ mod tests {
         ContentDigest::new(format!("sha256:{}", byte.to_string().repeat(64))).expect("valid digest")
     }
 
-    fn receipt(name: &str) -> SanitizationReceiptId {
-        SanitizationReceiptId::new(format!("receipt.{name}")).expect("valid receipt id")
-    }
-
     fn lang(name: &str) -> LanguageId {
         LanguageId::new(name).expect("valid language id")
     }
 
-    fn present_file(occurrence: &str, path: &str, language: &str) -> SanitizedCodeFileV1 {
-        SanitizedCodeFileV1 {
+    fn present_file(occurrence: &str, path: &str, language: &str) -> CodeSnapshotFileV1 {
+        CodeSnapshotFileV1 {
             file_occurrence_id: FileOccurrenceId::new(format!("file.{occurrence}"))
                 .expect("valid occurrence id"),
             logical_path: path.to_owned(),
@@ -349,18 +313,16 @@ mod tests {
         }
     }
 
-    fn snapshot(mut files: Vec<SanitizedCodeFileV1>) -> SanitizedCodeSnapshotV1 {
+    fn snapshot(mut files: Vec<CodeSnapshotFileV1>) -> CodeSnapshotV1 {
         files.sort_by(|left, right| {
             (&left.logical_path, &left.file_occurrence_id)
                 .cmp(&(&right.logical_path, &right.file_occurrence_id))
         });
-        SanitizedCodeSnapshotV1 {
+        CodeSnapshotV1 {
             repository: RepositoryId::new("repo.fixture").expect("valid repo id"),
             worktree: Some(WorktreeId::new("worktree.fixture").expect("valid worktree id")),
             reference: Some(RefId::new("refs/heads/main").expect("valid ref id")),
             source_revision: Some(CommitId::new("commit.fixture").expect("valid commit id")),
-            sanitizer_revision: SanitizerRevision::new("sanitizer.v1").expect("valid revision"),
-            sanitization_receipts: vec![receipt("one")],
             content_identity: digest('b'),
             captured_at: UtcMicros(1_000_000),
             files,
@@ -368,33 +330,8 @@ mod tests {
         }
     }
 
-    fn intake() -> SanitizedCodeIntake<StaticLanguageRegistry> {
-        SanitizedCodeIntake::new(
-            StaticLanguageRegistry::new(),
-            SanitizerRevision::new("sanitizer.v1").expect("valid revision"),
-            UtcMicros(2_000_000),
-        )
-    }
-
-    #[test]
-    fn rejects_missing_receipts() {
-        let mut snapshot = snapshot(vec![present_file("one", "src/main.rs", "rust")]);
-        snapshot.sanitization_receipts.clear();
-        assert_eq!(
-            intake().validate(snapshot),
-            Err(IntakeRejectionV1::MissingReceipt)
-        );
-    }
-
-    #[test]
-    fn rejects_incompatible_sanitizer_revision() {
-        let mut snapshot = snapshot(vec![present_file("one", "src/main.rs", "rust")]);
-        snapshot.sanitizer_revision =
-            SanitizerRevision::new("sanitizer.v0").expect("valid revision");
-        assert_eq!(
-            intake().validate(snapshot),
-            Err(IntakeRejectionV1::IncompatibleSanitizerRevision)
-        );
+    fn intake() -> SnapshotCodeIntake<StaticLanguageRegistry> {
+        SnapshotCodeIntake::new(StaticLanguageRegistry::new(), UtcMicros(2_000_000))
     }
 
     #[test]
@@ -433,44 +370,30 @@ mod tests {
             intake().validate(duplicate_path),
             Err(IntakeRejectionV1::MixedSnapshot)
         );
-        // Duplicate (and therefore non-canonically ordered) receipts.
-        let mut duplicate_receipt = snapshot(vec![present_file("one", "src/a.rs", "rust")]);
-        duplicate_receipt.sanitization_receipts.push(receipt("one"));
-        assert_eq!(
-            intake().validate(duplicate_receipt),
-            Err(IntakeRejectionV1::MixedSnapshot)
-        );
-        // Non-canonically ordered receipts.
-        let mut unordered_receipts = snapshot(vec![present_file("one", "src/a.rs", "rust")]);
-        unordered_receipts.sanitization_receipts = vec![receipt("two"), receipt("one")];
-        assert_eq!(
-            intake().validate(unordered_receipts),
-            Err(IntakeRejectionV1::MixedSnapshot)
-        );
     }
 
     #[test]
-    fn rejects_unsanitized_present_files_and_admits_explicit_dispositions() {
-        // A present file without a declared language is unsanitized input.
+    fn rejects_invalid_present_files_and_admits_explicit_dispositions() {
+        // A present file without a declared language is invalid input.
         let mut no_language = present_file("one", "src/main.rs", "rust");
         no_language.language = None;
         assert_eq!(
             intake().validate(snapshot(vec![no_language])),
-            Err(IntakeRejectionV1::UnsanitizedInput)
+            Err(IntakeRejectionV1::InvalidSnapshot)
         );
         // A present file declaring an unregistered language must have been
-        // marked unsupported by capture; presenting it is unsanitized input.
+        // marked unsupported by capture; presenting it is invalid input.
         let unknown_language = present_file("one", "src/main.rs", "not-a-language");
         assert_eq!(
             intake().validate(snapshot(vec![unknown_language])),
-            Err(IntakeRejectionV1::UnsanitizedInput)
+            Err(IntakeRejectionV1::InvalidSnapshot)
         );
-        // A non-canonical logical path is unsanitized input.
+        // A non-canonical logical path is invalid input.
         let mut bad_path = present_file("one", "src/main.rs", "rust");
         bad_path.logical_path = "/absolute/main.rs".to_owned();
         assert_eq!(
             intake().validate(snapshot(vec![bad_path])),
-            Err(IntakeRejectionV1::UnsanitizedInput)
+            Err(IntakeRejectionV1::InvalidSnapshot)
         );
         // Explicit capture dispositions for an unresolvable file admit.
         for disposition in [
@@ -481,7 +404,7 @@ mod tests {
             SnapshotFileDispositionV1::Generated,
             SnapshotFileDispositionV1::UnsupportedLanguage,
         ] {
-            let file = SanitizedCodeFileV1 {
+            let file = CodeSnapshotFileV1 {
                 language: None,
                 disposition,
                 ..present_file("one", "src/main.unknownext", "rust")

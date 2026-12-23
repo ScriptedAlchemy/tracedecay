@@ -2,13 +2,15 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, realpath, rm, unlink, writeFile } from 'node:fs/promises';
+import { copyFile, cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import * as Effect from 'effect/Effect';
 import { readFileBytes } from '../src/core/evidenceFreshness.ts';
+import { untracedTests } from '../src/core/projectCode.ts';
 import { openStandaloneQueries } from '../standalone.mjs';
+import { nativeAddon } from './engineResources.mjs';
 
 // Caller-level checks for the standalone code reader: the CLI and the scoped
 // API bind one named Git root and withhold answers whose cited files changed.
@@ -41,7 +43,7 @@ async function scratch(t) {
     assert.ifError(result.error);
     return { status: result.status, stderr: result.stderr, value: result.stdout ? JSON.parse(result.stdout) : undefined };
   };
-  return { directory, repository, run };
+  return { directory, repository, run, env };
 }
 
 // Simulates a save that lands after the native read but before the answer
@@ -158,6 +160,111 @@ test('a Git timeout gets retry advice instead of path or symbol advice', { skip:
   const recovered = query(callers);
   assert.equal(recovered.status, 0, recovered.stderr);
   assert.deepEqual(recovered.value.sourceDigests, current.value.sourceDigests);
+});
+
+test('a survey that runs out of time gets retry advice on every page', { skip: process.platform === 'win32' }, async t => {
+  const { repository, run } = await scratch(t);
+  const root = await repository('a', Object.fromEntries(Array.from({ length: 14 }, (_, i) => [`file-${i}.ts`, definition])));
+  const survey = request => run(root, '--survey', JSON.stringify(request));
+  const first = { directory: '', offset: 0, branches: false };
+  const page = survey(first);
+  assert.equal(page.status, 0, page.stderr);
+  const second = { ...first, ...page.value.next };
+  assert.equal(second.offset, 12);
+  const exclude = join(root, '.git', 'info', 'exclude');
+  await unlink(exclude);
+  execFileSync('mkfifo', [exclude]);
+  for (const request of [first, second]) {
+    const { status, value } = survey(request);
+    assert.equal(status, 1);
+    assert.deepEqual(value, { state: 'unavailable', diagnostic: { checkoutPath: root, query: request,
+      recovery: `Git did not finish reading "${root}" in time, so the request was not checked. ` +
+        'Retry the query once other Git work in the checkout has finished.' } });
+  }
+  await unlink(exclude);
+  assert.equal(survey(second).status, 0, 'The same page answers once Git does.');
+  // A failure that is not a timeout keeps its own advice.
+  await writeFile(join(root, '.git', 'index'), 'invalid Git index');
+  assert.doesNotMatch(survey(first).value.diagnostic.recovery, /in time/);
+});
+
+test('tests of a function in a dense test file are exactly the ones that reach it', async t => {
+  const { repository, run } = await scratch(t);
+  // 2,000 tests. One in 100 calls greet directly, one in 100 through a helper, and the rest call something else.
+  const reaches = i => i % 100 === 0 ? 'greet()' : i % 100 === 1 ? 'viaHelper()' : 'other()';
+  const root = await repository('a', {
+    'defs.ts': definition + 'export function other() { return 2; }\n',
+    'defs.test.ts': 'import { greet, other } from "./defs";\nfunction viaHelper() { return greet(); }\n' +
+      Array.from({ length: 2000 }, (_, i) => `export function case${i}() { return ${reaches(i)}; }`).join('\n') + '\n',
+  });
+  const { status, stderr, value } = run(root, '--project-code', JSON.stringify({ operation: 'tests', symbol: greet, limit: 200 }));
+  assert.equal(status, 0, stderr);
+  assert.equal(value.coverage.limitations.includes(untracedTests), false);
+  assert.equal(value.coverage.resultLimitReached, false);
+  const [group] = value.symbolGroups;
+  const name = new Map(value.nodes.map(node => [node.id, node.name]));
+  const expected = ['viaHelper', ...Array.from({ length: 2000 }, (_, i) => i).filter(i => i % 100 < 2).map(i => 'case' + i)];
+  assert.deepEqual(group.tests.map(id => name.get(id)).sort(), expected.sort());
+});
+
+test('tests that reach too much to trace are refused quickly and still name the symbol', async t => {
+  const { repository, run } = await scratch(t);
+  // Each of 8,000 tests also reaches every later one: 32 million in total, or about 14 GB if retained.
+  const chain = 'import { greet } from "./defs";\n' + Array.from({ length: 8000 }, (_, i) =>
+    `export function case${i}() { return ${i < 7999 ? `case${i + 1}` : 'greet'}(); }`).join('\n') + '\n';
+  const root = await repository('a', { 'defs.ts': definition, 'defs.test.ts': chain });
+  const tests = symbol => run(root, '--project-code', JSON.stringify({ operation: 'tests', symbol }));
+  const { status, stderr, value } = tests(greet);
+  assert.equal(status, 0, stderr + JSON.stringify(value));
+  assert.equal(value.selection.state, 'matched');
+  assert.deepEqual(value.nodes.map(node => node.name), ['greet']);
+  assert.deepEqual([value.edges, value.symbolGroups, value.coverage.resultLimitReached], [[], undefined, true]);
+  assert.ok(value.coverage.limitations.includes(untracedTests));
+  assert.deepEqual(value.sourceDigests.map(row => row.path), ['defs.ts']);
+
+  assert.equal(tests({ name: 'absent', filePath: 'defs.ts' }).value.selection.state, 'not-found');
+  const missing = tests({ name: 'greet', filePath: 'missing.ts' });
+  assert.equal(missing.status, 1);
+  assert.match(missing.value.diagnostic.recovery, /^Check that the requested path or symbol exists/);
+});
+
+test('a missing or broken code engine says how to get it, not to check the path or symbol', async t => {
+  const { directory, repository, env } = await scratch(t);
+  const root = await repository('a', { 'defs.ts': definition, 'caller.ts': caller });
+  // The packed application and a source checkout keep the engine at the same relative path.
+  const application = join(directory, 'application');
+  const source = resolve(import.meta.dirname, '../../..');
+  const omit = new Set(['node_modules', 'test', 'dist'].map(name => join(source, 'plugin/t3', name)));
+  await cp(join(source, 'plugin/t3'), join(application, 'plugin/t3'), { recursive: true, filter: file => !omit.has(file) });
+  await symlink(join(source, 'plugin/t3/node_modules'), join(application, 'plugin/t3/node_modules'), 'junction');
+  await symlink(join(source, 'dashboard'), join(application, 'dashboard'), 'junction');
+  const engine = join(application, 'bazel-bin/crates/tracedecay-engine-node');
+  await mkdir(engine, { recursive: true });
+  const run = (...args) => {
+    const { status, stdout } = spawnSync(process.execPath, [join(application, 'plugin/t3/standalone.mjs'), root, ...args],
+      { cwd: directory, env, encoding: 'utf8', timeout: 30_000 });
+    return { status, value: JSON.parse(stdout) };
+  };
+  const survey = { directory: '', offset: 0, branches: false };
+  const check = () => {
+    for (const [option, request] of [['--project-code', callers], ['--project-code', { operation: 'status' }], ['--survey', survey]]) {
+      const { status, value } = run(option, JSON.stringify(request));
+      assert.equal(status, 1);
+      assert.deepEqual(value, { state: 'unavailable', diagnostic: { checkoutPath: root, query: request,
+        recovery: 'The code engine could not be loaded, so the request was not checked. If you installed TraceDecay, reinstall it on ' +
+          'this machine. In a source checkout, run `bazel build //crates/tracedecay-engine-node:addon`, which writes ' +
+          'bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node.' } });
+    }
+  };
+  check();
+  await writeFile(join(engine, 'tracedecay-engine-node.node'), 'misnamed');
+  check();
+  const addon = join(engine, 'tracedecay_engine_node.node');
+  await writeFile(addon, 'not a native library');
+  check();
+  await rm(addon);
+  await copyFile(nativeAddon, addon);
+  assert.equal(run('--project-code', JSON.stringify(callers)).status, 0);
 });
 
 test('the CLI binds one repository: another repository\'s file is not found and its subdirectory is refused', async t => {

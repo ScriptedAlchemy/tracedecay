@@ -172,7 +172,7 @@ test('a companion holds one release with distinct, explicit targets', () => {
   assert.throws(() => selectVariant([glibc], { ...glibc, napi: 7 }), /compatible artifact/);
   // The refusal names what the release offers and the recovery paths.
   assert.throws(() => selectVariant([glibc, variant('darwin', 'arm64')], { platform: 'darwin', architecture: 'x64', napi: 10 }),
-    /for darwin-x64, Node-API 10\. This release provides linux-x64-glibc \(Node-API 8\+\), darwin-arm64 \(Node-API 8\+\)\. .*JS-only build/);
+    /for darwin-x64, Node-API 10\. This release provides linux-x64-glibc \(Node-API 8\+\), darwin-arm64 \(Node-API 8\+\)\. TraceDecay does not support this host\. Run the T3 server on one of those targets\. Browsers and paired clients need no addon\.$/);
   assert.throws(() => companionManifest([{ ...glibc, minNapi: 0 }]), /Invalid variant/);
   assert.throws(() => companionManifest([{ ...glibc, libc: 'other' }]), /Unsupported/);
   assert.throws(() => companionManifest([{ ...glibc, architecture: 'ia32' }]), /Unsupported/);

@@ -14,10 +14,10 @@ import { finishSurface } from './surfaces.ts';
 // outcome. The theme picks the back wall and one fixture so neighbouring
 // buildings read differently. It carries no claim about the code.
 
+/** A project's gate has boards of its own. */
+type HouseTheme = Exclude<CivicTheme, 'gatehouse'>;
 type Finish = { wall: string; rug: string; trim: string };
-const themes: Record<CivicTheme, Finish> = {
-  archive: { wall: '#8c7a5c', rug: '#5a4a2c', trim: '#c9a25a' },
-  gatehouse: { wall: '#7d7466', rug: '#3c5c6e', trim: '#d0a85a' },
+const themes: Record<HouseTheme, Finish> = {
   home: { wall: '#b08158', rug: '#8a3b33', trim: '#e0b366' },
   hall: { wall: '#94704a', rug: '#6e2730', trim: '#e2b552' },
   workshop: { wall: '#9a6a44', rug: '#5d4630', trim: '#c58a3e' },
@@ -45,19 +45,7 @@ function shell(p: T.Object3D, finish: Finish) {
 }
 
 // One fixture per theme sits at the left of every bay.
-const fixtures: Record<CivicTheme, (p: T.Object3D) => void> = {
-  archive(p) {
-    box(p, walnut, -0.68, 0.42, 0.81, 0.36, 0.64, 0.1);
-    for (let row = 0; row < 4; row++) for (const x of [-0.76, -0.6]) {
-      box(p, oakLight, x, 0.19 + row * 0.15, 0.865, 0.13, 0.11, 0.01);
-      ball(p, brass, x, 0.19 + row * 0.15, 0.872, 0.009);
-    }
-  },
-  gatehouse(p) {
-    box(p, walnut, -0.6, 0.78, 0.765, 0.56, 0.36, 0.02);
-    box(p, '#e6cc94', -0.6, 0.78, 0.778, 0.5, 0.3, 0.006);
-    for (const t of [-0.15, 0, 0.15]) box(p, '#7a5535', -0.6 + t, 0.78, 0.783, 0.006, 0.27, 0.002);
-  },
+const fixtures: Record<HouseTheme, (p: T.Object3D) => void> = {
   home(p) {
     box(p, '#7a6a5c', -0.68, 0.32, 0.79, 0.4, 0.44, 0.08);
     box(p, '#2a1a14', -0.68, 0.26, 0.83, 0.24, 0.2, 0.02);
@@ -165,27 +153,6 @@ const furnish: { [K in CivicRoom['kind']]: (p: T.Object3D, room: Extract<CivicRo
       ball(p, brass, x, y, 0.913, 0.01);
     }
   },
-  structure(p, { profile }) {
-    // One shelf per declaration family; a stack grows with its log-scaled count.
-    // Call and import cords hang from the beam only where the sample records them.
-    const families = [[profile.functions, '#5d7047'], [profile.classes, '#3f5f78'], [profile.methods, '#9b7a3c'],
-      [profile.types, '#6b4a6e']] as const;
-    box(p, walnut, 0.24, 0.5, 0.79, 0.64, 0.84, 0.03);
-    families.forEach(([count, tint], i) => {
-      const y = 0.17 + i * 0.2;
-      box(p, oak, 0.24, y, 0.83, 0.6, 0.02, 0.1);
-      const books = count ? Math.min(8, 1 + Math.floor(Math.log2(count + 1))) : 0;
-      for (let b = 0; b < books; b++) box(p, tint, 0.0 + b * 0.065, y + 0.075, 0.83, 0.045, 0.13, 0.075);
-    });
-    if (profile.calls) beam(p, '#5a8ad0', v(0.62, 1.19, 0.86), v(0.62, 1.19 - Math.min(0.5, 0.1 + Math.log10(profile.calls + 1) * 0.2), 0.86), 0.01);
-    if (profile.imports) beam(p, '#c9a25a', v(0.7, 1.19, 0.86), v(0.7, 1.19 - Math.min(0.5, 0.1 + Math.log10(profile.imports + 1) * 0.2), 0.86), 0.01);
-  },
-  link(p, room) {
-    box(p, oakDark, 0.24, 0.5, 0.79, 0.46, 0.8, 0.04);
-    box(p, '#2a3a52', 0.24, 0.48, 0.8, 0.36, 0.7, 0.02);
-    for (let i = 0; i < Math.min(4, room.edges); i++) beam(p, '#5a8ad0', v(0.5, 0.25 + i * 0.12, 0.86), v(0.7, 0.25 + i * 0.12, 0.86), 0.012);
-    lantern(p, 0.62, 0.78, true);
-  },
   branch(p, room) {
     beam(p, oakDark, v(0.24, 0.1, 0.88), v(0.24, 0.95, 0.88), 0.025);
     const ahead = room.ahead ?? 0, behind = room.behind ?? 0;
@@ -205,14 +172,14 @@ const furnish: { [K in CivicRoom['kind']]: (p: T.Object3D, room: Extract<CivicRo
   },
 };
 
-export function civicHouse(parent: T.Group, view: CivicView) {
+export function civicHouse(parent: T.Group, view: CivicView, theme: HouseTheme) {
   const header = group(parent);
   header.name = 'civic-house';
   // Street parcels already carry their disambiguated address. Only the
   // original landmarks need a new lintel above their rooms.
   const landmark = civicBuilding(view.civic.key);
   if (landmark) plate(header, view.civic.title, 0, 3.84, 1.08, 2.89, 0.356);
-  const finish = themes[view.civic.theme];
+  const finish = themes[theme];
   const shown = view.rooms.slice(0, 6);
   // Leave the ground-floor entrance open while the other five bays suffice.
   const slots = shown.length === 1 ? [1] : shown.length === 3 ? [0, 1, 2] : studySlots[shown.length - 1] ?? [];
@@ -223,7 +190,7 @@ export function civicHouse(parent: T.Group, view: CivicView) {
     bay.userData.civicRoom = room.id;
     const fittings = group(bay);
     shell(fittings, finish);
-    fixtures[view.civic.theme](fittings);
+    fixtures[theme](fittings);
     (furnish[room.kind] as (p: T.Object3D, room: CivicRoom) => void)(fittings, room);
     plate(fittings, room.title.length > 34 ? '…' + room.title.slice(-33) : room.title, 0, 1.39, 1.04, 1.85, .285);
     finishSurface(fittings, 'timber', mesh => [oak, oakDark, oakLight, walnut].includes(mesh.userData.tint));
@@ -236,7 +203,7 @@ export function civicHouse(parent: T.Group, view: CivicView) {
     bay.name = 'civic-vacant';
     const fittings = group(bay);
     shell(fittings, finish);
-    fixtures[view.civic.theme](fittings);
+    fixtures[theme](fittings);
     desk(fittings, .18, .9);
     lantern(fittings, .46, .46, false);
     batch(fittings);

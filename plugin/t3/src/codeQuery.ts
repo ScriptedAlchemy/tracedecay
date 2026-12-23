@@ -1,6 +1,8 @@
+import { realpath } from 'node:fs/promises';
 import { isAbsolute, resolve } from 'node:path';
 import { FeatureEvidence, FeatureEvidenceError, type FeatureEvidenceWorkspace } from '@t3tools/plugin-api/feature-evidence';
 import { FeatureDomainReadError, FeatureInvocation, implementFeatureOperation } from '@t3tools/plugin-api/feature-server';
+import { FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { ProjectCodeQueryResult } from './core/projectCode.ts';
@@ -10,7 +12,18 @@ import { readCode, readRepositories } from './codeQueryDefinition.ts';
 export { readCode, readRepositories };
 
 const decodeResult = Schema.decodeUnknownEffect(ProjectCodeQueryResult, { onExcessProperty: 'error' });
+
+// T3's version 1 result has no `identity`, and PR Lens refuses unknown fields. Only the standalone dashboard reads it.
+type CodeSymbol = typeof ProjectCodeQueryResult.Type['nodes'][number];
+const hostSymbol = ({ identity: _identity, ...symbol }: CodeSymbol) => symbol;
 const unavailable = () => new FeatureDomainReadError({ reason: 'unavailable' });
+
+// T3 gives one reason for every worker failure. A checkout that is gone gets the reason the CLI gives for it.
+const workerFailure = Effect.fn('TraceDecay.codeWorkerFailure')(function* (checkout: string) {
+  const missing = yield* Effect.promise(() => realpath(checkout).then(() => false,
+    error => ['ENOENT', 'ENOTDIR', 'ELOOP'].includes(error.code)));
+  return yield* missing ? new FeatureProjectStorageError({ reason: 'invalid-input' }) : unavailable();
+});
 
 export const codeQuery = implementFeatureOperation(readCode, Effect.fn('TraceDecay.codeQuery')(function* ({ repository, ...projectCode }) {
   const { queryProjectWorker, scope } = yield* FeatureInvocation;
@@ -25,13 +38,19 @@ export const codeQuery = implementFeatureOperation(readCode, Effect.fn('TraceDec
     workspace.repositories?.find(row => row.id === repository)?.root;
   const checkout = root(before);
   if (!checkout || !isAbsolute(checkout)) return yield* unavailable();
-  const value = yield* queryProjectWorker('project', 'engine', { projectCode }, repository);
+  const value = yield* queryProjectWorker('project', 'engine', { projectCode }, repository)
+    .pipe(Effect.catch(() => workerFailure(checkout)));
   const result = yield* decodeResult(value).pipe(Effect.mapError(unavailable));
   if (result.operation !== projectCode.operation || result.checkoutPath !== resolve(checkout)) return yield* unavailable();
   const after = yield* readWorkspace;
   if (!activeWorkspace(after, scope, before) || root(after) !== checkout)
     return yield* new FeatureEvidenceError({ reason: 'stale' });
-  return result;
+  return {
+    ...result,
+    matches: result.matches.map(match => ({ ...match, symbol: hostSymbol(match.symbol) })),
+    nodes: result.nodes.map(hostSymbol),
+    selection: { ...result.selection, candidates: result.selection.candidates.map(hostSymbol) },
+  };
 }));
 
 export const codeRepositories = implementFeatureOperation(readRepositories, Effect.fn('TraceDecay.repositories')(function* () {

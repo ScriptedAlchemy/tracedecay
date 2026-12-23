@@ -137,15 +137,13 @@ test('standalone host launches and capture receipts survive fresh processes', as
     const gap = observe('codex', { ...event, turn_id: 'long', last_assistant_message: 'a'.repeat(24001) });
     assert.equal(gap.gap, 'source-truncated');
     assert.equal(gap.cursor, 2);
-    const withheld = observe('codex', { ...event, turn_id: 'withheld',
-      last_assistant_message: 'private evidence [redacted] must stay out of history' });
-    assert.equal(withheld.gap, 'source-withheld');
-    const page = conversation(session, 'export');
-    assert.doesNotMatch(JSON.stringify(page.archive), /private evidence/);
-    assert.equal((await readFile(history)).includes('private evidence'), false);
+    assert.equal(observe('codex', { ...event, turn_id: 'deleted', last_assistant_message: '[redacted]' }).gap, 'source-withheld');
+    const quoted = 'A reply may quote [redacted] or [omitted] and stay whole.';
+    const kept = observe('codex', { ...event, turn_id: 'quoted', last_assistant_message: quoted });
+    assert.equal(conversation(session, 'expand', { runId: kept.runId, revision: kept.revision, budget: 200 }).sources[0].text, quoted);
     conversation(session, 'capture-revoke');
     assert.deepEqual(observe('codex', { ...event, turn_id: 'later' }, 1), { state: 'denied' });
-    assert.deepEqual(conversation(session, 'capture-status'), { state: 'disabled', cursor: 3 });
+    assert.deepEqual(conversation(session, 'capture-status'), { state: 'disabled', cursor: 4 });
   });
 
   await t.test('Codex retains repeated responses across a session resume without turn IDs', async () => {

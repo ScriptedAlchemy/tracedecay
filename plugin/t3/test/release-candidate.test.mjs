@@ -12,13 +12,14 @@ import { promisify } from 'node:util';
 import { gzipSync } from 'node:zlib';
 import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
 import { companionManifest, companionName, pinnedVariants, sha256, targetKey, workerResources } from '../distribution.mjs';
-import { advertisedTargets, checkedPins, packageFile, packageName, readPins, requirePinned, selectPin }
+import { advertisedTargets, checkedPins, packageFile, packageName, readPins, requirePinned, requireUnusedReleaseId, selectPin }
   from '../companion-release.mjs';
 import { packageRelease } from '../package.mjs';
 import { expectedQuery, isolationCheck, receiptKind, requiredChecks } from '../qualification.mjs';
 import { packCandidate, stageImmutableCandidate, stageReviewedCandidate, verifyHostedCandidate, verifyPackages }
   from '../release-candidate.mjs';
 import { traceDecayRelease } from '../src/release.ts';
+import { identity } from '../src/schema.ts';
 import { elf, machO, pe, syntheticBuild } from './syntheticTargets.mjs';
 
 const run = promisify(execFile);
@@ -383,6 +384,45 @@ test('the pin file accepts only complete, increasing release pins', async () => 
     assert.throws(() => requirePinned(both, { ...built, [field]: value }), new RegExp(`names a different ${field}`));
   assert.throws(() => requirePinned(both, { ...built, packages: { ...packages, 'win32-x64': integrity('d') } }),
     /names a different win32-x64 package/);
+});
+
+test('contents that change under a published release ID need the next ID', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'tracedecay-release-id-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', ...args],
+    { cwd: root, encoding: 'utf8', env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } }).trim();
+  const write = async (path, text) => {
+    await mkdir(dirname(join(root, path)), { recursive: true });
+    await writeFile(join(root, path), text);
+  };
+  git('init', '-q');
+  await write('plugin/t3/engine.mjs', 'one');
+  git('add', '.');
+  git('commit', '-qm', 'publish');
+  const published = { format: 1, releases: [pinOfRelease(41, { traceDecayRevision: git('rev-parse', 'HEAD') })] };
+  const check = (releaseId, pins = published) => requireUnusedReleaseId(pins, releaseId, root);
+  await check('tracedecay-v41');
+  // Pins, tests, documentation and unrelated files are not part of a companion.
+  for (const path of ['plugin/t3/companion-pins.json', 'plugin/t3/test/a.test.mjs', 'plugin/t3/README.md', 'docs/a.md'])
+    await write(path, 'changed');
+  git('add', '.');
+  await check('tracedecay-v41');
+  for (const path of ['plugin/t3/engine.mjs', 'crates/a/src/lib.rs', 'dashboard/src/a.tsx']) {
+    await write(path, 'two');
+    git('add', '.');
+    await assert.rejects(check('tracedecay-v41'), /tracedecay-v41 is published with other contents\. Set releaseId .* to tracedecay-v42\./);
+    await check('tracedecay-v42');
+    // Before publication, commits may share an ID.
+    await check('tracedecay-v41', { format: 1, releases: [] });
+    git('reset', '-q', '--hard');
+  }
+  await assert.rejects(check('tracedecay-v40'), /older than the published tracedecay-v41/);
+  const missing = { format: 1, releases: [pinOfRelease(41)] };
+  await assert.rejects(check('tracedecay-v41', missing), /Cannot read the published commit/);
+});
+
+test('this checkout does not reuse a published release ID', async () => {
+  await requireUnusedReleaseId(await readPins(), identity.releaseId, join(import.meta.dirname, '../../..'));
 });
 
 test('a packed candidate has reproducible packages and is reviewed again after a registry download',

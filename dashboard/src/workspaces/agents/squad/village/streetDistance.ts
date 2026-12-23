@@ -1,11 +1,14 @@
 import { MathUtils } from 'three';
-import { maximumLift, nestingRise, rampRun, terraceLift } from './worldPlan.ts';
-import { avenueHeight, avenueOffset, avenuePeriod, firstLane, laneSpacing } from './avenue.ts';
+import { squadHash } from '../layout.ts';
+import { avenueColumn, avenueHeight, avenueOffset, avenuePeriod, avenuePitch, firstLane, laneSpacing } from './avenue.ts';
 
 export const avenue = -.4;
 export function avenueX(z: number) {
   return avenue * MathUtils.smoothstep(z, 0, 4) + avenueOffset(z);
 }
+
+/** The centre of the avenue that owns a point, whichever column it stands in. */
+export const avenueAt = (x: number, z: number) => avenueX(z) + avenueColumn(x, z) * avenuePitch;
 
 // Parameterize travel by length along the surfaced geometry, including grade.
 // Use the same sample spacing as the two paving meshes. Binary search lets
@@ -58,16 +61,48 @@ export const parcelSpacing = 5.9;
 export const firstParcel = -6.4;
 // Local +Z at the fitted study's stone step, with paving tucked beneath it.
 export const doorstep = { threshold: 1.5516, landing: .4884, underlap: .2, halfWidth: 1.11 };
-export function laneBend(x: number, lane: number) {
-  const run = Math.max(0, avenueX(lane) - x - 2.5);
-  return 1.48 * Math.sin(run * Math.PI / 13) * MathUtils.smoothstep(run, 0, 4);
+// The lanes along an avenue wind together, each avenue in its own way. Both banks
+// of a creek bend alike, so no house loses the ground behind it. The bend follows
+// from where the avenue stands, so a street never changes shape and the map needs
+// no data to draw it. Every style turns gently enough for its gardens.
+const bends = [
+  { swing: 1.48, turn: 13 }, { swing: -2, turn: 17 }, { swing: 2.6, turn: 23 },
+  { swing: -1.6, turn: 14 }, { swing: 3, turn: 27 }, { swing: -2.8, turn: 25 },
+] as const;
+/** The coast avenue keeps the bend its quay was built around. */
+const styleOf = (column: number) => column < 1 ? 0 : squadHash(String(column)) % bends.length;
+export const bendStyle = (x: number, lane: number) => styleOf(avenueColumn(x, lane));
+function bendAt(run: number, style: number) {
+  const { swing, turn } = bends[style]!;
+  // Straighten past the last garden and before the ridge, where the ground passes to the next avenue.
+  return swing * Math.sin(run * Math.PI / turn) * MathUtils.smoothstep(run, 0, 4) * (1 - MathUtils.smoothstep(run, 35, 51));
 }
+export const laneBend = (x: number, lane: number) =>
+  bendAt(Math.max(0, avenueAt(x, lane) - x - 2.5), bendStyle(x, lane));
 
-export const rampLip = .8;
-export const rampHeight = (run: number, lift: number) => lift * MathUtils.clamp((run - rampLip) / rampRun, 0, 1);
+/** Where the avenue's paving gives way to a lane. */
+export const laneMouth = .8;
 
-const contours = Array.from({ length: 1 + Math.ceil(maximumLift / nestingRise) }, (_, depth) =>
-  measure(6 * parcelSpacing + 1, .1, t => laneBend(avenueX(firstLane) - t, firstLane),
-    t => rampHeight(t, terraceLift(depth))));
+const along = (length: number, style: number) => measure(length, .1, t => bendAt(Math.max(0, t - 2.5), style));
+const lanes = bends.map((_, style) => along(6 * parcelSpacing + 1, style));
+/** Distance along a lane from its avenue. */
+export const laneLength = (style: number) => lanes[style]!;
 
-export const terrace = (lift: number) => contours[Math.round(Math.min(maximumLift, lift) / nestingRise)]!;
+// A cross street follows the lane it extends, from one avenue to the next.
+const crossings = bends.map((_, style) => {
+  const crossing = along(avenuePitch, style);
+  return {
+    length: crossing.distance(avenuePitch),
+    /** Walked from the western avenue, both as an x offset and as a distance. */
+    distance: (east: number) => crossing.distance(avenuePitch) - crossing.distance(avenuePitch - east),
+    east: (distance: number) => avenuePitch - crossing.parameter(crossing.distance(avenuePitch) - distance),
+  };
+});
+/** The cross street that ends at an avenue. */
+export const crossStreet = (column: number) => crossings[styleOf(column)]!;
+/** From the coast avenue to a side avenue along one lane. */
+export function crossDistance(column: number) {
+  let sum = 0;
+  for (let i = 1; i <= column; i++) sum += crossStreet(i).length;
+  return sum;
+}

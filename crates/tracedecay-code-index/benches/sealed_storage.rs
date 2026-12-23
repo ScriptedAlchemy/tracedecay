@@ -54,11 +54,9 @@ use tracedecay_code_index::{
     },
 };
 use tracedecay_domain::{
-    ChunkerRevision, CodeGenerationId, FileOccurrenceId, LanguageId, ManifestDigest,
-    PolicyRevisionId, PrivacyDomainId, ProjectId, ProjectionKeyV1, ProjectionKindV1,
-    RepositoryDirtyStateV1, RepositoryId, SanitizationReceiptId, SanitizedCodeFileV1,
-    SanitizedCodeSnapshotV1, SanitizerRevision, SensitivityLevelV1, SnapshotFileDispositionV1,
-    TreeId, UtcMicros, WorktreeId,
+    ChunkerRevision, CodeGenerationId, CodeSnapshotFileV1, CodeSnapshotV1, FileOccurrenceId,
+    LanguageId, ManifestDigest, ProjectId, ProjectionKeyV1, ProjectionKindV1,
+    RepositoryDirtyStateV1, RepositoryId, SnapshotFileDispositionV1, TreeId, UtcMicros, WorktreeId,
 };
 
 const REPO_ENV: &str = "SEALED_STORAGE_REPO";
@@ -468,7 +466,7 @@ fn request(
                 format!("{}\0{}", source.logical_path, digest.as_str()).as_bytes()
             ))[..32]
         ))?;
-        files.push(SanitizedCodeFileV1 {
+        files.push(CodeSnapshotFileV1 {
             file_occurrence_id: occurrence.clone(),
             logical_path: source.logical_path.clone(),
             language: Some(source.language.clone()),
@@ -477,21 +475,18 @@ fn request(
         });
         captured_files.push(CodeIndexCapturedFileV1 {
             file_occurrence_id: occurrence,
-            sanitized_bytes: Arc::clone(&source.bytes),
-            sensitivity_level: SensitivityLevelV1::Public,
+            source_bytes: Arc::clone(&source.bytes),
         });
     }
     Ok(CodeIndexBuildRequestV1 {
         resident_memory: std::sync::Arc::new(ProcessResidentMemoryV1::new(
             detected_process_resident_memory_limit_v1(),
         )),
-        snapshot: SanitizedCodeSnapshotV1 {
+        snapshot: CodeSnapshotV1 {
             repository: id("repository.sealed-storage")?,
             worktree,
             reference: None,
             source_revision: None,
-            sanitizer_revision: id("sanitizer.sealed-storage.v1")?,
-            sanitization_receipts: vec![id::<SanitizationReceiptId>("receipt.sealed-storage")?],
             content_identity: content_digest(&identity.finalize()),
             captured_at: UtcMicros(sealed_at - 1_000_000),
             files,
@@ -520,11 +515,7 @@ fn config() -> Result<CodeIndexProductionConfigV1, Box<dyn Error>> {
         include_submodules: false,
         project_id: id::<ProjectId>("project.sealed-storage")?,
         repository: id::<RepositoryId>("repository.sealed-storage")?,
-        sanitizer_revision: id::<SanitizerRevision>("sanitizer.sealed-storage.v1")?,
-        policy_revision: id::<PolicyRevisionId>("policy.sealed-storage.v1")?,
         chunker_revision: id::<ChunkerRevision>("chunker.sealed-storage.v1")?,
-        privacy_domain: id::<PrivacyDomainId>("privacy.sealed-storage")?,
-        privacy_key_epoch: 1,
         max_snapshot_age_micros: None,
     })
 }

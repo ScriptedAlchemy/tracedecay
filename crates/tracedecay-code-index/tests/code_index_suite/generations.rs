@@ -8,9 +8,9 @@ use tracedecay_code_index::intake::INTAKE_DIGEST_SEPARATOR;
 use tracedecay_code_index::intake::ValidatedCodeSnapshotV1;
 use tracedecay_code_index::languages::{LanguageRegistry, StaticLanguageRegistry};
 use tracedecay_domain::{
-    ChunkerRevision, ContentDigest, DomainError, FileOccurrenceId, LanguageId, PrivacyDomainId,
-    RepositoryId, SanitizationReceiptId, SanitizedCodeFileV1, SanitizedCodeSnapshotV1,
-    SanitizerRevision, SnapshotFileDispositionV1, UtcMicros, canonical_sha256,
+    ChunkerRevision, CodeSnapshotFileV1, CodeSnapshotV1, ContentDigest, DomainError,
+    FileOccurrenceId, LanguageId, RepositoryId, SnapshotFileDispositionV1, UtcMicros,
+    canonical_sha256,
 };
 
 use tracedecay_domain::test_fixtures::id;
@@ -19,8 +19,8 @@ fn content_digest(byte: char) -> ContentDigest {
     id(&format!("sha256:{}", byte.to_string().repeat(64)))
 }
 
-fn file(occurrence: &str, path: &str, digest_byte: char) -> SanitizedCodeFileV1 {
-    SanitizedCodeFileV1 {
+fn file(occurrence: &str, path: &str, digest_byte: char) -> CodeSnapshotFileV1 {
+    CodeSnapshotFileV1 {
         file_occurrence_id: id::<FileOccurrenceId>(occurrence),
         logical_path: path.to_owned(),
         language: Some(id::<LanguageId>("rust")),
@@ -29,14 +29,12 @@ fn file(occurrence: &str, path: &str, digest_byte: char) -> SanitizedCodeFileV1 
     }
 }
 
-fn snapshot(files: Vec<SanitizedCodeFileV1>) -> SanitizedCodeSnapshotV1 {
-    SanitizedCodeSnapshotV1 {
+fn snapshot(files: Vec<CodeSnapshotFileV1>) -> CodeSnapshotV1 {
+    CodeSnapshotV1 {
         repository: id::<RepositoryId>("repository.incremental"),
         worktree: None,
         reference: None,
         source_revision: None,
-        sanitizer_revision: id::<SanitizerRevision>("sanitizer.v1"),
-        sanitization_receipts: vec![id::<SanitizationReceiptId>("receipt.incremental")],
         content_identity: content_digest('f'),
         captured_at: UtcMicros(1_000),
         files,
@@ -44,7 +42,7 @@ fn snapshot(files: Vec<SanitizedCodeFileV1>) -> SanitizedCodeSnapshotV1 {
     }
 }
 
-fn validated(snapshot: SanitizedCodeSnapshotV1) -> ValidatedCodeSnapshotV1 {
+fn validated(snapshot: CodeSnapshotV1) -> ValidatedCodeSnapshotV1 {
     let intake_digest =
         canonical_sha256(&(INTAKE_DIGEST_SEPARATOR, &snapshot)).expect("snapshot digest");
     ValidatedCodeSnapshotV1 {
@@ -60,8 +58,6 @@ fn planner() -> GenerationPlanner<StaticLanguageRegistry> {
         id::<RepositoryId>("repository.incremental"),
         StaticLanguageRegistry::new(),
         id::<ChunkerRevision>("chunker.v1"),
-        id::<PrivacyDomainId>("privacy.incremental"),
-        3,
     )
 }
 
@@ -116,8 +112,6 @@ fn retained_call_graph_revisions_reextract_unchanged_sources() {
         StaticLanguageRegistry::try_from_descriptors(previous_descriptors)
             .expect("previous published descriptors"),
         id::<ChunkerRevision>("chunker.daemon.v4"),
-        id::<PrivacyDomainId>("privacy.incremental"),
-        3,
     );
     let current = GenerationPlanner::new(
         id::<tracedecay_domain::ProjectId>("project.incremental"),
@@ -126,8 +120,6 @@ fn retained_call_graph_revisions_reextract_unchanged_sources() {
         id::<ChunkerRevision>(
             tracedecay_code_index::production::DAEMON_CODE_INDEX_CHUNKER_REVISION,
         ),
-        id::<PrivacyDomainId>("privacy.incremental"),
-        3,
     );
     let prior_snapshot = snapshot(
         previous_revisions
@@ -176,11 +168,7 @@ fn explicit_runtime_invalidations_force_typed_full_rebuilds() {
         file("file.a2", "src/a.rs", 'a'),
         file("file.b2", "src/b.rs", 'b'),
     ]));
-    let invalidations = BTreeSet::from([
-        RebuildTriggerV1::SanitizerRevision,
-        RebuildTriggerV1::ChunkerRevision,
-        RebuildTriggerV1::PrivacyKeyEpoch,
-    ]);
+    let invalidations = BTreeSet::from([RebuildTriggerV1::ChunkerRevision]);
 
     let plan = planner
         .plan_increment_with_invalidation(
@@ -195,11 +183,7 @@ fn explicit_runtime_invalidations_force_typed_full_rebuilds() {
     assert!(plan.is_full_rebuild());
     assert_eq!(
         plan.rebuild_triggers,
-        vec![
-            RebuildTriggerV1::SanitizerRevision,
-            RebuildTriggerV1::ChunkerRevision,
-            RebuildTriggerV1::PrivacyKeyEpoch,
-        ]
+        vec![RebuildTriggerV1::ChunkerRevision,]
     );
     assert_eq!(plan.carried_forward, 0);
     assert_eq!(plan.reextract, 2);
@@ -219,11 +203,7 @@ fn invalidation_digest_fences_sibling_generation_identity_and_publication() {
         .expect("prior generation");
     let current = validated(snapshot(vec![file("file.a2", "src/a.rs", 'a')]));
     let no_invalidations = BTreeSet::new();
-    let declared_invalidations = BTreeSet::from([
-        RebuildTriggerV1::SanitizerRevision,
-        RebuildTriggerV1::ChunkerRevision,
-        RebuildTriggerV1::PrivacyKeyEpoch,
-    ]);
+    let declared_invalidations = BTreeSet::from([RebuildTriggerV1::ChunkerRevision]);
 
     let incremental = planner
         .plan_increment(&prior, &prior_snapshot, &current, &BTreeSet::new())

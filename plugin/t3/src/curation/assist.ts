@@ -9,7 +9,6 @@ import { FeatureEvidence, type FeatureEvidenceError } from '@t3tools/plugin-api/
 import { FeatureGeneration, FeatureGenerationError, FeatureProviderSelection } from '@t3tools/plugin-api/feature-generation';
 import {
   FeatureProjectStorage, FeatureProjectStorageError, FeatureProjectStorageWriter, type FeatureProjectCollectionImplementation,
-  type FeatureProjectStorageWrite,
 } from '@t3tools/plugin-api/feature-project-storage';
 import { FeatureInvocation, implementFeatureOperation } from '@t3tools/plugin-api/feature-server';
 import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
@@ -17,7 +16,6 @@ import * as Clock from 'effect/Clock';
 import * as Effect from 'effect/Effect';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
-import { redactCredentials } from '../core/credentials.ts';
 import { runHostedAutomationGeneration } from '../automation/hostedGeneration.ts';
 import { validateCitation } from '../citation.ts';
 import { configuredModel, sameGenerationConsent, storeModel } from '../generationModel.ts';
@@ -27,13 +25,12 @@ import {
   cancelReview, decisionReviewDomain, decisionReviewReceiptCollection, decisionReviewTask, readModelReview, requestReview,
   ReviewBinding, ReviewJob, ReviewProviderOutput, ReviewReceipt, ReviewRecommendation, ReviewState,
 } from './assistDefinition.ts';
+import { clearCheckpoint, collectionId, receiptKey, storedReceipt, type Receipt } from './reviewReceipt.ts';
 import { DecisionFeedback, decisionFeedbackCollection } from './definition.ts';
-import { summaryExcerpt } from '../lcm/hostedSelection.ts';
 
 type Binding = typeof ReviewBinding.Type;
 type State = typeof ReviewState.Type;
 type ReadRecord = NonNullable<FeatureDomainValidationInput['readProjectRecord']>;
-type Receipt = typeof ReviewReceipt.Type;
 type Query = FeatureDomainValidationInput['queryProjectWorker'];
 
 const requestLifetimeMs = 60_000;
@@ -69,28 +66,7 @@ function snapshotState(snapshot: FeatureDomainSnapshot, scope: PluginOperationSc
       snapshot.stateVersion === decisionReviewDomain.stateVersion && validState(snapshot.state)) return snapshot.state;
 }
 
-const receiptKey = (binding: Binding) => createHash('sha256').update(JSON.stringify([
-  binding.path, binding.worktree, binding.digest, binding.decisionRevision,
-])).digest('hex');
-const decodeReceipt = Schema.decodeUnknownEffect(ReviewReceipt);
-const collectionId = decisionReviewReceiptCollection.localId;
-const storedReceipt = Effect.fn('TraceDecay.readReviewReceipt')(function* <R>(
-  read: (id: string, key: string) => Effect.Effect<Effect.Success<ReturnType<ReadRecord>>, 'unavailable', R>, key: string,
-) {
-  const row = yield* read(collectionId, key);
-  if (row.record === null) return { revision: row.revision, receipt: null };
-  if (row.record.key !== key || row.record.schemaVersion !== decisionReviewReceiptCollection.schemaVersion)
-    return yield* Effect.fail(unavailable);
-  const receipt = yield* decodeReceipt(row.record.value).pipe(Effect.mapError(() => unavailable));
-  return { revision: row.revision, receipt };
-});
 const unconfirmedAttempt = (receipt: Receipt | null) => receipt?.outcome === 'dispatched' ? receipt.attempt : undefined;
-// The recommendation is temporary. Replace exactly this stored receipt with its payload-free outcome.
-const clearCheckpoint = (expectedRevision: number, key: string, receipt: Receipt): FeatureProjectStorageWrite => ({
-  collectionId, mutationId: 'settle-review', expectedRevision,
-  expectedRecord: { key, schemaVersion: decisionReviewReceiptCollection.schemaVersion, value: receipt },
-  changes: [{ type: 'put', key, value: { attempt: receipt.attempt, outcome: 'completed' } }],
-});
 
 const readCurrentDecision = Effect.fn('TraceDecay.readCurrentReviewDecision')(function* (
   binding: Binding, read: ReadRecord, queryProjectWorker: Query,
@@ -121,12 +97,7 @@ const readCurrentDecision = Effect.fn('TraceDecay.readCurrentReviewDecision')(fu
         (yield* read(decisionFeedbackCollection.localId, key)).revision !== feedback.revision)
       return yield* Effect.fail(conflict);
   });
-  // Notes saved before credentials were refused can still hold one. The review, its stored
-  // binding and its answer only ever use the redacted note.
-  return { saved: { ...saved, note: redactCredentials(saved.note) }, recheck };
-});
-const withoutCredentials = (answer: Recommendation): Recommendation => ({
-  ...answer, explanation: summaryExcerpt(redactCredentials(answer.explanation), 360).trim(),
+  return { saved, recheck };
 });
 
 const admittedCheckout = Effect.fn('TraceDecay.reviewCheckout')(function* (scope: PluginOperationScope) {
@@ -162,21 +133,22 @@ const checkCurrent = Effect.fn('TraceDecay.checkCurrentReview')(function* (
 
 const reviewTask = defineFeatureTask({
   ...decisionReviewTask, payload: ReviewJob, error: FeatureProjectStorageError,
-  run: Effect.fn('TraceDecay.runModelReview')(function* ({ key, receipt: settledReceipt }) {
+  run: Effect.fn('TraceDecay.runModelReview')(function* ({ key, receipt: attemptReceipt }) {
     const { claim, snapshot, queryProjectWorker, beginThreadRevalidation } = yield* FeatureTaskContext;
     const state = snapshotState(snapshot, claim.scope);
     if (!state) return plan(initial);
-    if (settledReceipt !== undefined) {
-      // Stop or a replacing request cancels the attempt's task before it can settle a saved answer.
-      // This follow-up job never generates. It only removes that answer and keeps the current state.
+    if (state.state !== 'pending' || state.key !== key) {
+      // Stop and a replacing request cancel the attempt's task and queue a settlement job.
+      // Retraction resets the request without cancelling the task. Neither run generates.
+      // Each removes only this attempt's saved answer and keeps the current state.
+      if (attemptReceipt === undefined) return plan(state);
       const storage = yield* FeatureProjectStorage;
       const { revision, receipt } = yield* storedReceipt(
-        (id, record) => storage.read(id, record).pipe(Effect.mapError(() => unavailable)), settledReceipt,
+        (id, record) => storage.read(id, record).pipe(Effect.mapError(() => unavailable)), attemptReceipt,
       ).pipe(Effect.mapError(() => new FeatureProjectStorageError({ reason: 'unavailable' })));
       return receipt?.attempt === key && receipt.checkpoint
-        ? { ...plan(state), projectWrites: [clearCheckpoint(revision, settledReceipt, receipt)] } : plan(state);
+        ? { ...plan(state), projectWrites: [clearCheckpoint(revision, attemptReceipt, receipt)] } : plan(state);
     }
-    if (state.state !== 'pending' || state.key !== key) return plan(state);
     const { binding, expiresAt } = state;
     const unavailablePlan = plan({ state: 'unavailable', binding, key });
     if (!queryProjectWorker) return unavailablePlan;
@@ -187,10 +159,26 @@ const reviewTask = defineFeatureTask({
       const recordKey = receiptKey(binding);
       const read = () => storedReceipt(
         (id, record) => storage.read(id, record).pipe(Effect.mapError(() => unavailable)), recordKey);
+      const retracted = storage.read(decisions.localId, decisionKey(binding.path, binding.decisionRevision)).pipe(
+        Effect.mapBoth({ onFailure: () => unavailable, onSuccess: ({ record }) => record === null }));
+      // T3 refuses this task's plan after a retraction resets its request, so the
+      // answer cannot wait for that commit. Decision revisions are never reused.
+      const dropRetractedAnswer = Effect.gen(function* () {
+        const { revision, receipt } = yield* read();
+        if (receipt?.attempt !== key || !receipt.checkpoint) return;
+        yield* writer.commit(collectionId, {
+          mutationId: 'retracted', expectedRevision: revision,
+          changes: [{ type: 'put', key: recordKey, value: { attempt: key, outcome: 'completed' } }],
+        });
+      }).pipe(retryReceiptConflict);
       // Clear the saved answer in the same commit as the domain result, including an expired recovery.
       const settle = (result: FeatureDomainPlan, expected?: { binding: string; output: Recommendation }) => Effect.gen(function* () {
         const { revision, receipt } = yield* read();
         if (receipt?.attempt !== key || !receipt.checkpoint) return expected ? unavailablePlan : result;
+        if (yield* retracted) {
+          yield* dropRetractedAnswer;
+          return plan({ state: 'stale', binding, key });
+        }
         const { checkpoint } = receipt;
         if (expected && (checkpoint.binding !== expected.binding ||
             checkpoint.output.recommendation !== expected.output.recommendation ||
@@ -292,7 +280,7 @@ const reviewTask = defineFeatureTask({
         accepts: (value: Recommendation) => Result.isSuccess(decodeRecommendation(value)) &&
           !value.explanation.includes(before.saved.note),
         checkpoint: (output: Recommendation) => Effect.gen(function* () {
-          yield* saveOutcome('completed', withoutCredentials(output));
+          yield* saveOutcome('completed', output);
           publishing = true;
         }),
       });
@@ -309,9 +297,8 @@ const reviewTask = defineFeatureTask({
         if ((yield* readBinding.pipe(Effect.orElseSucceed(() => null))) !== fingerprint)
           return yield* settle(staleEvidence ? stalePlan : unavailablePlan);
       }
-      const output = withoutCredentials(result.output);
-      return yield* settle(plan({ state: 'ready', binding, checkoutBinding: before.checkout.binding, ...output }),
-        { binding: fingerprint, output });
+      return yield* settle(plan({ state: 'ready', binding, checkoutBinding: before.checkout.binding, ...result.output }),
+        { binding: fingerprint, output: result.output });
     }).pipe(
       Effect.ensuring(Effect.sync(() => { if (active) activeAttempts.delete(key); })),
       Effect.catch(reason => typeof reason === 'string'
@@ -371,7 +358,7 @@ export const decisionReview = {
         // own receipt, even when both attempts share one decision.
         jobs: [...(replaced ? settlementJob(replaced, settlement) : []), {
           localId: decisionReviewTask.localId, version: decisionReviewTask.version, key,
-          serializationKey: 'decision-review', payload: { key },
+          serializationKey: 'decision-review', payload: { key, receipt: receiptKey(binding) },
         }],
       });
     }),

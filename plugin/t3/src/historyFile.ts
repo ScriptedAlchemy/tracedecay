@@ -38,14 +38,20 @@ export const invalidationTable = `CREATE TABLE tracedecay_invalidations (
   kind TEXT NOT NULL CHECK(kind IN ('erase', 'redact', 'revoke'))
 ) STRICT`;
 export type HistoryInvalidation = { readonly sequence: number; readonly scope: string; readonly kind: 'erase' | 'redact' | 'revoke' };
+export const decisionTable = `CREATE TABLE IF NOT EXISTS tracedecay_decisions (
+  project TEXT NOT NULL, revision INTEGER NOT NULL, path TEXT NOT NULL, record TEXT NOT NULL,
+  PRIMARY KEY (project, revision)
+) STRICT`;
+// No project digest can equal this name. Its rows hold the dashboard map.
+export const landProject = 'dashboard-land';
 // One verdict per saved decision. Its revision fences each replacement.
 export const feedbackTable = `CREATE TABLE tracedecay_decision_feedback (
   project TEXT NOT NULL, revision INTEGER NOT NULL, verdict TEXT, feedbackRevision INTEGER NOT NULL,
   PRIMARY KEY (project, revision)
 ) STRICT, WITHOUT ROWID`;
-// Present only between replacing credentials and rebuilding the file. It holds
-// the confirmed scan, so an interrupted removal can be finished.
-export const removalTable = `CREATE TABLE tracedecay_credential_removal (
+// An earlier release left this table behind when its credential removal was
+// interrupted. Such a history still opens.
+const removalTable = `CREATE TABLE tracedecay_credential_removal (
   scan TEXT NOT NULL
 ) STRICT`;
 const normalizeSql = (sql: string) => sql.replace(/\s+/gu, ' ');
@@ -207,6 +213,8 @@ type OpenOptions = {
   readonly write: boolean;
   readonly busyTimeoutMs?: number;
   readonly expectedIdentity?: string | null;
+  // false: a history that needs recovery is refused as `conflict` instead.
+  readonly recover?: boolean;
 };
 
 export const openPrivateSqlite = Effect.fn('TraceDecay.openPrivateSqlite')(function* (
@@ -260,6 +268,7 @@ const checkJournal = Effect.fn('TraceDecay.checkHistoryJournal')(function* (file
     }
   });
   if (!hot) return;
+  if (options.recover === false) return yield* new ConversationError({ reason: 'conflict' });
   const location = pathToFileURL(file);
   location.searchParams.set('immutable', '1');
   const snapshot = yield* Effect.acquireRelease(

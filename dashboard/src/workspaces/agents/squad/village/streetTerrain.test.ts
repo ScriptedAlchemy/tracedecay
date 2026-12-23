@@ -2,12 +2,13 @@ import * as T from 'three';
 import { expect, it, vi } from 'vitest';
 import { firstLane, quay } from './avenue.ts';
 import { avenueDistance, avenueX } from './streetDistance.ts';
-import { departingLane, districtPlaces, districtRoute, laneBend, laneSpacing, placeTable, setback, streetHeight, surveySize } from './coastalDistrict.ts';
+import { landTable } from './landTable.testHelper.ts';
+import { departingLane, districtPlaces, districtRoute, regionStreet, laneBend, laneSpacing, setback, streetHeight, surveySize, terraceBend } from './coastalDistrict.ts';
 import { coastalStreets } from './coastalStreets.ts';
 import { dispose, v, walkableLayer } from './models.ts';
 import { river } from './springRoutes.ts';
 import { advance } from './walkRoad.ts';
-import { bandLanes, bandSpan, laneZ, maximumLift, nestingRise, rampRun } from './worldPlan.ts';
+import { bandLanes, bandSpan, laneIndex, laneZ } from './worldPlan.ts';
 import { creekHalfWidth, creeksBetween, creekWater } from './streetCreeks.ts';
 
 function distantSite(page: number) {
@@ -78,7 +79,13 @@ it.each([1, 3])('curves before the first parcels (count %i) and joins their lane
       const lip = walker.x - .8;
       expect(down(lip + .005, z, avenue)?.point.y).toBeCloseTo(walker.y, 4);
       expect(down(lip - .005, z, avenue)).toBeUndefined();
-      expect(down(lip - .005, z, grass)?.point.y).toBeCloseTo(sites[0]!.y - .02, 4);
+      // Level beside the gardens, then a bank down to the open ground of the empty lane below.
+      const turf = down(lip - .005, z, grass)!.point.y;
+      if (first - z <= 7.5) expect(turf).toBeCloseTo(sites[0]!.y - .02, 4);
+      else {
+        expect(turf).toBeLessThan(sites[0]!.y - .02);
+        expect(turf).toBeGreaterThan(streetHeight(first - laneSpacing) - .03);
+      }
       expect(down(lip + .005, z, grass)).toBeUndefined();
     }
     const lip = at(first).x - .8;
@@ -218,7 +225,9 @@ it('keeps the harbor open and streams continuous planted ground even on a sparse
         if (x >= site.x && x <= avenueX(site.lane + dz)) {
           expect(soil!.point.y).toBeLessThan(site.y);
           // A band boundary's creek cuts its channel below the street corridor.
-          const z = site.lane + dz;
+          // The channel bends with the lanes on either side of it.
+          const near = laneZ(laneIndex(site.lane + dz));
+          const z = site.lane + dz - (x < avenueX(near) - 2 ? terraceBend(x, near, site.lane + dz - near) : 0);
           if (creeksBetween(z - creekHalfWidth * .45, z + creekHalfWidth * .45).length)
             expect(soil!.point.y).toBeLessThan(creekWater(z));
           else if (!creeksBetween(z - creekHalfWidth, z + creekHalfWidth).length)
@@ -244,7 +253,11 @@ it('keeps the harbor open and streams continuous planted ground even on a sparse
           continue;
         }
         if (part.parent?.name !== 'street-meadow' || radius < 0.1) continue;
-        roots.push(v().applyMatrix4(matrix).applyMatrix4(part.matrixWorld));
+        // A large tree's upper trunk is as thick as a sapling. Its foot is the lowest piece on that spot.
+        const root = v().applyMatrix4(matrix).applyMatrix4(part.matrixWorld);
+        const same = roots.findIndex(({ x, z }) => Math.hypot(x - root.x, z - root.z) < .01);
+        if (same < 0) roots.push(root);
+        else if (root.y < roots[same]!.y) roots[same] = root;
       }
     });
     expect(orchardRoots.length).toBeGreaterThan(0);
@@ -435,34 +448,25 @@ it('streams distant map terrain alongside the retained walk without filling the 
   }
 });
 
-it('raises each terrace by its directory nesting and carries the walker up one continuous ramp', () => {
-  const { scene, streets, focus, down, paving, close } = walk(0);
+it('stands nested folders on the ground they share, however deep they lie', () => {
+  const { streets, focus, down, paving, close } = walk(0);
   try {
     const entries = ['index.ts', 'src/a/b/deep.ts', 'src/a/b/c/d/e/f/deeper.ts'].map((path, parcel) => ({
       path, parcel: parcel * surveySize, folder: false, files: 1, extension: '.ts', changed: 0,
     }));
     const sites = districtPlaces([], { checkoutId: 'local', entries, total: entries.length, largest: [] });
-    const lift = sites.map(site => site.y - streetHeight(site.lane));
-    expect(lift[0]).toBe(0);
-    expect(lift[1]).toBeCloseTo(3 * nestingRise, 9);
-    expect(lift[2]).toBeCloseTo(maximumLift, 9);
+    expect(sites.map(site => site.y)).toEqual(sites.map(site => streetHeight(site.lane)));
     streets.update(sites, []);
     for (const site of sites) {
       const route = districtRoute(site);
-      let previous: T.Vector3 | undefined;
       for (let d = avenueDistance(site.lane) - 1; d <= route.length * 16; d += .1) {
         const { at } = route.position({ path: site.key, side: 0, distance: d / 16, facing: 1 });
         focus(at.z);
         const hit = down(at.x, at.z);
         expect(hit?.point.y, site.label + ' ' + at.toArray().join(', ')).toBeCloseTo(at.y, 3);
         expect((hit?.object as T.Mesh).material).toBe(paving);
-        // A raised terrace has no step: each tenth of a metre climbs at most the ramp's grade.
-        if (previous) expect(Math.abs(at.y - previous.y)).toBeLessThan(.1 * (maximumLift / rampRun) + .02);
-        previous = at;
       }
-      expect(previous!.y).toBeCloseTo(site.y, 9);
     }
-    scene.updateMatrixWorld(true);
   } finally {
     close();
   }
@@ -559,13 +563,14 @@ it('crosses each band boundary on a level bridge whose both ends land on walkabl
   const { scene, streets, focus, down, paving, close } = walk(0);
   try {
     const project = { id: 'neighbour', label: 'Neighbour', group: 'Team' };
-    const table = placeTable([project]);
-    // The last terrace of the coastal band and the neighbour's gate across the creek.
+    const table = landTable(['local', project.id], bandLanes);
+    // The last terrace of one estate and the first of the next, across the creek.
     const last = { path: 'src/last.ts', parcel: (bandLanes - 1) * surveySize, folder: false, files: 1, extension: '.ts', changed: 0 };
-    const sites = districtPlaces([project], { checkoutId: 'local', entries: [last], total: 1, largest: [] }, 0, [], table);
-    const gate = sites.find(site => site.project)!;
-    const [zc] = creeksBetween(gate.lane - laneSpacing, gate.lane);
-    expect(zc).toBe(gate.lane - laneSpacing / 2);
+    const sites = districtPlaces([project], { checkoutId: 'local', entries: [last], total: 1, largest: [] }, 0, [], table, 'local')
+      .concat(regionStreet(project, 'tree', [{ ...last, parcel: 0 }], table, 0));
+    const gate = sites.find(site => site.region)!;
+    const [zc] = creeksBetween(gate.lane - 2 * laneSpacing, gate.lane);
+    expect(zc).toBe(gate.lane - 1.5 * laneSpacing);
     streets.update(sites, []);
     const route = districtRoute(gate);
     const water: T.Mesh[] = [];

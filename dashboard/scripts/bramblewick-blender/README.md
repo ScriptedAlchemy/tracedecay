@@ -1,6 +1,6 @@
 # Blender assets for the playable town
 
-Bramblewick loads two self-contained GLBs. The street kit supplies six building styles, shared by file and folder streets and the nearby resident homes. Each building has six open study bays built into its front. A workshop holds the selected declaration. The game mounts source labels, operation benches and controls using the current checkout and file digest. Keep repository data out of the asset files.
+Bramblewick loads three self-contained GLBs. The street kit supplies six building styles, shared by file streets and the nearby resident homes. Each building has six open study bays built into its front. A workshop holds the selected declaration. The town gate marks each project's entrance. The game mounts source labels, operation benches and controls using the current checkout and file digest. Keep repository data out of the asset files.
 
 ## Browse the models in Blender
 
@@ -20,7 +20,16 @@ Blender renders each asset thumbnail while building the library. The artist coll
 
 ## Export a model or part
 
-Install the dashboard dependencies with `pnpm --dir dashboard install --frozen-lockfile` from the repository root. Install Chromium with `pnpm --dir dashboard exec playwright install chromium`. On Linux, use `--with-deps` if the Chromium system dependencies are missing. Use Blender 5.2 with glTF and Cycles. Install `scripts/bramblewick-blender/requirements.txt` in a Python 3.13 virtual environment for the typed tools.
+Install the dashboard dependencies with `pnpm --dir dashboard install --frozen-lockfile` from the repository root. Install Chromium with `pnpm --dir dashboard exec playwright install chromium`. On Linux, use `--with-deps` if the Chromium system dependencies are missing. Use Blender 5.2 with glTF and Cycles, from [blender.org](https://download.blender.org/release/Blender5.2/). The Linux archive runs where it is unpacked. Set `BLENDER_BIN` to its executable unless `blender` is on your PATH or in the default macOS application location.
+
+The typed tools need Python 3.13. Debian and Ubuntu package its `venv` module separately as `python3-venv`. From `dashboard`:
+
+```sh
+python3 -m venv "$BUILD/venv"
+"$BUILD/venv/bin/pip" install -r scripts/bramblewick-blender/requirements.txt
+```
+
+`BUILD` is a directory of your choice outside the checkout.
 
 From `dashboard`, give each export a fresh job ID.
 
@@ -34,13 +43,13 @@ node scripts/bramblewick-blender/catalog.cjs crossing harbor-source 17
 node scripts/bramblewick-blender/catalog.cjs verify bridge-deck
 ```
 
-Set `BRAMBLEWICK_JOBS_DIR` to use a disposable jobs directory. Omit the part to export the whole model. Use the IDs in `source.json` to distinguish parts with repeated names. Isolated exports keep the named ancestor pivots and omit siblings. `three.json` marks ancestors retained only for their transforms with `pivotOnly`. Packed buildings have fixed geometry. Use a seeded procedural building such as the mill to inspect growth and weathering variants.
+Set `BRAMBLEWICK_JOBS_DIR` to use a disposable jobs directory. Omit the part to export the whole model. Use the IDs in `source.json` to distinguish parts with repeated names. Isolated exports keep the named ancestor pivots and omit siblings. `three.json` marks ancestors retained only for their transforms with `pivotOnly`. Packed buildings have fixed geometry. They take their colors from vertex paint, so `edit_model` refuses to tint them. Change a color in the generator that paints it. Use a seeded procedural building such as the mill to inspect growth and weathering variants.
 
 Run `agent.py` with the virtual environment's Python as a local stdio MCP server. Call `inspect_model` for an editable Blend file, use `find_parts` to resolve a part, and call `edit_model` to create an independent edit job. Run `catalog.cjs verify` on the edit job to reload the GLB in Three.js. Compare part IDs, parent IDs, bounds, transforms and materials. Call `check_crossing` with the crossing job and repeat with a 1.5-unit lift to confirm that the sweep detects a collision.
 
 ## Editable inputs
 
-The original Blender files are [CC0](https://creativecommons.org/publicdomain/zero/1.0/). Download and extract the listed files into one directory. The generators verify their SHA-256 digests before loading anything from a library. Use Blender with automatic script execution disabled.
+The original Blender files are [CC0](https://creativecommons.org/publicdomain/zero/1.0/). Download and extract the listed files into one directory, and rename each to its **Local input** name. The generators verify their SHA-256 digests before loading anything from a library. Use Blender with automatic script execution disabled.
 
 | Author and source | Extracted file | Local input | Adaptation |
 | --- | --- | --- | --- |
@@ -58,6 +67,17 @@ The original Blender files are [CC0](https://creativecommons.org/publicdomain/ze
 The file house is an intermediate Blender export. The final street pass in `porches.py` cuts the enclosed lower frontage from each street shell, preserving its upper storeys and roof. It fits the study bays, arched door, stairs, planters and timber framing from the file house into that opening. The six styles share one study mesh and the street's existing timber, masonry, plaster and glass finishes. Original vertex-painted piers, tiled porches, flowering trellises and pennants join the rooms to the old walls. Each roof gets a spire or twin chimney pots.
 
 Each `<style>_studies` node has a uniform scale of 0.459 and an offset of (0, 0, 0.99) in game coordinates. Mount the file’s live signs and workbenches with this same transform. Keep the filename plaque at (0, 1.88, 1.85) relative to the building. The generator reimports the finished kit and checks the open frontage, study placement, shared geometry and digests of all four embedded street textures.
+
+## Town gate
+
+`gate.py` authors the project gate from original geometry, so it needs no downloaded library. Each named root is one part: two tower bodies, three crowns, the arch, the gallery and the fittings. Paint holds only light and wear, except on the gallery. `townGate.ts` tints the parts and picks a tower, crown, tree and banner from the project's identifier. Keep |x| < 1 clear below 1.7, because the walker passes under the arch. The export fails if a part that spans the passage hangs lower.
+
+```sh
+"${BLENDER_BIN:-blender}" --background --factory-startup --disable-autoexec --python-exit-code 1 \
+  --python scripts/bramblewick-blender/gate.py -- "$BUILD/gate"
+python3 scripts/bramblewick-blender/pack.py "$BUILD/gate/gate.glb"
+node_modules/.bin/vitest run townGate.test.ts coastalStreets.test.ts
+```
 
 ## Rebuild
 
@@ -83,7 +103,7 @@ node_modules/.bin/vitest run coastalStreets.test.ts parcelClearance.test.ts coas
   functionRoom.test.ts CoastalDistrict.dom.test.tsx
 ```
 
-Commit the two compressed runtime assets under `src/workspaces/agents/squad/village/interiors` with any generator changes. Preserve the named roots, embedded textures, vertex colors and ground plane. The street faces positive Z. The first stone step reaches Z 1.5516, about 0.488 units from the player's stopping point. Inspect both orientations, sight lines across the alley, and the clearance around each workbench.
+Commit the compressed runtime assets under `src/workspaces/agents/squad/village/interiors` with any generator changes. Preserve the named roots, embedded textures, vertex colors and ground plane. The street faces positive Z. The first stone step reaches Z 1.5516, about 0.488 units from the player's stopping point. Inspect both orientations, sight lines across the alley, and the clearance around each workbench.
 
 ## Verify in the game
 

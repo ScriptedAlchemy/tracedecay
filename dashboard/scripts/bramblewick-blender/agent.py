@@ -4,13 +4,28 @@ import re
 import shutil
 import subprocess
 import tempfile
+from functools import wraps
 from pathlib import Path
 from typing import Annotated, Literal, NotRequired, TypedDict, cast
 
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
 
 server = MCPServer("bramblewick-blender")
+
+
+def tool(action):
+    """Register a tool that tells the caller why it refused. The server hides any other exception."""
+    @wraps(action)
+    def explained(*args, **kwargs):
+        try:
+            return action(*args, **kwargs)
+        except (ValueError, RuntimeError, OSError) as error:
+            raise ToolError(str(error)) from error
+    return server.tool()(explained)
+
+
 DEFAULT_JOBS_DIR = Path.home() / ".local/share/bramblewick-blender/jobs"
 JOB_ID_PATTERN = r"^[A-Za-z0-9_-]{1,64}$"
 JobId = Annotated[str, Field(pattern=JOB_ID_PATTERN)]
@@ -138,12 +153,13 @@ def run(root: Path, action: Literal["inspect", "edit", "crossing"], job: dict) -
             raise RuntimeError(f"Blender job timed out. See {log_path}") from error
     result_path = out / "result.json"
     if result.returncode or not result_path.is_file():
-        tail = log_path.read_text(encoding="utf-8", errors="replace")[-1200:]
-        raise RuntimeError(f"Blender job failed. See {log_path}\n{tail}")
+        log = log_path.read_text(encoding="utf-8", errors="replace")
+        reasons = re.findall(r"^\w+(?:Error|Exception): (.+)$", log, re.MULTILINE)
+        raise RuntimeError(f"{reasons[-1] if reasons else 'Blender job failed.'}\nSee {log_path}")
     return {"job": out.name, "directory": str(out), **json.loads(result_path.read_text(encoding="utf-8"))}
 
 
-@server.tool()
+@tool
 def list_models() -> list[JobId]:
     """List local exported and edited models by job ID."""
     root = jobs_root()
@@ -155,7 +171,7 @@ def list_models() -> list[JobId]:
     )
 
 
-@server.tool()
+@tool
 def inspect_model(job: JobId, render: bool = False) -> ModelResult:
     """Save an editable Blend file, GLB, parts and optional front/back PNGs in a new job."""
     root = jobs_root()
@@ -163,7 +179,7 @@ def inspect_model(job: JobId, render: bool = False) -> ModelResult:
     return cast(ModelResult, run(root, "inspect", {"input": str(source), "edits": [], "render": render}))
 
 
-@server.tool()
+@tool
 def find_parts(job: JobId, search: str = "", offset: Annotated[int, Field(ge=0)] = 0) -> list[Part]:
     """Search parts by name, ID, parent, material or bone. Returns up to 30 parts per page."""
     path = asset(jobs_root(), job, "parts.json")
@@ -177,7 +193,7 @@ def find_parts(job: JobId, search: str = "", offset: Annotated[int, Field(ge=0)]
     return found[offset : offset + 30]
 
 
-@server.tool()
+@tool
 def edit_model(
     job: JobId,
     edits: Annotated[list[Edit], Field(min_length=1, max_length=64)],
@@ -194,7 +210,7 @@ def edit_model(
     return cast(ModelResult, run(root, "edit", record))
 
 
-@server.tool()
+@tool
 def check_crossing(job: JobId, lift: FiniteFloat = 0) -> CrossingResult:
     """Check the deck and sampled boat poses in both directions. Lift raises the vessel for a negative control."""
     root = jobs_root()

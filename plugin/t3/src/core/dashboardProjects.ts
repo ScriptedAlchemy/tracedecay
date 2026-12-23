@@ -1,5 +1,6 @@
+import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
-import { open } from 'node:fs/promises';
+import { lstat, open } from 'node:fs/promises';
 import { basename, isAbsolute } from 'node:path';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
@@ -13,12 +14,22 @@ const registry = Schema.fromJsonString(Schema.Array(Schema.Struct({
 const decode = Schema.decodeUnknownEffect(registry, { onExcessProperty: 'error' });
 
 export class DashboardProjectError extends Schema.TaggedError<DashboardProjectError>()('DashboardProjectError', {
-  reason: Schema.Literals(['denied', 'invalid-record', 'stale', 'unavailable']),
+  reason: Schema.Literals(['denied', 'invalid-record', 'stale', 'timeout', 'unavailable']),
 }) {}
 
 export type DashboardCheckout = Pick<CheckoutIdentity, 'projectId' | 'checkoutId'>;
 
 const registryBytes = 65_536;
+
+// A checkout's identity includes its device number, which can change when the
+// computer restarts or a drive is mounted again. The saved map must outlast that.
+const placeIdentity = (root: string) => Effect.tryPromise({
+  try: async () => {
+    const { ino, birthtimeNs } = await lstat(root, { bigint: true });
+    return createHash('sha256').update(JSON.stringify(['place', root, String(ino), String(birthtimeNs)])).digest('hex');
+  },
+  catch: () => new DashboardProjectError({ reason: 'unavailable' }),
+});
 
 export const openDashboardProjects = Effect.fn('TraceDecay.openDashboardProjects')(function* (primary: string, file?: string) {
   const invalid = () => new DashboardProjectError({ reason: 'invalid-record' });
@@ -80,5 +91,7 @@ export const openDashboardProjects = Effect.fn('TraceDecay.openDashboardProjects
     }, { concurrency: 4 });
     return checkouts.flat();
   });
-  return { main, authorize, list, roots: [...entries.values()].map(entry => entry.identity.root) };
+  const checkouts = yield* Effect.forEach(entries.values(), ({ identity: { root, checkoutId } }) =>
+    Effect.map(placeIdentity(root), placeId => ({ root, checkoutId, placeId })));
+  return { main, authorize, list, checkouts };
 });

@@ -49,7 +49,7 @@ fn sealed_multi_file_generation() -> PartitionedSealV1 {
     let complete_content = request
         .captured_files
         .iter()
-        .flat_map(|file| file.sanitized_bytes.iter().copied())
+        .flat_map(|file| file.source_bytes.iter().copied())
         .collect::<Vec<_>>();
     request.snapshot.content_identity = content_digest(&complete_content);
     request

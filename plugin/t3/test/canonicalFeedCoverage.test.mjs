@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
-import { writeFile } from 'node:fs/promises';
-import { test } from 'node:test';
+import { appendFile } from 'node:fs/promises';
 import * as DateTime from 'effect/DateTime';
 import * as Effect from 'effect/Effect';
 import * as SecureRandom from 'effect/crypto/SecureRandom';
 import { squadForProject, threadKey } from '../src/projection.ts';
 import { currentFixtureHost, serverImports } from './fixtureHost.mjs';
+import { installedTest } from './installedRestart.mjs';
+
+const test = installedTest(import.meta.filename);
 
 // Recorded provider transcripts replayed by T3's own adapters. No live provider is contacted.
 const recorded = [
@@ -19,7 +21,6 @@ const recorded = [
 const withheld = 'The latest compaction status could not be established.';
 const t3 = process.env.T3_ROOT;
 const iso = value => typeof value === 'string' ? value : DateTime.formatIso(value);
-const results = [];
 
 async function replay(fixtureName, driverName, adapter) {
   const { load, testkit } = serverImports();
@@ -166,9 +167,8 @@ for (const [fixtureName, driverName, adapter] of recorded) {
           overflowGap: true, privateTextChecked: secrets.length,
         };
       }));
-      results.push(evidence);
       t.diagnostic(JSON.stringify(evidence));
       if (process.env.TD_FEED_COVERAGE_OUT)
-        await writeFile(process.env.TD_FEED_COVERAGE_OUT, JSON.stringify(results, null, 2) + '\n');
+        await appendFile(process.env.TD_FEED_COVERAGE_OUT, JSON.stringify(evidence) + '\n');
     });
 }

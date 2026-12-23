@@ -1,5 +1,5 @@
 import { CubicBezierCurve3, CurvePath, LineCurve3, MathUtils, type Group, type Vector3 } from 'three';
-import { assignBerths, harbor, type Vessel } from './harbor.ts';
+import { harbor, type Vessel } from './harbor.ts';
 import { group, v } from './models.ts';
 import { river } from './springRoutes.ts';
 
@@ -43,13 +43,9 @@ export function coastalHarbor(town: Group) {
 
   return {
     moor(boats: readonly Vessel[]) {
-      // A fresh scene has no local hulls to remember vacant slots across replay.
-      const placed = boats.every(boat => boat.berth !== undefined)
-        ? berths.map((_, index) => boats.find(boat => boat.berth === index))
-        : assignBerths(berths.map(b => b.boat), boats);
       let changed = false;
       for (const [i, berth] of berths.entries()) {
-        const boat = placed[i];
+        const boat = boats.find(boat => boat.berth === i);
         if (berth.boat?.id !== boat?.id) {
           if (trip?.berth === berth) trip = undefined;
           berth.position(0, 0);

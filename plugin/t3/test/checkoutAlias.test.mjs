@@ -32,7 +32,7 @@ test('a linked survey retains the registered project resident and keeps its own 
     exports.CodeEngine = class {
       selectProjectCodeV1() {}
       indexRetained() {}
-      index() { return { sourceWindows: [] }; }
+      index() { return {}; }
       impact() { return { sourceDigest: 'fixture', symbols: [], callers: [], tests: [] }; }
       cancel() {}
       close() {}

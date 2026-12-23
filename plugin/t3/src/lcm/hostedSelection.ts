@@ -1,10 +1,10 @@
 import type * as Effect from 'effect/Effect';
-import { applyRedactions } from '../core/credentials.ts';
-import { maxSingleStepSources, maxSummarySources } from './hostedDefinition.ts';
+import { maxSingleStepSources, maxSummarySources, type SummaryCoverage } from './hostedDefinition.ts';
 import { citationKey, digest, type readRunSources, type Source } from './hostedEvidence.ts';
 
 type RunEvidence = NonNullable<Effect.Success<ReturnType<typeof readRunSources>>>;
 type Citation = Source['citation'];
+type Coverage = typeof SummaryCoverage.Type;
 
 export function summaryExcerpt(text: string, end: number) {
   const split = end < text.length && (text.codePointAt(end - 1) ?? 0) > 0xffff;
@@ -14,28 +14,12 @@ export function summaryExcerpt(text: string, end: number) {
 export const promptRow = ({ citation: { key, role, provenance }, text }: Source) => JSON.stringify({ key, role, provenance, text });
 const promptBytes = (source: Source) => Buffer.byteLength(promptRow(source)) + 1;
 
-// `end` addresses T3's original text. An excerpt stops before a credential it would split,
-// because part of one may no longer be recognizable.
 function excerpt(source: Source, end: number): Source {
-  const { citation, original } = source;
+  const { citation } = source;
   if (end === citation.end) return source;
-  const whole = original?.text ?? source.text;
-  const cut = summaryExcerpt(whole, end).length;
-  const split = original?.redactions.find(range => range.start < cut && cut < range.end);
-  const shown = whole.slice(0, split?.start ?? cut);
-  const fields = { ...citation, end: shown.length };
-  return { citation: { ...fields, key: citationKey(fields) },
-    text: original ? applyRedactions(shown, original.redactions.filter(range => range.end <= shown.length)) : shown };
-}
-
-// Summaries saved before credentials were removed cite a digest of the message as T3 holds it.
-// They stay valid, so nobody pays to generate them again. Only their excerpt is redacted.
-function citedExcerpt(source: Source, citation: Citation) {
-  const { original } = source;
-  const selected = excerpt(source, citation.end);
-  if (!original || citation.digest !== digest(original.text)) return selected;
-  const fields = { ...source.citation, digest: citation.digest, end: summaryExcerpt(original.text, citation.end).length };
-  return { citation: { ...fields, key: citationKey(fields) }, text: selected.text };
+  const text = summaryExcerpt(source.text, end);
+  const fields = { ...citation, end: text.length };
+  return { citation: { ...fields, key: citationKey(fields) }, text };
 }
 
 function fit(source: Source, budget: number) {
@@ -87,34 +71,49 @@ export function selectWorkflowSources(current: RunEvidence, perSourceBudget: num
 
 function coverageFor(current: RunEvidence, selected: readonly Source[]) {
   const full = new Map(current.sources.map(source => [source.citation.itemId, source]));
-  const redactedMessages = selected.filter(({ citation }) => {
-    const source = full.get(citation.itemId);
-    return source?.citation.digest === citation.digest && source.original?.redactions.some(range => range.end <= citation.end);
-  }).length;
   return {
     omittedMessages: current.sources.length - selected.length,
     clippedMessages: selected.filter(source => source.citation.end !== full.get(source.citation.itemId)?.citation.end).length,
     excludedMessages: current.excludedMessages,
     otherItems: current.otherItems - selected.filter(source => source.citation.role === 'tool').length,
-    ...(redactedMessages && { redactedMessages }),
   };
 }
 
+// Earlier releases left out a tool result that quoted one of these markers.
+const quotedMarker = /\[(?:redacted|omitted)\]/iu;
+
+/**
+ * Does a saved summary still describe its messages? Without `verbatim` an earlier release masked the text
+ * before it hashed it, and that text cannot be rebuilt. A whole message may then differ only as often as the
+ * record says it was masked. A clipped one may always differ, because its mask can lie past the cut.
+ * The record does not say which messages were masked, so an edit of the same length can hide behind a mask.
+ */
 export function revalidateSummarySources(
-  current: RunEvidence, citations: readonly Citation[], coverage: ReturnType<typeof coverageFor>,
+  evidence: RunEvidence, citations: readonly Citation[], coverage: Coverage, verbatim: boolean,
 ) {
+  const current = verbatim ? evidence : { ...evidence,
+    sources: evidence.sources.filter(({ citation, text }) => citation.role !== 'tool' || !quotedMarker.test(text)) };
   const byItem = new Map(current.sources.map(source => [source.citation.itemId, source]));
   const sources: Source[] = [];
+  let changed = 0, changedWhole = 0;
   for (const citation of citations) {
     const full = byItem.get(citation.itemId);
     if (!full || citation.end > full.citation.end || (sources.at(-1)?.citation.ordinal ?? -1) >= citation.ordinal) return null;
-    const source = citedExcerpt(full, citation);
-    if (source.citation.key !== citation.key || citationKey(citation) !== citation.key) return null;
-    sources.push(source);
+    const source = excerpt(full, citation.end);
+    if (source.citation.digest !== citation.digest) {
+      if (verbatim) return null;
+      changed++;
+      if (citation.end === full.citation.end) changedWhole++;
+    }
+    const saved = { ...source.citation, digest: citation.digest };
+    if (citationKey(saved) !== citation.key || citationKey(citation) !== citation.key) return null;
+    sources.push({ citation: { ...saved, key: citation.key }, text: source.text });
   }
+  const { redactedMessages = 0 } = coverage;
+  if (changedWhole > redactedMessages || changed < redactedMessages) return null;
   if (sources[0]?.citation.messageId !== current.sources[0]?.citation.messageId ||
       sources.at(-1)?.citation.messageId !== current.sources.at(-1)?.citation.messageId) return null;
-  const liveCoverage = coverageFor(current, sources);
+  const liveCoverage: Coverage = { ...coverageFor(current, sources), ...(redactedMessages && { redactedMessages }) };
   if (digest(liveCoverage) !== digest(coverage)) return null;
   // A handoff needs every verified message, whole and from this thread's own user. The items
   // no summary can cite must all be work that `current.work` counts.

@@ -4272,23 +4272,6 @@
             "kind"
           ],
           "type": "object"
-        },
-        {
-          "description": "The privacy boundary withheld the file's bytes.",
-          "properties": {
-            "detail": {
-              "type": "string"
-            },
-            "kind": {
-              "const": "privacy_withheld",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind",
-            "detail"
-          ],
-          "type": "object"
         }
       ]
     },

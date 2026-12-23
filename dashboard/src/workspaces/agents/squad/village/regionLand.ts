@@ -1,0 +1,144 @@
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import type { ProjectTravel, TravelPlace } from '../model.ts';
+import { landRows, type LandClaim } from './landClaims.ts';
+import { claimLand, estateOf, regionTable, sharedRegions, type RegionTable } from './worldPlan.ts';
+
+// A host with shared claims is the only authority on where a project stands.
+// Without one, the plan lasts as long as this page and depends on the projects
+// alone. This page's copies carry the world across a remount. Nothing is saved
+// in the browser, where two devices would disagree.
+const retired = ['tracedecay.bramblewick.land', 'tracedecay.bramblewick.regions'];
+const plans = new Map<string, RegionTable>();
+const claims = new Map<string, ReadonlyMap<string, LandClaim>>();
+const maxScopes = 16;
+const listeners = new Set<() => void>();
+function watch(listener: () => void) {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+function retain<T>(store: Map<string, T>, scope: string, value: T) {
+  store.delete(scope);
+  store.set(scope, value);
+  if (store.size > maxScopes) store.delete(store.keys().next().value!);
+  for (const listener of listeners) listener();
+}
+export function forgetRegions() {
+  plans.clear();
+  claims.clear();
+}
+
+const retryDelay = 10_000, readers = 4;
+const noClaims: ReadonlyMap<string, LandClaim> = new Map();
+
+export function useRegionLand(places: readonly TravelPlace[] | undefined, activeId: string,
+  readLand: ProjectTravel['readLand'], homeRows: number) {
+  // Land belongs to the registry. Scoping it to the active project would move every gate on a switch.
+  const scope = JSON.stringify([...new Set(places?.map(place => place.group))].sort());
+  const shared = !!readLand;
+  const plan = useSyncExternalStore(watch, () => plans.get(scope));
+  const known = useSyncExternalStore(watch, () => claims.get(scope)) ?? noClaims;
+  const ids = JSON.stringify((places ?? []).map(place => place.id).sort());
+  const listed = !!places?.some(place => place.id === activeId);
+  // The projects whose place the host last failed to return, as one stable string.
+  const [refused, setRefused] = useState('[]');
+  const table = useMemo(() => {
+    const members: string[] = JSON.parse(ids);
+    if (shared) return sharedRegions(members.flatMap(id => known.has(id) ? [[id, known.get(id)!] as const] : []),
+      (JSON.parse(refused) as string[]).filter(id => members.includes(id)));
+    const planned = regionTable(members, plan);
+    return listed ? claimLand(planned, activeId, homeRows) : planned;
+  }, [shared, known, refused, plan, ids, listed, activeId, homeRows]);
+  useLayoutEffect(() => {
+    if (!shared && table !== plan && table.gates.size) retain(plans, scope, table);
+  }, [shared, table, plan, scope]);
+  useEffect(() => {
+    try {
+      for (const key of retired) window.localStorage.removeItem(key);
+    } catch {
+      // Private browsing never held a plan.
+    }
+  }, []);
+
+  const read = useRef(readLand);
+  useLayoutEffect(() => { read.current = readLand; });
+  const ask = useRef<(id: string) => void>(() => {});
+  useEffect(() => {
+    if (!shared) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const queue: { id: string; more: boolean }[] = JSON.parse(ids).map((id: string) => ({ id, more: false }));
+    // Request land for the active project first. On a new coast it then gets the place nearest the quay.
+    queue.sort((a, b) => Number(b.id === activeId) - Number(a.id === activeId));
+    const missed = new Set<string>();
+    let running = 0, limit = 1, timer: ReturnType<typeof setTimeout> | undefined;
+    async function next() {
+      const request = queue.shift();
+      if (!request) return;
+      running++;
+      const { id, more } = request;
+      try {
+        const claim = await read.current!(id, more ? { more } : {}, signal);
+        if (signal.aborted) return;
+        missed.delete(id);
+        const before = claims.get(scope) ?? noClaims;
+        if (JSON.stringify(before.get(id)) !== JSON.stringify(claim)) retain(claims, scope, new Map(before).set(id, claim));
+      } catch {
+        if (signal.aborted) return;
+        missed.add(id);
+        timer ??= setTimeout(() => {
+          timer = undefined;
+          for (const id of missed) queue.push({ id, more: false });
+          pump();
+        }, retryDelay);
+      } finally {
+        running--;
+        limit = readers;
+      }
+      setRefused(JSON.stringify([...missed].sort()));
+      pump();
+    }
+    function pump() {
+      while (queue.length && running < limit) void next();
+    }
+    ask.current = id => {
+      if (queue.some(request => request.id === id)) return;
+      queue.push({ id, more: true });
+      pump();
+    };
+    pump();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+      ask.current = () => {};
+    };
+  }, [shared, scope, ids, activeId]);
+
+  const asked = useRef(new Map<string, number>());
+  return {
+    table,
+    shared,
+    /** The active project has its permanent place. Until then no door of it may be drawn. */
+    settled: !shared || !listed || !!table.land.get(activeId)?.length,
+    failed: shared && (JSON.parse(refused) as string[]).includes(activeId),
+    /** Changes when a claim does, so placed streets can follow it. */
+    stamp: useMemo(() => shared ? JSON.stringify([...table.land]) : '', [shared, table]),
+    latest: (id: string) => shared ? estateOf(table, id) : (plans.get(scope) ?? table).land.get(id),
+    /** Secure land before a page is placed. The estate a project already owns never moves. */
+    claim(id: string, rows: number): RegionTable {
+      if (!places?.some(place => place.id === id)) return table;
+      if (!shared) {
+        const before = regionTable(places.map(place => place.id), plans.get(scope));
+        const next = claimLand(before, id, rows);
+        if (next !== plans.get(scope)) retain(plans, scope, next);
+        return next;
+      }
+      const owned = landRows(table.land.get(id) ?? []);
+      // An unread census may become readable. A refused annex is not asked for twice.
+      if (table.land.has(id) && owned < rows && (!owned || asked.current.get(id) !== owned)) {
+        asked.current.set(id, owned);
+        ask.current(id);
+      }
+      return table;
+    },
+  };
+}

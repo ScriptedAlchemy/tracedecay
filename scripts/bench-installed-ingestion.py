@@ -1,5 +1,6 @@
 """Compare one and four CPUs in a disposable Linux guest with installed packages."""
 
+import argparse
 import json
 import math
 import os
@@ -11,6 +12,15 @@ from collections import defaultdict
 from pathlib import Path
 
 
+def calibrate():
+    """Time fixed CPU work. A busy host slows it even when the guest looks idle."""
+    start = time.perf_counter()
+    total = 0
+    for value in range(2_000_000):
+        total += value
+    return 1000 * (time.perf_counter() - start)
+
+
 def footprint():
     processes = {}
     for path in Path("/proc").glob("[0-9]*"):
@@ -19,7 +29,8 @@ def footprint():
                 processes[path.name] = (path / "comm").read_text().strip()
         except (ProcessLookupError, FileNotFoundError):
             continue
-    return dict(load=os.getloadavg(), uptime=Path("/proc/uptime").read_text().split()[0],
+    steal = int(Path("/proc/stat").read_text().split("\n", 1)[0].split()[8])
+    return dict(load=os.getloadavg(), stealTicks=steal, calibrationMs=calibrate(), uptime=Path("/proc/uptime").read_text().split()[0],
                 processes=processes)
 
 
@@ -82,11 +93,16 @@ def summarize(runs):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--iterations", type=int, default=5, help="runs per mode and CPU count; 1 is the short check")
+    iterations = parser.parse_args().iterations
+    if iterations < 1:
+        parser.error("--iterations must be positive")
     cpus = sorted(os.sched_getaffinity(0))[:4]
     if len(cpus) != 4 or os.environ.get("TD_INGESTION_PROBE") == "1":
         raise SystemExit("Provide four CPUs and disable the diagnostic probe")
     runs = defaultdict(list)
-    for iteration in range(5):
+    for iteration in range(iterations):
         for mode in ("standalone", "hosted", "both"):
             for mask in ((cpus, cpus[:1]) if iteration % 2 else (cpus[:1], cpus)):
                 runs[mode, len(mask)].append(trial(mode, mask))

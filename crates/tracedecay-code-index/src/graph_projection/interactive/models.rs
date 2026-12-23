@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use serde::{Serialize, Serializer};
 use tracedecay_domain::{
-    CanonicalRelationEdgeV1, FileOccurrenceId, RelationEdgeKindV1, SanitizedCodeFileV1,
+    CanonicalRelationEdgeV1, CodeSnapshotFileV1, FileOccurrenceId, RelationEdgeKindV1,
     SymbolOccurrenceId, UnmodeledImportShapeV1,
 };
 use tracedecay_graph_db::{GraphEntityId, GraphGenerationId, GraphRelationId};
@@ -489,10 +489,10 @@ pub(in crate::graph_projection) struct InteractiveCatalog {
     /// name, so this derivation is the documented lookup semantic.
     pub(super) by_simple_name: SortedMap<String, SymbolIds>,
     pub(super) by_file: SortedMap<FileOccurrenceId, SymbolIds>,
-    /// Logical path (as published on each file entity's `SanitizedCodeFileV1`
+    /// Logical path (as published on each file entity's `CodeSnapshotFileV1`
     /// payload) to the file occurrence it names.
     pub(super) by_logical_path: SortedMap<String, FileOccurrenceId>,
-    pub(super) files: SortedMap<FileOccurrenceId, SanitizedCodeFileV1>,
+    pub(super) files: SortedMap<FileOccurrenceId, CodeSnapshotFileV1>,
     pub(super) imports: Vec<CodeIndexImportEvidenceV1>,
     pub(super) unresolved_call_sources: SortedMap<String, SymbolIds>,
     /// Graph identity of each symbol that makes an unresolved call, so a
@@ -604,7 +604,7 @@ pub(super) fn rank_largest_files(
 /// The adjacency consumers read, folded from the counted pairs.
 pub(super) fn fold_file_dependencies(
     dependency_edge_counts: &SortedMap<(String, String), u64>,
-    files: &SortedMap<FileOccurrenceId, SanitizedCodeFileV1>,
+    files: &SortedMap<FileOccurrenceId, CodeSnapshotFileV1>,
     dependency_edges: u64,
 ) -> CodeGraphFileDependenciesV1 {
     let mut adjacency: HashMap<String, HashSet<String>> = files
@@ -624,7 +624,7 @@ pub(super) fn fold_file_dependencies(
 }
 
 pub(super) fn aggregate_allocation_bytes<'a>(
-    files: impl Iterator<Item = &'a SanitizedCodeFileV1>,
+    files: impl Iterator<Item = &'a CodeSnapshotFileV1>,
     paths: impl Iterator<Item = &'a String>,
     dependencies: impl Iterator<Item = &'a (String, String)>,
 ) -> Result<usize, CodeGraphProjectionError> {
@@ -690,7 +690,7 @@ pub(super) struct CatalogBuilder {
     /// generation is a corrupt projection, refused while the catalog is
     /// built rather than resolved by picking a winner.
     by_logical_path: BTreeMap<String, FileOccurrenceId>,
-    pub(super) files: BTreeMap<FileOccurrenceId, SanitizedCodeFileV1>,
+    pub(super) files: BTreeMap<FileOccurrenceId, CodeSnapshotFileV1>,
     unresolved_call_sources: BTreeMap<String, Vec<SymbolOccurrenceId>>,
     unresolved_sources_by_entity: BTreeMap<GraphEntityId, SymbolOccurrenceId>,
     symbols_by_kind: BTreeMap<String, u64>,
@@ -768,7 +768,7 @@ impl CatalogBuilder {
     /// path two file occurrences claim.
     pub(super) fn insert_file(
         &mut self,
-        record: SanitizedCodeFileV1,
+        record: CodeSnapshotFileV1,
     ) -> Result<(), CodeGraphProjectionError> {
         let id = record.file_occurrence_id.as_str().len();
         let path = record.logical_path.len();

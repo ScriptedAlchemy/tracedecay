@@ -5,9 +5,11 @@ import { cp, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
+import { AuthOrchestrationReadScope } from '@t3tools/contracts';
 import * as Effect from 'effect/Effect';
 import { currentFixtureHost } from './fixtureHost.mjs';
 import { cancelParity } from './portableParityCancellation.mjs';
+import { refuseParity } from './portableParityRefusals.mjs';
 import { checkInstalledEffect, parityStandalone } from './portableParityRuntime.mjs';
 import { runCli } from './standaloneFixture.mjs';
 
@@ -101,10 +103,10 @@ test('isolated standalone and selected host agree on bounded graph, changes and 
     const read = (owner, label, ...args) => runCli(standalone, scratch, label, [owner.root, ...args]);
     const inspect = (owner, label, ...args) => read(owner, label, path, symbol, '--history', history, ...args);
     let requests = 0;
-    const invoke = (operationId, input, owner = main) => runtime.invoke({
+    const invoke = (operationId, input, owner = main, principal = host.principal) => runtime.invoke({
       ...release, operationId, input, scope: owner.scope,
       operationVersion: '1', requestId: `parity-${++requests}`, deadlineMs: 30_000,
-    }, host.principal).pipe(Effect.map(result => result.value));
+    }, principal).pipe(Effect.map(result => result.value));
     const measure = process.env.TD_PARITY_BENCH === '1';
     const samples = [];
     const codePair = Effect.fn('compareCodeQuery')(function* (label, input, options = {}) {
@@ -244,6 +246,15 @@ test('isolated standalone and selected host agree on bounded graph, changes and 
       assert.equal(afterCancel.index.state, 'unindexed');
       assert.equal(afterCancel.checkoutPath, checkout);
     }
+    const removed = linked[1];
+    git('worktree', 'remove', '--force', removed.root);
+    let refused = 0;
+    yield* refuseParity({ checkout, scratch, path, removed,
+      hosted: (input, { owner, withoutFiles } = {}) => invoke('code-query', input, owner, withoutFiles
+        ? { ...host.principal, scopes: [AuthOrchestrationReadScope] } : undefined),
+      local: (input, { owner = main, status } = {}) => runCli(standalone, scratch, 'refused-' + ++refused,
+        [owner.root, '--project-code', JSON.stringify(input)], { status }),
+    });
     yield* graph('return-to-main', revised);
     if (measure) t.diagnostic('parity timings ' + JSON.stringify({
       head, activationMs, cancellation, releaseId, companion: process.env.TD_QUALIFY_SHA256,

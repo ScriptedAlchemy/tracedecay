@@ -3,12 +3,22 @@ import { directoryFor, readPlace, readProgram, type Definition, type InteriorVie
 import type { Journey, RoomAddress } from './threadTravel.ts';
 import type { pickWorkshop } from './functionRoom.ts';
 import type { Loading } from './interiors.ts';
-import type { FileObservation, PlaceHit, PlaceResult, PlaceSourceSpan, ProjectWork } from '../model.ts';
+import type { ChangedDeclaration, FileObservation, PlaceHit, PlaceResult, PlaceSourceSpan, ProjectWork, Reached } from '../model.ts';
 import { indexRecording } from './recording.ts';
+import { pause } from './useThreadTravel.ts';
 import { bays, FileFront, FileAddress, RoomFloors, type PickDeclaration } from './FileFront.tsx';
+import { ChangeRoom, type ChangeView, type ChangeWitness } from './ChangeRoom.tsx';
+import type { ChangeBoard } from './changeBoard.ts';
 import './Symbols.css';
 
-type Address = { id: string; block: number; operation: number; frame?: number; distance?: number };
+// A busy checkout can run out of time on one read and answer the next.
+const rereadDelay = 400;
+const unchecked = 'This source could not be checked. Try again, or reopen the file.';
+const timedOut = (result: PlaceResult) => result.state === 'unavailable' && result.cause === 'timeout';
+
+type Address = { id: string; block: number; operation: number; frame?: number; distance?: number;
+  /** The change this room was entered from. Back opens it again. */
+  change?: ChangeView | undefined };
 // A trip carries addresses only. The source is fetched from the occupied
 // gate and checked again, even on a return journey to the same checkout.
 type Workbench = RoomAddress & {
@@ -17,6 +27,8 @@ type Workbench = RoomAddress & {
   block?: string;
   operation?: string;
   distance?: number;
+  /** The change that was open here. A return opens it again. */
+  change?: ChangeView;
 };
 export type SymbolTrip = (Workbench | (PlaceHit & Pick<RoomAddress, 'checkoutId' | 'head'>)) & {
   back: Workbench[];
@@ -37,6 +49,7 @@ type Props = {
   inspect?: ProjectWork['inspectPath'];
   checkoutId?: string | undefined;
   observations?: readonly FileObservation[] | undefined;
+  witness?: ((path: string) => ChangeWitness) | undefined;
   readPlaces?: ProjectWork['readPlaces'];
 };
 
@@ -52,7 +65,7 @@ function impactSymbol(file: SourceFile, definition: Definition) {
   return qualifiedName(file, definition);
 }
 
-export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel, path, workspace, allowLocalIndex, revision, show, pickDefinition, pickStation, inspect, checkoutId, observations, readPlaces }: Props) {
+export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel, path, workspace, allowLocalIndex, revision, show, pickDefinition, pickStation, inspect, checkoutId, observations, witness, readPlaces }: Props) {
   const [model, setModel] = useState<Loading>('ready');
   const [open, toggle] = useState(false);
   const resume = arrival ?? threadRoom;
@@ -64,7 +77,7 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
   const recording = trace?.recording;
   const [source, selectSource] = useState<string>();
   const [excerpt, setExcerpt] = useState<{
-    span: PlaceSourceSpan; page?: Extract<PlaceResult, { state: 'source' }> | undefined;
+    span: PlaceSourceSpan; page?: Extract<PlaceResult, { state: 'source' }> | undefined; failedLine?: number;
   }>();
   const [results, found] = useState<Extract<PlaceResult, { state: 'search' }>>();
   const [term, setTerm] = useState('');
@@ -76,6 +89,8 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
   const filePath = source ?? path;
   const [error, fail] = useState('');
   const [busy, reading] = useState(false);
+  const [changing, openChange] = useState<ChangeView>();
+  const [board, pin] = useState<ChangeBoard>();
   const pending = useRef<AbortController | null>(null);
   const [query, search] = useState('');
   const [local, here] = useState(false);
@@ -128,7 +143,9 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
   }, [directory, local, query, filePath]);
   const start = Math.min(floor, Math.max(0, Math.floor((matches.length - 1) / bays))) * bays;
   const house = useMemo(() => {
-    if (!open || !local || !fileHere || !directory || results || (definition && block)) return;
+    if (!open || !fileHere || !directory) return;
+    if (changing) return board && { file: fileHere, definitions: [], board };
+    if (!local || results || (definition && block)) return;
     const definitions = definition ? [definition] : matches.slice(start, start + bays)
       .map(item => directory.definitions.get(item.id)!.definition);
     if (definition && fileHere === file) {
@@ -141,7 +158,7 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
     }
     if (!definitions.length && fileHere.definitions.length) return;
     return { file: fileHere, definitions };
-  }, [open, local, fileHere, directory, results, definition, file, block, matches, start]);
+  }, [open, local, fileHere, directory, results, definition, file, block, matches, start, changing, board]);
 
   useLayoutEffect(() => {
     const panel = controls.current;
@@ -183,14 +200,14 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
     walk(clamped);
   }
   useLayoutEffect(() => {
-    if (open && current && definition && block)
+    if (open && !changing && current && definition && block)
       show({ definition, path: file?.path, block: current.block, operation: current.operation, observed, probes, distance }, setModel);
     else if (house) show(house, setModel);
     else {
       setModel('ready');
       show();
     }
-  }, [open, current, definition, file, block, show, observed, probes, distance, house]);
+  }, [open, current, definition, file, block, show, observed, probes, distance, house, changing]);
   useLayoutEffect(() => () => show(), [show]);
 
   function startRequest() {
@@ -219,14 +236,17 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
     record(undefined);
     selectSource(undefined);
     setExcerpt(undefined);
+    openChange(undefined);
   }
   async function openFile(name: string, hit?: PlaceHit, address?: RoomAddress | SymbolTrip) {
     if (!readPlaces || !checkoutId || revision === undefined) return;
     const controller = startRequest();
     clearDirectory();
+    // A change is found again by its declaration, so an edit made in the meantime does not lose it.
+    const view = address && 'definition' in address && 'change' in address ? address.change : undefined;
     try {
       const index = await readPlace(readPlaces, {
-        checkoutId, head: revision, path: name, ...(hit && { digest: hit.digest }), ...(address && { digest: address.digest }),
+        checkoutId, head: revision, path: name, ...(hit && { digest: hit.digest }), ...(address && !view && { digest: address.digest }),
       }, controller.signal);
       controller.signal.throwIfAborted();
       selectSource(name);
@@ -250,13 +270,20 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
       const body = bench?.block ? room?.blocks.findIndex(b => b.id === bench.block) ?? -1 : 0;
       const station = bench?.operation
         ? room?.blocks[body]?.operations.findIndex(op => op.id === bench.operation) ?? -1 : 0;
+      if (view) {
+        remember(room ? [{ id: room.id, block: Math.max(0, body), operation: Math.max(0, station) }] : []);
+        setRoute(bench?.back ?? []);
+        walk(bench?.distance ?? 1);
+        openChange(index.files.get(name)?.digest === address!.digest ? view : { ...view, moved: true });
+        return;
+      }
       if (bench && (!room || body < 0 || station < 0 || bench.analyzer !== index.program.analyzer ||
           bench.configuration !== index.program.configuration)) {
         fail('The workbench address changed. Choose a declaration in this file.');
         return;
       }
       remember(room ? [{ id: room.id, block: body, operation: station }] : []);
-      setRoute(bench?.back ?? []);
+      setRoute(address && 'back' in address ? address.back : []);
       walk(bench?.distance ?? 1);
     } catch (error) {
       if (!controller.signal.aborted)
@@ -275,7 +302,8 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
       const page = await readPlaces({ checkoutId, head: revision, search: text, offset }, controller.signal);
       controller.signal.throwIfAborted();
       if (page.state !== 'search' || page.checkoutId !== checkoutId || page.head !== revision) {
-        fail(page.state === 'stale' ? 'Checkout changed. Refresh the directory.' : 'Search unavailable for this checkout.');
+        fail(page.state === 'stale' ? 'Checkout changed. Refresh the directory.' :
+          timedOut(page) ? 'The search took too long. Try again.' : 'Search unavailable for this checkout.');
         return;
       }
       found({ ...page, hits: offset && results ? [...results.hits, ...page.hits] : page.hits });
@@ -380,10 +408,23 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
         scrollTop: panel.scrollTop };
     }
     setExcerpt({ span });
-    try {
+    const refuse = (message: string) => {
+      setExcerpt({ span, failedLine: startLine });
+      fail(message);
+    };
+    const read = async () => {
       const result = await readPlaces({ checkoutId, head: revision, path: span.path, digest: span.digest,
         source: true, startLine, endLine }, signal);
       signal.throwIfAborted();
+      return result;
+    };
+    try {
+      let result = await read();
+      if (timedOut(result)) {
+        await pause(rereadDelay, signal);
+        signal.throwIfAborted();
+        result = await read();
+      }
       if (result.state === 'stale') {
         clearDirectory();
         journey?.place(undefined);
@@ -397,10 +438,10 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
               result.endLine === result.startLine && result.nextLine === null)) {
         setExcerpt({ span, page: result });
       } else {
-        fail('Could not verify this source span.');
+        refuse(timedOut(result) ? 'Checking this source took too long. Try again.' : unchecked);
       }
     } catch {
-      if (!signal.aborted) fail('Could not verify this source span.');
+      if (!signal.aborted) refuse(unchecked);
     } finally {
       finishRequest(controller);
     }
@@ -432,14 +473,14 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
       finishRequest(controller);
     }
   }
-  function enter(id: string, block = 0, operation = 0, replace = false) {
+  function enter(id: string, block = 0, operation = 0, replace = false, change?: ChangeView) {
     if (!directory?.definitions.has(id)) return;
     walk(1);
     remember(items => {
       const previous = items.at(-1);
       const trail = items.slice(0, -1);
       if (!replace && previous) trail.push({ ...previous, distance });
-      return [...trail, { id, block, operation }];
+      return [...trail, { id, block, operation, change: replace ? previous?.change : change }];
     });
   }
   function chooseStation(x: number, y: number) {
@@ -495,25 +536,36 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
       setExcerpt(undefined);
       return;
     }
+    if (changing) {
+      openChange(undefined);
+      controls.current?.focus({ preventScroll: true });
+      return;
+    }
     returning.current = undefined;
-    if (!current) return close();
     const caller = route.at(-1);
-    if (history.length === 1 && travel && caller)
-      return depart({ ...caller, back: route.slice(0, -1) });
+    if (caller && history.length < 2 && !current?.change) {
+      const trip = { ...caller, back: route.slice(0, -1) };
+      if (travel && caller.path !== path) depart(trip);
+      else void openFile(caller.path, undefined, trip);
+      return;
+    }
+    if (!current) return close();
     if (history.length === 1) journey?.place(undefined);
     walk(history.at(-2)?.distance ?? 1);
     remember(items => items.slice(0, -1));
+    openChange(current.change);
   }
   const target = operation?.target && directory?.definitions.get(operation.target);
-  const origin = travel && live && checkoutId && revision !== undefined && frame === undefined && program &&
+  const place = live && checkoutId && revision !== undefined && frame === undefined && program &&
     { checkoutId, head: revision, analyzer: program.analyzer, configuration: program.configuration };
+  const origin = travel && place;
   function station(address: Address | undefined): Workbench | undefined {
-    if (!origin || !address || address.frame !== undefined) return;
+    if (!place || !address || address.frame !== undefined) return;
     const item = directory?.definitions.get(address.id);
     if (!item) return;
     const body = item.definition.blocks[address.block];
     const op = body?.operations[address.operation];
-    return { ...origin, path: item.file.path, digest: item.file.digest, definition: address.id,
+    return { ...place, path: item.file.path, digest: item.file.digest, definition: address.id,
       ...(body && { block: body.id }), ...(op && { operation: op.id }),
       distance: address === current ? distance : address.distance ?? 1 };
   }
@@ -521,7 +573,36 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
     const caller = station(from);
     depart({ ...to, back: caller && caller.path === path ? [...route, caller].slice(-32) : route });
   }
-  const remote = file && file.path !== path && station(current);
+  function roomOf({ name, owner, line }: ChangedDeclaration) {
+    const rooms = fileHere?.definitions.filter(item => item.name === name && item.line === line) ?? [];
+    return rooms.length === 1 ? rooms[0] : rooms.find(item => item.owner === owner);
+  }
+  // Impact names a file, a name and a line. Walk only to the declaration that the checkout lists there.
+  async function followReach(to: Reached, from: ChangedDeclaration, view: ChangeView, signal: AbortSignal) {
+    const room = roomOf(from);
+    if (!readPlaces || !checkoutId || revision === undefined || !room || !to.digest) return 'That file could not be verified.';
+    const near = to.path === fileHere?.path && to.digest === fileHere.digest
+      ? fileHere.definitions.filter(item => item.name === to.name && item.line === to.line) : [];
+    if (near.length === 1) {
+      openChange(undefined);
+      enter(near[0]!.id, 0, 0, false, view);
+      return undefined;
+    }
+    const page = await readPlaces({ checkoutId, head: revision, search: to.name }, signal);
+    signal.throwIfAborted();
+    const hit = page.state === 'search' && page.checkoutId === checkoutId && page.head === revision
+      ? page.hits.find(item => item.path === to.path && item.digest === to.digest && item.line === to.line && item.name === to.name) : undefined;
+    // Without an exact address the building still opens, and its directory asks which declaration is meant.
+    const target = hit ?? { path: to.path, digest: to.digest, name: to.name, line: to.line, id: '', owner: '', kind: '' };
+    const bench = station({ id: room.id, block: 0, operation: 0 });
+    const trip = { ...target, checkoutId, head: revision,
+      back: bench ? [...route, { ...bench, change: view }].slice(-32) : route };
+    if (travel && to.path !== path) depart(trip);
+    else await openFile(to.path, undefined, trip);
+    return undefined;
+  }
+  const changeable = connected && live && !!fileHere && !!readPlaces && !!checkoutId && revision !== undefined;
+  const remote = travel && file && file.path !== path && station(current);
   const callers = definition && directory?.callers.get(definition.id);
   const links = file?.nativeCalls?.filter(link => link.source === definition?.id || link.target === definition?.id);
   const addressFile = current ? file : local && !results ? fileHere : undefined;
@@ -568,14 +649,14 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
       remember([]);
       toggle(true);
     }}>{door ? 'Enter building' : 'Symbols'}</button>
-    {!excerpt && house && (!current || (!!links?.length && file === fileHere)) && model === 'ready' &&
+    {!excerpt && !changing && house && (!current || (!!links?.length && file === fileHere)) && model === 'ready' &&
       <FileFront house={house} pickDefinition={pickDefinition}
         choose={(id, body, op) => { if (id !== current?.id) enter(id, body, op); }} />}
-    {open && !excerpt && block && pickStation && model === 'ready' && frame === undefined &&
+    {open && !excerpt && !changing && block && pickStation && model === 'ready' && frame === undefined &&
       <div className="td-file-front td-workshop-floor" aria-hidden="true"
         onClick={event => chooseStation(event.clientX, event.clientY)} />}
     {open && <section className="td-symbols" aria-label="Symbol directory" tabIndex={-1} ref={controls}
-      data-interior={block ? 'function' : house ? 'file' : undefined}
+      data-interior={changing ? 'change' : block ? 'function' : house ? 'file' : undefined}
       data-model={block || house ? model : undefined}
       onPointerDown={e => { returning.current = undefined; e.stopPropagation(); }} onKeyUp={e => e.stopPropagation()}
       onKeyDown={e => {
@@ -585,7 +666,7 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
           if (!e.repeat) back();
           return;
         }
-        if (excerpt || !current || e.target instanceof HTMLSelectElement || e.target instanceof HTMLInputElement) return;
+        if (excerpt || changing || !current || e.target instanceof HTMLSelectElement || e.target instanceof HTMLInputElement) return;
         if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
           e.preventDefault();
           step(distance + (e.key === 'ArrowUp' ? 0.25 : -0.25));
@@ -599,6 +680,8 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
         </header>
         {busy && <p role="status">Verifying source…</p>}
         {error && <p role="alert">{error}</p>}
+        {excerpt.failedLine !== undefined && <button type="button"
+          onClick={() => void readExcerpt(excerpt.span, excerpt.failedLine)}>Try again</button>}
         {excerpt.page && <>
           <small>{excerpt.page.startLine === excerpt.page.endLine
             ? 'Verified line ' + excerpt.page.startLine
@@ -610,13 +693,20 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
             onClick={() => void readExcerpt(excerpt.span, nextSourceLine)}>Next lines</button>}
         </>}
       </>}
-      <div hidden={!!excerpt}>
+      {changing && changeable && <ChangeRoom key={fileHere.path} path={fileHere.path} checkoutId={checkoutId} head={revision}
+        digest={fileHere.digest} read={readPlaces} witness={witness?.(fileHere.path)} view={changing}
+        symbolOf={row => { const room = roomOf(row); return room && impactSymbol(fileHere, room); }}
+        enter={(row, view) => { const room = roomOf(row); if (room) { openChange(undefined); enter(room.id, 0, 0, false, view); } }}
+        follow={followReach} travels={!!travel} inspect={inspect && (() => inspect(fileHere.path))} pin={pin} back={back} />}
+      <div hidden={!!excerpt || !!changing}>
       <header>
         <strong>{definition?.name ?? 'Symbol directory'}</strong>
-        {current && <button type="button" onClick={back}>Back</button>}
+        {(current || route.length > 0) && <button type="button" onClick={back}>Back</button>}
         <button type="button" onClick={close}>Street</button>
         {addressFile && program && <FileAddress path={addressFile.path} revision={program.revision} />}
       </header>
+      {changeable && !results && (!current || file === fileHere) && <button type="button" className="td-change-open" disabled={busy}
+        onClick={() => openChange({ focus: definition && { name: definition.name, owner: definition.owner } })}>See what changed</button>}
       {model === 'loading' && <small role="status">Opening the building…</small>}
       {remote && definition ? <>
         <small>Reading source away from its building.</small>
@@ -635,7 +725,7 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
           Choose world.json here. Source expressions stay in this window.</p>}
         {program && directory && !results && <section aria-label="Indexed symbols" className="td-place-file">
           {live && fileHere && <>
-            <small>{fileHere.status} · {fileHere.definitions.length} {fileHere.definitions.length === 1 ? 'declaration' : 'declarations'} · Verified on read</small>
+            <small>{fileHere.status} · {fileHere.definitions.length} {fileHere.definitions.length === 1 ? 'declaration' : 'declarations'} · {fileHere.read === false ? 'Contents not read' : 'Verified on read'}</small>
             {!fileHere.definitions.length && <p>{fileHere.limitations.join(' ') || 'No declarations found in this file.'}</p>}
           </>}
           {house?.definitions.some(item => item.blocks.some(body => body.operations.length)) &&

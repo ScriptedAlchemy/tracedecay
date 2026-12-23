@@ -35,6 +35,16 @@ it('checks a compressed program before opening it and bounds the inflated bytes'
   await expect(read('x'.repeat(8 * 1024 * 1024 + 1))).rejects.toThrow(/size limit/);
 });
 
+it.each([
+  ['timeout', 'Checking this file took too long. Try again.'],
+  ['missing', 'This file is no longer in the checkout.'],
+  ['unreadable', 'This file could not be read. Check its permissions.'],
+  [undefined, 'The file could not be verified in this checkout.'],
+] as const)('says why a file did not open: %s', async (cause, message) => {
+  await expect(readPlace(async () => ({ state: 'unavailable', ...(cause && { cause }) }),
+    { checkoutId: 'checkout', head: 'revision', path: 'file.ts' }, new AbortController().signal)).rejects.toThrow(message);
+});
+
 it('rejects native links outside the verified file, caller span, static authorities or link budget', () => {
   const declaration = { name: 'run', owner: '', kind: 'function', line: 1, endLine: 3,
     exported: false, blocks: [], limitations: [] };

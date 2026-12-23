@@ -148,7 +148,8 @@ async function readProject(method, input, update) {
       gates.delete(checkoutId);
       browse.hidden = true;
     }
-    statusLine.textContent = error.message === 'stale' ? 'The checkout changed. Refresh to read current evidence.' : error.message;
+    statusLine.textContent = error.message === 'stale' ? 'The checkout changed. Refresh to read current evidence.' :
+      ['timeout', 'deadline-exceeded'].includes(error.message) ? 'Checking the checkout took too long. Try again.' : error.message;
   }
 }
 

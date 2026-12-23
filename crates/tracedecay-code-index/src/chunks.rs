@@ -2,7 +2,7 @@
 //! contract"): build the five-grain chunks and their parent/child hierarchy
 //! from one extraction batch.
 //!
-//! Every eligible sanitized byte is covered by a declared chunk or an
+//! Every eligible source byte is covered by a declared chunk or an
 //! explicit unsupported/excluded range. Oversized bodies split on
 //! deterministic structural boundaries; if none are available, fixed byte
 //! windows with pinned size/overlap are used. Extractor enumeration order
@@ -21,19 +21,19 @@ use tracedecay_code_extraction::{
     ImportNamespaceV1, TypeScriptTypeRowV1, is_test_framework_call_signature,
 };
 use tracedecay_domain::{
-    BoundedSanitizedText, CanonicalRelationEdgeV1, ChunkLogicalIdentityV1, ChunkerRevision,
+    BoundedChunkText, CanonicalRelationEdgeV1, ChunkLogicalIdentityV1, ChunkerRevision,
     CodeGenerationId, CodeSearchChunkAnchorV1, CodeSearchChunkGrainV1, CodeSearchChunkId,
     CodeSearchChunkV1, ComplexityAnalysisV1, ContentDigest, Edge, EdgeAuthorityV1, EdgeKind,
     ExactTechnicalTermKindV1, ExactTechnicalTermV1, ExtractionAdmittedChunkV1, FileIdentityDigest,
-    FileOccurrenceId, LanguageDescriptorV1, MAX_CHUNK_TEXT_BYTES, Node, NodeKind, PolicyRevisionId,
-    RelationEdgeKindV1, RepositoryId, SanitizerRevision, SensitivityDecision, SensitivityLevelV1,
-    SourceSpan, SymbolIdentityDigest, SymbolOccurrenceId, UnresolvedRef, ValidatedCodeFileV1,
-    canonical_sha256, classify_technical_token, split_subtokens, technical_tokens,
+    FileOccurrenceId, LanguageDescriptorV1, MAX_CHUNK_TEXT_BYTES, Node, NodeKind,
+    RelationEdgeKindV1, RepositoryId, SourceSpan, SymbolIdentityDigest, SymbolOccurrenceId,
+    UnresolvedRef, ValidatedCodeFileV1, canonical_sha256, classify_technical_token,
+    split_subtokens, technical_tokens,
 };
 
 use super::{
     extract::{ExtractedCodeFileV1, ExtractionCancellation},
-    intake::ReceiptBoundCodeFileV1,
+    intake::BoundCodeFileV1,
     lineage::LineageSymbolRecordV1,
 };
 use crate::clones::{
@@ -529,36 +529,29 @@ pub const EXACT_EXTRACTION_AUTHORITY_SEPARATOR: &str = "tracedecay.exact-extract
 /// The deterministic five-grain chunker.
 ///
 /// [`Self::index_file_with_authority_from_extraction`] consumes the exact
-/// sanitized parser rows that produced the extraction evidence, so chunking
+/// parser rows that produced the extraction evidence, so chunking
 /// never re-parses. Batch, descriptor, and file identity are validated before
 /// structural work.
 ///
 /// Construct one chunker per generation: generation identity, repository
-/// identity, sanitizer revision, policy revision, and chunker revision are
+/// identity and chunker revision are
 /// pinned at construction.
 pub struct DeterministicCodeChunker {
     generation_id: CodeGenerationId,
     repository: RepositoryId,
-    sanitizer_revision: SanitizerRevision,
-    policy_revision: PolicyRevisionId,
     chunker_revision: ChunkerRevision,
 }
 
 impl DeterministicCodeChunker {
-    /// Create a chunker bound to one generation. Each indexing call supplies
-    /// the sensitivity level its chunks carry under `policy_revision`.
+    /// Create a chunker bound to one generation.
     pub fn new(
         generation_id: CodeGenerationId,
         repository: RepositoryId,
-        sanitizer_revision: SanitizerRevision,
-        policy_revision: PolicyRevisionId,
         chunker_revision: ChunkerRevision,
     ) -> Self {
         Self {
             generation_id,
             repository,
-            sanitizer_revision,
-            policy_revision,
             chunker_revision,
         }
     }
@@ -574,17 +567,15 @@ impl DeterministicCodeChunker {
     #[tracing::instrument(name = "code_index.chunk.index_file", level = "trace", skip_all)]
     pub fn index_file_with_authority_from_extraction(
         &self,
-        file: &ReceiptBoundCodeFileV1,
+        file: &BoundCodeFileV1,
         extraction: &ExtractedCodeFileV1,
         descriptor: &LanguageDescriptorV1,
-        sensitivity_level: SensitivityLevelV1,
         cancellation: &dyn ExtractionCancellation,
     ) -> Result<(CodeFileIndexArtifactsV1, ExactExtractionAuthorityV1), ChunkingFailureV1> {
         let (artifacts, authority, _) = self.index_file_with_authority_from_extraction_reusing(
             file,
             extraction,
             descriptor,
-            sensitivity_level,
             cancellation,
             None,
         )?;
@@ -593,10 +584,9 @@ impl DeterministicCodeChunker {
 
     pub(crate) fn index_file_with_authority_from_extraction_reusing(
         &self,
-        file: &ReceiptBoundCodeFileV1,
+        file: &BoundCodeFileV1,
         extraction: &ExtractedCodeFileV1,
         descriptor: &LanguageDescriptorV1,
-        sensitivity_level: SensitivityLevelV1,
         cancellation: &dyn ExtractionCancellation,
         prior_clone_bodies: Option<&[CodeIndexCloneBodyV1]>,
     ) -> Result<
@@ -613,7 +603,6 @@ impl DeterministicCodeChunker {
             extraction.batch(),
             descriptor,
             extraction.parse_artifact(),
-            sensitivity_level,
             cancellation,
             &mut clone_build,
         )?;
@@ -846,7 +835,7 @@ fn bind_clone_bodies(
     extracted: &[ExtractedCloneBodyV1],
     symbols: &[SymbolRow],
     file: &ValidatedCodeFileV1,
-    authority: &crate::intake::ReceiptBoundCodeFileAuthorityV1,
+    authority: &crate::intake::BoundCodeFileAuthorityV1,
     batch: &ExtractionBatchV1,
     clone_build: &mut ClonePayloadBuildContextV1<'_>,
 ) -> Result<Vec<CodeIndexCloneBodyV1>, ChunkingFailureV1> {
@@ -983,7 +972,7 @@ fn structural_segments(body: SourceSpan, mut member_starts: Vec<u64>) -> Vec<(u6
 }
 
 /// Exact technical terms and language-profiled subtokens for one chunk's
-/// sanitized text (Plan 25: whole exact terms and subtokens are distinct
+/// source text (Plan 25: whole exact terms and subtokens are distinct
 /// fields; this is extraction evidence only).
 fn classify_chunk_text(text: &str, base_offset: u64) -> (Vec<ExactTechnicalTermV1>, Vec<String>) {
     let mut terms = Vec::new();
@@ -1155,11 +1144,10 @@ impl DeterministicCodeChunker {
     #[allow(clippy::too_many_arguments)]
     fn build_file_artifacts_with_parse(
         &self,
-        file: &ReceiptBoundCodeFileV1,
+        file: &BoundCodeFileV1,
         batch: &ExtractionBatchV1,
         descriptor: &LanguageDescriptorV1,
         parse_artifact: &ExtractionArtifactV1,
-        sensitivity_level: SensitivityLevelV1,
         cancellation: &dyn ExtractionCancellation,
         clone_build: &mut ClonePayloadBuildContextV1<'_>,
     ) -> Result<CodeFileIndexArtifactsV1, ChunkingFailureV1> {
@@ -1193,7 +1181,6 @@ impl DeterministicCodeChunker {
             batch,
             descriptor,
             parse_artifact,
-            sensitivity_level,
             cancellation,
             partial_reason,
             clone_build,
@@ -1206,19 +1193,18 @@ impl DeterministicCodeChunker {
     fn build_partial_artifacts(
         &self,
         file: &ValidatedCodeFileV1,
-        authority: &crate::intake::ReceiptBoundCodeFileAuthorityV1,
+        authority: &crate::intake::BoundCodeFileAuthorityV1,
         batch: &ExtractionBatchV1,
         descriptor: &LanguageDescriptorV1,
         artifact: &ExtractionArtifactV1,
-        sensitivity_level: SensitivityLevelV1,
         cancellation: &dyn ExtractionCancellation,
         partial_reason: String,
         clone_build: &mut ClonePayloadBuildContextV1<'_>,
     ) -> Result<CodeFileIndexArtifactsV1, ChunkingFailureV1> {
-        let full_source = std::str::from_utf8(&file.sanitized_bytes).map_err(|error| {
+        let full_source = std::str::from_utf8(&file.source_bytes).map_err(|error| {
             ChunkingFailureV1::NonCanonicalIdentity(
                 crate::noncanonical::NonCanonicalCauseV1::new(
-                    crate::noncanonical::NonCanonicalReasonCodeV1::SanitizedBytesNotUtf8,
+                    crate::noncanonical::NonCanonicalReasonCodeV1::SourceBytesNotUtf8,
                 )
                 .with(
                     crate::noncanonical::NonCanonicalDetailKeyV1::Error,
@@ -1292,7 +1278,6 @@ impl DeterministicCodeChunker {
                     descriptor,
                     &file_identity,
                     &symbol_rows,
-                    sensitivity_level,
                     cancellation,
                 )
             }
@@ -1623,7 +1608,6 @@ impl DeterministicCodeChunker {
         descriptor: &LanguageDescriptorV1,
         file_identity: &FileIdentityDigest,
         symbols: &[SymbolRow],
-        sensitivity_level: SensitivityLevelV1,
         cancellation: &dyn ExtractionCancellation,
     ) -> Result<Vec<CodeSearchChunkV1>, ChunkingFailureV1> {
         // Per-symbol emission plan: primary grain (body or member), split
@@ -1887,14 +1871,9 @@ impl DeterministicCodeChunker {
                         content_digest: content_digest(text.as_bytes()),
                         language_descriptor_revision: descriptor.descriptor_revision.clone(),
                         chunker_revision: self.chunker_revision.clone(),
-                        sanitizer_revision: self.sanitizer_revision.clone(),
-                        sensitivity: SensitivityDecision {
-                            level: sensitivity_level,
-                            policy_revision: self.policy_revision.clone(),
-                        },
                         exact_terms,
                         subtokens,
-                        sanitized_text: BoundedSanitizedText::new(text).map_err(|error| {
+                        text: BoundedChunkText::new(text).map_err(|error| {
                             ChunkingFailureV1::NonCanonicalIdentity(
                                 crate::noncanonical::noncanonical_from_domain(error),
                             )
@@ -3067,12 +3046,11 @@ mod tests {
 
     use super::*;
     use tracedecay_domain::{
-        BoundedSanitizedText, ChunkerRevision, CodeGenerationId, CodeIndexWorkerSelectionV1,
-        CodeSearchChunkAnchorV1, CodeSearchChunkGrainV1, CodeSearchChunkId, ContentDigest,
-        FileOccurrenceId, GrammarRevision, LanguageDescriptorRevision, LanguageId,
-        PolicyRevisionId, ProjectId, SanitizationReceiptId, SanitizedCodeFileV1,
-        SanitizedCodeSnapshotV1, SanitizerRevision, SensitivityDecision, SensitivityLevelV1,
-        SnapshotFileDispositionV1, SourceSpan, SymbolOccurrenceId, UtcMicros, ValidatedCodeFileV1,
+        BoundedChunkText, ChunkerRevision, CodeGenerationId, CodeIndexWorkerSelectionV1,
+        CodeSearchChunkAnchorV1, CodeSearchChunkGrainV1, CodeSearchChunkId, CodeSnapshotFileV1,
+        CodeSnapshotV1, ContentDigest, FileOccurrenceId, GrammarRevision,
+        LanguageDescriptorRevision, LanguageId, ProjectId, SnapshotFileDispositionV1, SourceSpan,
+        SymbolOccurrenceId, UtcMicros, ValidatedCodeFileV1,
     };
     use tracedecay_process_resources::resident_memory::DEFAULT_PROCESS_RESIDENT_MEMORY_LIMIT_V1;
 
@@ -3080,7 +3058,7 @@ mod tests {
         ExtractionCancellation, LanguageExtractor as CanonicalLanguageExtractor, NeverCancelled,
         TreeSitterExtractor,
     };
-    use crate::intake::{CodeIndexIntake, SanitizedCodeIntake};
+    use crate::intake::{CodeIndexIntake, SnapshotCodeIntake};
     use crate::languages::{LanguageRegistry, StaticLanguageRegistry};
 
     struct AlwaysCancelled;
@@ -3164,14 +3142,9 @@ mod tests {
                 content_digest: id::<ContentDigest>(&digest('b')),
                 language_descriptor_revision: id::<LanguageDescriptorRevision>("descriptor.v1"),
                 chunker_revision: id::<ChunkerRevision>("chunker.v1"),
-                sanitizer_revision: id::<SanitizerRevision>("sanitizer.v1"),
-                sensitivity: SensitivityDecision {
-                    level: SensitivityLevelV1::Internal,
-                    policy_revision: id::<PolicyRevisionId>("policy.v1"),
-                },
                 exact_terms: vec![],
                 subtokens: vec!["text".to_owned()],
-                sanitized_text: BoundedSanitizedText::new("text").unwrap(),
+                text: BoundedChunkText::new("text").unwrap(),
             })],
         }
     }
@@ -3326,33 +3299,25 @@ mod tests {
         DeterministicCodeChunker::new(
             id("generation.fixture"),
             id("repo.fixture"),
-            id("sanitizer.v1"),
-            id("policy.v1"),
             id("chunker.v1"),
         )
     }
 
-    fn validated_file(path: &str, bytes: &[u8]) -> ReceiptBoundCodeFileV1 {
-        let file = SanitizedCodeFileV1 {
+    fn validated_file(path: &str, bytes: &[u8]) -> BoundCodeFileV1 {
+        let file = CodeSnapshotFileV1 {
             file_occurrence_id: id("file.fixture"),
             logical_path: path.to_owned(),
             language: Some(id::<LanguageId>("rust")),
             content_digest: content_digest(bytes),
             disposition: SnapshotFileDispositionV1::Present,
         };
-        let intake = SanitizedCodeIntake::new(
-            StaticLanguageRegistry::new(),
-            id::<SanitizerRevision>("sanitizer.v1"),
-            UtcMicros(1_000_000),
-        );
+        let intake = SnapshotCodeIntake::new(StaticLanguageRegistry::new(), UtcMicros(1_000_000));
         let capability = intake
-            .admit(SanitizedCodeSnapshotV1 {
+            .admit(CodeSnapshotV1 {
                 repository: id("repo.fixture"),
                 worktree: None,
                 reference: None,
                 source_revision: None,
-                sanitizer_revision: id("sanitizer.v1"),
-                sanitization_receipts: vec![id::<SanitizationReceiptId>("receipt.fixture")],
                 content_identity: content_digest(bytes),
                 captured_at: UtcMicros(1_000_000),
                 files: vec![file.clone()],
@@ -3367,26 +3332,25 @@ mod tests {
                     generation_id: id("generation.fixture"),
                     file,
                     snapshot_digest: capability.snapshot().intake_digest.clone(),
-                    sanitized_bytes: bytes.to_vec(),
+                    source_bytes: bytes.to_vec(),
                 },
             )
-            .expect("receipt-bound file")
+            .expect("bound file")
     }
 
-    fn extract_rust(file: &ReceiptBoundCodeFileV1) -> ExtractedCodeFileV1 {
+    fn extract_rust(file: &BoundCodeFileV1) -> ExtractedCodeFileV1 {
         TreeSitterExtractor::new()
             .extract(file, &rust_descriptor(), &NeverCancelled)
             .expect("fixture extraction")
     }
 
     fn index_rust(
-        file: &ReceiptBoundCodeFileV1,
+        file: &BoundCodeFileV1,
     ) -> Result<(CodeFileIndexArtifactsV1, ExactExtractionAuthorityV1), ChunkingFailureV1> {
         chunker().index_file_with_authority_from_extraction(
             file,
             &extract_rust(file),
             &rust_descriptor(),
-            SensitivityLevelV1::Public,
             &NeverCancelled,
         )
     }
@@ -3708,7 +3672,7 @@ mod tests {
         // Signature grain carries the symbol's first line.
         assert!(result.chunks.iter().any(|chunk| {
             chunk.anchor.grain == CodeSearchChunkGrainV1::SymbolSignature
-                && chunk.sanitized_text.as_str().contains("fn ")
+                && chunk.text.as_str().contains("fn ")
         }));
     }
 
@@ -3986,13 +3950,10 @@ mod tests {
             .iter()
             .find(|chunk| chunk.anchor.grain == CodeSearchChunkGrainV1::SymbolSignature)
             .expect("a one-line symbol still emits a signature chunk");
-        assert_eq!(
-            signature.sanitized_text.as_str().len(),
-            MAX_CHUNK_TEXT_BYTES
-        );
+        assert_eq!(signature.text.as_str().len(), MAX_CHUNK_TEXT_BYTES);
         assert!(
             signature
-                .sanitized_text
+                .text
                 .as_str()
                 .starts_with("pub fn minified() -> u32 {")
         );
@@ -4000,7 +3961,7 @@ mod tests {
             chunks
                 .chunks
                 .iter()
-                .all(|chunk| { chunk.sanitized_text.as_str().len() <= MAX_CHUNK_TEXT_BYTES })
+                .all(|chunk| { chunk.text.as_str().len() <= MAX_CHUNK_TEXT_BYTES })
         );
     }
 
@@ -4011,12 +3972,9 @@ mod tests {
         );
         assert!(result.chunks.iter().any(|chunk| {
             chunk.anchor.grain == CodeSearchChunkGrainV1::SymbolMember
+                && chunk.text.as_str().contains("InvalidTimeInterval")
                 && chunk
-                    .sanitized_text
-                    .as_str()
-                    .contains("InvalidTimeInterval")
-                && chunk
-                    .sanitized_text
+                    .text
                     .as_str()
                     .contains("time interval start must not be after its end")
         }));
@@ -4088,7 +4046,7 @@ mod tests {
             .expect("oversized impl split at member boundaries");
         // Structural split: the first piece is the impl header and every
         // later piece starts exactly on a member boundary.
-        let first_text = impl_pieces[0].sanitized_text.as_str();
+        let first_text = impl_pieces[0].text.as_str();
         assert!(first_text.starts_with("impl Big"));
         for piece in &impl_pieces[1..] {
             let start = piece.anchor.source_span.start_byte as usize;
@@ -4117,7 +4075,7 @@ mod tests {
         let file = validated_file("src/lib.rs", RUST_SOURCE.as_bytes());
         let extraction = extract_rust(&file);
         let failure = |chunker: DeterministicCodeChunker,
-                       file: &ReceiptBoundCodeFileV1,
+                       file: &BoundCodeFileV1,
                        descriptor: &LanguageDescriptorV1,
                        cancellation: &dyn ExtractionCancellation| {
             chunker
@@ -4125,7 +4083,6 @@ mod tests {
                     file,
                     &extraction,
                     descriptor,
-                    SensitivityLevelV1::Public,
                     cancellation,
                 )
                 .err()
@@ -4152,8 +4109,6 @@ mod tests {
         let other_generation = DeterministicCodeChunker::new(
             id("generation.other"),
             id("repo.fixture"),
-            id("sanitizer.v1"),
-            id("policy.v1"),
             id("chunker.v1"),
         );
         assert_eq!(
@@ -5419,7 +5374,7 @@ pub fn real_symbol() {}
             .into_iter()
             .find(|chunk| {
                 chunk.anchor.grain == CodeSearchChunkGrainV1::SymbolBody
-                    && chunk.sanitized_text.as_str().contains("comment_fake")
+                    && chunk.text.as_str().contains("comment_fake")
             })
             .expect("symbol body chunk");
         authority
@@ -5427,7 +5382,7 @@ pub fn real_symbol() {}
             .expect("unchanged parser output is admitted");
 
         let relative = chunk
-            .sanitized_text
+            .text
             .as_str()
             .find("comment_fake")
             .expect("forged name bytes");
@@ -5483,7 +5438,6 @@ pub fn real_symbol() {}
                     &file,
                     &extract_rust(&file),
                     &descriptor,
-                    SensitivityLevelV1::Public,
                     &NeverCancelled,
                 )
                 .err(),

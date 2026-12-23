@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import * as Schema from 'effect/Schema';
 import { createReader } from '../engine.mjs';
 import { ProjectCodeQuery, ProjectCodeQueryResult } from '../src/core/projectCode.ts';
+import { untracedTests } from '../src/core/projectCode.ts';
 import { nativeAddon } from './engineResources.mjs';
 
 const { CodeEngine } = createRequire(import.meta.url)(nativeAddon);
@@ -122,10 +123,13 @@ test('file impact and project queries agree that only calls make a test reach a 
 
 test('skipped test attribution withholds reachability without hiding callers', async t => {
   const { run, impact } = await fixture(t, {
-    'tests/dense.rs': 'pub fn target() {}\n' + Array.from({ length: 520 }, (_, i) =>
-      'fn candidate_' + i + '() { target(); }').join('\n'),
+    'tests/dense.rs': 'pub fn target() {}\n' + Array.from({ length: 600 }, (_, i) =>
+      'fn candidate_' + i + '() { target(); ' + (i < 599 ? 'candidate_' + (i + 1) + '(); ' : '') + '}').join('\n'),
   });
-  assert.deepEqual(await run({ operation: 'tests', symbol: { name: 'target' } }), { state: 'unavailable' });
+  const tests = await run({ operation: 'tests', symbol: { name: 'target' } });
+  assert.deepEqual(tests.nodes.map(node => node.name), ['target']);
+  assert.deepEqual([tests.edges, tests.symbolGroups, tests.coverage.resultLimitReached], [[], undefined, true]);
+  assert.ok(tests.coverage.limitations.includes(untracedTests));
   const affected = await run({ operation: 'affected', filePath: 'tests/dense.rs', lineRanges: [{ start: 1, end: 1 }] });
   assert.ok(affected.symbolGroups[0].callers.length > 0);
   assert.deepEqual(affected.symbolGroups[0].tests, []);

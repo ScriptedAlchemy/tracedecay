@@ -41,7 +41,7 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
   let gates = new Map<string, Gate>();
   let cast: ReadonlyMap<string, T.Vector3> = new Map(), boats: ReadonlyMap<string, T.Vector3> = new Map();
   let flowers: ReadonlyMap<string, T.Vector3> = new Map();
-  const bounds = new T.Box3();
+  const bounds = new T.Box3(), reach = new T.Box3();
   let active: boolean | undefined;
   let pending: 'selection' | 'walker' | 'fit' | { index: number; district: boolean } | undefined = 'fit';
   let lens: T.PerspectiveCamera | undefined;
@@ -56,10 +56,16 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
   const origin = new T.Vector2();
   let drag = false;
 
-  function plan(roads: Map<string, Gate>, homes: ReadonlyMap<string, string>) {
+  function plan(roads: Map<string, Gate & { distant?: boolean }>, homes: ReadonlyMap<string, string>) {
     gates = roads;
     bounds.makeEmpty();
-    for (const { at } of gates.values()) bounds.expandByPoint(at);
+    // Frame the streets at hand. A gate known from afar can still be reached by panning.
+    reach.makeEmpty();
+    for (const { at, distant } of roads.values()) {
+      reach.expandByPoint(at);
+      if (!distant) bounds.expandByPoint(at);
+    }
+    if (bounds.isEmpty()) bounds.copy(reach);
     doors = new Map();
     for (const [id, key] of homes) {
       const gate = gates.get(key);
@@ -140,6 +146,7 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
     if (request === 'fit') {
       bounds.getCenter(target);
       width = fit;
+      if (size.x > fit) target.x = bounds.min.x + fit * .45;
       if (size.z * aspect > fit) target.z = bounds.min.z + fit / aspect * .45;
     } else if (request === 'walker') {
       target.copy(walker);
@@ -429,8 +436,8 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
       if (a && b) {
         full = false;
         pending = undefined;
-        target.x = T.MathUtils.clamp(target.x + a.x - b.x, bounds.min.x - 4, bounds.max.x + 4);
-        target.z = T.MathUtils.clamp(target.z + a.z - b.z, bounds.min.z - 4, bounds.max.z + 4);
+        target.x = T.MathUtils.clamp(target.x + a.x - b.x, reach.min.x - 4, reach.max.x + 4);
+        target.z = T.MathUtils.clamp(target.z + a.z - b.z, reach.min.z - 4, reach.max.z + 4);
         wake();
       }
     }
@@ -478,6 +485,7 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
       here = visit;
       wake();
     },
+    standing: (id: string) => recording ? undefined : residents?.standing(id),
     get operator() { return here; },
     get view() { return transition ? 'moving' : active ? 'map' : 'walk'; },
     get frozen() { return paused || stale; },

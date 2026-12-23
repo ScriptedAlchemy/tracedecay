@@ -17,7 +17,7 @@ use super::{ChunkingFailureV1, CodeFileChunksV1, canonical_edge_key, symbol_occu
 use crate::clones::CodeIndexCloneBodyV1;
 use crate::extract::ExtractionBatchV1;
 use crate::extract::parser_import_rows_digest;
-use crate::intake::ReceiptBoundCodeFileAuthorityV1;
+use crate::intake::BoundCodeFileAuthorityV1;
 use crate::lineage::LineageSymbolRecordV1;
 
 /// One file-bound import binding observed directly by the language parser.
@@ -572,7 +572,7 @@ impl CodeFileIndexArtifactsV1 {
 
     pub(crate) fn validate_generation_clone_authority(
         &self,
-        authority: &ReceiptBoundCodeFileAuthorityV1,
+        authority: &BoundCodeFileAuthorityV1,
         extraction: &ExtractionBatchV1,
         snapshot_digest: &ManifestDigest,
     ) -> Result<(), ChunkingFailureV1> {

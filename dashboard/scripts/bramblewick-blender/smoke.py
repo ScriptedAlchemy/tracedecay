@@ -130,15 +130,17 @@ async def check_mcp(root, rabbit, harbor, alias):
         assert set(await call("list_models")) == {rabbit, harbor}
         await check_model(call, rabbit)
         invalid_requests = [
-            ("inspect_model", {"job": "../"}),
-            ("edit_model", {"job": rabbit, "edits": []}),
-            ("edit_model", {"job": rabbit, "edits": [{"part": "ears", "scale": [1, 2]}]}),
-            ("edit_model", {"job": rabbit, "edits": [{"part": "no-such-part"}]}),
+            ("inspect_model", {"job": "../"}, "pattern"),
+            ("edit_model", {"job": rabbit, "edits": []}, "at least 1"),
+            ("edit_model", {"job": rabbit, "edits": [{"part": "ears", "scale": [1, 2]}]}, "scale"),
+            ("edit_model", {"job": rabbit, "edits": [{"part": "no-such-part"}]}, "no-such-part matched 0 objects"),
+            ("inspect_model", {"job": "no-such-job"}, "Missing local model.glb"),
         ]
         if alias:
-            invalid_requests.append(("inspect_model", {"job": alias}))
-        for name, args in invalid_requests:
-            assert (await client.call_tool(name, args)).is_error
+            invalid_requests.append(("inspect_model", {"job": alias}, "unavailable"))
+        for name, args, reason in invalid_requests:
+            refusal = await client.call_tool(name, args)
+            assert refusal.is_error and reason in refusal.content[0].text, refusal.content
 
         for lift in (0, 1.5):
             result = await call("check_crossing", job=harbor, lift=lift)
