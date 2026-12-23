@@ -42,7 +42,10 @@ export const enabledFixture = (t, options) => {
   return app;
 };
 
-export function fixture(t, { toolCount = 8, textRepeats = 500, texts, prepare, generate, onRead, onWrite, implementation = hostedSummary } = {}) {
+export function fixture(t, { toolCount = 8, textRepeats = 500, texts, prepare, generate, onRead, onWrite, implementation = hostedSummary, receipts } = {}) {
+  // `receipts`: T3's FeatureProjectStorageStore keeps one receipt per (task, mutationId). A repeat with the
+  // same changes is `replayed` without writing; different changes are a `replay-conflict`.
+  const receiptLog = new Map();
   const [task] = implementation.tasks;
   const directory = mkdtempSync(join(tmpdir(), 'summary-workflow-'));
   const file = join(directory, 'project.sqlite');
@@ -130,7 +133,13 @@ export function fixture(t, { toolCount = 8, textRepeats = 500, texts, prepare, g
       return { revision: revision(), record: row ? { key, value: JSON.parse(row.value), schemaVersion: hostedSummaryCollection.schemaVersion } : null };
     } }),
   };
-  const commit = input => Effect.sync(() => {
+  const commit = (input, owner) => Effect.sync(() => {
+    const receiptKey = receipts && owner !== undefined ? JSON.stringify([owner, input.mutationId]) : undefined;
+    const receipt = receiptKey && receiptLog.get(receiptKey);
+    if (receipt) {
+      if (receipt.hash !== JSON.stringify(input.changes)) throw new FeatureProjectStorageError({ reason: 'replay-conflict' });
+      return { revision: receipt.revision, replayed: true };
+    }
     if (input.expectedRevision !== revision()) throw new FeatureProjectStorageError({ reason: 'conflict' });
     db.exec('BEGIN');
     try {
@@ -148,6 +157,7 @@ export function fixture(t, { toolCount = 8, textRepeats = 500, texts, prepare, g
       db.exec('UPDATE metadata SET revision = revision + 1; COMMIT');
     } catch (error) { db.exec('ROLLBACK'); throw error; }
     writes.push(input);
+    if (receiptKey) receiptLog.set(receiptKey, { hash: JSON.stringify(input.changes), revision: revision() });
     onWrite?.(input);
     return { revision: revision(), replayed: false };
   });
@@ -211,7 +221,7 @@ export function fixture(t, { toolCount = 8, textRepeats = 500, texts, prepare, g
           domainId: 'summary', generation, scope }, snapshot: initial, logicalTime: new Date(now).toISOString(), allocatedIds: [],
         beginThreadRevalidation: Effect.sync(() => { revalidations++; refreshed = true; pinned = evidenceRevision; return true; }),
       }),
-      Effect.provideService(FeatureProjectStorageWriter, { commit: (_collection, input) => commit(input) }),
+      Effect.provideService(FeatureProjectStorageWriter, { commit: (_collection, input) => commit(input, job.key) }),
       Effect.provideService(FeatureGeneration, {
         withDispatchAdmission: (check, work) => Effect.sync(() => prepare?.()).pipe(Effect.andThen(hostCheck), Effect.andThen(check), Effect.andThen(work)),
         capabilities: () => capabilityFailure ? Effect.fail(refusal(capabilityFailure)) : Effect.succeed({ tools: ['none'], history: ['isolated'], workspace: ['none'], userInstructions: ['none'],
@@ -235,7 +245,7 @@ export function fixture(t, { toolCount = 8, textRepeats = 500, texts, prepare, g
         if (refreshed) assert.equal(plan.jobs.length, 0, 'late revalidation cannot enqueue work');
         if (initial.revision !== domainRevision || pinned !== evidenceRevision) throw new FeatureEvidenceError({ reason: 'stale' });
         beforeSettlement(plan);
-        for (const write of plan.projectWrites ?? []) yield* commit(write);
+        for (const write of plan.projectWrites ?? []) yield* commit(write, job.key);
         for (const job of plan.jobs) {
           assert.equal(job.localId, task.localId);
           assert.equal(job.version, task.version);
