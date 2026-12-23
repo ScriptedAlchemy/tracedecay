@@ -336,6 +336,25 @@ fn no_file_overruns_the_state_of_its_scanner() {
     }
 }
 
+/// Repairs read a tree before it is cut, on whatever thread asked for it.
+#[test]
+fn a_repair_never_climbs_a_tree_past_the_limit() {
+    let tags = |levels: usize| {
+        format!(
+            "function deep() {{ return {}x{}; }}\nfunction after() {{ b(; }}\n",
+            "<a>".repeat(levels),
+            "</a>".repeat(levels)
+        )
+    };
+    for language in ["javascript", "typescript", "tsx"] {
+        let source = tags(20_000);
+        on_a_quarter_of_a_worker_stack(language, move || {
+            tracedecay_code_extraction::syntax::syntax_rows(language, &source, 1_000_000, &|| true)
+                .expect("syntax");
+        });
+    }
+}
+
 /// A macro body is one flat token tree to the file's parse and is parsed
 /// again as items. That second tree can be deep even when the first is not.
 #[test]

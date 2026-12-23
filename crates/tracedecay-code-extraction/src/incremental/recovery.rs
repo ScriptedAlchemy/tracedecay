@@ -44,7 +44,20 @@ impl Grammar {
         tree: Tree,
         parse: impl FnOnce(&str) -> Result<Tree, E>,
     ) -> Result<(Tree, bool), E> {
-        if !tree.root_node().has_error() {
+        // Finding a node's parent recurses once per level above it, so a repair
+        // may only read a tree within the limit.
+        if !tree.root_node().has_error()
+            || matches!(
+                self,
+                Self::Kotlin
+                    | Self::Markdown
+                    | Self::Perl
+                    | Self::Python
+                    | Self::Ruby
+                    | Self::Other
+            )
+            || crate::depth::is_too_deep(&tree)
+        {
             return Ok((tree, false));
         }
         let mut output = source.as_bytes().to_vec();
@@ -56,7 +69,7 @@ impl Grammar {
             }
             Self::TypeScript => typescript::repair(source, &tree, &mut output),
             Self::Fortran => fortran::repair(source, &tree, &mut output),
-            _ => return Ok((tree, false)),
+            _ => false,
         };
         // Only ASCII substitutions are safe. Preserve every UTF-8 boundary
         // and line ending, including CRLF, for citations and source edits.
