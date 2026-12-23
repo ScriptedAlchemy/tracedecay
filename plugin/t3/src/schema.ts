@@ -45,17 +45,21 @@ const visibleWork = Schema.Array(linkedWork).pipe(Schema.decode({
     });
   }),
 }));
+const fileObservation = Schema.Struct({
+  id: Schema.String, kind: Schema.Literals(['file_change', 'checkpoint']), path: Schema.String,
+  status: Schema.String, at: Schema.String, checkoutId: nullable,
+  previousPath: Schema.optionalKey(Schema.String), refused: Schema.optionalKey(Schema.Literal(true)),
+  revision: Schema.optionalKey(Schema.String), action: Schema.optionalKey(Schema.String),
+  additions: Schema.optionalKey(Schema.Int), deletions: Schema.optionalKey(Schema.Int),
+});
 const actor = Schema.Struct({
   childThreadId: Schema.optionalKey(Schema.String),
   settled: Schema.optionalKey(Schema.Boolean), quiet: Schema.optionalKey(Schema.Boolean),
   historyIncomplete: Schema.optionalKey(Schema.Literal(true)),
-  files: Schema.optionalKey(Schema.Array(Schema.Struct({
-    id: Schema.String, kind: Schema.Literals(['file_change', 'checkpoint']), path: Schema.String,
-    status: Schema.String, at: Schema.String, checkoutId: nullable,
-    previousPath: Schema.optionalKey(Schema.String),
-    revision: Schema.optionalKey(Schema.String), action: Schema.optionalKey(Schema.String),
-    additions: Schema.optionalKey(Schema.Int), deletions: Schema.optionalKey(Schema.Int),
-  }))),
+  lastRun: Schema.optionalKey(Schema.Struct({
+    status: Schema.Literals(['completed', 'failed', 'cancelled', 'interrupted']), at: Schema.String,
+  })),
+  files: Schema.optionalKey(Schema.Array(fileObservation)), refusals: Schema.optionalKey(Schema.Array(fileObservation)),
   tools: Schema.optionalKey(Schema.Array(Schema.Struct({
     id: Schema.String, at: Schema.String,
     kind: Schema.Literals(['command', 'test', 'file_search', 'web_search', 'message']),
@@ -73,6 +77,7 @@ const actor = Schema.Struct({
 const operation = Schema.Struct({
   childThreadId: Schema.optionalKey(Schema.String),
   id: Schema.String, actorId: nullable, kind: Schema.String, label: Schema.String, status: Schema.String,
+  target: Schema.optionalKey(Schema.Struct({ path: Schema.String, checkoutId: Schema.String, at: Schema.String })),
 });
 const request = Schema.Struct({
   owner: Schema.Struct({
@@ -121,7 +126,7 @@ export const Checkpoint = Schema.Struct({
 });
 
 export const identity = {
-  pluginId: 'tracedecay/workspace', releaseId: 'tracedecay-v40', hostApiVersion: '1',
+  pluginId: 'tracedecay/workspace', releaseId: 'tracedecay-v41', hostApiVersion: '1',
 } as const;
 
 export const generationModels = defineFeatureOperation({
@@ -183,6 +188,21 @@ const repositorySurvey = (id: typeof projectRepositoryId) => surveyInput.mapFiel
 export const projectSurvey = defineFeatureOperation({ ...survey, input: repositorySurvey(projectRepositoryId), localId: 'project-map', scope: 'project' });
 export const threadSurvey = defineFeatureOperation({
   ...survey, input: repositorySurvey(checkoutRepositoryId), localId: 'checkout-map', scope: 'thread',
+});
+
+const landCount = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+const landUnit = Schema.Int.check(Schema.isGreaterThan(0));
+/** A project's place on the shared map. Numbers only, so land out of reach is an unnamed gap. */
+export const LandRecord = Schema.Struct({
+  gate: landCount, settled: landCount,
+  land: Schema.Array(Schema.Struct({ band: landUnit, bands: landUnit, width: landUnit, layout: Schema.optionalKey(landUnit) }))
+    .check(Schema.isMaxLength(256)),
+});
+export const projectLand = defineFeatureOperation({
+  localId: 'project-land', version: '1', scope: 'project', access: 'read',
+  input: Schema.Struct({ more: Schema.optionalKey(Schema.Boolean) }),
+  output: LandRecord,
+  error: FeatureProjectStorageError,
 });
 
 const graph = {

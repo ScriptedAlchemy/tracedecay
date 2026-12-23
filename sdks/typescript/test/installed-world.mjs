@@ -43,9 +43,26 @@ export async function walkDashboard(chromium, url, checkoutId, registry, grant) 
     await gate(address).waitFor();
   };
   page.on("pageerror", error => errors.push(error.message));
+  // The page shows one message for a stale, unavailable or late answer. Keep what the server said.
+  const refusals = [];
+  page.on("response", async response => {
+    const { pathname } = new URL(response.url());
+    if (!pathname.startsWith("/api/")) return;
+    const answer = await response.json().catch(() => undefined);
+    if (response.ok() && !["stale", "unavailable"].includes(answer?.state)) return;
+    const { startTime, responseEnd } = response.request().timing();
+    refusals.push({ read: pathname, input: response.request().postDataJSON(), status: response.status(),
+      state: answer?.state, at: new Date(startTime).toISOString(), ms: Math.round(responseEnd) });
+  });
   try {
     await page.goto(url);
     await select();
+    // The source page must not scroll sideways on a phone, even with a long checkout name.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.locator("#checkout option").first().evaluate(option => { option.textContent = "long-checkout-name-".repeat(4); });
+    const [content, screen] = await page.evaluate(() => [document.documentElement.scrollWidth, document.documentElement.clientWidth]);
+    assert.ok(content <= screen, `The source page is ${content} px wide on a ${screen} px screen`);
+    await page.setViewportSize({ width: 1280, height: 820 });
     await enter();
     await button("Enter building").click();
     await page.getByRole("region", { name: "Indexed symbols" }).getByRole("button", { name: /^alpha / }).click();
@@ -71,7 +88,8 @@ export async function walkDashboard(chromium, url, checkoutId, registry, grant) 
     await button("Projects").click();
     await page.getByLabel("Walk to checkout").selectOption(primary);
     await page.getByRole("region", { name: "Project street" }).waitFor();
-    await gate(JSON.stringify(["region", primary, primary, "lib.rs"])).waitFor();
+    // The road into a project ends at the signpost on its own street.
+    await gate(JSON.stringify(["path", primary, ""])).waitFor();
     await button("Projects").click();
     await page.getByLabel("Walk to checkout").selectOption(checkoutId);
     await gate(second).waitFor();
@@ -125,6 +143,7 @@ export async function walkDashboard(chromium, url, checkoutId, registry, grant) 
     assert.deepEqual(errors, []);
     console.log("Installed Bramblewick source, gate, map, touch replay and withdrawal passed");
   } catch (error) {
+    console.error("Refused reads: " + JSON.stringify(refusals));
     console.error(errors, (await page.locator("body").innerText()).slice(-1500));
     throw error;
   } finally {

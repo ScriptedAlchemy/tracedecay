@@ -1,0 +1,186 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { actorLabel, actorStatus, sessionDiscriminators, type AttentionRequest, type ProjectTravel, type RepositorySurvey,
+  type Squad, type TravelPlace } from '../model.ts';
+import { gateAddress, type DistrictSite } from './coastalDistrict.ts';
+import { currentHomes } from './history.ts';
+import { residentPosts, type ResidentPost } from './residentTravel.ts';
+import { isActive, working, type Resident } from './residents.ts';
+import type { useRegionWalk } from './RegionWalk.tsx';
+import type { TownRoster } from './townFacts.ts';
+
+/** One neighbor is read at a time, and each no more often than this. */
+export const lifeInterval = 10_000;
+const waitingInterval = 2_000, refusedInterval = 60_000, rosterLimit = 8;
+
+function squadResidents({ actors, operations, requests }: Squad): Resident[] {
+  const homes = currentHomes(actors);
+  return actors.map(actor => ({
+    actor, home: homes.get(actor.id)!, place: 0,
+    active: operations.filter(row => row.actorId === actor.id && isActive(row.status)),
+    requests: pending(requests, actor.id).length,
+  }));
+}
+
+function distinct(requests: readonly AttentionRequest[]) {
+  return [...new Map(requests.map(row => [JSON.stringify([row.owner.threadId, row.owner.requestId]), row])).values()];
+}
+const pending = (requests: readonly AttentionRequest[], actorId: string) =>
+  distinct(requests.filter(row => row.implicated?.actorId === actorId));
+
+/** What a neighbour's gate may count, given how much of its roster was read. */
+export function squadRoster({ squad, people }: Pick<Roster, 'squad' | 'people'>): TownRoster | undefined {
+  const { actors, requests } = squad.coverage;
+  if (actors === 'unavailable') return;
+  return { people, partial: actors === 'partial', partialRequests: requests === 'partial',
+    requests: requests === 'unavailable' ? undefined : distinct(squad.requests).length };
+}
+
+type Neighbor = { project: TravelPlace; key: string; survey: RepositorySurvey; sites: DistrictSite[] };
+type Roster = { revision: number; squad: Squad; people: Resident[]; live: boolean };
+/** `unavailable` means this host cannot supply the project's agents. */
+type Held = Roster | 'unavailable';
+type Reader = NonNullable<ProjectTravel['readRegionSquad']>;
+
+const projectKey = ({ id, generation }: TravelPlace) => JSON.stringify([id, generation]);
+
+export type RegionLife = ReturnType<typeof useRegionLife>;
+
+/**
+ * Agents of the projects whose streets are loaded around the walker. Losing a
+ * street, a project or its authorization drops the agents and the pending read.
+ * Hidden agents are still read, because a denied read is what withdraws a project's streets.
+ */
+export function useRegionLife(read: Reader | undefined, region: Pick<ReturnType<typeof useRegionWalk>, 'directories' | 'withdraw'>,
+  shown: boolean) {
+  const { directories } = region;
+  const neighbors = useMemo(() => {
+    const found = new Map<string, Neighbor>();
+    for (const { site, street, survey } of directories.values()) {
+      const near = found.get(street.project.id);
+      if (near) near.sites.push(site);
+      else found.set(street.project.id, { project: street.project, key: projectKey(street.project), survey, sites: [site] });
+    }
+    return found;
+  }, [directories]);
+  const visited = JSON.stringify([...neighbors.values()].map(({ project, key }) => [project.id, key]).sort());
+  const [held, hold] = useState<{ read: Reader | undefined; rosters: ReadonlyMap<string, Held> }>({ read, rosters: new Map() });
+  const rosters = useRef(held.rosters);
+  const due = useRef<{ read: Reader | undefined; at: Map<string, number> }>({ read, at: new Map() });
+  const withdraw = useRef(region.withdraw);
+  useEffect(() => { withdraw.current = region.withdraw; });
+  useEffect(() => {
+    const places = JSON.parse(visited) as [string, string][];
+    if (due.current.read !== read) due.current = { read, at: new Map() };
+    const { at } = due.current;
+    const near = new Set(places.map(([, key]) => key));
+    function publish(next: ReadonlyMap<string, Held>) {
+      rosters.current = next;
+      hold({ read, rosters: next });
+    }
+    // Nothing about a project outlives its streets or the reader that disclosed it.
+    const kept = held.read === read ? [...rosters.current].filter(([key]) => near.has(key)) : [];
+    if (kept.length !== rosters.current.size || held.read !== read) publish(new Map(kept));
+    if (!read || !places.length) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let busy = false;
+    function save(key: string, roster?: Held) {
+      const next = new Map(rosters.current);
+      if (roster) next.set(key, roster);
+      else next.delete(key);
+      publish(next);
+    }
+    async function next() {
+      clearTimeout(timer);
+      if (busy || signal.aborted || document.hidden) return;
+      const [id, key] = places.reduce((a, b) => (at.get(b[1]) ?? 0) < (at.get(a[1]) ?? 0) ? b : a);
+      const wait = (at.get(key) ?? 0) - Date.now();
+      if (wait > 0) {
+        timer = setTimeout(next, wait);
+        return;
+      }
+      busy = true;
+      const last = rosters.current.get(key), known = last === 'unavailable' ? undefined : last;
+      const reply = await read!(id, known?.revision, signal).catch(() => ({ state: 'waiting' } as const));
+      busy = false;
+      if (signal.aborted) return;
+      at.set(key, Date.now() + (reply.state === 'waiting' ? waitingInterval
+        : reply.state === 'denied' || reply.state === 'unavailable' ? refusedInterval : lifeInterval));
+      if (reply.state === 'ready') save(key, { ...reply, people: squadResidents(reply.squad), live: !reply.squad.coverage.stale });
+      else if (reply.state === 'denied') {
+        save(key);
+        withdraw.current(id);
+      } else if (reply.state === 'unavailable') save(key, 'unavailable');
+      else if (known) save(key, { ...known, live: reply.state === 'unchanged' && !known.squad.coverage.stale });
+      void next();
+    }
+    const resume = () => void next();
+    document.addEventListener('visibilitychange', resume);
+    void next();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', resume);
+    };
+  }, [read, visited]);
+
+  return useMemo(() => {
+    const posts: ResidentPost[] = [];
+    const projects = new Map<string, Neighbor & { roster: Held | undefined; posts: ResidentPost[] }>();
+    if (read && shown) for (const [id, neighbor] of neighbors) {
+      const roster = held.read === read ? held.rosters.get(neighbor.key) : undefined;
+      const own = roster && roster !== 'unavailable' && roster.live ? residentPosts(roster.people, neighbor.sites, neighbor.survey, id) : [];
+      posts.push(...own);
+      projects.set(id, { ...neighbor, roster, posts: own });
+    }
+    return { posts, projects };
+  }, [read, shown, neighbors, held]);
+}
+
+/** Each running call on its own line. A call that names no file is never given a place. */
+export function RunningWork({ row }: { row: Resident }) {
+  return row.active.map(({ id, label, target }) =>
+    <small key={id}>{label} · {target ? target.path : 'location not recorded'}</small>);
+}
+
+const urgency = (row: Resident) => row.requests ? 3 : row.actor.status === 'failed' ? 2 : working(row) ? 1 : 0;
+
+/** The agents of a visited project, at its gate or at one of its file doors. */
+export function RegionAgents({ life, project, door, walk, open }: {
+  life: RegionLife; project: TravelPlace; door: string; walk: (key: string) => void; open: ((id: string) => void) | undefined;
+}) {
+  const near = life.projects.get(project.id);
+  if (!near) return;
+  const { roster, posts } = near;
+  if (!roster) return <small role="status">Reading agents…</small>;
+  if (roster === 'unavailable') return <small>Agents unavailable for this project.</small>;
+  if (!roster.live) return <small role="status">Agent observations are out of date. Retrying.</small>;
+  const { squad, people } = roster;
+  const atGate = door === gateAddress(project.id);
+  const visits = new Map(posts.map(({ row, visit }) => [row.actor.id, visit]));
+  const names = sessionDiscriminators(squad.actors);
+  const rows = people.filter(row => atGate ? !row.actor.retained : visits.get(row.actor.id)?.key === door)
+    .sort((a, b) => urgency(b) - urgency(a) || (a.actor.id < b.actor.id ? -1 : 1));
+  const unattributed = atGate ? squad.requests.filter(row => !row.implicated).length : 0;
+  if (!rows.length && !unattributed) return atGate ? <small>No agents observed in this project.</small> : undefined;
+  const asks = (row: Resident) => pending(squad.requests, row.actor.id);
+  return <div className="td-region-life" role="group" aria-label={'Agents in ' + project.label}>
+    {rows.slice(0, rosterLimit).map(row => {
+      const { actor } = row, visit = visits.get(actor.id), name = actorLabel(actor, names);
+      return <div key={actor.id} role="group" aria-label={name}>
+        <b>{name} · {actorStatus(actor)}</b>
+        <small>{[actor.checkout?.branch, visit ? visit.reason + ' · ' + visit.path : 'Work location not shown here'].filter(Boolean).join(' · ')}</small>
+        <RunningWork row={row} />
+        {asks(row).map(({ owner, kind, reason }) =>
+          <small key={owner.requestId}>Pending {kind} · {reason ?? 'Reason unavailable'}</small>)}
+        {visit && visit.key !== door && <button type="button" onClick={() => walk(visit.key)}>Walk to {visit.path}</button>}
+      </div>;
+    })}
+    {rows.length > rosterLimit && <small>{rows.length - rosterLimit} more in this project’s workspace</small>}
+    {unattributed > 0 && <small>{unattributed} pending without a known agent</small>}
+    {squad.coverage.actors !== 'complete' && <small>Partial roster</small>}
+    <small>T3 opens this project’s source and requests from its own workspace.</small>
+    {!atGate && open && <button type="button" onClick={() => open(project.id)}>Open workspace · {project.label}</button>}
+  </div>;
+}

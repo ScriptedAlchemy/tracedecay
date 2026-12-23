@@ -1,4 +1,4 @@
-import { type DOMAttributes, type ReactNode, useLayoutEffect, useRef, useState } from 'react';
+import { type DOMAttributes, type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from 'react';
 import type { FileGate, TravelPlace } from '../model.ts';
 import type { WalkPose as FootPosition } from './walking.ts';
 import type { WorldMap } from './worldmap.ts';
@@ -11,10 +11,15 @@ import type { Vessel } from './harbor.ts';
 import type { Look } from './springRoutes.ts';
 import { roadPosition, streetDoors, walkCourse, type Journey, type Street } from './threadTravel.ts';
 import type { useRegionWalk } from './RegionWalk.tsx';
-import type { useThreadTravel } from './useThreadTravel.ts';
+import { openable } from './coastalDistrict.ts';
+import { quayPlace } from './neighborhood.ts';
+import { placeAt } from './worldPlan.ts';
+import { routeFailures, type useThreadTravel } from './useThreadTravel.ts';
 import type { ResidentPost } from './residentTravel.ts';
+import type { SearchSign } from './searchSigns.ts';
+import type { Attendance } from './useSymbolBench.ts';
 import { residentStatusLabels, walkPeople, type WalkCharacter } from './walkPeople.ts';
-import { advance, restorePose, square, walkZone, type RoadBounds, type WalkPose } from './walkRoad.ts';
+import { advance, restorePose, runPace, square, walkZone, type RoadBounds, type WalkPose } from './walkRoad.ts';
 
 export type WalkBookmark = {
   pose?: WalkPose;
@@ -28,6 +33,8 @@ type GuidedProps = {
   plots: readonly Plot[];
   overview?: boolean;
   unavailable?: boolean;
+  /** The coast is still being built. Movement and doors wait for it, and nothing pressed meanwhile is kept. */
+  opening?: boolean;
   graphics: {
     step(pose: WalkPose, phase: number, look: Look | undefined, overview: boolean, free?: FootPosition): number | undefined;
     explore?(pose: WalkPose, from?: FootPosition, forward?: number, turn?: number, seconds?: number):
@@ -37,6 +44,10 @@ type GuidedProps = {
   };
   start: () => Street[];
   bookmark: WalkBookmark;
+  /** Movement keys now down. The walk around this one reads them when its project changes. */
+  held?: RefObject<Map<string, Set<string | number>>>;
+  /** Keys that were down when the last surface closed. */
+  carried?: readonly string[] | undefined;
   exit: () => void;
   visit: (plot: Plot) => void;
   operator?: OperatorAction | undefined;
@@ -49,6 +60,13 @@ type GuidedProps = {
   review: Review;
   village: {
     posts?: readonly ResidentPost[];
+    /** Doors that a latest search matched. */
+    matched?: readonly SearchSign[];
+    /** The declaration that the guest at this door last edited. */
+    bench?: Attendance | undefined;
+    attending?: Attendance | undefined;
+    /** The door the walker stands at, or nothing on the way. */
+    stand?: (key: string | undefined) => void;
     workspace: boolean;
     projects: boolean;
     requests?: ReactNode;
@@ -58,6 +76,8 @@ type GuidedProps = {
     enterRegion?: (key: string) => { project: TravelPlace; directory: string } | undefined;
     follow?: ReturnType<typeof useThreadTravel>;
     graph: WorldMap;
+    /** The walker stopped at this door. */
+    settle?: (key: string) => void;
     symbols: (path?: string, road?: string, atGate?: boolean) => ReactNode;
     guide: (from: string, to: string) => { path: string; fork: number } | undefined;
     gate: (key: string, resident: Resident | undefined, guide: (path: string) => void) => ReactNode;
@@ -81,7 +101,7 @@ const editing = 'input, textarea, select, [contenteditable]';
 
 export function GuidedWalk({
   start, village, plots, graphics, bookmark, exit, visit, inspectable, hasRooms, review, overview = false,
-  traveller, operator, boats, residents, visitResident, unavailable = false,
+  traveller, operator, boats, residents, visitResident, unavailable = false, opening = false, held, carried,
 }: GuidedProps) {
   const root = useRef<HTMLDivElement>(null);
   const wasOverview = useRef(overview);
@@ -117,7 +137,12 @@ export function GuidedWalk({
   const interrupt = useRef<() => void>(() => {});
   // Interrupting a course replaces the frame effect while the pointer is still captured.
   const drag = useRef<{ id: number; x: number; y: number } | undefined>(undefined);
-  const keys = useRef(new Map<string, Set<string | number>>());
+  const ownKeys = useRef(new Map<string, Set<string | number>>());
+  const keys = held ?? ownKeys;
+  // Only the keyboard's own repeat proves that a key is still down after the page around it was replaced.
+  const resumable = useRef(new Set(carried));
+  // Streets that load ahead restart the frame effect. The held stride goes on.
+  const stride = useRef(0);
   const visible = useRef(true);
   const blurred = useRef(false);
   const buttonTap = useRef<{ id: number; x: number; y: number; button: HTMLButtonElement }>(undefined);
@@ -139,6 +164,7 @@ export function GuidedWalk({
   const destinations = atDoor ? plots.filter(p => p.key !== view.path &&
     (village.projects || (neighbors && doors.has(p.key)))) : [];
   function walkToDoor(path: string) {
+    if (opening) return;
     interrupt.current();
     turnAt.current = undefined;
     setGuide(undefined);
@@ -160,8 +186,18 @@ export function GuidedWalk({
   useLayoutEffect(() => {
     if (arrival) arrive.current(arrival);
   }, [arrival]);
+  const settled = !overview && !course && view.zone === 'Gate' ? view.path : undefined;
+  const settle = useRef(village.settle);
+  useLayoutEffect(() => { settle.current = village.settle; });
+  useLayoutEffect(() => { if (settled) settle.current?.(settled); }, [settled]);
+  const stand = useRef(village.stand);
+  useLayoutEffect(() => { stand.current = village.stand; });
+  useLayoutEffect(() => { stand.current?.(settled); }, [settled]);
+  const matchedHere = settled === undefined ? undefined : village.matched?.find(sign => sign.key === settled);
+  const nameOf = (id: string) => characters.find(person => person.actorId === id)?.name ??
+    village.posts?.find(({ row }) => row.actor.id === id)?.row.actor.name;
   const canVisit = !course && !view.camera && view.zone === 'Gate' && selected?.entry &&
-    (selected.entry.folder || (inspectable && selected.entry.path.trim() === selected.entry.path));
+    (selected.gateway ? openable(selected) : (inspectable && selected.entry.path.trim() === selected.entry.path));
   useLayoutEffect(() => {
     const returning = wasOverview.current;
     wasOverview.current = overview;
@@ -234,6 +270,12 @@ export function GuidedWalk({
         const bearing = Math.atan2(Math.sin(angle), Math.cos(angle));
         compass.current.style.transform = 'translateX(' + (-bearing * 200 / Math.PI) + '%)';
       }
+      // The quay needs no streets. Read them once the player sets out.
+      if (!overview && !unavailable) {
+        const at = bookmark.free ?? (pose.distance ? road.ground?.(pose.distance) : undefined);
+        const place = at ? placeAt(at.x, at.z) : pose.distance ? quayPlace : undefined;
+        walking.current?.approach(place && place.index < 0 ? quayPlace : place, pose.path);
+      }
       const zone = bookmark.free ? 'Free walk' : walkZone(road, pose.distance);
       const entry = road.site?.entry;
       if (!overview && !motion.current && zone === 'Gate' && entry && !entry.folder && bookmark.route)
@@ -252,7 +294,7 @@ export function GuidedWalk({
       return;
     }
     function grab(event: PointerEvent) {
-      if (event.target !== target || event.button !== 0 || drag.current) return;
+      if (opening || event.target !== target || event.button !== 0 || drag.current) return;
       const panel = target.querySelector<HTMLElement>('.td-symbols');
       if (panel) {
         panel.focus({ preventScroll: true });
@@ -318,6 +360,7 @@ export function GuidedWalk({
     }
     function stop() {
       cancelFrame();
+      stride.current = 0;
       pressed.clear();
       phase = 0;
       if (target.isConnected) paint();
@@ -369,7 +412,10 @@ export function GuidedWalk({
       // Walk a slow frame in short steps so each one observes the railings.
       // Drop older time after a stall and paint only the resulting pose.
       let next = pose;
-      for (let ms = Math.min(320, now - last); ms > 0; ms -= 80) {
+      const elapsed = Math.min(320, now - last);
+      stride.current = forward && !right && !turnAt.current ? stride.current + elapsed : 0;
+      const pace = runPace(stride.current, forward > 0 ? road.length - pose.distance : pose.distance);
+      for (let ms = elapsed * pace; ms > 0; ms -= 80) {
         next = advance(road, next, forward, right, ms / 1000);
       }
       last = now;
@@ -445,7 +491,7 @@ export function GuidedWalk({
     };
     chooseRoad.current = (path) => {
       const selected = roads.find(r => r.path === path);
-      if (!selected || pose.distance) return;
+      if (opening || !selected || pose.distance) return;
       interrupt.current();
       target.focus({ preventScroll: true });
       road = selected;
@@ -454,6 +500,7 @@ export function GuidedWalk({
       pose = { path: road.path, distance: 0, side: 0, facing: 1 };
       stop();
     };
+    // Nothing pressed before the coast stands is kept for later.
     move.current = (key, down, source = -1) => {
       if (!down) {
         if (!releaseKey(key, source)) return;
@@ -465,7 +512,7 @@ export function GuidedWalk({
         }
         return;
       }
-      if (doc.hidden || !visible.current || !target.contains(doc.activeElement) || target.querySelector('.td-symbols')) return;
+      if (opening || doc.hidden || !visible.current || !target.contains(doc.activeElement) || target.querySelector('.td-symbols')) return;
       if (blurred.current) {
         if (!doc.hasFocus()) return;
         blurred.current = false;
@@ -522,7 +569,7 @@ export function GuidedWalk({
       const reduced = win.matchMedia('(prefers-reduced-motion: reduce)');
       let previousTime = 0;
       function sync() {
-        if (!visible.current || blurred.current || doc.hidden) {
+        if (opening || !visible.current || blurred.current || doc.hidden) {
           cancelTravel();
           previousTime = 0;
         } else if (travelFrame === undefined && trip && motion.current === trip) {
@@ -586,7 +633,7 @@ export function GuidedWalk({
       target.removeEventListener('pointercancel', release);
       target.removeEventListener('lostpointercapture', release);
     };
-  }, [start, graphics, bookmark, course, journey, overview, unavailable]);
+  }, [start, graphics, bookmark, course, journey, overview, unavailable, opening]);
   useLayoutEffect(() => {
     if (overview) return;
     blurred.current = false;
@@ -682,15 +729,16 @@ export function GuidedWalk({
       aria-label="Walk Bramblewick"
       tabIndex={0}
       data-zone={view.zone}
-      data-follow={region?.course ? 'walking' : follow?.phase}
+      data-follow={region?.course ? 'walking' : follow?.phase} data-route-failure={follow?.failure}
       data-road={view.path}
+      aria-disabled={opening || undefined}
       onPointerDownCapture={e => {
         buttonTap.current = undefined;
         lastRelease.current = undefined;
         releasedTaps.current.delete(e.pointerId);
       }}
       onClickCapture={e => {
-        if (e.detail && consumeRelease(e.nativeEvent)) {
+        if ((e.detail && consumeRelease(e.nativeEvent)) || (opening && (e.target as Element).closest('[aria-disabled]')!.getAttribute('aria-disabled') === 'true')) {
           e.preventDefault();
           e.stopPropagation();
           return;
@@ -709,7 +757,9 @@ export function GuidedWalk({
           event.preventDefault();
           // Doorstep controls unmount on the first step away. Keep held
           // movement and its keyup on the walk after a source return.
-          if (!event.repeat) {
+          // A key carried from the last surface waits for the coast. A new press of it does not.
+          const resumed = (!opening || !event.repeat) && resumable.current.delete(event.key) && !keys.current.has(event.key);
+          if (!event.repeat || resumed) {
             event.currentTarget.focus({ preventScroll: true });
             move.current(event.key, true, event.code || event.key);
           }
@@ -717,7 +767,7 @@ export function GuidedWalk({
           event.preventDefault();
           event.stopPropagation();
           if (!event.repeat) exit();
-        } else if (event.key === 'Enter' && !event.repeat && event.target === event.currentTarget) {
+        } else if (event.key === 'Enter' && !event.repeat && !opening && event.target === event.currentTarget) {
           // Use the currently mounted checkout's door. File inspection remains
           // a separate action and a fallback for hosts without an interior.
           const door = !course && !view.camera && view.zone === 'Gate'
@@ -738,6 +788,7 @@ export function GuidedWalk({
         }
       }}
       onKeyUp={(event) => {
+        resumable.current.delete(event.key);
         if (arrows.some(([key]) => key === event.key)) move.current(event.key, false, event.code || event.key);
       }}
       onPointerDown={(e) => {
@@ -749,7 +800,7 @@ export function GuidedWalk({
     >
       {village.symbols(view.zone === 'Gate' && !selected?.entry?.folder ? selected?.entry?.path : undefined, view.path, view.zone === 'Gate')}
       <div className="td-walk-sign" role="status">
-        Bramblewick
+        <span className="td-walk-caption">Bramblewick</span>
         {blocked && <small>Footing unavailable here.</small>}
         {view.zone === square ? (
           <label className="td-walk-footpath">
@@ -758,25 +809,28 @@ export function GuidedWalk({
               {plots.map(plot => <option key={plot.key} value={plot.key}>{sign(plot)}</option>)}
             </select>
           </label>
-        ) : <strong title={selected?.key}>{selected && sign(selected)}</strong>}
-        <small>{paused && !follow ? 'Walk paused' : view.zone} · {routeCount} footpaths
+        ) : <strong className="td-walk-caption" title={selected?.key}>{selected && sign(selected)}</strong>}
+        <small className={paused && !follow ? undefined : 'td-walk-caption'}>{paused && !follow ? 'Walk paused' : view.zone} · {routeCount} footpaths
           {!!changed && ` · ${changed} ${changed === 1 ? 'file' : 'files'} changed`}
         </small>
+        {selected?.gateway && view.zone === 'Gate' && <small className="td-walk-caption">{selected.gateway.kind === 'signpost' ? selected.gateway.begins.length ? 'The folder’s own street' : 'The project’s own street'
+          : 'Entrance to the ' + selected.label.split('/').at(-1) + ' neighbourhood'}</small>}
         {course && view.express && <small>Fast travel · following the road</small>}
         {follow && <div className="td-coast-pages">
           {follow.phase === 'walking' || follow.phase === 'finding' || follow.phase === 'unknown' ? <>
             <small>{follow.phase === 'unknown' ? follow.name + ' · Location unknown' : 'Following ' + follow.name}</small>
-            <button type="button" onClick={() => interrupt.current()}>Stop</button>
+            <button type="button" aria-disabled={false} onClick={() => interrupt.current()}>Stop</button>
           </> : follow.phase === 'arrived' ? <>
             <small>{follow.name === selected?.entry?.path ? follow.reason : follow.name + ' · ' + follow.reason}</small>
-            {follow.explicit && <button type="button" onClick={() => interrupt.current()}>Stop</button>}
+            {follow.explicit && <button type="button" aria-disabled={false} onClick={() => interrupt.current()}>Stop</button>}
           </> : <>
             {follow.phase === 'blocked' && <small>{follow.problem}</small>}
+            {follow.failure && follow.problem === 'Route unavailable' && <small>{routeFailures[follow.failure]}</small>}
             <button type="button" onClick={follow.resume}>Follow {follow.name}</button>
           </>}
         </div>}
         {region?.course && <div className="td-coast-pages">
-          <button type="button" onClick={() => interrupt.current()}>Stop walking</button>
+          <button type="button" aria-disabled={false} onClick={() => interrupt.current()}>Stop walking</button>
         </div>}
         {destinations.length > 0 && (
           <label className="td-walk-footpath"><span aria-hidden="true">Walk to</span>
@@ -816,20 +870,33 @@ export function GuidedWalk({
         <div ref={compass}>{['E', 'S', 'W', 'N', 'E', 'S', 'W'].map((name, i) =>
           <b key={i} style={{ left: (i - 3) * 100 + '%' }}>{name}</b>)}</div>
       </div>
-      {characters.map(({ role, actorId, name, threadId, requests, action, status, visit }) => (
+      {characters.map(({ role, actorId, name, threadId, requests, action, status, visit, doing = [], placed, matches, others }) => (
         <button key={actorId} type="button" data-character={role} data-status={status}
           aria-description={residentStatusLabels[status]}
-          title={(visit ? visit.reason + ' · ' + visit.path + ' · ' : '') +
-            (action ? operatorLabels[action] + ' · ' : '') + name + ' · ' + residentStatusLabels[status] + ' · ' + threadId}
-          aria-label={'Visit ' + name + ' · ' + (role.startsWith('file-') ? 'file gate' : role) + ' · ' + threadId}
+          title={(visit ? [visit.reason, visit.path, ''].filter(part => part !== undefined).join(' · ') : '') +
+            (action ? operatorLabels[action] + ' · ' : '') + [name, residentStatusLabels[status], ...doing, threadId].join(' · ') +
+              (matches ? ` · Last search matched ${matches} files. A sign marks each one on the loaded streets.` : '')}
+          aria-label={'Visit ' + name + ' · ' + (!role.startsWith('file-') ? role : visit?.path === undefined ? 'doorstep' : 'file gate') + ' · ' + threadId}
           onClick={() => visitResident(actorId)}>
           {action && 'You · '}{name}
           {visit && <small data-inferred style={{ display: 'none' }}>Inferred travel</small>}
-          {status !== 'unknown' && <small>{requests > 0 ? requests + (requests === 1 ? ' request' : ' requests') :
+          {status !== 'unknown' && !(status === 'active' && doing.length) && <small>{requests > 0 ? requests + (requests === 1 ? ' request' : ' requests') :
             residentStatusLabels[status]}</small>}
+          {doing.slice(0, 3).map(line => (status === 'active' || line !== residentStatusLabels[status]) && <small key={line} data-work>{line}</small>)}
+          {visit?.path !== undefined && doing.length > 0 && status !== 'complete' && !placed && <small>{visit.reason} was here</small>}
+          {village.bench?.actorId === actorId && <small>Last edit in {village.bench.name}</small>}
+          {matches !== undefined && <small>{matches} files matched</small>}
+          {others !== undefined && <small>+{others} more at this file</small>}
         </button>
       ))}
-      <div className="td-walk-actions">{village.requests}</div>
+      <div className="td-walk-actions" aria-disabled={false}>{village.requests}</div>
+      {village.attending && <p className="td-walk-work td-walk-attending" role="status">
+        {nameOf(village.attending.actorId) ?? 'An agent'} last edited {village.attending.name} · L{village.attending.line}–{village.attending.endLine}
+      </p>}
+      {!village.attending && matchedHere && !course && !view.camera && <p className="td-walk-work" role="status">
+        {matchedHere.actors.length === 1 ? `Matched by the last search of ${nameOf(matchedHere.actors[0]!) ?? 'an agent elsewhere'}`
+          : `Matched by the last searches of ${matchedHere.actors.length} agents`}
+      </p>}
       {view.camera === 'harbor' && village.harbor}
       {!course && !view.camera && view.zone === 'Gate' && village.gate(view.path, present, to => {
         if (!to || !selected?.entry) return;
@@ -885,7 +952,7 @@ export function GuidedWalk({
         </div>
         <div className="td-walk-hint">
           {roaming ? '← → Turn · ↑ ↓ Walk · Map trips rejoin the road' : destination ? '↓ Take the turning · ↑ Continue' : neighbors?.previous || neighbors?.next
-            ? [neighbors.previous && '← Previous door', neighbors.next && '→ Next door', '↓ Back'].filter(Boolean).join(' · ')
+            ? [neighbors.previous && '← Previous', neighbors.next && '→ Next', '↓ Back'].filter(Boolean).join(' · ')
             : view.zone === 'Gate' && village.enterRegion?.(view.path)
             ? 'Hold ↑ to enter · ↓ Back to square' : view.zone === square && routeCount > 1 ? '← → Choose road · ↑ Walk' : '↑ Forward · ↓ Back to square'}
         </div>
@@ -902,7 +969,7 @@ export function GuidedWalk({
             </button>}
         </div>
         <div className="td-walk-look"><i /> Drag to look</div>
-        <button type="button" onClick={exit} aria-label="Map overview" aria-keyshortcuts="M Escape" title="Map (M or Escape)"><kbd>M</kbd> Map</button>
+        <button type="button" aria-disabled={false} onClick={exit} aria-label="Map overview" aria-keyshortcuts="M Escape" title="Map (M or Escape)"><kbd>M</kbd> Map</button>
       </div>
       {canVisit && (
         <button className="td-walk-enter" type="button" onClick={() => {

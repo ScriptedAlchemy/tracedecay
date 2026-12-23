@@ -1,5 +1,5 @@
 import type { BranchTip, RepositorySurvey } from '../model.ts';
-import type { HomeGate } from './coastalDistrict.ts';
+import type { DistrictSite, HomeGate } from './coastalDistrict.ts';
 import type { Resident } from './residents.ts';
 
 export function tipKind(tip: BranchTip) {
@@ -10,6 +10,21 @@ export function landingResidents(tip: BranchTip, people: readonly Resident[]) {
   if (!tip.checkoutId || tip.prunable) return [];
   return people.filter(({ actor }) => actor.threadId && !actor.retained && actor.checkout?.id === tip.checkoutId &&
     actor.checkout.branch === tip.name);
+}
+
+type Doors = ReadonlyMap<string, { site: DistrictSite; survey: RepositorySurvey }>;
+/**
+ * T3 authorizes a linked worktree only when it is also a project of its own.
+ * The checkout ID in that project's survey is the only proof that both are the same place.
+ */
+export function worktreeDoor(tip: BranchTip, doors: Doors) {
+  if (!tip.checkoutId || tip.current || tip.prunable) return;
+  for (const { site, survey } of doors.values())
+    if (site.region && survey.checkoutId === tip.checkoutId) return { key: site.key, project: site.region.project };
+}
+
+export function worktreeLanding(tips: ReadonlyMap<string, BranchTip>, survey: RepositorySurvey | undefined) {
+  if (survey) for (const [key, tip] of tips) if (!tip.current && tip.checkoutId === survey.checkoutId) return key;
 }
 
 export function checkoutLandings(survey: RepositorySurvey | undefined, homes: readonly HomeGate[],

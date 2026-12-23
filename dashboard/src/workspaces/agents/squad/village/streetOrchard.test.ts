@@ -15,12 +15,13 @@ function planting(bed: T.Object3D) {
 }
 
 function gardens(lane: number, seed: number) {
+  const level = () => 0;
   const root = new T.Group();
   const occupied = new T.Group();
   try {
-    streetOrchard(root, seed, lane, 0, false);
-    streetEnd(root, seed, lane, 0, -30);
-    streetOrchard(occupied, seed, lane, 0, true);
+    streetOrchard(root, seed, lane, 0, false, level);
+    streetEnd(root, seed, lane, 0, -30, level);
+    streetOrchard(occupied, seed, lane, 0, true, level);
     return {
       walls: root.getObjectByName('street-orchard')!.children.map(wall => wall.children.map(planting)),
       end: root.getObjectByName('street-end-garden')!.children.map(planting),

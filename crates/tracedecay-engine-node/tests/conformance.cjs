@@ -134,9 +134,8 @@ test('sealed impact follows a saved worktree edit while HEAD stays fixed', async
   assert.equal(first.coverage.scope, 'supplied_files');
   assert.equal(first.coverage.relationSemantics, 'static_candidates');
   assert.equal(first.coverage.filesListed, 4);
-  assert.equal(first.coverage.filesIndexed, 2);
+  assert.equal(first.coverage.filesIndexed, 3);
   assert.equal(first.coverage.filesUnsupported, 1);
-  assert.equal(first.coverage.filesWithheld, 1);
   const impact = await engine.impact('src/lib.rs', 'target');
   assert.equal(impact.selection, 'symbol');
   assert.equal(impact.generation, first.generation);
@@ -147,7 +146,7 @@ test('sealed impact follows a saved worktree edit while HEAD stays fixed', async
   assert.deepEqual(await engine.impact('src/lib.rs', 'target'), impact);
   assert.deepEqual(JSON.parse(JSON.stringify(impact)), impact);
   assert.equal((await engine.impact('src/lib.rs', 'missing')).selection, 'symbol_not_found');
-  assert.equal((await engine.impact('src/broken.json')).selection, 'file_not_indexed');
+  assert.equal((await engine.impact('src/notes.unknown')).selection, 'file_not_indexed');
 
   writeFileSync(join(root, 'src/lib.rs'), 'mod consumer;\n' + original.replace('{ 1 }', '{ 7 }'));
   assert.equal(git('rev-parse', 'HEAD'), head);
@@ -396,8 +395,9 @@ test('impact caps displayed symbols without dropping their callers or counting d
 test('impact keeps symbol evidence when attribution exceeds the work budget', async t => {
   const engine = new CodeEngine('fixture.project', 'fixture.worktree');
   t.after(() => engine.close());
-  const source = ['pub fn target() {}', ...Array.from({ length: 520 }, (_, i) => (
-    'fn candidate_' + i + '() { target(); }'
+  // Each candidate also reaches every later one, so together they reach 180,900 occurrences.
+  const source = ['pub fn target() {}', ...Array.from({ length: 600 }, (_, i) => (
+    'fn candidate_' + i + '() { target(); ' + (i < 599 ? 'candidate_' + (i + 1) + '(); ' : '') + '}'
   ))].join('\n');
   const marked = { path: 'src/lib.rs', source: 'fn helper() {}\n#[test]\nfn marked() { helper(); }' };
   const indexed = await engine.index([{ path: 'tests/dense.rs', source }, marked]);
@@ -413,7 +413,7 @@ test('impact keeps symbol evidence when attribution exceeds the work budget', as
   assert.equal(impact.coverage.testAttributionLimited, true);
   assert.deepEqual(impact.tests, []);
   assert.equal((await engine.selectProjectCodeV1('tests', 50, 3, 'tests/dense.rs', 'target')).state, 'unavailable');
-  const expected = Array.from({ length: 520 }, (_, i) => 'candidate_' + i).sort().slice(0, 256);
+  const expected = Array.from({ length: 600 }, (_, i) => 'candidate_' + i).sort().slice(0, 256);
   assert.deepEqual(impact.callers.map(row => row.name), expected);
   assert.equal(impact.coverage.resultLimitReached, true);
 
@@ -422,6 +422,16 @@ test('impact keeps symbol evidence when attribution exceeds the work budget', as
   const restored = (await engine.facts()).symbols.find(row => row.name === 'marked');
   assert.equal(restored.test, true);
   assert.equal(restored.potentialTest, undefined);
+});
+
+test('a dense file of ordinary tests keeps full attribution', async t => {
+  const engine = new CodeEngine('fixture.project', 'fixture.worktree');
+  t.after(() => engine.close());
+  const source = 'pub fn target() {}\n' + Array.from({ length: 1200 }, (_, i) => 'fn case_' + i + '() { target(); }').join('\n');
+  const { coverage } = await engine.index([{ path: 'tests/dense.rs', source }]);
+  assert.equal(coverage.testAttributionLimited, false);
+  const { symbols } = await engine.facts();
+  assert.equal(symbols.filter(row => row.test && row.potentialTest === undefined).length, 1201);
 });
 
 test('sealed facts keep occurrence identities, byte spans and evidence tied to one generation', async t => {
@@ -452,7 +462,7 @@ test('sealed facts keep occurrence identities, byte spans and evidence tied to o
   assert.throws(() => engine.facts(), { code: 'Closing' });
 });
 
-test('retained facts and impact see sanitized symbols outside the verified checkout window', async t => {
+test('a line that holds a credential is indexed like any other and survives retention', async t => {
   const engine = new CodeEngine('fixture.windows', 'fixture.worktree');
   t.after(() => engine.close());
   const path = 'worker.ts';
@@ -472,12 +482,11 @@ test('retained facts and impact see sanitized symbols outside the verified check
   const outline = await engine.selectProjectCodeV1('symbols', 10, 1, path);
   assert.ok(facts.symbols.some(row => row.path === path && row.name === 'hidden'));
   assert.deepEqual(impact.symbols, [{ path, name: 'hidden', line: 2 }]);
-  assert.notEqual(impact.sourceDigest, digest(source));
-  assert.deepEqual(outline.symbols.map(row => row.name), ['lookup', 'invoke']);
+  assert.equal(impact.sourceDigest, digest(source));
+  assert.deepEqual(outline.symbols.map(row => row.name), ['lookup', 'hidden', 'invoke']);
   assert.equal(outline.truncated, false);
   const matches = await engine.selectProjectCodeV1('symbols', 10, 1, undefined, 'lookup');
   assert.deepEqual(matches.symbols.map(row => row.path), [path, 'ahead.ts']);
-  assert.ok(!JSON.stringify([facts, impact, outline, matches]).includes(marker));
 });
 
 test('Python imports survive call removal and rebind only to a current declaration', async t => {
@@ -518,7 +527,7 @@ test('native status returns the retained census without graph rows and rejects s
   assert.equal(status.state, 'not-required');
   assert.deepEqual(status.summary, {
     nodes: facts.symbols.length, edges: facts.relations.length, files: facts.files.length,
-    pending: facts.unresolved.length, indexedLanguages: ['rust'], unverified: false,
+    pending: facts.unresolved.length, indexedLanguages: ['rust'],
   });
   for (const key of ['files', 'symbols', 'relations', 'unresolved']) assert.deepEqual(status[key], []);
   assert.equal(status.truncated, false);

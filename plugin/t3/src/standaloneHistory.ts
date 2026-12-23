@@ -2,9 +2,9 @@ import { lstatSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import * as Data from 'effect/Data';
 import * as Effect from 'effect/Effect';
+import * as Option from 'effect/Option';
 import * as Schedule from 'effect/Schedule';
 import * as Schema from 'effect/Schema';
-import { hasRedaction, redactCredentials } from './core/credentials.ts';
 import { captureGapRequest, conversationFrameBytes, decodeHistoryBody, type EvidenceGapBody } from './historyArchive.ts';
 import { advanceCapture, captureRequest, checkCapture, ensureCaptureSchema, handleCaptureRequest, requireCaptureLedger } from './historyCapture.ts';
 import { exportHistory, exportRequest } from './historyExport.ts';
@@ -66,16 +66,6 @@ export const decodeHistoryFrame = Effect.fn('TraceDecay.decodeHistoryFrame')(fun
   if (frame.byteLength > conversationFrameBytes) return yield* invalidInput();
   const json = yield* parseHistoryFrame(frame);
   return yield* decodeRequest(json).pipe(Effect.mapError(invalidInput));
-});
-
-// Text reaches the file, its revision digest and every later read only after
-// this. A marker can outgrow the text limit, so the result is decoded again.
-const redactRequest = Effect.fn('TraceDecay.redactHistoryRequest')(function* (input: StandaloneHistoryRequest) {
-  if (input.operation === 'publish')
-    return yield* decodeRequest({ ...input, summary: redactCredentials(input.summary) });
-  if (input.operation !== 'record') return input;
-  return yield* decodeRequest({ ...input,
-    messages: input.messages.map(message => ({ ...message, text: redactCredentials(message.text) })) });
 });
 
 type GapRun = Omit<CurrentRun, 'body'> & { readonly body: EvidenceGapBody };
@@ -178,8 +168,7 @@ const applyRequest = Effect.fn('TraceDecay.applyHistoryRequest')(function* (
   if (capturing) {
     const cursor = yield* advanceCapture(db, scope, input.consentRevision, input.cursor);
     return 'gap' in body ? { state: 'evidence-gap', ...evidenceGap({ runId, revision, body }), cursor }
-      : { runId, revision, sources: citations({ runId, revision, body }), published: false, cursor,
-          ...(body.messages.some(({ text }) => hasRedaction(text)) && { credentialsRedacted: true }) };
+      : { runId, revision, sources: citations({ runId, revision, body }), published: false, cursor };
   }
   if ('gap' in body) return yield* invalidRecord();
   return { runId, revision, sources: citations({ runId, revision, body }), published: true };
@@ -284,7 +273,7 @@ const historyTransaction = Effect.fn('TraceDecay.historyTransaction')(function* 
 export const conversationHistory = Effect.fn('TraceDecay.conversationHistory')(function* <E>(
   file: string, request: unknown, checkout: Effect.Effect<string, E>,
 ) {
-  const input = yield* decodeRequest(request).pipe(Effect.flatMap(redactRequest), Effect.mapError(invalidInput));
+  const input = yield* decodeRequest(request).pipe(Effect.mapError(invalidInput));
   const project = yield* checkout;
   const scope = hash([project, input.provider, input.sessionId]);
   if (input.operation === 'import') {
@@ -306,7 +295,7 @@ export const conversationHistory = Effect.fn('TraceDecay.conversationHistory')(f
   }));
 });
 
-/** Redact message text before admission, which runs while the writer lock is held. */
+/** Runs while the writer lock is held. */
 export type CaptureAdmission = (state: { readonly cursor: number; readonly consentRevision: string }) => unknown;
 
 export const captureHistory = Effect.fn('TraceDecay.captureHistory')(function* <E>(
@@ -314,6 +303,8 @@ export const captureHistory = Effect.fn('TraceDecay.captureHistory')(function* <
   checkout: Effect.Effect<string, E>, admit: CaptureAdmission, replayRunId?: string,
   // When to stop waiting for other writers, on this process's clock.
   deadline = performance.now() + 16_000,
+  // A native event ID to look for after giving up, and when to stop looking.
+  saved?: { readonly runId: string; readonly answerBy: number },
 ) {
   const project = yield* checkout;
   const stat = database(() => lstatSync(file, { bigint: true, throwIfNoEntry: false }));
@@ -355,10 +346,48 @@ export const captureHistory = Effect.fn('TraceDecay.captureHistory')(function* <
         (replayRunId !== undefined && input.runId !== replayRunId)) return yield* invalidInput();
     return yield* applyRequest(db, scope, input);
   }), { identity: expectedIdentity, retry });
+  // Another delivery of the same event may have taken the lock and saved it.
+  // Then this one answers `stale`, as it would have with the lock. The check
+  // only reads: it neither waits on a busy file, nor takes the writer lock, nor
+  // recovers an interrupted write. It makes the same checks as a replay: same
+  // history file, capture still enabled and the same checkout, and it reads
+  // consent and the event again after Git. Its Git check ends at `answerBy` too.
+  const savedElsewhere = (runId: string) => Effect.scoped(Effect.gen(function* () {
+    const { db, identity, verifyIdentity } = yield* openHistoryFile(file, {
+      create: false, write: false, busyTimeoutMs: 0, expectedIdentity, recover: false,
+    });
+    // `withdrawn` if capture is off, else the saved revision of the event, if any.
+    const read = Effect.gen(function* () {
+      yield* database(() => db.exec('BEGIN'));
+      const enabled = yield* enabledCapture(db, scope, session).pipe(Effect.as(true),
+        Effect.catchIf(error => error instanceof ConversationError && error.reason === 'denied',
+          () => Effect.succeed(false)));
+      if (!enabled) return 'withdrawn' as const;
+      const row = yield* findRun(db, scope, runId);
+      if (!row) return undefined;
+      if (row.record !== null) yield* loadRun(scope, row);
+      yield* database(() => db.exec('COMMIT'));
+      return row.revision as string;
+    });
+    const revision = yield* read;
+    if (revision === undefined || revision === 'withdrawn') return revision;
+    if ((yield* checkout) !== project || (yield* verifyIdentity) !== identity) return undefined;
+    const again = yield* read;
+    return again === 'withdrawn' ? again : again === revision ? 'saved' as const : undefined;
+  }));
   return yield* Effect.scoped(attempt).pipe(
     Effect.retry({ while: error => retry(error), schedule: backoff }),
     // Consent, schema and input were accepted, so only the write itself failed.
     Effect.mapError(error => admitted && error instanceof ConversationError && error.reason === 'unavailable'
       ? storageFailed() : error),
+    Effect.catchIf(error => saved !== undefined && isConflict(error), error => Effect.gen(function* () {
+      const left = saved!.answerBy - performance.now();
+      if (left <= 0) return yield* Effect.fail(error);
+      const found = yield* savedElsewhere(saved!.runId).pipe(
+        Effect.timeoutOption(left), Effect.map(Option.getOrUndefined), Effect.orElseSucceed(() => undefined));
+      // Without consent a hook is denied, whether or not it has the lock.
+      if (found === 'withdrawn') return yield* new ConversationError({ reason: 'denied' });
+      return yield* found === 'saved' ? stale() : Effect.fail(error);
+    })),
   );
 });

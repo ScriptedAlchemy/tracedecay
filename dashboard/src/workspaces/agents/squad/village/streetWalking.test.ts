@@ -1,7 +1,8 @@
 import * as T from 'three';
 import { expect, it, vi } from 'vitest';
 import { districtPlan } from '../../../../../scripts/bramblewick-index/districts.mjs';
-import { districtPlaces, laneFloor, laneLift, laneSpacing, streetHeight, streetStyle } from './coastalDistrict.ts';
+import { districtPlaces, laneSpacing, streetHeight, streetStyle, regionStreet } from './coastalDistrict.ts';
+import { landTable } from './landTable.testHelper.ts';
 import { coastalStreets } from './coastalStreets.ts';
 import { geometryBytes } from './loadBuilding.testHelper.ts';
 import { staticDetails } from './staticDetails.ts';
@@ -20,9 +21,10 @@ it('walks across the mounted creek deck and dry banks and rejects the submerged 
   const streets = coastalStreets(scene, 17, paving);
   const walking = streetWalking(scene);
   try {
-    const sites = districtPlaces([{ id: 'neighbour', label: 'Neighbour', group: 'Team' }]);
+    const file = { path: 'main.ts', parcel: 0, folder: false, files: 1, extension: '.ts', changed: 0 };
+    const sites = regionStreet({ id: 'neighbour', label: 'Neighbour', group: 'Team' }, 'tree', [file], landTable(['neighbour']), 0);
     const { lane } = sites[0]!;
-    const z = creeksBetween(lane - laneSpacing, lane)[0]!;
+    const z = creeksBetween(lane - 2 * laneSpacing, lane)[0]!;
     streets.update(sites, []);
     const focus = (at: number) => {
       if (streets.focus(v(avenueX(at), streetHeight(at), at), '')) walking.invalidate();
@@ -103,8 +105,8 @@ it('starts Free walk at the square and a mounted folder inside the batched hills
     const streets = coastalStreets(scene, 13, paving, undefined, kit);
     try {
       const walking = streetWalking(scene);
-      const parcel = districtPlan(['src/library.ts']).get('src')!;
-      const entries = [{ path: 'src', folder: true, files: 1, extension: '', changed: 0, parcel }];
+      const parcel = districtPlan(['src/library.ts']).get('src/library.ts')!;
+      const entries = [{ path: 'src/library.ts', folder: false, files: 1, extension: '.ts', changed: 0, parcel }];
       const sites = districtPlaces([], { checkoutId: 'home', total: 1, entries, largest: [] });
       const site = sites[0]!;
       streets.update(sites, []);
@@ -117,9 +119,9 @@ it('starts Free walk at the square and a mounted folder inside the batched hills
       const gate = v(site.x, site.y, site.z);
       streets.focus(gate, site.key);
       walking.invalidate();
-      expect(streets.civic(site.key)).toBeDefined();
+      expect(streets.fittings(site.key, 'src/library.ts')).toBeDefined();
       const door = walking.start(gate, site.side > 0 ? Math.PI : 0);
-      expect(door, 'folder').toBeDefined();
+      expect(door, 'file').toBeDefined();
       const back = walking.step(door!, -1, 0, .1)!;
       expect(back.z).toBeCloseTo(site.z - site.side * .24);
       expect(walking.step(back, 1, 0, .1)?.z).toBeCloseTo(site.z);
@@ -133,7 +135,7 @@ it('starts Free walk at the square and a mounted folder inside the batched hills
   }
 });
 
-it('blocks a hillside face across a raised ramp but leaves its off-axis corners clear', () => {
+it('blocks a hillside face across a street but leaves its off-axis corners clear', () => {
   const scene = new T.Scene(), town = new T.Group();
   const paving = new T.MeshBasicMaterial();
   scene.add(town);
@@ -148,11 +150,11 @@ it('blocks a hillside face across a raised ramp but leaves its off-axis corners 
     const sites = districtPlaces([], { checkoutId: 'home', total: 1, entries, largest: [] });
     const site = sites[0]!;
     const x = avenueX(site.lane) - 2;
-    const center = v(x, laneFloor(x, site.lane, laneLift(site)), site.lane);
+    const center = v(x, site.y, site.lane);
     streets.update(sites, []);
     streets.focus(center, '');
     expect(walking.start(center, 0)).toBeDefined();
-    // One oblique facet crosses the real ramp. Both probes lie inside its
+    // One oblique facet crosses the real street. Both probes lie inside its
     // bounding box, but only the centre touches the slope.
     const facet = new T.BufferGeometry().setFromPoints([v(-1, 0, 0), v(1, 0, 0), v(0, 2, .2)]);
     facet.name = 'hillside';
@@ -174,11 +176,11 @@ it('blocks a hillside face across a raised ramp but leaves its off-axis corners 
 });
 
 it('reaches both sides of all six mounted street models and stops outside their walls', async () => {
-  const paths = ['worker.ts', 'crates', 'docs', 'project.toml', 'tests', 'app.tsx']
+  const paths = ['worker.ts', 'lib.rs', 'guide.md', 'project.toml', 'worker.test.ts', 'logo.svg']
     .flatMap(name => ['a/' + name, 'b/' + name]);
-  const plan = districtPlan(paths.map(path => path.includes('.') ? path : path + '/index.ts'));
+  const plan = districtPlan(paths);
   const entries = paths.map(path => ({
-    path, folder: !path.includes('.'), files: 1, extension: '', changed: 0, parcel: plan.get(path)!,
+    path, folder: false, files: 1, extension: '', changed: 0, parcel: plan.get(path)!,
   }));
   const sites = districtPlaces([], { checkoutId: 'root', total: entries.length, entries, largest: [] });
   for (const style of ['mill', 'forge', 'library', 'cottage', 'observatory', 'glasshouse']) {
@@ -201,8 +203,8 @@ it('reaches both sides of all six mounted street models and stops outside their 
         const house = streets.building(site.key)!;
         expect(house.getObjectByName(streetStyle(site))).toBeDefined();
         expect(house.getObjectByName('directory-sign-' + site.key)).toBeDefined();
-        expect(!!streets.civic(site.key)).toBe(site.entry!.folder);
-        expect(!!streets.fittings(site.key, site.entry!.path)).toBe(!site.entry!.folder);
+        expect(streets.civic(site.key)).toBeUndefined();
+        expect(streets.fittings(site.key, site.entry!.path)).toBeDefined();
         let pose = walking.start(v(site.x, site.y, site.z - site.side * 1.92), site.side > 0 ? Math.PI : 0)!;
         expect(pose, site.label).toBeDefined();
         for (let i = 0; i < 8; ++i) pose = walking.step(pose, 1, 0, .1)!;

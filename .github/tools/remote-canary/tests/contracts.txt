@@ -22,6 +22,7 @@ plugin/t3/test/memoryPolicy.test.mjs
 plugin/t3/test/readPages.test.mjs
 plugin/t3/test/readPolicy.test.mjs
 plugin/t3/test/readPolicyRepos.test.mjs
+plugin/t3/test/residentBench.test.mjs
 plugin/t3/test/scout.test.mjs
 plugin/t3/test/sourceRange.test.mjs
 plugin/t3/test/sourceRangeFixtures.test.mjs

@@ -33,7 +33,7 @@ use crate::production::typescript_resolution::{
 /// sealing, and capability emission, so capability pins cannot disagree with
 /// the generation's language revision set.
 pub(crate) fn registry_for_snapshot(
-    snapshot: &SanitizedCodeSnapshotV1,
+    snapshot: &CodeSnapshotV1,
 ) -> Result<StaticLanguageRegistry, CodeIndexProductionErrorV1> {
     let available = StaticLanguageRegistry::new();
     let mut languages = BTreeSet::new();
@@ -67,14 +67,14 @@ pub(crate) fn registry_for_snapshot(
 /// descriptors for every present file in its authenticated snapshot.
 pub fn generation_language_revisions_are_current(
     manifest: &CodeGenerationManifestV1,
-    snapshot: &SanitizedCodeSnapshotV1,
+    snapshot: &CodeSnapshotV1,
 ) -> bool {
     registry_for_snapshot(snapshot)
         .is_ok_and(|registry| generation_language_revisions_match(manifest, &registry))
 }
 
 pub(crate) fn captured_files(
-    snapshot: &SanitizedCodeSnapshotV1,
+    snapshot: &CodeSnapshotV1,
     captured: Vec<CodeIndexCapturedFileV1>,
 ) -> Result<BTreeMap<FileOccurrenceId, CodeIndexCapturedFileV1>, CodeIndexInputErrorV1> {
     let present = snapshot
@@ -88,7 +88,7 @@ pub(crate) fn captured_files(
         let Some(file) = present.get(&captured.file_occurrence_id) else {
             return Err(CodeIndexInputErrorV1::UnexpectedCapturedFile);
         };
-        if content_digest(&captured.sanitized_bytes) != file.content_digest {
+        if content_digest(&captured.source_bytes) != file.content_digest {
             return Err(CodeIndexInputErrorV1::ContentDigestMismatch);
         }
         if captured_files
@@ -102,7 +102,7 @@ pub(crate) fn captured_files(
 }
 
 pub(crate) fn coverage_summary(
-    snapshot: &SanitizedCodeSnapshotV1,
+    snapshot: &CodeSnapshotV1,
     files: &[Arc<FileGenerationArtifactsV1>],
 ) -> CoverageSummaryV1 {
     let mut coverage = snapshot_coverage(snapshot);
@@ -151,8 +151,8 @@ pub(super) fn add_coverage(left: CoverageSummaryV1, right: CoverageSummaryV1) ->
 /// refused rather than clamped.
 pub(crate) fn successor_coverage<'a>(
     parent: CoverageSummaryV1,
-    parent_snapshot: &SanitizedCodeSnapshotV1,
-    snapshot: &SanitizedCodeSnapshotV1,
+    parent_snapshot: &CodeSnapshotV1,
+    snapshot: &CodeSnapshotV1,
     before: impl Iterator<Item = &'a FileGenerationArtifactsV1>,
     after: impl Iterator<Item = &'a FileGenerationArtifactsV1>,
 ) -> Result<CoverageSummaryV1, CodeIndexProductionErrorV1> {
@@ -185,7 +185,7 @@ pub(crate) fn successor_coverage<'a>(
 }
 
 /// What a snapshot's rows contribute to coverage, before any file extracts.
-fn snapshot_coverage(snapshot: &SanitizedCodeSnapshotV1) -> CoverageSummaryV1 {
+fn snapshot_coverage(snapshot: &CodeSnapshotV1) -> CoverageSummaryV1 {
     let mut coverage = CoverageSummaryV1::default();
     for file in &snapshot.files {
         match &file.disposition {

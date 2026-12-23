@@ -15,6 +15,10 @@ const item = Schema.Struct({
   status: Schema.Literals(['running', 'pending', 'waiting']),
   input: Schema.optionalKey(Schema.Unknown),
   toolName: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  nativeItemRef: Schema.optionalKey(Schema.Unknown),
+  changes: Schema.optionalKey(Schema.Unknown),
+  fileName: Schema.optionalKey(Schema.Unknown),
+  startedAt: Schema.optionalKey(Schema.Unknown),
 });
 const decode = Schema.decodeUnknownResult(Schema.fromJsonString(item));
 const commandLabels = { test: 'Running tests', file_search: 'Searching files', command: 'Running a command' };
@@ -41,6 +45,35 @@ export function activity({ type, input, toolName }: Pick<typeof item.Type, 'type
   return null;
 }
 
+const readInput = Schema.decodeUnknownResult(Schema.Struct({ file_path: Schema.NonEmptyString }));
+const readFields = new Set(['file_path', 'offset', 'limit', 'pages']);
+const claudeItem = Schema.is(Schema.Struct({ driver: Schema.Literal('claudeAgent') }));
+const editedFiles = Schema.is(Schema.Array(Schema.Struct({ path: Schema.NonEmptyString })));
+
+/** The Claude adapter retains the native Read input. Generic tool names and shell text do not prove a file target. */
+export function readTarget({ type, toolName, nativeItemRef, input }: {
+  readonly type: string; readonly toolName?: string | null | undefined;
+  readonly nativeItemRef?: unknown; readonly input?: unknown;
+}) {
+  if (type !== 'dynamic_tool' || toolName !== 'Read' || !claudeItem(nativeItemRef)) return;
+  const decoded = readInput(input);
+  if (Result.isFailure(decoded) || input === null || typeof input !== 'object' || Array.isArray(input) ||
+    !Object.keys(input).every(key => readFields.has(key))) return;
+  return decoded.success.file_path;
+}
+
+/** The one file a running item names. Its caller still checks the path and the checkout. */
+function runningFile(value: typeof item.Type) {
+  // Claude's file name describes a tool result until the provider supplies the change itself.
+  const paths = value.type !== 'file_change' ? [readTarget(value)]
+    : editedFiles(value.changes) ? value.changes.map(change => change.path)
+    : typeof value.fileName === 'string' && !claudeItem(value.nativeItemRef) ? [value.fileName] : [];
+  const [path] = paths;
+  if (!path || new Set(paths).size !== 1 || typeof value.startedAt !== 'string' || !Number.isFinite(Date.parse(value.startedAt)))
+    return;
+  return { path, at: value.startedAt, item: { id: value.id, runId: value.runId } };
+}
+
 export const toolActivity = Effect.fn('TraceDecay.toolActivity')(function* (
   source: FeatureEvidence['Service'],
   threadId: ThreadId,
@@ -49,7 +82,8 @@ export const toolActivity = Effect.fn('TraceDecay.toolActivity')(function* (
   gaps: Set<string>,
 ) {
   const active = new Map(nodes.filter((n) => n.kind === 'tool_call').map((n) => [String(n.id), n]));
-  const result = new Map<string, ReturnType<typeof activity>>();
+  type Running = NonNullable<ReturnType<typeof activity>> & { file?: NonNullable<ReturnType<typeof runningFile>> };
+  const result = new Map<string, Running | null>();
   if (!active.size) return result;
   const query = yield* source
     .query({ kind: 'turn-item', turnItemFilter: 'active-tools', revision, limit: 48 })
@@ -72,7 +106,8 @@ export const toolActivity = Effect.fn('TraceDecay.toolActivity')(function* (
     if (!node || node.threadId !== threadId || value.threadId !== threadId || value.id !== row.id ||
       value.runId !== node.runId || value.runId !== row.runId) continue;
     // Several active items on the same node do not establish a unique activity.
-    result.set(node.id, result.has(node.id) ? null : activity(value));
+    const running = activity(value), file = runningFile(value);
+    result.set(node.id, result.has(node.id) ? null : running && { ...running, ...(file && { file }) });
   }
   return result;
 });

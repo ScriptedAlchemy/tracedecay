@@ -33,7 +33,7 @@ test('native rooms keep only same-file static call evidence and reject a changed
       { name: 'typescript', extensions: ['ts'] }, { name: 'python', extensions: ['py'] },
     ] });
     exports.CodeEngine = class {
-      async index() { return { sourceWindows: [] }; }
+      async index() { return {}; }
       async facts() { return exports.sample; }
       selectProjectCodeV1() { throw Error('not a native code query'); }
       indexRetained() { throw Error('not a retained sample'); }

@@ -433,6 +433,180 @@ for (const replacement of ['another decision', 'the same decision after it expir
     });
 }
 
+// Hold, fail or observe the review task's own storage calls after T3 commits them.
+async function reviewStorage() {
+  const { TaskRegistry } = await serverImports().load('plugins/TaskRegistry');
+  const hooks = {};
+  hooks.layer = infrastructure => Layer.effectContext(Effect.gen(function* () {
+    const context = yield* Layer.build(infrastructure);
+    const tasks = Context.get(context, TaskRegistry);
+    return Context.add(context, TaskRegistry, {
+      ...tasks,
+      register: (domain, services, evidence, storage) => tasks.register(domain, services, evidence,
+        storage && domain.domain.declaration.localId === 'decision-review' ? {
+          ...storage,
+          reader: { ...storage.reader, read: (collection, key) =>
+            Effect.suspend(() => hooks.beforeRead?.(collection) ?? Effect.void).pipe(
+              Effect.andThen(storage.reader.read(collection, key))) },
+          writer: { ...storage.writer, commit: (collection, input) => storage.writer.commit(collection, input).pipe(
+            Effect.tap(() => Effect.suspend(() => hooks.afterCommit?.(input) ?? Effect.void))) },
+        } : storage),
+    });
+  }));
+  hooks.loseFirstCheckpointReply = () => {
+    hooks.afterCommit = input => {
+      if (!input.changes.some(change => change.value?.checkpoint)) return;
+      hooks.afterCommit = undefined;
+      return Effect.fail(new FeatureProjectStorageError({ reason: 'storage' }));
+    };
+  };
+  return hooks;
+}
+
+async function retractionHost(t, projectId, { root, fresh = true, layer, generate } = {}) {
+  // Command ids derive the attempt keys. Keep them distinct across tests in one process.
+  const id = name => projectId + '-' + name;
+  const host = await currentFixtureHost(t, projectId, root, layer);
+  if (fresh) await prepareCitation(host);
+  const scope = { environmentId: host.environmentId, projectId, threadId: 'author' };
+  const { client, seed } = reviewFixture(host, scope);
+  const sends = [];
+  const provider = await providerLayer(host.infrastructure, { instanceId: 'review-fixture', model: 'simulated' },
+    request => request.beforeDispatch.pipe(Effect.andThen(Effect.suspend(() => {
+      sends.push(request);
+      return generate?.(sends.length) ?? Effect.succeed(reviewOutput);
+    }))));
+  const services = host.Domain.layer.pipe(Layer.provideMerge(host.selected), Layer.provideMerge(provider));
+  const [drainOne, drain] = await Promise.all([drainGeneration(Layer.empty, 1), drainGeneration(Layer.empty)]);
+  const receipts = () => storedReceipts(host, projectId);
+  const kept = () => JSON.stringify(receipts()).includes(reviewOutput.explanation);
+  const ask = binding => Effect.gen(function* () {
+    const { read, write } = yield* client;
+    const [choice] = yield* read('generation-models', {});
+    yield* write(id('review-' + binding.decisionRevision), 'decision-review', 'request-review',
+      { ...binding, modelSelection: { ...choice, source: 'provider' } });
+  });
+  const retract = (revision, projectRevision) => Effect.gen(function* () {
+    yield* (yield* client).write(id('retract-' + revision), 'knowledge', 'retract', { path, revision, projectRevision });
+  });
+  // Retraction leaves only the attempt's answer-free outcome, never sends again and shows the review as stale.
+  const erased = (binding, sent, outcome = 'completed') => Effect.gen(function* () {
+    assert.equal(kept(), false, 'the saved answer must not outlive its retracted decision');
+    assert.deepEqual(receipts().map(receipt => [receipt.outcome, receipt.checkpoint]), [[outcome, undefined]]);
+    assert.equal(sends.length, sent);
+    assert.deepEqual(yield* (yield* client).read('model-review', binding), { state: 'stale' });
+  });
+  return { host, client, seed, sends, services, drainOne, drain, receipts, kept, ask, retract, erased };
+}
+const reviewOutput = { recommendation: 'revise', explanation: 'Name the storage owner.' };
+
+const retractionOrders = [
+  'after its answer is saved and before the task settles', 'while its request is being sent',
+  'after a lost acknowledgment', 'after its task ended without clearing it', 'whose task an earlier release queued',
+];
+for (const [index, order] of retractionOrders.entries()) {
+  test(`retracting a decision clears its saved review answer ${order}`,
+    { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
+      const hooks = await reviewStorage();
+      const reached = Deferred.makeUnsafe();
+      const release = Deferred.makeUnsafe();
+      const hold = Deferred.succeed(reached, undefined).pipe(Effect.andThen(Deferred.await(release)));
+      const f = await retractionHost(t, 'review-retraction-' + index, {
+        layer: hooks.layer, generate: () => index === 1 ? hold.pipe(Effect.as(reviewOutput)) : undefined,
+      });
+      await f.host.run(Effect.gen(function* () {
+        const binding = yield* f.seed;
+        if (index === 0) hooks.afterCommit = input => input.changes.some(change => change.value?.checkpoint) ? hold : undefined;
+        if (index >= 2) hooks.loseFirstCheckpointReply();
+        yield* f.ask(binding);
+        if (index < 2) {
+          // T3 does not cancel the review task when retraction resets its request.
+          const running = yield* Effect.forkChild(f.drainOne);
+          yield* Deferred.await(reached).pipe(Effect.timeout('20 seconds'));
+          yield* f.retract(1, 1).pipe(Effect.timeout('15 seconds'));
+          yield* Deferred.succeed(release, undefined);
+          assert.equal(yield* Fiber.join(running).pipe(Effect.timeout('25 seconds')), 1);
+          // T3 refuses a provider result delivered after the reset, so only a saved answer needs clearing.
+          assert.equal(f.kept(), false, 'the attempt drops its own answer once it observes the retraction');
+        } else {
+          assert.equal(yield* f.drainOne, 1);
+          assert.equal(f.kept(), true, 'the unacknowledged write saved the answer');
+          if (index === 3) {
+            // A failed read ends the retried task before it can settle the saved answer.
+            hooks.beforeRead = collection => collection === 'decision-review-receipts'
+              ? Effect.fail(new FeatureProjectStorageError({ reason: 'unavailable' })) : undefined;
+            assert.equal(yield* f.drainOne, 1);
+            hooks.beforeRead = undefined;
+            assert.equal(f.kept(), true);
+            assert.deepEqual(yield* (yield* f.client).read('model-review', binding), { state: 'no-recommendation' });
+          }
+          if (index === 4) {
+            const db = new DatabaseSync(join(dirname(f.host.workspaceRoot), 'host.sqlite'), { timeout: 5000 });
+            try {
+              db.prepare(`UPDATE orchestration_v2_effect_outbox
+                SET payload_json = json_remove(payload_json, '$.task.payload.receipt')
+                WHERE effect_type = 'plugin.task' AND json_extract(payload_json, '$.domainId') = 'decision-review'`).run();
+            } finally { db.close(); }
+          }
+          yield* f.retract(1, 1);
+        }
+        yield* f.drain.pipe(Effect.timeout('25 seconds'));
+        yield* f.erased(binding, 1, index === 1 ? 'dispatched' : 'completed');
+        assert.equal(yield* f.drain, 0);
+      }), f.services);
+    });
+}
+
+test('retracting a decision clears a saved review answer across restart without sending',
+  { skip: !process.env.T3_ROOT, timeout: 60000, phases: 2 }, async (t, { root, phase, previous }) => {
+    const hooks = await reviewStorage();
+    const f = await retractionHost(t, 'review-retraction-restart',
+      { root, fresh: phase === 0, layer: phase === 0 ? hooks.layer : undefined });
+    if (phase === 0) return f.host.run(Effect.gen(function* () {
+      const binding = yield* f.seed;
+      hooks.loseFirstCheckpointReply();
+      yield* f.ask(binding);
+      assert.equal(yield* f.drainOne, 1);
+      assert.equal(f.kept(), true, 'the unacknowledged write saved the answer');
+      yield* f.retract(1, 1);
+      assert.equal(f.kept(), true, 'storage-only work settles the answer after the retraction commits');
+      return binding;
+    }), f.services);
+    await f.host.run(Effect.gen(function* () {
+      yield* f.drain;
+      yield* f.erased(previous, 0);
+    }), f.services);
+  });
+
+test('retracting one decision keeps another decision\'s unsettled review answer',
+  { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
+    const hooks = await reviewStorage();
+    const f = await retractionHost(t, 'review-retraction-other', { layer: hooks.layer });
+    await f.host.run(Effect.gen(function* () {
+      const first = yield* f.seed;
+      const { read, write } = yield* f.client;
+      yield* f.ask(first);
+      assert.equal(yield* f.drain, 1);
+      assert.deepEqual(yield* read('model-review', first), { state: 'ready', ...reviewOutput });
+      const { worktree, digest } = first;
+      yield* write('save-other', 'knowledge', 'remember', { path, worktree, digest, projectRevision: 1, note: 'Keep the cache warm.' });
+      yield* write('vote-other', 'decision-curation', 'decision-feedback',
+        { path, worktree, digest, decisionRevision: 2, feedbackRevision: 1, verdict: 'unhelpful' });
+      const other = { path, worktree, digest, decisionRevision: 2, feedbackRevision: 2 };
+      hooks.loseFirstCheckpointReply();
+      yield* f.ask(other);
+      assert.equal(yield* f.drainOne, 1);
+      const pending = f.receipts();
+      assert.equal(pending.length, 2);
+      yield* f.retract(1, 2);
+      assert.deepEqual(f.receipts(), pending, 'the retraction leaves the other decision\'s answer for its own task');
+      yield* f.drain;
+      assert.deepEqual(yield* read('model-review', other), { state: 'ready', ...reviewOutput });
+      assert.equal(f.kept(), false);
+      assert.equal(f.sends.length, 2);
+    }), f.services);
+  });
+
 async function reviewEndpoint(t, output) {
   const requests = [];
   const started = Promise.withResolvers();

@@ -122,8 +122,10 @@ test('the installed panel inspects a changed file, saves a citation and reopens 
         }
       }
       await reach('src');
-      await street.getByRole('button', { name: 'Enter folder' }).click();
-      // The departing lane also reports Gate. Wait for the file door.
+      // The folder is a neighbourhood. Its gate is open, and the next step right is its first file.
+      assert.equal(await street.getByRole('button', { name: 'Enter folder' }).count(), 0);
+      await street.getByRole('button', { name: 'Walk to next door' }).waitFor();
+      await page.keyboard.press('ArrowRight');
       await street.getByRole('button', { name: 'Inspect file', exact: true }).waitFor({ timeout: 17000 });
       const [kind, , landed] = JSON.parse(await street.getAttribute('data-road'));
       assert.deepEqual([kind, landed], ['path', path]);

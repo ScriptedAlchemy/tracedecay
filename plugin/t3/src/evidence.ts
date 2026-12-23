@@ -1,8 +1,8 @@
 import { toolActivity } from './toolActivity.ts';
 import {
   OrchestrationV2AppThreadJson, OrchestrationV2ExecutionNodeJson,
-  OrchestrationV2ProviderThreadJson, OrchestrationV2RuntimeRequestJson,
-  OrchestrationV2SubagentJson, RunId, ThreadId, TurnItemId,
+  OrchestrationV2ProviderThreadJson, OrchestrationV2RunJson, OrchestrationV2RuntimeRequestJson,
+  OrchestrationV2SubagentJson, RunId, ThreadId, TurnItemId, type OrchestrationV2Run,
 } from '@t3tools/contracts';
 import {
   FeatureEvidenceError, type FeatureEvidence, type FeatureEvidenceKind,
@@ -13,10 +13,10 @@ import * as Effect from 'effect/Effect';
 import * as Option from 'effect/Option';
 import * as Schema from 'effect/Schema';
 import * as Result from 'effect/Result';
-import type { DeliveryReceipt, FileObservation, ToolObservation } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
-import { decodeFileItem, fileObservations, turnItemType, type FileItem } from './fileEvidence.ts';
+import type { Actor, DeliveryReceipt, FileObservation, ToolObservation } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
+import { decodeFileItem, fileObservations, refusedEdit, turnItemType, workspacePath, type FileItem } from './fileEvidence.ts';
 import type { ThreadSummary } from './schema.ts';
-import { deliveryOrder, fileOrder, sameDelivery, threadKey, toolOrder } from './projection.ts';
+import { deliveryOrder, fileOrder, runOutcomes, sameDelivery, threadKey, toolOrder } from './projection.ts';
 import { decodeToolItem, isToolItemType, isWorkspacePreparation, toolObservation, type ToolItem } from './toolEvidence.ts';
 import { checkoutHistory, threadCheckout, threadLinkedWork } from './threadWork.ts';
 
@@ -44,6 +44,7 @@ const messagePageLimit = 50;
 const maxMessagePages = 4;
 const maxDeliveries = 32;
 const deliveryBytes = 4096;
+export const maxRefusals = 8;
 
 function receiptFor(
   row: FeatureEvidencePage['items'][number], threadId: ThreadId, gaps: Set<string>,
@@ -114,6 +115,50 @@ const latestCompaction = Effect.fn('TraceDecay.latestCompaction')(function* (
     } else if (Date.parse(latest.updatedAt) === Date.parse(updatedAt) && latest.status !== status) ambiguous = true;
   }
   return ambiguous ? incomplete() : latest;
+});
+
+const maxRunPages = 4;
+const decodeRun = Schema.decodeUnknownResult(Schema.fromJsonString(OrchestrationV2RunJson));
+
+/**
+ * How an idle thread's last run ended. T3 renumbers a queued run that starts after newer ones and keeps its ID, so
+ * only the records tell which run is last. A run cancelled before it started ended nothing. A list that is longer
+ * than this reads, or a record that cannot be read whole, proves no last run.
+ */
+const readLastRun = Effect.fn('TraceDecay.readLastRun')(function* (
+  source: FeatureEvidence['Service'], threadId: ThreadId, revision: string,
+) {
+  const ids: string[] = [];
+  let cursor: string | null = null;
+  for (let i = 0; i < maxRunPages; i++) {
+    const page: FeatureEvidencePage = yield* source.query({ kind: 'run', revision, limit: 100, ...(cursor !== null && { cursor }) });
+    if (page.revision !== revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
+    ids.push(...page.items.map(({ id }) => id));
+    cursor = page.nextCursor;
+    if (cursor === null) break;
+  }
+  if (cursor !== null) return;
+  let last: OrchestrationV2Run | undefined, tied = false;
+  for (const id of ids) {
+    const body = yield* source.readRecord({ kind: 'run', id, revision, offset: 0, limit: 8192 })
+      .pipe(Effect.catch(error => error.reason === 'not-found' ? Effect.succeed(null) : Effect.fail(error)));
+    if (body === null) return;
+    if (body.revision !== revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
+    if (body.nextOffset !== null) return;
+    const decoded = decodeRun(body.json);
+    if (Result.isFailure(decoded)) return;
+    const run = decoded.success;
+    if (run.id !== id || run.threadId !== threadId) return;
+    // T3 itself passes over these, except for a prepared continuation of another run.
+    if (run.status === 'cancelled' && run.startedAt === null && run.restartContinuationOfRunId === undefined) continue;
+    if (last && run.ordinal <= last.ordinal) tied ||= run.ordinal === last.ordinal;
+    else {
+      last = run;
+      tied = false;
+    }
+  }
+  if (!last || tied || !runOutcomes.has(last.status) || last.completedAt === null) return;
+  return { status: last.status as NonNullable<Actor['lastRun']>['status'], at: DateTime.formatIso(last.completedAt) };
 });
 
 const readDeliveries = Effect.fn('TraceDecay.readDeliveries')(function* (
@@ -519,13 +564,15 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     if (page.revision !== revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
     quiet = page.items.length === 0 && page.completeness === 'complete' && page.nextCursor === null;
   }
+  // T3 can leave a node such as a to-do list open after its run. The newest run's own record settles it.
+  const lastRun = thread && current.length === 0 && pending.length === 0 ? yield* readLastRun(source, threadId, revision) : undefined;
   const checkout = threadCheckout(workspace);
   const binding = yield* Effect.cached(checkout ? checkoutHistory(source, workspace).pipe(
     Effect.catch(error => ['undeclared', 'invalid-input', 'unavailable'].includes(error.reason)
       ? Effect.succeed(undefined) : Effect.fail(error)),
   ) : Effect.succeed(undefined));
   const observationCheckout = Effect.fn('TraceDecay.observationCheckout')(function* (
-    actorId: string, item: FileItem | ToolItem, observationGaps: Set<string>,
+    actorId: string, item: { readonly id: string; readonly runId: string | null }, observationGaps: Set<string>,
   ) {
     if (actorId !== root) return null;
     const isBound = yield* binding;
@@ -539,7 +586,17 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   const tools = yield* readHistory('finished-tools', 'tool', isToolItemType, decodeToolItem, previousHistory?.tools, nextHistory.tools);
   const omittedEdits: number[] = [];
   const filesByActor = new Map<string, FileObservation[]>();
+  const refusalsByActor = new Map<string, FileObservation[]>();
   for (const item of files) {
+    if (refusedEdit(item)) {
+      const actorId = owner(item.nodeId, item);
+      if (actorId === null) continue;
+      // A declined edit is not activity, so it cannot leave a hole in the activity history.
+      const unread = new Set<string>();
+      const declined = fileObservations(item, workspace, yield* observationCheckout(actorId, item, unread), unread);
+      refusalsByActor.set(actorId, [...refusalsByActor.get(actorId) ?? [], ...declined]);
+      continue;
+    }
     if (item.toolNonExecutionKind !== undefined || (item.type === 'checkpoint' && item.files.length === 0)) continue;
     const actorId = owner(item.nodeId, item);
     if (actorId === null) {
@@ -561,6 +618,10 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     else filesByActor.set(actorId, observations);
   }
   for (const observations of filesByActor.values()) observations.sort(fileOrder);
+  const refusals = (actorId: string) => {
+    const rows = refusalsByActor.get(actorId)?.sort(fileOrder).slice(-maxRefusals);
+    return rows?.length ? { refusals: rows } : {};
+  };
   yield* readAncestors(historyNodes(tools));
   const toolsByActor = new Map<string, ToolObservation[]>();
   for (const item of tools) {
@@ -603,13 +664,13 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   const work = thread && threadLinkedWork(thread);
   const actors: ThreadSummary['actors'][number][] = [{
     ...(checkout && { checkout: Option.isSome(identity) ? { ...checkout, digest: identity.value.digest } : checkout }),
-    ...(work?.length && { work }), ...(rootFiles && { files: rootFiles }),
+    ...(work?.length && { work }), ...(rootFiles && { files: rootFiles }), ...refusals(root),
     ...(rootTools && { tools: rootTools }),
     ...((incompleteHistory || incompleteActors.has(root)) && { historyIncomplete: true }),
     id: root, name: threadTitle.slice(0, 120) || threadId, provider: thread?.providerInstanceId ?? 'Unknown provider',
     parentId: rootParent === null ? null : threadKey(rootParent),
     link: rootParent === null ? 'root' : 'linked',
-    ...(thread?.settledOverride === 'settled' && { settled: true }), ...(quiet && { quiet }),
+    ...(thread?.settledOverride === 'settled' && { settled: true }), ...(quiet && { quiet }), ...(lastRun && { lastRun }),
     status: current.length === 1 ? current[0]!.status : null,
     startedAt: current.length === 1 ? stamp(current[0]!.startedAt) : null, endedAt: null,
   }];
@@ -622,7 +683,7 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     const membership = child.childThreadId === null ? {} : { childThreadId: child.childThreadId };
     actors.push({
       ...membership,
-      ...(observations && { files: observations }),
+      ...(observations && { files: observations }), ...refusals(id),
       ...(outcomes && { tools: outcomes }),
       ...((incompleteHistory || incompleteActors.has(id)) && { historyIncomplete: true }),
       id, parentId, name: child.title?.slice(0, 120) || child.driver,
@@ -635,9 +696,18 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     }
   }
   for (const node of nodes) {
+    if (node.kind === 'reasoning' && node.status === 'running') {
+      operations.push({ id: JSON.stringify([threadId, 'thought', node.id]), actorId: owner(node.parentNodeId),
+        kind: 'thinking', label: 'Thinking', status: node.status });
+      continue;
+    }
     if (node.kind !== 'tool_call' && node.kind !== 'hook') continue;
-    operations.push({ id: JSON.stringify([threadId, 'call', node.id]), actorId: owner(node.parentNodeId),
-      ...(activity.get(node.id) ?? { kind: node.kind, label: node.kind === 'hook' ? 'Hook' : 'Tool call' }), status: node.status });
+    const actorId = owner(node.parentNodeId);
+    const { file, ...running } = activity.get(node.id) ?? { kind: node.kind, label: node.kind === 'hook' ? 'Hook' : 'Tool call' };
+    const path = file ? workspacePath(workspace.cwd, file.path) : null;
+    const checkoutId = file && path !== null && actorId !== null ? yield* observationCheckout(actorId, file.item, new Set()) : null;
+    operations.push({ id: JSON.stringify([threadId, 'call', node.id]), actorId, ...running, status: node.status,
+      ...(file && path !== null && checkoutId !== null && { target: { path, checkoutId, at: file.at } }) });
   }
   for (const provider of providers) {
     for (const task of provider.pendingBackgroundTasks ?? []) {

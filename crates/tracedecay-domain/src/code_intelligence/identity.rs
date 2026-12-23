@@ -75,7 +75,6 @@ validated_string_newtype!(
     GrammarRevision,
     ExtractorRevision,
     ChunkerRevision,
-    SanitizerRevision,
     QueryNormalizationRevision,
     LanguageRegistryRevision,
     PolicyRevisionId,
@@ -105,7 +104,7 @@ impl ContentDigest {
     }
 }
 
-/// Byte range inside one sanitized source file. Mutable line numbers are
+/// Byte range inside one source file. Mutable line numbers are
 /// never part of identity.
 #[derive(
     Clone, Copy, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq, PartialOrd, Ord, Hash,

@@ -6,10 +6,9 @@ use tracedecay_code_index::incremental::{
     ChunkIncrementErrorV1, GenerationChunkManifestV1, plan_chunk_increment,
 };
 use tracedecay_domain::{
-    BoundedSanitizedText, ChunkerRevision, CodeGenerationId, CodeSearchChunkAnchorV1,
+    BoundedChunkText, ChunkerRevision, CodeGenerationId, CodeSearchChunkAnchorV1,
     CodeSearchChunkGrainV1, CodeSearchChunkId, CodeSearchChunkV1, FileOccurrenceId,
-    LanguageDescriptorRevision, PolicyRevisionId, SanitizerRevision, SensitivityDecision,
-    SensitivityLevelV1, SourceSpan, SymbolOccurrenceId,
+    LanguageDescriptorRevision, SourceSpan, SymbolOccurrenceId,
 };
 
 use tracedecay_domain::test_fixtures::id;
@@ -44,14 +43,9 @@ fn chunk(
         content_digest: content_digest(text.as_bytes()),
         language_descriptor_revision: id::<LanguageDescriptorRevision>("descriptor.rust.v1"),
         chunker_revision: id::<ChunkerRevision>("chunker.v1"),
-        sanitizer_revision: id::<SanitizerRevision>("sanitizer.v1"),
-        sensitivity: SensitivityDecision {
-            level: SensitivityLevelV1::Public,
-            policy_revision: id::<PolicyRevisionId>("policy.v1"),
-        },
         exact_terms: vec![],
         subtokens: vec![],
-        sanitized_text: BoundedSanitizedText::new(text).expect("bounded fixture text"),
+        text: BoundedChunkText::new(text).expect("bounded fixture text"),
     })
 }
 

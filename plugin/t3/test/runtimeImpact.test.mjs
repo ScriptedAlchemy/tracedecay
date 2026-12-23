@@ -23,7 +23,7 @@ const ready = {
   head, reused: false, selection: 'symbol', symbols: [entry], callers: [], tests: [],
   coverage: {
     state: 'partial', scope: 'supplied_files', relationSemantics: 'static_candidates',
-    filesListed: 1, filesIndexed: 1, filesPartial: 0, filesUnsupported: 0, filesWithheld: 0,
+    filesListed: 1, filesIndexed: 1, filesPartial: 0, filesUnsupported: 0,
     edgeAbstentions: 0, testProviderState: 'unavailable', testAttributionLimited: true, resultLimitReached: false,
   },
   omitted: 0,
@@ -124,7 +124,7 @@ test('hosted impact opens code and cited decisions with optional PR checks', asy
       // The checks reply names no commit, so the detail head is not borrowed for it.
       comparedToLocalCommit: 'same', checksCommit: null, checksBase: null,
       checksTargetCommit: 'unknown', checksMatchHead: 'unknown',
-      counts: [{ status: 'failure', count: 1 }],
+      counts: [{ status: 'failure', count: 1 }], checksHidden: true,
       attention: [{ name: 'verify', status: 'failure' }], approvals: null,
       activity: {
         commentCount: 0, commentsShown: 0, commentsTruncated: false,

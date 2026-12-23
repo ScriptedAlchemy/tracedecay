@@ -12,10 +12,9 @@ use tracedecay_process_resources::resident_memory::{
 };
 
 use tracedecay_domain::{
-    ChunkerRevision, FileOccurrenceId, LanguageId, ManifestDigest, PolicyRevisionId,
-    PrivacyDomainId, ProjectId, ProjectionKeyV1, ProjectionKindV1, RepositoryDirtyStateV1,
-    RepositoryId, SanitizationReceiptId, SanitizedCodeFileV1, SanitizedCodeSnapshotV1,
-    SanitizerRevision, SensitivityLevelV1, SnapshotFileDispositionV1, UtcMicros,
+    ChunkerRevision, CodeSnapshotFileV1, CodeSnapshotV1, FileOccurrenceId, LanguageId,
+    ManifestDigest, ProjectId, ProjectionKeyV1, ProjectionKindV1, RepositoryDirtyStateV1,
+    RepositoryId, SnapshotFileDispositionV1, UtcMicros,
 };
 
 use super::*;
@@ -730,7 +729,7 @@ fn fixture_for_source_files_with_memory(
     resident_memory: Arc<ProcessResidentMemoryV1>,
 ) -> SealedSourceFixture {
     let source = source.as_bytes();
-    let file = SanitizedCodeFileV1 {
+    let file = CodeSnapshotFileV1 {
         file_occurrence_id: FileOccurrenceId::new("file.lexical-page-batch")
             .expect("fixture file occurrence ID"),
         logical_path: logical_path.to_owned(),
@@ -754,18 +753,12 @@ fn fixture_for_source_files_with_memory(
         (&left.logical_path, &left.file_occurrence_id)
             .cmp(&(&right.logical_path, &right.file_occurrence_id))
     });
-    let snapshot = SanitizedCodeSnapshotV1 {
+    let snapshot = CodeSnapshotV1 {
         repository: RepositoryId::new("repository.lexical-page-batch")
             .expect("fixture repository ID"),
         worktree: None,
         reference: None,
         source_revision: None,
-        sanitizer_revision: SanitizerRevision::new("sanitizer.lexical-page-batch")
-            .expect("fixture sanitizer revision"),
-        sanitization_receipts: vec![
-            SanitizationReceiptId::new("receipt.lexical-page-batch")
-                .expect("fixture sanitization receipt"),
-        ],
         content_identity: content_digest(source),
         captured_at: UtcMicros(1_000_000),
         files: files.clone(),
@@ -778,8 +771,7 @@ fn fixture_for_source_files_with_memory(
             .into_iter()
             .map(|file| CodeIndexCapturedFileV1 {
                 file_occurrence_id: file.file_occurrence_id,
-                sanitized_bytes: Arc::from(source),
-                sensitivity_level: SensitivityLevelV1::Public,
+                source_bytes: Arc::from(source),
             })
             .collect(),
         changed_files: BTreeSet::new(),
@@ -805,15 +797,8 @@ fn fixture_for_source_files_with_memory(
             project_id: ProjectId::new("project.lexical-page-batch").expect("fixture project ID"),
             repository: RepositoryId::new("repository.lexical-page-batch")
                 .expect("fixture repository ID"),
-            sanitizer_revision: SanitizerRevision::new("sanitizer.lexical-page-batch")
-                .expect("fixture sanitizer revision"),
-            policy_revision: PolicyRevisionId::new("policy.lexical-page-batch")
-                .expect("fixture policy revision"),
             chunker_revision: ChunkerRevision::new("chunker.lexical-page-batch")
                 .expect("fixture chunker revision"),
-            privacy_domain: PrivacyDomainId::new("privacy.lexical-page-batch")
-                .expect("fixture privacy domain"),
-            privacy_key_epoch: 7,
             max_snapshot_age_micros: None,
         },
         store.clone(),

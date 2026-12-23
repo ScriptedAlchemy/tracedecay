@@ -47,9 +47,12 @@ test('a new project worker restores only live parcels from its derived checkout 
     const output = execFileSync(process.execPath, [entry], { cwd: workspaceRoot, input, encoding: 'utf8', env });
     const pages = output.trim().split('\n').map(line => JSON.parse(line));
     assert.deepEqual(pages.map(row => row.id), requests.map((_, id) => id));
-    const lots = new Map(pages.flatMap(({ value }) => value.entries.map(e => [e.path, e.parcel])));
+    const entries = pages.flatMap(({ value }) => value.entries);
+    // A file stands on a lot. A folder has none, only the row where it is entered.
+    assert.ok(entries.every(({ folder, parcel, entrance }) =>
+      Number.isSafeInteger(folder ? entrance.row : parcel) && folder === (parcel === undefined)));
+    const lots = new Map(entries.map(({ path, parcel, entrance }) => [path, parcel ?? 'row ' + entrance.row]));
     assert.equal(new Set(lots.values()).size, lots.size);
-    assert.ok([...lots.values()].every(Number.isSafeInteger));
     return { lots, partial: pages[0].value.partial };
   }
 

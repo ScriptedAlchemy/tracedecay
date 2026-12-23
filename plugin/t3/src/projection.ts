@@ -23,6 +23,8 @@ export const sameDelivery = (a: DeliveryReceipt, b: DeliveryReceipt) =>
   a.messageId === b.messageId && a.senderThreadId === b.senderThreadId &&
   a.recipientThreadId === b.recipientThreadId && a.at === b.at;
 
+export const runOutcomes: ReadonlySet<string> = new Set(['completed', 'failed', 'cancelled', 'interrupted']);
+
 interface Observation {
   actor: Actor;
   watermark: number;
@@ -41,11 +43,13 @@ function newer(a: Observation, b: Observation) {
 
 export function squadForProject(
   scope: string, threads: readonly ThreadSummary[], incomplete: boolean, actorCount?: number, lastReplayGap?: ReplayGap,
+  saved = false,
 ): Squad {
   const profiles = new Map<string, Observation>();
   const statuses = new Map<string, Observation>();
   const threadOwners = new Map<string, Observation>();
   const filesByActor = new Map<string, Map<string, { file: FileObservation; source: Observation }>>();
+  const refusalsByActor: typeof filesByActor = new Map();
   const toolsByActor = new Map<string, Map<string, { tool: ToolObservation; source: Observation }>>();
   const incompleteHistory = new Set<string>();
   const operations = new Map<string, Operation>();
@@ -65,10 +69,11 @@ export function squadForProject(
         profiles.set(actor.id, row);
       const status = statuses.get(actor.id);
       if (actor.status !== null && (!status || newer(row, status))) statuses.set(actor.id, row);
-      if (actor.files?.length) {
-        const files = filesByActor.get(actor.id) ?? new Map();
-        filesByActor.set(actor.id, files);
-        for (const file of actor.files) {
+      for (const [byActor, rows] of [[filesByActor, actor.files], [refusalsByActor, actor.refusals]] as const) {
+        if (!rows?.length) continue;
+        const files = byActor.get(actor.id) ?? new Map();
+        byActor.set(actor.id, files);
+        for (const file of rows) {
           const key = JSON.stringify([file.id, file.path]);
           const previous = files.get(key);
           if (!previous || file.at > previous.file.at || (file.at === previous.file.at && newer(row, previous.source)))
@@ -89,12 +94,20 @@ export function squadForProject(
   }
   const actors: Actor[] = [];
   for (const [id, { actor }] of profiles) {
-    const current = statuses.get(id)?.actor ?? actor;
-    const { threadId: _threadId, checkout: _checkout, work: _work, files: _files, tools: _tools, ...profile } = actor;
+    const reported = statuses.get(id)?.actor ?? actor;
+    const { threadId: _threadId, checkout: _checkout, work: _work, files: _files, refusals: _refusals, tools: _tools, lastRun: _lastRun, ...profile } = actor;
     const owner = threadOwners.get(id);
-    const { checkout, work, settled, quiet } = owner?.actor ?? {};
-    const observations = filesByActor.get(id);
-    const files = observations && Array.from(observations.values(), ({ file }) => file).sort(fileOrder);
+    const { checkout, work, settled, quiet, lastRun } = owner?.actor ?? {};
+    // A delegation keeps the result it returned. What the same thread did since is newer, whichever thread was read last.
+    const own = owner?.actor;
+    const since = own?.status != null ? own
+      : lastRun ? { status: lastRun.status, startedAt: null, endedAt: lastRun.at } : undefined;
+    const current = since && reported.status !== null && runOutcomes.has(reported.status) && reported.endedAt !== null &&
+      Date.parse(since.endedAt ?? since.startedAt ?? '') > Date.parse(reported.endedAt) ? since : reported;
+    const [files, refusals] = [filesByActor, refusalsByActor].map(byActor => {
+      const observations = byActor.get(id);
+      return observations && Array.from(observations.values(), ({ file }) => file).sort(fileOrder);
+    });
     const outcomes = toolsByActor.get(id);
     const tools = outcomes && Array.from(outcomes.values(), ({ tool }) => tool).sort(toolOrder);
     // A task can outlive its execution node. Preserve the canonical thread
@@ -105,8 +118,9 @@ export function squadForProject(
     actors.push({
       ...profile,
       ...(owner && { threadId: owner.thread }),
-      ...(quiet && !current.status && { quiet }), ...(settled && { settled }), ...(checkout && { checkout }), ...(work && { work }), ...(files && { files }),
-      ...(tools && { tools }),
+      ...(quiet && !current.status && { quiet }), ...(settled && { settled }),
+      ...(lastRun && { lastRun }), ...(checkout && { checkout }), ...(work && { work }), ...(files && { files }),
+      ...(refusals && { refusals }), ...(tools && { tools }),
       ...(incompleteHistory.has(id) && { historyIncomplete: true }),
       parentId: lineage.parentId, link: missing ? 'missing_parent' : lineage.link,
       status: current.status, startedAt: current.startedAt, endedAt: current.endedAt,
@@ -136,6 +150,7 @@ export function squadForProject(
     else reasons.add('Message receipts require both owning threads in the loaded project.');
   }
   deliveries.sort(deliveryOrder);
+  if (saved) reasons.add('This is saved activity. T3 is still catching up, so newer threads and activity can be missing.');
   const coverage = incomplete || [...reasons].some(reason => !reason.startsWith('Message receipts')) ? 'partial' : 'complete';
   if (lastReplayGap) {
     const { afterSequence, throughSequence } = lastReplayGap;

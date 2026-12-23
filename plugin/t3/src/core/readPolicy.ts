@@ -16,7 +16,7 @@ export type ReadClass = typeof ReadClass.Type;
 
 export class ReadPolicyError extends Schema.TaggedError<ReadPolicyError>()('FeatureProjectStorageError', {
   reason: Schema.Literals(['invalid-input', 'unavailable', 'conflict']),
-  policy: Schema.optional(Schema.Literals([...ReadClass.literals, 'too-large', 'changed'])),
+  policy: Schema.optional(Schema.Literals([...ReadClass.literals, 'too-large', 'changed', 'timeout'])),
 }) {}
 
 type Identity = { dev: bigint; ino: bigint };
@@ -25,6 +25,8 @@ type Identity = { dev: bigint; ino: bigint };
 export type Inspection = {
   readonly path: string;
   readonly class: ReadClass;
+  // The request itself names a symbolic link in this checkout. The class describes its target.
+  readonly link?: true;
 };
 
 export type ReadPolicy = {
@@ -42,10 +44,13 @@ const absent = (error: unknown) => code(error) === 'ENOENT' || code(error) === '
 const nofollow = constants.O_NOFOLLOW ?? 0;
 const validEditorPath = Schema.is(codePath);
 
-const refusal = (policy: ReadClass | 'too-large' | 'changed') => new ReadPolicyError({
-  reason: policy === 'missing' || policy === 'too-large' ? 'unavailable' : policy === 'changed' ? 'conflict' : 'invalid-input',
+const refusal = (policy: ReadClass | 'too-large' | 'changed' | 'timeout') => new ReadPolicyError({
+  reason: policy === 'missing' || policy === 'too-large' || policy === 'timeout' ? 'unavailable' : policy === 'changed' ? 'conflict' : 'invalid-input',
   policy,
 });
+// A slow Git process says nothing about the file.
+const gitFailure = (error: unknown) => error instanceof ReadPolicyError ? error
+  : code(error) === 'ETIMEDOUT' ? refusal('timeout') : unavailable();
 
 const components = (value: string) =>
   value.split(sep === '\\' ? /[\\/]/ : '/').filter(part => part !== '' && part !== '.');
@@ -66,9 +71,9 @@ function requestComponents(root: string, path: unknown): string[] | 'outside' | 
 }
 
 type Resolved =
-  | { state: 'refused'; class: 'outside' | 'git-internal' | 'missing' }
+  | { state: 'refused'; class: 'outside' | 'git-internal' | 'missing'; link?: boolean }
   | { state: 'new-editor-file'; relative: string }
-  | { state: 'file'; relative: string; absolute: string; identity: Identity };
+  | { state: 'file'; relative: string; absolute: string; identity: Identity; link: boolean };
 
 // Resolves the request one component at a time from the checkout root, so a
 // symlink or `..` that leaves the checkout is refused without reading the
@@ -79,20 +84,20 @@ type Resolved =
 const resolveRequest = (root: string, request: string[], editor = false) => Effect.gen(function* () {
   const pending = [...request];
   const current: string[] = [];
-  let hops = 0;
+  let hops = 0, link = false;
   while (pending.length) {
     const name = pending.shift()!;
     if (name === '..') {
-      if (!current.length) return { state: 'refused', class: 'outside' } as Resolved;
+      if (!current.length) return { state: 'refused', class: 'outside', link } as Resolved;
       current.pop();
       continue;
     }
-    if (name.toLowerCase() === '.git') return { state: 'refused', class: 'git-internal' } as Resolved;
+    if (name.toLowerCase() === '.git') return { state: 'refused', class: 'git-internal', link } as Resolved;
     const directory = join(root, ...current);
     if (current.length) {
       const nested = yield* fsTry(() => lstat(join(directory, '.git'))).pipe(Effect.as(true), Effect.catch(error =>
         absent(error) ? Effect.succeed(false) : Effect.fail(error)));
-      if (nested) return { state: 'refused', class: 'outside' } as Resolved;
+      if (nested) return { state: 'refused', class: 'outside', link } as Resolved;
     }
     const entries = yield* fsTry(() => readdir(directory)).pipe(Effect.catch(error =>
       absent(error) ? Effect.succeed([] as string[]) : Effect.fail(error)));
@@ -104,19 +109,20 @@ const resolveRequest = (root: string, request: string[], editor = false) => Effe
           absent(error) ? Effect.succeed(true) : Effect.fail(error)));
         if (missing) return { state: 'new-editor-file', relative: request.join('/') } as Resolved;
       }
-      return { state: 'refused', class: 'missing' } as Resolved;
+      return { state: 'refused', class: 'missing', link } as Resolved;
     }
     const stat = yield* fsTry(() => lstat(entry, { bigint: true })).pipe(Effect.catch(error =>
       absent(error) ? Effect.succeed(null) : Effect.fail(error)));
-    if (!stat) return { state: 'refused', class: 'missing' } as Resolved;
+    if (!stat) return { state: 'refused', class: 'missing', link } as Resolved;
     if (stat.isSymbolicLink()) {
-      if (editor) return { state: 'refused', class: 'outside' } as Resolved;
+      if (editor) return { state: 'refused', class: 'outside', link } as Resolved;
+      if (!hops && !pending.length) link = true;
       if (++hops > maxSymlinkHops) return yield* invalidInput();
       // A relative target continues from the link's directory; an absolute one
       // must name a path under the canonical checkout root.
       const target = yield* fsTry(() => readlink(entry));
       if (isAbsolute(target)) {
-        if (!target.startsWith(root + sep)) return { state: 'refused', class: 'outside' } as Resolved;
+        if (!target.startsWith(root + sep)) return { state: 'refused', class: 'outside', link } as Resolved;
         current.length = 0;
         pending.unshift(...components(target.slice(root.length + 1)));
       } else {
@@ -126,12 +132,12 @@ const resolveRequest = (root: string, request: string[], editor = false) => Effe
     }
     current.push(name);
     if (pending.length) {
-      if (!stat.isDirectory()) return { state: 'refused', class: 'missing' } as Resolved;
+      if (!stat.isDirectory()) return { state: 'refused', class: 'missing', link } as Resolved;
       continue;
     }
     if (!stat.isFile()) return yield* invalidInput();
     return {
-      state: 'file', relative: current.join('/'), absolute: entry, identity: { dev: stat.dev, ino: stat.ino },
+      state: 'file', relative: current.join('/'), absolute: entry, identity: { dev: stat.dev, ino: stat.ino }, link,
     } as Resolved;
   }
   return yield* invalidInput();
@@ -187,7 +193,7 @@ export const makeReadPolicy = Effect.fn('TraceDecay.makeReadPolicy')(function* (
   const root = yield* fsTry(() => realpath(checkoutPath)).pipe(Effect.mapError(error =>
     absent(error) ? invalidInput() : unavailable()));
   const top = yield* git(root, ['rev-parse', '--path-format=absolute', '--show-toplevel']).pipe(Effect.mapError(error =>
-    code(error) === 128 ? invalidInput() : unavailable()));
+    code(error) === 128 ? invalidInput() : gitFailure(error)));
   const canonicalTop = yield* fsTry(() => realpath(top.trim())).pipe(Effect.mapError(unavailable));
   if (canonicalTop !== root) return yield* invalidInput();
 
@@ -200,11 +206,11 @@ export const makeReadPolicy = Effect.fn('TraceDecay.makeReadPolicy')(function* (
       ? { state: 'refused', class: 'outside' } as Resolved
       : yield* resolveRequest(root, request).pipe(Effect.mapError(error =>
         error instanceof ReadPolicyError ? error : unavailable()));
-    if (resolved.state === 'refused') return Object.freeze({ path, class: resolved.class }) as Inspection;
+    const link = 'link' in resolved && resolved.link ? { link: true as const } : {};
+    if (resolved.state === 'refused') return Object.freeze({ path, class: resolved.class, ...link }) as Inspection;
     if (resolved.state === 'new-editor-file') return yield* invalidInput();
-    const value = yield* gitClass(root, resolved.relative).pipe(Effect.mapError(error =>
-      error instanceof ReadPolicyError ? error : unavailable()));
-    const inspection: Inspection = Object.freeze({ path, class: value });
+    const value = yield* gitClass(root, resolved.relative).pipe(Effect.mapError(gitFailure));
+    const inspection: Inspection = Object.freeze({ path, class: value, ...link });
     if (readable(value)) issued.set(inspection, { absolute: resolved.absolute, identity: resolved.identity });
     return inspection;
   });
@@ -221,8 +227,7 @@ export const makeReadPolicy = Effect.fn('TraceDecay.makeReadPolicy')(function* (
     const resolved = yield* resolveRequest(root, path.split('/'), true).pipe(Effect.mapError(error =>
       error instanceof ReadPolicyError ? error : unavailable()));
     if (resolved.state === 'refused') return yield* refusal(resolved.class);
-    const value = yield* gitClass(root, resolved.relative, resolved.state === 'new-editor-file').pipe(Effect.mapError(error =>
-      error instanceof ReadPolicyError ? error : unavailable()));
+    const value = yield* gitClass(root, resolved.relative, resolved.state === 'new-editor-file').pipe(Effect.mapError(gitFailure));
     if (!readable(value)) return yield* refusal(value);
   });
 

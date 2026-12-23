@@ -7,8 +7,7 @@ use tracedecay_process_resources::resident_memory::{
 use sha2::Digest as _;
 
 use tracedecay_domain::{
-    ChunkerRevision, ExtractorRevision, LanguageId, PrivacyDomainId, ProjectionKeyV1,
-    ProjectionKindV1, SanitizationReceiptId, SanitizerRevision,
+    ChunkerRevision, ExtractorRevision, LanguageId, ProjectionKeyV1, ProjectionKindV1,
 };
 
 use super::*;
@@ -44,11 +43,7 @@ pub(super) fn worker_config() -> CodeIndexProductionConfigV1 {
         include_submodules: false,
         project_id: worker_id("project.worker"),
         repository: worker_id("repository.worker"),
-        sanitizer_revision: worker_id::<SanitizerRevision>("sanitizer.v1"),
-        policy_revision: worker_id::<PolicyRevisionId>("policy.v1"),
         chunker_revision: worker_id::<ChunkerRevision>("chunker.v2"),
-        privacy_domain: worker_id::<PrivacyDomainId>("privacy.worker"),
-        privacy_key_epoch: 1,
         max_snapshot_age_micros: None,
     }
 }
@@ -58,7 +53,7 @@ pub(super) fn worker_request_with_source(
     sealed_at: i64,
     source: &[u8],
 ) -> CodeIndexBuildRequestV1 {
-    let file = SanitizedCodeFileV1 {
+    let file = CodeSnapshotFileV1 {
         file_occurrence_id: worker_id(file_occurrence),
         logical_path: "src/lib.rs".to_owned(),
         language: Some(worker_id::<LanguageId>("rust")),
@@ -69,13 +64,11 @@ pub(super) fn worker_request_with_source(
         resident_memory: std::sync::Arc::new(ProcessResidentMemoryV1::new(
             detected_process_resident_memory_limit_v1(),
         )),
-        snapshot: SanitizedCodeSnapshotV1 {
+        snapshot: CodeSnapshotV1 {
             repository: worker_id("repository.worker"),
             worktree: None,
             reference: None,
             source_revision: None,
-            sanitizer_revision: worker_id("sanitizer.v1"),
-            sanitization_receipts: vec![worker_id::<SanitizationReceiptId>("receipt.worker")],
             content_identity: content_digest(source),
             captured_at: UtcMicros(1_000_000),
             files: vec![file.clone()],
@@ -83,8 +76,7 @@ pub(super) fn worker_request_with_source(
         },
         captured_files: vec![CodeIndexCapturedFileV1 {
             file_occurrence_id: file.file_occurrence_id,
-            sanitized_bytes: Arc::from(source),
-            sensitivity_level: SensitivityLevelV1::Public,
+            source_bytes: Arc::from(source),
         }],
         changed_files: BTreeSet::new(),
         invalidations: BTreeSet::new(),
@@ -342,7 +334,6 @@ fn cold_finalization_denies_before_emitting_and_preserves_sealed_wire_bytes() {
         .saturating_add(built.manifest_bytes().len())
         .saturating_add(resident_bytes::compact_metadata_bytes(
             &built.publication().metadata,
-            resident_bytes::chunk_policy_heap_bytes(decoded.chunk_policy_summary()),
         ));
     let metadata_memory = built.publication().shared_metadata_memory().unwrap();
     assert!(
@@ -435,7 +426,6 @@ fn cold_finalization_denies_before_emitting_and_preserves_sealed_wire_bytes() {
         snapshot: &parsed.snapshot,
         statistics: &parsed.statistics,
         chunk_count: parsed.chunk_count,
-        chunk_policy: &parsed.chunk_policy,
         repository_parse_identity: &parsed.repository_parse_identity,
         ignored_source_admissions: &parsed.ignored_source_admissions,
         ignored_source_admissions_digest: &parsed.ignored_source_admissions_digest,
@@ -589,14 +579,14 @@ fn sealed_generation_is_reusable_by_a_later_build_with_the_same_stored_shape() {
         "a chunker-only change keeps the sealed bytes serving until the successor is ready"
     );
 
-    let resanitized = restored.compatibility_with(&CodeIndexProductionConfigV1 {
-        sanitizer_revision: worker_id::<SanitizerRevision>("sanitizer.v2"),
+    let foreign = restored.compatibility_with(&CodeIndexProductionConfigV1 {
+        project_id: worker_id("project.other"),
         ..later_build
     });
-    assert!(!resanitized.is_reusable());
+    assert!(!foreign.is_reusable());
     assert!(
-        !resanitized.may_serve_while_rebuilding(),
-        "bytes sanitized under another revision must not serve"
+        !foreign.may_serve_while_rebuilding(),
+        "bytes sealed for another project must not serve"
     );
 }
 
@@ -827,12 +817,12 @@ fn cold_changed_share_reuses_parent_files_without_restaging_and_keeps_canonical_
         "cold reuse and complete-input reuse must seal identical descriptors, projection evidence, and hashes"
     );
 
-    let policy = CodeIndexProductionConfigV1 {
-        policy_revision: worker_id("policy.v2"),
+    let rechunked = CodeIndexProductionConfigV1 {
+        chunker_revision: worker_id("chunker.other.v1"),
         ..worker_config()
     };
-    let mut policy_owner = CodeIndexProductionOwnerV1::new(
-        policy,
+    let mut rechunked_owner = CodeIndexProductionOwnerV1::new(
+        rechunked,
         ParentReuseStore {
             inner: owner.publication_mut().inner.clone(),
             unchanged_file: Some(large_descriptor.segment_digest.clone()),
@@ -846,7 +836,7 @@ fn cold_changed_share_reuses_parent_files_without_restaging_and_keeps_canonical_
         1_300_000,
     );
     let rebuilt_memory = Arc::clone(&rebuilt_request.resident_memory);
-    let rebuilt = policy_owner
+    let rebuilt = rechunked_owner
         .build_and_publish(rebuilt_request, &UninterruptibleCodeIndexControlV1)
         .unwrap();
     assert_eq!(
@@ -864,7 +854,7 @@ fn cold_changed_share_reuses_parent_files_without_restaging_and_keeps_canonical_
             .unwrap()
             .segment_digest,
         large_descriptor.segment_digest,
-        "a policy mismatch must not carry the old file segment"
+        "a chunker mismatch must not carry the old file segment"
     );
 }
 
@@ -1217,11 +1207,7 @@ fn retained_worker_artifact(
     pool: &SharedPhysicalCodeArtifactPoolV1,
 ) -> (ManifestDigest, Arc<FileGenerationArtifactsV1>) {
     let config = worker_config();
-    let intake = SanitizedCodeIntake::new(
-        StaticLanguageRegistry::new(),
-        config.sanitizer_revision.clone(),
-        request.sealed_at,
-    );
+    let intake = SnapshotCodeIntake::new(StaticLanguageRegistry::new(), request.sealed_at);
     let capability = intake
         .admit(request.snapshot.clone())
         .expect("artifact intake");
@@ -1230,8 +1216,6 @@ fn retained_worker_artifact(
         config.repository.clone(),
         StaticLanguageRegistry::new(),
         config.chunker_revision.clone(),
-        config.privacy_domain.clone(),
-        config.privacy_key_epoch,
     );
     let manifest = planner
         .plan_generation_with_invalidation(
@@ -1244,8 +1228,6 @@ fn retained_worker_artifact(
     let chunker = DeterministicCodeChunker::new(
         manifest.generation_id.clone(),
         config.repository.clone(),
-        config.sanitizer_revision.clone(),
-        config.policy_revision.clone(),
         config.chunker_revision.clone(),
     );
     let captured = request
@@ -1467,13 +1449,8 @@ fn physical_artifact_reuse_rejects_a_stale_extractor_revision() {
     let descriptor = registry
         .descriptor(language)
         .expect("compiled Rust descriptor");
-    let reuse_key = physical_reuse_key(
-        &worker_config(),
-        &request.snapshot.files[0],
-        descriptor,
-        SensitivityLevelV1::Public,
-    )
-    .expect("physical reuse key");
+    let reuse_key = physical_reuse_key(&worker_config(), &request.snapshot.files[0], descriptor)
+        .expect("physical reuse key");
     pool.insert(reuse_key, &stale);
 
     let mut upgraded =

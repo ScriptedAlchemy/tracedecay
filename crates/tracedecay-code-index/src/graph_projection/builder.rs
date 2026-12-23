@@ -15,8 +15,8 @@ use crate::production::{
     SealedGenerationSegmentReaderV1, sealed_page_graph_build_bound, unresolved_call_limitations,
 };
 use tracedecay_domain::{
-    CanonicalRelationEdgeV1, CodeGenerationId, CodeSearchChunkV1, FileOccurrenceId,
-    SanitizedCodeFileV1, SymbolOccurrenceId,
+    CanonicalRelationEdgeV1, CodeGenerationId, CodeSearchChunkV1, CodeSnapshotFileV1,
+    FileOccurrenceId, SymbolOccurrenceId,
 };
 use tracedecay_graph_db::{
     GraphDbError, GraphEntity, GraphEntityId, GraphEntityRef, GraphGenerationRelation,
@@ -175,7 +175,7 @@ pub(super) fn group_unresolved_calls<'a>(
 
 /// One file's graph inputs, for emitting the rows it owns before a build.
 pub(crate) struct CodeGraphSampleFileV1<'a> {
-    pub(crate) snapshot: &'a SanitizedCodeFileV1,
+    pub(crate) snapshot: &'a CodeSnapshotFileV1,
     pub(crate) logical_path: &'a str,
     pub(crate) chunks: &'a [Arc<CodeSearchChunkV1>],
     pub(crate) symbols: &'a [Arc<LineageSymbolRecordV1>],
@@ -343,7 +343,7 @@ pub(super) struct BuiltProjection {
 
 #[derive(Clone, Copy)]
 pub(super) struct ProductionCodeGraphInputs<'a> {
-    pub(super) files: &'a [SanitizedCodeFileV1],
+    pub(super) files: &'a [CodeSnapshotFileV1],
     pub(super) symbols: &'a GenerationSymbolIndexV1,
     pub(super) imports: &'a [CodeIndexImportEvidenceV1],
     pub(super) unresolved_calls: &'a [CodeIndexUnresolvedReferenceV1],
@@ -401,7 +401,7 @@ pub(super) struct CodeGraphRowContext<'a> {
     pub(super) generation: &'a CodeGenerationId,
     /// `None` for a hermetic publish without a snapshot, whose chunks must
     /// name the serving generation instead.
-    pub(super) files: Option<&'a BTreeMap<&'a FileOccurrenceId, &'a SanitizedCodeFileV1>>,
+    pub(super) files: Option<&'a BTreeMap<&'a FileOccurrenceId, &'a CodeSnapshotFileV1>>,
     pub(super) bound: &'a HashSet<&'a SymbolOccurrenceId>,
     pub(super) unresolved_by_source:
         &'a BTreeMap<&'a SymbolOccurrenceId, Vec<CodeIndexUnresolvedReferenceV1>>,
@@ -410,7 +410,7 @@ pub(super) struct CodeGraphRowContext<'a> {
 /// One batch of a generation's rows: the files it owns and the chunks,
 /// symbols, imports, and edges those files produced.
 pub(super) struct CodeGraphRowBatch<'a> {
-    pub(super) files: &'a [&'a SanitizedCodeFileV1],
+    pub(super) files: &'a [&'a CodeSnapshotFileV1],
     pub(super) imports: &'a [CodeIndexImportEvidenceV1],
     pub(super) chunks: &'a [Arc<CodeSearchChunkV1>],
     pub(super) symbols: &'a [Arc<LineageSymbolRecordV1>],
@@ -665,7 +665,7 @@ pub(super) fn emit_code_graph_rows(
 }
 
 pub(crate) fn code_graph_symbol_bindings(
-    files: Option<&BTreeMap<&FileOccurrenceId, &SanitizedCodeFileV1>>,
+    files: Option<&BTreeMap<&FileOccurrenceId, &CodeSnapshotFileV1>>,
     generation: &CodeGenerationId,
     chunks: &[Arc<CodeSearchChunkV1>],
     check: &dyn Fn() -> Result<(), GraphDbError>,
@@ -800,7 +800,7 @@ pub(super) fn file_symbol_relation_id(
 
 fn file_entity(
     identity: GraphEntityId,
-    file: &SanitizedCodeFileV1,
+    file: &CodeSnapshotFileV1,
 ) -> Result<GraphEntity, CodeGraphProjectionError> {
     file.validate()
         .map_err(|error| CodeGraphProjectionError::Contract(error.to_string()))?;

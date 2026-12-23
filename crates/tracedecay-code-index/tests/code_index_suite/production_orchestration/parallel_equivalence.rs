@@ -12,9 +12,8 @@ use tracedecay_code_index::{
     },
 };
 use tracedecay_domain::{
-    EdgeAuthorityV1, FileOccurrenceId, LanguageId, RepositoryDirtyStateV1, RepositoryId,
-    SanitizationReceiptId, SanitizedCodeFileV1, SanitizedCodeSnapshotV1, SanitizerRevision,
-    SnapshotFileDispositionV1, UtcMicros, canonical_sha256,
+    CodeSnapshotFileV1, CodeSnapshotV1, EdgeAuthorityV1, FileOccurrenceId, LanguageId,
+    RepositoryDirtyStateV1, RepositoryId, SnapshotFileDispositionV1, UtcMicros, canonical_sha256,
 };
 
 use super::{ActiveControl, SharedPublicationStore, config, projection_key};
@@ -42,11 +41,10 @@ fn module_source(index: usize, file_count: usize) -> String {
 fn multi_file_request(file_count: usize, sealed_at: i64) -> CodeIndexBuildRequestV1 {
     let mut files = Vec::with_capacity(file_count);
     let mut captured = Vec::with_capacity(file_count);
-    let mut receipts = Vec::with_capacity(file_count);
     for index in 0..file_count {
         let bytes = module_source(index, file_count).into_bytes();
         let occurrence = id::<FileOccurrenceId>(&format!("file.equivalence.{index:04}"));
-        files.push(SanitizedCodeFileV1 {
+        files.push(CodeSnapshotFileV1 {
             file_occurrence_id: occurrence.clone(),
             logical_path: format!("src/equivalence/module_{index:04}.rs"),
             language: Some(id::<LanguageId>("rust")),
@@ -55,12 +53,8 @@ fn multi_file_request(file_count: usize, sealed_at: i64) -> CodeIndexBuildReques
         });
         captured.push(CodeIndexCapturedFileV1 {
             file_occurrence_id: occurrence,
-            sanitized_bytes: Arc::from(bytes),
-            sensitivity_level: tracedecay_domain::SensitivityLevelV1::Public,
+            source_bytes: Arc::from(bytes),
         });
-        receipts.push(id::<SanitizationReceiptId>(&format!(
-            "receipt.equivalence.{index:04}"
-        )));
     }
     let identity = content_digest(
         files
@@ -75,13 +69,11 @@ fn multi_file_request(file_count: usize, sealed_at: i64) -> CodeIndexBuildReques
         resident_memory: std::sync::Arc::new(ProcessResidentMemoryV1::new(
             detected_process_resident_memory_limit_v1(),
         )),
-        snapshot: SanitizedCodeSnapshotV1 {
+        snapshot: CodeSnapshotV1 {
             repository: id::<RepositoryId>("repository.production"),
             worktree: None,
             reference: None,
             source_revision: None,
-            sanitizer_revision: id::<SanitizerRevision>("sanitizer.v1"),
-            sanitization_receipts: receipts,
             content_identity: identity,
             captured_at: UtcMicros(1_000_000),
             files,

@@ -974,7 +974,7 @@ impl InMemoryCodeGraphProjectionBuilder {
         generation: &CodeGenerationId,
         edges: &[CanonicalRelationEdgeV1],
         chunks: &[Arc<CodeSearchChunkV1>],
-        files: &[tracedecay_domain::SanitizedCodeFileV1],
+        files: &[tracedecay_domain::CodeSnapshotFileV1],
         symbols: &crate::lineage::GenerationSymbolIndexV1,
         cancellation: Arc<dyn GraphCancellation>,
     ) -> Result<GraphWatermark, CodeGraphProjectionError> {
@@ -1103,7 +1103,7 @@ impl HermeticCodeGraphProjectionStore {
         generation: &CodeGenerationId,
         edges: &[CanonicalRelationEdgeV1],
         chunks: &[Arc<CodeSearchChunkV1>],
-        files: &[tracedecay_domain::SanitizedCodeFileV1],
+        files: &[tracedecay_domain::CodeSnapshotFileV1],
         symbols: &crate::lineage::GenerationSymbolIndexV1,
         cancellation: Arc<dyn GraphCancellation>,
     ) -> Result<GraphWatermark, CodeGraphProjectionError> {

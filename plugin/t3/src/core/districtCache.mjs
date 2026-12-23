@@ -4,30 +4,37 @@ import { lstat, open, rename, rm } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { digest } from './workerSources.mjs';
 
-// One current allocation per physical checkout. A saved allocation can only
-// answer lookups for names in the new census. It cannot enumerate doors.
+// One current allocation per physical checkout. It names every path by digest,
+// so it can answer for names in the new census and keep the lots of departed
+// ones, but it cannot tell anyone what they were called.
 const limit = 16 * 1024 * 1024;
+const fileLimit = 4 * limit;
 const checkouts = 8;
-const filename = 'bramblewick-land-v2.json';
+const filename = 'bramblewick-land-v4.json';
+// Those plans gave folders houses, or predate side avenues. Every checkout is planned once more.
+const retired = ['bramblewick-land-v2.json', 'bramblewick-land-v3.json'];
+/** The plan a saved allocation belongs to. Any other is not read. */
+const format = 'folders-are-neighbourhoods';
+
+export const landName = checkout => path => digest(checkout + path);
 
 function snapshot(checkout, survey) {
   // A digest alone occupies 64 ASCII bytes. Refuse oversized hints before
   // encoding them, while leaving the complete live survey intact.
-  if ((survey.parcels.size + survey.streets.size) * 64 > limit) throw new Error('District cache is full');
-  const id = path => digest(checkout + path);
-  const parcels = Array.from(survey.parcels, ([path, parcel]) => [id(path), parcel]);
-  const streets = Array.from(survey.streets, ([prefix, street]) => [id(prefix), street]);
-  const text = JSON.stringify([survey.next, parcels, streets]);
+  const { parcels: doors, streets: lanes, gone, closed, freed, peak, hills, next } = survey;
+  if ((doors.size + lanes.size + gone.size + closed.size) * 64 > limit) throw new Error('District cache is full');
+  const id = landName(checkout);
+  const parcels = Array.from(doors, ([path, parcel]) => [id(path), parcel]);
+  const streets = Array.from(lanes, ([prefix, street]) => [id(prefix), street]);
+  const text = JSON.stringify([format, next, parcels, streets, { gone: [...gone], closed: [...closed], freed, peak, hills }]);
   return [checkout, digest(checkout + text), text];
 }
 
-function restore([checkout, , text]) {
-  const [next, parcels, streets] = JSON.parse(text);
-  const lookup = rows => {
-    const entries = new Map(rows);
-    return { get: path => entries.get(digest(checkout + path)) };
-  };
-  return { next, parcels: lookup(parcels), streets: lookup(streets) };
+function restore([, , text]) {
+  const [saved, next, parcels, streets, left] = JSON.parse(text);
+  if (saved !== format) return;
+  return { ...left, keyed: true, next, parcels: new Map(parcels), streets: new Map(streets),
+    gone: new Map(left.gone), closed: new Map(left.closed) };
 }
 
 async function read(directory) {
@@ -40,7 +47,7 @@ async function read(directory) {
   if (!file) return [];
   try {
     const info = await file.stat();
-    if (!info.isFile() || info.size > limit) throw new Error('Invalid district cache size');
+    if (!info.isFile() || info.size > fileLimit) throw new Error('Invalid district cache size');
     const rows = JSON.parse(await file.readFile('utf8'));
     if (!Array.isArray(rows) || rows.length > checkouts || !rows.every(([checkout, hash, text]) =>
       /^[a-f0-9]{64}$/.test(checkout) && typeof text === 'string' && hash === digest(checkout + text))) {
@@ -64,16 +71,26 @@ async function publish(directory, text, signal) {
     }
     signal.throwIfAborted();
     await rename(temporary, join(directory, filename));
+    for (const old of retired) await rm(join(directory, old), { force: true });
   } finally {
     await rm(temporary, { force: true });
   }
 }
 
-// Only the host's derived worker cache permits disk writes. Readers without
-// that grant share bounded, process-local allocation hints across reopenings.
+// Only the host's derived worker cache permits writing files. The standalone
+// dashboard supplies its own `lots` store and the name of its checkout there. Readers with neither share bounded,
+// process-local allocation hints across reopenings.
 const local = { rows: [] };
 
 export function districtCache(cache) {
+  if (cache?.lots) return {
+    checkout: cache.checkout,
+    async previous(checkout) {
+      const row = await cache.lots.previous(checkout);
+      return row && restore(row);
+    },
+    save: ({ checkout, survey }, signal) => cache.lots.save(snapshot(checkout, survey), signal),
+  };
   const directory = cache?.retention === 'derived' && typeof cache.directory === 'string' && isAbsolute(cache.directory) ? cache.directory : undefined;
   const state = directory ? {} : local;
   return {
@@ -89,11 +106,11 @@ export function districtCache(cache) {
       rows.unshift(row);
       rows.length = Math.min(rows.length, checkouts);
       let text = JSON.stringify(rows);
-      while (text.length > limit && rows.length > 1) {
+      while (text.length > fileLimit && rows.length > 1) {
         rows.pop();
         text = JSON.stringify(rows);
       }
-      if (text.length > limit) throw new Error('District allocation exceeds cache capacity');
+      if (text.length > fileLimit) throw new Error('District allocation exceeds cache capacity');
       if (directory) await publish(directory, text, signal);
       state.rows = rows;
     },

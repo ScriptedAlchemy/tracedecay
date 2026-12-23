@@ -112,7 +112,7 @@ it('retires graph reads for a replaced page and the rest of a withdrawn checkout
 it('withdraws renamed project gates during paging and reads each visited page once', async () => {
   const total = surveySize * 2 + 1;
   const doors = Array.from({ length: total }, (_, parcel) => ({
-    path: 'folder-' + parcel, folder: true, parcel, extension: '.ts', files: 1, changed: 0,
+    path: 'file-' + parcel, folder: false, parcel, extension: '.ts', files: 1, changed: 0,
   }));
   let directoryRevision = 'a'.repeat(64);
   const readRegion = vi.fn<NonNullable<ProjectTravel['readRegion']>>(async (_id, { directory, offset }) => ({
@@ -130,28 +130,28 @@ it('withdraws renamed project gates during paging and reads each visited page on
 
   await enter();
   const oldDoor = result.current.course!.to;
-  expect(destination()).toBe('folder-0');
-  await enter(0, 'folder-0');
-  expect(destination()).toBe('folder-0/child');
+  expect(destination()).toBe('file-0');
+  await enter(0, 'file-0');
+  expect(destination()).toBe('file-0/child');
   await enter(surveySize);
-  expect(destination()).toBe('folder-' + surveySize);
-  expect(reads()).toEqual([['', 0], ['folder-0', 0], ['', surveySize]]);
+  expect(destination()).toBe('file-' + surveySize);
+  expect(reads()).toEqual([['', 0], ['file-0', 0], ['', surveySize]]);
 
-  doors[0] = { ...doors[0]!, path: 'folder-0-renamed' };
+  doors[0] = { ...doors[0]!, path: 'file-0-renamed' };
   directoryRevision = 'c'.repeat(64);
   await enter(surveySize * 2);
   expect(result.current.directories.has(oldDoor)).toBe(false);
   expect(result.current.sites).toHaveLength(0);
   expect(result.current.course).toBeUndefined();
 
-  expect(reads()).toEqual([['', 0], ['folder-0', 0], ['', surveySize], ['', surveySize * 2]]);
+  expect(reads()).toEqual([['', 0], ['file-0', 0], ['', surveySize], ['', surveySize * 2]]);
 
   readRegion.mockClear();
   await enter();
-  expect(destination()).toBe('folder-0-renamed');
+  expect(destination()).toBe('file-0-renamed');
   await enter(surveySize);
   await enter(surveySize * 2);
-  expect(destination()).toBe('folder-' + surveySize * 2);
+  expect(destination()).toBe('file-' + surveySize * 2);
   expect(result.current.sites).toHaveLength(total);
   expect(reads()).toEqual([['', 0], ['', surveySize], ['', surveySize * 2]]);
 });
@@ -182,7 +182,7 @@ it('keeps visited doors and the current destination across registry reorder, gro
 
   const crowd = Array.from({ length: 6 }, (_, i) => ({ id: 'crowd-' + i, label: 'Crowd', group: 'Projects', generation: 'c' }));
   rerender({ places: [visited, neighbor, home, ...crowd] });
-  expect(result.current.table.slots.size).toBe(3 + crowd.length);
+  for (const { id } of crowd) expect(result.current.table.gates.has(id)).toBe(true);
   expect(result.current.sites).toEqual(before);
   expect(result.current.course?.to).toBe(destination);
   const moved = result.current.sites;
@@ -252,25 +252,28 @@ it.each(['removal', 'generation', 'scope', 'room reader', 'graph reader', 'legac
   },
 );
 
-it('walks into a nested folder of one project, travels to another with the same file names and returns to the same raised door', async () => {
+it('walks into a nested folder of one project, travels to another with the same file names and returns to the same door', async () => {
   const home = { id: 'home', label: 'Home', group: 'Projects' };
   // Both projects contain src/app/main.ts; each census gives it the same parcel.
   const page = (directory: string) => {
     const paths = directory ? ['src/app/main.ts', 'src/app/view.ts'] : ['README.md', 'src'];
-    const entries = paths.map((path, i) => ({ path, parcel: (directory ? 24 : 0) + i, folder: path === 'src',
-      files: 1, changed: 0, extension: path === 'src' ? '' : '.ts' }));
-    return { ...survey([]), entries, count: entries.length, total: entries.length };
+    const entries = paths.map((path, i) => ({ path, folder: path === 'src', files: 1, changed: 0, extension: path === 'src' ? '' : '.ts',
+      ...(path === 'src' ? { entrance: { path: 'src/app', row: 2 } } : { parcel: (directory ? 24 : 0) + i }) }));
+    return { ...survey([]), entries, count: entries.length, total: entries.length,
+      ...(directory && { entrance: { path: directory, row: 2 }, neighbourhood: { row: 2, begins: ['src', 'src/app'], district: '', civic: false,
+        ways: [], further: 0, beside: [], files: 2, changed: 0, extension: '.ts' } }) };
   };
-  const readRegion = vi.fn<NonNullable<ProjectTravel['readRegion']>>(async (_id, { directory }) => page(directory));
+  const readRegion = vi.fn<NonNullable<ProjectTravel['readRegion']>>(async (id, { directory }) =>
+    ({ ...page(directory), checkoutId: id + '-tree' }));
   const travel: ProjectTravel = { title: 'Projects', picker: null, currentId: home.id, places: [home, away, other], readRegion };
   const { result } = renderHook(() => useRegionWalk('scope', travel));
   await act(() => result.current.enter(away));
   await act(() => result.current.enter(away, 'src/app'));
   const door = result.current.sites.find(site => site.region?.project.id === away.id && site.region.entry.path === 'src/app/main.ts')!;
-  expect(result.current.course?.to).toBe(door.key);
-  // Directory nesting raised the folder's terrace above its project's root.
-  const root = result.current.sites.find(site => site.region?.project.id === away.id && site.region.entry.path === 'src')!;
-  expect(door.y).toBeGreaterThan(root.y);
+  // The visit ends at the folder's gate, which src shares because it holds no files.
+  const root = result.current.sites.find(site => site.region?.project.id === away.id && site.region.entry.path === 'src/app')!;
+  expect(result.current.course?.to).toBe(root.key);
+  expect(root).toMatchObject({ lane: door.lane, gateway: { kind: 'gate', begins: ['src', 'src/app'] } });
   const kept = { ...door };
 
   await act(() => result.current.enter(other));
@@ -278,7 +281,6 @@ it('walks into a nested folder of one project, travels to another with the same 
   const twin = result.current.sites.find(site => site.region?.project.id === other.id && site.region.entry.path === 'src/app/main.ts')!;
   expect(twin.key).not.toBe(door.key);
   expect([twin.x, twin.z]).not.toEqual([door.x, door.z]);
-  expect(twin.y).toBe(door.y);
 
   // Returning addresses the very same door, terrace height and lane.
   act(() => result.current.go(door.key));
@@ -289,32 +291,29 @@ it('walks into a nested folder of one project, travels to another with the same 
   expect(result.current.sites.find(site => site.key === door.key)).toEqual(kept);
 });
 
-it('restores staggered band collisions on remount without restoring discarded streets or labels', async () => {
+it('restores gates and claimed land on remount without restoring discarded streets or labels', async () => {
   const scope = 'cold-registry';
   const places = ['project-0', 'project-5', 'project-6', 'project-9'].map(id =>
     ({ id, label: 'Original ' + id, group: 'Projects', generation: 'one' }));
   const last = places[3]!;
   const readRegion = vi.fn<NonNullable<ProjectTravel['readRegion']>>(async () =>
     survey(['src/nested/now.ts']));
-  const registry = (initialProps: typeof places, owner = scope) => renderHook(entries =>
-    useRegionWalk(owner, { title: 'Projects', places: entries, picker: null, readRegion }), { initialProps });
+  const registry = (initialProps: typeof places, group = scope) => renderHook(entries =>
+    useRegionWalk('panel', { title: 'Projects', places: entries.map(place => ({ ...place, group })), picker: null, readRegion }), { initialProps });
   const first = registry([last]);
-  const slot = first.result.current.table.slots.get(last.id);
   await act(() => first.result.current.enter(last));
   const { key, x, y, z, lane } = first.result.current.sites[0]!;
   first.rerender(places);
-  const before = first.result.current.table.slots;
-  expect(before.get(last.id)).toBe(slot);
-  expect(new Set(before.values()).size).toBe(places.length);
+  const before = first.result.current.table;
+  expect(new Set(before.gates.values()).size).toBe(places.length);
   first.unmount();
 
   const changed = [...places].reverse().map(p => ({ ...p, label: 'Renamed ' + p.id, generation: 'two' }));
   const second = registry([]);
   second.rerender(changed.slice(1));
-  expect(second.result.current.table.slots.has(last.id)).toBe(false);
   expect(second.result.current.directories.size).toBe(0);
   second.rerender(changed);
-  expect(second.result.current.table.slots).toEqual(before);
+  expect(second.result.current.table).toEqual(before);
   expect(second.result.current.sites).toHaveLength(0);
   expect(readRegion).toHaveBeenCalledTimes(1);
   await act(() => second.result.current.enter(changed[0]!));
@@ -323,36 +322,39 @@ it('restores staggered band collisions on remount without restoring discarded st
   second.unmount();
 
   const independent = registry(places, 'different-registry');
-  expect(independent.result.current.table.slots.get(last.id)).not.toBe(slot);
+  expect(independent.result.current.table.land.size).toBe(0);
   independent.unmount();
 });
 
 it('keeps distinct project registries on the same panel local to their own coast', () => {
-  const registry = (ids: string[]) => renderHook(() => useRegionWalk('shared-panel', {
-    title: 'Projects', currentId: ids[0], picker: null, places: ids.map(id => ({ id, label: id, group: 'Projects' })),
+  const registry = (ids: string[], group: string) => renderHook(() => useRegionWalk('shared-panel', {
+    title: 'Projects', currentId: ids[0], picker: null, places: ids.map(id => ({ id, label: id, group })),
   }));
-  registry(['first', 'second', 'third']).unmount();
-  const { result } = registry(['home', 'away']);
-  expect(result.current.table.reservations.size).toBe(2);
-  expect(result.current.table.slots.get('away')).toBeLessThanOrEqual(3);
+  registry(['first', 'second', 'third'], 'one-host').unmount();
+  const { result } = registry(['home', 'away'], 'another-host');
+  expect([...result.current.table.gates.values()].sort()).toEqual([0, 1]);
 });
 
-it('refuses corrupt band reservations and keeps mounted addresses if persistence is denied', () => {
-  const scope = 'registry-denied';
-  const key = 'tracedecay.bramblewick.regions';
-  localStorage.setItem(key, JSON.stringify([[JSON.stringify([scope, null]), [[away.id, 0], [other.id, 0]]]]));
-  const writes = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('Quota'); });
+it('drops plans that earlier releases saved in the browser and writes none', () => {
+  const retired = ['tracedecay.bramblewick.land', 'tracedecay.bramblewick.regions'];
+  const scope = 'registry-retired';
+  const away = { id: 'away', label: 'Away', group: scope }, other = { id: 'other', label: 'Other', group: scope };
+  localStorage.setItem(retired[0]!, JSON.stringify([[JSON.stringify([scope]), [[away.id, 7], [other.id, 9]], []]]));
+  localStorage.setItem(retired[1]!, 'unreadable');
+  localStorage.setItem('unrelated', 'kept');
+  const writes = vi.spyOn(Storage.prototype, 'setItem');
   try {
     const { result, rerender } = renderHook(places =>
       useRegionWalk(scope, { title: 'Projects', places, picker: null }), { initialProps: [away, other] });
-    const slots = result.current.table.slots;
-    expect(new Set(slots.values()).size).toBe(2);
-    expect([...slots.values()].every(value => value > 0)).toBe(true);
+    expect([...result.current.table.gates.values()].sort()).toEqual([0, 1]);
+    expect(retired.map(key => localStorage.getItem(key))).toEqual([null, null]);
+    expect(localStorage.getItem('unrelated')).toBe('kept');
+    const { gates } = result.current.table;
     rerender([other, away, { ...away, id: 'another' }]);
-    expect(result.current.table.slots.get(away.id)).toBe(slots.get(away.id));
-    expect(writes).toHaveBeenCalled();
+    expect(result.current.table.gates.get(away.id)).toBe(gates.get(away.id));
+    expect(writes).not.toHaveBeenCalled();
   } finally {
     writes.mockRestore();
-    localStorage.removeItem(key);
+    localStorage.removeItem('unrelated');
   }
 });

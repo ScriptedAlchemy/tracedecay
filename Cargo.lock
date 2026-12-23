@@ -2232,12 +2232,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "jsonc-parser"
-version = "0.34.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0ecded084f9b9a718d39668a42657c32253663d1f6afb3fbb9134f0305f73f48"
-
-[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2822,12 +2816,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
-name = "ryu"
-version = "1.0.23"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
-
-[[package]]
 name = "same-file"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2936,19 +2924,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7523beb55eece201a2356bee0bbca0d1ab466c14c07703b2e0ee6d42cb0c2c"
 dependencies = [
  "serde_core",
-]
-
-[[package]]
-name = "serde_yaml_ng"
-version = "0.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7b4db627b98b36d4203a7b458cf3573730f2bb591b28871d916dfa9efabfd41f"
-dependencies = [
- "indexmap",
- "itoa",
- "ryu",
- "serde",
- "unsafe-libyaml",
 ]
 
 [[package]]
@@ -3359,7 +3334,6 @@ dependencies = [
  "tracedecay-contracts",
  "tracedecay-domain",
  "tracedecay-graph-db",
- "tracedecay-privacy",
  "tracedecay-process-resources",
  "tracedecay-runtime-core",
  "tracedecay-rusqlite-runtime",
@@ -3411,7 +3385,6 @@ dependencies = [
  "tracedecay-code-index",
  "tracedecay-domain",
  "tracedecay-memory-ranking",
- "tracedecay-privacy",
  "tracedecay-process-resources",
 ]
 
@@ -3462,26 +3435,6 @@ dependencies = [
  "shell-words",
  "tracedecay-domain",
  "tracing",
-]
-
-[[package]]
-name = "tracedecay-privacy"
-version = "0.1.0"
-dependencies = [
- "aho-corasick",
- "hex",
- "jsonc-parser",
- "percent-encoding",
- "regex-automata",
- "serde",
- "serde_json",
- "serde_yaml_ng",
- "sha2",
- "thiserror",
- "toml",
- "tracedecay-domain",
- "tracing",
- "url",
 ]
 
 [[package]]
@@ -4126,12 +4079,6 @@ name = "unicode-segmentation"
 version = "1.13.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c6f5d3c3b1bf09027a88a6bc961fc00497d651009560b5463668dc81b0fa87a8"
-
-[[package]]
-name = "unsafe-libyaml"
-version = "0.2.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "673aac59facbab8a9007c7f6108d11f63b603f7cabff99fabf650fea5c32b861"
 
 [[package]]
 name = "untrusted"

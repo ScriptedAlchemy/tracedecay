@@ -4,9 +4,11 @@ import type { FileObservation, RepositorySurvey } from '../model.ts';
 import { streetKit } from './streetKit.ts';
 import { homeGates } from './coast.ts';
 import { departingLane, districtPlaces, districtRoute, streetFork, surveySize } from './coastalDistrict.ts';
+import { avenuePitch } from './avenue.ts';
 import { coastalRoute } from './coastalRoutes.ts';
 import type { Resident } from './residents.ts';
-import { beginVisit, crossing, locateStreet, observedDestination, roadPosition, streetDoors, walkCourse } from './threadTravel.ts';
+import { landTable } from './landTable.testHelper.ts';
+import { beginVisit, crossing, crossingFor, passage, locateStreet, observedDestination, roadPosition, streetDoors, walkCourse, walkPeak } from './threadTravel.ts';
 
 const file = { id: 'changed', path: 'pkg/index.ts', checkoutId: 'work', kind: 'file_change', status: 'completed',
   at: '2026-12-14T00:00:01Z' } as const;
@@ -91,16 +93,16 @@ it('follows a continuous graded route via the project gate and settles at the ta
   expect(walkCourse(origin, roads, { to: 'unavailable' })).toBeUndefined();
 });
 
-it('walks both sides of a surveyed lane in physical order without skipping to another terrace', () => {
+it('walks both sides of a surveyed lane in physical order, then on to the next terrace', () => {
   const entries = Array.from({ length: surveySize + 1 }, (_, i) => ({ ...root.entries[0]!, path: i + '.ts' }));
   const sites = districtPlaces([], { ...root, entries, total: entries.length });
   const roads = sites.map(districtRoute);
   const doors = streetDoors([coastalRoute('hall'), districtRoute(departingLane(sites[0]!)), ...roads].reverse());
   expect([...doors.keys()]).toEqual(roads.map(r => r.path));
   expect(doors.get(roads[0]!.path)?.previous).toBeUndefined();
-  expect(doors.get(roads[surveySize - 1]!.path)?.next).toBeUndefined();
-  expect(doors.get(roads[surveySize]!.path)).toEqual({});
-  for (let i = 1; i < surveySize; i++) {
+  expect(roads[surveySize]!.site.lane).toBeGreaterThan(roads[surveySize - 1]!.site.lane);
+  expect(doors.get(roads[surveySize]!.path)).toEqual({ previous: roads[surveySize - 1]!.path });
+  for (let i = 1; i <= surveySize; i++) {
     const a = roads[i - 1]!, b = roads[i]!;
     expect(doors.get(a.path)?.next).toBe(b.path);
     expect(doors.get(b.path)?.previous).toBe(a.path);
@@ -110,7 +112,8 @@ it('walks both sides of a surveyed lane in physical order without skipping to an
     for (let ms = 0; ms <= 11000; ms += 20) {
       const { pose, done } = sample(ms);
       const at = (pose.path === a.path ? a : b).position(pose).at;
-      expect(at.distanceTo(previous)).toBeLessThan(.18);
+      // Crossing the avenue to the next terrace may use the full walking pace.
+      expect(at.distanceTo(previous)).toBeLessThan(i < surveySize ? .18 : walkPeak * 20);
       expect(pose.distance).toBeGreaterThanOrEqual(streetFork(a.site, b.site));
       previous = at;
       if (done) break;
@@ -168,8 +171,56 @@ it('takes the cleared canvas once, expiring abandoned GPU resources', () => {
   } finally { vi.useRealTimers(); }
 });
 
+it('hands one renderer between surfaces that share an identity, even when it arrives after the first render', () => {
+  const renderer = { domElement: {}, renderLists: { dispose() {} }, dispose: vi.fn(), forceContextLoss() {},
+    getContext: () => ({ isContextLost: () => false }) } as unknown as WebGLRenderer;
+  const identity = {}, token = {};
+  const stance = { pose: { path: 'hall', distance: 1, side: 0, facing: 1 as const } };
+  const coast = { origin: stance, dispose() {} } as never;
+  const panel = passage();
+  const visit = beginVisit(token, 'env', 'app', 'first', panel);
+  visit.activate();
+  expect(visit.journey.bridge).toBe(panel);
+  panel.share(crossingFor(identity));
+  panel.park(renderer, streetKit(), coast);
+  // Without the identity a surface sees neither the canvas nor where the walker stood.
+  expect(passage(crossingFor({})).canvas).toBeUndefined();
+  expect(beginVisit(token, 'env', 'app', 'first').journey.bridge?.canvas).toBeUndefined();
+  const page = passage();
+  expect(page.stance).toBeUndefined();
+  page.share(crossingFor(identity));
+  expect(page.canvas).toBe(renderer.domElement);
+  expect(page.stance).toBe(stance);
+  expect(page.take(renderer.domElement)?.renderer).toBe(renderer);
+  expect(crossingFor(identity).canvas).toBeUndefined();
+  // An older host names no identity. Its page keeps the canvas but starts from its own gate.
+  const own = passage(crossingFor(identity));
+  own.park(renderer, streetKit(), coast);
+  expect(own.canvas).toBe(renderer.domElement);
+  expect(own.stance).toBeUndefined();
+  own.release();
+  expect(renderer.dispose).toHaveBeenCalledOnce();
+});
+
+it('keeps every step of a gate’s road and of a hill where it was once the project’s names are gone', () => {
+  const door = districtPlaces([], root)[0]!;
+  const gateway = { kind: 'gate' as const, begins: ['src'], civic: false, ways: [], further: 0, beside: [] };
+  const inland = { ...door, x: door.x + avenuePitch, rise: 9 };
+  for (const site of [door, { ...door, gateway }, inland, { ...inland, gateway }]) {
+    const road = districtRoute(site), pose = { path: site.key, distance: road.length, side: 0, facing: 1 as const };
+    const { lane } = roadPosition(pose, site), kept = districtRoute(lane!);
+    expect(kept.length).toBe(road.length);
+    for (let step = 0; step <= 20; step++) {
+      const distance = road.length * step / 20;
+      expect(kept.position({ ...pose, path: 'departure', distance })).toEqual(road.position({ ...pose, distance }));
+    }
+    expect(JSON.stringify(lane)).not.toContain('src');
+  }
+});
+
 it('walks from the cleared project street to the newly verified gate or back to the square', () => {
-  const [door, gate] = districtPlaces([{ id: 'other', label: 'Other', group: 'demo' }], root, 24).map(districtRoute);
+  const [door, gate] = districtPlaces([{ id: 'other', label: 'Other', group: 'demo' }], root, 24, [],
+    landTable(['app', 'other']), 'app').map(districtRoute);
   const departure = roadPosition({ path: gate!.path, distance: gate!.length, side: 0, facing: 1 }, gate!.site);
   const from = districtRoute(departure.lane!);
   const hall = coastalRoute('hall');
@@ -177,11 +228,13 @@ it('walks from the cleared project street to the newly verified gate or back to 
   const pose = { path: door!.path, distance: door!.length - .006, side: -.012, facing: -1 as const };
   const arrival = { pose, route: door! };
   const course = walkCourse(departure.pose, roads, { to: door!.path, arrival })!;
+  const total = course(Infinity).at;
   let last = from.position(departure.pose).at;
   for (let t = 0; t <= 11000; t += 10) {
     const step = course(t);
     const at = roads.find(road => road.path === step.pose.path)!.position(step.pose).at;
-    expect(at.distanceTo(last)).toBeLessThan(.32);
+    // Only the lifted middle of a long trip is compressed.
+    expect(at.distanceTo(last)).toBeLessThan(step.express && step.lift > 0 ? .32 + total * 16 * 4.5 / 1050 : .32);
     last = at;
     if (step.done) break;
   }

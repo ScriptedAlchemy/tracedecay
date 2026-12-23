@@ -23,6 +23,7 @@ class DrawResources {
   private boundMaterials = 0;
   private frame = 0;
   private preparedScene: number | undefined;
+  private readonly verified = new WeakSet<object>();
   private linking: (() => boolean) | undefined;
   private fence: WebGLSync | null = null;
   private staging?: { target: T.WebGLRenderTarget; output: OutputPass };
@@ -110,11 +111,15 @@ class DrawResources {
     this.resources.delete(source);
   };
 
-  prepare(scene: T.Scene, camera: T.Camera) {
+  prepare(scene: T.Scene, camera: T.Camera, repainted = false) {
     // A page crossing keeps its public scene. A thread crossing may reuse
     // just the renderer, after disposing the previous scene's materials.
-    if (this.preparedScene === scene.id) return;
+    if (this.preparedScene === scene.id && !repainted) return;
     this.draw(scene, camera, true);
+    // The canal mirrors the scene into an offscreen target, which takes programs of its own.
+    const mirror = new T.WebGLRenderTarget(1, 1);
+    this.draw(scene, camera, true, mirror);
+    mirror.dispose();
     this.preparedScene = scene.id;
     // compileAsync polls material properties from an uncancellable timer.
     // A released street can dispose those materials between polls. Use the
@@ -136,6 +141,28 @@ class DrawResources {
   linked() {
     if (this.linking && !this.linking()) return false;
     this.linking = undefined;
+    return true;
+  }
+
+  /**
+   * Reports programs that failed to link and returns whether every program has
+   * been checked. It asks only finished programs, a few milliseconds per frame,
+   * so it never waits for the GPU. Without the extension, drawing already did.
+   */
+  verify() {
+    const { gl } = this;
+    const parallel = gl.getExtension('KHR_parallel_shader_compile');
+    const until = performance.now() + 4;
+    for (const entry of this.info.programs ?? []) {
+      const { program, name } = entry;
+      if (!program || this.verified.has(program)) continue;
+      if (performance.now() > until || (parallel && gl.getProgramParameter(program, parallel.COMPLETION_STATUS_KHR) === false)) return false;
+      this.verified.add(program);
+      // A lost context answers null.
+      // Three's types omit the material type. Many materials have no name.
+      if (gl.getProgramParameter(program, gl.LINK_STATUS) === false)
+        console.error(`Shader for ${'type' in entry ? entry.type : 'material'} "${name || 'unnamed'}" failed to link. ${gl.getProgramInfoLog(program) ?? ''}`.trim());
+    }
     return true;
   }
 

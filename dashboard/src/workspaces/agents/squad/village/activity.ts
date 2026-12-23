@@ -9,6 +9,7 @@ export const activities = {
   message: 'Sending a message at the post',
   subagent: 'Coordinating delegates',
   command: 'Running a command',
+  thinking: 'Thinking in the yard',
   work: 'Working in the yard',
   waiting: 'Waiting at the gate',
   quiet: 'At home',
@@ -101,7 +102,7 @@ export function stationApproach(
 export function walkCycle(activity: Activity, seconds: number, seed: number) {
   if (activity === 'settled') return { x: -0.45, z: -0.9, step: 0, turn: -0.16, busy: false };
   if (activity === 'quiet' || activity === 'unknown') return { x: 0, z: 0, step: 0, turn: 0, busy: false };
-  if (activity === 'waiting') return { x: 0.48, z: 0.72, step: 0, turn: 0.12, busy: false };
+  if (activity === 'waiting' || activity === 'thinking') return { x: 0.48, z: 0.72, step: 0, turn: 0.12, busy: false };
   const t = (seconds + (seed % 83) * 0.127) % 13;
   const out = t < 3.2;
   const u = out ? t / 3.2 : t < 8.7 ? 1 : Math.max(0, 1 - (t - 8.7) / 3.2);

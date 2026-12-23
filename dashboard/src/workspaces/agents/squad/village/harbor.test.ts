@@ -5,7 +5,7 @@ import { boatDesign, riverboat } from './crafts.ts';
 import { harbor, type Berth, type Vessel } from './harbor.ts';
 import { dispose } from './models.ts';
 
-const vessel: Vessel = { id: 'repo:pr:52', state: 'open', label: 'PR #52', scale: 0.92 };
+const vessel: Vessel = { id: 'repo:pr:52', state: 'open', label: 'PR #52', scale: 0.92, berth: 0 };
 const berth: Berth = { position: new T.Vector3(17, -3, -11), yaw: Math.PI / 2, scale: 0.6 };
 
 function workIds(root: T.Group) {

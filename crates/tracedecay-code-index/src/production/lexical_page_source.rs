@@ -12,7 +12,7 @@ use crate::{
 };
 
 use super::partitioned_codec::PartitionedLexicalFileSourceV1;
-use super::resident_bytes::{ARC_HEADER_BYTES, chunk_policy_heap_bytes, compact_metadata_bytes};
+use super::resident_bytes::{ARC_HEADER_BYTES, compact_metadata_bytes};
 use super::{FileGenerationArtifactsV1, *};
 
 const PAGE_DIGEST_DOMAIN: &[u8] = b"tracedecay.sealed-lexical-page.v1\0";
@@ -734,7 +734,7 @@ impl VerifiedSealedLexicalPageV1 {
     /// digest identities.
     ///
     /// Vector and `String` storage uses actual capacities. Immutable typed-ID,
-    /// exact-term, and sanitized-text payloads expose lengths rather than
+    /// exact-term, and chunk-text payloads expose lengths rather than
     /// capacities, so their byte-exact payload size is counted once alongside
     /// the owning vector slots. The page, cumulative, and both cursor digest
     /// strings are heap-owned and counted at length. Allocator metadata and
@@ -801,11 +801,9 @@ impl VerifiedSealedLexicalPageV1 {
                     .saturating_add(chunk.content_digest.as_str().len())
                     .saturating_add(chunk.language_descriptor_revision.as_str().len())
                     .saturating_add(chunk.chunker_revision.as_str().len())
-                    .saturating_add(chunk.sanitizer_revision.as_str().len())
-                    .saturating_add(chunk.sensitivity.policy_revision.as_str().len())
                     .saturating_add(exact_term_bytes)
                     .saturating_add(subtoken_bytes)
-                    .saturating_add(chunk.sanitized_text.as_str().len())
+                    .saturating_add(chunk.text.as_str().len())
             },
         );
         let symbol_display_bytes = self.symbol_displays.iter().fold(
@@ -1231,14 +1229,13 @@ pub struct VerifiedSealedLexicalPageSourceV1 {
 /// Authenticated generation metadata needed by exact and lexical serving.
 ///
 /// The full sealed generation can be gigabytes. This projection retains only
-/// the manifest, sanitized snapshot, and statistics the partitioned manifest
+/// the manifest, snapshot, and statistics the partitioned manifest
 /// carries; the manifest is authenticated before this value is observable.
 #[derive(Clone, Debug)]
 pub struct VerifiedSealedTextGenerationMetadataV1 {
     manifest: CodeGenerationManifestV1,
-    snapshot: SanitizedCodeSnapshotV1,
+    snapshot: CodeSnapshotV1,
     statistics: CodeIndexGenerationStatisticsV1,
-    chunk_policy: ChunkPolicyRevisionSummaryV1,
     sources: SealedGenerationSourcesV1,
 }
 
@@ -1255,8 +1252,7 @@ pub(super) struct SealedGenerationSourcesV1 {
 impl VerifiedSealedTextGenerationMetadataV1 {
     /// The value and its owned allocations, excluding an enclosing Arc header.
     pub fn retained_bytes(&self) -> usize {
-        compact_metadata_bytes(self, chunk_policy_heap_bytes(&self.chunk_policy))
-            .saturating_sub(ARC_HEADER_BYTES)
+        compact_metadata_bytes(self).saturating_sub(ARC_HEADER_BYTES)
     }
 
     pub fn from_published_generation(generation: &CodeIndexPublishedGenerationV1) -> Self {
@@ -1264,7 +1260,6 @@ impl VerifiedSealedTextGenerationMetadataV1 {
             manifest: generation.manifest().clone(),
             snapshot: generation.snapshot().clone(),
             statistics: generation.statistics.clone(),
-            chunk_policy: generation.chunk_policy_summary().clone(),
             sources: SealedGenerationSourcesV1 {
                 repository_parse_identity: generation.repository_parse_identity().clone(),
                 ignored_source_admissions: generation.ignored_source_admissions().to_vec(),
@@ -1277,9 +1272,8 @@ impl VerifiedSealedTextGenerationMetadataV1 {
 
     pub(super) fn from_partitioned_manifest(
         manifest: CodeGenerationManifestV1,
-        snapshot: SanitizedCodeSnapshotV1,
+        snapshot: CodeSnapshotV1,
         statistics: CodeIndexGenerationStatisticsV1,
-        chunk_policy: ChunkPolicyRevisionSummaryV1,
         sources: SealedGenerationSourcesV1,
     ) -> Result<Self, CodeIndexProductionErrorV1> {
         if manifest.source_commitments.is_none() {
@@ -1303,7 +1297,6 @@ impl VerifiedSealedTextGenerationMetadataV1 {
             manifest,
             snapshot,
             statistics,
-            chunk_policy,
             sources,
         })
     }
@@ -1344,7 +1337,6 @@ impl VerifiedSealedTextGenerationMetadataV1 {
             config,
         );
         compatibility.observe_submodule_policy(self.repository_parse_identity(), config);
-        self.chunk_policy.observe(config, &mut compatibility);
         compatibility
     }
 
@@ -1357,7 +1349,7 @@ impl VerifiedSealedTextGenerationMetadataV1 {
             .ok_or_else(super::missing_source_commitments)
     }
 
-    pub fn snapshot(&self) -> &SanitizedCodeSnapshotV1 {
+    pub fn snapshot(&self) -> &CodeSnapshotV1 {
         &self.snapshot
     }
 
@@ -1381,7 +1373,7 @@ impl VerifiedSealedLexicalPageSourceV1 {
     }
 
     // Every argument is a distinct authority the constructor binds together
-    // exactly once: the manifest, the sanitized snapshot, the statistics, the
+    // exactly once: the manifest, the snapshot, the statistics, the
     // partitioned file source, its state digest, and the two page bounds. Grouping any of them into a parameter struct would
     // invent a type with one construction site and hide which authority a
     // caller failed to supply.
@@ -1391,9 +1383,8 @@ impl VerifiedSealedLexicalPageSourceV1 {
     )]
     pub(super) fn open_partitioned_parts(
         manifest: CodeGenerationManifestV1,
-        snapshot: SanitizedCodeSnapshotV1,
+        snapshot: CodeSnapshotV1,
         statistics: CodeIndexGenerationStatisticsV1,
-        chunk_policy: ChunkPolicyRevisionSummaryV1,
         sources: SealedGenerationSourcesV1,
         mut source: PartitionedLexicalFileSourceV1,
         source_state_digest: ManifestDigest,
@@ -1407,11 +1398,7 @@ impl VerifiedSealedLexicalPageSourceV1 {
         }
         let canonical_scratch = ConstructionCanonicalScratchV1;
         let metadata = VerifiedSealedTextGenerationMetadataV1::from_partitioned_manifest(
-            manifest,
-            snapshot,
-            statistics,
-            chunk_policy,
-            sources,
+            manifest, snapshot, statistics, sources,
         )?;
         let file_count = u64::try_from(source.len()).map_err(|_| {
             CodeIndexProductionErrorV1::Contract(
@@ -2535,7 +2522,7 @@ fn serialize_page_row<T: serde::Serialize>(
 }
 
 fn admit_validated_file_parts(
-    authority: &ReceiptBoundCodeFileAuthorityV1,
+    authority: &BoundCodeFileAuthorityV1,
     extraction: &ExtractionBatchV1,
     artifacts: &CodeFileIndexArtifactsV1,
     exact_authority: &ExactExtractionAuthorityV1,

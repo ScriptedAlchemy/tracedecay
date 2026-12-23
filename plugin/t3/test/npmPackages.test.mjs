@@ -3,10 +3,11 @@ import { execFile, execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { delimiter, dirname, join, resolve } from 'node:path';
+import { delimiter, dirname, join, relative, resolve } from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
-import { npmEnvironment, startRegistry } from '../../../scripts/npm-registry-fixture.mjs';
+import { npmEnvironment, runNpm, startRegistry } from '../../../scripts/npm-registry-fixture.mjs';
+import { loadedModules, moduleRecorder } from './hookModules.mjs';
 
 const run = promisify(execFile);
 const packages = process.env.TD_NPM_PACKAGES;
@@ -35,8 +36,8 @@ async function fixture(t) {
     ...npmEnvironment(registry, home), npm_config_prefix: join(scratch, 'global'),
   };
   const options = { cwd: scratch, env, timeout: 60_000 };
-  const npm = (...args) => run(process.execPath, [join(npmRoot, 'npm-cli.js'), ...args], options);
-  const npx = (...args) => run(process.execPath, [join(npmRoot, 'npx-cli.js'), '--yes', ...args], options);
+  const npm = (...args) => runNpm([join(npmRoot, 'npm-cli.js'), ...args], options);
+  const npx = (...args) => runNpm([join(npmRoot, 'npx-cli.js'), '--yes', ...args], options);
   for (const file of await readdir(packages)) {
     const bytes = await readFile(join(packages, file));
     const { stdout } = await run('tar', ['-xOzf', file, 'package/package.json'], { cwd: resolve(packages) });
@@ -78,7 +79,7 @@ const skip = !packages && 'Supply TD_NPM_PACKAGES with the packed npm packages t
 const npmTest = (name, body) => test(name, { skip, timeout: 120_000 }, body);
 
 npmTest('a global install downloads one engine, runs no scripts and answers a real query', async t => {
-  const { registry, npm, query, answers, command, modules, downloads } = await fixture(t);
+  const { registry, npm, query, answers, command, modules, downloads, scratch, options } = await fixture(t);
   await npm('install', '--global', `${main}@beta`);
   assert.deepEqual(downloads(), [main, platform]);
   answers(await command(...query));
@@ -98,6 +99,15 @@ npmTest('a global install downloads one engine, runs no scripts and answers a re
   assert.deepEqual({ ...application }, exported);
   assert.equal((await command('--help')).stdout.includes('tracedecay'), true);
   await assert.rejects(command('--no-such-option'), error => error.code === 2 && /^Usage: /.test(error.stderr));
+  // A hook loads the launcher and the engine package's hook bundle, nothing
+  // else. The launcher resolves the engine's manifest to check its version.
+  const moduleLog = join(scratch, 'hook-modules.json');
+  const hook = run(process.execPath, ['--import', moduleRecorder, join(modules, main, entry), query[0], '--hook', 'codex'],
+    { ...options, env: { ...options.env, TD_MODULE_LOG: moduleLog } });
+  hook.child.stdin.end('{}');
+  await assert.rejects(hook, error => error.code === 1 && JSON.parse(error.stderr).state === 'denied');
+  assert.deepEqual(loadedModules(moduleLog, modules),
+    [join(main, entry), relative(modules, engine), relative(modules, join(dirname(engine), 'plugin/t3/hook.mjs')), 'effect'].sort());
 });
 
 npmTest('npx runs the package, and the warm cache runs it again offline', async t => {

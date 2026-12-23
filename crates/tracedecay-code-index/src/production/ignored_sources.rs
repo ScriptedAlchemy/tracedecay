@@ -5,7 +5,7 @@ use tracedecay_process_resources::resident_memory::ProcessResidentMemoryV1;
 
 use serde::{Deserialize, Serialize};
 use tracedecay_domain::{
-    ManifestDigest, ProjectionKeyV1, RepositoryDirtyStateV1, SanitizedCodeSnapshotV1,
+    CodeSnapshotV1, ManifestDigest, ProjectionKeyV1, RepositoryDirtyStateV1,
     SnapshotFileDispositionV1, TreeId, UtcMicros, canonical_sha256, validate_code_logical_path,
 };
 
@@ -17,7 +17,7 @@ const IGNORED_SOURCE_ROSTER_DIGEST_DOMAIN: &str = "tracedecay.code-index.ignored
 pub const MAX_IGNORED_DEPENDENCY_ENTRYPOINT_BYTES_V1: usize =
     crate::extract::MAX_EXTRACTION_SOURCE_BYTES;
 
-/// One sanitized source path that a dirty-worktree capture explicitly admitted
+/// One source path that a dirty-worktree capture explicitly admitted
 /// despite ordinary ignore policy.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -31,13 +31,13 @@ pub struct CodeIndexBuildRequestV1 {
     /// The invoking process's canonical ledger and pressure authority. Source,
     /// bounded extraction scratch, and retained construction facts share it.
     pub resident_memory: Arc<ProcessResidentMemoryV1>,
-    pub snapshot: SanitizedCodeSnapshotV1,
+    pub snapshot: CodeSnapshotV1,
     pub captured_files: Vec<CodeIndexCapturedFileV1>,
     /// Capture-reported paths are evidence only; digest equality remains the
     /// sole reuse authority.
     pub changed_files: BTreeSet<String>,
     /// Additional conservative invalidations that the application boundary,
-    /// rather than the sanitized snapshot, is authoritative to report.
+    /// rather than the snapshot, is authoritative to report.
     pub invalidations: BTreeSet<RebuildTriggerV1>,
     /// Exact Git tree and dirty-state evidence paired with the snapshot's
     /// repository/worktree/ref/commit identity. Missing tree is truthful for
@@ -74,7 +74,7 @@ pub(super) struct IgnoredSourceRosterV1 {
 
 impl IgnoredSourceRosterV1 {
     pub(super) fn admit(
-        snapshot: &SanitizedCodeSnapshotV1,
+        snapshot: &CodeSnapshotV1,
         repository_parse_identity: &CodeIndexRepositoryParseIdentityV1,
         admissions: &[CodeIndexIgnoredSourceAdmissionV1],
     ) -> Result<Self, CodeIndexProductionErrorV1> {
@@ -86,7 +86,7 @@ impl IgnoredSourceRosterV1 {
     }
 
     pub(super) fn restore(
-        snapshot: &SanitizedCodeSnapshotV1,
+        snapshot: &CodeSnapshotV1,
         repository_parse_identity: &CodeIndexRepositoryParseIdentityV1,
         admissions: Vec<CodeIndexIgnoredSourceAdmissionV1>,
         digest: ManifestDigest,
@@ -98,7 +98,7 @@ impl IgnoredSourceRosterV1 {
 
     pub(super) fn validate(
         &self,
-        snapshot: &SanitizedCodeSnapshotV1,
+        snapshot: &CodeSnapshotV1,
         repository_parse_identity: &CodeIndexRepositoryParseIdentityV1,
     ) -> Result<(), CodeIndexProductionErrorV1> {
         if !self.admissions.is_empty()
@@ -128,7 +128,7 @@ impl IgnoredSourceRosterV1 {
     }
 
     fn validate_membership(
-        snapshot: &SanitizedCodeSnapshotV1,
+        snapshot: &CodeSnapshotV1,
         admissions: &[CodeIndexIgnoredSourceAdmissionV1],
     ) -> Result<(), CodeIndexProductionErrorV1> {
         let mut previous_path: Option<&str> = None;

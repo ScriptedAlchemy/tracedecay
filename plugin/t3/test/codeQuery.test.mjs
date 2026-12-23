@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
+import { ProjectCodeQueryResult } from '@t3tools/contracts';
 import { FeatureEvidence } from '@t3tools/plugin-api/feature-evidence';
 import { FeatureInvocation } from '@t3tools/plugin-api/feature-server';
 import * as Effect from 'effect/Effect';
@@ -82,6 +83,17 @@ test('the read preserves uncertain selection, limits, and unresolved path endpoi
   assert.equal(route.pathSearch.found, false);
   assert.equal(route.pathSearch.maxDepth, 8);
   assert.equal(route.coverage.relationSemantics, 'static-candidates');
+});
+
+test('hosted answers hold only fields that T3 publishes, so strict clients can read them', async t => {
+  const { read } = await fixture(t);
+  const strict = Schema.decodeUnknownSync(ProjectCodeQueryResult, { onExcessProperty: 'error' });
+  const found = strict(await read({ operation: 'search', text: 'load' }));
+  assert.ok(found.matches.length > 0);
+  const listed = strict(await read({ operation: 'symbols', filePath: symbol.filePath }));
+  assert.ok(listed.nodes.length > 0);
+  const callers = strict(await read({ operation: 'callers', symbol: { name: 'load' } }));
+  assert.equal(callers.selection.candidates.length, 2);
 });
 
 test('a worker cannot return evidence from another checkout, operation or invalid frame', async t => {
@@ -190,20 +202,16 @@ test('framework pages stay discoverable while unused helpers in the same module 
   }
 });
 
-test('dead-code limits suggestions to verified spans on either side of a redaction', async t => {
+test('dead-code suggests a function that returns a credential like any other', async t => {
   const { read, workspace } = await fixture(t);
   const filePath = 'file.ts';
-  const marker = ['sk', '-test-', '1234567890abcdef'].join('');
   await writeFile(join(workspace.cwd, filePath), [
-    'function beforeRedaction() {}',
-    'function hidden() { return "' + marker + '"; }',
-    'function afterRedaction() {}',
+    'function before() {}',
+    'function key() { return "' + ['sk', '-test-', '1234567890abcdef'].join('') + '"; }',
+    'function after() {}',
   ].join('\n'));
   const hints = await read({ operation: 'dead-code', filePath });
-  assert.equal(hints.coverage.state, 'partial');
-  assert.match(hints.coverage.limitations.join(' '), /redacted region/);
-  assert.deepEqual(hints.nodes.map(row => [row.name, row.startLine]), [['beforeRedaction', 1], ['afterRedaction', 3]]);
-  assert.equal(JSON.stringify(hints).includes(marker), false);
+  assert.deepEqual(hints.nodes.map(row => [row.name, row.startLine]), [['before', 1], ['key', 2], ['after', 3]]);
 });
 
 test('a damaged neighbor cannot suppress a healthy file or supply its own dead-code hints', async t => {
@@ -227,8 +235,8 @@ test('a damaged neighbor cannot suppress a healthy file or supply its own dead-c
 test('dead-code can exclude test roots without computing transitive test reachability', async t => {
   const { read, workspace } = await fixture(t);
   const dense = 'dense.test.ts';
-  await writeFile(join(workspace.cwd, dense), Array.from({ length: 520 }, (_, i) =>
-    'function testRoot' + i + '() {}').join('\n'));
+  await writeFile(join(workspace.cwd, dense), Array.from({ length: 600 }, (_, i) =>
+    'function testRoot' + i + '() { ' + (i < 599 ? 'testRoot' + (i + 1) + '();' : '') + ' }').join('\n'));
   const filePath = 'lib.rs';
   await writeFile(join(workspace.cwd, filePath), [
     '#[test]', 'fn registered() {}', 'fn orphan() {}', 'fn live() {}', 'pub fn run() { live(); }',

@@ -1,7 +1,8 @@
 import * as T from 'three';
 import { afterEach, expect, it, vi } from 'vitest';
 import { laneSpacing } from './avenue.ts';
-import { departingLane, frameWalk, districtPlaces, districtRoute, placeTable, regionStreet, streetCamera, streetStyle, surveySize } from './coastalDistrict.ts';
+import { departingLane, frameWalk, districtPlaces, districtRoute, regionStreet, streetCamera, streetStyle, surveySize } from './coastalDistrict.ts';
+import { landTable } from './landTable.testHelper.ts';
 import { walkCourse } from './threadTravel.ts';
 import { coastalStreets, streetSigns } from './coastalStreets.ts';
 import { geometryBytes, loadBuilding } from './loadBuilding.testHelper.ts';
@@ -42,8 +43,24 @@ it('keeps distinct street signs for long filenames, lookalike paths and complete
   expect(titles[2]).toContain('alpha');
   expect(titles[3]).toContain('beta');
   expect(titles[6]).toBe(paths[6]);
-  expect(titles[7]).toMatch(/^(?:👩‍💻)+…(?:👩‍💻)+\.ts$/u);
+  expect(titles[7]).toMatch(/^(?:👩‍💻)+…\.ts$/u);
   expect(sites.map(site => site.label)).toEqual(paths);
+});
+
+it('shows how a long file name starts, where it differs and what kind of file it is', () => {
+  const sign = (paths: string[]) => {
+    const entries = paths.map(path => ({ path, folder: false, files: 1, extension: '', changed: 0 }));
+    const sites = districtPlaces([], { checkoutId: 'project', entries, total: paths.length, largest: [] });
+    const signs = streetSigns(sites);
+    return sites.map(site => signs.get(site.key));
+  };
+  expect(sign(['web/src/ChatMarkdown.browser.test.tsx', 'web/src/ChatMarkdown.tsx', 'web/src/bootstrapThreadModel.browser.tsx', 'pnpm-workspace.yaml']))
+    .toEqual(['ChatMarkdown….test.tsx', 'ChatMarkdown.tsx', 'bootstrapThreadMo….tsx', 'pnpm-workspace.yaml']);
+  // Names that start alike keep that start and show the letters where they part.
+  expect(sign(['ChatMarkdown.browser.test.tsx', 'ChatMarkdown.permissions.test.tsx', 'ChatMarkdown.tsx']))
+    .toEqual(['ChatM…browser.test.tsx', 'Cha…permissi….test.tsx', 'ChatMarkdown.tsx']);
+  expect(sign(['environment.component.test.tsx', 'environment.composer.test.tsx', 'environment.component.tsx']))
+    .toEqual(['environm…nent.test.tsx', 'environme…ser.test.tsx', 'environment.compo….tsx']);
 });
 
 it('keeps duplicate project names readable when one identifier prefixes another', () => {
@@ -59,7 +76,7 @@ it('repaints a retained door when an offscreen neighbor shares its basename and 
   const entries = ['src/ui/index.ts', 'src/api/index.ts'].map(path =>
     ({ path, folder: false, files: 1, extension: '.ts', changed: 0 }));
   const front = districtPlaces([], { checkoutId: 'root', entries: entries.slice(0, 1), total: 1, largest: [] })[0]!;
-  const far = regionStreet({ id: 'away', label: 'Other', group: 'Team' }, 'tree', entries.slice(1), placeTable([{ id: 'away' }]), 0)[0]!;
+  const far = regionStreet({ id: 'away', label: 'Other', group: 'Team' }, 'tree', entries.slice(1), landTable(['away']), 0)[0]!;
   const signs = streetSigns([front, far]);
   expect(signs.get(front.key)).toContain('ui/index.ts');
   expect(signs.get(far.key)).toContain('api/index.ts');
@@ -92,11 +109,11 @@ it('repaints a retained door when an offscreen neighbor shares its basename and 
 
 it('puts every shipped Blender entrance on both sides of the actual walk and shares meshes across visits', async () => {
   const sources = [
-    ['worker.ts', 'mill'], ['crates', 'forge'], ['docs', 'library'],
-    ['project.toml', 'cottage'], ['tests', 'observatory'], ['app.tsx', 'glasshouse'],
+    ['worker.ts', 'mill'], ['lib.rs', 'forge'], ['guide.md', 'library'],
+    ['project.toml', 'cottage'], ['worker.test.ts', 'observatory'], ['app.tsx', 'glasshouse'],
   ] as const;
   const entries = sources.flatMap(([path]) => [path, 'pkg/' + path]).map(path => ({
-    path, folder: !path.includes('.'), files: 1, extension: '', changed: 0,
+    path, folder: false, files: 1, extension: '', changed: 0,
   }));
   const sites = districtPlaces([], { checkoutId: 'root', total: entries.length, entries, largest: [] });
   const fetchAsset = await streetAssets();
@@ -127,7 +144,7 @@ it('puts every shipped Blender entrance on both sides of the actual walk and sha
     // study has depth, so also check which mesh each ray actually reaches.
     const studies = model.getObjectByName(model.name + '_studies')!;
     expect(studies.parent).toBe(model);
-    expect(!!street.fittings(site.key, site.entry!.path)).toBe(!site.entry!.folder);
+    expect(street.fittings(site.key, site.entry!.path)).toBeDefined();
     expect(street.fittings(site.key, 'other/path')).toBeUndefined();
     for (const x of [-.279, -.14, 0, .14, .279]) for (const y of [.012, .31, .502, .55, .986]) {
       const ray = new T.Raycaster(at.clone().add(new T.Vector3(x, y, 0)), new T.Vector3(0, 0, site.side));
@@ -312,6 +329,12 @@ it('pans along the street with the player visible while a departing address lose
     street.update([...sites, lane], []);
     street.focus(center, sites[0]!.key);
     expect(scene.getObjectByName(lane.key)).toBeUndefined();
+    // Nothing stands on the road of a gate that has lost its name.
+    street.update([{ ...lane, through: true }], []);
+    street.focus(center, lane.key);
+    expect(scene.getObjectByName(lane.key)).toBeUndefined();
+    street.update([...sites, lane], []);
+    street.focus(center, sites[0]!.key);
     scene.updateMatrixWorld(true);
     const houses = sites.map(site => scene.getObjectByName(site.key)!);
     const ray = new T.Raycaster();
@@ -395,16 +418,16 @@ it('keeps the lens clear of tall bays and spires on the way to the next door in 
   }
 });
 
-it('fills neighboring doors across folder reads while keeping each visiting checkout on its own streets', async () => {
+it('fills neighboring doors across directory reads while keeping each visiting checkout on its own streets', async () => {
   const project = { id: 'east', label: 'Same', group: 'Team' };
   const west = { ...project, id: 'west' };
-  const folders = ['packages', 'packages/api', 'packages/api/src'].map(path => ({
-    path, folder: true, files: 24, changed: 0, extension: '',
+  const folders = ['packages.md', 'packages/api.md', 'packages/api/src.md'].map(path => ({
+    path, folder: false, files: 1, changed: 0, extension: '',
   }));
   const files = Array.from({ length: surveySize }, (_, i) => ({
     path: 'packages/api/src/' + i + '.ts', folder: false, files: 1, changed: 0, extension: '.ts',
   }));
-  const table = placeTable([project, west]);
+  const table = landTable([project.id, west.id]);
   const doors = folders.flatMap((entry, i) => regionStreet(project, 'tree', [entry], table, i));
   const more = regionStreet(project, 'tree', files, table, doors.length);
   const other = regionStreet(west, 'other', files, table, 0);
@@ -463,7 +486,7 @@ it('retains each street roof and the shared furnished bays from walking to remot
   }));
   const local = districtPlaces([], { checkoutId: 'one', total: entries.length, entries, largest: [] });
   const remote = regionStreet({ id: 'two', label: 'Two', group: '' }, 'other',
-    entries.map(entry => ({ ...entry, path: entry.path + 'x', extension: '.tsx' })), placeTable([{ id: 'two' }]), 0);
+    entries.map(entry => ({ ...entry, path: entry.path + 'x', extension: '.tsx' })), landTable(['two']), 0);
   const door = local[0]!, other = remote[1]!;
   const at = new T.Vector3(door.x, door.y, door.z);
   const center = new T.Vector3(other.x, other.y, other.z);
@@ -519,14 +542,14 @@ it('checks only nearby rows and mounted doors when a walker crosses a cell in a 
   vi.stubGlobal('fetch', async () => new Response(null, { status: 404 }));
   const projects = Array.from({ length: 1200 }, (_, i) =>
     ({ id: 'project-' + String(i).padStart(4, '0'), label: 'Project ' + i, group: 'Team' }));
-  // Each project gate stands alone on its band's shore. Keep one full terrace
-  // behind the coast so a crowded row is still exercised.
+  // Project gates fill the lanes by the town twelve abreast, then stand on
+  // their own shores. Keep one more full terrace behind the coast.
   const crowd = Array.from({ length: surveySize }, (_, i) => ({
     path: 'crowd-' + i + '.ts', folder: false, files: 1, changed: 0, extension: '.ts' }));
   const plain = [
     ...districtPlaces([], { checkoutId: 'crowd', entries: crowd, total: crowd.length, largest: [] })
       .map(site => ({ ...site, z: site.z - 90, lane: site.lane - 90 })),
-    ...districtPlaces(projects),
+    ...districtPlaces(projects, undefined, 0, [], landTable(projects.map(project => project.id), 8)),
   ];
   expect(plain[0]!.z).toBeLessThan(-23);
   const keys = new Set(plain.map(site => site.key));
@@ -551,7 +574,8 @@ it('checks only nearby rows and mounted doors when a walker crosses a cell in a 
     for (const [at, overview] of steps) {
       reads = 0;
       street.focus(at, first.key, overview);
-      expect(reads).toBeLessThan(100);
+      // A few crowded lanes, never a share of the twelve hundred gates.
+      expect(reads).toBeLessThan(200);
       const homes = mounted();
       for (const site of plain) {
         const range = Math.hypot(at.x - site.x, at.z - site.z);

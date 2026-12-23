@@ -1,14 +1,16 @@
 import * as T from 'three';
 import { expect, it, vi } from 'vitest';
 import {
-  districtPlaces, districtRoute, placeTable, regionStreet, streetFork, streetStyle, surveySize, type DistrictSite,
+  districtPlaces, districtRoute, regionStreet, streetFork, streetStyle, surveySize, type DistrictSite,
 } from './coastalDistrict.ts';
 import { coastalStreets } from './coastalStreets.ts';
+import { landTable } from './landTable.testHelper.ts';
 import { geometryBytes } from './loadBuilding.testHelper.ts';
 import { dispose, v } from './models.ts';
 import { streetKit } from './streetKit.ts';
 import { walkCourse } from './threadTravel.ts';
 import { advance } from './walkRoad.ts';
+import { claimLand } from './worldPlan.ts';
 import { WALK_EYE_HEIGHT } from './walking.ts';
 
 const project = { id: 'lib', label: 'Library', group: 'Local' };
@@ -16,12 +18,15 @@ function file(path: string) {
   return { path, extension: '.ts', folder: false, changed: 1, files: 1 };
 }
 const root = { checkoutId: 'app', total: 1, entries: [file('index.ts')], largest: [] };
-const neighbors = [...root.entries, file('main.ts'), { ...file('src'), files: 1420, folder: true }, file('menu.ts')];
+const neighbors = [...root.entries, file('main.ts'), file('src.ts'), file('menu.ts')];
 const remote = [file('index.ts'), file('view.ts'), file('helpers.ts'), file('events.ts')];
+// Keep the coast short enough to mount whole: two estates and a gate on the lane between them.
+const table = { gates: new Map([[project.id, 8 * surveySize]]),
+  land: new Map(['app', project.id].map((id, band) => [id, [{ band, bands: 1, width: 1 }]])) };
 const sites = [
-  ...districtPlaces([project], { ...root, entries: neighbors, total: neighbors.length }),
-  ...regionStreet(project, 'library', remote.slice(0, 2), placeTable([project]), surveySize - 2),
-  ...regionStreet(project, 'library', remote.slice(2), placeTable([project]), surveySize),
+  ...districtPlaces([project], { ...root, entries: neighbors, total: neighbors.length }, 0, [], table, 'app'),
+  ...regionStreet(project, 'library', remote.slice(0, 2), table, surveySize - 2),
+  ...regionStreet(project, 'library', remote.slice(2), table, surveySize),
 ];
 
 it('walks between gates without a shortcut or a jump when the route changes at a garden junction', () => {
@@ -56,27 +61,36 @@ it('walks between gates without a shortcut or a jump when the route changes at a
 });
 
 it('supports every gate on a one-file lane and on the same street after streaming another project', async () => {
-  const bytes = await geometryBytes('streets');
-  vi.stubGlobal('fetch', async () => new Response(bytes));
+  const bytes = await geometryBytes('streets'), gate = await geometryBytes('gate');
+  vi.stubGlobal('fetch', async (url: URL) => new Response(url.pathname.includes('gate.glb') ? gate : bytes));
   const scene = new T.Scene(), paving = new T.MeshBasicMaterial(), kit = streetKit();
   await kit.load();
+  await kit.gate();
   const street = coastalStreets(scene, 117, paving, undefined, kit);
   try {
     expect(kit.current).toBeDefined();
-    const first = districtPlaces([], root)[0]!;
+    const first = districtPlaces([], root, 0, [], table, 'app')[0]!;
     const center = v(first.x, first.y, first.z);
-    function render(plots: DistrictSite[]) {
+    async function render(plots: DistrictSite[]) {
       street.update(plots, []);
       // The map must mount the very same meshes that support the walker.
       // Gates and visiting doors stand in their own bands further up the spine.
       const radius = Math.max(110, ...plots.map(plot => Math.hypot(plot.x - center.x, plot.z - center.z) + 10));
       street.focus(center, first.key, { center, radius });
+      await kit.gate();
       scene.updateMatrixWorld(true);
       return plots.map(plot => {
         const parcel = scene.getObjectByName(plot.key)!;
-        const facade = parcel.getObjectByName(streetStyle(plot))!;
-        const bounds = new T.Box3().setFromObject(facade);
-        expect(bounds.min.y, plot.label).toBeCloseTo(plot.y, 3);
+        const bounds = new T.Box3();
+        if (plot.project) {
+          // A gate's walls are sunk into the ground. Trees may mingle behind neighbouring towers.
+          for (const part of parcel.getObjectByName('town-gate')!.children) if (part.name !== 'town-planting') bounds.expandByObject(part);
+          expect(bounds.min.y, plot.label).toBeLessThan(plot.y - .1);
+          bounds.min.y = plot.y;
+        } else {
+          bounds.setFromObject(parcel.getObjectByName(streetStyle(plot))!);
+          expect(bounds.min.y, plot.label).toBeCloseTo(plot.y, 3);
+        }
         return { plot, parcel, bounds };
       });
     }
@@ -114,9 +128,9 @@ it('supports every gate on a one-file lane and on the same street after streamin
         }
       }
     }
-    const [solo] = render([first]);
+    const [solo] = await render([first]);
     checkPath(first, geometry());
-    const houses = render(sites);
+    const houses = await render(sites);
     const meshes = geometry();
     expect(houses[0]!.parcel).toBe(solo!.parcel);
     const terrain = scene.children.filter(child => !houses.some(house => house.parcel === child));

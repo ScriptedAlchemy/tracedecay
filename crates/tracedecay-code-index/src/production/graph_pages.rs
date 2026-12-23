@@ -7,8 +7,8 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tracedecay_domain::{
-    CanonicalRelationEdgeV1, CodeGenerationId, FileOccurrenceId, ManifestDigest,
-    SanitizedCodeFileV1, SanitizedCodeSnapshotV1, SymbolOccurrenceId,
+    CanonicalRelationEdgeV1, CodeGenerationId, CodeSnapshotFileV1, CodeSnapshotV1,
+    FileOccurrenceId, ManifestDigest, SymbolOccurrenceId,
 };
 use tracedecay_graph_db::{GraphDbError, GraphEntityId, GraphNamespace, GraphSpillRowFootprint};
 
@@ -28,7 +28,7 @@ use super::{
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PersistedCodeGraphPageV1 {
-    pub(crate) file: SanitizedCodeFileV1,
+    pub(crate) file: CodeSnapshotFileV1,
     pub(crate) imports: Vec<CodeIndexImportEvidenceV1>,
     pub(crate) symbols: Vec<Arc<LineageSymbolRecordV1>>,
     pub(crate) edges: Vec<CanonicalRelationEdgeV1>,
@@ -188,7 +188,7 @@ impl CodeIndexPublishedGenerationV1 {
 /// Everything one file's graph page holds besides what its file says.
 pub(super) struct CodeGraphPageInputsV1<'a> {
     pub(super) file_key: u32,
-    pub(super) snapshot_file: &'a SanitizedCodeFileV1,
+    pub(super) snapshot_file: &'a CodeSnapshotFileV1,
     pub(super) artifacts: Option<&'a FileGenerationArtifactsV1>,
     /// The file's own and cross-file edges in canonical edge order.
     pub(super) edges: Vec<CanonicalRelationEdgeV1>,
@@ -202,7 +202,7 @@ pub(super) struct CodeGraphPageInputsV1<'a> {
 /// Encode and content-address one file's graph page.
 pub(super) fn seal_code_graph_page(
     inputs: CodeGraphPageInputsV1<'_>,
-    files_by_occurrence: &BTreeMap<&FileOccurrenceId, &SanitizedCodeFileV1>,
+    files_by_occurrence: &BTreeMap<&FileOccurrenceId, &CodeSnapshotFileV1>,
     generation: &tracedecay_domain::CodeGenerationId,
 ) -> Result<SealedCodeGraphPageV1, CodeIndexProductionErrorV1> {
     seal_code_graph_page_charged(inputs, files_by_occurrence, generation, 0, &mut |_| Ok(()))
@@ -210,7 +210,7 @@ pub(super) fn seal_code_graph_page(
 
 fn seal_code_graph_page_charged(
     inputs: CodeGraphPageInputsV1<'_>,
-    files_by_occurrence: &BTreeMap<&FileOccurrenceId, &SanitizedCodeFileV1>,
+    files_by_occurrence: &BTreeMap<&FileOccurrenceId, &CodeSnapshotFileV1>,
     generation: &CodeGenerationId,
     base: usize,
     retain: &mut dyn FnMut(u64) -> Result<(), CodeIndexProductionErrorV1>,
@@ -267,21 +267,21 @@ fn seal_code_graph_page_charged(
 /// source. The loader's one file stays alive only until its page is sealed.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn for_each_code_graph_page(
-    snapshot: &SanitizedCodeSnapshotV1,
+    snapshot: &CodeSnapshotV1,
     generation: &CodeGenerationId,
     owners: &BTreeMap<&SymbolOccurrenceId, &FileOccurrenceId>,
     all_edges: &[CanonicalRelationEdgeV1],
     unresolved_calls: &[CodeIndexUnresolvedReferenceV1],
     retain: &mut dyn FnMut(u64) -> Result<(), CodeIndexProductionErrorV1>,
     load: &mut impl FnMut(
-        &SanitizedCodeFileV1,
+        &CodeSnapshotFileV1,
     )
         -> Result<Option<Arc<FileGenerationArtifactsV1>>, CodeIndexProductionErrorV1>,
     visit: &mut impl FnMut(SealedCodeGraphPageV1) -> Result<(), CodeIndexProductionErrorV1>,
 ) -> Result<(), CodeIndexProductionErrorV1> {
     let mut routing = super::resident_bytes::btree_bytes(
         snapshot.files.len(),
-        size_of::<(&FileOccurrenceId, &SanitizedCodeFileV1)>(),
+        size_of::<(&FileOccurrenceId, &CodeSnapshotFileV1)>(),
     );
     retain(u64::try_from(routing).map_err(|_| {
         CodeIndexProductionErrorV1::Contract("graph routing charge exceeds u64".to_owned())
@@ -517,7 +517,7 @@ pub(super) fn for_each_code_graph_page(
             }
         }
         page_bytes = page_bytes
-            .saturating_add(size_of::<SanitizedCodeFileV1>())
+            .saturating_add(size_of::<CodeSnapshotFileV1>())
             .saturating_add(super::resident_bytes::snapshot_file_heap_bytes(
                 snapshot_file,
             ));

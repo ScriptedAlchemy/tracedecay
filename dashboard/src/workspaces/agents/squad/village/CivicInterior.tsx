@@ -7,7 +7,7 @@ import './CivicInterior.css';
 
 // Travel and resident visits leave the building. Requests, source and file
 // inspection open on top of it and return here.
-const leaves = new Set<CivicAction['kind']>(['walk-to', 'enter-folder', 'enter-region', 'visit-project', 'parent-folder', 'visit-resident']);
+const leaves = new Set<CivicAction['kind']>(['walk-to', 'enter-region', 'visit-project', 'parent-folder', 'visit-resident']);
 
 type Props = {
   plan: CivicPlan;
@@ -27,7 +27,7 @@ export function CivicDoor({ door, children, ...props }: Props & { door: boolean;
     {children}
     <button type="button" className="td-symbol-open" data-building-door={door || undefined}
       aria-keyshortcuts={door ? 'Enter' : undefined} onClick={() => setOpen(true)}>
-      {door ? 'Enter building' : 'Look inside'}
+      {props.plan.theme === 'gatehouse' ? 'Read the gate board' : door ? 'Enter building' : 'Look inside'}
     </button>
   </>;
 }

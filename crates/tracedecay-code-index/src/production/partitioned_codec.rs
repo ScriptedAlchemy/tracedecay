@@ -91,7 +91,7 @@ mod manifest_admission;
 /// stored as a raw DEFLATE stream of its canonical JSON. Only generations
 /// of the current manifest revision address segments, so earlier segment
 /// revisions are never read.
-const FILE_SEGMENT_FORMAT_REVISION: u32 = 6;
+const FILE_SEGMENT_FORMAT_REVISION: u32 = 7;
 /// The zlib default. Changing it changes stored bytes and therefore every
 /// segment's content address, which only costs one generation's reuse.
 const FILE_SEGMENT_COMPRESSION_LEVEL: u32 = 6;
@@ -916,10 +916,9 @@ fn require_payload_digest(
 pub(super) struct PartitionedPublishedGenerationRefV1<'a> {
     pub(super) format_revision: u32,
     pub(super) manifest: &'a CodeGenerationManifestV1,
-    pub(super) snapshot: &'a SanitizedCodeSnapshotV1,
+    pub(super) snapshot: &'a CodeSnapshotV1,
     pub(super) statistics: &'a CodeIndexGenerationStatisticsV1,
     pub(super) chunk_count: u64,
-    pub(super) chunk_policy: &'a ChunkPolicyRevisionSummaryV1,
     pub(super) repository_parse_identity: &'a CodeIndexRepositoryParseIdentityV1,
     pub(super) ignored_source_admissions: &'a [CodeIndexIgnoredSourceAdmissionV1],
     pub(super) ignored_source_admissions_digest: &'a ManifestDigest,
@@ -940,10 +939,9 @@ pub(super) struct PartitionedPublishedGenerationV1 {
     #[serde(rename = "format_revision")]
     _format_revision: u32,
     pub(super) manifest: CodeGenerationManifestV1,
-    pub(super) snapshot: SanitizedCodeSnapshotV1,
+    pub(super) snapshot: CodeSnapshotV1,
     pub(super) statistics: CodeIndexGenerationStatisticsV1,
     pub(super) chunk_count: u64,
-    pub(super) chunk_policy: ChunkPolicyRevisionSummaryV1,
     pub(super) repository_parse_identity: CodeIndexRepositoryParseIdentityV1,
     pub(super) ignored_source_admissions: Vec<CodeIndexIgnoredSourceAdmissionV1>,
     pub(super) ignored_source_admissions_digest: ManifestDigest,
@@ -1782,12 +1780,12 @@ enum FileSegmentPlanV1 {
 /// keys without reading or re-encoding the stored segment.
 pub(super) fn reusable_file_segment(
     manifest: &CodeGenerationManifestV1,
-    current_snapshot_file: &SanitizedCodeFileV1,
+    current_snapshot_file: &CodeSnapshotFileV1,
     file: &FileGenerationArtifactsV1,
     file_key: u32,
     prior: Option<(
         &CodeGenerationManifestV1,
-        &SanitizedCodeFileV1,
+        &CodeSnapshotFileV1,
         &PartitionedFileSegmentDescriptorV1,
     )>,
     retain: &mut dyn FnMut(u64) -> Result<(), CodeIndexProductionErrorV1>,
@@ -3506,7 +3504,7 @@ impl SealedGenerationFileWindowsV1 {
     }
 
     #[must_use]
-    pub fn snapshot(&self) -> &SanitizedCodeSnapshotV1 {
+    pub fn snapshot(&self) -> &CodeSnapshotV1 {
         &self.generation.snapshot
     }
 
@@ -3754,7 +3752,6 @@ impl VerifiedSealedLexicalPageSourceV1 {
             generation.manifest,
             generation.snapshot,
             generation.statistics,
-            generation.chunk_policy,
             sources,
             source,
             source_state_digest,
@@ -3971,7 +3968,6 @@ impl CodeIndexPublishedGenerationV1 {
                     "sealed generation chunk count exceeds u64".to_owned(),
                 )
             })?,
-            chunk_policy: self.chunk_policy_summary(),
             repository_parse_identity: &self.repository_parse_identity,
             ignored_source_admissions: self.ignored_source_roster.admissions(),
             ignored_source_admissions_digest: self.ignored_source_roster.digest(),
@@ -4259,7 +4255,6 @@ impl CodeIndexPublishedGenerationV1 {
             generation.manifest,
             generation.snapshot,
             generation.statistics,
-            generation.chunk_policy,
             sources,
         )?;
         let layout = SealedGenerationPackLayoutV1 {
