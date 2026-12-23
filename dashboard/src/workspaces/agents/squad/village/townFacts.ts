@@ -30,7 +30,8 @@ export function townFacts(survey: Pick<RepositorySurvey, 'branch' | 'head' | 'pa
   return {
     ...(survey && { branch: survey.branch || (survey.head ? 'Detached' : 'No Git branch'),
       coverage: survey.partial ? 'Partly surveyed' : 'Surveyed' }),
-    ...(roster && (agents || !roster.partial) && { agents, ...(roster.partial && { moreAgents: true }) }),
+    ...(agents !== undefined && (agents || !roster!.partial) &&
+      { agents, ...(roster!.partial && { moreAgents: true }) }),
     ...(requests !== undefined && (requests || !roster!.partialRequests) &&
       { requests, ...(roster!.partialRequests && { moreRequests: true }) }),
   };
