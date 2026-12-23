@@ -909,6 +909,24 @@ it('reuses the cleared crossing until a replacement street actually draws', () =
   canvas.remove();
 });
 
+it.each([undefined, 'SwiftShader'])('keeps a concealed frame off the screen until the next draw on %s', name => {
+  adapter = name;
+  vi.spyOn(performance, 'now').mockImplementation(() => now);
+  const { scene, canvas } = mount();
+  const view = new T.Scene(), camera = new T.PerspectiveCamera();
+  const presented = vi.fn(() => { canvas.dataset.scene = 'file'; });
+  const surface = scene.streets(() => surface.submit(view, camera, presented));
+  step(12);
+  expect(presented).toHaveBeenCalled();
+  expect(canvas.style.visibility).toBe('');
+  surface.conceal();
+  expect([canvas.style.visibility, canvas.dataset.scene]).toEqual(['hidden', undefined]);
+  now += 1000;
+  surface.wake();
+  step(6);
+  expect([canvas.style.visibility, canvas.dataset.scene]).toEqual(['', 'file']);
+});
+
 it('leaves the software warmup paints free for input before the first shared frame', () => {
   adapter = 'SwiftShader';
   vi.spyOn(performance, 'now').mockImplementation(() => now);

@@ -87,6 +87,33 @@ Git, npm, other readers, and the driver. A changed process tree can lose CPU
 samples. The shared checkout, queue, and different process lifetimes prevent
 a causal comparison of transport costs.
 
+### Compare with T3's built-in reader
+
+[surfaceOverheadBuiltin.mjs](test/surfaceOverheadBuiltin.mjs) runs the code
+reader built into T3 main beside the installed TraceDecay reader. Both read one
+disposable clone. T3's reader runs in its own process from a T3 main checkout,
+because the pinned host has other module versions. Install that checkout and
+build its server bundle first.
+
+```sh
+T3_MAIN_ROOT=/tmp/t3-main T3_MAIN_BIN=/tmp/t3-main/apps/server/dist/bin.mjs \
+TD_SURFACE_REPOSITORY=/tmp/repo TD_SURFACE_TARGET='{"path":"src/file.ts","symbol":"name"}' \
+TD_SURFACE_REPORT="$PWD/builtin.jsonl" node --test plugin/t3/test/surfaceOverheadBuiltin.mjs
+```
+
+Set the installed host variables as above. Set `TD_SURFACE_TRIALS` to 1 for a
+short check. Each reader gets its own save. The test asks for the file's symbols
+until an answer cites the saved bytes and names the new declaration. `first` is
+the first answer and its verdict. `correctMs` is the time to the correct one. The
+run fails if either reader never gets there, or if TraceDecay presents old
+content as current.
+
+The readers do different work. T3 indexes the whole checkout in the background
+and answers at once from its last generation. TraceDecay indexes a sample chosen
+for the query and waits for it. Compare `filesIndexed` before comparing times.
+T3's service is called directly, without its RPC layer. TraceDecay's times
+include T3's plugin runtime and authorization.
+
 ### Measure a reader under load
 
 [readerLoad.mjs](test/readerLoad.mjs) runs the portable worker against a large

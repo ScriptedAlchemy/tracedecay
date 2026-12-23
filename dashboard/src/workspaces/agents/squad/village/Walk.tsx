@@ -11,6 +11,7 @@ import type { Vessel } from './harbor.ts';
 import type { Look } from './springRoutes.ts';
 import { roadPosition, streetDoors, walkCourse, type Journey, type Street } from './threadTravel.ts';
 import type { useRegionWalk } from './RegionWalk.tsx';
+import { openable } from './coastalDistrict.ts';
 import { quayPlace } from './neighborhood.ts';
 import { placeAt } from './worldPlan.ts';
 import { routeFailures, type useThreadTravel } from './useThreadTravel.ts';
@@ -100,7 +101,7 @@ const editing = 'input, textarea, select, [contenteditable]';
 
 export function GuidedWalk({
   start, village, plots, graphics, bookmark, exit, visit, inspectable, hasRooms, review, overview = false,
-  traveller, operator, boats, residents, visitResident, unavailable = false, held, carried, opening = false,
+  traveller, operator, boats, residents, visitResident, unavailable = false, opening = false, held, carried,
 }: GuidedProps) {
   const root = useRef<HTMLDivElement>(null);
   const wasOverview = useRef(overview);
@@ -196,7 +197,7 @@ export function GuidedWalk({
   const nameOf = (id: string) => characters.find(person => person.actorId === id)?.name ??
     village.posts?.find(({ row }) => row.actor.id === id)?.row.actor.name;
   const canVisit = !course && !view.camera && view.zone === 'Gate' && selected?.entry &&
-    (selected.entry.folder || (inspectable && selected.entry.path.trim() === selected.entry.path));
+    (selected.gateway ? openable(selected) : (inspectable && selected.entry.path.trim() === selected.entry.path));
   useLayoutEffect(() => {
     const returning = wasOverview.current;
     wasOverview.current = overview;
@@ -799,7 +800,7 @@ export function GuidedWalk({
     >
       {village.symbols(view.zone === 'Gate' && !selected?.entry?.folder ? selected?.entry?.path : undefined, view.path, view.zone === 'Gate')}
       <div className="td-walk-sign" role="status">
-        Bramblewick
+        <span className="td-walk-caption">Bramblewick</span>
         {blocked && <small>Footing unavailable here.</small>}
         {view.zone === square ? (
           <label className="td-walk-footpath">
@@ -808,10 +809,12 @@ export function GuidedWalk({
               {plots.map(plot => <option key={plot.key} value={plot.key}>{sign(plot)}</option>)}
             </select>
           </label>
-        ) : <strong title={selected?.key}>{selected && sign(selected)}</strong>}
-        <small>{paused && !follow ? 'Walk paused' : view.zone} · {routeCount} footpaths
+        ) : <strong className="td-walk-caption" title={selected?.key}>{selected && sign(selected)}</strong>}
+        <small className={paused && !follow ? undefined : 'td-walk-caption'}>{paused && !follow ? 'Walk paused' : view.zone} · {routeCount} footpaths
           {!!changed && ` · ${changed} ${changed === 1 ? 'file' : 'files'} changed`}
         </small>
+        {selected?.gateway && view.zone === 'Gate' && <small className="td-walk-caption">{selected.gateway.kind === 'signpost' ? selected.gateway.begins.length ? 'The folder’s own street' : 'The project’s own street'
+          : 'Entrance to the ' + selected.label.split('/').at(-1) + ' neighbourhood'}</small>}
         {course && view.express && <small>Fast travel · following the road</small>}
         {follow && <div className="td-coast-pages">
           {follow.phase === 'walking' || follow.phase === 'finding' || follow.phase === 'unknown' ? <>
@@ -949,7 +952,7 @@ export function GuidedWalk({
         </div>
         <div className="td-walk-hint">
           {roaming ? '← → Turn · ↑ ↓ Walk · Map trips rejoin the road' : destination ? '↓ Take the turning · ↑ Continue' : neighbors?.previous || neighbors?.next
-            ? [neighbors.previous && '← Previous door', neighbors.next && '→ Next door', '↓ Back'].filter(Boolean).join(' · ')
+            ? [neighbors.previous && '← Previous', neighbors.next && '→ Next', '↓ Back'].filter(Boolean).join(' · ')
             : view.zone === 'Gate' && village.enterRegion?.(view.path)
             ? 'Hold ↑ to enter · ↓ Back to square' : view.zone === square && routeCount > 1 ? '← → Choose road · ↑ Walk' : '↑ Forward · ↓ Back to square'}
         </div>

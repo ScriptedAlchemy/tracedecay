@@ -8,6 +8,8 @@ import { currentFixtureHost } from './fixtureHost.mjs';
 const projectId = 'ingestion';
 const providers = ['codex', 'claude'];
 const senderThreadId = 'sender';
+// The plugin reads this many messages per thread, in ID order, and reports the rest as a gap.
+const receiptWindow = 200;
 
 function delivery({ id, text, index, provider: threadId }) {
   const at = DateTime.makeUnsafe(Date.UTC(2026, 11, 1, 0, 0, index));
@@ -49,6 +51,7 @@ function watch(work, parked) {
 
 export async function hosted(t, { root, phase, time }, backlog, run) {
   const work = { pages: 0, changes: 0, commits: 0, waits: 0 };
+  const receipts = { checks: 0, pastWindow: 0, newestMissing: 0 };
   let parked = Promise.withResolvers();
   const host = await currentFixtureHost(t, projectId, root, watch(work, () => parked.resolve(performance.now())));
   const scope = threadId => ({ projectId, environmentId: host.environmentId, threadId });
@@ -71,11 +74,14 @@ export async function hosted(t, { root, phase, time }, backlog, run) {
     assert.equal(runtime.catalog[0].available, true);
     const readyMs = performance.now() - start;
     const evidence = yield* host.Evidence.FeatureEvidenceHost;
+    const workers = yield* host.Workers.FeatureProjectWorkers;
     const execute = Effect.runPromiseWith(yield* Effect.context());
     yield* Effect.promise(() => run({
-      work, readyMs,
+      host, execute, scope, write, work, receipts, readyMs,
+      workers: () => workers.statuses().filter(row => row.projectId === projectId && row.status === 'running').length,
       firstWait: parked.promise.then(at => at - start),
-      async validate(items) {
+      // The roster keeps the newest receipts that fit its metadata limit.
+      async validate(items, recent = items) {
         const { outcome } = await execute(host.readRoster());
         assert.equal(outcome.status, 'complete');
         assert.doesNotMatch(JSON.stringify(outcome), /IngestionMarker/);
@@ -83,11 +89,20 @@ export async function hosted(t, { root, phase, time }, backlog, run) {
           const thread = outcome.threads.find(row => row.threadId === threadId);
           const expected = items.filter(item => item.provider === threadId);
           assert.equal(thread.actors[0].provider, threadId);
-          assert.deepEqual(thread.deliveries.map(row => row.messageId).sort(), expected.map(item => item.id).sort());
+          const listed = thread.deliveries.map(row => row.messageId).sort();
+          assert.ok(recent === items ? listed.length === expected.length : listed.length >= Math.min(expected.length, 8));
+          const newest = expected.slice(-listed.length).map(item => item.id).sort();
+          receipts.checks++;
+          if (expected.length > receiptWindow) {
+            // The newest receipts can be absent here. Count that, and require the gap to be disclosed.
+            receipts.pastWindow++;
+            receipts.newestMissing = Math.max(receipts.newestMissing, newest.filter(id => !listed.includes(id)).length);
+            assert.match(JSON.stringify(thread.gaps), /Message receipts exceeded the source history limit/);
+          } else assert.deepEqual(listed, newest);
           assert.ok(thread.deliveries.every(row => row.senderThreadId === senderThreadId && row.recipientThreadId === threadId));
           const source = evidence.bind({ scope: scope(threadId), version: '3', isCurrent: Effect.succeed(true) });
           const { revision } = await execute(source.query({ kind: 'message', limit: 1 }));
-          for (const { id, text } of expected) {
+          for (const { id, text } of expected.slice(-recent.length)) {
             const record = await execute(source.readRecord({ kind: 'message', id, revision, offset: 0, limit: 4000 }));
             assert.equal(JSON.parse(record.json).text, text);
           }

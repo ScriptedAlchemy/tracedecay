@@ -7,11 +7,13 @@ import {
 import {
   FeatureProjectStorage, FeatureProjectStorageCommit, FeatureProjectStorageWriter,
 } from '@t3tools/plugin-api/feature-project-storage';
-import { FeatureProjectWorker } from '@t3tools/plugin-api/feature-project-workers';
+import { FeatureProjectWorker, FeatureProjectWorkerError } from '@t3tools/plugin-api/feature-project-workers';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 
 import { readThread } from '../src/evidence.ts';
+import { changeStages } from '../../../dashboard/src/workspaces/agents/squad/village/changeStages.ts';
+import { changeWitness } from '../../../dashboard/src/workspaces/agents/squad/village/changeWitness.ts';
 import { observedTravel } from '../../../dashboard/src/workspaces/agents/squad/village/travel.ts';
 import { squadForProject } from '../src/projection.ts';
 import { worker } from '../src/release.ts';
@@ -499,6 +501,15 @@ test('a host ignoring or rejecting the file filter leaves pending request detail
   }
 });
 
+function listRecords(store, { prefix = '', cursor, limit = 32 }) {
+  const rows = [...store.records].filter(([key]) => key.startsWith(prefix) && key > (cursor?.afterKey ?? ''))
+    .sort(([a], [b]) => a < b ? -1 : 1);
+  const records = rows.slice(0, limit).map(([key, value]) => ({ key, schemaVersion: 1, value }));
+  const revision = store.commits.length;
+  return { revision, complete: rows.length <= limit, records,
+    ...(rows.length > limit && { nextCursor: { afterKey: records.at(-1).key, revision } }) };
+}
+
 function workerStore() {
   const records = new Map();
   const commits = [];
@@ -507,6 +518,7 @@ function workerStore() {
   const interrupted = new Error('publication interrupted');
   const run = async (ids, failAt, options = {}) => {
     const archived = new Set(options.archived ?? []);
+    const live = options.live ?? (() => ({}));
     const failures = options.failures ?? {};
     const wakes = options.wakes ?? [];
     const task = synchronize.pipe(
@@ -514,15 +526,18 @@ function workerStore() {
         project: { environmentId: 'environment', projectId: 'project' },
         generation: 'generation', cache: { revision: 'workspace-' + worker.version },
         worktrees: ({ afterThreadId, limit }) => {
-          const offset = afterThreadId === undefined ? 0 : ids.indexOf(afterThreadId) + 1;
-          const items = ids.slice(offset, offset + limit).map((threadId) => ({ threadId, archived: archived.has(threadId) }));
-          return Effect.succeed({ items, complete: offset + limit >= ids.length, nextThreadId: items.at(-1)?.threadId });
+          if (ids.some(id => live(id).unavailable)) return Effect.fail(new FeatureProjectWorkerError({ reason: 'unavailable' }));
+          const rows = ids.filter(id => !live(id).deleted && (afterThreadId === undefined || id > afterThreadId)).sort();
+          const items = rows.slice(0, limit).map((threadId) => ({ threadId,
+            archived: live(threadId).archived ?? archived.has(threadId) }));
+          return Effect.succeed({ items, complete: rows.length <= limit, nextThreadId: items.at(-1)?.threadId });
         },
       }),
       Effect.provideService(FeatureProjectStorage, {
         read: (_, key) => Effect.sync(() => ({
           revision: commits.length, record: records.has(key) ? { value: records.get(key) } : null,
         })),
+        list: (_, query) => Effect.sync(() => listRecords({ records, commits }, query)),
       }),
       Effect.provideService(FeatureProjectStorageWriter, {
         commit: (_, input) => Effect.suspend(() => {
@@ -747,14 +762,7 @@ async function readSquadPage(store, input = {}, readRevision = () => store.commi
       read: (_, key) => Effect.succeed({
         revision: readRevision(key), record: store.records.has(key) ? { value: store.records.get(key) } : null,
       }),
-      list: (_, { prefix = '', cursor, limit = 32 }) => Effect.sync(() => {
-        const rows = [...store.records].filter(([key]) => key.startsWith(prefix) && key > (cursor?.afterKey ?? ''))
-          .sort(([a], [b]) => a < b ? -1 : 1);
-        const records = rows.slice(0, limit).map(([key, value]) => ({ key, schemaVersion: 1, value }));
-        const revision = store.commits.length;
-        return { revision, complete: rows.length <= limit, records,
-          ...(rows.length > limit && { nextCursor: { afterKey: records.at(-1).key, revision } }) };
-      }),
+      list: (_, query) => Effect.sync(() => listRecords(store, query)),
     }),
     Effect.provideService(FeatureServiceInvocation, {
       scope: { type: 'project', environmentId: 'environment', projectId: 'project' },
@@ -762,6 +770,97 @@ async function readSquadPage(store, input = {}, readRevision = () => store.commi
     }),
   ));
 }
+
+const changed = threadId => ({ sequence: 1, subject: 'thread', eventType: 'message.updated', threadId, membership: 'present' });
+// Read the roster each time the worker is about to read a thread. `live` is T3's answer about
+// one thread, given how many rosters were read.
+async function readWhileCatchingUp(store, ids, { live = () => ({}), options = {} } = {}) {
+  const pages = [];
+  let busy = true;
+  const threadSource = (id, archived) => {
+    const source = sourceFor(id, {}, archived, false, undefined);
+    let asked = false;
+    const readWorkspace = Effect.suspend(() => {
+      if (!busy || asked) return source.readWorkspace;
+      asked = true;
+      return Effect.andThen(Effect.promise(async () => {
+        let next, threads = [], state;
+        do {
+          const page = await readSquadPage(store, next ? { cursor: next } : {});
+          ({ next, state } = page);
+          threads = threads.concat(page.threads.map(row => row.threadId));
+        } while (next);
+        pages.push({ state, threads });
+      }), source.readWorkspace);
+    });
+    return { ...source, readWorkspace };
+  };
+  await store.run(ids, undefined, { threadSource, live: id => live(id, pages.length), ...options, onReady: async () => { busy = false; } });
+  return pages;
+}
+
+test('saved threads stay readable while a restarted worker catches up', async () => {
+  const store = workerStore();
+  const ids = ['one', 'two', 'three'];
+  await store.run(ids);
+  const window = cursor => ({ cursor: 'checkpoint-2', completeness: 'complete', items: cursor === 'checkpoint-1' ? ids.map(changed) : [] });
+  const pages = await readWhileCatchingUp(store, ids, { options: { window } });
+  assert.ok(pages.length >= ids.length);
+  for (const page of pages) {
+    assert.equal(page.state, 'updating', 'a saved roster is never called current');
+    assert.deepEqual(page.threads.sort(), [...ids].sort());
+  }
+});
+
+test('an archived, deleted or moved-out thread leaves the saved roster before the worker saves that', async () => {
+  for (const gone of [{ archived: true }, { deleted: true }]) {
+    const store = workerStore();
+    const ids = ['one', 'two', 'three'];
+    await store.run(ids);
+    const window = cursor => ({ cursor: 'checkpoint-2', completeness: 'complete', items: cursor === 'checkpoint-1' ? ids.map(changed) : [] });
+    const pages = await readWhileCatchingUp(store, ids, { live: (id, reads) => id === 'two' && reads > 0 ? gone : {}, options: { window } });
+    assert.ok(store.records.has('thread/two'), 'its row is still saved');
+    assert.deepEqual(pages[0].threads.sort(), ['one', 'three', 'two']);
+    for (const { threads } of pages.slice(1)) assert.deepEqual(threads.sort(), ['one', 'three']);
+  }
+});
+
+test('a saved thread is withheld when T3 cannot confirm it', async () => {
+  const store = workerStore();
+  await store.run(['one']);
+  const window = cursor => ({ cursor: 'checkpoint-2', completeness: 'complete', items: cursor === 'checkpoint-1' ? [changed('one')] : [] });
+  await assert.rejects(readWhileCatchingUp(store, ['one'], { live: () => ({ unavailable: true }), options: { window } }),
+    { reason: 'unavailable' });
+});
+
+test('a rebuild over several commits keeps saved threads and drops the departed first', async () => {
+  const store = workerStore();
+  const ids = Array.from({ length: 130 }, (_, i) => 'thread-' + String(i).padStart(3, '0'));
+  await store.run(ids);
+  store.records.set('checkpoint', { ...checkpointOf(store), cursor: 'broken' });
+  const before = store.commits.length;
+  const present = ids.slice(1);
+  const pages = await readWhileCatchingUp(store, present, { live: id => id === ids[0] ? { archived: true } : {} });
+  assert.ok(store.commits.length > before + 1, 'the rebuild takes several commits');
+  assert.ok(pages.some(page => page.state === 'retrying'), 'a read lands between commits');
+  for (const { state, threads } of pages) {
+    assert.notEqual(state, 'ready');
+    assert.deepEqual(threads, present);
+  }
+  assert.ok(store.commits.slice(before).every(commit => commit.changes.every(change => change.type !== 'clear')));
+  assert.deepEqual(store.commits[before].changes[1], { type: 'delete', key: 'thread/' + ids[0] });
+  assert.deepEqual(threadKeys(store), present.map(id => 'thread/' + id));
+});
+
+test('rows of another format are never shown, and are cleared first', async () => {
+  const store = workerStore();
+  await store.run(['one', 'two']);
+  store.records.set('checkpoint', { ...checkpointOf(store), cache: 'older-worker' });
+  const before = store.commits.length;
+  const pages = await readWhileCatchingUp(store, ['one', 'two']);
+  for (const { state, threads } of pages) assert.deepEqual([state, threads], ['updating', []]);
+  assert.equal(store.commits[before].changes[0].type, 'clear');
+});
 
 test('a reader sees retrying while a pass is in flight and never a false unchanged', async () => {
   const store = workerStore();
@@ -1514,6 +1613,37 @@ test('explicit non-execution and inconsistent file times do not become replay ac
   assert.deepEqual(summary.actors[0].files.map(file => file.path), ['valid.ts']);
   assert.equal(summary.actors[0].tools, undefined);
   assert.deepEqual(summary.gaps, ['Some file history records had inconsistent timestamps.']);
+});
+
+test('an edit that a person declined reaches the change view as rejected, and never as activity', async () => {
+  const declined = (id, details) => fileItem(id, 'tool', { toolNonExecutionKind: 'declined', status: 'failed', fileName: 'src/a.ts', ...details });
+  const records = { thread: [appThread('lead')],
+    node: [executionNode('root', 'root_turn', null), executionNode('tool', 'tool_call', 'root')],
+    'turn-item': [declined('codex'), declined('claude', { toolNonExecutionKind: 'user-rejected' }),
+      declined('stopped', { toolNonExecutionKind: 'interrupted' }), fileItem('done', 'root', { fileName: 'src/a.ts' })] };
+  const store = workerStore();
+  await store.run(['lead'], undefined, { records });
+  const [actor] = squadForProject('project', [store.records.get('thread/lead')], false).actors;
+  assert.equal(actor.files.length, 1);
+  assert.equal(actor.historyIncomplete, undefined);
+  assert.deepEqual(actor.refusals.map(row => [row.path, row.refused]), [['src/a.ts', true], ['src/a.ts', true]]);
+  const checkoutId = actor.refusals[0].checkoutId;
+  const witness = changeWitness([{ actor, active: [] }], new Map(), checkoutId, 'src/a.ts', undefined);
+  const change = { comparison: 'working', dirty: true, conflict: false, before: null, after: null, commit: null, committed: false, base: null, checkpoint: null };
+  const stages = changeStages({ ...witness, change, outdated: false });
+  assert.deepEqual(stages.slice(0, 2).map(stage => stage.standing), ['yes', 'yes']);
+  assert.match(stages[1].notes.join(), /2 edits declined before running/);
+
+  // A thread over its display budget keeps only the latest declined edits.
+  const busy = { thread: records.thread, node: records.node, 'turn-item': [
+    ...Array.from({ length: 12 }, (_, i) => declined('no-' + i)),
+    ...Array.from({ length: 180 }, (_, i) => fileItem('yes-' + i, 'root', { fileName: `src/${'long-name'.repeat(20)}-${i}.ts` })),
+  ] };
+  const full = workerStore();
+  await full.run(['lead'], undefined, { records: busy });
+  const summary = full.records.get('thread/lead');
+  assert.ok(Buffer.byteLength(JSON.stringify(summary)) <= 48000);
+  assert.equal(summary.actors[0].refusals.length, 8);
 });
 
 test('large saved work lists leave room for active delegates and pending requests', async () => {

@@ -5,6 +5,7 @@ type Input = typeof readSquad.input.Type;
 type Page = typeof readSquad.output.Type;
 type Result = FeatureResult<Page, typeof readSquad.error.Type>;
 type Failure = 'conflict' | 'transient' | 'denied' | 'terminal';
+type Behind = 'updating' | 'retrying';
 type Retry = { kind: 'conflict' | 'transient'; delayMs: number };
 
 interface Options {
@@ -21,8 +22,10 @@ interface Options {
 
 type Outcome =
   | { status: 'complete'; revision: number; threads: ThreadSummary[]; truncated: boolean; actorCount?: number; lastReplayGap?: Page['lastReplayGap']; attempts: number; pages: number }
+  /** Threads saved before the server caught up. Newer threads and activity can be missing. */
+  | { status: 'saved'; state: Behind; threads: ThreadSummary[]; truncated: boolean; lastReplayGap?: Page['lastReplayGap'] }
   | { status: 'unchanged'; revision: number }
-  | { status: 'busy'; state: 'updating' | 'retrying' }
+  | { status: 'busy'; state: Behind }
   | { status: 'cancelled' }
   | { status: 'failed'; kind: Failure; attempts: number; retryable: boolean };
 
@@ -91,6 +94,7 @@ export async function readPages(options: Options): Promise<Outcome> {
   for (let attempts = 1; ; attempts++) {
     const threads: ThreadSummary[] = [];
     const visited = new Set<string>();
+    let behind: Behind | undefined;
     let input: Input = attempts === 1 && knownRevision !== undefined ? { knownRevision } : {};
     for (let pages = 1; ; pages++) {
       const page = await fetchPage(pages === maxPages ? { ...input, countActors: true } : input);
@@ -99,7 +103,7 @@ export async function readPages(options: Options): Promise<Outcome> {
       if (typeof page === 'string')
         return { status: 'failed', kind: page, attempts, retryable: page === 'transient' };
       const { state, revision, next } = page;
-      if (state === 'updating' || state === 'retrying') return { status: 'busy', state };
+      if (state === 'updating' || state === 'retrying') behind = behind === 'retrying' ? behind : state;
       if (state === 'unchanged') {
         if (revision !== input.knownRevision || next || page.threads.length) break;
         return { status: 'unchanged', revision };
@@ -107,10 +111,15 @@ export async function readPages(options: Options): Promise<Outcome> {
       if (input.cursor && input.cursor.revision !== revision) break;
       if (next && (next.revision !== revision || visited.has(next.afterKey))) break;
       threads.push(...page.threads);
-      if (next === null || pages >= maxPages)
-        return { status: 'complete', revision, threads, truncated: next !== null, attempts, pages,
+      const truncated = next !== null;
+      if (!truncated || pages >= maxPages) {
+        if (behind && threads.length === 0) return { status: 'busy', state: behind };
+        if (behind) return { status: 'saved', state: behind, threads, truncated,
+          ...(page.lastReplayGap && { lastReplayGap: page.lastReplayGap }) };
+        return { status: 'complete', revision, threads, truncated, attempts, pages,
           ...(page.lastReplayGap && { lastReplayGap: page.lastReplayGap }),
           ...(next && page.actorCount !== undefined && { actorCount: page.actorCount }) };
+      }
       visited.add(next.afterKey);
       input = { cursor: next };
     }

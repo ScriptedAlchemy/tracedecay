@@ -491,6 +491,20 @@ it('keeps the keyboard hold when a pointer releases after a street refresh', () 
   expect(frames.size).toBe(0);
 });
 
+it('goes on with a key held since the last surface once the coast stands', () => {
+  const { props, unmount } = mount();
+  unmount();
+  const walk = (opening: boolean) => <GuidedWalk {...props} opening={opening} carried={['ArrowUp']} />;
+  const { rerender } = render(walk(true));
+  const region = screen.getByRole('group', { name: 'Walk Bramblewick' });
+  const distance = props.bookmark.pose!.distance;
+  fireEvent.keyDown(region, { key: 'ArrowUp', repeat: true });
+  expect(props.bookmark.pose!.distance).toBe(distance);
+  rerender(walk(false));
+  fireEvent.keyDown(region, { key: 'ArrowUp', repeat: true });
+  expect(props.bookmark.pose!.distance).toBeGreaterThan(distance);
+});
+
 it('releases only the matching pointer and ignores duplicate releases after cancellation', () => {
   const { region, frames, step, bookmark, graphics } = mount();
   const pointer = holdControl('Walk forward');

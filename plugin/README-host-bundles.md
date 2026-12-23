@@ -91,6 +91,7 @@ observation even if the text repeats. Those deliveries have no replay identity.
 The cursor orders accepted observations and advances with each committed record.
 An existing run or concurrent cursor change returns `stale`. A revoked grant or mismatched checkout returns `denied`.
 The hook never grants itself consent or retries a failed write.
+A hook event that never arrives cannot be detected. The ledger numbers only the events it received, so no gap is recorded.
 
 ## Other hosts
 

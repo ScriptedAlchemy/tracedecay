@@ -79,7 +79,7 @@ export function placedAt(row: Resident, head?: string | null) {
 type Step = NonNullable<ReturnType<typeof walkCourse>>;
 type Transit = { start: number; step: Step; from: Street; offset?: Vector3 };
 /** `offset` is how far from the road the thread was last drawn. */
-type VisitState = { visit: FileVisit; road: Street; pose: WalkPose; transit?: Transit; offset?: Vector3 };
+type VisitState = { visit: FileVisit; road: Street; pose: WalkPose; transit?: Transit; offset?: Vector3 | undefined };
 
 function sameGate(a: Street, b: Street) {
   const { site: p } = a, { site: q } = b;

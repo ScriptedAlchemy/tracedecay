@@ -636,9 +636,9 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
 
   const roster = useRoster(scope, agents, discriminators);
   const { matchIds } = roster;
-  const residentCount = matchIds
-    ? `${roster.matches.length}/${agents.length}${coverage.actors === 'complete' ? '' : '+'}`
-    : agents.length;
+  const loadedCount = coverage.actors === 'complete' ? `${agents.length}`
+    : coverage.actors === 'unavailable' && !agents.length ? '—' : `${agents.length}+`;
+  const residentCount = matchIds ? `${roster.matches.length}/${loadedCount}` : loadedCount;
   const requestCount = coverage.requests === 'unavailable' ? '—'
     : model.requests.length + (coverage.requests === 'partial' ? '+' : '');
   const requestDescription = requestsBlocked ? undefined : `${requestCount} pending ${requestCount === '1' ? 'request' : 'requests'}`;
@@ -796,6 +796,8 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
                 survey={readMap ? survey : undefined}
                 actorsAvailable={coverage.actors !== 'unavailable'}
                 partialRoster={coverage.actors !== 'complete'}
+                requestCount={coverage.requests === 'unavailable' ? undefined : model.requests.length}
+                partialRequests={coverage.requests === 'partial'}
                 projectWork={projectWork}
                 inspect={onInspectFile}
                 selectedId={selectedId}

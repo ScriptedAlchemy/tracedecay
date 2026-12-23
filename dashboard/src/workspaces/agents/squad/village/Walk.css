@@ -127,6 +127,8 @@
   overflow-wrap: anywhere;
 }
 .td-walk > .td-walk-attending { top: 12px; left: 12px; translate: none; text-align: left; }
+/* The note of what the player just sent keeps its place. */
+.td-town-viewport:has(> .td-walk-action) .td-walk-work:not(.td-walk-attending) { top: 106px; }
 .td-town-viewport .td-walk button[data-character][hidden] { display: none; }
 .td-walk-actions b {
   display: inline-grid;
@@ -222,6 +224,8 @@
   /* The title and the street controls fill both upper corners. */
   .td-walk-work { top: 252px; font-size: 12px; }
   .td-walk > .td-walk-attending { top: 52px; }
+  .td-town-viewport:has(> .td-walk-action) .td-walk-work:not(.td-walk-attending) { top: 252px; }
+  .td-town-viewport:has(> .td-walk-action) .td-walk > .td-walk-attending { top: 106px; }
   .td-walk-compass, .td-walk-look, .td-walk-hint, .td-walk-dock kbd { display: none; }
   .td-walk-actions { flex-direction: column; align-items: flex-end; max-width: 42%; }
   .td-walk-actions button { max-width: 100%; }
