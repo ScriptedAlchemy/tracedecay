@@ -4,7 +4,7 @@ import {
 } from '@t3tools/plugin-api/feature-domain';
 import type { FeatureProjectCollectionDeclaration } from '@t3tools/plugin-api/feature-project-storage';
 import * as Schema from 'effect/Schema';
-import { generatorFields, Model, providerFields } from '../generationModel.ts';
+import { generationRefusals, generatorFields, Model, providerFields } from '../generationModel.ts';
 import { Decision } from '../impact.ts';
 
 function exact<Fields extends Schema.Struct.Fields>(fields: Fields) {
@@ -62,6 +62,7 @@ export const ReviewState = Schema.Union([
   Schema.Struct({
     state: settled, binding: ReviewBinding, key: Schema.optionalKey(FeatureDomainIdentifier),
     selectionUnavailable: Schema.optionalKey(Schema.Literal(true)),
+    refusal: Schema.optionalKey(Schema.Literals(generationRefusals)),
   }),
   Schema.Struct({
     state: Schema.Literal('ready'), binding: ReviewBinding, checkoutBinding: digest, ...recommendation,
@@ -93,6 +94,7 @@ export const readModelReview = defineFeatureOperation({
   output: Schema.Union([
     Schema.Struct({ state: Schema.Literals(['empty', 'pending', 'no-recommendation', 'selection-unavailable', 'stale', 'unavailable']) }),
     Schema.Struct({ state: Schema.Literal('cancelled'), beforeDispatch: Schema.optionalKey(Schema.Literal(true)) }),
+    Schema.Struct({ state: Schema.Literal('refused'), reason: Schema.Literals(generationRefusals) }),
     Schema.Struct({ state: Schema.Literal('uncertain'), attempt: FeatureDomainIdentifier }),
     Schema.Struct({ state: Schema.Literal('ready'), ...recommendation }),
   ]),

@@ -103,6 +103,7 @@ function fixture(t, generate, expected = [userText, assistantText]) {
     readWorkspace: Effect.sync(workspace),
     query: query => Effect.suspend(() => {
       if (query.revision !== evidenceRevision) return Effect.fail(evidenceError());
+      if (query.activeOnly) return Effect.succeed({ revision: evidenceRevision, watermark: 1, completeness: 'complete', nextCursor: null, items: [] });
       assert.equal(query.runId, run.id);
       const list = query.kind === 'message' ? currentMessages : currentItems;
       const index = query.cursor === undefined ? 0 : Number(query.cursor);
@@ -318,11 +319,19 @@ test('withholds a published summary after edits, provenance changes, rollback, r
   }
 });
 
+async function stoppedReport(app, reason, saved = 0) {
+  const { continuation, choices, stopped, ...report } = await app.read();
+  assert.deepEqual(stopped, [{ runId: run.id, saved, reason, calls: 2 }]);
+  assert.equal(choices[0].runId, run.id);
+  assert.ok(continuation.domain && continuation.collection);
+  return report;
+}
+
 test('rejects citation keys outside the dispatched source set', async t => {
   const app = fixture(t, () => Effect.succeed({ statements: [{ text: 'Fabricated source', sourceKeys: ['a'.repeat(64)] }] }));
   app.configure(true);
   assert.equal(await Effect.runPromise(app.execute()), true);
-  assert.deepEqual(await app.read(), { state: 'empty', modelSelection, generationIssue: 'no-publication', latestRun: generationFailed });
+  assert.deepEqual(await stoppedReport(app, 'answer-unusable'), { state: 'empty', modelSelection, generationIssue: 'no-publication', latestRun: generationFailed });
   assert.equal(app.records()[0].status, 'reserved');
   await Effect.runPromise(app.execute('other-task'));
   assert.equal(app.requests().calls, 1);
@@ -338,7 +347,7 @@ test('rejects changed evidence during generation and consumes the uncertain rese
   app.changeEvidence((messages, items) => { messages[0].text = items[0].text = 'Changed while running.'; }, false);
   await Effect.runPromise(Deferred.succeed(output, generated));
   await Effect.runPromise(Fiber.join(running));
-  assert.deepEqual(await app.read(), { state: 'empty', modelSelection, generationIssue: 'no-publication',
+  assert.deepEqual(await stoppedReport(app, 'sources-changed', 1), { state: 'empty', modelSelection, generationIssue: 'no-publication',
     latestRun: { ordinal: run.ordinal, runId: run.id, status: 'skipped', reason: 'sources-changed' } });
   await Effect.runPromise(app.execute('other-task'));
   assert.equal(app.requests().calls, 1);
@@ -370,16 +379,16 @@ test('keeps a dispatched interrupted reservation through a database restart and 
   await Effect.runPromise(app.execute('concurrent-claim'));
   await Effect.runPromise(Fiber.interrupt(running));
   const interrupted = { state: 'empty', modelSelection, generationIssue: 'interrupted', latestRun: generationFailed };
-  assert.deepEqual(await app.read(), interrupted);
+  assert.deepEqual(await stoppedReport(app, 'answer-lost'), interrupted);
   assert.equal(app.records()[0].status, 'reserved');
   app.restart();
   await Effect.runPromise(app.execute('task-one', 2));
   await Effect.runPromise(app.execute('fresh-claim'));
   assert.deepEqual(app.requests(), { calls: 1, capabilities: 1 });
-  assert.deepEqual(await app.read(), interrupted);
+  assert.deepEqual(await stoppedReport(app, 'answer-lost'), interrupted);
   app.setAttempt({ status: 'latest-attempt', runId: run.id });
   app.restart();
-  assert.deepEqual(await app.read(), interrupted);
+  assert.deepEqual(await stoppedReport(app, 'answer-lost'), interrupted);
   const reserved = app.records();
   app.restoreUntrackedOptIn();
   app.restart();
@@ -389,13 +398,13 @@ test('keeps a dispatched interrupted reservation through a database restart and 
   assert.deepEqual(app.requests(), { calls: 1, capabilities: 1 });
 });
 
-test('refuses a latest attempt whose ordinal disagrees with the saved run', async t => {
+test('a superseded latest-attempt pointer cannot change a verified publication', async t => {
   const app = fixture(t);
   app.configure(true);
   await Effect.runPromise(app.execute());
   const saved = app.records();
   app.setAttempt({ status: 'latest-attempt', runId: run.id, ordinal: run.ordinal + 1 });
-  assert.deepEqual(await app.read(), { state: 'unavailable' });
+  assert.equal((await app.read()).summary.ordinal, run.ordinal);
   assert.deepEqual(app.records(), saved);
   assert.deepEqual(app.requests(), { calls: 1, capabilities: 1 });
 });

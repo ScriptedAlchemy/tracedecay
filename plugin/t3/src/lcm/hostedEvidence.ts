@@ -229,6 +229,36 @@ function publicToolEvidence(item: Item) {
   return text === null ? null : { type: item.type, text };
 }
 
+/** What the thread is doing. `working`: a run writes to it, so T3 would refuse a request, and T3 records the
+ * end of that run even after a crash. `pending`: a run waits for an approval, or a queued one has not
+ * started. It can stay like that for any time. Messages that T3 holds for the user do not count. */
+export const threadActivity = Effect.fn('TraceDecay.threadActivity')(function* (workspace: FeatureEvidenceWorkspace) {
+  const evidence = yield* FeatureEvidence;
+  const { revision } = workspace;
+  const active = Effect.fn('TraceDecay.activeRecords')(function* (kind: 'run' | 'runtime-request', cursor?: string) {
+    const page = yield* evidence.query({ kind, activeOnly: true, limit: 100, revision, ...(cursor !== undefined && { cursor }) });
+    return page.revision === revision ? page : yield* stale();
+  });
+  let activity: 'working' | 'pending' | 'quiet' = 'quiet';
+  let cursor: string | undefined;
+  for (let pageIndex = 0; pageIndex < maxPages; pageIndex++) {
+    const page = yield* active('run', cursor);
+    for (const { id } of page.items) {
+      // A record too large to read still counts as a run that may start.
+      const run = yield* readSummaryRun(workspace, id as RunId).pipe(
+        Effect.catchIf(({ reason }) => reason === 'invalid-input' || reason === 'internal', () => Effect.succeed({ status: 'waiting' as const, queueHeld: undefined })));
+      if (['preparing', 'starting', 'running'].includes(run.status)) {
+        const asking = (yield* active('runtime-request')).items.length > 0;
+        if (!asking) return 'working' as const;
+        activity = 'pending';
+      } else if (run.status !== 'queued' || run.queueHeld !== true) activity = 'pending';
+    }
+    if (page.nextCursor === null) return activity;
+    cursor = page.nextCursor;
+  }
+  return 'pending' as const;
+});
+
 export const readRunSources = Effect.fn('TraceDecay.summaryRunSources')(function* (
   { scope, revision }: FeatureEvidenceWorkspace, run: Effect.Success<ReturnType<typeof readSummaryRun>>, includeTools = false,
 ) {

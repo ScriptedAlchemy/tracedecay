@@ -45,8 +45,9 @@ function fixture() {
   });
   const evidence = {
     readWorkspace: Effect.sync(workspace),
-    query: ({ kind, runId, revision }) => Effect.sync(() => {
+    query: ({ kind, runId, revision, activeOnly }) => Effect.sync(() => {
       assert.equal(revision, workspace().revision);
+      if (activeOnly) return { revision, watermark: 1, completeness: 'complete', nextCursor: null, items: [] };
       const rows = runs.get(runId)[kind];
       return {
         revision, watermark: 1, completeness: 'complete', nextCursor: null,
@@ -339,7 +340,7 @@ test('without an opt-in revision a publication needs a live pointer', async () =
   assert.deepEqual(await app.history({ query: 'summary' }), { state: 'matches', summaries: [], partial: true });
 });
 
-test('orders an attempt by its named run and refuses to guess after the run disappears', async () => {
+test('a missing historical publication cannot hold back a new run or change its order', async () => {
   const app = fixture();
   app.configure(true);
   await app.publish(1, 'First publication.');
@@ -348,9 +349,10 @@ test('orders an attempt by its named run and refuses to guess after the run disa
   assert.equal((await app.active()).summary.runId, 'run-2');
   app.omitAttemptOrdinal();
   app.removePublication('run-2');
-  await assert.rejects(app.publish(3, 'Third publication.'),
-    error => error instanceof FeatureProjectStorageError && error.reason === 'invalid-record');
-  assert.equal(app.requests(), 2);
+  await app.publish(3, 'Third publication.');
+  assert.equal(app.requests(), 3);
+  assert.equal((await app.active()).summary.ordinal, 3);
+  assert.equal((await app.history({ runId: 'run-2' })).state, 'stale');
   assert.equal((await app.history({ runId: 'run-1' })).state, 'ready');
 });
 
