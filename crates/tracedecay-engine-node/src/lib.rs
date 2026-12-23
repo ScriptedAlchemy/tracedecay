@@ -26,7 +26,7 @@ mod selector;
 mod traversal;
 
 use capture::{MAX_PATH_BYTES, SourceFile, owned_string, source_files, validate_path};
-use facts::Facts;
+use facts::{Facts, Syntax};
 use generation::{Generation, Impact, Indexed, build_generation};
 use selector::{Operation, Query, Selection, Selector};
 
@@ -289,6 +289,14 @@ impl CodeEngine {
         )))
     }
 
+    /// One indexed file's syntax tree, bounded in nodes and time.
+    #[napi]
+    pub fn syntax(&self, path: JsString<'_>) -> Result<AsyncTask<SyntaxJob>> {
+        let path = owned_string(path, MAX_PATH_BYTES)?;
+        validate_path(&path)?;
+        Ok(AsyncTask::new(SyntaxJob(self.start()?, path)))
+    }
+
     #[napi(
         js_name = "selectProjectCodeV1",
         ts_args_type = "operation: string, limit: number, depth: number, path?: string, name?: string, filter?: { line?: number; member?: { exact: string; suffix: string }; ranges?: Array<{ start: number; end: number }>; to?: { path?: string; name: string; line?: number } }"
@@ -510,6 +518,22 @@ impl Task for FactsJob {
     fn compute(&mut self) -> Result<Self::Output> {
         self.0
             .read(|generation, control| generation.facts(control, self.1))
+    }
+
+    fn resolve(&mut self, _: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+pub struct SyntaxJob(Job, String);
+
+impl Task for SyntaxJob {
+    type Output = Syntax;
+    type JsValue = Syntax;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        self.0
+            .read(|generation, control| generation.syntax(&self.1, control))
     }
 
     fn resolve(&mut self, _: Env, output: Self::Output) -> Result<Self::JsValue> {

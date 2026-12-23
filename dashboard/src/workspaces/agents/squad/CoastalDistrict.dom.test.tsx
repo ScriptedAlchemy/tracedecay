@@ -1613,12 +1613,10 @@ it('opens requests from the first street and returns focus without leaving the w
   expect(walk.dataset.zone).toBe('Market square');
 });
 
-it('keeps host controls usable but holds the walker before graphics mount, without taking focus', async () => {
+it('keeps requests usable but holds the walker before graphics mount, without taking focus', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   try {
-    const reload = vi.fn();
     render(<SquadView model={live} selectedId={null} onSelect={vi.fn()} projectWork={{ startOnFoot: true }}
-      utilityControls={<button type="button" onClick={reload}>Reload</button>}
       projectTravel={{ title: 'Project travel', picker: null }} />);
     await act(() => vi.dynamicImportSettled());
     const walk = screen.getByRole('group', { name: 'Walk Bramblewick' });
@@ -1638,8 +1636,6 @@ it('keeps host controls usable but holds the walker before graphics mount, witho
     const drawer = screen.getByRole('complementary', { name: 'Requests' });
     fireEvent.click(within(drawer).getByRole('button', { name: 'Close details' }));
     expect(document.activeElement).toBe(requests);
-    fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
-    expect(reload).toHaveBeenCalledOnce();
     expect(position).not.toHaveBeenCalled();
 
     await act(() => vi.advanceTimersByTimeAsync(0));

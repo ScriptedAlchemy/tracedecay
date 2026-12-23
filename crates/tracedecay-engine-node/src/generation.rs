@@ -20,7 +20,7 @@ use tracedecay_process_resources::resident_memory::{
 };
 
 use crate::capture::{Capture, PreparedFile, SourceFile, capture};
-use crate::facts::{self, Facts};
+use crate::facts::{self, Facts, Syntax};
 use crate::selector::{GenerationIndex, Query, Selection};
 use crate::traversal::{Direction, Follow, Graph, Node};
 use crate::{Control, Scope, native_error, production_error};
@@ -259,6 +259,10 @@ pub(crate) fn build_generation(
 impl Generation {
     pub(crate) fn facts(&self, control: &Control, resolve_imports: bool) -> Result<Facts> {
         facts::read(&self.index, &self.prepared, control, resolve_imports)
+    }
+
+    pub(crate) fn syntax(&self, path: &str, control: &Control) -> Result<Syntax> {
+        facts::syntax(&self.prepared, path, control)
     }
 
     pub(crate) fn select(&self, query: &Query, control: &Control) -> Result<Selection> {

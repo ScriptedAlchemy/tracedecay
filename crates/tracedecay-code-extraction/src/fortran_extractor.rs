@@ -37,6 +37,10 @@ impl FortranExtractor {
     }
 
     fn visit_node(state: &mut ExtractionState, node: TsNode<'_>) {
+        // The keyword that opens a definition has the same kind as the definition.
+        if !node.is_named() {
+            return;
+        }
         match node.kind() {
             "module" => Self::visit_module(state, node),
             "program" => Self::visit_program(state, node),

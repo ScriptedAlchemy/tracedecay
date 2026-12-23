@@ -15,7 +15,8 @@ export async function hostFixture(root, name) {
 
 /** Utility panels stay closed until the user chooses Tools. */
 export async function openTools(page) {
-  const drawer = page.locator('.td-squad details.td-world-tools');
+  await page.locator('.td-squad').waitFor({ state: 'visible' });
+  const drawer = page.locator('details.td-world-tools');
   await drawer.waitFor({ state: 'visible' });
   assert.equal(await drawer.evaluate(element => element.open), false, 'Tools starts collapsed');
   await drawer.locator(':scope > summary').click();

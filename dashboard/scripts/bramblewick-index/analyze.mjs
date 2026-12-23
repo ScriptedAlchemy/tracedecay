@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
 import ts from 'typescript-compiler';
 import { buildFlow, assignmentOperator, assignmentTargets, unwrap } from './flow.mjs';
+import { heldState, markCustomHooks } from './hooks.mjs';
 import { isProgramPath, sourceGap } from './repository.mjs';
 
 /** @typedef {import('../../src/workspaces/agents/squad/village/program.ts').Program} Program */
@@ -295,7 +296,7 @@ function classifyReference(syntax, owner, checker) {
 function callBinding(node, checker, records, reassigned, malformed) {
   const expr = unwrap(node.expression);
   const externalModule = unresolvedModule(expr, checker);
-  if (externalModule) return { binding: 'unresolved', externalModule };
+  if (externalModule) return { binding: 'unresolved', externalModule, ...heldState(node, externalModule, checker) };
   if (records.has(expr)) {
     if (ts.isNewExpression(node) && ts.isArrowFunction(expr)) return { binding: 'unresolved' };
     return { target: records.get(expr).id, binding: 'resolved' };
@@ -348,7 +349,32 @@ function diagnostic(source, item) {
  * @param {{revision?: string | null, dirty?: boolean | null, limitations?: string[], entryPath?: string}} [input]
  * @returns {Program}
  */
-export function analyze(entries, { revision = null, dirty = null, limitations = [], entryPath } = {}) {
+export function analyze(entries, options) {
+  entries = [...entries];
+  try {
+    return analyzeTogether(entries, options);
+  } catch (error) {
+    // The compiler walks syntax recursively, so one deep file overflows the
+    // stack for all of them. Leave out the files that overflow it alone.
+    if (!(error instanceof RangeError)) throw error;
+    const readable = entries.map(entry => overflows(entry) ?
+      { ...entry, status: 'failed', limitation: 'This file is nested too deeply to analyze.' } : entry);
+    if (readable.every((entry, i) => entry === entries[i])) throw error;
+    return analyzeTogether(readable, options);
+  }
+}
+
+function overflows(entry) {
+  try {
+    analyzeTogether([entry]);
+    return false;
+  } catch (error) {
+    if (error instanceof RangeError) return true;
+    throw error;
+  }
+}
+
+function analyzeTogether(entries, { revision = null, dirty = null, limitations = [], entryPath } = {}) {
   const sources = [];
   /** @type {Map<string, ProgramFile>} */
   const files = new Map();
@@ -425,13 +451,15 @@ export function analyze(entries, { revision = null, dirty = null, limitations = 
       file.limitations.push('Some interiors contain explicit unsupported or unresolved control-flow boundaries.');
     }
   }
+  markCustomHooks([...files.values()].flatMap(file => file.definitions));
   return {
-    format: 'bramblewick.program/1', revision, dirty, analyzer: `Bramblewick indexer 3 · TypeScript ${ts.version}`,
+    format: 'bramblewick.program/1', revision, dirty, analyzer: `Bramblewick indexer 4 · TypeScript ${ts.version}`,
     configuration: 'Isolated TypeScript compiler host: ESNext syntax, JSX preserve, allowJs, and relative Node-style source resolution. Repository configuration, packages, ambient libraries, and plugins are excluded.',
     files: [...files.values()].sort((a, b) => a.path < b.path ? -1 : Number(a.path > b.path)),
     limitations: [
       'Syntax, symbol bindings, and possible control-flow paths only. Runtime values, execution, traces, and coverage are absent.',
       'Calls and constructors with a local exception handler or finalizer have possible throw paths. Other implicit exceptions, callback invocation, side effects, and runtime overrides are unknown.',
+      'A hook or state holder is recognized by the module it is imported from. A custom hook must also resolve to a body that reaches one. Holders behind other packages stay ordinary external calls.',
       'Operation IDs include the definition, kind, source text, binding and occurrence. Identical sites can change ordinal when added or removed.',
       'Definition IDs use lexical ownership, names, and source paths. An ordinal distinguishes declarations with the same anchor.',
       ...limitations,

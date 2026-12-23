@@ -51,10 +51,10 @@ test('two threads that finish at one project revision are both dispatched once a
   t.after(() => Promise.all(fibers.map(fiber => run(Fiber.interrupt(fiber)))));
 
   assert.deepEqual(await allDispatched(holds), { a: true, b: true });
-  // Both tasks asked to reserve against revision 0. The loser read the collection again.
+  // Each task first recorded its run. Then both asked to reserve against revision 2. The loser read the collection again.
   const reserves = project.commits(isReserve);
   assert.deepEqual(reserves.map(({ expectedRevision, result }) => [expectedRevision, result]),
-    [[0, 'committed'], [0, 'conflict'], [1, 'committed']]);
+    [[2, 'committed'], [2, 'conflict'], [3, 'committed']]);
   assert.equal(reserves[1].thread, reserves[2].thread);
   assert.notEqual(reserves[0].thread, reserves[1].thread);
 
@@ -81,11 +81,10 @@ test('six threads that finish together each reserve and dispatch exactly once', 
 
   assert.deepEqual(await allDispatched(holds), Object.fromEntries(ids.map(id => [id, true])));
   const reserves = project.commits(isReserve);
-  assert.equal(reserves.filter(({ expectedRevision }) => expectedRevision === 0).length, ids.length);
   assert.equal(reserves.filter(({ result }) => result === 'committed').length, ids.length);
   assert.ok(reserves.some(({ result }) => result === 'conflict'));
   assert.deepEqual(outcomes(reserves).filter(result => result !== 'committed' && result !== 'conflict'), []);
-  assert.equal(project.revision(), ids.length);
+  assert.equal(project.revision(), 2 * ids.length, 'one record and one reservation each');
   for (const thread of threads) assert.equal(thread.stored().status, 'reserved');
 
   for (const [index, thread] of threads.entries()) {
@@ -145,7 +144,7 @@ test('a conflict is not tried again once the run can no longer be summarized', a
       assert.equal(thread.requests().calls, 0);
       assert.equal(thread.stored(), scenario.record);
       if (scenario.issue) assert.deepEqual(await thread.read(),
-        { state: 'empty', modelSelection, generationIssue: scenario.issue, latestRun: thread.failed });
+        { state: 'empty', modelSelection, generationIssue: scenario.issue, latestCompletedAt: '2026-12-12T00:02:00.000Z', latestRun: thread.failed });
     });
   }
 });
@@ -160,9 +159,10 @@ test('a reservation that keeps losing the project revision stops without dispatc
   assert.equal(reserves.length, 8);
   assert.deepEqual(new Set(outcomes(reserves)), new Set(['conflict']));
   // Each attempt asked for the revision it had just read.
-  assert.deepEqual(reserves.map(({ expectedRevision }) => expectedRevision), [0, 1, 2, 3, 4, 5, 6, 7]);
+  assert.deepEqual(reserves.map(({ expectedRevision }) => expectedRevision), [1, 2, 3, 4, 5, 6, 7, 8]);
   assert.deepEqual([thread.requests().calls, thread.stored()], [0, undefined]);
-  assert.deepEqual(await thread.read(), { state: 'empty', modelSelection });
+  const { paused: { runs, savedSteps }, next } = await thread.read();
+  assert.deepEqual([runs, savedSteps, next.runId], [1, 0, 'run-a'], 'the user can continue it');
 });
 
 test('a reservation whose reply is lost is never tried again or dispatched', async () => {
@@ -175,11 +175,25 @@ test('a reservation whose reply is lost is never tried again or dispatched', asy
   assert.equal(thread.stored().status, 'reserved');
   // The request may have been sent as far as any later task can tell.
   const interrupted = { state: 'empty', modelSelection, generationIssue: 'interrupted', latestRun: thread.failed };
-  assert.deepEqual(await thread.read(), interrupted);
+  {
+    const { stopped, choices, continuation, dismissible, ...result } = await thread.read();
+    assert.deepEqual(dismissible.map(item => [item.runId, item.confirm]), [['run-a', true]]);
+    assert.deepEqual(result, interrupted);
+    assert.deepEqual(stopped, [{ runId: 'run-a', saved: 0, reason: 'answer-lost', calls: 2 }]);
+    assert.equal(choices[0].runId, 'run-a');
+    assert.ok(continuation.key);
+  }
   assert.equal(await attempt(thread.execute('later-claim')), 'settled');
   assert.deepEqual(outcomes(project.commits(isReserve)), ['committed']);
   assert.equal(thread.requests().calls, 0);
-  assert.deepEqual(await thread.read(), interrupted);
+  {
+    const { stopped, choices, continuation, dismissible, ...result } = await thread.read();
+    assert.deepEqual(dismissible.map(item => [item.runId, item.confirm]), [['run-a', true]]);
+    assert.deepEqual(result, interrupted);
+    assert.deepEqual(stopped, [{ runId: 'run-a', saved: 0, reason: 'answer-lost', calls: 2 }]);
+    assert.equal(choices[0].runId, 'run-a');
+    assert.ok(continuation.key);
+  }
 });
 
 test('another thread that commits while a request ends does not cost the summary', async t => {
@@ -217,7 +231,7 @@ test('another thread that commits while a request ends does not cost the summary
     assert.equal(thread.stored(), undefined);
     assert.equal(thread.requests().calls, 0);
     assert.deepEqual(await thread.read(),
-      { state: 'empty', modelSelection, generationIssue: 'generator-unavailable', latestRun: thread.failed });
+      { state: 'empty', modelSelection, generationIssue: 'generator-unavailable', latestCompletedAt: '2026-12-12T00:02:00.000Z', latestRun: thread.failed });
   });
 });
 
@@ -250,8 +264,8 @@ test('a legacy store can retry a stale publication without adding a model reques
   assert.deepEqual(outcomes(project.commits(isPublish)), ['conflict', 'committed']);
   assert.equal((await second.read()).state, 'ready');
   assert.deepEqual([first.stored().status, first.stored().outcome], ['reserved', 'completed']);
-  assert.deepEqual(await first.read(),
-    { state: 'empty', modelSelection, generationIssue: 'no-publication', latestRun: first.failed });
+  const { paused: { runs, savedSteps }, generationIssue } = await first.read();
+  assert.deepEqual([runs, savedSteps, generationIssue], [1, 1, undefined], 'its paid answer is saved and can still be published');
   assert.equal(await attempt(first.execute('later-claim')), 'settled');
   assert.equal(first.requests().calls, 1);
   assert.equal((await first.read()).state, 'ready');

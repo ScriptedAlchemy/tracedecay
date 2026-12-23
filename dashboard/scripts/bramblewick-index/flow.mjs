@@ -1,9 +1,5 @@
-import { createHash } from 'node:crypto';
 import ts from 'typescript-compiler';
-
-/** @typedef {import('../../src/workspaces/agents/squad/village/program.ts').Block} Block */
-/** @typedef {import('../../src/workspaces/agents/squad/village/program.ts').Operation} Operation */
-/** @typedef {import('../../src/workspaces/agents/squad/village/program.ts').Definition} Definition */
+import { flowGraph } from './graph.mjs';
 
 const S = ts.SyntaxKind;
 const updates = new Set([S.PlusPlusToken, S.MinusMinusToken]);
@@ -45,93 +41,19 @@ export function* assignmentTargets(node) {
 
 export function buildFlow(node, definition, records, bindCall, classifyReference, moduleBody) {
   const source = node.getSourceFile();
-  const blocks = definition.blocks;
-  const limitations = new Set();
-  const occurrences = new Map();
-  let returnExit;
-  let throwExit;
 
-  /** @returns {Block} */
-  function block() {
-    const next = { id: `${definition.id}:b${blocks.length}`, operations: [], exits: [] };
-    blocks.push(next);
-    return next;
-  }
-
-  function edge(from, to, kind = 'next') {
-    from.exits.push({ to: to.id, kind });
-  }
-
-  function emit(at, kind, syntax, extra, end = syntax.end) {
+  function site(syntax, end = syntax.end) {
     const start = syntax.getStart(source);
     const text = source.text.slice(start, end).trimEnd();
-    if (!text) return;
-    const reference = kind === 'read' || kind === 'write' ? classifyReference(syntax) : undefined;
-    // Only identical sites compete for an ordinal. Inserting another operation
-    // earlier in the function must not retarget an existing manual probe.
-    const anchor = createHash('sha256').update(JSON.stringify([
-      definition.id, kind, text, extra?.binding, extra?.target, extra?.externalModule, reference,
-    ])).digest('hex').slice(0, 32);
-    const occurrence = (occurrences.get(anchor) ?? 0) + 1;
-    occurrences.set(anchor, occurrence);
-    /** @type {Operation} */
-    const operation = {
-      id: `op-${anchor}-${occurrence}`,
-      kind, text,
+    return text && {
+      text,
       line: source.getLineAndCharacterOfPosition(start).line + 1,
       endLine: source.getLineAndCharacterOfPosition(start + text.length - 1).line + 1,
-      ...reference,
-      ...extra,
     };
-    at.operations.push(operation);
   }
 
-  function opaque(at, syntax, limitation) {
-    limitations.add(limitation);
-    emit(at, 'unknown', syntax);
-    const next = block();
-    edge(at, next, 'unknown');
-    return next;
-  }
-
-  function exitsFrom(at, syntax, kind, context) {
-    emit(at, kind, syntax);
-    edge(at, kind === 'return' ? returned(context) : thrown(context), kind);
-    return null;
-  }
-
-  function returned(context) {
-    return context.returnTo?.() ?? (returnExit ??= block());
-  }
-
-  function thrown(context) {
-    return context.throwTo?.() ?? (throwExit ??= block());
-  }
-
-  function suspend(at, syntax, context) {
-    emit(at, 'await', syntax);
-    const resumed = block();
-    edge(at, resumed, 'resolve');
-    edge(at, thrown(context), 'reject');
-    return resumed;
-  }
-
-  function merge(...incoming) {
-    const live = incoming.filter(Boolean);
-    if (live.length <= 1) return live[0] ?? null;
-    const join = block();
-    for (const at of live) edge(at, join);
-    return join;
-  }
-
-  function fork(at, syntax, kind = 'branch', end) {
-    emit(at, kind, syntax, undefined, end);
-    const yes = block();
-    const no = block();
-    edge(at, yes, 'true');
-    edge(at, no, 'false');
-    return [yes, no];
-  }
+  const { block, edge, emit, opaque, exitsFrom, suspend, mayThrow, merge, fork, guarded, draw } =
+    flowGraph(definition, site, classifyReference);
 
   function evaluateMany(nodes, at, context) {
     for (const child of nodes) at = evaluate(child, at, context);
@@ -225,12 +147,7 @@ export function buildFlow(node, definition, records, bindCall, classifyReference
       at = evaluate(syntax.expression, at, context);
       at = evaluateMany(syntax.arguments ?? [], at, context);
       emit(at, 'call', syntax, bindCall(syntax));
-      if (context.throwTo) {
-        const next = block();
-        edge(at, next);
-        edge(at, thrown(context), 'throw');
-        at = next;
-      }
+      at = mayThrow(at, context);
     } else if (ts.isAwaitExpression(syntax)) {
       at = suspend(evaluate(syntax.expression, at, context), syntax, context);
     } else if (ts.isIdentifier(syntax) || ts.isPropertyAccessExpression(syntax) || ts.isElementAccessExpression(syntax) ||
@@ -345,24 +262,9 @@ export function buildFlow(node, definition, records, bindCall, classifyReference
   }
 
   function tryFlow(syntax, at, context) {
-    const deferred = [];
-    function viaFinally(destination, kind) {
-      let entry;
-      return () => {
-        if (!entry) {
-          entry = block();
-          deferred.push({ entry, destination, kind });
-        }
-        return entry;
-      };
-    }
-    const protectedContext = syntax.finallyBlock ? {
-      returnTo: viaFinally(() => returned(context), 'return'),
-      throwTo: viaFinally(() => thrown(context), 'throw'),
-      breakTo: context.breakTo && viaFinally(context.breakTo, 'next'),
-      continueTo: context.continueTo && viaFinally(context.continueTo, 'repeat'),
-    } : context;
-
+    const finalizer = syntax.finallyBlock &&
+      guarded(context, (entry, outer) => statement(syntax.finallyBlock, entry, outer));
+    const protectedContext = finalizer?.context ?? context;
     const catcher = syntax.catchClause;
     const catchEntry = catcher && block();
     const bodyContext = catchEntry ? { ...protectedContext, throwTo: () => catchEntry } : protectedContext;
@@ -372,16 +274,7 @@ export function buildFlow(node, definition, records, bindCall, classifyReference
       const handler = binding ? declaration(catchEntry, binding, protectedContext) : catchEntry;
       normal = merge(normal, statement(catcher.block, handler, protectedContext));
     }
-
-    if (!syntax.finallyBlock) return normal;
-    // Each incoming completion needs its own route. An abrupt exit in the
-    // finalizer replaces the completion that entered it.
-    if (normal) normal = statement(syntax.finallyBlock, normal, context);
-    for (const { entry, destination, kind } of deferred) {
-      const end = statement(syntax.finallyBlock, entry, context);
-      if (end) edge(end, destination(), kind);
-    }
-    return normal;
+    return finalizer ? finalizer.close(normal) : normal;
   }
 
   function statement(syntax, at, context) {
@@ -430,22 +323,20 @@ export function buildFlow(node, definition, records, bindCall, classifyReference
     return at;
   }
 
-  let entry = block();
-  if (moduleBody) {
-    statements(moduleBody, entry, {});
-    definition.limitations = [...limitations];
-    return;
-  }
-  for (const parameter of node.parameters) {
-    emit(entry, 'input', parameter);
-    if (parameter.initializer) {
-      const [missing, present] = fork(entry, parameter);
-      entry = merge(evaluate(parameter.initializer, missing, {}), present);
+  draw(entry => {
+    if (moduleBody) {
+      statements(moduleBody, entry, {});
+      return null;
     }
-    entry = bindingDefaults(parameter.name, entry, {});
-  }
-  const fallthrough = ts.isBlock(node.body) ? statement(node.body, entry, {}) :
-    exitsFrom(evaluate(node.body, entry, {}), node.body, 'return', {});
-  if (fallthrough) edge(fallthrough, returnExit ??= block(), 'return');
-  definition.limitations = [...limitations];
+    for (const parameter of node.parameters) {
+      emit(entry, 'input', parameter);
+      if (parameter.initializer) {
+        const [missing, present] = fork(entry, parameter);
+        entry = merge(evaluate(parameter.initializer, missing, {}), present);
+      }
+      entry = bindingDefaults(parameter.name, entry, {});
+    }
+    return ts.isBlock(node.body) ? statement(node.body, entry, {}) :
+      exitsFrom(evaluate(node.body, entry, {}), node.body, 'return', {});
+  });
 }

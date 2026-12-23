@@ -4,6 +4,7 @@ use tree_sitter::Tree;
 
 mod c;
 mod cpp;
+mod fortran;
 mod macros;
 mod typescript;
 
@@ -12,6 +13,12 @@ pub(crate) enum Grammar {
     C,
     Cpp,
     TypeScript,
+    Fortran,
+    Kotlin,
+    Markdown,
+    Perl,
+    Python,
+    Ruby,
     Other,
 }
 
@@ -21,6 +28,12 @@ impl Grammar {
             "c" => Self::C,
             "cpp" => Self::Cpp,
             "typescript" | "tsx" => Self::TypeScript,
+            "fortran" => Self::Fortran,
+            "kotlin" => Self::Kotlin,
+            "markdown" => Self::Markdown,
+            "perl" => Self::Perl,
+            "python" => Self::Python,
+            "ruby" => Self::Ruby,
             _ => Self::Other,
         }
     }
@@ -31,7 +44,20 @@ impl Grammar {
         tree: Tree,
         parse: impl FnOnce(&str) -> Result<Tree, E>,
     ) -> Result<(Tree, bool), E> {
-        if !tree.root_node().has_error() || matches!(self, Self::Other) {
+        // Finding a node's parent recurses once per level above it, so a repair
+        // may only read a tree within the limit.
+        if !tree.root_node().has_error()
+            || matches!(
+                self,
+                Self::Kotlin
+                    | Self::Markdown
+                    | Self::Perl
+                    | Self::Python
+                    | Self::Ruby
+                    | Self::Other
+            )
+            || crate::depth::is_too_deep(&tree)
+        {
             return Ok((tree, false));
         }
         let mut output = source.as_bytes().to_vec();
@@ -42,7 +68,8 @@ impl Grammar {
                 cpp::repair(source, &tree, &mut output) || wrappers
             }
             Self::TypeScript => typescript::repair(source, &tree, &mut output),
-            Self::Other => unreachable!(),
+            Self::Fortran => fortran::repair(source, &tree, &mut output),
+            _ => false,
         };
         // Only ASCII substitutions are safe. Preserve every UTF-8 boundary
         // and line ending, including CRLF, for citations and source edits.

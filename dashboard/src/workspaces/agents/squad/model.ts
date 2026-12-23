@@ -515,6 +515,8 @@ export interface Squad {
     readonly omittedActors?: number;
     readonly operations: 'complete' | 'partial' | 'unavailable';
     readonly requests: 'complete' | 'partial' | 'unavailable';
+    /** Absent when the source does not say how much it read. */
+    readonly deliveries?: 'complete' | 'partial';
     readonly stale: boolean;
     readonly reasons: readonly string[];
   };
@@ -560,7 +562,6 @@ export interface SquadViewProps {
   readonly renderEvidence?: (actor: Actor) => ReactNode;
   readonly onInspectFile?: (actor: Actor, path: string, camera?: VillageViewpoint) => void;
   readonly onOpenRequest?: (owner: RequestOwner) => Promise<void>;
-  readonly utilityControls?: ReactNode;
   readonly projectTravel?: ProjectTravel | undefined;
 }
 

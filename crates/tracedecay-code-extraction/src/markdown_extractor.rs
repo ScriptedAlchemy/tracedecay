@@ -133,7 +133,9 @@ impl<'s> ExtractionState<'s> {
         if parser.set_included_ranges(&[range]).is_err() {
             return None;
         }
-        parser.parse(self.source, None)
+        parser
+            .parse(self.source, None)
+            .filter(|tree| !crate::depth::is_too_deep(tree))
     }
 }
 

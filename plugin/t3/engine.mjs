@@ -17,7 +17,7 @@ import { drain, ownCodeEngines, rankedSources, retainedCheckouts, roster } from 
 import { readFrameLines, writeFrames } from './src/core/stdioFrames.ts';
 import { DeadlineExceeded } from './src/core/deadline.ts';
 import { workerReads } from './src/core/readLimits.ts';
-import { queryCheckout } from './src/core/standaloneIdentity.ts';
+import { observeCheckout } from './src/core/standaloneIdentity.ts';
 import { acquireReader } from './src/core/standaloneQuerySession.ts';
 import { git } from './src/core/git.mjs';
 import { readFileChange, readProposal } from './src/core/fileChange.mjs';
@@ -73,8 +73,11 @@ function directoryIdentity(path) {
 }
 
 function repository(path) {
-  return typeof path === 'string' && isAbsolute(path) ? queryCheckout(path) : Effect.succeed(null);
+  return typeof path === 'string' && isAbsolute(path) ? observeCheckout(path) : Effect.succeed(null);
 }
+
+// A checkout that is gone or replaced is null. A slow Git process proves neither, so its timeout is passed on.
+const lookup = path => repository(path).pipe(Effect.catchIf(error => !timedOutError(error), () => Effect.succeed(null)));
 
 export async function repositoryIdentity(path, signal = new AbortController().signal) {
   const checkout = await Effect.runPromise(repository(path), { signal });
@@ -717,9 +720,10 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
   const { catalog, rankBatch } = api;
   let languages, placePage;
   const land = { cache, projectId };
-  const lookup = path => repository(path).pipe(Effect.orElseSucceed(() => null));
   const folder = folderBinding(workspaceRoot);
-  const binding = selection ? Promise.resolve(selection) : owner.start(lookup(workspaceRoot));
+  // Undefined means Git was too slow to say. The next read asks again.
+  let binding = selection ? Promise.resolve(selection) :
+    owner.start(lookup(workspaceRoot).pipe(Effect.catch(() => Effect.succeed(undefined))));
   function present({ root, rootIdentity, commonDirectory, commonIdentity }) {
     try {
       return realpathSync.native(root) === root && directoryIdentity(root) === rootIdentity &&
@@ -803,7 +807,11 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
     }
     // T3 keys responses by the registered path. Keep file access, generations
     // and citations bound to the physical checkout, even through a symlink.
-    const registered = yield* Effect.promise(() => binding);
+    let registered = yield* Effect.promise(() => binding);
+    if (registered === undefined) {
+      registered = yield* lookup(workspaceRoot);
+      binding = Promise.resolve(registered);
+    }
     if (!registered) {
       if (!folder || !input?.survey || Object.keys(input).length !== 1 ||
           (worktreePath != null && worktreePath !== workspaceRoot)) return unavailable;
@@ -1189,7 +1197,8 @@ export function createWorker(project, api, editorDocuments, cache, limits = work
 
     // Only the host envelope authorizes a fresh selection. This replaces the
     // reader's initial checkout lookup. Its final check stays pinned.
-    const checkout = yield* repository(root).pipe(Effect.orElseSucceed(() => null));
+    const checkout = yield* lookup(root).pipe(Effect.catch(() => Effect.succeed(undefined)));
+    if (checkout === undefined) return input?.worldPlaces !== undefined ? timedOut : unavailable;
     let entry = repositories.get(root);
     repositories.delete(root);
     if (entry && !sameCheckout(entry.checkout, checkout)) {
@@ -1213,7 +1222,10 @@ export function createWorker(project, api, editorDocuments, cache, limits = work
   const query = frame => {
     const projectRead = frame.repositoryRoot !== undefined || frame.input?.memoryRank !== undefined;
     if (projectRead && owner.signal.aborted) return Promise.resolve(unavailable);
-    return owner.run(read(frame));
+    return owner.run(read(frame)).catch(error => {
+      if (frame.input?.worldPlaces !== undefined && slowPlace(error)) return timedOut;
+      throw error;
+    });
   };
   return { query, read, readWithin: frame => owner.within(read(frame)), close, ready: reader.ready };
 }
@@ -1305,7 +1317,11 @@ const placeDirty = Effect.fn('TraceDecay.placeDirty')(function* (root, head, fil
     .update(`blob ${file.size}\0`).update(file.source).digest('hex'));
 });
 
-function nativePlaces(file, view, symbols, relations) {
+// The engine names a Go method without its receiver and calls every package variable static.
+const goReceiver = /^func\s*\(\s*(?:[\p{L}\p{N}_]+\s+)?\*?\s*([\p{L}\p{N}_]+)/u;
+const goKinds = { static: 'var', struct_method: 'method' };
+
+function nativePlaces(file, view, symbols, relations, interiors) {
   const limitation = `TraceDecay ${view.language} symbols only. Statements, control flow and export status are unavailable.`;
   const definitions = [], limitations = [limitation];
   const admitted = new Map();
@@ -1320,19 +1336,31 @@ function nativePlaces(file, view, symbols, relations) {
         !Number.isSafeInteger(row.endByte) || row.startByte < 0 || row.endByte > file.size) continue;
     const node = displaySymbol(row, view);
     if (!node) continue;
-    const { id, name, kind, qualifiedName, startLine, endLine } = row;
+    const { id, name, qualifiedName, startLine, endLine } = row;
+    const go = view.language === 'go', kind = go ? goKinds[row.kind] ?? row.kind : row.kind;
     const prefix = file.path + '::', suffix = '::' + name;
-    const owner = qualifiedName.startsWith(prefix) && qualifiedName.endsWith(suffix)
+    const enclosing = qualifiedName.startsWith(prefix) && qualifiedName.endsWith(suffix)
       ? qualifiedName.slice(prefix.length, -suffix.length) : '';
+    const owner = enclosing || (go && kind === 'method' && goReceiver.exec(row.signature)?.[1]) || '';
     definitions.push({ id, name, kind, owner, line: startLine, endLine, exported: false,
-      blocks: [], limitations: [limitation] });
+      blocks: [], limitations: interiors ? [] : [limitation] });
     admitted.set(id, { row, node });
+  }
+  let edges = relations ?? [];
+  if (interiors) {
+    const { added, settled, limitations: gaps } = interiors({ path: file.path, source: file.source, relations: edges
+      .filter(edge => admitted.has(edge.source) && admitted.has(edge.target)),
+    declarations: definitions.map(definition => ({ definition, row: admitted.get(definition.id).row })) });
+    limitations.splice(0, 1, ...gaps);
+    definitions.push(...added);
+    // A drawn call carries its own target, and a refused link has none. List only what no station settles.
+    edges = edges.filter(edge => !settled.has(edge));
   }
   definitions.sort((a, b) => a.line - b.line || a.endLine - b.endLine);
   // These are native relationships within this one verified file. Preserve
   // them without fabricating statement order or using a separate map sample.
   const links = new Map();
-  for (const edge of relations ?? []) {
+  for (const edge of edges) {
     const { source, target, authority, startByte, endByte } = edge;
     const from = admitted.get(source);
     if (edge.kind !== 'calls' || !staticAuthorities.has(authority) || !from || !admitted.has(target) ||
@@ -1351,6 +1379,24 @@ function nativePlaces(file, view, symbols, relations) {
   return { path: file.path, digest: file.sha, status: 'partial', definitions, diagnostics: [], limitations,
     ...(links.size && { nativeCalls: [...links.values()] }) };
 }
+
+// The engine's own tree supplies statement order. Its digest must name the
+// bytes the spans are read from, and a refused tree leaves the signs in place.
+const readInteriors = Effect.fn('TraceDecay.readInteriors')(function* (runNative, file, view) {
+  const { interiorLanguages, syntaxInteriors } = yield* Effect.tryPromise(() =>
+    import('../../dashboard/scripts/bramblewick-index/syntaxFlow.mjs'));
+  if (!interiorLanguages.includes(view.language)) return;
+  const syntax = yield* runNative(engine => engine.syntax(file.path));
+  if (syntax.state !== 'rows') return ({ declarations }) => {
+    const limitations = [syntax.state === 'too-large' ?
+      'This file is too large to analyze. Its declarations are named without their operations.' :
+      'This file could not be analyzed in time. Its declarations are named without their operations.'];
+    for (const { definition } of declarations) definition.limitations = limitations;
+    return { added: [], settled: new Set(), limitations };
+  };
+  if (syntax.digest !== 'sha256:' + file.sha) return;
+  return input => syntaxInteriors({ ...input, syntax, language: view.language });
+});
 
 const collectPlaces = Effect.fn('TraceDecay.collectPlaces')(function* (root, snapshot, runNative, { revision, scripts, suffixes }, request) {
   const { files, head } = snapshot;
@@ -1371,7 +1417,11 @@ const collectPlaces = Effect.fn('TraceDecay.collectPlaces')(function* (root, sna
       const view = indexed.get(file.path);
       if (!view) continue;
       if (scripts.has(placeSuffix(file.path))) entries.push({ path: file.path, text: file.source.toString('utf8') });
-      else native.push(nativePlaces(file, view, symbols.get(file.path) ?? [], request.search ? undefined : facts.relations));
+      else {
+        const opened = !request.search && file.path === request.path;
+        native.push(nativePlaces(file, view, symbols.get(file.path) ?? [], request.search ? undefined : facts.relations,
+          opened ? yield* readInteriors(runNative, file, view) : undefined));
+      }
     }
   }
   if (entries.length + native.length < files.length || snapshot.failed) {
@@ -1384,7 +1434,8 @@ const collectPlaces = Effect.fn('TraceDecay.collectPlaces')(function* (root, sna
   if (!entries.length) {
     if (request.search) return searchPlaces(native, request);
     return Buffer.from(JSON.stringify({ format: 'bramblewick.program/1', ...metadata, files: native,
-      analyzer: 'TraceDecay ' + revision, configuration: 'Native symbol extraction from verified working files.' }));
+      analyzer: 'TraceDecay ' + revision, configuration: 'Native symbols, call edges and syntax from verified working files. ' +
+        'Operations are possible static flow.' }));
   }
   const { analyze } = yield* Effect.tryPromise(() => import('../../dashboard/scripts/bramblewick-index/analyze.mjs'));
   const entryPath = request.path && snapshot.omitted ? request.path : undefined;

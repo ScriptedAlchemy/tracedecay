@@ -52,8 +52,10 @@ function sourceOf(fields: Omit<CitationFields, 'digest' | 'start' | 'end'>, text
 }
 export const scopeKey = ({ environmentId, projectId, threadId }: PluginOperationScope) =>
   digest([environmentId, projectId, threadId]);
-export const checkoutKey = ({ workspaceRoot, cwd, worktreePath, branch }: FeatureEvidenceWorkspace) =>
+type Origin = Pick<FeatureEvidenceWorkspace, 'workspaceRoot' | 'worktreePath' | 'branch'>;
+export const checkoutKey = ({ workspaceRoot, cwd, worktreePath, branch }: Origin & { readonly cwd: string }) =>
   digest([workspaceRoot, cwd, worktreePath, branch]);
+
 export const workspaceFor = Effect.fn('TraceDecay.summaryWorkspaceFor')(function* (scope: PluginOperationScope) {
   const evidence = yield* FeatureEvidence;
   const workspace = yield* evidence.readWorkspace;
@@ -149,7 +151,7 @@ const readJson = Effect.fn('TraceDecay.summaryEvidenceJson')(function* (
   return typeof json === 'string' ? json : yield* parseError();
 });
 
-function compatibleMessage(message: Message, item: MessageItem, row: Row, delegatedParent?: string): Provenance | undefined {
+function compatibleMessage(message: Message, item: MessageItem, row: Row, startsRun: boolean, delegatedParent?: string): Provenance | undefined {
   const { message: metadata } = row;
   if (!metadata || message.id !== row.id || message.runId !== row.runId || message.threadId !== metadata.threadId ||
       message.role !== metadata.role || message.createdBy !== metadata.createdBy || message.creationSource !== metadata.creationSource ||
@@ -169,13 +171,16 @@ function compatibleMessage(message: Message, item: MessageItem, row: Row, delega
     return;
   }
   if (message.role !== 'user' || item.createdBy !== message.createdBy || item.creationSource !== message.creationSource ||
-      item.inputIntent !== 'turn_start' || item.senderThreadId !== message.senderThreadId || item.linkedSender !== undefined ||
+      item.senderThreadId !== message.senderThreadId || item.linkedSender !== undefined ||
       item.context !== undefined || item.scheduledTaskId !== undefined || item.workflowScript || item.idleCompaction !== undefined) return;
+  // T3 keeps queued_turn after dispatch. Only the run's initiating human message can use it.
+  if (item.inputIntent !== 'turn_start' &&
+      !(startsRun && item.inputIntent === 'queued_turn' && message.createdBy === 'user')) return;
   if (message.createdBy === 'user' && message.senderThreadId === undefined &&
       (message.creationSource === 'web' || message.creationSource === 'mobile')) {
     return { role: 'user', provenance: message.creationSource };
   }
-  if (message.createdBy === 'agent' && message.creationSource === 'mcp' && message.senderThreadId !== undefined &&
+  if (startsRun && message.createdBy === 'agent' && message.creationSource === 'mcp' && message.senderThreadId !== undefined &&
       message.senderThreadId === delegatedParent) return { role: 'agent', provenance: 'delegated-mcp', senderThreadId: message.senderThreadId };
 }
 
@@ -194,6 +199,27 @@ export const readSummaryRun = Effect.fn('TraceDecay.summaryRun')(function* (
   const run = yield* decodeRun(yield* readJson('run', runId, revision)).pipe(Effect.mapError(parseError));
   if (run.id !== runId || run.threadId !== scope.threadId) return yield* parseError();
   return run;
+});
+
+// Older publications can outlive the recent history pointers. Only an
+// explicit lookup by turn number pays the cost of resolving an older id.
+export const findSummaryTurn = Effect.fn('TraceDecay.findSummaryTurn')(function* (workspace: FeatureEvidenceWorkspace, ordinal: number) {
+  const evidence = yield* FeatureEvidence;
+  const { revision } = workspace;
+  let cursor: string | undefined;
+  const cursors = new Set<string>();
+  for (;;) {
+    const page: FeatureEvidencePage = yield* evidence.query({ kind: 'run', revision, limit: 100, ...(cursor && { cursor }) });
+    if (page.revision !== revision) return yield* stale();
+    for (const item of page.items) {
+      const run = yield* readSummaryRun(workspace, item.id as RunId);
+      if (run.ordinal === ordinal) return run.id;
+    }
+    if (page.completeness === 'complete' && page.nextCursor === null) return null;
+    if (page.completeness !== 'more' || !page.nextCursor || cursors.has(page.nextCursor)) return yield* parseError();
+    cursor = page.nextCursor;
+    cursors.add(cursor);
+  }
 });
 
 function publicToolEvidence(item: Item) {
@@ -228,6 +254,36 @@ function publicToolEvidence(item: Item) {
   const text = sanitizeMessage(JSON.stringify({ type: item.type, status: item.status, ...body }));
   return text === null ? null : { type: item.type, text };
 }
+
+/** What the thread is doing. `working`: a run writes to it, so T3 would refuse a request, and T3 records the
+ * end of that run even after a crash. `pending`: a run waits for an approval, or a queued one has not
+ * started. It can stay like that for any time. Messages that T3 holds for the user do not count. */
+export const threadActivity = Effect.fn('TraceDecay.threadActivity')(function* (workspace: FeatureEvidenceWorkspace) {
+  const evidence = yield* FeatureEvidence;
+  const { revision } = workspace;
+  const active = Effect.fn('TraceDecay.activeRecords')(function* (kind: 'run' | 'runtime-request', cursor?: string) {
+    const page = yield* evidence.query({ kind, activeOnly: true, limit: 100, revision, ...(cursor !== undefined && { cursor }) });
+    return page.revision === revision ? page : yield* stale();
+  });
+  let activity: 'working' | 'pending' | 'quiet' = 'quiet';
+  let cursor: string | undefined;
+  for (let pageIndex = 0; pageIndex < maxPages; pageIndex++) {
+    const page = yield* active('run', cursor);
+    for (const { id } of page.items) {
+      // A record too large to read still counts as a run that may start.
+      const run = yield* readSummaryRun(workspace, id as RunId).pipe(
+        Effect.catchIf(({ reason }) => reason === 'invalid-input' || reason === 'internal', () => Effect.succeed({ status: 'waiting' as const, queueHeld: undefined })));
+      if (['preparing', 'starting', 'running'].includes(run.status)) {
+        const asking = (yield* active('runtime-request')).items.length > 0;
+        if (!asking) return 'working' as const;
+        activity = 'pending';
+      } else if (run.status !== 'queued' || run.queueHeld !== true) activity = 'pending';
+    }
+    if (page.nextCursor === null) return activity;
+    cursor = page.nextCursor;
+  }
+  return 'pending' as const;
+});
 
 export const readRunSources = Effect.fn('TraceDecay.summaryRunSources')(function* (
   { scope, revision }: FeatureEvidenceWorkspace, run: Effect.Success<ReturnType<typeof readSummaryRun>>, includeTools = false,
@@ -297,7 +353,7 @@ export const readRunSources = Effect.fn('TraceDecay.summaryRunSources')(function
     characters += row.characters;
     if (characters > maxRunEvidenceCharacters) return yield* evidenceLimit();
     const message = yield* decodeMessage(yield* readJson('message', row.id, revision, row.characters)).pipe(Effect.mapError(parseError));
-    const provenance = compatibleMessage(message, item, row, row.id === run.userMessageId ? delegatedParent : undefined);
+    const provenance = compatibleMessage(message, item, row, row.id === run.userMessageId, delegatedParent);
     if (!provenance) {
       if (row.id === run.userMessageId) return null;
       excludedMessages++;

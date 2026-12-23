@@ -4,6 +4,7 @@ import { houseEvidence, type HouseSource, type RoomSource } from './fileHouseEvi
 import { furnishRoom, plate } from './fileHouseRooms.ts';
 import { ball, batch, box, group, panel } from './models.ts';
 import { fit, floorSigns } from './declarationSigns.ts';
+import { stationSign } from './operationLabel.ts';
 import { cabinet, displayFloor } from './studyMachinery.ts';
 
 export const studySlots = [[4], [3, 5], [3, 4, 5], [0, 2, 3, 5], [0, 1, 2, 3, 5], [0, 1, 2, 3, 4, 5]];
@@ -64,7 +65,7 @@ export function fileHouse(parent: T.Group, file: HouseSource, definitions: reado
       const { x } = bayAt(studySlots[display.length - 1]![j]!);
       const gallery = group(parent, x, 1.865);
       gallery.userData.definitionId = definition.id;
-      sign(gallery, station.operation.kind + ' · L' + station.operation.line);
+      sign(gallery, stationSign(station.operation));
       cabinet(gallery, station, definition.id, true);
     }
   }

@@ -123,8 +123,7 @@ A loopback server stands in for the model. It counts requests, so a repeated sen
 - `indexers` lists the roles with the native engine loaded. `projectWorkers` is T3's own count.
 - `schedulers` is the most schedulers alive at once. A second one is started on purpose and must stop.
   The first is then killed, and `takeoverMs` is the wait for its successor.
-- `receipts.newestMissing` counts new T3 deliveries absent from the roster. It can rise once a thread passes 200 messages,
-  because the plugin reads only the first 200 in ID order. The run then requires the roster to report that gap.
+- `receipts.checks` counts roster reads. Each one requires the newest T3 deliveries of a thread with up to 10,000 messages.
 - `duplicateSends` compares what left with what was recorded, for context, file jobs and summaries.
 
 The run fails on a second indexer or scheduler, a duplicate send, a lost event, a worker that wakes with nothing changed,

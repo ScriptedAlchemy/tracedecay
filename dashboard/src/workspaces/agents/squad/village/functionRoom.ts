@@ -3,7 +3,7 @@ import { archedFrame, archedPanel } from './architecturalProfiles.ts';
 import { cagedLantern } from './craftedProps.ts';
 import { ball, batch, beam, box, disc, group, panel, point, shape, v } from './models.ts';
 import type { Block, Definition, Operation } from './program.ts';
-import { shorten, subject, type BenchOperation } from './operationLabel.ts';
+import { rerun, shorten, station, subject, type BenchOperation } from './operationLabel.ts';
 import { declarationSign } from './declarationSigns.ts';
 import { pegs } from './springJoinery.ts';
 import { archWindow } from './springShopDetails.ts';
@@ -382,7 +382,7 @@ function buildBench(p: T.Group, operation: BenchOperation,
   const bench = group(p, offset * 1.59, 0, central ? -1.14 : -1.77);
   bench.name = 'function-operation';
   bench.userData = { operationId: operation.id, operationIndex: index, kind: operation.kind,
-    ...(operation.binding && { binding: operation.binding }), ...(probed && { probed }) };
+    ...(operation.binding && { binding: operation.binding }), ...(operation.role && { role: operation.role }), ...(probed && { probed }) };
   bench.rotation.y = -offset * 0.22;
   if (!central) bench.scale.setScalar(0.9);
   const accent = central ? gilt : brass;
@@ -397,15 +397,14 @@ function buildBench(p: T.Group, operation: BenchOperation,
   box(bench, oak, 0, 0.81, 0.005, 1.17, 0.105, 0.76);
   box(bench, oakLight, 0, 0.868, 0.004, 1.06, 0.032, 0.69);
   for (const x of [-0.5, 0.5]) pegs(bench, [[x, 0.47], [x, 0.69]], 0.342);
-  const local = operation.reference === 'local' && (operation.kind === 'read' || operation.kind === 'write');
-  const kind = (local ? 'Local ' : '') + operation.kind;
-  const caption = kind.toUpperCase() + (operation.line ? ' · L' + operation.line : '');
+  const { name, machine } = station(operation), when = rerun(operation);
+  const caption = name.toUpperCase() + (when ? ' · ' + when : '') + (operation.line ? ' · L' + operation.line : '');
   plaque(bench, subject(operation) ?? operationNames[operation.kind], 0.566, 0.383, 1.14, 0.385,
     central ? '#312016' : '#203834', caption);
   for (const x of [-0.22, 0.22]) port(bench, x, 0.204, 0.342, 0.057);
   const fixture = group(bench, 0, 0.884, 0);
   fixture.name = 'operation-mechanism';
-  const inspect = machinery(fixture, operation.kind, operation.binding, central);
+  const inspect = machinery(fixture, machine, operation.binding, central);
   const trim = group(bench);
   trim.name = 'bench-trim';
   box(trim, oak, 0, 0.204, 0.323, 0.76, 0.17, 0.03);
@@ -624,12 +623,12 @@ export function pickWorkshop(root: T.Group, ray: T.Raycaster, ...occluders: T.Ob
     return material?.visible && !(material.transparent && material.opacity === 0);
   });
   if (!hit) return;
-  let station = hit.object;
-  while (station.parent && station.parent !== root) station = station.parent;
-  if (station.parent !== root) return;
-  const { operationId, to, kind } = station.userData;
-  if (station.name === 'function-operation' && typeof operationId === 'string') return { operationId };
-  if (station.name === 'function-exit' && typeof to === 'string' && typeof kind === 'string') return { to, kind };
+  let bench = hit.object;
+  while (bench.parent && bench.parent !== root) bench = bench.parent;
+  if (bench.parent !== root) return;
+  const { operationId, to, kind } = bench.userData;
+  if (bench.name === 'function-operation' && typeof operationId === 'string') return { operationId };
+  if (bench.name === 'function-exit' && typeof to === 'string' && typeof kind === 'string') return { to, kind };
 }
 
 export function functionRoom(parent: T.Group, definition: Definition, blockIndex: number,

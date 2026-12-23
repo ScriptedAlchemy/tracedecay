@@ -29,6 +29,14 @@ for (const [adapter, driver, fixture] of [
   test('emitted squad follows recorded ' + adapter + ' activity through settlement',
     { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
       const { projections, domainEvents } = await replay(adapter, driver, fixture);
+      // `scanHolds` skips updates to a message that was not a delivery. That needs T3 to keep a message's origin.
+      const origins = new Map();
+      for (const { payload } of domainEvents.filter(({ type }) => type === 'message.updated')) {
+        const origin = JSON.stringify([payload.threadId, payload.role, payload.createdBy, payload.creationSource, payload.senderThreadId]);
+        assert.equal(origins.get(payload.id) ?? origin, origin, 'T3 changed where a message came from');
+        origins.set(payload.id, origin);
+      }
+      assert.ok(origins.size > 0);
       const delegates = new Set();
       const split = domainEvents.findIndex(({ type, payload }) => {
         if (adapter === 'Codex') return type === 'runtime-request.updated' && payload.status === 'pending';

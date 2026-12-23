@@ -424,13 +424,20 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
       </p>}
     </div>
   </details>;
-  const utilities = <>
-    {model && <button ref={loomButton} type="button" className="td-squad-control" onClick={() => {
+  // Drawn once, above the loading screen and the village alike, so an open form outlives the change between them.
+  const toolbar = (model || workspace) && <div className="td-world-toolbar" onKeyDown={event => {
+    if (event.key !== 'Escape') return;
+    // Tools is closed here. A drawer still open in the village closes as if the key was pressed there.
+    const village = event.currentTarget.closest('.td-project-world')?.querySelector('.td-squad');
+    if (village?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) === false)
+      event.preventDefault();
+  }}>
+    {model && <button ref={loomButton} type="button" onClick={() => {
       if (tools.current) tools.current.open = false;
       setLoomOpen(true);
     }}>Loom</button>}
     {toolsDrawer}
-  </>;
+  </div>;
 
   return <div className={`td-project-world${shown ? '' : ' td-project-world-loading'}`}
     onClickCapture={event => {
@@ -446,8 +453,8 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
       tools.current.open = false;
       tools.current.querySelector<HTMLElement>(':scope > summary')?.focus();
     }}>
+    {toolbar}
     {!shown && (pageBridge || bridge.canvas || visit?.journey.switched) && <div className="td-crossing" ref={crossing} aria-hidden="true" />}
-    {!shown && utilities}
     {model && (repositoryChoice.offered.length > 0 || repositoryChoice.withdrawn) &&
       <div className="td-project-navigation-controls">
         {repositoryChoice.offered.length > 0 && <label>Repository
@@ -463,7 +470,6 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
     {shown && <SquadView
       model={model && warning ? { ...model, coverage: { ...model.coverage, stale: true } } : shown}
       selectedId={arriving ? null : selectedId}
-      utilityControls={utilities}
       projectTravel={projectTravel}
       {...(workspace && canInspect && model && {
         renderEvidence: (actor: Actor) => <ResidentEvidence key={actor.id} scope={workspace.scope}
