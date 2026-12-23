@@ -437,3 +437,27 @@ test('a stopped active run stays actionable when parked behind eight paid runs',
   assert.equal(panel.omittedSteps, 1);
   assert.deepEqual(panel.dismissible.map(run => run.ordinal), [1, 3, 4, 5, 6, 7, 8, 9]);
 });
+
+test('a renamed branch stays paused in a repository that keeps no reflog', async t => {
+  const { workspaceRoot, git } = repository(t);
+  git('-C', workspaceRoot, 'config', 'core.logAllRefUpdates', 'false');
+  git('-C', workspaceRoot, 'switch', '-c', 'other');
+  const app = await pausedOn(t, workspaceRoot, { branch: 'other', cwd: workspaceRoot, worktreePath: null });
+  git('-C', workspaceRoot, 'switch', 'main');
+  git('-C', workspaceRoot, 'branch', '-m', 'other', 'renamed');
+  git('-C', workspaceRoot, 'reflog', 'expire', '--expire=now', '--all');
+  assert.equal(git('-C', workspaceRoot, 'reflog', 'show', '--all').trim(), '', 'no reflog is kept');
+  app.restart();
+  // Another run of the thread completes and its task commits the projection.
+  app.policy.code = undefined;
+  await app.work(app.addRun(2, small));
+  // Renaming back must still let the user continue the paid run.
+  git('-C', workspaceRoot, 'branch', '-m', 'renamed', 'other');
+  git('-C', workspaceRoot, 'switch', 'other');
+  app.checkout({ workspaceRoot, branch: 'other', cwd: workspaceRoot });
+  app.restart();
+  const back = await app.read();
+  assert.deepEqual(back.stopped?.map(run => run.reason), undefined, `the paid run ended for good: ${JSON.stringify(back.stopped)}`);
+  assert.equal(back.next?.runId, 'run');
+  assert.equal(back.paused?.savedSteps, 1);
+});
