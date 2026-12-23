@@ -905,10 +905,6 @@ export type CodeIndexRouteRefusalV1 = {
 
 export type CodeIndexSourceOmissionReasonV1 =
   | {
-    detail: string;
-    kind: "privacy_withheld";
-  }
-  | {
     kind: "unrepresentable_path";
   };
 

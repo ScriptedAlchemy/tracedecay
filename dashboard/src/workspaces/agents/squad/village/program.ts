@@ -27,6 +27,8 @@ const definition = z.object({
 const file = z.object({
   path, digest: text, status: z.enum(['analyzed', 'unsupported', 'failed', 'partial']),
   definitions: z.array(definition), limitations: z.array(text),
+  // Present when only the file's details were checked.
+  read: z.literal(false).optional(),
   nativeCalls: z.array(z.object({
     source: text, target: text, line: line.optional(),
     authority: z.enum(['syntax_exact', 'name_resolved', 'compiler_or_lsp_resolved']),
@@ -150,6 +152,11 @@ export function directoryFor(program: Program, generation?: string) {
 }
 
 const programBytes = 8 * 1024 * 1024;
+const refusals = {
+  timeout: 'Checking this file took too long. Try again.',
+  missing: 'This file is no longer in the checkout.',
+  unreadable: 'This file could not be read. Check its permissions.',
+};
 
 async function inflateProgram(blob: Blob, signal: AbortSignal) {
   const reader = blob.stream().pipeThrough(new DecompressionStream('gzip')).getReader();
@@ -181,7 +188,7 @@ export async function readPlace(
     const page = await read(generation ? { ...address, generation, offset } : address, signal);
     signal.throwIfAborted();
     if (page.state === 'stale') throw new Error('The checkout changed. Refresh the directory and choose the symbol again.');
-    if (page.state === 'unavailable' && page.cause === 'timeout') throw new Error('Checking this file took too long. Try again.');
+    if (page.state === 'unavailable' && page.cause) throw new Error(refusals[page.cause]);
     if (page.state !== 'page' || page.checkoutId !== address.checkoutId || page.head !== address.head ||
         page.offset !== offset || (generation && (page.generation !== generation || page.gzip !== gzip)))
       throw new Error('The file could not be verified in this checkout.');

@@ -364,8 +364,8 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     use tracedecay_domain::{
-        CodeGenerationId, ContentDigest, FileOccurrenceId, LanguageId, ManifestDigest,
-        SanitizedCodeFileV1, SnapshotFileDispositionV1,
+        CodeGenerationId, CodeSnapshotFileV1, ContentDigest, FileOccurrenceId, LanguageId,
+        ManifestDigest, SnapshotFileDispositionV1,
     };
 
     use super::*;
@@ -455,7 +455,7 @@ mod tests {
             },
         };
         let page = PersistedCodeGraphPageV1 {
-            file: SanitizedCodeFileV1 {
+            file: CodeSnapshotFileV1 {
                 file_occurrence_id: occurrence,
                 logical_path: path.to_owned(),
                 language: Some(LanguageId::new("rust").expect("language")),

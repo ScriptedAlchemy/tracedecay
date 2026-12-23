@@ -1,10 +1,10 @@
 import { isUtf8 } from 'node:buffer';
 import { createHash } from 'node:crypto';
-import { lstatSync, realpathSync } from 'node:fs';
+import { constants, lstatSync, realpathSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
-import { lstat, opendir, realpath } from 'node:fs/promises';
+import { access, lstat, opendir, readlink, realpath } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { extname, isAbsolute, join, posix, resolve, basename } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, posix, resolve } from 'node:path';
 import * as Clock from 'effect/Clock';
 import * as Cause from 'effect/Cause';
 import * as Stream from 'effect/Stream';
@@ -15,6 +15,7 @@ import { districtSurvey, inStreetOrder, neighbourhood } from '../../dashboard/sc
 import { districtCache, landName } from './src/core/districtCache.mjs';
 import { drain, ownCodeEngines, rankedSources, retainedCheckouts, roster } from './src/core/codeEngines.mjs';
 import { readFrameLines, writeFrames } from './src/core/stdioFrames.ts';
+import { DeadlineExceeded } from './src/core/deadline.ts';
 import { workerReads } from './src/core/readLimits.ts';
 import { queryCheckout } from './src/core/standaloneIdentity.ts';
 import { acquireReader } from './src/core/standaloneQuerySession.ts';
@@ -25,6 +26,7 @@ import { capture, digest, extensions, logicalPath, placeSuffix, readHead, readSo
 import { ProjectCodeQuery, ProjectCodeQueryResult, untracedTests } from './src/core/projectCode.ts';
 import { queryFrameBytes as frameBytes, queryResultBytes as resultBytes } from './src/core/queryFrame.ts';
 import { readSourceRange } from './src/core/sourceRange.ts';
+import { maxSourceBytes } from './src/core/path.ts';
 import { surveyCursor } from './src/core/surveyCursor.mjs';
 import { maxProgramBytes, Places, PlaceSearchHit, placeSliceBytes, RepositoryGraph, StandaloneSurvey, Survey,
   workerGraphInput, workerPlacesInput, workerSurveyInput } from './src/core/survey.ts';
@@ -34,8 +36,15 @@ const unavailable = Object.freeze({ state: 'unavailable' });
 // A Git or source-discovery deadline says nothing about the requested path or
 // symbol, so a code query reports it apart from an absent selector.
 const timedOut = Object.freeze({ state: 'unavailable', cause: 'timeout' });
-const timeoutFailure = cause => cause.reasons.some(reason => Cause.isFailReason(reason) &&
-  (Cause.isTimeoutError(reason.error) || reason.error?.code === 'ETIMEDOUT'));
+const missingFile = Object.freeze({ state: 'unavailable', cause: 'missing' });
+const unreadable = Object.freeze({ state: 'unavailable', cause: 'unreadable' });
+const timedOutError = error => Cause.isTimeoutError(error) || error?.code === 'ETIMEDOUT';
+const failedWith = (cause, matches) => cause.reasons.some(reason => Cause.isFailReason(reason) && matches(reason.error));
+const timeoutFailure = cause => failedWith(cause, timedOutError);
+// A room can also run out of time in the queue or in the native engine, which
+// reports its own work budget as a plain failure.
+const slowPlace = error => timedOutError(error) || error instanceof DeadlineExceeded ||
+  /exceeded its \d+ second work budget/.test(error?.message);
 const staleSurvey = Object.freeze({ state: 'stale' });
 // These operations resolve declarations and follow edges in the native
 // selector. Values are the default depths of their walks.
@@ -617,21 +626,19 @@ const proveLineage = Effect.fn('TraceDecay.proveLineage')(function* (root, check
   // Hunk digests describe bytes. Malformed text cannot supply symbol coordinates.
   if (source(filePath) && isUtf8(file.source)) {
     const text = file.source.toString('utf8');
-    const { sourceWindows, coverage } = yield* native(engine => engine.index([
+    const { coverage } = yield* native(engine => engine.index([
       { path: filePath, source: text, pathRank: 0 },
     ], head));
     const selected = yield* native(engine => engine.selectProjectCodeV1('symbols', lineageSymbolLimit, 1, filePath, symbol));
-    const { indexed, windows } = sourceEvidence(selected.files, snapshot, sourceWindows);
-    const view = indexed.get(filePath);
+    const view = sourceEvidence(selected.files, snapshot).get(filePath);
     if (view && selected.state === 'not-required') {
-      const extracted = !windows.has(filePath) &&
-        coverage.filesIndexed === 1 && !coverage.filesPartial && !coverage.filesWithheld && !coverage.filesUnsupported;
+      const extracted = coverage.filesIndexed === 1 && !coverage.filesPartial && !coverage.filesUnsupported;
       proof.symbolsComplete = extracted && !selected.truncated;
       const rows = extracted && selected.truncated && selected.symbols.length === lineageSymbolLimit && symbol === undefined
         ? yield* prioritizeLineage(native, request, proof.postimages, selected)
         : selected.symbols;
       for (const row of rows) {
-        const node = row.path === filePath && view.contains(row) && displaySymbol(row, view);
+        const node = row.path === filePath && displaySymbol(row, view);
         if (!node || (symbol && symbol !== node.name && symbol !== node.qualifiedName)) {
           proof.symbolsComplete = false;
           continue;
@@ -742,6 +749,7 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
       cause => !Cause.hasInterrupts(cause) && (Boolean(input?.projectCode || input?.codeLineage || graph || input?.worldPlaces) ||
         input?.survey !== undefined && timeoutFailure(cause)),
       cause => Effect.sync(() => {
+        if (input?.worldPlaces) return failedWith(cause, slowPlace) ? timedOut : unavailable;
         if (!timeoutFailure(cause) || input?.codeLineage) return absent();
         if (!graph) return timedOut;
         const result = absent();
@@ -917,7 +925,7 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
       const unused = graph.reviewUnused ? yield* unusedFunctions(root, snapshot.files.map(file => file.path), facts, current.indexed)
         .pipe(Effect.orElseSucceed(() => ({ withheld: true }))) : undefined;
       const checked = yield* verifySnapshot;
-      return checked ? yield* Effect.tryPromise(() => repositoryGraph(graph, facts, checked, current.indexed.sourceWindows, unused)) :
+      return checked ? yield* Effect.tryPromise(() => repositoryGraph(graph, facts, checked, unused)) :
         unavailableGraph(graph, 'stale');
     }
     if (code) {
@@ -965,7 +973,7 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
         while (limit > 0) {
           const checked = yield* verifySnapshot;
           if (!checked) return unavailable;
-          const rendered = renderSelection(selection, report, checked, current.indexed.sourceWindows, limit,
+          const rendered = renderSelection(selection, report, checked, limit,
             code.depth ?? walkDepths.get(code.operation));
           const size = Buffer.byteLength(JSON.stringify(rendered));
           if (size <= resultBytes) {
@@ -987,10 +995,8 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
         files: facts.files.length, lastUpdated: current.indexedAt };
       current.indexedLanguages = [...new Set(facts.files.map(file => file.language))].sort();
       current.pending = facts.unresolved.length;
-      current.unverified = facts.files.some(file => !current.roster.has(file.path) ||
-        file.digest !== 'sha256:' + current.roster.get(file.path));
       const report = projectReport(checkoutPath, code.operation, languages, snapshot, current);
-      return projectQuery(code, report, facts, checked, current.indexed.sourceWindows, unused);
+      return projectQuery(code, report, facts, checked, unused);
     }
     const impact = yield* native(engine => engine.impact(input.path, input.symbol));
     if (!impact.sourceDigest) return { state: 'unindexed' };
@@ -1003,7 +1009,7 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
       for (const row of rows) row.sha256 = current.roster.get(row.path);
     }
     if (moduleFacts) qualifyDefinitions(input.path, impact.symbols, moduleFacts);
-    const importers = moduleFacts && importingModules(input.path, moduleFacts, checked, current.indexed.sourceWindows);
+    const importers = moduleFacts && importingModules(input.path, moduleFacts, checked);
     return bounded({ state: 'ready', ...impact, ...(importers && { importers }), worktree: digest(checkout.root), digest: snapshot.files[0].sha,
       head: snapshot.head ?? null, omitted: snapshot.omitted, reused });
   });
@@ -1020,30 +1026,28 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
       return { ...structuredClone(retained.mapSample.result), observedAt: Date.now() };
     }
     return yield* engines.temporary(checkout.root, native => Effect.gen(function* () {
-      const { sourceWindows } = yield* native(engine => engine.index(rankedSources(snapshot.files).map(
+      yield* native(engine => engine.index(rankedSources(snapshot.files).map(
         ({ path, source, pathRank }) => ({ path, source, pathRank })), snapshot.head));
       const facts = yield* native(engine => engine.facts(true));
       const checked = yield* verify;
       if (!checked) return stale();
-      const result = yield* Effect.tryPromise(() => repositoryGraph(graph, facts, checked, sourceWindows));
+      const result = yield* Effect.tryPromise(() => repositoryGraph(graph, facts, checked));
       if (result.state === 'partial') retained.mapSample = { key, result: structuredClone(result) };
       return result;
     }));
   });
 
-  // Screen one text the way a source read does. Null means that no native analyzer covers the file.
+  // Null means that no native analyzer covers the file.
   const inspectDeclarations = Effect.fn('TraceDecay.inspectDeclarations')(function* (root, file, head) {
     const suffixes = new Set(catalog().languages.flatMap(row => row.extensions));
     if (!suffixes.has(placeSuffix(file.path))) return null;
     return yield* engines.temporary(root, native => Effect.gen(function* () {
       const { path } = file;
-      const { sourceWindows } = yield* native(engine => engine.index([
+      yield* native(engine => engine.index([
         { path, source: file.source.toString('utf8'), pathRank: 0 }], head ?? undefined));
       const facts = yield* native(engine => engine.facts(false));
-      const { indexed, windows } = sourceEvidence(facts.files, { files: [file] }, sourceWindows);
-      const view = indexed.get(path);
-      if (!view || windows.has(path)) return { released: false, definitions: null };
-      return { released: true, definitions: nativePlaces(file, view, facts.symbols).definitions };
+      const view = sourceEvidence(facts.files, { files: [file] }).get(path);
+      return view ? nativePlaces(file, view, facts.symbols).definitions : null;
     }));
   });
 
@@ -1096,10 +1100,9 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
       // also recognizes standalone CR and Unicode separators.
       if (/\r(?!\n)|[\u2028\u2029]/.test(text)) return unavailable;
       const admitted = yield* engines.temporary(root, native => Effect.gen(function* () {
-        const { sourceWindows } = yield* native(engine => engine.index([{ path, source: text, pathRank: 0 }], snapshot.head));
+        yield* native(engine => engine.index([{ path, source: text, pathRank: 0 }], snapshot.head));
         const facts = yield* native(engine => engine.facts(false));
-        const { indexed, windows } = sourceEvidence(facts.files, checked, sourceWindows);
-        return indexed.has(path) && !windows.has(path);
+        return sourceEvidence(facts.files, checked).has(path);
       }));
       if (!admitted) return unavailable;
       if (!(yield* confirmSample(snapshot.head, checked.files))) return stalePlaces;
@@ -1129,7 +1132,15 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
       const related = search ? suffixes : scripts.has(placeSuffix(path)) ? scripts : new Set();
       const terms = search ? { literals: [search], suffixes } : undefined;
       const snapshot = yield* capture(root, path, { terms, placeExtensions: related });
-      if (!snapshot) return generation || request.digest ? stalePlaces : unavailable;
+      if (!snapshot) {
+        if (search || generation || request.digest) return search ? unavailable : stalePlaces;
+        const boundary = yield* placeBoundary(root, path);
+        if (!boundary.limitation) return boundary;
+        const bytes = boundaryProgram(path, head, boundary);
+        if (!(yield* confirmSample(head ?? undefined, []))) return stalePlaces;
+        return { state: 'page', checkoutId, head, generation: digest(bytes), offset: 0, gzip: false, next: null,
+          data: bytes.toString('base64') };
+      }
       if (head !== (snapshot.head ?? null) || (request.digest && request.digest !== snapshot.files[0]?.sha)) return stalePlaces;
       if (search || page?.fingerprint !== snapshot.fingerprint || page.failed !== snapshot.failed || page.omitted !== snapshot.omitted) {
         const result = yield* engines.temporary(root, native =>
@@ -1197,7 +1208,7 @@ export function createWorker(project, api, editorDocuments, cache, limits = work
     repositories.set(root, entry);
     return yield* entry.reader.query(null, input);
   });
-  const read = frame => owner.read(dispatch(frame), () =>
+  const read = frame => owner.read(dispatch(frame), () => frame.input?.worldPlaces !== undefined ? timedOut :
     validWorldGraph(frame.input?.worldGraph) ? unavailableGraph(frame.input.worldGraph) : unavailable);
   const query = frame => {
     const projectRead = frame.repositoryRoot !== undefined || frame.input?.memoryRank !== undefined;
@@ -1230,7 +1241,8 @@ function serve() {
       worker = yield* acquireReader(Effect.try(() => createWorker(frame.project, loadStagedEngine(), undefined, frame.cache, workerReads)));
       return;
     }
-    const value = yield* worker.readWithin(frame).pipe(Effect.orElseSucceed(() => unavailable));
+    const value = yield* worker.readWithin(frame).pipe(Effect.catch(error =>
+      Effect.succeed(frame.input?.worldPlaces !== undefined && slowPlace(error) ? timedOut : unavailable)));
     const reply = { id: frame.id, value };
     yield* write(Buffer.byteLength(JSON.stringify(reply)) <= frameBytes ? reply : { id: frame.id, value: unavailable });
   });
@@ -1239,6 +1251,45 @@ function serve() {
 }
 
 const stalePlaces = Object.freeze({ state: 'stale' });
+
+function fileSize(bytes) {
+  const mib = Number(bytes) / (1024 * 1024);
+  return mib < 1024 ? mib.toFixed(1) + ' MiB' : (mib / 1024).toFixed(1) + ' GiB';
+}
+
+// Explains a listed file that the sampler could not read. A link is named and
+// never followed. A large file is described from its metadata.
+const placeBoundary = Effect.fn('TraceDecay.placeBoundary')(function* (root, path) {
+  const names = yield* git(root, ['--literal-pathspecs', 'ls-files', '--cached', '--others',
+    '--exclude-standard', '-z', '--', path]);
+  if (!names.split('\0').includes(path)) return unavailable;
+  const file = join(root, path);
+  return yield* Effect.tryPromise({ try: async () => {
+    if (await realpath(dirname(file)) !== dirname(file)) return unavailable;
+    const stat = await lstat(file, { bigint: true });
+    if (stat.isSymbolicLink()) {
+      const target = await readlink(file);
+      return { digest: digest(target), limitation: `This is a symbolic link to ${target}. The link is not followed.` };
+    }
+    if (stat.isFile() && stat.size > maxSourceBytes) return {
+      digest: digest(JSON.stringify([path, String(stat.size), String(stat.mtimeNs)])),
+      limitation: `This file is ${fileSize(stat.size)}. Files over ${fileSize(maxSourceBytes)} are not read. ` +
+        'The digest covers the size and time of the last change, not the contents.',
+    };
+    if (!stat.isFile()) return unavailable;
+    // A case-insensitive disk also answers to the old spelling of a renamed file.
+    if (await realpath(file) !== file) return missingFile;
+    await access(file, constants.R_OK);
+    return stalePlaces; // It is readable now, so it changed while it was sampled.
+  }, catch: error => error }).pipe(Effect.catch(error =>
+    Effect.succeed(['ENOENT', 'ENOTDIR'].includes(error?.code) ? missingFile : unreadable)));
+});
+
+function boundaryProgram(path, head, { digest, limitation }) {
+  return Buffer.from(JSON.stringify({ format: 'bramblewick.program/1', revision: head, dirty: null,
+    analyzer: 'TraceDecay', configuration: 'File details only.', limitations: [],
+    files: [{ path, digest, read: false, status: 'unsupported', definitions: [], diagnostics: [], limitations: [limitation] }] }));
+}
 
 // Compare only the captured bytes to HEAD. Git status/diff against the working
 // tree could execute a checkout's configured clean filters.
@@ -1266,8 +1317,7 @@ function nativePlaces(file, view, symbols, relations) {
   if (duplicates.size) limitations.push('Ambiguous declaration identities and their calls are omitted.');
   for (const row of symbols) {
     if (duplicates.has(row.id) || row.path !== file.path || !Number.isSafeInteger(row.startByte) ||
-        !Number.isSafeInteger(row.endByte) || row.startByte < 0 || row.endByte > view.indexedBytes ||
-        !view.contains(row)) continue;
+        !Number.isSafeInteger(row.endByte) || row.startByte < 0 || row.endByte > file.size) continue;
     const node = displaySymbol(row, view);
     if (!node) continue;
     const { id, name, kind, qualifiedName, startLine, endLine } = row;
@@ -1287,7 +1337,7 @@ function nativePlaces(file, view, symbols, relations) {
     const from = admitted.get(source);
     if (edge.kind !== 'calls' || !staticAuthorities.has(authority) || !from || !admitted.has(target) ||
         !Number.isSafeInteger(startByte) || !Number.isSafeInteger(endByte) || startByte >= endByte ||
-        startByte < from.row.startByte || endByte > from.row.endByte || !view.contains(edge)) continue;
+        startByte < from.row.startByte || endByte > from.row.endByte) continue;
     const site = referenceSite(edge, from.row, view, from.node);
     const line = site && view.callName(edge) ? site.line : undefined;
     const key = JSON.stringify([source, target, authority, line]);
@@ -1302,65 +1352,30 @@ function nativePlaces(file, view, symbols, relations) {
     ...(links.size && { nativeCalls: [...links.values()] }) };
 }
 
-// A filtered license header can precede a fully attested module. Require
-// the first comment to close inside the verified suffix. Preserve line
-// numbers without sending any bytes from the omitted header to TypeScript.
-function afterFilteredHeader(source, window) {
-  const start = source.length - window.suffixBytes;
-  if (window.prefixBytes < 2 || start <= window.prefixBytes ||
-      source[0] !== 47 || source[1] !== 42) return;
-  const end = source.indexOf('*/', 2);
-  if (end < start) return;
-  const newline = source.indexOf(10, end + 2);
-  if (newline < 0 || source.subarray(end + 2, newline).toString().trim()) return;
-  const lines = source.subarray(0, newline + 1).toString().match(/\r\n|[\r\n\u2028\u2029]/g);
-  return '\n'.repeat(lines.length) + source.subarray(newline + 1).toString('utf8');
-}
-
 const collectPlaces = Effect.fn('TraceDecay.collectPlaces')(function* (root, snapshot, runNative, { revision, scripts, suffixes }, request) {
   const { files, head } = snapshot;
   const inputs = rankedSources(files).filter(file => suffixes.has(placeSuffix(file.path)) &&
     isUtf8(file.source) && !file.source.includes(0));
   const limitations = ['Only a bounded sample of Git-listed working files is inspected. Other definitions and calls may be missing.'];
   const native = [], entries = [];
-  let filteredHeader;
   if (request.path && !inputs.some(file => file.path === request.path)) {
     native.push({ path: request.path, digest: files[0].sha, status: 'unsupported', definitions: [], diagnostics: [],
       limitations: ['No supported source analyzer is available for this file type or encoding.'] });
   } else if (inputs.length) {
-    const { sourceWindows } = yield* runNative(engine => engine.index(inputs.map(({ path, source, pathRank }) =>
+    yield* runNative(engine => engine.index(inputs.map(({ path, source, pathRank }) =>
       ({ path, source: source.toString('utf8'), pathRank })), head));
     const facts = yield* runNative(engine => engine.facts(false));
-    const { indexed, windows } = sourceEvidence(facts.files, snapshot, sourceWindows);
+    const indexed = sourceEvidence(facts.files, snapshot);
     const symbols = Map.groupBy(facts.symbols, row => row.path);
     for (const file of inputs) {
       const view = indexed.get(file.path);
       if (!view) continue;
-      const script = scripts.has(placeSuffix(file.path));
-      const window = windows.get(file.path);
-      if (window) {
-        if (request.search || file.path !== request.path) continue;
-        if (script) {
-          const text = afterFilteredHeader(file.source, window);
-          if (text) {
-            filteredHeader = file;
-            entries.push({ path: file.path, text });
-          }
-        } else {
-          const directory = nativePlaces(file, view, symbols.get(file.path) ?? []);
-          if (directory.definitions.length) {
-            directory.limitations.push('Declarations outside verified lines of filtered source and all call links were omitted. The digest identifies the complete checkout file.');
-            native.push(directory);
-          }
-        }
-        continue;
-      }
-      if (script) entries.push({ path: file.path, text: file.source.toString('utf8') });
+      if (scripts.has(placeSuffix(file.path))) entries.push({ path: file.path, text: file.source.toString('utf8') });
       else native.push(nativePlaces(file, view, symbols.get(file.path) ?? [], request.search ? undefined : facts.relations));
     }
   }
   if (entries.length + native.length < files.length || snapshot.failed) {
-    limitations.push('Unreadable, unsupported, sanitized or unverified sources are excluded from analysis.');
+    limitations.push('Unreadable, unsupported or unverified sources are excluded from analysis.');
   }
   if (request.path && ![...entries, ...native].some(file => file.path === request.path)) return null;
   const dirty = request.search ? null : yield* placeDirty(root, head, files);
@@ -1374,16 +1389,7 @@ const collectPlaces = Effect.fn('TraceDecay.collectPlaces')(function* (root, sna
   const { analyze } = yield* Effect.tryPromise(() => import('../../dashboard/scripts/bramblewick-index/analyze.mjs'));
   const entryPath = request.path && snapshot.omitted ? request.path : undefined;
   if (entryPath) limitations.push('Only this file and its relative imports available in the sample are included.');
-  function compile(inputs) {
-    const program = analyze(inputs, { ...metadata, entryPath });
-    if (filteredHeader) {
-      const file = program.files.find(row => row.path === filteredHeader.path);
-      file.digest = filteredHeader.sha;
-      if (file.status === 'analyzed') file.status = 'partial';
-      file.limitations.push('A filtered opening comment was omitted. The digest identifies the complete checkout file.');
-    }
-    return program;
-  }
+  const compile = inputs => analyze(inputs, { ...metadata, entryPath });
   const program = compile(entries);
   if (request.search) return searchPlaces([...program.files, ...native], request);
   const bytes = Buffer.from(JSON.stringify(program));
@@ -1408,7 +1414,7 @@ function searchPlaces(files, { checkoutId, head, search, offset = 0 }) {
   const result = { state: 'search', checkoutId, head, next: null, hits: matches.slice(offset, offset + 40),
     limitations: [
       'Partial name search across sampled JavaScript and TypeScript implementations and TraceDecay symbols.',
-      'Unverified and sanitized files are skipped. Working edits may reorder later pages.',
+      'Unverified files are skipped. Working edits may reorder later pages.',
     ] };
   while (Buffer.byteLength(JSON.stringify(result)) > resultBytes - 16) result.hits.pop();
   if (offset + result.hits.length < matches.length) result.next = offset + result.hits.length;
@@ -1424,8 +1430,8 @@ function unavailableGraph(query, state = 'unavailable', filesListed = 0, noCode 
         'TraceDecay graph evidence is unavailable for this checkout.'] } };
 }
 
-function generationCensus({ nodes, edges, files, indexedLanguages, pending, unverified }, lastUpdated) {
-  return { stats: { nodes, edges, files, lastUpdated }, indexedLanguages, pending, unverified };
+function generationCensus({ nodes, edges, files, indexedLanguages, pending }, lastUpdated) {
+  return { stats: { nodes, edges, files, lastUpdated }, indexedLanguages, pending };
 }
 
 function projectReport(checkoutPath, operation, languages, snapshot, current) {
@@ -1447,8 +1453,6 @@ function projectReport(checkoutPath, operation, languages, snapshot, current) {
   ];
   if (!indexed) limitations.push('This worker has no retained generation for this checkout.');
   if (stale) limitations.push('The checkout differs from the retained generation.');
-  if (current?.unverified) limitations.push('Sanitized files omit declarations outside verified unchanged lines and imports without source spans.');
-  if (coverage?.filesWithheld) limitations.push(coverage.filesWithheld + ' files were withheld by source sanitization.');
   if (coverage?.filesPartial) limitations.push(coverage.filesPartial + ' files have partial extraction.');
   if (coverage?.edgeAbstentions) limitations.push(coverage.edgeAbstentions + ' parser relations could not be bound.');
   if (coverage?.testAttributionLimited) limitations.push('Native test attribution exceeded its work budget.');
@@ -1483,18 +1487,10 @@ function projectReport(checkoutPath, operation, languages, snapshot, current) {
   };
 }
 
-function visibleSpan(row, window) {
-  return !window || row.endByte <= window.prefixBytes ||
-    (row.startByte >= window.sanitizedBytes - window.suffixBytes && row.endByte <= window.sanitizedBytes);
-}
-
-function coordinates(file, window, language) {
+function coordinates(file, language) {
   const bytes = file.source;
   // Keep raw byte offsets and checksums intact. The editor's first line starts after the UTF-8 signature.
   const firstTextByte = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? 3 : 0;
-  const suffix = window ? window.sanitizedBytes - window.suffixBytes : Infinity;
-  const checkoutByte = offset => offset < suffix ? offset : offset + bytes.length - window.sanitizedBytes;
-  const contains = row => visibleSpan(row, window);
   let lines;
   function lineOffsets() {
     if (!lines) {
@@ -1516,8 +1512,8 @@ function coordinates(file, window, language) {
   function declaration(row) {
     const lines = lineOffsets();
     // Published chunks can absorb neighboring whitespace windows.
-    let startByte = Math.max(checkoutByte(row.startByte), lines[row.startLine - 1]);
-    let endByte = Math.min(checkoutByte(row.endByte), lines[row.endLine] ?? bytes.length);
+    let startByte = Math.max(row.startByte, lines[row.startLine - 1]);
+    let endByte = Math.min(row.endByte, lines[row.endLine] ?? bytes.length);
     const space = byte => byte === 32 || (byte >= 9 && byte <= 13);
     while (startByte < endByte && space(bytes[startByte])) startByte++;
     while (endByte > startByte && space(bytes[endByte - 1])) endByte--;
@@ -1526,33 +1522,25 @@ function coordinates(file, window, language) {
     return { startColumn: start.column, endColumn: end.column };
   }
   // The spelling at a call site can differ from the resolved declaration.
-  // Only expose a single identifier wholly inside a verified source window.
+  // Only expose a single identifier.
   function callName(edge) {
     const length = edge.endByte - edge.startByte;
-    if (length <= 0 || length > 512 * 3 || !contains(edge)) return null;
-    const start = checkoutByte(edge.startByte);
-    const token = bytes.toString('utf8', start, start + length);
+    if (length <= 0 || length > 512 * 3) return null;
+    const token = bytes.toString('utf8', edge.startByte, edge.endByte);
     return token.length <= 512 && /^[$_\p{ID_Start}][$\p{ID_Continue}]*$/u.test(token) ? token : null;
   }
-  return { contains, declaration, callName, language, digest: file.sha, indexedBytes: window?.sanitizedBytes ?? bytes.length,
-    get end() { return position(bytes.length); }, position: offset => position(checkoutByte(offset)) };
+  return { declaration, callName, language, digest: file.sha, get end() { return position(bytes.length); }, position };
 }
 
-function sourceEvidence(files, snapshot, sourceWindows) {
+// Coordinates for each indexed file whose digest matches the captured bytes.
+function sourceEvidence(files, snapshot) {
   const sources = new Map(snapshot.files.map(file => [file.path, file]));
-  const windows = new Map(sourceWindows?.map(row => [row.path, row]));
   const indexed = new Map();
   for (const file of files) {
     const captured = sources.get(file.path);
-    if (!captured) continue;
-    const checkoutDigest = 'sha256:' + captured.sha;
-    const window = windows.get(file.path);
-    if (window) {
-      if (window.checkoutDigest !== checkoutDigest || window.sanitizedDigest !== file.digest) continue;
-    } else if (file.digest !== checkoutDigest) continue;
-    indexed.set(file.path, coordinates(captured, window, file.language));
+    if (captured && file.digest === 'sha256:' + captured.sha) indexed.set(file.path, coordinates(captured, file.language));
   }
-  return { indexed, windows };
+  return indexed;
 }
 
 function unresolvedBySymbol(references, symbols, within) {
@@ -1566,23 +1554,21 @@ function unresolvedBySymbol(references, symbols, within) {
   return counts;
 }
 
-function* checkedImports(facts, indexed, windows, sizes) {
+function* checkedImports(facts, indexed, sizes) {
   for (const row of facts.imports) {
-    const file = indexed.get(row.path);
-    if (row.moduleChecked !== true || !file || windows.has(row.path)) continue;
+    if (row.moduleChecked !== true || !indexed.has(row.path)) continue;
     const { statementStart: startByte, statementEnd: endByte } = row;
     if (Number.isSafeInteger(startByte) && Number.isSafeInteger(endByte) &&
-        startByte >= 0 && startByte < endByte && endByte <= sizes.get(row.path) &&
-        file.contains({ startByte, endByte })) yield row;
+        startByte >= 0 && startByte < endByte && endByte <= sizes.get(row.path)) yield row;
   }
 }
 
-function importingModules(path, facts, snapshot, sourceWindows) {
-  const { indexed, windows } = sourceEvidence(facts.files, snapshot, sourceWindows);
-  if (!indexed.has(path) || windows.has(path)) return;
+function importingModules(path, facts, snapshot) {
+  const indexed = sourceEvidence(facts.files, snapshot);
+  if (!indexed.has(path)) return;
   const sizes = new Map(snapshot.files.map(file => [file.path, file.size]));
   const imports = new Map();
-  for (const row of checkedImports(facts, indexed, windows, sizes)) {
+  for (const row of checkedImports(facts, indexed, sizes)) {
     if (row.targetPath !== path || row.path === path) continue;
     const file = indexed.get(row.path);
     const { line } = file.position(row.statementStart);
@@ -1621,19 +1607,17 @@ function nativeStructure(path, file, nodes, edges) {
 
 // Only exact file doors need individual profiles. A folder's verified native
 // declarations are projected by the world using its visible ownership tree.
-async function streetBuildings(paths, sources, indexed, windows, nodes, edges) {
+async function streetBuildings(paths, sources, indexed, nodes, edges) {
   const buildings = [];
   for (const path of new Set(paths)) {
     if (!indexed.has(path)) continue;
     const file = sources.get(path);
-    const window = windows.get(path);
     if (!/\.[cm]?[jt]sx?$/i.test(path)) {
-      if (!window) buildings.push(nativeStructure(path, file, nodes, edges));
+      buildings.push(nativeStructure(path, file, nodes, edges));
       continue;
     }
-    const { source } = file;
-    const text = window ? afterFilteredHeader(source, window) : source.toString('utf8');
-    if (text === undefined || text.includes('\0')) continue;
+    const text = file.source.toString('utf8');
+    if (text.includes('\0')) continue;
     const { sourceStructure } = await import('../../dashboard/scripts/bramblewick-index/structure.mjs');
     const profile = sourceStructure(path, text);
     if (profile) buildings.push({ path, ...profile });
@@ -1641,8 +1625,8 @@ async function streetBuildings(paths, sources, indexed, windows, nodes, edges) {
   return buildings;
 }
 
-async function repositoryGraph(query, facts, snapshot, sourceWindows, unused) {
-  const { indexed, windows } = sourceEvidence(facts.files, snapshot, sourceWindows);
+async function repositoryGraph(query, facts, snapshot, unused) {
+  const indexed = sourceEvidence(facts.files, snapshot);
   if (!indexed.size) return unavailableGraph(query, 'unavailable', snapshot.listed);
   const sources = new Map(snapshot.files.map(file => [file.path, file]));
   const nodes = new Map(), candidates = new Map();
@@ -1650,8 +1634,7 @@ async function repositoryGraph(query, facts, snapshot, sourceWindows, unused) {
   const identifier = value => typeof value === 'string' && value.length > 0 && value.length <= 2048;
   const kind = value => typeof value === 'string' && value.length > 0 && value.length <= 128;
   const within = (row, path) => Number.isSafeInteger(row.startByte) && Number.isSafeInteger(row.endByte) &&
-    row.startByte >= 0 && row.endByte >= row.startByte && row.endByte <=
-      (windows.get(path)?.sanitizedBytes ?? sources.get(path)?.size ?? 0) && indexed.get(path)?.contains(row);
+    row.startByte >= 0 && row.endByte >= row.startByte && indexed.has(path) && row.endByte <= sources.get(path).size;
   // Inspect identities before verification: an invalid duplicate must not make
   // its valid peer appear unambiguous, or overwrite a canonical file node.
   for (const row of facts.symbols) {
@@ -1696,11 +1679,11 @@ async function repositoryGraph(query, facts, snapshot, sourceWindows, unused) {
     return id;
   }
   const sizes = new Map(snapshot.files.map(file => [file.path, file.size]));
-  for (const row of checkedImports(facts, indexed, windows, sizes)) {
+  for (const row of checkedImports(facts, indexed, sizes)) {
     if (nodes.has(row.targetSymbol)) {
       relation(fileNode(row.path), row.targetSymbol, 'imports', 'name_resolved');
     }
-    if (row.targetPath !== row.path && indexed.has(row.targetPath) && !windows.has(row.targetPath)) {
+    if (row.targetPath !== row.path && indexed.has(row.targetPath)) {
       relation(fileNode(row.path), fileNode(row.targetPath), 'imports', 'module_resolved');
     }
   }
@@ -1729,13 +1712,12 @@ async function repositoryGraph(query, facts, snapshot, sourceWindows, unused) {
   ];
   if (indexed.size < snapshot.files.length) limitations.push('Some captured files had no matching native source digest.');
   if (snapshot.failed) limitations.push('Some source files could not be read safely.');
-  if (windows.size) limitations.push('Sanitized source windows limit which symbols and imports can be verified.');
   if (conflicts.size) limitations.push('Conflicting native node identities and their relations are excluded.');
   if (facts.relations.some(edge => !staticAuthorities.has(edge.authority))) {
     limitations.push('Dynamic, heuristic, and unsupported relation authorities are excluded.');
   }
   if (facts.imports.some(row => row.moduleChecked !== true)) limitations.push('Unresolved imports are excluded.');
-  const buildings = await streetBuildings(query.paths, sources, indexed, windows, nodes, ordered);
+  const buildings = await streetBuildings(query.paths, sources, indexed, nodes, ordered);
   const result = { checkoutId: query.checkoutId, head: snapshot.head ?? null, generation: snapshot.fingerprint,
     ...(buildings.length && { buildings }),
     observedAt: Date.now(), state: 'partial', nodes: [...visible.values()].map(node =>
@@ -1869,9 +1851,9 @@ function appendDisplayReferences({ result, target, members, unresolved, ids, lim
   }
 }
 
-function renderSelection(selection, report, snapshot, sourceWindows, limit, depth) {
+function renderSelection(selection, report, snapshot, limit, depth) {
   if (selection.state === 'unavailable') return unavailable;
-  const { indexed } = sourceEvidence(selection.files, snapshot, sourceWindows);
+  const indexed = sourceEvidence(selection.files, snapshot);
   if (indexed.size !== selection.files.length) return unavailable;
   const symbols = new Map();
   const { memberCalls } = selection;
@@ -1879,7 +1861,7 @@ function renderSelection(selection, report, snapshot, sourceWindows, limit, dept
       selection.symbols[0]?.kind === 'method' && !memberCalls) return unavailable;
   for (const row of [...selection.symbols, ...(memberCalls?.sources ?? [])]) {
     const file = indexed.get(row.path);
-    if (!file?.contains(row)) return unavailable;
+    if (!file) return unavailable;
     const node = displaySymbol(row, file);
     if (!node) return unavailable;
     symbols.set(row.id, { node, row, file });
@@ -1939,10 +1921,9 @@ function reviewableJavaMethod(row) {
 // query only, veto candidates mentioned anywhere else in Git-visible text.
 // This includes untracked sources outside the sample and deliberately lets
 // comments suppress suggestions. A failed or over-budget scan fails closed.
-const unusedFunctions = Effect.fn('TraceDecay.unusedFunctions')(function* (root, paths, facts, { coverage, sourceWindows, partialPaths }) {
+const unusedFunctions = Effect.fn('TraceDecay.unusedFunctions')(function* (root, paths, facts, { coverage, partialPaths }) {
   if (coverage.resultLimitReached) return yield* Effect.fail(new Error('Incomplete extraction'));
   const eligible = new Set(paths);
-  const windows = new Map(sourceWindows?.map(row => [row.path, row]));
   // A test reachability budget limits the transitive join. Native roots
   // still identify every potential test without traversing any calls.
   if (coverage.testAttributionLimited) for (const row of facts.symbols) {
@@ -1958,7 +1939,7 @@ const unusedFunctions = Effect.fn('TraceDecay.unusedFunctions')(function* (root,
   for (const row of facts.imports) if (row.targetSymbol) used.add(row.targetSymbol);
   const pending = new Set(facts.unresolved.map(row => row.name.split(/::|\./).at(-1)));
   const java = new Set(facts.files.filter(file => file.language === 'java').map(file => file.path));
-  const candidates = facts.symbols.filter(row => eligible.has(row.path) && visibleSpan(row, windows.get(row.path)) &&
+  const candidates = facts.symbols.filter(row => eligible.has(row.path) &&
     (row.kind === 'function' || (java.has(row.path) && reviewableJavaMethod(row))) &&
     row.visibility === 'private' && !row.test && !row.potentialTest && !used.has(row.id) && !pending.has(row.name) &&
     /^[a-zA-Z_]\w{0,127}$/.test(row.name) && !/^(main|init|__.*__|test_.*)$/.test(row.name))
@@ -1996,17 +1977,15 @@ function nameScorer(terms) {
 }
 
 // File-wide reads that rank or list declarations. They never follow edges.
-function projectQuery(query, report, facts, snapshot, sourceWindows, unused) {
+function projectQuery(query, report, facts, snapshot, unused) {
   const { operation } = query;
   const { limitations } = report.coverage;
-  const { indexed, windows } = sourceEvidence(facts.files, snapshot, sourceWindows);
+  const indexed = sourceEvidence(facts.files, snapshot);
   if (query.filePath && !indexed.has(query.filePath)) return unavailable;
   if (!indexed.size) return unavailable;
   if (unused?.withheld)
     limitations.push('No hints were evaluated because complete extraction of the requested file could not be verified.');
-  else if (operation === 'dead-code' && windows.has(query.filePath))
-    limitations.push('Only declarations entirely outside the redacted region were eligible for review.');
-  const symbols = new Map(facts.symbols.filter(row => indexed.get(row.path)?.contains(row)).map(row => [row.id, row]));
+  const symbols = new Map(facts.symbols.filter(row => indexed.has(row.path)).map(row => [row.id, row]));
   const declarations = [...symbols.values()].filter(row =>
     !['file', 'use', 'annotation_usage', 'include', 'decorator', 'export'].includes(row.kind))
     .sort((a, b) => a.path.localeCompare(b.path) || a.startLine - b.startLine || a.startByte - b.startByte);
@@ -2029,7 +2008,7 @@ function projectQuery(query, report, facts, snapshot, sourceWindows, unused) {
   if (operation === 'dependencies') {
     for (const row of facts.imports) {
       const { path, statementStart, statementEnd } = row;
-      if (!indexed.has(path) || windows.has(path) || statementStart === undefined || statementEnd === undefined) continue;
+      if (!indexed.has(path) || statementStart === undefined || statementEnd === undefined) continue;
       const id = 'import:' + path + ':' + statementStart;
       if (!statements.has(id)) statements.set(id, row);
     }
@@ -2077,8 +2056,7 @@ function projectQuery(query, report, facts, snapshot, sourceWindows, unused) {
         if (query.direction === 'imported-by' && to === query.filePath) related.add(from);
       }
       for (const { path, specifier, targetPath, moduleChecked } of facts.imports) {
-        const file = indexed.get(path);
-        if (!file || windows.has(path)) continue;
+        if (!indexed.has(path)) continue;
         if (targetPath) {
           if (indexed.has(targetPath)) dependency(path, targetPath);
           continue;
@@ -2098,7 +2076,7 @@ function projectQuery(query, report, facts, snapshot, sourceWindows, unused) {
       for (const path of [...related].slice(0, fileLimit)) paths.add(path);
       const included = path => related.has(path) && paths.has(path);
       for (const row of declarations) if (included(row.path)) add(row.id);
-      for (const path of paths) if (included(path) && !windows.has(path)) add(addFileNode(path));
+      for (const path of paths) if (included(path)) add(addFileNode(path));
       for (const [id, row] of statements) {
         const { path, specifier: name } = row;
         if (!included(path)) continue;

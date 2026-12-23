@@ -1,5 +1,5 @@
 //! Bounded read of the same sealed occurrences and relations used by impact.
-//! Byte spans refer exclusively to the sanitized file digest returned with them.
+//! Byte spans refer exclusively to the file digest returned with them.
 
 use std::collections::BTreeMap;
 
@@ -9,7 +9,7 @@ use tracedecay_code_index::chunks::{CodeIndexImportEvidenceV1, CodeIndexUnresolv
 use tracedecay_code_index::languages::{LanguageRegistry, StaticLanguageRegistry};
 use tracedecay_code_index::lineage::LineageSymbolRecordV1;
 use tracedecay_domain::{
-    CanonicalRelationEdgeV1, SanitizedCodeFileV1, SnapshotFileDispositionV1, SourceSpan,
+    CanonicalRelationEdgeV1, CodeSnapshotFileV1, SnapshotFileDispositionV1, SourceSpan,
     SymbolOccurrenceId,
 };
 
@@ -114,7 +114,7 @@ pub struct Facts {
     pub unresolved: Vec<Reference>,
 }
 
-pub(crate) fn file(row: &SanitizedCodeFileV1) -> Result<File> {
+pub(crate) fn file(row: &CodeSnapshotFileV1) -> Result<File> {
     let language = row
         .language
         .as_ref()

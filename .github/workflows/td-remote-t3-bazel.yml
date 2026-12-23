@@ -13,7 +13,6 @@ on:
       - "crates/tracedecay-process-resources/**"
       - "crates/tracedecay-code-index/**"
       - "crates/tracedecay-code-extraction/**"
-      - "crates/tracedecay-privacy/**"
       - "dashboard/src/workspaces/agents/**"
       - "dashboard/scripts/bramblewick-*/**"
       - "dashboard/package.json"
@@ -161,8 +160,7 @@ jobs:
             plugin/t3/test/standalonePortable.test.mjs plugin/t3/test/hostedStartup.test.mjs \
             plugin/t3/test/peerActivityPaired.test.mjs \
             plugin/t3/test/standalone{Conversation,Decisions,HistoryCommands}.test.mjs \
-            plugin/t3/test/storedCredentials.test.mjs \
-            plugin/t3/test/providerHook.test.mjs plugin/t3/test/hook{Admission,Boundary,Credentials}.test.mjs plugin/t3/test/openCodeHook.test.mjs \
+            plugin/t3/test/providerHook.test.mjs plugin/t3/test/hook{Admission,Boundary,Text}.test.mjs plugin/t3/test/openCodeHook.test.mjs \
             plugin/t3/test/automation*.test.mjs plugin/t3/test/codegraph.test.mjs
 
       - name: Exercise editor snapshots, MCP, cancellation and worker teardown

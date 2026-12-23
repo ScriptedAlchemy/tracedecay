@@ -285,7 +285,7 @@ export interface FileChange extends CheckoutAddress {
     readonly standing: 'landed' | 'already' | 'undone' | 'replaced' | 'changed' | 'absent' | null;
   } | null;
   readonly checkpoint: { readonly commit: string; readonly at: number } | null;
-  readonly shape: 'text' | 'binary' | 'large' | 'filtered' | 'special' | 'withheld';
+  readonly shape: 'text' | 'binary' | 'large' | 'filtered' | 'special';
   readonly added: number | null;
   readonly removed: number | null;
   readonly endings: boolean;
@@ -346,7 +346,7 @@ export interface PlaceHit {
 }
 export type PlaceResult =
   | { state: 'stale' }
-  | { state: 'unavailable'; cause?: 'timeout' }
+  | { state: 'unavailable'; cause?: 'timeout' | 'missing' | 'unreadable' }
   | FileChange
   | FileReach
   | (CheckoutAddress & { state: 'unchanged'; path: string; revision: string })

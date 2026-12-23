@@ -78,7 +78,7 @@ function fixture() {
       selection: 'file', symbols: [], callers: [], tests: [], omitted: 0,
       coverage: {
         state: 'partial', scope: 'supplied_files', relationSemantics: 'static_candidates',
-        filesListed: 1, filesIndexed: 1, filesPartial: 0, filesUnsupported: 0, filesWithheld: 0,
+        filesListed: 1, filesIndexed: 1, filesPartial: 0, filesUnsupported: 0,
         edgeAbstentions: 0, testProviderState: 'none', testAttributionLimited: false, resultLimitReached: false,
       },
     };
@@ -461,27 +461,16 @@ test('a complete echo of the note cannot persist in generated advice', () =>
     assert.equal(host.calls.length, 1);
   })));
 
-test('a credential in a saved note never reaches the review model, its receipt or its answer', () =>
+test('a review sends the saved note and keeps the answer as written', () =>
   Effect.runPromise(Effect.gen(function* () {
-    const bindings = [];
-    for (const secret of ['482913', '730264']) {
-      const app = fixture();
-      app.live.note = 'Use password=' + secret + ' for the adapter.';
-      app.live.generate = () => {
-        bindings.push(JSON.stringify([...app.receipts]));
-        return Effect.succeed({ ...recommendation, explanation: 'Remove password=' + secret + ' first.' });
-      };
-      app.live.onReceiptCommit = () => bindings.push(JSON.stringify([...app.receipts]));
-      const plan = yield* app.request();
-      const settled = yield* app.run(plan.jobs[0]);
-      const answer = yield* app.read();
-      assert.equal(answer.state, 'ready');
-      assert.match(answer.explanation, /^Remove \[TraceDecay redacted: credential assignment\] first\.$/);
-      assert.equal(app.calls.length, 1);
-      assert.match(app.calls[0].prompt, /for the adapter/);
-      const everything = JSON.stringify([app.calls, plan, settled, answer]) + bindings.join('');
-      assert.ok(!everything.includes(secret));
-    }
+    const app = fixture();
+    app.live.note = 'Use password=482913 for the adapter.';
+    app.live.generate = () => Effect.succeed({ ...recommendation, explanation: 'Remove password=482913 first.' });
+    const plan = yield* app.request();
+    yield* app.run(plan.jobs[0]);
+    const answer = yield* app.read();
+    assert.deepEqual([answer.state, answer.explanation], ['ready', 'Remove password=482913 first.']);
+    assert.ok(app.calls[0].prompt.includes(app.live.note));
   })));
 
 test('an expired request can be cleared before or after the queue drains without replay', () =>

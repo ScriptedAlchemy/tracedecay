@@ -5,7 +5,6 @@ import * as Effect from 'effect/Effect';
 import * as Option from 'effect/Option';
 import * as Schedule from 'effect/Schedule';
 import * as Schema from 'effect/Schema';
-import { hasRedaction, redactCredentials } from './core/credentials.ts';
 import { captureGapRequest, conversationFrameBytes, decodeHistoryBody, type EvidenceGapBody } from './historyArchive.ts';
 import { advanceCapture, captureRequest, checkCapture, ensureCaptureSchema, handleCaptureRequest, requireCaptureLedger } from './historyCapture.ts';
 import { exportHistory, exportRequest } from './historyExport.ts';
@@ -67,16 +66,6 @@ export const decodeHistoryFrame = Effect.fn('TraceDecay.decodeHistoryFrame')(fun
   if (frame.byteLength > conversationFrameBytes) return yield* invalidInput();
   const json = yield* parseHistoryFrame(frame);
   return yield* decodeRequest(json).pipe(Effect.mapError(invalidInput));
-});
-
-// Text reaches the file, its revision digest and every later read only after
-// this. A marker can outgrow the text limit, so the result is decoded again.
-const redactRequest = Effect.fn('TraceDecay.redactHistoryRequest')(function* (input: StandaloneHistoryRequest) {
-  if (input.operation === 'publish')
-    return yield* decodeRequest({ ...input, summary: redactCredentials(input.summary) });
-  if (input.operation !== 'record') return input;
-  return yield* decodeRequest({ ...input,
-    messages: input.messages.map(message => ({ ...message, text: redactCredentials(message.text) })) });
 });
 
 type GapRun = Omit<CurrentRun, 'body'> & { readonly body: EvidenceGapBody };
@@ -179,8 +168,7 @@ const applyRequest = Effect.fn('TraceDecay.applyHistoryRequest')(function* (
   if (capturing) {
     const cursor = yield* advanceCapture(db, scope, input.consentRevision, input.cursor);
     return 'gap' in body ? { state: 'evidence-gap', ...evidenceGap({ runId, revision, body }), cursor }
-      : { runId, revision, sources: citations({ runId, revision, body }), published: false, cursor,
-          ...(body.messages.some(({ text }) => hasRedaction(text)) && { credentialsRedacted: true }) };
+      : { runId, revision, sources: citations({ runId, revision, body }), published: false, cursor };
   }
   if ('gap' in body) return yield* invalidRecord();
   return { runId, revision, sources: citations({ runId, revision, body }), published: true };
@@ -285,7 +273,7 @@ const historyTransaction = Effect.fn('TraceDecay.historyTransaction')(function* 
 export const conversationHistory = Effect.fn('TraceDecay.conversationHistory')(function* <E>(
   file: string, request: unknown, checkout: Effect.Effect<string, E>,
 ) {
-  const input = yield* decodeRequest(request).pipe(Effect.flatMap(redactRequest), Effect.mapError(invalidInput));
+  const input = yield* decodeRequest(request).pipe(Effect.mapError(invalidInput));
   const project = yield* checkout;
   const scope = hash([project, input.provider, input.sessionId]);
   if (input.operation === 'import') {
@@ -307,7 +295,7 @@ export const conversationHistory = Effect.fn('TraceDecay.conversationHistory')(f
   }));
 });
 
-/** Redact message text before admission, which runs while the writer lock is held. */
+/** Runs while the writer lock is held. */
 export type CaptureAdmission = (state: { readonly cursor: number; readonly consentRevision: string }) => unknown;
 
 export const captureHistory = Effect.fn('TraceDecay.captureHistory')(function* <E>(

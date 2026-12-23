@@ -427,7 +427,7 @@ test('renames, new files, deletions and conflicts keep their own evidence', asyn
   assert.equal(conflict.before.blob, git('rev-parse', 'main:both.ts'));
 });
 
-test('binary, large, filtered and secret content never sends lines', async t => {
+test('binary, large and Git-filtered content never sends lines, and a credential is shown like any other text', async t => {
   const token = 'ghp_' + 'aB3dE5fG7h'.repeat(4).slice(0, 36);
   const { root, git, write, change } = await fixture(t, {
     'image.bin': Buffer.from([1, 0, 2]), 'large.txt': 'small\n', 'secret.ts': source, 'notes.md': 'hello\n',
@@ -440,17 +440,19 @@ test('binary, large, filtered and secret content never sends lines', async t => 
   await write('secret.ts', source + `const key = '${token}';\n`);
   await write('stored.dat', 'real\n');
   await write('private.ts', source);
-  for (const [path, shape] of [['image.bin', 'binary'], ['large.txt', 'large'], ['secret.ts', 'withheld'], ['stored.dat', 'filtered']]) {
+  for (const [path, shape] of [['image.bin', 'binary'], ['large.txt', 'large'], ['stored.dat', 'filtered']]) {
     const result = await change(path);
     assert.deepEqual([path, result.shape, result.rows, result.declarations], [path, shape, [], null]);
-    assert.ok(!JSON.stringify(result).includes(token));
   }
+  const secret = await change('secret.ts');
+  assert.equal(secret.shape, 'text');
+  assert.ok(text(secret.rows).includes(`+const key = '${token}';`));
   await assert.rejects(access(join(root, 'RAN')));
   assert.equal((await change('private.ts')).state, 'unavailable');
   await write('notes.md', 'hello there\n');
   assert.deepEqual(text((await change('notes.md')).rows), ['-hello', '+hello there']);
   await write('notes.md', 'token ' + token + '\n');
-  assert.deepEqual((await change('notes.md')).shape, 'withheld');
+  assert.deepEqual(text((await change('notes.md')).rows), ['-hello', '+token ' + token]);
   await write('notes.md', 'hello\r\n');
   const endings = await change('notes.md');
   assert.deepEqual([endings.endings, endings.added, endings.removed, endings.dirty], [true, 0, 0, true]);

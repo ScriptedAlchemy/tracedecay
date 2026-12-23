@@ -47,7 +47,7 @@
   font: .82rem/1.4 ui-monospace, monospace;
   color: #d6bb96;
 }
-.td-symbol-address > :first-child { max-height: 2.8em; overflow: auto; color: #ffde8c; }
+.td-symbol-address > :first-child { max-height: 4.2em; overflow: auto; color: #ffde8c; }
 .td-symbols header strong { min-width: 0; max-height: 2.6em; overflow: auto; }
 .td-symbol-playback p { font-size: .8rem; margin: .3rem 0; }
 .td-symbol-playback + ol { max-height: 6.3rem; overflow-y: auto; }

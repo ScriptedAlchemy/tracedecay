@@ -169,9 +169,7 @@ requested file only parsed in part, coverage explains that all hints were
 withheld. Other files remain queryable. When computing which tests can
 reach each function exceeds the work budget, the reader still excludes
 every possible test root identified by file path or annotation. The
-separate test reachability query remains unavailable in that case. For a
-redacted file, only declarations fully within the verified prefix or suffix
-can appear. Inspect coverage and source digests before acting.
+separate test reachability query remains unavailable in that case. Inspect coverage and source digests before acting.
 
 After an edit, rerun `dead-code` for the file. Before removing a candidate,
 check the source for callbacks, overrides, macro dispatch, and top-level calls
@@ -214,7 +212,7 @@ explains each difference using the numbered rules below.
 ## Preserved evidence
 
 - Resolved calls report the spelling of a single identifier at the verified
-  call site. A span crossing a redaction or containing a larger expression
+  call site. A span containing a larger expression
   supplies no inferred name. File imports report the module specifier, and
   binding imports report the imported name.
 
@@ -311,7 +309,7 @@ route. An empty group under that limit cannot rule out reaching tests.
 
 | Fixture | How to interpret the evidence |
 | --- | --- |
-| JavaScript | The native catalog groups JavaScript under TypeScript. A sanitized line was absent from the outline. The next line retained its original UTF-16 call column and the digest covered the checkout bytes. |
+| JavaScript | The native catalog groups JavaScript under TypeScript. Calls retained their UTF-16 columns and the digest covered the checkout bytes. |
 | Python | A file with a broken trailing declaration retained its complete function and reported partial extraction. After the call is removed, the native reader keeps the named import and its reverse dependency while the target declaration exists. Removing that declaration invalidates the binding. Coverage identifies unresolved imports. |
 | Go | Same-package calls can bind even when a second package declares the same name. Cross-package calls also need the module prefix. The reader prioritizes the nearest Git-visible `go.mod` for a selected Go file and checks its bytes for freshness. A qualified call has a position but no inferred single-identifier spelling. |
 | Rust | The explicit `crate::defs::greet` binding selected the specified module. The fork chose the other declaration on the fixture. With 220 direct callers and a limit of 200, both the caller and search answers reached the frame budget and reported truncation. |

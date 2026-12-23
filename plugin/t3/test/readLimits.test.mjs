@@ -41,7 +41,7 @@ async function fixture(t) {
           exports.release = resolve;
           exports.started();
         });
-        return { sourceWindows: [] };
+        return {};
       }
       indexRetained() { return this.index(); }
       async impact() { return { sourceDigest: 'fixture', symbols: [], callers: [], tests: [] }; }
@@ -138,6 +138,29 @@ for (const [name, limits] of [['default', undefined], ['configured', { deadlineM
     assert.equal((await worker.query({ worktreePath: null, input })).state, 'ready');
   });
 }
+
+test('a room that runs out of time says so', async t => {
+  const { api, hold, project } = await fixture(t);
+  api.catalog = () => ({ revision: 'fixture', languages: [{ name: 'rust', extensions: ['rs'] }, { name: 'typescript', extensions: ['ts'] }] });
+  const worker = createWorker(project, api);
+  t.after(() => worker.close());
+  await worker.ready;
+  const environmentId = 'slow';
+  const { checkoutId, head } = await worker.query({ worktreePath: null, input: { survey: { environmentId, directory: '', offset: 0, branches: false } } });
+  const ask = { worktreePath: null, input: { worldPlaces: { environmentId, checkoutId, head, path: input.path } } };
+  const late = { state: 'unavailable', cause: 'timeout' };
+  const started = hold();
+  const first = worker.query(ask);
+  await started;
+  assert.deepEqual(await worker.query(ask), late, 'the reader is still busy with an earlier room');
+  api.release();
+  await first;
+  const { CodeEngine } = api;
+  t.mock.method(CodeEngine.prototype, 'index', async () => {
+    throw new Error('code engine job exceeded its 30 second work budget');
+  });
+  assert.deepEqual(await worker.query(ask), late);
+});
 
 test('a standalone deadline above the worker default is not cut short, and later reads wait', async t => {
   const { root, adapter, api, hold, project } = await fixture(t);

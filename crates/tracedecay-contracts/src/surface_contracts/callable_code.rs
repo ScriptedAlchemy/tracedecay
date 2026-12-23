@@ -2,9 +2,7 @@
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use tracedecay_domain::{
-    CodeGenerationId, ExactTechnicalTermKindV1, QueryNormalizationRevision, SanitizerRevision,
-};
+use tracedecay_domain::{CodeGenerationId, ExactTechnicalTermKindV1, QueryNormalizationRevision};
 
 use crate::error::ApplicationContractError;
 use crate::result::OpaqueCursor;
@@ -124,15 +122,10 @@ pub struct CodePhraseSearchSurfaceRequest {
 impl CodePhraseSearchSurfaceRequest {
     pub fn into_application_request(
         self,
-        sanitizer_revision: SanitizerRevision,
         normalization_revision: QueryNormalizationRevision,
         page: PageRequest,
     ) -> Result<PhraseSearchRequest, ApplicationContractError> {
-        let query = tracedecay_domain::EphemeralSanitizedQueryViewV1::sanitize(
-            self.query,
-            sanitizer_revision,
-            normalization_revision,
-        )?;
+        let query = tracedecay_domain::CodeQueryTextV1::new(self.query, normalization_revision)?;
         PhraseSearchRequest::new(
             query,
             self.phrases,
@@ -211,13 +204,12 @@ pub enum PrimitiveCodeSurfaceRequest {
 
 pub fn primitive_code_into_primitive(
     request: PrimitiveCodeSurfaceRequest,
-    sanitizer_revision: SanitizerRevision,
     normalization_revision: QueryNormalizationRevision,
     page: PageRequest,
 ) -> Result<PrimitiveRequest, ApplicationContractError> {
     Ok(match request {
         PrimitiveCodeSurfaceRequest::SymbolSearch(request) => PrimitiveRequest::SymbolSearch(
-            request.into_primitive_request(sanitizer_revision, normalization_revision, page)?,
+            request.into_primitive_request(normalization_revision, page)?,
         ),
         PrimitiveCodeSurfaceRequest::SignatureSearch(request) => {
             PrimitiveRequest::SignatureSearch(SignatureSearchRequest {
@@ -258,15 +250,10 @@ pub fn primitive_code_into_primitive(
 impl CodeSymbolSearchSurfaceRequest {
     pub fn into_primitive_request(
         self,
-        sanitizer_revision: SanitizerRevision,
         normalization_revision: QueryNormalizationRevision,
         page: PageRequest,
     ) -> Result<crate::retrieval::SymbolSearchPrimitiveRequest, ApplicationContractError> {
-        let query = tracedecay_domain::EphemeralSanitizedQueryViewV1::sanitize(
-            self.query,
-            sanitizer_revision,
-            normalization_revision,
-        )?;
+        let query = tracedecay_domain::CodeQueryTextV1::new(self.query, normalization_revision)?;
         Ok(crate::retrieval::SymbolSearchPrimitiveRequest {
             query,
             scope: self.scope,

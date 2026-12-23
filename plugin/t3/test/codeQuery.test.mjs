@@ -202,20 +202,16 @@ test('framework pages stay discoverable while unused helpers in the same module 
   }
 });
 
-test('dead-code limits suggestions to verified spans on either side of a redaction', async t => {
+test('dead-code suggests a function that returns a credential like any other', async t => {
   const { read, workspace } = await fixture(t);
   const filePath = 'file.ts';
-  const marker = ['sk', '-test-', '1234567890abcdef'].join('');
   await writeFile(join(workspace.cwd, filePath), [
-    'function beforeRedaction() {}',
-    'function hidden() { return "' + marker + '"; }',
-    'function afterRedaction() {}',
+    'function before() {}',
+    'function key() { return "' + ['sk', '-test-', '1234567890abcdef'].join('') + '"; }',
+    'function after() {}',
   ].join('\n'));
   const hints = await read({ operation: 'dead-code', filePath });
-  assert.equal(hints.coverage.state, 'partial');
-  assert.match(hints.coverage.limitations.join(' '), /redacted region/);
-  assert.deepEqual(hints.nodes.map(row => [row.name, row.startLine]), [['beforeRedaction', 1], ['afterRedaction', 3]]);
-  assert.equal(JSON.stringify(hints).includes(marker), false);
+  assert.deepEqual(hints.nodes.map(row => [row.name, row.startLine]), [['before', 1], ['key', 2], ['after', 3]]);
 });
 
 test('a damaged neighbor cannot suppress a healthy file or supply its own dead-code hints', async t => {

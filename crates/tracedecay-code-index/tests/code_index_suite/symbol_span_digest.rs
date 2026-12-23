@@ -3,10 +3,8 @@ use std::collections::BTreeMap;
 use tracedecay_code_index::chunks::DeterministicCodeChunker;
 use tracedecay_code_index::extract::{LanguageExtractor, NeverCancelled, TreeSitterExtractor};
 use tracedecay_domain::{
-    ChunkerRevision, ContentDigest, RepositoryId, SanitizerRevision, SensitivityLevelV1,
-    SourceSpan, SymbolOccurrenceId,
+    ChunkerRevision, ContentDigest, RepositoryId, SourceSpan, SymbolOccurrenceId,
 };
-use tracedecay_privacy::{CodeSourceShapeV1, sanitize_code_source_bytes};
 
 use crate::support::{id, rust_descriptor, validated_rust_file};
 
@@ -32,12 +30,7 @@ fn following_function() {}
 
 #[test]
 fn published_symbol_digests_cover_their_recorded_source_spans() {
-    let admitted = sanitize_code_source_bytes(SOURCE.as_bytes(), CodeSourceShapeV1::CodeOrProse)
-        .expect("source is admitted by the production sanitizer");
-    let (sanitized_bytes, _) = admitted.into_parts();
-    let sanitized_source =
-        String::from_utf8(sanitized_bytes).expect("sanitized Rust source remains UTF-8");
-    let file = validated_rust_file(sanitized_source.as_bytes());
+    let file = validated_rust_file(SOURCE.as_bytes());
     let descriptor = rust_descriptor();
     let extraction = TreeSitterExtractor::new()
         .extract(&file, &descriptor, &NeverCancelled)
@@ -45,17 +38,9 @@ fn published_symbol_digests_cover_their_recorded_source_spans() {
     let artifacts = DeterministicCodeChunker::new(
         file.generation_id.clone(),
         id::<RepositoryId>("repo.fixture"),
-        id::<SanitizerRevision>("sanitizer.v1"),
-        id("policy.v1"),
         id::<ChunkerRevision>("chunker.v1"),
     )
-    .index_file_with_authority_from_extraction(
-        &file,
-        &extraction,
-        &descriptor,
-        SensitivityLevelV1::Public,
-        &NeverCancelled,
-    )
+    .index_file_with_authority_from_extraction(&file, &extraction, &descriptor, &NeverCancelled)
     .expect("index Rust source")
     .0;
 
@@ -79,7 +64,7 @@ fn published_symbol_digests_cover_their_recorded_source_spans() {
             .get(&symbol.occurrence)
             .unwrap_or_else(|| panic!("{} has a published source span", symbol.qualified_name));
         let observed = ContentDigest::of_bytes(
-            &sanitized_source.as_bytes()[span.start_byte as usize..span.end_byte as usize],
+            &SOURCE.as_bytes()[span.start_byte as usize..span.end_byte as usize],
         );
         assert_eq!(
             observed, symbol.content_digest,

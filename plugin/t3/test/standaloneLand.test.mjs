@@ -12,7 +12,6 @@ import { createReader } from '../engine.mjs';
 import { dashboardLand } from '../src/core/dashboardLand.ts';
 import { dashboardProjectMethods } from '../src/core/dashboardProjectData.mjs';
 import { openDashboardProjects } from '../src/core/dashboardProjects.ts';
-import { storedCredentials } from '../src/historyCredentials.ts';
 import { decisionHistory } from '../src/standaloneDecisions.ts';
 
 const invalid = () => Object.assign(new Error('invalid'), { reason: 'invalid-input' });
@@ -174,7 +173,7 @@ test('a drive that returns under another device number keeps its places', async 
   }
 });
 
-test('decisions saved in the same file survive the map, and the credential scan ignores it', async t => {
+test('decisions saved in the same file survive the map', async t => {
   const { history, roots, launch } = await world(t, ['one']);
   const first = await launch('one', []);
   const map = await first.map();
@@ -182,8 +181,6 @@ test('decisions saved in the same file survive the map, and the credential scan 
   const recall = () => Effect.runPromise(Effect.scoped(decisionHistory(history, { operation: 'recall', query: 'door' },
     Effect.succeed({ projectId, checkoutId, worktree: checkoutId, root: roots.get('one') }))));
   assert.deepEqual(await recall(), { projectRevision: 0, coverage: 'complete', decisions: [] });
-  const scan = await Effect.runPromise(Effect.scoped(storedCredentials(history, '{}')));
-  assert.deepEqual([scan.state, scan.scanned.decisions, scan.unreadable], ['clean', 0, []]);
   assert.deepEqual(await (await launch('one', [])).map(), map);
 });
 

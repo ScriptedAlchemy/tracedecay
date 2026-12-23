@@ -73,7 +73,7 @@ test('impact panel and Orchard show only the checks revisions reported by the pr
               digest: 'd'.repeat(64), worktree: 'e'.repeat(64), sourceDigest: 'sanitized', reused: false,
               omitted: 0, symbols: [], callers: [], tests: [], coverage: {
                 state: 'partial', scope: 'supplied_files', relationSemantics: 'static_candidates',
-                filesListed: 1, filesIndexed: 1, filesUnsupported: 0, filesWithheld: 0, filesPartial: 0,
+                filesListed: 1, filesIndexed: 1, filesUnsupported: 0, filesPartial: 0,
                 testAttributionLimited: false, testProviderState: 'ready', edgeAbstentions: 0, resultLimitReached: false,
               },
             } } };

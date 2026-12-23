@@ -10,8 +10,6 @@ import { fileURLToPath } from 'node:url';
 export const hookSourceModules = [
   'hook.mjs',
   'src/core/checkoutRoot.ts',
-  'src/core/credentialRules.ts',
-  'src/core/credentials.ts',
   'src/core/exitStatus.ts',
   'src/core/git.mjs',
   'src/core/messageText.ts',

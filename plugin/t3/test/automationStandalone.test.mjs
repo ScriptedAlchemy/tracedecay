@@ -702,11 +702,10 @@ test('a retried generation preserves both usage receipts and publishes once acro
   assert.equal((await call({ ...run, operation: 'plan' })).published, true);
 });
 
-test('a history recorded before redaction sends no credential to the summary model', async t => {
+test('a summary model receives message text as it was recorded', async t => {
   const s = scratch(t);
   const { history, add } = historyFixture(s, 'claude');
   const { key, target } = await add('legacy');
-  // An earlier release stored message text as it arrived.
   const db = new DatabaseSync(history.file);
   const row = db.prepare('SELECT scope, record FROM tracedecay_exchanges WHERE runId=?').get(target.runId);
   const body = JSON.parse(row.record);
@@ -723,8 +722,7 @@ test('a history recorded before redaction sends no credential to the summary mod
   } } };
   await s.call({ operation: 'tick' }, { history, generators });
   assert.equal(prompts.length, 1);
-  assert.match(prompts[0], /Use \[TraceDecay redacted: credential assignment\] for the adapter/);
-  assert.ok(!prompts[0].includes('482913'));
+  assert.ok(prompts[0].includes(body.messages[0].text));
 });
 
 for (const phase of ['admission', 'publication']) test(`two concurrent commits during ${phase} defer the work without losing approval or resending`, async t => {

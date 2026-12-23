@@ -2170,9 +2170,6 @@ export const CodeIndexRouteRefusalV1Schema: z.ZodObject<{
 });
 
 export const CodeIndexSourceOmissionReasonV1Schema: z.ZodType<CodeIndexSourceOmissionReasonV1, unknown> = z.discriminatedUnion("kind", [z.object({
-  detail: z.string(),
-  kind: z.literal("privacy_withheld"),
-}), z.object({
   kind: z.literal("unrepresentable_path"),
 })]);
 

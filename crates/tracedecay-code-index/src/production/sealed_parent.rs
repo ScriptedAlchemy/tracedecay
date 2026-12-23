@@ -13,8 +13,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use tracedecay_process_resources::resident_memory::ResidentMemoryOperationV1;
 
 use tracedecay_domain::{
-    CodeGenerationId, CodeGenerationManifestV1, FileOccurrenceId, ManifestDigest,
-    SanitizedCodeFileV1, SanitizedCodeSnapshotV1,
+    CodeGenerationId, CodeGenerationManifestV1, CodeSnapshotFileV1, CodeSnapshotV1,
+    FileOccurrenceId, ManifestDigest,
 };
 
 use super::file_evidence_rows::PersistedFileEvidenceV1;
@@ -33,9 +33,9 @@ use super::resolution_view::{
 };
 use super::sealed_codec::{FileScopeIdentityV1, restore_file_pages};
 use super::{
-    ChunkPolicyRevisionSummaryV1, CodeIndexGenerationStatisticsV1, CodeIndexProductionErrorV1,
-    CodeIndexPublishedGenerationV1, CodeIndexRepositoryParseIdentityV1, ConstructionMemoryV1,
-    FileGenerationArtifactsV1, VerifiedSealedTextGenerationMetadataV1,
+    CodeIndexGenerationStatisticsV1, CodeIndexProductionErrorV1, CodeIndexPublishedGenerationV1,
+    CodeIndexRepositoryParseIdentityV1, ConstructionMemoryV1, FileGenerationArtifactsV1,
+    VerifiedSealedTextGenerationMetadataV1,
 };
 
 /// Reads one sealed segment's bytes into the buffer it is handed. Shared by
@@ -102,7 +102,7 @@ impl CodeIndexSealedGenerationV1 {
 /// provisional sealed manifest and never retains a decoded file.
 pub(super) struct StagedFileSourceV1<'a> {
     manifest: &'a CodeGenerationManifestV1,
-    snapshot: &'a SanitizedCodeSnapshotV1,
+    snapshot: &'a CodeSnapshotV1,
     files: &'a [PartitionedFileSegmentDescriptorV1],
     read: Arc<SealedSegmentReaderV1>,
     scope: FileScopeIdentityV1,
@@ -111,7 +111,7 @@ pub(super) struct StagedFileSourceV1<'a> {
 impl<'a> StagedFileSourceV1<'a> {
     pub(super) fn new(
         manifest: &'a CodeGenerationManifestV1,
-        snapshot: &'a SanitizedCodeSnapshotV1,
+        snapshot: &'a CodeSnapshotV1,
         files: &'a [PartitionedFileSegmentDescriptorV1],
         read: Arc<SealedSegmentReaderV1>,
     ) -> Result<Self, CodeIndexProductionErrorV1> {
@@ -353,7 +353,7 @@ impl SealedParentGenerationV1 {
         &self.generation.manifest
     }
 
-    pub(super) fn snapshot(&self) -> &SanitizedCodeSnapshotV1 {
+    pub(super) fn snapshot(&self) -> &CodeSnapshotV1 {
         &self.generation.snapshot
     }
 
@@ -367,10 +367,6 @@ impl SealedParentGenerationV1 {
 
     pub(super) fn chunk_count(&self) -> u64 {
         self.generation.chunk_count
-    }
-
-    pub(super) fn chunk_policy(&self) -> &ChunkPolicyRevisionSummaryV1 {
-        &self.generation.chunk_policy
     }
 
     pub(super) fn coverage(&self) -> tracedecay_domain::CoverageSummaryV1 {
@@ -467,7 +463,7 @@ impl SealedParentGenerationV1 {
     /// closed with [`super::CodeIndexInputErrorV1::MissingCapturedFile`].
     pub(super) fn carry_unchanged_file(
         &self,
-        file: &SanitizedCodeFileV1,
+        file: &CodeSnapshotFileV1,
         generation_id: &CodeGenerationId,
         snapshot_digest: &ManifestDigest,
     ) -> Result<Option<Arc<FileGenerationArtifactsV1>>, CodeIndexProductionErrorV1> {

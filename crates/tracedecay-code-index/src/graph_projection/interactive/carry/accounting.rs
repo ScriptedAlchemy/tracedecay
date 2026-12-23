@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::mem::size_of;
 
-use tracedecay_domain::{FileOccurrenceId, SanitizedCodeFileV1, SymbolOccurrenceId};
+use tracedecay_domain::{CodeSnapshotFileV1, FileOccurrenceId, SymbolOccurrenceId};
 use tracedecay_graph_db::{
     GraphEntityId, GraphLayeredRowsV1, GraphProperty, GraphPropertyName, GraphRelation,
     GraphRelationId,
@@ -535,7 +535,7 @@ impl EditBytes {
     fn entity(&mut self, entity: &EntityContent) {
         match entity {
             EntityContent::File(file) => {
-                self.tree::<FileOccurrenceId, Option<SanitizedCodeFileV1>>(EditMap::Files, 1);
+                self.tree::<FileOccurrenceId, Option<CodeSnapshotFileV1>>(EditMap::Files, 1);
                 self.tree::<String, Option<FileOccurrenceId>>(EditMap::Paths, 1);
                 self.heap = self
                     .heap

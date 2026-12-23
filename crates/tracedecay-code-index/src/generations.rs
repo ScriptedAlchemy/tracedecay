@@ -1,9 +1,9 @@
 //! Immutable generation planning and sealing (Plan 25, "Generations and
 //! incremental reuse").
 //!
-//! One immutable logical generation is planned from one fenced, receipt-bound
+//! One immutable logical generation is planned from one fenced
 //! snapshot. The planner mints monotonic per-repository generation identity,
-//! pins the registry/grammar/extractor/sanitizer/chunker/privacy inputs, and
+//! pins the registry/grammar/extractor/chunker inputs, and
 //! seals the manifest with [`expected_seal_digest`], the exact rule the
 //! capability emitter verifies, before rows and the expected digest are
 //! handed to the store publication port. Planning is pure: the seal timestamp
@@ -14,10 +14,10 @@
 //! the prior snapshot, and the current validated snapshot, the planner emits
 //! the minimal re-extraction plan. Content identity digests are the reuse
 //! authority, a file carries forward only when its content, grammar,
-//! extractor, sanitizer, and chunker inputs all match; capture-declared
+//! extractor, and chunker inputs all match; capture-declared
 //! change hints are recorded as evidence but never override a digest.
-//! Incompatible schema, grammar, extractor, sanitizer, chunker, or privacy
-//! inputs force a full rebuild with typed triggers instead of disguising all
+//! Incompatible schema, grammar, extractor, or chunker inputs
+//! force a full rebuild with typed triggers instead of disguising all
 //! chunks as ordinary edits.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -25,11 +25,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tracedecay_domain::{
-    ChunkerRevision, CodeGenerationId, CodeGenerationManifestV1, ComponentVersion, ContentDigest,
-    ExtractorRevision, FileOccurrenceId, GenerationSealV1, GrammarRevision, LanguageId,
-    LanguageRegistryRevision, ManifestDigest, PrivacyDomainId, ProjectId, RepositoryId,
-    SanitizedCodeFileV1, SanitizedCodeSnapshotV1, SnapshotFileDispositionV1, UtcMicros,
-    canonical_sha256, sha256_hex_suffix,
+    ChunkerRevision, CodeGenerationId, CodeGenerationManifestV1, CodeSnapshotFileV1,
+    CodeSnapshotV1, ComponentVersion, ContentDigest, ExtractorRevision, FileOccurrenceId,
+    GenerationSealV1, GrammarRevision, LanguageId, LanguageRegistryRevision, ManifestDigest,
+    ProjectId, RepositoryId, SnapshotFileDispositionV1, UtcMicros, canonical_sha256,
+    sha256_hex_suffix,
 };
 
 use super::capabilities::expected_seal_digest;
@@ -61,7 +61,7 @@ pub enum GenerationPlanningErrorV1 {
 }
 
 /// Why an incremental plan escalated to a full rebuild (Plan 25: incompatible
-/// schema, grammar, identity, or privacy changes force a full rebuild with a
+/// schema, grammar, or identity changes force a full rebuild with a
 /// declared reason).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(tag = "trigger", content = "detail", rename_all = "snake_case")]
@@ -70,14 +70,8 @@ pub enum RebuildTriggerV1 {
     GrammarRevision(LanguageId),
     /// A present language's extractor revision changed.
     ExtractorRevision(LanguageId),
-    /// The sanitizer revision changed.
-    SanitizerRevision,
     /// The chunker revision changed.
     ChunkerRevision,
-    /// The privacy domain changed.
-    PrivacyDomain,
-    /// The privacy key epoch changed.
-    PrivacyKeyEpoch,
 }
 
 /// What the next generation does with one logical path.
@@ -96,7 +90,7 @@ pub enum FileExtractionActionV1 {
     },
     /// The file must be (re-)extracted: new, changed, or previously not
     /// present as extractable source.
-    ReExtract { file: SanitizedCodeFileV1 },
+    ReExtract { file: CodeSnapshotFileV1 },
     /// The file was extractable in the prior generation and is gone (or no
     /// longer present) in the current snapshot.
     Deleted {
@@ -113,7 +107,7 @@ pub struct FileExtractionPlanV1 {
 }
 
 /// The minimal re-extraction plan from one prior generation to the current
-/// snapshot (Plan 25: reparse only changed sanitized content or descriptor
+/// snapshot (Plan 25: reparse only changed content or descriptor
 /// inputs). Content identity digests are the reuse authority; the capture-
 /// declared changed-file set is recorded as evidence only.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -154,45 +148,35 @@ struct GenerationInvalidationDigestInput<'a> {
     registry_revision: &'a LanguageRegistryRevision,
     grammar_revisions: &'a [(LanguageId, GrammarRevision)],
     extractor_revisions: &'a [(LanguageId, ExtractorRevision)],
-    sanitizer_revision: &'a tracedecay_domain::SanitizerRevision,
     chunker_revision: &'a ChunkerRevision,
-    privacy_domain: &'a PrivacyDomainId,
-    privacy_key_epoch: u64,
     planner: &'a ComponentVersion,
     rebuild_triggers: &'a [RebuildTriggerV1],
 }
 
 /// The deterministic generation planner. One planner is bound to one
-/// repository, one language registry, and one pinned chunker/privacy
+/// repository, one language registry, and one pinned chunker
 /// configuration; generation identity is monotonic within that binding.
 pub struct GenerationPlanner<R: LanguageRegistry> {
     project_id: ProjectId,
     repository: RepositoryId,
     registry: R,
     chunker_revision: ChunkerRevision,
-    privacy_domain: PrivacyDomainId,
-    privacy_key_epoch: u64,
     planner: ComponentVersion,
 }
 
 impl<R: LanguageRegistry> GenerationPlanner<R> {
-    /// Create a planner for one repository with pinned chunker and privacy
-    /// inputs.
+    /// Create a planner for one repository with a pinned chunker.
     pub fn new(
         project_id: ProjectId,
         repository: RepositoryId,
         registry: R,
         chunker_revision: ChunkerRevision,
-        privacy_domain: PrivacyDomainId,
-        privacy_key_epoch: u64,
     ) -> Self {
         Self {
             project_id,
             repository,
             registry,
             chunker_revision,
-            privacy_domain,
-            privacy_key_epoch,
             planner: ComponentVersion::new(GENERATION_PLANNER_ID)
                 .expect("generation planner identity is canonical"),
         }
@@ -310,10 +294,7 @@ impl<R: LanguageRegistry> GenerationPlanner<R> {
             registry_revision,
             grammar_revisions,
             extractor_revisions,
-            sanitizer_revision: snapshot.snapshot.sanitizer_revision.clone(),
             chunker_revision: self.chunker_revision.clone(),
-            privacy_domain: self.privacy_domain.clone(),
-            privacy_key_epoch: self.privacy_key_epoch,
             parent_generation,
             source_commitments: None,
             seal: GenerationSealV1 {
@@ -332,7 +313,7 @@ impl<R: LanguageRegistry> GenerationPlanner<R> {
 
     /// Plan the minimal re-extraction work from one prior sealed generation
     /// to the current validated snapshot (Plan 25: reuse file and symbol
-    /// results only when content, grammar, extractor, identity, and sanitizer
+    /// results only when content, grammar, extractor, and identity
     /// inputs match).
     ///
     /// `changed_files` is the capture-declared changed logical-path set. It is
@@ -342,7 +323,7 @@ impl<R: LanguageRegistry> GenerationPlanner<R> {
     pub fn plan_increment(
         &self,
         prior_manifest: &CodeGenerationManifestV1,
-        prior_snapshot: &SanitizedCodeSnapshotV1,
+        prior_snapshot: &CodeSnapshotV1,
         current: &ValidatedCodeSnapshotV1,
         changed_files: &BTreeSet<String>,
     ) -> Result<GenerationIncrementPlanV1, GenerationPlanningErrorV1> {
@@ -357,14 +338,14 @@ impl<R: LanguageRegistry> GenerationPlanner<R> {
 
     /// Plan an increment with additional conservative invalidations supplied
     /// by the owning application boundary. Schema/identity revisions and
-    /// quarantined corruption are not inferable from a sanitized snapshot,
+    /// quarantined corruption are not inferable from a snapshot,
     /// so callers must declare them explicitly. Declared reasons are merged
-    /// with descriptor, sanitizer, chunker, and privacy incompatibilities.
+    /// with descriptor and chunker incompatibilities.
     #[tracing::instrument(name = "code_index.build.plan_increment", level = "trace", skip_all)]
     pub fn plan_increment_with_invalidation(
         &self,
         prior_manifest: &CodeGenerationManifestV1,
-        prior_snapshot: &SanitizedCodeSnapshotV1,
+        prior_snapshot: &CodeSnapshotV1,
         current: &ValidatedCodeSnapshotV1,
         changed_files: &BTreeSet<String>,
         invalidations: &BTreeSet<RebuildTriggerV1>,
@@ -397,7 +378,7 @@ impl<R: LanguageRegistry> GenerationPlanner<R> {
         let mut carried_forward = 0_u64;
         let mut reextract = 0_u64;
         let mut deleted = 0_u64;
-        let prior_files_by_path: BTreeMap<&str, &SanitizedCodeFileV1> = prior_snapshot
+        let prior_files_by_path: BTreeMap<&str, &CodeSnapshotFileV1> = prior_snapshot
             .files
             .iter()
             .filter(|file| file.disposition == SnapshotFileDispositionV1::Present)
@@ -495,7 +476,7 @@ impl<R: LanguageRegistry> GenerationPlanner<R> {
     #[allow(clippy::type_complexity)]
     fn language_revisions(
         &self,
-        snapshot: &SanitizedCodeSnapshotV1,
+        snapshot: &CodeSnapshotV1,
     ) -> Result<
         (
             Vec<(LanguageId, GrammarRevision)>,
@@ -546,37 +527,25 @@ impl<R: LanguageRegistry> GenerationPlanner<R> {
             registry_revision,
             grammar_revisions,
             extractor_revisions,
-            sanitizer_revision: &snapshot.snapshot.sanitizer_revision,
             chunker_revision: &self.chunker_revision,
-            privacy_domain: &self.privacy_domain,
-            privacy_key_epoch: self.privacy_key_epoch,
             planner: &self.planner,
             rebuild_triggers,
         })
         .map_err(|error| GenerationPlanningErrorV1::Contract(error.to_string()))
     }
 
-    /// Field-specific invalidation (Plan 25): grammar, extractor, sanitizer,
-    /// chunker, or privacy changes on present inputs force a full rebuild.
+    /// Field-specific invalidation (Plan 25): grammar, extractor, or
+    /// chunker changes on present inputs force a full rebuild.
     /// A registry-revision change that leaves every present language's
     /// grammar and extractor revisions untouched forces nothing.
     fn rebuild_triggers(
         &self,
         prior_manifest: &CodeGenerationManifestV1,
-        current: &SanitizedCodeSnapshotV1,
+        current: &CodeSnapshotV1,
     ) -> Vec<RebuildTriggerV1> {
         let mut triggers = Vec::new();
-        if current.sanitizer_revision != prior_manifest.sanitizer_revision {
-            triggers.push(RebuildTriggerV1::SanitizerRevision);
-        }
         if self.chunker_revision != prior_manifest.chunker_revision {
             triggers.push(RebuildTriggerV1::ChunkerRevision);
-        }
-        if self.privacy_domain != prior_manifest.privacy_domain {
-            triggers.push(RebuildTriggerV1::PrivacyDomain);
-        }
-        if self.privacy_key_epoch != prior_manifest.privacy_key_epoch {
-            triggers.push(RebuildTriggerV1::PrivacyKeyEpoch);
         }
         for file in &current.files {
             if file.disposition != SnapshotFileDispositionV1::Present {
@@ -699,8 +668,8 @@ mod tests {
             .expect("canonical fixture registry")
     }
 
-    fn present_file(occurrence: &str, path: &str, content: char) -> SanitizedCodeFileV1 {
-        SanitizedCodeFileV1 {
+    fn present_file(occurrence: &str, path: &str, content: char) -> CodeSnapshotFileV1 {
+        CodeSnapshotFileV1 {
             file_occurrence_id: id(occurrence),
             logical_path: path.to_owned(),
             language: Some(id("rust")),
@@ -709,14 +678,12 @@ mod tests {
         }
     }
 
-    fn snapshot(files: Vec<SanitizedCodeFileV1>) -> SanitizedCodeSnapshotV1 {
-        SanitizedCodeSnapshotV1 {
+    fn snapshot(files: Vec<CodeSnapshotFileV1>) -> CodeSnapshotV1 {
+        CodeSnapshotV1 {
             repository: repository(),
             worktree: None,
             reference: None,
             source_revision: None,
-            sanitizer_revision: id("sanitizer.v1"),
-            sanitization_receipts: vec![id("receipt.a")],
             content_identity: digest('f'),
             captured_at: UtcMicros(1_000),
             files,
@@ -724,7 +691,7 @@ mod tests {
         }
     }
 
-    fn validated(snapshot: SanitizedCodeSnapshotV1) -> ValidatedCodeSnapshotV1 {
+    fn validated(snapshot: CodeSnapshotV1) -> ValidatedCodeSnapshotV1 {
         let intake_digest =
             canonical_sha256(&(INTAKE_DIGEST_SEPARATOR, &snapshot)).expect("intake digest");
         ValidatedCodeSnapshotV1 {
@@ -735,17 +702,10 @@ mod tests {
     }
 
     fn planner() -> GenerationPlanner<StaticLanguageRegistry> {
-        GenerationPlanner::new(
-            project(),
-            repository(),
-            registry(),
-            id("chunker.v1"),
-            id("privacy.fixture"),
-            7,
-        )
+        GenerationPlanner::new(project(), repository(), registry(), id("chunker.v1"))
     }
 
-    fn two_file_snapshot() -> SanitizedCodeSnapshotV1 {
+    fn two_file_snapshot() -> CodeSnapshotV1 {
         snapshot(vec![
             present_file("file.a", "src/a.rs", 'a'),
             present_file("file.b", "src/b.rs", 'b'),
@@ -790,10 +750,8 @@ mod tests {
             id("repository.other"),
             registry(),
             id("chunker.v1"),
-            id("privacy.fixture"),
-            7,
         );
-        let other_snapshot = validated(SanitizedCodeSnapshotV1 {
+        let other_snapshot = validated(CodeSnapshotV1 {
             repository: id("repository.other"),
             ..two_file_snapshot()
         });
@@ -808,8 +766,6 @@ mod tests {
             repository(),
             registry(),
             id("chunker.v1"),
-            id("privacy.fixture"),
-            7,
         );
         let foreign_project_genesis = foreign_project_planner
             .plan_generation(&snapshot, None, UtcMicros(3_000))
@@ -891,10 +847,8 @@ mod tests {
             id("repository.other"),
             registry(),
             id("chunker.v1"),
-            id("privacy.fixture"),
-            7,
         );
-        let other_snapshot = validated(SanitizedCodeSnapshotV1 {
+        let other_snapshot = validated(CodeSnapshotV1 {
             repository: id("repository.other"),
             ..two_file_snapshot()
         });
@@ -918,14 +872,8 @@ mod tests {
         let current = validated(two_file_snapshot());
 
         // Chunker revision bump: a declared full rebuild, nothing carried.
-        let rechunked = GenerationPlanner::new(
-            project(),
-            repository(),
-            registry(),
-            id("chunker.v2"),
-            id("privacy.fixture"),
-            7,
-        );
+        let rechunked =
+            GenerationPlanner::new(project(), repository(), registry(), id("chunker.v2"));
         let plan = rechunked
             .plan_increment(&prior_manifest, &prior_snapshot, &current, &BTreeSet::new())
             .expect("rebuild plan");
@@ -946,8 +894,6 @@ mod tests {
             StaticLanguageRegistry::try_from_descriptors(vec![bumped])
                 .expect("canonical fixture registry"),
             id("chunker.v1"),
-            id("privacy.fixture"),
-            7,
         );
         let plan = regrammared
             .plan_increment(&prior_manifest, &prior_snapshot, &current, &BTreeSet::new())
@@ -955,23 +901,6 @@ mod tests {
         assert_eq!(
             plan.rebuild_triggers,
             vec![RebuildTriggerV1::GrammarRevision(id("rust"))]
-        );
-
-        // Privacy epoch bump.
-        let reprivated = GenerationPlanner::new(
-            project(),
-            repository(),
-            registry(),
-            id("chunker.v1"),
-            id("privacy.fixture"),
-            8,
-        );
-        let plan = reprivated
-            .plan_increment(&prior_manifest, &prior_snapshot, &current, &BTreeSet::new())
-            .expect("rebuild plan");
-        assert_eq!(
-            plan.rebuild_triggers,
-            vec![RebuildTriggerV1::PrivacyKeyEpoch]
         );
     }
 }

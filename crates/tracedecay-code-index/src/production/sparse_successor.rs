@@ -11,8 +11,8 @@ use std::sync::Arc;
 use tracedecay_process_resources::resident_memory::ResidentMemoryOperationV1;
 
 use tracedecay_domain::{
-    CanonicalRelationEdgeV1, CodeGenerationId, CodeGenerationManifestV1, FileOccurrenceId,
-    ManifestDigest, SanitizedCodeFileV1, SanitizedCodeSnapshotV1, SnapshotFileDispositionV1,
+    CanonicalRelationEdgeV1, CodeGenerationId, CodeGenerationManifestV1, CodeSnapshotFileV1,
+    CodeSnapshotV1, FileOccurrenceId, ManifestDigest, SnapshotFileDispositionV1,
     SymbolIdentityDigest,
 };
 
@@ -46,12 +46,12 @@ pub(super) struct CrossFileEdgeCountsV1 {
 
 /// The successor's file set as sealing reads it.
 pub(super) struct SealedSuccessorV1<'p> {
-    snapshot: &'p SanitizedCodeSnapshotV1,
+    snapshot: &'p CodeSnapshotV1,
     generation_id: &'p CodeGenerationId,
     snapshot_digest: &'p ManifestDigest,
     scope: FileScopeIdentityV1,
     /// Present files in file-occurrence order, the order resolution indexes.
-    present: Vec<&'p SanitizedCodeFileV1>,
+    present: Vec<&'p CodeSnapshotFileV1>,
     keys: HashMap<&'p FileOccurrenceId, u32>,
     index_of_path: HashMap<&'p str, usize>,
     occurrence_of_path: HashMap<&'p str, &'p FileOccurrenceId>,
@@ -63,7 +63,7 @@ impl<'p> SealedSuccessorV1<'p> {
     pub(super) fn new(
         parent: &'p SealedParentGenerationV1,
         manifest: &'p CodeGenerationManifestV1,
-        snapshot: &'p SanitizedCodeSnapshotV1,
+        snapshot: &'p CodeSnapshotV1,
         edited: &[EditedFileV1<'p>],
     ) -> Result<Self, CodeIndexProductionErrorV1> {
         let keys = snapshot_file_keys(snapshot.files.iter().map(|file| &file.file_occurrence_id))?;
@@ -120,7 +120,7 @@ impl<'p> SealedSuccessorV1<'p> {
 
     pub(super) fn key_of(
         &self,
-        file: &SanitizedCodeFileV1,
+        file: &CodeSnapshotFileV1,
     ) -> Result<u32, CodeIndexProductionErrorV1> {
         self.keys
             .get(&file.file_occurrence_id)
@@ -547,7 +547,7 @@ impl<'p> SealedSuccessorV1<'p> {
     fn page_inputs<'f>(
         &self,
         file_key: u32,
-        snapshot_file: &'f SanitizedCodeFileV1,
+        snapshot_file: &'f CodeSnapshotFileV1,
         artifacts: &'f FileGenerationArtifactsV1,
         cross_file: &[(CanonicalRelationEdgeV1, String, SymbolIdentityDigest)],
         unresolved_calls: Vec<crate::chunks::CodeIndexUnresolvedReferenceV1>,
@@ -648,7 +648,7 @@ fn trace_cold_resolution_facts(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn resolve_staged_generation(
     manifest: &CodeGenerationManifestV1,
-    snapshot: &SanitizedCodeSnapshotV1,
+    snapshot: &CodeSnapshotV1,
     files: &[PartitionedFileSegmentDescriptorV1],
     read: Arc<super::SealedSegmentReaderV1>,
     control: &dyn super::CodeIndexExecutionControlV1,

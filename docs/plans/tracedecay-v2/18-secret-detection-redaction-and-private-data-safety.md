@@ -2,11 +2,9 @@
 
 ## Status / role
 
-- Cross-cutting V2 safety requirement; its sanitized-capture foundation is complete.
-- Mandatory for every later ingestion, storage, indexing, retrieval, logging, and export path.
-- Delivered structural sanitization remains required product behavior.
-  Sensitive-value redaction of lossless LCM raw payloads is conditionally
-  delivered through the owner setting described below.
+Retired on 22 December 2026 by the owner's decision, and archival. TraceDecay no
+longer detects, replaces or withholds credentials in source, conversations,
+notes or summaries. Records that earlier releases redacted still open.
 
 Historical detector-corpus names, sink inventories, remediation packets, and
 intermediate gate layouts are evidence, not mechanisms that later work must

@@ -13,7 +13,7 @@ const coverage = Schema.Struct({
   state: Schema.Literal('partial'), scope: Schema.Literal('supplied_files'),
   relationSemantics: Schema.Literal('static_candidates'),
   filesListed: Schema.Int, filesIndexed: Schema.Int, filesPartial: Schema.Int,
-  filesUnsupported: Schema.Int, filesWithheld: Schema.Int, edgeAbstentions: Schema.Int,
+  filesUnsupported: Schema.Int, edgeAbstentions: Schema.Int,
   testProviderState: Schema.String, testAttributionLimited: Schema.Boolean, resultLimitReached: Schema.Boolean,
 });
 export const Analysis = Schema.Union([

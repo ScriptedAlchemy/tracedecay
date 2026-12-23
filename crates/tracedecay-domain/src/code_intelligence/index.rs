@@ -14,41 +14,33 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::research::DomainError;
-use crate::research::id::{
-    CommitId, ManifestDigest, PrivacyDomainId, ProjectId, RefId, RepositoryId,
-    SanitizationReceiptId, WorktreeId,
-};
+use crate::research::id::{CommitId, ManifestDigest, ProjectId, RefId, RepositoryId, WorktreeId};
 use crate::research::time::UtcMicros;
 
 use super::identity::{
     ChunkerRevision, CodeGenerationId, ContentDigest, ExtractorRevision, FileOccurrenceId,
-    GrammarRevision, LanguageId, LanguageRegistryRevision, SanitizerRevision, SourceSpan,
-    SymbolOccurrenceId,
+    GrammarRevision, LanguageId, LanguageRegistryRevision, SourceSpan, SymbolOccurrenceId,
 };
 use super::language::EdgeAuthorityV1;
 use super::search::CodeGenerationSourceCommitmentsV1;
 
-/// One receipt-bound sanitized repository snapshot, the only legal intake.
-/// Carries repository, checkout, worktree, ref, source revision,
-/// sanitizer revision, and content identity. Missing, stale, mixed-snapshot,
-/// or unsanitized input is rejected before parsing.
+/// One repository snapshot, the only legal intake. Carries repository, checkout,
+/// worktree, ref, source revision, and content identity.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub struct SanitizedCodeSnapshotV1 {
+pub struct CodeSnapshotV1 {
     pub repository: RepositoryId,
     pub worktree: Option<WorktreeId>,
     pub reference: Option<RefId>,
     pub source_revision: Option<CommitId>,
-    pub sanitizer_revision: SanitizerRevision,
-    pub sanitization_receipts: Vec<SanitizationReceiptId>,
     pub content_identity: ContentDigest,
     pub captured_at: UtcMicros,
-    pub files: Vec<SanitizedCodeFileV1>,
+    pub files: Vec<CodeSnapshotFileV1>,
     /// Sources the capture saw but does not index, ordered by Git path.
     pub omitted_sources: Vec<OmittedCodeSourceV1>,
 }
 
-impl SanitizedCodeSnapshotV1 {
+impl CodeSnapshotV1 {
     pub fn validate(&self) -> Result<(), DomainError> {
         self.repository.validate()?;
         if let Some(worktree) = &self.worktree {
@@ -60,22 +52,7 @@ impl SanitizedCodeSnapshotV1 {
         if let Some(source_revision) = &self.source_revision {
             source_revision.validate()?;
         }
-        self.sanitizer_revision.validate()?;
         self.content_identity.validate()?;
-        if self.sanitization_receipts.is_empty() {
-            return Err(DomainError::Empty {
-                field: "snapshot sanitization receipts",
-            });
-        }
-        if self
-            .sanitization_receipts
-            .windows(2)
-            .any(|receipts| receipts[0] >= receipts[1])
-        {
-            return Err(DomainError::NonCanonical {
-                field: "snapshot sanitization receipt order",
-            });
-        }
 
         let mut occurrence_ids = BTreeSet::new();
         let mut logical_paths = BTreeSet::new();
@@ -115,16 +92,6 @@ impl SanitizedCodeSnapshotV1 {
                 logical_path.is_some_and(|path| validate_code_logical_path(path).is_ok());
             let consistent = match &source.reason {
                 CodeSourceOmissionReasonV1::UnrepresentablePath => !representable,
-                CodeSourceOmissionReasonV1::PrivacyWithheld { .. } => logical_path
-                    .filter(|_| representable)
-                    .and_then(|path| {
-                        self.files
-                            .binary_search_by(|file| file.logical_path.as_str().cmp(path))
-                            .ok()
-                    })
-                    .is_some_and(|index| {
-                        self.files[index].disposition == SnapshotFileDispositionV1::Ignored
-                    }),
             };
             if !consistent {
                 return Err(DomainError::NonCanonical {
@@ -151,15 +118,12 @@ pub enum CodeSourceOmissionReasonV1 {
     /// Not UTF-8, or fails [`validate_code_logical_path`]: no snapshot row
     /// can name it.
     UnrepresentablePath,
-    /// The privacy boundary withheld the bytes; the snapshot keeps an
-    /// `Ignored` row under the same path.
-    PrivacyWithheld { detail: String },
 }
 
-/// One sanitized file inside a snapshot.
+/// One file inside a snapshot.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub struct SanitizedCodeFileV1 {
+pub struct CodeSnapshotFileV1 {
     pub file_occurrence_id: FileOccurrenceId,
     pub logical_path: String,
     pub language: Option<LanguageId>,
@@ -167,7 +131,7 @@ pub struct SanitizedCodeFileV1 {
     pub disposition: SnapshotFileDispositionV1,
 }
 
-impl SanitizedCodeFileV1 {
+impl CodeSnapshotFileV1 {
     pub fn validate(&self) -> Result<(), DomainError> {
         self.file_occurrence_id.validate()?;
         self.content_digest.validate()?;
@@ -185,7 +149,7 @@ impl SanitizedCodeFileV1 {
 }
 
 /// Validate the canonical repository-relative logical-path grammar shared by
-/// sanitized snapshot files and production admission evidence.
+/// snapshot files and production admission evidence.
 pub fn validate_code_logical_path(logical_path: &str) -> Result<(), DomainError> {
     if logical_path.is_empty() {
         return Err(DomainError::Empty {
@@ -227,9 +191,9 @@ pub enum SnapshotFileDispositionV1 {
 pub struct ValidatedCodeFileV1 {
     /// The planned immutable generation this extraction input belongs to.
     pub generation_id: CodeGenerationId,
-    pub file: SanitizedCodeFileV1,
+    pub file: CodeSnapshotFileV1,
     pub snapshot_digest: ManifestDigest,
-    pub sanitized_bytes: Vec<u8>,
+    pub source_bytes: Vec<u8>,
 }
 
 /// The sealed manifest of one immutable logical generation. Generations are
@@ -246,10 +210,7 @@ pub struct CodeGenerationManifestV1 {
     pub registry_revision: LanguageRegistryRevision,
     pub grammar_revisions: Vec<(LanguageId, GrammarRevision)>,
     pub extractor_revisions: Vec<(LanguageId, ExtractorRevision)>,
-    pub sanitizer_revision: SanitizerRevision,
     pub chunker_revision: ChunkerRevision,
-    pub privacy_domain: PrivacyDomainId,
-    pub privacy_key_epoch: u64,
     pub parent_generation: Option<CodeGenerationId>,
     /// Source identities computed after canonical chunk materialization and
     /// authenticated by `seal.expected_digest`. `None` exists only while the
@@ -356,9 +317,7 @@ impl CodeGenerationManifestV1 {
         self.snapshot_digest.validate()?;
         self.invalidation_digest.validate()?;
         self.registry_revision.validate()?;
-        self.sanitizer_revision.validate()?;
         self.chunker_revision.validate()?;
-        self.privacy_domain.validate()?;
         if let Some(commitments) = &self.source_commitments {
             commitments.validate()?;
         }
@@ -457,25 +416,23 @@ mod tests {
 
     use crate::test_fixtures::repeated_sha256_text as digest;
 
-    fn snapshot() -> SanitizedCodeSnapshotV1 {
-        SanitizedCodeSnapshotV1 {
+    fn snapshot() -> CodeSnapshotV1 {
+        CodeSnapshotV1 {
             repository: id("repository.fixture"),
             worktree: Some(id("worktree.fixture")),
             reference: Some(id("ref.main")),
             source_revision: Some(id("commit.abc123")),
-            sanitizer_revision: id("sanitizer.v1"),
-            sanitization_receipts: vec![id("receipt.a"), id("receipt.b")],
             content_identity: id(&digest('a')),
             captured_at: UtcMicros(10),
             files: vec![
-                SanitizedCodeFileV1 {
+                CodeSnapshotFileV1 {
                     file_occurrence_id: id("file.a"),
                     logical_path: "src/a.rs".to_owned(),
                     language: Some(id("rust")),
                     content_digest: id(&digest('b')),
                     disposition: SnapshotFileDispositionV1::Present,
                 },
-                SanitizedCodeFileV1 {
+                CodeSnapshotFileV1 {
                     file_occurrence_id: id("file.b"),
                     logical_path: "src/b.rs".to_owned(),
                     language: Some(id("rust")),
@@ -505,10 +462,7 @@ mod tests {
                 (id("go"), id("extractor.go.v1")),
                 (id("rust"), id("extractor.rust.v1")),
             ],
-            sanitizer_revision: id("sanitizer.v1"),
             chunker_revision: id("chunker.v1"),
-            privacy_domain: id("privacy.fixture"),
-            privacy_key_epoch: 1,
             parent_generation: Some(id(&format!(
                 "generation.v1.aaaaaaaa.00000001.{}",
                 "c".repeat(64)
@@ -584,17 +538,8 @@ mod tests {
     }
 
     #[test]
-    fn sanitized_snapshot_requires_canonical_receipts_files_and_paths() {
+    fn snapshot_requires_canonical_files_and_paths() {
         snapshot().validate().expect("canonical snapshot");
-
-        let mut duplicate_receipt = snapshot();
-        duplicate_receipt
-            .sanitization_receipts
-            .push(id("receipt.b"));
-        assert_eq!(
-            duplicate_receipt.validate().unwrap_err().to_string(),
-            "snapshot sanitization receipt order is not canonical"
-        );
 
         let mut reordered_files = snapshot();
         reordered_files.files.reverse();
@@ -611,16 +556,9 @@ mod tests {
         );
     }
 
-    fn snapshot_with_omitted_sources() -> SanitizedCodeSnapshotV1 {
+    fn snapshot_with_omitted_sources() -> CodeSnapshotV1 {
         let mut snapshot = snapshot();
-        snapshot.files[1].disposition = SnapshotFileDispositionV1::Ignored;
         snapshot.omitted_sources = vec![
-            OmittedCodeSourceV1 {
-                git_path: b"src/b.rs".to_vec(),
-                reason: CodeSourceOmissionReasonV1::PrivacyWithheld {
-                    detail: "quarantined".to_owned(),
-                },
-            },
             OmittedCodeSourceV1 {
                 git_path: b"src/odd\\name.rs".to_vec(),
                 reason: CodeSourceOmissionReasonV1::UnrepresentablePath,
@@ -642,34 +580,18 @@ mod tests {
         let mut duplicate = snapshot_with_omitted_sources();
         duplicate
             .omitted_sources
-            .push(duplicate.omitted_sources[2].clone());
+            .push(duplicate.omitted_sources[1].clone());
         assert_eq!(
             duplicate.validate().unwrap_err().to_string(),
             "snapshot omitted source order is not canonical"
         );
 
         let mut representable = snapshot_with_omitted_sources();
-        representable.omitted_sources[1].git_path = b"src/odd_name.rs".to_vec();
+        representable.omitted_sources[0].git_path = b"src/odd_name.rs".to_vec();
         assert_eq!(
             representable.validate().unwrap_err().to_string(),
             "snapshot omitted source reason is not canonical",
             "a path a row could name is not unrepresentable"
-        );
-
-        let mut withheld_present = snapshot_with_omitted_sources();
-        withheld_present.files[1].disposition = SnapshotFileDispositionV1::Present;
-        assert_eq!(
-            withheld_present.validate().unwrap_err().to_string(),
-            "snapshot omitted source reason is not canonical",
-            "a withheld source cannot also be indexed"
-        );
-
-        let mut withheld_without_row = snapshot_with_omitted_sources();
-        withheld_without_row.omitted_sources[0].git_path = b"src/absent.rs".to_vec();
-        assert_eq!(
-            withheld_without_row.validate().unwrap_err().to_string(),
-            "snapshot omitted source reason is not canonical",
-            "a withheld source keeps its ignored row"
         );
     }
 

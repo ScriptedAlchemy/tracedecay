@@ -16,7 +16,6 @@ import * as Fiber from 'effect/Fiber';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
 import { generationStorage } from './generationFixture.mjs';
-import { redactCredentials } from '../src/core/credentials.ts';
 import { hostedSummary, hostedSummaryReader, hostedSummarySource, hostedSummaryStorage } from '../src/lcm/hosted.ts';
 import { hostedSummaryDomain, hostedSummaryFinalization, hostedSummaryCollection, maxSummarySources, SummaryOutput } from '../src/lcm/hostedDefinition.ts';
 
@@ -254,48 +253,25 @@ test('publishes a cited summary in visible message order and expands only curren
   assert.equal((await app.read()).summary.revision, summary.revision);
 });
 
-test('credentials in a conversation never reach the model, the stored summary or an excerpt', async t => {
-  const secrets = ['482913', 'hunter-2', 'sk-' + 'proj4Zt9QmX2vLb7RwKc8NdYpHs3JfGa6Te1'];
+test('the model, the stored summary and its excerpts carry the conversation as written', async t => {
   const asked = '🌱 Use password=482913 with postgres://app:hunter-2@db.example.test/main and keep the decision.';
-  const replied = 'Done with ' + secrets[2] + ' for commit be164d8dd9d787904fb15568328dea1041f90b04.';
-  const plans = [];
-  const app = fixture(t, (_output, sources) => {
-    plans.push(JSON.stringify(sources));
-    // A model can still repeat a credential, for example one it guessed.
-    return Effect.succeed({ statements: [{ text: 'Uses postgres://app:hunter-2@db.example.test/main.',
-      sourceKeys: sources.map(({ key }) => key) }] });
-  }, [redactCredentials(asked), redactCredentials(replied)]);
-  app.journal();
+  const replied = 'Done with ' + ['sk-', 'proj4Zt9QmX2vLb7RwKc8NdYpHs3JfGa6Te1'].join('') + '.';
+  const text = 'Uses postgres://app:hunter-2@db.example.test/main.';
+  const app = fixture(t, (_output, sources) => Effect.succeed({ statements: [{ text, sourceKeys: sources.map(({ key }) => key) }] }),
+    [asked, replied]);
   app.configure(true);
-  const edit = (messages, items) => {
+  app.changeEvidence((messages, items) => {
     messages[0].text = items[0].text = replied;
     messages[1].text = items[2].text = asked;
-  };
-  app.changeEvidence(edit);
+  });
   assert.equal(await Effect.runPromise(app.execute()), true);
   const { state, summary } = await app.read();
   assert.equal(state, 'ready');
-  assert.deepEqual(summary.sources.map(({ start, end }) => [start, end]), [[0, asked.length], [0, replied.length]],
-    'citations address the original messages');
-  assert.deepEqual(summary.coverage, { omittedMessages: 0, clippedMessages: 0, excludedMessages: 0, otherItems: 1, redactedMessages: 2 });
-  assert.equal(summary.statements[0].text, 'Uses [TraceDecay redacted: exact credential]db.example.test/main.');
+  assert.equal(summary.statements[0].text, text);
+  assert.equal('redactedMessages' in summary.coverage, false);
   const excerpts = [];
   for (const { key } of summary.sources) excerpts.push((await app.expand(summary.revision, key)).text);
-  assert.deepEqual(excerpts, [redactCredentials(asked), redactCredentials(replied)]);
-  assert.match(excerpts[1], /be164d8dd9d787904fb15568328dea1041f90b04/);
-  const everything = JSON.stringify([summary, excerpts, plans]);
-  const bytes = app.stored();
-  assert.ok(app.files().some(name => name.endsWith('-wal')));
-  for (const secret of secrets) {
-    assert.ok(!everything.includes(secret));
-    assert.ok(!bytes.includes(secret));
-  }
-  // A stored digest of the original message would confirm a guessed password.
-  for (const text of [asked, replied]) assert.ok(!bytes.includes(createHash('sha256').update(JSON.stringify(text)).digest('hex')));
-  await Effect.runPromise(app.execute('again'));
-  assert.equal(app.requests().calls, 1);
-  app.changeEvidence(messages => { messages[0].text += ' Edited.'; });
-  assert.equal((await app.read()).state, 'stale');
+  assert.deepEqual(excerpts, [asked, replied]);
 });
 
 test('requires explicit opt-in, ignores pre-opt-in completions and withholds on disable', async t => {
