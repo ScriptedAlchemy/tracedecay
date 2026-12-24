@@ -76,7 +76,16 @@ jobs:
             and .head_branch == "master" and .head_repository.full_name == $repository
             and .head_sha == $commit and .conclusion == "success"' run.json > /dev/null ||
             { echo '::error::run_id is not a successful dispatched companion run for this commit'; exit 1; }
-          echo "attempt=$(jq -r .run_attempt run.json)" >> "$GITHUB_OUTPUT"
+          attempt=$(jq -r .run_attempt run.json)
+          # A run from before the offline jobs existed also succeeds, so its conclusion is not enough.
+          # Each job tested the companion-<attempt>-<target> artifact that this job downloads.
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/attempts/$attempt/jobs?per_page=100" > jobs.json
+          for target in linux-x64-glibc win32-x64; do
+            jq -e --arg name "Installed T3 companion without network ($target)" \
+              '[.jobs[] | select(.name == $name) | .conclusion] == ["success"]' jobs.json > /dev/null ||
+              { echo "::error::attempt $attempt has no successful offline install job for $target"; exit 1; }
+          done
+          echo "attempt=$attempt" >> "$GITHUB_OUTPUT"
 
       - name: Check out the built commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

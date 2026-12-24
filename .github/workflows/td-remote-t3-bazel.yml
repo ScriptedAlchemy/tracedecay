@@ -536,11 +536,92 @@ jobs:
             ${{ runner.temp }}/overhead/builtin.*
           if-no-files-found: warn
           retention-days: 14
+  installed-companion:
+    # t3-companion-release.yml requires both of these jobs by name.
+    name: Installed T3 companion without network (${{ matrix.target }})
+    needs: native-search
+    # Each target needs only its own artifact, so one failed target must not hide the other.
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.label.name == 'run-ci') }}
+    runs-on: ${{ fromJSON(matrix.runner) }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x64-glibc
+            runner: '"ubuntu-22.04"'
+          - target: win32-x64
+            runner: '"windows-latest"'
+    env:
+      T3_ROOT: ${{ github.workspace }}/t3code
+    steps:
+      - name: Check out the TraceDecay revision under review
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Check out the pinned T3 host
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ScriptedAlchemy/t3code
+          ref: ${{ env.T3_PIN_SHA }}
+          path: t3code
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: t3code/package.json
+          package-manager-cache: false
+
+      - uses: ./.github/actions/setup-pnpm
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+        with:
+          package_json_file: t3code/package.json
+          dest: ${{ runner.temp }}/t3-pnpm
+
+      - name: Prepare the T3 host without building the engine or remotes
+        working-directory: t3code
+        run: |
+          pnpm install --frozen-lockfile --filter @t3tools/monorepo --filter t3... \
+            --filter @t3tools/web... --filter @t3tools/scripts... --filter @t3tools/plugin-thread-context...
+          node ../plugin/t3/build.mjs "$T3_ROOT" --prepare
+          test ! -e ../plugin/t3/dist
+          test ! -e ../bazel-bin
+
+      - name: Download the companion this run built and qualified
+        # A release run tests the same attempt's artifact that assembly consumes.
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: ${{ env.RELEASE_CANDIDATE == 'true' && format('companion-{0}-{1}', github.run_attempt, matrix.target) || format('tracedecay-t3-{0}-{1}', matrix.target, github.sha) }}
+          path: ${{ runner.temp }}/verified
+
+      - name: Install the companion, restart its T3 runtime host and isolate projects offline
+        # offline.sh blocks every process on Linux, but only Node on Windows.
+        run: |
+          companion="$RUNNER_TEMP/verified/companion"
+          installed="$RUNNER_TEMP/installed"
+          pin=$(tr -d '\r\n' < "$RUNNER_TEMP/verified/manifest.sha256")
+          offline=.github/tools/remote-canary/offline.sh
+          bash "$offline" node plugin/t3/distribution.mjs install "$T3_ROOT" "$installed" "$pin" "$companion"
+          bash "$offline" node plugin/t3/qualification.mjs smoke "$installed" "$pin"
+          export TD_CANDIDATE_DISTRIBUTION="$companion" TD_CANDIDATE_SHA256="$pin" TD_QUALIFY_SHA256="$pin"
+          export T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE="$installed/plugin-artifacts"
+          xargs bash "$offline" bash .github/tools/remote-canary/node-test.sh \
+            < .github/tools/remote-canary/tests/installed-offline.txt
+          scope='any process'
+          if [[ "$RUNNER_OS" == Windows ]]; then scope='Node only'; fi
+          echo "Companion $pin installed, restarted in the T3 runtime host and queried. Outside network blocked for: $scope" \
+            >> "$GITHUB_STEP_SUMMARY"
 
   companion-candidate:
     name: Assemble the qualified T3 release candidate
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && github.repository == 'ScriptedAlchemy/tracedecay'
-    needs: [integration, native-search]
+    needs: [integration, native-search, installed-companion]
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     env:

@@ -1,0 +1,3 @@
+plugin/t3/test/publishedCompanion.test.mjs
+plugin/t3/test/installedCheckouts.test.mjs
+plugin/t3/test/installedProjects.test.mjs
