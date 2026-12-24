@@ -127,6 +127,7 @@
   overflow-wrap: anywhere;
 }
 .td-walk > .td-walk-attending { top: 12px; left: 12px; translate: none; text-align: left; }
+.td-walk-attending > span { display: block; }
 /* The note of what the player just sent keeps its place. */
 .td-town-viewport:has(> .td-walk-action) .td-walk-work:not(.td-walk-attending) { top: 106px; }
 .td-town-viewport .td-walk button[data-character][hidden] { display: none; }

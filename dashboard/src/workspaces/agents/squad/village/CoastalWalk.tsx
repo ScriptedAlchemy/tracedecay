@@ -97,7 +97,7 @@ function streetGraphics(ready: (available: boolean) => void, continuous: boolean
   let occupants: Parameters<Scene['cast']>[0] = [];
   let vessels: readonly Vessel[] = [];
   let signs: readonly SearchSign[] = [];
-  let attending: Attendance | undefined;
+  let attending: readonly Attendance[] = [];
   let district: Parameters<Scene['updateDistrict']> | undefined;
   function position() {
     if (!last || !scene) return;
@@ -172,7 +172,7 @@ function streetGraphics(ready: (available: boolean) => void, continuous: boolean
       const changed = scene?.moor(boats);
       if (scene?.cast(people) || changed) position();
     },
-    attend(next: Attendance | undefined) {
+    attend(next: readonly Attendance[]) {
       attending = next;
       if (scene?.attend(next)) position();
     },
@@ -724,7 +724,7 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
   ], [people, localSites, evidence, life.projects]);
   useLayoutEffect(() => { graphics.signs(matched); }, [graphics, matched]);
   const [doorstep, setDoorstep] = useScopedState<string | undefined>(scope, () => undefined);
-  const { bench, attending, show: showRoom, readPlaces } = useSymbolBench(posts, doorstep, projectWork?.readBench,
+  const { benches, attending, show: showRoom, readPlaces } = useSymbolBench(posts, doorstep, projectWork?.readBench,
     graphics.room, projectWork?.readPlaces);
   useLayoutEffect(() => { graphics.attend(attending); }, [graphics, attending]);
   /** Agents whose latest file stands somewhere inside a folder. */
@@ -1177,7 +1177,7 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
     <GuidedWalk opening={opening} unavailable={replay || !!(projectWork?.readMap && !reader)} overview={overview} review={review} plots={stops} graphics={graphics} start={start}
     operator={!journey && operator && operator.actorId === traveller?.actor.id ? operator.state : undefined}
     held={held} carried={stance?.keys} bookmark={location.bookmark} exit={exit} traveller={continuous || !actorsAvailable || replay ? undefined : traveller} boats={boats}
-    village={{ posts: everyone, matched, bench, attending, stand: setDoorstep, workspace, projects: !!projectTravel, graph: gateSample.length ? beyond.world : map, journey, follow, region, settle,
+    village={{ posts: everyone, matched, benches, attending, stand: setDoorstep, workspace, projects: !!projectTravel, graph: gateSample.length ? beyond.world : map, journey, follow, region, settle,
       enterRegion,
       rememberGate: value && !value.source && projectWork?.rememberGate
         ? gate => {

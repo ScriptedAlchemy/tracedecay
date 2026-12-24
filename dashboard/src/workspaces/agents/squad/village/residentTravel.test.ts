@@ -95,12 +95,38 @@ it('keeps one rig on the actual graded road through evidence and camera selectio
   expect(cast.positions.size).toBe(1);
   expect(Math.abs(last.x - b!.site.x)).toBeCloseTo(.84);
   expect(last.z).toBeCloseTo(b!.site.z);
-  expect(cast.enter(a!.path)).toBeUndefined();
-  expect(cast.enter(b!.path)).toBe(rig);
-  expect(cast.enter()).toBeUndefined();
+  expect(cast.enter(a!.path)).toEqual([]);
+  expect(cast.enter(b!.path)[0]).toBe(rig);
+  expect(cast.enter()).toEqual([]);
   cast.update([]);
   expect(cast.positions.size).toBe(0);
   expect(rig.parent).toBeNull();
+  dispose(scene);
+});
+
+it('walks to the door of an open room, enters on arrival, and keeps still there when the line changes', () => {
+  const scene = new Scene();
+  const cast = walkCharacters(scene, springTraveller(group(scene)), .32);
+  const people = (row: Resident, rank?: number) => walkPeople(undefined, [], [], undefined, posts(row))
+    .map(person => rank === undefined ? person : { ...person, visit: { ...person.visit!, rank } });
+  const door = b!.path, frame = (ms: number) => cast.advance(roads, ms, false, undefined, undefined, door);
+  cast.update(people(worker));
+  frame(0);
+  expect(cast.expects(door, ['one'])).toBe(false);
+  cast.update(people(reader));
+  frame(10);
+  expect(cast.expects(door, ['one'])).toBe(true);
+  // Another room, and a thread without a proof, need no frames for this walk.
+  expect(cast.expects(a!.path, ['one'])).toBe(false);
+  expect(cast.expects(door, ['two'])).toBe(false);
+  expect(cast.enter(door, ['one'])).toEqual([]);
+  frame(12000);
+  expect(cast.expects(door, ['one'])).toBe(false);
+  expect(cast.enter(door, ['one'])).toHaveLength(1);
+  cast.update(people(reader, 2));
+  frame(12010);
+  expect(cast.expects(door, ['one'])).toBe(false);
+  expect(cast.enter(door, ['one'])).toHaveLength(1);
   dispose(scene);
 });
 

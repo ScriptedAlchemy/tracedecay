@@ -260,6 +260,15 @@ jobs:
           path: ${{ runner.temp }}/qualified/
           if-no-files-found: error
 
+      - name: Retain the shared workshop at both panel widths
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: bramblewick-workshop-${{ github.sha }}
+          path: ${{ runner.temp }}/workshop/
+          if-no-files-found: warn
+          retention-days: 14
+
       - name: Retain the feature SDK the remotes were built from
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

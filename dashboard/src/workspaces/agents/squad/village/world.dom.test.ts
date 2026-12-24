@@ -1708,6 +1708,74 @@ it('draws the same travelling agent once while the walker stays at the first gat
   expect(bodies()).toHaveLength(0);
 });
 
+it('lets a proven editor walk in while its workshop is open, and moves nobody who is already there', async () => {
+  vi.spyOn(performance, 'now').mockImplementation(() => now);
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+  const [streets, workshop] = await Promise.all([geometryBytes('streets'), geometryBytes('workshop')]);
+  vi.stubGlobal('fetch', async (url: URL | string) => new Response(String(url).includes('workshop') ? workshop : streets));
+  const { scene: world, canvas } = mount();
+  const front = { workshop: 'worker.ts', hall: 'Local', growth: 1 } as const;
+  const entries = ['src/worker.ts', 'src/app.tsx'].map(path =>
+    ({ path, folder: false, files: 1, extension: '.ts', changed: 0 }));
+  const sites = districtPlaces([], { checkoutId: 'local', total: 2, entries, largest: [] });
+  const road = districtRoute(sites[0]!);
+  const surface = world.streets(() => coast.render());
+  const coast = coastalScene(surface, front, surface.wake, vi.fn());
+  mounted.push({ close() { coast.close(); } });
+  coast.updateDistrict(sites, [], front, new Map());
+  const person = (id: string, role: 'file-0' | 'file-1', door: number, at: number) => ({ name: id, actorId: id, threadId: 't-' + id, role,
+    active: false, status: 'idle' as const, requests: 0,
+    visit: { scope: 'local', path: entries[door]!.path, key: sites[door]!.key, at, reason: 'Last edit' } });
+  const proof = (actorId: string) => ({ actorId, path: entries[0]!.path, digest: 'one', name: 'load', line: 1, endLine: 3 });
+  const place = () => coast.position({ path: road.path, distance: road.length, side: 0, facing: 1 }, 0);
+  coast.cast([person('first', 'file-0', 0, 1), person('second', 'file-1', 1, 1)]);
+  place();
+  firstFrame();
+  expect(await surface.kit.load()).toBeDefined();
+  step();
+  const status = vi.fn();
+  coast.room({ definition: { id: 'load', name: 'load', owner: '', kind: 'function', line: 1, endLine: 3, exported: true, limitations: [],
+    blocks: [{ id: 'entry', exits: [], operations: [{ id: 'done', kind: 'return', line: 2, endLine: 2, text: 'return' }] }] },
+  path: entries[0]!.path, digest: 'one', block: 0, operation: 0, distance: 1 }, status);
+  await vi.waitFor(() => expect(status).toHaveBeenLastCalledWith('ready'));
+  coast.attend([proof('first')]);
+  place();
+  coast.render();
+  const { scene } = rendered.get(canvas)!;
+  const inside = () => {
+    const found = new Map<string, T.Vector3>();
+    scene.traverseVisible(part => { if (part.userData.visit) found.set(part.userData.actorId, part.position.clone()); });
+    return found;
+  };
+  expect([...inside().keys()]).toEqual(['first']);
+  const spot = inside().get('first')!;
+
+  // The newest editor comes first in the list and must not take the first one's place.
+  coast.cast([person('second', 'file-0', 0, 2), person('first', 'file-1', 0, 1)]);
+  coast.attend([proof('second'), proof('first')]);
+  place();
+  expect(coast.render()).toBe(true);
+  now += 100;
+  expect(coast.render()).toBe(true);
+  expect([...inside().keys()]).toEqual(['first']);
+  now += 12000;
+  coast.render();
+  now += 1000;
+  expect(coast.render()).toBe(false);
+  expect([...inside().keys()].sort()).toEqual(['first', 'second']);
+  expect(inside().get('first')!.distanceTo(spot)).toBeLessThan(1e-6);
+  const other = inside().get('second')!;
+  expect(other.distanceTo(spot)).toBeGreaterThan(.01);
+
+  // The first one leaves. The other stays where it is.
+  coast.cast([person('second', 'file-0', 0, 2)]);
+  coast.attend([proof('second')]);
+  place();
+  coast.render();
+  expect([...inside().keys()]).toEqual(['second']);
+  expect(inside().get('second')!.distanceTo(other)).toBeLessThan(1e-6);
+});
+
 it('paces nearby work like the water, and keeps live work and search signs out of a replay', () => {
   vi.spyOn(performance, 'now').mockImplementation(() => now);
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);

@@ -112,8 +112,8 @@ it('runs tests where the thread was last seen, says that no file is recorded, an
   const { key } = people(worker('a'))[0]!.visit!;
   cast.update(people(worker('a', [tests], paths[0], '2026-12-14T00:00:19Z')).map(person => ({ ...person, role: 'gate' as const })));
   cast.advance(roads, 60020, false, undefined, eye);
-  expect(cast.enter(key, 'a')).toBe(cast.gate);
-  expect(cast.enter(key, 'b')).toBeUndefined();
+  expect(cast.enter(key, ['a'])[0]).toBe(cast.gate);
+  expect(cast.enter(key, ['b'])).toEqual([]);
   cast.update([]);
   dispose(scene);
 });
