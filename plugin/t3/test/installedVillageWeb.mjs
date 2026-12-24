@@ -193,13 +193,8 @@ window.startVillage = async ({ scope, entry, workspaceRoot, permissions, project
     },
   };
   // Match HostWorkspacePanel's presence admission independently of file access.
-  let connected = true;
-  window.setPanelConnected = value => {
-    connected = value;
-    renderRoute();
-  };
   function Panel() {
-    const enabled = connected && readEnvironmentScope(environmentId, AuthOrchestrationReadScope) &&
+    const enabled = readEnvironmentScope(environmentId, AuthOrchestrationReadScope) &&
       readEnvironmentScope(environmentId, AuthOrchestrationOperateScope) &&
       feed.controller.getSnapshot().actors.length > 0;
     const signals = useOperatorPresenceSnapshot(window, threadRef, projectId,

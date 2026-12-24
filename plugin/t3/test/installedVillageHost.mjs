@@ -222,11 +222,12 @@ export async function withVillageHost(t, visit, links = {}) {
     );
     const readRequest = () => execute(projection.getRuntimeRequest(threadId, request.requestId));
     const requestStatus = async () => (await readRequest())?.status;
-    const waitForRoster = matches => t.waitFor(async () => {
+    const waitForThreads = matches => t.waitFor(async () => {
       const { outcome } = await execute(host.readRoster());
       assert.equal(outcome.status, 'complete');
-      assert.ok(outcome.threads.some(matches));
+      assert.ok(matches(outcome.threads));
     }, { timeout: 10000 });
+    const waitForRoster = matches => waitForThreads(threads => threads.some(matches));
     const advance = async () => {
       await execute(sink.write({ events: events.advanced }));
       await waitForRoster(row => row.requests.some(entry => entry.owner.requestId === request.requestId));
@@ -243,6 +244,15 @@ export async function withVillageHost(t, visit, links = {}) {
         payload: { ...thread, title },
       }] }));
       await waitForRoster(row => row.threadId === id && row.actors.some(actor => actor.name === title));
+    };
+    const archiveNeighbour = async id => {
+      const thread = await execute(projection.getThread(id));
+      const archivedAt = DateTime.makeUnsafe('2026-12-12T08:00:20Z');
+      await execute(sink.write({ events: [{
+        id: 'neighbour-archived', type: 'thread.archived', threadId: id, occurredAt: archivedAt,
+        payload: { ...thread, archivedAt },
+      }] }));
+      await waitForThreads(threads => threads.every(row => row.threadId !== id));
     };
     const moveToLinkedWorktree = async () => {
       const thread = await execute(projection.getThread(threadId));
@@ -273,7 +283,8 @@ export async function withVillageHost(t, visit, links = {}) {
       assert.equal(analysis.selection, 'symbol');
       assert.deepEqual(analysis.symbols, [{ path, line: target.line, name: target.name, sha256: target.sha256 }]);
       return visit({
-        scope, workspaceRoot, otherRoot, destination, release, entry: active, read, advance, expire, addNeighbour, renameNeighbour,
+        scope, workspaceRoot, otherRoot, destination, release, entry: active, read, advance, expire,
+        addNeighbour, renameNeighbour, archiveNeighbour,
         target, planted, request, requestStatus, readProjection, moveToLinkedWorktree, permissions: host.principal.scopes,
         readFileAt: input => execute(source.readFile(input)),
         membership: ids => execute(projection.getThreadLinkMetadata(ids)),
