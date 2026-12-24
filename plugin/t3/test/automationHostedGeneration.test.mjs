@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { FeatureGeneration, FeatureGenerationError } from '@t3tools/plugin-api/feature-generation';
+import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
+import * as Fiber from 'effect/Fiber';
 import * as Schema from 'effect/Schema';
 import { runHostedAutomationGeneration } from '../src/automation/hostedGeneration.ts';
 import { refusal } from './generationFixture.mjs';
@@ -10,19 +12,25 @@ const selection = { instanceId: 'fake', model: 'fake', revision: 'consented-revi
 const request = { modelSelection: selection, prompt: 'synthetic cited source', output: Schema.String };
 const unavailable = () => new FeatureGenerationError({ code: 'unavailable', retryable: true });
 
-function hostedTask({ reserved = false } = {}) {
+function hostedTask({ reserved = false, onReserve = Effect.void, onCheckpoint = Effect.void } = {}) {
   let binding = 'current';
   let passAdmission = Effect.void;
   let sends = 0;
   let saved;
-  const adapter = (prepare = () => {}, respond = () => 'valid') => FeatureGeneration.of({
+  // Each adapter is one T3 task. T3 records the task's only dispatch before it runs the plugin's
+  // check and never releases that claim, so a request that fails the check needs a fresh task.
+  const adapter = (prepare = () => {}, respond = () => 'valid', claimed = false) => FeatureGeneration.of({
     provider: {
       models: Effect.succeed([selection]),
       generate: input => Effect.gen(function* () {
         assert.deepEqual(input, request);
+        if (claimed) return yield* Effect.fail(refusal('dispatch-already-claimed'));
+        claimed = true;
         yield* Effect.sync(prepare);
         yield* passAdmission;
-        return yield* Effect.sync(() => { sends++; return respond(); });
+        sends++;
+        const answer = respond();
+        return Effect.isEffect(answer) ? yield* answer : answer;
       }),
     },
     capabilities: () => Effect.fail(unavailable()),
@@ -33,17 +41,18 @@ function hostedTask({ reserved = false } = {}) {
       () => Effect.sync(() => { passAdmission = Effect.void; }),
     ),
   });
-  const run = (service, receipt = { state: 'ready' }) => Effect.runPromise(runHostedAutomationGeneration({
+  const effect = (service, receipt = { state: 'ready' }) => runHostedAutomationGeneration({
     route: 'provider', request, binding: 'current', readBinding: Effect.sync(() => binding), receipt,
-    reserve: Effect.sync(() => {
+    reserve: Effect.andThen(onReserve, Effect.sync(() => {
       if (reserved) return false;
       reserved = true;
       return true;
-    }),
+    })),
     accepts: value => value === 'valid',
-    checkpoint: output => Effect.sync(() => { saved = output; }),
-  }).pipe(Effect.provideService(FeatureGeneration, service)));
-  return { adapter, run, stale: () => { binding = 'stale'; }, restore: () => { binding = 'current'; },
+    checkpoint: output => Effect.andThen(onCheckpoint, Effect.sync(() => { saved = output; })),
+  }).pipe(Effect.provideService(FeatureGeneration, service));
+  const run = (...args) => Effect.runPromise(effect(...args));
+  return { adapter, effect, run, stale: () => { binding = 'stale'; }, restore: () => { binding = 'current'; },
     sends: () => sends, saved: () => saved };
 }
 
@@ -101,4 +110,97 @@ test('a refusal names its reason only while no reservation is held', async () =>
     assert.deepEqual(await sent.run(late), { state: 'uncertain' });
     assert.equal(sent.sends(), 1);
   }
+});
+
+test('interrupting a sent request saves no answer and never sends it again', async () => {
+  const h = hostedTask();
+  await Effect.runPromise(Effect.gen(function* () {
+    const sent = yield* Deferred.make();
+    const waiting = h.adapter(undefined, () => Deferred.succeed(sent, undefined).pipe(Effect.andThen(Effect.never)));
+    const running = yield* Effect.forkChild(h.effect(waiting));
+    yield* Deferred.await(sent);
+    yield* Fiber.interrupt(running);
+  }).pipe(Effect.timeout('5 seconds')));
+  assert.equal(h.saved(), undefined);
+  assert.deepEqual(await h.run(h.adapter()), { state: 'uncertain' });
+  assert.equal(h.sends(), 1);
+});
+
+test('interrupting a request before T3 claims its dispatch leaves the same task able to send once', async () => {
+  const h = hostedTask();
+  const task = h.adapter();
+  const { generate } = task.provider;
+  await Effect.runPromise(Effect.gen(function* () {
+    const preparing = yield* Deferred.make();
+    task.provider.generate = () => Deferred.succeed(preparing, undefined).pipe(Effect.andThen(Effect.never));
+    const running = yield* Effect.forkChild(h.effect(task));
+    yield* Deferred.await(preparing);
+    yield* Fiber.interrupt(running);
+  }).pipe(Effect.timeout('5 seconds')));
+  task.provider.generate = generate;
+  assert.equal(h.sends(), 0);
+  assert.deepEqual(await h.run(task), { state: 'ready', output: 'valid' });
+  assert.equal(h.sends(), 1);
+});
+
+const claimedUnsent = { state: 'refused', reason: 'not-started', claimed: true };
+
+test('interrupting a request between T3\'s claim and its reservation needs a fresh task to send', async () => {
+  const reserving = Deferred.makeUnsafe();
+  let hold = true;
+  const h = hostedTask({ onReserve: Effect.suspend(() => hold
+    ? Deferred.succeed(reserving, undefined).pipe(Effect.andThen(Effect.never)) : Effect.void) });
+  const task = h.adapter();
+  await Effect.runPromise(Effect.gen(function* () {
+    const running = yield* Effect.forkChild(h.effect(task));
+    yield* Deferred.await(reserving);
+    yield* Fiber.interrupt(running);
+  }).pipe(Effect.timeout('5 seconds')));
+  hold = false;
+  assert.deepEqual(await h.run(task), claimedUnsent);
+  assert.equal(h.sends(), 0);
+  assert.deepEqual(await h.run(h.adapter()), { state: 'ready', output: 'valid' });
+  assert.equal(h.sends(), 1);
+});
+
+test('an answer that has arrived is saved even when its task is interrupted during the write', async () => {
+  const writing = Deferred.makeUnsafe();
+  const release = Deferred.makeUnsafe();
+  const h = hostedTask({ onCheckpoint: Deferred.succeed(writing, undefined).pipe(Effect.andThen(Deferred.await(release))) });
+  await Effect.runPromise(Effect.gen(function* () {
+    const running = yield* Effect.forkChild(h.effect(h.adapter()));
+    yield* Deferred.await(writing);
+    const stopping = yield* Effect.forkChild(Fiber.interrupt(running), { startImmediately: true });
+    assert.equal(h.saved(), undefined);
+    yield* Deferred.succeed(release, undefined);
+    yield* Fiber.join(stopping);
+  }).pipe(Effect.timeout('5 seconds')));
+  assert.equal(h.saved(), 'valid');
+  assert.deepEqual(await h.run(h.adapter(), { state: 'completed', output: h.saved() }), { state: 'ready', output: 'valid' });
+  assert.equal(h.sends(), 1);
+});
+
+test('a storage conflict before the send needs a fresh task, and one after it stays uncertain', async () => {
+  const conflict = { _tag: 'FeatureProjectStorageError', reason: 'conflict' };
+  const failOnce = () => {
+    let failed = false;
+    return Effect.suspend(() => {
+      if (failed) return Effect.void;
+      failed = true;
+      return Effect.fail(conflict);
+    });
+  };
+  const before = hostedTask({ onReserve: failOnce() });
+  const refused = before.adapter();
+  assert.deepEqual(await Effect.runPromise(Effect.flip(before.effect(refused))), conflict);
+  assert.deepEqual(await before.run(refused), claimedUnsent, 'T3 already counted this task\'s one dispatch');
+  assert.equal(before.sends(), 0);
+  assert.deepEqual(await before.run(before.adapter()), { state: 'ready', output: 'valid' });
+  assert.equal(before.sends(), 1);
+
+  const after = hostedTask({ onCheckpoint: failOnce() });
+  assert.deepEqual(await Effect.runPromise(Effect.flip(after.effect(after.adapter()))), conflict);
+  assert.equal(after.saved(), undefined);
+  assert.deepEqual(await after.run(after.adapter()), { state: 'uncertain' });
+  assert.equal(after.sends(), 1);
 });
