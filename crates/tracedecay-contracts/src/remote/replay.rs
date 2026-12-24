@@ -756,8 +756,8 @@ fn replay_failure_response<T>(
             reason: RemoteAuthorityUnavailableReasonV1::WriterAuthorityUnpublished,
             observed_at,
         },
-        _ => expected_authority.map_or_else(
-            || CurrentRemoteAuthorityStateV1::Unavailable {
+        _ => expected_authority.map_or(
+            CurrentRemoteAuthorityStateV1::Unavailable {
                 reason: RemoteAuthorityUnavailableReasonV1::PlacementUnknown,
                 observed_at,
             },

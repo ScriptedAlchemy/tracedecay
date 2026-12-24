@@ -52,18 +52,18 @@ bazel_dep(name = "hermetic_cc_toolchain", version = "4.3.0")
 zig = use_extension("@hermetic_cc_toolchain//toolchain:ext.bzl", "toolchains")
 use_repo(zig, "zig_sdk")
 
-RUST_VERSION = "1.100.1"
+RUST_VERSION = "1.101.0"
 
 # Offline guests need checksums to locate the pinned archives in Bazel's repository cache.
 RUST_ARCHIVES = {
-    "cargo-1.100.1-aarch64-unknown-linux-gnu.tar.xz": "c1996df187de68a3b637a211424ad17988c78eed483199067333081f38989ee9",
-    "clippy-1.100.1-aarch64-unknown-linux-gnu.tar.xz": "36a39a923464d01444ec50b61704abbeefff2f226ad1b0b12e3081f6852aad9c",
-    "llvm-tools-1.100.1-aarch64-unknown-linux-gnu.tar.xz": "9d5ffafd47bbdc409ec6e8ae7c8ed12f9b056da495d4af9d1d0ebd9f7e6ca9fa",
-    "rust-analyzer-1.100.1-aarch64-unknown-linux-gnu.tar.xz": "4b2544b54a61c6922679291cdd202db72fb671bbd45c2fc369b8670a8ace2cd7",
-    "rust-src-1.100.1.tar.xz": "7fa2b6310c255785f6567c5745b38a7c75070703f777d0c8c53a867019b31128",
-    "rust-std-1.100.1-aarch64-unknown-linux-gnu.tar.xz": "0d3133492cb063e54073458f05dc59d7ec05a944f6942f47854b6aef74b6ec26",
-    "rustc-1.100.1-aarch64-unknown-linux-gnu.tar.xz": "1c195c642704e29d908f784e4df6b3fd90bc792f8ac8a1b222b1dfa36c8f9e40",
-    "rustfmt-1.100.1-aarch64-unknown-linux-gnu.tar.xz": "c6a64e6b7fd254fb1aa30c64dc41df583f55a3366f42831b1a2d3103701eeea4",
+    "cargo-1.101.0-aarch64-unknown-linux-gnu.tar.xz": "4fcfeadf7d1bf075a53fc34f2aa9bbecb8e31eb67b94703238b7c74ce6583dd8",
+    "clippy-1.101.0-aarch64-unknown-linux-gnu.tar.xz": "e52f6b3b312c23a1fad7f714aa98fc3b3622347c484f0036fe93d513adf6ed2a",
+    "llvm-tools-1.101.0-aarch64-unknown-linux-gnu.tar.xz": "0309569c27712fa4d69c2e88dbaba985978b2cdc1b949c541efb7b9fc867868a",
+    "rust-analyzer-1.101.0-aarch64-unknown-linux-gnu.tar.xz": "97272f55357321cf28c95f31fa4435a7de5d448b4f174445f26d981b4e0e66f8",
+    "rust-src-1.101.0.tar.xz": "3b07a7dead424a5f21ed8a09e5b6547180db934f1236b89ad3cd72a2df677256",
+    "rust-std-1.101.0-aarch64-unknown-linux-gnu.tar.xz": "dab6c2ead08407a4c2ab2b28939811caa30d52d5119ef514f38cbef621748926",
+    "rustc-1.101.0-aarch64-unknown-linux-gnu.tar.xz": "accc191a7172350b5e14938f3469e56eabd61be07633546dbd7d8191d226a16a",
+    "rustfmt-1.101.0-aarch64-unknown-linux-gnu.tar.xz": "81b1c4cf297b644533b65293958893f240c77a68c283f4cee33380ef9c7a7a1e",
 }
 
 rust = use_extension("@rules_rust//rust:extensions.bzl", "rust")
