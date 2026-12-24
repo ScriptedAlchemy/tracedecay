@@ -10,7 +10,7 @@ export const pace = (view: InteriorView) => 'definition' in view ? view.distance
 export const indoors = (view: InteriorView) => 'definition' in view || ('file' in view && !!view.board);
 
 /**
- * Where proven editors stand in a function's workshop, in room coordinates. The first keeps its place beside the bench.
+ * Where proven editors stand in a function's workshop, in room coordinates. The first is beside the bench.
  * The others stay in front of the side benches however far the traveller walks in, and clear of the selected one.
  */
 export const benchSpots = (view: InteriorView) => [
@@ -18,6 +18,22 @@ export const benchSpots = (view: InteriorView) => [
   { x: 1.42, z: Math.max(1.3 - pace(view), -.75), turn: -.55 },
   { x: -1.75, z: Math.max(1.2 - pace(view), -.75), turn: .55 },
 ];
+
+/**
+ * Gives each proven editor in a workshop a spot of its own. Whoever has one keeps it while others come and go. A
+ * newcomer takes the first spot whose last holder is away, so an editor who is away only briefly finds its own again.
+ */
+export function takeSpots(held: (string | undefined)[], ids: readonly string[], count: number) {
+  const here = new Set<string | undefined>(ids);
+  for (const id of ids) {
+    if (held.includes(id)) continue;
+    for (let i = 0; i < count; i++) {
+      if (here.has(held[i])) continue;
+      held[i] = id;
+      break;
+    }
+  }
+}
 
 export function fitRoom(root: Object3D, file: boolean) {
   root.position.set(0, file ? 0 : -1.57, file ? .99 : -.12);

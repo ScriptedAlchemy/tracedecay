@@ -5,6 +5,7 @@ import { dispose, group, v } from './models.ts';
 import type { Resident } from './residents.ts';
 import { walkCharacters } from './walkCharacters.ts';
 import { springTraveller } from './springCast.ts';
+import { takeSpots } from './streetRooms.ts';
 import { residentStatus, walkPeople } from './walkPeople.ts';
 
 function row(id: string, threadId?: string, requests = 0): Resident {
@@ -204,4 +205,34 @@ it('admits several verified editors in order and still puts a request first', ()
   expect(cast.gate!.userData.actorId).toBe('a');
   cast.update([]);
   dispose(scene);
+});
+
+it('does not give up a proven editor’s place at the door for a busier visitor', () => {
+  const busy = row('a', 't-a');
+  const working = { ...busy, actor: { ...busy.actor, status: 'running' } };
+  const visitors = [working, row('x', 't-x'), row('y', 't-y'), row('z', 't-z')];
+  const posts = visitors.map(person => ({ row: person,
+    visit: { key: 'door', path: 'a.ts', scope: 's', at: 1, reason: 'Last edit' } }));
+  const present = (attending: string[]) => walkPeople(undefined, [], visitors, undefined, posts, attending).map(p => p.actorId).sort();
+  expect(present(['x', 'y', 'z'])).toEqual(['x', 'y', 'z']);
+  expect(present([])).toContain('a');
+});
+
+it('keeps each editor at its own spot while others come and go', () => {
+  const held: (string | undefined)[] = [];
+  const spots = (...ids: string[]) => {
+    takeSpots(held, ids, 3);
+    return ids.map(id => held.indexOf(id));
+  };
+  expect(spots('a')).toEqual([0]);
+  expect(spots('b', 'a')).toEqual([1, 0]);
+  expect(spots('c', 'b', 'a')).toEqual([2, 1, 0]);
+  // The first leaves. Nobody moves up, and the next newcomer takes the free spot.
+  expect(spots('c', 'b')).toEqual([2, 1]);
+  expect(spots('d', 'c', 'b')).toEqual([0, 2, 1]);
+  // A new reading of the file withdraws every proof for a moment.
+  expect(spots()).toEqual([]);
+  expect(spots('b')).toEqual([1]);
+  expect(spots('c', 'b', 'd')).toEqual([2, 1, 0]);
+  expect(spots('e', 'c', 'b', 'd')).toEqual([-1, 2, 1, 0]);
 });

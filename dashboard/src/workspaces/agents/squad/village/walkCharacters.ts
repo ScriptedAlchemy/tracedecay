@@ -14,6 +14,10 @@ type Figure = {
   height: number;
   travel?: ReturnType<typeof residentTravel>;
   walking?: boolean;
+  /** Its last frame asked for another at once. */
+  moving?: boolean;
+  /** The door where it was last drawn standing. */
+  door?: string | undefined;
   pose?: ReturnType<typeof creature>['pose'];
   scene?: ReturnType<typeof workScene>;
 };
@@ -109,6 +113,8 @@ export function walkCharacters(
         if (figure.travel && !person.visit) {
           delete figure.travel;
           delete figure.walking;
+          delete figure.moving;
+          delete figure.door;
           stepResident(figure.actor, 0);
         }
         const first = !before.actorId;
@@ -122,9 +128,12 @@ export function walkCharacters(
     for (const guest of guests.values()) dispose(guest.actor);
     return changed || guests.size > 0;
   }
-  /** `yard` reports where a thread was last drawn at home. */
+  /**
+   * `yard` reports where a thread was last drawn at home. `inside` is the door of an open room. The line at that door
+   * is out of sight, so a thread that has arrived takes a new place in it without a walk.
+   */
   function advance(streets: Parameters<ReturnType<typeof residentTravel>>[1], now: number, still: boolean,
-    yard?: (actorId: string) => T.Vector3 | undefined, eye?: T.Vector3) {
+    yard?: (actorId: string) => T.Vector3 | undefined, eye?: T.Vector3, inside?: string) {
     let moving = false;
     busy = [];
     for (const figure of figures.values()) {
@@ -136,8 +145,10 @@ export function walkCharacters(
         continue;
       }
       const home = figure.travel ? undefined : yard?.(actorId);
-      const point = (figure.travel ??= residentTravel())(visit, streets, now, still, home);
+      const point = (figure.travel ??= residentTravel())(visit, streets, now,
+        still || (inside !== undefined && visit.key === inside && figure.door === inside), home);
       actor.visible = !!point;
+      figure.moving = false;
       if (!point) continue;
       actor.scale.setScalar(gateScale);
       actor.position.copy(point.at);
@@ -145,19 +156,26 @@ export function walkCharacters(
       actor.position.y += .105 * gateScale * Math.abs(point.stride);
       stepResident(actor, point.stride);
       figure.walking = point.walking;
-      if (perform(figure, now, still, point.walking, point.walking || near())) moving = true;
+      figure.door = point.walking ? undefined : visit.key;
+      figure.moving = perform(figure, now, still, point.walking, point.walking || near());
+      if (figure.moving) moving = true;
     }
     return moving;
+  }
+  // A room admits the guest at its gate, or the threads that `actorIds` names.
+  function admits(role: Role, { actor }: Figure, key?: string, actorIds?: readonly string[]) {
+    const { actorId, visit } = actor.userData as WalkCharacter;
+    return !!key && visit?.key === key && (actorIds ? actorIds.includes(actorId) : role === 'gate');
   }
   // Only an arrived resident at this exact file can appear in the entrance.
   // No file-level observation establishes attendance at a function bench. `actorIds` names the threads with that
   // proof, and the guests come back in that order.
   function enter(key?: string, actorIds?: readonly string[]) {
     const guests: T.Group[] = [];
-    for (const [role, { actor, walking }] of figures) {
+    for (const [role, figure] of figures) {
       if (role !== 'gate' && !role.startsWith('file-')) continue;
-      const selected = actorIds ? actorIds.includes(actor.userData.actorId) : role === 'gate';
-      actor.visible = selected && !!key && !walking && actor.userData.visit?.key === key;
+      const { actor, walking } = figure;
+      actor.visible = !walking && admits(role, figure, key, actorIds);
       if (!actor.visible) continue;
       actor.scale.setScalar(gateScale);
       guests.push(actor);
@@ -165,6 +183,9 @@ export function walkCharacters(
     const order = (actor: T.Group) => actorIds?.indexOf(actor.userData.actorId) ?? 0;
     return guests.sort((a, b) => order(a) - order(b));
   }
+  /** Whether a guest that `enter` would admit is still on its way, or is changing its work. */
+  const expects = (key?: string, actorIds?: readonly string[]) =>
+    [...figures].some(([role, figure]) => !!figure.moving && admits(role, figure, key, actorIds));
   function labels(canvas: HTMLCanvasElement, camera: T.Camera, inspecting = false) {
     const viewport = canvas.closest('.td-town-viewport') ?? canvas.parentElement;
     const point = v(), shown: { button: HTMLElement; x: number; y: number }[] = [];
@@ -197,7 +218,7 @@ export function walkCharacters(
     });
   }
   return {
-    update, labels, advance, enter,
+    update, labels, advance, enter, expects,
     get positions() {
       const points = new Map<string, T.Vector3>();
       for (const { actor } of figures.values()) {

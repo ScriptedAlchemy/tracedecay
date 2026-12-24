@@ -115,10 +115,17 @@ export function walkPeople(
   function order(a: Resident, b: Resident) {
     return priority(b) - priority(a) || a.actor.id.localeCompare(b.actor.id);
   }
+  // Proven editors come before other visitors, in the given order. A request still comes first, and keeps the gate.
+  const visitorPriority = (row: Resident) => {
+    if (row.requests) return 4;
+    const rank = attending.indexOf(row.actor.id);
+    return rank < 0 ? priority(row) : 4 - (rank + 1) / (attending.length + 1);
+  };
   assign('traveller', traveller);
   // A thread with evidence at the selected gate belongs there, even if
   // another observed edit also qualifies it for a market stall.
-  const guest = gate.filter(available).sort(order)[0];
+  // It takes one of the places at the door, so it must not cost a proven editor its own.
+  const guest = gate.filter(available).sort((a, b) => visitorPriority(b) - visitorPriority(a) || order(a, b))[0];
   const visitor = guest && residentThread(guest);
   const posted = new Set(posts.map(p => residentThread(p.row)));
   const keepers = shop.filter(row => available(row) && residentThread(row) !== visitor &&
@@ -126,12 +133,6 @@ export function walkPeople(
   assign('fox', keepers[0]);
   assign('rabbit', keepers.find(available));
   assign('gate', guest);
-  // Proven editors come before other visitors, in the given order. A request still comes first, and keeps the gate.
-  const visitorPriority = (row: Resident) => {
-    if (row.requests) return 4;
-    const rank = attending.indexOf(row.actor.id);
-    return rank < 0 ? priority(row) : 4 - (rank + 1) / (attending.length + 1);
-  };
   for (const { row } of [...posts].sort((a, b) =>
     visitorPriority(b.row) - visitorPriority(a.row) || b.visit.at - a.visit.at || order(a.row, b.row))) {
     if (guests >= streetGuests) break;
