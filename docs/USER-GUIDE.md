@@ -71,7 +71,10 @@ from `~/.pi/agent`, and from the directory named by `PI_CODING_AGENT_DIR` if you
 set one. While Pi still loads either one, the current extension reports its path
 at the start of each session. Then
 [install the current extension](../plugin/README-host-bundles.md#install-the-pi-extension)
-and grant capture for each session you want to record.
+from a source checkout and grant capture for each session you want to record.
+The standalone archive contains the CLI. Keep the extension checkout available
+to Pi. Before switching checkouts, run `pi remove /old/checkout/plugin/pi`,
+install the new directory and restart Pi.
 
 ## Inspect a change
 

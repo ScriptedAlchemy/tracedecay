@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { access, copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { access, copyFile, cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
@@ -154,6 +154,34 @@ test('an installed Pi extension records both lifecycle events only with consent'
   assert.deepEqual(await pi.conversation(session, 'capture-status'), { state: 'disabled', cursor: 4 });
   const saved = await readFile(pi.history);
   for (const text of [prompt, answer]) assert.equal(saved.includes(text), false, 'the history holds conversation text');
+});
+
+test('moving the Pi source directory preserves the grant and delivers each event once', async () => {
+  const pi = await operator('relocated');
+  const previous = join(scratch, 'relocated/previous/pi');
+  await cp(extension, previous, { recursive: true });
+  await run('pi', ['install', previous], pi.options);
+  const session = randomUUID();
+  await pi.conversation(session, 'capture-grant');
+  requests.length = 0;
+  assert.deepEqual(failures(await pi.turn(session)), []);
+  assert.ok(JSON.stringify(requests[0].messages).includes(join(previous, 'skill/SKILL.md')));
+  assert.equal((await pi.conversation(session, 'capture-status')).cursor, 2);
+
+  // Local package identity is the path. Installing the new directory keeps the old one registered.
+  const packages = async () => JSON.parse(await readFile(join(pi.agent, 'settings.json'), 'utf8')).packages;
+  await pi.install();
+  assert.equal((await packages()).length, 2);
+  await run('pi', ['remove', previous], pi.options);
+  assert.equal((await packages()).length, 1);
+  assert.ok(await exists(join(previous, 'index.ts')), 'removing the registration deleted its source');
+  requests.length = 0;
+  assert.deepEqual(failures(await pi.turn(session)), []);
+  const messages = JSON.stringify(requests[0].messages);
+  assert.ok(messages.includes(join(extension, 'skill/SKILL.md')));
+  assert.ok(!messages.includes(join(previous, 'skill/SKILL.md')));
+  assert.equal((await pi.conversation(session, 'capture-status')).cursor, 4);
+  assert.deepEqual(events(await pi.conversation(session, 'handoff')), [...turnEvents, ...turnEvents]);
 });
 
 test('Pi moves from the Rust CLI registration to the standalone extension', async () => {

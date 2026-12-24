@@ -56,9 +56,15 @@ and a typed state on stderr in host mode, or stdout in receipt mode.
 
 ### Install the Pi extension
 
-Run `pi install <path-to-this-directory>/pi` with `tracedecay` on `PATH`. Pi loads the
-extension and its skill from that directory without copying them, so keep the directory
-in place. After updating it or the CLI, restart Pi.
+Use the `plugin/pi` directory from a TraceDecay source checkout. The standalone
+CLI archive does not include it. With `tracedecay` on `PATH`, run
+`pi install /path/to/tracedecay/plugin/pi`. Pi reads the extension and its skill
+in place. Keep the directory and restart Pi after updating it or the CLI.
+
+Pi registers each local path separately. Before switching checkouts, run
+`pi remove /old/checkout/plugin/pi`, then install the new path and restart Pi.
+If you already installed both, remove just the old path and restart Pi.
+Removing a registration leaves the source files in place.
 
 If the Rust CLI registered Pi, [remove that registration](../docs/USER-GUIDE.md#move-pi-from-the-rust-cli)
 first. Its extension records nothing with the standalone CLI, and its skill replaces the
