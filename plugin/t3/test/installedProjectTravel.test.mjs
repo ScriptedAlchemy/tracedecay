@@ -687,7 +687,11 @@ async function travel(t, id) {
 
       /** No control and no screen edge hides the gate's name, its notices or the walker. */
       async function gateInView(project, size) {
-        const hidden = await page.evaluate(key => {
+        const measurement = await page.waitForFunction(key => {
+          // A resize can update CSS before the renderer presents its new camera.
+          // Measure the first matching frame, even when it reports an obstruction.
+          const { ready, size } = window.squareFrame();
+          if (!ready || size[0] !== innerWidth || Math.abs(size[2] / size[3] - size[0] / size[1]) >= .01) return;
           const box = document.querySelector('.td-town canvas').getBoundingClientRect();
           const controls = [...document.querySelectorAll('.td-walk :is(button, select, .td-coast-card), .td-squad-coverage')]
             .filter(node => node.checkVisibility({ visibilityProperty: true })).map(node => [node, node.getBoundingClientRect()]);
@@ -702,6 +706,8 @@ async function travel(t, id) {
             }))];
           });
         }, projectRoad(project));
+        const hidden = await measurement.jsonValue();
+        await measurement.dispose();
         assert.deepEqual(hidden, [], 'the gate of ' + project.label + ' at ' + size);
       }
 
