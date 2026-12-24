@@ -12,6 +12,7 @@ use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
+use tracedecay_code_extraction::depth::EXTRACTION_STACK_BYTES;
 use tracedecay_domain::configuration::{
     CodeIndexWorkerLimitingReasonV1, CodeIndexWorkerSelectionV1, CodeIndexWorkerStatusV1,
 };
@@ -352,6 +353,7 @@ impl CodeIndexWorkerRuntimeV1 {
             let owner = Arc::clone(&owner);
             rayon::ThreadPoolBuilder::new()
                 .num_threads(plan.effective_workers)
+                .stack_size(EXTRACTION_STACK_BYTES)
                 .thread_name(move |index| format!("{name}-{index}"))
                 .start_handler(move |_| {
                     POOL_RUNTIME.with(|slot| *slot.borrow_mut() = Some(Arc::clone(&owner)));
@@ -895,6 +897,7 @@ fn standalone_pool_in(
     }
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(indexing_worker_target(detected_cores()))
+        .stack_size(EXTRACTION_STACK_BYTES)
         .thread_name(move |index| format!("{thread_name}-{index}"))
         .build()
         .map_err(|error| CodeIndexParallelismErrorV1::PoolBuild {
@@ -951,6 +954,39 @@ mod tests {
                 .map(|worker| worker.join().expect("owner thread"))
         });
         assert_eq!(observed, [(1, (1, 1)), (2, (2, 2))]);
+    }
+
+    /// An operator chain one level short of the nesting limit is kept whole,
+    /// so an extractor walks all of it. Every indexing pool, owned or
+    /// standalone, must give that walk the stack it needs.
+    #[test]
+    fn every_indexing_pool_extracts_a_chain_just_below_the_nesting_limit() {
+        use tracedecay_code_extraction::LanguageRegistry;
+        use tracedecay_code_extraction::depth::MAX_TREE_DEPTH;
+        // At the top of a file the chain is recovered syntax, which an
+        // extractor walks more deeply than a function body.
+        let source = format!("fn after() {{}}\n1{}\n", " + 1".repeat(MAX_TREE_DEPTH - 10));
+        let extract = || {
+            let registry = LanguageRegistry::new();
+            let extractor = registry.extractor_for_file("deep.rs").expect("rust");
+            let names = extractor
+                .extract_artifact("deep.rs", &source)
+                .result
+                .nodes
+                .into_iter()
+                .map(|node| node.name)
+                .collect::<Vec<_>>();
+            names.iter().any(|found| found == "after")
+        };
+        assert!(install(extract).expect("standalone pool"));
+        let owner = CodeIndexWorkerRuntimeV1::build(
+            CodeIndexWorkerSelectionV1::Exact { workers: 2 },
+            2,
+            64 * 1024 * 1024 * 1024,
+        )
+        .expect("owner");
+        let _entered = owner.enter();
+        assert!(install(extract).expect("owner pool"));
     }
 
     static COLLECTED_ON_INDEXING_WORKERS: AtomicUsize = AtomicUsize::new(0);

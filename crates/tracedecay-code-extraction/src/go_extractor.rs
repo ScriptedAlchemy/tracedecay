@@ -13,7 +13,7 @@ use crate::extraction_artifact::{
     ExtractedGoMethodSetRowV1, ExtractedImportEvidenceV1, ExtractionArtifactV1, GoMethodSetRowV1,
     GoMethodSignatureV1, GoTypeTokenV1, GoTypeV1, ImportBindingV1, ImportNamespaceV1,
 };
-use crate::traversal::find_direct_child_by_kind;
+use crate::traversal::{ShadowedCallNames, find_direct_child_by_kind, record_binding_pattern};
 use crate::types::{
     ComplexityAnalysisV1, Edge, EdgeKind, Node, NodeKind, UnresolvedRef, Visibility,
     generate_node_id,
@@ -418,6 +418,7 @@ impl GoExtractor {
 
         if let Some(body) = find_direct_child_by_kind(node, "block") {
             Self::extract_call_sites(state, body, &id);
+            Self::suppress_shadowed_calls(state, node, &id);
         }
     }
 
@@ -504,6 +505,7 @@ impl GoExtractor {
 
         if let Some(body) = find_direct_child_by_kind(node, "block") {
             Self::extract_call_sites(state, body, &id);
+            Self::suppress_shadowed_calls(state, node, &id);
         }
     }
 
@@ -1611,6 +1613,42 @@ impl GoExtractor {
                 }
             }
         }
+    }
+
+    /// A parameter, receiver or local of `function` (closures included) hides
+    /// the package-level function of its name for the whole function, so its
+    /// bare call is withheld rather than bound to that function.
+    fn suppress_shadowed_calls(
+        state: &mut ExtractionState,
+        function: TsNode<'_>,
+        fn_node_id: &str,
+    ) {
+        fn collect(node: TsNode<'_>, source: &[u8], shadows: &mut ShadowedCallNames) {
+            let field = match node.kind() {
+                // A parameter list inside a function type names nothing here.
+                "function_type" => return,
+                "parameter_declaration"
+                | "variadic_parameter_declaration"
+                | "var_spec"
+                | "const_spec" => Some("name"),
+                "short_var_declaration" | "range_clause" | "receive_statement" => Some("left"),
+                "type_switch_statement" => Some("alias"),
+                _ => None,
+            };
+            if let Some(field) = field {
+                let mut cursor = node.walk();
+                for binding in node.children_by_field_name(field, &mut cursor) {
+                    record_binding_pattern(binding, source, shadows);
+                }
+            }
+            let mut cursor = node.walk();
+            for child in node.named_children(&mut cursor) {
+                collect(child, source, shadows);
+            }
+        }
+        let mut shadows = ShadowedCallNames::default();
+        collect(function, state.source, &mut shadows);
+        shadows.retain_unshadowed_calls(&mut state.unresolved_refs, fn_node_id);
     }
 
     /// Recursively find `call_expression` nodes inside a given node and create

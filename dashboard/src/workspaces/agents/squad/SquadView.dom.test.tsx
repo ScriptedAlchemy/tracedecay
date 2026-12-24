@@ -112,11 +112,10 @@ describe('SquadView', () => {
   it('starts with the world and opens details only through the HUD or an agent selection', async () => {
     const user = userEvent.setup();
     render(<SquadView model={squad({ actors: [actor('agent-50')], requests: [approval] })}
-      selectedId={null} onSelect={vi.fn()} utilityControls={<button>Tools</button>} />);
+      selectedId={null} onSelect={vi.fn()} />);
     expect(screen.queryByRole('region', { name: 'Attention' })).toBeNull();
     expect(screen.queryByRole('region', { name: 'Agent roster' })).toBeNull();
     expect(screen.queryByRole('region', { name: 'Selected agent' })).toBeNull();
-    expect(screen.getByRole('button', { name: 'Tools' })).toBeTruthy();
     const requests = screen.getByRole('button', { name: 'Requests' });
     await user.click(requests);
     expect(requests.getAttribute('aria-expanded')).toBe('true');
@@ -304,8 +303,7 @@ describe('SquadView', () => {
     try {
       const user = userEvent.setup();
       const { container } = render(<SquadView model={squad({ actors: [actor('Basil')] })} selectedId={null} onSelect={vi.fn()}
-        projectWork={{ readMap: () => new Promise<RepositorySurvey>(() => {}), readIssues: vi.fn() }}
-        utilityControls={<button>Tools</button>} />);
+        projectWork={{ readMap: () => new Promise<RepositorySurvey>(() => {}), readIssues: vi.fn() }} />);
       const village = screen.getByRole('region', { name: 'Bramblewick village' });
       const canvas = village.querySelector('canvas');
       expect(canvas).toBeTruthy();
@@ -313,7 +311,7 @@ describe('SquadView', () => {
       expect(screen.queryByRole('button', { name: 'Map' })).toBeNull();
       expect(screen.queryByRole('heading', { name: 'Deployment map' })).toBeNull();
       expect(screen.queryByRole('button', { name: 'Retry village' })).toBeNull();
-      for (const name of ['Tools', 'Observations', 'Residents']) {
+      for (const name of ['Observations', 'Residents']) {
         await user.tab();
         expect(document.activeElement).toBe(name === 'Observations' ? screen.getByText(name) : screen.getByRole('button', { name }));
       }
@@ -629,6 +627,20 @@ describe('SquadView', () => {
     expect(messageDeliveries().textContent).toContain('Reviewer to Lead');
     rerender(<ControlledSquad initial={lead.id} model={squad({ scope: 'second-project', actors: [lead] })} />);
     expect(selected().queryByRole('heading', { name: 'Message deliveries' })).toBeNull();
+  });
+
+  it('marks deliveries as partial without calling the agents partial', () => {
+    const lead = threadActor('thread-lead', 'Lead'), reviewer = threadActor('thread-review', 'Reviewer');
+    const base = squad({ actors: [lead, reviewer], deliveries: [receipt('one', 'thread-review', 'thread-lead')] });
+    const fixture = (deliveries?: 'complete' | 'partial') => <ControlledSquad initial={lead.id}
+      model={{ ...base, coverage: { ...base.coverage, actors: 'complete', ...(deliveries && { deliveries }) } }} />;
+    const { rerender } = render(fixture('partial'));
+    expect(messageDeliveries().textContent).toContain('Partial. Some deliveries can be missing.');
+    expect(screen.getByRole('button', { name: /^(Agents|Residents)$/ }).textContent).not.toContain('+');
+    for (const coverage of ['complete', undefined] as const) {
+      rerender(fixture(coverage));
+      expect(messageDeliveries().textContent).not.toContain('Partial');
+    }
   });
 
   it('keeps pages of similarly named senders distinct without exposing thread identifiers', async () => {

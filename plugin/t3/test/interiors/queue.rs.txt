@@ -1,0 +1,209 @@
+## LIMIT (const) L7
+0:
+  operation L7 4
+  call L7 capacity(4) -> capacity
+  write L7 const LIMIT: usize = capacity(4); {module}
+  => end
+
+## capacity (function) L9
+0:
+  input L9 factor: usize
+  read L10 factor {local}
+  operation L10 2
+  operation L10 factor * 2
+  return L10 factor * 2
+  => return 1
+1:
+  => end
+
+## new (method) L14
+0:
+  call L16 Vec::new()
+  call/lock L16 Lock::new(Vec::new()) [std::sync]
+  operation L15 Self { items: Lock::new(Vec::new()), }
+  return L15 Self { items: Lock::new(Vec::new()), }
+  => return 1
+1:
+  => end
+
+## drain (method) L20
+0:
+  input L20 &self
+  input L20 source: Source
+  read L21 source {local}
+  operation L21 &source
+  call L21 open(&source) -> open
+  branch L21 open(&source)?
+  => resolve 1, return 2
+1:
+  write L21 let first = open(&source)?; {local}
+  operation L22 0
+  write L22 let mut total = 0; {local}
+  => next 3
+2:
+  => end
+3:
+  read L23 source {local}
+  call L23 source.next()
+  await L23 source.next().await
+  => resolve 4
+4:
+  loop L23 while let Some(next) = source.next().await
+  => true 5, false 6
+5:
+  write L23 Some(next) {local}
+  read L24 next {local}
+  operation L24 0
+  operation L24 next == 0
+  branch L24 next == 0
+  => true 7, false 8
+6:
+  read L29 total {local}
+  branch L30 0
+  => true 9, false 10
+7:
+  operation L25 continue
+  => repeat 3
+8:
+  read L27 total {local}
+  read L27 next {local}
+  call L27 scale(next) -> scale
+  write L27 total += scale(next) {local}
+  => repeat 3
+9:
+  read L30 Error::Empty {unknown}
+  operation L30 Err(Error::Empty)
+  return L30 Err(Error::Empty)
+  => return 2
+10:
+  branch L31 n
+  => true 11, false 12
+11:
+  write L31 n {local}
+  read L31 n {local}
+  operation L31 100
+  operation L31 n > 100
+  branch L31 n > 100
+  => true 13, false 14
+12:
+  branch L32 n
+  => true 15
+13:
+  operation L31 100
+  operation L31 Ok(100)
+  return L31 Ok(100)
+  => return 2
+14:
+  => next 12
+15:
+  write L32 n {local}
+  read L32 n {local}
+  read L32 first {local}
+  operation L32 n + first
+  operation L32 Ok(n + first)
+  return L32 Ok(n + first)
+  => return 2
+
+## open (function) L37
+0:
+  input L37 source: &Source
+  read L38 source {local}
+  call L38 source.peek()
+  branch L38 let Some(value) = source.peek() else
+  => true 1, false 2
+1:
+  write L38 Some(value) {local}
+  unknown L41 trace!("opened")
+  => unknown 4
+2:
+  read L39 Error::Closed {unknown}
+  operation L39 Err(Error::Closed)
+  return L39 return Err(Error::Closed)
+  => return 3
+3:
+  => end
+4:
+  unknown L42 println!("{}", scale(value))
+  read L43 value {local}
+  operation L43 Ok(value)
+  return L43 Ok(value)
+  => return 3
+! Macro expansion is an unresolved boundary.
+! Arguments of standard macros are shown as written. Calls and exits inside them are not expanded.
+
+## scale (function) L46
+0:
+  input L46 value: u32
+  closure L47 |n: u32| n * 2 -> double
+  write L47 let double = |n: u32| n * 2; {local}
+  call/channel L48 mpsc::channel() [std::sync]
+  write L48 let (sender, receiver) = mpsc::channel(); {local}
+  closure L49 move || sender.send(double(value)) -> <callback spawn #1>
+  call/task L49 std::thread::spawn(move || sender.send(double(value))) [std::thread]
+  read L50 receiver {local}
+  call L50 receiver.recv()
+  closure L50 |_| panic!("closed") -> <callback unwrap_or_else #1>
+  call L50 receiver.recv().unwrap_or_else(|_| panic!("closed"))
+  return L50 receiver.recv().unwrap_or_else(|_| panic!("closed"))
+  => return 1
+1:
+  => end
+
+## double (closure) L47
+0:
+  input L47 n: u32
+  read L47 n {local}
+  operation L47 2
+  operation L47 n * 2
+  return L47 n * 2
+  => return 1
+1:
+  => end
+
+## <callback spawn #1> (callback) L49
+0:
+  read L49 sender {captured}
+  read L49 value {captured}
+  call L49 double(value)
+  call L49 sender.send(double(value))
+  return L49 sender.send(double(value))
+  => return 1
+1:
+  => end
+
+## <callback unwrap_or_else #1> (callback) L50
+0:
+  throw L50 panic!("closed")
+  => throw 1
+1:
+  => end
+
+## thread_local! (macro_invocation) L53
+0:
+  unknown L53 thread_local! { static SEEN: Cell<u32> = const { Cell::new(0) }; }
+  => unknown 1
+1:
+  => end
+! Macro expansion is an unresolved boundary.
+
+## crate::ids::declare! (macro_invocation) L57
+0:
+  unknown L57 crate::ids::declare!(First, Second)
+  => unknown 1
+1:
+  => end
+! Macro expansion is an unresolved boundary.
+
+## idle (function) L59
+0:
+  => return 1
+1:
+  => end
+! This body is empty. There is nothing to run.
+
+## Signs
+- Queue (struct) L3: This declaration has no body to run. Only its name and place are shown.
+- items (field) L4: This declaration has no body to run. Only its name and place are shown.
+- Queue (impl) L13: This declaration has no body to run. Only its name and place are shown.
+- SEEN (static) L54: This is written inside a macro that is not expanded. What it runs is unknown.
+- idle (function) L59: This body is empty. There is nothing to run.

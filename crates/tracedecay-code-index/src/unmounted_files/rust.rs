@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 
 use ignore::overrides::OverrideBuilder;
 use tracedecay_domain::errors::{Result, TraceDecayError};
-use tree_sitter::{Node, Parser};
+use tree_sitter::Node;
 
 use super::{
     EcosystemAudit, EcosystemStatus, ProjectFiles, UnmountedFile, input_error, normalized,
@@ -648,10 +648,7 @@ fn walk_mounted_files(
     skip_all
 )]
 fn parse_rust(source: &str) -> Option<tree_sitter::Tree> {
-    let language = tracedecay_code_extraction::ts_provider::try_language("rust").ok()?;
-    let mut parser = Parser::new();
-    parser.set_language(&language).ok()?;
-    parser.parse(source, None)
+    tracedecay_code_extraction::ts_provider::parse_extractor_source("rust", "Rust", source).ok()
 }
 
 /// The directory a non-root module file's own declarations resolve against:

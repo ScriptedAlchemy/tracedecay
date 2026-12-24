@@ -350,6 +350,107 @@ test('a linked checkout never borrows the main generation or its source evidence
   assert.deepEqual(names(await run({ operation: 'symbols', filePath: 'lib.rs' })), names(main));
 });
 
+test('declaration discovery excludes tracked files that now belong to a nested checkout', async t => {
+  const { root, run, git } = await fixture(t);
+  const member = join(root, 'member');
+  await mkdir(member);
+  await writeFile(join(member, 'private.ts'), 'export function memberOnly() {}\n');
+  git('-C', root, 'add', 'member/private.ts');
+  git('-C', member, 'init', '-q', '-b', 'main');
+  git('-C', member, 'add', 'private.ts');
+  git('-C', member, 'commit', '-qm', 'member');
+  await Promise.all(Array.from({ length: 70 }, (_, i) => writeFile(join(root, i + '.ts'), 'export const x = 1;\n')));
+  const { CodeEngine } = createRequire(import.meta.url)(nativeAddon);
+  const batches = t.mock.method(CodeEngine.prototype, 'declarationNames');
+  await run({ operation: 'status' });
+  const parsed = batches.mock.calls.flatMap(call => call.arguments[0].map(row => row.path));
+  assert.ok(parsed.includes('0.ts'));
+  assert.ok(!parsed.includes('member/private.ts'));
+  assert.deepEqual(names(await run({ operation: 'symbols', name: 'memberOnly' })), []);
+});
+
+test('checkout discovery finds a late method behind misleading mentions and refreshes one edited file', async t => {
+  const { root, run } = await fixture(t);
+  const file = 'z-last.ts';
+  const method = name => 'export class Reader { ' + name + '() {} }\n';
+  const noise = '// function readReceipt() {}\n' + '// ' + 'x'.repeat(2048) + '\n';
+  await Promise.all(Array.from({ length: 520 }, (_, i) => writeFile(join(root, 'a' + i + '.ts'), noise)));
+  await writeFile(join(root, file), method('readReceipt'));
+  await writeFile(join(root, 'notes.md'), 'function readReceipt() {}');
+  const query = { operation: 'symbols', name: 'readReceipt' };
+  assert.deepEqual(names(await run(query)), ['readReceipt']);
+  const { CodeEngine } = createRequire(import.meta.url)(nativeAddon);
+  const batches = t.mock.method(CodeEngine.prototype, 'declarationNames');
+  const fresh = createReader({ projectId: 'fresh', workspaceRoot: root }, nativeAddon);
+  t.after(() => fresh.close());
+  const read = async projectCode => validateResult(await fresh.query(null, { projectCode }));
+  const status = await read({ operation: 'status' });
+  assert.equal(status.coverage.filesIndexed, 525);
+  assert.equal(status.coverage.filesSkipped, 1);
+  assert.equal(status.stats.files, 525);
+  assert.ok(status.coverage.limitations.some(text => text.includes('declaration names')));
+  const parsed = () => batches.mock.calls.flatMap(call => call.arguments[0].map(row => row.path));
+  assert.equal(parsed().length, 525);
+  assert.deepEqual(await read({ operation: 'status' }), status);
+  assert.equal(parsed().length, 525);
+  await writeFile(join(root, file), method('readInvoice'));
+  const stale = await read({ operation: 'freshness' });
+  assert.deepEqual(stale.index.changedPaths, [file]);
+  assert.equal(stale.index.state, 'stale');
+  assert.equal(parsed().length, 525);
+  const next = await read({ operation: 'status' });
+  assert.equal(next.index.generation, status.index.generation + 1);
+  assert.deepEqual(parsed().slice(525), [file]);
+  assert.deepEqual(names(await read(query)), []);
+  await writeFile(join(root, file), method('readReceipt'));
+  const search = await read({ operation: 'search', text: 'readReceipt' });
+  assert.deepEqual(names(search), ['readReceipt']);
+  assert.equal(search.sourceDigests.find(row => row.path === file)?.verified, true);
+  assert.ok(search.coverage.filesIndexed < 525);
+  assert.ok(Buffer.byteLength(JSON.stringify(search)) < 65536);
+  assert.deepEqual(parsed().slice(526), [file]);
+});
+
+test('the byte budget can hide a method even when all paths fit the file limit', async t => {
+  const { root, run } = await fixture(t);
+  const method = 'export class Reader { readReceipt() {} }\n';
+  await writeFile(join(root, 'a.ts'), '// function readReceipt() {}' + 'x'.repeat(512 * 1024));
+  await writeFile(join(root, 'z.ts'), method);
+  const status = await run({ operation: 'status' });
+  assert.equal(status.coverage.filesIndexed, 6);
+  assert.deepEqual(names(await run({ operation: 'symbols', name: 'readReceipt' })), ['readReceipt']);
+});
+
+test('declaration discovery rechecks Git membership and keeps the incumbent after a rejected refresh', async t => {
+  const { root, run, reader } = await fixture(t);
+  const file = 'z-tail.ts';
+  const write = (name, body) => writeFile(join(root, name), body);
+  await Promise.all(Array.from({ length: 65 }, (_, i) => write('entry' + i + '.ts', 'export const a = 1;')));
+  await write(file, 'export const start = 1;');
+  await write('large.ts', ' '.repeat(1024 * 1024 + 1));
+  await symlink(join(root, file), join(root, 'alias.ts'));
+  const status = { operation: 'status' };
+  const before = await run(status);
+  assert.equal(before.coverage.filesIndexed, 70);
+  assert.equal(before.coverage.filesFailed, 2);
+  assert.ok(before.coverage.limitations.some(text => text.includes('1 MiB')));
+  await write(file, 'export const final = 2;');
+  const { CodeEngine } = createRequire(import.meta.url)(nativeAddon);
+  const discover = CodeEngine.prototype.declarationNames;
+  t.mock.method(CodeEngine.prototype, 'declarationNames', async function (rows) {
+    const result = await discover.call(this, rows);
+    await write('.gitignore', file + '\n');
+    return result;
+  }, { times: 1 });
+  assert.deepEqual(await reader.query(null, { projectCode: status }), { state: 'unavailable' });
+  const stale = await run({ operation: 'freshness' });
+  assert.equal(stale.index.generation, before.index.generation);
+  assert.deepEqual(stale.index.changedPaths, [file]);
+  const next = await run(status);
+  assert.equal(next.index.generation, before.index.generation + 1);
+  assert.equal(next.coverage.filesIndexed, 69);
+});
+
 test('literal queries can find late paths and status preserves the focused generation', async t => {
   const { root, run, git } = await fixture(t);
   await Promise.all(Array.from({ length: 75 }, (_, i) =>

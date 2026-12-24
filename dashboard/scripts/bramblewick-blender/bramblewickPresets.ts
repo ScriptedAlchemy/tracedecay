@@ -13,7 +13,8 @@ import { parcel } from '../../src/workspaces/agents/squad/village/parcels.ts';
 import { region } from '../../src/workspaces/agents/squad/village/region.ts';
 import { distress, traveller } from '../../src/workspaces/agents/squad/village/signals.ts';
 import { hangingSign } from '../../src/workspaces/agents/squad/village/springShopDetails.ts';
-import { importPlate, inlay, standpipe } from '../../src/workspaces/agents/squad/village/streetPipes.ts';
+import { importPlate } from '../../src/workspaces/agents/squad/village/streetPipes.ts';
+import { risers, runnels } from '../../src/workspaces/agents/squad/village/streetRunnels.ts';
 import { finishSurface } from '../../src/workspaces/agents/squad/village/surfaces.ts';
 import { group, v } from '../../src/workspaces/agents/squad/village/models.ts';
 import { springTraveller } from '../../src/workspaces/agents/squad/village/springCast.ts';
@@ -164,14 +165,12 @@ add('Signs', 'hanging-sign', 'Workshop sign on chains', (root, { path, seed }) =
 
 // Use the same fittings as the mounted doors. These isolated samples have
 // no checkout, graph, inspection sweep or attached house.
-add('Pipes', 'standpipe', 'Copper standpipe with valve and dial', root => {
+add('Pipes', 'standpipe', 'Clay riser in a stone basin', root => {
   const rail = group(new Group(), 1.74, 1.45, 1.94);
-  standpipe(root, { key: 'standpipe' }, rail);
-  finishSurface(root, 'metal');
+  risers(root, { key: 'standpipe' }, rail, 1);
 });
-add('Pipes', 'conduit', 'Glazed paving conduit with brass collar', root => {
-  inlay(root, v(-.7, 0, 0), v(.7, 0, 0), '!#317f85', true);
-  finishSurface(root, 'metal');
+add('Pipes', 'conduit', 'Tiled runnel with stone kerbs', root => {
+  runnels(root, [{ points: [v(-.7, 0, 0), v(.7, 0, 0)], selected: false }], []);
 });
 for (const [id, title, incoming, outgoing] of [
   ['import-in', 'Incoming import arrow', true, false],

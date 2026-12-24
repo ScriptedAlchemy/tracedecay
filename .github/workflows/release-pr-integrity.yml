@@ -2,20 +2,21 @@ name: Release PR integrity
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    types: [labeled]
 
 permissions:
   contents: read
   pull-requests: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  group: ${{ github.workflow }}-${{ github.event.label.name == 'run-ci' && github.event.pull_request.number || format('ignored-{0}', github.run_id) }}
   cancel-in-progress: true
 
 jobs:
   release-pr-integrity:
-    name: Release PR integrity
+    name: Release PR integrity${{ github.event.label.name != 'run-ci' && ' (not requested)' || '' }}
     if: >-
+      github.event.label.name == 'run-ci' &&
       startsWith(github.event.pull_request.head.ref, 'release-please--') &&
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest

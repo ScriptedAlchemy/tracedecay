@@ -35,6 +35,8 @@ test('native rooms keep only same-file static call evidence and reject a changed
     exports.CodeEngine = class {
       async index() { return {}; }
       async facts() { return exports.sample; }
+      async syntax() { return { state: 'timed-out', names: [], nodes: new Uint32Array() }; }
+      declarationNames() { throw Error('not a native code query'); }
       selectProjectCodeV1() { throw Error('not a native code query'); }
       indexRetained() { throw Error('not a retained sample'); }
       cancel() {}
@@ -69,7 +71,9 @@ test('native rooms keep only same-file static call evidence and reject a changed
   assert.equal(digest(bytes), page.generation);
   const file = directoryFor(programSchema.parse(JSON.parse(bytes.toString()))).files.get(path);
   assert.equal(file.status, 'partial');
+  // A syntax read the engine refuses keeps the signs and links, and says why.
   assert.deepEqual(file.definitions.map(d => d.blocks), [[], []]);
+  assert.match(file.limitations.join(' '), /could not be analyzed in time/);
   assert.deepEqual(file.nativeCalls, [{ source: 'run', target: 'greet', authority: 'name_resolved', line: 5 }]);
   await writeFile(join(root, path), code.replace('return greet()', 'return 2'));
   assert.equal((await reader.query(null, { worldPlaces })).state, 'stale');

@@ -60,7 +60,7 @@ test('emitted assisted review is explicit, recovers a lost receipt, and hides on
             s.modelReads.push({ scope, input });
             return { ok: true, value: s.modelState === 'ready'
               ? { state: 'ready', recommendation: 'revise', explanation: 'The cited interface was replaced.' }
-              : { state: s.modelState, ...(s.modelState === 'uncertain' && { attempt: 'previous-attempt' }),
+              : { state: s.modelState, ...(s.modelState === 'refused' && { reason: s.refusal }), ...(s.modelState === 'uncertain' && { attempt: 'previous-attempt' }),
                 ...(s.modelState === 'cancelled' && { beforeDispatch: true }) } };
           }
           if (operation.localId !== 'impact') return { ok: false, code: 'unavailable', retryable: false };
@@ -160,6 +160,15 @@ test('emitted assisted review is explicit, recovers a lost receipt, and hides on
     await request.waitFor();
     assert.equal(await page.getByLabel('Provider instance').inputValue(), '');
     assert.equal((await state()).commands.filter(c => c.command === 'request-review').length, 2);
+
+    for (const [reason, text] of [['background-off', /model use is off for TraceDecay.*Settings → Labs → Zack → Plugin model use/],
+      ['daily-limit', /daily model call limit.*midnight on the T3 server/], ['not-started', /no record of sending the note/]]) {
+      await page.evaluate(refusal => Object.assign(window.s, { modelState: 'refused', refusal }), reason);
+      await page.getByRole('button', { name: 'Refresh assisted review' }).click();
+      await page.getByText(text).waitFor();
+      await request.waitFor();
+      if (process.env.TD_PAUSE_SHOTS) await page.getByText(text).screenshot({ path: `${process.env.TD_PAUSE_SHOTS}/review-${reason}.png` });
+    }
 
     await page.evaluate(() => { window.s.modelState = 'pending'; window.s.interruptAfterDispatch = true; });
     await page.getByRole('button', { name: 'Refresh assisted review' }).click();
@@ -353,7 +362,7 @@ test('saved summary lookup checks the run on demand and hides withdrawn excerpts
           if (operation.localId !== 'thread-summary-history') return { ok: false, code: 'unavailable' };
           window.lookups.push({ id: operation.localId, input, scope: options.scope });
           return { ok: true, value: window.withdrawn ? { state: 'stale' } : {
-            state: 'ready', summary: { runId: input.runId, sources: [{ role: 'user', key: 'key' }],
+            state: 'ready', completedAt: '2026-12-12T14:32:00.000Z', summary: { ordinal: input.ordinal, runId: 'run-1', sources: [{ role: 'user', key: 'key' }],
               coverage: { omittedMessages: 0, clippedMessages: 0, excludedMessages: 0, otherItems: 0 },
               statements: [{ text: 'Earlier decision.', sourceKeys: ['key'] }] },
             excerpts: [{ key: 'key', text: 'Earlier question 🌱' }], truncated: true,
@@ -364,9 +373,9 @@ test('saved summary lookup checks the run on demand and hides withdrawn excerpts
     await openTools(page);
     await page.getByText('Thread summary', { exact: true }).click();
     await page.getByText('Open a saved summary').click();
-    const input = page.getByLabel('Saved run ID');
+    const input = page.getByLabel('Turn number');
     const open = page.getByRole('button', { name: 'Open summary', exact: true });
-    await input.fill('run-1');
+    await input.fill('1');
     assert.deepEqual(await page.evaluate(() => window.lookups), []);
     await open.click();
     await page.getByText('Earlier decision.').waitFor();
@@ -384,5 +393,5 @@ test('saved summary lookup checks the run on demand and hides withdrawn excerpts
     await page.getByText('Earlier decision.').waitFor({ state: 'detached' });
     assert.equal(await input.count(), 0);
     assert.deepEqual(await page.evaluate(() => window.lookups),
-      Array(3).fill({ id: 'thread-summary-history', input: { runId: 'run-1' }, scope }));
+      Array(3).fill({ id: 'thread-summary-history', input: { ordinal: 1 }, scope }));
   });

@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
-import { companionName, hostTarget, selectVariant } from '../distribution.mjs';
+import { companionName, hostTarget, selectVariant, workerResources } from '../distribution.mjs';
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
@@ -123,11 +123,9 @@ async function pinnedInstaller(t) {
       if (fault === 'cpu') item.architecture = process.arch === 'x64' ? 'arm64' : 'x64';
       if (fault === 'libc') item.libc = item.libc === 'glibc' ? 'musl' : 'glibc';
       if (fault === 'abi') item.minNapi = Number(process.versions.napi) + 1;
-      for (const worker of item.release.projectWorkers) {
-        for (const resource of worker.resources) {
-          resource.platforms = [item.platform];
-          resource.architectures = [item.architecture];
-        }
+      for (const resource of workerResources(item.release)) {
+        resource.platforms = [item.platform];
+        resource.architectures = [item.architecture];
       }
       manifest = Buffer.from(canonicalArtifactJson(data));
       pin = sha256(manifest);

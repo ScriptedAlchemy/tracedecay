@@ -6,7 +6,9 @@ use std::time::{Duration, Instant};
 use napi::bindgen_prelude::{Array, AsyncTask, JsObjectValue, Object};
 use napi::{Env, Error, JsString, Result, Status, Task};
 use napi_derive::napi;
-use tracedecay_code_index::parallelism::CodeIndexWorkerRuntimeV1;
+use tracedecay_code_index::parallelism::{
+    CodeIndexWorkerRuntimeV1, EnteredCodeIndexWorkerRuntimeV1,
+};
 use tracedecay_code_index::production::{
     CodeIndexExecutionControlV1, CodeIndexInterruptionV1, CodeIndexProductionErrorV1,
 };
@@ -25,8 +27,10 @@ mod ranking;
 mod selector;
 mod traversal;
 
-use capture::{MAX_PATH_BYTES, SourceFile, owned_string, source_files, validate_path};
-use facts::Facts;
+use capture::{
+    DiscoveryFile, MAX_PATH_BYTES, SourceFile, owned_string, source_files, validate_path,
+};
+use facts::{Facts, Syntax};
 use generation::{Generation, Impact, Indexed, build_generation};
 use selector::{Operation, Query, Selection, Selector};
 
@@ -131,38 +135,55 @@ struct EngineState {
 }
 
 impl EngineState {
+    fn enter_workers(
+        &mut self,
+        selection: CodeIndexWorkerSelectionV1,
+    ) -> Result<EnteredCodeIndexWorkerRuntimeV1> {
+        if self
+            .runtime
+            .as_ref()
+            .is_some_and(|runtime| runtime.status().configured != selection)
+        {
+            self.runtime = None;
+        }
+        let runtime = match &mut self.runtime {
+            Some(runtime) => runtime,
+            slot @ None => slot.insert(
+                CodeIndexWorkerRuntimeV1::build(
+                    selection,
+                    std::thread::available_parallelism().map_or(1, |cpus| cpus.get().min(4)),
+                    resident_memory().limit_bytes(),
+                )
+                .map_err(native_error)?,
+            ),
+        };
+        Ok(runtime.enter())
+    }
+
     fn build(
         &mut self,
         files: Vec<SourceFile>,
         commit: Option<CommitId>,
         control: &Control,
     ) -> Result<(Generation, Indexed)> {
-        let memory = RESIDENT_MEMORY.get_or_init(|| {
-            Arc::new(ProcessResidentMemoryV1::new(
-                detected_process_resident_memory_limit_v1(),
-            ))
-        });
-        let runtime = match &mut self.runtime {
-            Some(runtime) => runtime,
-            slot @ None => slot.insert(
-                CodeIndexWorkerRuntimeV1::build(
-                    CodeIndexWorkerSelectionV1::Exact { workers: 1 },
-                    1,
-                    memory.limit_bytes(),
-                )
-                .map_err(native_error)?,
-            ),
-        };
-        let _entered = runtime.enter();
+        let _entered = self.enter_workers(CodeIndexWorkerSelectionV1::Exact { workers: 1 })?;
         build_generation(
             &self.scope,
             files,
             commit,
             self.generation.as_ref(),
-            memory,
+            resident_memory(),
             control,
         )
     }
+}
+
+fn resident_memory() -> &'static Arc<ProcessResidentMemoryV1> {
+    RESIDENT_MEMORY.get_or_init(|| {
+        Arc::new(ProcessResidentMemoryV1::new(
+            detected_process_resident_memory_limit_v1(),
+        ))
+    })
 }
 
 impl Drop for EngineState {
@@ -266,6 +287,14 @@ impl CodeEngine {
         self.start_index(files, Some(retained), head_commit)
     }
 
+    #[napi(ts_args_type = "files: Array<{ path: string; source: string }>")]
+    pub fn declaration_names(&self, files: Array<'_>) -> Result<AsyncTask<DiscoveryJob>> {
+        Ok(AsyncTask::new(DiscoveryJob {
+            job: self.start()?,
+            files: source_files(files, None)?,
+        }))
+    }
+
     #[napi]
     pub fn impact(
         &self,
@@ -287,6 +316,14 @@ impl CodeEngine {
             self.start()?,
             resolve_imports.unwrap_or(false),
         )))
+    }
+
+    /// One indexed file's syntax tree, bounded in nodes and time.
+    #[napi]
+    pub fn syntax(&self, path: JsString<'_>) -> Result<AsyncTask<SyntaxJob>> {
+        let path = owned_string(path, MAX_PATH_BYTES)?;
+        validate_path(&path)?;
+        Ok(AsyncTask::new(SyntaxJob(self.start()?, path)))
     }
 
     #[napi(
@@ -450,6 +487,29 @@ impl Drop for CodeEngine {
     }
 }
 
+pub struct DiscoveryJob {
+    job: Job,
+    files: Vec<SourceFile>,
+}
+
+impl Task for DiscoveryJob {
+    type Output = Vec<DiscoveryFile>;
+    type JsValue = Vec<DiscoveryFile>;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        let control = &self.job.control;
+        control.run(|| {
+            let mut engine = self.job.engine.lock().map_err(native_error)?;
+            let _entered = engine.enter_workers(CodeIndexWorkerSelectionV1::Automatic {})?;
+            capture::discover(std::mem::take(&mut self.files), control)
+        })
+    }
+
+    fn resolve(&mut self, _: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
 pub struct IndexJob {
     job: Job,
     files: Vec<SourceFile>,
@@ -510,6 +570,22 @@ impl Task for FactsJob {
     fn compute(&mut self) -> Result<Self::Output> {
         self.0
             .read(|generation, control| generation.facts(control, self.1))
+    }
+
+    fn resolve(&mut self, _: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+pub struct SyntaxJob(Job, String);
+
+impl Task for SyntaxJob {
+    type Output = Syntax;
+    type JsValue = Syntax;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        self.0
+            .read(|generation, control| generation.syntax(&self.1, control))
     }
 
     fn resolve(&mut self, _: Env, output: Self::Output) -> Result<Self::JsValue> {

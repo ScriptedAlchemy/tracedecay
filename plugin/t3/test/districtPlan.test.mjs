@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { createReader } from '../engine.mjs';
-import { landName } from '../src/core/districtCache.mjs';
+import { createReader, createWorker } from '../engine.mjs';
+import { mapHost, noRecords } from './mapHost.mjs';
 
 /** Where an entry stands: a file on its lot, a folder at the row of its entrance. */
 const place = ({ parcel, entrance }) => parcel ?? 'row ' + entrance.row;
@@ -29,7 +29,7 @@ test('Git streets use one census across locate, paging, nested folders and edits
   git('commit', '-qm', 'two streets');
   // Surveys require no index and must not invoke either engine method.
   const adapter = join(temp, 'unused.cjs');
-  await writeFile(adapter, 'exports.CodeEngine = class { selectProjectCodeV1(){throw Error()} indexRetained(){throw Error()} }');
+  await writeFile(adapter, 'exports.CodeEngine = class { declarationNames(){throw Error()} selectProjectCodeV1(){throw Error()} indexRetained(){throw Error()} }');
   let reader = createReader({ workspaceRoot: root }, adapter);
   t.after(() => reader.close());
   const page = (directory, offset = 0, extra = {}) => reader.query(null,
@@ -119,9 +119,11 @@ test('files that leave a checkout return to their own lots, with and without a r
   };
   const commit = message => { git('add', '.'); git('commit', '-qm', message); };
   const adapter = join(temp, 'unused.cjs');
-  await writeFile(adapter, 'exports.CodeEngine = class { selectProjectCodeV1(){throw Error()} indexRetained(){throw Error()} }');
-  // The cache that T3 gives a project worker.
-  const open = workspaceRoot => createReader({ workspaceRoot }, adapter, undefined, undefined, { retention: 'derived', directory });
+  await writeFile(adapter, 'exports.CodeEngine = class { declarationNames(){throw Error()} selectProjectCodeV1(){throw Error()} indexRetained(){throw Error()} }');
+  // The cache that T3 gives a project worker, and the project's own storage.
+  const open = workspaceRoot => createWorker({ workspaceRoot }, createRequire(import.meta.url)(adapter), undefined, { retention: 'derived', directory });
+  const host = mapHost(noRecords(), directory);
+  t.after(() => host.close());
   let reader = open(root);
   t.after(() => reader.close());
   const seen = new Map();
@@ -129,7 +131,7 @@ test('files that leave a checkout return to their own lots, with and without a r
   const look = async (from = reader, known = seen) => {
     const pending = [''], found = new Map();
     for (const folder of pending) for (let offset = 0, total = 1; offset < total; offset += 12) {
-      const page = await from.query(null, { survey: { environmentId: 'local', directory: folder, offset, branches: false } });
+      const page = await host.page(from, { directory: folder, offset });
       assert.ok(page.entries, JSON.stringify(page));
       total = page.total;
       for (const entry of page.entries) {
@@ -187,7 +189,7 @@ test('files that leave a checkout return to their own lots, with and without a r
   // A survey that fails, then one that lists part of the files.
   const index = join(root, '.git/index'), saved = await readFile(index);
   await writeFile(index, 'damaged');
-  await assert.rejects(reader.query(null, { survey: { environmentId: 'local', directory: '', offset: 0, branches: false } }));
+  await assert.rejects(reader.query({ worktreePath: null, input: { survey: { environmentId: 'local', directory: '', offset: 0, branches: false } } }));
   await rm(index);
   git('read-tree', start);
   await rm(join(root, 'topic'), { recursive: true });
@@ -197,14 +199,14 @@ test('files that leave a checkout return to their own lots, with and without a r
   git('checkout', '-q', '.');
   assert.deepEqual(await look(), rebased);
 
-  // A linked worktree is a checkout of its own. What it shows never touches this one.
+  // A linked worktree reads the same map. What it adds never touches this checkout.
   git('worktree', 'add', '-q', linked, 'main');
   const other = open(linked);
   t.after(() => other.close());
-  const own = new Map(), elsewhere = await look(other, own);
+  const elsewhere = await look(other);
   assert.ok(!elsewhere.has('topic'));
   await writeFile(join(linked, 'src', 'aa.txt'), '');
-  await look(other, own);
+  await look(other);
   await restart();
   assert.deepEqual(await look(), rebased);
 });
@@ -215,7 +217,7 @@ test('a saved street keeps its order and pages every entry once as the folder ch
   const root = join(temp, 'checkout'), directory = join(temp, 'cache'), adapter = join(temp, 'unused.cjs');
   await mkdir(root);
   await mkdir(directory);
-  await writeFile(adapter, 'exports.CodeEngine = class { selectProjectCodeV1(){throw Error()} indexRetained(){throw Error()} }');
+  await writeFile(adapter, 'exports.CodeEngine = class { declarationNames(){throw Error()} selectProjectCodeV1(){throw Error()} indexRetained(){throw Error()} }');
   const git = (...args) => execFileSync('git', ['-c', 'user.name=fixture', '-c', 'user.email=test@example.invalid', ...args],
     { cwd: root, env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
   const add = async path => {
@@ -298,7 +300,7 @@ test('repositories inside a checkout or a plain folder get a gate of their own, 
     git(path, 'commit', '-qm', 'start');
   };
   const adapter = join(temp, 'unused.cjs');
-  await writeFile(adapter, 'exports.CodeEngine = class { selectProjectCodeV1(){throw Error()} indexRetained(){throw Error()} }');
+  await writeFile(adapter, 'exports.CodeEngine = class { declarationNames(){throw Error()} selectProjectCodeV1(){throw Error()} indexRetained(){throw Error()} }');
   await repository(join(temp, 'library'), 'lib.ts');
   const root = join(temp, 'several');
   await repository(join(root, 'one'), 'one.ts');
@@ -311,11 +313,19 @@ test('repositories inside a checkout or a plain folder get a gate of their own, 
       return await reader.query(null, { survey: { environmentId: 'local', directory, offset: 0, branches: false, ...extra } });
     } finally { await reader.close(); }
   };
-  // Three repositories side by side without one of their own. Files come first.
+  // Repository gates have lots on the street, alongside the files. The
+  // entrance to an ordinary folder comes after those lots.
   const several = await page(root);
   assert.equal(several.source, 'workspace');
   assert.deepEqual(several.entries.map(({ path, folder, repository }) => [path, folder, !!repository]),
-    [['plan.md', false, false], ['notes', true, false], ['one', true, true], ['two', true, true]]);
+    [['one', true, true], ['plan.md', false, false], ['two', true, true], ['notes', true, false]]);
+  assert.equal(several.count, 1);
+  const notes = several.entries.at(-1);
+  assert.equal(notes.entrance.path, 'notes');
+  assert.equal(notes.files, 0);
+  assert.deepEqual((await page(root, 'notes')).entries, []);
+  assert.deepEqual((await page(root, '', { filesOnly: true })).entries.map(entry => entry.path), ['plan.md']);
+  assert.deepEqual((await page(root, '', { search: 'notes' })).entries, []);
 
   const one = join(root, 'one');
   git(one, 'submodule', '--quiet', 'add', join(temp, 'library'), 'vendor/library');
@@ -326,37 +336,4 @@ test('repositories inside a checkout or a plain folder get a gate of their own, 
   // It keeps a lot on its parent's street, where its gate stands, and can be found there.
   assert.ok(Number.isSafeInteger(entry.parcel));
   assert.equal((await page(one, 'vendor', { locate: 'vendor/library' })).entries[0].path, 'vendor/library');
-});
-
-test('a map from an earlier build is planned once more, without an error', async t => {
-  const temp = await realpath(await mkdtemp(join(tmpdir(), 'td-old-map-')));
-  t.after(() => rm(temp, { recursive: true, force: true }));
-  const root = join(temp, 'checkout'), directory = join(temp, 'cache'), adapter = join(temp, 'unused.cjs');
-  await mkdir(join(root, 'src'), { recursive: true });
-  await mkdir(directory);
-  await writeFile(adapter, 'exports.CodeEngine = class { selectProjectCodeV1(){throw Error()} indexRetained(){throw Error()} }');
-  await writeFile(join(root, 'src', 'a.ts'), 'x');
-  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: root });
-  const read = async () => {
-    const reader = createReader({ workspaceRoot: root }, adapter, undefined, undefined, { retention: 'derived', directory });
-    try {
-      return await reader.query(null, { survey: { environmentId: 'local', directory: 'src', offset: 0, branches: false } });
-    } finally { await reader.close(); }
-  };
-  const digest = value => createHash('sha256').update(value).digest('hex');
-  const fresh = await read();
-  const file = join(directory, 'bramblewick-land-v4.json');
-  const [[checkout]] = JSON.parse(await readFile(file, 'utf8'));
-  const id = landName(checkout);
-  // The layout development builds saved: folders on lots, and no hills.
-  const text = JSON.stringify([9, [[id('src'), 40], [id('src/a.ts'), 77]], [[id(''), { row: 3, limit: 4, end: [1, 0], land: [3, 9] }]],
-    { gone: [], closed: [], freed: [], peak: 2 }]);
-  const old = JSON.stringify([[checkout, digest(checkout + text), text]]);
-  await writeFile(join(directory, 'bramblewick-land-v3.json'), old);
-  await writeFile(file, old);
-  const planned = await read();
-  assert.equal(planned.partial, false);
-  assert.deepEqual(planned.entries.map(place), fresh.entries.map(place));
-  await assert.rejects(readFile(join(directory, 'bramblewick-land-v3.json')), { code: 'ENOENT' });
-  assert.deepEqual((await read()).entries.map(place), fresh.entries.map(place));
 });

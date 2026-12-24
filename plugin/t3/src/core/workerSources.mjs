@@ -12,6 +12,8 @@ export const placeSuffix = path => (posix.extname(path).slice(1) || posix.basena
 export const sample = Object.freeze({
   context: { files: 64, bytes: 512 * 1024 },
   relevant: { files: 256, bytes: maxSourceBytes },
+  // Bound the checkout work separately from the graph and each native handoff.
+  declarations: { files: 32768, bytes: 128 * 1024 * 1024 },
   opens: 512,
   concurrency: 4,
   discoveryFiles: 4096,
@@ -33,6 +35,27 @@ export function searchTerms(text) {
   return { terms, ignored: usable.length ? words.length - terms.length : 0 };
 }
 
+// Scores a lowercase declaration name. With several words, a name that is
+// exactly one of them ranks high only when its qualified name has the rest.
+export function nameScorer(terms) {
+  const words = terms.map(term => term.toLowerCase());
+  if (words.length === 1) {
+    const [text] = words;
+    return (name, qualified) => ({ covered: 1, score: name === text ? 4 : name.startsWith(text) ? 3 :
+      name.includes(text) ? 2 : qualified.includes(text) ? 1 : 0 });
+  }
+  const joined = words.join('');
+  return (name, qualified) => {
+    const compact = name.replace(/[\s_-]+/g, '');
+    const named = words.filter(word => name.includes(word)).length;
+    const covered = words.filter(word => name.includes(word) || qualified.includes(word)).length;
+    const every = covered === words.length;
+    const score = compact === joined ? 7 : every && words.includes(name) ? 6 : compact.startsWith(joined) ? 5 :
+      named === words.length ? 4 : words.includes(name) ? 3 : named ? 2 : covered ? 1 : 0;
+    return { score, covered };
+  };
+}
+
 export const logicalPath = Schema.is(codePath);
 function sourceStamp(stat) {
   return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
@@ -50,7 +73,8 @@ export function readSource(root, path, { budget = maxSourceBytes, cached, raw = 
   }, catch: error => error });
   return Effect.acquireUseRelease(acquire, handle => Effect.tryPromise({ try: async signal => {
     const stat = await handle.stat({ bigint: true });
-    if (!stat.isFile() || stat.size > maxSourceBytes) throw new Error('Unsupported source');
+    if (!stat.isFile()) throw new Error('Unsupported source');
+    if (stat.size > maxSourceBytes) throw Object.assign(new Error('Oversized source'), { code: 'EFBIG' });
     if (stat.size > budget) return null;
     const size = Number(stat.size);
     const stamp = sourceStamp(stat);
@@ -176,13 +200,81 @@ export const verified = Effect.fn('TraceDecay.verifySample')(function* (root, sn
   return files && (yield* confirmSample(snapshot.head, files)) ? { ...snapshot, files } : null;
 });
 
+// A name is a discovery hint only. The graph still has to extract the selected
+// file and verify its current bytes before returning a declaration or an edge.
+const discover = Effect.fn('TraceDecay.discoverDeclarations')(function* (
+  root, paths, previous, editorDocuments, parse,
+) {
+  const files = new Map();
+  let batch = [], size = 0, failed = 0, oversized = 0, bytes = 0, limited = false;
+  const flush = Effect.fn(function* () {
+    if (!batch.length) return;
+    for (const row of yield* parse(batch)) Object.assign(files.get(row.path), row);
+    batch = [];
+    size = 0;
+  });
+  const load = path => {
+    const document = editorDocuments?.get(path);
+    if (document) return Effect.succeed({ path, source: document.text, sha: document.digest, size: document.size, editor: true });
+    const cached = previous?.get(path);
+    const read = readSource(root, path, { cached }).pipe(Effect.catch(error => {
+      if (error.code === 'EFBIG') oversized++;
+      return Effect.succeed(null);
+    }));
+    return cached?.stamp ? Effect.promise(() => retainedSourceHint(root, path, maxSourceBytes, cached))
+      .pipe(Effect.flatMap(hint => hint ? Effect.succeed(hint) : read)) : read;
+  };
+  for (let offset = 0; !limited && offset < paths.length; offset += sample.concurrency) {
+    const group = paths.slice(offset, offset + sample.concurrency);
+    for (const file of yield* Effect.forEach(group, load, { concurrency: sample.concurrency })) {
+      if (!file) { failed++; continue; }
+      if (files.size === sample.declarations.files || bytes + file.size > sample.declarations.bytes) {
+        limited = true;
+        break;
+      }
+      bytes += file.size;
+      const { source, ...hint } = file;
+      const prior = previous?.get(file.path);
+      if (prior?.sha === file.sha) {
+        const { names, language, partial } = prior;
+        files.set(file.path, { ...hint, names, language, partial });
+        continue;
+      }
+      files.set(file.path, hint);
+      if (!parse) continue;
+      if (batch.length >= sample.context.files || size + file.size > sample.context.bytes) yield* flush();
+      batch.push({ path: file.path, source });
+      size += file.size;
+    }
+  }
+  yield* flush();
+  return { files, failed, oversized, limited, bytes };
+});
+
+function fingerprint(root, head, files) {
+  return digest(JSON.stringify([root, head, files.map(file => [file.path, file.sha]).sort()]));
+}
+
+// If every candidate fits, parsing them for discovery would repeat the graph's work.
+const exceeds = Effect.fn(function* (root, paths, limit, editorDocuments) {
+  if (paths.length > limit.files) return true;
+  const sizes = yield* Effect.forEach(paths, path => {
+    const document = editorDocuments?.get(path);
+    if (document) return Effect.succeed(document.size);
+    return Effect.promise(() => lstat(join(root, path)).then(stat => stat.isFile() ? stat.size : 0, () => 0));
+  }, { concurrency: sample.concurrency });
+  return sizes.reduce((total, size) => total + (size <= maxSourceBytes ? size : 0), 0) > limit.bytes;
+});
+
 export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
-  root, path, { other, compare = false, partial = false, terms, retained, visiblePaths, placeExtensions, editorDocuments },
+  root, path, { other, compare = false, partial = false, terms, retained, visiblePaths, placeExtensions, editorDocuments,
+    inventory, withParser, own },
 ) {
   const include = placeExtensions ? name => name === path || placeExtensions.has(placeSuffix(name)) : source;
   const tagged = !path && terms?.literals?.length;
-  const names = yield* git(root, ['ls-files', '--cached', '-z', ...(tagged ? ['-t'] : []),
+  const listing = git(root, ['ls-files', '--cached', '-z', ...(tagged ? ['-t'] : []),
     ...(path ? [] : ['--others', '--exclude-standard'])]);
+  const names = yield* listing;
   const listed = new Set();
   const untrackedSources = [];
   for (const entry of names.split('\0')) {
@@ -235,8 +327,52 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
     }
   }
   const head = yield* readHead(root);
+  // Discovery can reach files outside the graph sample. Check ownership
+  // before handing those paths to the native parser, including on refresh.
+  const scan = candidates => Effect.fn(function* (parse) {
+    if (own) candidates = (yield* own(candidates.map(path => ({ path })))).map(file => file.path);
+    return yield* discover(root, candidates, retained?.declarations, editorDocuments, parse);
+  });
+  const captureDirectory = Effect.fn(function* () {
+    const read = scan([...paths]);
+    const { files: declarations, failed, oversized, limited } = yield* (compare ? read() : withParser(read));
+    if (names !== (yield* listing)) return null;
+    const files = [...declarations.values()];
+    return { files, head, fingerprint: fingerprint(root, head, files), listed: listed.size, failed, oversized, limited,
+      declarations, directoryOnly: true };
+  });
+  if (inventory && (retained?.directoryOnly || paths.size > sample.context.files)) return yield* captureDirectory();
   const hints = !visiblePaths && paths.size > sample.context.files
     ? yield* captureHints(root, prefix, terms, untrackedSources, paths.size, partial) : {};
+  let declarations = retained?.declarations;
+  const scores = new Map();
+  const mentioned = withParser && !hints.timedOut && terms?.identifiers?.length
+    ? [...(hints.mentions ?? paths)].filter(name => paths.has(name)) : [];
+  let limited = false;
+  if (mentioned.length > 1 && (yield* exceeds(root, mentioned, hints.mentions ? sample.relevant : sample.context, editorDocuments))) {
+    const found = yield* withParser(scan(mentioned));
+    limited = found.limited;
+    let remaining = sample.declarations.bytes - found.bytes;
+    for (const [path, file] of declarations ?? []) {
+      if (found.files.size === sample.declarations.files) break;
+      if (!paths.has(path) || (hints.mentions ?? paths).has(path) || file.size > remaining) continue;
+      found.files.set(path, file);
+      remaining -= file.size;
+    }
+    declarations = found.files;
+    const score = terms.search && nameScorer(terms.literals);
+    for (const path of mentioned) {
+      const file = declarations.get(path);
+      if (!file) continue;
+      for (const name of file.names) {
+        if (score) {
+          const lower = name.toLowerCase();
+          const match = score(lower, lower);
+          if (match.covered === terms.literals.length && match.score > (scores.get(path) ?? 0)) scores.set(path, match.score);
+        } else if (terms.identifiers.includes(name)) scores.set(path, 1);
+      }
+    }
+  }
   const directory = path ? dirname(path).split('/') : [];
   const searchName = terms?.search && terms.identifiers[0]?.toLowerCase();
   const searchWords = terms?.search && terms.literals.length > 1 && terms.literals.map(word => word.toLowerCase());
@@ -262,10 +398,10 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
     return distance * 4 + (extname(name) === language ? 0 : 2) + (/(?:test|spec)/i.test(name) ? 0 : 1);
   };
   let candidates = [...paths].map(name => ({
-    name, priority: name === path || name === other || manifests.has(name) ? 0 :
-      (searchWords ? hints.every : hints.declarations)?.has(name) ? 1 : hints.mentions?.has(name) ? 2 : 3,
-    rank: rank(name),
-  })).sort((a, b) => a.priority - b.priority || a.rank - b.rank || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    name, priority: name === path || name === other || manifests.has(name) ? 0 : scores.has(name) ? 1 :
+      (searchWords ? hints.every : hints.declarations)?.has(name) ? 2 : hints.mentions?.has(name) ? 3 : 4,
+    score: scores.get(name) ?? 0, rank: rank(name),
+  })).sort((a, b) => a.priority - b.priority || b.score - a.score || a.rank - b.rank || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   if (visiblePaths) {
     const groups = [...new Set(visiblePaths)].sort().map(path => candidates.filter(({ name }) =>
       name === path || name.startsWith(path + '/')));
@@ -278,11 +414,11 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
     }
     candidates = ordered;
   }
-  const files = [];
+  let files = [];
   let size = 0, failed = 0, opens = 0, matched = 0, relevantOmitted = 0;
   for (const { name, priority } of candidates) {
     if (editorDocuments?.has(name)) continue;
-    const relevant = priority < 3;
+    const relevant = priority < 4;
     if (placeExtensions && terms && hints.mentions && !relevant) break;
     const limit = relevant ? sample.relevant : sample.context;
     if (relevant && priority) matched++;
@@ -313,7 +449,11 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
       files.push({ path, source: document.text, size: document.size, sha: document.digest, editor: true });
     }
   }
-  const fingerprint = digest(JSON.stringify([root, head, files.map(file => [file.path, file.sha]).sort()]));
-  return { files, head, fingerprint, omitted: paths.size - files.length, listed: listed.size, candidates: candidates.length, failed,
+  // The index can still name files of a folder that became another checkout.
+  if (own) files = yield* own(files);
+  if (own && !compare && [path, other].some(name => name && !files.some(file => file.path === name))) return null;
+  if (inventory && files.length + failed < paths.size) return yield* captureDirectory();
+  return { files, head, fingerprint: fingerprint(root, head, files), declarations, limited,
+    omitted: paths.size - files.length, listed: listed.size, candidates: candidates.length, failed,
     relevant: { matched, omitted: relevantOmitted, prefix, timedOut: hints.timedOut } };
 });

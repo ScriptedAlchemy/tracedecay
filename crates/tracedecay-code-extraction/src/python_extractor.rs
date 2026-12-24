@@ -1078,12 +1078,17 @@ impl PythonExtractor {
             } else {
                 (state.node_text(callee).to_owned(), callee)
             };
+            // A parameter, local or loop target hides the module-scope
+            // function and import of its name, so neither may claim the call.
+            // A function-level import keeps the call: the resolver binds it
+            // through that import.
             if !name.split('.').next().is_some_and(|head| {
                 inherited.contains(head)
-                    && state
-                        .imports
-                        .iter()
-                        .any(|import| import.local_name.as_deref() == Some(head))
+                    && (head == name
+                        || state
+                            .imports
+                            .iter()
+                            .any(|import| import.local_name.as_deref() == Some(head)))
             }) {
                 state.unresolved_refs.push(UnresolvedRef {
                     from_node_id: owner.to_owned(),

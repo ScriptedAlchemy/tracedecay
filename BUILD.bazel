@@ -1,3 +1,4 @@
+load("@aspect_rules_js//js:defs.bzl", "js_library")
 load("@npm//:defs.bzl", "npm_link_all_packages")
 
 alias(
@@ -8,6 +9,20 @@ alias(
 )
 
 npm_link_all_packages(name = "node_modules")
+
+# The standalone CLI's dashboard reader, so the dashboard build can be checked
+# against the exact files it accepts.
+js_library(
+    name = "standalone_dashboard_reader",
+    srcs = [
+        "plugin/t3/src/core/dashboard.mjs",
+        "plugin/t3/src/core/deadline.ts",
+        "plugin/t3/src/core/queryFrame.ts",
+        "plugin/t3/src/core/standaloneServerInfo.ts",
+    ],
+    visibility = ["//dashboard:__pkg__"],
+    deps = [":node_modules/effect"],
+)
 
 exports_files(
     [

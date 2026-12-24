@@ -1,0 +1,227 @@
+import { randomBytes } from 'node:crypto';
+import { isAbsolute } from 'node:path';
+import { broughtMap, changesTo, fitsRecords, MapRefused, nameIn, namesOwner, openMap, problemOf, resembles, stampOf, withCommits } from './lastingMap.mjs';
+import { catalogueFile, changesFile, mapFile, readJson, writeJson } from './mapFiles.ts';
+import { verdictOf } from './mapRules.ts';
+import { digest } from './workerSources.mjs';
+
+// Where a reader finds the map of a repository and hands back a longer one.
+// In T3 the host saves it, and a page is shown only once its doors are saved.
+
+const retainedMaps = 8;
+/** The file development builds kept lots in, one map for each checkout. */
+const earlier = 'bramblewick-land-v4.json';
+
+/** Ends a read whose answer the host has to supply first. `reply` tells it what is missing. */
+export class MapAsk extends Error {
+  constructor(reply) {
+    super('The host must act on the map first');
+    this.reply = { state: 'map', ...reply };
+  }
+}
+
+function remember(states, id) {
+  const state = states.get(id) ?? {};
+  states.delete(id);
+  states.set(id, state);
+  if (states.size > retainedMaps) states.delete(states.keys().next().value);
+  return state;
+}
+
+/** The map one of these checkouts saved before maps belonged to a repository. The first one listed wins. */
+async function bring(directory, checkouts) {
+  const rows = await readJson(directory, earlier);
+  if (!Array.isArray(rows) || !rows.length) return;
+  const maps = new Map(rows.filter(row => Array.isArray(row) && typeof row[2] === 'string' && row[1] === digest(row[0] + row[2]))
+    .map(([checkout, , allocation]) => [checkout, allocation]));
+  const own = maps.size ? (await checkouts()).filter(id => maps.has(id)) : [];
+  for (const id of own) {
+    const map = broughtMap(id, maps.get(id));
+    if (map) return { map, others: own.length - 1 };
+  }
+}
+
+const randomName = () => randomBytes(18).toString('base64url');
+/** Places are saved like paths, under the map's own salt. */
+const placeNames = salt => {
+  const name = nameIn(salt);
+  return { member: key => name('\0member\0' + key), home: folder => name('\0home\0' + folder) };
+};
+/** Commits one map remembers. Every save adds the current ones, and the oldest leave. */
+const markedCommits = 8;
+/** Maps of one place whose files are compared. Only repositories that replaced each other there have several. */
+const comparedMaps = 4;
+const searches = 3;
+
+async function verdictOn({ checkout: { commits } }, checkout) {
+  for (const commit of commits) if (await checkout.holds(commit)) return verdictOf(true, true, false);
+  return verdictOf(false, (await checkout.commits()).length > 0, await checkout.shallow());
+}
+
+/**
+ * The saved maps that can belong to a repository, wherever it stands now:
+ * - `row`: the map that names its Git folder, or the one of its place in the
+ *   project if its history agrees and the original is gone. A copy never takes
+ *   the map of an original that is still there, or that may be. `unsure` if its
+ *   history cannot tell: it then only reads along.
+ * - `ask`: maps of its place that another repository may have made.
+ * - `obscure`: maps that do not say whose they are.
+ */
+async function findMap(heads, { folder, member, checkout }, original) {
+  const named = heads.filter(([, head]) => namesOwner(head)), obscure = heads.filter(([, head]) => !namesOwner(head));
+  const stands = ([, { salt, members, home }]) => {
+    const names = placeNames(salt);
+    return member !== undefined && members.includes(names.member(member)) || home === names.home(folder);
+  };
+  const own = named.find(([, head]) => head.checkout.id === checkout.id);
+  if (own) return { row: own };
+  const ask = [];
+  let unknown;
+  for (const row of named.filter(stands)) {
+    const verdict = await verdictOn(row[1], checkout);
+    if (verdict === 'ask') ask.push(row);
+    else if (verdict === 'same') {
+      if (await original(row[1]) === 'gone') return { row };
+    } else if (!unknown && await original(row[1]) !== 'here') unknown = row;
+  }
+  return unknown ? { row: unknown, unsure: true } : { ask, obscure };
+}
+
+/**
+ * The places a map belongs to. Only a repository's main folder is one, so that
+ * a linked worktree leaves no claim on its path, and the project's own folder.
+ * A place the repository has left is dropped: a new clone there is another one.
+ */
+async function membersOf(members, name, { member, checkout }) {
+  if (member === undefined) return members;
+  const own = name(''), mine = name(member);
+  let next;
+  if (await checkout.linked()) next = member === '' && !members.includes(own) ? [...members, own] : members;
+  else next = [mine, ...(member !== '' && members.includes(own) && await checkout.inProjectFolder() ? [own] : [])];
+  return next.length === members.length && next.every(name => members.includes(name)) ? members : next;
+}
+
+/**
+ * T3's copy. `selection` is what the host says about this read: the catalogue
+ * to use, and why nothing can be saved.
+ */
+function hosted(directory, states) {
+  /** IDs for maps that are not saved yet, by their Git folder. */
+  const fresh = new Map();
+  return async ({ selection, folder, member, checkout, checkouts }) => {
+    const { revision, unkept, sought } = selection;
+    /**
+     * Whether the repository that a map names has left the project: neither its
+     * folder nor another repository that the host lists is it. A failed search ends
+     * the read, so nothing is saved until one succeeds.
+     */
+    async function original({ checkout: { id } }) {
+      let found;
+      // A folder that disappears while it is looked through leaves the search unsure. A copy keeps its answer for good.
+      for (let search = 0; search < searches && (!found || found === 'unsure'); search++) found = await checkout.seek(id);
+      if (found !== 'gone') return found;
+      if (!sought?.[id]) throw new MapAsk({ need: 'original', original: id });
+      return sought[id];
+    }
+    const catalogue = await readJson(directory, catalogueFile(revision));
+    if (!catalogue) throw new MapAsk({ need: 'maps' });
+
+    /** Temporary places beside a map that this release must not write to. A newer map opens no streets at all. */
+    function closed(reason) {
+      if (reason === 'newer') throw new MapAsk({ refused: 'newer' });
+      const state = remember(states, 'temporary/' + checkout.id);
+      return { map: state.ahead, salt: randomName(), shared: true, keep: async map => {
+        state.ahead = map;
+        return { unkept: reason };
+      } };
+    }
+    async function open([id, head], unsure = false) {
+      const problem = head && problemOf(head);
+      if (problem) return closed(problem);
+      const state = remember(states, id);
+      if (!head) state.saved = undefined;
+      else if (state.saved?.stamp !== head.stamp) {
+        let map = state.ahead?.stamp === head.stamp ? state.ahead : undefined;
+        if (!map) {
+          const parts = await readJson(directory, mapFile(head.stamp));
+          if (!parts) throw new MapAsk({ need: 'parts', id });
+          const values = new Map(parts);
+          try { map = openMap(head, stamp => values.get(stamp)); } catch (error) {
+            if (error instanceof MapRefused) return closed(error.reason);
+            throw error;
+          }
+        }
+        Object.assign(state, { saved: map, ahead: undefined });
+      }
+      if (!head && !state.ahead) {
+        const brought = await bring(directory, checkouts);
+        if (brought) Object.assign(state, { ahead: brought.map, others: brought.others });
+      }
+      const map = state.ahead ?? state.saved, salt = map?.salt ?? (state.salt ??= randomName()), names = placeNames(salt);
+      const saved = map?.checkout ?? { commits: [] };
+      return {
+        // Only a map that is saved has a name to go by.
+        id: head && id, map, salt, unsure, shared: true,
+        // A repository that may be another one changes nothing that the map says about its own.
+        owner: unsure ? undefined : { home: names.home(folder), checkout: { ...saved, id: checkout.id },
+          members: await membersOf(map?.members ?? [], names.member, { member, checkout }) },
+        /** Doors that are not in storage yet are shown only when the host said that they cannot be. */
+        async keep(map) {
+          if (!unsure && (map !== state.saved && map !== state.ahead || !map.checkout.commits.length)) {
+            const { commits } = map.checkout;
+            map = withCommits(map, [...new Set([...await checkout.commits(), ...commits])].slice(0, markedCommits));
+          }
+          if (map === state.saved) return;
+          state.ahead = map;
+          if (unkept) return { unkept };
+          if (!fitsRecords(map)) return { unkept: 'limit' };
+          await writeJson(directory, changesFile(map.stamp), { id, revision, ...changesTo(map, state.saved),
+            ...(!head && state.others !== undefined && { others: state.others }) });
+          throw new MapAsk({ need: 'save', id, stamp: map.stamp });
+        },
+      };
+    }
+
+    const { row, unsure, ask, obscure } = await findMap(catalogue, { folder, member, checkout }, original);
+    if (row) return open(row, unsure);
+    const settle = () => {
+      // Making another map beside one that may be its own would split the two for good.
+      if (obscure.length) return closed(obscure.some(([, head]) => problemOf(head) === 'newer') ? 'newer' : 'damaged');
+      if (!fresh.has(checkout.id)) fresh.set(checkout.id, randomName());
+      return open([fresh.get(checkout.id)]);
+    };
+    if (!ask.length) return settle();
+    /** The caller compares its files with each of these maps, the one nearest in size first. */
+    return { async resolve(paths) {
+      const distance = ([, { peak }]) => Math.abs(peak - paths.length);
+      for (const candidate of ask.sort((a, b) => distance(a) - distance(b)).slice(0, comparedMaps)) {
+        const chart = await open(candidate);
+        if (!chart.owner || resembles(chart.map, paths) && await original(candidate[1]) === 'gone') return chart;
+      }
+      return settle();
+    } };
+  };
+}
+
+/** The standalone dashboard's copy. Its file holds one document for each repository. */
+const packed = ({ lots, map: id }) => async () => {
+  const saved = await lots.previous(id);
+  return { map: saved, salt: randomName(), shared: true, keep: (map, signal) => lots.save(id, map, saved?.stamp, signal) };
+};
+
+/** Without a store, a map lasts as long as the process that read it. */
+const local = new Map();
+const passing = async ({ home }) => {
+  const state = remember(local, home);
+  return { map: state.map, salt: randomName(), keep: async map => { state.map = map; } };
+};
+
+export function mapDesk(cache) {
+  if (cache?.lots) return packed(cache);
+  const directory = cache?.retention === 'derived' && typeof cache.directory === 'string' && isAbsolute(cache.directory) ? cache.directory : undefined;
+  const open = directory && hosted(directory, new Map());
+  return (request, signal) => open && request.selection ? open(request, signal) : passing(request);
+}
+
+/** Names one repository of one project in this process by its Git folder, which its worktrees share. It is never saved. */
+export const homeOf = (environmentId, projectId, folder) => stampOf([environmentId, projectId ?? null, folder]);

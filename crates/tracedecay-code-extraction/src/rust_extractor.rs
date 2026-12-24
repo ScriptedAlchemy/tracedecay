@@ -1415,7 +1415,10 @@ impl RustExtractor {
         if parser.set_included_ranges(&[range]).is_err() {
             return MacroItemBody::Unparsed;
         }
-        let Some(tree) = parser.parse(state.source, None) else {
+        let Some(tree) = parser
+            .parse(state.source, None)
+            .filter(|tree| !crate::depth::is_too_deep(tree))
+        else {
             return MacroItemBody::Unparsed;
         };
         let items_only = {

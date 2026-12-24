@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import json
 import os
-import stat
 import subprocess
 import sys
 import tempfile
@@ -235,11 +234,32 @@ class RetirementCheckTest(unittest.TestCase):
             "missing": ["placement_unknown"], "known_fence": FENCE, "observed_at": 1}})
         self.assertEqual(self.run_check("--status-file", self.saved("partial", partial))[0], 0)
 
+    def fake_cli(self, filename: str | None = "status.json") -> Path:
+        # Exercise the real subprocess boundary with a launcher the OS can execute.
+        script = self.root / "status.py"
+        script.write_text(
+            "import os, sys\n"
+            "from pathlib import Path\n"
+            "profile = Path(os.environ['TRACEDECAY_DATA_DIR'])\n"
+            "with Path(__file__).with_name('calls.log').open('a', encoding='utf-8') as calls:\n"
+            "    print(profile, *sys.argv[1:], file=calls)\n"
+            "if sys.argv[1:] != ['remote', 'status', '--json']: sys.exit(64)\n"
+            + ("sys.exit('daemon is not running')\n" if filename is None else
+               f"sys.stdout.buffer.write((profile / {filename!r}).read_bytes())\n"),
+            encoding="utf-8",
+        )
+        if os.name == "nt":
+            fake = self.root / "tracedecay.cmd"
+            fake.write_text(f'@"{sys.executable}" "%~dp0status.py" %*\n', encoding="utf-8")
+        else:
+            fake = self.root / "tracedecay"
+            fake.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n', encoding="utf-8")
+            fake.chmod(0o700)
+        return fake
+
     def test_invalid_text_is_unknown_for_saved_and_live_status(self) -> None:
         path = self.root / "invalid.json"
-        fake = self.root / "tracedecay"
-        fake.write_text('#!/bin/sh\ncat "$TRACEDECAY_DATA_DIR/invalid.json"\n', encoding="utf-8")
-        fake.chmod(0o700)
+        fake = self.fake_cli("invalid.json")
         for raw in (b'{"extra":"\xff"}', b'{"extra":"\\ud800"}'):
             path.write_bytes(raw)
             self.assertEqual(self.run_check("--status-file", str(path))[0], 3)
@@ -247,9 +267,7 @@ class RetirementCheckTest(unittest.TestCase):
 
     def test_duplicate_fields_cannot_hide_pending_frames_or_partial_coverage(self) -> None:
         path = self.root / "status.json"
-        fake = self.root / "tracedecay"
-        fake.write_text('#!/bin/sh\ncat "$TRACEDECAY_DATA_DIR/status.json"\n', encoding="utf-8")
-        fake.chmod(0o700)
+        fake = self.fake_cli()
         clear = json.dumps(status())
         for raw in (
             clear.replace('"pending_count": 0', '"pending_count": 3, "pending_count": 0'),
@@ -268,15 +286,7 @@ class RetirementCheckTest(unittest.TestCase):
             (self.root / name).mkdir()
             (self.root / name / "status.json").write_text(json.dumps(value), encoding="utf-8")
         calls = self.root / "calls.log"
-        fake = self.root / "tracedecay"
-        fake.write_text(
-            "#!/bin/sh\n"
-            f'printf "%s %s\\n" "$TRACEDECAY_DATA_DIR" "$*" >> "{calls}"\n'
-            '[ "$*" = "remote status --json" ] || exit 64\n'
-            'cat "$TRACEDECAY_DATA_DIR/status.json"\n',
-            encoding="utf-8",
-        )
-        fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+        fake = self.fake_cli()
         code, report = self.run_check(
             "--tracedecay", str(fake),
             "--data-dir", str(self.root / "node"),
@@ -289,9 +299,7 @@ class RetirementCheckTest(unittest.TestCase):
         self.assertEqual(lines, [f"{self.root / name} remote status --json" for name in fixtures])
 
     def test_a_failing_status_read_is_unknown(self) -> None:
-        fake = self.root / "tracedecay"
-        fake.write_text("#!/bin/sh\necho 'daemon is not running' >&2\nexit 1\n", encoding="utf-8")
-        fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+        fake = self.fake_cli(None)
         code, report = self.run_check("--tracedecay", str(fake), "--data-dir", str(self.root))
         self.assertEqual(code, 3)
         self.assertIn("daemon is not running", report["profiles"][0]["reasons"][0])

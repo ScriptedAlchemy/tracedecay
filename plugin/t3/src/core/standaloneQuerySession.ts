@@ -33,6 +33,8 @@ type QuerySessionOptions<Q, E> = {
   readonly root: string;
   readonly open: (options: { root: string }) => Effect.Effect<Q, E, Scope.Scope>;
   readonly reads: Reads;
+  /** Whether the checkout still stands. A folder without Git is authorized by its caller instead. */
+  readonly verify?: (checkoutId: string) => Effect.Effect<unknown, unknown>;
 };
 
 // One owner per stdio server. Acquire lazily, inside the first request's
@@ -40,7 +42,7 @@ type QuerySessionOptions<Q, E> = {
 // saved bytes and publishes its own evidence through the engine.
 export const openStandaloneQuerySession = Effect.fn('TraceDecay.openStandaloneQuerySession')(function*<
   Q extends { readonly checkoutId: string }, E,
->({ root, open, reads }: QuerySessionOptions<Q, E>) {
+>({ root, open, reads, verify: stands = id => verifyQueryCheckout(root, id) }: QuerySessionOptions<Q, E>) {
   const owner = yield* Effect.scope;
   let checkoutId: string | undefined;
   const replaced = () => new CheckoutIdentityError({
@@ -64,7 +66,7 @@ export const openStandaloneQuerySession = Effect.fn('TraceDecay.openStandaloneQu
       const queries = yield* RcRef.get(reader);
       // Source ranges can be read without consulting the engine. Check
       // ownership before dispatch and again before releasing data or errors.
-      const verify = verifyQueryCheckout(root, queries.checkoutId).pipe(
+      const verify = stands(queries.checkoutId).pipe(
         Effect.mapError(replaced),
         Effect.tapError(() => RcRef.invalidate(reader)),
       );

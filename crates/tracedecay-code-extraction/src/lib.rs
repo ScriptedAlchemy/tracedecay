@@ -30,11 +30,14 @@ pub(crate) mod annotations;
 pub(crate) mod basic_common;
 pub(crate) mod common;
 pub mod complexity;
+pub mod depth;
 mod extraction_artifact;
+mod grammar_limits;
 pub mod incremental;
 pub(crate) mod observe;
 pub mod parsed_extraction;
 pub mod source_mask;
+pub mod syntax;
 pub(crate) mod traversal;
 pub mod ts_provider;
 

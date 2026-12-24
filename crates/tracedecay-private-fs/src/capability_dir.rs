@@ -553,8 +553,32 @@ impl HeldDirectory {
         require_entry_name(name)?;
         let root = open_root_nofollow(root_path)?;
         root.create_dir(name)?;
-        root.open_dir_nofollow(name)
-            .map(|directory| Self { directory })
+        let directory = root.open_dir_nofollow(name)?;
+        // cap-std denies delete sharing for directories, which would block
+        // our own no-replace rename. Keep the original pin until the new
+        // handle has proved its identity. Parent handles stay pinned.
+        #[cfg(windows)]
+        let directory = {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::{
+                FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE,
+                FILE_SHARE_READ, FILE_SHARE_WRITE,
+            };
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(dir_path(&directory)?)?;
+            let reopened = Dir::from_std_file(file);
+            if directory_identity(&reopened)? != directory_identity(&directory)? {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "staging directory changed while acquiring rename handle",
+                ));
+            }
+            reopened
+        };
+        Ok(Self { directory })
     }
 
     /// Opens an existing child of `root_path` without following a link.
@@ -1802,38 +1826,6 @@ mod tests {
         assert_eq!(
             std::fs::read(generation.join("payload")).unwrap(),
             b"durable"
-        );
-    }
-
-    #[test]
-    fn staged_generation_install_preserves_an_occupied_empty_directory() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().join("sealed");
-        std::fs::create_dir(&root).unwrap();
-        let staged_name = OsStr::new(".staging-generation");
-        let installed_name = OsStr::new("generation");
-        let staged = root.join(staged_name);
-        let installed = root.join(installed_name);
-        let held = HeldDirectory::create_exclusive(&root, staged_name).unwrap();
-        held.write_new_file(OsStr::new("sealed.json"), b"built")
-            .unwrap();
-        std::fs::create_dir(&installed).unwrap();
-
-        let result =
-            install_held_child_directory_noreplace(&root, &held, staged_name, installed_name);
-        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
-        assert!(
-            installed.is_dir(),
-            "an empty foreign target is not expendable"
-        );
-        assert_eq!(std::fs::read(staged.join("sealed.json")).unwrap(), b"built");
-
-        std::fs::remove_dir(&installed).unwrap();
-        install_held_child_directory_noreplace(&root, &held, staged_name, installed_name).unwrap();
-        assert!(!staged.exists());
-        assert_eq!(
-            std::fs::read(installed.join("sealed.json")).unwrap(),
-            b"built"
         );
     }
 

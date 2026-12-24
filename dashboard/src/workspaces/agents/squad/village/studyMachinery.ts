@@ -1,5 +1,5 @@
 import * as T from 'three';
-import { subject } from './operationLabel.ts';
+import { station, stationSign, subject } from './operationLabel.ts';
 import { machinery } from './functionRoom.ts';
 import { ball, batch, box, disc, group, panel } from './models.ts';
 import type { FileView, Operation } from './program.ts';
@@ -56,7 +56,7 @@ export function cabinet(parent: T.Group, { operation, block, index }: Station, i
   stand.name = 'study-station';
   stand.userData.station = { id, block, index, operationId: operation.id };
   if (gallery) parent.userData.station = stand.userData.station;
-  const label = operation.kind + ' · L' + operation.line;
+  const { name, machine } = station(operation);
   const fittings = group(stand);
   box(fittings, oak, 0, .18, .04, 1.78, .34, .6);
   box(fittings, brass, 0, .174, .352, 1.52, .26, .066);
@@ -74,8 +74,7 @@ export function cabinet(parent: T.Group, { operation, block, index }: Station, i
   }
   const mechanism = group(fittings, 0, .425, .04);
   mechanism.scale.setScalar(.96);
-  const local = operation.reference === 'local' && (operation.kind === 'read' || operation.kind === 'write');
-  machinery(mechanism, local ? 'operation' : operation.kind, operation.binding);
+  machinery(mechanism, name.startsWith('Local') ? 'operation' : machine, operation.binding);
   batch(fittings);
-  inscription(stand, gallery ? subject(operation) ?? 'Block ' + (block + 1) : label);
+  inscription(stand, gallery ? subject(operation) ?? 'Block ' + (block + 1) : stationSign(operation));
 }

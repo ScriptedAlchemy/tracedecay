@@ -126,8 +126,10 @@ export interface RepositoryEntry {
   readonly path: string;
   /** A folder is never a building. It is entered through a gate. */
   readonly folder: boolean;
-  /** A submodule, or a repository inside a plain folder. Its own files are not counted here. */
+  /** The entrance of another checkout. Its files are counted there, and `checkoutId` is its address. */
   readonly repository?: boolean;
+  readonly checkoutId?: string;
+  readonly closed?: ClosedMember;
   /** Zero when a reader lists a folder without counting it. */
   readonly files: number;
   readonly changed: number;
@@ -153,7 +155,7 @@ export type RepositorySurvey = {
   readonly largest: readonly RepositoryEntry[];
   readonly changes: readonly { from: string; to: string | null; before?: number | null }[];
 } & (
-  | { readonly source?: 'workspace'; readonly directoryRevision?: string }
+  | { readonly source?: 'workspace'; readonly directoryRevision?: string; readonly fileLimit?: number }
   | { readonly source: 'indexed'; readonly projectId: string; readonly generation: string; readonly omitted?: number }
 );
 export interface MapQuery {
@@ -515,6 +517,8 @@ export interface Squad {
     readonly omittedActors?: number;
     readonly operations: 'complete' | 'partial' | 'unavailable';
     readonly requests: 'complete' | 'partial' | 'unavailable';
+    /** Absent when the source does not say how much it read. */
+    readonly deliveries?: 'complete' | 'partial';
     readonly stale: boolean;
     readonly reasons: readonly string[];
   };
@@ -526,7 +530,16 @@ export function actorOmissions(coverage: Squad['coverage']): string {
 }
 
 // The host's opaque generation changes when a project ID gets a new root or incarnation.
-export type TravelPlace = { readonly id: string; readonly label: string; readonly group: string; readonly generation?: string };
+export type TravelPlace = { readonly id: string; readonly label: string; readonly group: string; readonly generation?: string;
+  /** A checkout inside a project: the place whose files hold its entrance, and the entrance's path there. */
+  readonly within?: string; readonly path?: string;
+  /** The project it belongs to, however deeply it is nested. */
+  readonly project?: string;
+  /** The address its own survey reports. */
+  readonly checkoutId?: string;
+  readonly closed?: ClosedMember };
+/** Why a checkout inside a project cannot be entered. */
+export type ClosedMember = 'missing' | 'outside' | 'not-initialised' | 'unproven' | 'worktree' | 'unreadable' | 'limit' | 'bare' | 'not-listed';
 /** A revision identifies one roster of one project. Only `ready` and `unchanged` prove that the agents are live. */
 export type RegionSquad = { readonly state: 'ready'; readonly revision: number; readonly squad: Squad } |
   { readonly state: 'unchanged' | 'waiting' | 'unavailable' | 'denied' };
@@ -560,7 +573,6 @@ export interface SquadViewProps {
   readonly renderEvidence?: (actor: Actor) => ReactNode;
   readonly onInspectFile?: (actor: Actor, path: string, camera?: VillageViewpoint) => void;
   readonly onOpenRequest?: (owner: RequestOwner) => Promise<void>;
-  readonly utilityControls?: ReactNode;
   readonly projectTravel?: ProjectTravel | undefined;
 }
 

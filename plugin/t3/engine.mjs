@@ -11,25 +11,29 @@ import * as Stream from 'effect/Stream';
 import * as Effect from 'effect/Effect';
 import * as Option from 'effect/Option';
 import * as Schema from 'effect/Schema';
-import { districtSurvey, inStreetOrder, neighbourhood } from '../../dashboard/scripts/bramblewick-index/districts.mjs';
-import { districtCache, landName } from './src/core/districtCache.mjs';
+import { inStreetOrder, neighbourhood } from '../../dashboard/scripts/bramblewick-index/districts.mjs';
+import { mustGiveUp, nameIn, placeOn } from './src/core/lastingMap.mjs';
+import { homeOf, MapAsk, mapDesk } from './src/core/mapDesk.mjs';
+import { folderMark, holdsCommit, isLinked, isShallow, markCommits, memberKey } from './src/core/repositoryMark.mjs';
+import { seekCheckout } from './src/core/seekCheckout.mjs';
 import { drain, ownCodeEngines, rankedSources, retainedCheckouts, roster } from './src/core/codeEngines.mjs';
 import { readFrameLines, writeFrames } from './src/core/stdioFrames.ts';
 import { DeadlineExceeded } from './src/core/deadline.ts';
 import { workerReads } from './src/core/readLimits.ts';
-import { queryCheckout } from './src/core/standaloneIdentity.ts';
+import { observeCheckout } from './src/core/standaloneIdentity.ts';
 import { acquireReader } from './src/core/standaloneQuerySession.ts';
 import { git } from './src/core/git.mjs';
 import { readFileChange, readProposal } from './src/core/fileChange.mjs';
-import { capture, digest, extensions, logicalPath, placeSuffix, readHead, readSource, sample, searchTerms, source,
-  stillSample, testPath, verified } from './src/core/workerSources.mjs';
+import { capture, digest, extensions, logicalPath, nameScorer, placeSuffix, readHead, readSource, sample, searchTerms,
+  source, stillSample, testPath, verified } from './src/core/workerSources.mjs';
 import { ProjectCodeQuery, ProjectCodeQueryResult, untracedTests } from './src/core/projectCode.ts';
 import { queryFrameBytes as frameBytes, queryResultBytes as resultBytes } from './src/core/queryFrame.ts';
 import { readSourceRange } from './src/core/sourceRange.ts';
 import { maxSourceBytes } from './src/core/path.ts';
+import { checkoutMark, checkoutMembers, dropMemberFiles, insideMember, folderCensus, maxFolderFiles, maxMembers, ownSample, submoduleCheckout, withheldCheckouts } from './src/core/memberCheckouts.mjs';
 import { surveyCursor } from './src/core/surveyCursor.mjs';
 import { maxProgramBytes, Places, PlaceSearchHit, placeSliceBytes, RepositoryGraph, StandaloneSurvey, Survey,
-  workerGraphInput, workerPlacesInput, workerSurveyInput } from './src/core/survey.ts';
+  submoduleSteps, workerGraphInput, workerMapSelection, workerMemberInput, workerMembersInput, workerPlacesInput, workerSurveyInput } from './src/core/survey.ts';
 import { verifyEngineAddon } from './src/core/verifyEngineAddon.mjs';
 
 const unavailable = Object.freeze({ state: 'unavailable' });
@@ -59,6 +63,10 @@ const validQuery = validates(ProjectCodeQuery);
 const validWorldGraph = validates(workerGraphInput);
 const validWorldPlaces = validates(workerPlacesInput);
 const validSurveyInput = validates(workerSurveyInput);
+const validMembersInput = validates(workerMembersInput);
+const validMemberInput = validates(workerMemberInput);
+const validSubmodule = validates(submoduleSteps);
+const validMapSelection = validates(workerMapSelection);
 const validProjectCodeResult = validates(ProjectCodeQueryResult);
 const validGraph = validates(RepositoryGraph);
 const validPlaces = validates(Places);
@@ -73,8 +81,11 @@ function directoryIdentity(path) {
 }
 
 function repository(path) {
-  return typeof path === 'string' && isAbsolute(path) ? queryCheckout(path) : Effect.succeed(null);
+  return typeof path === 'string' && isAbsolute(path) ? observeCheckout(path) : Effect.succeed(null);
 }
+
+// A checkout that is gone or replaced is null. A slow Git process proves neither, so its timeout is passed on.
+const lookup = path => repository(path).pipe(Effect.catchIf(error => !timedOutError(error), () => Effect.succeed(null)));
 
 export async function repositoryIdentity(path, signal = new AbortController().signal) {
   const checkout = await Effect.runPromise(repository(path), { signal });
@@ -184,10 +195,10 @@ function recentMoves(paths, working, history, search) {
   return { changed, partial, changes, additions, retired: [...addresses.keys()] };
 }
 
-function surveyLand(paths, untracked, { additions, retired }, previous, key) {
-  const admitted = path => logicalPath(path) && !path.includes('\uFFFD');
-  const current = [...paths].filter(admitted);
-  if (previous || (!additions.size && !untracked.size && !retired.length)) return districtSurvey(current, { previous, key });
+const admitted = path => logicalPath(path) && !path.includes('\uFFFD');
+/** The recent additions of a repository without a map, oldest first, so its next files are placed as if they arrived later. */
+function arrivals(current, untracked, { additions, retired }) {
+  if (!additions.size && !untracked.size && !retired.length) return [];
   const batches = new Map();
   for (const path of new Set([...current, ...retired])) {
     if (!admitted(path)) continue;
@@ -197,9 +208,17 @@ function surveyLand(paths, untracked, { additions, retired }, previous, key) {
     batch.push(path);
     batches.set(age, batch);
   }
-  const history = [...batches].sort(([a], [b]) => b - a).map(([, batch]) => batch);
-  return districtSurvey(current, { history, key });
+  return [...batches].sort(([a], [b]) => b - a).map(([, batch]) => batch);
 }
+
+/** Names that stand in the repository's other worktrees. One that cannot be read may hold any of them. */
+const heldElsewhere = Effect.fn('TraceDecay.heldElsewhere')(function* (worktrees, name) {
+  const listed = yield* Effect.forEach(worktrees, path => git(path, ['ls-files', '--cached', '--others', '--exclude-standard', '-z'])
+    .pipe(Effect.option), { concurrency: sample.concurrency });
+  if (!listed.every(Option.isSome)) return () => true;
+  const names = new Set(listed.flatMap(({ value }) => value.split('\0')).map(name));
+  return id => names.has(id);
+});
 
 /** A file has a lot. A folder has the entrance of its neighbourhood instead. */
 const standing = ({ path, folder }, plan) => folder ? plan.entrances.get(path)?.row : plan.parcels.get(path);
@@ -207,7 +226,12 @@ function directoryRevision(ordered, plan) {
   return digest(JSON.stringify(ordered.map(entry => [entry.path, entry.folder, plan && standing(entry, plan)])));
 }
 
-function directoryEntries(paths, directory, changed, search, offset, filesOnly, locate, plan) {
+/** Another checkout has one entrance here. It has a lot of its own among the files, which are neither counted nor listed. */
+const memberEntrance = member => member && { folder: true, repository: true, files: 0,
+  ...(member.checkoutId && { checkoutId: member.checkoutId }), ...(member.closed && { closed: member.closed }) };
+
+function directoryEntries(paths, directory, changed, search, offset, filesOnly, locate, plan, members) {
+  if (insideMember(directory, members)) return;
   const children = new Map();
   const files = [];
   const whole = { files: 0, changed: 0, types: new Map() };
@@ -215,12 +239,14 @@ function directoryEntries(paths, directory, changed, search, offset, filesOnly, 
   const prefix = directory ? directory + '/' : '';
   for (const path of paths) {
     if (search ? !path.toLowerCase().includes(search) : !path.startsWith(prefix)) continue;
-    if (!logicalPath(path) || path.includes('\uFFFD')) {
+    const vacant = path.endsWith('/');
+    if (vacant && (path === prefix || search || filesOnly)) continue;
+    if (!logicalPath(vacant ? path.slice(0, -1) : path) || path.includes('\uFFFD')) {
       partial = true;
       continue;
     }
     if (search || filesOnly) {
-      files.push(path);
+      if (search || !members.has(path)) files.push(path);
       continue;
     }
     const key = prefix + path.slice(prefix.length).split('/', 1)[0];
@@ -231,12 +257,15 @@ function directoryEntries(paths, directory, changed, search, offset, filesOnly, 
       changed: 0,
       types: new Map(),
     };
-    child.files++;
-    count++;
+    const member = members.get(path);
+    if (!member && !vacant) {
+      child.files++;
+      count++;
+    } else if (key === path) child.member = member;
     if (changed.has(path)) child.changed++;
-    const ext = extname(path).toLowerCase().slice(0, 16);
+    const ext = member ? '' : extname(path).toLowerCase().slice(0, 16);
     child.types.set(ext, (child.types.get(ext) ?? 0) + 1);
-    whole.files++;
+    if (!member && !vacant) whole.files++;
     if (changed.has(path)) whole.changed++;
     whole.types.set(ext, (whole.types.get(ext) ?? 0) + 1);
     children.set(key, child);
@@ -249,13 +278,14 @@ function directoryEntries(paths, directory, changed, search, offset, filesOnly, 
     files.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
     const entries = files.slice(offset, offset + 12).map(path => ({
       path, folder: false, files: 1, changed: Number(changed.has(path)), extension: extname(path).toLowerCase().slice(0, 16),
+      ...memberEntrance(members.get(path)),
     }));
     return { partial, count: files.length, total: files.length, largest: [], entries, offset, orderedFiles: files };
   }
   const ordered = inStreetOrder(plan, [...children.values()]);
-  const commonest = types => [...types].sort((a, b) => b[1] - a[1])[0][0];
-  const entry = ({ types, ...item }) => ({
-    ...item, ...(item.folder ? { entrance: plan.entrances.get(item.path) } : { parcel: plan.parcels.get(item.path) }),
+  const commonest = types => [...types].sort((a, b) => b[1] - a[1])[0]?.[0] ?? '';
+  const entry = ({ types, member, ...item }) => ({
+    ...item, ...memberEntrance(member), ...(item.folder ? { entrance: plan.entrances.get(item.path) } : { parcel: plan.parcels.get(item.path) }),
     extension: commonest(types),
   });
   // A search has its own ordering. Following a resident needs the exact
@@ -278,13 +308,60 @@ function directoryEntries(paths, directory, changed, search, offset, filesOnly, 
   };
 }
 
+const measureEntries = (root, entries) => Effect.forEach(entries, entry => Effect.tryPromise(async () => {
+  if (entry.folder || source(entry.path)) return;
+  const path = join(root, entry.path);
+  if (await realpath(path) !== path) return;
+  const stat = await lstat(path);
+  if (stat.isFile() && Number.isSafeInteger(stat.size)) entry.bytes = stat.size;
+}).pipe(Effect.ignore), { concurrency: sample.concurrency, discard: true });
+
+/** The address a reader gives a checkout. Whoever opens the entrance can check it leads to the same one. */
+const checkoutAddress = (environmentId, path) => digest(JSON.stringify([environmentId, resolve(path)]));
+const memberIndex = (rows, environmentId) => new Map(rows.map(({ path, kind, checkout, closed }) => [path, {
+  kind, ...(checkout && { checkoutId: checkoutAddress(environmentId, checkout.root), generation: checkout.checkoutId }),
+  ...(closed && { closed }),
+}]));
+
 // A directory census uses Git's index and visible paths, independent of the
 // bounded symbol sample. No file bodies or checkout paths go into a map frame.
 const survey = Effect.fn('TraceDecay.survey')(function* (
-  { root, physicalCheckoutId, checkoutPath, registeredRoot, workspaceRoot, land },
+  { root, commonDirectory, physicalCheckoutId, checkoutPath, registeredRoot, workspaceRoot, projectFolder, land, selection, withheld },
   { directory, offset, branches, environmentId, search = '', filesOnly = false, locate, standalone },
 ) {
   search = search.trim().toLowerCase();
+  /** The name that development builds saved this checkout's own map under. */
+  const checkoutName = id => digest(JSON.stringify([environmentId, land.projectId, id]));
+  const placed = !branches && !search && !filesOnly;
+  const home = homeOf(environmentId, land.projectId, commonDirectory);
+  // The host says whether this read names a place in the project. A thread's own worktree does not.
+  const member = selection?.member === 'repository' ? memberKey(realpathSync.native(projectFolder), root) : selection?.member && '';
+  const mark = selection && (yield* folderMark(commonDirectory));
+  if (selection?.seek !== undefined) return yield* Effect.fail(new MapAsk({ stands: mark === selection.seek }));
+  const checkout = placed && selection ? {
+    id: mark,
+    /** Whether a Git folder still stands anywhere in the project's folder. */
+    seek: id => Effect.runPromise(seekCheckout(realpathSync.native(projectFolder), id)),
+    commits: () => Effect.runPromise(markCommits(root)),
+    holds: commit => Effect.runPromise(holdsCommit(root, commit)),
+    shallow: () => Effect.runPromise(isShallow(root)),
+    linked: () => Effect.runPromise(isLinked(root, commonDirectory)),
+    /** Whether the project's own folder is a worktree of this repository. */
+    inProjectFolder: () => Effect.runPromise(repository(projectFolder).pipe(
+      Effect.map(own => own?.commonDirectory === commonDirectory), Effect.orElseSucceed(() => false))),
+  } : undefined;
+  // Ask first. A map that has to be fetched or cannot be read ends the survey before Git lists anything.
+  let chart = placed ? yield* drain(signal => land.desk({ selection, home, folder: commonDirectory, member, checkout, checkouts: async () => {
+    // The project's own checkout, then its worktrees in Git's order.
+    const listed = (await Effect.runPromise(git(root, ['worktree', 'list', '--porcelain', '-z']), { signal })).split('\0')
+      .filter(line => line.startsWith('worktree ')).map(line => line.slice(9));
+    const found = [];
+    for (const path of new Set([registeredRoot, ...listed])) {
+      const checkout = await Effect.runPromise(repository(path).pipe(Effect.orElseSucceed(() => null)), { signal });
+      if (checkout?.commonDirectory === commonDirectory) found.push(checkoutName(checkout.checkoutId));
+    }
+    return [...new Set(found)];
+  } }, signal)) : undefined;
   if (!branches && directory) {
     const folder = join(root, directory);
     const valid = yield* Effect.tryPromise(async () =>
@@ -292,7 +369,7 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
     if (!valid) return unavailable;
   }
   const run = (...args) => git(root, args);
-  const id = (path) => digest(JSON.stringify([environmentId, resolve(path)]));
+  const id = (path) => checkoutAddress(environmentId, path);
   const checkoutId = id(checkoutPath);
   const noMatch = Effect.catchIf(error => error.code === 1, () => Effect.succeed(null));
   const branchOf = run('symbolic-ref', '--quiet', '--short', 'HEAD').pipe(Effect.map(s => s.trim()), noMatch);
@@ -322,6 +399,7 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
   const baseline = base?.replace(/^refs\/(heads|remotes)\//, '') ?? null;
   const baseBranch = base?.replace(/^refs\/(heads\/|remotes\/origin\/)/, '') ?? null;
   const rows = [];
+  const elsewhere = [];
   const checked = new Set();
   for (const block of trees.split('\0\0')) {
     const [entry, ...info] = block.split('\0');
@@ -332,12 +410,14 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
     const rowRoot = resolve(path);
     const current = rowRoot === root;
     const suppliedPath = rowRoot === registeredRoot ? workspaceRoot : path;
+    const prunable = info.some((line) => line === 'prunable' || line.startsWith('prunable '));
+    if (!current && !prunable) elsewhere.push(path);
     rows.push({
       name,
       checkoutId: current ? checkoutId : id(suppliedPath),
       worktree: basename(path).slice(0, 255),
       current,
-      prunable: info.some((line) => line === 'prunable' || line.startsWith('prunable ')),
+      prunable,
     });
   }
   for (const name of local.keys()) {
@@ -395,7 +475,7 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
   let entries = [], largest = [], revision, entrance, quarter, hills, planned;
   let pageOffset = offset;
   let inventory = [refs, trees];
-  let ordering;
+  let ordering, members;
   if (standalone && branches) ordering = visible.map(row => [row.name, row.checkoutId]);
   const changes = [];
   let total = visible.length;
@@ -449,24 +529,36 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
       if (item.startsWith('? ')) untracked.add(path);
     }
     for (const path of deleted.split('\0')) paths.delete(path);
+    const found = yield* checkoutMembers(root, withheld, untracked);
+    partial ||= found.partial;
+    members = memberIndex(found.rows, environmentId);
+    for (const path of untracked) if (path.endsWith('/')) paths.delete(path);
+    dropMemberFiles(paths, members);
+    for (const path of members.keys()) paths.add(path);
     const recent = recentMoves(paths, working, committed, search);
     const { changed } = recent;
     partial ||= recent.partial;
     changes.push(...recent.changes);
-    // The current census owns every name. Only physical lot numbers and the
-    // remaining frontage survive a worker restart or the relocation window.
-    if (!search && !filesOnly) {
-      const key = createHash('sha256').update(listed).update('\0').update(deleted).digest('hex');
-      const checkout = land.cache.checkout ?? digest(JSON.stringify([environmentId, land.projectId, physicalCheckoutId]));
-      const prior = land.current?.checkout === checkout ? land.current : undefined;
-      const previous = prior?.survey ?? (yield* Effect.tryPromise(() => land.cache.previous(checkout)).pipe(
-        Effect.orElseSucceed(() => { partial = true; return undefined; }),
-      ));
-      planned = prior?.key === key ? prior : {
-        key, checkout, survey: surveyLand(paths, untracked, recent, previous, landName(checkout)),
-      };
+    // The current census owns every name. Only the lots come from the map,
+    // which outlives this process, this checkout and the relocation window.
+    if (chart) {
+      const key = createHash('sha256').update(listed).update('\0').update(deleted).update('\0' + [...members.keys()].join('\0')).digest('hex');
+      let current;
+      const census = () => current ??= [...paths].filter(admitted);
+      if (chart.resolve) chart = yield* drain(() => chart.resolve(census()));
+      const prior = land.current?.home === home && land.current.root === root && land.current.map === chart.map ? land.current : undefined;
+      if (prior?.key === key) planned = { ...prior, chart };
+      else {
+        census();
+        const { map, owner } = chart, salt = map?.salt ?? chart.salt, name = nameIn(salt);
+        let held;
+        // A repository that may be another one takes no lot from the files of this map.
+        if (chart.unsure) held = () => true;
+        else if (map && chart.shared && mustGiveUp(map, current, name)) held = yield* heldElsewhere(elsewhere, name);
+        planned = { key, home, root, chart, ...placeOn(map, current, { salt, owner, held, name, history: arrivals(current, untracked, recent) }) };
+      }
     }
-    const page = directoryEntries(paths, directory, changed, search, offset, filesOnly, locate, planned?.survey);
+    const page = directoryEntries(paths, directory, changed, search, offset, filesOnly, locate, planned?.survey, members);
     if (!page) return unavailable;
     partial ||= page.partial;
     ({ count, total, largest, entries, offset: pageOffset, directoryRevision: revision, entrance, neighbourhood: quarter, hills } = page);
@@ -475,15 +567,7 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
     // Keep a physical scale for non-code doors (stylesheets, assets, docs).
     // Inspect only the visible page of this Git checkout, without opening
     // files or following links to another location.
-    yield* Effect.forEach(entries, entry => Effect.tryPromise(async () => {
-      if (entry.folder) return;
-      const path = join(root, entry.path);
-      if (await realpath(path) !== path) return;
-      const stat = await lstat(path);
-      // Git lists a submodule as one entry. It holds another checkout's files, which this census cannot count.
-      if (stat.isDirectory()) Object.assign(entry, { folder: true, repository: true, files: 0 });
-      if (!source(entry.path) && stat.isFile() && Number.isSafeInteger(stat.size)) entry.bytes = stat.size;
-    }).pipe(Effect.ignore), { concurrency: sample.concurrency, discard: true });
+    yield* measureEntries(root, entries);
   }
   let next, generation;
   if (standalone) {
@@ -492,6 +576,7 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
     // A replacement checkout can have the same path, HEAD and visible entries.
     generation = digest(JSON.stringify([
       'survey-v1', physicalCheckoutId, head, branch, directory, branches, search, filesOnly, inventory, ordering,
+      ...(members?.size ? [[...members]] : []),
     ]));
     if (offset > 0 && standalone.continuation !== surveyCursor(generation, offset).continuation) return staleSurvey;
     const nextOffset = pageOffset + (branches ? tips.length : entries.length);
@@ -606,9 +691,10 @@ function unavailableLineage(checkoutPath, filePath) {
 
 // A file proof needs neither a repository grep nor a project-wide rebuild.
 // Keep its short-lived index independent of the retained navigation generation.
-const proveLineage = Effect.fn('TraceDecay.proveLineage')(function* (root, checkoutPath, request, native, confirmSample) {
+const proveLineage = Effect.fn('TraceDecay.proveLineage')(function* (root, checkoutPath, request, native, confirmSample, own) {
   const { filePath, symbol, postimages } = request;
   const empty = unavailableLineage(checkoutPath, filePath);
+  if (!(yield* own([{ path: filePath }])).length) return empty;
   const names = yield* git(root, ['--literal-pathspecs', 'ls-files', '--cached', '--others',
     '--exclude-standard', '-z', '--', filePath]).pipe(Effect.orElseSucceed(() => null));
   if (names === null) return empty;
@@ -663,40 +749,54 @@ function folderBinding(root) {
   return null;
 }
 
-async function workspacePage(root, identity, query, signal) {
-  const { directory, offset, branches, environmentId, search = '', filesOnly = false, locate } = query;
+// Without Git there is no revision, ignore rule or change to report. The names
+// and sizes are the folder's own, and `partial` says that they prove no more.
+const workspacePage = Effect.fn('TraceDecay.workspacePage')(function* ({ root, identity, land, withheld }, query) {
+  const { directory, offset, branches, environmentId, filesOnly = false, locate, standalone } = query;
+  const search = (query.search ?? '').toLowerCase().trim();
   const visible = part => !part.startsWith('.') && part !== 'node_modules';
-  if (locate !== undefined || !identity || branches || (directory && !directory.split('/').every(visible)))
-    return unavailable;
+  if (!identity || branches || (directory && !directory.split('/').every(visible))) return unavailable;
   const folder = join(root, directory);
-  if (folderBinding(root) !== identity || realpathSync.native(folder) !== folder) return unavailable;
-  const before = directoryIdentity(folder);
-  const needle = search.toLowerCase().trim();
-  const children = [];
-  let seen = 0;
-  for await (const child of await opendir(folder)) {
-    signal.throwIfAborted();
-    if (++seen > sample.discoveryFiles) break;
-    const name = child.name;
-    const path = directory ? directory + '/' + name : name;
-    if (!visible(name) || !logicalPath(path) || name.includes('\uFFFD') ||
-        (!child.isFile() && !child.isDirectory()) || (filesOnly && !child.isFile()) ||
-        !name.toLowerCase().includes(needle)) continue;
-    const repository = child.isDirectory() && !!lstatSync(join(folder, name, '.git'), { throwIfNoEntry: false });
-    children.push({ path, folder: child.isDirectory(), ...(repository && { repository }), files: Number(child.isFile()), changed: 0,
-      extension: child.isFile() ? extname(name).toLowerCase().slice(0, 16) : '' });
+  const present = () => Effect.sync(() => {
+    try { return folderBinding(root) === identity && realpathSync.native(folder) === folder && directoryIdentity(folder); } catch { return false; }
+  });
+  const before = yield* present();
+  if (!before) return unavailable;
+  const { files, empty, limited, rows } = yield* folderCensus(root, withheld);
+  const members = memberIndex(rows, environmentId);
+  // A trailing slash reserves the empty folder’s entrance in the plan. It cannot
+  // name a file and never appears as one in a count, search or file listing.
+  const paths = new Set([...files, ...members.keys(), ...empty.map(path => path + '/')]);
+  let planned;
+  if (!search && !filesOnly) {
+    const home = homeOf(environmentId, land.projectId, root), key = digest(JSON.stringify([...paths]));
+    const chart = yield* drain(signal => land.desk({ home }, signal));
+    const prior = land.current?.home === home && land.current.map === chart.map ? land.current : undefined;
+    planned = prior?.key === key ? { ...prior, chart }
+      : { key, home, root, chart, ...placeOn(chart.map, [...paths], { salt: chart.map?.salt ?? chart.salt, history: [] }) };
   }
-  if (folderBinding(root) !== identity || realpathSync.native(folder) !== folder || directoryIdentity(folder) !== before)
-    return unavailable;
-  // Without a census these doors fill one street in page order, a folder's own files first.
-  children.sort((a, b) => Number(a.folder) - Number(b.folder) || a.path.localeCompare(b.path));
-  return {
-    source: 'workspace', checkoutId: digest(JSON.stringify([environmentId, root])), branch: null, head: null,
-    baseline: null, shallow: false, partial: true, observedAt: Date.now(), tips: [], largest: [], changes: [],
-    ...(!needle && !filesOnly && { directoryRevision: directoryRevision(children) }),
-    count: children.length, total: children.length, entries: children.slice(offset, offset + 12),
+  const page = directoryEntries(paths, directory, new Set(), search, offset, filesOnly, locate, planned?.survey, members);
+  if (!page) return unavailable;
+  yield* measureEntries(root, page.entries);
+  if ((yield* present()) !== before) return standalone ? staleSurvey : unavailable;
+  const { count, total, largest, entries, directoryRevision: revision, orderedFiles, entrance: gate, neighbourhood: quarter, hills } = page;
+  let next, generation;
+  if (standalone) {
+    generation = digest(JSON.stringify(['folder-v1', root, identity, directory, search, filesOnly, revision ?? orderedFiles, [...members]]));
+    if (offset > 0 && standalone.continuation !== surveyCursor(generation, offset).continuation) return staleSurvey;
+    const nextOffset = page.offset + entries.length;
+    next = nextOffset < total ? surveyCursor(generation, nextOffset) : null;
+  }
+  const result = {
+    source: 'workspace', checkoutId: checkoutAddress(environmentId, root), branch: null, head: null,
+    baseline: null, shallow: false, partial: true, observedAt: yield* Clock.currentTimeMillis, tips: [], largest, changes: [],
+    ...(gate && { entrance: gate }), ...(quarter && { neighbourhood: quarter }), ...(hills?.length && { hills }),
+    ...(limited && { fileLimit: maxFolderFiles }), ...(revision !== undefined && { directoryRevision: revision }),
+    ...(next !== undefined && { next, generation }), count, total, entries,
   };
-}
+  if (planned) land.pending = planned;
+  return result;
+});
 
 function codeEngineOwner(api, projectId, limits) {
   verifyEngineAddon(api);
@@ -712,14 +812,15 @@ export function createReader(project, addon, editorDocuments, limits, cache) {
   };
 }
 
-function boundReader({ workspaceRoot, projectId }, api, owner, selection, editorDocuments) {
+function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }, api, owner, selection, editorDocuments) {
   const { engines, cache } = owner;
   const { catalog, rankBatch } = api;
   let languages, placePage;
-  const land = { cache, projectId };
-  const lookup = path => repository(path).pipe(Effect.orElseSucceed(() => null));
+  const land = { desk: cache, projectId };
   const folder = folderBinding(workspaceRoot);
-  const binding = selection ? Promise.resolve(selection) : owner.start(lookup(workspaceRoot));
+  // Undefined means Git was too slow to say. The next read asks again.
+  let binding = selection ? Promise.resolve(selection) :
+    owner.start(lookup(workspaceRoot).pipe(Effect.catch(() => Effect.succeed(undefined))));
   function present({ root, rootIdentity, commonDirectory, commonIdentity }) {
     try {
       return realpathSync.native(root) === root && directoryIdentity(root) === rootIdentity &&
@@ -740,7 +841,9 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
     land.current = land.pending = undefined;
     placePage = undefined;
   }
-  const query = Effect.fn('TraceDecay.workerQuery')(function* (worktreePath, input, replans = 8) {
+  const query = (worktreePath, input) => answer(worktreePath, input).pipe(
+    Effect.catchIf(error => error instanceof MapAsk, ({ reply }) => Effect.succeed(reply)));
+  const answer = Effect.fn('TraceDecay.workerQuery')(function* (worktreePath, input, replans = 8) {
     const graph = input?.worldGraph;
     if (graph !== undefined && !validWorldGraph(graph)) return unavailable;
     const absent = () => graph ? unavailableGraph(graph) : unavailable;
@@ -765,16 +868,22 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
       const valid = input.survey?.standalone ? validStandaloneSurvey : validSurvey;
       if (!valid(result)) return unavailable;
       const plan = land.pending;
-      if (plan && plan !== land.current) {
-        // Publish only after the final checkout and reply checks. A failed
-        // cache write costs restart continuity, never the current survey.
-        const saved = yield* drain(signal => cache.save(plan, signal)).pipe(Effect.orElseSucceed(() => { result.partial = true; }));
-        if (saved === false) {
+      if (plan) {
+        // Save only after the final checkout and reply checks. The host shows
+        // no door before it is saved, or the page says that it is not.
+        const kept = yield* drain(signal => plan.chart.keep(plan.map, signal)).pipe(Effect.catch(error => {
+          land.current = plan;
+          return Effect.fail(error);
+        }));
+        if (kept === false) {
           // Another dashboard placed this checkout's files first. Build on its lots.
           land.current = undefined;
-          return replans ? yield* query(worktreePath, input, replans - 1) : unavailable;
+          return replans ? yield* answer(worktreePath, input, replans - 1) : unavailable;
         }
         land.current = plan;
+        // Land follows the map of a repository, so the host is told which one this is.
+        const { id, unsure } = plan.chart;
+        return { ...result, ...(kept?.unkept && { unkept: kept.unkept }), ...(id && { mapped: { id, ...(unsure && { unsure }) } }) };
       }
     }
     return result;
@@ -782,7 +891,8 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
   const read = Effect.fn('TraceDecay.workerRead')(function* (worktreePath, input) {
     const places = input?.worldPlaces;
     if (places !== undefined && (!validWorldPlaces(places) || Object.keys(input).length !== 1)) return unavailable;
-    if (input?.survey !== undefined && (!validSurveyInput(input.survey) || Object.keys(input).length !== 1)) return unavailable;
+    if (input?.survey !== undefined && (!validSurveyInput(input.survey) || Object.keys(input).some(key => key !== 'survey' && key !== 'map') ||
+        (input.map !== undefined && !validMapSelection(input.map)))) return unavailable;
     // Only a caller that shows coverage limitations may ask for a partial search. Any other caller gets the timeout.
     const partial = input?.partial === true;
     if (input?.projectCode !== undefined && (!validQuery(input.projectCode) || Object.keys(input).length !== (partial ? 2 : 1))) return unavailable;
@@ -803,12 +913,17 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
     }
     // T3 keys responses by the registered path. Keep file access, generations
     // and citations bound to the physical checkout, even through a symlink.
-    const registered = yield* Effect.promise(() => binding);
+    let registered = yield* Effect.promise(() => binding);
+    if (registered === undefined) {
+      registered = yield* lookup(workspaceRoot);
+      binding = Promise.resolve(registered);
+    }
     if (!registered) {
-      if (!folder || !input?.survey || Object.keys(input).length !== 1 ||
+      if (!folder || !input?.survey ||
           (worktreePath != null && worktreePath !== workspaceRoot)) return unavailable;
-      return yield* drain(signal => workspacePage(workspaceRoot, folder, input.survey, signal))
-        .pipe(Effect.orElseSucceed(() => unavailable));
+      return yield* withheldCheckouts(projectFolder).pipe(
+        Effect.flatMap(withheld => workspacePage({ root: workspaceRoot, identity: folder, land, withheld }, input.survey)),
+        Effect.orElseSucceed(() => unavailable));
     }
     yield* engines.releaseWhere(({ current }) => !present(current.checkout));
     const checkoutPath = resolve(worktreePath ?? workspaceRoot);
@@ -848,9 +963,14 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
   });
 
   const readCheckout = Effect.fn('TraceDecay.readCheckout')(function* (checkout, checkoutPath, input, confirmSample, registeredRoot) {
+    // A linked worktree of the project has the same repositories inside it.
+    const withheld = yield* withheldCheckouts(projectFolder,
+      projectFolder === workspaceRoot && checkout.root !== registeredRoot ? checkout.root : undefined);
+    const own = files => ownSample(checkout.root, files, withheld);
     if (input.survey) {
       return yield* survey({
-        root: checkout.root, physicalCheckoutId: checkout.checkoutId, checkoutPath, registeredRoot, workspaceRoot, land,
+        root: checkout.root, commonDirectory: checkout.commonDirectory, checkoutPath, registeredRoot, workspaceRoot, projectFolder, land,
+        selection: input.map, physicalCheckoutId: checkout.checkoutId, withheld,
       }, input.survey);
     }
     const { root } = checkout;
@@ -862,9 +982,9 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
     }
     const previous = yield* retainedSlot(checkout);
     const retained = previous?.current;
-    if (input.worldPlaces) return yield* readPlaces(checkout, checkoutPath, input.worldPlaces, confirmSample);
+    if (input.worldPlaces) return yield* readPlaces(checkout, checkoutPath, input.worldPlaces, confirmSample, own);
     if (input.codeLineage) return yield* engines.temporary(root, native =>
-      proveLineage(root, checkoutPath, input.codeLineage, native, confirmSample));
+      proveLineage(root, checkoutPath, input.codeLineage, native, confirmSample, own));
     if (code && !languages) {
       const { revision, languages: descriptors } = catalog();
       languages = { catalogRevision: revision, languages: descriptors
@@ -892,8 +1012,14 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
         .filter(name => name && /^[A-Za-z_$][\w$]*$/.test(name)),
       search: code?.operation === 'search',
     };
+    const withParser = use => {
+      const scan = native => use(files => native(engine => engine.declarationNames(files)));
+      return previous ? scan(work => engines.runNative(previous, work)) : engines.temporary(root, scan);
+    };
     const snapshot = yield* capture(root, path, { other, compare, partial: code?.operation === 'search' && input.partial === true, terms,
-      retained: graph && retained?.agent ? undefined : retained, visiblePaths: graph?.paths, editorDocuments });
+      inventory: inspect && (retained?.directoryOnly || (!compare && !retained?.agent)),
+      withParser: code ? withParser : undefined,
+      retained: graph && retained?.agent ? undefined : retained, visiblePaths: graph?.paths, editorDocuments, own });
     if (graph && snapshot && graph.head !== (snapshot.head ?? null)) return unavailableGraph(graph, 'stale');
     // A map may warm the engine before the first code query. Its visible
     // paths are not a project code roster to compare against a wider sample.
@@ -904,15 +1030,23 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
     if (!snapshot || !snapshot.files.length || (other && !snapshot.files.some(file => file.path === other))) {
       return graph ? unavailableGraph(graph, 'unavailable', snapshot?.listed, snapshot?.candidates === 0) : code ? unavailable : yield* unavailableImpact(root, path);
     }
-    if (graph && retained?.agent && retained.fingerprint !== snapshot.fingerprint) {
+    if (snapshot.directoryOnly) {
+      if (!(yield* confirmSample(snapshot.head, snapshot.files))) return unavailable;
+      const current = retained?.directoryOnly && retained.fingerprint === snapshot.fingerprint
+        ? Object.assign(retained, { declarations: snapshot.declarations, listed: snapshot.listed, failed: snapshot.failed,
+          oversized: snapshot.oversized, limited: snapshot.limited })
+        : yield* engines.indexDirectory(checkout, snapshot);
+      return projectReport(checkoutPath, code.operation, languages, snapshot, current);
+    }
+    if (graph && retained?.agent && (retained.directoryOnly || retained.fingerprint !== snapshot.fingerprint)) {
       return yield* readMapSample(checkout, graph, snapshot, retained, confirmSample);
     }
-    const reused = retained?.fingerprint === snapshot.fingerprint;
+    const reused = !retained?.directoryOnly && retained?.fingerprint === snapshot.fingerprint;
     const slot = reused ? previous : yield* engines.index(checkout, snapshot);
     const { current } = slot;
     const native = use => engines.runNative(slot, use);
     // Identical samples can have distinct selectors. Refresh follows the most recent one.
-    if (!graph) Object.assign(current, { agent: true, path, other, terms,
+    if (!graph) Object.assign(current, { agent: true, path, other, terms, declarations: snapshot.declarations, limited: snapshot.limited,
       listed: snapshot.listed, failed: snapshot.failed, relevant: snapshot.relevant });
     const verifySnapshot = verified(root, snapshot, confirmSample).pipe(Effect.tap(checked => Effect.sync(() => {
       // The retained hint contains no raw source. Render only from checked bytes.
@@ -1052,10 +1186,10 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
   });
 
   // The callers and tests that impact names, from a sample that leaves the agent's retained index alone.
-  const readReach = Effect.fn('TraceDecay.readReach')(function* (root, request, confirmSample) {
+  const readReach = Effect.fn('TraceDecay.readReach')(function* (root, request, confirmSample, own) {
     const { checkoutId, head, path, digest: sha, reach: symbol } = request;
     const name = symbol.split('::').at(-1);
-    const snapshot = yield* capture(root, path, { terms: { literals: [name], identifiers: /^[A-Za-z_$][\w$]*$/.test(name) ? [name] : [] } });
+    const snapshot = yield* capture(root, path, { own, terms: { literals: [name], identifiers: /^[A-Za-z_$][\w$]*$/.test(name) ? [name] : [] } });
     if (!snapshot) return unavailable;
     if (head !== (snapshot.head ?? null) || snapshot.files[0]?.sha !== sha) return stalePlaces;
     const impact = yield* engines.temporary(root, native => Effect.gen(function* () {
@@ -1073,19 +1207,20 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
         snapshot.omitted > 0 || impact.callers.length > 64 || impact.tests.length > 64 };
   });
 
-  const readPlaces = Effect.fn('TraceDecay.readPlaces')(function* (checkout, checkoutPath, request, confirmSample) {
+  const readPlaces = Effect.fn('TraceDecay.readPlaces')(function* (checkout, checkoutPath, request, confirmSample, own) {
     const { root } = checkout;
     const { environmentId, checkoutId, head, path, search, generation, offset = 0 } = request;
     if (checkoutId !== digest(JSON.stringify([environmentId, checkoutPath]))) return unavailable;
     if (head !== ((yield* readHead(root)) ?? null)) return stalePlaces;
 
+    if (path && !(yield* own([{ path }])).length) return unavailable;
     if (request.change) {
       const inspect = (bytes, sha) => inspectDeclarations(root, { path, source: bytes, sha }, head);
       return (yield* readFileChange(root, head, request, {
         inspect, confirm: files => confirmSample(head ?? undefined, files),
       })) ?? unavailable;
     }
-    if (request.reach) return yield* readReach(root, request, confirmSample);
+    if (request.reach) return yield* readReach(root, request, confirmSample, own);
     if (request.proposal) return yield* readProposal(root, head, request);
 
     if (request.source) {
@@ -1131,7 +1266,7 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
       const scripts = new Set(languages.find(row => row.name === 'typescript').extensions);
       const related = search ? suffixes : scripts.has(placeSuffix(path)) ? scripts : new Set();
       const terms = search ? { literals: [search], suffixes } : undefined;
-      const snapshot = yield* capture(root, path, { terms, placeExtensions: related });
+      const snapshot = yield* capture(root, path, { terms, placeExtensions: related, own });
       if (!snapshot) {
         if (search || generation || request.digest) return search ? unavailable : stalePlaces;
         const boundary = yield* placeBoundary(root, path);
@@ -1175,7 +1310,7 @@ function boundReader({ workspaceRoot, projectId }, api, owner, selection, editor
 // The registered reader and each selected repository reader borrow from one
 // engine owner. Repository readers keep only their own survey and place state.
 export function createWorker(project, api, editorDocuments, cache, limits = workerReads) {
-  const owner = { ...codeEngineOwner(api, project.projectId, limits), cache: districtCache(cache) };
+  const owner = { ...codeEngineOwner(api, project.projectId, limits), cache: mapDesk(cache) };
   const reader = boundReader(project, api, owner, undefined, editorDocuments);
   const repositories = new Map();
   function close() {
@@ -1184,12 +1319,55 @@ export function createWorker(project, api, editorDocuments, cache, limits = work
     repositories.clear();
     return owner.close();
   }
-  const dispatch = Effect.fn('TraceDecay.dispatchWorkerRead')(function* ({ repositoryRoot: root, worktreePath, input }) {
+  // T3 can register the project by a link. Keys compare physical folders.
+  const projectFolder = project.projectFolder ?? project.workspaceRoot;
+  const projectRoot = Effect.sync(() => realpathSync.native(projectFolder));
+  const readWithheld = withheldCheckouts(projectFolder);
+  const identifyMember = Effect.fn('TraceDecay.identifyMember')(function* (root, { environmentId }) {
+    const checkout = yield* repository(root).pipe(Effect.orElseSucceed(() => null));
+    if (!checkout && !folderBinding(root)) return unavailable;
+    const answer = { checkoutId: checkoutAddress(environmentId, root), key: memberKey(yield* projectRoot, checkout?.root ?? root) };
+    if (!checkout) return answer;
+    answer.checkout = yield* checkoutMark(checkout);
+    return sameCheckout(checkout, yield* repository(root).pipe(Effect.orElseSucceed(() => null))) ? answer : unavailable;
+  });
+  const listMembers = Effect.fn('TraceDecay.listMembers')(function* (root, { environmentId }) {
+    const checkout = yield* repository(root).pipe(Effect.orElseSucceed(() => null));
+    const folder = checkout ? null : folderBinding(root);
+    if (!checkout && !folder) return unavailable;
+    const { rows, partial, limited } = yield* (checkout ? checkoutMembers(checkout.root, yield* readWithheld) : folderCensus(root, yield* readWithheld));
+    if (checkout ? !sameCheckout(checkout, yield* repository(root).pipe(Effect.orElseSucceed(() => null))) : folderBinding(root) !== folder)
+      return unavailable;
+    const home = yield* projectRoot, base = checkout?.root ?? root;
+    return { checkoutId: checkoutAddress(environmentId, root), key: memberKey(home, base), partial: !!(partial || limited),
+      members: [...memberIndex(rows, environmentId)].slice(0, maxMembers)
+        .map(([path, member]) => ({ path, key: memberKey(home, join(base, path)), ...member })) };
+  });
+  const dispatch = Effect.fn('TraceDecay.dispatchWorkerRead')(function* ({ input: request, ...frame }) {
+    const { submodule, ...input } = request ?? {};
+    const { members, member } = input;
+    if (((members !== undefined || member !== undefined) && Object.keys(input).length !== 1) ||
+        (members !== undefined && !validMembersInput(members)) || (member !== undefined && !validMemberInput(member)) ||
+        (submodule !== undefined && !validSubmodule(submodule))) return unavailable;
+    const inspect = members ? root => listMembers(root, members) : member && (root => identifyMember(root, member));
+    const base = frame.repositoryRoot ?? project.workspaceRoot;
+    if (submodule === undefined) return yield* inspect ? inspect(base) : readCheckout({ ...frame, input });
+    // The project's own checkout records the submodule. Nothing the caller
+    // sends is a location, and the record must still hold after the read.
+    const resolveSubmodule = readWithheld.pipe(Effect.flatMap(withheld => submoduleCheckout(base, submodule, withheld)),
+      Effect.orElseSucceed(() => null));
+    const before = yield* resolveSubmodule;
+    if (!before) return unavailable;
+    const answer = yield* inspect ? inspect(before.root) : readCheckout({ repositoryRoot: before.root, input });
+    return sameCheckout(before, yield* resolveSubmodule) ? answer : unavailable;
+  });
+  const readCheckout = Effect.fn('TraceDecay.readSelectedCheckout')(function* ({ repositoryRoot: root, worktreePath, input }) {
     if (root === undefined) return yield* reader.query(worktreePath, input);
 
     // Only the host envelope authorizes a fresh selection. This replaces the
     // reader's initial checkout lookup. Its final check stays pinned.
-    const checkout = yield* repository(root).pipe(Effect.orElseSucceed(() => null));
+    const checkout = yield* lookup(root).pipe(Effect.catch(() => Effect.succeed(undefined)));
+    if (checkout === undefined) return input?.worldPlaces !== undefined ? timedOut : unavailable;
     let entry = repositories.get(root);
     repositories.delete(root);
     if (entry && !sameCheckout(entry.checkout, checkout)) {
@@ -1203,7 +1381,7 @@ export function createWorker(project, api, editorDocuments, cache, limits = work
         repositories.get(oldest).reader.close();
         repositories.delete(oldest);
       }
-      entry = { checkout, reader: boundReader({ ...project, workspaceRoot: root }, api, owner, checkout) };
+      entry = { checkout, reader: boundReader({ ...project, projectFolder, workspaceRoot: root }, api, owner, checkout) };
     }
     repositories.set(root, entry);
     return yield* entry.reader.query(null, input);
@@ -1213,7 +1391,10 @@ export function createWorker(project, api, editorDocuments, cache, limits = work
   const query = frame => {
     const projectRead = frame.repositoryRoot !== undefined || frame.input?.memoryRank !== undefined;
     if (projectRead && owner.signal.aborted) return Promise.resolve(unavailable);
-    return owner.run(read(frame));
+    return owner.run(read(frame)).catch(error => {
+      if (frame.input?.worldPlaces !== undefined && slowPlace(error)) return timedOut;
+      throw error;
+    });
   };
   return { query, read, readWithin: frame => owner.within(read(frame)), close, ready: reader.ready };
 }
@@ -1305,7 +1486,11 @@ const placeDirty = Effect.fn('TraceDecay.placeDirty')(function* (root, head, fil
     .update(`blob ${file.size}\0`).update(file.source).digest('hex'));
 });
 
-function nativePlaces(file, view, symbols, relations) {
+// The engine names a Go method without its receiver and calls every package variable static.
+const goReceiver = /^func\s*\(\s*(?:[\p{L}\p{N}_]+\s+)?\*?\s*([\p{L}\p{N}_]+)/u;
+const goKinds = { static: 'var', struct_method: 'method' };
+
+function nativePlaces(file, view, symbols, relations, interiors) {
   const limitation = `TraceDecay ${view.language} symbols only. Statements, control flow and export status are unavailable.`;
   const definitions = [], limitations = [limitation];
   const admitted = new Map();
@@ -1320,19 +1505,31 @@ function nativePlaces(file, view, symbols, relations) {
         !Number.isSafeInteger(row.endByte) || row.startByte < 0 || row.endByte > file.size) continue;
     const node = displaySymbol(row, view);
     if (!node) continue;
-    const { id, name, kind, qualifiedName, startLine, endLine } = row;
+    const { id, name, qualifiedName, startLine, endLine } = row;
+    const go = view.language === 'go', kind = go ? goKinds[row.kind] ?? row.kind : row.kind;
     const prefix = file.path + '::', suffix = '::' + name;
-    const owner = qualifiedName.startsWith(prefix) && qualifiedName.endsWith(suffix)
+    const enclosing = qualifiedName.startsWith(prefix) && qualifiedName.endsWith(suffix)
       ? qualifiedName.slice(prefix.length, -suffix.length) : '';
+    const owner = enclosing || (go && kind === 'method' && goReceiver.exec(row.signature)?.[1]) || '';
     definitions.push({ id, name, kind, owner, line: startLine, endLine, exported: false,
-      blocks: [], limitations: [limitation] });
+      blocks: [], limitations: interiors ? [] : [limitation] });
     admitted.set(id, { row, node });
+  }
+  let edges = relations ?? [];
+  if (interiors) {
+    const { added, settled, limitations: gaps } = interiors({ path: file.path, source: file.source, relations: edges
+      .filter(edge => admitted.has(edge.source) && admitted.has(edge.target)),
+    declarations: definitions.map(definition => ({ definition, row: admitted.get(definition.id).row })) });
+    limitations.splice(0, 1, ...gaps);
+    definitions.push(...added);
+    // A drawn call carries its own target, and a refused link has none. List only what no station settles.
+    edges = edges.filter(edge => !settled.has(edge));
   }
   definitions.sort((a, b) => a.line - b.line || a.endLine - b.endLine);
   // These are native relationships within this one verified file. Preserve
   // them without fabricating statement order or using a separate map sample.
   const links = new Map();
-  for (const edge of relations ?? []) {
+  for (const edge of edges) {
     const { source, target, authority, startByte, endByte } = edge;
     const from = admitted.get(source);
     if (edge.kind !== 'calls' || !staticAuthorities.has(authority) || !from || !admitted.has(target) ||
@@ -1351,6 +1548,24 @@ function nativePlaces(file, view, symbols, relations) {
   return { path: file.path, digest: file.sha, status: 'partial', definitions, diagnostics: [], limitations,
     ...(links.size && { nativeCalls: [...links.values()] }) };
 }
+
+// The engine's own tree supplies statement order. Its digest must name the
+// bytes the spans are read from, and a refused tree leaves the signs in place.
+const readInteriors = Effect.fn('TraceDecay.readInteriors')(function* (runNative, file, view) {
+  const { interiorLanguages, syntaxInteriors } = yield* Effect.tryPromise(() =>
+    import('../../dashboard/scripts/bramblewick-index/syntaxFlow.mjs'));
+  if (!interiorLanguages.includes(view.language)) return;
+  const syntax = yield* runNative(engine => engine.syntax(file.path));
+  if (syntax.state !== 'rows') return ({ declarations }) => {
+    const limitations = [syntax.state === 'too-large' ?
+      'This file is too large to analyze. Its declarations are named without their operations.' :
+      'This file could not be analyzed in time. Its declarations are named without their operations.'];
+    for (const { definition } of declarations) definition.limitations = limitations;
+    return { added: [], settled: new Set(), limitations };
+  };
+  if (syntax.digest !== 'sha256:' + file.sha) return;
+  return input => syntaxInteriors({ ...input, syntax, language: view.language });
+});
 
 const collectPlaces = Effect.fn('TraceDecay.collectPlaces')(function* (root, snapshot, runNative, { revision, scripts, suffixes }, request) {
   const { files, head } = snapshot;
@@ -1371,7 +1586,11 @@ const collectPlaces = Effect.fn('TraceDecay.collectPlaces')(function* (root, sna
       const view = indexed.get(file.path);
       if (!view) continue;
       if (scripts.has(placeSuffix(file.path))) entries.push({ path: file.path, text: file.source.toString('utf8') });
-      else native.push(nativePlaces(file, view, symbols.get(file.path) ?? [], request.search ? undefined : facts.relations));
+      else {
+        const opened = !request.search && file.path === request.path;
+        native.push(nativePlaces(file, view, symbols.get(file.path) ?? [], request.search ? undefined : facts.relations,
+          opened ? yield* readInteriors(runNative, file, view) : undefined));
+      }
     }
   }
   if (entries.length + native.length < files.length || snapshot.failed) {
@@ -1384,7 +1603,8 @@ const collectPlaces = Effect.fn('TraceDecay.collectPlaces')(function* (root, sna
   if (!entries.length) {
     if (request.search) return searchPlaces(native, request);
     return Buffer.from(JSON.stringify({ format: 'bramblewick.program/1', ...metadata, files: native,
-      analyzer: 'TraceDecay ' + revision, configuration: 'Native symbol extraction from verified working files.' }));
+      analyzer: 'TraceDecay ' + revision, configuration: 'Native symbols, call edges and syntax from verified working files. ' +
+        'Operations are possible static flow.' }));
   }
   const { analyze } = yield* Effect.tryPromise(() => import('../../dashboard/scripts/bramblewick-index/analyze.mjs'));
   const entryPath = request.path && snapshot.omitted ? request.path : undefined;
@@ -1445,12 +1665,15 @@ function projectReport(checkoutPath, operation, languages, snapshot, current) {
     }
   }
   const stale = indexed && snapshot.fingerprint !== current.fingerprint;
-  const limitations = [
-    'Only a bounded sample of Git-listed source files is analyzed. Freshness compares the sampled roster and HEAD.',
-    'Static relations may miss or misresolve shadowed names. Test reachability does not establish execution.',
-    'Unresolved sites belong to the returned declarations. They do not establish edges to the selection.',
-    'Declaration spans use TraceDecay symbol anchors. Export flags reflect extractor public visibility.',
-  ];
+  const limitations = current?.directoryOnly
+    ? ['Indexed declaration names across Git-listed sources. Nodes count distinct names per file. No relation graph was built.']
+    : [
+      'Only a bounded sample of Git-listed source files is analyzed. Freshness compares the sampled roster and HEAD.' +
+        (current?.declarations?.size ? ` Declaration hints for ${current.declarations.size} files are cached separately.` : ''),
+      'Static relations may miss or misresolve shadowed names. Test reachability does not establish execution.',
+      'Unresolved sites belong to the returned declarations. They do not establish edges to the selection.',
+      'Declaration spans use TraceDecay symbol anchors. Export flags reflect extractor public visibility.',
+    ];
   if (!indexed) limitations.push('This worker has no retained generation for this checkout.');
   if (stale) limitations.push('The checkout differs from the retained generation.');
   if (coverage?.filesPartial) limitations.push(coverage.filesPartial + ' files have partial extraction.');
@@ -1458,6 +1681,9 @@ function projectReport(checkoutPath, operation, languages, snapshot, current) {
   if (coverage?.testAttributionLimited) limitations.push('Native test attribution exceeded its work budget.');
   const filesListed = stale ? current.listed : snapshot.listed;
   const filesFailed = stale ? current.failed : snapshot.failed;
+  const { oversized, limited } = stale ? current : snapshot;
+  if (oversized) limitations.push(`${oversized} source ${oversized === 1 ? 'file' : 'files'} exceeded the 1 MiB per-file limit.`);
+  if (limited) limitations.push('Declaration discovery reached its input budget. Some source files were omitted.');
   const relevant = stale ? current.relevant : snapshot.relevant;
   if (relevant?.prefix) limitations.push('Untracked file discovery and query matching were scoped to ' + relevant.prefix +
     '. Other tracked files may contribute nearby context.');
@@ -1954,27 +2180,6 @@ const unusedFunctions = Effect.fn('TraceDecay.unusedFunctions')(function* (root,
   return { ids: new Set(batch.filter(row => counts.get(row.name) === 1).map(row => row.id)),
     limited: eligible.size < paths.length || candidates.length > batch.length };
 });
-
-// Scores a lowercase declaration name. With several words, a name that is
-// exactly one of them ranks high only when its qualified name has the rest.
-function nameScorer(terms) {
-  const words = terms.map(term => term.toLowerCase());
-  if (words.length === 1) {
-    const [text] = words;
-    return (name, qualified) => ({ covered: 1, score: name === text ? 4 : name.startsWith(text) ? 3 :
-      name.includes(text) ? 2 : qualified.includes(text) ? 1 : 0 });
-  }
-  const joined = words.join('');
-  return (name, qualified) => {
-    const compact = name.replace(/[\s_-]+/g, '');
-    const named = words.filter(word => name.includes(word)).length;
-    const covered = words.filter(word => name.includes(word) || qualified.includes(word)).length;
-    const every = covered === words.length;
-    const score = compact === joined ? 7 : every && words.includes(name) ? 6 : compact.startsWith(joined) ? 5 :
-      named === words.length ? 4 : words.includes(name) ? 3 : named ? 2 : covered ? 1 : 0;
-    return { score, covered };
-  };
-}
 
 // File-wide reads that rank or list declarations. They never follow edges.
 function projectQuery(query, report, facts, snapshot, unused) {

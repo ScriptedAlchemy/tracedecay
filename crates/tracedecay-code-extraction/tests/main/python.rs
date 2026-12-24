@@ -541,7 +541,8 @@ def traced(fn):
         .filter(|r| r.reference_kind == EdgeKind::Calls && r.from_node_id == traced.id)
         .map(|r| r.reference_name.as_str())
         .collect();
-    assert_eq!(calls, ["record", "fn", "sorted", "rank"]);
+    // `fn(*args)` calls the parameter, so it names no function.
+    assert_eq!(calls, ["record", "sorted", "rank"]);
 }
 
 #[test]

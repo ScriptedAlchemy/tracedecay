@@ -5652,7 +5652,9 @@ mod build_tests {
             ".staging-{}",
             directory.file_name().unwrap().to_str().unwrap()
         ));
-        std::fs::create_dir_all(&staging).expect("losing writer staging");
+        let staging_name = staging.file_name().unwrap().to_owned();
+        let held_staging =
+            HeldDirectory::create_exclusive(&root, &staging_name).expect("losing writer staging");
         std::fs::write(staging.join("loser.tmp"), b"uninstalled").unwrap();
         let owner = SealedStagingOwnerV1 {
             producer: crate::generation::row_spill_owner().to_string(),
@@ -5671,10 +5673,7 @@ mod build_tests {
             identity.projection.clone(),
             identity.generation.clone(),
         );
-        let staging_name = staging.file_name().unwrap().to_owned();
         let artifact_name = directory.file_name().unwrap().to_owned();
-        let held_staging =
-            HeldDirectory::open_nofollow(&root, &staging_name).expect("open the losing staging");
         let installed_by_loser = super::install_staged_sealed_store(
             &held_staging,
             &root,

@@ -14,6 +14,11 @@ type Write =
 
 const valid = Schema.is(requestReview.input);
 const advice = { keep: 'Keep', revise: 'Revise', retire: 'Retire' } as const;
+const refusals = {
+  'background-off': 'The note was not sent because model use is off for TraceDecay or paused for all plugins. To allow it, open T3 Settings → Labs → Zack → Plugin model use. Then request the review again.',
+  'daily-limit': 'The note was not sent because TraceDecay reached its daily model call limit. The count resets at midnight on the T3 server. Request the review again after that.',
+  'not-started': 'T3 did not start the review, and TraceDecay has no record of sending the note. You can request it again.',
+} as const;
 const lost = 'Status unknown. Retry the same action to recover its receipt.';
 const unavailable = 'Assisted review is unavailable. Refresh or reopen this store with a compatible plugin version.';
 
@@ -136,10 +141,11 @@ export function ModelReview({ scope, target, note, disabled, onLock, invalidateI
       {result?.state === 'pending' && <p>A T3 model is reviewing this decision.</p>}
       {result?.state === 'cancelled' && <p>{result.beforeDispatch ? 'Review stopped before sending the note.' : 'Review stopped.'}</p>}
       {result?.state === 'selection-unavailable' && <p>The note was not sent. Choose an available provider and model again.</p>}
+      {result?.state === 'refused' && <p>{refusals[result.reason]}</p>}
       {result?.state === 'no-recommendation' && <p>The review finished without a usable recommendation. The provider may have charged for it.</p>}
       {uncertain && <p>T3 could not confirm the outcome of the previous review. The provider may have processed it and charged for it.</p>}
       {(result?.state === 'empty' || result?.state === 'cancelled' ||
-        result?.state === 'selection-unavailable' || result?.state === 'no-recommendation' || uncertain) && canRequest && !pending &&
+        result?.state === 'selection-unavailable' || result?.state === 'refused' || result?.state === 'no-recommendation' || uncertain) && canRequest && !pending &&
         <form onSubmit={event => {
           event.preventDefault();
           if (uncertain && !new FormData(event.currentTarget).has('confirmUncertainAttempt')) return;

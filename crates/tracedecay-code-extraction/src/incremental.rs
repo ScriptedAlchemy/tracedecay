@@ -211,8 +211,16 @@ pub enum ParseReuse {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ParsePartialReason {
     SyntaxErrors,
-    ChangedRangesTruncated { returned: usize, total: usize },
-    ExtractionRangesTruncated { returned: usize, total: usize },
+    /// Part of the source lies past the nesting limit and was not read.
+    NestedTooDeeply,
+    ChangedRangesTruncated {
+        returned: usize,
+        total: usize,
+    },
+    ExtractionRangesTruncated {
+        returned: usize,
+        total: usize,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -298,9 +306,20 @@ pub struct RetainedParseDocument {
     // A repaired tree was built from temporary bytes. Never apply raw edits
     // to it, even if an edit appears to be outside the repaired region.
     recovered: bool,
+    /// Whether the tree leaves out source past the nesting limit.
+    cut: Option<ParsePartialReason>,
     tree: Tree,
     limits: ParseLimits,
     state_epoch: u64,
+}
+
+/// One finished parse, after any repair and depth limit.
+struct ParsedTree {
+    tree: Tree,
+    /// The tree was built from temporary bytes, not from the source itself.
+    recovered: bool,
+    cut: Option<ParsePartialReason>,
+    elapsed: Duration,
 }
 
 /// `Some` only when the parse text diverges from `source`, so one document
@@ -397,8 +416,7 @@ impl RetainedParseDocument {
         })?;
         let parse_text = parsed_source.as_deref().unwrap_or(&source);
         let grammar = recovery::Grammar::for_key(&grammar_key);
-        let (tree, recovered, elapsed) =
-            parse_with_deadline(&mut parser, grammar, parse_text, None, limits, control)?;
+        let parsed = parse_with_deadline(&mut parser, grammar, parse_text, None, limits, control)?;
         let changed_ranges = if source.is_empty() {
             Vec::new()
         } else {
@@ -411,13 +429,12 @@ impl RetainedParseDocument {
         };
         let report = report_for(
             ParseReuse::Initial,
-            &tree,
+            &parsed,
             changed_ranges.clone(),
             changed_ranges,
             None,
             source.len(),
             0,
-            elapsed,
             false,
             limits.max_changed_ranges,
             1,
@@ -430,8 +447,9 @@ impl RetainedParseDocument {
                 parsed_source,
                 language,
                 grammar,
-                recovered,
-                tree,
+                recovered: parsed.recovered,
+                cut: parsed.cut,
+                tree: parsed.tree,
                 limits,
                 state_epoch: 1,
             },
@@ -516,7 +534,7 @@ impl RetainedParseDocument {
             self.state_epoch = self.state_epoch.saturating_add(1);
             return Ok(ParseReport {
                 reuse: ParseReuse::Noop,
-                completeness: completeness_for(&self.tree, None, None),
+                completeness: completeness_for(&self.tree, self.cut.as_ref(), None, None),
                 syntax: syntax_recovery(&self.tree),
                 changed_ranges: Vec::new(),
                 extraction_ranges: Vec::new(),
@@ -545,7 +563,7 @@ impl RetainedParseDocument {
             edited_tree.edit(&(*edit).into());
         }
         let parse_text = new_parsed_source.as_deref().unwrap_or(&new_source);
-        let (new_tree, recovered, elapsed) = parse_with_deadline(
+        let parsed = parse_with_deadline(
             &mut parser_for(&self.language_id, &self.language)?,
             self.grammar,
             parse_text,
@@ -553,21 +571,19 @@ impl RetainedParseDocument {
             self.limits,
             control,
         )?;
-        if recovered {
+        if parsed.recovered {
             // The retry started from scratch and may change owners outside
             // the edit, so replace the entire extraction artifact too.
             return Ok(self.install_replacement(
                 next_identity,
                 new_source,
                 new_parsed_source,
-                new_tree,
-                recovered,
-                elapsed,
+                parsed,
             ));
         }
         let (changed_ranges, extraction_ranges) = crate::observe::measure_change_ranges(|| {
             let changed_ranges = edited_tree
-                .changed_ranges(&new_tree)
+                .changed_ranges(&parsed.tree)
                 .map(|range| ParseChangedRange {
                     start_byte: range.start_byte,
                     end_byte: range.end_byte,
@@ -576,19 +592,18 @@ impl RetainedParseDocument {
                 })
                 .collect::<Vec<_>>();
             let extraction_ranges =
-                extraction_ranges(&new_tree, &new_source, &source_edit, &changed_ranges);
+                extraction_ranges(&parsed.tree, &new_source, &source_edit, &changed_ranges);
             (changed_ranges, extraction_ranges)
         });
         let next_epoch = self.state_epoch.saturating_add(1);
         let report = report_for(
             ParseReuse::Incremental,
-            &new_tree,
+            &parsed,
             changed_ranges,
             extraction_ranges,
             Some(source_edit),
             new_source.len(),
             edits.len(),
-            elapsed,
             true,
             self.limits.max_changed_ranges,
             next_epoch,
@@ -596,7 +611,7 @@ impl RetainedParseDocument {
         self.identity = next_identity;
         self.source = new_source;
         self.parsed_source = new_parsed_source;
-        self.tree = new_tree;
+        self.tree = parsed.tree;
         self.state_epoch = next_epoch;
         Ok(report)
     }
@@ -693,7 +708,7 @@ impl RetainedParseDocument {
             validate_prepared_source(&new_source, parsed)?;
         }
         let parse_text = new_parsed_source.as_deref().unwrap_or(&new_source);
-        let (new_tree, recovered, elapsed) = parse_with_deadline(
+        let parsed = parse_with_deadline(
             &mut parser_for(&self.language_id, &self.language)?,
             self.grammar,
             parse_text,
@@ -701,14 +716,7 @@ impl RetainedParseDocument {
             self.limits,
             control,
         )?;
-        Ok(self.install_replacement(
-            next_identity,
-            new_source,
-            new_parsed_source,
-            new_tree,
-            recovered,
-            elapsed,
-        ))
+        Ok(self.install_replacement(next_identity, new_source, new_parsed_source, parsed))
     }
 
     fn install_replacement(
@@ -716,9 +724,7 @@ impl RetainedParseDocument {
         next_identity: ParseDocumentIdentity,
         new_source: String,
         new_parsed_source: Option<String>,
-        new_tree: Tree,
-        recovered: bool,
-        elapsed: Duration,
+        parsed: ParsedTree,
     ) -> ParseReport {
         let ranges = if new_source.is_empty() {
             Vec::new()
@@ -734,13 +740,12 @@ impl RetainedParseDocument {
             ParseReuse::Reset {
                 reason: ParseResetReason::FullReplacement,
             },
-            &new_tree,
+            &parsed,
             ranges.clone(),
             ranges,
             None,
             new_source.len(),
             0,
-            elapsed,
             false,
             self.limits.max_changed_ranges,
             self.state_epoch.saturating_add(1),
@@ -748,8 +753,9 @@ impl RetainedParseDocument {
         self.identity = next_identity;
         self.source = new_source;
         self.parsed_source = new_parsed_source;
-        self.tree = new_tree;
-        self.recovered = recovered;
+        self.tree = parsed.tree;
+        self.recovered = parsed.recovered;
+        self.cut = parsed.cut;
         self.state_epoch = report.state_epoch;
         report
     }
@@ -795,15 +801,35 @@ fn parse_with_deadline(
     old_tree: Option<&Tree>,
     limits: ParseLimits,
     control: Option<&dyn Fn() -> bool>,
-) -> Result<(Tree, bool, Duration), ParseError> {
+) -> Result<ParsedTree, ParseError> {
     crate::observe::measure_parse_file(|| {
         let started = Instant::now();
+        let fitted = crate::grammar_limits::fit(grammar, source);
+        // The prior tree describes the author's bytes.
+        let old_tree = old_tree.filter(|_| fitted.is_none());
+        let (source, incomplete) = fitted
+            .as_ref()
+            .map_or((source, false), |fit| (fit.text.as_str(), fit.incomplete));
         let tree =
             parse_with_deadline_unmeasured(parser, source, old_tree, limits, control, started)?;
-        let (tree, recovered) = grammar.retry(source, tree, |candidate| {
+        let mut parse = |candidate: &str| {
             parse_with_deadline_unmeasured(parser, candidate, None, limits, control, started)
-        })?;
-        Ok((tree, recovered, started.elapsed()))
+        };
+        let (tree, repaired) = grammar.retry(source, tree, &mut parse)?;
+        let (tree, nested_too_deeply) = crate::depth::limit(source, tree, parse)?;
+        // What an extractor will not find, although the tree has no error for it.
+        let cut = if nested_too_deeply || incomplete {
+            Some(ParsePartialReason::NestedTooDeeply)
+        } else {
+            (repaired && matches!(grammar, recovery::Grammar::Fortran))
+                .then_some(ParsePartialReason::SyntaxErrors)
+        };
+        Ok(ParsedTree {
+            tree,
+            recovered: repaired || fitted.is_some() || cut.is_some(),
+            cut,
+            elapsed: started.elapsed(),
+        })
     })
 }
 
@@ -1032,13 +1058,12 @@ fn is_attached_leading_syntax(kind: &str) -> bool {
 #[allow(clippy::too_many_arguments)]
 fn report_for(
     reuse: ParseReuse,
-    tree: &Tree,
+    parsed: &ParsedTree,
     mut changed_ranges: Vec<ParseChangedRange>,
     mut extraction_ranges: Vec<ParseChangedRange>,
     source_edit: Option<ParseInputEdit>,
     source_bytes: usize,
     input_edit_count: usize,
-    parse_elapsed: Duration,
     reused_prior_tree: bool,
     max_changed_ranges: usize,
     state_epoch: u64,
@@ -1056,11 +1081,12 @@ fn report_for(
     ParseReport {
         reuse,
         completeness: completeness_for(
-            tree,
+            &parsed.tree,
+            parsed.cut.as_ref(),
             changed_truncated.map(|total| (changed_ranges.len(), total)),
             extraction_truncated.map(|total| (extraction_ranges.len(), total)),
         ),
-        syntax: syntax_recovery(tree),
+        syntax: syntax_recovery(&parsed.tree),
         metrics: ParseMetrics {
             source_bytes,
             input_edit_count,
@@ -1069,7 +1095,7 @@ fn report_for(
             returned_changed_range_count: changed_ranges.len(),
             extraction_range_count: total_extraction_ranges,
             returned_extraction_range_count: extraction_ranges.len(),
-            parse_elapsed,
+            parse_elapsed: parsed.elapsed,
             reused_prior_tree,
         },
         changed_ranges,
@@ -1081,6 +1107,7 @@ fn report_for(
 
 fn completeness_for(
     tree: &Tree,
+    cut: Option<&ParsePartialReason>,
     changed_truncated: Option<(usize, usize)>,
     extraction_truncated: Option<(usize, usize)>,
 ) -> ParseCompleteness {
@@ -1088,6 +1115,7 @@ fn completeness_for(
     if tree.root_node().has_error() {
         reasons.push(ParsePartialReason::SyntaxErrors);
     }
+    reasons.extend(cut.cloned());
     if let Some((returned, total)) = changed_truncated {
         reasons.push(ParsePartialReason::ChangedRangesTruncated { returned, total });
     }

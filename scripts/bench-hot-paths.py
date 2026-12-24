@@ -596,7 +596,9 @@ class Run:
     @staticmethod
     def semantic_edit_source(target: Path, nonce: int) -> tuple[str, str]:
         """Append a unique parseable symbol so the measured edit changes the graph."""
-        symbol = f"tracedecay_bench_hot_paths_edit_{nonce}"
+        # Keep the full nonce in one compact identifier. Both pinned releases
+        # can return no exact hit for a long, underscore-separated query.
+        symbol = f"tdprobe{nonce:x}"
         if target.suffix == ".rs":
             return symbol, f"\npub fn {symbol}() -> u64 {{ {nonce}u64 }}\n"
         return symbol, f"\ndef {symbol}():\n    return {nonce}\n"

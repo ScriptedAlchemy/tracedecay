@@ -51,6 +51,26 @@ pub fn import_statements(source: &str, extension: &str) -> Result<Vec<SourceSpan
         .collect())
 }
 
+pub use tracedecay_code_extraction::syntax::{SyntaxRead, SyntaxRows};
+
+/// Flat syntax rows for a file of `language`, from the grammar its extractor
+/// uses. `None` when the registry has no grammar under that identity.
+pub fn syntax_rows(
+    source: &str,
+    language: &LanguageId,
+    max_nodes: usize,
+    proceed: &dyn Fn() -> bool,
+) -> Option<Result<SyntaxRead, String>> {
+    let key = match language.as_str() {
+        "csharp" => "c_sharp",
+        key => key,
+    };
+    tracedecay_code_extraction::ts_provider::try_language(key).ok()?;
+    Some(tracedecay_code_extraction::syntax::syntax_rows(
+        key, source, max_nodes, proceed,
+    ))
+}
+
 /// The output of one language extractor for one validated file. Identical
 /// input, registry, and extractor revisions produce stable canonical rows
 /// and digests on every supported host; parse errors and unsupported
@@ -244,12 +264,47 @@ pub struct TreeSitterExtractor {
     parsers: tracedecay_code_extraction::LanguageRegistry,
 }
 
+/// Hints for choosing which files to seal. They carry no occurrence IDs,
+/// source positions or relation evidence.
+pub struct DeclarationNames {
+    pub language: String,
+    pub names: Vec<String>,
+    pub partial: bool,
+}
+
+pub fn is_declaration_kind(kind: &str) -> bool {
+    !matches!(
+        kind,
+        "file" | "use" | "annotation_usage" | "include" | "decorator" | "export"
+    )
+}
+
 impl TreeSitterExtractor {
     /// Create the adapter over a freshly built extraction registry.
     pub fn new() -> Self {
         Self {
             parsers: tracedecay_code_extraction::LanguageRegistry::new(),
         }
+    }
+
+    /// Use the same language dispatch and declaration kinds as symbol lookup.
+    /// Names can prioritize a file, but only a sealed selection can cite it.
+    pub(crate) fn declaration_names(&self, path: &str, source: &str) -> Option<DeclarationNames> {
+        let parser = self.parsers.extractor_for_file(path)?;
+        let result = parser.extract_artifact(path, source).result;
+        let mut names = result
+            .nodes
+            .into_iter()
+            .filter(|node| is_declaration_kind(node.kind.as_str()) && !node.name.is_empty())
+            .map(|node| node.name)
+            .collect::<Vec<_>>();
+        names.sort_unstable();
+        names.dedup();
+        Some(DeclarationNames {
+            language: canonical_language_id(parser.language_name()),
+            names,
+            partial: !result.errors.is_empty(),
+        })
     }
 
     /// Resolve the parser for one file, falling back to the descriptor's

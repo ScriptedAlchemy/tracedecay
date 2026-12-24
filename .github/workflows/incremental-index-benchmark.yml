@@ -21,20 +21,23 @@ on:
         options: ["1", "2", "3", "4", "5"]
         default: "3"
   pull_request:
+    types: [labeled]
     paths:
       - .github/workflows/incremental-index-benchmark.yml
 
 permissions:
   contents: read
 
+# Other labels get their own group, so they cannot cancel a requested run.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}${{ github.event_name == 'pull_request' && github.event.label.name != 'run-ci' && format('-ignored-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 jobs:
   compare-releases:
     name: Measure full-repository indexing (${{ matrix.target }})
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    # When skipped, the matrix never expands, so no check carries a target's name.
+    if: github.event_name != 'pull_request' || (github.event.label.name == 'run-ci' && github.event.pull_request.head.repo.full_name == github.repository)
     strategy:
       fail-fast: false
       matrix:

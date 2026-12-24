@@ -2810,7 +2810,26 @@ mod tests {
         // TempDir may live under a symlinked temporary root. The registry
         // reports the physical canonical path selected at admission.
         let path = std::fs::canonicalize(corrupt_registration.canonical_path()).unwrap();
-        let bytes = std::fs::read(&path).unwrap();
+        #[cfg(not(windows))]
+        let snapshot = || std::fs::read(&path).unwrap();
+        // Windows enforces the live owner's exclusive lock even for reads.
+        // Check that the lock remains and the file has not been rewritten.
+        #[cfg(windows)]
+        let snapshot = || {
+            use std::os::windows::fs::MetadataExt;
+            let metadata = std::fs::metadata(&path).unwrap();
+            const ERROR_LOCK_VIOLATION: i32 = 33;
+            assert_eq!(
+                std::fs::read(&path).unwrap_err().raw_os_error(),
+                Some(ERROR_LOCK_VIOLATION)
+            );
+            (
+                metadata.creation_time(),
+                metadata.last_write_time(),
+                metadata.file_size(),
+            )
+        };
+        let before = snapshot();
 
         for _ in 0..2 {
             assert_eq!(
@@ -2825,7 +2844,7 @@ mod tests {
                 fault,
                 "health reads cannot clear or retry a terminal corruption verdict"
             );
-            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+            assert_eq!(snapshot(), before);
             assert_eq!(
                 registry.status(&healthy_registration).unwrap(),
                 Some(GraphDbRegistryStatus::Ready),

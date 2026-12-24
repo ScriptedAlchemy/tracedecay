@@ -7,6 +7,7 @@ import * as Effect from 'effect/Effect';
 import * as Exit from 'effect/Exit';
 import * as Schema from 'effect/Schema';
 import * as Scope from 'effect/Scope';
+import * as Semaphore from 'effect/Semaphore';
 
 import { runGit } from './src/core/git.mjs';
 import { Analysis, Decision, ImpactQuery, makeImpact, RememberInput } from './src/core/impact.ts';
@@ -96,9 +97,85 @@ const checkoutDirectory = Effect.fn('TraceDecay.checkoutDirectory')(function* (r
   return workspaceRoot;
 });
 
+const outOfTime = value => value?.state === 'unavailable' && value.cause === 'timeout';
+// A Git or discovery timeout is not evidence about the selector, so it never
+// gets path or symbol advice.
+const unansweredAt = root => (request, why) => new StandaloneError({ reason: 'unavailable', diagnostic: {
+  checkoutPath: root, query: request,
+  recovery: why === 'engine' ? engineAdvice : why === 'timeout'
+    ? `Git did not finish reading ${JSON.stringify(root)} in time, so the request was not checked. ` +
+      'Retry the query once other Git work in the checkout has finished.'
+    : request.operation === 'freshness' || request.operation === 'status'
+      ? `Retry the ${request.operation} query in ${JSON.stringify(root)}. ` +
+        'If it fails again, verify that Git can read the checkout.'
+      : `Check that the requested path or symbol exists in ${JSON.stringify(root)}, ` +
+        `or run ${standaloneCommand} with the checkout that contains it.`,
+} });
+
 // A code query binds the exact Git root it names. A refused checkout carries
 // the searched path, the problem and a rerun command. An answer whose cited
 // files changed after indexing is withheld as `stale`.
+const surveyReader = (root, query) => input => Effect.gen(function* () {
+  const unanswered = unansweredAt(root);
+  const survey = yield* decodeSurveyInput(input).pipe(Effect.mapError(invalidInput));
+  const { continuation, ...request } = survey;
+  const refused = reason => new StandaloneError({ reason, diagnostic: {
+    checkoutPath: root, query: survey,
+    recovery: 'Restart the survey at offset 0 without a continuation. Copy next from the new page to continue.',
+  } });
+  if ((request.offset > 0) !== (continuation !== undefined)) return yield* refused('invalid-input');
+  const unverified = error => request.offset > 0 && !failed(error) ? refused('unavailable') : unanswered(survey, failed(error));
+  const value = yield* query({ survey: {
+    ...request, environmentId: 'standalone', standalone: { continuation: continuation ?? null },
+  } }).pipe(Effect.mapError(unverified));
+  if (outOfTime(value)) return yield* unanswered(survey, 'timeout');
+  if (value?.state === 'stale') return yield* refused('stale');
+  return yield* decodeSurvey(value).pipe(Effect.mapError(unverified));
+});
+
+/** A folder without Git answers surveys only. The caller authorizes the folder around each read. */
+const openFolderQueries = Effect.fn('TraceDecay.openFolderQueries')(function* ({ root, checkoutId, cache, projectFolder }) {
+  const query = yield* openReader({ workspaceRoot: root, projectId: checkoutId, projectFolder }, undefined, cache);
+  return { checkoutId, survey: surveyReader(root, query) };
+});
+
+/** Each open checkout holds an engine and its index. The ones read longest ago make room for the next. */
+const openSessions = 8;
+export const checkoutSessions = Effect.fn('TraceDecay.checkoutSessions')(function* (projects, saved, budget) {
+  const owner = yield* Effect.scope;
+  const sessions = new Map();
+  const open = Effect.fn('TraceDecay.openCheckoutSession')(function* (root) {
+    const { checkoutId, mapId, git, projectFolder } = projects.checkouts.findLast(row => row.root === root);
+    const held = sessions.get(root);
+    sessions.delete(root);
+    if (held?.checkoutId === checkoutId) {
+      sessions.set(root, held);
+      return held;
+    }
+    if (held) yield* Effect.forkIn(Scope.close(held.scope, Exit.void), owner);
+    const cache = saved && { lots: saved.lots, map: mapId };
+    const reads = makeReads({ ...standaloneReads, deadlineMs: budget });
+    const scope = yield* Scope.fork(owner);
+    const session = { checkoutId, scope, active: 0 };
+    session.use = yield* Scope.provide(openStandaloneQuerySession({ root, reads, ...(git
+      ? { open: options => openStandaloneQueries({ ...options, projectFolder, ...(cache && { cache }) }) }
+      : { open: () => openFolderQueries({ root, checkoutId, cache, projectFolder }), verify: () => Effect.void }) }), scope);
+    sessions.set(root, session);
+    for (const [path, { active, scope }] of sessions) {
+      if (sessions.size <= openSessions) break;
+      if (active || path === root) continue;
+      sessions.delete(path);
+      yield* Effect.forkIn(Scope.close(scope, Exit.void), owner);
+    }
+    return session;
+  });
+  const opening = Semaphore.makeUnsafe(1);
+  // Each project has its own queue, so a slow read in one never delays another.
+  return (root, use) => Effect.acquireUseRelease(
+    opening.withPermit(Effect.tap(open(root), session => Effect.sync(() => { session.active++; }))),
+    session => session.use(use), session => Effect.sync(() => { session.active--; }));
+});
+
 export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries')(function* (options) {
   // The native scope is the physical checkout, so a repository recreated at
   // this path or reached through an alias never shares a prior scope.
@@ -110,26 +187,13 @@ export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries
   const evidence = checkEvidence({ checkoutPath: workspaceRoot, readFile: editorSources?.evidence(readFile) ?? readFile });
   const owner = yield* Effect.scope;
   const reader = yield* Effect.cached(Scope.provide(
-    openReader({ workspaceRoot, projectId: checkoutId }, editorSources?.documents, options.cache)
+    openReader({ workspaceRoot, projectId: checkoutId, projectFolder: options.projectFolder }, editorSources?.documents, options.cache)
       .pipe(Effect.tap(() => verifyQueryCheckout(workspaceRoot, checkoutId))),
     owner,
   ));
   const query = input => Effect.flatMap(reader, execute => execute(input));
   const worldAddress = { environmentId: 'standalone', checkoutId: identity(JSON.stringify(['standalone', workspaceRoot])) };
-  const outOfTime = value => value?.state === 'unavailable' && value.cause === 'timeout';
-  // A Git or discovery timeout is not evidence about the selector, so it never
-  // gets path or symbol advice.
-  const unanswered = (request, why) => new StandaloneError({ reason: 'unavailable', diagnostic: {
-    checkoutPath: workspaceRoot, query: request,
-    recovery: why === 'engine' ? engineAdvice : why === 'timeout'
-      ? `Git did not finish reading ${JSON.stringify(workspaceRoot)} in time, so the request was not checked. ` +
-        'Retry the query once other Git work in the checkout has finished.'
-      : request.operation === 'freshness' || request.operation === 'status'
-        ? `Retry the ${request.operation} query in ${JSON.stringify(workspaceRoot)}. ` +
-          'If it fails again, verify that Git can read the checkout.'
-        : `Check that the requested path or symbol exists in ${JSON.stringify(workspaceRoot)}, ` +
-          `or run ${standaloneCommand} with the checkout that contains it.`,
-  } });
+  const unanswered = unansweredAt(workspaceRoot);
   // The native answer before its citations are checked. Source lookup checks
   // its own file against the same generation.
   const nativeCode = (input, partial = false) => Effect.gen(function* () {
@@ -157,7 +221,7 @@ export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries
     readFile: editorSources ? path => editorSources.read(path, () => readCheckoutSource(path)) : readCheckoutSource,
   });
   const readRangeFile = editorSources?.range ?? (path =>
-    Effect.flatMap(makeReadPolicy(workspaceRoot), policy => policy.readAllowed(path)));
+    Effect.flatMap(makeReadPolicy(workspaceRoot, options.projectFolder), policy => policy.readAllowed(path)));
   return {
     checkoutId,
     analysis: readAnalysis(query),
@@ -171,22 +235,7 @@ export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries
     partialProjectCode: checkedCode(true),
     worldGraph: ({ head, paths }) => query({ worldGraph: { paths, head, ...worldAddress } }),
     worldPlaces: input => query({ worldPlaces: { ...input, ...worldAddress } }),
-    survey: input => Effect.gen(function* () {
-      const survey = yield* decodeSurveyInput(input).pipe(Effect.mapError(invalidInput));
-      const { continuation, ...request } = survey;
-      const refused = reason => new StandaloneError({ reason, diagnostic: {
-        checkoutPath: workspaceRoot, query: survey,
-        recovery: 'Restart the survey at offset 0 without a continuation. Copy next from the new page to continue.',
-      } });
-      if ((request.offset > 0) !== (continuation !== undefined)) return yield* refused('invalid-input');
-      const unverified = error => request.offset > 0 && !failed(error) ? refused('unavailable') : unanswered(survey, failed(error));
-      const value = yield* query({ survey: {
-        ...request, environmentId: 'standalone', standalone: { continuation: continuation ?? null },
-      } }).pipe(Effect.mapError(unverified));
-      if (outOfTime(value)) return yield* unanswered(survey, 'timeout');
-      if (value?.state === 'stale') return yield* refused('stale');
-      return yield* decodeSurvey(value).pipe(Effect.mapError(unverified));
-    }),
+    survey: surveyReader(workspaceRoot, query),
   };
 });
 
@@ -560,23 +609,18 @@ async function main() {
         history: history === undefined ? undefined : resolve(history),
       };
       const saved = (files.map ?? files.history) === undefined ? undefined : dashboardLand(files, projects.checkouts, (reason, role) => {
-        streams.stderr.write(JSON.stringify({ state: 'map-not-saved', file: files[role], reason,
+        streams.stderr.write(JSON.stringify(reason === 'newer' ? { state: 'map-refused', file: files[role], reason,
+          recovery: 'A newer TraceDecay saved this map. Update TraceDecay to open its streets. The file is unchanged. ' +
+            'Name another with --dashboard-map FILE to start a separate map.' } : { state: 'map-not-saved', file: files[role], reason,
           recovery: 'Buildings can move when this dashboard restarts. Keep this file private and writable, or name another ' +
             'outside every checkout with --dashboard-map FILE. Use --dashboard-map off to stop saving it.' }) + '\n');
       });
-      const sessions = new Map();
-      for (const { root, placeId } of projects.checkouts) {
-        // Each project has its own queue, so a slow read in one never delays another.
-        sessions.set(root, yield* openStandaloneQuerySession({
-          root, open: options => openStandaloneQueries({ ...options, ...(saved && { cache: { lots: saved.lots, checkout: placeId } }) }),
-          reads: makeReads({ ...standaloneReads, deadlineMs: budget }),
-        }));
-      }
-      const useReader = (checkout, use) => sessions.get(checkout)(use);
-      const { source, projectCode, fileImpact, remember } = yield* openClient(
+      const useReader = yield* checkoutSessions(projects, saved, budget);
+      // Symbol lookups and saved decisions belong to a checkout, which a folder is not.
+      const { source, projectCode, fileImpact, remember } = projects.main.git ? yield* openClient(
         { root, ...(history !== undefined && { history }), deadlineMs: budget },
         use => useReader(projects.main.root, use),
-      );
+      ) : {};
       const run = operation => {
         const invoke = asPromise(({ input }) => reads.within('dashboard', operation(input)));
         return (input, signal) => invoke({ input, signal });
@@ -584,7 +628,7 @@ async function main() {
       const data = dashboardProjectMethods(projects, useReader, run, invalidInput, saved);
       const dashboard = yield* Effect.acquireRelease(
         Effect.tryPromise({
-          try: () => startDashboard({ source, projectCode, fileImpact, remember, ...data }, history !== undefined),
+          try: () => startDashboard({ ...(projects.main.git && { source, projectCode, fileImpact, remember }), ...data }, history !== undefined),
           catch: error => error instanceof DashboardPackageError ? new StandaloneError({ reason: error.reason }) : unavailable(),
         }),
         server => Effect.promise(() => server.close()),

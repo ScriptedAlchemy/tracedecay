@@ -279,7 +279,10 @@ test('a folder without Git keeps its tracked sibling repositories as separate ch
   const folder = await ask({ survey: root });
   assert.equal(folder.source, 'workspace');
   assert.equal(folder.head, null);
-  assert.deepEqual(folder.entries.map(entry => entry.path), ['loose.ts', 'notes.md', 'api', 'web']);
+  // Each nested repository occupies one address alongside the loose files.
+  const workspaceStreet = street([...loose.paths, 'api', 'web'], '');
+  assert.deepEqual(folder.entries.map(entry => entry.path), workspaceStreet.first.map(entry => entry.path));
+  assert.deepEqual(folder.entries.filter(entry => entry.repository).map(entry => entry.path).sort(), ['api', 'web']);
   const folderInput = { checkoutId: folder.checkoutId, head: null, paths: folder.entries.map(entry => entry.path) };
   const folderGraph = await ask({ worldGraph: { environmentId, ...folderInput } });
   assert.ok(hasSource(loose.paths, folderInput.paths), 'loose.ts is source, but a folder without Git has no graph');

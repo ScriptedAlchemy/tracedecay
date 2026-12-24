@@ -306,6 +306,16 @@ it('opens module operations without treating the file scope as a named impact ta
   expect(inspect).toHaveBeenCalledExactlyOnceWith(file.path);
 });
 
+it("shows a file's limits inside each of its rooms", async () => {
+  const limit = 'Calls are matched only within this file.';
+  const page = placePage({ ...program, files: [{ ...program.files[0]!, limitations: [limit] }] });
+  const { container } = render(<Symbols path={file.path} checkoutId="fixture" revision="rev" readPlaces={async () => page} show={vi.fn()} />);
+  fireEvent.click(container.querySelector('.td-symbol-open')!);
+  fireEvent.click(await screen.findByRole('button', { name: /^main / }));
+  expect(screen.getByText('nested()')).toBeTruthy();
+  expect(screen.getByText(limit)).toBeTruthy();
+});
+
 it('retains impact inspection for native module declarations', async () => {
   const source = program.files[0]!;
   const scope = { ...source.definitions[0]!, name: 'store', kind: 'module', blocks: [] };

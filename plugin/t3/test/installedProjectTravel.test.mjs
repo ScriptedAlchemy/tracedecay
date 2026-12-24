@@ -640,11 +640,14 @@ async function travel(t, id) {
         assert.deepEqual(roster.scope, { type: 'project', environmentId, projectId: project.id });
       }
 
-      /** Reads outside the project on screen only survey streets near the walker and their agents, through T3's project navigation. */
+      /** Project navigation lists member checkouts and surveys nearby streets and their agents. */
       function onlyReads(since, project) {
         const foreign = calls.slice(since).filter(call => call.scope.projectId !== project.id);
-        assert.deepEqual(foreign.filter(call => !['project-map', 'project-graph', 'project-land', 'squad'].includes(call.operationId) ||
-          call.route !== 'project-navigation' || call.scope.threadId !== undefined)
+        const expectedRead = call => call.operationId === 'project-members'
+          ? isDeepStrictEqual(call.input, {}) && planted.has(call.scope.projectId)
+          : ['project-map', 'project-graph', 'project-land', 'squad'].includes(call.operationId);
+        assert.deepEqual(foreign.filter(call => !expectedRead(call) || call.route !== 'project-navigation' ||
+          !isDeepStrictEqual(call.scope, { type: 'project', environmentId, projectId: call.scope.projectId }))
           .map(call => [call.operationId, call.route, call.scope]), [], 'an unexpected read for another project after arriving in ' + project.id);
       }
 
@@ -684,7 +687,11 @@ async function travel(t, id) {
 
       /** No control and no screen edge hides the gate's name, its notices or the walker. */
       async function gateInView(project, size) {
-        const hidden = await page.evaluate(key => {
+        const measurement = await page.waitForFunction(key => {
+          // A resize can update CSS before the renderer presents its new camera.
+          // Measure the first matching frame, even when it reports an obstruction.
+          const { ready, size } = window.squareFrame();
+          if (!ready || size[0] !== innerWidth || Math.abs(size[2] / size[3] - size[0] / size[1]) >= .01) return;
           const box = document.querySelector('.td-town canvas').getBoundingClientRect();
           const controls = [...document.querySelectorAll('.td-walk :is(button, select, .td-coast-card), .td-squad-coverage')]
             .filter(node => node.checkVisibility({ visibilityProperty: true })).map(node => [node, node.getBoundingClientRect()]);
@@ -699,6 +706,8 @@ async function travel(t, id) {
             }))];
           });
         }, projectRoad(project));
+        const hidden = await measurement.jsonValue();
+        await measurement.dispose();
         assert.deepEqual(hidden, [], 'the gate of ' + project.label + ' at ' + size);
       }
 
@@ -1001,7 +1010,13 @@ async function travel(t, id) {
       /** Visits a project with the picker above the street. */
       async function pick(project) {
         await page.getByRole('combobox', { name: 'Project', exact: true }).selectOption(project.id);
+        const before = visits.length;
         await button('Visit project').tap();
+        // Touch activation can finish after tap returns. Keep the picker in
+        // place until the host accepts this visit before resizing the page.
+        await t.waitFor(() => assert.ok(visits.length > before), { timeout: 20_000 });
+        assert.equal(visits.length, before + 1);
+        assert.deepEqual(visits[before].scope, { environmentId, projectId: project.id });
       }
 
       const gate = street$.getByRole('region', { name: 'Project gate' });
@@ -1046,7 +1061,7 @@ async function travel(t, id) {
             // The stopped walker is drawn again once the canvas has its new shape.
             await page.waitForFunction(([w, h]) => innerWidth === w && innerHeight === h, size);
             await renderedGate({ address: projectRoad(second) });
-            await shot('gate-' + size.join('x'));
+            await squareShot('gate-' + size.join('x'));
             await gateInView(second, size.join(' x '));
           }
           await reachable('thread panel, project gate', button('Symbols', street$));

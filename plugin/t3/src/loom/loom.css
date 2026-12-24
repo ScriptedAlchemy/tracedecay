@@ -1,4 +1,4 @@
-.td-project-world:has(> .td-thread-loom) > :is(.td-squad, .td-project-world-notice) { display: none; }
+.td-project-world:has(> .td-thread-loom) > :is(.td-world-toolbar, .td-squad, .td-project-world-notice) { display: none; }
 
 .td-project-world > .td-thread-loom {
   flex: 1 1 auto;

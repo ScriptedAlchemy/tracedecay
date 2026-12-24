@@ -15,6 +15,7 @@ on:
       - "pnpm-lock.yaml"
       - ".github/workflows/plugin-validation.yml"
   pull_request:
+    types: [labeled]
     paths:
       - "plugin/**"
       - "plugin/cursor-native-extension/**"
@@ -29,13 +30,17 @@ on:
 permissions:
   contents: read
 
+# Other labels get their own group, so they cannot cancel a requested run.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}${{ github.event_name == 'pull_request' && github.event.label.name != 'run-ci' && format('-ignored-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 jobs:
   manifest-schema:
-    name: Manifest schema
+    # A skipped job satisfies a required check of the same name, so runs
+    # started by other labels report under a different name.
+    name: Manifest schema${{ github.event_name == 'pull_request' && github.event.label.name != 'run-ci' && ' (not requested)' || '' }}
+    if: github.event_name != 'pull_request' || github.event.label.name == 'run-ci'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -77,7 +82,8 @@ jobs:
             done
 
   agent-guidance:
-    name: Agent guidance
+    name: Agent guidance${{ github.event_name == 'pull_request' && github.event.label.name != 'run-ci' && ' (not requested)' || '' }}
+    if: github.event_name != 'pull_request' || github.event.label.name == 'run-ci'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -97,7 +103,8 @@ jobs:
         run: node --test tests/agent_guidance_check_test.mjs
 
   claude-native-validation:
-    name: Claude native plugin validation
+    name: Claude native plugin validation${{ github.event_name == 'pull_request' && github.event.label.name != 'run-ci' && ' (not requested)' || '' }}
+    if: github.event_name != 'pull_request' || github.event.label.name == 'run-ci'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

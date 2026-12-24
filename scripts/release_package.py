@@ -175,7 +175,9 @@ def mcp_handshake(command: list[str], version: str) -> None:
     with tempfile.TemporaryDirectory(prefix="td-release-mcp-") as scratch:
         checkout = Path(scratch) / "checkout"
         checkout.mkdir()
-        (checkout / "lib.rs").write_text("pub fn target() {}\n", encoding="utf-8")
+        # The source read preserves line endings, including CRLF on Windows.
+        declaration = "pub fn target() {}\n"
+        (checkout / "lib.rs").write_bytes(declaration.encode("utf-8"))
         environment = {
             **os.environ,
             "GIT_CONFIG_GLOBAL": os.devnull,
@@ -219,5 +221,5 @@ def mcp_handshake(command: list[str], version: str) -> None:
     if tools != sorted(MCP_TOOLS):
         fail(f"MCP server lists {tools}, expected {sorted(MCP_TOOLS)}")
     source = replies[3].get("result", {})
-    if source.get("isError") is not False or source.get("structuredContent", {}).get("text") != "pub fn target() {}\n":
+    if source.get("isError") is not False or source.get("structuredContent", {}).get("text") != declaration:
         fail(f"MCP source read failed: {json.dumps(replies[3])[:400]}")

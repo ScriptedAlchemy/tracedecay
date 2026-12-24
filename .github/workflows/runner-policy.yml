@@ -13,6 +13,7 @@ name: Runner policy
 
 on:
   pull_request:
+    types: [labeled]
     paths:
       - ".github/**"
       - "scripts/check-github-hosted-runners.py"
@@ -22,13 +23,17 @@ on:
 permissions:
   contents: read
 
+# Other labels get their own group, so they cannot cancel a requested run.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}${{ github.event_name == 'pull_request' && github.event.label.name != 'run-ci' && format('-ignored-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 jobs:
   base-revision-policy:
-    name: GitHub-hosted runner policy
+    # A skipped job satisfies a required check of the same name, so runs
+    # started by other labels report under a different name.
+    name: GitHub-hosted runner policy${{ github.event_name == 'pull_request' && github.event.label.name != 'run-ci' && ' (not requested)' || '' }}
+    if: github.event_name != 'pull_request' || github.event.label.name == 'run-ci'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

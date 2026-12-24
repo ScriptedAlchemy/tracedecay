@@ -10,6 +10,7 @@ import { tipLabel } from './wear.ts';
 import { useRegionWalk } from './RegionWalk.tsx';
 import { landNeeded, pageRows } from './neighborhood.ts';
 import { bandLanes, gateLot, homeParcel, landShape } from './worldPlan.ts';
+import { closedReason, memberPlace } from './members.ts';
 import { useThreadTravel } from './useThreadTravel.ts';
 import { CandidateReview, ReviewToggle } from './CandidateReview.tsx';
 import { EntranceCard } from './EntranceCard.tsx';
@@ -416,7 +417,7 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
     suspended: overview || !region.settled, work: projectWork, neighbors, survey, value,
     // Retained rows can still be inspected, but cannot supply a new destination.
     people: actorsAvailable ? people : [], owner: actorsAvailable ? owner : undefined,
-    travel: projectTravel, names: discriminators, homes: housing.doors,
+    travel: projectTravel, names: discriminators, homes: housing.doors, find: region.find,
     enter: relocate,
   });
   useLayoutEffect(() => {
@@ -571,6 +572,11 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
   function visitPlot(plot: Plot) {
     const entry = plot.entry;
     if (!entry) return;
+    if (entry.repository) {
+      const inner = memberPlace(projectTravel?.places, projectTravel?.currentId, entry);
+      if (inner) void region.enter(inner);
+      return;
+    }
     if (entry.folder) {
       trail.current.push({ directory, offset });
       travel({ directory: entry.path, offset: 0 });
@@ -779,7 +785,7 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
           <button type="button" onClick={() => { follow?.cancel(); void region.enter(project); }}>Walk into {project.label}</button>}
         {agents(project)}
         {region.notice && <small role="status">{region.notice}</small>}
-        {project.id === projectTravel.currentId ? <small>Current project</small> :
+        {project.id === projectTravel.currentId ? <small>Current project</small> : project.project !== undefined ? <small>{project.path ?? 'Outside the project’s folder'}</small> :
           <button type="button" onClick={event => visitProject(project.id, event.currentTarget)}>{projectTravel.readRegion ? 'Open workspace · ' : 'Visit '}{project.label}</button>}
       </section>
     );
@@ -835,6 +841,7 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
         {gateway && <>
           <strong>{site!.label}</strong>
           <EntranceCard site={site!} partial={value?.partial ?? true} listed={workspace}
+            closed={plot && closedReason(projectTravel?.places, projectTravel?.currentId, plot)}
             reachable={key => sites.some(site => site.key === key)} go={key => { follow?.cancel(); region.go(key); }} />
           {inside.length > 0 && <details>
             <summary>{inside.length} {inside.length === 1 ? 'agent' : 'agents'} last worked here</summary>
@@ -993,7 +1000,7 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
       {!!entries.length && value.total > surveySize && <small>{offset + 1}–{offset + entries.length} of {value.total}</small>}
       {graphPending && <small>Reading links…</small>}
       {streetReady === false && <small role="alert">Building models unavailable. Gates still work.</small>}
-      {workspace ? <small>Workspace · Visible entries only</small> : value.source === 'indexed' ? (
+      {workspace ? <small>{value.source === 'workspace' && value.fileLimit ? `Workspace · First ${value.fileLimit.toLocaleString('en-US')} files only` : 'Workspace · Visible entries only'}</small> : value.source === 'indexed' ? (
         <details className="td-street-search td-street-coverage">
           <summary>Indexed files · {value.omitted ? value.omitted + ' omitted' : 'Partial directory'}</summary>
           <div>
@@ -1184,6 +1191,7 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
       requests: <>{agentsControl}
         {requests && <button type="button" onClick={event => requests(event.currentTarget)}>Requests</button>}
       </>,
+      inner: site => site.entry && memberPlace(projectTravel?.places, projectTravel?.currentId, site.entry)?.label,
       shop: actorsAvailable && !replay && owner ? [owner, ...team].filter(row => !follow?.destination || row !== follow.target) : [], harbor, gate, arrive, guide, navigation, directoryStatus, search, symbols }}
     residents={residents} visitResident={id => {
       const post = life.posts.find(({ row }) => row.actor.id === id);

@@ -55,6 +55,9 @@ runs:
         mv "$stage/$filename" "$output/tracedecay-standalone.tgz"
         rm -rf -- "$output/npm"
         node plugin/t3/package-npm.mjs "$output/tracedecay-standalone.tgz" "$output/npm"
+        if [[ "$RUNNER_OS" == Windows ]]; then
+          python3 scripts/restore-windows-bin-mode.py "$output/tracedecay-standalone.tgz" "$output/npm/"*.tgz
+        fi
         # The package must come from the checked-out source alone.
         dirty=$(git status --porcelain --untracked-files=normal)
         if [[ -n $dirty ]]; then

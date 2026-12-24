@@ -42,6 +42,21 @@ const bump = `export function fold(amount) { return amount * 2; }
 import { basename } from 'node:path';
 export function label(path) { return basename(path); }
 `;
+const panel = `import { useEffect, useState } from 'react';
+export function useCount(start) {
+  const [count, setCount] = useState(start);
+  useEffect(() => setCount(start), [start]);
+  return count;
+}
+export function report(start) { return useCount(start); }
+`;
+// One building per language: the room to open, and a station with its exact source.
+const languageRooms = [
+  ['queue.rs', 'Queue.drain', 'branch · L21', 'open(&source)?'],
+  ['jobs.py', 'Store.load', 'loop · L18', 'for row in handle'],
+  ['pool.go', 'Pool.Run', 'call · L18', 'defer cancel()'],
+  ['panel.jsx', 'useCount', 'call · L4', 'useEffect(() => setCount(start), [start])'],
+];
 const digest = text => createHash('sha256').update(text).digest('hex');
 
 // Run only the disposable module written by this test. The hosted inspector
@@ -102,6 +117,10 @@ test('installed rooms follow calls, replay local probes and reject changed sourc
   for (const [path, newline] of eofFiles)
     await writeFile(join(root, path), ['export function incomplete() {', '  return 1;', ''].join(newline));
   await writeFile(join(root, 'census.py'), 'class Census:\n    def enroll(self):\n        return 1\n');
+  await writeFile(join(root, 'census.lua'), 'function enroll()\n  return 1\nend\n');
+  await mkdir(join(root, 'languages'));
+  for (const [name] of languageRooms) await writeFile(join(root, 'languages', name),
+    name === 'panel.jsx' ? panel : await readFile(join(import.meta.dirname, 'interiors', name)));
   git('add', '.');
   git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'Inventory');
   const revision = git('rev-parse', 'HEAD');
@@ -160,7 +179,7 @@ test('installed rooms follow calls, replay local probes and reject changed sourc
             after.call(this, renderer, world, camera);
             const actor = scene.getObjectByName('actor');
             if (!actor || !camera.isPerspectiveCamera) return;
-            window.walkerPose = actor.matrixWorld.toArray();
+            window.drawnWalker = { actor, canvas: renderer.domElement, pose: actor.matrixWorld.toArray() };
             const mounted = name => {
               const kinds = [];
               scene.traverse(part => { if (part.name === name) kinds.push(part.userData.kind); });
@@ -205,7 +224,7 @@ test('installed rooms follow calls, replay local probes and reject changed sourc
         await button('Enter building').waitFor();
         const [kind, , address] = JSON.parse(await street.getAttribute('data-road'));
         assert.deepEqual([kind, address], ['path', path]);
-        const pose = await walkerAtRest();
+        const pose = await walkerAtGate();
         if (path === 'tally.mjs') await frame('tally-gate', 'street');
         await street.focus();
         await page.keyboard.press('Enter');
@@ -216,11 +235,20 @@ test('installed rooms follow calls, replay local probes and reject changed sourc
         await ready('file');
         return pose;
       }
-      async function walkerAtRest() {
+      // The walker stands in rooms and at gates of the same scene, and a slow
+      // renderer keeps its last frame on screen meanwhile. Read the figure only
+      // once this gate's street is presented and nothing has moved it since.
+      async function walkerAtGate() {
+        const gate = await street.getAttribute('data-road');
         let pose, last;
         await t.waitFor(async () => {
           last = pose;
-          pose = await page.evaluate(() => window.walkerPose);
+          pose = await page.evaluate(gate => {
+            const { actor, canvas, pose } = window.drawnWalker ?? {};
+            if (!canvas?.isConnected || canvas.dataset.scene !== 'street' || canvas.dataset.gate !== gate) return;
+            actor.updateWorldMatrix(true, false);
+            return actor.matrixWorld.elements.every((value, i) => value === pose[i]) ? pose : undefined;
+          }, gate);
           assert.ok(pose && last);
           assert.deepEqual(pose, last);
         }, { interval: 200, timeout: 8000 });
@@ -511,11 +539,17 @@ test('installed rooms follow calls, replay local probes and reject changed sourc
         await button('Street').click();
         assert.equal(await street.getAttribute('data-road'), gate);
         assert.ok(await street.evaluate(node => node === document.activeElement));
-        assert.deepEqual(await walkerAtRest(), doorstep);
+        assert.deepEqual(await walkerAtGate(), doorstep);
         await button('Return to square').click();
         await enter('census.py');
         await button(/^Census.enroll census/).click();
         await street.getByText('census.py · L2–3').waitFor();
+        await button('return · L3').click();
+        assert.equal(await operationCode.innerText(), 'return 1');
+        await button('Street').click();
+        await button('Return to square').click();
+        await enter('census.lua');
+        await button(/^enroll census/).click();
         await street.getByText(/Declaration only/).waitFor();
         assert.equal(await street.getByLabel('Block').count(), 0);
         await button('Street').click();
@@ -547,12 +581,37 @@ test('installed rooms follow calls, replay local probes and reject changed sourc
             .evaluate(node => node === document.activeElement));
           await button('Street').click();
         }
-        await street.getByText('Find file', { exact: true }).click();
-        await street.getByLabel('Project file path').fill(twin);
-        await button('Walk to file').click();
-        await street.getByRole('status').getByText(twin, { exact: true }).waitFor();
-        await button('Enter building').click();
-        await ready('file');
+        async function find(path) {
+          // The drawer closes behind each trip.
+          const field = street.getByLabel('Project file path');
+          if (!await field.isVisible()) await street.getByText('Find file', { exact: true }).click();
+          await field.fill(path);
+          await button('Walk to file').click();
+          await street.getByRole('status').getByText(path, { exact: true }).waitFor();
+          await button('Enter building').click();
+          await ready('file');
+        }
+        for (const [name, room, station, source] of languageRooms) {
+          const path = 'languages/' + name;
+          await find(path);
+          // A frame keeper holds one address, so each building gets its own.
+          const capture = villageFrames(t, page, false);
+          await capture(name + '-file', 'file');
+          // A floor holds six rooms, so find the function by name.
+          await street.getByLabel('Search definitions').fill(room);
+          await button(new RegExp('^' + room.replace('.', '\\.') + ' ')).click();
+          await ready('function');
+          const { definitions } = (await received(path)).files.get(path);
+          const drawn = definitions.find(row => room === [row.owner, row.name].filter(Boolean).join('.'));
+          const block = drawn.blocks.findIndex(({ operations }) => operations.some(op => op.text === source));
+          await street.getByLabel('Block').selectOption(String(block));
+          await button(station).last().click();
+          assert.equal(await operationCode.innerText(), source);
+          await capture(name + '-station', 'function');
+          await button('Street').click();
+        }
+        await find(twin);
+        await street.getByLabel('Search definitions').clear();
         await room.locator('header').getByText(twin, { exact: true }).waitFor();
         assert.equal(await button(/^measure tally/).count(), 0);
         await button(/^opposite twins/).click();
@@ -561,7 +620,7 @@ test('installed rooms follow calls, replay local probes and reject changed sourc
         await button('Back').click();
         await rm(join(root, twin));
         await button('Refresh file').click();
-        await room.getByRole('alert').filter({ hasText: /could not be verified/ }).waitFor();
+        await room.getByRole('alert').filter({ hasText: /no longer in the checkout/ }).waitFor();
         assert.equal(places.at(-1).value.state, 'unavailable');
         assert.equal(await room.getAttribute('data-interior'), null);
         assert.equal(await room.getByRole('region', { name: 'Indexed symbols' }).count(), 0);

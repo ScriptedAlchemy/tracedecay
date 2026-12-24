@@ -715,3 +715,123 @@ fn unbindable_project_calls_are_disclosed_and_external_calls_are_not() {
         );
     }
 }
+
+/// A bare Go, Python or Rust call never names a method. `uint64(size)` converts,
+/// `set()` builds and `drop(guard)` is the prelude's, whatever methods the file declares. Calls through a
+/// receiver, a class or a plain function still bind.
+#[test]
+fn bare_calls_never_bind_methods() {
+    for (path, source, expected) in [
+        (
+            "reader.go",
+            "package zip\n\ntype readBuf []byte\n\nfunc (b *readBuf) uint64() uint64 { return 0 }\n\n\
+             func size() int { return 1 }\n\nfunc read() uint64 { return uint64(size()) }\n",
+            vec![("read", "size")],
+        ),
+        (
+            "metadata.py",
+            "class Meta:\n    def set(self, key):\n        self.check(key)\n\n    def check(self, key):\n        \
+             return key\n\n\ndef keys():\n    return set()\n\n\ndef use():\n    return keys()\n",
+            vec![("set", "check"), ("use", "keys")],
+        ),
+        (
+            "guard.rs",
+            "pub struct Guard;\n\nimpl Drop for Guard {\n    fn drop(&mut self) {\n        self.close();\n    }\n}\n\n\
+             impl Guard {\n    fn close(&self) {}\n}\n\nfn make() -> Guard {\n    Guard\n}\n\nfn hold() {\n    \
+             let guard = make();\n    drop(guard);\n}\n",
+            vec![("drop", "close"), ("hold", "make")],
+        ),
+    ] {
+        let files = [(path.to_owned(), source.to_owned())];
+        let changed = BTreeSet::from([path.to_owned()]);
+        let generation = cold_generation(
+            &applying_owner()
+                .build_and_publish(
+                    fixture_tree_request("bare-method", 1, &files, &changed),
+                    &ActiveControl,
+                )
+                .expect("generation publishes"),
+        );
+        let name = |occurrence: &SymbolOccurrenceId| {
+            generation
+                .symbols()
+                .symbols
+                .iter()
+                .find(|symbol| &symbol.occurrence == occurrence)
+                .map(|symbol| symbol.simple_name.clone())
+                .expect("endpoint symbol")
+        };
+        let calls = generation
+            .edges()
+            .iter()
+            .filter(|edge| edge.kind == RelationEdgeKindV1::Calls)
+            .map(|edge| (name(&edge.from_occurrence), name(&edge.to_occurrence)))
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            calls,
+            expected
+                .into_iter()
+                .map(|(from, to)| (from.to_owned(), to.to_owned()))
+                .collect(),
+            "{path}"
+        );
+    }
+}
+
+/// An import inside a function hides the same-named module-scope function
+/// there, so the call binds through that import, while a call the function's
+/// own parameter hides binds nothing at all.
+#[test]
+fn python_function_scope_bindings_hide_the_module_function() {
+    let files = [
+        ("app/__init__.py", ""),
+        ("app/pricing.py", "def price(x):\n    return x\n"),
+        (
+            "app/shop.py",
+            concat!(
+                "def price(x):\n",
+                "    return x\n",
+                "\n",
+                "def by_local_import():\n",
+                "    from .pricing import price\n",
+                "    return price(1)\n",
+                "\n",
+                "def by_parameter(price):\n",
+                "    return price(2)\n",
+                "\n",
+                "def direct():\n",
+                "    return price(3)\n",
+            ),
+        ),
+    ]
+    .map(|(path, source)| (path.to_owned(), source.to_owned()));
+    let changed = files.iter().map(|(path, _)| path.clone()).collect();
+    let generation = cold_generation(
+        &applying_owner()
+            .build_and_publish(
+                fixture_tree_request("calls-python-scope", 1, &files, &changed),
+                &ActiveControl,
+            )
+            .expect("fixture generation publishes"),
+    );
+    let symbols = &generation.symbols().symbols;
+    let name = |occurrence: &SymbolOccurrenceId| {
+        symbols
+            .iter()
+            .find(|symbol| &symbol.occurrence == occurrence)
+            .map_or("<missing>", |symbol| symbol.qualified_name.as_str())
+    };
+    let calls = generation
+        .edges()
+        .iter()
+        .filter(|edge| edge.kind == RelationEdgeKindV1::Calls)
+        .map(|edge| (name(&edge.from_occurrence), name(&edge.to_occurrence)))
+        .collect::<BTreeSet<_>>();
+    assert_eq!(
+        calls,
+        BTreeSet::from([
+            ("app/shop.py::by_local_import", "app/pricing.py::price"),
+            ("app/shop.py::direct", "app/shop.py::price"),
+        ])
+    );
+}

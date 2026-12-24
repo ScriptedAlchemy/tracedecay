@@ -584,24 +584,29 @@ test('retracting a decision clears a saved review answer across restart without 
 
 for (const shown of [false, true]) {
   test(`a retraction leaves no bytes of an answer that ${shown ? 'was already shown' : 'had not settled'}`,
-    { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
+    { skip: !process.env.T3_ROOT, timeout: 60000, phases: 2 }, async (t, { root, phase }) => {
       const hooks = await reviewStorage();
       // Later writes can reuse part of any space the answer frees. Every fragment must be gone.
-      const f = await retractionHost(t, 'review-bytes-' + shown, { layer: hooks.layer,
+      const f = await retractionHost(t, 'review-bytes-' + shown, { root, fresh: phase === 0, layer: hooks.layer,
         generate: () => Effect.succeed({ recommendation: 'revise', explanation: 'ZEBRA'.repeat(72) }) });
       const file = join(dirname(f.host.workspaceRoot), 'host.sqlite');
       const raw = async () => {
         const parts = await Promise.all(['', '-wal'].map(suffix => readFile(file + suffix).catch(() => Buffer.alloc(0))));
         return Buffer.concat(parts).toString('latin1').split('ZEBRA').length - 1;
       };
-      await f.host.run(Effect.gen(function* () {
-        const binding = yield* f.seed;
-        if (!shown) hooks.loseFirstCheckpointReply();
-        yield* f.ask(binding);
-        yield* f.drainOne;
-        assert.equal((yield* (yield* f.client).read('model-review', binding)).state, shown ? 'ready' : 'pending');
-      }), f.services);
-      assert.ok(await raw() > 0);
+      // Each installed host needs its own process. Reopen the same database for retraction.
+      if (phase === 0) {
+        await f.host.run(Effect.gen(function* () {
+          const binding = yield* f.seed;
+          if (!shown) hooks.loseFirstCheckpointReply();
+          yield* f.ask(binding);
+          yield* f.drainOne;
+          assert.equal((yield* (yield* f.client).read('model-review', binding)).state, shown ? 'ready' : 'pending');
+        }), f.services);
+        assert.ok(await raw() > 0);
+        assert.equal(f.sends.length, 1);
+        return;
+      }
       await f.host.run(Effect.gen(function* () {
         yield* f.retract(1, 1);
         yield* f.drain;
@@ -609,7 +614,7 @@ for (const shown of [false, true]) {
       // Closing T3 empties its write-ahead log.
       assert.equal(await raw(), 0);
       assert.deepEqual(f.receipts().map(receipt => [receipt.outcome, receipt.checkpoint]), [['completed', undefined]]);
-      assert.equal(f.sends.length, 1);
+      assert.equal(f.sends.length, 0);
     });
 }
 

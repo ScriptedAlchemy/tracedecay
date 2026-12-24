@@ -20,7 +20,7 @@
 //! literal earns the capture exception. Supported macros and their format-arg
 //! position (in top-level commas) are listed in `format_macro_argument_index`.
 
-use tree_sitter::{Node as TsNode, Parser};
+use tree_sitter::Node as TsNode;
 
 /// Whether implicit format captures survive comment and string masking.
 #[derive(Clone, Copy, Debug)]
@@ -194,10 +194,7 @@ fn attribute_matches(
 }
 
 fn parse(source: &str) -> Option<tree_sitter::Tree> {
-    let mut parser = Parser::new();
-    let language = crate::ts_provider::try_language("rust").ok()?;
-    parser.set_language(&language).ok()?;
-    parser.parse(source, None)
+    crate::ts_provider::parse_extractor_source("rust", "Rust", source).ok()
 }
 
 /// A byte range to blank, tagged with the classification needed to decide

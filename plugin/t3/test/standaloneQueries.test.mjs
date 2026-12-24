@@ -71,6 +71,7 @@ test('standalone survey continuations reject changed listings and mismatched sco
   git('-C', root, '-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'seed');
   git('-C', linked, 'reset', '--hard', 'main');
   for (const branch of branches) git('-C', root, 'branch', branch);
+  if (process.platform === 'win32') git('-C', root, 'config', 'core.longpaths', 'true');
   const longFolder = join(root, 'src', 'x'.repeat(190));
   await mkdir(longFolder);
   await writeFile(join(longFolder, 'x'.repeat(190)), '');
@@ -265,7 +266,7 @@ test('standalone queries refuse malformed input, path escape, and options that w
     const inside = join(root, 'src');
     yield* Effect.promise(() => assert.rejects(Effect.runPromise(Effect.scoped(openStandaloneQueries({ root: inside }))), {
       ...invalid, diagnostic: { searched: inside, problem: 'inside-checkout', root,
-        recovery: `Run standalone.mjs "${root}" with the same arguments; "${inside}" is inside that checkout.` },
+        recovery: `Run standalone.mjs ${JSON.stringify(root)} with the same arguments; ${JSON.stringify(inside)} is inside that checkout.` },
     }));
   })));
 

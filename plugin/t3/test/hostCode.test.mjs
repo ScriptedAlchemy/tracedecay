@@ -130,15 +130,23 @@ test('a failed worker and a removed worktree keep the reasons that other reads a
 
 test('status publishes once and reuses the same generation on the selected worker',
   hostTest, async t => {
-    const { host, query, workerRunning } = await hostCode(t);
+    const { host, query, workerRunning, workspaceRoot } = await hostCode(t);
+    await Promise.all(Array.from({ length: 260 }, (_, i) =>
+      writeFile(join(workspaceRoot, 'a' + i + '.ts'), '// function readReceipt() {}\n')));
+    await writeFile(join(workspaceRoot, 'z.ts'), 'export class Reader { readReceipt() {} }\n');
     await host.run(Effect.gen(function* () {
       assert.equal((yield* query({ operation: 'freshness' })).index.state, 'unindexed');
       const worker = yield* workerRunning;
       const first = yield* query({ operation: 'status' });
       const again = yield* query({ operation: 'status' });
       assert.equal(first.index.generation, 1);
+      assert.equal(first.coverage.filesIndexed, 264);
       assert.deepEqual(again.index, first.index);
       assert.deepEqual((yield* query({ operation: 'freshness' })).index, first.index);
+      const focused = yield* query({ operation: 'symbols', name: 'readReceipt' });
+      assert.deepEqual(names(focused), ['readReceipt']);
+      assert.ok(focused.sourceDigests.some(row => row.path === 'z.ts' && row.verified));
+      assert.deepEqual((yield* query({ operation: 'status' })).index, focused.index);
       assert.deepEqual(yield* workerRunning, worker);
     }));
   });

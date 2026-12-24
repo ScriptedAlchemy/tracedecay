@@ -14,6 +14,14 @@
   color: #f3f0e9;
 }
 
+.td-project-map-notice {
+  flex: none;
+  margin: 0;
+  padding: 0.5rem 0.75rem;
+  background: #4a3414;
+  font-size: 0.8125rem;
+}
+
 .td-project-navigation-content { overflow: auto; }
 .td-project-navigation-content > .td-project-world { height: auto; }
 
@@ -83,6 +91,30 @@
   justify-content: center;
 }
 
+.td-world-toolbar {
+  container-type: inline-size;
+  position: relative;
+  z-index: 40;
+  display: flex;
+  flex: none;
+  align-items: center;
+  align-self: stretch;
+  justify-content: flex-end;
+  gap: 0.35rem;
+  padding: 0.4rem 0.75rem;
+  color-scheme: dark;
+  font: 0.8125rem/1.5 system-ui, sans-serif;
+}
+
+.td-world-toolbar * { box-sizing: border-box; }
+
+/* The loading screen centres what it shows. The toolbar keeps its place at the top. */
+.td-project-world-loading > .td-world-toolbar {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline: 0;
+}
+
 .td-crossing {
   position: absolute;
   inset: 0;
@@ -132,24 +164,27 @@
 
 .td-world-tools {
   position: relative;
-  font: 0.8125rem/1.5 system-ui, sans-serif;
   color: #f3f0e9;
 }
 
+.td-world-toolbar > button,
 .td-world-tools > summary {
   padding: 0.4rem 0.65rem;
   border: 1px solid #ffffff26;
   border-radius: 0.5rem;
   background: #1a1c23ed;
+  color: #f3f0e9;
+  font: inherit;
   font-weight: 600;
   list-style: none;
   cursor: pointer;
 }
 
 .td-world-tools > summary::-webkit-details-marker { display: none; }
+.td-world-toolbar > button:hover,
 .td-world-tools > summary:hover { background: #30323d; }
+.td-world-toolbar > button:focus-visible,
 .td-world-tools > summary:focus-visible { outline: 2px solid #edc98b; outline-offset: 3px; }
-.td-world-tools[open] { z-index: 40; }
 .td-world-tools[open] > summary { border-color: #edc98b; }
 
 .td-world-tools-content {

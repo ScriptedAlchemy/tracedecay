@@ -124,6 +124,7 @@ export function hostedProject() {
       })))),
       query: query => Effect.yieldNow.pipe(Effect.andThen(Effect.suspend(() => {
         if (query.revision !== evidenceRevision) return Effect.fail(new FeatureEvidenceError({ reason: 'stale' }));
+        if (query.activeOnly) return Effect.succeed({ revision: evidenceRevision, watermark: 1, completeness: 'complete', nextCursor: null, items: [] });
         assert.equal(query.runId, run.id);
         return Effect.succeed({
           revision: evidenceRevision, watermark: 1, completeness: 'complete', nextCursor: null,

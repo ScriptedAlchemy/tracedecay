@@ -1,5 +1,6 @@
 import type * as Effect from 'effect/Effect';
 import { maxSingleStepSources, maxSummarySources, type SummaryCoverage } from './hostedDefinition.ts';
+import { planHostedSummary, workflowSourceBytes } from './hostedWorkflow.ts';
 import { citationKey, digest, type readRunSources, type Source } from './hostedEvidence.ts';
 
 type RunEvidence = NonNullable<Effect.Success<ReturnType<typeof readRunSources>>>;
@@ -59,14 +60,27 @@ export function selectSummarySources(current: RunEvidence, budget: number) {
   return { sources, coverage: coverageFor(current, sources) };
 }
 
-// Keep the ordered interval intact when the user permits more than one request.
-export function selectWorkflowSources(current: RunEvidence, perSourceBudget: number) {
-  if (current.sources.length > maxSummarySources) return null;
-  const sources = current.sources.map(source => fit(source, perSourceBudget));
-  const [first, ...remaining] = sources;
-  if (!first || !remaining.every(source => source !== null)) return null;
-  const selected = [first, ...remaining] as const;
-  return { sources: selected, coverage: coverageFor(current, selected) };
+// Keep the whole run when it fits the permitted requests. Otherwise keep the initiating message
+// and final answer, then the newest messages, then the newest tool results. Coverage counts the rest.
+export function selectWorkflowSources(current: RunEvidence, promptLimit: number) {
+  const start = current.sources[0];
+  const end = current.sources.at(-1);
+  if (!start || !end || start === end) return null;
+  const budget = workflowSourceBytes(promptLimit);
+  const newest = current.sources.slice(1, -1).reverse();
+  const isTool = ({ citation }: Source) => citation.role === 'tool';
+  const ranked = [start, end, ...newest.filter(source => !isTool(source)), ...newest.filter(isTool)]
+    .slice(0, maxSummarySources).map(source => fit(source, budget));
+  if (!ranked[0] || !ranked[1]) return null;
+  const eligible = ranked.filter(source => source !== null);
+  for (let count = eligible.length; count >= 2; count--) {
+    const [first, ...rest] = eligible.slice(0, count).sort((a, b) => a.citation.ordinal - b.citation.ordinal);
+    if (!first) return null;
+    const sources = [first, ...rest] as const;
+    if (planHostedSummary(sources.map(promptRow), sources.map(({ citation }) => citation.role), promptLimit))
+      return { sources, coverage: coverageFor(current, sources) };
+  }
+  return null;
 }
 
 function coverageFor(current: RunEvidence, selected: readonly Source[]) {
@@ -75,7 +89,8 @@ function coverageFor(current: RunEvidence, selected: readonly Source[]) {
     omittedMessages: current.sources.length - selected.length,
     clippedMessages: selected.filter(source => source.citation.end !== full.get(source.citation.itemId)?.citation.end).length,
     excludedMessages: current.excludedMessages,
-    otherItems: current.otherItems - selected.filter(source => source.citation.role === 'tool').length,
+    // Every tool result here is eligible. One that was left out counts as omitted instead.
+    otherItems: current.otherItems - current.sources.filter(source => source.citation.role === 'tool').length,
   };
 }
 
@@ -114,10 +129,14 @@ export function revalidateSummarySources(
   if (sources[0]?.citation.messageId !== current.sources[0]?.citation.messageId ||
       sources.at(-1)?.citation.messageId !== current.sources.at(-1)?.citation.messageId) return null;
   const liveCoverage: Coverage = { ...coverageFor(current, sources), ...(redactedMessages && { redactedMessages }) };
-  if (digest(liveCoverage) !== digest(coverage)) return null;
+  // Summaries saved before this count was corrected also counted an omitted tool result as another
+  // item. They stay valid: the saved numbers identify the summary and readers show the live ones.
+  const savedCoverage = { ...liveCoverage, otherItems: liveCoverage.otherItems +
+    current.sources.filter(source => source.citation.role === 'tool').length - sources.filter(source => source.citation.role === 'tool').length };
+  if (![liveCoverage, savedCoverage].some(counts => digest(counts) === digest(coverage))) return null;
   // A handoff needs every verified message, whole and from this thread's own user. The items
   // no summary can cite must all be work that `current.work` counts.
   const complete = !liveCoverage.omittedMessages && !liveCoverage.clippedMessages && !liveCoverage.redactedMessages &&
     sources.every(source => source.citation.role !== 'agent' && source.citation.role !== 'tool');
-  return { sources, coverage: liveCoverage, handoff: complete ? current.work : null };
+  return { sources, coverage, liveCoverage, handoff: complete ? current.work : null };
 }

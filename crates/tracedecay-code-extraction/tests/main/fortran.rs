@@ -147,3 +147,25 @@ fn test_fortran_qualified_names() {
         log_msg.qualified_name
     );
 }
+
+/// A malformed line can leave a program whose recovered tree has no children
+/// to count. The file keeps its other declarations instead of ending the job.
+#[test]
+fn a_malformed_expression_keeps_the_rest_of_the_file() {
+    for levels in [11, 330] {
+        let source = format!(
+            "program p\nx = int{}\nend program p\nsubroutine after()\ncall b()\nend subroutine after\n",
+            "[]".repeat(levels)
+        );
+        let result = FortranExtractor.extract_artifact("deep.f", &source).result;
+        assert!(
+            result.nodes.iter().any(|node| node.name == "after"),
+            "{levels}: {:?}",
+            result
+                .nodes
+                .iter()
+                .map(|node| &node.name)
+                .collect::<Vec<_>>()
+        );
+    }
+}

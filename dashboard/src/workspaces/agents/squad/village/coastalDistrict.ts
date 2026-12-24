@@ -175,7 +175,7 @@ export function districtPlaces(projects: readonly TravelPlace[], census?: Census
     const lot = gateLot(table, project.id);
     if (!lot) continue;
     const label = duplicates.has(project.label) ? [project.label, project.group, project.id].join(' · ') : project.label;
-    place(lot.parcel, lot, gateAddress(project.id), 'Project · ' + label, { project });
+    place(lot.parcel, lot, gateAddress(project.id), (project.within === undefined ? 'Project · ' : 'Repository · ') + label, { project });
   }
   for (const home of homes) {
     const { chunk, parcel } = homeParcel(home.slot);

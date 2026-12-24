@@ -225,6 +225,27 @@ describe('the saved map', { concurrency: 3 }, () => {
     assert.deepEqual(await session(launch('one', ['two', 'three', 'four'])), back);
   });
 
+  test('the command opens a folder of repositories, and a restart keeps each of them in place', async t => {
+    const { temp, roots, launch } = await world(t, ['one', 'two']);
+    roots.estate = join(temp, 'estate');
+    await mkdir(roots.estate);
+    await writeFile(join(roots.estate, 'todo.txt'), '');
+    for (const name of ['one', 'two']) await rename(roots[name], join(roots.estate, name));
+    const seen = await session(launch('estate'), async dashboard => {
+      const { status } = await dashboard.request('source', { symbol: { filePath: 'todo.txt', name: 'x' } });
+      assert.equal(status, 404, 'A folder has no symbols to look up');
+      return dashboard.map();
+    });
+    assert.deepEqual(Object.keys(seen).sort(), ['estate', 'one', 'two']);
+    assert.deepEqual(Object.keys(seen.one.files).sort(), ['m.ts', 'n.ts', 'o.ts']);
+    await rename(join(roots.estate, 'one'), join(temp, 'one'));
+    const without = await session(launch('estate'));
+    assert.deepEqual(without.two, seen.two);
+    assert.equal(without.one, undefined);
+    await rename(join(temp, 'one'), join(roots.estate, 'one'));
+    assert.deepEqual(await session(launch('estate')), seen);
+  });
+
   test('--dashboard-map names another file or turns saving off', async t => {
     const { temp, roots, file, launch } = await world(t, ['one', 'two']);
     const off = await session(launch('one', [], ['--dashboard-map', 'off']), async dashboard => {
@@ -260,14 +281,12 @@ describe('the saved map', { concurrency: 3 }, () => {
       const db = new DatabaseSync(file);
       try {
         const { record } = db.prepare("SELECT record FROM tracedecay_decisions WHERE path<>''").get();
-        const lots = JSON.parse(record);
-        lots[2] = lots[2].replace('[', '[ ');
-        db.prepare("UPDATE tracedecay_decisions SET record=? WHERE path<>''").run(JSON.stringify(lots));
+        const map = JSON.parse(record);
+        db.prepare("UPDATE tracedecay_decisions SET record=? WHERE path<>''").run(JSON.stringify({ ...map, next: map.next + 1 }));
       } finally { db.close(); }
     };
     await commit('one', ['a.ts']);
     const cases = {
-      'later places': [sql(`UPDATE tracedecay_decisions SET record='{"format":2}' WHERE path=''`), 'invalid-record'],
       'later table': [sql('CREATE TABLE tracedecay_later (a)'), 'incompatible'],
       // Only the damaged record is out of use. The places beside it are still saved.
       'damaged lots': [damageLots, 'invalid-record', false, { only: 1 }],
@@ -350,14 +369,22 @@ describe('the saved map', { concurrency: 3 }, () => {
     assert.deepEqual(after.get(mine[0]), first.get(mine[0]), 'a checkout in use stays');
     assert.equal(after.has(id(0)), false);
 
-    const text = 'x'.repeat(8 * 1024 * 1024);
+    const { placeOn, packMap, unpackMap } = await import('../src/core/lastingMap.mjs');
     const signal = new AbortController().signal;
-    for (let i = 0; i < 12; i++) assert.equal(await open([]).lots.save([id(i), id(id(i) + text), text], signal), true);
+    /** A map of 8 MiB, most of it a field from a later release. */
+    const large = i => {
+      const { map } = placeOn(undefined, ['a.ts'], { salt: id(i) });
+      map.files.parts[0].stamp = undefined;
+      map.files.parts[0].rest = { later: 'x'.repeat(8 * 1024 * 1024) };
+      return unpackMap(packMap(placeOn(map, ['a.ts', 'b.ts'], {}).map));
+    };
+    const add8 = async i => { const { lots } = open([]); assert.equal(await lots.save(id(i), large(i), (await lots.previous(id(i)))?.stamp, signal), true); };
+    for (let i = 0; i < 12; i++) await add8(i);
     const kept = records(file).filter(row => row.path);
     assert.deepEqual(kept.map(row => row.path), Array.from({ length: 7 }, (_, i) => id(i + 5)));
     const { size } = statSync(file);
     assert.ok(size < 80 * 1024 * 1024, String(size));
-    for (let i = 0; i < 3; i++) await open([]).lots.save([id(i), id(id(i) + text), text], signal);
+    for (let i = 0; i < 3; i++) await add8(i);
     assert.ok(statSync(file).size <= size * 1.02);
   });
 });

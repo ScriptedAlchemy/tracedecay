@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -10,7 +10,9 @@ import * as Schema from 'effect/Schema';
 import { dashboardProjectMethods } from '../src/core/dashboardProjectData.mjs';
 import { openDashboardProjects } from '../src/core/dashboardProjects.ts';
 import { Places, RepositoryGraph } from '../src/core/survey.ts';
+import { createReader } from '../engine.mjs';
 import { openStandaloneQueries } from '../standalone.mjs';
+import { nativeAddon } from './engineResources.mjs';
 
 const text = 'export function alpha() { return 1; }\nexport const beta = 2;\n';
 const digest = createHash('sha256').update(text).digest('hex');
@@ -31,7 +33,12 @@ async function checkout(t) {
   // Git opens this FIFO while it lists files, and waits there until its own deadline.
   const held = use => Effect.acquireUseRelease(
     Effect.sync(() => execFileSync('mkfifo', [exclude])), () => use, () => Effect.promise(() => rm(exclude)));
-  return { root, head: git('rev-parse', 'HEAD'), held };
+  // Every Git command reads this file first, so the checkout lookup waits here.
+  const config = join(root, '.git/config');
+  const heldLookup = use => Effect.acquireUseRelease(
+    Effect.promise(async () => { await rename(config, config + '.kept'); execFileSync('mkfifo', [config]); }),
+    () => use, () => Effect.promise(() => rename(config + '.kept', config)));
+  return { root, head: git('rev-parse', 'HEAD'), held, heldLookup };
 }
 
 test('a slow Git listing is reported as a timeout by every place and graph read, and the next read answers',
@@ -55,6 +62,52 @@ test('a slow Git listing is reported as a timeout by every place and graph read,
       assert.deepEqual(yield* places({ ...span, path: 'data.ts', digest: binary }), { state: 'unavailable' });
     })));
   });
+
+test('a slow checkout lookup is a timeout, and the same file opens again afterwards',
+  { skip: process.platform === 'win32', timeout: 90_000 }, async t => {
+    const { root, heldLookup } = await checkout(t);
+    const reader = createReader({ projectId: 'slow', workspaceRoot: root }, nativeAddon);
+    t.after(() => reader.close());
+    const survey = { environmentId: 'local', directory: '', offset: 0, branches: false };
+    const { checkoutId, head } = await reader.query(null, { survey });
+    const place = () => reader.query(null, { worldPlaces: { environmentId: 'local', checkoutId, head, path: 'alpha.ts' } });
+    const first = await place();
+    assert.equal(first.state, 'page');
+    assert.deepEqual(await Effect.runPromise(heldLookup(Effect.promise(place))), timedOut);
+    assert.deepEqual(await place(), first);
+    // A checkout that is really gone is not a slow one.
+    await rename(join(root, '.git'), join(root, 'moved'));
+    assert.deepEqual(await place(), { state: 'unavailable' });
+  });
+
+test('a reader whose first checkout lookup was slow binds its checkout on the next read',
+  { skip: process.platform === 'win32', timeout: 90_000 }, async t => {
+    const { root, head, heldLookup } = await checkout(t);
+    // The reader starts its own lookup at once, so Git is held before it exists.
+    const reader = await Effect.runPromise(heldLookup(Effect.promise(async () => {
+      const opened = createReader({ projectId: 'slow-first', workspaceRoot: root }, nativeAddon);
+      await opened.ready;
+      return opened;
+    })));
+    t.after(() => reader.close());
+    const survey = { environmentId: 'local', directory: '', offset: 0, branches: false };
+    // Until Git answers, the reader says it was slow. It does not claim there is no checkout.
+    assert.deepEqual(await Effect.runPromise(heldLookup(Effect.promise(() => reader.query(null, { survey })))), timedOut);
+    const answer = await reader.query(null, { survey });
+    assert.equal(answer.head, head);
+    const place = await reader.query(null,
+      { worldPlaces: { environmentId: 'local', checkoutId: answer.checkoutId, head, path: 'alpha.ts' } });
+    assert.equal(place.state, 'page');
+  });
+
+test('a room that outlasts the whole read budget is a timeout, not a thrown deadline', async t => {
+  const { root, head } = await checkout(t);
+  const reader = createReader({ projectId: 'late', workspaceRoot: root }, nativeAddon, undefined, { deadlineMs: 1 });
+  t.after(() => reader.close());
+  await reader.ready;
+  const place = { environmentId: 'local', checkoutId: '0'.repeat(64), head, path: 'alpha.ts' };
+  assert.deepEqual(await reader.query(null, { worldPlaces: place }), timedOut);
+});
 
 test('a dashboard names a timeout in its own file policy check, never a changed source',
   { skip: process.platform === 'win32', timeout: 90_000 }, async t => {

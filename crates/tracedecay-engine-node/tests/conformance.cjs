@@ -197,6 +197,33 @@ test('supplied sources produce symbols across the lite, medium and full grammar 
   }
 });
 
+test('declaration discovery uses native parsers without replacing a sealed graph', async t => {
+  const engine = new CodeEngine('fixture.discovery', 'checkout');
+  t.after(() => engine.close());
+  const target = { path: 'src/lib.rs', source: 'pub fn keep() {}' };
+  await engine.index([target]);
+  const before = await engine.impact(target.path);
+  const rows = await engine.declarationNames([
+    { path: 'read.py', source: 'def read_receipt():\n    pass\n' },
+    { path: 'noise.ts', source: '// function readReceipt() {}\n' },
+    { path: 'reader.ts', source: 'export class Reader { readReceipt() {} }' },
+    { path: 'plain.unknown', source: 'function notParsed() {}' },
+  ]);
+  assert.deepEqual(rows.map(row => [row.path, row.language, row.names]), [
+    ['noise.ts', 'typescript', []], ['plain.unknown', undefined, []],
+    ['read.py', 'python', ['read_receipt']], ['reader.ts', 'typescript', ['Reader', 'readReceipt']],
+  ]);
+  assert.throws(() => engine.declarationNames([{ ...target, path: '../lib.rs' }]), { code: 'InvalidArg' });
+  assert.throws(() => engine.declarationNames(new Array(513)), { code: 'InvalidArg' });
+  assert.throws(() => engine.declarationNames([{ ...target, source: 'a'.repeat(1_048_577) }]), { code: 'InvalidArg' });
+  const pending = engine.declarationNames(Array.from({ length: 64 }, (_, i) =>
+    ({ path: 'f' + i + '.ts', source: 'export function read() {}\n'.repeat(250) })));
+  assert.throws(() => engine.index([target]), /in-flight/);
+  assert.equal(engine.cancel(), true);
+  await assert.rejects(pending, { code: 'Cancelled' });
+  assert.deepEqual(await engine.impact(target.path), before);
+});
+
 test('admission rejects invalid and oversized source rosters', async t => {
   const engine = new CodeEngine('fixture.project', 'fixture.worktree');
   t.after(() => engine.close());
