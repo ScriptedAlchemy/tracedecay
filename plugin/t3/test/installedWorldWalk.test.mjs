@@ -38,19 +38,26 @@ const quantiles = values => {
 };
 
 /**
- * One walk between two doors, from the poses that were drawn. `walkCourse` peaks at .03 units per
- * millisecond, and at 4.5 times its mean pace on a trip that it bounds to 10.5 seconds. Its clock
- * adds 100 ms per frame at most, so a slow machine draws longer steps but never outruns that pace.
+ * One walk between two doors, from the poses that reached the screen. A trip's clock adds 100 ms per
+ * animation frame at most, so a stall earns the walker no distance. `clock` counts the same way.
+ * `walkCourse` peaks at .03 units per millisecond, and at 4.5 times its mean pace on a trip that it
+ * bounds to 10.5 seconds. The margins allow for bends and for one frame between a step and its draw.
  */
-function measure({ poses, frames }, pressed) {
+function measure({ poses, frames, presents }, begun) {
   const steps = poses.slice(1).map((pose, i) => ({
-    units: Math.hypot(pose.x - poses[i].x, pose.z - poses[i].z), ms: pose.at - Math.max(poses[i].left, pressed),
+    units: Math.hypot(pose.x - poses[i].x, pose.z - poses[i].z), ms: pose.at - Math.max(poses[i].left, begun.at),
+    clockMs: pose.clock - Math.max(poses[i].leftClock, begun.clock),
   }));
   const units = steps.reduce((sum, step) => sum + step.units, 0);
   const pace = 1.5 * Math.max(.03, 4.5 * units / 10_500);
-  return { units: Math.round(units), walkMs: Math.round(poses.at(-1).at - pressed), poses: poses.length,
+  const clockMs = poses.at(-1).clock - begun.clock;
+  // The distance alone sets the least time a trip is planned to take. A cut anywhere on the way falls short of it.
+  const plannedMs = Math.min(10_500, units * 1.5 / .03);
+  return { units: Math.round(units), walkMs: Math.round(poses.at(-1).at - begun.at), clockMs: Math.round(clockMs),
+    plannedMs: Math.round(plannedMs), poses: poses.length,
     longestStepMs: Math.round(Math.max(0, ...steps.map(step => step.ms))),
-    jumps: steps.filter(step => step.units > pace * (step.ms + 100) + .5), frameMs: quantiles(frames), frames };
+    jumps: steps.filter(step => step.units > pace * (step.clockMs + 100) + .5), cut: clockMs + 100 < .8 * plannedMs,
+    presentedMs: quantiles(presents.slice(1).map((at, i) => at - presents[i])), frameMs: quantiles(frames), frames };
 }
 
 async function world(t) {
@@ -75,6 +82,7 @@ async function world(t) {
 // T3 admits one plugin host per process. Set TOUCH=1 to walk with a finger.
 for (const mode of [process.env.TOUCH ? 'touch' : 'keyboard']) {
   test(`${mode} movement alone walks past a full street, into folders, through every project and back without a break`, { skip, timeout: 600_000 }, async t => {
+    const deadline = Date.now() + 520_000;
     const projects = await world(t);
     const store = process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE;
     const { environment } = JSON.parse(await readFile(join(store, 'selection.json'), 'utf8'));
@@ -94,6 +102,30 @@ for (const mode of [process.env.TOUCH ? 'touch' : 'keyboard']) {
     const shot = async name => {
       if (evidence) await page.screenshot({ path: join(evidence, `${mode}-${String(++shots).padStart(2, '0')}-${name}.png`) });
     };
+    const reads = [], visited = [], titles = [], trace = [], trips = [];
+    const brief = ({ frames, ...trip }) => trip;
+    const keep = (name, value) => evidence && writeFile(join(evidence, `${mode}-${name}.json`), JSON.stringify(value, null, 1));
+    const keepReads = () => keep('reads', reads.map(read => ({ ...read, at: read.at - reads[0].at })));
+    // A walk that stops early must still show where and why. A page that no longer answers cannot hold this up.
+    const retained = walkAll => async () => {
+      try { await walkAll(); } catch (error) {
+        const answer = work => Promise.race([work.catch(cause => ({ unavailable: String(cause) })),
+          new Promise(resolve => setTimeout(resolve, 10_000, { unavailable: 'no answer in 10 seconds' }))]);
+        try {
+          const seen = evidence && await answer(page.evaluate(() => {
+            const { poses, frames, presents, ...log } = window.walkLog ?? { poses: [], frames: [], presents: [] };
+            const walk = document.querySelector('.td-walk'), canvas = document.querySelector('.td-town-viewport canvas');
+            return { ...log, presented: presents.length, lastPoses: poses.slice(-200), lastFrames: frames.slice(-200),
+              walk: walk && { ...walk.dataset }, canvas: canvas && { ...canvas.dataset, visibility: getComputedStyle(canvas).visibility } };
+          }));
+          await keep('failure', { error: String(error?.stack ?? error), cause: error?.cause && String(error.cause),
+            errors, visited, titles, trace, trips: trips.map(brief), page: seen });
+          await keepReads();
+          await answer(shot('failed'));
+        } catch (lost) { t.diagnostic('Some evidence of the failure was lost: ' + lost); }
+        throw error;
+      }
+    };
     const { load } = serverImports();
     const { ProjectStoreV2 } = await load('orchestration-v2/ProjectStore');
 
@@ -101,8 +133,7 @@ for (const mode of [process.env.TOUCH ? 'touch' : 'keyboard']) {
       const runtime = yield* host.Runtime.FeatureRuntime;
       const store = yield* ProjectStoreV2;
       const execute = Effect.runPromiseWith(yield* Effect.context());
-      const reads = [];
-      yield* Effect.promise(async () => {
+      yield* Effect.promise(retained(async () => {
         let lost = projects[0].lost ?? 0;
         await page.exposeFunction('walkInvoke', async (operationId, operationVersion, input, scope, deadlineMs) => {
           const read = { operationId, projectId: scope.projectId, input, at: Date.now() };
@@ -145,52 +176,101 @@ for (const mode of [process.env.TOUCH ? 'touch' : 'keyboard']) {
           });
         }));
         await page.evaluate(({ identity, scope, rows }) => {
-          // Watch completed draws. The ground must be mounted wherever the walker can see it.
-          const log = window.walkLog = { frames: [], gaps: [], draws: 0, poses: [], surfaces: [], lostContexts: 0 };
-          const canvases = [];
-          let scene;
+          // Watch the frames that reach the screen. A software renderer first stages each scene in a target,
+          // may drop it, and shows it later with an output pass. The canal's mirror is drawn to a target too.
+          const log = window.walkLog = { frames: [], gaps: [], presents: [], poses: [], surfaces: [], hidden: [], rebuilt: [],
+            clock: 0, lostContexts: 0 };
+          const canvases = [], walks = [], doors = new Map();
+          let scene, screen, last;
+          // The clock of a trip: every animation frame counts, for 100 ms at most.
+          const clock = () => log.clock + (last === undefined ? 0 : Math.max(0, Math.min(100, performance.now() - last)));
+          const shown = canvas => canvas.isConnected && !document.hidden && canvas.clientWidth > 0 && canvas.clientHeight > 0 &&
+            canvas.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+          const numbered = (list, node) => node ? (list.includes(node) || list.push(node), list.indexOf(node)) : 'none';
+          // The walker moves on between staging a frame and showing it. Read the scene as it is drawn.
+          const look = drawn => {
+            const actor = drawn.getObjectByName('actor');
+            if (!actor) return;
+            const { x, z } = actor.position;
+            return { scene: drawn, actor: actor.id, x, z, clock: clock(),
+              tiles: drawn.getObjectsByProperty('name', 'street-hillside').map(({ parent }) => ({ x: parent.position.x, z: parent.position.z })),
+              doors: [...doors.keys()].map(key => {
+                const root = drawn.children.find(child => child.name === key) ?? drawn.getObjectByName(key);
+                return [key, root?.uuid];
+              }) };
+          };
+          const present = (canvas, frame) => {
+            if (canvas.dataset.view === 'map' || !shown(canvas)) return;
+            scene = frame.scene;
+            screen = canvas;
+            const { x, z, tiles } = frame, now = performance.now();
+            log.presents.push(now);
+            // The walk's own element is new after a remount, even when the canvas and the public coast are handed on.
+            const surface = [numbered(canvases, canvas), scene.id, frame.actor, numbered(walks, document.querySelector('.td-walk'))].join('/');
+            if (log.surfaces.at(-1) !== surface) log.surfaces.push(surface);
+            // A street keeps its buildings until the walker is 31 units away. Nearer than 23, a visited door
+            // that is missing or was built again proves that the street was mounted anew.
+            for (const [key, uuid] of frame.doors) {
+              const door = doors.get(key);
+              if (!door || door.uuid === uuid) continue;
+              if (Math.hypot(x - door.x, z - door.z) < 23) log.rebuilt.push({ key, at: [Math.round(x), Math.round(z)], missing: !uuid });
+              if (uuid) door.uuid = uuid;
+              else doors.delete(key);
+            }
+            // Water and leaves redraw a walker who stands still. Keep when each pose was first and last shown.
+            const before = log.poses.at(-1);
+            if (before?.x === x && before.z === z) Object.assign(before, { left: now, leftClock: frame.clock });
+            else log.poses.push({ x, z, at: now, left: now, clock: frame.clock, leftClock: frame.clock });
+            if (z < 40) return;
+            // Forty units of ground lie each way along the avenue underfoot.
+            // The quay, before z = 6, is town and has none.
+            for (const dz of [-38, 0, 38])
+              if (z + dz >= 6 && !tiles.some(tile => z + dz >= tile.z && z + dz <= tile.z + 40 && Math.abs(x - tile.x) <= 72))
+                log.gaps.push({ at: [Math.round(x), Math.round(z)], dz, frame: log.presents.length, tiles: tiles.map(tile => [tile.x, tile.z]) });
+          };
           window.__THREE_DEVTOOLS__ = new EventTarget();
-          window.__THREE_DEVTOOLS__.addEventListener('observe', ({ detail }) => {
-            if (!detail.isScene) return;
-            const after = detail.onAfterRender;
-            detail.onAfterRender = function (renderer, world, camera) {
-              after.call(this, renderer, world, camera);
-              if (!camera.isPerspectiveCamera || !renderer.domElement.isConnected) return;
-              scene = detail;
-              log.draws++;
-              const canvas = renderer.domElement;
-              if (!canvases.includes(canvas)) {
-                canvases.push(canvas);
-                canvas.addEventListener('webglcontextlost', () => { log.lostContexts++; });
-                const gl = renderer.getContext(), info = gl.getExtension('WEBGL_debug_renderer_info');
-                log.renderer = info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : 'unknown';
+          window.__THREE_DEVTOOLS__.addEventListener('observe', ({ detail: renderer }) => {
+            if (!renderer.isWebGLRenderer) return;
+            const canvas = renderer.domElement, gl = renderer.getContext(), render = renderer.render;
+            canvas.addEventListener('webglcontextlost', () => { log.lostContexts++; });
+            const info = gl.getExtension('WEBGL_debug_renderer_info');
+            log.renderer = info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : 'unknown';
+            let staged;
+            renderer.render = function (content, camera) {
+              render.call(this, content, camera);
+              const drawn = content.isScene ? camera.isPerspectiveCamera && look(content) : staged;
+              if (renderer.getRenderTarget()) {
+                if (content.isScene) staged = drawn;
+                return;
               }
-              const actor = scene.getObjectByName('actor');
-              if (!actor || canvas.dataset.view === 'map') return;
-              const { x, z } = actor.position;
-              const surface = [canvases.indexOf(canvas), scene.id, actor.id].join('/');
-              if (log.surfaces.at(-1) !== surface) log.surfaces.push(surface);
-              // Water and leaves redraw a walker who stands still. Keep when each pose was first and last drawn.
-              const now = performance.now(), before = log.poses.at(-1);
-              if (before?.x === x && before.z === z) before.left = now;
-              else log.poses.push({ x, z, at: now, left: now });
-              if (z < 40) return;
-              const tiles = scene.getObjectsByProperty('name', 'street-hillside').map(({ parent }) => parent.position);
-              // Forty units of ground lie each way along the avenue underfoot.
-              // The quay, before z = 6, is town and has none.
-              for (const dz of [-38, 0, 38])
-                if (z + dz >= 6 && !tiles.some(tile => z + dz >= tile.z && z + dz <= tile.z + 40 && Math.abs(x - tile.x) <= 72))
-                  log.gaps.push({ at: [Math.round(x), Math.round(z)], dz, draw: log.draws, tiles: tiles.map(tile => [tile.x, tile.z]) });
+              staged = undefined;
+              // The world uncovers its canvas and names the gate right after this call.
+              if (drawn && !gl.isContextLost()) queueMicrotask(() => present(canvas, drawn));
             };
           });
+          /** Follow the building at the gate on screen. Returns whether that gate is `key`. */
+          window.followDoor = key => {
+            if (!screen || !shown(screen) || screen.dataset.gate !== key || !screen.dataset.building) return false;
+            const [x, , z] = window.standing(key);
+            if (!doors.has(key)) doors.set(key, { x, z, uuid: screen.dataset.building });
+            return true;
+          };
+          window.walkClock = clock;
           window.standing = key => {
             const building = scene?.getObjectByName(key);
             return building && building.matrixWorld.toArray().slice(12, 15).map(n => +n.toFixed(3));
           };
-          let last;
+          let covered = false;
           const beat = now => {
-            if (last !== undefined) log.frames.push(now - last);
+            if (last !== undefined) {
+              log.frames.push(now - last);
+              log.clock += Math.max(0, Math.min(100, now - last));
+            }
             last = now;
+            // Frames drawn to a canvas that nobody can see are no evidence of a walk.
+            const hidden = !!screen && !shown(screen);
+            if (hidden && !covered) log.hidden.push({ at: Math.round(now), connected: screen.isConnected });
+            covered = hidden;
             requestAnimationFrame(beat);
           };
           requestAnimationFrame(beat);
@@ -243,19 +323,19 @@ for (const mode of [process.env.TOUCH ? 'touch' : 'keyboard']) {
         await page.waitForTimeout(1500);
         await shot('square');
         for (let i = 0; i < 60 && !(await footpath.inputValue()).startsWith('["path"'); i++) await press('right');
-        await page.evaluate(() => { Object.assign(window.walkLog, { frames: [], gaps: [], poses: [], surfaces: [], lostContexts: 0 }); });
+        await page.evaluate(() => { Object.assign(window.walkLog, { frames: [], gaps: [], presents: [], poses: [], surfaces: [], hidden: [], rebuilt: [], lostContexts: 0 }); });
         const load = [loadavg()[0]], started = Date.now();
         await hold('up', () => page.locator('.td-walk[data-zone="Gate"]').waitFor({ timeout: 120_000 }));
         const approachMs = Date.now() - started;
 
-        const visited = [], seen = new Map();
+        const seen = new Map();
         let here = await road(), owner = here;
         const first = here;
         const kinds = new Set();
         async function note() {
           const at = await place(here);
-          // The canvas names a gate once the walker who stopped there has been drawn.
-          await page.waitForFunction(key => [...document.querySelectorAll('canvas')].some(canvas => canvas.dataset.gate === key), here);
+          // The canvas names a gate once the walker who stopped there is on screen.
+          await page.waitForFunction(key => window.followDoor(key), here);
           if (seen.has(here)) assert.deepEqual(at, seen.get(here), 'a door moved: ' + here);
           seen.set(here, at);
           visited.push(here);
@@ -265,11 +345,12 @@ for (const mode of [process.env.TOUCH ? 'touch' : 'keyboard']) {
           return title;
         }
         const limit = checkouts ? projects[0].doors : 50;
-        const titles = [await note()];
-        const trace = [], trips = [];
+        titles.push(await note());
         const projectOf = title => projects.find(({ id }) => title.startsWith(id + ' · '))?.id ?? projects[0].id;
         let title = titles[0];
         const step = async key => {
+          // Stop before the test's own limit, which would close the page first.
+          assert.ok(Date.now() < deadline, `out of time at ${here} after ${visited.length} doors`);
           const label = key === 'right' ? 'Walk to next door' : 'Walk to previous door';
           // The street ahead loads while the walker reads the sign.
           const since = Date.now();
@@ -281,16 +362,16 @@ for (const mode of [process.env.TOUCH ? 'touch' : 'keyboard']) {
           const waitedMs = Date.now() - since;
           trace.push(waitedMs);
           const begun = await page.evaluate(() => {
-            const { poses, frames } = window.walkLog;
-            return { pose: poses.length - 1, frame: frames.length, at: performance.now() };
+            const { poses, frames, presents } = window.walkLog;
+            return { pose: poses.length - 1, frame: frames.length, present: presents.length, at: performance.now(), clock: window.walkClock() };
           });
           await press(key);
           here = await arrive(here);
           const from = projectOf(title);
           title = await note();
-          const drawn = await page.evaluate(({ pose, frame }) => ({
-            poses: window.walkLog.poses.slice(pose), frames: window.walkLog.frames.slice(frame) }), begun);
-          trips.push({ from, to: projectOf(title), door: title, waitedMs, ...measure(drawn, begun.at) });
+          const drawn = await page.evaluate(({ pose, frame, present }) => ({ poses: window.walkLog.poses.slice(pose),
+            frames: window.walkLog.frames.slice(frame), presents: window.walkLog.presents.slice(present) }), begun);
+          trips.push({ from, to: projectOf(title), door: title, waitedMs, ...measure(drawn, begun) });
           return title;
         };
         while (visited.length < limit && !(!checkouts && titles.filter(title => projectOf(title) === large).length >= largeDoors))
@@ -308,8 +389,8 @@ for (const mode of [process.env.TOUCH ? 'touch' : 'keyboard']) {
         await shot('back-at-first-door');
         assert.equal(here, owner);
         const journey = await page.evaluate(() => {
-          const { surfaces, lostContexts, renderer } = window.walkLog;
-          return { surfaces: [...surfaces], lostContexts, renderer };
+          const { surfaces, hidden, rebuilt, lostContexts, renderer } = window.walkLog;
+          return { surfaces: [...surfaces], hidden: [...hidden], rebuilt: [...rebuilt], lostContexts, renderer };
         });
         if (projects[0].visit) {
           await walk.getByText('Find file', { exact: true }).click();
@@ -350,11 +431,10 @@ for (const mode of [process.env.TOUCH ? 'touch' : 'keyboard']) {
           }
         }
         load.push(loadavg()[0]);
-        const { frames, gaps, draws } = await page.evaluate(() => window.walkLog);
+        const { frames, gaps, presents } = await page.evaluate(() => window.walkLog);
         const crossings = trips.filter(trip => trip.from !== trip.to), along = trips.filter(trip => trip.from === trip.to);
-        const brief = ({ frames, ...trip }) => trip;
         const surveys = reads.filter(read => read.operationId === 'project-map' && read.ms).map(read => read.ms).sort((a, b) => a - b);
-        const report = { mode, doors: visited.length, distinct: new Set(visited).size, approachMs, draws, idleFrameMs: idleMs,
+        const report = { mode, doors: visited.length, distinct: new Set(visited).size, approachMs, presented: presents.length, idleFrameMs: idleMs,
           machine: { platform: process.platform, cpus: cpus().length, renderer: journey.renderer },
           files: Object.fromEntries(projects.map(({ id, root }) => [id, execFileSync('git', ['ls-files', '-z'],
             { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28 }).split('\0').length - 1])),
@@ -363,20 +443,22 @@ for (const mode of [process.env.TOUCH ? 'touch' : 'keyboard']) {
           journey, crossings: crossings.map(brief),
           gaps, load, waitedForNextDoorMs: { max: Math.max(...trace), over250: trace.filter(ms => ms > 250).length }, surveyMs: { count: surveys.length, p50: surveys[surveys.length >> 1], max: surveys.at(-1) },
           land: reads.filter(read => read.operationId === 'project-land').map(({ projectId, ok, ms }) => ({ projectId, ok, ms })), titles };
-        if (evidence) await writeFile(join(evidence, mode + '-reads.json'), JSON.stringify(reads.map(read => ({ ...read, at: read.at - reads[0].at }))));
-        if (evidence) await writeFile(join(evidence, mode + '-walk.json'), JSON.stringify({ ...report, trips: trips.map(brief) }, null, 1));
+        await keepReads();
+        await keep('walk', { ...report, trips: trips.map(brief) });
         t.diagnostic(JSON.stringify({ ...report, titles: titles.length }));
         assert.deepEqual(gaps, [], 'the ground was missing within sight of the walker');
-        assert.equal(journey.surfaces.length, 1, 'one canvas, scene and walker last the whole walk: ' + journey.surfaces.join(', '));
+        assert.equal(journey.surfaces.length, 1, 'one canvas, scene, walker and walk element last the whole walk: ' + journey.surfaces.join(', '));
+        assert.deepEqual(journey.rebuilt, [], 'a building was lost or built again while the walker was near it');
+        assert.deepEqual(journey.hidden, [], 'the canvas was hidden during the walk');
         assert.equal(journey.lostContexts, 0, 'the walk kept its WebGL context');
-        assert.deepEqual(trips.filter(trip => trip.jumps.length).map(brief), [], 'the walker jumped between two drawn frames');
+        assert.deepEqual(trips.filter(trip => trip.jumps.length || trip.cut).map(brief), [], 'the walker jumped between two frames on screen');
         if (!checkouts) assert.deepEqual(crossings.map(({ from, to }) => from + ' to ' + to),
           ['alder to birch', 'birch to cedar', 'cedar to birch', 'birch to alder']);
-        // Two drawn ends alone would look the same as a cut from one project to the next.
+        // Two ends alone would look the same as a cut from one project to the next.
         for (const { from, to, poses } of crossings)
-          assert.ok(poses >= 7, `only ${poses} poses were drawn from ${from} to ${to}`);
+          assert.ok(poses >= 7, `only ${poses} poses were shown from ${from} to ${to}`);
         assert.deepEqual(errors, []);
-      });
+      }));
     }));
   });
 }
