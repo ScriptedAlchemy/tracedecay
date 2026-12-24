@@ -1,0 +1,56 @@
+name: Bramblewick Blender round trip
+on:
+  pull_request:
+    types: [labeled]
+    paths:
+      - '.github/workflows/bramblewick-blender.yml'
+      - 'dashboard/scripts/bramblewick-blender/**'
+      - 'dashboard/src/workspaces/agents/squad/village/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  round-trip:
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'run-ci'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '26'
+          package-manager-cache: false
+      - uses: ./.github/actions/setup-pnpm
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.13'
+      - name: Verify and unpack Blender
+        working-directory: ${{ runner.temp }}
+        run: |
+          release=blender-5.2.3
+          archive="$release-linux-x64.tar.xz"
+          base=https://download.blender.org/release/Blender5.2
+          curl -fsSLO --retry 3 "$base/$release.sha256"
+          curl -fsSLO --retry 3 "$base/$archive"
+          grep -F " $archive" "$release.sha256" | sha256sum -c -
+          tar -xf "$archive"
+          echo "BLENDER_BIN=$PWD/$release-linux-x64/blender" >> "$GITHUB_ENV"
+      - name: Export the production rabbit and crossing
+        working-directory: dashboard
+        env:
+          BRAMBLEWICK_JOBS_DIR: ${{ runner.temp }}/models
+        run: |
+          node_modules/.bin/playwright install --with-deps chromium
+          node scripts/bramblewick-blender/catalog.cjs rabbit rabbit-source 42
+          node scripts/bramblewick-blender/catalog.cjs crossing harbor-source 17
+      - name: Reopen an edited model and verify the vessel clearance controls
+        working-directory: dashboard
+        env:
+          BRAMBLEWICK_JOBS_DIR: ${{ runner.temp }}/models
+        run: |
+          python -m pip install -r scripts/bramblewick-blender/requirements.txt
+          python scripts/bramblewick-blender/smoke.py rabbit-source harbor-source

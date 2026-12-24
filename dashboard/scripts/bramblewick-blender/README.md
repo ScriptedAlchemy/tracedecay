@@ -14,7 +14,7 @@ node scripts/bramblewick-blender/catalog.cjs collection "$BUILD/Bramblewick"
 
 Add `$BUILD/Blender` under Preferences → File Paths → Asset Libraries. Drag a collection from the Asset Browser, or open a shelf `.blend` to compare models. The shelf scales its display instances to fit; the collections retain their authored units. `streets.glb.gz` contains six overlapping building variants, so each has its own preview and draggable collection under **Building facades**. Roads and paving, pipes, signs and arrows are separate shelves.
 
-Blender renders each asset thumbnail while building the library. The artist collection requires four packed inputs. It includes the street and workshop runtime kits and the intermediate garden and house models. Pass a new directory to `collection`. If generation fails, rerun the command with the same destination.
+Blender renders each asset thumbnail while building the library. The artist collection requires five packed inputs. It includes the street, town gate and workshop runtime kits and the intermediate garden and house models. Pass a new directory to `collection`. If generation fails, rerun the command with the same destination.
 
 `collection.json` distinguishes installed models from intermediate exports and example presets. A preset is one pose at the recorded defaults, not evidence of a real file, request or PR. Identical exports share a file; alternate preset IDs are searchable Blender tags. Keep the original source and license with any external collection. Editing a shelf does not update the game.
 
