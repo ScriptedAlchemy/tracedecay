@@ -572,19 +572,14 @@ fn settle_commit_denied(
     for (prepared, commit_denied) in prepared.into_iter().zip(commit_denied) {
         let PreparedRequest { item, result } = prepared;
         let settled = if commit_denied {
-            interruption_outcome(
+            Ok(interruption_outcome(
                 &item.request,
                 item.probe.as_ref(),
                 RuntimeCancellationStageV1::BeforeCommit,
             )
-            .map_or_else(
-                || {
-                    Ok(RuntimeSubmitOutcomeV1::Unavailable {
-                        reason: UnavailableReasonV1::Faulted,
-                    })
-                },
-                Ok,
-            )
+            .unwrap_or(RuntimeSubmitOutcomeV1::Unavailable {
+                reason: UnavailableReasonV1::Faulted,
+            }))
         } else {
             match result {
                 PreparedResult::Final(result) => result,
