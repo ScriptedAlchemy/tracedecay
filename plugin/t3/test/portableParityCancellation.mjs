@@ -140,7 +140,10 @@ function windowsGate(info) {
           return { pid, ageMs: age };
         });
       }),
-      interrupt: child => helper.stdin.write(`interrupt ${child.pid}\n`),
+      interrupt: async child => {
+        helper.stdin.write(`interrupt ${child.pid}\n`);
+        await reply('interrupted');
+      },
       exited: async ms => {
         helper.stdin.write(`await ${Math.ceil(ms)}\n`);
         await within(reply('exited'), 'Checking that Git exited', ms + 5_000);
@@ -169,7 +172,7 @@ export async function reachEnumeration(gate, done) {
   return processes;
 }
 
-async function cancelDuringEnumeration(hold, { start, cancel, stop }) {
+async function cancelDuringEnumeration(hold, reader, { start, cancel, stop }) {
   const gate = await hold();
   try {
     const done = start();
@@ -177,8 +180,8 @@ async function cancelDuringEnumeration(hold, { start, cancel, stop }) {
     const at = performance.now();
     const budgetMs = cancelledGitAgeMs - Math.max(...processes.map(row => row.ageMs));
     assert.ok(budgetMs > 0, 'Git was already too old to tell cancellation from its own deadline');
-    cancel(gate);
-    const result = await within(done, 'Cancelling the query', budgetMs);
+    await within(Promise.resolve(cancel(gate)), `Sending cancellation to ${reader}`, budgetMs);
+    const result = await within(done, `Cancelling the ${reader} query`, Math.max(0, budgetMs - (performance.now() - at)));
     const elapsedMs = performance.now() - at;
     await gate.exited(Math.max(0, budgetMs - elapsedMs));
     return { result, elapsedMs, gitExitMs: performance.now() - at };
@@ -196,7 +199,7 @@ export const cancelParity = Effect.fn('cancelParity')(function* (checkout, stand
   const run = Effect.runPromiseExitWith(yield* Effect.context());
   return yield* Effect.promise(() => withEnumerationGate(checkout, async hold => {
     const controller = new AbortController();
-    const hosted = await cancelDuringEnumeration(hold, {
+    const hosted = await cancelDuringEnumeration(hold, 'hosted', {
       start: () => run(hostedQuery, { signal: controller.signal }),
       cancel: () => controller.abort(),
       stop: () => controller.abort(),
@@ -204,12 +207,12 @@ export const cancelParity = Effect.fn('cancelParity')(function* (checkout, stand
     assert.ok(Exit.hasInterrupts(hosted.result));
 
     let child, stdout = '', stderr = '';
-    const local = await cancelDuringEnumeration(hold, {
+    const local = await cancelDuringEnumeration(hold, 'standalone', {
       start: () => {
-        // On Windows, windowsHide gives the CLI its own console, so Ctrl+C
-        // reaches it and not the test runner.
+        // With piped stdio, windowsHide requests CREATE_NO_WINDOW. The helper
+        // needs a private console to deliver Ctrl+C to just the CLI.
         child = spawn(process.execPath, [standalone.cli, checkout, '--project-code', JSON.stringify(input)],
-          { env: standalone.env, cwd: standalone.root, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+          { env: standalone.env, cwd: standalone.root, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform === 'win32' });
         child.stdout.on('data', chunk => { stdout += chunk; });
         child.stderr.on('data', chunk => { stderr += chunk; });
         return once(child, 'close');

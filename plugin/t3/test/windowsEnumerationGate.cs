@@ -151,7 +151,10 @@ static class WindowsEnumerationGate {
       try {
         for (string command; (command = Console.ReadLine()) != null;) {
           string[] words = command.Split(' ');
-          if (words[0] == "interrupt") Interrupt(uint.Parse(words[1]));
+          if (words[0] == "interrupt") {
+            Interrupt(uint.Parse(words[1]));
+            Console.WriteLine("interrupted");
+          }
           else if (words[0] == "await") AwaitExit(processes, int.Parse(words[1]));
           else throw new ArgumentException(command);
         }
