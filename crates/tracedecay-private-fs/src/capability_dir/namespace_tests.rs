@@ -296,3 +296,37 @@ mod process_replacement {
         assert!(!foreign_path.join("published.sqlite").exists());
     }
 }
+
+#[cfg(any(unix, windows))]
+#[test]
+fn staged_generation_install_preserves_an_occupied_empty_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("sealed");
+    std::fs::create_dir(&root).unwrap();
+    let staged_name = OsStr::new(".staging-generation");
+    let installed_name = OsStr::new("generation");
+    let staged = root.join(staged_name);
+    let installed = root.join(installed_name);
+    let held = HeldDirectory::create_exclusive(&root, staged_name).unwrap();
+    held.write_new_file(OsStr::new("sealed.json"), b"built")
+        .unwrap();
+    std::fs::create_dir(&installed).unwrap();
+
+    let result =
+        super::install_held_child_directory_noreplace(&root, &held, staged_name, installed_name);
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+    assert!(
+        installed.is_dir(),
+        "an empty foreign target is not expendable"
+    );
+    assert_eq!(std::fs::read(staged.join("sealed.json")).unwrap(), b"built");
+
+    std::fs::remove_dir(&installed).unwrap();
+    super::install_held_child_directory_noreplace(&root, &held, staged_name, installed_name)
+        .unwrap();
+    assert!(!staged.exists());
+    assert_eq!(
+        std::fs::read(installed.join("sealed.json")).unwrap(),
+        b"built"
+    );
+}
