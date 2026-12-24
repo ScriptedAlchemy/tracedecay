@@ -68,8 +68,8 @@ FAKE_TRACEDECAY = textwrap.dedent(
                         continue
                     with open(path, encoding="utf-8") as indexed_source:
                         for line in indexed_source:
-                            for prefix in ("pub fn tracedecay_bench_hot_paths_edit_",
-                                           "def tracedecay_bench_hot_paths_edit_"):
+                            for prefix in ("pub fn tdprobe",
+                                           "def tdprobe"):
                                 if line.startswith(prefix):
                                     indexed_symbol = line.split("(", 1)[0].split()[-1]
                                     symbols[indexed_symbol] = os.path.relpath(path, ".")
@@ -194,7 +194,7 @@ class BenchHotPathsTests(unittest.TestCase):
         self.assertEqual(single[("edit_reconcile", "edit_to_ready")]["generation_id"], "generation.2")
         self.assertEqual(single[("edit_reconcile", "edited_file")]["path"], "src/lib.rs")
         self.assertRegex(single[("edit_reconcile", "edited_file")]["symbol"],
-                         r"^tracedecay_bench_hot_paths_edit_\d+$")
+                         r"^tdprobe[0-9a-f]+$")
         edit_ready = single[("edit_reconcile", "edit_to_ready")]
         self.assertEqual(
             single[("edit_reconcile", "sealed_source_work")]["unavailable"],
@@ -482,7 +482,7 @@ class BenchHotPathsTests(unittest.TestCase):
 
             def verify_indexed_symbol(name, args):
                 self.assertEqual(name, "tracedecay_search")
-                self.assertRegex(args["query"], r"^tracedecay_bench_hot_paths_edit_\d+$")
+                self.assertRegex(args["query"], r"^tdprobe[0-9a-f]+$")
                 self.assertIn(args["query"], (self.repo / "src" / "lib.rs").read_text())
                 events.append("symbol_visible")
                 payload = {"structuredContent": {
@@ -527,9 +527,9 @@ class BenchHotPathsTests(unittest.TestCase):
                 "the incremental-pass wall time must include file mutation before sync",
             )
             self.assertEqual(measured["peak_daemon_rss_kb"], 2048)
-            self.assertRegex(target.read_text(), r"pub fn tracedecay_bench_hot_paths_edit_\d+\(\) -> u64")
+            self.assertRegex(target.read_text(), r"pub fn tdprobe[0-9a-f]+\(\) -> u64")
             py_symbol, python_edit = module.Run.semantic_edit_source(Path("sample.py"), 123)
-            self.assertEqual(py_symbol, "tracedecay_bench_hot_paths_edit_123")
+            self.assertEqual(py_symbol, "tdprobe7b")
             compile("def existing():\n    return 1\n" + python_edit, "sample.py", "exec")
             self.assertEqual(run.generation, "generation.8")
 
@@ -671,7 +671,7 @@ class BenchHotPathsTests(unittest.TestCase):
 
             def search(name: str, args: dict) -> module.Call:
                 self.assertEqual(name, "tracedecay_search")
-                self.assertRegex(args["query"], r"^tracedecay_bench_hot_paths_edit_\d+$")
+                self.assertRegex(args["query"], r"^tdprobe[0-9a-f]+$")
                 self.assertIn(args["query"], (self.repo / "src" / "lib.rs").read_text())
                 attempt = len(attempted)
                 generation = ["generation.8", "generation.8", "generation.8", "generation.9"][attempt]
