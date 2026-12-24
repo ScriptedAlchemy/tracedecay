@@ -79,8 +79,9 @@ export const makeCodeEngines = ({ open, capacity = retainedCheckouts }) => Effec
     const slot = yield* retain(root);
     const { current } = slot;
     const changed = [], unchanged = [];
+    const unread = new Set(current?.indexed.coverage.notRead?.map(file => file.path));
     for (const { path, source, sha, pathRank } of rankedSources(snapshot.files)) {
-      if (!current?.directoryOnly && current?.roster.get(path) === sha) unchanged.push({ path, digest: 'sha256:' + sha, pathRank });
+      if (!current?.directoryOnly && !unread.has(path) && current?.roster.get(path) === sha) unchanged.push({ path, digest: 'sha256:' + sha, pathRank });
       else changed.push({ path, source, pathRank });
     }
     const indexed = yield* runNative(slot, engine => unchanged.length

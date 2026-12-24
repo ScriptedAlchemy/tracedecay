@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use napi::Result;
 use napi_derive::napi;
 use tracedecay_code_index::chunks::CodeIndexUnresolvedReferenceV1;
-use tracedecay_code_index::extract::is_declaration_kind;
+use tracedecay_code_index::extract::{ParseOutcomeV1, is_declaration_kind};
 use tracedecay_code_index::lineage::LineageSymbolRecordV1;
 use tracedecay_code_index::production::CodeIndexPublishedGenerationV1;
 use tracedecay_code_index::test_attribution::GenerationTestJoinDispositionV1;
@@ -60,7 +60,7 @@ pub(crate) struct Query {
 }
 
 #[napi(object, object_from_js = false)]
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Summary {
     pub nodes: u32,
     pub edges: u32,
@@ -86,6 +86,33 @@ pub struct Selection {
     pub path_search: Option<PathSearch>,
     pub unresolved_imports: bool,
     pub truncated: bool,
+}
+
+impl Selection {
+    /// The answer before any declaration is admitted. Only a census is
+    /// complete without one.
+    pub(crate) fn empty(summary: Summary, operation: Operation) -> Self {
+        let state = if operation == Operation::Status {
+            "not-required"
+        } else {
+            "unavailable"
+        };
+        Self {
+            summary,
+            state: state.to_owned(),
+            symbols: Vec::new(),
+            candidates: Vec::new(),
+            nodes: Vec::new(),
+            files: Vec::new(),
+            relations: Vec::new(),
+            unresolved: Vec::new(),
+            member_calls: None,
+            symbol_groups: None,
+            path_search: None,
+            unresolved_imports: false,
+            truncated: false,
+        }
+    }
 }
 
 #[napi(object, object_from_js = false)]
@@ -210,6 +237,11 @@ impl GenerationIndex {
         let mut sources = Vec::with_capacity(snapshot.len());
         let mut files = Vec::with_capacity(snapshot.len());
         let mut indexed_languages = BTreeSet::new();
+        let unread: HashSet<_> = sealed
+            .analysis_coverage()
+            .filter(|(_, batch)| matches!(batch.parse_outcome, ParseOutcomeV1::NotRead { .. }))
+            .map(|(path, _)| path)
+            .collect();
         let mut present = 0;
         for (index, row) in snapshot.iter().enumerate() {
             control.checkpoint()?;
@@ -218,7 +250,9 @@ impl GenerationIndex {
                 .filter(|view| &view.file == row)
                 .ok_or_else(|| native_error("sealed file differs from the prepared roster"))?;
             let mut source = None;
-            if row.disposition == SnapshotFileDispositionV1::Present {
+            if row.disposition == SnapshotFileDispositionV1::Present
+                && !unread.contains(row.logical_path.as_str())
+            {
                 present += 1;
                 let language = row
                     .language
@@ -402,6 +436,22 @@ impl GenerationIndex {
         ))
     }
 
+    pub(crate) fn indexed_count(&self) -> u32 {
+        self.summary.files
+    }
+
+    pub(crate) fn admitted(&self, path: &str) -> bool {
+        self.file(path).is_some_and(|file| self.admitted_file(file))
+    }
+
+    pub(crate) fn admitted_file(&self, file: usize) -> bool {
+        self.files[file].1
+    }
+
+    pub(crate) fn file_of(&self, symbol: usize) -> Option<usize> {
+        Some(self.anchors[symbol].as_ref()?.file)
+    }
+
     fn file(&self, path: &str) -> Option<usize> {
         self.sealed
             .snapshot()
@@ -459,35 +509,20 @@ impl GenerationIndex {
             query,
             control,
             limit: query.limit,
-            result: Selection {
-                summary: self.summary.clone(),
-                state: "unavailable".to_owned(),
-                symbols: Vec::new(),
-                candidates: Vec::new(),
-                nodes: Vec::new(),
-                files: Vec::new(),
-                relations: Vec::new(),
-                unresolved: Vec::new(),
-                member_calls: None,
-                symbol_groups: None,
-                path_search: None,
-                unresolved_imports: false,
-                truncated: false,
-            },
+            result: Selection::empty(self.summary.clone(), query.operation),
             rows: HashSet::new(),
             ids: HashSet::new(),
             edges: HashSet::new(),
             paths: HashSet::new(),
         };
         if query.operation == Operation::Status {
-            render.result.state = "not-required".to_owned();
             return Ok(render.result);
         }
         let admitted = |selector: &Selector| {
             selector
                 .path
                 .as_ref()
-                .is_none_or(|path| self.file(path).is_some_and(|file| self.files[file].1))
+                .is_none_or(|path| self.admitted(path))
         };
         // Reachability is unknown, not empty, once attribution was skipped.
         if !self.files.iter().any(|&(_, admitted)| admitted)

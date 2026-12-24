@@ -290,16 +290,18 @@ impl StaticLanguageRegistry {
             // bindings from references in defaults and generic bounds.
             // TypeScript v18 (Svelte and Astro v14) binds calls to immutable
             // function expressions and imported Effect.fn wrappers.
+            // Every language moved once more when call names became bounded
+            // and parser work limited, since either can change a file's rows.
             let extractor_revision = match language.as_str() {
-                "rust" => 21,
-                "typescript" => 18,
-                "svelte" | "astro" => 14,
-                "go" => 10,
-                "java" => 8,
-                "ruby" | "protobuf" | "python" => 7,
-                "sql" | "dart" | "kotlin" | "csharp" => 6,
-                "c" | "cpp" | "metal" | "objc" | "glsl" | "pascal" | "qbasic" | "quickbasic" => 6,
-                _ => 5,
+                "rust" => 22,
+                "typescript" => 19,
+                "svelte" | "astro" => 15,
+                "go" => 11,
+                "java" => 9,
+                "ruby" | "protobuf" | "python" => 8,
+                "sql" | "dart" | "kotlin" | "csharp" => 7,
+                "c" | "cpp" | "metal" | "objc" | "glsl" | "pascal" | "qbasic" | "quickbasic" => 7,
+                _ => 6,
             };
             let descriptor = LanguageDescriptorV1 {
                 language: LanguageId::new(language.clone())
@@ -489,7 +491,7 @@ mod tests {
         assert!(rust.stable_member_spans);
         assert!(rust.capabilities.extraction);
         assert_eq!(rust.root_markers, vec!["Cargo.toml".to_owned()]);
-        assert_eq!(rust.extractor_revision.as_str(), "extractor.rust.v21");
+        assert_eq!(rust.extractor_revision.as_str(), "extractor.rust.v22");
 
         assert_eq!(
             registry

@@ -1,5 +1,5 @@
 use tracedecay_code_extraction::incremental::{
-    ParseCompleteness, ParseDocumentIdentity, ParsePartialReason,
+    ParseCompleteness, ParseDocumentIdentity, ParseError, ParsePartialReason,
 };
 use tracedecay_code_extraction::{
     ExtractionArtifactV1, LanguageExtractor as ParserLanguageExtractor, SchemaEvidenceIssueV1,
@@ -38,7 +38,7 @@ pub(super) fn parse_for_indexing(
     );
     let admitted = || !control.is_cancelled() && !control.is_deadline_exceeded();
     let source = &source[..parsed_len];
-    let (report, mut extraction) = if retain_parse {
+    let parsed = if retain_parse {
         retained_parses.parse_and_extract_artifact_for_revision_with_control(
             identity,
             language.as_str(),
@@ -46,7 +46,7 @@ pub(super) fn parse_for_indexing(
             parser,
             extractor_revision,
             Some(&admitted),
-        )?
+        )
     } else {
         retained_parses.parse_and_extract_artifact_unretained_with_control(
             identity,
@@ -54,7 +54,18 @@ pub(super) fn parse_for_indexing(
             source,
             parser,
             Some(&admitted),
-        )?
+        )
+    };
+    let (report, mut extraction) = match parsed {
+        Ok(parsed) => parsed,
+        Err(
+            error @ (ParseError::WorkLimit
+            | ParseError::ParseFailed
+            | ParseError::SourceTooLarge { .. }),
+        ) => {
+            return Ok((ExtractionArtifactV1::unread(error.to_string()), 0));
+        }
+        Err(error) => return Err(error.into()),
     };
     if let ParseCompleteness::Partial { reasons } = report.completeness {
         // A statement terminator the parser inserted inside an extracted

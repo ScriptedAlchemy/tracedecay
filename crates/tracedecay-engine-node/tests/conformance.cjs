@@ -215,7 +215,8 @@ test('declaration discovery uses native parsers without replacing a sealed graph
   ]);
   assert.throws(() => engine.declarationNames([{ ...target, path: '../lib.rs' }]), { code: 'InvalidArg' });
   assert.throws(() => engine.declarationNames(new Array(513)), { code: 'InvalidArg' });
-  assert.throws(() => engine.declarationNames([{ ...target, source: 'a'.repeat(1_048_577) }]), { code: 'InvalidArg' });
+  const [oversized] = await engine.declarationNames([{ ...target, source: 'a'.repeat(1_048_577) }]);
+  assert.deepEqual([oversized.path, oversized.partial, oversized.names], [target.path, true, []]);
   const pending = engine.declarationNames(Array.from({ length: 64 }, (_, i) =>
     ({ path: 'f' + i + '.ts', source: 'export function read() {}\n'.repeat(250) })));
   assert.throws(() => engine.index([target]), /in-flight/);
@@ -231,7 +232,6 @@ test('admission rejects invalid and oversized source rosters', async t => {
     assert.throws(() => engine.index([{ path, source: '' }]), { code: 'InvalidArg' });
   }
   assert.throws(() => engine.index(new Array(513)), { code: 'InvalidArg' });
-  assert.throws(() => engine.index([{ path: 'src/lib.rs', source: 'a'.repeat(1_048_577) }]), { code: 'InvalidArg' });
   assert.throws(() => engine.index([
     { path: 'src/lib.rs', source: 'fn first() {}' },
     { path: 'src/lib.rs', source: 'fn second() {}' },
@@ -240,6 +240,67 @@ test('admission rejects invalid and oversized source rosters', async t => {
   const indexed = await engine.index([{ path: 'src/lib.rs', source: 'fn first() {}' }]);
   assert.equal(indexed.coverage.filesIndexed, 1);
   assert.equal((await engine.impact('src/lib.rs')).selection, 'file');
+});
+
+test('a roster with no readable source explains every file and stays usable', async t => {
+  const engine = new CodeEngine('fixture.unread', 'checkout');
+  t.after(() => engine.close());
+  const target = { path: 'lib.rs', source: 'pub fn target() {}' };
+  const notes = { path: 'notes.unknown', source: 'plain text' };
+  const head = 'a'.repeat(40);
+  const first = await engine.index([target], head);
+  const unread = await engine.index([notes, { ...target, source: ' '.repeat(1_048_577) }], head);
+  assert.notEqual(unread.generation, first.generation);
+  assert.equal(unread.headCommit, head);
+  assert.deepEqual(unread.coverage.notRead, [{ path: target.path, reason: 'source exceeds the 1 MiB file limit' }]);
+  assert.deepEqual([unread.coverage.filesListed, unread.coverage.filesIndexed, unread.coverage.filesUnsupported], [2, 0, 1]);
+
+  // No row of the replaced generation can answer for the unread file.
+  const { notRead, ...rows } = await engine.facts();
+  assert.deepEqual(notRead, []);
+  for (const list of Object.values(rows)) assert.deepEqual(list, []);
+  const impact = await engine.impact(target.path);
+  assert.deepEqual([impact.generation, impact.selection, impact.sourceDigest],
+    [unread.generation, 'file_not_indexed', undefined]);
+  assert.equal((await engine.syntax(target.path)).state, 'not-indexed');
+  const status = await engine.selectProjectCodeV1('status', 1, 1);
+  assert.deepEqual([status.state, status.summary.files], ['not-required', 0]);
+  assert.equal((await engine.selectProjectCodeV1('symbols', 1, 1, target.path)).state, 'unavailable');
+
+  const next = await engine.indexRetained([target], [{ path: notes.path, digest: digest(notes.source) }], head);
+  assert.equal(next.coverage.filesIndexed, 1);
+  assert.deepEqual((await engine.facts()).symbols.map(row => row.name), ['target']);
+});
+
+test('files past the transfer budget leave their siblings whole and are named', async t => {
+  const engine = new CodeEngine('fixture.transfer', 'checkout');
+  t.after(() => engine.close());
+  // Even without signatures, 15,000 functions at 256 bytes plus two
+  // names of at least 190 bytes each exceed the 8 MiB facts budget.
+  const largeFiles = 10;
+  const files = Array.from({ length: largeFiles }, (_, file) => ({ path: `large${file}.rs`,
+    source: Array.from({ length: 1500 }, (_, row) => `fn f${file}_${row}_${'a'.repeat(190)}() {}`).join('\n') }));
+  files.push({ path: 'small.rs', source: 'pub fn small() {}\nfn caller() { small(); }' });
+  const { coverage } = await engine.index(files);
+  assert.equal(coverage.filesIndexed, files.length);
+  assert.deepEqual(coverage.notRead, []);
+  const facts = await engine.facts();
+  const kept = facts.files.map(row => row.path), left = facts.notRead.map(row => row.path);
+  assert.ok(left.length > 0 && left.length < largeFiles,
+    `expected partial transfer, kept ${kept.length} files and omitted ${left.length}`);
+  assert.ok(kept.includes('small.rs'));
+  assert.deepEqual([...kept, ...left].sort(), files.map(row => row.path).sort());
+  for (const { reason } of facts.notRead) assert.match(reason, /8 MiB transfer budget/);
+  for (const path of kept.filter(path => path !== 'small.rs')) {
+    assert.equal(facts.symbols.filter(row => row.path === path && row.kind === 'function').length, 1500);
+  }
+  const ids = new Set(facts.symbols.map(row => row.id));
+  assert.ok(facts.symbols.every(row => kept.includes(row.path)));
+  assert.ok(facts.relations.every(edge => ids.has(edge.source) && ids.has(edge.target)));
+  assert.ok(facts.relations.some(edge => edge.kind === 'calls'));
+  assert.deepEqual(await engine.facts(), facts);
+  // Only this transfer was limited. The generation still answers for the file.
+  assert.equal((await engine.impact(left[0])).selection, 'file');
 });
 
 test('failed jobs reject cancellation while their promises settle', async t => {
