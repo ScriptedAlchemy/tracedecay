@@ -1858,10 +1858,9 @@ impl RustExtractor {
                             let named_callee = Self::callee_path(state, callee);
                             let (callee_name, position) = match receiver {
                                 Some((value, field)) => (
-                                    format!(
-                                        "{}.{}",
+                                    crate::common::member_call(
                                         state.node_text(value),
-                                        state.node_text(field)
+                                        state.node_text(field),
                                     ),
                                     field.start_position(),
                                 ),

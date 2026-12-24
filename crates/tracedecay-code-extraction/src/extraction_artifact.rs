@@ -448,6 +448,17 @@ pub struct ExtractionArtifactV1 {
 }
 
 impl ExtractionArtifactV1 {
+    /// A failed file contributes no declarations, imports or other evidence.
+    pub fn unread(reason: String) -> Self {
+        Self::from_result(ExtractionResult {
+            nodes: Vec::new(),
+            edges: Vec::new(),
+            unresolved_refs: Vec::new(),
+            errors: vec![reason],
+            duration_ms: 0,
+        })
+    }
+
     pub(crate) fn from_result(result: ExtractionResult) -> Self {
         Self {
             result,

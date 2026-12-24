@@ -281,6 +281,8 @@ pub enum ParseError {
     GrammarRejected { language_id: String, detail: String },
     #[error("Tree-sitter parsing exceeded {limit:?}")]
     TimedOut { limit: Duration },
+    #[error("parser work limit exceeded")]
+    WorkLimit,
     #[error("Tree-sitter did not produce a syntax tree")]
     ParseFailed,
 }
@@ -794,6 +796,27 @@ fn validate_prepared_source(source: &str, prepared: &str) -> Result<(), ParseErr
     Ok(())
 }
 
+/// Discovery and full extraction use the same work bound and repairs as indexing.
+pub(crate) fn parse_fresh(
+    parser: &mut Parser,
+    key: &str,
+    source: &str,
+) -> Result<Tree, ParseError> {
+    let limits = ParseLimits {
+        max_parse_time: Duration::MAX,
+        ..ParseLimits::default()
+    };
+    parse_with_deadline(
+        parser,
+        recovery::Grammar::for_key(key),
+        source,
+        None,
+        limits,
+        None,
+    )
+    .map(|parsed| parsed.tree)
+}
+
 fn parse_with_deadline(
     parser: &mut Parser,
     grammar: recovery::Grammar,
@@ -810,10 +833,15 @@ fn parse_with_deadline(
         let (source, incomplete) = fitted
             .as_ref()
             .map_or((source, false), |fit| (fit.text.as_str(), fit.incomplete));
-        let tree =
-            parse_with_deadline_unmeasured(parser, source, old_tree, limits, control, started)?;
+        // Share fuel across recovery, depth repairs and scheduling quanta.
+        // Count scanner input refills too: one token can scan the file repeatedly
+        // without returning to Tree-sitter's parser progress callback.
+        let fuel = std::cell::Cell::new(4096 + source.len() / 2);
+        let tree = parse_with_deadline_unmeasured(
+            parser, source, old_tree, limits, control, started, &fuel,
+        )?;
         let mut parse = |candidate: &str| {
-            parse_with_deadline_unmeasured(parser, candidate, None, limits, control, started)
+            parse_with_deadline_unmeasured(parser, candidate, None, limits, control, started, &fuel)
         };
         let (tree, repaired) = grammar.retry(source, tree, &mut parse)?;
         let (tree, nested_too_deeply) = crate::depth::limit(source, tree, parse)?;
@@ -840,6 +868,7 @@ fn parse_with_deadline_unmeasured(
     limits: ParseLimits,
     control: Option<&dyn Fn() -> bool>,
     started: Instant,
+    fuel: &std::cell::Cell<usize>,
 ) -> Result<Tree, ParseError> {
     if limits.max_parse_time.is_zero()
         || (control.is_none() && started.elapsed() >= limits.max_parse_time)
@@ -849,6 +878,10 @@ fn parse_with_deadline_unmeasured(
         });
     }
     let bytes = source.as_bytes();
+    let exhausted = || {
+        fuel.set(fuel.get().saturating_sub(1));
+        fuel.get() == 0
+    };
     loop {
         if control.is_some_and(|admitted| !admitted()) {
             parser.reset();
@@ -866,7 +899,7 @@ fn parse_with_deadline_unmeasured(
         let mut progress = |_: &tree_sitter::ParseState| {
             interrupted = control.is_some_and(|admitted| !admitted());
             timed_out = quantum_started.elapsed() >= limits.max_parse_time;
-            if interrupted || timed_out {
+            if exhausted() || interrupted || timed_out {
                 ControlFlow::Break(())
             } else {
                 ControlFlow::Continue(())
@@ -874,10 +907,21 @@ fn parse_with_deadline_unmeasured(
         };
         let options = ParseOptions::new().progress_callback(&mut progress);
         let tree = parser.parse_with_options(
-            &mut |offset, _| bytes.get(offset..).unwrap_or(&[]),
+            &mut |offset, _| {
+                if exhausted() {
+                    return &bytes[..0];
+                }
+                let rest = bytes.get(offset..).unwrap_or(&[]);
+                &rest[..rest.len().min(512)]
+            },
             old_tree,
             Some(options),
         );
+        // A scanner that saw synthetic EOF may still have returned a tree.
+        if fuel.get() == 0 {
+            parser.reset();
+            return Err(ParseError::WorkLimit);
+        }
         if let Some(tree) = tree {
             return Ok(tree);
         }
@@ -1152,6 +1196,27 @@ fn grammar_key<'a>(language_id: &'a str, logical_path: &str) -> &'a str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(feature = "medium-grammars", feature = "large-grammars"))]
+    #[test]
+    fn exhausted_scanner_input_cannot_publish_a_truncated_tree() {
+        let grammar = ts_provider::try_language("rust").unwrap();
+        let mut parser = parser_for("rust", &grammar).unwrap();
+        let source = format!("/*{}*/ fn intact() {{}}", "x".repeat(4096));
+        let fuel = std::cell::Cell::new(2);
+        let parsed = parse_with_deadline_unmeasured(
+            &mut parser,
+            &source,
+            None,
+            ParseLimits::default(),
+            Some(&|| true),
+            Instant::now(),
+            &fuel,
+        );
+        assert!(matches!(parsed, Err(ParseError::WorkLimit)));
+        let tree = parse_fresh(&mut parser, "rust", &source).unwrap();
+        assert_eq!(tree.root_node().end_byte(), source.len());
+    }
 
     #[test]
     fn minimal_edit_is_confined_to_the_changed_token() {

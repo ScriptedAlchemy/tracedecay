@@ -12,8 +12,7 @@ use tracedecay_code_index::extract::{SyntaxRead, syntax_rows};
 use tracedecay_code_index::languages::{LanguageRegistry, StaticLanguageRegistry};
 use tracedecay_code_index::lineage::LineageSymbolRecordV1;
 use tracedecay_domain::{
-    CanonicalRelationEdgeV1, CodeSnapshotFileV1, SnapshotFileDispositionV1, SourceSpan,
-    SymbolOccurrenceId,
+    CanonicalRelationEdgeV1, CodeSnapshotFileV1, SourceSpan, SymbolOccurrenceId,
 };
 
 use crate::capture::PreparedFile;
@@ -133,20 +132,15 @@ pub struct Syntax {
     pub nodes: Uint32Array,
 }
 
-pub(crate) fn syntax(
-    prepared: &BTreeMap<String, PreparedFile>,
-    path: &str,
-    control: &Control,
-) -> Result<Syntax> {
+pub(crate) fn syntax(prepared: Option<&PreparedFile>, control: &Control) -> Result<Syntax> {
     let unread = |state: &str| Syntax {
         state: state.to_owned(),
         digest: None,
         names: Vec::new(),
         nodes: Uint32Array::new(Vec::new()),
     };
-    let Some((row, captured, language)) = prepared
-        .get(path)
-        .and_then(|row| Some((row, row.captured.as_ref()?, row.file.language.as_ref()?)))
+    let Some((row, captured, language)) =
+        prepared.and_then(|row| Some((row, row.captured.as_ref()?, row.file.language.as_ref()?)))
     else {
         return Ok(unread("not-indexed"));
     };
@@ -293,7 +287,7 @@ pub(crate) fn read(
     };
     let mut files = Vec::new();
     for row in &sealed.snapshot().files {
-        if row.disposition != SnapshotFileDispositionV1::Present {
+        if !index.admitted(&row.logical_path) {
             continue;
         }
         charge(128 + row.logical_path.len())?;

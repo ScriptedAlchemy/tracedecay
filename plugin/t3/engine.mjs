@@ -1059,7 +1059,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       const unused = graph.reviewUnused ? yield* unusedFunctions(root, snapshot.files.map(file => file.path), facts, current.indexed)
         .pipe(Effect.orElseSucceed(() => ({ withheld: true }))) : undefined;
       const checked = yield* verifySnapshot;
-      return checked ? yield* Effect.tryPromise(() => repositoryGraph(graph, facts, checked, unused)) :
+      return checked ? yield* Effect.tryPromise(() => repositoryGraph(graph, facts, checked, current.indexed.coverage, unused)) :
         unavailableGraph(graph, 'stale');
     }
     if (code) {
@@ -1160,12 +1160,12 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       return { ...structuredClone(retained.mapSample.result), observedAt: Date.now() };
     }
     return yield* engines.temporary(checkout.root, native => Effect.gen(function* () {
-      yield* native(engine => engine.index(rankedSources(snapshot.files).map(
+      const { coverage } = yield* native(engine => engine.index(rankedSources(snapshot.files).map(
         ({ path, source, pathRank }) => ({ path, source, pathRank })), snapshot.head));
       const facts = yield* native(engine => engine.facts(true));
       const checked = yield* verify;
       if (!checked) return stale();
-      const result = yield* Effect.tryPromise(() => repositoryGraph(graph, facts, checked));
+      const result = yield* Effect.tryPromise(() => repositoryGraph(graph, facts, checked, coverage));
       if (result.state === 'partial') retained.mapSample = { key, result: structuredClone(result) };
       return result;
     }));
@@ -1577,13 +1577,19 @@ const collectPlaces = Effect.fn('TraceDecay.collectPlaces')(function* (root, sna
     native.push({ path: request.path, digest: files[0].sha, status: 'unsupported', definitions: [], diagnostics: [],
       limitations: ['No supported source analyzer is available for this file type or encoding.'] });
   } else if (inputs.length) {
-    yield* runNative(engine => engine.index(inputs.map(({ path, source, pathRank }) =>
+    const { coverage } = yield* runNative(engine => engine.index(inputs.map(({ path, source, pathRank }) =>
       ({ path, source: source.toString('utf8'), pathRank })), head));
     const facts = yield* runNative(engine => engine.facts(false));
     const indexed = sourceEvidence(facts.files, snapshot);
+    const unread = new Map(coverage.notRead?.map(({ path, reason }) => [path, reason]));
     const symbols = Map.groupBy(facts.symbols, row => row.path);
     for (const file of inputs) {
       const view = indexed.get(file.path);
+      if (unread.has(file.path)) {
+        native.push({ path: file.path, digest: file.sha, read: false, status: 'failed', definitions: [], diagnostics: [],
+          limitations: [unread.get(file.path)] });
+        continue;
+      }
       if (!view) continue;
       if (scripts.has(placeSuffix(file.path))) entries.push({ path: file.path, text: file.source.toString('utf8') });
       else {
@@ -1680,7 +1686,9 @@ function projectReport(checkoutPath, operation, languages, snapshot, current) {
   if (coverage?.edgeAbstentions) limitations.push(coverage.edgeAbstentions + ' parser relations could not be bound.');
   if (coverage?.testAttributionLimited) limitations.push('Native test attribution exceeded its work budget.');
   const filesListed = stale ? current.listed : snapshot.listed;
-  const filesFailed = stale ? current.failed : snapshot.failed;
+  const notRead = coverage?.notRead ?? [];
+  const filesFailed = (stale ? current.failed : snapshot.failed) + notRead.length;
+  for (const { path, reason } of notRead) limitations.push(`${path} was not read because ${reason}.`);
   const { oversized, limited } = stale ? current : snapshot;
   if (oversized) limitations.push(`${oversized} source ${oversized === 1 ? 'file' : 'files'} exceeded the 1 MiB per-file limit.`);
   if (limited) limitations.push('Declaration discovery reached its input budget. Some source files were omitted.');
@@ -1851,7 +1859,7 @@ async function streetBuildings(paths, sources, indexed, nodes, edges) {
   return buildings;
 }
 
-async function repositoryGraph(query, facts, snapshot, unused) {
+async function repositoryGraph(query, facts, snapshot, coverage, unused) {
   const indexed = sourceEvidence(facts.files, snapshot);
   if (!indexed.size) return unavailableGraph(query, 'unavailable', snapshot.listed);
   const sources = new Map(snapshot.files.map(file => [file.path, file]));
@@ -1936,6 +1944,7 @@ async function repositoryGraph(query, facts, snapshot, unused) {
     'Partial native graph sampled across visible paths: at most 64 files and 512 KiB of source.',
     'Edges project verified canonical static relations and resolved imports; they do not record agent travel.',
   ];
+  for (const { path, reason } of coverage.notRead ?? []) limitations.push(`${path} was not read because ${reason}.`);
   if (indexed.size < snapshot.files.length) limitations.push('Some captured files had no matching native source digest.');
   if (snapshot.failed) limitations.push('Some source files could not be read safely.');
   if (conflicts.size) limitations.push('Conflicting native node identities and their relations are excluded.');
@@ -2156,6 +2165,7 @@ const unusedFunctions = Effect.fn('TraceDecay.unusedFunctions')(function* (root,
     if (typeof row.potentialTest !== 'boolean') eligible.delete(row.path);
   }
   // Earlier engines only report a total. Never guess which path was damaged.
+  if (coverage.notRead?.length) return { withheld: true };
   if (coverage.filesPartial) {
     if (partialPaths?.length !== coverage.filesPartial) eligible.clear();
     else for (const path of partialPaths) eligible.delete(path);

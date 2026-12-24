@@ -29,7 +29,15 @@ const RESULT_LIMIT: usize = 256;
 
 #[napi(object, object_from_js = false)]
 #[derive(Clone)]
+pub struct NotRead {
+    pub path: String,
+    pub reason: String,
+}
+
+#[napi(object, object_from_js = false)]
+#[derive(Clone)]
 pub struct Coverage {
+    pub not_read: Vec<NotRead>,
     pub state: String,
     pub scope: String,
     pub relation_semantics: String,
@@ -86,7 +94,11 @@ pub(crate) fn build_generation(
     memory: &Arc<ProcessResidentMemoryV1>,
     control: &Control,
 ) -> Result<(Generation, Indexed)> {
-    let Capture { snapshot, prepared } = capture(
+    let Capture {
+        snapshot,
+        prepared,
+        mut not_read,
+    } = capture(
         files,
         previous.map(|generation| &generation.prepared),
         scope.repository.clone(),
@@ -214,12 +226,23 @@ pub(crate) fn build_generation(
         .ok_or_else(|| native_error("invalid test provider state"))?
         .to_owned();
     let files = &sealed.snapshot().files;
+    let listed = files.len() + not_read.len();
+    not_read.extend(sealed.analysis_coverage().filter_map(
+        |(path, batch)| match &batch.parse_outcome {
+            ParseOutcomeV1::NotRead { reason } => Some(NotRead {
+                path: path.to_owned(),
+                reason: reason.clone(),
+            }),
+            _ => None,
+        },
+    ));
     let coverage = Coverage {
         state: "partial".to_owned(),
         scope: "supplied_files".to_owned(),
         relation_semantics: "static_candidates".to_owned(),
-        files_listed: files.len() as u32,
-        files_indexed: sealed.analysis_coverage().count() as u32,
+        files_listed: listed as u32,
+        files_indexed: index.indexed_count(),
+        not_read,
         files_partial: sealed.coverage().files_partial as u32,
         files_unsupported: files
             .iter()
@@ -262,7 +285,12 @@ impl Generation {
     }
 
     pub(crate) fn syntax(&self, path: &str, control: &Control) -> Result<Syntax> {
-        facts::syntax(&self.prepared, path, control)
+        facts::syntax(
+            self.prepared
+                .get(path)
+                .filter(|_| self.index.admitted(path)),
+            control,
+        )
     }
 
     pub(crate) fn select(&self, query: &Query, control: &Control) -> Result<Selection> {
@@ -290,7 +318,7 @@ impl Generation {
             .prepared
             .get(path)
             .map(|row| &row.file)
-            .filter(|file| file.disposition == SnapshotFileDispositionV1::Present)
+            .filter(|_| self.index.admitted(path))
         else {
             return Ok(result);
         };

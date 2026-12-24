@@ -338,3 +338,44 @@ test('unrelated member sites cannot hide receiver suggestions or make a test rea
     assert.ok((await read(operation)).edges.every(edge => edge.evidenceGrade !== 'heuristic-candidate'));
   }
 });
+
+test('file limits preserve both neighboring declarations and explain omissions', async t => {
+  const engine = new CodeEngine('isolation', 'fixture');
+  t.after(() => engine.close());
+  const files = [
+    { path: 'a.rs', source: 'pub fn before() {}' },
+    { path: 'b.rs', source: ' '.repeat(1024 * 1024 + 1) },
+    { path: 'c.rs', source: 'fn crowded() { ' + 'unknown();\n'.repeat(9000) + '}' },
+    { path: 'd.rs', source: 'pub fn after() {}' },
+    { path: 'nested.swift', source: '/*'.repeat(5000) },
+  ];
+  const { coverage } = await engine.index(files);
+  assert.equal(coverage.filesListed, 5);
+  assert.equal(coverage.filesIndexed, 2);
+  const reasons = new Map(coverage.notRead.map(row => [row.path, row.reason]));
+  assert.match(reasons.get('nested.swift'), /work limit/);
+  assert.match(reasons.get('b.rs'), /1 MiB/);
+  assert.match(reasons.get('c.rs'), /facts.*budget/);
+  const facts = await engine.facts(false);
+  assert.deepEqual(facts.files.map(file => file.path).sort(), ['a.rs', 'd.rs']);
+  for (const name of ['before', 'after']) assert.ok(facts.symbols.some(row => row.name === name));
+  assert.equal(facts.unresolved.length, 0);
+  assert.equal((await engine.syntax('c.rs')).state, 'not-indexed');
+});
+
+test('long method chains leave bounded qualified calls alongside other files', async t => {
+  const engine = new CodeEngine('chains', 'fixture');
+  t.after(() => engine.close());
+  const chain = 'x' + '.m()'.repeat(3000);
+  const { coverage } = await engine.index([
+    { path: 'a.rs', source: 'fn rust() { ' + chain + '; }' },
+    { path: 'B.java', source: 'class B { void run() { ' + chain + '; } }' },
+    { path: 'c.rb', source: 'def ruby\n  ' + chain + '\nend' },
+    { path: 'd.ts', source: definition },
+  ]);
+  assert.equal(coverage.filesIndexed, 4);
+  const facts = await engine.facts(false);
+  assert.ok(facts.symbols.some(row => row.name === 'greet'));
+  assert.ok(facts.unresolved.some(row => row.name === '….m'));
+  assert.ok(facts.unresolved.every(row => Buffer.byteLength(row.name) <= 130));
+});

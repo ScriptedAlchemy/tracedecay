@@ -1173,7 +1173,9 @@ impl DeterministicCodeChunker {
 
         let partial_reason = match &batch.parse_outcome {
             ParseOutcomeV1::Complete => String::new(),
-            ParseOutcomeV1::Partial { reason } => reason.clone(),
+            ParseOutcomeV1::Partial { reason } | ParseOutcomeV1::NotRead { reason } => {
+                reason.clone()
+            }
         };
         self.build_partial_artifacts(
             file,
@@ -1327,7 +1329,11 @@ impl DeterministicCodeChunker {
         edges.extend(same_file_edges);
         edges.sort_by(|left, right| canonical_edge_key(left).cmp(&canonical_edge_key(right)));
 
-        let eligibility = if partial_reason.is_empty() {
+        let eligibility = if matches!(batch.parse_outcome, ParseOutcomeV1::NotRead { .. }) {
+            CodeSearchEligibilityV1::Excluded {
+                reason: partial_reason,
+            }
+        } else if partial_reason.is_empty() {
             CodeSearchEligibilityV1::Eligible
         } else {
             CodeSearchEligibilityV1::Partial {

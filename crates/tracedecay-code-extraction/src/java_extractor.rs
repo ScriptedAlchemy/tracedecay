@@ -1468,7 +1468,7 @@ impl JavaExtractor {
             // Optionally prefix with the object.
             if let Some(obj_node) = node.child_by_field_name("object") {
                 let obj = state.node_text(obj_node);
-                return format!("{obj}.{name}");
+                return crate::common::member_call(obj, name);
             }
             return name.to_string();
         }

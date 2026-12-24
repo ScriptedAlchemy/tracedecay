@@ -15,6 +15,7 @@ use tracedecay_domain::{
     validate_code_logical_path,
 };
 
+use crate::generation::NotRead;
 use crate::{Control, invalid_input, native_error, production_error};
 
 pub(crate) const MAX_PATH_BYTES: usize = 4096;
@@ -28,6 +29,7 @@ pub(crate) struct SourceFile {
 }
 
 enum SourceInput {
+    TooLarge,
     Read(String),
     Retained(ContentDigest),
 }
@@ -43,23 +45,35 @@ pub struct DiscoveryFile {
 pub(crate) fn discover(files: Vec<SourceFile>, control: &Control) -> Result<Vec<DiscoveryFile>> {
     let inputs = files
         .iter()
-        .map(|file| match &file.input {
-            SourceInput::Read(text) => Ok((file.path.as_str(), text.as_str())),
-            SourceInput::Retained(_) => Err(invalid_input("discovery requires source bodies")),
+        .filter_map(|file| match &file.input {
+            SourceInput::TooLarge => None,
+            SourceInput::Read(text) => Some(Ok((file.path.as_str(), text.as_str()))),
+            SourceInput::Retained(_) => {
+                Some(Err(invalid_input("discovery requires source bodies")))
+            }
         })
         .collect::<Result<Vec<_>>>()?;
-    let discovered = discover_declarations(&inputs, control).map_err(production_error)?;
+    let mut discovered = discover_declarations(&inputs, control)
+        .map_err(production_error)?
+        .into_iter();
     let mut remaining = MAX_SOURCE_BYTES;
     let mut rows = Vec::with_capacity(files.len());
-    for (file, hints) in files.into_iter().zip(discovered) {
+    for file in files {
         control.checkpoint()?;
         let mut row = DiscoveryFile {
             path: file.path,
             language: None,
             names: Vec::new(),
-            partial: false,
+            partial: matches!(file.input, SourceInput::TooLarge),
         };
-        if let Some(hints) = hints {
+        if row.partial {
+            rows.push(row);
+            continue;
+        }
+        if let Some(hints) = discovered
+            .next()
+            .ok_or_else(|| native_error("missing discovery result"))?
+        {
             row.language = Some(hints.language);
             row.partial = hints.partial;
             for name in hints.names {
@@ -105,6 +119,7 @@ impl PreparedFile {
 }
 
 pub(crate) struct Capture {
+    pub not_read: Vec<NotRead>,
     pub snapshot: CodeSnapshotV1,
     pub prepared: BTreeMap<String, PreparedFile>,
 }
@@ -154,13 +169,15 @@ pub(crate) fn source_files(
             } else {
                 let text = row.get_named_property::<JsString<'_>>("source")?;
                 let bytes = text.utf8_len()?;
-                if bytes > MAX_EXTRACTION_SOURCE_BYTES || total + bytes > MAX_SOURCE_BYTES {
-                    return Err(invalid_input(
-                        "source exceeds the 1 MiB file or 8 MiB roster limit",
-                    ));
+                if bytes > MAX_EXTRACTION_SOURCE_BYTES {
+                    SourceInput::TooLarge
+                } else {
+                    total += bytes;
+                    if total > MAX_SOURCE_BYTES {
+                        return Err(invalid_input("source exceeds the 8 MiB roster limit"));
+                    }
+                    SourceInput::Read(text.into_utf8()?.into_owned()?)
                 }
-                total += bytes;
-                SourceInput::Read(text.into_utf8()?.into_owned()?)
             };
             source.push(SourceFile {
                 path,
@@ -191,6 +208,7 @@ pub(crate) fn capture(
         .map_err(native_error)?,
     );
     let registry = StaticLanguageRegistry::new();
+    let mut not_read = Vec::new();
     let mut roster = Vec::with_capacity(files.len());
     let mut prepared = BTreeMap::new();
     let mut total = 0;
@@ -206,7 +224,21 @@ pub(crate) fn capture(
         control.checkpoint()?;
         let rank = path_rank.unwrap_or(index as u32);
         let row = match input {
-            SourceInput::Read(source) => prepare(&path, source, rank, &repository, &registry)?,
+            SourceInput::TooLarge => {
+                not_read.push(NotRead {
+                    path,
+                    reason: "source exceeds the 1 MiB file limit".to_owned(),
+                });
+                continue;
+            }
+            SourceInput::Read(source) => {
+                let Some(row) =
+                    prepare(&path, source, rank, &repository, &registry, &mut not_read)?
+                else {
+                    continue;
+                };
+                row
+            }
             SourceInput::Retained(digest) => PreparedFile {
                 rank,
                 ..previous
@@ -230,6 +262,7 @@ pub(crate) fn capture(
     }
     let identity = canonical_sha256(&("node.source-roster.v2", &roster)).map_err(native_error)?;
     Ok(Capture {
+        not_read,
         snapshot: CodeSnapshotV1 {
             repository,
             worktree: Some(worktree),
@@ -250,7 +283,8 @@ fn prepare(
     rank: u32,
     repository: &RepositoryId,
     registry: &StaticLanguageRegistry,
-) -> Result<PreparedFile> {
+    not_read: &mut Vec<NotRead>,
+) -> Result<Option<PreparedFile>> {
     let digest = content_digest(source.as_bytes());
     let bytes = source.len();
     let extension = Path::new(path).extension().and_then(|ext| ext.to_str());
@@ -266,7 +300,7 @@ fn prepare(
             disposition,
         ))
         .map_err(native_error)?;
-        return Ok(PreparedFile {
+        return Ok(Some(PreparedFile {
             file: CodeSnapshotFileV1 {
                 file_occurrence_id: FileOccurrenceId::new(occurrence.as_str())
                     .map_err(native_error)?,
@@ -280,7 +314,7 @@ fn prepare(
             captured: None,
             digest,
             bytes,
-        });
+        }));
     };
     let occurrence =
         canonical_sha256(&("node.source.v2", repository, path, &digest)).map_err(native_error)?;
@@ -292,13 +326,20 @@ fn prepare(
         "typescript" | "tsx" | "javascript" | "python"
     ) && source.contains("import")
     {
-        import_statements(&source, extension)
-            .map_err(native_error)?
-            .into()
+        match import_statements(&source, extension) {
+            Ok(spans) => spans.into(),
+            Err(reason) => {
+                not_read.push(NotRead {
+                    path: path.to_owned(),
+                    reason,
+                });
+                return Ok(None);
+            }
+        }
     } else {
         Arc::default()
     };
-    Ok(PreparedFile {
+    Ok(Some(PreparedFile {
         file: CodeSnapshotFileV1 {
             file_occurrence_id: file_occurrence_id.clone(),
             logical_path: path.to_owned(),
@@ -314,5 +355,5 @@ fn prepare(
         }),
         digest,
         bytes,
-    })
+    }))
 }
