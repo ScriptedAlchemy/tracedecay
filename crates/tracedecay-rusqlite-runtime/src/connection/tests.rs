@@ -753,7 +753,20 @@ fn live_wal_recovers_an_inconsistent_immutable_checkpoint_view() {
     ));
 
     std::fs::write(&wal_path, wal).unwrap();
-    std::fs::write(&shm_path, shm).unwrap();
+    // SQLite still maps the shared-memory file. Restore its bytes in place
+    // because Windows rejects truncating a live mapping.
+    use std::io::{Seek, SeekFrom, Write};
+    let mut shared = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&shm_path)
+        .unwrap();
+    assert_eq!(shared.metadata().unwrap().len(), shm.len() as u64);
+    // The SQLite WAL index reserves bytes 120..128 for locks and byte
+    // 128 for the dead-man switch. Windows enforces those locks on writes.
+    shared.write_all(&shm[..120]).unwrap();
+    shared.seek(SeekFrom::Start(129)).unwrap();
+    shared.write_all(&shm[129..]).unwrap();
+    drop(shared);
     let mut main = std::fs::read(&path).unwrap();
     main[..100].copy_from_slice(&main_header);
     std::fs::write(&path, main).unwrap();

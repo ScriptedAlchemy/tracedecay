@@ -38,7 +38,11 @@ fn main() {
         std::env::var("CARGO_MANIFEST_DIR").expect("rules_rust must provide CARGO_MANIFEST_DIR");
     let manifest_dir = std::path::PathBuf::from(manifest_dir);
     assert!(manifest_dir.is_absolute());
-    assert_eq!(manifest_dir, std::env::current_dir().unwrap());
+    // Bazel and Windows may spell the same drive and directory with different case.
+    assert_eq!(
+        manifest_dir.canonicalize().unwrap(),
+        std::env::current_dir().unwrap().canonicalize().unwrap()
+    );
     assert_eq!(
         std::fs::read_to_string(manifest_dir.join("bazel/rust_test_environment_probe.txt"))
             .expect("fixture beneath the runtime manifest directory"),
