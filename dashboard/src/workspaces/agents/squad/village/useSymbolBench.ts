@@ -16,10 +16,10 @@ export function useSymbolBench(posts: readonly ResidentPost[], gate: string | un
   room: Show, places: ProjectWork['readPlaces']) {
   const [found, setFound] = useState<{ asked: string; bench: Attendance | undefined }>();
   const [building, setBuilding] = useState<{ path: string; digest: string }>();
-  // The door has one guest inside. Several editors of one file leave it to the first in line.
-  const post = gate === undefined ? undefined : posts.filter(({ visit }) => visit.key === gate && visit.path !== undefined)
-    .sort((a, b) => a.row.actor.id.localeCompare(b.row.actor.id))[0];
-  const edited = read && post?.visit.reason === 'Last edit' ? post : undefined;
+  // The workshop has one guest slot. A reader at the same door cannot reserve it.
+  const edited = !read || gate === undefined ? undefined : posts
+    .filter(({ visit }) => visit.key === gate && visit.path !== undefined && visit.reason === 'Last edit')
+    .sort((a, b) => b.visit.at - a.visit.at || a.row.actor.id.localeCompare(b.row.actor.id))[0];
   const asked = edited && JSON.stringify([edited.visit.scope, edited.row.actor.id, edited.visit.path, edited.visit.at]);
   useEffect(() => {
     // A proof already held stays good. The building's digest decides whether it still applies.

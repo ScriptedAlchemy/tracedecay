@@ -179,7 +179,8 @@ export function GuidedWalk({
     return rows ? `⚠ ${plot.label} · ${warningLabel(rows)}` : plot.label;
   }
   const linked = selected ? residents(selected).filter(row => row.actor.threadId) : [];
-  const characters = walkPeople(traveller, village.shop, selected?.key === 'workshop' ? [] : linked, operator, village.posts);
+  const characters = walkPeople(traveller, village.shop, selected?.key === 'workshop' ? [] : linked, operator,
+    village.posts, village.attending?.actorId);
   const guest = characters.find(person => person.role === 'gate');
   const present = linked.find(r => r.actor.id === guest?.actorId) ?? linked.find((r) => r.requests) ?? linked.find(working) ?? linked[0];
   const arrival = !overview && !follow && !view.camera && view.zone === 'Gate' ? present?.actor.id : undefined;

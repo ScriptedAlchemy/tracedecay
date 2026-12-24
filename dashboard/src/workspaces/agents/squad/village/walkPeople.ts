@@ -65,6 +65,7 @@ export function walkPeople(
   gate: readonly Resident[],
   operator?: OperatorAction,
   posts: readonly ResidentPost[] = [],
+  attending?: string,
 ) {
   const assigned = new Set<string>();
   const visits = new Map(posts.map(({ row, visit }) => [row.actor.id, visit]));
@@ -116,7 +117,7 @@ export function walkPeople(
   assign('traveller', traveller);
   // A thread with evidence at the selected gate belongs there, even if
   // another observed edit also qualifies it for a market stall.
-  const guest = gate.filter(available).sort(order)[0];
+  const guest = gate.find(row => row.actor.id === attending && available(row)) ?? gate.filter(available).sort(order)[0];
   const visitor = guest && residentThread(guest);
   const posted = new Set(posts.map(p => residentThread(p.row)));
   const keepers = shop.filter(row => available(row) && residentThread(row) !== visitor &&

@@ -5,7 +5,7 @@ import type { ResidentPost } from './residentTravel.ts';
 import { useSymbolBench } from './useSymbolBench.ts';
 
 const bench = { path: 'src/a.ts', digest: 'one', name: 'load', line: 1, endLine: 3 };
-const post = (at: number, reason = 'Last edit') => ({ row: { actor: { id: 'agent' } },
+const post = (at: number, reason = 'Last edit', id = 'agent') => ({ row: { actor: { id } },
   visit: { key: 'door', path: 'src/a.ts', scope: 's', at, reason } }) as unknown as ResidentPost;
 const house = (digest: string) => ({ file: { path: 'src/a.ts', digest }, definitions: [] }) as unknown as InteriorView;
 
@@ -31,4 +31,23 @@ it('reads one edit once at its door, and trusts the building only while its byte
   rerender({ posts: [post(2, 'Editing now')], gate: 'door' });
   expect(result.current.bench).toBeUndefined();
   expect(read).toHaveBeenCalledTimes(1);
+});
+
+it('keeps a reader from hiding an editor and withdraws a departed editor’s proof', async () => {
+  const read = vi.fn(async () => bench);
+  const reader = post(3, 'Last read', 'a');
+  const first = post(1, 'Last edit', 'b');
+  const latest = post(2, 'Last edit', 'c');
+  const { result, rerender } = renderHook((posts: ResidentPost[]) =>
+    useSymbolBench(posts, 'door', read, vi.fn(), undefined), { initialProps: [reader, first, latest] });
+  act(() => result.current.show(house('one')));
+  await waitFor(() => expect(result.current.attending?.actorId).toBe('c'));
+  rerender([latest, reader, first]);
+  expect(read).toHaveBeenCalledTimes(1);
+  rerender([reader, first]);
+  expect(result.current.attending).toBeUndefined();
+  await waitFor(() => expect(result.current.attending?.actorId).toBe('b'));
+  rerender([reader]);
+  expect(result.current.attending).toBeUndefined();
+  expect(read).toHaveBeenCalledTimes(2);
 });

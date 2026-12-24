@@ -156,3 +156,14 @@ it('keeps one operator rig through activity changes and clears its identity when
   expect(player.getObjectByName('foldout-map')!.visible).toBe(false);
   dispose(scene);
 });
+
+it('shows the proven editor inside only while still at the selected gate', () => {
+  const reader = row('a', 't-a');
+  const editor = row('b', 't-b');
+  const posts = [reader, editor].map(person => ({ row: person,
+    visit: { key: 'door', path: 'a.ts', scope: 's', at: 1, reason: person === reader ? 'Last read' : 'Last edit' } }));
+  const guest = (gate: Resident[]) => walkPeople(undefined, [], gate, undefined, posts, 'b')
+    .find(person => person.role === 'gate')?.actorId;
+  expect(guest([reader, editor])).toBe('b');
+  expect(guest([reader])).toBe('a');
+});
