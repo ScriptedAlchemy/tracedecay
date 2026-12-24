@@ -26,8 +26,16 @@ installedTest(import.meta.filename)('installed ingestion stays current across ed
     const probe = process.env.TD_INGESTION_PROBE === '1' ? await import('./ingestionProbe.mjs') : undefined;
     const { repo, env } = await prepare(root, phase);
     const initial = await edit(repo, phase ? 'Offline' : 'Cold');
-    const samples = {};
+    const intervals = [];
+    const begin = (stage, items = []) => {
+      const interval = { stage, rows: items.length, bytes: items.reduce((n, item) => n + Buffer.byteLength(item.text), 0),
+        samples: {}, queueMs: [] };
+      intervals.push(interval);
+      return interval;
+    };
+    let current = begin('startup');
     const time = async (name, action) => {
+      const { samples } = current;
       const start = performance.now();
       const result = await action();
       (samples[name] ??= []).push(performance.now() - start);
@@ -42,13 +50,13 @@ installedTest(import.meta.filename)('installed ingestion stays current across ed
     const expected = phase ? [...live, ...offline] : [...backlog];
     const localApp = local ? await standalone(t, fixture) : undefined;
     const run = async host => {
-      const queueMs = [];
       const query = source => Promise.all([localApp?.query(source), host?.query(source)]);
       const send = async items => {
-        if (localApp) queueMs.push(...await time('hooks', () => localApp.ingest(items, width)));
+        if (localApp) current.queueMs.push(...await time('hooks', () => localApp.ingest(items, width)));
       };
       const validate = () => Promise.all([localApp?.validate(expected), host?.validate(expected)]);
-      await time(phase ? 'restart' : 'cold', async () => {
+      current = begin(phase ? 'restart' : 'cold', pending);
+      await time('convergence', async () => {
         await Promise.all([send(pending), query(initial), host?.firstWait]);
         await time('visibility', validate);
         if (localApp) await time('scheduler-check', localApp.verifyScheduler);
@@ -56,24 +64,29 @@ installedTest(import.meta.filename)('installed ingestion stays current across ed
       let idleWork;
       if (!phase) {
         const settled = { ...host?.work };
-        idleWork = await time('idle', () => idle(idleMs, localApp?.roles));
+        current = begin('idle');
+        idleWork = await time('elapsed', () => idle(idleMs, localApp?.roles));
         assert.deepEqual({ ...host?.work }, settled);
         for (const [index, items] of bursts.entries()) {
           const source = await edit(repo, 'Burst' + index);
-          await time('burst', () => Promise.all([
-            send(items), host && time('hosted-commit', () => host.ingest(items)), query(source),
-          ]));
-          expected.push(...items);
-          await time('visibility', validate);
+          current = begin('burst', items);
+          await time('convergence', async () => {
+            await Promise.all([
+              send(items), host && time('hosted-commit', () => host.ingest(items)), query(source),
+            ]);
+            expected.push(...items);
+            await time('visibility', validate);
+          });
         }
       } else if (localApp) {
+        current = begin('recovery');
         await time('crash-replay-erase', () => localApp.recover(event(expected.length), expected));
         await host?.validate(expected);
       }
       const profiles = await localApp?.close();
       if (probe) t.diagnostic('timings ' + JSON.stringify({ mode, phase, probe: probe.snapshot(), profiles }));
       t.diagnostic('timings ' + JSON.stringify({
-        mode, phase, cpus: availableParallelism(), width, count, rounds, idleMs, samples, queueMs,
+        mode, phase, cpus: availableParallelism(), width, count, rounds, idleMs, intervals,
         idleWork, ticksPerSecond: Number(execFileSync('getconf', ['CLK_TCK'])), readyMs: host?.readyMs, firstWaitMs: await host?.firstWait,
         hosted: host?.work, rowsPerStore: expected.length, bytesPerStore: expected.reduce((n, item) => n + Buffer.byteLength(item.text), 0),
         driver: process.resourceUsage(),

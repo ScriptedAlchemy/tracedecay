@@ -25,6 +25,8 @@ on:
       - "sdks/typescript/**"
       - "patches/**"
       - "scripts/bazel/**"
+      - "scripts/bench-installed-ingestion.py"
+      - ".github/tools/remote-canary/node-test.sh"
       - "scripts/check-sdk-publish-workflow.py"
       - "scripts/test-check-sdk-publish-workflow.py"
       - "scripts/extract-npm-pack-filename.py"
@@ -161,6 +163,20 @@ jobs:
           TD_DASHBOARD_TARBALL: ${{ steps.dashboard.outputs.path }}
           TRACEDECAY_SDK_TARBALL: ${{ steps.sdk.outputs.path }}
         run: pnpm run test:installed
+
+      - name: Verify installed ingestion and crash recovery
+        env:
+          TD_STANDALONE_TARBALL: ${{ steps.standalone.outputs.path }}
+          TD_DASHBOARD_TARBALL: ${{ steps.dashboard.outputs.path }}
+        run: |
+          home=$(mktemp -d "$RUNNER_TEMP/ingestion.XXXXXXXX")
+          trap 'rm -rf -- "$home"' EXIT
+          export HOME="$home" TMPDIR="$home"
+          printf '%s\n' '{"private":true}' > "$home/package.json"
+          npm install --prefix "$home" --offline --ignore-scripts --no-audit --no-fund \
+            "$TD_STANDALONE_TARBALL" "$TD_DASHBOARD_TARBALL"
+          export TD_INGESTION_CLI="$home/node_modules/.bin/tracedecay"
+          python3 scripts/bench-installed-ingestion.py --check-standalone
 
       - name: Retain the tested packages for the PR preview
         if: >-
