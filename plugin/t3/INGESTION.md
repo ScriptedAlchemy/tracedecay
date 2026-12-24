@@ -51,15 +51,24 @@ missed notification, repair and deletion cases.
 
 ## Interpret the output
 
-Each `timings` record describes one phase. In `samples`, times are milliseconds.
-`readyMs` ends at T3 activation. `firstWaitMs` ends when the worker first waits after publication.
-Both start when the host runtime opens. `standalone-start` includes scheduler launch, MCP and LSP
-initialization and dashboard authorization. At convergence, `scheduler-check` verifies the live lease
+Each `timings` record describes one process phase. Its `intervals` keep startup, cold backlog,
+idle, each live burst, offline restart and crash recovery separate. In each interval,
+`samples` are milliseconds. `rows` and `bytes` count only new inputs per store.
+`convergence` includes concurrent queries, ingestion and visibility verification, plus
+the scheduler check on cold start and restart. It excludes the preceding startup and edit.
+`readyMs` ends at T3 activation. `firstWaitMs` ends when the worker first waits for another change.
+Both start when the host runtime opens, after the pending events are written. The worker can drain them
+while the host is still starting, so `firstWaitMs` covers startup and backlog together.
+Subtracting `readyMs` does not give the backlog time. Hosted `convergence` on cold start and restart
+begins after activation and can miss work the worker has already done.
+`standalone-start` includes scheduler launch, MCP and LSP initialization and dashboard authorization. At convergence, `scheduler-check` verifies the live lease
 and that the scheduler parked every source lacking consent.
-`hooks` includes CLI startup through receipt.
+`hooks` covers CLI submissions, from process startup through receipt.
+`crash-replay-erase-scenario` times the whole scripted recovery check, including its verification.
+It is not the latency of one recovery.
 `queueMs` measures the age of each pending delivery at dispatch. `visibility` includes receipt verification.
 `rowsPerStore` and `bytesPerStore` are cumulative inputs verified before the crash controls.
-Divide newly admitted rows by their own interval for throughput. The restart adds two rows.
+The restart adds two rows. The runner checks interval totals against both cumulative counts.
 Keep the T3 and standalone counts separate.
 
 `idleWork` gives the driver and each direct child by role in procfs order. CPU ticks include waited children.
@@ -94,11 +103,27 @@ The timer covers the entire test command, including setup, sleep, crash checks a
 Linux `wait4` reports user and system CPU seconds, peak RSS of the largest process in KiB,
 and block I/O in 512-byte units. The runner stops on a failed workload, missing phase, wrong
 CPU count or change in the guest process list. Compare the load readings before reporting a difference.
-Summaries report the median, range and nearest-rank p95. `ackPerSec` covers hook submissions
-through acknowledgement. `hostedBurstPerSec` covers the event sink write through the next worker wait.
+Summaries report the sample count, median and range for each stage separately.
+They add a nearest-rank p95 only with at least 40 samples.
+`scenario.*` holds the whole-command time, CPU, memory and I/O readings. `scenario.wallS` is not ingestion latency.
+`cliSubmissionsPerSec` and `cliSubmissionBytesPerSec` divide acknowledged inputs by the `hooks` time.
+They include a CLI process launch per input and do not measure the store's write capacity.
+`cold.startupAndBacklog.firstWaitMs` and its `restart` counterpart are durations with overlapping startup.
+The runner derives no hosted backlog throughput from them.
+`burst.hostedPerSec` covers the event sink write through the next worker wait.
+`idle.cpuPercentOfOneCore` uses the observed idle duration and can exceed 100 across processes.
+A startup or restart outlier cannot enter the live query distribution.
 Pass `--iterations 1` for a short check of all three modes on one and four CPUs.
 Each reading also carries `stealTicks` and `calibrationMs`, the time for a fixed CPU loop.
 Reject a comparison whose calibration moved. The host was busy even if the guest was quiet.
+
+## Check the installed standalone workload in CI
+
+The Linux SDK conformance job installs the standalone and dashboard tarballs together offline
+and runs `python3 scripts/bench-installed-ingestion.py --check-standalone`. It requires the same
+receipt, visibility, idle, crash, replay and erasure checks as a standalone matrix trial.
+The job records one run on up to four available CPUs without collecting the runner's process list.
+Its `checkOnly` summary is a functional check. Use the controlled guest matrix for speed comparisons.
 
 ## Run the soak
 
