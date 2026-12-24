@@ -119,8 +119,11 @@ export const openDashboardProjects = Effect.fn('TraceDecay.openDashboardProjects
     const gone = launched.filter(row => row.state === 'archived' || !current.has(row.root));
     const named = new Set([...gone, ...rows.filter(row => row.state === 'archived')].map(row => row.root));
     const roots = new Set([...gone.map(row => row.physical), ...yield* Effect.forEach(named, physicalRoot)]);
+    // Each granted folder discovers its own descendants. A wider grant must
+    // not claim them first, even when both folders are currently active.
     // A checkout that replaced a granted one needs a new launch too.
     return (project: string, root: string) => launched.some(row => row.physical === root)
+      || granted.some(({ place }) => place.root !== project && holds(project, place.root) && holds(place.root, root))
       || [...roots].some(folder => holds(project, folder) && holds(folder, root));
   });
 

@@ -697,6 +697,26 @@ for (const [when, first, later] of [
   assert.deepEqual(labels(await methods.projects({})), open);
 });
 
+test('a nested folder keeps its own repositories when a wider grant is withdrawn', async t => {
+  const temp = await scratch(t), root = join(temp, 'project'), team = join(root, 'team');
+  const kept = join(team, 'kept'), registry = join(temp, 'projects.json');
+  await repository(join(kept, 'api'), 'api');
+  const save = state => writeFile(registry, JSON.stringify([
+    { root: team, state }, { root: kept, state: 'active' }]));
+  await save('active');
+  const methods = await dashboard(t, root, temp, registry);
+  const rows = await methods.projects({});
+  const api = rows.find(row => row.label === 'api');
+  assert.ok(api);
+  assert.equal(api.within, rows.find(row => row.label === 'kept').checkoutId);
+  const address = { projectId: api.projectId, checkoutId: api.checkoutId };
+  await methods.land(address);
+  await save('archived');
+  // A refresh must not be needed to rediscover the same repository.
+  await methods.land(address);
+  assert.deepEqual((await methods.projects({})).map(row => row.label).sort(), ['api', 'kept', 'project']);
+});
+
 test('a plain folder that was never granted closes its repositories once it is archived', async t => {
   const temp = await scratch(t), root = join(temp, 'project'), folder = join(root, 'team');
   await repository(join(folder, 'api'), 'api');
