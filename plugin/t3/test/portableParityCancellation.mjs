@@ -5,37 +5,91 @@ import { constants, writeFileSync } from 'node:fs';
 import { mkdir, open, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { setTimeout as wait } from 'node:timers/promises';
 import * as Effect from 'effect/Effect';
 import * as Exit from 'effect/Exit';
 
 const limitMs = 30_000;
+// src/core/git.mjs ends Git after 5 seconds whether or not anyone cancels. Git
+// has to be gone by this age for the cancellation to be what stopped it.
+const cancelledGitAgeMs = 3_000;
 
 // A query that ignores cancellation has to fail here. Waiting for it forever
 // would skip the cleanup below, and its live process would keep the test runner
 // open after the test's own timeout.
-function within(promise, step) {
+function within(promise, step, ms = limitMs) {
   let timer;
   const expired = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`${step} took longer than ${limitMs} ms`)), limitMs);
+    timer = setTimeout(() => reject(new Error(`${step} took longer than ${Math.round(ms)} ms`)), ms);
   });
   return Promise.race([promise, expired]).finally(() => clearTimeout(timer));
 }
 
+// `ps` reports elapsed time as [[dd-]hh:]mm:ss. Round up, so that Git is never
+// taken to be younger than it is.
+function ageMs(elapsed) {
+  const [clock, days = '0'] = elapsed.split('-').reverse();
+  const seconds = clock.split(':').reduce((total, part) => total * 60 + Number(part), 0);
+  return (Number(days) * 86_400 + seconds + 1) * 1000;
+}
+
+function posixGitProcesses() {
+  const rows = execFileSync('ps', ['-A', '-ww', '-o', 'pid=', '-o', 'ppid=', '-o', 'etime=', '-o', 'args='],
+    { encoding: 'utf8', maxBuffer: 1 << 26 }).split('\n').flatMap(line => {
+    const [, pid, parent, elapsed, args] = line.match(/^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/) ?? [];
+    return pid ? [{ pid: Number(pid), parent: Number(parent), elapsed, args }] : [];
+  });
+  const tree = new Set([process.pid]);
+  for (let size = 0; size !== tree.size;) {
+    size = tree.size;
+    for (const row of rows) if (tree.has(row.parent)) tree.add(row.pid);
+  }
+  return rows.filter(row => tree.has(row.pid) && /\bgit\b.* ls-files /.test(row.args + ' '))
+    .map(row => ({ pid: row.pid, ageMs: ageMs(row.elapsed) }));
+}
+
+function alive({ pid }) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    if (error.code === 'ESRCH') return false;
+    throw error;
+  }
+}
+
 // Git opens info/exclude when enumerating untracked files. Blocking that open
 // gives both readers the same cancellation point without replacing Git or
-// either worker. A gate's `entered` settles once Git is waiting on the file.
+// either worker. Each gate offers:
+//   entered    the Git processes under this test, once one waits on the file
+//   interrupt  Ctrl+C for a child
+//   exited     resolves when all of those processes have exited, or rejects
+//              after `ms`. The file stays blocked meanwhile, so Git cannot
+//              finish by itself and pass for one that was stopped.
+//   release    ends any of them still running, then unblocks the file
 function posixGate(info) {
   const exclude = join(info, 'exclude');
   execFileSync('mkfifo', [exclude]);
   return async () => {
-    const entered = open(exclude, constants.O_WRONLY);
+    const writer = open(exclude, constants.O_WRONLY);
+    let processes = [];
     return {
-      entered,
+      entered: writer.then(() => processes = posixGitProcesses()),
       interrupt: child => assert.ok(child.kill('SIGINT')),
+      exited: async ms => {
+        const deadline = performance.now() + ms;
+        for (;;) {
+          const running = processes.filter(alive);
+          if (!running.length) return;
+          if (performance.now() >= deadline) assert.fail(`Git is still running: ${running.map(row => row.pid).join(' ')}`);
+          await wait(10);
+        }
+      },
       release: async () => {
+        for (const row of processes) if (alive(row)) process.kill(row.pid, 'SIGKILL');
         // Git may never have opened the FIFO. A reader lets the writer settle.
         const reader = await open(exclude, constants.O_RDONLY | constants.O_NONBLOCK);
-        await (await entered).close();
+        await (await writer).close();
         await reader.close();
       },
     };
@@ -51,78 +105,122 @@ function windowsGate(info) {
     ['/nologo', '/out:' + executable, join(import.meta.dirname, 'windowsEnumerationGate.cs')],
     { stdio: ['ignore', 'inherit', 'inherit'], windowsHide: true });
   return async () => {
-    const helper = spawn(executable, [exclude], { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
+    const helper = spawn(executable, [exclude, String(process.pid)], { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
     const closed = once(helper, 'close');
+    // A helper that failed closes its output, which fails the next line read.
+    helper.stdin.on('error', () => {});
     const lines = createInterface({ input: helper.stdout })[Symbol.asyncIterator]();
-    const expectLine = async expected => assert.equal((await lines.next()).value, expected);
+    const reply = async expected => {
+      const { value = '' } = await lines.next();
+      const [word, ...rest] = value.split(' ');
+      assert.equal(word, expected, value);
+      return rest;
+    };
+    let opened = false;
     const release = async () => {
-      helper.kill();
+      // Once a file is open, end of input makes the helper end Git and exit.
+      // Before that it is still waiting for the open and holds nothing else.
+      helper.stdin.end();
+      if (!opened) helper.kill();
+      const timer = setTimeout(() => helper.kill(), 10_000);
       await closed;
+      clearTimeout(timer);
     };
     try {
-      await within(expectLine('held'), 'Locking info/exclude');
+      await within(reply('held'), 'Locking info/exclude');
     } catch (error) {
       await release();
       throw error;
     }
     return {
-      entered: expectLine('opened'),
-      interrupt: child => helper.stdin.write(child.pid + '\n'),
+      entered: reply('opened').then(rows => {
+        opened = true;
+        return rows.map(row => {
+          const [pid, age] = row.split(':').map(Number);
+          return { pid, ageMs: age };
+        });
+      }),
+      interrupt: child => helper.stdin.write(`interrupt ${child.pid}\n`),
+      exited: async ms => {
+        helper.stdin.write(`await ${Math.ceil(ms)}\n`);
+        await within(reply('exited'), 'Checking that Git exited', ms + 5_000);
+      },
       release,
     };
   };
 }
 
-async function cancelDuringEnumeration(hold, start, cancel) {
+export async function withEnumerationGate(checkout, use) {
+  const info = join(checkout, '.git/info');
+  await mkdir(info, { recursive: true });
+  try {
+    return await use((process.platform === 'win32' ? windowsGate : posixGate)(info));
+  } finally {
+    // Windows can hold a stopped program's file briefly. Node retries only when `recursive` is set.
+    for (const name of ['exclude', 'gate.exe']) await rm(join(info, name), { recursive: true, force: true, maxRetries: 10 });
+  }
+}
+
+export async function reachEnumeration(gate, done) {
+  const ended = done.then(() => null, () => null);
+  const processes = await within(Promise.race([gate.entered, ended]), 'Reaching the enumeration');
+  assert.ok(processes, 'Query ended before enumerating the checkout');
+  assert.ok(processes.length, 'No Git process was found behind the blocked file');
+  return processes;
+}
+
+async function cancelDuringEnumeration(hold, { start, cancel, stop }) {
   const gate = await hold();
   try {
     const done = start();
-    const ended = done.then(() => false, () => false);
-    const entered = await within(Promise.race([gate.entered.then(() => true), ended]), 'Reaching the enumeration');
-    assert.ok(entered, 'Query ended before enumerating the checkout');
+    const processes = await reachEnumeration(gate, done);
     const at = performance.now();
+    const budgetMs = cancelledGitAgeMs - Math.max(...processes.map(row => row.ageMs));
+    assert.ok(budgetMs > 0, 'Git was already too old to tell cancellation from its own deadline');
     cancel(gate);
-    const result = await within(done, 'Cancelling the query');
-    return { result, elapsedMs: performance.now() - at };
+    const result = await within(done, 'Cancelling the query', budgetMs);
+    const elapsedMs = performance.now() - at;
+    await gate.exited(Math.max(0, budgetMs - elapsedMs));
+    return { result, elapsedMs, gitExitMs: performance.now() - at };
   } finally {
-    await gate.release();
+    // Stop the query before Git, so that it cannot start another one.
+    try {
+      await stop();
+    } finally {
+      await gate.release();
+    }
   }
 }
 
 export const cancelParity = Effect.fn('cancelParity')(function* (checkout, standalone, input, hostedQuery) {
   const run = Effect.runPromiseExitWith(yield* Effect.context());
-  return yield* Effect.promise(async () => {
-    const info = join(checkout, '.git/info');
-    await mkdir(info, { recursive: true });
-    const hold = (process.platform === 'win32' ? windowsGate : posixGate)(info);
-    try {
-      const controller = new AbortController();
-      const hosted = await cancelDuringEnumeration(hold, () => run(hostedQuery, { signal: controller.signal }),
-        () => controller.abort());
-      assert.ok(Exit.hasInterrupts(hosted.result));
+  return yield* Effect.promise(() => withEnumerationGate(checkout, async hold => {
+    const controller = new AbortController();
+    const hosted = await cancelDuringEnumeration(hold, {
+      start: () => run(hostedQuery, { signal: controller.signal }),
+      cancel: () => controller.abort(),
+      stop: () => controller.abort(),
+    });
+    assert.ok(Exit.hasInterrupts(hosted.result));
 
-      let child, stdout = '', stderr = '';
-      let local;
-      try {
-        local = await cancelDuringEnumeration(hold, () => {
-          // On Windows, windowsHide gives the CLI its own console, so Ctrl+C
-          // reaches it and not the test runner.
-          child = spawn(process.execPath, [standalone.cli, checkout, '--project-code', JSON.stringify(input)],
-            { env: standalone.env, cwd: standalone.root, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
-          child.stdout.on('data', chunk => { stdout += chunk; });
-          child.stderr.on('data', chunk => { stderr += chunk; });
-          return once(child, 'close');
-        }, gate => gate.interrupt(child));
-      } finally {
-        // kill() returns false once the CLI has exited.
-        if (child?.kill('SIGKILL')) await once(child, 'exit');
-      }
-      assert.deepEqual(local.result, [130, null], stderr || stdout);
-      assert.deepEqual(JSON.parse(stdout), { state: 'cancelled' });
-      return { hostedInterruptMs: hosted.elapsedMs, standaloneSigintToExitMs: local.elapsedMs };
-    } finally {
-      // Windows can hold a stopped program's file briefly. Node retries only when `recursive` is set.
-      for (const name of ['exclude', 'gate.exe']) await rm(join(info, name), { recursive: true, force: true, maxRetries: 10 });
-    }
-  });
+    let child, stdout = '', stderr = '';
+    const local = await cancelDuringEnumeration(hold, {
+      start: () => {
+        // On Windows, windowsHide gives the CLI its own console, so Ctrl+C
+        // reaches it and not the test runner.
+        child = spawn(process.execPath, [standalone.cli, checkout, '--project-code', JSON.stringify(input)],
+          { env: standalone.env, cwd: standalone.root, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+        child.stdout.on('data', chunk => { stdout += chunk; });
+        child.stderr.on('data', chunk => { stderr += chunk; });
+        return once(child, 'close');
+      },
+      cancel: gate => gate.interrupt(child),
+      // kill() returns false once the CLI has exited.
+      stop: async () => { if (child?.kill('SIGKILL')) await once(child, 'exit'); },
+    });
+    assert.deepEqual(local.result, [130, null], stderr || stdout);
+    assert.deepEqual(JSON.parse(stdout), { state: 'cancelled' });
+    return { hostedInterruptMs: hosted.elapsedMs, hostedGitExitMs: hosted.gitExitMs,
+      standaloneSigintToExitMs: local.elapsedMs, standaloneGitExitMs: local.gitExitMs };
+  }));
 });

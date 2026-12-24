@@ -2,15 +2,30 @@
 // terminates a process there without running its handlers. This helper supplies
 // both halves with system calls: an oplock holds whoever opens the file until
 // this process exits, and a console event is what Ctrl+C delivers.
+//
+// It also keeps a handle to every Git under the test process. A handle stays
+// tied to its process after exit, while Windows may reuse the bare ID at once.
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Threading;
 
 static class WindowsEnumerationGate {
   const uint GenericRead = 0x80000000, ShareAll = 7, OpenExisting = 3, Overlapped = 0x40000000;
-  const uint RequestBatchOplock = 0x00090008;
-  const int IoPending = 997;
+  const uint RequestBatchOplock = 0x00090008, SnapshotProcesses = 2;
+  const int IoPending = 997, NoMoreFiles = 18;
+
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  struct ProcessEntry {
+    public uint Size, Usage, Id;
+    public IntPtr Heap;
+    public uint Module, Threads, ParentId;
+    public int Priority;
+    public uint Flags;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string Name;
+  }
 
   [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
   static extern IntPtr CreateFileW(string path, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
@@ -25,9 +40,90 @@ static class WindowsEnumerationGate {
   static extern bool SetConsoleCtrlHandler(IntPtr handler, bool add);
   [DllImport("kernel32.dll", SetLastError = true)]
   static extern bool GenerateConsoleCtrlEvent(uint controlEvent, uint processGroup);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern IntPtr CreateToolhelp32Snapshot(uint flags, uint processId);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  static extern bool Process32FirstW(IntPtr snapshot, ref ProcessEntry entry);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  static extern bool Process32NextW(IntPtr snapshot, ref ProcessEntry entry);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool CloseHandle(IntPtr handle);
 
   static void Check(bool ok) {
     if (!ok) throw new Win32Exception(Marshal.GetLastWin32Error());
+  }
+
+  static List<ProcessEntry> Snapshot() {
+    var entries = new List<ProcessEntry>();
+    IntPtr snapshot = CreateToolhelp32Snapshot(SnapshotProcesses, 0);
+    Check(snapshot != new IntPtr(-1));
+    try {
+      var entry = new ProcessEntry { Size = (uint)Marshal.SizeOf(typeof(ProcessEntry)) };
+      Check(Process32FirstW(snapshot, ref entry));
+      do entries.Add(entry); while (Process32NextW(snapshot, ref entry));
+      Check(Marshal.GetLastWin32Error() == NoMoreFiles);
+    } finally {
+      CloseHandle(snapshot);
+    }
+    return entries;
+  }
+
+  static List<Process> GitUnder(uint root) {
+    List<ProcessEntry> entries = Snapshot();
+    var tree = new HashSet<uint> { root };
+    for (int size = 0; size != tree.Count;) {
+      size = tree.Count;
+      foreach (ProcessEntry entry in entries) if (tree.Contains(entry.ParentId)) tree.Add(entry.Id);
+    }
+    DateTime rootStart = Process.GetProcessById((int)root).StartTime;
+    var found = new List<Process>();
+    foreach (ProcessEntry entry in entries) {
+      if (!tree.Contains(entry.Id) || !entry.Name.Equals("git.exe", StringComparison.OrdinalIgnoreCase)) continue;
+      try {
+        Process git = Process.GetProcessById((int)entry.Id);
+        // Reading Handle opens it, which pins the ID. An older process only
+        // appears here because its parent's ID was reused.
+        if (git.Handle != IntPtr.Zero && git.StartTime >= rootStart) found.Add(git);
+      } catch (ArgumentException) {
+        // It exited after the snapshot, so it is not the one that is blocked.
+      } catch (InvalidOperationException) {
+      }
+    }
+    return found;
+  }
+
+  static List<int> Running(List<Process> processes) {
+    var running = new List<int>();
+    foreach (Process process in processes) if (!process.HasExited) running.Add(process.Id);
+    return running;
+  }
+
+  static void Interrupt(uint processId) {
+    FreeConsole();
+    Check(AttachConsole(processId));
+    Check(SetConsoleCtrlHandler(IntPtr.Zero, true));
+    Check(GenerateConsoleCtrlEvent(0, 0));
+  }
+
+  static void AwaitExit(List<Process> processes, int milliseconds) {
+    Stopwatch elapsed = Stopwatch.StartNew();
+    foreach (Process process in processes)
+      process.WaitForExit((int)Math.Max(0, milliseconds - elapsed.ElapsedMilliseconds));
+    List<int> running = Running(processes);
+    Console.WriteLine(running.Count == 0 ? "exited" : "running " + string.Join(" ", running));
+  }
+
+  static void End(List<Process> processes) {
+    foreach (Process process in processes) {
+      try {
+        if (!process.HasExited) process.Kill();
+      } catch (InvalidOperationException) {
+        // It exited first.
+      } catch (Win32Exception) {
+        // Windows refuses to end a process that is already exiting.
+      }
+      if (!process.WaitForExit(5000)) Console.Error.WriteLine("Git " + process.Id + " did not stop.");
+    }
   }
 
   static void Main(string[] args) {
@@ -43,16 +139,25 @@ static class WindowsEnumerationGate {
       Check(Marshal.GetLastWin32Error() == IoPending);
       Console.WriteLine("held");
       broken.WaitOne();
-      Console.WriteLine("opened");
 
-      string processId = Console.ReadLine();
-      if (processId == null) return;
-      FreeConsole();
-      Check(AttachConsole(uint.Parse(processId)));
-      Check(SetConsoleCtrlHandler(IntPtr.Zero, true));
-      Check(GenerateConsoleCtrlEvent(0, 0));
-      // Keep the opener blocked until the test ends this process.
-      Console.ReadLine();
+      List<Process> processes = GitUnder(uint.Parse(args[1]));
+      string line = "opened";
+      foreach (Process process in processes)
+        line += " " + process.Id + ":" + (long)Math.Ceiling((DateTime.Now - process.StartTime).TotalMilliseconds);
+      Console.WriteLine(line);
+
+      // The opener stays blocked until this process exits. End Git before that,
+      // so a Git left behind never resumes.
+      try {
+        for (string command; (command = Console.ReadLine()) != null;) {
+          string[] words = command.Split(' ');
+          if (words[0] == "interrupt") Interrupt(uint.Parse(words[1]));
+          else if (words[0] == "await") AwaitExit(processes, int.Parse(words[1]));
+          else throw new ArgumentException(command);
+        }
+      } finally {
+        End(processes);
+      }
     }
   }
 }

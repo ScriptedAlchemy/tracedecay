@@ -1,17 +1,29 @@
 import { execFile } from 'node:child_process';
 import { lstatSync } from 'node:fs';
-import { delimiter, isAbsolute, join } from 'node:path';
+import { basename, delimiter, dirname, isAbsolute, join } from 'node:path';
 import * as Effect from 'effect/Effect';
 
 const windows = process.platform === 'win32';
 const maxOutputBytes = 8 * 1024 * 1024;
+
+// Git for Windows puts launchers in cmd and bin, and in mingw64/bin once Git itself
+// has moved to ucrt64. A launcher runs Git as a second process and does not stop
+// it when killed. Starting Git directly lets cancellation and deadlines end it.
+const gitPrefixes = ['ucrt64', 'clangarm64', 'mingw64', 'mingw32'];
+const isFile = path => lstatSync(path, { throwIfNoEntry: false })?.isFile();
+
+function launchedGit(directory) {
+  const parent = dirname(directory);
+  const root = basename(parent).toLowerCase() === 'mingw64' ? dirname(parent) : parent;
+  return gitPrefixes.map(prefix => join(root, prefix, 'bin', 'git.exe')).find(isFile);
+}
 
 export function windowsGit() {
   for (const entry of (process.env.PATH ?? '').split(delimiter)) {
     const directory = entry.replace(/^"(.*)"$/, '$1');
     if (!isAbsolute(directory)) continue;
     const executable = join(directory, 'git.exe');
-    if (lstatSync(executable, { throwIfNoEntry: false })?.isFile()) return executable;
+    if (isFile(executable)) return launchedGit(directory) ?? executable;
   }
   throw new Error('Git for Windows must be on the execution host PATH.');
 }
