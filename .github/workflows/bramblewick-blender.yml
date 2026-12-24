@@ -28,17 +28,27 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: '3.13'
+      - name: Install the system libraries Blender links
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgl1 libice6 libsm6 libx11-6 libxext6 libxfixes3 libxi6 libxkbcommon0 libxrender1 libxt6t64
       - name: Verify and unpack Blender
         working-directory: ${{ runner.temp }}
+        env:
+          RELEASE: blender-5.2.3-linux-x64
+          SHA256: 78486c018b4443efe5e75ab54c290ed8c15abafd249b862c2c9ce2530a918eec
         run: |
-          release=blender-5.2.3
-          archive="$release-linux-x64.tar.xz"
-          base=https://download.blender.org/release/Blender5.2
-          curl -fsSLO --retry 3 "$base/$release.sha256"
-          curl -fsSLO --retry 3 "$base/$archive"
-          grep -F " $archive" "$release.sha256" | sha256sum -c -
+          # download.blender.org answers scripted requests with a browser challenge.
+          # Use its public mirrors and pin the digest here.
+          archive="$RELEASE.tar.xz"
+          for mirror in https://mirrors.ocf.berkeley.edu https://mirrors.dotsrc.org; do
+            curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --connect-timeout 20 --max-time 300 \
+              -o "$archive" "$mirror/blender/release/Blender5.2/$archive" && break
+          done
+          echo "$SHA256  $archive" | sha256sum -c -
           tar -xf "$archive"
-          echo "BLENDER_BIN=$PWD/$release-linux-x64/blender" >> "$GITHUB_ENV"
+          echo "BLENDER_BIN=$PWD/$RELEASE/blender" >> "$GITHUB_ENV"
       - name: Export the production rabbit and crossing
         working-directory: dashboard
         env:
