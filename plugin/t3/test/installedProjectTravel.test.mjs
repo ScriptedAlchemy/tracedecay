@@ -640,11 +640,14 @@ async function travel(t, id) {
         assert.deepEqual(roster.scope, { type: 'project', environmentId, projectId: project.id });
       }
 
-      /** Reads outside the project on screen only survey streets near the walker and their agents, through T3's project navigation. */
+      /** Project navigation lists member checkouts and surveys nearby streets and their agents. */
       function onlyReads(since, project) {
         const foreign = calls.slice(since).filter(call => call.scope.projectId !== project.id);
-        assert.deepEqual(foreign.filter(call => !['project-map', 'project-graph', 'project-land', 'squad'].includes(call.operationId) ||
-          call.route !== 'project-navigation' || call.scope.threadId !== undefined)
+        const expectedRead = call => call.operationId === 'project-members'
+          ? isDeepStrictEqual(call.input, {}) && planted.has(call.scope.projectId)
+          : ['project-map', 'project-graph', 'project-land', 'squad'].includes(call.operationId);
+        assert.deepEqual(foreign.filter(call => !expectedRead(call) || call.route !== 'project-navigation' ||
+          !isDeepStrictEqual(call.scope, { type: 'project', environmentId, projectId: call.scope.projectId }))
           .map(call => [call.operationId, call.route, call.scope]), [], 'an unexpected read for another project after arriving in ' + project.id);
       }
 
@@ -1046,7 +1049,7 @@ async function travel(t, id) {
             // The stopped walker is drawn again once the canvas has its new shape.
             await page.waitForFunction(([w, h]) => innerWidth === w && innerHeight === h, size);
             await renderedGate({ address: projectRoad(second) });
-            await shot('gate-' + size.join('x'));
+            await squareShot('gate-' + size.join('x'));
             await gateInView(second, size.join(' x '));
           }
           await reachable('thread panel, project gate', button('Symbols', street$));
