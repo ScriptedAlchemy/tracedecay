@@ -127,7 +127,7 @@ export async function generationStorage(t, pluginId, scope, enabledAt) {
     }),
     Effect.provideService(Storage.ProjectStorageTask, {
       taskId: 'generation-storage-test', commandId: 'generation-storage-test', projectId: scope.projectId,
-      isCurrent: Effect.succeed(true),
+      isCurrent: Effect.succeed(true), claimCommit: () => () => {},
     }),
     Effect.provide(Layer.fresh(services)),
     Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layerDigest, SecureRandom.layerWebCrypto)),

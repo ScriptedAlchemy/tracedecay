@@ -19,7 +19,7 @@ import { readDelegation } from './delegation/expand.ts';
 import { readDecisions } from './decisionSearchDefinition.ts';
 import { boatChecks, decisionDomain, decisions, readImpact } from './impact.ts';
 import { generationModels, identity, openIssues, readSquad, projectRepositories, projectMembers, projectSurvey, projectLand, threadSurvey, projectGraph, threadGraph, projectPlaces, threadPlaces } from './schema.ts';
-import { memoryPlanToken, summaryPlanToken, summaryReadToken } from './services.ts';
+import { memoryPlanToken, memorySearchToken, summaryPlanToken, summaryReadToken } from './services.ts';
 import { backgroundConsumerInventoryToken, backgroundConsumerPlanToken } from './backgroundConsumer.ts';
 
 export const recall = {
@@ -57,6 +57,7 @@ export function traceDecayRelease(nodeEntry: string, webEntry: string, resources
       { localId: 'summary-plan', token: summaryPlanToken },
       { localId: 'summary-read', token: summaryReadToken },
       { localId: 'memory-plan', token: memoryPlanToken },
+      { localId: 'memory-search', token: memorySearchToken },
       { localId: 'background-consumer-inventory', token: backgroundConsumerInventoryToken },
       { localId: 'background-consumer-plan', token: backgroundConsumerPlanToken },
     ],

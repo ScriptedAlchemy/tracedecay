@@ -212,7 +212,7 @@ async function pinnedInstaller(t) {
 export async function pinnedRefusals(t) {
   const { old, next, acquire, restart } = await pinnedInstaller(t);
   await restart(next, { refusal: 'The profile has no active feature selection.' });
-  await acquire(next, 'redirect', /Cannot fetch remote companion file\./);
+  await acquire(next, 'redirect', /Cannot download the plugin file\./);
   await acquire(next, 'bad-pin', /Companion manifest SHA-256 differs from the trusted pin\./);
   await acquire(next);
   await restart(next, { TD_QUALIFY_SHA256: old.pin, refusal: 'The profile selects a different companion pin.' });
@@ -255,7 +255,7 @@ export async function pinnedUpgrade(t) {
 // verification must leave the profile without a selection.
 export async function pinnedFirstRefusals(t) {
   const { next, acquire } = await pinnedInstaller(t);
-  await acquire(next, 'redirect', /Cannot fetch remote companion file\./);
+  await acquire(next, 'redirect', /Cannot download the plugin file\./);
   await acquire(next, 'bad-pin', /differs from the trusted pin/);
   await acquire(next, 'corrupt', /Artifact file size or SHA-256 differs from inventory/);
   await acquire(next, 'abi', /No companion variant supports/);

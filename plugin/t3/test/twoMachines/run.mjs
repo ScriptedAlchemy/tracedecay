@@ -6,6 +6,7 @@ import { once } from 'node:events';
 import { createWriteStream, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { moor } from './harbor.mjs';
 import { machine, quote, redact, tunnel } from './machines.mjs';
 import { visit } from './visit.mjs';
 
@@ -72,13 +73,13 @@ async function paired(cleanups, offline = false) {
   return cases;
 }
 
-/** One disposable T3 server with the installed companion and a synthetic project. */
+/** One disposable T3 server with the installed companion and the synthetic repositories. */
 async function server(machine, name, ownPort) {
   const base = `run/${name}`;
   const flags = `--base-dir $W/${base}/profile`;
   const url = `http://127.0.0.1:${ownPort}`;
   await machine.run(`test ! -e ${base} || { echo '${base} is left from another run'; exit 1; }; mkdir -p ${base}/tmp
-    node ${scripts}/profile.mjs $W/${base}/profile $W/${base}/repository ${quote('Two machines · ' + name)}`);
+    node ${scripts}/profile.mjs $W/${base}/profile $W/${base}/repository $W/${base}/harbor ${quote('Two machines · ' + name)}`);
   const sha256 = await machine.run(`node -p 'require("node:crypto").createHash("sha256").update(require("node:fs").readFileSync("${companion}/federation-artifacts.json")).digest("hex")'`);
   await machine.run(`${t3} plugins feature enable ${companion} --manifest-sha256 ${sha256} ${flags}`);
   // The CLI calls its running server, so it has to be in the server's network.
@@ -113,11 +114,13 @@ async function server(machine, name, ownPort) {
       await new Promise(resolve => setTimeout(resolve, 20_000));
     }
   };
-  const project = () => machine.run(`${enter}${t3} project add $W/${base}/repository --title 'Synthetic library' ${flags}`)
+  const project = (folder = 'repository', title = 'Synthetic library') =>
+    machine.run(`${enter}${t3} project add $W/${base}/${folder} --title ${quote(title)} ${flags}`)
     .then(text => /Added project ([0-9a-f-]+)/.exec(text)[1]);
   // T3 lists the agent's model only after its first probe.
-  const thread = async (message, wait = false) => JSON.parse(await machine.run(
-    `for i in $(seq 20); do ${enter}${t3} thread start $W/${base}/repository ${quote(message)} --provider scripted --model scripted --json ${wait ? '--wait' : ''} ${flags} 2> ${base}/thread.err && exit
+  // `branch` puts the thread in a new worktree on that branch, linked to the folder's repository.
+  const thread = async (message, { wait = false, folder = 'repository', branch } = {}) => JSON.parse(await machine.run(
+    `for i in $(seq 20); do ${enter}${t3} thread start $W/${base}/${folder} ${quote(message)} --provider scripted --model scripted --json ${wait ? '--wait' : ''} ${branch ? `--worktree main --branch ${quote(branch)}` : ''} ${flags} 2> ${base}/thread.err && exit
       grep -q 'not advertised' ${base}/thread.err || break; sleep 1; done; cat ${base}/thread.err; exit 1`));
   const revoke = sessionId => machine.run(`${enter}${t3} auth session revoke ${sessionId} ${flags}`);
   return { machine, base, revoke, flags, sha256, start, stop, project, thread,
@@ -143,7 +146,8 @@ async function installed(cleanups) {
   });
   const [started, own] = await Promise.all([there.start(), here.start()]);
   const [projectId] = await Promise.all([there.project(), here.project()]);
-  const seen = await there.thread('Say hello', true);
+  const harborId = await there.project('harbor', 'Synthetic harbor');
+  const seen = await there.thread('Say hello', { wait: true });
   const held = await here.thread('hold');
   close = await tunnel(host, client, port);
 
@@ -196,7 +200,9 @@ async function installed(cleanups) {
 
   const approval = await there.thread('approve');
   const world = { projectId, environmentId: started.environmentId, threadId: approval.threadId };
-  result.browser = await visit({ there, client, out, port, world, companion, name: 'online', first: true });
+  const berths = await moor(there, harborId, 'online');
+  result.browser = await visit({ there, client, out, port, world: { ...world, harbor: berths.harbor }, companion, name: 'online', first: true });
+  result.travel = await berths.check();
 
   await close();
   await there.stop();
@@ -211,7 +217,10 @@ async function installed(cleanups) {
   cases['restart without internet, same pairing'] = after;
   cases['deny after restart'] = await refused(unlinked);
   const again = await there.thread('approve');
-  result.offlineBrowser = await visit({ there, client, out, port, companion, world: { ...world, threadId: again.threadId }, name: 'offline' });
+  const later = await moor(there, harborId, 'offline');
+  result.offlineBrowser = await visit({ there, client, out, port, companion,
+    world: { ...world, threadId: again.threadId, harbor: later.harbor }, name: 'offline' });
+  result.offlineTravel = await later.check();
   const [{ sessionId }] = (await there.sessions()).filter(row => row.client?.label?.startsWith('T3 Code · '));
   await there.revoke(sessionId);
   cases['revoke after restart'] = await refused(target);

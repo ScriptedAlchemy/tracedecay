@@ -272,7 +272,7 @@ A run that used tools can be handed off when its commands, edits, searches, othe
 
 Disabling the release stops its worker, removes its tools and withdraws its context contributor. Project storage retains decisions and derived checkpoints. Re-enabling a compatible release lets the worker catch up. Without the native reader, decision listing still works. Source inspection and native ranking report unavailability.
 
-The remote exports Effect services for memory policy, summary planning and summary retrieval. T3 runs the completion task and owns generation and project storage. Historical imports and automated fact curation are separate from this loop. The [prior-host tests](ADOPTION.md) exercise compatibility on an isolated fork fixture. The federation host does not load that fork's intelligence services or provide a fallback engine.
+The remote exports Effect services for memory policy, fact search scoring, summary planning and summary retrieval. T3 runs the completion task and owns generation and project storage. Historical imports and automated fact curation are separate from this loop. The [prior-host tests](ADOPTION.md) exercise compatibility on an isolated fork fixture. The federation host does not load that fork's intelligence services or provide a fallback engine.
 
 ## Storage ownership
 

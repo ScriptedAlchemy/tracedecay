@@ -22,6 +22,11 @@ node scripts/pack-feature-sdk.ts "$OUTPUT/sdk-archive" --revision "$(git rev-par
 node scripts/check-feature-sdk-archive.ts "$OUTPUT"/sdk-archive/*.tgz
 ```
 
+If packing stops at a missing `scripts/t3-api/types/build.ts`, that host's exporter
+omits two files its packer reads. Apply
+`.github/tools/remote-canary/feature-sdk-declarations.patch` from TraceDecay with
+`git apply`, pack, then reverse it. The workflow does this for its pinned host.
+
 For a trusted archive, set `ARCHIVE` to the downloaded file and `SDK_PIN` to
 its SHA-256 from the producer. Extract with tar to preserve the package links.
 An npm install discards those links.
@@ -423,7 +428,7 @@ Each entry names the release ID, the TraceDecay commit, the companion SHA-256
 and the npm integrity of each package. An entry on `master` authorizes those
 bytes and no others. The registry is not a source of pins.
 
-Release `tracedecay-v41` is version `41.0.0` of these packages:
+Release `tracedecay-v42` is version `42.0.0` of these packages:
 
 | Host | Package |
 | --- | --- |
@@ -469,8 +474,8 @@ reviewed entry. Both forms below work with current T3.
 Unpack the package for the T3 server's platform and pass the directory:
 
 ```sh
-npm pack @tracedecay/t3-companion-darwin-arm64@41.0.0
-tar -xzf tracedecay-t3-companion-darwin-arm64-41.0.0.tgz
+npm pack @tracedecay/t3-companion-darwin-arm64@42.0.0
+tar -xzf tracedecay-t3-companion-darwin-arm64-42.0.0.tgz
 t3 plugins feature enable ./package --manifest-sha256 "$PIN"
 ```
 
@@ -479,7 +484,7 @@ without redirects. T3 checks every file against the pin, so the mirror cannot
 change what it installs, only fail to serve it:
 
 ```sh
-t3 plugins feature enable https://cdn.jsdelivr.net/npm/@tracedecay/t3-companion-darwin-arm64@41.0.0/ \
+t3 plugins feature enable https://cdn.jsdelivr.net/npm/@tracedecay/t3-companion-darwin-arm64@42.0.0/ \
   --manifest-sha256 "$PIN"
 ```
 
