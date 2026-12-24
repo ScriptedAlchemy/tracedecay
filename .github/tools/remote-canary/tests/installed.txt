@@ -2,3 +2,4 @@ plugin/t3/test/canonicalFeedCoverage.test.mjs
 plugin/t3/test/installedAdoption.test.mjs
 plugin/t3/test/jsOnlyRelease.test.mjs
 plugin/t3/test/standaloneCallerMatrix.test.mjs
+plugin/t3/test/installedReaderRotation.test.mjs

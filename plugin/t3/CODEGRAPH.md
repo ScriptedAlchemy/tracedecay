@@ -155,6 +155,24 @@ The run fails if an unchanged read indexes, if one save starts more than one
 indexing job, or if queued replies cite different generations. Timings are
 reported without a limit. Queue latency includes the wait for earlier frames.
 
+### Rotate three installed checkouts
+
+[installedReaderRotation.test.mjs](test/installedReaderRotation.test.mjs) reads
+three worktrees through T3 and the installed worker, which retains two. It runs
+in the packaged macOS check. Each checkout has 60 TypeScript files. Saves keep
+the file size and modification time, and HEAD does not move.
+
+| Read | Files parsed | Source opens |
+| --- | --- | --- |
+| First read, or a return after eviction | 60 | 120 |
+| Unchanged bytes, same or different query | 0 | 60 |
+| One saved file in a retained checkout | 1 | 61 |
+
+The test asserts these counts. It also requires a rebuild after eviction to
+return the same nodes, edges and digests as the last incremental answer. The
+job log has a `reader timings` line for each kind of read. Timings have no limit
+and describe this small fixture on a shared runner, not a large repository.
+
 ## Review unused functions
 
 Set `CHECKOUT` to the Git worktree root. Run `dead-code` for one
