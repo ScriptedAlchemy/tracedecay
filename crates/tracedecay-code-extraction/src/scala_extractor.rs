@@ -10,7 +10,7 @@ use tree_sitter::{Node as TsNode, Tree};
 use crate::common::local_node_id;
 use crate::complexity::{SCALA_COMPLEXITY, count_complexity};
 use crate::traversal::{
-    CallOwner, OwnerBindings, find_direct_child_by_kind, record_binding_pattern,
+    CallOwner, OwnerBindings, ShadowedCallNames, find_direct_child_by_kind, record_binding_pattern,
 };
 use crate::types::{
     ComplexityAnalysisV1, Edge, EdgeKind, ExtractionResult, Node, NodeKind, UnresolvedRef,
@@ -1233,6 +1233,9 @@ impl ScalaExtractor {
     ) {
         let mut bindings = OwnerBindings::default();
         Self::collect_bindings(state, owner, &mut bindings);
+        bindings.record_enclosing_members(owner, |ancestor, members| {
+            Self::record_members(state, ancestor, members);
+        });
         Self::extract_call_sites(state, body, CallOwner::new(id, &bindings));
     }
 
@@ -1245,8 +1248,40 @@ impl ScalaExtractor {
         )
     }
 
-    /// Record the names bound under `node`. Members of a template are reached
-    /// through their type, so they bind no name here.
+    /// Record the values that `node`, a type or its body, declares. Every
+    /// class parameter is in scope in the body, with or without `val`.
+    fn record_members(state: &ExtractionState, node: TsNode<'_>, members: &mut ShadowedCallNames) {
+        let mut cursor = node.walk();
+        for child in node.named_children(&mut cursor) {
+            let field = match (node.kind(), child.kind()) {
+                (
+                    "class_definition" | "trait_definition" | "enum_definition",
+                    "class_parameters",
+                )
+                | ("extension_definition" | "given_definition", "parameters") => {
+                    Self::record_members(state, child, members);
+                    continue;
+                }
+                ("class_parameters", "class_parameter") | ("parameters", "parameter") => "name",
+                (
+                    "template_body" | "enum_body" | "with_template_body",
+                    "val_definition" | "var_definition",
+                ) => "pattern",
+                (
+                    "template_body" | "enum_body" | "with_template_body",
+                    "val_declaration" | "var_declaration",
+                ) => "name",
+                _ => continue,
+            };
+            let mut names = child.walk();
+            for name in child.children_by_field_name(field, &mut names) {
+                record_binding_pattern(name, state.source, members);
+            }
+        }
+    }
+
+    /// Record the names bound under `node`. Members of a local template are
+    /// reached through that type, so they bind no name here.
     fn collect_bindings(state: &ExtractionState, node: TsNode<'_>, bindings: &mut OwnerBindings) {
         let is_local = Self::is_local_scope(node);
         let mut cursor = node.walk();

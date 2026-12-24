@@ -8,7 +8,7 @@ use std::time::Instant;
 use tree_sitter::{Node as TsNode, Tree};
 
 use crate::common::{declaration_start, local_node_id};
-use crate::traversal::{CallOwner, OwnerBindings, find_direct_child_by_kind};
+use crate::traversal::{CallOwner, OwnerBindings, ShadowedCallNames, find_direct_child_by_kind};
 use crate::types::{
     ComplexityAnalysisV1, Edge, EdgeKind, ExtractionResult, Node, NodeKind, UnresolvedRef,
     Visibility,
@@ -987,6 +987,9 @@ impl KotlinExtractor {
         if let Some(body) = find_direct_child_by_kind(node, "function_body") {
             let mut bindings = OwnerBindings::default();
             Self::collect_bindings(state, node, &mut bindings);
+            bindings.record_enclosing_members(node, |ancestor, members| {
+                Self::record_members(state, ancestor, members);
+            });
             Self::extract_call_sites(state, body, CallOwner::new(&id, &bindings));
         }
     }
@@ -1525,8 +1528,45 @@ impl KotlinExtractor {
         }
     }
 
-    /// Record the names bound under `node`. Class and object members are
-    /// reached through their type, so they bind no name here.
+    /// Record the properties that `node`, a type or its body, declares. The
+    /// companion's are in scope too. A constructor parameter without `val` or
+    /// `var` is not a property, so functions cannot see it.
+    fn record_members(state: &ExtractionState, node: TsNode<'_>, members: &mut ShadowedCallNames) {
+        if !matches!(
+            node.kind(),
+            "class_declaration" | "class_body" | "enum_class_body"
+        ) {
+            return;
+        }
+        let mut cursor = node.walk();
+        for child in node.named_children(&mut cursor) {
+            match child.kind() {
+                "primary_constructor" => {
+                    let mut parameters = child.walk();
+                    for parameter in child.named_children(&mut parameters) {
+                        if find_direct_child_by_kind(parameter, "binding_pattern_kind").is_some()
+                            && let Some(name) =
+                                find_direct_child_by_kind(parameter, "simple_identifier")
+                        {
+                            members.record(state.node_text(name));
+                        }
+                    }
+                }
+                "property_declaration" => {
+                    members.record(Self::extract_property_name(state, child));
+                }
+                "companion_object" => {
+                    if let Some(body) = find_direct_child_by_kind(child, "class_body") {
+                        Self::record_members(state, body, members);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Record the names bound under `node`. Members of a local class or object
+    /// are reached through that type, so they bind no name here.
     fn collect_bindings(state: &ExtractionState, node: TsNode<'_>, bindings: &mut OwnerBindings) {
         let is_local = node.kind() == "statements";
         let mut cursor = node.walk();

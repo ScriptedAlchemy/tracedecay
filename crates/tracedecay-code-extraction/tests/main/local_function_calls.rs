@@ -1,6 +1,6 @@
 //! A local function is not a graph symbol, so its calls belong to the symbol
-//! that encloses it. A name that symbol binds is withheld, because the file
-//! may declare an unrelated function of the same name.
+//! that encloses it. A name bound by that symbol, or by a type around it, is
+//! withheld, because the file may declare an unrelated function of that name.
 
 #[cfg(feature = "lang-lua")]
 use tracedecay_code_extraction::LuaExtractor;
@@ -117,6 +117,96 @@ object Main {
     assert_eq!(
         calls(&ScalaExtractor, "Main.scala", source, "run"),
         ["work", "lookup", "new Listener", "start"]
+    );
+}
+
+#[test]
+fn kotlin_local_function_withholds_properties_of_the_enclosing_types() {
+    let source = r#"
+class Page(val onOpen: () -> Unit, private var onClose: () -> Unit, plain: () -> Unit) {
+    private val onSave: () -> Unit = {}
+
+    companion object {
+        val onShared: () -> Unit = {}
+    }
+
+    fun refresh() {}
+
+    inner class Row(val onRow: () -> Unit) {
+        fun show() {
+            fun retry() {
+                onOpen()
+                onClose()
+                onSave()
+                onShared()
+                onRow()
+                plain()
+                refresh()
+            }
+            retry()
+        }
+    }
+}
+"#;
+    assert_eq!(
+        calls(&KotlinExtractor, "Page.kt", source, "show"),
+        ["plain", "refresh"]
+    );
+}
+
+#[test]
+fn swift_local_function_withholds_properties_of_the_enclosing_types() {
+    let source = r#"
+class Page {
+    let onOpen: () -> Void
+    var onSave: () -> Void = {}
+
+    func refresh() {}
+
+    func open() {
+        func retry() {
+            onOpen()
+            self.onSave()
+            refresh()
+            self.refresh()
+        }
+        retry()
+    }
+}
+"#;
+    assert_eq!(
+        calls(&SwiftExtractor, "Page.swift", source, "open"),
+        ["refresh", "refresh"]
+    );
+}
+
+#[test]
+fn scala_local_def_withholds_members_of_the_enclosing_templates() {
+    let source = r#"
+class Page(onOpen: () => Unit)(val onClose: () => Unit) {
+  private val onSave: () => Unit = () => ()
+  var onEdit: () => Unit = () => ()
+
+  def refresh(): Unit = {}
+
+  class Row(onRow: () => Unit) {
+    def show(): Unit = {
+      def retry(): Unit = {
+        onOpen()
+        onClose()
+        onSave()
+        onEdit()
+        onRow()
+        refresh()
+      }
+      retry()
+    }
+  }
+}
+"#;
+    assert_eq!(
+        calls(&ScalaExtractor, "Page.scala", source, "show"),
+        ["refresh"]
     );
 }
 

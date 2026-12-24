@@ -7,7 +7,7 @@ use tree_sitter::{Node as TsNode, Tree};
 
 use crate::common::local_node_id;
 use crate::complexity::{SWIFT_COMPLEXITY, count_complexity};
-use crate::traversal::{CallOwner, OwnerBindings, find_direct_child_by_kind};
+use crate::traversal::{CallOwner, OwnerBindings, ShadowedCallNames, find_direct_child_by_kind};
 use crate::types::{
     ComplexityAnalysisV1, Edge, EdgeKind, ExtractionResult, Node, NodeKind, UnresolvedRef,
     Visibility,
@@ -1159,7 +1159,30 @@ impl SwiftExtractor {
     fn extract_owned_calls(state: &mut ExtractionState, owner: TsNode<'_>, id: &str) {
         let mut bindings = OwnerBindings::default();
         Self::collect_bindings(state, owner, &mut bindings);
+        bindings.record_enclosing_members(owner, |ancestor, members| {
+            Self::record_members(state, ancestor, members);
+        });
         Self::extract_call_sites(state, owner, CallOwner::new(id, &bindings));
+    }
+
+    /// Record the properties that `node`, the body of a type, declares.
+    fn record_members(state: &ExtractionState, node: TsNode<'_>, members: &mut ShadowedCallNames) {
+        if !matches!(node.kind(), "class_body" | "enum_class_body") {
+            return;
+        }
+        let mut cursor = node.walk();
+        for property in node.named_children(&mut cursor) {
+            if property.kind() != "property_declaration" {
+                continue;
+            }
+            // `var first, second: () -> Void` declares one pattern per name.
+            let mut patterns = property.walk();
+            for pattern in property.children_by_field_name("name", &mut patterns) {
+                if let Some(name) = find_direct_child_by_kind(pattern, "simple_identifier") {
+                    members.record(state.node_text(name));
+                }
+            }
+        }
     }
 
     /// Record the names bound under `node`. Members of a local type are
@@ -1204,7 +1227,8 @@ impl SwiftExtractor {
     }
 
     /// Whether a call may be recorded. A member call keeps only its method
-    /// name, so inside a local function it needs `self` as its receiver.
+    /// name, so inside a local function it needs `self` as its receiver and a
+    /// name that is no property of the enclosing type.
     fn admits_call(state: &ExtractionState, call: TsNode<'_>, owner: CallOwner<'_>) -> bool {
         let Some(callee) = call.named_child(0) else {
             return false;
@@ -1217,6 +1241,8 @@ impl SwiftExtractor {
                 && callee
                     .child_by_field_name("target")
                     .is_some_and(|target| target.kind() == "self_expression")
+                && Self::extract_callee_name(state, call)
+                    .is_some_and(|name| !owner.hides_member(&name))
     }
 
     /// Recursively find call nodes inside a given node and create unresolved

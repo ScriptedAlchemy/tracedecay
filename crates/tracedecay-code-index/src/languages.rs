@@ -292,7 +292,8 @@ impl StaticLanguageRegistry {
             // function expressions and imported Effect.fn wrappers.
             // Kotlin v7 and Lua, PHP, Scala, and Swift v6 attribute calls inside
             // local functions to the enclosing definition instead of dropping
-            // them, and withhold a call to a name that definition binds.
+            // them, and withhold a call to a name that definition, or a type
+            // around it, binds.
             let extractor_revision = match language.as_str() {
                 "rust" => 21,
                 "typescript" => 18,

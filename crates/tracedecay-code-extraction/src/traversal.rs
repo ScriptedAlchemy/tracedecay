@@ -92,6 +92,10 @@ impl ShadowedCallNames {
         self.names.push(name.into());
     }
 
+    fn is_empty(&self) -> bool {
+        self.names.is_empty()
+    }
+
     pub(crate) fn contains(&self, name: &str) -> bool {
         self.names.iter().any(|bound| bound == name)
     }
@@ -113,18 +117,45 @@ impl ShadowedCallNames {
     }
 }
 
-/// Names a call owner binds inside its own body.
+/// Names that a call owner, or a type around it, binds.
 ///
 /// A local function is not a graph symbol, so its calls belong to the symbol
-/// that encloses it. Calls bind by name, so a name bound in that body must not
-/// reach a file-level function. Both sets span the whole owner: withholding an
-/// ambiguous call is safe, binding it is not.
+/// that encloses it. Calls bind by name, so a name bound closer than the file
+/// must not reach a file-level function. Each set ignores where in the owner a
+/// name is visible: withholding an ambiguous call is safe, binding it is not.
 #[derive(Debug, Default)]
 pub(crate) struct OwnerBindings {
     /// Local functions and types. They hide a name throughout the owner.
     pub(crate) definitions: ShadowedCallNames,
     /// Parameters and local values. They hide a name in local functions.
     pub(crate) values: ShadowedCallNames,
+    /// Properties and constructor parameters of the types around the owner.
+    /// They hide a name in local functions.
+    pub(crate) members: ShadowedCallNames,
+}
+
+impl OwnerBindings {
+    /// Pass every ancestor of `owner` to `record`, which adds the members that
+    /// ancestor binds.
+    ///
+    /// Only ancestors count. Incremental extraction revisits changed top-level
+    /// declarations alone, so a name taken from another declaration would leave
+    /// this owner's calls stale. Members matter only in a local function, which
+    /// always records a definition.
+    pub(crate) fn record_enclosing_members(
+        &mut self,
+        owner: TsNode<'_>,
+        mut record: impl FnMut(TsNode<'_>, &mut ShadowedCallNames),
+    ) {
+        if self.definitions.is_empty() {
+            return;
+        }
+        let mut ancestor = owner.parent();
+        while let Some(node) = ancestor {
+            record(node, &mut self.members);
+            ancestor = node.parent();
+        }
+    }
 }
 
 /// The symbol that a walk credits with the calls it finds.
@@ -154,7 +185,14 @@ impl<'a> CallOwner<'a> {
 
     pub(crate) fn hides(self, callee: &str) -> bool {
         self.bindings.definitions.contains(callee)
-            || self.in_local_function && self.bindings.values.contains(callee)
+            || self.in_local_function
+                && (self.bindings.values.contains(callee) || self.hides_member(callee))
+    }
+
+    /// Whether a type around the owner binds `callee`. Members are recorded only
+    /// for calls in a local function.
+    pub(crate) fn hides_member(self, callee: &str) -> bool {
+        self.bindings.members.contains(callee)
     }
 }
 
