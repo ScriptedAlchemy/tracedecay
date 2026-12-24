@@ -25,7 +25,7 @@ def combined():
     restart = dict(phase=1, hosted={}, readyMs=25, firstWaitMs=40,
                    rowsPerStore=8, bytesPerStore=240,
                    intervals=[startup, delivery("restart", 2, 1000),
-                              dict(stage="recovery", samples={"crash-replay-erase": [400]})])
+                              dict(stage="recovery", samples={"crash-replay-erase-scenario": [400]})])
     return dict(mode="both", phases=[cold, restart], wallS=10, userS=3, systemS=1,
                 peakProcessKiB=8192, readBlocks=8, writeBlocks=16)
 
@@ -33,12 +33,39 @@ def combined():
 class InstalledIngestionTests(unittest.TestCase):
     def test_restart_counts_only_new_receipts_and_never_pools_live_queries(self):
         metrics = summarize([combined()])
-        self.assertEqual(metrics["burst.mcpMs"]["p95"], 10)
-        self.assertEqual(metrics["cold.ackPerSec"]["median"], 2)
-        self.assertEqual(metrics["restart.ackBytesPerSec"]["median"], 60)
-        self.assertEqual(metrics["burst.ackPerSec"]["median"], 20)
+        self.assertEqual(metrics["burst.mcpMs"]["maximum"], 10)
+        self.assertEqual(metrics["cold.cliSubmissionsPerSec"]["median"], 2)
+        self.assertEqual(metrics["restart.cliSubmissionBytesPerSec"]["median"], 60)
+        self.assertEqual(metrics["burst.cliSubmissionsPerSec"]["median"], 20)
         self.assertEqual(metrics["burst.hostedPerSec"]["median"], 4)
         self.assertEqual(metrics["idle.cpuPercentOfOneCore"]["median"], 10)
+
+    def test_first_wait_covers_startup_and_backlog(self):
+        metrics = summarize([combined()])
+        self.assertEqual(metrics["cold.startup.readyMs"]["median"], 50)
+        self.assertEqual(metrics["cold.startupAndBacklog.firstWaitMs"]["median"], 120)
+        self.assertEqual(metrics["restart.startupAndBacklog.firstWaitMs"]["median"], 40)
+        self.assertNotIn("cold.startup.firstWaitMs", metrics)
+        self.assertNotIn("restart.startup.firstWaitMs", metrics)
+
+    def test_scenario_duration_is_separate_from_cli_submissions(self):
+        run = combined()
+        before = summarize([run])
+        run["wallS"] *= 10
+        run["phases"][1]["intervals"][-1]["samples"]["crash-replay-erase-scenario"] = [4000]
+        after = summarize([run])
+        changed = {key for key in after if after[key] != before[key]}
+        self.assertEqual(changed, {"scenario.wallS", "recovery.crash-replay-erase-scenarioMs"})
+
+    def test_p95_requires_forty_samples(self):
+        def readings(count):
+            runs = [combined() for _ in range(count)]
+            for index, run in enumerate(runs, 1):
+                run["wallS"] = index
+            return summarize(runs)["scenario.wallS"]
+
+        self.assertEqual(readings(39), dict(n=39, median=20, minimum=1, maximum=39))
+        self.assertEqual(readings(40), dict(n=40, median=20.5, minimum=1, maximum=40, p95=38))
 
     def test_incomplete_measurements_are_rejected(self):
         run = combined()

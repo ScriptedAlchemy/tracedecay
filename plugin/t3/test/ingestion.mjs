@@ -80,7 +80,7 @@ installedTest(import.meta.filename)('installed ingestion stays current across ed
         }
       } else if (localApp) {
         current = begin('recovery');
-        await time('crash-replay-erase', () => localApp.recover(event(expected.length), expected));
+        await time('crash-replay-erase-scenario', () => localApp.recover(event(expected.length), expected));
         await host?.validate(expected);
       }
       const profiles = await localApp?.close();

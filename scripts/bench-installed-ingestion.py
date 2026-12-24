@@ -68,12 +68,20 @@ def trial(mode, cpus, *, check_only=False):
     return record
 
 
+def describe(values):
+    """Omit p95 below 40 samples, where nearest rank is the maximum or close to it."""
+    result = dict(n=len(values), median=statistics.median(values), minimum=min(values), maximum=max(values))
+    if len(values) >= 40:
+        result["p95"] = sorted(values)[math.ceil(.95 * len(values)) - 1]
+    return result
+
+
 def summarize(runs):
     metrics = defaultdict(list)
     for run in runs:
         cold, restart = run["phases"]
         for key in ("wallS", "userS", "systemS", "peakProcessKiB", "readBlocks", "writeBlocks"):
-            metrics[key].append(run[key])
+            metrics[f"scenario.{key}"].append(run[key])
         previous_rows = previous_bytes = 0
         for phase in (cold, restart):
             initial = "restart" if phase["phase"] else "cold"
@@ -97,8 +105,9 @@ def summarize(runs):
                     metrics["idle.cpuMs"].append(cpu_ms)
                     metrics["idle.cpuPercentOfOneCore"].append(100 * cpu_ms / elapsed)
                 if stage == "startup" and "hosted" in phase:
-                    for key in ("readyMs", "firstWaitMs"):
-                        metrics[f"{prefix}.{key}"].append(phase[key])
+                    metrics[f"{prefix}.readyMs"].append(phase["readyMs"])
+                    # The worker drains the backlog while the host starts, so this span covers both.
+                    metrics[f"{initial}.startupAndBacklog.firstWaitMs"].append(phase["firstWaitMs"])
                 if stage not in ("cold", "burst", "restart"):
                     continue
                 rows, size = interval["rows"], interval["bytes"]
@@ -111,16 +120,14 @@ def summarize(runs):
                         raise ValueError("Missing hook queue measurements")
                     metrics[f"{prefix}.queueMs"].extend(interval["queueMs"])
                     elapsed, = samples["hooks"]
-                    metrics[f"{prefix}.ackPerSec"].append(1000 * rows / elapsed)
-                    metrics[f"{prefix}.ackBytesPerSec"].append(1000 * size / elapsed)
+                    metrics[f"{prefix}.cliSubmissionsPerSec"].append(1000 * rows / elapsed)
+                    metrics[f"{prefix}.cliSubmissionBytesPerSec"].append(1000 * size / elapsed)
                 if stage == "burst" and "hosted" in phase:
                     elapsed, = samples["hosted-commit"]
                     metrics["burst.hostedPerSec"].append(1000 * rows / elapsed)
             if (previous_rows, previous_bytes) != (phase["rowsPerStore"], phase["bytesPerStore"]):
                 raise ValueError("Interval totals disagree with the verified store")
-    return {key: dict(n=len(values), median=statistics.median(values), minimum=min(values),
-                      maximum=max(values), p95=sorted(values)[math.ceil(.95 * len(values)) - 1])
-            for key, values in metrics.items()}
+    return {key: describe(values) for key, values in metrics.items()}
 
 
 def main():
