@@ -667,6 +667,8 @@ sqlite.DatabaseSync = class extends DatabaseSync {
   exec(sql) {
     try {
       const result = super.exec(sql);
+      if (this.history && phase === 'rotate' && sql === 'END')
+        super.exec("UPDATE tracedecay_capture SET revision=lower(hex(randomblob(32)))");
       if (this.history && phase === 'committed' && sql === 'COMMIT') stop();
       return result;
     } catch (error) {
@@ -713,8 +715,28 @@ test('a killed hook leaves one visible loss only after consent and before commit
   assert.equal((await deliver({ ...event, turn_id: 'later' })).receipt.cursor, next.receipt.cursor + 1);
 });
 
-test('revocation and erasure discard abandoned hook deliveries before regrant', async t => {
+test('a busy journal cannot move an in-flight hook to a replacement grant', async t => {
   const { history, conversation, deliver, base } = await fixture(t);
+  const session = { provider: 'codex', sessionId: 'rotation' };
+  const grant = conversation(session, 'capture-grant');
+  const event = { ...base, session_id: session.sessionId };
+  const saved = await deliver({ ...event, turn_id: 'initial' });
+  const journal = new DatabaseSync(history + '.hooks');
+  try {
+    journal.exec('BEGIN IMMEDIATE');
+    const refused = await deliver({ ...event, turn_id: 'old-grant' }, undefined, undefined, undefined,
+      { NODE_OPTIONS: '--import ' + killHook, TD_KILL_PHASE: 'rotate' });
+    assert.deepEqual(refused, { status: 1, receipt: { state: 'denied' } });
+  } finally {
+    journal.close();
+  }
+  const current = conversation(session, 'capture-status');
+  assert.notEqual(current.consentRevision, grant.consentRevision);
+  assert.equal(current.cursor, saved.receipt.cursor);
+});
+
+test('revocation and erasure discard abandoned hook deliveries before regrant', async t => {
+  const { root, history, conversation, deliver, base } = await fixture(t);
   for (const operation of ['capture-revoke', 'erase']) {
     const session = { provider: 'codex', sessionId: 'abandoned-' + operation };
     conversation(session, 'capture-grant');
@@ -726,6 +748,16 @@ test('revocation and erasure discard abandoned hook deliveries before regrant', 
         { NODE_OPTIONS: '--import ' + killHook, TD_KILL_PHASE: 'waiting' })).status, null);
     } finally {
       writer.close();
+    }
+    const busy = new DatabaseSync(history + '.hooks');
+    try {
+      busy.exec('BEGIN IMMEDIATE');
+      const checkout = Effect.succeed((await Effect.runPromise(checkoutIdentity(root))).checkoutId);
+      await assert.rejects(Effect.runPromise(Effect.scoped(conversationHistory(history,
+        { ...session, operation }, checkout))), { reason: 'conflict' });
+      assert.equal(conversation(session, 'capture-status').state, 'disabled');
+    } finally {
+      busy.close();
     }
     conversation(session, operation);
     const journal = new DatabaseSync(history + '.hooks', { readOnly: true });

@@ -29,8 +29,16 @@ const journal = <A>(file: string, create: boolean, work: (db: DatabaseSync) => A
     return result;
   }));
 
-export const forgetGrant = (file: string, revision: string) => journal(file, false, db => {
-  db.prepare('DELETE FROM pending WHERE grantKey=?').run(hash(revision));
+// Sweep by live grant so a retry after a crash needs no withdrawn revision.
+// The caller holds a history read transaction until the journal commits.
+export const forgetWithdrawn = (file: string, history: DatabaseSync) => journal(file, false, db => {
+  const stale = new Set(db.prepare('SELECT DISTINCT grantKey FROM pending').all().map(row => row.grantKey));
+  for (const row of history.prepare('SELECT revision FROM tracedecay_capture WHERE revision IS NOT NULL').iterate()) {
+    stale.delete(hash(row.revision));
+    if (!stale.size) break;
+  }
+  const remove = db.prepare('DELETE FROM pending WHERE grantKey=?');
+  for (const key of stale) remove.run(key);
 });
 
 export const markHook = (file: string, identity: string, revision: string,

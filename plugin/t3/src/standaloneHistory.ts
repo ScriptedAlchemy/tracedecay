@@ -7,7 +7,7 @@ import * as Schedule from 'effect/Schedule';
 import * as Schema from 'effect/Schema';
 import { captureGapRequest, conversationFrameBytes, decodeHistoryBody, type EvidenceGapBody } from './historyArchive.ts';
 import { advanceCapture, captureRequest, checkCapture, ensureCaptureSchema, handleCaptureRequest, requireCaptureLedger } from './historyCapture.ts';
-import { abandonedHooks, bindRun, forgetGrant, markHook, removeHooks, type Marker } from './hookMarkers.ts';
+import { abandonedHooks, bindRun, forgetWithdrawn, markHook, removeHooks, type Marker } from './hookMarkers.ts';
 import { exportHistory, exportRequest } from './historyExport.ts';
 import {
   exchangeTable, historyFileKey, historySql as database, openHistoryFile, recentIndex, requireStandaloneHistory, signalInvalidation,
@@ -294,26 +294,27 @@ export const conversationHistory = Effect.fn('TraceDecay.conversationHistory')(f
   const capturing = input.operation === 'record' || input.operation === 'capture-gap';
   const write = create || input.operation === 'capture-revoke' || capturing ||
     input.operation === 'publish' || input.operation === 'redact' || input.operation === 'erase';
-  let withdrawn: string | undefined;
+
   const result = yield* historyTransaction(file, { create, write }, project, checkout, db => Effect.gen(function* () {
     if ((create || input.operation === 'erase') && !(yield* database(() =>
       db.prepare("SELECT 1 FROM sqlite_schema WHERE name='tracedecay_exchanges'").get()))) {
       yield* ensureCaptureSchema(db);
       yield* database(() => db.exec(`${exchangeTable}; ${recentIndex}`));
     }
-    if (input.operation === 'capture-grant' || input.operation === 'capture-revoke' || input.operation === 'erase' ||
-        (input.operation === 'import' && input.archive.scopeErased)) {
-      const status = { ...input, operation: 'capture-status' } as const;
-      const prior = yield* handleCaptureRequest(db, scope, status);
-      const receipt = yield* applyRequest(db, scope, input);
-      const next = yield* handleCaptureRequest(db, scope, status);
-      if (prior.state === 'enabled' && (next.state === 'disabled' || prior.revision !== next.revision))
-        withdrawn = prior.revision;
-      return receipt;
-    }
     return yield* applyRequest(db, scope, input);
   }));
-  if (withdrawn) yield* forgetGrant(file, withdrawn).pipe(Effect.catch(() => Effect.logDebug('Hook journal unavailable')));
+  // Withdrawal commits even when the journal is busy. Never acknowledge
+  // completed cleanup until a retry can remove every orphaned marker.
+  if ((input.operation === 'capture-grant' || input.operation === 'capture-revoke' || input.operation === 'erase' ||
+      (input.operation === 'import' && input.archive.scopeErased)) &&
+      (yield* database(() => lstatSync(file + '.hooks', { throwIfNoEntry: false })))) {
+    const { db, verifyIdentity } = yield* openHistoryFile(file, { create: false, write: false, busyTimeoutMs: 0 });
+    yield* database(() => db.exec('BEGIN'));
+    yield* requireCaptureLedger(db);
+    yield* verifyIdentity;
+    yield* forgetWithdrawn(file, db);
+    yield* database(() => db.exec('COMMIT'));
+  }
   return result;
 });
 
@@ -359,13 +360,15 @@ export const captureHistory = Effect.fn('TraceDecay.captureHistory')(function* <
     create: false, write: true, waitUntil: Math.min(performance.now() + 2_000, deadline),
     ...(replayRunId && { replay: { scope, session, runId: replayRunId } }),
   };
+  let originalGrant: string | undefined;
   let marker: Marker | undefined;
   let recovered = new Set<string>();
   const beforeWait = (db: DatabaseSync, identity: string) => Effect.gen(function* () {
-    if (!hook || marker) return;
+    if (!hook || originalGrant !== undefined) return;
     // Keep the consent snapshot pinned until the marker is visible to a revoker.
     yield* database(() => db.exec('BEGIN'));
     const state = yield* enabledCapture(db, scope, session);
+    originalGrant = state.revision;
     if (!hook.nativeRunId || !(yield* findRun(db, scope, hook.nativeRunId))) {
       const after = yield* database(() => db.prepare(
         'SELECT coalesce(max(sequence), 0) AS n FROM tracedecay_exchanges WHERE scope=?').get(scope)?.n);
@@ -377,9 +380,10 @@ export const captureHistory = Effect.fn('TraceDecay.captureHistory')(function* <
   });
   const attempt = historyTransaction(file, options, project, checkout, db => Effect.gen(function* () {
     const state = yield* enabledCapture(db, scope, session);
+    if (originalGrant !== undefined && originalGrant !== state.revision)
+      return yield* new ConversationError({ reason: 'denied' });
     let cursor = state.cursor;
     if (marker) {
-      if (marker.revision !== state.revision) return yield* new ConversationError({ reason: 'denied' });
       const abandoned = yield* abandonedHooks(file, marker).pipe(
         Effect.catch(() => Effect.logDebug('Hook journal unavailable').pipe(Effect.as(undefined))));
       if (abandoned?.events.size) {

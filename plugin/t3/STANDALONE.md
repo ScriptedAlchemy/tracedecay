@@ -320,7 +320,9 @@ as a `source-unavailable` gap with a `hook-lost:` run ID. `capture-status`
 lists up to 24 such gaps. `handoff` includes them in its usual recent window.
 
 Revoking, replacing a grant or erasing a session invalidates its markers and
-requests their removal. Moving or replacing the file breaks the binding. The
+removes them before reporting success. If the journal is busy, withdrawal
+still commits. Retry the revoke or erase command after the conflict clears
+to finish cleanup. Moving or replacing the file breaks the binding. The
 journal keeps at most 256 deliveries and drops entries older than a day on
 access. A process stopped during startup before consent can be read, an
 exclusive writer blocking that read, an unavailable journal, or a reused
