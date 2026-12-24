@@ -43,8 +43,10 @@ env:
 jobs:
   # A pull request runs CI only when the `run-ci` label is added. Remove and add
   # it again after new commits or after leaving draft. Runs for other labels skip
-  # every job. Give ignored runs separate check names so they cannot satisfy
-  # the required checks for this commit.
+  # every job. GitHub leaves expressions in skipped job names unevaluated.
+  # Keep fixed names where branch protection expects intentional skips.
+  # The Feature gates job checks the results on requested runs, so unrelated
+  # labels cannot satisfy the full set of required checks.
   #
   # Drafts run repository and frontend checks. Ready PRs and pushes also run
   # the Linux Bazel suites. Dispatch can request native OS testing.
@@ -309,7 +311,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    name: Test macOS${{ github.event_name == 'pull_request' && github.event.label.name != 'run-ci' && ' (not requested)' || '' }}
+    name: Test macOS
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_os && (inputs.native_platform == 'all' || inputs.native_platform == 'macos') }}
     runs-on: macos-26
     timeout-minutes: 330
@@ -521,7 +523,7 @@ jobs:
       contents: read
       id-token: write
     # Branch protection requires this check name.
-    name: Test Windows${{ github.event_name == 'pull_request' && github.event.label.name != 'run-ci' && ' (not requested)' || '' }}
+    name: Test Windows
     # Native Windows qualification is requested explicitly; ordinary merges
     # must not wait for the shared Windows worker.
     if: >-
@@ -651,7 +653,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    name: Clippy${{ github.event_name == 'pull_request' && github.event.label.name != 'run-ci' && ' (not requested)' || '' }}
+    name: Clippy
     if: >-
       ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.label.name == 'run-ci')
       && needs.change-scope.outputs.bazel != 'false'
@@ -706,14 +708,11 @@ jobs:
         shell: bash
         run: bash .github/actions/setup-bazel/report_disk.sh
 
-  # Branch protection requires this check name. The generator feature policy
-  # test (`//scripts:gen_builds_test`) runs inside Repository gates, whose
-  # Bazel analysis it shares; on its own runner it paid 52 s of Bazel setup
-  # and 83 s of analysis for a 1 s test. Delete this job once branch
-  # protection requires Repository gates instead.
+  # The generator test runs in Repository gates. Also verify that checks
+  # with fixed names ran or skipped exactly as the base policy requires.
   feature-gates:
     name: Feature gates${{ github.event_name == 'pull_request' && github.event.label.name != 'run-ci' && ' (not requested)' || '' }}
-    needs: gates
+    needs: [gates, change-scope, clippy, debug-cli, host-stock-integration, dashboard, shipped-result]
     if: >-
       ${{ always() && !cancelled() && (github.event_name != 'pull_request' || github.event.label.name == 'run-ci')
       && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
@@ -722,9 +721,35 @@ jobs:
     steps:
       - name: Require the generator feature policy test in Repository gates
         run: test "${{ needs.gates.result }}" = "success"
+      - name: Verify conditional checks against the change scope and release branch
+        env:
+          SCOPE_RESULT: ${{ needs.change-scope.result }}
+          BAZEL: ${{ needs.change-scope.outputs.bazel }}
+          CLIPPY: ${{ needs.clippy.result }}
+          DEBUG_CLI: ${{ needs.debug-cli.result }}
+          STOCK: ${{ needs.host-stock-integration.result }}
+          DASHBOARD: ${{ needs.dashboard.result }}
+          SHIPPED: ${{ needs.shipped-result.result }}
+          EXPECT_SHIPPED: ${{ github.event_name != 'pull_request' || startsWith(github.head_ref, 'release-please--') }}
+        run: |
+          set -euo pipefail
+          [[ "$SCOPE_RESULT" == success ]] || exit 1
+          case "$BAZEL" in
+            true) expected=success ;;
+            false) expected=skipped ;;
+            *) exit 1 ;;
+          esac
+          for result in "$CLIPPY" "$DEBUG_CLI" "$STOCK" "$DASHBOARD"; do
+            [[ "$result" == "$expected" ]] || exit 1
+          done
+          if [[ "$EXPECT_SHIPPED" == true ]]; then
+            [[ "$SHIPPED" == success ]] || exit 1
+          else
+            [[ "$SHIPPED" == skipped ]] || exit 1
+          fi
 
   debug-cli:
-    name: Build debug CLI${{ github.event_name == 'pull_request' && github.event.label.name != 'run-ci' && ' (not requested)' || '' }}
+    name: Build debug CLI
     needs: change-scope
     if: >-
       ${{ (github.event_name != 'pull_request' || github.event.label.name == 'run-ci')
@@ -762,7 +787,7 @@ jobs:
           retention-days: 1
 
   host-stock-integration:
-    name: Claude Code + OpenCode integration (stock)${{ github.event_name == 'pull_request' && github.event.label.name != 'run-ci' && ' (not requested)' || '' }}
+    name: Claude Code + OpenCode integration (stock)
     needs: debug-cli
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -908,7 +933,7 @@ jobs:
   # Branch protection requires this check name, so a failed native package
   # blocks the release PR.
   shipped-result:
-    name: Shipped CLI build (x86_64-linux)${{ github.event_name == 'pull_request' && github.event.label.name != 'run-ci' && ' (not requested)' || '' }}
+    name: Shipped CLI build (x86_64-linux)
     needs: [shipped-cli, shipped-native]
     if: >-
       ${{ always() && !cancelled() && (github.event_name != 'pull_request' ||
@@ -928,7 +953,7 @@ jobs:
   # Frontend checks require no Rust compilation and must also validate drafts.
   # Do not serialize them behind repository-wide Rust formatting and gates.
   dashboard:
-    name: Dashboard${{ github.event_name == 'pull_request' && github.event.label.name != 'run-ci' && ' (not requested)' || '' }}
+    name: Dashboard
     needs: change-scope
     if: >-
       ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.label.name == 'run-ci')
