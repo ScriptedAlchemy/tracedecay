@@ -107,8 +107,10 @@ export function dashboardProjectMethods(projects, useReader, run, invalidInput, 
         }
         return next;
       };
+      yield* projects.authorize(selection);
       places = store ? yield* store.settle(plan).pipe(Effect.mapError(unavailable)) : plan(places);
     }));
+    yield* projects.authorize(selection);
     const claim = places.get(placeIds.get(checkoutId));
     if (!claim) return yield* unavailable();
     return { ...claim, ...selection };

@@ -94,13 +94,22 @@ export const openDashboardProjects = Effect.fn('TraceDecay.openDashboardProjects
     }, catch: invalid,
   }).pipe(Effect.flatMap(body => decode(body).pipe(Effect.mapError(invalid))), Effect.flatMap(rows =>
     new Set(rows.map(row => row.root)).size === rows.length ? Effect.succeed(rows) : Effect.fail(invalid())));
+  // An explicit registration takes precedence over discovery inside another
+  // grant. Keep its address reserved even when the row is later removed.
+  // Archived paths need not exist. Reserve their normalized spelling too
+  // when there is no physical directory to resolve.
+  const archivedRoots = (rows: readonly { readonly root: string; readonly state: string }[]) => Effect.forEach(
+    rows.filter(row => row.state === 'archived'),
+    row => Effect.promise(() => realpath(row.root).catch(() => resolve(row.root)))).pipe(Effect.map(roots => new Set(roots)));
   const original = yield* readRegistry;
+  const reserved = yield* archivedRoots(original);
   const main = yield* openPlace(primary);
   const entries = new Map<string, Entry>([[main.checkoutId, { place: main, grant: null }]]);
   for (const row of original) {
     if (row.state === 'archived') continue;
     const place = yield* openPlace(row.root);
     if (entries.has(place.checkoutId)) return yield* invalid();
+    reserved.add(place.root);
     entries.set(place.checkoutId, { place, grant: row.root });
   }
   const granted = [...entries.values()];
@@ -116,6 +125,7 @@ export const openDashboardProjects = Effect.fn('TraceDecay.openDashboardProjects
     const { place, grant, within, path } = entry;
     if (within && path !== undefined) {
       yield* verify(within);
+      if ((yield* readRegistry.pipe(Effect.flatMap(archivedRoots), Effect.mapError(denied))).has(place.root)) return yield* denied();
       if ((yield* withheldCheckouts(projectOf(within)).pipe(Effect.mapError(denied)))(place.root)) return yield* denied();
       if (entry.submodule && !(yield* submodulePaths(within.place.root).pipe(Effect.mapError(denied))).has(path)) return yield* denied();
       const { checkout } = yield* proveMember(within.place.root, path).pipe(Effect.mapError(denied));
@@ -150,17 +160,16 @@ export const openDashboardProjects = Effect.fn('TraceDecay.openDashboardProjects
     const seen = new Set<string>();
     const queue: Entry[] = [];
     const admit = (entry: Entry) => {
-      const { place: { root, projectId, checkoutId, git }, grant, within, path } = entry;
-      if (seen.has(checkoutId)) return;
-      seen.add(checkoutId);
+      if (seen.has(entry.place.checkoutId)) return;
+      seen.add(entry.place.checkoutId);
       queue.push(entry);
-      listed.push({ projectId, checkoutId, label: basename(root), primary: grant === null && !within, git,
-        ...(within && path !== undefined && { within: within.place.checkoutId, path }) });
     };
     const present = yield* Effect.forEach(granted, entry => verify(entry).pipe(Effect.as(true), Effect.orElseSucceed(() => false)), { concurrency: 4 });
     granted.forEach((entry, i) => { if (present[i]) admit(entry); });
+    const excluded = yield* readRegistry.pipe(Effect.flatMap(archivedRoots), Effect.orElseSucceed(() => null));
     let room = maxListed;
     for (const within of queue) {
+      if (!excluded) break;
       const { root, git } = within.place;
       const rows = yield* withheldCheckouts(projectOf(within)).pipe(
         Effect.flatMap((withheld): Effect.Effect<{ readonly rows: readonly MemberRow[] }, Error> =>
@@ -168,7 +177,7 @@ export const openDashboardProjects = Effect.fn('TraceDecay.openDashboardProjects
         Effect.map(found => found.rows),
         Effect.orElseSucceed(() => []));
       for (const { path, kind, checkout } of rows) {
-        if (!checkout || seen.has(checkout.checkoutId) || room-- <= 0) continue;
+        if (!checkout || reserved.has(checkout.root) || excluded.has(checkout.root) || seen.has(checkout.checkoutId) || room-- <= 0) continue;
         const place = { root: checkout.root, projectId: checkout.projectId, checkoutId: checkout.checkoutId, commonDirectory: checkout.commonDirectory, git: true };
         const entry = { place, grant: null, within, path, submodule: kind === 'submodule' };
         const recorded = yield* remember(place, projectOf(within), true).pipe(Effect.as(true), Effect.orElseSucceed(() => false));
@@ -176,6 +185,18 @@ export const openDashboardProjects = Effect.fn('TraceDecay.openDashboardProjects
         entries.set(place.checkoutId, entry);
         admit(entry);
       }
+    }
+    // Discovery can take several Git calls. Apply one final registry snapshot
+    // to each grant and its descendants before returning any labels or paths.
+    const rows = yield* readRegistry.pipe(Effect.orElseSucceed(() => null));
+    const archived = rows && (yield* archivedRoots(rows));
+    const visible = new Set<string>();
+    for (const { place: { root, projectId, checkoutId, git }, grant, within, path } of queue) {
+      if (within && (!visible.has(within.place.checkoutId) || !archived || archived.has(root))) continue;
+      if (grant !== null && !rows?.some(record => record.root === grant && record.state === 'active')) continue;
+      visible.add(checkoutId);
+      listed.push({ projectId, checkoutId, label: basename(root), primary: grant === null && !within, git,
+        ...(within && path !== undefined && { within: within.place.checkoutId, path }) });
     }
     return listed;
   });

@@ -644,6 +644,29 @@ test('the standalone dashboard opens a folder of repositories and withdraws them
   assert.deepEqual((await methods.projects({})).map(row => row.label), ['home']);
 });
 
+test('a folder cannot readmit a withdrawn or archived checkout through discovery', async t => {
+  const temp = await scratch(t), root = join(temp, 'project');
+  const direct = await repository(join(root, 'direct'), 'direct');
+  const archived = await repository(join(root, 'archived'), 'archived');
+  const member = await repository(join(root, 'member'), 'member');
+  const registry = join(temp, 'projects.json');
+  await writeFile(registry, JSON.stringify([{ root: direct, state: 'active' }, { root: archived, state: 'archived' }]));
+  const methods = await dashboard(t, root, temp, registry);
+  const labels = async () => (await methods.projects({})).map(row => row.label).sort();
+  const address = ({ projectId, checkoutId }) => ({ projectId, checkoutId });
+  const initial = await methods.projects({});
+  const selected = address(initial.find(row => row.label === 'direct'));
+  const sibling = address(initial.find(row => row.label === 'member'));
+  assert.deepEqual(await labels(), ['direct', 'member', 'project']);
+  await writeFile(registry, '[]');
+  assert.deepEqual(await labels(), ['member', 'project']);
+  await assert.rejects(methods.land(selected), { reason: 'denied' });
+  await methods.land(sibling);
+  await writeFile(registry, JSON.stringify([{ root: member, state: 'archived' }]));
+  await assert.rejects(methods.land(sibling), { reason: 'denied' });
+  assert.deepEqual(await labels(), ['project']);
+});
+
 test('land for a repository inside a project does not list the whole project again', async t => {
   const temp = await scratch(t), root = join(temp, 'project');
   for (const name of ['api', 'web']) await repository(join(root, name), name);
