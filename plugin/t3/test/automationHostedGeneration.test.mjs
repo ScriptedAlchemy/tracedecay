@@ -17,11 +17,15 @@ function hostedTask({ reserved = false, onReserve = Effect.void, onCheckpoint = 
   let passAdmission = Effect.void;
   let sends = 0;
   let saved;
-  const adapter = (prepare = () => {}, respond = () => 'valid') => FeatureGeneration.of({
+  // Each adapter is one T3 task. T3 records the task's only dispatch before it runs the plugin's
+  // check and never releases that claim, so a request that fails the check needs a fresh task.
+  const adapter = (prepare = () => {}, respond = () => 'valid', claimed = false) => FeatureGeneration.of({
     provider: {
       models: Effect.succeed([selection]),
       generate: input => Effect.gen(function* () {
         assert.deepEqual(input, request);
+        if (claimed) return yield* Effect.fail(refusal('dispatch-already-claimed'));
+        claimed = true;
         yield* Effect.sync(prepare);
         yield* passAdmission;
         sends++;
@@ -122,16 +126,38 @@ test('interrupting a sent request saves no answer and never sends it again', asy
   assert.equal(h.sends(), 1);
 });
 
-test('interrupting a request before its reservation leaves it available to send once', async () => {
+test('interrupting a request before T3 claims its dispatch leaves the same task able to send once', async () => {
   const h = hostedTask();
+  const task = h.adapter();
+  const { generate } = task.provider;
   await Effect.runPromise(Effect.gen(function* () {
     const preparing = yield* Deferred.make();
-    const slow = h.adapter();
-    slow.provider.generate = () => Deferred.succeed(preparing, undefined).pipe(Effect.andThen(Effect.never));
-    const running = yield* Effect.forkChild(h.effect(slow));
+    task.provider.generate = () => Deferred.succeed(preparing, undefined).pipe(Effect.andThen(Effect.never));
+    const running = yield* Effect.forkChild(h.effect(task));
     yield* Deferred.await(preparing);
     yield* Fiber.interrupt(running);
   }).pipe(Effect.timeout('5 seconds')));
+  task.provider.generate = generate;
+  assert.equal(h.sends(), 0);
+  assert.deepEqual(await h.run(task), { state: 'ready', output: 'valid' });
+  assert.equal(h.sends(), 1);
+});
+
+const claimedUnsent = { state: 'refused', reason: 'not-started', claimed: true };
+
+test('interrupting a request between T3\'s claim and its reservation needs a fresh task to send', async () => {
+  const reserving = Deferred.makeUnsafe();
+  let hold = true;
+  const h = hostedTask({ onReserve: Effect.suspend(() => hold
+    ? Deferred.succeed(reserving, undefined).pipe(Effect.andThen(Effect.never)) : Effect.void) });
+  const task = h.adapter();
+  await Effect.runPromise(Effect.gen(function* () {
+    const running = yield* Effect.forkChild(h.effect(task));
+    yield* Deferred.await(reserving);
+    yield* Fiber.interrupt(running);
+  }).pipe(Effect.timeout('5 seconds')));
+  hold = false;
+  assert.deepEqual(await h.run(task), claimedUnsent);
   assert.equal(h.sends(), 0);
   assert.deepEqual(await h.run(h.adapter()), { state: 'ready', output: 'valid' });
   assert.equal(h.sends(), 1);
@@ -154,7 +180,7 @@ test('an answer that has arrived is saved even when its task is interrupted duri
   assert.equal(h.sends(), 1);
 });
 
-test('a storage conflict before the send can be retried, and one after it cannot', async () => {
+test('a storage conflict before the send needs a fresh task, and one after it stays uncertain', async () => {
   const conflict = { _tag: 'FeatureProjectStorageError', reason: 'conflict' };
   const failOnce = () => {
     let failed = false;
@@ -165,7 +191,9 @@ test('a storage conflict before the send can be retried, and one after it cannot
     });
   };
   const before = hostedTask({ onReserve: failOnce() });
-  assert.deepEqual(await Effect.runPromise(Effect.flip(before.effect(before.adapter()))), conflict);
+  const refused = before.adapter();
+  assert.deepEqual(await Effect.runPromise(Effect.flip(before.effect(refused))), conflict);
+  assert.deepEqual(await before.run(refused), claimedUnsent, 'T3 already counted this task\'s one dispatch');
   assert.equal(before.sends(), 0);
   assert.deepEqual(await before.run(before.adapter()), { state: 'ready', output: 'valid' });
   assert.equal(before.sends(), 1);

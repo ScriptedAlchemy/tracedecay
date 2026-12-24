@@ -437,7 +437,7 @@ for (const replacement of ['another decision', 'the same decision after it expir
     });
 }
 
-// Hold, fail or observe the review task's own storage calls after T3 commits them.
+// Hold, fail or observe the review task's own storage calls before or after T3 commits them.
 async function reviewStorage() {
   const { TaskRegistry } = await serverImports().load('plugins/TaskRegistry');
   const hooks = {};
@@ -452,8 +452,11 @@ async function reviewStorage() {
           reader: { ...storage.reader, read: (collection, key) =>
             Effect.suspend(() => hooks.beforeRead?.(collection) ?? Effect.void).pipe(
               Effect.andThen(storage.reader.read(collection, key))) },
-          writer: { ...storage.writer, commit: (collection, input) => storage.writer.commit(collection, input).pipe(
-            Effect.tap(() => Effect.suspend(() => hooks.afterCommit?.(input) ?? Effect.void))) },
+          writer: { ...storage.writer, commit: (collection, input) =>
+            Effect.suspend(() => hooks.beforeCommit?.(input) ?? Effect.void).pipe(
+              Effect.andThen(storage.writer.commit(collection, input)),
+              Effect.tapError(error => Effect.sync(() => { hooks.commitError = error.reason; })),
+              Effect.tap(() => Effect.suspend(() => hooks.afterCommit?.(input) ?? Effect.void))) },
         } : storage),
     });
   }));
@@ -483,11 +486,19 @@ async function retractionHost(t, projectId, { root, fresh = true, layer, generat
   const services = host.Domain.layer.pipe(Layer.provideMerge(host.selected), Layer.provideMerge(provider));
   const [drainOne, drain] = await Promise.all([drainGeneration(Layer.empty, 1), drainGeneration(Layer.empty)]);
   const receipts = () => storedReceipts(host, projectId);
+  // T3's own record of the one dispatch it allows each task.
+  const ledger = () => {
+    const db = new DatabaseSync(join(dirname(host.workspaceRoot), 'host.sqlite'), { readOnly: true });
+    try {
+      return db.prepare('SELECT command_id, outcome FROM t3_feature_provider_dispatches ORDER BY rowid').all()
+        .map(row => [row.command_id, row.outcome]);
+    } finally { db.close(); }
+  };
   const kept = () => JSON.stringify(receipts()).includes(reviewOutput.explanation);
-  const ask = binding => Effect.gen(function* () {
+  const ask = (binding, name = 'review') => Effect.gen(function* () {
     const { read, write } = yield* client;
     const [choice] = yield* read('generation-models', {});
-    yield* write(id('review-' + binding.decisionRevision), 'decision-review', 'request-review',
+    return yield* write(id(name + '-' + binding.decisionRevision), 'decision-review', 'request-review',
       { ...binding, modelSelection: { ...choice, source: 'provider' } });
   });
   const retract = (revision, projectRevision) => Effect.gen(function* () {
@@ -500,7 +511,7 @@ async function retractionHost(t, projectId, { root, fresh = true, layer, generat
     assert.equal(sends.length, sent);
     assert.deepEqual(yield* (yield* client).read('model-review', binding), { state: 'stale' });
   });
-  return { host, client, seed, sends, services, drainOne, drain, receipts, kept, ask, retract, erased };
+  return { id, host, client, seed, sends, services, drainOne, drain, receipts, ledger, kept, ask, retract, erased };
 }
 const reviewOutput = { recommendation: 'revise', explanation: 'Name the storage owner.' };
 
@@ -644,6 +655,73 @@ test('retracting one decision keeps another decision\'s unsettled review answer'
       assert.deepEqual(yield* read('model-review', other), { state: 'ready', ...reviewOutput });
       assert.equal(f.kept(), false);
       assert.equal(f.sends.length, 2);
+    }), f.services);
+  });
+
+test('Stop before an arrived answer is saved leaves the review uncertain and never charges again',
+  { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
+    const hooks = await reviewStorage();
+    const reached = Deferred.makeUnsafe();
+    const release = Deferred.makeUnsafe();
+    const f = await retractionHost(t, 'review-stop-before-save', { layer: hooks.layer });
+    hooks.beforeCommit = input => input.changes.some(change => change.value?.checkpoint)
+      ? Deferred.succeed(reached, undefined).pipe(Effect.andThen(Deferred.await(release))) : undefined;
+    await f.host.run(Effect.gen(function* () {
+      const binding = yield* f.seed;
+      const { read, write } = yield* f.client;
+      yield* f.ask(binding);
+      const running = yield* Effect.forkChild(f.drainOne);
+      yield* Deferred.await(reached).pipe(Effect.timeout('20 seconds'));
+      // The provider has answered. Stop ends the task's claim before its answer is written.
+      const sent = [[f.id('review-1'), 'returned']];
+      assert.deepEqual(f.ledger(), sent);
+      yield* write(f.id('stop'), 'decision-review', 'cancel-review', binding).pipe(Effect.timeout('15 seconds'));
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(running).pipe(Effect.timeout('25 seconds'));
+      assert.equal(hooks.commitError, 'stale', 'T3 refuses the answer from the stopped task');
+
+      const uncertain = Effect.gen(function* () {
+        const [{ attempt, ...receipt }, ...others] = f.receipts();
+        assert.deepEqual([receipt, others], [{ outcome: 'dispatched' }, []]);
+        assert.deepEqual(yield* read('model-review', binding), { state: 'uncertain', attempt });
+        assert.equal(f.sends.length, 1);
+        assert.deepEqual(f.ledger(), sent);
+      });
+      yield* uncertain;
+      yield* f.drain;
+      yield* uncertain;
+      assert.equal((yield* f.ask(binding)).replayed, true);
+      assert.equal((yield* f.ask(binding, 'unconfirmed').pipe(Effect.flip)).code, 'conflict');
+      assert.equal(yield* f.drain, 0);
+      yield* uncertain;
+    }), f.services);
+  });
+
+test('a review that cannot reserve its send keeps T3\'s claim and sends only from a fresh request',
+  { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
+    const hooks = await reviewStorage();
+    const f = await retractionHost(t, 'review-reservation-conflict', { layer: hooks.layer });
+    await f.host.run(Effect.gen(function* () {
+      const binding = yield* f.seed;
+      const { read } = yield* f.client;
+      hooks.beforeCommit = input => input.changes.some(change => change.value?.outcome === 'dispatched')
+        ? Effect.fail(new FeatureProjectStorageError({ reason: 'conflict' })) : undefined;
+      yield* f.ask(binding);
+      assert.equal(yield* f.drain, 1);
+      hooks.beforeCommit = undefined;
+      const unsent = [f.id('review-1'), 'failed'];
+      assert.deepEqual(f.ledger(), [unsent], 'T3 claimed the dispatch before the plugin tried to reserve it');
+      assert.deepEqual(f.receipts(), []);
+      assert.deepEqual(yield* read('model-review', binding), { state: 'unavailable' });
+      assert.equal((yield* f.ask(binding)).replayed, true);
+      assert.equal(yield* f.drain, 0);
+      assert.equal(f.sends.length, 0);
+
+      yield* f.ask(binding, 'fresh');
+      assert.equal(yield* f.drain, 1);
+      assert.deepEqual(yield* read('model-review', binding), { state: 'ready', ...reviewOutput });
+      assert.equal(f.sends.length, 1);
+      assert.deepEqual(f.ledger(), [unsent, [f.id('fresh-1'), 'returned']]);
     }), f.services);
   });
 
