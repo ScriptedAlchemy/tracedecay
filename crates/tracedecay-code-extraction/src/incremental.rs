@@ -825,8 +825,28 @@ fn parse_with_deadline(
     limits: ParseLimits,
     control: Option<&dyn Fn() -> bool>,
 ) -> Result<ParsedTree, ParseError> {
-    crate::observe::measure_parse_file(|| {
-        let started = Instant::now();
+    let started = Instant::now();
+    // Elixir looks through the rest of a blank run at every newline. Skip only
+    // complete leading blank lines, preserving the indentation of the first
+    // token and the original byte and line coordinates. Ranges persist on a
+    // reused parser, so restore the default even when parsing fails.
+    let skip = if matches!(grammar, recovery::Grammar::Elixir) {
+        let leading = source.len() - source.trim_start_matches([' ', '\t', '\r', '\n']).len();
+        source[..leading].rfind('\n').map_or(0, |i| i + 1)
+    } else {
+        0
+    };
+    if skip > 0 {
+        parser
+            .set_included_ranges(&[tree_sitter::Range {
+                start_byte: skip,
+                start_point: point_at(source, skip).into(),
+                end_byte: source.len(),
+                end_point: point_at(source, source.len()).into(),
+            }])
+            .map_err(|_| ParseError::ParseFailed)?;
+    }
+    let result = crate::observe::measure_parse_file(|| {
         let fitted = crate::grammar_limits::fit(grammar, source);
         // The prior tree describes the author's bytes.
         let old_tree = old_tree.filter(|_| fitted.is_none());
@@ -858,7 +878,13 @@ fn parse_with_deadline(
             cut,
             elapsed: started.elapsed(),
         })
-    })
+    });
+    if skip > 0 {
+        parser
+            .set_included_ranges(&[])
+            .map_err(|_| ParseError::ParseFailed)?;
+    }
+    result
 }
 
 fn parse_with_deadline_unmeasured(
@@ -1196,6 +1222,23 @@ fn grammar_key<'a>(language_id: &'a str, logical_path: &str) -> &'a str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "lang-elixir")]
+    #[test]
+    fn elixir_blank_prefix_preserves_positions_and_does_not_survive_reuse() {
+        let grammar = ts_provider::try_language("elixir").unwrap();
+        let mut parser = parser_for("elixir", &grammar).unwrap();
+        let prefix = "  \r\n".repeat(16_384);
+        let source = format!("{prefix}  defmodule Tiny do end\n");
+        let tree = parse_fresh(&mut parser, "elixir", &source).unwrap();
+        let item = tree.root_node().named_child(0).unwrap();
+        assert_eq!(item.start_byte(), prefix.len() + 2);
+        assert_eq!(item.start_position(), Point::new(16_384, 2));
+        let empty = parse_fresh(&mut parser, "elixir", &prefix).unwrap();
+        assert_eq!(empty.root_node().named_child_count(), 0);
+        let next = parse_fresh(&mut parser, "elixir", "defmodule Next do end").unwrap();
+        assert_eq!(next.root_node().named_child(0).unwrap().start_byte(), 0);
+    }
 
     #[cfg(any(feature = "medium-grammars", feature = "large-grammars"))]
     #[test]

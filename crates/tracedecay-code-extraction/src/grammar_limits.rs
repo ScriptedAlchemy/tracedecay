@@ -53,7 +53,12 @@ pub(crate) fn fit(grammar: Grammar, source: &str) -> Option<Fitted> {
         Grammar::Perl => fit_perl(&mut text),
         Grammar::Python => fit_python(&mut text),
         Grammar::Ruby => fit_ruby(&mut text),
-        Grammar::C | Grammar::Cpp | Grammar::TypeScript | Grammar::Fortran | Grammar::Other => {}
+        Grammar::C
+        | Grammar::Cpp
+        | Grammar::Elixir
+        | Grammar::TypeScript
+        | Grammar::Fortran
+        | Grammar::Other => {}
     }
     text.changed.map(|bytes| Fitted {
         text: String::from_utf8_lossy(&bytes).into_owned(),
