@@ -1,5 +1,6 @@
 import { lstat, realpath } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { toUSVString } from 'node:util';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { git } from './git.mjs';
@@ -60,7 +61,7 @@ const lines = (stdout: string) => stdout.replace(/\r?\n$/, '').split(/\r?\n/);
 const canonical = (path: string) => Effect.tryPromise({ try: () => realpath(path), catch: error => error });
 
 export const isCheckoutArgument = (argument: unknown): argument is string => typeof argument === 'string' &&
-  argument !== '' && !argument.includes('\0') && Buffer.byteLength(argument) <= maxPathBytes;
+  argument !== '' && !argument.includes('\0') && Buffer.byteLength(argument) <= maxPathBytes && toUSVString(argument) === argument;
 
 export const resolveCheckout = Effect.fn('TraceDecay.resolveCheckout')(function* (argument: string) {
   const valid = isCheckoutArgument(argument);

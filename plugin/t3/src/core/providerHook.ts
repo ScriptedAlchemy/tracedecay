@@ -4,11 +4,12 @@ import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { captureCursor, ConversationError, conversationId, exchangeRequest, hash } from '../lcm/standaloneConversation.ts';
 import { captureHistory, parseHistoryFrame } from '../standaloneHistory.ts';
+import { isCheckoutArgument } from './checkoutRoot.ts';
 import { isRetainableMessage, maxMessageCharacters } from './messageText.ts';
 import { checkoutIdentity, queryCheckout } from './standaloneIdentity.ts';
 
 const id = conversationId;
-const location = Schema.String.check(Schema.makeFilter(isAbsolute));
+const location = Schema.String.check(Schema.makeFilter(path => isCheckoutArgument(path) && isAbsolute(path)));
 const base = { session_id: id, cwd: location };
 const optionalId = Schema.optionalKey(id);
 // Delivered text may end in half of a surrogate pair when a host truncates it

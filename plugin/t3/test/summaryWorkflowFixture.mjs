@@ -338,7 +338,7 @@ export function fixture(t, { toolCount = 8, textRepeats = 500, texts, prepare, g
       coverage: { revision: evidenceRevision, fromRunOrdinal: 1, throughRunOrdinal: 1 }, maxSummaryBytes: 65_536,
     }, evidenceRevision)).pipe(Effect.provideService(FeatureContextInvocation, { scope, readDomainSnapshot: () => Effect.sync(snapshot) }))),
     // Keep the same workspace token to require an actual reread of later leaves.
-    rewriteLastAnswer: () => { messages[1].text = items.find(row => row.id === 'answer-item').text = 'changed'; },
+    rewriteLastAnswer: (text = 'changed') => { messages[1].text = items.find(row => row.id === 'answer-item').text = text; },
     advanceCore: () => { evidenceRevision += 'x'; },
     redact: () => { items.find(row => row.type === 'command_execution').output = '[redacted]'; evidenceRevision += 'x'; },
     beforeAccept: effect => { acceptance = effect; },

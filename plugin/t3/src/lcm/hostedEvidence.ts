@@ -10,7 +10,7 @@ import {
 import * as DateTime from 'effect/DateTime';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
-import { sanitizeMessage } from '../core/messageText.ts';
+import { isRetainableMessage } from '../core/messageText.ts';
 import type { SummaryCitation } from './hostedDefinition.ts';
 import { workLedger } from './hostedWork.ts';
 
@@ -247,12 +247,12 @@ function publicToolEvidence(item: Item) {
   // The digest covers the public payload and status, not native references or
   // private reasoning. Redacted/omitted and oversized evidence is never covered.
   const plain = (value: unknown): boolean => typeof value === 'string'
-    ? value === '' || sanitizeMessage(value) !== null
+    ? value === '' || isRetainableMessage(value)
     : Array.isArray(value) ? value.every(plain)
     : value !== null && typeof value === 'object' ? Object.values(value).every(plain) : true;
   if (!plain(body)) return null;
-  const text = sanitizeMessage(JSON.stringify({ type: item.type, status: item.status, ...body }));
-  return text === null ? null : { type: item.type, text };
+  const text = JSON.stringify({ type: item.type, status: item.status, ...body });
+  return isRetainableMessage(text) ? { type: item.type, text } : null;
 }
 
 /** What the thread is doing. `working`: a run writes to it, so T3 would refuse a request, and T3 records the
@@ -360,8 +360,9 @@ export const readRunSources = Effect.fn('TraceDecay.summaryRunSources')(function
       work.refuse();
       continue;
     }
-    const text = sanitizeMessage(message.text);
-    if (text === null) return null;
+    // A citation's digest and offsets must refer to the same unchanged host text.
+    const { text } = message;
+    if (!isRetainableMessage(text)) return null;
     const fields = {
       messageId: message.id, itemId: item.id, runId, nodeId: message.nodeId, ordinal: item.ordinal,
       ...provenance,

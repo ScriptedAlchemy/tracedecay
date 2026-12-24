@@ -148,6 +148,7 @@ export const checkoutIdentity = (root: string, signal?: AbortSignal) => abortabl
 // A running session already admitted its checkout, so a refusal reads as a
 // change. A slow Git process fails with its own timeout instead.
 export const observeCheckout = Effect.fn('TraceDecay.observeCheckout')(function* (root: string) {
+  if (!isCheckoutArgument(root)) return yield* changed(root);
   const named = resolve(root);
   const found = yield* topology(named);
   return found ?? (yield* changed(named));

@@ -4,8 +4,25 @@ import { FeatureEvidenceError } from '@t3tools/plugin-api/feature-evidence';
 import { FeatureGenerationError } from '@t3tools/plugin-api/feature-generation';
 import { FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
 import * as Effect from 'effect/Effect';
+import { digest } from '../src/lcm/hostedEvidence.ts';
 import { maxSummarySteps } from '../src/lcm/hostedDefinition.ts';
 import { enabledFixture, first, fixture } from './summaryWorkflowFixture.mjs';
+
+test('hosted citations preserve mixed line endings and reject an edit after restart', async t => {
+  const user = 'Keep the original 🪴.\r\n';
+  const answer = '  Café\r\nCafe\u0301\rDone.\n';
+  const app = enabledFixture(t, { toolCount: 0, texts: { user, answer } });
+  await app.drain();
+  assert.deepEqual(app.requests[0].rows.map(row => row.text), [user, answer]);
+  app.restart();
+  const read = await app.read();
+  assert.equal(read.state, 'ready');
+  assert.deepEqual(read.summary.sources.map(source => [source.start, source.end, source.digest]),
+    [user, answer].map(text => [0, text.length, digest(text)]));
+  app.rewriteLastAnswer(answer.replace('\rDone', '\nDone'));
+  assert.equal((await app.read()).state, 'stale');
+  assert.equal(app.requests.length, 1);
+});
 
 test('queued leaves and rollups publish expandable ordered citations for each public source', async t => {
   const app = enabledFixture(t);

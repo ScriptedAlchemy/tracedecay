@@ -106,6 +106,17 @@ test('identity names the physical project and checkout of a Git top level', asyn
   assert.notEqual(identity.checkoutId, sha256(root), 'the checkout is not keyed by its path alone');
 });
 
+test('an ill-formed checkout path cannot acquire a replacement character directory identity', async t => {
+  const directory = await scratch(t);
+  const root = join(directory, 'checkout-\ufffd');
+  await mkdir(root);
+  git(root, 'init', '-q');
+  const { checkoutId } = await read(root);
+  const malformed = join(directory, 'checkout-\ud800');
+  assert.equal((await refusal(malformed)).reason, 'invalid-input');
+  await assert.rejects(Effect.runPromise(verifyQueryCheckout(malformed, checkoutId)), { reason: 'unavailable' });
+});
+
 test('reading the same checkout twice yields the same identity, before and after commits', async t => {
   const root = await repository(t);
   const first = await read(root);
