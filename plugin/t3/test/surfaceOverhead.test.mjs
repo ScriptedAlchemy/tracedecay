@@ -16,11 +16,13 @@ import { installedTest } from './installedRestart.mjs';
 import { cancelParity } from './portableParityCancellation.mjs';
 import { checkInstalledEffect } from './portableParityRuntime.mjs';
 import { checkoutAddon, engineResourceDirectory } from './engineResources.mjs';
-import { comparable, editTimes, freshness, graph, refusals, successful, verdict, verifyJournal, verifySource } from './surfaceOverheadChecks.mjs';
-import { delta, distribution, load, machine, mcpSession, processSnapshot, runStandalone, sha256 } from './surfaceOverheadProbe.mjs';
+import { comparable, editTimes, freshness, graph, refusals, relationPairs, successful, verdict, verifyJournal, verifySource } from './surfaceOverheadChecks.mjs';
+import { cpuTickMs, delta, distribution, load, machine, mcpSession, processSnapshot, runStandalone, sha256 } from './surfaceOverheadProbe.mjs';
 
 const report = process.env.TD_SURFACE_REPORT;
 const trials = Number(process.env.TD_SURFACE_TRIALS ?? 5);
+// Half the saves ask for the graph first and half check freshness first.
+const saves = trials * 2;
 const idleMs = Number(process.env.TD_SURFACE_IDLE_MS ?? 5000);
 const providerDelays = [0, 250, 2000];
 const fixture = resolve(import.meta.dirname, '../../../crates/tracedecay-code-extraction/fixtures/typescript-monorepo');
@@ -63,6 +65,7 @@ async function prepareCheckouts(root) {
   assert.equal(git(main, 'rev-parse', 'HEAD'), git(source, 'rev-parse', 'HEAD'));
   const tree = git(main, 'ls-tree', '-r', '-l', 'HEAD').split('\n').filter(Boolean);
   return { source: process.env.TD_SURFACE_REPOSITORY ? source : 'typescript-monorepo fixture',
+    evidence: process.env.TD_SURFACE_REPOSITORY ? 'real repository' : 'synthetic fixture',
     head: git(main, 'rev-parse', 'HEAD'), trackedFiles: tree.length,
     trackedBytes: tree.reduce((sum, line) => sum + (Number(line.split(/\s+/)[3]) || 0), 0) };
 }
@@ -120,7 +123,8 @@ measuredTest('hosted, retained standalone and one-shot standalone readers over t
   const selector = { name: target.symbol, filePath: target.path };
   const queries = {
     search: { operation: 'search', text: target.symbol, limit: 20 },
-    symbols: { operation: 'symbols', filePath: target.path },
+    // Every save adds a declaration at the end, where a shorter list would cut it off.
+    symbols: { operation: 'symbols', filePath: target.path, limit: 200 },
     callers: { operation: 'callers', symbol: selector, limit: 50 },
     references: { operation: 'references', symbol: selector, limit: 50 },
     impact: { operation: 'impact', symbol: selector, limit: 50 },
@@ -149,7 +153,7 @@ measuredTest('hosted, retained standalone and one-shot standalone readers over t
           { worktreePath: paths[name], branch: 'surface-' + name }))] });
     }), host.infrastructure);
   }
-  const row = { phase, repository, target: { ...target, declarationLine }, trials, node: process.version,
+  const row = { phase, repository, target: { ...target, declarationLine }, trials, cpuTickMs, node: process.version,
     platform: `${process.platform}-${process.arch}`, cpus: cpus().length, cpuModel: cpus()[0]?.model ?? null,
     totalMemoryMiB: Math.round(totalmem() / 1048576), boundaries, revision: git(import.meta.dirname, 'rev-parse', 'HEAD'),
     t3Revision: git(process.env.T3_ROOT, 'rev-parse', 'HEAD'), federationManifestSha256: process.env.TD_QUALIFY_SHA256 ?? null,
@@ -179,13 +183,14 @@ measuredTest('hosted, retained standalone and one-shot standalone readers over t
       hostApiVersion: active.hostApiVersion, generation: active.generation, operationId: 'code-query',
       operationVersion: '1', input, scope, requestId: `surface-${phase}-${++requests}`, deadlineMs: 30_000,
     }, host.principal).pipe(Effect.map(result => result.value));
-    const hosted = async (input, who = owners.main) => {
-      const before = hostSnapshot();
+    // Reading the process table takes time. A turn of several requests must not include it.
+    const hosted = async (input, who = owners.main, { sample = true } = {}) => {
+      const before = sample ? hostSnapshot() : null;
       const start = performance.now();
       try {
         const value = await execute(hostedEffect(input, who.scope));
         const completedAt = performance.now();
-        return { value, completedAt, ms: completedAt - start, load: load(), usage: delta(before, hostSnapshot()) };
+        return { value, completedAt, ms: completedAt - start, load: load(), usage: sample ? delta(before, hostSnapshot()) : null };
       } catch (error) {
         const ms = performance.now() - start;
         const { _tag, code, retryable, requestId } = error ?? {};
@@ -215,14 +220,19 @@ measuredTest('hosted, retained standalone and one-shot standalone readers over t
       const mcp = await mcpSession(standalone, scratch, paths.main);
       t.after(() => mcp.kill());
       standalonePids.add(mcp.pid);
-      const mcpQuery = async input => {
-        const before = mcp.snapshot();
+      const mcpQuery = async (input, who, { sample = true } = {}) => {
+        const before = sample ? mcp.snapshot() : null;
         const answer = await mcp.call('tracedecay_project_code', input);
-        return { ...answer, usage: delta(before, mcp.snapshot()) };
+        return { ...answer, usage: sample ? delta(before, mcp.snapshot()) : null };
       };
       const surfaces = { hosted, mcp: mcpQuery, cli };
       const order = rotation => Object.keys(surfaces).map((_, index, keys) => keys[(index + rotation) % keys.length]);
       row.mcpReadyMs = mcp.readyMs;
+      // Reading the process table costs the driver CPU, which counts toward T3 alone.
+      const samplingStart = process.cpuUsage();
+      for (let sample = 0; sample < 20; sample++) hostSnapshot();
+      const sampling = process.cpuUsage(samplingStart);
+      row.samplingCpuMs = (sampling.user + sampling.system) / 20_000;
       mark('beforeQueries');
 
       const fresh = { operation: 'freshness' };
@@ -307,7 +317,7 @@ measuredTest('hosted, retained standalone and one-shot standalone readers over t
         for (const { path, digest } of value.sourceDigests) assert.equal(digest, await bytes(join(paths.main, path)));
         row.semantics[name] = {
           selection: value.selection.state, nodes: value.nodes.length, edges: value.edges.length,
-          coverage: value.coverage.state, filesIndexed: value.coverage.filesIndexed,
+          coverage: value.coverage.state, filesIndexed: value.coverage.filesIndexed, filesListed: value.coverage.filesListed,
           resultLimitReached: value.coverage.resultLimitReached,
           testAttributionLimited: value.coverage.limitations.includes('Native test attribution exceeded its work budget.'),
           testsLookedUp: !untraced,
@@ -330,7 +340,7 @@ measuredTest('hosted, retained standalone and one-shot standalone readers over t
 
       row.edits = [];
       row.source = [];
-      for (let trial = 1; trial <= trials; trial++) {
+      for (let trial = 1; trial <= saves; trial++) {
         const prior = await readFile(file, 'utf8');
         const before = sha256(prior);
         assert.equal(before, main.digest);
@@ -355,10 +365,13 @@ measuredTest('hosted, retained standalone and one-shot standalone readers over t
           const generationBefore = generations[surface];
           const turnAt = performance.now();
           const timeline = [];
+          let requestMs = 0;
           for (const input of steps) {
-            const answer = await surfaces[surface](input);
+            const answer = await surfaces[surface](input, owners.main, { sample: false });
+            // Count the requests alone. The checks between them belong to this test.
+            requestMs += answer.ms;
             const timing = { step: input.operation, ms: answer.ms, load: answer.load,
-              verdict: verdict(answer, expected, generationBefore), sinceTurnMs: answer.completedAt - turnAt,
+              verdict: verdict(answer, expected, generationBefore), sinceTurnMs: requestMs,
               sinceSaveMs: answer.completedAt - savedAt };
             if (input === fresh) {
               const state = surface === 'cli' ? 'unindexed' : symbols[surface] ? 'partial' : 'stale';
@@ -372,7 +385,7 @@ measuredTest('hosted, retained standalone and one-shot standalone readers over t
               timeline.push({ ...timing, ...sample, state: answer.value.index.state });
             }
           }
-          row.edits.push({ trial, surface, position, before, after, generationBefore,
+          row.edits.push({ trial, surface, position, firstStep: steps[0].operation, before, after, generationBefore,
             firstAnswer: timeline[0].verdict, timeline,
             ...editTimes(timeline, turnAt - savedAt) });
         }
@@ -397,7 +410,7 @@ measuredTest('hosted, retained standalone and one-shot standalone readers over t
 
       const current = await readFile(file);
       row.controls = { unchanged: {}, rewrite: {}, missing: {} };
-      const last = { ...main, symbol: 'surfaceProbe' + trials, line: current.toString().split('\n').length - 3 };
+      const last = { ...main, symbol: 'surfaceProbe' + saves, line: current.toString().split('\n').length - 3 };
       const pinned = await queryAll(queries.symbols);
       matched(pinned, 'symbols', last);
       for (const surface of order(0)) {
@@ -443,7 +456,7 @@ measuredTest('hosted, retained standalone and one-shot standalone readers over t
       row.sampleChange = [];
       let priorIndex = freshness(await hosted(fresh), main, 'partial');
       for (const expected of [other, last]) {
-        const answer = await hosted({ operation: 'symbols', filePath: expected.path });
+        const answer = await hosted({ ...queries.symbols, filePath: expected.path });
         const sample = graph(answer, 'symbols', expected);
         const index = freshness(await hosted(fresh), expected, 'partial', sample.generation);
         row.sampleChange.push({ path: expected.path, generationBefore: priorIndex.generation, ...sample });
@@ -536,9 +549,11 @@ measuredTest('hosted, retained standalone and one-shot standalone readers over t
   } else {
     row.summary = {
       repeat: by(row.repeat, 'surface'),
-      edits: Object.fromEntries(['sinceSave', 'sinceTurn'].map(origin => [origin,
-        Object.fromEntries(['firstResponseMs', 'firstStaleOrUnknownMs', 'firstCorrectGraphMs'].map(event =>
-          [event, by(row.edits, 'surface', edit => edit[origin][event])]))])),
+      // One request and two requests are different workloads.
+      edits: Object.fromEntries(['symbols', 'freshness'].map(step => [step + 'First',
+        Object.fromEntries(['sinceSave', 'sinceTurn'].map(origin => [origin,
+          Object.fromEntries(['firstResponseMs', 'firstStaleOrUnknownMs', 'firstCorrectGraphMs'].map(event =>
+            [event, by(row.edits.filter(edit => edit.firstStep === step), 'surface', edit => edit[origin][event])]))]))])),
       firstAnswers: tally(row.edits, 'surface', edit => edit.firstAnswer),
       alternationAnswers: { hosted: tally(row.alternation, 'checkout', sample => sample.verdicts.hosted),
         cli: tally(row.alternation, 'checkout', sample => sample.verdicts.cli) },
@@ -729,6 +744,13 @@ test('saved-edit measurements require the new graph independently of the source 
     sinceTurn: { firstResponseMs: 3, firstStaleOrUnknownMs: 3, firstCorrectGraphMs: 10 },
   });
   assert.deepEqual(distribution([2, 8, 4, 6]), { n: 4, min: 2, median: 5, p95NearestRank: 8, max: 8 });
+});
+
+test('relations are compared by the symbols they join, not by call site', { skip: requires }, () => {
+  const nodes = [{ id: 'a', path: 'use.ts', name: 'caller' }, { id: 'b', path: 'defs.ts', name: 'greet' }];
+  const edges = [{ source: 'a', target: 'b', line: 2 }, { source: 'a', target: 'b', line: 9 }];
+  assert.deepEqual(relationPairs({ nodes, edges }), ['use.ts#caller -> defs.ts#greet']);
+  assert.throws(() => relationPairs({ nodes: nodes.slice(1), edges }), /Missing graph endpoint a/);
 });
 
 test('a suppressed send or duplicate context cannot pass as delivery recovery', { skip: requires }, () => {
