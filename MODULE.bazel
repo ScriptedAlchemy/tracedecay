@@ -126,6 +126,15 @@ crate.annotation(
     version = "2.18.2",
 )
 
+# Looking up a column scans from the start of the line. Doing it at every
+# token can exhaust the parser budget before it reaches the next declaration.
+crate.annotation(
+    crate = "tree-sitter-scala",
+    patch_args = ["-p1"],
+    patches = ["//scripts:bazel/patches/tree-sitter-scala-column-query.patch"],
+    version = "0.25.1",
+)
+
 # Woken tasks must remain stealable when their notifier has a long poll.
 # Tokio's LIFO slot otherwise keeps that wake on the busy worker. Expose the
 # documented builder switch used by the process and storage runtimes.

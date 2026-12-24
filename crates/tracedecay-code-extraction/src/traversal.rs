@@ -1,3 +1,7 @@
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
 use crate::types::{EdgeKind, UnresolvedRef};
 use tree_sitter::Node as TsNode;
 
@@ -84,12 +88,12 @@ pub(crate) fn visit_children_while<'tree>(
 /// bindings; this type owns only the shared accumulation and filtering.
 #[derive(Debug, Default)]
 pub(crate) struct ShadowedCallNames {
-    names: Vec<String>,
+    names: HashSet<String>,
 }
 
 impl ShadowedCallNames {
     pub(crate) fn record(&mut self, name: impl Into<String>) {
-        self.names.push(name.into());
+        self.names.insert(name.into());
     }
 
     fn is_empty(&self) -> bool {
@@ -97,7 +101,7 @@ impl ShadowedCallNames {
     }
 
     pub(crate) fn contains(&self, name: &str) -> bool {
-        self.names.iter().any(|bound| bound == name)
+        self.names.contains(name)
     }
 
     /// Removes Calls refs owned by `owner_id` whose exact call name is bound.
@@ -117,6 +121,58 @@ impl ShadowedCallNames {
     }
 }
 
+/// Members bound by one ancestor of a call owner, linked to those of the
+/// ancestors around it.
+#[derive(Debug)]
+struct MemberScope {
+    names: ShadowedCallNames,
+    outer: Option<Rc<MemberScope>>,
+}
+
+/// Member scopes already collected from one syntax tree.
+///
+/// Every method of a type has the same ancestors, so each ancestor is read
+/// once and shared. Reading it again per method is quadratic in the type's
+/// size. Keys are node ids, which are unique only within a tree: keep one value
+/// per extraction.
+#[derive(Debug, Default)]
+pub(crate) struct EnclosingMembers {
+    /// The innermost scope that binds a name, at or around each ancestor.
+    scopes: RefCell<HashMap<usize, Option<Rc<MemberScope>>>>,
+}
+
+impl EnclosingMembers {
+    fn around(
+        &self,
+        owner: TsNode<'_>,
+        mut record: impl FnMut(TsNode<'_>, &mut ShadowedCallNames),
+    ) -> Option<Rc<MemberScope>> {
+        let mut scope = None;
+        let mut unread = Vec::new();
+        let mut ancestor = owner.parent();
+        while let Some(node) = ancestor {
+            if let Some(known) = self.scopes.borrow().get(&node.id()) {
+                scope = known.clone();
+                break;
+            }
+            unread.push(node);
+            ancestor = node.parent();
+        }
+        for node in unread.into_iter().rev() {
+            let mut names = ShadowedCallNames::default();
+            record(node, &mut names);
+            if !names.is_empty() {
+                scope = Some(Rc::new(MemberScope {
+                    names,
+                    outer: scope,
+                }));
+            }
+            self.scopes.borrow_mut().insert(node.id(), scope.clone());
+        }
+        scope
+    }
+}
+
 /// Names that a call owner, or a type around it, binds.
 ///
 /// A local function is not a graph symbol, so its calls belong to the symbol
@@ -131,12 +187,12 @@ pub(crate) struct OwnerBindings {
     pub(crate) values: ShadowedCallNames,
     /// Properties and constructor parameters of the types around the owner.
     /// They hide a name in local functions.
-    pub(crate) members: ShadowedCallNames,
+    members: Option<Rc<MemberScope>>,
 }
 
 impl OwnerBindings {
-    /// Pass every ancestor of `owner` to `record`, which adds the members that
-    /// ancestor binds.
+    /// Bind the members of every ancestor of `owner`. `record` adds those that
+    /// one ancestor binds, and runs only for ancestors `enclosing` has not read.
     ///
     /// Only ancestors count. Incremental extraction revisits changed top-level
     /// declarations alone, so a name taken from another declaration would leave
@@ -144,17 +200,14 @@ impl OwnerBindings {
     /// always records a definition.
     pub(crate) fn record_enclosing_members(
         &mut self,
+        enclosing: &EnclosingMembers,
         owner: TsNode<'_>,
-        mut record: impl FnMut(TsNode<'_>, &mut ShadowedCallNames),
+        record: impl FnMut(TsNode<'_>, &mut ShadowedCallNames),
     ) {
         if self.definitions.is_empty() {
             return;
         }
-        let mut ancestor = owner.parent();
-        while let Some(node) = ancestor {
-            record(node, &mut self.members);
-            ancestor = node.parent();
-        }
+        self.members = enclosing.around(owner, record);
     }
 }
 
@@ -192,7 +245,14 @@ impl<'a> CallOwner<'a> {
     /// Whether a type around the owner binds `callee`. Members are recorded only
     /// for calls in a local function.
     pub(crate) fn hides_member(self, callee: &str) -> bool {
-        self.bindings.members.contains(callee)
+        let mut scope = self.bindings.members.as_deref();
+        while let Some(members) = scope {
+            if members.names.contains(callee) {
+                return true;
+            }
+            scope = members.outer.as_deref();
+        }
+        false
     }
 }
 
@@ -225,8 +285,8 @@ pub(crate) fn record_binding_pattern(
 #[allow(clippy::expect_used)]
 mod tests {
     use super::{
-        ShadowedCallNames, find_descendant_by_kind, find_direct_child_by_kind,
-        record_binding_pattern, visit_children_while,
+        CallOwner, EnclosingMembers, OwnerBindings, ShadowedCallNames, find_descendant_by_kind,
+        find_direct_child_by_kind, record_binding_pattern, visit_children_while,
     };
     use crate::ts_provider;
     use crate::types::{EdgeKind, ExtractionResult, UnresolvedRef};
@@ -269,6 +329,62 @@ mod tests {
             .collect::<Vec<_>>();
         names.sort();
         names
+    }
+
+    #[test]
+    fn enclosing_members_are_read_once_and_stay_scoped() {
+        fn functions<'tree>(node: TsNode<'tree>, found: &mut Vec<TsNode<'tree>>) {
+            visit_children_while(node, |child| {
+                if child.kind() == "function_item" {
+                    found.push(child);
+                }
+                functions(child, found);
+                true
+            });
+        }
+
+        let source = "mod outer { const A: u8 = 0; fn one() {} fn two() {} \
+                      mod inner { const B: u8 = 0; fn three() {} } fn four() {} } \
+                      mod other { const C: u8 = 0; fn five() {} }";
+        let tree = parse_with("rust", source);
+        let mut owners = Vec::new();
+        functions(tree.root_node(), &mut owners);
+
+        let enclosing = EnclosingMembers::default();
+        let mut read = Vec::new();
+        let mut visible = Vec::new();
+        for owner in owners {
+            let mut bindings = OwnerBindings::default();
+            bindings.definitions.record("local");
+            bindings.record_enclosing_members(&enclosing, owner, |ancestor, members| {
+                read.push(ancestor.id());
+                visit_children_while(ancestor, |child| {
+                    if child.kind() == "const_item"
+                        && let Some(name) = find_direct_child_by_kind(child, "identifier")
+                    {
+                        members.record(name.utf8_text(source.as_bytes()).expect("valid UTF-8"));
+                    }
+                    true
+                });
+            });
+            let owner = CallOwner::new("owner", &bindings);
+            visible.push(["A", "B", "C"].map(|name| owner.hides_member(name)));
+        }
+
+        assert_eq!(
+            visible,
+            [
+                [true, false, false],
+                [true, false, false],
+                [true, true, false],
+                [true, false, false],
+                [false, false, true],
+            ]
+        );
+        let reads = read.len();
+        read.sort_unstable();
+        read.dedup();
+        assert_eq!(read.len(), reads, "an ancestor was read twice");
     }
 
     #[test]

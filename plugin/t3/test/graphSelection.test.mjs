@@ -70,14 +70,27 @@ test('overlapping routes and call cycles share one copy of each edge', async t =
 });
 
 test('a walk past its visit budget reports the cut instead of a missing route', async t => {
-  const wide = Array.from({ length: 2050 }, (_, i) => 'fn step' + i + '() { goal(); }').join('\n');
+  // Two files of 1,025 steps each keep every file inside the engine's per-file facts budget.
+  const branch = (name, first) => {
+    const steps = Array.from({ length: 1025 }, (_, i) => 'step' + (first + i));
+    return 'use crate::goal;\npub fn ' + name + '() {\n' + steps.map(step => step + '();').join('\n') + '\n}\n' +
+      steps.map(step => 'fn ' + step + '() { goal(); }').join('\n') + '\n';
+  };
   const { run } = await fixture(t, {
-    'lib.rs': 'pub fn goal() {}\npub fn start() {\n' +
-      Array.from({ length: 2050 }, (_, i) => 'step' + i + '();').join('\n') + '\n}\n' + wide,
+    'src/lib.rs': 'mod left;\nmod right;\nuse crate::left::left;\nuse crate::right::right;\n' +
+      'pub fn goal() {}\npub fn start() { left(); right(); }\n',
+    'src/left.rs': branch('left', 0),
+    'src/right.rs': branch('right', 1025),
   });
+  // Both branches reach the goal, so only the visit budget can hide the route from start.
+  for (const [name, step] of [['left', 'step0'], ['right', 'step1025']]) {
+    const reached = await run({ operation: 'path', from: { name: step }, to: { name: 'goal' } });
+    assert.deepEqual([reached.pathSearch.found, names(reached)], [true, [step, 'goal']], name);
+  }
   const route = await run({ operation: 'path', from: { name: 'start' }, to: { name: 'goal' } });
   assert.deepEqual(route.pathSearch,
     { found: false, maxDepth: 6, visitedSymbols: 2000, walkTruncated: true, unresolvedEndpoint: null });
+  assert.deepEqual([route.coverage.filesIndexed, route.coverage.filesFailed], [3, 0]);
   assert.equal(route.coverage.resultLimitReached, true);
   assert.deepEqual([route.nodes, route.edges], [[], []]);
 });
@@ -127,6 +140,7 @@ test('skipped test attribution withholds reachability without hiding callers', a
       'fn candidate_' + i + '() { target(); ' + (i < 599 ? 'candidate_' + (i + 1) + '(); ' : '') + '}').join('\n'),
   });
   const tests = await run({ operation: 'tests', symbol: { name: 'target' } });
+  assert.deepEqual([tests.coverage.filesIndexed, tests.coverage.filesFailed], [1, 0]);
   assert.deepEqual(tests.nodes.map(node => node.name), ['target']);
   assert.deepEqual([tests.edges, tests.symbolGroups, tests.coverage.resultLimitReached], [[], undefined, true]);
   assert.ok(tests.coverage.limitations.includes(untracedTests));

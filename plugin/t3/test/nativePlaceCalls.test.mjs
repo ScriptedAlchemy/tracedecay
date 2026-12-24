@@ -33,7 +33,7 @@ test('native rooms keep only same-file static call evidence and reject a changed
       { name: 'typescript', extensions: ['ts'] }, { name: 'python', extensions: ['py'] },
     ] });
     exports.CodeEngine = class {
-      async index() { return {}; }
+      async index() { return { coverage: { filesIndexed: 1, notRead: [] } }; }
       async facts() { return exports.sample; }
       async syntax() { return { state: 'timed-out', names: [], nodes: new Uint32Array() }; }
       declarationNames() { throw Error('not a native code query'); }

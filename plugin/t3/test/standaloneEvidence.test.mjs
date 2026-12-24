@@ -4,7 +4,8 @@ import { once } from 'node:events';
 import { createHash } from 'node:crypto';
 import { copyFile, cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { createRequire } from 'node:module';
+import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import * as Effect from 'effect/Effect';
 import { readFileBytes } from '../src/core/evidenceFreshness.ts';
@@ -199,6 +200,7 @@ test('tests of a function in a dense test file are exactly the ones that reach i
   });
   const { status, stderr, value } = run(root, '--project-code', JSON.stringify({ operation: 'tests', symbol: greet, limit: 200 }));
   assert.equal(status, 0, stderr);
+  assert.deepEqual([value.coverage.filesIndexed, value.coverage.filesFailed], [2, 0]);
   assert.equal(value.coverage.limitations.includes(untracedTests), false);
   assert.equal(value.coverage.resultLimitReached, false);
   const [group] = value.symbolGroups;
@@ -210,12 +212,18 @@ test('tests of a function in a dense test file are exactly the ones that reach i
 test('tests that reach too much to trace are refused quickly and still name the symbol', async t => {
   const { repository, run } = await scratch(t);
   // Each of 8,000 tests also reaches every later one: 32 million in total, or about 14 GB if retained.
-  const chain = 'import { greet } from "./defs";\n' + Array.from({ length: 8000 }, (_, i) =>
-    `export function case${i}() { return ${i < 7999 ? `case${i + 1}` : 'greet'}(); }`).join('\n') + '\n';
-  const root = await repository('a', { 'defs.ts': definition, 'defs.test.ts': chain });
+  // Eight files of 1,000 cases each keep every file inside the engine's per-file facts budget.
+  const chain = Object.fromEntries(Array.from({ length: 8 }, (_, part) => {
+    const first = part * 1000, end = first + 1000;
+    const [next, from] = part < 7 ? [`case${end}`, `./part${part + 1}.test`] : ['greet', './defs'];
+    return [`part${part}.test.ts`, `import { ${next} } from "${from}";\n` + Array.from({ length: 1000 }, (_, i) =>
+      `export function case${first + i}() { return ${i < 999 ? `case${first + i + 1}` : next}(); }`).join('\n') + '\n'];
+  }));
+  const root = await repository('a', { 'defs.ts': definition, ...chain });
   const tests = symbol => run(root, '--project-code', JSON.stringify({ operation: 'tests', symbol }));
   const { status, stderr, value } = tests(greet);
   assert.equal(status, 0, stderr + JSON.stringify(value));
+  assert.deepEqual([value.coverage.filesIndexed, value.coverage.filesFailed], [9, 0]);
   assert.equal(value.selection.state, 'matched');
   assert.deepEqual(value.nodes.map(node => node.name), ['greet']);
   assert.deepEqual([value.edges, value.symbolGroups, value.coverage.resultLimitReached], [[], undefined, true]);
@@ -236,13 +244,16 @@ test('a missing or broken code engine says how to get it, not to check the path 
   const source = resolve(import.meta.dirname, '../../..');
   const omit = new Set(['node_modules', 'test', 'dist'].map(name => join(source, 'plugin/t3', name)));
   await cp(join(source, 'plugin/t3'), join(application, 'plugin/t3'), { recursive: true, filter: file => !omit.has(file) });
-  await symlink(join(source, 'plugin/t3/node_modules'), join(application, 'plugin/t3/node_modules'), 'junction');
+  const effect = dirname(createRequire(import.meta.url).resolve('effect/package.json'));
+  await mkdir(join(application, 'node_modules'));
+  await symlink(effect, join(application, 'node_modules/effect'), 'junction');
   await symlink(join(source, 'dashboard'), join(application, 'dashboard'), 'junction');
   const engine = join(application, 'bazel-bin/crates/tracedecay-engine-node');
   await mkdir(engine, { recursive: true });
   const run = (...args) => {
-    const { status, stdout } = spawnSync(process.execPath, [join(application, 'plugin/t3/standalone.mjs'), root, ...args],
+    const { status, stdout, stderr } = spawnSync(process.execPath, [join(application, 'plugin/t3/standalone.mjs'), root, ...args],
       { cwd: directory, env, encoding: 'utf8', timeout: 30_000 });
+    assert.ok(stdout, stderr);
     return { status, value: JSON.parse(stdout) };
   };
   const survey = { directory: '', offset: 0, branches: false };

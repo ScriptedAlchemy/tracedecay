@@ -94,7 +94,7 @@ impl CppExtractor {
         Self::emit_typedef(state, typedef_node, name.clone(), docstring.clone());
         if find_direct_child_by_kind(spec, "field_declaration_list").is_some() {
             let struct_name = find_direct_child_by_kind(spec, "type_identifier")
-                .map_or_else(|| name, |node| state.node_str(node).to_string());
+                .map_or(name, |node| state.node_str(node).to_string());
             Self::create_record_node(
                 state,
                 &struct_name,
@@ -117,7 +117,7 @@ impl CppExtractor {
         Self::emit_typedef(state, typedef_node, name.clone(), docstring.clone());
         if find_direct_child_by_kind(spec, "field_declaration_list").is_some() {
             let union_name = find_direct_child_by_kind(spec, "type_identifier")
-                .map_or_else(|| name, |node| state.node_str(node).to_string());
+                .map_or(name, |node| state.node_str(node).to_string());
             Self::create_union_node(state, &union_name, spec, docstring);
         }
     }
@@ -129,7 +129,7 @@ impl CppExtractor {
         Self::emit_typedef(state, typedef_node, name.clone(), docstring.clone());
         if find_direct_child_by_kind(spec, "enumerator_list").is_some() {
             let enum_name = find_direct_child_by_kind(spec, "type_identifier")
-                .map_or_else(|| name, |node| state.node_str(node).to_string());
+                .map_or(name, |node| state.node_str(node).to_string());
             Self::create_enum_node(state, &enum_name, spec, docstring);
         }
     }

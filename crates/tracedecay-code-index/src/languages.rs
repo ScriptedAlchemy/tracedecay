@@ -299,8 +299,8 @@ impl StaticLanguageRegistry {
                 "svelte" | "astro" => 15,
                 "go" => 11,
                 "java" => 9,
-                "ruby" | "protobuf" | "python" | "kotlin" => 8,
-                "sql" | "dart" | "csharp" | "lua" | "php" | "scala" | "swift" => 7,
+                "ruby" | "protobuf" | "python" | "kotlin" | "lua" | "scala" | "swift" => 8,
+                "sql" | "dart" | "csharp" | "php" => 7,
                 "c" | "cpp" | "metal" | "objc" | "glsl" | "pascal" | "qbasic" | "quickbasic" => 7,
                 _ => 6,
             };

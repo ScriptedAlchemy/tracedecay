@@ -10,7 +10,8 @@ use tree_sitter::{Node as TsNode, Tree};
 use crate::common::local_node_id;
 use crate::complexity::{SCALA_COMPLEXITY, count_complexity};
 use crate::traversal::{
-    CallOwner, OwnerBindings, ShadowedCallNames, find_direct_child_by_kind, record_binding_pattern,
+    CallOwner, EnclosingMembers, OwnerBindings, ShadowedCallNames, find_direct_child_by_kind,
+    record_binding_pattern,
 };
 use crate::types::{
     ComplexityAnalysisV1, Edge, EdgeKind, ExtractionResult, Node, NodeKind, UnresolvedRef,
@@ -35,6 +36,8 @@ struct ExtractionState<'s> {
     class_depth: usize,
     /// Track whether we are inside a trait (for abstract method detection).
     inside_trait: bool,
+    /// Members of the types around the owners visited so far.
+    enclosing_members: EnclosingMembers,
 }
 
 impl<'s> ExtractionState<'s> {
@@ -51,6 +54,7 @@ impl<'s> ExtractionState<'s> {
             timestamp,
             class_depth: 0,
             inside_trait: false,
+            enclosing_members: EnclosingMembers::default(),
         }
     }
 
@@ -1233,7 +1237,7 @@ impl ScalaExtractor {
     ) {
         let mut bindings = OwnerBindings::default();
         Self::collect_bindings(state, owner, &mut bindings);
-        bindings.record_enclosing_members(owner, |ancestor, members| {
+        bindings.record_enclosing_members(&state.enclosing_members, owner, |ancestor, members| {
             Self::record_members(state, ancestor, members);
         });
         Self::extract_call_sites(state, body, CallOwner::new(id, &bindings));

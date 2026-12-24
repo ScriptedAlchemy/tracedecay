@@ -155,6 +155,24 @@ fn a_deep_expression_costs_its_own_part_and_nothing_else() {
 }
 
 #[test]
+fn a_long_scala_line_after_an_outdent_keeps_its_siblings() {
+    let entries = "1,".repeat(6_000);
+    let source = format!(
+        "object C:\n  def helper() =\n    1\n  def wide() = List({entries}2)\n  def after() = 3\n"
+    );
+    let registry = LanguageRegistry::new();
+    let extractor = registry.extractor_for_file("Wide.scala").expect("Scala");
+    let result = extractor.extract_artifact("Wide.scala", &source).result;
+    for name in ["helper", "wide", "after"] {
+        assert!(
+            result.nodes.iter().any(|node| node.name == name),
+            "{name}: {:?}",
+            result.errors
+        );
+    }
+}
+
+#[test]
 fn a_retained_parse_says_what_was_nested_too_deeply_and_recovers_when_it_is_gone() {
     on_a_quarter_of_a_worker_stack("retained", || {
         let deep = format!(

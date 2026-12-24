@@ -908,6 +908,33 @@ test('partial extraction paths survive reuse and clear after a repair', async t 
   assert.deepEqual(repaired.partialPaths, []);
 });
 
+// The full engine includes Lua, which the core code-index test profile deliberately omits.
+test('Lua local functions publish calls on their enclosing function without binding shadows', async t => {
+  const engine = new CodeEngine('fixture.lua', 'fixture.local');
+  t.after(() => engine.close());
+  const source = [
+    'function work() end',
+    'function start() end',
+    'function helper() end',
+    'function callback() end',
+    'function run(callback)',
+    '  local function helper()',
+    '    work()',
+    '    callback()',
+    '  end',
+    '  helper()',
+    '  start()',
+    'end',
+    '',
+  ].join('\n');
+  await engine.index([{ path: 'run.lua', source }]);
+  const facts = await engine.facts(true);
+  const names = new Map(facts.symbols.map(symbol => [symbol.id, symbol.name]));
+  const calls = facts.relations.filter(edge => edge.kind === 'calls')
+    .map(edge => [names.get(edge.source), names.get(edge.target), source.slice(edge.startByte, edge.endByte)]);
+  assert.deepEqual(calls.sort(), [['run', 'start', 'start'], ['run', 'work', 'work']]);
+});
+
 test('Python direct instance calls bind within a class and abstain after self is reassigned', async t => {
   const engine = new CodeEngine('fixture.python', 'fixture.receiver');
   t.after(() => engine.close());

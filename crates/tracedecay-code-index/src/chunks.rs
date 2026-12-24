@@ -2202,15 +2202,32 @@ fn reference_name_suffix_start(candidate: &str, reference_name: &str) -> Option<
     (prefix.is_empty() || prefix.ends_with('.') || prefix.ends_with("::")).then_some(prefix.len())
 }
 
+fn reference_start(offsets: &[u64], reference: &UnresolvedRef) -> Option<usize> {
+    let line_start = *offsets.get(reference.line as usize)?;
+    usize::try_from(line_start.checked_add(u64::from(reference.column))?).ok()
+}
+
 fn reference_evidence_span(
     source: &str,
     offsets: &[u64],
     references_by_site: &HashMap<(&str, EdgeKind, u32, u32), Vec<&UnresolvedRef>>,
     reference: &UnresolvedRef,
 ) -> Option<SourceSpan> {
-    let line_start = offsets.get(reference.line as usize).copied()?;
-    let site_start = usize::try_from(line_start.checked_add(u64::from(reference.column))?).ok()?;
+    let site_start = reference_start(offsets, reference)?;
     let raw_source_at_site = source.get(site_start..)?;
+    if reference.file_path.ends_with(".swift")
+        && reference.reference_kind == EdgeKind::Calls
+        && let Some(suffix) = raw_source_at_site.strip_prefix('.')
+    {
+        let member = suffix.trim_start();
+        let start = source.len() - member.len();
+        return member
+            .starts_with(&reference.reference_name)
+            .then(|| SourceSpan {
+                start_byte: start as u64,
+                end_byte: (start + reference.reference_name.len()) as u64,
+            });
+    }
     // Typed receiver references name `Type::method`, while the source spells
     // `receiver.method`. Both forms must identify the parser-observed method
     // token so a sealed edge can discharge the same site's limitation.
@@ -2513,13 +2530,20 @@ fn resolve_file_references(
                 })
                 .collect::<Vec<_>>()
         });
+        // Swift records the last identifier of a member call. A unique free
+        // function with that spelling is still no proof of a receiver's method.
+        let swift_member = language == "swift"
+            && reference.reference_kind == EdgeKind::Calls
+            && matches!(compatible.as_slice(), [target] if target.kind == NodeKind::Function.as_str())
+            && reference_start(offsets, reference)
+                .is_some_and(|start| source.as_bytes().get(start) == Some(&b'.'));
         match compatible.as_slice() {
             // Rust admits one definition per name and scope, so same-named
             // same-kind definitions are `#[cfg]` variants of one identity; the
             // call binds it at every definition site. Other languages'
             // overloads stay ambiguous.
             [first, rest @ ..]
-                if rest.is_empty()
+                if (rest.is_empty() && !swift_member)
                     || (language == "rust"
                         && rest.iter().all(|target| {
                             target.qualified_name == first.qualified_name

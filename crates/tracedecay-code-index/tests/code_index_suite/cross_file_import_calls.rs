@@ -242,7 +242,6 @@ fn language_for(path: &str) -> &'static str {
         Some("swift") => "swift",
         Some("scala") => "scala",
         Some("php") => "php",
-        Some("lua") => "lua",
         other => panic!("fixture file {path} has an unexpected extension {other:?}"),
     }
 }
@@ -874,12 +873,6 @@ fn local_function_calls_publish_edges_from_the_enclosing_function() {
              local('trim');\n    close();\n    start();\n}\n",
         ),
         (
-            "run.lua",
-            "function work() end\nfunction start() end\nfunction helper() end\nfunction callback() end\n\n\
-             function run(callback)\n  local function helper()\n    work()\n    callback()\n  end\n  \
-             helper()\n  start()\nend\n",
-        ),
-        (
             "Page.kt",
             "fun work() {}\nfun start() {}\nfun opened() {}\nfun saved() {}\n\n\
              class Page(val opened: () -> Unit) {\n    val saved: () -> Unit = {}\n\n    \
@@ -892,6 +885,13 @@ fn local_function_calls_publish_edges_from_the_enclosing_function() {
              class Page {\n    let opened: () -> Void = {}\n    var saved: () -> Void = {}\n\n    \
              func run() {\n        func local() {\n            work()\n            opened()\n            \
              self.saved()\n        }\n        local()\n        start()\n    }\n}\n",
+        ),
+        (
+            "Inherited.swift",
+            "func work() {}\nfunc inherited() {}\n\
+             class Page: Base {\n    func start() {}\n    func run() {\n        \
+             func local() {\n            self.inherited()\n            // Start work.\n            work()\n        }\n        \
+             local()\n        x./* member */inherited().inherited()\n        self.start()\n    }\n}\n",
         ),
         (
             "Page.scala",

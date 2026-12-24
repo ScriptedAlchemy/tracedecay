@@ -7,7 +7,9 @@ use tree_sitter::{Node as TsNode, Tree};
 
 use crate::common::local_node_id;
 use crate::complexity::{SWIFT_COMPLEXITY, count_complexity};
-use crate::traversal::{CallOwner, OwnerBindings, ShadowedCallNames, find_direct_child_by_kind};
+use crate::traversal::{
+    CallOwner, EnclosingMembers, OwnerBindings, ShadowedCallNames, find_direct_child_by_kind,
+};
 use crate::types::{
     ComplexityAnalysisV1, Edge, EdgeKind, ExtractionResult, Node, NodeKind, UnresolvedRef,
     Visibility,
@@ -29,6 +31,8 @@ struct ExtractionState<'s> {
     timestamp: u64,
     /// Depth of class/struct/enum/protocol/extension nesting. > 0 means inside a type body.
     class_depth: usize,
+    /// Members of the types around the owners visited so far.
+    enclosing_members: EnclosingMembers,
 }
 
 impl<'s> ExtractionState<'s> {
@@ -44,6 +48,7 @@ impl<'s> ExtractionState<'s> {
             source: source.as_bytes(),
             timestamp,
             class_depth: 0,
+            enclosing_members: EnclosingMembers::default(),
         }
     }
 
@@ -1159,7 +1164,7 @@ impl SwiftExtractor {
     fn extract_owned_calls(state: &mut ExtractionState, owner: TsNode<'_>, id: &str) {
         let mut bindings = OwnerBindings::default();
         Self::collect_bindings(state, owner, &mut bindings);
-        bindings.record_enclosing_members(owner, |ancestor, members| {
+        bindings.record_enclosing_members(&state.enclosing_members, owner, |ancestor, members| {
             Self::record_members(state, ancestor, members);
         });
         Self::extract_call_sites(state, owner, CallOwner::new(id, &bindings));
@@ -1226,23 +1231,34 @@ impl SwiftExtractor {
         }
     }
 
-    /// Whether a call may be recorded. A member call keeps only its method
-    /// name, so inside a local function it needs `self` as its receiver and a
-    /// name that is no property of the enclosing type.
-    fn admits_call(state: &ExtractionState, call: TsNode<'_>, owner: CallOwner<'_>) -> bool {
-        let Some(callee) = call.named_child(0) else {
-            return false;
-        };
-        if callee.kind() == "simple_identifier" {
-            return !owner.hides(state.node_text(callee));
+    /// A navigation suffix starts at its dot. That keeps chained calls
+    /// distinct and tells the resolver this name belongs to a receiver.
+    fn call_site<'tree>(
+        state: &ExtractionState,
+        call: TsNode<'tree>,
+        owner: CallOwner<'_>,
+    ) -> Option<(TsNode<'tree>, TsNode<'tree>)> {
+        let callee = call.named_child(0)?;
+        match callee.kind() {
+            "simple_identifier" => {
+                (!owner.hides(state.node_text(callee))).then_some((callee, callee))
+            }
+            "navigation_expression" => {
+                let suffix = callee.child_by_field_name("suffix")?;
+                let name = suffix.child_by_field_name("suffix")?;
+                if name.kind() != "simple_identifier" {
+                    return None;
+                }
+                if owner.in_local_function
+                    && (callee.child_by_field_name("target")?.kind() != "self_expression"
+                        || owner.hides_member(state.node_text(name)))
+                {
+                    return None;
+                }
+                Some((suffix, name))
+            }
+            _ => (!owner.in_local_function).then_some((callee, callee)),
         }
-        !owner.in_local_function
-            || callee.kind() == "navigation_expression"
-                && callee
-                    .child_by_field_name("target")
-                    .is_some_and(|target| target.kind() == "self_expression")
-                && Self::extract_callee_name(state, call)
-                    .is_some_and(|name| !owner.hides_member(&name))
     }
 
     /// Recursively find call nodes inside a given node and create unresolved
@@ -1255,18 +1271,13 @@ impl SwiftExtractor {
                 let child = cursor.node();
                 match child.kind() {
                     "call_expression" => {
-                        // Extract the callee name. In Swift tree-sitter, a call_expression
-                        // has the function being called as its first child.
-                        let callee_name = Self::extract_callee_name(state, child);
-                        if let Some(name) = callee_name
-                            && Self::admits_call(state, child, owner)
-                        {
+                        if let Some((site, name)) = Self::call_site(state, child, owner) {
                             state.unresolved_refs.push(UnresolvedRef {
                                 from_node_id: owner.id.to_string(),
-                                reference_name: name,
+                                reference_name: state.node_text(name).to_owned(),
                                 reference_kind: EdgeKind::Calls,
-                                line: child.start_position().row as u32,
-                                column: child.start_position().column as u32,
+                                line: site.start_position().row as u32,
+                                column: site.start_position().column as u32,
                                 file_path: state.file_path.clone(),
                                 unmodeled_import: None,
                                 argument_count: None,
@@ -1287,41 +1298,6 @@ impl SwiftExtractor {
                     break;
                 }
             }
-        }
-    }
-
-    /// Extract the callee name from a `call_expression`.
-    ///
-    /// In Swift, `call_expression` children are: callee (`simple_identifier` or `navigation_expression`)
-    /// followed by `call_suffix` with `value_arguments`.
-    fn extract_callee_name(state: &ExtractionState, node: TsNode<'_>) -> Option<String> {
-        let first_child = node.named_child(0)?;
-        match first_child.kind() {
-            "navigation_expression" => {
-                // For chained calls like `super.init(...)` or `foo.bar(...)`,
-                // get the suffix (last navigation_suffix child's simple_identifier).
-                let mut last_name = None;
-                let mut cursor = first_child.walk();
-                if cursor.goto_first_child() {
-                    loop {
-                        let child = cursor.node();
-                        if child.kind() == "navigation_suffix" {
-                            if let Some(ident) =
-                                find_direct_child_by_kind(child, "simple_identifier")
-                            {
-                                last_name = Some(state.node_text(ident).to_string());
-                            }
-                        } else if child.kind() == "simple_identifier" && last_name.is_none() {
-                            last_name = Some(state.node_text(child).to_string());
-                        }
-                        if !cursor.goto_next_sibling() {
-                            break;
-                        }
-                    }
-                }
-                last_name
-            }
-            _ => Some(state.node_text(first_child).to_string()),
         }
     }
 

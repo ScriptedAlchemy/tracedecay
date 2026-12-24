@@ -138,7 +138,7 @@ impl LuaExtractor {
         if let Some(body) = node.child_by_field_name("body") {
             let mut bindings = OwnerBindings::default();
             Self::collect_bindings(state, node, &mut bindings);
-            Self::extract_call_sites(state, body, CallOwner::new(&id, &bindings));
+            Self::extract_call_sites(state, node, body, CallOwner::new(&id, &bindings));
         }
     }
 
@@ -393,10 +393,42 @@ impl LuaExtractor {
         }
     }
 
+    // A cut receiver can be recovered as an ERROR followed by a bare
+    // call. Its apparent identifier cannot prove a free-function call.
+    fn lost_receiver(source: &[u8], root: TsNode<'_>, name: TsNode<'_>) -> bool {
+        if !root.has_error() || name.kind() != "identifier" {
+            return false;
+        }
+        let mut end = name.start_byte();
+        loop {
+            let before = source[..end].trim_ascii_end();
+            end = before.len();
+            if end <= root.start_byte() {
+                return false;
+            }
+            let Some(token) = root.descendant_for_byte_range(end - 1, end) else {
+                return false;
+            };
+            if token.kind() == "comment" {
+                end = token.start_byte();
+            } else if let Some(comment) = token.parent().filter(|parent| parent.kind() == "comment")
+            {
+                end = comment.start_byte();
+            } else {
+                return token.is_error() || token.parent().is_some_and(|parent| parent.is_error());
+            }
+        }
+    }
+
     /// Recursively find `function_call` nodes inside a given node and create
     /// unresolved Calls references. A nested function is not a graph symbol,
     /// so its calls belong to the enclosing function.
-    fn extract_call_sites(state: &mut ExtractionState, node: TsNode<'_>, owner: CallOwner<'_>) {
+    fn extract_call_sites(
+        state: &mut ExtractionState,
+        root: TsNode<'_>,
+        node: TsNode<'_>,
+        owner: CallOwner<'_>,
+    ) {
         let mut cursor = node.walk();
         if cursor.goto_first_child() {
             loop {
@@ -407,7 +439,9 @@ impl LuaExtractor {
                             // Dotted (`string.format`) and method (`conn:connect`) callees
                             // keep their full source text as the reference name.
                             let callee_name = state.node_text(name_node);
-                            if !owner.hides(callee_name) {
+                            if !owner.hides(callee_name)
+                                && !Self::lost_receiver(state.source, root, name_node)
+                            {
                                 state.unresolved_refs.push(UnresolvedRef {
                                     from_node_id: owner.id.to_string(),
                                     reference_name: callee_name.to_string(),
@@ -421,13 +455,13 @@ impl LuaExtractor {
                             }
                         }
                         // Recurse into the call for nested calls.
-                        Self::extract_call_sites(state, child, owner);
+                        Self::extract_call_sites(state, root, child, owner);
                     }
                     "function_declaration" => {
-                        Self::extract_call_sites(state, child, owner.local_function());
+                        Self::extract_call_sites(state, root, child, owner.local_function());
                     }
                     _ => {
-                        Self::extract_call_sites(state, child, owner);
+                        Self::extract_call_sites(state, root, child, owner);
                     }
                 }
                 if !cursor.goto_next_sibling() {
