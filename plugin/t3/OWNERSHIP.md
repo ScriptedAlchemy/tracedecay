@@ -29,9 +29,11 @@ seconds and refuses an overlapping read. T3 cannot change that value yet,
 because its worker envelope has no field for it. Standalone reads wait their
 turn within `--deadline-ms`, which also defaults to 120 seconds. An
 interrupted read keeps its turn until its native work settles, so two reads
-never index at once through one reader.
+never index at once through one reader. Interrupting a successor keeps the
+published generation. If promotion won the race, the reader keeps the successor
+with its matching roster.
 The reader releases file handles and waits for interrupted native work to
-settle before releasing its engine. Each host chooses its own storage and
+settle before the next read or before closing its engine. Each host chooses its own storage and
 generation bindings. A standalone invocation cannot discover or inherit a
 T3 grant.
 

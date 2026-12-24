@@ -10,6 +10,7 @@ import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
 import * as Fiber from 'effect/Fiber';
 import * as Layer from 'effect/Layer';
+import { hostedSummaryStorage } from '../src/lcm/hosted.ts';
 import { openPanel } from './openPanel.mjs';
 import { fixtureHost, serverImports } from './fixtureHost.mjs';
 import { installedTest } from './installedRestart.mjs';
@@ -46,6 +47,49 @@ function readRecords(root, projectId, collection = 'execution') {
     db.close();
   }
 }
+
+// Rows and collection revisions that no index or feed recovery may touch.
+function readDurable(root, projectId) {
+  const db = new DatabaseSync(join(root, 'host.sqlite'), { readOnly: true });
+  const all = statement => db.prepare(statement).all(pluginId, projectId).map(row => ({ ...row }));
+  try {
+    return {
+      collections: all(`SELECT collection_id, revision, schema_version FROM plugin_project_collections
+        WHERE plugin_id = ? AND project_id = ? AND collection_id IN ('decisions', 'summaries') ORDER BY collection_id`),
+      records: all(`SELECT collection_id, record_key, schema_version, value_json FROM plugin_project_records
+        WHERE plugin_id = ? AND project_id = ? AND collection_id IN ('decisions', 'summaries')
+        ORDER BY collection_id, record_key`),
+    };
+  } finally {
+    db.close();
+  }
+}
+
+// Two ordered citations, committed through T3's own project storage and receipts.
+const saveSummary = host => Effect.gen(function* () {
+  const owner = scope(host, b, adoptee);
+  const digest = character => character.repeat(64);
+  const citation = (role, ordinal) => ({
+    key: digest(String(ordinal)), itemId: role + '-item', runId: 'summary-run', nodeId: null, ordinal,
+    digest: digest('d'), start: 0, end: 10, messageId: role + '-message', role,
+    provenance: role === 'user' ? 'web' : 'provider',
+  });
+  const sources = [citation('user', 1), citation('assistant', 2)];
+  const value = {
+    status: 'published', policyVersion: 2, scope: owner, checkout: digest('a'), interval: digest('b'),
+    revision: digest('c'), runId: 'summary-run', ordinal: 1, modelSelection: { instanceId: 'fixture', model: 'simulated' },
+    sources, coverage: { omittedMessages: 0, clippedMessages: 0, excludedMessages: 0, otherItems: 0 }, verbatim: true,
+    statements: [{ text: 'Recovery keeps this summary.', sourceKeys: sources.map(source => source.key) }],
+  };
+  const storage = (yield* host.Storage.FeatureProjectStorageStore).bind({
+    pluginId, environmentId: host.environmentId, isCurrent: () => true, collections: [hostedSummaryStorage],
+  });
+  yield* storage.compileWrites([{
+    collectionId: 'summaries', mutationId: 'recovery-summary', expectedRevision: 0,
+    changes: [{ type: 'put', key: 'run/recovery', value }],
+  }], { scope: owner, commandId: 'recovery-summary', isCurrent: () => true,
+    source: { type: 'command', domainId: 'summary', sessionId: 'fixture' } });
+});
 
 function verifyPublication(root, snapshot) {
   const db = new DatabaseSync(join(root, 'host.sqlite'), { readOnly: true });
@@ -457,10 +501,14 @@ if (process.send) {
         event('request-pending', 'runtime-request.updated', changed[0], request('pending')),
         move(moved, b, 'moved-into-b'), message('message-in-b', moved, 'Present at the prune boundary.'),
       ]);
+      yield* saveSummary(host);
     }));
 
     const seed = await runChild(root, 'seed', t.signal);
     const saved = readRecords(root, b);
+    const durable = readDurable(root, b);
+    assert.deepEqual(durable.collections.map(row => row.collection_id), ['decisions', 'summaries']);
+    assert.deepEqual(durable.records.map(row => row.collection_id), ['decisions', 'summaries']);
     verifyPublication(root, seed);
     assert.deepEqual(seed.symbols, ['beforeRecovery']);
     assert.ok(saved['thread/' + moved]);
@@ -498,7 +546,11 @@ if (process.send) {
       assert.equal(partial.checkpoint.cursor, null);
       assert.equal(partial.checkpoint.watermark, boundary);
       assert.equal(partial['thread/' + moved], undefined);
+      assert.deepEqual(readDurable(root, b), durable);
     });
+    // The kill lost the native generation and the held checkpoint, never the records people made.
+    assert.equal(readRecords(root, b).checkpoint.cursor, null);
+    assert.deepEqual(readDurable(root, b), durable);
 
     const abandoned = await readdir(stage);
     assert.equal(abandoned.length, 1);
@@ -509,6 +561,7 @@ if (process.send) {
     const recovered = await runChild(root, 'recover', t.signal);
     verifyPublication(root, recovered);
     assert.notEqual(recovered.workerGeneration, interrupted.workerGeneration);
+    assert.deepEqual(readDurable(root, b), durable);
     assert.deepEqual(recovered.symbols, interrupted.symbols);
     assert.equal(recovered.checkout, linked);
     assert.equal(JSON.parse(recovered.cursor).coveredAfter, watermark);
@@ -535,12 +588,12 @@ if (process.send) {
     await checkRecoveryPanel(t, host, release, `${boundary + 1}–${watermark}`);
 
     return {
-      boundary, watermark, roster, symbols: recovered.symbols, movedRow: saved['thread/' + moved],
+      boundary, watermark, roster, durable, symbols: recovered.symbols, movedRow: saved['thread/' + moved],
       checkpoint: saved.checkpoint, cursor: seed.cursor,
       removal: interrupted.pages.find(page => page.projectId === b && page.removal !== null).removal,
     };
 
-    async function verifyRebuild({ boundary, watermark, roster, symbols, movedRow, checkpoint, cursor, removal }) {
+    async function verifyRebuild({ boundary, watermark, roster, durable, symbols, movedRow, checkpoint, cursor, removal }) {
       // Rebuild only the derived execution records. Leaving old rows here could
       // hide a missed update or removal when comparing the two projections.
       fixtureMetadata(root, "DELETE FROM plugin_project_records WHERE plugin_id = ? AND collection_id = 'execution'", pluginId);
@@ -548,6 +601,10 @@ if (process.send) {
       const clean = await runChild(root, 'clean', t.signal);
       assert.equal(clean.lastReplayGap, undefined);
       assert.deepEqual(clean.symbols, symbols);
+      // The rebuild kept every durable row, and T3's receipt absorbs a retry of the original save.
+      assert.deepEqual(readDurable(root, b), durable);
+      await writer(saveSummary(host));
+      assert.deepEqual(readDurable(root, b), durable);
       for (const [index, projectId] of projectIds.entries()) {
         const { checkpoint, ...rows } = readRecords(root, projectId);
         assert.ok(checkpoint.cursor);

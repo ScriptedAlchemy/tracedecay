@@ -953,13 +953,11 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       stillBound = sameCheckout(checkout, current);
       return stillBound ? stillSample(root, head, files) : Effect.succeed(false);
     }));
-    return yield* Effect.gen(function* () {
-      const result = yield* readCheckout(checkout, checkoutPath, input, confirmSample, registered.root).pipe(Effect.result);
-      stillBound ??= sameCheckout(checkout, yield* boundCheckout());
-      if (stillBound) return yield* Effect.fromResult(result);
-      yield* engines.release(root);
-      return input.codeLineage ? unavailableLineage(checkoutPath, input.codeLineage.filePath) : unavailable;
-    }).pipe(Effect.onInterrupt(() => engines.release(root)));
+    const result = yield* readCheckout(checkout, checkoutPath, input, confirmSample, registered.root).pipe(Effect.result);
+    stillBound ??= sameCheckout(checkout, yield* boundCheckout());
+    if (stillBound) return yield* Effect.fromResult(result);
+    yield* engines.release(root);
+    return input.codeLineage ? unavailableLineage(checkoutPath, input.codeLineage.filePath) : unavailable;
   });
 
   const readCheckout = Effect.fn('TraceDecay.readCheckout')(function* (checkout, checkoutPath, input, confirmSample, registeredRoot) {

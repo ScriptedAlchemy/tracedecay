@@ -45,7 +45,7 @@ The active store holds one manifest and its bounded physical pack roster. A cand
 
 ## Shared checkout reads
 
-The standalone reader and hosted worker use the same Effect scope for discovery, sampling, admission, verification and cancellation. A scope retains up to two physical checkouts. Aliases share the engine and generation counter. A temporary map, place or lineage read borrows the checkout's idle engine. `beginSample()` sets aside its navigation generation and `endSample()` restores it. Interrupted reads discard the affected engine. A temporary read outside the retained set closes its engine after use.
+The standalone reader and hosted worker use the same Effect scope for discovery, sampling, admission, verification and cancellation. A scope retains up to two physical checkouts. Aliases share the engine and generation counter. A temporary map, place or lineage read borrows the checkout's idle engine. `beginSample()` sets aside its navigation generation and `endSample()` restores it. An interrupted read waits for its native job, then keeps the published generation. The owner records a successor's roster in the same settlement that reports its promotion. An engine whose first index never published is closed. A temporary read outside the retained set closes its engine after use.
 
 Rust parses changed bytes and joins edges against the sealed generation. In the 64-file, 498-node workload in `plugin/t3/test/nativeSelector.test.mjs`, a direct caller query transferred two files, two symbols and one relation. An outline transferred one file and one symbol. Cold status returned a census with zero graph rows. After an equal-length edit, the next index received one source body and 63 retained digests.
 

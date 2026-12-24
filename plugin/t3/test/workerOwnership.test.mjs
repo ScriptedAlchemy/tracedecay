@@ -119,6 +119,34 @@ test('a fresh query cannot start a second indexer until the cancelled one settle
   assert.equal(jobs.peak, 1);
 });
 
+test('an interrupted refresh leaves the last generation readable and the edit still pending', async t => {
+  const { root, worker } = await fixture(t);
+  const jobs = indexing(t);
+  const first = await worker.query({ input });
+  assert.deepEqual(names(first), ['target']);
+  // Enough to parse that the cancellation always reaches a running job.
+  await writeFile(join(root, 'lib.rs'), 'pub fn edited() {\n' + 'let _ = 1;\n'.repeat(8000) + '}\n');
+  const release = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  jobs.hold = release.promise;
+  jobs.onStart = started.resolve;
+  const reading = Effect.runFork(worker.read({ input }));
+  await started.promise;
+  const interrupted = Effect.runPromise(Fiber.interrupt(reading));
+  release.resolve();
+  await interrupted;
+  const freshness = { projectCode: { operation: 'freshness' } };
+  const stale = await worker.query({ input: freshness });
+  assert.equal(stale.index.state, 'stale');
+  assert.equal(stale.index.generation, first.index.generation);
+  assert.deepEqual(stale.index.changedPaths, ['lib.rs']);
+  const refreshed = await worker.query({ input });
+  assert.deepEqual(names(refreshed), ['edited']);
+  assert.equal(refreshed.index.generation, first.index.generation + 1);
+  assert.deepEqual(jobs.events, ['start', 'settled', 'start', 'settled', 'start', 'settled'], 'no engine was closed');
+  assert.equal(jobs.peak, 1);
+});
+
 // Descriptors and child processes are read from /proc.
 if (process.platform === 'linux') test('closing a reader releases every checkout descriptor and Git process', async t => {
   const { directory, root, git, worker } = await fixture(t);
