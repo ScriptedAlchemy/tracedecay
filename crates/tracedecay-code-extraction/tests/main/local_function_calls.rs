@@ -4,6 +4,8 @@
 
 #[cfg(feature = "lang-lua")]
 use tracedecay_code_extraction::LuaExtractor;
+#[cfg(feature = "lang-php")]
+use tracedecay_code_extraction::PhpExtractor;
 use tracedecay_code_extraction::{
     KotlinExtractor, LanguageExtractor, ScalaExtractor, SwiftExtractor,
 };
@@ -140,4 +142,40 @@ end
         calls(&LuaExtractor, "run.lua", source, "run"),
         ["work", "ipairs", "conn:close", "start"]
     );
+}
+
+#[cfg(feature = "lang-php")]
+#[test]
+fn php_nested_function_calls_belong_to_the_enclosing_function() {
+    let source = r#"<?php
+function run() {
+    if (ready()) {
+        function local($callback) {
+            work();
+            $callback();
+            function deeper() {
+                deep();
+            }
+        }
+    }
+    Local('trim');
+    deeper();
+    start();
+}
+
+class Page {
+    public function open() {
+        function retry() {
+            refresh();
+        }
+        retry();
+    }
+}
+"#;
+    // A variable callee keeps its `$`, so it names no function.
+    assert_eq!(
+        calls(&PhpExtractor, "run.php", source, "run"),
+        ["ready", "work", "$callback", "deep", "start"]
+    );
+    assert_eq!(calls(&PhpExtractor, "run.php", source, "open"), ["refresh"]);
 }

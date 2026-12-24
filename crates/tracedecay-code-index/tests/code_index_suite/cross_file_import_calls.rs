@@ -241,6 +241,7 @@ fn language_for(path: &str) -> &'static str {
         Some("kt") => "kotlin",
         Some("swift") => "swift",
         Some("scala") => "scala",
+        Some("php") => "php",
         other => panic!("fixture file {path} has an unexpected extension {other:?}"),
     }
 }
@@ -840,8 +841,8 @@ fn python_function_scope_bindings_hide_the_module_function() {
 }
 
 /// A local function has no symbol of its own, so the graph shows its calls on
-/// the function around it. The file-level functions that share a name with a
-/// local function or a parameter gain no caller.
+/// the function around it. The file's other functions and methods that share a
+/// name with a local function or a parameter gain no caller.
 #[test]
 fn local_function_calls_publish_edges_from_the_enclosing_function() {
     for (path, source) in [
@@ -862,6 +863,13 @@ fn local_function_calls_publish_edges_from_the_enclosing_function() {
             "object Run {\n  def work(): Unit = {}\n  def start(): Unit = {}\n  def local(): Unit = {}\n  \
              def callback(): Unit = {}\n\n  def run(callback: () => Unit): Unit = {\n    \
              def local(): Unit = {\n      work()\n      callback()\n    }\n    local()\n    start()\n  }\n}\n",
+        ),
+        (
+            "run.php",
+            "<?php\nfunction work() {}\nfunction start() {}\nfunction callback() {}\n\
+             class Page {\n    public function local() {}\n}\n\n\
+             function run() {\n    function local($callback) {\n        work();\n        $callback();\n    }\n    \
+             local('trim');\n    start();\n}\n",
         ),
     ] {
         let files = [(path.to_owned(), source.to_owned())];

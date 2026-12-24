@@ -192,7 +192,7 @@ impl PhpExtractor {
         Self::extract_annotations(state, node, &id);
 
         if let Some(body) = find_direct_child_by_kind(node, "compound_statement") {
-            Self::extract_call_sites(state, body, &id);
+            Self::extract_owned_calls(state, body, &id);
         }
     }
 
@@ -260,7 +260,7 @@ impl PhpExtractor {
         Self::extract_annotations(state, node, &id);
 
         if let Some(body) = find_direct_child_by_kind(node, "compound_statement") {
-            Self::extract_call_sites(state, body, &id);
+            Self::extract_owned_calls(state, body, &id);
         }
     }
 
@@ -993,7 +993,50 @@ impl PhpExtractor {
             .join("\n")
     }
 
-    /// Recursively find call nodes inside a given node and create unresolved Calls references.
+    /// Credit the calls in `body` to `owner_id`.
+    ///
+    /// A function declared in `body` is not a graph symbol, so a call to it is
+    /// withheld: the file may hold an unrelated symbol of that name. PHP
+    /// matches function names without regard to ASCII case. Variables carry a
+    /// `$`, so no parameter or local value can hide a function.
+    fn extract_owned_calls(state: &mut ExtractionState, body: TsNode<'_>, owner_id: &str) {
+        let first_call = state.unresolved_refs.len();
+        Self::extract_call_sites(state, body, owner_id);
+
+        let mut local_functions = Vec::new();
+        Self::collect_local_functions(state, body, &mut local_functions);
+        if local_functions.is_empty() {
+            return;
+        }
+        let calls = state.unresolved_refs.split_off(first_call);
+        state
+            .unresolved_refs
+            .extend(calls.into_iter().filter(|call| {
+                !local_functions
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(&call.reference_name))
+            }));
+    }
+
+    /// Record the name of every function declared under `node`.
+    fn collect_local_functions<'s>(
+        state: &ExtractionState<'s>,
+        node: TsNode<'_>,
+        names: &mut Vec<&'s str>,
+    ) {
+        let mut cursor = node.walk();
+        for child in node.named_children(&mut cursor) {
+            if child.kind() == "function_definition"
+                && let Some(name) = child.child_by_field_name("name")
+            {
+                names.push(state.node_text(name));
+            }
+            Self::collect_local_functions(state, child, names);
+        }
+    }
+
+    /// Recursively find call nodes inside a given node and create unresolved
+    /// Calls references. A local function's calls belong to the enclosing symbol.
     fn extract_call_sites(state: &mut ExtractionState, node: TsNode<'_>, fn_node_id: &str) {
         let mut cursor = node.walk();
         if cursor.goto_first_child() {
@@ -1056,8 +1099,13 @@ impl PhpExtractor {
                         }
                         Self::extract_call_sites(state, child, fn_node_id);
                     }
-                    // Skip nested function/class definitions to avoid polluting call sites.
-                    "function_definition" | "class_declaration" => {}
+                    "function_definition" => {
+                        if let Some(body) = child.child_by_field_name("body") {
+                            Self::extract_call_sites(state, body, fn_node_id);
+                        }
+                    }
+                    // Members of a local class belong to that class.
+                    "class_declaration" => {}
                     _ => {
                         Self::extract_call_sites(state, child, fn_node_id);
                     }
