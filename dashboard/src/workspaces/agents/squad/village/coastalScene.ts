@@ -28,7 +28,7 @@ import { coastalStreets } from './coastalStreets.ts';
 import { functionRoom, pickWorkshop } from './functionRoom.ts';
 import { gateBoard } from './townGate.ts';
 import { interiors, type Loading } from './interiors.ts';
-import { fitRoom, frameRoom, indoors, pace } from './streetRooms.ts';
+import { benchSpots, fitRoom, frameRoom, indoors, pace } from './streetRooms.ts';
 import { changeBoard } from './changeBoard.ts';
 import { fileHouse } from './fileHouse.ts';
 import { civicBuilding } from './civicInterior.ts';
@@ -252,13 +252,13 @@ export function coastalScene(
   let inspection: ReturnType<typeof functionRoom>;
   let gate: string | undefined;
   let restorePlayer: (() => void) | undefined;
-  let attending: Attendance | undefined;
-  // Inside a declaration's room, its bench has a guest only by proof that the thread edited that declaration.
+  let attending: readonly Attendance[] = [];
+  // Inside a declaration's room, its bench has guests only by proof that each thread edited that declaration.
   function atBench(view: InteriorView) {
-    if (!attending || !('definition' in view)) return;
+    if (!('definition' in view)) return [];
     // The building and the proof share a digest, so the lines identify the declaration.
-    return attending.path === view.path && attending.digest === view.digest &&
-      attending.line === view.definition.line && attending.endLine === view.definition.endLine ? attending : undefined;
+    return attending.filter(({ path, digest, line, endLine }) => path === view.path && digest === view.digest &&
+      line === view.definition.line && endLine === view.definition.endLine).map(bench => bench.actorId);
   }
   let drawn: InteriorView | undefined;
   function pointerRay(x: number, y: number, active: T.Camera) {
@@ -446,7 +446,7 @@ export function coastalScene(
       return changed;
     },
     cast: actors.update,
-    attend(next: Attendance | undefined) {
+    attend(next: readonly Attendance[]) {
       if (attending === next) return false;
       attending = next;
       return true;
@@ -482,14 +482,13 @@ export function coastalScene(
         const anchor = gate && fittings(gate, view);
         if (anchor && anchor === root.parent && anchor.parent?.parent) {
           const actor = player.actor;
-          const bench = atBench(view);
-          const guest = actors.enter(('file' in view || bench) && !map.replay ? gate : undefined, bench?.actorId);
+          const guests = actors.enter(map.replay ? undefined : gate, 'file' in view ? undefined : atBench(view));
           actor.rotation.y = anchor.parent.rotation.y + Math.PI;
           if (!indoors(view)) {
             // Leave the selectable bays clear but keep the traveller in shot.
             actor.position.copy(anchor.localToWorld(new T.Vector3(-1.36, 0, 2.53)));
             // Do not cover the right side of the open studies with the guest.
-            if (guest) {
+            for (const guest of guests) {
               guest.position.copy(anchor.localToWorld(new T.Vector3(1.36, 0, 2.53)));
               guest.rotation.y = anchor.parent.rotation.y - .5;
             }
@@ -499,10 +498,12 @@ export function coastalScene(
               restorePlayer = () => actor.scale.copy(scale);
               actor.scale.multiplyScalar(root.scale.x);
             }
-            if (guest && bench) {
+            if ('definition' in view) for (const [i, { x, z, turn }] of benchSpots(view).entries()) {
+              const guest = guests[i];
+              if (!guest) break;
               guest.scale.setScalar(.32 * root.scale.x);
-              guest.position.copy(root.localToWorld(new T.Vector3(.86, 0, 1.75 - pace(view))));
-              guest.rotation.y = anchor.parent.rotation.y - .55;
+              guest.position.copy(root.localToWorld(new T.Vector3(x, 0, z)));
+              guest.rotation.y = anchor.parent.rotation.y + turn;
             }
             actor.position.copy(root.localToWorld(new T.Vector3(-.67, 0, 3 - pace(view))));
             player.step(reduced.matches ? 0 : pace(view) * 5, () => actor.position.y);

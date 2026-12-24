@@ -165,21 +165,43 @@ it('keeps an urgent gate request with its owner while a verified editor visits t
     visit: { key: 'door', path: 'a.ts', scope: 's', at: 1, reason: person === editor ? 'Last edit' : 'Last read' } }));
   const scene = new Scene();
   const cast = walkCharacters(scene, springTraveller(group(scene)), .32);
-  const people = walkPeople(undefined, [], visitors, undefined, posts, 'z');
+  const people = walkPeople(undefined, [], visitors, undefined, posts, ['z']);
   expect(people).toHaveLength(3);
   cast.update(people);
   const gate = cast.gate!;
   expect(gate.userData).toMatchObject({ threadId: 't-a', requests: 1 });
-  expect(cast.enter('other', 'z')).toBeUndefined();
-  expect(cast.enter('door', 'unknown')).toBeUndefined();
-  const guest = cast.enter('door', 'z')!;
+  expect(cast.enter('other', ['z'])).toEqual([]);
+  expect(cast.enter('door', ['unknown'])).toEqual([]);
+  const guest = cast.enter('door', ['z'])[0]!;
   expect(guest.userData.threadId).toBe('t-z');
   expect(gate.visible).toBe(false);
   guest.scale.setScalar(.1);
-  expect(cast.enter('door')).toBe(gate);
+  expect(cast.enter('door')).toEqual([gate]);
   expect(guest.visible).toBe(false);
-  expect(cast.enter('door', 'z')?.scale.x).toBe(.32);
-  expect(cast.enter()).toBeUndefined();
+  expect(cast.enter('door', ['z'])[0]?.scale.x).toBe(.32);
+  expect(cast.enter()).toEqual([]);
   expect(guest.visible).toBe(false);
+  dispose(scene);
+});
+
+it('admits several verified editors in order and still puts a request first', () => {
+  const visitors = [row('a', 't-a', 1), row('b', 't-b'), row('x', 't-x'), row('y', 't-y'), row('z', 't-z')];
+  const posts = visitors.map(person => ({ row: person,
+    visit: { key: 'door', path: 'a.ts', scope: 's', at: 1, reason: 'Last edit' } }));
+  const scene = new Scene();
+  const cast = walkCharacters(scene, springTraveller(group(scene)), .32);
+  const inside = (ids: string[]) => cast.enter('door', ids).map(actor => actor.userData.actorId);
+  cast.update(walkPeople(undefined, [], visitors, undefined, posts, ['z', 'y', 'x']));
+  // One doorstep holds three. The request keeps its place, and the first two editors take the others.
+  expect(cast.gate!.userData).toMatchObject({ actorId: 'a', requests: 1 });
+  expect(inside(['z', 'y', 'x'])).toEqual(['z', 'y']);
+  expect(cast.gate!.visible).toBe(false);
+  expect(inside(['y'])).toEqual(['y']);
+  expect(cast.enter('door')).toEqual([cast.gate]);
+  // An editor with a request of its own is inside with the rest and still owns the gate.
+  cast.update(walkPeople(undefined, [], visitors, undefined, posts, ['z', 'a']));
+  expect(inside(['z', 'a'])).toEqual(['z', 'a']);
+  expect(cast.gate!.userData.actorId).toBe('a');
+  cast.update([]);
   dispose(scene);
 });

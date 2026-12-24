@@ -57,7 +57,8 @@ export interface WalkCharacter {
 }
 
 // One street can hold this many visiting bodies, and one doorstep this many of them.
-const streetGuests = 16, doorGuests = 3;
+const streetGuests = 16;
+export const doorGuests = 3;
 
 export function walkPeople(
   traveller: Resident | undefined,
@@ -65,7 +66,7 @@ export function walkPeople(
   gate: readonly Resident[],
   operator?: OperatorAction,
   posts: readonly ResidentPost[] = [],
-  attending?: string,
+  attending: readonly string[] = [],
 ) {
   const assigned = new Set<string>();
   const visits = new Map(posts.map(({ row, visit }) => [row.actor.id, visit]));
@@ -125,8 +126,12 @@ export function walkPeople(
   assign('fox', keepers[0]);
   assign('rabbit', keepers.find(available));
   assign('gate', guest);
-  // Reserve a visitor position for the proven editor without changing who owns the gate request.
-  const visitorPriority = (row: Resident) => row.requests ? 4 : row.actor.id === attending ? 3 : priority(row);
+  // Proven editors come before other visitors, in the given order. A request still comes first, and keeps the gate.
+  const visitorPriority = (row: Resident) => {
+    if (row.requests) return 4;
+    const rank = attending.indexOf(row.actor.id);
+    return rank < 0 ? priority(row) : 4 - (rank + 1) / (attending.length + 1);
+  };
   for (const { row } of [...posts].sort((a, b) =>
     visitorPriority(b.row) - visitorPriority(a.row) || b.visit.at - a.visit.at || order(a.row, b.row))) {
     if (guests >= streetGuests) break;

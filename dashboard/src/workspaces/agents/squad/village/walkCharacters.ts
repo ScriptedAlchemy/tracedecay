@@ -150,19 +150,20 @@ export function walkCharacters(
     return moving;
   }
   // Only an arrived resident at this exact file can appear in the entrance.
-  // No file-level observation establishes attendance at a function bench. `actorId` names a thread with that proof.
-  function enter(key?: string, actorId?: string) {
-    let guest: T.Group | undefined;
+  // No file-level observation establishes attendance at a function bench. `actorIds` names the threads with that
+  // proof, and the guests come back in that order.
+  function enter(key?: string, actorIds?: readonly string[]) {
+    const guests: T.Group[] = [];
     for (const [role, { actor, walking }] of figures) {
       if (role !== 'gate' && !role.startsWith('file-')) continue;
-      const selected = actorId === undefined ? role === 'gate' : actor.userData.actorId === actorId;
+      const selected = actorIds ? actorIds.includes(actor.userData.actorId) : role === 'gate';
       actor.visible = selected && !!key && !walking && actor.userData.visit?.key === key;
-      if (actor.visible) {
-        actor.scale.setScalar(gateScale);
-        guest = actor;
-      }
+      if (!actor.visible) continue;
+      actor.scale.setScalar(gateScale);
+      guests.push(actor);
     }
-    return guest;
+    const order = (actor: T.Group) => actorIds?.indexOf(actor.userData.actorId) ?? 0;
+    return guests.sort((a, b) => order(a) - order(b));
   }
   function labels(canvas: HTMLCanvasElement, camera: T.Camera, inspecting = false) {
     const viewport = canvas.closest('.td-town-viewport') ?? canvas.parentElement;

@@ -9,6 +9,16 @@ export const pace = (view: InteriorView) => 'definition' in view ? view.distance
 /** A pinned change hangs in the same room as a function's workshop. */
 export const indoors = (view: InteriorView) => 'definition' in view || ('file' in view && !!view.board);
 
+/**
+ * Where proven editors stand in a function's workshop, in room coordinates. The first keeps its place beside the bench.
+ * The others stay in front of the side benches however far the traveller walks in, and clear of the selected one.
+ */
+export const benchSpots = (view: InteriorView) => [
+  { x: .86, z: 1.75 - pace(view), turn: -.55 },
+  { x: 1.42, z: Math.max(1.3 - pace(view), -.75), turn: -.55 },
+  { x: -1.75, z: Math.max(1.2 - pace(view), -.75), turn: .55 },
+];
+
 export function fitRoom(root: Object3D, file: boolean) {
   root.position.set(0, file ? 0 : -1.57, file ? .99 : -.12);
   root.scale.setScalar(file ? .459 : .215);

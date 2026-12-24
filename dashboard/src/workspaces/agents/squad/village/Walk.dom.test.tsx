@@ -449,7 +449,12 @@ it('says where work without a file was last seen, and who matched the file at th
   expect(screen.queryByText(/^Matched by/)).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Go to gate' }));
   expect(screen.getByText('Matched by the last search of Scout')).toBeTruthy();
-  show(true, { attending: { actorId: 'scout', path: entry!.path, digest: 'd', name: 'load', line: 1, endLine: 3 } });
+  const proof = (actorId: string, name: string) => ({ actorId, path: entry!.path, digest: 'd', name, line: 1, endLine: 3 });
+  show(true, { attending: [proof('scout', 'load'), proof('b', 'save')] });
+  expect(screen.getByText('Scout last edited load · L1–3')).toBeTruthy();
+  expect(screen.getByText(/last edited save · L1–3/)).toBeTruthy();
+  show(true, { attending: ['scout', 'b', 'c', 'd', 'e'].map(id => proof(id, 'load')) });
+  expect(screen.getByText('+2 more edited this file')).toBeTruthy();
   expect(screen.queryByText(/^Matched by/)).toBeNull();
 });
 

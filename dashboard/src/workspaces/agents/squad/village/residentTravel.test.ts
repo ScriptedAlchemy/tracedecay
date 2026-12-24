@@ -95,9 +95,9 @@ it('keeps one rig on the actual graded road through evidence and camera selectio
   expect(cast.positions.size).toBe(1);
   expect(Math.abs(last.x - b!.site.x)).toBeCloseTo(.84);
   expect(last.z).toBeCloseTo(b!.site.z);
-  expect(cast.enter(a!.path)).toBeUndefined();
-  expect(cast.enter(b!.path)).toBe(rig);
-  expect(cast.enter()).toBeUndefined();
+  expect(cast.enter(a!.path)).toEqual([]);
+  expect(cast.enter(b!.path)[0]).toBe(rig);
+  expect(cast.enter()).toEqual([]);
   cast.update([]);
   expect(cast.positions.size).toBe(0);
   expect(rig.parent).toBeNull();
