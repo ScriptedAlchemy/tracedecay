@@ -667,6 +667,48 @@ test('a folder cannot readmit a withdrawn or archived checkout through discovery
   assert.deepEqual(await labels(), ['project']);
 });
 
+for (const [when, first, later] of [
+  ['archived at launch', 'archived', 'archived'],
+  ['archived at launch and then removed', 'archived', null],
+  ['archived while the dashboard runs', 'active', 'archived'],
+  ['removed while the dashboard runs', 'active', null],
+]) test(`a plain folder ${when} closes the repositories in it to a wider grant`, async t => {
+  const temp = await scratch(t), root = join(temp, 'project'), folder = join(root, 'team');
+  await repository(join(folder, 'api'), 'api');
+  await repository(join(folder, 'deep', 'web'), 'web');
+  const kept = await repository(join(folder, 'kept'), 'kept');
+  // Only the start of its name is the same.
+  await repository(join(root, 'team-tools'), 'tools');
+  const registry = join(temp, 'projects.json');
+  const save = state => writeFile(registry, JSON.stringify([
+    ...(state ? [{ root: folder, state }] : []), { root: kept, state: 'active' }]));
+  await save(first);
+  const methods = await dashboard(t, root, temp, registry);
+  const address = ({ projectId, checkoutId }) => ({ projectId, checkoutId });
+  const labels = rows => rows.map(row => row.label).sort();
+  const open = ['kept', 'project', 'team-tools'];
+  const before = await methods.projects({});
+  assert.deepEqual(labels(before), first === 'active' ? ['api', 'kept', 'project', 'team', 'team-tools', 'web'] : open);
+  await save(later);
+  // A page that is still open is refused before anything is listed again.
+  for (const row of before.filter(row => !open.includes(row.label)))
+    await assert.rejects(methods.land(address(row)), { reason: 'denied' }, row.label);
+  for (const row of before.filter(row => open.includes(row.label))) await methods.land(address(row));
+  assert.deepEqual(labels(await methods.projects({})), open);
+});
+
+test('a plain folder that was never granted closes its repositories once it is archived', async t => {
+  const temp = await scratch(t), root = join(temp, 'project'), folder = join(root, 'team');
+  await repository(join(folder, 'api'), 'api');
+  const registry = join(temp, 'projects.json');
+  await writeFile(registry, '[]');
+  const methods = await dashboard(t, root, temp, registry);
+  const { projectId, checkoutId } = (await methods.projects({})).find(row => row.label === 'api');
+  await writeFile(registry, JSON.stringify([{ root: folder, state: 'archived' }]));
+  await assert.rejects(methods.land({ projectId, checkoutId }), { reason: 'denied' });
+  assert.deepEqual((await methods.projects({})).map(row => row.label), ['project']);
+});
+
 test('land for a repository inside a project does not list the whole project again', async t => {
   const temp = await scratch(t), root = join(temp, 'project');
   for (const name of ['api', 'web']) await repository(join(root, name), name);

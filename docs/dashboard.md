@@ -106,7 +106,8 @@ repositories. Choose one in the **Checkout** picker, or open its entrance.
 - Up to 128 repositories and 20,000 loose files are listed, nearest the top first.
 - A repository you add appears after **Refresh checkout**. It gets new land, and
   nothing else moves.
-- Withdrawing the folder withdraws everything inside it.
+- Withdrawing the folder withdraws every repository inside it, even when a wider
+  authorized folder also holds them.
 
 To authorize additional checkouts for this listener, pass
 `--dashboard-projects /path/to/projects.json` at launch. Use absolute paths of
@@ -121,8 +122,10 @@ Git worktrees or folders in the operator-owned JSON file. For example:
 
 The launch checkout is always explicitly authorized by the command. Remove
 an additional checkout from the file or mark it archived to withdraw access.
+This also closes every repository inside it, even one that a wider authorized
+folder holds. A narrower folder or checkout with its own active entry stays open.
 Use **Refresh checkout** to update the picker. Restart to admit new or
-replacement checkouts.
+replacement checkouts, or to reopen what was archived at launch.
 
 Open a file from the directory to read its source and available symbols.
 **Read static routes** checks a bounded graph sample for the current page.
