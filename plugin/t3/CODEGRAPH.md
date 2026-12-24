@@ -70,27 +70,31 @@ TD_SURFACE_REPORT="$PWD/readers.jsonl" node --test plugin/t3/test/surfaceOverhea
   `path`, `symbol`, `testPath`, and `other`. Choose a function that the test
   file calls directly. Use another source file for `other`. Set
   `expectSampleChange` to true when switching files must change the generation.
-- `TD_SURFACE_TRIALS` defaults to five saves, five checkout rotations, ten
-  unchanged reads, and five repeats after the first restart read per reader.
+- `TD_SURFACE_TRIALS` defaults to five. That gives ten saves, five checkout
+  rotations, ten unchanged reads, and five repeats after the first restart read
+  per reader.
 - `TD_SURFACE_RECEIPTS` defaults to 1,000 unrelated messages. Set it to zero
   for the short history control. The journal records sends without a provider.
 
-The Linux job in `td-remote-t3-bazel.yml` runs this comparison twice with
-three trials: on the synthetic fixture, and on the pinned T3 checkout as a real
+The Linux job in `td-remote-t3-bazel.yml` runs this comparison twice with three
+trials: on the synthetic fixture, and on the pinned T3 checkout as a real
 repository. [surfaceOverheadReport.mjs](test/surfaceOverheadReport.mjs) turns
 the samples into the job summary and labels each workload. It subtracts the MCP
-time from the T3 and CLI times within each trial, and refuses a report with a
-missing reader or restart. The job keeps the raw samples for 14 days. The saves
-are synthetic in both workloads, and a shared runner is not an idle machine.
+time from the T3 and CLI times within each trial. It refuses a report with a
+missing reader, planned trial or restart. The job keeps the raw samples for 14
+days. The saves are synthetic in both workloads, and a shared runner is not an
+idle machine.
 
 Each phase appends one JSON line. Readers take turns in rotating order after
 each save at unchanged HEAD. Every reader runs the same freshness and symbols
-queries. Their order alternates by trial. `sinceSave` includes the byte check
-and earlier turns. `sinceTurn` starts after `queueMs`. Only a graph that cites
-the verified bytes and contains the new declaration counts as correct.
-Separate source reads follow all turns. Repeated reads check the retained
-generation and answer. A missing stale observation is null. Summaries report
-the median, range, and nearest-rank p95 of observed values.
+queries. Their order alternates by save. Even saves time one graph request. Odd
+saves check freshness first and time two, so the report never pools them.
+`sinceSave` includes the byte check and earlier turns. `sinceTurn` adds up the
+reader's own requests, without the test's checks or process sampling. Only a
+graph that cites the verified bytes and contains the new declaration counts as
+correct. Separate source reads follow all turns. Repeated reads check the
+retained generation and answer. A missing stale observation is null. Summaries
+report the median, range, and nearest-rank p95 of observed values.
 
 Each answer also gets a verdict from the bytes on disk. `right` cites the saved
 digest and contains the new declaration. `stale` names the edited file as
@@ -113,6 +117,16 @@ Git, npm, other readers, and the driver. A changed process tree can lose CPU
 samples. The shared checkout, queue, and different process lifetimes prevent
 a causal comparison of transport costs.
 
+Linux reports CPU in steps of `cpuTickMs`, usually 10 ms. It truncates user and
+system time separately in every process. One short read can be wrong by several
+steps, so use the mean over many reads and ignore small differences. Memory adds
+resident sizes and counts shared pages more than once.
+
+`cancellation` holds one sample per reader. Both reads stop while Git lists the
+checkout. `hostedInterruptMs` ends when the caller sees the
+interrupt. It does not show when the engine stopped. `standaloneSigintToExitMs`
+ends when the process has exited. MCP cancellation is not measured.
+
 ### Compare with T3's built-in reader
 
 [surfaceOverheadBuiltin.mjs](test/surfaceOverheadBuiltin.mjs) runs the code
@@ -132,18 +146,35 @@ the TraceDecay checkout as the repository.
 
 Set the installed host variables as above. Set `TD_SURFACE_TRIALS` to 1 for a
 short check. Each reader gets its own save. The test asks for the file's symbols
-until an answer cites the saved bytes and names the new declaration. `first` is
+until an answer cites the saved bytes and names the new declaration. Every
+unchanged callers read must also pass that check. `first` is
 the first answer and its verdict. `correctMs` is the time to the correct one. The
 run fails if either reader never gets there, or if TraceDecay presents old
 content as current.
 
 T3 indexes the whole checkout in the background and answers at once from its
 last generation. TraceDecay waits for the selected graph or declaration index.
-Compare the coverage scope and `filesIndexed` before comparing times. An
-unchanged read's CPU includes the index check T3 runs after it answers. Its
-latency does not.
-T3's service is called directly, without its RPC layer. TraceDecay's times
-include T3's plugin runtime and authorization.
+Compare the coverage scope and `filesIndexed` before comparing times. Every
+sample keeps the coverage of its own answer. An unchanged read's CPU includes
+the index check T3 runs after it answers. Its latency does not. T3's service is
+called directly, without its RPC layer. TraceDecay's times include T3's plugin
+runtime and authorization.
+
+`relations` lists the distinct caller and target pairs from each reader. T3
+returns one edge per caller, and TraceDecay can return one per call site, so do
+not compare edge counts. T3 also counts importing files and plain references as
+callers. TraceDecay does not call an importing file a caller. The overlap does
+not say which reader is right.
+
+Nothing samples processes during a timed save. `memory` comes from further saves
+that record no times. It is read every 100 ms and can miss a short peak.
+TraceDecay's figure includes the test's T3 host. The first index build has no
+memory reading, and this comparison does not measure cancellation.
+
+The built-in service loads from the T3 sources. Its queries and index builds run
+in processes started from the server bundle at `T3_BUILTIN_BIN`. CI builds that
+bundle from the pinned commit with `build:bundle`. It is not a released T3
+package or desktop build. T3 runs its index builds at lower priority.
 
 ### Measure a reader under load
 

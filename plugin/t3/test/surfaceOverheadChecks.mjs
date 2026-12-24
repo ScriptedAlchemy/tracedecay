@@ -27,6 +27,22 @@ export function comparable(answer) {
       callers: addresses(group.callers), tests: addresses(group.tests) }))),
   };
 }
+// Name each relation by the symbols it joins. T3's reader returns one edge per caller and
+// TraceDecay can return one per call site, so edge counts alone do not compare.
+export function relationPairs({ nodes, edges }) {
+  const byId = new Map(nodes.map(node => [node.id, node]));
+  const address = id => {
+    const node = byId.get(id);
+    assert.ok(node, 'Missing graph endpoint ' + id);
+    return node.path + '#' + node.name;
+  };
+  return [...new Set(edges.map(edge => address(edge.source) + ' -> ' + address(edge.target)))].sort();
+}
+
+export const coverageOf = ({ operation, coverage, nodes, edges }) => ({ operation, state: coverage.state,
+  filesListed: coverage.filesListed, filesIndexed: coverage.filesIndexed, resultLimitReached: coverage.resultLimitReached,
+  limitations: coverage.limitations, nodes: nodes.length, edges: edges.length });
+
 export function successful(answer) {
   assert.equal(answer.error, undefined);
   assert.ok(!answer.isError && !answer.code && !answer.signal, JSON.stringify(answer.value ?? answer.stderr));
@@ -102,7 +118,8 @@ export function graph(answer, operation, expected) {
     }
   }
   return { ms: answer.ms, load: answer.load, generation: index.generation, digest, symbol: declaration.name,
-    line: declaration.startLine, filesIndexed: coverage.filesIndexed, filesListed: coverage.filesListed };
+    line: declaration.startLine, filesIndexed: coverage.filesIndexed, filesListed: coverage.filesListed,
+    resultLimitReached: coverage.resultLimitReached };
 }
 
 export function verifySource(answer, expected, generation, text) {

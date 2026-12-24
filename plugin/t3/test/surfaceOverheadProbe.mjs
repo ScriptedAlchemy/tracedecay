@@ -12,6 +12,8 @@ export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const linux = process.platform === 'linux';
 const darwin = process.platform === 'darwin';
 const ticks = linux ? Number(execFileSync('getconf', ['CLK_TCK'], { encoding: 'utf8' })) : 0;
+// Linux truncates user and system time to this step, separately for each process.
+export const cpuTickMs = linux ? 1000 / ticks : null;
 
 function proc(pid, name) {
   try {
