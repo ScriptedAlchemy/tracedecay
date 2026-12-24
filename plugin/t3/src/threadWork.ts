@@ -6,7 +6,8 @@ import {
 } from '@t3tools/contracts';
 import { FeatureEvidenceError, type FeatureEvidence, type FeatureEvidenceWorkspace } from '@t3tools/plugin-api/feature-evidence';
 import * as Effect from 'effect/Effect';
-import type { Checkout, LinkedWork, PullRequest } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
+import type { Checkout, LinkedWork, PullRequest, StackGap } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
+import { stackGaps } from './stackGaps.ts';
 
 const digest = (identity: unknown) => createHash('sha256').update(JSON.stringify(identity)).digest('hex');
 
@@ -152,6 +153,7 @@ export function issueWork(issue: ThreadIssueKey & { displayKey: string; title: s
 type SavedPullRequest = ReturnType<typeof pullRequest> & { link: ThreadPullRequestLink };
 interface RepositoryLinks {
   members: Map<number, SavedPullRequest>;
+  dismissed: Set<number>;
   hiddenBranches: Set<string>;
 }
 
@@ -166,10 +168,13 @@ function projectStack(stack: ThreadPullRequestStack, id: string, repo: Repositor
     if (seen.has(number)) ambiguous.add(number);
     seen.add(number);
   }
+  const gaps: StackGap[] = [];
+  const miss = (position: number, reason: StackGap['reason']) => gaps.push({ first: position, last: position, reason });
   const layers = stack.layers.flatMap(({ number, headBranch }, index) => {
     const member = repo.members.get(number);
     if (!member || ambiguous.has(number) || (member.link.stack && member.link.stack.id !== stack.id)) {
       repo.hiddenBranches.add(headBranch);
+      miss(index + 1, repo.dismissed.has(number) ? 'dismissed' : member || ambiguous.has(number) ? 'unverified' : 'unlinked');
       return [];
     }
     return [{ id: member.work.id, position: index + 1 }];
@@ -178,7 +183,9 @@ function projectStack(stack: ThreadPullRequestStack, id: string, repo: Repositor
   if (owner < 0) return;
   const start = Math.max(0, Math.min(owner - Math.floor(limit / 2), layers.length - limit));
   const retained = layers.slice(start, start + limit);
-  return { base: stack.base, layers: retained, partial: retained.length !== stack.layers.length };
+  for (const layer of layers) if (!retained.includes(layer)) miss(layer.position, 'omitted');
+  return { base: stack.base, layers: retained, partial: retained.length !== stack.layers.length,
+    ...(gaps.length && { gaps: stackGaps(gaps, limit) }) };
 }
 
 function visiblePullRequests(links: SavedPullRequest[]) {
@@ -201,11 +208,12 @@ function visiblePullRequests(links: SavedPullRequest[]) {
     const { identity, work, link } = entry;
     let repo = repositories.get(identity);
     if (!repo) {
-      repo = { members: new Map(), hiddenBranches: new Set() };
+      repo = { members: new Map(), dismissed: new Set(), hiddenBranches: new Set() };
       repositories.set(identity, repo);
     }
     if (visible.get(work.id) === entry) repo.members.set(link.number, entry);
     if (!visible.has(work.id)) {
+      repo.dismissed.add(link.number);
       if (link.snapshot) repo.hiddenBranches.add(link.snapshot.headBranch);
       for (const layer of link.stack?.layers ?? [])
         if (layer.number === link.number) repo.hiddenBranches.add(layer.headBranch);

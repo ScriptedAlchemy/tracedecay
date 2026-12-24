@@ -1,6 +1,6 @@
 import { isUtf8 } from 'node:buffer';
 import { createHash } from 'node:crypto';
-import { constants, lstatSync, realpathSync } from 'node:fs';
+import { constants, lstatSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 import { access, lstat, opendir, readlink } from 'node:fs/promises';
 import { createRequire } from 'node:module';

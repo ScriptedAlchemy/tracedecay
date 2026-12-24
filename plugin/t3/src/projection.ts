@@ -18,6 +18,8 @@ export const toolOrder = (a: Pick<ToolObservation, 'at' | 'id'>, b: Pick<ToolObs
   a.at.localeCompare(b.at) || a.id.localeCompare(b.id);
 export const fileOrder = (a: FileObservation, b: FileObservation) => toolOrder(a, b) || a.path.localeCompare(b.path);
 export const unreadGap = 'The latest activity in a thread could not be read. TraceDecay is retrying.';
+export const linkedWorkGap = 'Some linked work exceeded the thread display budget.';
+export const threadMetadataGap = 'Thread metadata is unavailable.';
 export const deliveryOrder = (a: DeliveryReceipt, b: DeliveryReceipt) =>
   a.at.localeCompare(b.at) || a.messageId.localeCompare(b.messageId);
 export const sameDelivery = (a: DeliveryReceipt, b: DeliveryReceipt) =>
@@ -154,6 +156,9 @@ export function squadForProject(
   if (saved) reasons.add('This is saved activity. T3 is still catching up, so newer threads and activity can be missing.');
   const receiptsPartial = incomplete || saved || reasons.has(unreadGap) || [...reasons].some(reason => reason.startsWith('Message receipts'));
   const coverage = incomplete || [...reasons].some(reason => !reason.startsWith('Message receipts')) ? 'partial' : 'complete';
+  // A missing tool call says nothing about links. These are the ways a link itself can be missing.
+  const linksPartial = incomplete || saved || [unreadGap, linkedWorkGap, threadMetadataGap].some(gap => reasons.has(gap));
+  const omittedLinks = threads.reduce((sum, thread) => sum + (thread.omittedWork ?? 0), 0);
   if (lastReplayGap) {
     const { afterSequence, throughSequence } = lastReplayGap;
     reasons.add(`The last recovery rebuilt current state without replaying events ${afterSequence + 1}–${throughSequence}. Some earlier activity may be missing.`);
@@ -168,6 +173,7 @@ export function squadForProject(
       actors: coverage, requests: coverage, operations: 'partial', deliveries: receiptsPartial ? 'partial' : 'complete',
       ...(incomplete && actorCount !== undefined && actorCount >= actors.length &&
         { omittedActors: actorCount - actors.length }),
+      links: linksPartial ? 'partial' : 'complete', ...(omittedLinks && { omittedLinks }),
       stale: threads.some(thread => thread.watermark === undefined),
       reasons: [...reasons, 'Operations show current calls and recorded background tasks.'],
     },

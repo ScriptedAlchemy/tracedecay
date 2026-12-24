@@ -1,6 +1,6 @@
-import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useScopedState } from '../scopedState.ts';
-import type { BoatReport, OpenIssues, ProjectWork, PullRequest } from '../model.ts';
+import type { BoatReport, OpenIssues, ProjectWork, PullRequest, StackGap } from '../model.ts';
 import { activitySummary, failedCI, workName, workScope, workStatus, type Destination } from './work.ts';
 
 function useRead<T>(stale: boolean, onStale: 'retain' | 'clear', scope = '') {
@@ -48,7 +48,8 @@ export function Excursions({
   source,
   orchard,
   unlinkedCaption,
-  partialRoster,
+  partialLinks,
+  omittedLinks,
   stale,
   explore,
 }: {
@@ -59,7 +60,8 @@ export function Excursions({
   source: ProjectWork | undefined;
   orchard: ReturnType<typeof useOrchard>;
   unlinkedCaption: string;
-  partialRoster: boolean;
+  partialLinks: boolean;
+  omittedLinks: number | undefined;
   stale: boolean;
 }) {
   if (!places.size && !source?.readIssues) return null;
@@ -118,7 +120,8 @@ export function Excursions({
           )}
         </select>
       )}
-      <span>{pulls.length} linked {pulls.length === 1 ? 'PR' : 'PRs'} in loaded threads{partialRoster && ' · Partial roster'}</span>
+      <span>{pulls.length} linked {pulls.length === 1 ? 'PR' : 'PRs'} in loaded threads{partialLinks && ' · Some links may be missing'}
+        {omittedLinks ? ` · ${omittedLinks} ${omittedLinks === 1 ? 'link' : 'links'} omitted from these threads` : ''}</span>
       {source?.readIssues && (
         <button type="button" disabled={orchard.busy || stale} onClick={explore}>
           {orchard.busy ? 'Reading issues…' : page ? 'Refresh issues' : 'Explore open issues'}
@@ -205,6 +208,31 @@ export function CheckDetails({
   );
 }
 
+const gapNames: Record<StackGap['reason'], string> = {
+  dismissed: 'dismissed in this thread', unlinked: 'not linked in this thread', unverified: 'unverified',
+  omitted: 'not shown here', trimmed: 'not loaded', mixed: 'unavailable',
+};
+
+type StackRow = { first: number; last: number } & ({ id: string; layer: PullRequest | undefined } | { gap: string });
+
+/** Every known position from the bottom up. A position that nothing accounts for is unavailable. */
+function stackRows(stack: NonNullable<PullRequest['stack']>, places: ReadonlyMap<string, Destination>) {
+  const known: StackRow[] = [
+    ...stack.layers.map(({ id, position }) => {
+      const layer = places.get(id)?.item;
+      return { first: position, last: position, id, layer: layer?.kind === 'pr' ? layer : undefined };
+    }),
+    ...(stack.gaps ?? []).map(({ first, last, reason }) => ({ first, last, gap: gapNames[reason] })),
+  ].sort((a, b) => a.first - b.first);
+  const rows: StackRow[] = [];
+  for (const row of known) {
+    const next = (rows.at(-1)?.last ?? 0) + 1;
+    if (next < row.first) rows.push({ first: next, last: row.first - 1, gap: gapNames.mixed });
+    rows.push(row);
+  }
+  return rows;
+}
+
 // A native stack is ordered by the provider. Shared thread links are a separate
 // relation and can legitimately point at another repository.
 export function WorkRoutes({ destination, places, visit }: {
@@ -248,18 +276,14 @@ export function WorkRoutes({ destination, places, visit }: {
   }
 
   const stack = item.kind === 'pr' && item.stack;
-  const layers = stack ? stack.layers.map(({ id, position }, index) => {
-    const layer = places.get(id)?.item;
-    const first = (stack.layers[index - 1]?.position ?? 0) + 1;
-    return { id, position, first, layer: layer?.kind === 'pr' ? layer : undefined };
-  }) : [];
-  const partial = stack && (stack.partial || layers.some(row => !row.layer || row.first !== row.position));
+  const layers = stack ? stackRows(stack, places) : [];
+  const partial = stack && (stack.partial || layers.some(row => 'gap' in row || !row.layer));
   const snapshot = item.kind === 'pr' && item.snapshot;
   const linked = new Map<string, Destination['item']>();
   for (const actor of residents) {
     for (const work of actor.work ?? []) {
       const related = places.get(work.id)?.item;
-      if (!related || related.id === item.id || layers.some(layer => layer.id === related.id)) continue;
+      if (!related || related.id === item.id || layers.some(row => 'id' in row && row.id === related.id)) continue;
       if (item.kind === 'pr' || related.kind === 'pr') linked.set(related.id, related);
     }
   }
@@ -285,21 +309,20 @@ export function WorkRoutes({ destination, places, visit }: {
         <>
           <span>Native stack · from <bdi>{stack.base}</bdi> · bottom to top{partial && ' · partial · some layers unavailable'}</span>
           <div role="group" aria-label="Stack layers">
-            {layers.map(({ id, position, first, layer }) => (
-              <Fragment key={id}>
-                {first < position && <span>
-                  {first === position - 1 ? `Layer ${first}` : `Layers ${first}–${position - 1}`} unavailable
-                </span>}
-                {layer ? (
-                  <button type="button" aria-current={id === item.id ? 'step' : undefined}
-                    title={[layer.title, workStatus(layer)].filter(Boolean).join(' · ')}
-                    ref={route?.restore?.via === 'stack' && route.restore.id === id ? origin : undefined}
-                    onClick={() => follow(id, 'stack')}>
-                    {position} · {workName(layer)}{failedCI(layer) && ' · CI failed'}
-                  </button>
-                ) : <span>Layer {position} unavailable</span>}
-              </Fragment>
-            ))}
+            {layers.map(row => {
+              if ('gap' in row) return <span key={'gap ' + row.first}>
+                {row.first === row.last ? `Layer ${row.first}` : `Layers ${row.first}–${row.last}`} {row.gap}
+              </span>;
+              const { id, first: position, layer } = row;
+              return layer ? (
+                <button key={id} type="button" aria-current={id === item.id ? 'step' : undefined}
+                  title={[layer.title, workStatus(layer)].filter(Boolean).join(' · ')}
+                  ref={route?.restore?.via === 'stack' && route.restore.id === id ? origin : undefined}
+                  onClick={() => follow(id, 'stack')}>
+                  {position} · {workName(layer)}{failedCI(layer) && ' · CI failed'}
+                </button>
+              ) : <span key={id}>Layer {position} unavailable</span>;
+            })}
           </div>
         </>
       )}

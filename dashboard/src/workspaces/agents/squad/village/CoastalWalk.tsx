@@ -201,7 +201,7 @@ function shortName(label: string) {
 }
 
 export default function CoastalWalk({ world, bridge, stance, outing, returnGate, overview, mapTags, resume, pullRequestVisit, replay,
-  people, actorsAvailable, partialRoster, requestCount, partialRequests, ownerId, travellerId, exit, visit, inspect, selectedId, arrive,
+  people, actorsAvailable, partialRoster, partialLinks, requestCount, partialRequests, ownerId, travellerId, exit, visit, inspect, selectedId, arrive,
   agentsControl, requests, visitBoat, discriminators, survey, projectWork, projectTravel, scope, unavailable }: {
   world: World | null;
   bridge?: Passage | undefined;
@@ -219,6 +219,7 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
   people: readonly Resident[];
   actorsAvailable: boolean;
   partialRoster: boolean;
+  partialLinks: boolean;
   requestCount: number | undefined;
   partialRequests: boolean;
   ownerId: string | undefined;
@@ -938,9 +939,11 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
       </section>
     );
   }
-  const harbor = boats.length > 0 && (
+  // An empty harbor proves nothing while links are missing.
+  const harbor = (boats.length > 0 || (partialLinks && !replay)) && (
     <section className="td-coast-card td-coast-fleet" aria-label="Harbor pull requests">
-      <strong>{checkout?.name} · Harbor</strong>
+      <strong>{checkout ? checkout.name + ' · Harbor' : 'Harbor'}</strong>
+      {partialLinks && <small>Some linked pull requests may be missing</small>}
       {manifest.length > boats.length && <select aria-label="Bring pull request to berth"
         disabled={!!underway} value={selectedBoat?.id ?? boats[0]?.id}
         onChange={event => chooseBerth(event.currentTarget.value)}

@@ -19,12 +19,21 @@ interface WorkIdentity {
   readonly title: string | null;
 }
 
+/** Native stack positions that cannot be opened, and why. A gap never names the layers it covers. */
+export interface StackGap {
+  readonly first: number;
+  readonly last: number;
+  /** `omitted` did not fit. `unverified` has conflicting stack records. `mixed` covers several reasons. */
+  readonly reason: 'dismissed' | 'unlinked' | 'unverified' | 'omitted' | 'trimmed' | 'mixed';
+}
+
 export interface PullRequest extends WorkIdentity {
   readonly kind: 'pr';
   readonly linkKey?: { readonly host: string; readonly repository: string; readonly number: number };
   readonly stack?: {
     readonly base: string;
     readonly layers: readonly { readonly id: string; readonly position: number }[];
+    readonly gaps?: readonly StackGap[];
     readonly partial: boolean;
   };
   readonly snapshot: {
@@ -515,6 +524,10 @@ export interface Squad {
   readonly coverage: {
     readonly actors: 'complete' | 'partial' | 'unavailable';
     readonly omittedActors?: number;
+    /** Linked pull requests and issues. Absent when the source reports only its actors. */
+    readonly links?: 'complete' | 'partial';
+    /** Links that loaded threads hold but could not send. */
+    readonly omittedLinks?: number;
     readonly operations: 'complete' | 'partial' | 'unavailable';
     readonly requests: 'complete' | 'partial' | 'unavailable';
     /** Absent when the source does not say how much it read. */

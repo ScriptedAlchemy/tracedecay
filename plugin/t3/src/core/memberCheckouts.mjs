@@ -1,8 +1,7 @@
-import { realpathSync } from 'node:fs';
 import { lstat, readFile, stat } from 'node:fs/promises';
 import { isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 import * as Effect from 'effect/Effect';
-import { physicalPath } from './checkoutRoot.ts';
+import { physicalPath, physicalPathSync } from './checkoutRoot.ts';
 import { git, gitLines } from './git.mjs';
 import { drain } from './codeEngines.mjs';
 import { queryCheckout } from './standaloneIdentity.ts';
