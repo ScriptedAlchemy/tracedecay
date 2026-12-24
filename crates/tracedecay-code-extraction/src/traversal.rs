@@ -88,8 +88,8 @@ pub(crate) struct ShadowedCallNames {
 }
 
 impl ShadowedCallNames {
-    fn record(&mut self, name: String) {
-        self.names.push(name);
+    pub(crate) fn record(&mut self, name: impl Into<String>) {
+        self.names.push(name.into());
     }
 
     pub(crate) fn contains(&self, name: &str) -> bool {
@@ -110,6 +110,51 @@ impl ShadowedCallNames {
                 || reference.reference_kind != EdgeKind::Calls
                 || !self.contains(&reference.reference_name)
         });
+    }
+}
+
+/// Names a call owner binds inside its own body.
+///
+/// A local function is not a graph symbol, so its calls belong to the symbol
+/// that encloses it. Calls bind by name, so a name bound in that body must not
+/// reach a file-level function. Both sets span the whole owner: withholding an
+/// ambiguous call is safe, binding it is not.
+#[derive(Debug, Default)]
+pub(crate) struct OwnerBindings {
+    /// Local functions and types. They hide a name throughout the owner.
+    pub(crate) definitions: ShadowedCallNames,
+    /// Parameters and local values. They hide a name in local functions.
+    pub(crate) values: ShadowedCallNames,
+}
+
+/// The symbol that a walk credits with the calls it finds.
+#[derive(Clone, Copy)]
+pub(crate) struct CallOwner<'a> {
+    pub(crate) id: &'a str,
+    bindings: &'a OwnerBindings,
+    pub(crate) in_local_function: bool,
+}
+
+impl<'a> CallOwner<'a> {
+    pub(crate) fn new(id: &'a str, bindings: &'a OwnerBindings) -> Self {
+        Self {
+            id,
+            bindings,
+            in_local_function: false,
+        }
+    }
+
+    /// The same owner while the walk is inside one of its local functions.
+    pub(crate) fn local_function(self) -> Self {
+        Self {
+            in_local_function: true,
+            ..self
+        }
+    }
+
+    pub(crate) fn hides(self, callee: &str) -> bool {
+        self.bindings.definitions.contains(callee)
+            || self.in_local_function && self.bindings.values.contains(callee)
     }
 }
 

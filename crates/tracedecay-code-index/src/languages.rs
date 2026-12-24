@@ -290,6 +290,9 @@ impl StaticLanguageRegistry {
             // bindings from references in defaults and generic bounds.
             // TypeScript v18 (Svelte and Astro v14) binds calls to immutable
             // function expressions and imported Effect.fn wrappers.
+            // Kotlin v7 and Lua, Scala, and Swift v6 attribute calls inside
+            // local functions to the enclosing definition instead of dropping
+            // them, and withhold a call to a name that definition binds.
             let extractor_revision = match language.as_str() {
                 "rust" => 21,
                 "typescript" => 18,
@@ -297,7 +300,8 @@ impl StaticLanguageRegistry {
                 "go" => 10,
                 "java" => 8,
                 "ruby" | "protobuf" | "python" => 7,
-                "sql" | "dart" | "kotlin" | "csharp" => 6,
+                "kotlin" => 7,
+                "sql" | "dart" | "csharp" | "lua" | "scala" | "swift" => 6,
                 "c" | "cpp" | "metal" | "objc" | "glsl" | "pascal" | "qbasic" | "quickbasic" => 6,
                 _ => 5,
             };

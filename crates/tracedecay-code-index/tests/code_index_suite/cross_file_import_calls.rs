@@ -238,6 +238,9 @@ fn language_for(path: &str) -> &'static str {
         Some("toml") => "toml",
         Some("ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs") => "typescript",
         Some("json") => "json",
+        Some("kt") => "kotlin",
+        Some("swift") => "swift",
+        Some("scala") => "scala",
         other => panic!("fixture file {path} has an unexpected extension {other:?}"),
     }
 }
@@ -834,4 +837,65 @@ fn python_function_scope_bindings_hide_the_module_function() {
             ("app/shop.py::direct", "app/shop.py::price"),
         ])
     );
+}
+
+/// A local function has no symbol of its own, so the graph shows its calls on
+/// the function around it. The file-level functions that share a name with a
+/// local function or a parameter gain no caller.
+#[test]
+fn local_function_calls_publish_edges_from_the_enclosing_function() {
+    for (path, source) in [
+        (
+            "run.kt",
+            "fun work() {}\nfun start() {}\nfun local() {}\nfun callback() {}\n\n\
+             fun run(callback: () -> Unit) {\n    fun local() {\n        work()\n        callback()\n    }\n    \
+             local()\n    start()\n}\n",
+        ),
+        (
+            "run.swift",
+            "func work() {}\nfunc start() {}\nfunc local() {}\nfunc callback() {}\n\n\
+             func run(callback: () -> Void) {\n    func local() {\n        work()\n        callback()\n    }\n    \
+             local()\n    start()\n}\n",
+        ),
+        (
+            "Run.scala",
+            "object Run {\n  def work(): Unit = {}\n  def start(): Unit = {}\n  def local(): Unit = {}\n  \
+             def callback(): Unit = {}\n\n  def run(callback: () => Unit): Unit = {\n    \
+             def local(): Unit = {\n      work()\n      callback()\n    }\n    local()\n    start()\n  }\n}\n",
+        ),
+    ] {
+        let files = [(path.to_owned(), source.to_owned())];
+        let changed = BTreeSet::from([path.to_owned()]);
+        let generation = cold_generation(
+            &applying_owner()
+                .build_and_publish(
+                    fixture_tree_request("local-function", 1, &files, &changed),
+                    &ActiveControl,
+                )
+                .expect("generation publishes"),
+        );
+        let symbols = &generation.symbols().symbols;
+        let name = |occurrence: &SymbolOccurrenceId| {
+            symbols
+                .iter()
+                .find(|symbol| &symbol.occurrence == occurrence)
+                .map(|symbol| symbol.simple_name.as_str())
+                .expect("endpoint symbol")
+        };
+        let calls = generation
+            .edges()
+            .iter()
+            .filter(|edge| edge.kind == RelationEdgeKindV1::Calls)
+            .map(|edge| {
+                let span = edge.evidence_span;
+                let site = &source[span.start_byte as usize..span.end_byte as usize];
+                (name(&edge.from_occurrence), name(&edge.to_occurrence), site)
+            })
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            calls,
+            BTreeSet::from([("run", "start", "start"), ("run", "work", "work")]),
+            "{path}"
+        );
+    }
 }

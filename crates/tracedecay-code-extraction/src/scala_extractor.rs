@@ -9,7 +9,9 @@ use tree_sitter::{Node as TsNode, Tree};
 
 use crate::common::local_node_id;
 use crate::complexity::{SCALA_COMPLEXITY, count_complexity};
-use crate::traversal::find_direct_child_by_kind;
+use crate::traversal::{
+    CallOwner, OwnerBindings, find_direct_child_by_kind, record_binding_pattern,
+};
 use crate::types::{
     ComplexityAnalysisV1, Edge, EdgeKind, ExtractionResult, Node, NodeKind, UnresolvedRef,
     Visibility,
@@ -697,7 +699,7 @@ impl ScalaExtractor {
         Self::extract_annotations(state, node, &id);
 
         if let Some(body) = node.child_by_field_name("body") {
-            Self::extract_call_sites(state, body, &id);
+            Self::extract_owned_calls(state, node, body, &id);
         }
     }
 
@@ -820,7 +822,7 @@ impl ScalaExtractor {
         Self::extract_annotations(state, node, &id);
 
         if let Some(value) = node.child_by_field_name("value") {
-            Self::extract_call_sites(state, value, &id);
+            Self::extract_owned_calls(state, node, value, &id);
         }
     }
 
@@ -1223,8 +1225,76 @@ impl ScalaExtractor {
         }
     }
 
-    /// Recursively find `call_expression` nodes and create unresolved Calls references.
-    fn extract_call_sites(state: &mut ExtractionState, node: TsNode<'_>, fn_node_id: &str) {
+    fn extract_owned_calls(
+        state: &mut ExtractionState,
+        owner: TsNode<'_>,
+        body: TsNode<'_>,
+        id: &str,
+    ) {
+        let mut bindings = OwnerBindings::default();
+        Self::collect_bindings(state, owner, &mut bindings);
+        Self::extract_call_sites(state, body, CallOwner::new(id, &bindings));
+    }
+
+    /// Whether definitions directly under `node` are local ones, not members
+    /// of a template or an extension.
+    fn is_local_scope(node: TsNode<'_>) -> bool {
+        matches!(
+            node.kind(),
+            "block" | "indented_block" | "case_clause" | "lambda_expression"
+        )
+    }
+
+    /// Record the names bound under `node`. Members of a template are reached
+    /// through their type, so they bind no name here.
+    fn collect_bindings(state: &ExtractionState, node: TsNode<'_>, bindings: &mut OwnerBindings) {
+        let is_local = Self::is_local_scope(node);
+        let mut cursor = node.walk();
+        for child in node.named_children(&mut cursor) {
+            let fields: &[&str] = match child.kind() {
+                "class_definition"
+                | "object_definition"
+                | "trait_definition"
+                | "enum_definition"
+                | "function_definition" => {
+                    if is_local && let Some(name) = child.child_by_field_name("name") {
+                        bindings.definitions.record(state.node_text(name));
+                    }
+                    if !is_local || child.kind() != "function_definition" {
+                        continue;
+                    }
+                    &[]
+                }
+                "function_declaration" => continue,
+                "parameter" | "binding" => &["name"],
+                "lambda_expression" => &["parameters"],
+                "colon_argument" => &["lambda_start"],
+                "val_definition" | "var_definition" | "case_clause" => &["pattern"],
+                "enumerator" => {
+                    if let Some(pattern) = child.named_child(0)
+                        && pattern.kind() != "guard"
+                    {
+                        record_binding_pattern(pattern, state.source, &mut bindings.values);
+                    }
+                    &[]
+                }
+                _ => &[],
+            };
+            for field in fields {
+                let mut names = child.walk();
+                for name in child.children_by_field_name(field, &mut names) {
+                    record_binding_pattern(name, state.source, &mut bindings.values);
+                }
+            }
+            Self::collect_bindings(state, child, bindings);
+        }
+    }
+
+    /// Recursively find `call_expression` nodes and create unresolved Calls
+    /// references. A local `def` is not a graph symbol, so its calls belong to
+    /// the enclosing definition. Members of a local class, object or anonymous
+    /// template stay out: a bare name there may be inherited.
+    fn extract_call_sites(state: &mut ExtractionState, node: TsNode<'_>, owner: CallOwner<'_>) {
         let mut cursor = node.walk();
         if cursor.goto_first_child() {
             loop {
@@ -1232,22 +1302,24 @@ impl ScalaExtractor {
                 match child.kind() {
                     "call_expression" => {
                         let callee_name = Self::extract_call_name(state, child);
-                        state.unresolved_refs.push(UnresolvedRef {
-                            from_node_id: fn_node_id.to_string(),
-                            reference_name: callee_name,
-                            reference_kind: EdgeKind::Calls,
-                            line: child.start_position().row as u32,
-                            column: child.start_position().column as u32,
-                            file_path: state.file_path.clone(),
-                            unmodeled_import: None,
-                            argument_count: None,
-                        });
-                        Self::extract_call_sites(state, child, fn_node_id);
+                        if !owner.hides(&callee_name) {
+                            state.unresolved_refs.push(UnresolvedRef {
+                                from_node_id: owner.id.to_string(),
+                                reference_name: callee_name,
+                                reference_kind: EdgeKind::Calls,
+                                line: child.start_position().row as u32,
+                                column: child.start_position().column as u32,
+                                file_path: state.file_path.clone(),
+                                unmodeled_import: None,
+                                argument_count: None,
+                            });
+                        }
+                        Self::extract_call_sites(state, child, owner);
                     }
                     "instance_expression" => {
                         let type_name = Self::extract_instance_type(state, child);
                         state.unresolved_refs.push(UnresolvedRef {
-                            from_node_id: fn_node_id.to_string(),
+                            from_node_id: owner.id.to_string(),
                             reference_name: format!("new {type_name}"),
                             reference_kind: EdgeKind::Calls,
                             line: child.start_position().row as u32,
@@ -1256,16 +1328,18 @@ impl ScalaExtractor {
                             unmodeled_import: None,
                             argument_count: None,
                         });
-                        Self::extract_call_sites(state, child, fn_node_id);
+                        Self::extract_call_sites(state, child, owner);
                     }
-                    // Skip nested definitions.
+                    "function_definition" if Self::is_local_scope(node) => {
+                        Self::extract_call_sites(state, child, owner.local_function());
+                    }
                     "function_definition"
                     | "function_declaration"
                     | "class_definition"
                     | "object_definition"
                     | "trait_definition" => {}
                     _ => {
-                        Self::extract_call_sites(state, child, fn_node_id);
+                        Self::extract_call_sites(state, child, owner);
                     }
                 }
                 if !cursor.goto_next_sibling() {

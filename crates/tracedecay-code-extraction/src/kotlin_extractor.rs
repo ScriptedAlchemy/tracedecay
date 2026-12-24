@@ -8,7 +8,7 @@ use std::time::Instant;
 use tree_sitter::{Node as TsNode, Tree};
 
 use crate::common::{declaration_start, local_node_id};
-use crate::traversal::find_direct_child_by_kind;
+use crate::traversal::{CallOwner, OwnerBindings, find_direct_child_by_kind};
 use crate::types::{
     ComplexityAnalysisV1, Edge, EdgeKind, ExtractionResult, Node, NodeKind, UnresolvedRef,
     Visibility,
@@ -985,7 +985,9 @@ impl KotlinExtractor {
         Self::extract_type_refs(state, node, &id);
 
         if let Some(body) = find_direct_child_by_kind(node, "function_body") {
-            Self::extract_call_sites(state, body, &id);
+            let mut bindings = OwnerBindings::default();
+            Self::collect_bindings(state, node, &mut bindings);
+            Self::extract_call_sites(state, body, CallOwner::new(&id, &bindings));
         }
     }
 
@@ -1523,8 +1525,49 @@ impl KotlinExtractor {
         }
     }
 
-    /// Recursively find `call_expression` nodes and create unresolved Calls references.
-    fn extract_call_sites(state: &mut ExtractionState, node: TsNode<'_>, fn_node_id: &str) {
+    /// Record the names bound under `node`. Class and object members are
+    /// reached through their type, so they bind no name here.
+    fn collect_bindings(state: &ExtractionState, node: TsNode<'_>, bindings: &mut OwnerBindings) {
+        let is_local = node.kind() == "statements";
+        let mut cursor = node.walk();
+        for child in node.named_children(&mut cursor) {
+            match child.kind() {
+                "class_declaration" | "object_declaration" | "companion_object" => {
+                    if is_local
+                        && let Some(name) = find_direct_child_by_kind(child, "type_identifier")
+                    {
+                        bindings.definitions.record(state.node_text(name));
+                    }
+                    continue;
+                }
+                "function_declaration" => {
+                    if !is_local {
+                        continue;
+                    }
+                    if let Some(name) = find_direct_child_by_kind(child, "simple_identifier") {
+                        bindings.definitions.record(state.node_text(name));
+                    }
+                }
+                "parameter"
+                | "parameter_with_optional_type"
+                | "variable_declaration"
+                | "catch_block" => {
+                    if let Some(name) = find_direct_child_by_kind(child, "simple_identifier") {
+                        bindings.values.record(state.node_text(name));
+                    }
+                }
+                _ => {}
+            }
+            Self::collect_bindings(state, child, bindings);
+        }
+    }
+
+    /// Recursively find `call_expression` nodes and create unresolved Calls
+    /// references. A local function is not a graph symbol, so its calls belong
+    /// to the enclosing function. Members of a local class or object and local
+    /// extension functions stay out: a bare name there may be a member of a
+    /// type this file does not show.
+    fn extract_call_sites(state: &mut ExtractionState, node: TsNode<'_>, owner: CallOwner<'_>) {
         let mut cursor = node.walk();
         if cursor.goto_first_child() {
             loop {
@@ -1532,25 +1575,33 @@ impl KotlinExtractor {
                 match child.kind() {
                     "call_expression" => {
                         let callee_name = Self::extract_call_name(state, child);
-                        state.unresolved_refs.push(UnresolvedRef {
-                            from_node_id: fn_node_id.to_string(),
-                            reference_name: callee_name,
-                            reference_kind: EdgeKind::Calls,
-                            line: child.start_position().row as u32,
-                            column: child.start_position().column as u32,
-                            file_path: state.file_path.clone(),
-                            unmodeled_import: None,
-                            argument_count: None,
-                        });
-                        Self::extract_call_sites(state, child, fn_node_id);
+                        if !owner.hides(&callee_name) {
+                            state.unresolved_refs.push(UnresolvedRef {
+                                from_node_id: owner.id.to_string(),
+                                reference_name: callee_name,
+                                reference_kind: EdgeKind::Calls,
+                                line: child.start_position().row as u32,
+                                column: child.start_position().column as u32,
+                                file_path: state.file_path.clone(),
+                                unmodeled_import: None,
+                                argument_count: None,
+                            });
+                        }
+                        Self::extract_call_sites(state, child, owner);
                     }
-                    // Skip nested definitions.
+                    "function_declaration"
+                        if node.kind() == "statements"
+                            && child.child_by_field_name("receiver").is_none()
+                            && !Self::is_extension_function(child) =>
+                    {
+                        Self::extract_call_sites(state, child, owner.local_function());
+                    }
                     "function_declaration"
                     | "class_declaration"
                     | "object_declaration"
                     | "companion_object" => {}
                     _ => {
-                        Self::extract_call_sites(state, child, fn_node_id);
+                        Self::extract_call_sites(state, child, owner);
                     }
                 }
                 if !cursor.goto_next_sibling() {
