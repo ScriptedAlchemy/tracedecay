@@ -257,7 +257,7 @@ pub(crate) fn capture(
         roster.push(row.file.clone());
         prepared.insert(path, row);
     }
-    if !prepared.values().any(|row| row.captured.is_some()) {
+    if not_read.is_empty() && !prepared.values().any(|row| row.captured.is_some()) {
         return Err(invalid_input("the source roster has no admissible files"));
     }
     let identity = canonical_sha256(&("node.source-roster.v2", &roster)).map_err(native_error)?;

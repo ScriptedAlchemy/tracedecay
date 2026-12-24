@@ -640,16 +640,12 @@ fn validate_descriptor(
     Ok(())
 }
 
-/// Leave room for sibling files in the 8 MiB facts transfer and for JSON
-/// escaping and identity metadata in the graph record for a single caller.
-/// Charge before hashing, chunking or resolving any rows for this file.
+/// Leave room for sibling files in the 8 MiB facts transfer. Canonical
+/// ordering already bounded each call name, so one long call cannot make a
+/// graph record oversized or cost the file its other facts. Charge before
+/// hashing, chunking or resolving any rows for this file.
 fn exceeds_file_budget(artifact: &ExtractionArtifactV1) -> bool {
     let result = &artifact.result;
-    if result.unresolved_refs.iter().any(|row| {
-        row.reference_kind == tracedecay_domain::EdgeKind::Calls && row.reference_name.len() > 1024
-    }) {
-        return true;
-    }
     let symbols = result.nodes.iter().map(|node| {
         256 + node.file_path.len()
             + node.name.len()
@@ -888,12 +884,13 @@ mod tests {
         // macro arguments and in-file `self::`/`super::`/`crate::` paths; v19
         // spells `Self::f` calls by the enclosing type; v20 retains associated
         // owner uses and parser-positioned generic call paths; v21 rejects
-        // non-callable struct targets. The revision is part of the batch
-        // identity, so the pinned digest moves with it.
-        assert_eq!(descriptor.extractor_revision.as_str(), "extractor.rust.v21");
+        // non-callable struct targets; v22 bounds call names and parser work.
+        // The revision is part of the batch identity, so the pinned digest
+        // moves with it.
+        assert_eq!(descriptor.extractor_revision.as_str(), "extractor.rust.v22");
         assert_eq!(
             extraction.batch().rows_digest.as_str(),
-            "sha256:f843db0c24eb1f9d3333e45372e4748d4f5d98cdf731bde62c774c616d9ef951"
+            "sha256:d62f9ff9a8debd287de1681d095249675ffcc557065519c4083426551fb4265e"
         );
     }
 

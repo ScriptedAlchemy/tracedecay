@@ -4,6 +4,7 @@
 //! consumes live in `tracedecay::types` instead, so edits to them do not
 //! invalidate every crate that depends on this one.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use schemars::JsonSchema;
@@ -309,6 +310,33 @@ impl UnmodeledImportShapeV1 {
     }
 }
 
+/// Longest call spelling an extraction row retains.
+pub const MAX_CALL_NAME_BYTES: usize = 1024;
+
+/// Stands for a call receiver or callee whose spelling is too long to retain.
+/// No declaration has this name, so a shortened call cannot bind by accident.
+pub const ELIDED_CALL_TEXT: &str = "…";
+
+/// Bound one call spelling. A long receiver chain keeps its member and the
+/// separator before it, because a bare member could bind to an unrelated
+/// local function. Any other long callee keeps no part of its text.
+pub fn bounded_call_name(name: &str) -> Cow<'_, str> {
+    if name.len() <= MAX_CALL_NAME_BYTES {
+        return Cow::Borrowed(name);
+    }
+    let receiver = name.trim_end_matches(|c: char| c.is_alphanumeric() || matches!(c, '_' | '$'));
+    let member = &name[receiver.len()..];
+    let separator = ["::", "->", "."]
+        .into_iter()
+        .find(|separator| receiver.trim_end().ends_with(*separator));
+    match separator {
+        Some(separator) if !member.is_empty() && member.len() <= MAX_CALL_NAME_BYTES / 2 => {
+            Cow::Owned(format!("{ELIDED_CALL_TEXT}{separator}{member}"))
+        }
+        _ => Cow::Borrowed(ELIDED_CALL_TEXT),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExtractionResult {
     pub nodes: Vec<Node>,
@@ -354,7 +382,18 @@ impl ExtractionResult {
     /// regardless of traversal path: file rows first, then source position with
     /// enclosing (larger) spans before their children, with the content-hash id
     /// as the final total-order tiebreaker.
+    ///
+    /// Every extractor finishes here, so this is also where call spellings are
+    /// bounded, before their order depends on them.
     pub fn canonicalize_order(&mut self) {
+        for reference in &mut self.unresolved_refs {
+            if reference.reference_kind == EdgeKind::Calls
+                && reference.reference_name.len() > MAX_CALL_NAME_BYTES
+            {
+                reference.reference_name =
+                    bounded_call_name(&reference.reference_name).into_owned();
+            }
+        }
         self.nodes.sort_by(|left, right| {
             let left_is_file = left.kind == NodeKind::File;
             let right_is_file = right.kind == NodeKind::File;
@@ -511,6 +550,73 @@ mod complexity_analysis_wire_tests {
             restored.complexity_analysis,
             ComplexityAnalysisV1::TraversalBudgetExhausted
         );
+    }
+}
+
+#[cfg(test)]
+mod call_name_tests {
+    use super::{
+        EdgeKind, ExtractionResult, MAX_CALL_NAME_BYTES, UnresolvedRef, bounded_call_name,
+    };
+
+    #[test]
+    fn long_calls_keep_only_a_qualified_member() {
+        let long = "é".repeat(MAX_CALL_NAME_BYTES);
+        for (name, bounded) in [
+            (format!("{long}.run"), "….run"),
+            (format!("{long}?.run"), "….run"),
+            (format!("{long}\n  . run"), "….run"),
+            (format!("{long}->run"), "…->run"),
+            (format!("{long}::run"), "…::run"),
+            // Neither names a member, so nothing in the text may bind.
+            (long.clone(), "…"),
+            (format!("(() => {{ a.run('{long}') }})"), "…"),
+            (format!("a.{long}"), "…"),
+        ] {
+            assert_eq!(bounded_call_name(&name), bounded);
+        }
+        let longest = "a".repeat(MAX_CALL_NAME_BYTES);
+        assert_eq!(bounded_call_name(&longest), longest);
+    }
+
+    #[test]
+    fn canonical_rows_bound_calls_and_leave_other_references() {
+        let long = format!("{}.run", "x".repeat(MAX_CALL_NAME_BYTES));
+        let row = |reference_kind, reference_name: &str| UnresolvedRef {
+            from_node_id: "function:0".to_owned(),
+            reference_name: reference_name.to_owned(),
+            reference_kind,
+            line: 0,
+            column: 0,
+            file_path: "a.go".to_owned(),
+            unmodeled_import: None,
+            argument_count: None,
+        };
+        let mut result = ExtractionResult {
+            nodes: Vec::new(),
+            edges: Vec::new(),
+            unresolved_refs: vec![
+                row(EdgeKind::Calls, &long),
+                row(EdgeKind::Calls, "short"),
+                row(EdgeKind::Uses, &long),
+            ],
+            errors: Vec::new(),
+            duration_ms: 0,
+        };
+        result.canonicalize_order();
+        let once = result.unresolved_refs.clone();
+        assert_eq!(
+            once.iter()
+                .map(|row| (row.reference_kind, row.reference_name.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (EdgeKind::Calls, "short"),
+                (EdgeKind::Uses, long.as_str()),
+                (EdgeKind::Calls, "….run"),
+            ]
+        );
+        result.canonicalize_order();
+        assert_eq!(result.unresolved_refs, once);
     }
 }
 

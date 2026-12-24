@@ -60,7 +60,7 @@ pub(crate) struct Query {
 }
 
 #[napi(object, object_from_js = false)]
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Summary {
     pub nodes: u32,
     pub edges: u32,
@@ -86,6 +86,33 @@ pub struct Selection {
     pub path_search: Option<PathSearch>,
     pub unresolved_imports: bool,
     pub truncated: bool,
+}
+
+impl Selection {
+    /// The answer before any declaration is admitted. Only a census is
+    /// complete without one.
+    pub(crate) fn empty(summary: Summary, operation: Operation) -> Self {
+        let state = if operation == Operation::Status {
+            "not-required"
+        } else {
+            "unavailable"
+        };
+        Self {
+            summary,
+            state: state.to_owned(),
+            symbols: Vec::new(),
+            candidates: Vec::new(),
+            nodes: Vec::new(),
+            files: Vec::new(),
+            relations: Vec::new(),
+            unresolved: Vec::new(),
+            member_calls: None,
+            symbol_groups: None,
+            path_search: None,
+            unresolved_imports: false,
+            truncated: false,
+        }
+    }
 }
 
 #[napi(object, object_from_js = false)]
@@ -414,7 +441,15 @@ impl GenerationIndex {
     }
 
     pub(crate) fn admitted(&self, path: &str) -> bool {
-        self.file(path).is_some_and(|file| self.files[file].1)
+        self.file(path).is_some_and(|file| self.admitted_file(file))
+    }
+
+    pub(crate) fn admitted_file(&self, file: usize) -> bool {
+        self.files[file].1
+    }
+
+    pub(crate) fn file_of(&self, symbol: usize) -> Option<usize> {
+        Some(self.anchors[symbol].as_ref()?.file)
     }
 
     fn file(&self, path: &str) -> Option<usize> {
@@ -474,28 +509,13 @@ impl GenerationIndex {
             query,
             control,
             limit: query.limit,
-            result: Selection {
-                summary: self.summary.clone(),
-                state: "unavailable".to_owned(),
-                symbols: Vec::new(),
-                candidates: Vec::new(),
-                nodes: Vec::new(),
-                files: Vec::new(),
-                relations: Vec::new(),
-                unresolved: Vec::new(),
-                member_calls: None,
-                symbol_groups: None,
-                path_search: None,
-                unresolved_imports: false,
-                truncated: false,
-            },
+            result: Selection::empty(self.summary.clone(), query.operation),
             rows: HashSet::new(),
             ids: HashSet::new(),
             edges: HashSet::new(),
             paths: HashSet::new(),
         };
         if query.operation == Operation::Status {
-            render.result.state = "not-required".to_owned();
             return Ok(render.result);
         }
         let admitted = |selector: &Selector| {

@@ -1055,11 +1055,12 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     })));
     if (graph) {
       const facts = yield* native(engine => engine.facts(true));
+      const coverage = factsCoverage(current.indexed.coverage, facts);
       // Review the full native sample once, before the renderer drops nodes or edges.
-      const unused = graph.reviewUnused ? yield* unusedFunctions(root, snapshot.files.map(file => file.path), facts, current.indexed)
+      const unused = graph.reviewUnused ? yield* unusedFunctions(root, snapshot.files.map(file => file.path), facts, { ...current.indexed, coverage })
         .pipe(Effect.orElseSucceed(() => ({ withheld: true }))) : undefined;
       const checked = yield* verifySnapshot;
-      return checked ? yield* Effect.tryPromise(() => repositoryGraph(graph, facts, checked, current.indexed.coverage, unused)) :
+      return checked ? yield* Effect.tryPromise(() => repositoryGraph(graph, facts, checked, coverage, unused)) :
         unavailableGraph(graph, 'stale');
     }
     if (code) {
@@ -1120,16 +1121,20 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
         return unavailable;
       }
       const facts = yield* native(engine => engine.facts(code.operation !== 'search'));
+      const indexed = { ...current.indexed, coverage: factsCoverage(current.indexed.coverage, facts) };
       const unused = code.operation === 'dead-code'
-        ? yield* unusedFunctions(root, [code.filePath], facts, current.indexed)
+        ? yield* unusedFunctions(root, [code.filePath], facts, indexed)
         : undefined;
+      // An incomplete read cannot count the generation it came from.
+      const census = generationCensus(facts.notRead?.length
+        ? (yield* native(engine => engine.selectProjectCodeV1('status', 1, 1))).summary
+        : { nodes: facts.symbols.length, edges: facts.relations.length, files: facts.files.length,
+          indexedLanguages: [...new Set(facts.files.map(file => file.language))].sort(),
+          pending: facts.unresolved.length }, current.indexedAt);
       const checked = yield* verifySnapshot;
       if (!checked) return unavailable;
-      current.stats = { nodes: facts.symbols.length, edges: facts.relations.length,
-        files: facts.files.length, lastUpdated: current.indexedAt };
-      current.indexedLanguages = [...new Set(facts.files.map(file => file.language))].sort();
-      current.pending = facts.unresolved.length;
-      const report = projectReport(checkoutPath, code.operation, languages, snapshot, current);
+      Object.assign(current, census);
+      const report = projectReport(checkoutPath, code.operation, languages, snapshot, { ...current, indexed });
       return projectQuery(code, report, facts, checked, unused);
     }
     const impact = yield* native(engine => engine.impact(input.path, input.symbol));
@@ -1144,7 +1149,8 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     }
     if (moduleFacts) qualifyDefinitions(input.path, impact.symbols, moduleFacts);
     const importers = moduleFacts && importingModules(input.path, moduleFacts, checked);
-    return bounded({ state: 'ready', ...impact, ...(importers && { importers }), worktree: digest(checkout.root), digest: snapshot.files[0].sha,
+    const coverage = factsCoverage(impact.coverage, moduleFacts ?? {});
+    return bounded({ state: 'ready', ...impact, coverage, ...(importers && { importers }), worktree: digest(checkout.root), digest: snapshot.files[0].sha,
       head: snapshot.head ?? null, omitted: snapshot.omitted, reused });
   });
 
@@ -1165,7 +1171,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       const facts = yield* native(engine => engine.facts(true));
       const checked = yield* verify;
       if (!checked) return stale();
-      const result = yield* Effect.tryPromise(() => repositoryGraph(graph, facts, checked, coverage));
+      const result = yield* Effect.tryPromise(() => repositoryGraph(graph, facts, checked, factsCoverage(coverage, facts)));
       if (result.state === 'partial') retained.mapSample = { key, result: structuredClone(result) };
       return result;
     }));
@@ -1581,7 +1587,7 @@ const collectPlaces = Effect.fn('TraceDecay.collectPlaces')(function* (root, sna
       ({ path, source: source.toString('utf8'), pathRank })), head));
     const facts = yield* runNative(engine => engine.facts(false));
     const indexed = sourceEvidence(facts.files, snapshot);
-    const unread = new Map(coverage.notRead?.map(({ path, reason }) => [path, reason]));
+    const unread = new Map(factsCoverage(coverage, facts).notRead?.map(({ path, reason }) => [path, reason]));
     const symbols = Map.groupBy(facts.symbols, row => row.path);
     for (const file of inputs) {
       const view = indexed.get(file.path);
@@ -1688,7 +1694,7 @@ function projectReport(checkoutPath, operation, languages, snapshot, current) {
   const filesListed = stale ? current.listed : snapshot.listed;
   const notRead = coverage?.notRead ?? [];
   const filesFailed = (stale ? current.failed : snapshot.failed) + notRead.length;
-  for (const { path, reason } of notRead) limitations.push(`${path} was not read because ${reason}.`);
+  limitations.push(...unreadLimitations({ notRead }));
   const { oversized, limited } = stale ? current : snapshot;
   if (oversized) limitations.push(`${oversized} source ${oversized === 1 ? 'file' : 'files'} exceeded the 1 MiB per-file limit.`);
   if (limited) limitations.push('Declaration discovery reached its input budget. Some source files were omitted.');
@@ -1764,6 +1770,24 @@ function coordinates(file, language) {
     return token.length <= 512 && /^[$_\p{ID_Start}][$\p{ID_Continue}]*$/u.test(token) ? token : null;
   }
   return { declaration, callName, language, digest: file.sha, get end() { return position(bytes.length); }, position };
+}
+
+// A facts read can leave out files that the generation did index. Report them
+// for this read only, alongside the files that indexing could not read.
+function factsCoverage(coverage, { notRead }) {
+  return notRead?.length ? { ...coverage, filesIndexed: coverage.filesIndexed - notRead.length,
+    notRead: [...coverage.notRead ?? [], ...notRead] } : coverage;
+}
+
+// A world graph carries at most 16 limitations of 256 characters. Name a few
+// files and count the rest, so many omissions cannot invalidate the answer.
+function unreadLimitations({ notRead }) {
+  const rows = notRead ?? [];
+  const named = rows.length > 6 ? 5 : rows.length;
+  const limitations = rows.slice(0, named).map(({ path, reason }) =>
+    `${path.length > 128 ? '…' + path.slice(-127) : path} was not read because ${reason}.`.slice(0, 256));
+  if (rows.length > named) limitations.push(`${rows.length - named} more files were not read.`);
+  return limitations;
 }
 
 // Coordinates for each indexed file whose digest matches the captured bytes.
@@ -1861,7 +1885,11 @@ async function streetBuildings(paths, sources, indexed, nodes, edges) {
 
 async function repositoryGraph(query, facts, snapshot, coverage, unused) {
   const indexed = sourceEvidence(facts.files, snapshot);
-  if (!indexed.size) return unavailableGraph(query, 'unavailable', snapshot.listed);
+  if (!indexed.size) {
+    const graph = unavailableGraph(query, 'unavailable', snapshot.listed);
+    graph.coverage.limitations.push(...unreadLimitations(coverage));
+    return graph;
+  }
   const sources = new Map(snapshot.files.map(file => [file.path, file]));
   const nodes = new Map(), candidates = new Map();
   const identities = new Map(), conflicts = new Set(), ambiguous = new Set();
@@ -1944,7 +1972,7 @@ async function repositoryGraph(query, facts, snapshot, coverage, unused) {
     'Partial native graph sampled across visible paths: at most 64 files and 512 KiB of source.',
     'Edges project verified canonical static relations and resolved imports; they do not record agent travel.',
   ];
-  for (const { path, reason } of coverage.notRead ?? []) limitations.push(`${path} was not read because ${reason}.`);
+  limitations.push(...unreadLimitations(coverage));
   if (indexed.size < snapshot.files.length) limitations.push('Some captured files had no matching native source digest.');
   if (snapshot.failed) limitations.push('Some source files could not be read safely.');
   if (conflicts.size) limitations.push('Conflicting native node identities and their relations are excluded.');

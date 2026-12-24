@@ -1818,7 +1818,10 @@ impl TypeScriptExtractor {
                     receiver_types::record_call(state, callee, fn_node_id, lookup);
                     state.unresolved_refs.push(UnresolvedRef {
                         from_node_id: fn_node_id.to_string(),
-                        reference_name: state.node_text(callee).to_string(),
+                        reference_name: tracedecay_domain::bounded_call_name(
+                            state.node_text(callee),
+                        )
+                        .into_owned(),
                         reference_kind: EdgeKind::Calls,
                         line: site.start_position().row as u32,
                         column: site.start_position().column as u32,

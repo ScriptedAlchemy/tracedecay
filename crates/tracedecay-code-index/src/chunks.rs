@@ -23,12 +23,12 @@ use tracedecay_code_extraction::{
 use tracedecay_domain::{
     BoundedChunkText, CanonicalRelationEdgeV1, ChunkLogicalIdentityV1, ChunkerRevision,
     CodeGenerationId, CodeSearchChunkAnchorV1, CodeSearchChunkGrainV1, CodeSearchChunkId,
-    CodeSearchChunkV1, ComplexityAnalysisV1, ContentDigest, Edge, EdgeAuthorityV1, EdgeKind,
-    ExactTechnicalTermKindV1, ExactTechnicalTermV1, ExtractionAdmittedChunkV1, FileIdentityDigest,
-    FileOccurrenceId, LanguageDescriptorV1, MAX_CHUNK_TEXT_BYTES, Node, NodeKind,
-    RelationEdgeKindV1, RepositoryId, SourceSpan, SymbolIdentityDigest, SymbolOccurrenceId,
-    UnresolvedRef, ValidatedCodeFileV1, canonical_sha256, classify_technical_token,
-    split_subtokens, technical_tokens,
+    CodeSearchChunkV1, ComplexityAnalysisV1, ContentDigest, ELIDED_CALL_TEXT, Edge,
+    EdgeAuthorityV1, EdgeKind, ExactTechnicalTermKindV1, ExactTechnicalTermV1,
+    ExtractionAdmittedChunkV1, FileIdentityDigest, FileOccurrenceId, LanguageDescriptorV1,
+    MAX_CHUNK_TEXT_BYTES, Node, NodeKind, RelationEdgeKindV1, RepositoryId, SourceSpan,
+    SymbolIdentityDigest, SymbolOccurrenceId, UnresolvedRef, ValidatedCodeFileV1, canonical_sha256,
+    classify_technical_token, split_subtokens, technical_tokens,
 };
 
 use super::{
@@ -2662,6 +2662,9 @@ fn cross_file_reference_candidate(
         kind,
         evidence_span: reference_evidence_span(source, offsets, references_by_site, reference)
             .map_or(from.span, |span| match computed_member {
+                // An elided receiver has no source spelling to measure from,
+                // so the evidence stays the enclosing declaration.
+                Some(_) if reference.reference_name.starts_with(ELIDED_CALL_TEXT) => from.span,
                 Some(member) => SourceSpan {
                     start_byte: span.end_byte - member.len() as u64,
                     ..span

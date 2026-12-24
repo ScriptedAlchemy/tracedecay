@@ -1667,7 +1667,10 @@ impl GoExtractor {
                     // The callee is an identifier or a selector_expression.
                     state.unresolved_refs.push(UnresolvedRef {
                         from_node_id: fn_node_id.to_string(),
-                        reference_name: state.node_text(callee).to_string(),
+                        reference_name: tracedecay_domain::bounded_call_name(
+                            state.node_text(callee),
+                        )
+                        .into_owned(),
                         reference_kind: EdgeKind::Calls,
                         line: child.start_position().row as u32,
                         column: child.start_position().column as u32,

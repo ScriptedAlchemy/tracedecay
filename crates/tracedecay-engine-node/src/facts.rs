@@ -1,7 +1,7 @@
 //! Bounded read of the same sealed occurrences and relations used by impact.
 //! Byte spans refer exclusively to the file digest returned with them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
 use napi::Result;
@@ -16,6 +16,7 @@ use tracedecay_domain::{
 };
 
 use crate::capture::PreparedFile;
+use crate::generation::NotRead;
 use crate::selector::GenerationIndex;
 use crate::{Control, native_error, production_error};
 
@@ -108,7 +109,10 @@ pub struct Reference {
 }
 
 #[napi(object, object_from_js = false)]
+#[derive(Default)]
 pub struct Facts {
+    /// Indexed files left out of this read because they did not fit.
+    pub not_read: Vec<NotRead>,
     pub files: Vec<File>,
     pub symbols: Vec<Symbol>,
     pub relations: Vec<Relation>,
@@ -268,8 +272,30 @@ pub(crate) fn imports<'a>(
     }))
 }
 
-// Refuse an oversized intermediate read as a unit. Truncating the census
-// before selector resolution would silently turn ambiguous names into hits.
+const MAX_TRANSFER_BYTES: usize = 8 * 1024 * 1024;
+
+/// Files whose rows fit the transfer together. The smallest go first, so an
+/// oversized file can only leave out itself and others at least as large.
+fn fitting(costs: &[Option<usize>], mut budget: usize) -> Vec<bool> {
+    let mut order = costs
+        .iter()
+        .enumerate()
+        .filter_map(|(file, cost)| cost.map(|cost| (cost, file)))
+        .collect::<Vec<_>>();
+    order.sort_unstable();
+    let mut fits = vec![false; costs.len()];
+    for (cost, file) in order {
+        let Some(rest) = budget.checked_sub(cost) else {
+            break;
+        };
+        budget = rest;
+        fits[file] = true;
+    }
+    fits
+}
+
+// Admit or leave out each file as a unit. Truncating its census would silently
+// turn ambiguous names into hits, so every file left out is named in the result.
 pub(crate) fn read(
     index: &GenerationIndex,
     prepared: &BTreeMap<String, PreparedFile>,
@@ -277,57 +303,68 @@ pub(crate) fn read(
     resolve_imports: bool,
 ) -> Result<Facts> {
     let sealed = &index.sealed;
-    let mut bytes = 8_usize * 1024 * 1024;
-    let mut charge = |size: usize| -> Result<()> {
+    let snapshot = &sealed.snapshot().files;
+    let mut paths = HashMap::with_capacity(snapshot.len());
+    let mut costs = Vec::with_capacity(snapshot.len());
+    for (file, row) in snapshot.iter().enumerate() {
         control.checkpoint()?;
-        bytes = bytes
-            .checked_sub(size)
-            .ok_or_else(|| native_error("sealed fact read exceeds the transfer budget"))?;
-        Ok(())
-    };
-    let mut files = Vec::new();
-    for row in &sealed.snapshot().files {
-        if !index.admitted(&row.logical_path) {
-            continue;
-        }
-        charge(128 + row.logical_path.len())?;
-        files.push(file(row)?);
+        paths.insert(row.logical_path.as_str(), file);
+        costs.push(
+            index
+                .admitted_file(file)
+                .then(|| 128 + row.logical_path.len()),
+        );
     }
-    let tests = index.tests(control)?;
-    let mut symbols = Vec::new();
+    let mut charge = |file: usize, size: usize| {
+        if let Some(cost) = &mut costs[file] {
+            *cost += size;
+        }
+    };
+    // As in a walk, a row that names no declaration here carries no evidence.
+    let by_symbol =
+        |id: &SymbolOccurrenceId| index.ordinal(id).and_then(|ordinal| index.file_of(ordinal));
     for (ordinal, row) in sealed.symbols().symbols.iter().enumerate() {
-        let (path, span) = index
-            .location(ordinal)
+        control.checkpoint()?;
+        let file = index
+            .file_of(ordinal)
             .ok_or_else(|| native_error("missing sealed symbol span"))?;
         charge(
-            256 + path.len()
+            file,
+            256 + snapshot[file].logical_path.len()
                 + row.simple_name.len()
                 + row.qualified_name.len()
                 + row.signature.as_ref().map_or(0, String::len),
-        )?;
-        let mut entry = symbol(row, path, span, tests.contains(&ordinal));
-        entry.potential_test = index
-            .limited_test_roots
-            .as_ref()
-            .map(|flags| flags[ordinal]);
-        symbols.push(entry);
+        );
     }
-    let mut relations = Vec::new();
+    let mut edges = Vec::with_capacity(sealed.edges().len());
     for edge in sealed.edges() {
-        charge(256)?;
-        relations.push(relation(edge)?);
+        control.checkpoint()?;
+        if let (Some(source), Some(target)) = (
+            by_symbol(&edge.from_occurrence),
+            by_symbol(&edge.to_occurrence),
+        ) {
+            charge(source, 256);
+            edges.push((edge, source, target));
+        }
     }
-    let mut unresolved = Vec::new();
+    let mut references = Vec::new();
     for row in index.unbound(control) {
         let row = row?;
-        charge(160 + row.reference_name.len())?;
-        unresolved.push(reference(row));
+        if let Some(file) = by_symbol(&row.from_occurrence) {
+            charge(file, 160 + row.reference_name.len());
+            references.push((row, file));
+        }
     }
-    let mut imports = Vec::new();
+    let mut bindings = Vec::new();
     for import in self::imports(index, prepared, resolve_imports, control)? {
+        control.checkpoint()?;
         let import = import?;
         let row = import.row;
+        let file = *paths
+            .get(row.logical_path.as_str())
+            .ok_or_else(|| native_error("sealed import names a missing file"))?;
         charge(
+            file,
             192 + row.logical_path.len()
                 + row.module_specifier.len()
                 + import.target_path.map_or(0, str::len)
@@ -336,11 +373,62 @@ pub(crate) fn read(
                     .as_ref()
                     .map_or(0, |id| id.as_str().len())
                 + row.imported_name.as_ref().map_or(0, String::len),
-        )?;
-        imports.push(Import {
+        );
+        bindings.push((import, file));
+    }
+
+    let fits = fitting(&costs, MAX_TRANSFER_BYTES);
+    let mut facts = Facts::default();
+    for (file, row) in snapshot.iter().enumerate() {
+        if fits[file] {
+            facts.files.push(self::file(row)?);
+        } else if costs[file].is_some() {
+            facts.not_read.push(NotRead {
+                path: row.logical_path.clone(),
+                reason: "its facts did not fit the 8 MiB transfer budget".to_owned(),
+            });
+        }
+    }
+    let tests = index.tests(control)?;
+    for (ordinal, row) in sealed.symbols().symbols.iter().enumerate() {
+        control.checkpoint()?;
+        if !index.file_of(ordinal).is_some_and(|file| fits[file]) {
+            continue;
+        }
+        let (path, span) = index
+            .location(ordinal)
+            .ok_or_else(|| native_error("missing sealed symbol span"))?;
+        let mut entry = symbol(row, path, span, tests.contains(&ordinal));
+        entry.potential_test = index
+            .limited_test_roots
+            .as_ref()
+            .map(|flags| flags[ordinal]);
+        facts.symbols.push(entry);
+    }
+    for (edge, source, target) in edges {
+        control.checkpoint()?;
+        // A relation needs both of its declarations in the same read.
+        if fits[source] && fits[target] {
+            facts.relations.push(relation(edge)?);
+        }
+    }
+    for (row, file) in references {
+        control.checkpoint()?;
+        if fits[file] {
+            facts.unresolved.push(reference(row));
+        }
+    }
+    for (import, file) in bindings {
+        control.checkpoint()?;
+        if !fits[file] {
+            continue;
+        }
+        let row = import.row;
+        facts.imports.push(Import {
             path: row.logical_path.clone(),
             specifier: row.module_specifier.clone(),
             module_checked: import.checked,
+            // The target can be a file this read left out. It still exists.
             target_path: import.target_path.map(str::to_owned),
             target_symbol: import.target_symbol.map(|id| id.to_string()),
             imported_name: row.imported_name.clone(),
@@ -349,11 +437,5 @@ pub(crate) fn read(
             start_byte: row.span.start_byte as u32,
         });
     }
-    Ok(Facts {
-        files,
-        symbols,
-        relations,
-        imports,
-        unresolved,
-    })
+    Ok(facts)
 }

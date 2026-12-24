@@ -379,3 +379,49 @@ test('long method chains leave bounded qualified calls alongside other files', a
   assert.ok(facts.unresolved.some(row => row.name === '….m'));
   assert.ok(facts.unresolved.every(row => Buffer.byteLength(row.name) <= 130));
 });
+
+test('an overlong call in any language keeps its file and every other fact', async t => {
+  const engine = new CodeEngine('overlong', 'fixture');
+  t.after(() => engine.close());
+  const text = '"' + 'x'.repeat(2000) + '"';
+  const { coverage } = await engine.index([
+    { path: 'a.go', source: `package a\nfunc kept() { make(${text}).Run() }` },
+    { path: 'b.ts', source: `export function kept() { make(${text}).run(); }` },
+    { path: 'c.py', source: `def kept():\n    make(${text}).run()\n` },
+    { path: 'd.ts', source: `function run() {}\nexport function kept() { (() => ${text})(); }` },
+  ]);
+  assert.deepEqual(coverage.notRead, []);
+  assert.equal(coverage.filesIndexed, 4);
+  const facts = await engine.facts(false);
+  assert.equal(facts.symbols.filter(row => row.name === 'kept').length, 4);
+  assert.ok(facts.unresolved.every(row => Buffer.byteLength(row.name) <= 1024));
+  assert.ok(facts.unresolved.some(row => row.name === '….Run'));
+  const kept = new Map(facts.symbols.map(row => [row.id, row]));
+  for (const row of facts.unresolved) {
+    const { startByte, endByte } = kept.get(row.source);
+    assert.ok(row.startByte >= startByte && row.endByte <= endByte);
+  }
+  // A shortened call must not bind to a declaration that shares its member.
+  const run = facts.symbols.find(row => row.name === 'run');
+  assert.ok(facts.relations.every(edge => edge.kind !== 'calls' || edge.target !== run.id));
+});
+
+test('a search over a limited transfer names the files it left out', async t => {
+  const sources = { 'defs.ts': definition };
+  for (let i = 0; i < 9; i++) sources[`left${i}.ts`] = `export function left${i}() {}\n`;
+  const { run } = await fixture(t, sources);
+  const { facts } = CodeEngine.prototype;
+  t.mock.method(CodeEngine.prototype, 'facts', async function (...args) {
+    const value = await facts.apply(this, args);
+    const kept = row => row.path === 'defs.ts';
+    return { ...value, files: value.files.filter(kept), symbols: value.symbols.filter(kept),
+      notRead: value.files.filter(row => !kept(row)).map(({ path }) => ({ path, reason: 'its facts did not fit' })) };
+  });
+  const { coverage, stats } = await run({ operation: 'search', text: 'greet', limit: 10 });
+  assert.equal(coverage.filesIndexed, 1);
+  assert.equal(coverage.filesFailed, 9);
+  assert.equal(coverage.limitations.filter(row => /was not read because its facts did not fit/.test(row)).length, 5);
+  assert.ok(coverage.limitations.includes('4 more files were not read.'));
+  // The census still describes the generation, which holds every file.
+  assert.equal(stats.files, 10);
+});
