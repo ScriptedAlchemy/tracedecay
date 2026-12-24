@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.0.0-beta.143](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.142...v1.0.0-beta.143) (2026-12-23)
+## [1.0.0-beta.143](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.142...v1.0.0-beta.143) (2026-12-24)
 
 
 ### ⚠ BREAKING CHANGES
@@ -55,6 +55,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * **t3:** publish the companion as a pinned write-once release ([a092a49](https://github.com/ScriptedAlchemy/tracedecay/commit/a092a4976a44fd34923837a989206081ef54cb2d)), refs [#5377](https://github.com/ScriptedAlchemy/tracedecay/issues/5377) [#5195](https://github.com/ScriptedAlchemy/tracedecay/issues/5195)
 * **t3:** publish the companion through npm ([80adb3a](https://github.com/ScriptedAlchemy/tracedecay/commit/80adb3a6fd338c41d903d51856f4d340038087e2)), refs [#5377](https://github.com/ScriptedAlchemy/tracedecay/issues/5377) [#5195](https://github.com/ScriptedAlchemy/tracedecay/issues/5195)
 * **t3:** record thinking and how the last run ended ([4bd1679](https://github.com/ScriptedAlchemy/tracedecay/commit/4bd16790122628696ebd91e4d8b02a95aea22152))
+* **t3:** resume large project imports and verify handoffs ([#5582](https://github.com/ScriptedAlchemy/tracedecay/issues/5582)) ([8c46388](https://github.com/ScriptedAlchemy/tracedecay/commit/8c463889a09d8f724fea2c3e467b0e5e753696b1))
 * **t3:** scan saved history for credentials and remove them ([d80ce59](https://github.com/ScriptedAlchemy/tracedecay/commit/d80ce59fd0a1977caa09e1278555d2311be8d34d)), refs [#5396](https://github.com/ScriptedAlchemy/tracedecay/issues/5396)
 * **t3:** stage verified immutable companion releases ([#5469](https://github.com/ScriptedAlchemy/tracedecay/issues/5469)) ([06ea816](https://github.com/ScriptedAlchemy/tracedecay/commit/06ea816f3442cce8b69f480d56673af95c086896))
 * **village:** connect checkout landings to measured street routes ([#5474](https://github.com/ScriptedAlchemy/tracedecay/issues/5474)) ([55b52b2](https://github.com/ScriptedAlchemy/tracedecay/commit/55b52b2a5b9ef8fc60e78a6ab99d8f96cdc23458))
