@@ -473,17 +473,15 @@ measuredTest('hosted, retained standalone and one-shot standalone readers over t
       }
       mark('afterAlternation');
 
-      if (process.platform !== 'win32') {
-        row.cancellation = await execute(cancelParity(paths.main, standalone, queries.affected,
-          hostedEffect(queries.affected, owners.main.scope)));
-        const index = freshness(await hosted(fresh), main, 'unindexed');
-        const recovered = await queryAll(queries.affected);
-        row.cancellation.load = load();
-        row.cancellation.freshnessAfter = index.state;
-        row.cancellation.firstAnswer = Object.fromEntries(Object.entries(recovered)
-          .map(([surface, answer]) => [surface, verdict(answer, main)]));
-        row.cancellation.recovery = matched(recovered, 'affected', main);
-      }
+      row.cancellation = await execute(cancelParity(paths.main, standalone, queries.affected,
+        hostedEffect(queries.affected, owners.main.scope)));
+      const index = freshness(await hosted(fresh), main, 'unindexed');
+      const recovered = await queryAll(queries.affected);
+      row.cancellation.load = load();
+      row.cancellation.freshnessAfter = index.state;
+      row.cancellation.firstAnswer = Object.fromEntries(Object.entries(recovered)
+        .map(([surface, answer]) => [surface, verdict(answer, main)]));
+      row.cancellation.recovery = matched(recovered, 'affected', main);
 
       // These intervals include the driver's writes to the other checkout or directory.
       const idle = async work => {
