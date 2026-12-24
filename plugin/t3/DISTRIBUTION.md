@@ -313,10 +313,20 @@ native resources. Search and symbols must succeed in two isolated projects.
 The macOS job also runs the installed T3 host and browser journeys, including
 keyboard and touch. Linux and Windows install the selected inventory from the
 local source directory and repeat the native smoke on the result. Those
-runners keep network access and do not restart T3, so their jobs do not show
-offline installation or offline restart. Native checks on those runners cover
+runners keep network access and do not restart T3. Native checks on them cover
 the worker running under Electron. They do not launch or render a signed
 Desktop app.
+
+The **Installed T3 companion without network** jobs cover offline installation
+and restart on Linux x64 glibc and Windows x64. Each starts on a new runner,
+downloads the companion that the same run built, and has no engine build of its
+own. `.github/tools/remote-canary/offline.sh` then limits the tests to loopback:
+a separate network namespace on Linux, and a firewall rule for Node's outbound
+traffic on Windows. It fails unless a connection works before the block and
+fails inside it. T3 recovers an interrupted install, restarts with the source
+gone, and keeps projects and checkouts apart. These jobs run the T3 server from
+source. They read no published package, upgrade no earlier release and do not
+gate candidate assembly.
 
 Download the candidate from the successful assembly job for that run and
 attempt. Keep the source revision, SDK revision, runtime receipts, and
