@@ -204,6 +204,10 @@ const waitForLock = <A, E, R>(effect: Effect.Effect<A, E, R>, until?: number) =>
     schedule: backoff,
   }));
 
+// How long a withdrawal waits for overlapping hooks, once at its own COMMIT and
+// once more to clear their markers.
+const withdrawalWaitMs = 2_000;
+
 type CaptureSession = { readonly provider: string; readonly sessionId: string };
 const enabledCapture = Effect.fn('TraceDecay.enabledCapture')(function* (
   db: DatabaseSync, scope: string, session: CaptureSession,
@@ -221,6 +225,8 @@ const historyTransaction = Effect.fn('TraceDecay.historyTransaction')(function* 
     readonly create: boolean;
     readonly write: boolean;
     readonly waitUntil?: number;
+    /** Retry a busy COMMIT for this long, counted from the first attempt. */
+    readonly commitWaitMs?: number;
     readonly replay?: { readonly scope: string; readonly session: CaptureSession; readonly runId: string };
   },
   project: string, checkout: Effect.Effect<string, E>,
@@ -290,7 +296,7 @@ const historyTransaction = Effect.fn('TraceDecay.historyTransaction')(function* 
         (yield* database(dataVersion)) !== initial) return yield* stale();
     // The history can be replaced while COMMIT waits for a reader.
     if (write) yield* database(() => db.exec('COMMIT')).pipe(Effect.tapError(() => verifyIdentity));
-  }), options.waitUntil);
+  }), options.commitWaitMs === undefined ? options.waitUntil : performance.now() + options.commitWaitMs);
   return result;
 });
 
@@ -307,10 +313,15 @@ export const conversationHistory = Effect.fn('TraceDecay.conversationHistory')(f
   }
   const create = input.operation === 'capture-grant' || input.operation === 'import';
   const capturing = input.operation === 'record' || input.operation === 'capture-gap';
-  const write = create || input.operation === 'capture-revoke' || capturing ||
-    input.operation === 'publish' || input.operation === 'redact' || input.operation === 'erase';
+  const withdrawing = input.operation === 'capture-revoke' || input.operation === 'erase' ||
+    (input.operation === 'import' && input.archive.scopeErased === true);
+  const write = create || withdrawing || capturing || input.operation === 'publish' || input.operation === 'redact';
 
-  const result = yield* historyTransaction(file, { create, write }, project, checkout, db => Effect.gen(function* () {
+  // A hook reads consent and writes its marker under one read lock, which makes
+  // this COMMIT busy. Waiting for it lets the sweep below see that marker.
+  const result = yield* historyTransaction(file, {
+    create, write, ...(withdrawing && { commitWaitMs: withdrawalWaitMs }),
+  }, project, checkout, db => Effect.gen(function* () {
     if ((create || input.operation === 'erase') && !(yield* database(() =>
       db.prepare("SELECT 1 FROM sqlite_schema WHERE name='tracedecay_exchanges'").get()))) {
       yield* ensureCaptureSchema(db);
@@ -318,8 +329,7 @@ export const conversationHistory = Effect.fn('TraceDecay.conversationHistory')(f
     }
     return yield* applyRequest(db, scope, input);
   }));
-  if (input.operation === 'capture-grant' || input.operation === 'capture-revoke' || input.operation === 'erase' ||
-      (input.operation === 'import' && input.archive.scopeErased)) {
+  if (input.operation === 'capture-grant' || withdrawing) {
     const sweep = Effect.scoped(Effect.gen(function* () {
       if (!(yield* database(() => lstatSync(file + '.hooks', { throwIfNoEntry: false })))) return;
       const { db, verifyIdentity } = yield* openHistoryFile(file, { create: false, write: false, busyTimeoutMs: 0 });
@@ -330,11 +340,13 @@ export const conversationHistory = Effect.fn('TraceDecay.conversationHistory')(f
       yield* forgetWithdrawn(file, consent ? db : undefined);
       yield* database(() => db.exec('COMMIT'));
     }));
-    // Never hide a committed grant behind a cleanup error. Withdrawal and
-    // erasure must instead report incomplete cleanup so they can be retried.
-    yield* input.operation === 'capture-grant'
-      ? sweep.pipe(Effect.catch(() => Effect.logDebug('Hook cleanup deferred')))
-      : sweep;
+    // The request has committed, so a cleanup error must not replace its result.
+    // An error would read as a refusal and lose the count of erased runs. A
+    // withdrawal reports the markers it left. A new grant ignores them.
+    const cleaned = yield* waitForLock(sweep, withdrawing ? performance.now() + withdrawalWaitMs : undefined).pipe(
+      Effect.as(true),
+      Effect.catch(() => Effect.logDebug('Hook cleanup deferred').pipe(Effect.as(false))));
+    if (withdrawing && !cleaned) return { ...result, markerCleanup: 'pending' as const };
   }
   return result;
 });
