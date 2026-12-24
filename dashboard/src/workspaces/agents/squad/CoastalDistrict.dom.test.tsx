@@ -3595,6 +3595,154 @@ it('pages past a full lane of tips and cancels a pending read without losing the
   chooseFootpath(walk, 'here.ts');
 });
 
+it.each(['withdrawn', 'reversed', 'refused', 'kept'] as const)('returns to the exact step after a followed link is %s', async change => {
+  const page = projectMap(['guide.ts', 'tool.ts'].map((path, ordinal) => ({ ...entry(path), ordinal })));
+  const { path: address, length, near, far } = districtRoute(districtPlaces([], page)[0]!);
+  const gate = { checkoutId: page.checkoutId, head: page.head, branch: page.branch, path: 'guide.ts',
+    pose: { path: address, facing: -1 as const, distance: length - .006, side: -.007 },
+    route: { path: address, length, near, far }, look: { yaw: -.28, pitch: .12 } };
+  function graphOf(generation: string, links: readonly (readonly [string, string])[]): NonNullable<ProjectWork['readGraph']> {
+    return async ({ checkoutId, head }) => ({
+      checkoutId, head, generation, state: 'partial', observedAt: 1,
+      nodes: page.entries.map(({ path }) => ({ id: path, path, kind: 'file' })),
+      edges: links.map(([source, target]) => ({ id: source + target, source, target, kind: 'imports', authority: 'module_resolved' })),
+      coverage: { filesIndexed: 2, filesListed: 2, truncated: false, unresolved: 0, limitations: [] },
+    });
+  }
+  const next = {
+    withdrawn: graphOf('two', []),
+    reversed: graphOf('two', [['tool.ts', 'guide.ts']]),
+    refused: async () => { throw new Error('graph_unavailable'); },
+    kept: graphOf('two', [['guide.ts', 'tool.ts']]),
+  }[change];
+  const work = { readMap: async () => page, startOnFoot: true, returnGate: () => gate,
+    readGraph: graphOf('one', [['guide.ts', 'tool.ts']]) };
+  const view = render(squad(work));
+  const walk = await standingWalk();
+  const ui = within(walk);
+  fireEvent.click(await ui.findByText('tool.ts · Code link'));
+  const [pose, , look] = position.mock.lastCall!;
+  expect(pose).toMatchObject({ path: address, facing: -1, side: -.007 });
+  expect(look).toEqual(gate.look);
+  const trace = ui.getByRole('button', { name: 'Trace outgoing pipe guide.ts → tool.ts' });
+  trace.focus();
+  fireEvent.click(trace);
+  expect(document.activeElement).toBe(trace);
+
+  // The controls leave with the link. The walker and the keyboard stay.
+  view.rerender(squad({ ...work, readGraph: next }));
+  await waitFor(() => expect(trace.isConnected).toBe(false));
+  expect(document.activeElement).toBe(walk);
+  expect(position).toHaveBeenLastCalledWith(pose, 0, look, false);
+  if (change === 'kept') {
+    await ui.findByText('tool.ts · Code link');
+    expect(ui.queryByText(/^Link guide\.ts/)).toBeNull();
+    return;
+  }
+  const notice = 'Link guide.ts → tool.ts ' + (change === 'refused' ? 'can’t be verified now.' : 'is no longer in the verified graph.');
+  await ui.findByText(notice);
+  expect(ui.queryByRole('button', { name: 'Return to guide.ts' })).toBeNull();
+
+  const doors = ui.getByRole('combobox', { name: 'Walk to another door' });
+  const tool = within(doors).getByRole('option', { name: 'tool.ts' }) as HTMLOptionElement;
+  fireEvent.change(doors, { target: { value: tool.value } });
+  runFrames(3);
+  expect(walk.dataset.road).toBe(tool.value);
+  expect(ui.getByText(notice)).toBeTruthy();
+  const back = ui.getByRole('button', { name: 'Return to guide.ts' });
+  back.focus();
+  fireEvent.click(back);
+  expect(document.activeElement).toBe(walk);
+  runFrames(3);
+  expect(walk.dataset.road).toBe(address);
+  expect(walk.dataset.zone).toBe('Gate');
+  expect(position).toHaveBeenLastCalledWith(pose, 0, look, false);
+  expect(ui.queryByText(notice)).toBeNull();
+});
+
+it.each(['withdrawn', 'refused'] as const)('says on another street that a followed link is %s and keeps saying so until it returns', async change => {
+  const readMap = async ({ offset }: MapQuery) => projectMap(pagedParcels, offset);
+  const reading = (generation: string, linked: boolean) => vi.fn(async ({ checkoutId, head, paths }: GraphQuery): Promise<RepositoryGraph> => ({
+    checkoutId, head, generation, state: 'partial', observedAt: 1,
+    nodes: paths.map(path => ({ id: path, path, kind: 'file' })),
+    edges: linked && paths.includes('lot-0.ts') && paths.includes('lot-1.ts')
+      ? [{ id: 'link', source: 'lot-0.ts', target: 'lot-1.ts', kind: 'imports', authority: 'module_resolved' }] : [],
+    coverage: { filesIndexed: 13, filesListed: 13, truncated: false, unresolved: 0, limitations: [] },
+  }));
+  const pending = () => vi.fn((_query: GraphQuery) => new Promise<RepositoryGraph>(() => {}));
+  const first = reading('one', true);
+  const view = render(squad({ readMap, readGraph: first }));
+  const walk = await openWalk();
+  const ui = within(walk);
+  await ui.findByRole('option', { name: 'lot-4.ts' });
+  const origin = chooseFootpath(walk, 'lot-0.ts');
+  walkTo(walk, 'ArrowUp');
+  await ui.findAllByRole('option', { name: 'lot-12.ts' });
+  fireEvent.click(await ui.findByText('lot-1.ts · Code link'));
+  const [pose] = position.mock.lastCall!;
+  fireEvent.click(ui.getByRole('button', { name: 'Trace outgoing pipe lot-0.ts → lot-1.ts' }));
+
+  async function visit(path: string) {
+    const doors = ui.getByRole('combobox', { name: 'Walk to another door' });
+    const door = await within(doors).findByRole('option', { name: path }) as HTMLOptionElement;
+    fireEvent.change(doors, { target: { value: door.value } });
+    runFrames(3);
+    expect(walk.dataset.road).toBe(door.value);
+    expect(walk.dataset.zone).toBe('Gate');
+  }
+  const rereads = (read: { mock: { calls: [GraphQuery, ...unknown[]][] } }) =>
+    waitFor(() => expect(read.mock.calls.some(([{ paths }]) => paths.includes('lot-0.ts'))).toBe(true));
+  const notices = () => ui.queryAllByText(/^Link lot-0\.ts → lot-1\.ts/).map(row => row.textContent);
+  const notice = 'Link lot-0.ts → lot-1.ts ' + (change === 'refused' ? 'can’t be verified now.' : 'is no longer in the verified graph.');
+
+  // The street of lot-12 has a sample of its own, so the original one is read again.
+  first.mockClear();
+  await visit('lot-12.ts');
+  await rereads(first);
+  expect(notices()).toEqual([]);
+  const lost = change === 'refused' ? vi.fn(async (_query: GraphQuery): Promise<RepositoryGraph> => { throw new Error('graph_unavailable'); })
+    : reading('two', false);
+  view.rerender(squad({ readMap, readGraph: lost }));
+  await rereads(lost);
+  await ui.findByText(notice);
+  expect(walk.dataset.road).toBe(JSON.stringify(['path', 'project', 'lot-12.ts']));
+
+  // A read that has not finished says nothing new, on this street or the next.
+  const held = pending();
+  view.rerender(squad({ readMap, readGraph: held }));
+  await rereads(held);
+  expect(notices()).toEqual([notice]);
+  await visit('lot-2.ts');
+  expect(notices()).toEqual([notice]);
+
+  // Stopping ends the return. Reaching the door by another walk is no return.
+  await visit('lot-12.ts');
+  fireEvent.click(ui.getByRole('button', { name: 'Return to lot-0.ts' }));
+  fireEvent.click(ui.getByRole('button', { name: 'Stop walking' }));
+  expect(ui.getByRole('button', { name: 'Return to lot-0.ts' })).toBeTruthy();
+  await visit('lot-0.ts');
+  expect(notices()).toEqual([notice]);
+  expect(ui.queryByRole('button', { name: 'Return to lot-0.ts' })).toBeNull();
+
+  // A verified reading takes the notice away, and a pending one does not bring it back.
+  await visit('lot-12.ts');
+  const recovered = reading('three', true);
+  view.rerender(squad({ readMap, readGraph: recovered }));
+  await waitFor(() => expect(notices()).toEqual([]));
+  const again = pending();
+  view.rerender(squad({ readMap, readGraph: again }));
+  await rereads(again);
+  expect(notices()).toEqual([]);
+
+  view.rerender(squad({ readMap, readGraph: reading('four', false) }));
+  await ui.findByText('Link lot-0.ts → lot-1.ts is no longer in the verified graph.');
+  fireEvent.click(ui.getByRole('button', { name: 'Return to lot-0.ts' }));
+  runFrames(3);
+  expect(walk.dataset.road).toBe(origin);
+  expect(position.mock.lastCall![0]).toEqual(pose);
+  expect(notices()).toEqual([]);
+});
+
 it('keeps reciprocal static calls on a single selectable route independent of pedestrian traffic', async () => {
   const readMap = async () => projectMap([entry('utils.spec.ts'), entry('utils.ts')]);
   const edge = { source: 'spec', target: 'impl', kind: 'calls', authority: 'name_resolved' };

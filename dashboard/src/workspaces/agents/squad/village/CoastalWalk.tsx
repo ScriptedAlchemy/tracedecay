@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FocusEvent, type ReactNode } from 'react';
 import { actorLabel, type Checkout, type FileGate, type ProjectWork, type RepositoryEntry, type RepositorySurvey, type SquadViewProps, type TravelPlace } from '../model.ts';
 import { nameParts } from './fileName.ts';
 import { useScopedRef, useScopedState } from '../scopedState.ts';
@@ -17,7 +17,8 @@ import { EntranceCard } from './EntranceCard.tsx';
 import { folderFacts } from './quarter.ts';
 import { buildingDescription } from './buildingProfile.ts';
 import { useWorldMap } from './useWorldMap.ts';
-import { graphCoverage, roadNames } from './worldmap.ts';
+import { graphCoverage, roadNames, type WorldRoute } from './worldmap.ts';
+import { linkOwners, linkState, type FollowedLink, type LinkState } from './linkLanding.ts';
 import type { Loading } from './interiors.ts';
 import type { InteriorView } from './program.ts';
 import { Symbols, type SymbolTrip } from './Symbols.tsx';
@@ -728,6 +729,78 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
   const { benches, attending, show: showRoom, readPlaces } = useSymbolBench(posts, doorstep, projectWork?.readBench,
     graphics.room, projectWork?.readPlaces);
   useLayoutEffect(() => { graphics.attend(attending); }, [graphics, attending]);
+  // Where the walker stood when they last followed a link. The link can go away; the way back stays.
+  // `state` is the last conclusion about it, so a reread or another street never hides a withdrawal.
+  const [followed, setFollowed] = useScopedState<FollowedLink & {
+    key: string; reader: typeof reader; checkoutId: string; sample: readonly RepositoryEntry[]; state?: LinkState;
+    arrival: Pick<FileGate, 'pose' | 'route' | 'look'>;
+  } | undefined>(scope, () => undefined);
+  const link = followed && followed.reader === reader && (!value || followed.checkoutId === value.checkoutId) ? followed : undefined;
+  useLayoutEffect(() => {
+    if (followed && !link) setFollowed(undefined);
+  }, [followed, link]);
+  // Once this street's samples leave the link out, read the sample it was followed in again.
+  const covered = link && [sample, gateSample].some(paths => linkOwners(link.from, link.to, paths) === link.owners);
+  const linkSample = link && !covered && !replay ? link.sample : noEntries;
+  const reread = useWorldMap(scope, scope + '<', value, linkSample, noTraffic, linkSample.length ? readGraph : undefined);
+  const linkRead = !link || !outing || replay || rechecking ? undefined
+    : survey?.error ? 'unverified' : value && linkState(link, [
+      { world: map, sample, pending: graphPending, truncated: !!graph?.coverage.truncated },
+      { world: beyond.world, sample: gateSample, pending: beyond.graphPending, truncated: !!beyond.graph?.coverage.truncated },
+      { world: reread.world, sample: linkSample, pending: reread.graphPending, truncated: !!reread.graph?.coverage.truncated },
+    ]);
+  const linkNow = link && (linkRead ?? link.state);
+  useLayoutEffect(() => {
+    if (link && linkNow && linkNow !== link.state) setFollowed({ ...link, state: linkNow });
+  }, [link, linkNow]);
+  function followLink(key: string, route: WorldRoute, from: string, reading: { generation: string | null; sample: readonly RepositoryEntry[] },
+    origin?: string) {
+    const { pose, route: road, look } = location.bookmark;
+    if (!value || !pose || !road || pose.path !== key) return;
+    const to = from === route.from ? route.to : route.from;
+    setFollowed({ id: route.id, from, to, ...(origin !== undefined && { origin }), generation: reading.generation,
+      owners: linkOwners(from, to, reading.sample), sample: reading.sample, key, reader, checkoutId: value.checkoutId,
+      arrival: { pose, route: road, ...(look && { look }) } });
+  }
+  // A withdrawn link takes its controls with it. Keep the keyboard on the walk, but never take it from elsewhere.
+  const linkFocus = useRef<{ control: Element; walk: HTMLElement } | undefined>(undefined);
+  const linkControls = {
+    onFocus({ target }: FocusEvent) {
+      const walk = target.closest<HTMLElement>('.td-walk');
+      linkFocus.current = walk ? { control: target, walk } : undefined;
+    },
+    onBlur({ target }: FocusEvent) {
+      // Leaving the window keeps the focused control.
+      if (target.ownerDocument.activeElement !== target) linkFocus.current = undefined;
+    },
+  };
+  useLayoutEffect(() => {
+    const lost = linkFocus.current;
+    if (!lost || lost.control.isConnected) return;
+    linkFocus.current = undefined;
+    const { activeElement, body } = lost.walk.ownerDocument;
+    if (activeElement === body) lost.walk.focus({ preventScroll: true });
+  });
+  const landing = followed && !replay && (linkNow === 'withdrawn' || linkNow === 'unverified') && <div className="td-coast-pages" {...linkControls}>
+    <small>{(followed.origin === undefined ? `Link between ${followed.from} and ${followed.to}`
+      : `Link ${followed.origin} → ${followed.origin === followed.from ? followed.to : followed.from}`) +
+      (linkNow === 'withdrawn' ? ' is no longer in the verified graph.' : ' can’t be verified now.')}</small>
+    {doorstep !== followed.key && !region.course && (sites.some(site => site.key === followed.key)
+      ? <button type="button" onClick={() => {
+        location.bookmark.manual = true;
+        crossing.current = undefined;
+        follow?.cancel();
+        setRequest(null);
+        region.go(followed.key, followed.arrival);
+      }}>Return to {followed.from}</button>
+      : <small>The door you left is not on a loaded street.</small>)}
+    <button type="button" onClick={() => setFollowed(undefined)}>Dismiss</button>
+  </div>;
+  // Only the walk that Return started completes the return. Stopping or going elsewhere leaves the notice.
+  const walked = { ...region, finish(success: boolean) {
+    if (success && followed && region.course?.arrival === followed.arrival) setFollowed(undefined);
+    region.finish(success);
+  } };
   /** Agents whose latest file stands somewhere inside a folder. */
   const within = (path: string) => !actorsAvailable || replay ? []
     : [owner, ...neighbors].filter(row => row && doorstepFile(row)?.startsWith(path + '/')) as Resident[];
@@ -886,7 +959,7 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
           event.currentTarget.closest<HTMLElement>('.td-walk')?.focus({ preventScroll: true });
           setFocus(restoreSample ? undefined : { page: graphPage, path: plot.path });
         }}>{restoreSample ? 'Restore street sample' : 'Sample connections here'}</button>}
-        {pipes !== routes && <div>
+        {pipes !== routes && <div {...linkControls}>
           <small role="status">Static pipe trace · {trace?.from} → {pipes[0]?.from === trace?.from
             ? pipes[0]?.to : pipes[0]?.from}. Direction only, no execution implied.</small>
           <button type="button" onClick={() => setTrace(undefined)}>Show all pipes</button>
@@ -906,7 +979,8 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
             pair.evidence.set(label, (pair.evidence.get(label) ?? 0) + 1);
             pairs.set(key, pair);
           }
-          return <details key={route.id}>
+          const remember = (origin?: string) => plot && followLink(key, route, plot.path, { generation: map.generation, sample }, origin);
+          return <details key={route.id} {...linkControls}>
             <summary>
               {direction && <strong className="td-coast-import">{direction} </strong>}
               <span>{other} · Code link</span>
@@ -918,9 +992,15 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
               const label = from === plot?.path ? 'Trace outgoing pipe' : 'Trace incoming pipe';
               return <button type="button" key={from} className="td-trace-pipe" aria-label={label + ' ' + from + ' → ' + to}
                 aria-pressed={trace?.id === route.id && trace.from === from}
-                onClick={() => setTrace({ graph, id: route.id, from })}>{label}</button>;
+                onClick={() => {
+                  remember(from);
+                  setTrace({ graph, id: route.id, from });
+                }}>{label}</button>;
             })}
-            <button type="button" onClick={() => guide(other)}>Guide me to {other}</button>
+            <button type="button" onClick={() => {
+              remember();
+              guide(other);
+            }}>Guide me to {other}</button>
             {[...pairs].map(([key, { source, target, evidence }]) => {
               const label = source + ' → ' + target;
               return <div key={key} role="group" aria-label={label}>
@@ -1185,7 +1265,7 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
     <GuidedWalk opening={opening} unavailable={replay || !!(projectWork?.readMap && !reader)} overview={overview} review={review} plots={stops} graphics={graphics} start={start}
     operator={!journey && operator && operator.actorId === traveller?.actor.id ? operator.state : undefined}
     held={held} carried={stance?.keys} bookmark={location.bookmark} exit={exit} traveller={continuous || !actorsAvailable || replay ? undefined : traveller} boats={boats}
-    village={{ posts: everyone, matched, benches, attending, stand: setDoorstep, workspace, projects: !!projectTravel, graph: gateSample.length ? beyond.world : map, journey, follow, region, settle,
+    village={{ posts: everyone, matched, benches, attending, stand: setDoorstep, workspace, projects: !!projectTravel, graph: gateSample.length ? beyond.world : map, journey, follow, region: walked, settle,
       enterRegion,
       rememberGate: value && !value.source && projectWork?.rememberGate
         ? gate => {
@@ -1200,7 +1280,7 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
         {requests && <button type="button" onClick={event => requests(event.currentTarget)}>Requests</button>}
       </>,
       inner: site => site.entry && memberPlace(projectTravel?.places, projectTravel?.currentId, site.entry)?.label,
-      shop: actorsAvailable && !replay && owner ? [owner, ...team].filter(row => !follow?.destination || row !== follow.target) : [], harbor, gate, arrive, guide, navigation, directoryStatus, search, symbols }}
+      shop: actorsAvailable && !replay && owner ? [owner, ...team].filter(row => !follow?.destination || row !== follow.target) : [], harbor, gate, arrive, guide, navigation, landing, directoryStatus, search, symbols }}
     residents={residents} visitResident={id => {
       const post = life.posts.find(({ row }) => row.actor.id === id);
       if (post) region.go(post.visit.key);
