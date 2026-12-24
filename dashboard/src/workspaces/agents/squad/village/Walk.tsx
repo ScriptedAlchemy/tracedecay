@@ -86,6 +86,8 @@ type GuidedProps = {
     arrive: (id: string) => void;
     harbor: ReactNode;
     navigation?: ReactNode;
+    /** A followed link that is no longer verified, and the way back to where it was followed. */
+    landing?: ReactNode;
     directoryStatus?: ReactNode;
     search?: ReactNode;
     shop: readonly Resident[];
@@ -835,6 +837,7 @@ export function GuidedWalk({
         {region?.course && <div className="td-coast-pages">
           <button type="button" aria-disabled={false} onClick={() => interrupt.current()}>Stop walking</button>
         </div>}
+        {village.landing}
         {destinations.length > 0 && (
           <label className="td-walk-footpath"><span aria-hidden="true">Walk to</span>
             <select aria-label="Walk to another door" value="" onChange={event => {
