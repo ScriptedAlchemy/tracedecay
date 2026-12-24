@@ -1,8 +1,9 @@
 import { realpathSync } from 'node:fs';
-import { lstat, readFile, realpath, stat } from 'node:fs/promises';
+import { lstat, readFile, stat } from 'node:fs/promises';
 import { isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 import * as Effect from 'effect/Effect';
-import { git } from './git.mjs';
+import { physicalPath } from './checkoutRoot.ts';
+import { git, gitLines } from './git.mjs';
 import { queryCheckout } from './standaloneIdentity.ts';
 import { drain } from './codeEngines.mjs';
 import { folderMark, isLinked } from './repositoryMark.mjs';
@@ -28,6 +29,8 @@ const attempt = work => Effect.tryPromise({ try: work, catch: error => error });
 const entryAt = path => attempt(() => lstat(path)).pipe(Effect.catch(error =>
   error.code === 'ENOENT' || error.code === 'ENOTDIR' ? Effect.succeed(null) : Effect.fail(error)));
 
+const gitPath = (cwd, args) => git(cwd, args, { requireUtf8: true }).pipe(Effect.map(stdout => gitLines(stdout)[0] ?? ''));
+
 const leaves = path => path === '..' || path.startsWith('..' + sep) || isAbsolute(path);
 
 /**
@@ -36,8 +39,8 @@ const leaves = path => path === '..' || path.startsWith('..' + sep) || isAbsolut
  */
 export const checkoutMark = Effect.fn('TraceDecay.checkoutMark')(function* ({ root, commonDirectory }) {
   if (!(yield* isLinked(root, commonDirectory))) return { id: yield* folderMark(commonDirectory) };
-  const own = (yield* git(root, ['rev-parse', '--path-format=absolute', '--absolute-git-dir'])).trim();
-  return { id: yield* folderMark(yield* attempt(() => realpath(own))), linked: true };
+  const own = yield* gitPath(root, ['rev-parse', '--path-format=absolute', '--absolute-git-dir']);
+  return { id: yield* folderMark(yield* attempt(() => physicalPath(own))), linked: true };
 });
 
 /** The folder as the disk spells it, without links. One that cannot be resolved keeps its name. */
@@ -64,7 +67,7 @@ export const withheldCheckouts = Effect.fn('TraceDecay.withheldCheckouts')(funct
   const found = yield* attempt(() => stat(file)).pipe(Effect.catch(error => error.code === 'ENOENT' ? Effect.succeed(null) : Effect.fail(error)));
   if (!found?.isFile()) return () => false;
   if (found.size > projectFileBytes) return yield* Effect.fail(new Error('t3.json is too large to read'));
-  base ??= yield* attempt(() => realpath(project));
+  base ??= yield* attempt(() => physicalPath(project));
   const text = yield* attempt(() => readFile(file, 'utf8'));
   const listed = yield* Effect.try(() => lenientJson(text)?.ignoreRepositories).pipe(Effect.orElseSucceed(() => undefined));
   const named = (Array.isArray(listed) ? listed : []).filter(entry => typeof entry === 'string');
@@ -98,7 +101,7 @@ export const proveMember = Effect.fn('TraceDecay.proveMember')(function* (root, 
   const folder = join(root, path);
   const entry = yield* entryAt(folder);
   if (!entry) return { closed: 'missing' };
-  if (entry.isSymbolicLink() || (yield* attempt(() => realpath(folder))) !== folder) return { closed: 'outside' };
+  if (entry.isSymbolicLink() || (yield* attempt(() => physicalPath(folder))) !== folder) return { closed: 'outside' };
   const pointer = entry.isDirectory() && (yield* entryAt(join(folder, '.git')));
   if (!pointer) return { closed: entry.isDirectory() && (yield* isBare(folder)) ? 'bare' : 'not-initialised' };
   if (pointer.isSymbolicLink()) return { closed: 'unproven' };
@@ -106,11 +109,11 @@ export const proveMember = Effect.fn('TraceDecay.proveMember')(function* (root, 
   if (checkout.root !== folder) return { closed: 'unproven' };
   if (pointer.isDirectory())
     return checkout.commonDirectory === join(folder, '.git') ? { checkout } : { closed: 'unproven' };
-  const own = (yield* git(folder, ['rev-parse', '--path-format=absolute', '--absolute-git-dir'])).trim();
-  if ((yield* attempt(() => realpath(own))) !== checkout.commonDirectory) return { closed: 'worktree' };
+  const own = yield* gitPath(folder, ['rev-parse', '--path-format=absolute', '--absolute-git-dir']);
+  if ((yield* attempt(() => physicalPath(own))) !== checkout.commonDirectory) return { closed: 'worktree' };
   // A submodule's repository names its folder in core.worktree.
-  const named = (yield* git(own, ['--git-dir', own, 'rev-parse', '--show-toplevel'])).trim();
-  return (yield* attempt(() => realpath(named))) === folder ? { checkout } : { closed: 'unproven' };
+  const named = yield* gitPath(own, ['--git-dir', own, 'rev-parse', '--show-toplevel']);
+  return (yield* attempt(() => physicalPath(named))) === folder ? { checkout } : { closed: 'unproven' };
 }, Effect.catch(error => error.code === 'ETIMEDOUT' ? Effect.fail(error) : Effect.succeed({ closed: 'unreadable' })));
 
 const readIndex = root => git(root, ['ls-files', '--stage', '-z']).pipe(Effect.map(listed => {

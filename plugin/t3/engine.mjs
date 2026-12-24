@@ -22,6 +22,7 @@ import { DeadlineExceeded } from './src/core/deadline.ts';
 import { workerReads } from './src/core/readLimits.ts';
 import { observeCheckout } from './src/core/standaloneIdentity.ts';
 import { acquireReader } from './src/core/standaloneQuerySession.ts';
+import { physicalPath, physicalPathSync } from './src/core/checkoutRoot.ts';
 import { git } from './src/core/git.mjs';
 import { readFileChange, readProposal } from './src/core/fileChange.mjs';
 import { capture, digest, extensions, logicalPath, nameScorer, placeSuffix, readHead, readSource, sample, searchTerms,
@@ -106,8 +107,8 @@ function sameCheckout(a, b) {
 const unavailableImpact = Effect.fn('TraceDecay.unavailableImpact')(function* (root, path) {
   const file = join(root, path);
   const stat = yield* Effect.tryPromise({ try: async () =>
-    await realpath(file) === file ? lstat(file) : null, catch: error => error,
-  }).pipe(Effect.catchIf(error => error.code === 'ENOENT', () => Effect.succeed(null)));
+    await physicalPath(file) === file ? lstat(file) : null, catch: error => error,
+  }).pipe(Effect.catchIf(error => error.code === 'ENOENT' || error.code === 'EILSEQ', () => Effect.succeed(null)));
   if (!stat) return { state: 'missing' };
   if (stat.isDirectory()) return { state: 'invalid-path' };
   if (!stat.isFile()) return unavailable;
@@ -311,7 +312,7 @@ function directoryEntries(paths, directory, changed, search, offset, filesOnly, 
 const measureEntries = (root, entries) => Effect.forEach(entries, entry => Effect.tryPromise(async () => {
   if (entry.folder || source(entry.path)) return;
   const path = join(root, entry.path);
-  if (await realpath(path) !== path) return;
+  if (await physicalPath(path) !== path) return;
   const stat = await lstat(path);
   if (stat.isFile() && Number.isSafeInteger(stat.size)) entry.bytes = stat.size;
 }).pipe(Effect.ignore), { concurrency: sample.concurrency, discard: true });
@@ -341,7 +342,7 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
   const checkout = placed && selection ? {
     id: mark,
     /** Whether a Git folder still stands anywhere in the project's folder. */
-    seek: id => Effect.runPromise(seekCheckout(realpathSync.native(projectFolder), id)),
+    seek: async id => Effect.runPromise(seekCheckout(await physicalPath(projectFolder), id)),
     commits: () => Effect.runPromise(markCommits(root)),
     holds: commit => Effect.runPromise(holdsCommit(root, commit)),
     shallow: () => Effect.runPromise(isShallow(root)),
@@ -365,7 +366,7 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
   if (!branches && directory) {
     const folder = join(root, directory);
     const valid = yield* Effect.tryPromise(async () =>
-      await realpath(folder) === folder && (await lstat(folder)).isDirectory()).pipe(Effect.orElseSucceed(() => false));
+      await physicalPath(folder) === folder && (await lstat(folder)).isDirectory()).pipe(Effect.orElseSucceed(() => false));
     if (!valid) return unavailable;
   }
   const run = (...args) => git(root, args);
@@ -743,7 +744,7 @@ const proveLineage = Effect.fn('TraceDecay.proveLineage')(function* (root, check
 
 function folderBinding(root) {
   try {
-    if (isAbsolute(root) && realpathSync.native(root) === root &&
+    if (isAbsolute(root) && physicalPathSync(root) === root &&
         !lstatSync(join(root, '.git'), { throwIfNoEntry: false })) return directoryIdentity(root);
   } catch {}
   return null;
@@ -758,7 +759,7 @@ const workspacePage = Effect.fn('TraceDecay.workspacePage')(function* ({ root, i
   if (!identity || branches || (directory && !directory.split('/').every(visible))) return unavailable;
   const folder = join(root, directory);
   const present = () => Effect.sync(() => {
-    try { return folderBinding(root) === identity && realpathSync.native(folder) === folder && directoryIdentity(folder); } catch { return false; }
+    try { return folderBinding(root) === identity && physicalPathSync(folder) === folder && directoryIdentity(folder); } catch { return false; }
   });
   const before = yield* present();
   if (!before) return unavailable;
@@ -823,7 +824,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     owner.start(lookup(workspaceRoot).pipe(Effect.catch(() => Effect.succeed(undefined))));
   function present({ root, rootIdentity, commonDirectory, commonIdentity }) {
     try {
-      return realpathSync.native(root) === root && directoryIdentity(root) === rootIdentity &&
+      return physicalPathSync(root) === root && directoryIdentity(root) === rootIdentity &&
         directoryIdentity(commonDirectory) === commonIdentity;
     } catch {
       return false; // A removed checkout no longer owns a retained generation.
@@ -940,7 +941,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       // Release an invalidated physical checkout without disturbing its peers.
       // realpath also handles a registered alias whose target was replaced.
       let root = checkoutPath;
-      try { root = realpathSync.native(worktreePath); } catch { /* The path was removed. */ }
+      try { root = physicalPathSync(worktreePath); } catch { /* The path was removed. */ }
       yield* engines.release(root);
       return null;
     });
@@ -1446,7 +1447,7 @@ const placeBoundary = Effect.fn('TraceDecay.placeBoundary')(function* (root, pat
   if (!names.split('\0').includes(path)) return unavailable;
   const file = join(root, path);
   return yield* Effect.tryPromise({ try: async () => {
-    if (await realpath(dirname(file)) !== dirname(file)) return unavailable;
+    if (await physicalPath(dirname(file)) !== dirname(file)) return unavailable;
     const stat = await lstat(file, { bigint: true });
     if (stat.isSymbolicLink()) {
       const target = await readlink(file);

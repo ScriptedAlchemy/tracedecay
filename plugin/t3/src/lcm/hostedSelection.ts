@@ -1,10 +1,10 @@
 import type * as Effect from 'effect/Effect';
-import { maxSingleStepSources, maxSummarySources, type SummaryCoverage } from './hostedDefinition.ts';
+import { maxSingleStepSources, maxSummarySources, type HostedSummaryRecord, type SummaryCoverage } from './hostedDefinition.ts';
 import { planHostedSummary, workflowSourceBytes } from './hostedWorkflow.ts';
 import { citationKey, digest, type readRunSources, type Source } from './hostedEvidence.ts';
 
 type RunEvidence = NonNullable<Effect.Success<ReturnType<typeof readRunSources>>>;
-type Citation = Source['citation'];
+type SavedSources = Pick<typeof HostedSummaryRecord.Type, 'sources' | 'coverage' | 'verbatim' | 'citationFormat'>;
 type Coverage = typeof SummaryCoverage.Type;
 
 export function summaryExcerpt(text: string, end: number) {
@@ -102,9 +102,13 @@ const quotedMarker = /\[(?:redacted|omitted)\]/iu;
  * before it hashed it, and that text cannot be rebuilt. A whole message may then differ only as often as the
  * record says it was masked. A clipped one may always differ, because its mask can lie past the cut.
  * The record does not say which messages were masked, so an edit of the same length can hide behind a mask.
+ *
+ * Without `citationFormat` the digest and offsets describe the text after its line endings became LF. A
+ * carriage return inside the cited span shifts every later offset, so that citation is refused. One past
+ * the cut leaves the span in place, and the whole message is then compared in its LF form.
  */
 export function revalidateSummarySources(
-  evidence: RunEvidence, citations: readonly Citation[], coverage: Coverage, verbatim: boolean,
+  evidence: RunEvidence, { sources: citations, coverage, verbatim, citationFormat }: SavedSources,
 ) {
   const current = verbatim ? evidence : { ...evidence,
     sources: evidence.sources.filter(({ citation, text }) => citation.role !== 'tool' || !quotedMarker.test(text)) };
@@ -115,7 +119,9 @@ export function revalidateSummarySources(
     const full = byItem.get(citation.itemId);
     if (!full || citation.end > full.citation.end || (sources.at(-1)?.citation.ordinal ?? -1) >= citation.ordinal) return null;
     const source = excerpt(full, citation.end);
-    if (source.citation.digest !== citation.digest) {
+    if (citationFormat !== 'raw' && source.text.includes('\r')) return null;
+    const heldDigest = citationFormat === 'raw' ? full.citation.digest : digest(full.text.replace(/\r\n?/g, '\n'));
+    if (heldDigest !== citation.digest) {
       if (verbatim) return null;
       changed++;
       if (citation.end === full.citation.end) changedWhole++;

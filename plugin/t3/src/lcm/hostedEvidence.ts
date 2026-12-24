@@ -139,7 +139,7 @@ const readRecord = Effect.fn('TraceDecay.summaryEvidenceRecord')(function* (
     if (characters > maxRecordCharacters) return yield* evidenceLimit();
     if (kind === 'turn-item' && complete && header === undefined) return yield* parseError();
     if (complete) return chunks.join('');
-    // The host offsets use SQLite characters. The citation below uses UTF-16 against sanitized text.
+    // The host offsets use SQLite characters. The citation below uses UTF-16 against the unchanged text.
     offset = end;
   }
 });

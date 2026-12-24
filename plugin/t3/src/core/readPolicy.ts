@@ -1,9 +1,10 @@
 import { constants } from 'node:fs';
-import { lstat, open, readdir, readlink, realpath } from 'node:fs/promises';
+import { lstat, open, readdir, readlink } from 'node:fs/promises';
 import { isAbsolute, join, sep } from 'node:path';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
-import { git } from './git.mjs';
+import { physicalPath } from './checkoutRoot.ts';
+import { git, gitLines } from './git.mjs';
 import { isBare, tracksInside, withheldCheckouts } from './memberCheckouts.mjs';
 import { codePath } from './path.ts';
 
@@ -207,11 +208,11 @@ const readPinned = (absolute: string, identity: Identity) => Effect.acquireUseRe
 export const makeReadPolicy = Effect.fn('TraceDecay.makeReadPolicy')(function* (checkoutPath: string, projectFolder?: string) {
   if (typeof checkoutPath !== 'string' || !checkoutPath || checkoutPath.includes('\0')
     || Buffer.byteLength(checkoutPath) > maxPathBytes) return yield* invalidInput();
-  const root = yield* fsTry(() => realpath(checkoutPath)).pipe(Effect.mapError(error =>
+  const root = yield* fsTry(() => physicalPath(checkoutPath)).pipe(Effect.mapError(error =>
     absent(error) ? invalidInput() : unavailable()));
-  const top = yield* git(root, ['rev-parse', '--path-format=absolute', '--show-toplevel']).pipe(Effect.mapError(error =>
+  const top = yield* git(root, ['rev-parse', '--path-format=absolute', '--show-toplevel'], { requireUtf8: true }).pipe(Effect.mapError(error =>
     code(error) === 128 ? invalidInput() : gitFailure(error)));
-  const canonicalTop = yield* fsTry(() => realpath(top.trim())).pipe(Effect.mapError(unavailable));
+  const canonicalTop = yield* fsTry(() => physicalPath(gitLines(top)[0] ?? '')).pipe(Effect.mapError(unavailable));
   if (canonicalTop !== root) return yield* invalidInput();
 
   const issued = new WeakMap<Inspection, { absolute: string; identity: Identity }>();

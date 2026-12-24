@@ -1,9 +1,11 @@
+import { isUtf8 } from 'node:buffer';
+import { realpathSync } from 'node:fs';
 import { lstat, realpath } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { toUSVString } from 'node:util';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
-import { git } from './git.mjs';
+import { git, gitLines } from './git.mjs';
 
 // A standalone command names its checkout explicitly. The checkout is the
 // working-tree top level itself: a path inside a checkout is refused with the
@@ -51,14 +53,29 @@ const gitUnavailable = (searched: string) => refuse(searched, 'git-unavailable',
   `Run \`git -C ${quote(searched)} rev-parse --show-toplevel\` to see why Git could not read the checkout, then rerun standalone.mjs ${quote(searched)}.`);
 
 const revParse = (cwd: string, args: ReadonlyArray<string>) =>
-  git(cwd, ['rev-parse', ...args], { maxBuffer: 1 << 20 }).pipe(Effect.match({
+  git(cwd, ['rev-parse', ...args], { maxBuffer: 1 << 20, requireUtf8: true }).pipe(Effect.match({
     onSuccess: stdout => ({ code: 0, stdout, stderr: '' }),
     onFailure: error => ({ code: error.code, stdout: error.stdout ?? '', stderr: error.stderr ?? '' }),
   }));
 
-const lines = (stdout: string) => stdout.replace(/\r?\n$/, '').split(/\r?\n/);
+/**
+ * The physical path, only when a string can name it exactly. Node replaces bytes
+ * that are not UTF-8 with U+FFFD, and that spelling can name another directory.
+ */
+export const physicalPath = async (path: string) => exactPath(await realpath(wellFormed(path), { encoding: 'buffer' }));
+export const physicalPathSync = (path: string) => exactPath(realpathSync.native(wellFormed(path), { encoding: 'buffer' }));
 
-const canonical = (path: string) => Effect.tryPromise({ try: () => realpath(path), catch: error => error });
+const notUtf8 = () => Object.assign(new Error('The path is not valid UTF-8'), { code: 'EILSEQ' });
+function wellFormed(path: string) {
+  if (toUSVString(path) !== path) throw notUtf8();
+  return path;
+}
+function exactPath(bytes: Buffer) {
+  if (!isUtf8(bytes)) throw notUtf8();
+  return bytes.toString('utf8');
+}
+
+const canonical = (path: string) => Effect.tryPromise({ try: () => physicalPath(path), catch: error => error });
 
 export const isCheckoutArgument = (argument: unknown): argument is string => typeof argument === 'string' &&
   argument !== '' && !argument.includes('\0') && Buffer.byteLength(argument) <= maxPathBytes && toUSVString(argument) === argument;
@@ -76,7 +93,7 @@ export const resolveCheckout = Effect.fn('TraceDecay.resolveCheckout')(function*
   if (!valid) return yield* missing('invalid-input');
   const searched = yield* canonical(named).pipe(Effect.mapError(error => {
     const code = (error as { code?: unknown } | null)?.code;
-    return missing(code === 'ENOENT' || code === 'ENOTDIR' || code === 'ELOOP' ? 'invalid-input' : 'unavailable');
+    return missing(code === 'ENOENT' || code === 'ENOTDIR' || code === 'ELOOP' || code === 'EILSEQ' ? 'invalid-input' : 'unavailable');
   }));
   const entry = yield* Effect.tryPromise({ try: () => lstat(searched), catch: () => missing('unavailable') });
   if (!entry.isDirectory()) return yield* refuse(searched, 'not-directory',
@@ -87,7 +104,7 @@ export const resolveCheckout = Effect.fn('TraceDecay.resolveCheckout')(function*
   ]);
   if (kind.code === 128 && /not a git repository/i.test(kind.stderr)) return yield* refuse(searched, 'not-git',
     `Run \`git init\` in ${quote(searched)} or run standalone.mjs with the root of an existing Git checkout.`);
-  const [bare, insideGitDirectory, common] = lines(kind.stdout);
+  const [bare, insideGitDirectory, common] = gitLines(kind.stdout);
   if (kind.code !== 0 || !common) return yield* gitUnavailable(searched);
   if (bare === 'true') return yield* refuse(searched, 'bare',
     `Run \`git -C ${quote(searched)} worktree add <path>\` and then run standalone.mjs <path>; a bare repository has no working tree.`);
@@ -95,7 +112,7 @@ export const resolveCheckout = Effect.fn('TraceDecay.resolveCheckout')(function*
     `Run standalone.mjs with the working tree that owns the Git directory ${quote(searched)}, not the Git directory itself.`);
 
   const top = yield* revParse(searched, ['--path-format=absolute', '--show-toplevel']);
-  const toplevel = lines(top.stdout)[0];
+  const toplevel = gitLines(top.stdout)[0];
   if (top.code !== 0 || !toplevel) return yield* gitUnavailable(searched);
   const root = yield* canonical(toplevel).pipe(Effect.mapError(() => gitUnavailable(searched)));
   if (root !== searched) return yield* refuse(searched, 'inside-checkout',
@@ -103,7 +120,7 @@ export const resolveCheckout = Effect.fn('TraceDecay.resolveCheckout')(function*
   const commonDirectory = yield* canonical(common).pipe(Effect.mapError(() => gitUnavailable(searched)));
 
   const current = yield* revParse(root, ['--verify', '--quiet', '--end-of-options', 'HEAD^{commit}']);
-  const head = lines(current.stdout)[0] ?? '';
+  const head = gitLines(current.stdout)[0] ?? '';
   // Exit 1 without output is an unborn branch.
   if (current.code === 1 && head === '') return { root, commonDirectory, head: null } satisfies Checkout;
   if (current.code !== 0 || !objectId.test(head)) return yield* gitUnavailable(root);
@@ -123,7 +140,7 @@ export const resolveRevision = Effect.fn('TraceDecay.resolveRevision')(function*
     },
   });
   const found = yield* revParse(checkoutPath, ['--verify', '--quiet', '--end-of-options', `${ref}^{commit}`]);
-  const oid = lines(found.stdout)[0] ?? '';
+  const oid = gitLines(found.stdout)[0] ?? '';
   if (found.code === 1 && oid === '') return yield* new RevisionError({
     reason: 'unresolved-revision',
     diagnostic: {

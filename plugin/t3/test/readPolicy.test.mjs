@@ -55,6 +55,16 @@ const refused = async (path, expected) => {
   assert.deepEqual(failure(read), { _tag: 'FeatureProjectStorageError', ...expected }, path);
 };
 
+test('reads a checkout whose name ends in a carriage return', { skip: process.platform === 'win32' }, async () => {
+  const named = join(base, 'returned\r');
+  await mkdir(named);
+  await git(named, 'init', '-q');
+  await writeFile(join(named, 'file.ts'), 'export {};\n');
+  await git(named, 'add', 'file.ts');
+  const { readAllowed } = await Effect.runPromise(makeReadPolicy(named));
+  assert.equal(decoder.decode(await Effect.runPromise(readAllowed('file.ts'))), 'export {};\n');
+});
+
 test('classifies each class from the repository and the filesystem', async () => {
   const p = await policy();
   const cases = {

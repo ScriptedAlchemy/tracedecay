@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
-import { lstat, open, realpath } from 'node:fs/promises';
+import { lstat, open } from 'node:fs/promises';
 import { basename, isAbsolute, join, resolve } from 'node:path';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
+import { physicalPath } from './checkoutRoot.ts';
 import { checkoutMembers, folderCensus, proveMember, submodulePaths, withheldCheckouts, type MemberRow } from './memberCheckouts.mjs';
 import { checkoutIdentity, queryCheckout, type CheckoutIdentity } from './standaloneIdentity.ts';
 
@@ -53,7 +54,7 @@ const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(va
 // A folder without Git is known by its physical directory, as a checkout is.
 const folderPlace = (named: string) => Effect.tryPromise({
   try: async (): Promise<Place | null> => {
-    const root = await realpath(resolve(named));
+    const root = await physicalPath(resolve(named));
     const { dev, ino, birthtimeNs } = await lstat(root, { bigint: true });
     if (await lstat(join(root, '.git')).catch((error: { code?: unknown }) => {
       if (error.code === 'ENOENT') return null;

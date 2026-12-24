@@ -618,7 +618,7 @@ const summarizeCompletedRun = defineFeatureTask({
     const promptLimit = recovered?.workflow?.promptLimit ?? limits.promptLimit;
     const budget = workflowSourceBytes(promptLimit);
     const selected = recovered
-      ? revalidateSummarySources(evidence, recovered.sources, recovered.coverage, recovered.verbatim === true)
+      ? revalidateSummarySources(evidence, recovered)
       : configuration.multiStep ? selectWorkflowSources(evidence, promptLimit) : selectSummarySources(evidence, budget);
     if (!selected) return skipped(recovered ? 'sources-changed' : 'prompt-limit');
     const [head, ...tail] = selected.sources;
@@ -628,6 +628,8 @@ const summarizeCompletedRun = defineFeatureTask({
     const optIn = optInKey(state);
     const { coverage } = selected;
     const verbatim = !recovered || recovered.verbatim === true;
+    // A saved plan keeps the format of its paid steps.
+    const citationFormat = recovered ? recovered.citationFormat : 'raw' as const;
     const lineage = { sources: citations, coverage, policyVersion: summaryPolicyVersion,
       ...(restarted !== undefined && { restart: restarted }) } as const;
     const interval = intervalKey(scope, checkout, lineage, optIn);
@@ -647,7 +649,7 @@ const summarizeCompletedRun = defineFeatureTask({
     const reservation = {
       status: 'reserved', scope, checkout, interval, policyVersion: summaryPolicyVersion,
       sources: citations, coverage, runId: run.id, ordinal: run.ordinal, modelSelection,
-      ...(verbatim && { verbatim }),
+      ...(verbatim && { verbatim }), ...(citationFormat && { citationFormat }),
       ...(workflow && { workflow }), ...(restarted !== undefined && { restart: restarted }),
     } as const satisfies RecordValue;
     if (!recordIs(reservation) || !storageValueIs(reservation)) return skipped('evidence-limit');
@@ -789,7 +791,7 @@ const summarizeCompletedRun = defineFeatureTask({
         return null;
       }
       const fresh = yield* readRunSources(refreshed, freshRun, configuration.includeTools);
-      if (!fresh || !revalidateSummarySources(fresh, citations, coverage, verbatim)) {
+      if (!fresh || !revalidateSummarySources(fresh, reservation)) {
         sourcesChanged = true;
         return null;
       }
@@ -1158,7 +1160,7 @@ const verifySummarySources = Effect.fn('TraceDecay.verifySummarySources')(functi
       DateTime.toEpochMillis(run.completedAt) <= read.enabledAt) return staleRead;
   const current = yield* readRunSources(read.workspace, run, read.domain.configuration.enabled && read.domain.configuration.includeTools).pipe(Effect.catch(error =>
     ['invalid-input', 'not-found', 'internal'].includes(error.reason) ? Effect.succeed(null) : Effect.fail(error)));
-  const verified = current === null ? null : revalidateSummarySources(current, value.sources, value.coverage, value.verbatim === true);
+  const verified = current === null ? null : revalidateSummarySources(current, value);
   return verified === null ? staleRead : { state: 'ready', completedAt: DateTime.formatIso(run.completedAt), ...verified } as const;
 });
 

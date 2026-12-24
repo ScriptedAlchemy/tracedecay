@@ -1,10 +1,9 @@
-import { realpath } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { captureCursor, ConversationError, conversationId, exchangeRequest, hash } from '../lcm/standaloneConversation.ts';
 import { captureHistory, parseHistoryFrame } from '../standaloneHistory.ts';
-import { isCheckoutArgument } from './checkoutRoot.ts';
+import { isCheckoutArgument, physicalPath } from './checkoutRoot.ts';
 import { isRetainableMessage, maxMessageCharacters } from './messageText.ts';
 import { checkoutIdentity, queryCheckout } from './standaloneIdentity.ts';
 
@@ -126,12 +125,12 @@ export const captureHook = Effect.fn('TraceDecay.captureHook')(function* (
   if (!isAbsolute(history)) return yield* invalid();
   const payload = yield* parseHistoryFrame(frame);
   const { cwd, sessionId, event, nativeId, message } = yield* providers[provider](payload);
-  const directory = yield* Effect.tryPromise({ try: () => realpath(dirname(history)), catch: denied });
+  const directory = yield* Effect.tryPromise({ try: () => physicalPath(dirname(history)), catch: denied });
   const file = join(directory, basename(history));
   let admitted = false;
   const checkout = Effect.gen(function* () {
     const { root: physical, checkoutId } = yield* (admitted ? queryCheckout(root) : checkoutIdentity(root));
-    const eventDirectory = yield* Effect.tryPromise({ try: () => realpath(cwd), catch: denied });
+    const eventDirectory = yield* Effect.tryPromise({ try: () => physicalPath(cwd), catch: denied });
     if (eventDirectory !== physical) return yield* denied();
     const path = relative(physical, directory);
     const outside = isAbsolute(path) || path === '..' || path.startsWith('..' + sep);

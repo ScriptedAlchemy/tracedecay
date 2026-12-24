@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto';
-import { lstat, readFile, readlink, realpath } from 'node:fs/promises';
+import { lstat, readFile, readlink } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
-import { isCheckoutArgument, resolveCheckout } from './checkoutRoot.ts';
-import { git } from './git.mjs';
+import { isCheckoutArgument, physicalPath, resolveCheckout } from './checkoutRoot.ts';
+import { git, gitLines } from './git.mjs';
 
 // Standalone scope is physical, not a path. A repository recreated at the same
 // path, or reached through a symlink alias, must not share another checkout's
@@ -39,7 +39,7 @@ type Stamp = { readonly path: string; readonly dev: bigint; readonly ino: bigint
 // no longer resolves to itself reads as a replacement.
 const stamp = (path: string, checkoutPath: string) => Effect.tryPromise({
   try: async (): Promise<Stamp | null> => {
-    const physical = await realpath(path);
+    const physical = await physicalPath(path);
     const stat = await lstat(physical, { bigint: true });
     return stat.isDirectory() ? { path: physical, dev: stat.dev, ino: stat.ino, birthtimeNs: stat.birthtimeNs } : null;
   },
@@ -90,7 +90,7 @@ const gitEntry = (root: string) => Effect.tryPromise({
     if (!stat) return 'absent';
     const id = `${stat.mode}:${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
     if (stat.isDirectory()) return id;
-    const content = stat.isSymbolicLink() ? Buffer.from(await readlink(path))
+    const content = stat.isSymbolicLink() ? await readlink(path, { encoding: 'buffer' })
       : stat.isFile() && stat.size <= gitfileBytes ? await readFile(path) : Buffer.alloc(0);
     return [id, stat.size, stat.mtimeNs, stat.ctimeNs, createHash('sha256').update(content).digest('hex')].join(':');
   },
@@ -116,10 +116,10 @@ const topology = Effect.fn('TraceDecay.checkoutTopology')(function* (named: stri
     const after = yield* stamp(named, before.path).pipe(Effect.option);
     return after._tag === 'Some' && same(before, after.value) ? null : yield* changed(before.path);
   });
-  const paths = yield* git(before.path, ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'])
+  const paths = yield* git(before.path, ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'], { requireUtf8: true })
     .pipe(Effect.catchIf(error => error.code !== 'ETIMEDOUT', () => Effect.succeed(null)));
   if (paths === null) return yield* refused;
-  const [top, common, extra] = paths.replace(/\r?\n$/, '').split(/\r?\n/);
+  const [top, common, extra] = gitLines(paths);
   if (!top || !common || extra !== undefined) return yield* refused;
   const checkout = yield* stamp(top, before.path);
   if (directoryId(checkout) !== directoryId(before)) return yield* refused;

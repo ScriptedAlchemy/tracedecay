@@ -17,9 +17,30 @@ test('hosted citations preserve mixed line endings and reject an edit after rest
   app.restart();
   const read = await app.read();
   assert.equal(read.state, 'ready');
+  assert.equal(read.summary.citationFormat, 'raw');
   assert.deepEqual(read.summary.sources.map(source => [source.start, source.end, source.digest]),
     [user, answer].map(text => [0, text.length, digest(text)]));
   app.rewriteLastAnswer(answer.replace('\rDone', '\nDone'));
+  assert.equal((await app.read()).state, 'stale');
+  assert.equal(app.requests.length, 1);
+});
+
+test('a beta.143 publication is served only while its LF offsets match the held text', async t => {
+  const answer = 'Done 🪴.\nChecked.';
+  const app = enabledFixture(t, { toolCount: 0, texts: { user: 'Keep the decision 🪴.', answer } });
+  await app.drain();
+  for (const [key, value] of app.rows().filter(([, value]) => value.status === 'published')) {
+    const { citationFormat, ...saved } = value;
+    assert.equal(citationFormat, 'raw');
+    assert.equal(saved.verbatim, true);
+    app.put(key, saved);
+  }
+  app.restart();
+  const read = await app.read();
+  assert.equal(read.state, 'ready');
+  assert.equal(read.summary.citationFormat, undefined);
+  // That release saved this same record for a CRLF answer.
+  app.rewriteLastAnswer(answer.replace('\n', '\r\n'));
   assert.equal((await app.read()).state, 'stale');
   assert.equal(app.requests.length, 1);
 });
