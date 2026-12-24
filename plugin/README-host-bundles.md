@@ -61,7 +61,9 @@ extension and its skill from that directory without copying them, so keep the di
 in place. After updating it or the CLI, restart Pi.
 
 If the Rust CLI registered Pi, [remove that registration](../docs/USER-GUIDE.md#move-pi-from-the-rust-cli)
-first. Its extension records nothing with the standalone CLI.
+first. Its extension records nothing with the standalone CLI, and its skill replaces the
+packaged one. Pi loads both without a conflict, so the current extension reports the
+leftover paths at the start of each session. Pi and event delivery keep working.
 
 ### Check Pi delivery
 

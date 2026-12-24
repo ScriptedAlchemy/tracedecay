@@ -1,5 +1,8 @@
 import { execFile, execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { realpathSync } from "node:fs";
+import { dirname, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent";
 
 const commands = new Map([
@@ -39,7 +42,24 @@ async function observe(payload: ReturnType<typeof lifecyclePayload>) {
   await run(payload.cwd, ["--hook", "pi"], undefined, JSON.stringify(payload));
 }
 
+// The Rust CLI's extension has no tool name in common with this one, so Pi loads
+// both without a conflict. Its skill also replaces the packaged one. Reporting this
+// from an event leaves Pi usable; an error while loading would stop Pi.
+function reportOtherInstallation(pi: ExtensionAPI) {
+  const root = realpathSync(dirname(fileURLToPath(import.meta.url))) + sep;
+  const stale = pi.getCommands()
+    .filter(({ name, source }) => (source === "extension" && name === "tracedecay-sync")
+      || (source === "skill" && name === "skill:tracedecay-cli"))
+    .map(({ sourceInfo }) => sourceInfo.path)
+    .filter((path) => !realpathSync(path).startsWith(root));
+  if (stale.length) {
+    throw new Error(`Pi still loads TraceDecay files from another installation: ${stale.join(", ")}. `
+      + "Remove them and restart Pi.");
+  }
+}
+
 export default function tracedecayExtension(pi: ExtensionAPI) {
+  pi.on("session_start", () => reportOtherInstallation(pi));
   pi.on("session_start", (event, ctx) =>
     observe(lifecyclePayload("session_start", ctx.sessionManager.getSessionId(), ctx.cwd, event.reason)));
   pi.on("agent_end", (_event, ctx) =>

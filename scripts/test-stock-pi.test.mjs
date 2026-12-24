@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { access, copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
@@ -84,6 +84,10 @@ async function operator(name) {
   };
 }
 
+// The environment in which the Rust CLI at this path manages Pi.
+const withRustCli = (options, cli) => ({ ...options, env: { ...options.env,
+  PATH: [dirname(resolve(cli)), hostBin, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter) } });
+
 const failures = stderr => stderr.split('\n').filter(line => line.startsWith('Extension error'));
 const events = ({ gaps }) => gaps.map(({ runId, gap }) => [runId.replace(/:id:[0-9a-f-]{36}$/, ''), gap]);
 const turnEvents = [['agent_end', 'source-unavailable'], ['session_start', 'source-unavailable']];
@@ -156,8 +160,7 @@ test('Pi moves from the Rust CLI registration to the standalone extension', asyn
   const rust = process.env.TD_RUST_CLI;
   assert.ok(rust, 'Set TD_RUST_CLI to a released Rust CLI.');
   const pi = await operator('upgrade');
-  const oldOptions = { ...pi.options, env: { ...pi.options.env,
-    PATH: [dirname(resolve(rust)), hostBin, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter) } };
+  const oldOptions = withRustCli(pi.options, rust);
   const settings = join(pi.agent, 'settings.json');
   const unrelated = join(pi.agent, 'extensions/note/index.ts');
   const owned = ['extensions/tracedecay/index.ts', 'skills/tracedecay-cli/SKILL.md'].map(name => join(pi.agent, name));
@@ -180,4 +183,43 @@ test('Pi moves from the Rust CLI registration to the standalone extension', asyn
   assert.deepEqual(failures(await pi.turn(session)), []);
   assert.equal((await pi.conversation(session, 'capture-status')).cursor, 2);
   assert.deepEqual(events(await pi.conversation(session, 'handoff')), turnEvents);
+});
+
+test('Pi names a leftover Rust CLI registration until it is removed', async () => {
+  const rust = process.env.TD_RUST_CLI;
+  assert.ok(rust, 'Set TD_RUST_CLI to a released Rust CLI.');
+  const pi = await operator('leftover');
+  // The old extension calls the binary that installed it. Removing that copy
+  // leaves what an operator has after replacing the Rust CLI.
+  const cli = join(scratch, 'leftover/rust/tracedecay');
+  await mkdir(dirname(cli));
+  await copyFile(rust, cli);
+  await run('tracedecay', ['install', '--agent', 'pi'], withRustCli(pi.options, cli));
+  await rm(dirname(cli), { recursive: true });
+  await pi.install();
+  const oldExtension = join(pi.agent, 'extensions/tracedecay');
+  const oldSkill = join(pi.agent, 'skills/tracedecay-cli');
+  const session = randomUUID();
+  await pi.conversation(session, 'capture-grant');
+
+  const both = failures(await pi.turn(session));
+  assert.equal(both.length, 1, both.join('\n'));
+  assert.ok(both[0].includes(join(oldExtension, 'index.ts')), both[0]);
+  assert.ok(both[0].includes(join(oldSkill, 'SKILL.md')), both[0]);
+  // The leftover neither blocks the current extension nor records an event twice.
+  assert.equal((await pi.conversation(session, 'capture-status')).cursor, 2);
+  assert.deepEqual(events(await pi.conversation(session, 'handoff')), turnEvents);
+
+  await rm(oldExtension, { recursive: true });
+  const skillOnly = failures(await pi.turn(session));
+  assert.equal(skillOnly.length, 1, skillOnly.join('\n'));
+  assert.equal(skillOnly[0].includes(oldExtension), false, skillOnly[0]);
+  assert.ok(skillOnly[0].includes(join(oldSkill, 'SKILL.md')), skillOnly[0]);
+
+  await rm(oldSkill, { recursive: true });
+  requests.length = 0;
+  assert.deepEqual(failures(await pi.turn(session)), []);
+  assert.ok(JSON.stringify(requests[0].messages).includes(join(extension, 'skill/SKILL.md')),
+    'Pi did not return to the packaged skill');
+  assert.equal((await pi.conversation(session, 'capture-status')).cursor, 6);
 });

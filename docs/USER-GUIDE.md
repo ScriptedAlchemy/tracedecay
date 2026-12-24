@@ -67,7 +67,9 @@ The Rust CLI installed its own Pi extension. It calls a hook command that the
 standalone application does not have, so it records nothing after the upgrade.
 Before removing the Rust CLI, run its `tracedecay uninstall --agent pi`. If that
 CLI is already gone, delete `extensions/tracedecay` and `skills/tracedecay-cli`
-from `~/.pi/agent`, or from the directory named by `PI_CODING_AGENT_DIR`. Then
+from `~/.pi/agent`, and from the directory named by `PI_CODING_AGENT_DIR` if you
+set one. While Pi still loads either one, the current extension reports its path
+at the start of each session. Then
 [install the current extension](../plugin/README-host-bundles.md#install-the-pi-extension)
 and grant capture for each session you want to record.
 
