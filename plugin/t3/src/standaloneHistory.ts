@@ -303,17 +303,22 @@ export const conversationHistory = Effect.fn('TraceDecay.conversationHistory')(f
     }
     return yield* applyRequest(db, scope, input);
   }));
-  // Withdrawal commits even when the journal is busy. Never acknowledge
-  // completed cleanup until a retry can remove every orphaned marker.
-  if ((input.operation === 'capture-grant' || input.operation === 'capture-revoke' || input.operation === 'erase' ||
-      (input.operation === 'import' && input.archive.scopeErased)) &&
-      (yield* database(() => lstatSync(file + '.hooks', { throwIfNoEntry: false })))) {
-    const { db, verifyIdentity } = yield* openHistoryFile(file, { create: false, write: false, busyTimeoutMs: 0 });
-    yield* database(() => db.exec('BEGIN'));
-    yield* requireCaptureLedger(db);
-    yield* verifyIdentity;
-    yield* forgetWithdrawn(file, db);
-    yield* database(() => db.exec('COMMIT'));
+  if (input.operation === 'capture-grant' || input.operation === 'capture-revoke' || input.operation === 'erase' ||
+      (input.operation === 'import' && input.archive.scopeErased)) {
+    const sweep = Effect.scoped(Effect.gen(function* () {
+      if (!(yield* database(() => lstatSync(file + '.hooks', { throwIfNoEntry: false })))) return;
+      const { db, verifyIdentity } = yield* openHistoryFile(file, { create: false, write: false, busyTimeoutMs: 0 });
+      yield* database(() => db.exec('BEGIN'));
+      yield* requireCaptureLedger(db);
+      yield* verifyIdentity;
+      yield* forgetWithdrawn(file, db);
+      yield* database(() => db.exec('COMMIT'));
+    }));
+    // Never hide a committed grant behind a cleanup error. Withdrawal and
+    // erasure must instead report incomplete cleanup so they can be retried.
+    yield* input.operation === 'capture-grant'
+      ? sweep.pipe(Effect.catch(() => Effect.logDebug('Hook cleanup deferred')))
+      : sweep;
   }
   return result;
 });

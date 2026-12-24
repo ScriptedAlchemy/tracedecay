@@ -727,6 +727,9 @@ test('a busy journal cannot move an in-flight hook to a replacement grant', asyn
     const refused = await deliver({ ...event, turn_id: 'old-grant' }, undefined, undefined, undefined,
       { NODE_OPTIONS: '--import ' + killHook, TD_KILL_PHASE: 'rotate' });
     assert.deepEqual(refused, { status: 1, receipt: { state: 'denied' } });
+    const renewed = conversation(session, 'capture-grant');
+    assert.equal(renewed.state, 'enabled');
+    assert.deepEqual(conversation(session, 'capture-status'), renewed);
   } finally {
     journal.close();
   }

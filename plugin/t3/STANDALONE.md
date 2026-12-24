@@ -319,7 +319,9 @@ including redactions. Each missing event advances the cursor once and appears
 as a `source-unavailable` gap with a `hook-lost:` run ID. `capture-status`
 lists up to 24 such gaps. `handoff` includes them in its usual recent window.
 
-Revoking, replacing a grant or erasing a session invalidates its markers and
+Replacing a grant invalidates its old markers immediately. If cleanup is
+busy, the command still returns the new enabled grant. Revoking a grant
+or erasing a session invalidates its markers and
 removes them before reporting success. If the journal is busy, withdrawal
 still commits. Retry the revoke or erase command after the conflict clears
 to finish cleanup. Moving or replacing the file breaks the binding. The
