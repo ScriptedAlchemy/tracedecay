@@ -30,6 +30,7 @@ on:
       - "scripts/extract-npm-pack-filename.py"
       - "scripts/check-github-hosted-runners.py"
       - "scripts/test-check-github-hosted-runners.py"
+      - "scripts/test-release-bazel-setup.py"
       - "scripts/package-dashboard.py"
       - "scripts/publish-npm-packages*.mjs"
       - "scripts/npm-registry-fixture.mjs"
@@ -72,6 +73,8 @@ jobs:
         run: |
           python3 scripts/test-check-github-hosted-runners.py
           python3 scripts/check-github-hosted-runners.py
+      - name: Test release Bazel setup from its sparse checkout
+        run: python3 scripts/test-release-bazel-setup.py
       - name: Install pinned actionlint
         run: |
           set -euo pipefail
