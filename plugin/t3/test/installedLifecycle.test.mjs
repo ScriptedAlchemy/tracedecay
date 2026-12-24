@@ -14,6 +14,13 @@ const pluginId = 'tracedecay/workspace';
 const projectId = 'installed-lifecycle';
 const path = 'src/worker.ts';
 
+function nativeWorker(workers) {
+  const entries = workers.statuses().filter(row => row.projectId === projectId && row.workerId === 'project');
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].status, 'running');
+  return entries[0];
+}
+
 async function records(file) {
   return (await readFile(file, 'utf8')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
 }
@@ -116,9 +123,7 @@ test('disable and reload during installed native indexing preserves durable know
       assert.equal(report.decisions[0].note, note);
       assert.equal(report.decisions[0].source, 'changed');
       assert.equal((yield* invoke(reloaded, 'code-query', query)).nodes[0].name, 'run');
-      const [entry] = workers.statuses();
-      assert.equal(workers.statuses().length, 1);
-      assert.notEqual(entry.generation, saved.worker);
+      assert.notEqual(nativeWorker(workers).generation, saved.worker);
       assert.equal((yield* Effect.promise(() => readdir(stageRoot))).length, 1);
     }));
     assert.deepEqual(await readdir(stageRoot), []);
@@ -158,9 +163,7 @@ test('disable and reload during installed native indexing preserves durable know
     const before = (yield* invoke(previous, 'impact', { path })).analysis;
     assert.equal(before.state, 'ready');
     assert.equal((yield* invoke(previous, 'code-query', query)).nodes[0].name, 'run');
-    const [entry] = workers.statuses();
-    assert.equal(workers.statuses().length, 1);
-    assert.equal(entry.status, 'running');
+    const entry = nativeWorker(workers);
     assert.equal((yield* Effect.promise(() => readdir(stageRoot))).length, 1);
     const remember = release.domains.find(domain => domain.localId === 'knowledge').commands.find(command => command.localId === 'remember');
     yield* (yield* host.Domain.DomainCommit).execute({
