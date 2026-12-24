@@ -19,3 +19,9 @@ node -e 'const expected = require(process.argv[2]).dependencies.electron
   const actual = require(process.argv[1]).runtime.electron
   if (actual !== expected) throw Error("Expected Electron " + expected + ", received " + actual)
   console.log("Electron " + actual + " passed native symbols, search and project isolation")' "$out/electron-receipt.json" "$desktop/package.json"
+
+# The macOS job cancels through portableParity.test.mjs. Windows needs its own
+# file lock and Ctrl+C, so exercise them on the Windows runner.
+if [[ "${RUNNER_OS:-}" == Windows ]]; then
+  bash .github/tools/remote-canary/node-test.sh plugin/t3/test/portableCancellation.test.mjs
+fi

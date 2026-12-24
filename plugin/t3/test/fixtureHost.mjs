@@ -98,7 +98,7 @@ export async function fixtureHost(t, projectId, packaged, retainedRoot, configur
   const Storage = await load('plugins/FeatureProjectStorageStore');
   // A distribution test can own this directory across separate host processes.
   const root = retainedRoot ?? await mkdtemp(join(tmpdir(), 'tracedecay-host-'));
-  if (!retainedRoot) t.after(() => rm(root, { recursive: true, force: true }));
+  if (!retainedRoot) t.after(() => rm(root, { recursive: true, force: true, maxRetries: 10 }));
   await mkdir(join(root, 'repo', 'src'), { recursive: true });
   const workspaceRoot = await realpath(join(root, 'repo'));
   // A cached host gets both the release and its resource roots from Runtime.layerInstalled.

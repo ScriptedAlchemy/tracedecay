@@ -630,7 +630,11 @@ Single-command invocations return 0 on success, 1 for a reported failure,
 2 for usage errors and 70 for an internal defect. Usage errors go to stderr.
 On cancellation the CLI prints `{"state":"cancelled"}` after cleanup and
 reports 130 for SIGINT or 143 for SIGTERM. A second signal stops waiting
-for cleanup. MCP and LSP keep protocol frames on stdout during shutdown.
+for cleanup. On Windows, Ctrl+C is SIGINT. Ending the process from another
+program, including Node's `child.kill()`, skips cleanup and prints nothing.
+For Git for Windows, the CLI starts Git itself, not the launcher in `cmd` or
+`bin`, so a cancelled command does not leave Git running.
+MCP and LSP keep protocol frames on stdout during shutdown.
 
 For storage and code query errors, match `_tag: 'FeatureProjectStorageError'`
 and `reason` across both compositions. Standalone defines its own error class.
