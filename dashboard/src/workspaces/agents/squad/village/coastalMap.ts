@@ -8,6 +8,7 @@ import type { Tag, WorldView } from './world.ts';
 import { v, walkableLayer } from './models.ts';
 import { requestLandmarkHeight, requestLandmarks } from './requestLandmarks.ts';
 
+export const streetNear = .055;
 const streetSpan = 68;
 const homeSpan = 40;
 const targetLift = .9;
@@ -337,6 +338,10 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
         wake();
       }
     }
+    // A tall panel pulls the lens far enough back that a street-sized near
+    // plane can put the beach and the water in the same depth-buffer bin.
+    // Keep the first percent of the view distance clear on a settled map.
+    camera.near = active && !transition ? Math.max(streetNear, camera.position.distanceTo(target) / 100) : streetNear;
     camera.far = active || transition ? Math.max(145, camera.position.y + 2 * radius + 40) : 145;
     camera.updateProjectionMatrix();
     camera.updateMatrixWorld();

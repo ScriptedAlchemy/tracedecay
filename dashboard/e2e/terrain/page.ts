@@ -105,6 +105,7 @@ function mount(reversed: boolean) {
       try {
         const coast = drawn(coastLayer), sea = new T.Plane(new T.Vector3(0, 1, 0), -river.water);
         const edges = new Map<number, number[]>();
+        let deepest: number[] | undefined;
         let holes = 0, seabed = 0, water = 0, land = 0;
         for (let y = 0; y < coast.height; y++) {
           let last: T.Vector3 | undefined;
@@ -113,7 +114,10 @@ function mount(reversed: boolean) {
             const at = coast.at({ x, y });
             if (!level || Math.abs(level.z - center) > reach) { last = undefined; continue; }
             if (!at) { holes++; last = undefined; continue; }
-            if (at.y < river.water - .01) seabed++;
+            if (at.y < river.water - .01) {
+              seabed++;
+              if (!deepest || at.y < deepest[1]!) deepest = at.toArray();
+            }
             const wet = Math.abs(at.y - river.water) < 1e-3;
             if (wet) water++;
             else land++;
@@ -125,7 +129,7 @@ function mount(reversed: boolean) {
           }
         }
         const median = (xs: number[]) => xs.sort((a, b) => a - b)[Math.floor(xs.length / 2)]!;
-        return { ...compare(coast), holes, seabed, water, land,
+        return { ...compare(coast), holes, seabed, deepest, water, land,
           edge: [...edges].map(([z, xs]): [number, number] => [z, median(xs)]).sort((a, b) => a[0] - b[0]) };
       } finally {
         for (const part of marked) part.layers.disable(coastLayer);

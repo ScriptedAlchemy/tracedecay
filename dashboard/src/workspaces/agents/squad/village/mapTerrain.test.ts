@@ -1,5 +1,6 @@
 import * as T from 'three';
 import { afterEach, expect, it } from 'vitest';
+import { river } from './springRoutes.ts';
 import { coastalMap } from './coastalMap.ts';
 import { coastalStreets } from './coastalStreets.ts';
 import { avenuePitch } from './avenue.ts';
@@ -124,4 +125,19 @@ it('fits a chosen span to a narrow panel and gives it back when the panel is wid
   map.zoom(1.25);
   draw();
   expect(map.viewpoint().width).toBeCloseTo(41.6, 6);
+});
+
+it('separates the beach from the sea in a narrow map and restores the walking lens', () => {
+  const { map, camera, size, draw } = survey();
+  const walkingNear = camera.near;
+  Object.assign(size, { width: 420, height: 760 });
+  map.restore({ x: -95, y: .9, z: 186, width: 60 });
+  draw();
+  // Compare the projected depths along one sightline in a 24-bit depth buffer.
+  const distance = camera.position.distanceTo(v(-95, river.water, 186));
+  const depth = (d: number) => Math.round((v(0, 0, -d).applyMatrix4(camera.projectionMatrix).z + 1) / 2 * (2 ** 24 - 1));
+  expect(depth(distance + .01) - depth(distance)).toBeGreaterThan(1);
+  map.position(camera, v(0, 0, 4), false);
+  map.frame(camera, '', 0, true, new Map(), new Map());
+  expect(camera.near).toBe(walkingNear);
 });

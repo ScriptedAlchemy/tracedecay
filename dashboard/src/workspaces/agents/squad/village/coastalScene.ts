@@ -1,4 +1,5 @@
 import * as T from 'three';
+import { streetNear } from './coastalMap.ts';
 import { frameOnFoot, streetWalking } from './streetWalking.ts';
 import type { WalkPose as FootPosition } from './walking.ts';
 import { walkCharacters } from './walkCharacters.ts';
@@ -132,7 +133,7 @@ export function* raiseCoast(seed: number, software: boolean, wake: () => void) {
   const paint = coastalPaint(seed, wake);
   const { sky, paving } = paint;
   const scene = new T.Scene();
-  const camera = new T.PerspectiveCamera(50, 1, 0.055, 145);
+  const camera = new T.PerspectiveCamera(50, 1, streetNear, 145);
   const light = new T.DirectionalLight(0xffe3b1, 3.35);
   light.target.position.set(2, 0, -7);
   light.position.set(15, 11, 2);
@@ -473,6 +474,7 @@ export function coastalScene(
     position(pose: WalkPose, phase: number, look?: Look, overview = false, departing = false, free?: FootPosition) {
       const canvas = renderer.domElement;
       camera.aspect = canvasAspect();
+      camera.near = streetNear;
       const road = roads.find(r => r.path === pose.path);
       gate = !departing && !free && road && walkZone(road, pose.distance) === 'Gate' ? road.path : undefined;
       if (!road) return;
