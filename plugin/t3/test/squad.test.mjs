@@ -1911,7 +1911,7 @@ test('earlier work names another provider only from a run record that still owns
     providerThreadId: null, userMessageId: 'message-' + id, rootNodeId, activeAttemptId: null, status: 'completed',
     requestedAt: timestamp, startedAt: timestamp, completedAt: timestamp, checkpointId: null, contextHandoffId: null, ...fields,
   });
-  const work = ['old', 'replaced', 'missing', 'foreign', 'new'];
+  const work = ['old', 'replaced', 'missing', 'foreign', 'late', 'new'];
   const node = work.flatMap(name => [executionNode(name + '-root', 'root_turn', null),
     executionNode(name + '-tool', 'tool_call', name + '-root')]
     .map(row => ({ ...row, rootNodeId: name + '-root', runId: name, status: 'completed' })));
@@ -1923,11 +1923,13 @@ test('earlier work names another provider only from a run record that still owns
     scopeId: 'scope', files: [{ path: 'src/checkpoint.ts', kind: 'modified', additions: 1, deletions: 0 }] });
   const records = { thread: [appThread('lead', { providerInstanceId: 'claude' })], node, 'turn-item': [...items, checkpoint],
     run: [run('old', 'codex', 'old-root'), run('replaced', 'cursor', 'next-root'),
-      run('foreign', 'codex', 'foreign-root'), run('new', 'claude', 'new-root')] };
-  const recorded = name => [change('run.created', name), change('turn-item.updated', name + '-file'),
-    change('turn-item.updated', name + '-test')];
-  const history = [change('thread.created', 'lead'), ...work.slice(0, -1).flatMap(recorded),
-    change('turn-item.updated', 'checkpoint'), change('thread.provider-switched', 'lead'), ...recorded('new')];
+      run('foreign', 'codex', 'foreign-root'), run('late', 'codex', 'late-root'), run('new', 'claude', 'new-root')] };
+  const updated = name => [change('turn-item.updated', name + '-file'), change('turn-item.updated', name + '-test')];
+  const recorded = name => [change('run.created', name), ...updated(name)];
+  // The user can pick another provider while a run continues, and T3 can update an earlier edit after the switch.
+  const history = [change('thread.created', 'lead'), ...work.slice(0, -2).flatMap(recorded),
+    change('turn-item.updated', 'checkpoint'), change('run.created', 'late'), change('thread.provider-switched', 'lead'),
+    ...updated('late'), ...updated('old'), ...recorded('new')];
   const read = async (options, state = records) => {
     const summary = await Effect.runPromise(readThread(sourceFor('lead', state, false, false, {
       replaceRecord: (kind, row) => kind === 'run' && row.id === 'foreign' ? { ...row, threadId: 'other' } : row, ...options,
@@ -1944,7 +1946,7 @@ test('earlier work names another provider only from a run record that still owns
     return files;
   };
 
-  const expected = { old: 'codex', replaced: null, missing: null, foreign: null, new: 'current' };
+  const expected = { old: 'codex', replaced: null, missing: null, foreign: null, late: 'codex', new: 'current' };
   assert.deepEqual(await read({ checkoutChanges: history }), expected);
   // T3 keeps run records after it prunes their events, so recovery loses no attribution.
   assert.deepEqual(await read({ changes: history, prunedThroughSequence: history.length - 1 }), expected);
@@ -1959,6 +1961,39 @@ test('earlier work names another provider only from a run record that still owns
   const files = await read({ checkoutChanges: unchanged, reads }, { ...records, run: [] });
   assert.deepEqual(new Set(Object.values(files)), new Set(['current']));
   assert.ok(!reads.some(row => row.kind === 'run'));
+});
+
+test('a delegated thread that changed provider keeps its new work apart from the work it was delegated', async () => {
+  const change = (eventType, entityId) => ({ subject: 'thread', eventType, entityId });
+  const root = name => ({ ...executionNode(name + '-root', 'root_turn', null), rootNodeId: name + '-root',
+    runId: name, threadId: 'child' });
+  const edit = name => fileItem(name, name + '-root', { threadId: 'child', runId: name, fileName: `src/${name}.ts` });
+  const child = await Effect.runPromise(readThread(sourceFor('child', {
+    thread: [appThread('child', { providerInstanceId: 'claude' })],
+    node: ['before', 'after'].map(root), 'turn-item': ['before', 'after'].map(edit),
+    run: [{ id: 'before', threadId: 'child', ordinal: 1, providerInstanceId: 'codex',
+      modelSelection: { instanceId: 'codex', model: 'fixture' }, providerThreadId: null, userMessageId: 'message',
+      rootNodeId: 'before-root', activeAttemptId: null, status: 'completed', requestedAt: timestamp, startedAt: timestamp,
+      completedAt: timestamp, checkpointId: null, contextHandoffId: null }],
+  }, false, false, { checkoutChanges: [change('thread.created', 'child'),
+    change('run.created', 'before'), change('turn-item.updated', 'before'), change('thread.provider-switched', 'child'),
+    change('run.created', 'after'), change('turn-item.updated', 'after')] }), 'child'));
+  // T3 leaves the delegation's own record on the provider that first took it.
+  const parent = await Effect.runPromise(readThread(sourceFor('lead', {
+    thread: [appThread('lead')], subagent: [subagentRecord(1, 'completed', 'child')],
+    node: [executionNode('root', 'root_turn', null)],
+    'turn-item': [fileItem('delegated', 'child-1', { fileName: 'src/delegated.ts' })],
+  }), 'lead'));
+  const shown = threads => squadForProject('project', threads, false).actors.find(row => row.id === child.actors[0].id);
+  for (const threads of [[parent, child], [child, parent]]) {
+    const { provider, files } = shown(threads);
+    assert.equal(provider, 'claude');
+    assert.deepEqual(Object.fromEntries(files.map(row => [row.path, Object.hasOwn(row, 'provider') ? row.provider : 'current'])),
+      { 'src/after.ts': 'current', 'src/before.ts': 'codex', 'src/delegated.ts': 'codex' });
+  }
+  const alone = shown([parent]);
+  assert.equal(alone.provider, 'codex');
+  assert.ok(!Object.hasOwn(alone.files[0], 'provider'));
 });
 
 test('an upgrade rebuilds rows that credited earlier work to the current provider', async () => {

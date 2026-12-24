@@ -43,10 +43,12 @@ node. It is `null` if T3 cannot show which provider did the work. A run that
 restarted on another provider keeps its ID and can keep its provider thread, so
 neither identifies the author of work from the replaced attempt. Without the
 field, the current provider did the work. Checkpoints never carry it because
-they do not identify a writer. T3 keeps run records when it prunes events, so a
-worker that was stopped during the transfer reaches the same result. The
-[transfer replay](test/providerTransferReplay.test.mjs) checks this against
-records from T3's own orchestrator.
+they do not identify a writer. T3 never updates the provider on a delegation, so
+a delegated resident shows its own thread's provider once that thread is read.
+Work recorded by the parent then names the delegation's provider. T3 keeps run
+records when it prunes events, so a worker that was stopped during the transfer
+reaches the same result. The [transfer replay](test/providerTransferReplay.test.mjs)
+checks this against records from T3's own orchestrator.
 
 The [host integration test](test/hostEditLineage.test.mjs) checks that a
 completed tool's edit remains attributable, missing ancestry stays unknown,
