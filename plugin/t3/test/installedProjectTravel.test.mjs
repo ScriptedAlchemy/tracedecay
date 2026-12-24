@@ -170,6 +170,7 @@ async function travel(t, id) {
   const { load } = serverImports();
   const projectStore = await load('orchestration-v2/ProjectStore');
   const calls = [];
+  let withheld;
   const visits = [];
   const walks = [];
   const covered = [];
@@ -192,6 +193,7 @@ async function travel(t, id) {
         assert.deepEqual(plugin, identity);
         const call = { operationId, operationVersion, input, scope, ...(route && { route }) };
         calls.push(call);
+        if (operationId === 'project-map' && scope.projectId === withheld?.projectId) await withheld.released;
         try {
           call.result = await execute(runtime.invoke({
             ...binding, scope, operationId, operationVersion, input, requestId: 'tour-' + calls.length,
@@ -1059,6 +1061,36 @@ async function travel(t, id) {
           const into = button('Walk into worktree · Grove', card);
           const refresh = () => page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
 
+          /** Leaves a gate and comes back with the arrow keys, without giving the walk focus first. */
+          const strideFrom = async address => {
+            await renderedGate({ address });
+            assert.ok(await street$.evaluate(node => node === document.activeElement), 'the walk keeps the keyboard');
+            for (const [key, reached] of [['ArrowDown', page.locator('.td-walk:not([data-zone="Gate"])')], ['ArrowUp', zone('Gate')]]) {
+              await page.keyboard.down(key);
+              try {
+                await reached.waitFor({ timeout: strideMs });
+              } finally {
+                await page.keyboard.up(key);
+              }
+            }
+            return renderedGate({ address });
+          };
+
+          // Both checkouts still share a commit. Until the other project's own survey arrives, that opens nothing.
+          assert.equal(primary.head, other.head);
+          const { promise: released, resolve: admit } = Promise.withResolvers();
+          withheld = { projectId: second.id, released };
+          try {
+            await walkTo(landing);
+            await card.getByText('Linked worktree · sprout', { exact: true }).waitFor();
+            assert.equal(await card.getByRole('button').count(), 0);
+            assert.ok(calls.every(call => call.operationId !== 'project-map' || call.scope.projectId !== second.id || !call.result));
+            await button('Return to square', street$).click();
+          } finally {
+            withheld = undefined;
+            admit();
+          }
+
           // Withdraw the import before asking the other project for its own copy of the same street.
           await walkTo(source);
           const link = street$.locator('summary').filter({ hasText: 'routes.ts · Code link' });
@@ -1075,7 +1107,7 @@ async function travel(t, id) {
           assert.deepEqual((await renderedGate({ address: source })).foundation, before.foundation);
           await button('Return to square', street$).click();
 
-          // First admit the other street through its own project. A matching Git tip alone grants no entry.
+          // Admit the other street through its own project.
           await walkTo(projectRoad(second));
           const since = calls.length;
           await button('Walk into Grove', gate).click();
@@ -1088,14 +1120,14 @@ async function travel(t, id) {
           await back.tap();
           await into.waitFor({ timeout: strideMs });
           await card.getByText('Linked worktree · sprout', { exact: true }).waitFor();
-          const shore = await renderedGate({ address: landing });
+          const shore = await strideFrom(landing);
           assert.notDeepEqual(shore.foundation, entrance.foundation);
           await into.click();
           await back.waitFor({ timeout: strideMs });
-          const entered = await renderedGate({ address });
+          const entered = await strideFrom(address);
           await back.click();
           await into.waitFor({ timeout: strideMs });
-          const returned = await renderedGate({ address: landing });
+          const returned = await strideFrom(landing);
           for (const pose of [shore, entered, returned]) {
             assert.equal(pose.scene, entrance.scene);
             assert.equal(pose.actor, entrance.actor);
