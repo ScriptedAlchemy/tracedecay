@@ -288,7 +288,7 @@ async function host(t) {
       Effect.provideService(FeatureServiceInvocation, { scope: { type: 'project', ...target },
         principal: { taskId, commandId: taskId + '-command' }, pluginId, consumerPluginId: pluginId }),
       Effect.provideService(Storage.ProjectStorageTask, { projectId: target.projectId, taskId,
-        commandId: taskId + '-command', isCurrent: Effect.succeed(true) }),
+        commandId: taskId + '-command', isCurrent: Effect.succeed(true), claimCommit: () => () => {} }),
     );
   }));
 }

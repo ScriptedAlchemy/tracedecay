@@ -2,20 +2,18 @@ import { createHash } from 'node:crypto';
 import { FeatureContextInvocation, type FeatureContextRequest } from '@t3tools/plugin-api/feature-context';
 import { FeatureEvidence } from '@t3tools/plugin-api/feature-evidence';
 import {
-  FeatureProjectStorage,
-  FeatureProjectStorageCommit,
   FeatureProjectStorageWriter,
   type FeatureProjectCollectionImplementation,
 } from '@t3tools/plugin-api/feature-project-storage';
 import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
 import * as Effect from 'effect/Effect';
-import * as Schema from 'effect/Schema';
+import * as Result from 'effect/Result';
+import { handoffPlan, readSnapshot, retractionPlan, snapshotPlan, storageEntry } from './pages.ts';
 import {
   AdoptionError,
-  AdoptionRecord,
+  type AdoptionRecord,
   decodeAdoptionExport,
   decodeAdoptionHandoff,
-  decodeRecord,
   sameProject,
   supportedMapping,
   validExport,
@@ -26,23 +24,19 @@ import {
 
 export { AdoptionError } from './schema.ts';
 
+const pagedSnapshots = {
+  id: 'paged-snapshots', fromVersion: 1, toVersion: 2,
+  checksum: '661869d976e1e055b79850ea956a48f77c9ef640b0d457ec528e622d04108890',
+} as const;
 export const adoptionCollection = {
-  declaration: { localId: 'project-adoption', schemaVersion: 1, minimumReaderVersion: 1, migrations: [] },
-  schema: AdoptionRecord,
-  migrations: [],
+  declaration: { localId: 'project-adoption', schemaVersion: 2, minimumReaderVersion: 2, migrations: [pagedSnapshots] },
+  schema: storageEntry,
+  migrations: [{ ...pagedSnapshots, migrate: value => Result.succeed(value) }],
 } satisfies FeatureProjectCollectionImplementation;
 
 const collectionId = adoptionCollection.declaration.localId;
-const recordKey = 'adoption';
-const decodeCommit = Schema.decodeUnknownEffect(FeatureProjectStorageCommit);
 const digestOf = (value: AdoptionExport | AdoptionHandoff) =>
   createHash('sha256').update(JSON.stringify(value)).digest('hex');
-
-const plan = (record: AdoptionRecord, expectedRevision: number) => decodeCommit({
-  mutationId: record.handoff ? `adoption-handoff.${record.handoff.digest}` : `adoption.${record.digest}`,
-  expectedRevision,
-  changes: [{ type: 'put', key: recordKey, value: record }],
-}).pipe(Effect.mapError(() => new AdoptionError({ reason: 'oversized' })));
 
 // Browser readers share the structural schema. Check row digests here at the Node trust boundary.
 function validHistoryDigests(value: AdoptionExport) {
@@ -67,7 +61,7 @@ const prepare = Effect.fn('TraceDecay.prepareAdoption')(function* (input: string
 
 export const reviewAdoption = Effect.fn('TraceDecay.reviewAdoption')(function* (input: string) {
   const record = yield* prepare(input);
-  const commit = yield* plan(record, 0);
+  const { commits } = yield* snapshotPlan(record);
   const { payload, source, target, revision } = record.export;
   return {
     type: payload.type,
@@ -79,7 +73,7 @@ export const reviewAdoption = Effect.fn('TraceDecay.reviewAdoption')(function* (
     ...(payload.type === 'snapshot' && payload.fork && {
       fork: { sourceSha256: payload.fork.sourceSha256, counts: payload.fork.counts },
     }),
-    commitBytes: Buffer.byteLength(JSON.stringify(commit)),
+    commitBytes: commits.reduce((bytes, commit) => bytes + Buffer.byteLength(JSON.stringify(commit)), 0),
   };
 });
 
@@ -90,30 +84,25 @@ const authorize = Effect.fn('TraceDecay.authorizeAdoption')(function* (target: A
   if (!sameProject(scope, target)) return yield* new AdoptionError({ reason: 'scope-mismatch' });
 });
 
-type Stored = { readonly collectionRevision: number; readonly record: AdoptionRecord };
-const load = Effect.fn('TraceDecay.loadAdoption')(function* (target: AdoptionProject) {
-  const storage = yield* FeatureProjectStorage;
-  const { revision, records, complete } = yield* storage.list(collectionId, { limit: 2 });
-  if (revision === 0 && complete && records.length === 0) return null;
-  const [entry] = records;
-  if (!complete || records.length !== 1 || entry?.key !== recordKey)
-    return yield* new AdoptionError({ reason: 'occupied' });
-
-  const record = yield* decodeRecord(entry.value).pipe(
-    Effect.mapError(() => new AdoptionError({ reason: 'occupied' })),
-  );
-  // Apply publishes revision 1, a handoff revision 2, and a retraction replaces
-  // either with a metadata-only record that never carries a handoff.
-  const retracted = record.export.payload.type === 'retraction';
+const read = Effect.fn('TraceDecay.readAdoption')(function* (target: AdoptionProject, publishedOnly = false) {
+  const current = yield* readSnapshot(collectionId, target, publishedOnly);
+  if (!current || current.pending) return current;
+  const { record } = current;
   const { handoff } = record;
   if (
-    (retracted ? handoff !== undefined || revision > 3 : revision !== (handoff ? 2 : 1)) ||
+    (record.export.payload.type === 'retraction' && handoff !== undefined) ||
     !sameProject(record.export.target, target) ||
     !validExport(record.export) || !validHistoryDigests(record.export) ||
     digestOf(record.export) !== record.digest ||
     (handoff !== undefined && (digestOf(handoff.handoff) !== handoff.digest || !handoffMatches(handoff.handoff, record)))
   ) return yield* new AdoptionError({ reason: 'occupied' });
-  return { collectionRevision: revision, record } satisfies Stored;
+  return current;
+});
+
+const load = Effect.fn('TraceDecay.loadAdoption')(function* (target: AdoptionProject, publishedOnly = false) {
+  const current = yield* read(target, publishedOnly);
+  if (!current || current.pending) return null;
+  return { record: current.record, collectionRevision: current.collectionRevision };
 });
 
 function handoffMatches(handoff: AdoptionHandoff, record: AdoptionRecord) {
@@ -121,11 +110,19 @@ function handoffMatches(handoff: AdoptionHandoff, record: AdoptionRecord) {
     handoff.adoption.revision === record.export.revision && supportedMapping(handoff, record);
 }
 
+// A paged read can race a commit just like the write itself. Restart with
+// a fresh revision rather than continuing a cursor into a different snapshot.
+const readForWrite = (target: AdoptionProject) => read(target).pipe(
+  Effect.retry({ times: 1, while: error => error.reason === 'conflict' }),
+);
+
+type Stored = NonNullable<Effect.Success<ReturnType<typeof read>>>;
+
 function refusal(current: Stored, requested: AdoptionRecord): AdoptionError | undefined {
-  const previous = current.record.export;
+  const previous = current.pending ? current.manifest : current.record.export;
   const next = requested.export;
   if (!sameProject(previous.source, next.source)) return new AdoptionError({ reason: 'conflict' });
-  if (previous.payload.type === 'retraction') return new AdoptionError({ reason: 'retracted' });
+  if ('payload' in previous && previous.payload.type === 'retraction') return new AdoptionError({ reason: 'retracted' });
   if (next.payload.type !== 'retraction') return new AdoptionError({ reason: 'conflict' });
   if (next.revision <= previous.revision ||
       (next.payload.previousRevision !== undefined && next.payload.previousRevision !== previous.revision))
@@ -141,24 +138,38 @@ export const applyAdoption = Effect.fn('TraceDecay.applyAdoption')(function* (in
   const writer = yield* FeatureProjectStorageWriter;
   let replayed = true;
 
-  // A retraction can lose its first CAS to the only possible intervening snapshot.
-  for (let remaining = 2; ; remaining--) {
-    const current = yield* load(target);
+  const plan = record.export.payload.type === 'snapshot' ? yield* snapshotPlan(record) : undefined;
+  // Each batch is a task-owned CAS. After an interruption only the identical
+  // approved artifact can resume the written prefix. Retraction clears it too.
+  for (let retries = 2; ; retries--) {
+    const current = yield* readForWrite(target);
+    const revision = current?.collectionRevision ?? 0;
     if (current) {
-      if (current.record.digest === record.digest)
-        return { collectionRevision: current.collectionRevision, replayed };
-      const error = refusal(current, record);
-      if (error) return yield* error;
+      if (!current.pending && current.record.digest === record.digest)
+        return { collectionRevision: revision, replayed };
+      if (current.pending && plan) {
+        const { manifest, parts } = current;
+        if (manifest.digest !== record.digest || manifest.parts !== plan.parts.length ||
+            !sameProject(manifest.source, record.export.source) || manifest.revision !== record.export.revision ||
+            parts.some((part, index) => !part.equals(plan.parts[index]!))) return yield* new AdoptionError({ reason: 'conflict' });
+      } else {
+        const error = refusal(current, record);
+        if (error) return yield* error;
+      }
     }
     if (!current && record.export.payload.type === 'retraction' && record.export.payload.previousRevision !== undefined)
       return yield* new AdoptionError({ reason: 'stale-retraction' });
-    if (remaining === 0) return yield* new AdoptionError({ reason: 'conflict' });
-    const commit = yield* plan(record, current?.collectionRevision ?? 0);
-    const result = yield* writer.commit(collectionId, commit).pipe(
-      Effect.catchIf(error => error.reason === 'conflict', () => Effect.succeed(null)),
-    );
-    // A host receipt can replay an earlier commit after the record was retracted.
-    replayed = result?.replayed ?? true;
+    if (!retries) return yield* new AdoptionError({ reason: 'conflict' });
+    const commits = plan ? plan.commits.slice(revision) :
+      [yield* retractionPlan(record, revision, current?.manifest !== undefined)];
+    for (const commit of commits) {
+      const result = yield* writer.commit(collectionId, commit).pipe(
+        Effect.catchIf(error => error.reason === 'conflict', () => Effect.succeed(null)),
+      );
+      if (!result || result.replayed) break;
+      replayed = false;
+    }
+    // Re-read even on success. A receipt can outlive the adopted record.
   }
 });
 
@@ -220,8 +231,8 @@ export const applyAdoptionHandoff = Effect.fn('TraceDecay.applyAdoptionHandoff')
   let replayed = true;
   // A concurrent identical handoff can win the only CAS; the reload replays it.
   for (let remaining = 1; ; remaining--) {
-    const current = yield* load(target);
-    if (!current) return yield* new AdoptionError({ reason: 'stale-handoff' });
+    const current = yield* readForWrite(target);
+    if (!current || current.pending) return yield* new AdoptionError({ reason: 'stale-handoff' });
     const { record } = current;
     if (record.export.payload.type === 'retraction') return yield* new AdoptionError({ reason: 'retracted' });
     if (record.handoff?.digest === prepared.digest) {
@@ -235,7 +246,7 @@ export const applyAdoptionHandoff = Effect.fn('TraceDecay.applyAdoptionHandoff')
     if (!supportedMapping(prepared.handoff, record)) return yield* new AdoptionError({ reason: 'unsupported-mapping' });
     if (remaining === 0) return yield* new AdoptionError({ reason: 'conflict' });
     const admitted = yield* admitDestination(prepared.handoff);
-    const commit = yield* plan({ ...record, handoff: prepared }, current.collectionRevision);
+    const commit = yield* handoffPlan(record, prepared, current.collectionRevision, current.manifest);
     // The destination must not move between admission and the write.
     if ((yield* admitDestination(prepared.handoff)) !== admitted)
       return yield* new AdoptionError({ reason: 'stale-destination' });
@@ -255,7 +266,7 @@ export const readHandedOffAdoption = Effect.fn('TraceDecay.readHandedOffAdoption
   const { scope, principal, pluginId, consumerPluginId } = yield* FeatureServiceInvocation;
   if (scope.type !== 'thread' || !('sessionId' in principal) || consumerPluginId !== pluginId)
     return yield* new AdoptionError({ reason: 'unauthorized' });
-  const current = yield* load(scope);
+  const current = yield* load(scope, true);
   if (current === null) return null;
   if (current.record.export.payload.type === 'retraction') return current;
   return current.record.handoff ? current : null;
@@ -269,7 +280,7 @@ export const readContextAdoption = Effect.fn('TraceDecay.readContextAdoption')(f
       consumerPluginId !== pluginId || !sameProject(scope, request.scope) || scope.threadId !== request.scope.threadId ||
       !sameProject(invocation.scope, scope) || invocation.scope.threadId !== scope.threadId)
     return yield* new AdoptionError({ reason: 'unauthorized' });
-  const current = yield* load(scope);
+  const current = yield* load(scope, true);
   if (current === null || current.record.export.payload.type === 'retraction') return current;
   return current.record.handoff ? current : null;
 });

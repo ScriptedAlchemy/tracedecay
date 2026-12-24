@@ -16,6 +16,7 @@ import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
 import { MinimumLogLevel } from 'effect/References';
 import * as SecureRandom from 'effect/crypto/SecureRandom';
+import { maxAdoptionBytes, maxAdoptionRowBytes } from '../src/adoption/limits.ts';
 import { adoptionCollection, applyAdoption, readAdoption, reviewAdoption } from '../src/adoption/store.ts';
 
 const projectId = 'example-project';
@@ -99,8 +100,15 @@ test('review rejects malformed, partial, cross-project and unscrubbed records', 
   }
 });
 
-test('review bounds both the offline JSON and the stored record', async () => {
-  await assert.rejects(Effect.runPromise(reviewAdoption(' '.repeat(65_537))), { reason: 'oversized' });
+test('review bounds the offline JSON in UTF-8 bytes and each row a reader returns', async () => {
+  await assert.rejects(Effect.runPromise(reviewAdoption(' '.repeat(maxAdoptionBytes + 1))), { reason: 'oversized' });
+  const compact = JSON.stringify(fixture());
+  const padding = maxAdoptionBytes - compact.length;
+  const padded = compact + 'π'.repeat(padding >> 1) + ' '.repeat(padding & 1);
+  assert.equal(Buffer.byteLength(padded), maxAdoptionBytes);
+  await assert.rejects(Effect.runPromise(reviewAdoption(padded)), { reason: 'invalid-export' });
+  await assert.rejects(Effect.runPromise(reviewAdoption(padded + ' ')), { reason: 'oversized' });
+  assert.deepEqual(await Effect.runPromise(reviewAdoption(compact.padEnd(maxAdoptionBytes))), await review(fixture()));
   const multibyte = fixture();
   multibyte.payload.facts[0].content = 'π'.repeat(33_000);
   await assert.rejects(review(multibyte), { reason: 'oversized' });
@@ -109,6 +117,44 @@ test('review bounds both the offline JSON and the stored record', async () => {
   value.payload.facts[0].content = 'x'.repeat(value.payload.facts[0].content.length + 65_536 - size);
   assert.equal(Buffer.byteLength(JSON.stringify(value)), 65_536);
   await assert.rejects(review(value), { reason: 'oversized' });
+  const limit = fixture();
+  const fact = limit.payload.facts[0];
+  fact.content += 'x'.repeat(maxAdoptionRowBytes - Buffer.byteLength(JSON.stringify(fact)));
+  assert.equal((await review(limit)).counts.facts, 2);
+  fact.content += 'x';
+  await assert.rejects(review(limit), { reason: 'oversized' });
+  const wide = fixture();
+  const [first] = wide.payload.summaries[0].sources;
+  wide.payload.summaries[0].sources = Array.from({ length: 400 }, (_, start) =>
+    ({ ...first, range: { start, end: start + 1, total: 400 } }));
+  await assert.rejects(review(wide), { reason: 'oversized' });
+});
+
+test('review accepts one multi-MiB export with 4,000 summaries and facts and checks its counts', async () => {
+  const value = fixture();
+  const { payload } = value;
+  for (let i = 0; i < 4_000; i++) {
+    const ref = { ...message, messageId: 'bulk-message-' + i };
+    payload.facts.push({ status: 'saved', id: 'bulk-' + i, revision: 1, content: 'Decision ' + i + ' '.repeat(400), sources: [ref] });
+    payload.summaries.push({ id: 'bulk-summary-' + i, threadId: message.threadId, position: String(i), scrubbed: false,
+      sources: [{ kind: 'message', ...ref }, { kind: 'summary', summaryId: 'child' }] });
+  }
+  payload.counts = { facts: payload.facts.length, summaries: payload.summaries.length };
+  const json = JSON.stringify(value);
+  assert.ok(Buffer.byteLength(json) > 2 * 1024 * 1024);
+  const started = performance.now();
+  const receipt = await Effect.runPromise(reviewAdoption(json));
+  const elapsed = performance.now() - started;
+  assert.deepEqual(receipt.counts, { facts: 4_002, summaries: 4_002 });
+  assert.ok(elapsed < 10_000, 'review took ' + Math.round(elapsed) + ' ms');
+  for (const edit of [
+    () => { payload.counts.summaries--; },
+    () => { payload.counts.summaries++; payload.facts.pop(); },
+    () => { payload.counts.facts = payload.facts.length; payload.summaries[4_001].id = payload.summaries[2].id; },
+  ]) {
+    edit();
+    await assert.rejects(review(value), { reason: 'invalid-export' }, edit.toString());
+  }
 });
 
 const hostOptions = { skip: !process.env.T3_ROOT && 'Set T3_ROOT to the clean T3 checkout.', timeout: 60_000 };
@@ -186,7 +232,7 @@ async function host(t) {
     Effect.provideService(FeatureProjectStorageWriter, writer),
     Effect.provideService(FeatureServiceInvocation, { scope, principal, pluginId, consumerPluginId }),
     Effect.provideService(Storage.ProjectStorageTask, {
-      projectId: scope.projectId, taskId, commandId: taskId + '-command', isCurrent,
+      projectId: scope.projectId, taskId, commandId: taskId + '-command', isCurrent, claimCommit: () => () => {},
     }),
   );
   const invoke = (program, options) => run(Effect.flatMap(binding, adapter => within(adapter, program, options)));

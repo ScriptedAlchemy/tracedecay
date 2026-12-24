@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
+import { appendFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { ServerFeaturePlugin, WS_METHODS, WsRpcGroup } from '@t3tools/contracts';
 import * as Effect from 'effect/Effect';
@@ -9,7 +12,9 @@ import * as RpcTest from 'effect/rpc/RpcTest';
 import {
   adoptionMaintenanceProtocol, createAdoptionMaintenance,
 } from '../src/adoption/operator.ts';
+import { maxAdoptionBytes } from '../src/adoption/limits.ts';
 import { runAdoptionCommand } from '../src/adoption/operatorCommand.ts';
+import { readAdoptionArtifact } from '../src/adoption/operatorInput.ts';
 import { reviewAdoption } from '../src/adoption/store.ts';
 import { adoptionHost, hostOptions as options, now, other, scope, sibling, source, target } from './adoptionHost.mjs';
 
@@ -30,6 +35,22 @@ const approve = async (value = fixture) => {
   const json = JSON.stringify(value);
   return { action: 'apply', json, approvalDigest: (await Effect.runPromise(reviewAdoption(json))).digest };
 };
+
+test('file intake reads one complete regular UTF-8 artifact up to the adoption byte limit', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'adoption-input-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, 'export.json');
+  const json = JSON.stringify(fixture).padEnd(maxAdoptionBytes);
+  await writeFile(file, json);
+  const read = readAdoptionArtifact(file);
+  assert.equal(read, json);
+  assert.deepEqual(await Effect.runPromise(reviewAdoption(read)), await Effect.runPromise(reviewAdoption(JSON.stringify(fixture))));
+  await appendFile(file, ' ');
+  assert.throws(() => readAdoptionArtifact(file), /byte limit/);
+  await writeFile(file, Buffer.from([0x7b, 0xff, 0x7d]));
+  assert.throws(() => readAdoptionArtifact(file), TypeError);
+  assert.throws(() => readAdoptionArtifact(dir), /regular file/);
+});
 
 const host = t => adoptionHost(t, [message]);
 const prepare = (request, targetThread = scope) => createAdoptionMaintenance(targetThread, request);

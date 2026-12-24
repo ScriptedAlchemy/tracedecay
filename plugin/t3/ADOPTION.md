@@ -45,12 +45,21 @@ preserve the original project ID in both. Canonical evidence needs the original
 thread, message, and tool item IDs in the target. The adoption adapter imports
 references, so a missing or changed canonical record blocks lineage verification.
 
-Run `convertForkAdoption(input, { source, target, revision, sha256, counts })`
-from the [offline converter](src/adoption/fromFork.ts). Pass the exact captured
-UTF-8 text without reformatting. The converter rejects inputs above 262,144 bytes,
+Use the [offline converter](src/adoption/fromFork.ts) on the exact captured
+UTF-8 text. Feed the trusted T3 receipt on stdin and choose a new private directory.
+
+```sh
+node plugin/t3/src/adoption/operatorCommand.ts convert project.json review < trusted-receipt.json
+```
+
+Only the review receipt goes to stdout. The new directory contains
+`adoption.json` and a private `reconciliation.json` with the loss report and
+mutation receipts. Discard partial output if the command fails. Reviewers
+using the Effect API can call `convertForkAdoption(input, receipt)` directly.
+The converter rejects captures or converted artifacts above 64 MiB,
 digest or scope mismatches, missing rows or references detectable from the export,
-and conflicting identities or revisions. The complete result must fit the clean
-review and storage limits. The operator verifies provenance and currentness against
+and conflicting identities or revisions. A fact with all its history, or a single summary, must fit in 40,000 UTF-8 bytes.
+A snapshot can reference at most 1,024 threads. The operator verifies provenance and currentness against
 the source export process. The converter has no access to the source database or
 canonical message bodies.
 
@@ -209,7 +218,7 @@ Stop the old host, inspect the collection with a fresh invocation ID, and
 compare the stored digest and revision with the approval before deciding
 whether to run again. Use a fresh invocation ID for each activation.
 Replaying a completed import returns the current collection revision while
-the approved snapshot remains stored. After handoff it returns revision 2.
+the approved snapshot remains stored. Handoff advances the collection by one revision.
 
 For metadata inspection, start with `TD_ADOPTION_ACTION=inspect` and a fresh
 invocation ID. To verify an imported summary against that thread's canonical
@@ -235,10 +244,18 @@ export and any conversion loss report. Commands and receipts carry metadata.
 The reviewed snapshot lives in T3's dedicated project collection.
 [Maintenance feature](src/adoption/operator.ts)
 
-The host writes one record in an atomic collection commit. The JSON input and
-serialized record each have a 65,536-byte limit. The record includes the digest
-and storage envelope, which reduce the usable JSON budget. An oversized export
-fails before publication. Apply the complete artifact in one call.
+Apply the complete artifact in one call. Use the v2 maintenance remote and
+ordinary companion v42 or later for large snapshots. Small records retain
+their original representation. Large snapshots use compressed parts in the
+same collection. Every commit respects the host's record and transaction
+limits. Ordinary readers see nothing until the complete snapshot verifies
+and a separate handoff commits.
+
+After an interrupted import, repeat the same approved artifact in a fresh
+maintenance invocation. Only an identical prefix can resume. A partial
+snapshot is invisible to ordinary reads and appears empty to inspection.
+A separately approved retraction clears the parts and retains a tombstone.
+Keep the prior store authoritative until verification succeeds.
 
 The ordinary TraceDecay release exposes the snapshot to clients through
 adoption-specific reads after the reviewed handoff below.
@@ -284,7 +301,8 @@ Select the maintenance release by itself and run it with
 `TD_ADOPTION_ACTION=handoff`, `TD_ADOPTION_ARTIFACT` set to the reviewed handoff
 file, and `TD_ADOPTION_APPROVAL_SHA256` set to its approved digest. The command
 and receipt flow is the same as for apply. A completed handoff reports
-`handed-off` at collection revision 2. Replaying it returns revision 2. A second,
+`handed-off` at the next collection revision. Replaying it returns that same
+revision. A second,
 different handoff or a competing snapshot refuses as `conflict`. Inspection then
 also reports `handoffDigest`. A handoff task interrupted before it commits leaves
 nothing visible. If completion is uncertain, inspect the stored binding
@@ -352,7 +370,9 @@ ranking metadata those callers require.
 
 ## Record a retraction
 
-For a converted fork snapshot, use the retraction converter above. For an export
+For a converted fork snapshot, pass the retraction binding above on stdin to
+`node plugin/t3/src/adoption/operatorCommand.ts convert-retraction new-directory`.
+Review the resulting `adoption.json` independently. For an export
 prepared directly in the clean format, use the original source and target, the
 newer source revision, and `payload: { "type": "retraction" }`. Review it and apply
 it with its own digest. A retraction replaces the snapshot with a metadata-only
