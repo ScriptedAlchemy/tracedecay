@@ -1,3 +1,4 @@
+import { isUtf8 } from 'node:buffer';
 import { execFile } from 'node:child_process';
 import { lstatSync } from 'node:fs';
 import { delimiter, isAbsolute, join } from 'node:path';
@@ -16,7 +17,7 @@ export function windowsGit() {
   throw new Error('Git for Windows must be on the execution host PATH.');
 }
 
-export function captureProcess(executable, args, { cwd, env, input, timeoutMs, maxBuffer }) {
+export function captureProcess(executable, args, { cwd, env, input, timeoutMs, maxBuffer, requireUtf8 = false }) {
   return Effect.callback(resume => {
     let result;
     let child;
@@ -25,7 +26,9 @@ export function captureProcess(executable, args, { cwd, env, input, timeoutMs, m
         cwd, env, maxBuffer, encoding: 'buffer', killSignal: 'SIGKILL', windowsHide: true,
       }, (error, stdout, stderr) => {
         result = error ? Effect.fail(Object.assign(error, { stdout: stdout.toString('utf8'), stderr: stderr.toString('utf8') }))
-          : Effect.succeed(stdout.toString('utf8'));
+          : requireUtf8 && !isUtf8(stdout)
+            ? Effect.fail(Object.assign(new Error('Subprocess output is not valid UTF-8'), { code: 'EILSEQ', stdout: '', stderr: '' }))
+            : Effect.succeed(stdout.toString('utf8'));
       });
     } catch (error) {
       resume(Effect.fail(error));
@@ -61,7 +64,15 @@ export function captureProcess(executable, args, { cwd, env, input, timeoutMs, m
   );
 }
 
-export const git = (cwd, args, { patterns, timeoutMs = 5000, maxBuffer = maxOutputBytes } = {}) => Effect.suspend(() => {
+// A POSIX name may end in a carriage return, so only Git for Windows output can use CRLF.
+export function gitLines(stdout) {
+  const lines = stdout.split(windows ? /\r?\n/ : '\n');
+  if (lines.at(-1) === '') lines.pop();
+  return lines;
+}
+
+// Set `requireUtf8` when stdout names a path. Decoding other bytes would name a different one.
+export const git = (cwd, args, { patterns, timeoutMs = 5000, maxBuffer = maxOutputBytes, requireUtf8 } = {}) => Effect.suspend(() => {
   const env = {
     ...(windows && { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot }),
     GIT_NO_LAZY_FETCH: '1', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: windows ? 'NUL' : '/dev/null',
@@ -69,7 +80,7 @@ export const git = (cwd, args, { patterns, timeoutMs = 5000, maxBuffer = maxOutp
   const input = patterns === undefined ? undefined : patterns.join('\n') + '\n';
   return Effect.try(() => windows ? windowsGit() : 'git').pipe(
     Effect.flatMap(executable => captureProcess(executable, ['--no-optional-locks', '-c', 'core.fsmonitor=false', ...args], {
-      cwd, env, input, timeoutMs, maxBuffer,
+      cwd, env, input, timeoutMs, maxBuffer, requireUtf8,
     })),
   );
 });

@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path';
 import * as Effect from 'effect/Effect';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
+import { physicalPath } from './checkoutRoot.ts';
 import { codePath } from './path.ts';
 import { ProjectCodeQueryResult } from './projectCode.ts';
 
@@ -143,7 +144,7 @@ export const readCheckoutFile = (checkoutPath: string) => (path: string) => Effe
   try: async signal => {
     if (!validPath(path)) throw invalidInput();
     const root = resolve(checkoutPath);
-    if (await realpath(root) !== root) throw invalidInput();
+    if (await physicalPath(root) !== root) throw invalidInput();
     const components = path.split('/');
     const file = join(root, ...components);
     let parent = root;

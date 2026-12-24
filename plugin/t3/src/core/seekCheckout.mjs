@@ -1,5 +1,6 @@
-import { lstat, opendir, readFile, realpath, stat } from 'node:fs/promises';
+import { lstat, opendir, readFile, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { physicalPath } from './checkoutRoot.ts';
 import { drain } from './codeEngines.mjs';
 import { digest } from './workerSources.mjs';
 
@@ -50,10 +51,10 @@ const maxPointerBytes = 8192, maxSoughtEntries = 200_000;
 /** The mark of whatever a folder's `.git` leads to, without asking Git about it. */
 async function pointedId(folder) {
   const pointer = join(folder, '.git'), info = await stat(pointer);
-  if (info.isDirectory()) return folderId(await realpath(pointer));
+  if (info.isDirectory()) return folderId(await physicalPath(pointer));
   if (!info.isFile() || info.size > maxPointerBytes) return null;
-  const [, target] = /^gitdir: (.+?)\s*$/.exec(await readFile(pointer, 'utf8')) ?? [];
-  return target ? folderId(await realpath(resolve(folder, target))) : null;
+  const [, target] = /^gitdir: ([^]+?)[\r\n]*$/.exec(await readFile(pointer, 'utf8')) ?? [];
+  return target ? folderId(await physicalPath(resolve(folder, target))) : null;
 }
 async function seek(root, id, signal) {
   const budget = { entries: maxSoughtEntries };

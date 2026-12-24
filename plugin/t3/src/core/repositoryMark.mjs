@@ -1,6 +1,7 @@
-import { lstat, readFile, realpath } from 'node:fs/promises';
+import { lstat, readFile } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import * as Effect from 'effect/Effect';
+import { physicalPath } from './checkoutRoot.ts';
 import { git } from './git.mjs';
 import { digest, readHead } from './workerSources.mjs';
 
@@ -44,6 +45,6 @@ export const isShallow = root => git(root, ['rev-parse', '--is-shallow-repositor
 export const isLinked = (root, commonDirectory) => Effect.tryPromise(async () => {
   const pointer = join(root, '.git');
   if ((await lstat(pointer)).isDirectory()) return false;
-  const [, named] = /^gitdir: (.+?)\r?\n?$/.exec(await readFile(pointer, 'utf8')) ?? [];
-  return !named || await realpath(resolve(root, named)) !== commonDirectory;
+  const [, named] = /^gitdir: ([^]+?)[\r\n]*$/.exec(await readFile(pointer, 'utf8')) ?? [];
+  return !named || await physicalPath(resolve(root, named)) !== commonDirectory;
 });
