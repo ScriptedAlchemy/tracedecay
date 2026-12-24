@@ -5,7 +5,7 @@ run-name: >-
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+    types: [labeled]
   push:
     branches: [master, feature/holographic-memory]
   workflow_dispatch:
@@ -32,14 +32,20 @@ permissions:
 # one. On master, the active run finishes even when merges are faster than the
 # checks, so it still reports a result. GitHub keeps only the newest pending run.
 # Shorter shards reduce that run's wait. Shards are configured separately.
+# Other labels get their own group, so they cannot cancel a requested run.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'workflow_dispatch' && format('os-{0}-{1}', inputs.run_os, inputs.native_platform) || 'default' }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'workflow_dispatch' && format('os-{0}-{1}', inputs.run_os, inputs.native_platform) || 'default' }}${{ github.event_name == 'pull_request' && github.event.label.name != 'run-ci' && format('-ignored-{0}', github.run_id) || '' }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # A pull request runs CI only when the `run-ci` label is added. Remove and add
+  # it again after new commits or after leaving draft. Runs for other labels skip
+  # every job. Give ignored runs separate check names so they cannot satisfy
+  # the required checks for this commit.
+  #
   # Drafts run repository and frontend checks. Ready PRs and pushes also run
   # the Linux Bazel suites. Dispatch can request native OS testing.
   # Job conditions evaluate that policy before a runner is scheduled.
@@ -49,8 +55,7 @@ jobs:
   # cache, a cold build (a Renovate mockup bump ran Clippy for 53 minutes).
   # Pull requests confined to paths no Bazel target or Bazel-backed step
   # reads skip those jobs; scripts/ci-change-scope.py holds the allowlist
-  # and fails closed. Pushes and dispatches always run everything, and a
-  # skipped required check still satisfies branch protection.
+  # and fails closed. Pushes and dispatches always run everything.
   #
   # This job decides whether required checks run, so it never executes code
   # from the pull request head: the decision script is read out of the base
@@ -58,7 +63,8 @@ jobs:
   # request. Writes to GitHub belong to a separate job, so no write-scoped
   # token sits next to code a pull request supplies.
   change-scope:
-    name: Change scope
+    name: Change scope${{ github.event_name == 'pull_request' && github.event.label.name != 'run-ci' && ' (not requested)' || '' }}
+    if: github.event_name != 'pull_request' || github.event.label.name == 'run-ci'
     permissions:
       contents: read
       pull-requests: read
@@ -123,7 +129,8 @@ jobs:
             --event-name "$EVENT_NAME" --changed-paths "$listing" --expected-count "$EXPECTED_COUNT"
 
   benchmark-harness:
-    name: Benchmark harness self-tests
+    name: Benchmark harness self-tests${{ github.event_name == 'pull_request' && github.event.label.name != 'run-ci' && ' (not requested)' || '' }}
+    if: github.event_name != 'pull_request' || github.event.label.name == 'run-ci'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -143,7 +150,8 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    name: Repository gates
+    name: Repository gates${{ github.event_name == 'pull_request' && github.event.label.name != 'run-ci' && ' (not requested)' || '' }}
+    if: github.event_name != 'pull_request' || github.event.label.name == 'run-ci'
     runs-on: ubuntu-latest
     # Dependency resolution may clone the workspace's git-pinned crates on
     # a cold hosted runner before the formatting and repository gates run.
@@ -301,7 +309,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    name: Test macOS
+    name: Test macOS${{ github.event_name == 'pull_request' && github.event.label.name != 'run-ci' && ' (not requested)' || '' }}
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_os && (inputs.native_platform == 'all' || inputs.native_platform == 'macos') }}
     runs-on: macos-26
     timeout-minutes: 330
@@ -390,7 +398,8 @@ jobs:
       id-token: write
     name: Test Linux (${{ matrix.shard }})
     if: >-
-      ${{ !cancelled() && needs.change-scope.outputs.bazel != 'false'
+      ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.label.name == 'run-ci')
+      && needs.change-scope.outputs.bazel != 'false'
       && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     timeout-minutes: 240
@@ -482,9 +491,11 @@ jobs:
 
   # Preserves the "Test Linux" check name for branch protection.
   linux-test-result:
-    name: Test Linux
+    name: Test Linux${{ github.event_name == 'pull_request' && github.event.label.name != 'run-ci' && ' (not requested)' || '' }}
     needs: [change-scope, linux-test]
-    if: ${{ always() && !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    if: >-
+      ${{ always() && !cancelled() && (github.event_name != 'pull_request' || github.event.label.name == 'run-ci')
+      && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -510,7 +521,7 @@ jobs:
       contents: read
       id-token: write
     # Branch protection requires this check name.
-    name: Test Windows
+    name: Test Windows${{ github.event_name == 'pull_request' && github.event.label.name != 'run-ci' && ' (not requested)' || '' }}
     # Native Windows qualification is requested explicitly; ordinary merges
     # must not wait for the shared Windows worker.
     if: >-
@@ -640,9 +651,10 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    name: Clippy
+    name: Clippy${{ github.event_name == 'pull_request' && github.event.label.name != 'run-ci' && ' (not requested)' || '' }}
     if: >-
-      ${{ !cancelled() && needs.change-scope.outputs.bazel != 'false'
+      ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.label.name == 'run-ci')
+      && needs.change-scope.outputs.bazel != 'false'
       && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     # Use the Test Linux image so Clippy can reuse that job's cached Rust
     # actions when its own cache prefix misses. These include proc-macros,
@@ -700,9 +712,11 @@ jobs:
   # and 83 s of analysis for a 1 s test. Delete this job once branch
   # protection requires Repository gates instead.
   feature-gates:
-    name: Feature gates
+    name: Feature gates${{ github.event_name == 'pull_request' && github.event.label.name != 'run-ci' && ' (not requested)' || '' }}
     needs: gates
-    if: ${{ always() && !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    if: >-
+      ${{ always() && !cancelled() && (github.event_name != 'pull_request' || github.event.label.name == 'run-ci')
+      && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -710,10 +724,11 @@ jobs:
         run: test "${{ needs.gates.result }}" = "success"
 
   debug-cli:
-    name: Build debug CLI
+    name: Build debug CLI${{ github.event_name == 'pull_request' && github.event.label.name != 'run-ci' && ' (not requested)' || '' }}
     needs: change-scope
     if: >-
-      ${{ needs.change-scope.outputs.bazel != 'false'
+      ${{ (github.event_name != 'pull_request' || github.event.label.name == 'run-ci')
+      && needs.change-scope.outputs.bazel != 'false'
       && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     permissions:
       contents: read
@@ -747,7 +762,7 @@ jobs:
           retention-days: 1
 
   host-stock-integration:
-    name: Claude Code + OpenCode integration (stock)
+    name: Claude Code + OpenCode integration (stock)${{ github.event_name == 'pull_request' && github.event.label.name != 'run-ci' && ' (not requested)' || '' }}
     needs: debug-cli
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -772,10 +787,10 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    name: Shipped package (x86_64-linux)
+    name: Shipped package (x86_64-linux)${{ github.event_name == 'pull_request' && github.event.label.name != 'run-ci' && ' (not requested)' || '' }}
     if: >-
       ${{ github.event_name != 'pull_request' ||
-      (startsWith(github.head_ref, 'release-please--') && !github.event.pull_request.draft) }}
+      (github.event.label.name == 'run-ci' && startsWith(github.head_ref, 'release-please--') && !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -832,7 +847,7 @@ jobs:
       id-token: write
     name: Shipped package (${{ matrix.platform }})
     if: >-
-      ${{ github.event_name == 'pull_request' &&
+      ${{ github.event_name == 'pull_request' && github.event.label.name == 'run-ci' &&
       startsWith(github.head_ref, 'release-please--') && !github.event.pull_request.draft }}
     runs-on: ${{ matrix.platform == 'x86_64-windows' && 'windows-latest' || 'ubuntu-22.04-arm' }}
     timeout-minutes: 180
@@ -893,11 +908,11 @@ jobs:
   # Branch protection requires this check name, so a failed native package
   # blocks the release PR.
   shipped-result:
-    name: Shipped CLI build (x86_64-linux)
+    name: Shipped CLI build (x86_64-linux)${{ github.event_name == 'pull_request' && github.event.label.name != 'run-ci' && ' (not requested)' || '' }}
     needs: [shipped-cli, shipped-native]
     if: >-
       ${{ always() && !cancelled() && (github.event_name != 'pull_request' ||
-      (startsWith(github.head_ref, 'release-please--') && !github.event.pull_request.draft)) }}
+      (github.event.label.name == 'run-ci' && startsWith(github.head_ref, 'release-please--') && !github.event.pull_request.draft)) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -913,9 +928,11 @@ jobs:
   # Frontend checks require no Rust compilation and must also validate drafts.
   # Do not serialize them behind repository-wide Rust formatting and gates.
   dashboard:
-    name: Dashboard
+    name: Dashboard${{ github.event_name == 'pull_request' && github.event.label.name != 'run-ci' && ' (not requested)' || '' }}
     needs: change-scope
-    if: ${{ !cancelled() && needs.change-scope.outputs.bazel != 'false' }}
+    if: >-
+      ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.label.name == 'run-ci')
+      && needs.change-scope.outputs.bazel != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:

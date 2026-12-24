@@ -38,19 +38,24 @@ on:
       - "pnpm-workspace.yaml"
       - "version.txt"
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+    types: [labeled]
     paths: *conformance-inputs
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# Other labels get their own group, so they cannot cancel a requested run.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}${{ github.event_name == 'pull_request' && github.event.label.name != 'run-ci' && format('-ignored-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 jobs:
   publish-workflow-policy:
+    # A skipped job satisfies a required check of the same name, so runs
+    # started by other labels report under a different name.
+    name: publish-workflow-policy${{ github.event_name == 'pull_request' && github.event.label.name != 'run-ci' && ' (not requested)' || '' }}
+    if: github.event_name != 'pull_request' || github.event.label.name == 'run-ci'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -93,8 +98,10 @@ jobs:
           .github/workflows/runner-policy.yml
 
   package-installation:
-    name: Installed SDK, CLI, and dashboard
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    name: Installed SDK, CLI, and dashboard${{ github.event_name == 'pull_request' && github.event.label.name != 'run-ci' && ' (not requested)' || '' }}
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.label.name == 'run-ci' && !github.event.pull_request.draft)
     permissions:
       contents: read
       id-token: write
@@ -193,11 +200,12 @@ jobs:
         run: bash .github/actions/setup-bazel/report_disk.sh
 
   sdk-preview:
-    name: Publish SDK and Linux x64 CLI previews on pkg.pr.new
+    name: Publish SDK and Linux x64 CLI previews on pkg.pr.new${{ github.event_name == 'pull_request' && github.event.label.name != 'run-ci' && ' (not requested)' || '' }}
     needs: [publish-workflow-policy, package-installation]
     if: >-
       vars.TD_PKG_PR_NEW == 'true' &&
       github.event_name == 'pull_request' &&
+      github.event.label.name == 'run-ci' &&
       !github.event.pull_request.draft &&
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest

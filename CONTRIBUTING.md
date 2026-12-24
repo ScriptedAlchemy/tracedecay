@@ -114,6 +114,12 @@ behavior.
 
 ## Pull requests
 
+Apply the `run-ci` label when a PR is ready to test. Opening, reopening or
+pushing to the PR leaves validation idle. Remove and reapply the label after
+a push or when moving out of draft. Set any review labels first. Required
+checks can remain pending until you request a run. Existing branch, path
+and draft filters still apply.
+
 - Target `master` for bug fixes and stable features.
 - Confirm the target branch with the maintainer for release-channel work; do not
   infer it from an archived plan or PR number.

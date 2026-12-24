@@ -2,7 +2,7 @@ name: TraceDecay T3 remotes
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+    types: [labeled]
     paths:
       - ".github/workflows/td-remote-t3-bazel.yml"
       - ".github/tools/remote-canary/**"
@@ -32,13 +32,17 @@ env:
   T3_PIN_SHA: 384bc804a1b78d464bc6bc588b1110a2b6c35a12
   RELEASE_CANDIDATE: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && github.repository == 'ScriptedAlchemy/tracedecay' }}
 
+# Other labels get their own group, so they cannot cancel a requested run.
 concurrency:
-  group: td-remote-t3-${{ github.event.pull_request.number || github.ref }}
+  group: td-remote-t3-${{ github.event.pull_request.number || github.ref }}${{ github.event_name == 'pull_request' && github.event.label.name != 'run-ci' && format('-ignored-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 jobs:
   integration:
-    name: Native engine and packaged T3 remotes
+    # A skipped job satisfies a required check of the same name, so runs
+    # started by other labels report under a different name.
+    name: Native engine and packaged T3 remotes${{ github.event_name == 'pull_request' && github.event.label.name != 'run-ci' && ' (not requested)' || '' }}
+    if: github.event_name != 'pull_request' || github.event.label.name == 'run-ci'
     runs-on: macos-26
     timeout-minutes: 180
     env:
@@ -281,6 +285,7 @@ jobs:
 
   native-search:
     name: Packaged native search (${{ matrix.target }})
+    if: github.event_name != 'pull_request' || github.event.label.name == 'run-ci'
     runs-on: ${{ fromJSON(matrix.runner) }}
     timeout-minutes: ${{ matrix.timeout }}
     defaults:

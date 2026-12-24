@@ -163,6 +163,31 @@ class RepositoryWorkflowPolicyTests(unittest.TestCase):
     def test_workflows_satisfy_the_runner_policy(self) -> None:
         self.policy.validate_repository(REPOSITORY_ROOT)
 
+    def test_pr_checks_require_a_fresh_label(self) -> None:
+        for path in self.workflows.glob("*.y*ml"):
+            # These maintain generated files and clean up closed PRs.
+            if path.stem in {"renovate-embedded-bundles", "pr-run-cleanup"}:
+                continue
+            workflow = self.load_workflow(path.name)
+            events = workflow.get("on", workflow.get(True, {}))
+            if "pull_request" not in events:
+                continue
+            with self.subTest(workflow=path.name):
+                self.assertEqual(events["pull_request"]["types"], ["labeled"])
+                group = workflow.get("concurrency", {}).get("group")
+                if group:
+                    self.assertIn("github.event.label.name", group)
+                    self.assertIn("github.run_id", group)
+                for name, job in workflow["jobs"].items():
+                    guard = job.get("if", "")
+                    if "needs" in job and not any(
+                        check in guard for check in ("always(", "cancelled(", "failure(")
+                    ):
+                        continue
+                    if "github.event_name == 'workflow_dispatch'" in guard and "pull_request" not in guard:
+                        continue
+                    self.assertIn("github.event.label.name == 'run-ci'", guard, name)
+
     def test_change_scope_decides_without_a_write_token(self) -> None:
         job = self.load_workflow("ci.yml")["jobs"]["change-scope"]
         permissions = job.get("permissions") or {}
