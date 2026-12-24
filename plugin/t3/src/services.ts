@@ -74,6 +74,34 @@ export const memoryPlanService = defineFeatureService({
   error: FeatureServiceError,
 });
 
+export const memorySearchToken = {
+  id: 't3/project-memory-search',
+  version: '1',
+  scope: 'project',
+  target: 'node',
+} as const;
+export const memorySearchService = defineFeatureService({
+  ...memorySearchToken,
+  input: Schema.Struct({
+    candidates: Schema.Array(
+      Schema.Struct({
+        lexical: fraction,
+        holographic: fraction,
+        tokenOverlap: fraction,
+        trust: fraction,
+        temporalDecay: fraction,
+        reinforcement: Schema.Number.check(Schema.isBetween({ minimum: 1, maximum: 1.5 })),
+      }),
+    ).check(Schema.isMaxLength(128)),
+  }),
+  output: Schema.Struct({
+    scores: Schema.Array(
+      Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 1.5 })),
+    ).check(Schema.isMaxLength(128)),
+  }),
+  error: FeatureServiceError,
+});
+
 export const summaryReadToken = {
   id: 't3/conversation-summary-retrieval',
   version: '1',

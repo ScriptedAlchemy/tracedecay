@@ -15,3 +15,4 @@ plugin/t3/test/projectMembersHost.test.mjs
 plugin/t3/test/providerAccounting.test.mjs
 plugin/t3/test/reproducibleBuild.test.mjs
 plugin/t3/test/sdk.test.mjs
+plugin/t3/test/twoMachinesAgent.test.mjs

@@ -18,7 +18,7 @@ export async function visit({ there, client, out, port, world, name, first = fal
   const watch = there.machine.start(`node ${scripts}/loaded.mjs ${there.base}`, ['pipe', 'pipe', 'inherit']);
   const watched = text(watch.stdout);
   const { steps, sockets } = JSON.parse(await client.run(`mkdir -p run; node ${scripts}/browser.mjs ${quote(JSON.stringify(request))}`,
-    { input: code, timeout: 240_000 }).finally(() => watch.stdin.end()));
+    { input: code, timeout: 420_000 }).finally(() => watch.stdin.end()));
   const { engines } = JSON.parse(await watched);
   const captures = join(out, 'browser-' + name);
   mkdirSync(captures, { recursive: true });

@@ -2,8 +2,11 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { FeatureServiceError } from '@t3tools/plugin-api/feature-services';
 import * as Effect from 'effect/Effect';
+import * as Schema from 'effect/Schema';
 import { memoryPlanner } from '../src/memoryPlan.ts';
+import { memorySearcher } from '../src/memorySearch.ts';
 import { planMemory } from '../src/recall/memory.ts';
+import { traceDecayRelease } from '../src/release.ts';
 
 const recall = { queryCoverage: 0.31, factCoverage: 0.1, matches: 3, longCjkMatch: false, restated: false };
 const curation = { protected: false, citedSources: 1, verifiedSources: 1, helpful: 0, unhelpful: 0, irrelevant: 0 };
@@ -50,4 +53,44 @@ test('the hosted planner rejects input outside the shared wire contract', async 
     assert.ok(failure instanceof FeatureServiceError, JSON.stringify(input).slice(0, 80));
     assert.equal(failure.reason, 'invalid-input');
   }
+});
+
+const fact = { lexical: 1, holographic: 1, tokenOverlap: 1, trust: 1, temporalDecay: 1, reinforcement: 1 };
+
+test('fact search scores match the Rust kernel at a millionth boundary, in input order', async () => {
+  const invoke = await Effect.runPromise(Effect.scoped(memorySearcher.acquire));
+  // The kernel's own boundary case. Arithmetic without a fused multiply-add gives 500000 millionths.
+  const boundary = { ...fact, lexical: 0.6225797407729144, tokenOverlap: 0.21927807219278073, holographic: 0.61728394011 };
+  const candidates = [
+    { ...fact, lexical: 0 }, boundary, { ...fact, reinforcement: 1.5 }, boundary,
+    { ...fact, tokenOverlap: 0, holographic: 0 }, { ...fact, trust: 0.5, temporalDecay: 0.5 }, { ...fact, trust: 0 },
+  ];
+  const result = await Effect.runPromise(invoke({ candidates }));
+  assert.deepEqual(result, { scores: [0.6, 0.5000005000000001, 1.5, 0.5000005000000001, 0.4, 0.25, 0] });
+  assert.equal(Math.round(result.scores[1] * 1e6), 500_001);
+  assert.deepEqual(Schema.decodeUnknownSync(memorySearcher.definition.output)(result), result);
+  assert.deepEqual(await Effect.runPromise(invoke({ candidates: [] })), { scores: [] });
+  assert.equal((await Effect.runPromise(invoke({ candidates: Array(128).fill(fact) }))).scores.length, 128);
+});
+
+test('fact search refuses statistics outside the shared wire contract', async () => {
+  const invoke = await Effect.runPromise(Effect.scoped(memorySearcher.acquire));
+  const { trust: _trust, ...missing } = fact;
+  for (const candidates of [
+    Array(129).fill(fact), [missing], [{ ...fact, reinforcement: 0.99 }], [{ ...fact, reinforcement: 1.51 }],
+    ...['lexical', 'holographic', 'tokenOverlap', 'trust', 'temporalDecay'].flatMap(key =>
+      [-0.01, 1.01, NaN].map(value => [{ ...fact, [key]: value }])),
+  ]) {
+    const failure = await Effect.runPromise(Effect.flip(invoke({ candidates })));
+    assert.ok(failure instanceof FeatureServiceError);
+    assert.equal(failure.reason, 'invalid-input');
+  }
+});
+
+test('the release declares the fact search service that the plugin implements', () => {
+  const { id, version, scope, target } = memorySearcher.definition;
+  assert.deepEqual({ id, version, scope, target },
+    { id: 't3/project-memory-search', version: '1', scope: 'project', target: 'node' });
+  assert.deepEqual(traceDecayRelease('node', 'web').providedServices.find(row => row.localId === memorySearcher.localId),
+    { localId: 'memory-search', token: { id, version, scope, target } });
 });

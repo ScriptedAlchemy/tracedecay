@@ -1,5 +1,6 @@
 import { summaryReader } from './summaryRead.ts';
 import { memoryPlanner } from './memoryPlan.ts';
+import { memorySearcher } from './memorySearch.ts';
 import { backgroundConsumerInventoryImplementation, backgroundConsumerPlanImplementation } from './backgroundConsumer.ts';
 import { summaryPlanner } from './summaryPlan.ts';
 import type { PluginOperationJson, ThreadId } from '@t3tools/contracts';
@@ -775,7 +776,7 @@ const modelChoices = implementFeatureOperation(generationModels, Effect.fn('Trac
 
 export const featurePlugin = {
   ...identity, target: 'node',
-  providedServices: [summaryPlanner, summaryReader, memoryPlanner, backgroundConsumerInventoryImplementation, backgroundConsumerPlanImplementation],
+  providedServices: [summaryPlanner, summaryReader, memoryPlanner, memorySearcher, backgroundConsumerInventoryImplementation, backgroundConsumerPlanImplementation],
   domains: [knowledge, hostedSummary, decisionCuration, decisionReview], contexts: [decisionContext],
   projectStorage: [
     { declaration: collection, schema: Schema.Union([Checkpoint, ThreadSummary]), migrations: [] },

@@ -9,8 +9,9 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { text } from 'node:stream/consumers';
 import { gunzipSync } from 'node:zlib';
+import { travel } from './travel.mjs';
 
-const { url, directory, projectId, environmentId, threadId, first } = JSON.parse(process.argv[2]);
+const { url, directory, projectId, environmentId, threadId, harbor, first } = JSON.parse(process.argv[2]);
 const code = (await text(process.stdin)).trim();
 const { chromium } = createRequire(join(process.env.T3_ROOT, 'apps/web/package.json'))('playwright');
 await mkdir(directory, { recursive: true });
@@ -164,6 +165,8 @@ try {
   steps.request = { id: await row.getAttribute('data-runtime-request-id'), text: (await row.innerText()).slice(0, 200) };
   assert.ok(page.url().includes(threadId));
   await shot('request-open');
+
+  steps.travel = await travel({ page, url, environmentId, projectId, harbor, button, shot });
   assert.deepEqual(errors, []);
   // Every process of this browser, and the native addons any of them has open.
   const table = execFileSync('ps', ['-axo', 'pid=,ppid='], { encoding: 'utf8' }).trim().split('\n')

@@ -516,7 +516,7 @@ async function storageHost(t) {
       Effect.provideService(FeatureServiceInvocation, { scope: { type: 'thread', ...scope }, principal, pluginId,
         consumerPluginId: pluginId }),
       Effect.provideService(Storage.ProjectStorageTask, { projectId: scope.projectId, ...principal,
-        isCurrent: Effect.succeed(true) }),
+        isCurrent: Effect.succeed(true), claimCommit: () => () => {} }),
     );
   }));
   const commit = (expectedRevision, changes) => bound(binding => binding.writer.commit(decisions.localId, {

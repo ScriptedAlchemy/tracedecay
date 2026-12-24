@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { createRequire } from 'node:module';
+import { createRequire, registerHooks } from 'node:module';
 import { after } from 'node:test';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -41,11 +41,29 @@ async function serve() {
   return 'http://127.0.0.1:' + server.address().port + '/mf-manifest.json';
 }
 
+// T3's recorded fixtures check their own output with Rstest's assert, which has no methods outside
+// the Rstest runner. Give them the Chai assert that it wraps.
+let testkitAssert;
+function provideTestkitAssert(require) {
+  if (testkitAssert) return;
+  const vitest = createRequire(resolve(import.meta.dirname, '../../../dashboard/package.json')).resolve('vitest/package.json');
+  const chai = pathToFileURL(createRequire(vitest).resolve('chai')).href;
+  const rstest = pathToFileURL(require.resolve('effect-rstest')).href;
+  const source = `export * from ${JSON.stringify(rstest)}; export { assert } from ${JSON.stringify(chai)};`;
+  testkitAssert = registerHooks({
+    resolve: (specifier, context, next) => specifier === 'effect-rstest'
+      ? { url: 'data:text/javascript,' + encodeURIComponent(source), shortCircuit: true } : next(specifier, context),
+  });
+}
+
 export function serverImports() {
   const app = resolve(process.env.T3_ROOT, 'apps/server');
   const load = name => import(pathToFileURL(join(app, 'src', name + '.ts')));
   const require = createRequire(join(app, 'package.json'));
-  const testkit = name => import(pathToFileURL(join(app, 'testkit', name + '.ts')));
+  const testkit = name => {
+    provideTestkitAssert(require);
+    return import(pathToFileURL(join(app, 'testkit', name + '.ts')));
+  };
   return { load, testkit, require };
 }
 
