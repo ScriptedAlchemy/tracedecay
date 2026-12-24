@@ -310,9 +310,21 @@ native ID is then looked up once, without waiting for the history, until 4.3
 seconds after the start. If another delivery already saved it, the hook answers
 `stale`. Otherwise, or if the lookup does not finish, it answers `conflict`.
 
-On a heavily overloaded machine a hook can give up, or be stopped by its host,
-before it saves the event. The event is then not saved, nothing sends it again,
-and the history does not show a gap for it yet.
+After verifying the checkout and reading consent, a hook leaves a private
+SQLite journal beside the history with the suffix `.hooks`. It contains only
+random IDs, grant-salted file and event identifiers, a sequence number, a process ID and a time.
+No message or message digest enters the journal. The next successful hook
+for the same grant checks abandoned deliveries against committed run IDs,
+including redactions. Each missing event advances the cursor once and appears
+as a `source-unavailable` gap with a `hook-lost:` run ID. `capture-status`
+lists up to 24 such gaps. `handoff` includes them in its usual recent window.
+
+Revoking, replacing a grant or erasing a session invalidates its markers and
+requests their removal. Moving or replacing the file breaks the binding. The
+journal keeps at most 256 deliveries and drops entries older than a day on
+access. A process stopped during startup before consent can be read, an
+exclusive writer blocking that read, an unavailable journal, or a reused
+process ID can leave a loss undetected. Hooks do not retry lost events.
 
 ### Session reads
 

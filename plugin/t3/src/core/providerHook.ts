@@ -154,5 +154,5 @@ export const captureHook = Effect.fn('TraceDecay.captureHook')(function* (
       message.text.length > maxMessageCharacters || record ? 'source-truncated' : 'source-withheld';
     return record && validRecord(record) ? record : { ...run, operation: 'capture-gap', gap };
   }, provider === 'opencode' ? nativeRunId : undefined, lastWaitMs,
-  nativeRunId === undefined ? undefined : { runId: nativeRunId, answerBy: answerByMs });
+  nativeRunId === undefined ? undefined : { runId: nativeRunId, answerBy: answerByMs }, { nativeRunId });
 });

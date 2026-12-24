@@ -10,6 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
+import { captureHook } from '../src/core/providerHook.ts';
 import { checkoutIdentity } from '../src/core/standaloneIdentity.ts';
 import { captureHistory, conversationHistory } from '../src/standaloneHistory.ts';
 import { installStandalone, runCli } from './standaloneFixture.mjs';
@@ -644,4 +645,129 @@ test('interrupting an admitted capture before commit rolls back its cursor and r
   await assert.rejects(Effect.runPromise(Effect.scoped(captureHistory(history, session, Effect.succeed(root),
     admit('after-revoke')))), { reason: 'denied' });
   assert.deepEqual(admitted, [grant.cursor, grant.cursor]);
+});
+
+// Stop the installed process at actual module load and SQLite boundaries.
+// The journal and the history use distinct connections.
+const killHook = 'data:text/javascript,' + encodeURIComponent(`
+import { registerHooks, syncBuiltinESMExports } from 'node:module';
+const stop = () => process.kill(process.pid, 'SIGKILL');
+const phase = process.env.TD_KILL_PHASE;
+registerHooks({ load(url, context, next) {
+  if (phase === 'loading' && url.endsWith('/hook.mjs')) stop();
+  return next(url, context);
+}});
+const sqlite = process.getBuiltinModule('node:sqlite');
+const { DatabaseSync } = sqlite;
+sqlite.DatabaseSync = class extends DatabaseSync {
+  constructor(file, ...rest) {
+    super(file, ...rest);
+    this.history = file.pathname === process.env.TRACEDECAY_HOOK_HISTORY;
+  }
+  exec(sql) {
+    try {
+      const result = super.exec(sql);
+      if (this.history && phase === 'committed' && sql === 'COMMIT') stop();
+      return result;
+    } catch (error) {
+      if (this.history && phase === 'waiting' && sql === 'BEGIN IMMEDIATE' && error.errcode === 5) stop();
+      throw error;
+    }
+  }
+};
+syncBuiltinESMExports();
+`);
+
+test('a killed hook leaves one visible loss only after consent and before commit', async t => {
+  const { history, conversation, deliver, base } = await fixture(t);
+  const session = { provider: 'codex', sessionId: 'interrupted-deliveries' };
+  const grant = conversation(session, 'capture-grant');
+  const event = { ...base, session_id: session.sessionId, last_assistant_message: 'private missing reply' };
+  const kill = async phase => {
+    const result = await deliver({ ...event, turn_id: phase }, undefined, undefined, undefined,
+      { NODE_OPTIONS: '--import ' + killHook, TD_KILL_PHASE: phase });
+    assert.equal(result.status, null, phase);
+  };
+  await kill('loading');
+  assert.equal(existsSync(history + '.hooks'), false);
+  await kill('committed');
+  const writer = new DatabaseSync(history);
+  try {
+    writer.exec('BEGIN IMMEDIATE');
+    await kill('waiting');
+    await kill('waiting');
+  } finally {
+    writer.close();
+  }
+  const bytes = readFileSync(history + '.hooks');
+  for (const secret of [event.last_assistant_message, session.sessionId, grant.consentRevision, 'Stop:id:waiting',
+    createHash('sha256').update(event.last_assistant_message).digest('hex')]) assert.equal(bytes.includes(secret), false);
+  const next = await deliver({ ...event, turn_id: 'next', last_assistant_message: 'next reply' });
+  assert.equal(next.receipt.cursor, grant.cursor + 3);
+  const status = conversation(session, 'capture-status');
+  assert.equal(status.gaps.length, 1);
+  assert.equal(status.gaps[0].gap, 'source-unavailable');
+  assert.match(status.gaps[0].runId, /^hook-lost:/);
+  assert.deepEqual(conversation(session, 'handoff').gaps, status.gaps);
+  assert.deepEqual(recalled(conversation, session, 'private missing reply'), ['Stop:id:committed']);
+  assert.equal((await deliver({ ...event, turn_id: 'later' })).receipt.cursor, next.receipt.cursor + 1);
+});
+
+test('revocation and erasure discard abandoned hook deliveries before regrant', async t => {
+  const { history, conversation, deliver, base } = await fixture(t);
+  for (const operation of ['capture-revoke', 'erase']) {
+    const session = { provider: 'codex', sessionId: 'abandoned-' + operation };
+    conversation(session, 'capture-grant');
+    const event = { ...base, session_id: session.sessionId };
+    const writer = new DatabaseSync(history);
+    try {
+      writer.exec('BEGIN IMMEDIATE');
+      assert.equal((await deliver(event, undefined, undefined, undefined,
+        { NODE_OPTIONS: '--import ' + killHook, TD_KILL_PHASE: 'waiting' })).status, null);
+    } finally {
+      writer.close();
+    }
+    conversation(session, operation);
+    const journal = new DatabaseSync(history + '.hooks', { readOnly: true });
+    try {
+      assert.equal(journal.prepare('SELECT count(*) AS n FROM pending').get().n, 0);
+    } finally {
+      journal.close();
+    }
+    const grant = conversation(session, 'capture-grant');
+    assert.equal((await deliver({ ...event, turn_id: 'next' })).receipt.cursor, grant.cursor + 1);
+  }
+});
+
+test('an expired marker or a journal moved with its history cannot create a gap', async t => {
+  const { root, history, scratch, conversation, deliver, base } = await fixture(t);
+  const session = { provider: 'codex', sessionId: 'moved-history' };
+  const grant = conversation(session, 'capture-grant');
+  const event = { ...base, session_id: session.sessionId };
+  const interrupt = async () => {
+    const writer = new DatabaseSync(history);
+    try {
+      writer.exec('BEGIN IMMEDIATE');
+      const result = await deliver(event, undefined, undefined, undefined,
+        { NODE_OPTIONS: '--import ' + killHook, TD_KILL_PHASE: 'waiting' });
+      assert.equal(result.status, null);
+    } finally {
+      writer.close();
+    }
+  };
+  await interrupt();
+  const journal = new DatabaseSync(history + '.hooks');
+  try {
+    assert.equal(journal.prepare('UPDATE pending SET started=0').run().changes, 1);
+  } finally {
+    journal.close();
+  }
+  assert.equal((await deliver({ ...event, turn_id: 'after-expiry' })).receipt.cursor, grant.cursor + 1);
+  await interrupt();
+  const moved = join(scratch, 'moved.sqlite');
+  renameSync(history, moved);
+  renameSync(history + '.hooks', moved + '.hooks');
+  const next = await Effect.runPromise(Effect.scoped(captureHook(root, moved, session.provider,
+    Buffer.from(JSON.stringify({ ...event, turn_id: 'after-move' })))));
+  assert.equal(next.cursor, grant.cursor + 2);
 });

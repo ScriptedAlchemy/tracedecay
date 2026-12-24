@@ -1,0 +1,91 @@
+import { randomUUID } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
+import * as Effect from 'effect/Effect';
+import { historySql, openPrivateSqlite } from './historyFile.ts';
+import { hash } from './lcm/standaloneConversation.ts';
+
+// A reserved writer still allows consent reads, but no writes to the history.
+// Keep this journal independent and never hold its lock while waiting for the
+// history. Its only identifiers are random or salted by the random grant.
+const schema = `CREATE TABLE pending (
+  id TEXT PRIMARY KEY, grantKey TEXT NOT NULL, owner TEXT NOT NULL,
+  event TEXT NOT NULL, afterSequence INTEGER NOT NULL, started INTEGER NOT NULL, pid INTEGER NOT NULL
+) STRICT, WITHOUT ROWID`;
+const lifetime = 24 * 60 * 60 * 1000;
+const journal = <A>(file: string, create: boolean, work: (db: DatabaseSync) => A) =>
+  Effect.scoped(Effect.gen(function* () {
+    const { db, verifyIdentity } = yield* openPrivateSqlite(file + '.hooks', { create, write: true, busyTimeoutMs: 50 });
+    const result = yield* historySql(() => {
+      if (db.prepare('PRAGMA journal_mode').get()?.journal_mode !== 'delete') throw new Error('journal mode');
+      db.exec('PRAGMA secure_delete=ON; BEGIN IMMEDIATE');
+      const entries = db.prepare('SELECT sql FROM sqlite_schema').all();
+      if (!entries.length && create) db.exec(schema);
+      else if (entries.length !== 1 || entries[0]?.sql !== schema) throw new Error('foreign marker file');
+      db.prepare('DELETE FROM pending WHERE started < ? OR started > ?').run(Date.now() - lifetime, Date.now());
+      return work(db);
+    });
+    yield* verifyIdentity;
+    yield* historySql(() => db.exec('COMMIT'));
+    return result;
+  }));
+
+export const forgetGrant = (file: string, revision: string) => journal(file, false, db => {
+  db.prepare('DELETE FROM pending WHERE grantKey=?').run(hash(revision));
+});
+
+export const markHook = (file: string, identity: string, revision: string,
+  runId: string | undefined, afterSequence: number) => journal(file, true, db => {
+  const id = randomUUID();
+  const grantKey = hash(revision);
+  const owner = hash([file, identity, revision]);
+  const event = hash([revision, runId ?? id]);
+  db.prepare('DELETE FROM pending WHERE grantKey=? AND owner<>?').run(grantKey, owner);
+  db.prepare('INSERT INTO pending VALUES (?,?,?,?,?,?,?)')
+    .run(id, grantKey, owner, event, afterSequence, Date.now(), process.pid);
+  db.exec('DELETE FROM pending WHERE id IN (SELECT id FROM pending ORDER BY started DESC, id LIMIT -1 OFFSET 256)');
+  return { id, owner, event, revision };
+});
+
+export type Marker = { id: string; owner: string; event: string; revision: string };
+
+// Anonymous deliveries learn their cursor-based run ID only under the lock.
+export const bindRun = (file: string, marker: Marker, runId: string) => journal(file, false, db => {
+  const event = hash([marker.revision, runId]);
+  db.prepare('UPDATE pending SET event=? WHERE id=?').run(event, marker.id);
+  return { ...marker, event };
+});
+
+function exited(pid: number) {
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ESRCH';
+  }
+}
+
+// Read only after taking the history lock. A successful delivery might have
+// died between COMMIT and cleanup. Tombstones still prove that it committed.
+export const abandonedHooks = (file: string, current: Marker) => journal(file, false, db => {
+  const events = new Set<string>();
+  const live = new Set([current.event]);
+  let since = Number.MAX_SAFE_INTEGER;
+  const rows = db.prepare('SELECT event, pid, afterSequence FROM pending WHERE owner=?').all(current.owner);
+  for (const { event, pid, afterSequence } of rows) {
+    if (typeof event !== 'string' || !/^[a-f0-9]{64}$/.test(event) ||
+        typeof afterSequence !== 'number' || !Number.isSafeInteger(afterSequence) || afterSequence < 0 ||
+        typeof pid !== 'number' || !Number.isSafeInteger(pid) || pid <= 0) throw new Error('invalid marker');
+    if (exited(pid)) {
+      events.add(event);
+      since = Math.min(since, afterSequence);
+    } else live.add(event);
+  }
+  for (const event of live) events.delete(event);
+  return { events, since };
+});
+
+export const removeHooks = (file: string, current: Marker, recovered: Set<string>) => journal(file, false, db => {
+  const remove = db.prepare('DELETE FROM pending WHERE owner=? AND event=?');
+  remove.run(current.owner, current.event);
+  for (const event of recovered) remove.run(current.owner, event);
+});
