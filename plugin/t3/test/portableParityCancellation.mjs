@@ -8,6 +8,19 @@ import { createInterface } from 'node:readline';
 import * as Effect from 'effect/Effect';
 import * as Exit from 'effect/Exit';
 
+const limitMs = 30_000;
+
+// A query that ignores cancellation has to fail here. Waiting for it forever
+// would skip the cleanup below, and its live process would keep the test runner
+// open after the test's own timeout.
+function within(promise, step) {
+  let timer;
+  const expired = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${step} took longer than ${limitMs} ms`)), limitMs);
+  });
+  return Promise.race([promise, expired]).finally(() => clearTimeout(timer));
+}
+
 // Git opens info/exclude when enumerating untracked files. Blocking that open
 // gives both readers the same cancellation point without replacing Git or
 // either worker. A gate's `entered` settles once Git is waiting on the file.
@@ -42,14 +55,20 @@ function windowsGate(info) {
     const closed = once(helper, 'close');
     const lines = createInterface({ input: helper.stdout })[Symbol.asyncIterator]();
     const expectLine = async expected => assert.equal((await lines.next()).value, expected);
-    await expectLine('held');
+    const release = async () => {
+      helper.kill();
+      await closed;
+    };
+    try {
+      await within(expectLine('held'), 'Locking info/exclude');
+    } catch (error) {
+      await release();
+      throw error;
+    }
     return {
       entered: expectLine('opened'),
       interrupt: child => helper.stdin.write(child.pid + '\n'),
-      release: async () => {
-        helper.kill();
-        await closed;
-      },
+      release,
     };
   };
 }
@@ -59,10 +78,11 @@ async function cancelDuringEnumeration(hold, start, cancel) {
   try {
     const done = start();
     const ended = done.then(() => false, () => false);
-    assert.ok(await Promise.race([gate.entered.then(() => true), ended]), 'Query ended before enumerating the checkout');
+    const entered = await within(Promise.race([gate.entered.then(() => true), ended]), 'Reaching the enumeration');
+    assert.ok(entered, 'Query ended before enumerating the checkout');
     const at = performance.now();
     cancel(gate);
-    const result = await done;
+    const result = await within(done, 'Cancelling the query');
     return { result, elapsedMs: performance.now() - at };
   } finally {
     await gate.release();
@@ -82,20 +102,27 @@ export const cancelParity = Effect.fn('cancelParity')(function* (checkout, stand
       assert.ok(Exit.hasInterrupts(hosted.result));
 
       let child, stdout = '', stderr = '';
-      const local = await cancelDuringEnumeration(hold, () => {
-        // On Windows, windowsHide gives the CLI its own console, so Ctrl+C
-        // reaches it and not the test runner.
-        child = spawn(process.execPath, [standalone.cli, checkout, '--project-code', JSON.stringify(input)],
-          { env: standalone.env, cwd: standalone.root, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
-        child.stdout.on('data', chunk => { stdout += chunk; });
-        child.stderr.on('data', chunk => { stderr += chunk; });
-        return once(child, 'close');
-      }, gate => gate.interrupt(child));
+      let local;
+      try {
+        local = await cancelDuringEnumeration(hold, () => {
+          // On Windows, windowsHide gives the CLI its own console, so Ctrl+C
+          // reaches it and not the test runner.
+          child = spawn(process.execPath, [standalone.cli, checkout, '--project-code', JSON.stringify(input)],
+            { env: standalone.env, cwd: standalone.root, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+          child.stdout.on('data', chunk => { stdout += chunk; });
+          child.stderr.on('data', chunk => { stderr += chunk; });
+          return once(child, 'close');
+        }, gate => gate.interrupt(child));
+      } finally {
+        // kill() returns false once the CLI has exited.
+        if (child?.kill('SIGKILL')) await once(child, 'exit');
+      }
       assert.deepEqual(local.result, [130, null], stderr || stdout);
       assert.deepEqual(JSON.parse(stdout), { state: 'cancelled' });
       return { hostedInterruptMs: hosted.elapsedMs, standaloneSigintToExitMs: local.elapsedMs };
     } finally {
-      for (const name of ['exclude', 'gate.exe']) await rm(join(info, name), { force: true, maxRetries: 10 });
+      // Windows can hold a stopped program's file briefly. Node retries only when `recursive` is set.
+      for (const name of ['exclude', 'gate.exe']) await rm(join(info, name), { recursive: true, force: true, maxRetries: 10 });
     }
   });
 });
