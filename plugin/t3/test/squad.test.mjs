@@ -1148,7 +1148,7 @@ test('large repeated stacks stay bounded, retain the owner and drop references t
   assert.ok(retained.length < many.length);
   assert.deepEqual(retained[0].stack, {
     base: 'main', partial: true, layers: [{ id: retained[0].id, position: 1 }],
-    gaps: [{ first: 2, last: 2, reason: 'omitted' }],
+    gaps: [{ first: 2, last: 2, reason: 'trimmed' }],
   });
 });
 

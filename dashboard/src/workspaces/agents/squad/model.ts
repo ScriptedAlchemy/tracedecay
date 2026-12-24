@@ -24,7 +24,7 @@ export interface StackGap {
   readonly first: number;
   readonly last: number;
   /** `omitted` did not fit. `unverified` has conflicting stack records. `mixed` covers several reasons. */
-  readonly reason: 'dismissed' | 'unlinked' | 'unverified' | 'omitted' | 'mixed';
+  readonly reason: 'dismissed' | 'unlinked' | 'unverified' | 'omitted' | 'trimmed' | 'mixed';
 }
 
 export interface PullRequest extends WorkIdentity {

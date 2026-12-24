@@ -798,7 +798,7 @@ villageTest('installed harbor follows native layers and linked issues back to th
       const layers = caption.getByRole('group', { name: 'Stack layers' });
       assert.deepEqual(await layers.getByRole('button').allTextContents(), ['1 · PR #7', '4 · PR #3']);
       assert.deepEqual(await layers.locator('span').allTextContents(),
-        ['Layer 2 dismissed', 'Layer 3 not linked here', 'Layer 5 not linked here']);
+        ['Layer 2 dismissed in this thread', 'Layer 3 not linked in this thread', 'Layer 5 not linked in this thread']);
       for (const gap of await layers.locator('span').all()) await assertReadable(gap);
       await capture('harbor-stack');
       const upper = button('4 · PR #3');

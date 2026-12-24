@@ -24,7 +24,7 @@ const linkedWork = Schema.Union([
       layers: Schema.Array(Schema.Struct({ id: Schema.String, position: PositiveInt })),
       gaps: Schema.optionalKey(Schema.Array(Schema.Struct({
         first: PositiveInt, last: PositiveInt,
-        reason: Schema.Literals(['dismissed', 'unlinked', 'unverified', 'omitted', 'mixed']),
+        reason: Schema.Literals(['dismissed', 'unlinked', 'unverified', 'omitted', 'trimmed', 'mixed']),
       }))),
     })),
     snapshot: Schema.NullOr(Schema.Struct({
@@ -46,7 +46,7 @@ const visibleWork = Schema.Array(linkedWork).pipe(Schema.decode({
       const layers = item.stack.layers.filter(layer => ids.has(layer.id));
       if (layers.length === item.stack.layers.length) return item;
       const gaps = joinGaps([...(item.stack.gaps ?? []), ...item.stack.layers.filter(layer => !ids.has(layer.id))
-        .map(({ position }) => ({ first: position, last: position, reason: 'omitted' as const }))]);
+        .map(({ position }) => ({ first: position, last: position, reason: 'trimmed' as const }))]);
       const snapshot = item.snapshot && { ...item.snapshot };
       if (snapshot && snapshot.baseBranch !== item.stack.base) delete snapshot.baseBranch;
       return { ...item, snapshot, stack: { ...item.stack, layers, gaps, partial: true } };

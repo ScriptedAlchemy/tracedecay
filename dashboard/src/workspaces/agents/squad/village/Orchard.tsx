@@ -209,7 +209,8 @@ export function CheckDetails({
 }
 
 const gapNames: Record<StackGap['reason'], string> = {
-  dismissed: 'dismissed', unlinked: 'not linked here', unverified: 'unverified', omitted: 'not loaded', mixed: 'unavailable',
+  dismissed: 'dismissed in this thread', unlinked: 'not linked in this thread', unverified: 'unverified',
+  omitted: 'not shown here', trimmed: 'not loaded', mixed: 'unavailable',
 };
 
 type StackRow = { first: number; last: number } & ({ id: string; layer: PullRequest | undefined } | { gap: string });

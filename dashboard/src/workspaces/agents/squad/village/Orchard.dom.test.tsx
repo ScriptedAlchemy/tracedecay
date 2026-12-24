@@ -221,13 +221,15 @@ it('says why each stack position is closed, above the last open layer too', asyn
   const gaps = [
     { first: 2, last: 2, reason: 'dismissed' as const }, { first: 4, last: 5, reason: 'unlinked' as const },
     { first: 6, last: 6, reason: 'unverified' as const }, { first: 7, last: 9, reason: 'omitted' as const },
+    { first: 10, last: 10, reason: 'trimmed' as const },
   ];
   render(view([{ ...lower, stack: { ...stack, gaps } }, upper]));
   await user.click(screen.getByText('Explore'));
   await user.selectOptions(screen.getByLabelText('Visit issue or pull request'), lower.id);
   const layers = screen.getByRole('group', { name: 'Stack layers' });
   expect(Array.from(layers.children, row => row.textContent)).toEqual([
-    '1 · PR #7', 'Layer 2 dismissed', '3 · PR #9', 'Layers 4–5 not linked here', 'Layer 6 unverified', 'Layers 7–9 not loaded',
+    '1 · PR #7', 'Layer 2 dismissed in this thread', '3 · PR #9', 'Layers 4–5 not linked in this thread',
+    'Layer 6 unverified', 'Layers 7–9 not shown here', 'Layer 10 not loaded',
   ]);
   expect(within(layers).getAllByRole('button')).toHaveLength(2);
 });
