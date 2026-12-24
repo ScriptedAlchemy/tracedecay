@@ -84,6 +84,7 @@ function recordPresence(page) {
     observer.observe(document.body, { subtree: true, childList: true, characterData: true, characterDataOldValue: true,
       attributes: true, attributeOldValue: true, attributeFilter: ['title'] });
     current();
+    window.presenceHistory = () => history.slice();
     window.finishPresence = () => {
       observe(observer.takeRecords());
       observer.disconnect();
@@ -93,8 +94,16 @@ function recordPresence(page) {
 }
 
 /** After a withdrawal, presence may only return as focused until the user types again. */
-async function expectFocusedReturn(page, change) {
-  const history = await page.evaluate(() => window.finishPresence());
+async function typeAfterFocusedReturn(page, change) {
+  // Stop at the actual keydown so a late render between Playwright calls cannot escape the check.
+  await page.evaluate(() => {
+    window.presenceBeforeKey = new Promise(resolve => {
+      window.addEventListener('keydown', () => resolve(window.finishPresence()), { capture: true, once: true });
+    });
+  });
+  await page.keyboard.type('e');
+  const history = await page.evaluate(() => window.presenceBeforeKey);
+  assert.equal(history.at(-1), 'here', change);
   const withdrawn = history.indexOf(null);
   assert.notEqual(withdrawn, -1, change);
   const returned = history.slice(withdrawn).filter(state => state !== null);
@@ -255,14 +264,24 @@ villageTest('adjacent installed panels follow their own thread as the project ro
       await page.keyboard.type('d');
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       assert.equal(await marker.count(), 0, change);
-      await page.evaluate(name => window.setAccess({ [name]: true }), change);
+      if (change === 'connected') {
+        // The roster can return before the editor is allowed to publish presence again.
+        await page.evaluate(() => window.setAccess({ connected: true, operate: false }));
+        for (const panel of [lead, next]) await panel.locator('canvas[data-level]').waitFor();
+        await denied.first().waitFor({ state: 'detached' });
+        assert.equal(await marker.count(), 0);
+        const history = await page.evaluate(() => window.presenceHistory());
+        assert.deepEqual(history.slice(history.indexOf(null)), [null], 'Presence returned before operate permission');
+        await page.evaluate(() => window.setAccess({ operate: true }));
+      } else {
+        await page.evaluate(name => window.setAccess({ [name]: true }), change);
+      }
       await expectOwner(lead, 'here · Lead');
-      await expectFocusedReturn(page, change);
       for (const panel of mounted)
         assert.equal(await panel.evaluate(node => node.isConnected), change !== 'connected', change);
       await denied.first().waitFor({ state: 'detached' });
       assert.equal(await editor(scope).evaluate(node => node === document.activeElement), true);
-      await page.keyboard.type('e');
+      await typeAfterFocusedReturn(page, change);
       await expectOwner(lead, 'composing · Lead');
     }
 
@@ -409,8 +428,7 @@ villageTest('installed village enters a file and method, verifies source and res
       assert.equal(await editor.evaluate(node => node === document.activeElement), true);
       await page.evaluate(scopes => window.setPermissions(scopes), permissions);
       await here.waitFor({ state: 'attached' });
-      await expectFocusedReturn(page, 'operate');
-      await page.keyboard.type('e');
+      await typeAfterFocusedReturn(page, 'operate');
       await typing.waitFor({ state: 'attached' });
       await here.waitFor({ state: 'attached' });
       await editor.evaluate(node => { node.parentElement.dataset.chatProjectId = 'other'; });
