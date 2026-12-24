@@ -157,13 +157,29 @@ it('keeps one operator rig through activity changes and clears its identity when
   dispose(scene);
 });
 
-it('shows the proven editor inside only while still at the selected gate', () => {
-  const reader = row('a', 't-a');
-  const editor = row('b', 't-b');
-  const posts = [reader, editor].map(person => ({ row: person,
-    visit: { key: 'door', path: 'a.ts', scope: 's', at: 1, reason: person === reader ? 'Last read' : 'Last edit' } }));
-  const guest = (gate: Resident[]) => walkPeople(undefined, [], gate, undefined, posts, 'b')
-    .find(person => person.role === 'gate')?.actorId;
-  expect(guest([reader, editor])).toBe('b');
-  expect(guest([reader])).toBe('a');
+it('keeps an urgent gate request with its owner while a verified editor visits the workshop', () => {
+  const reader = row('a', 't-a', 1);
+  const editor = row('z', 't-z');
+  const visitors = [reader, row('b', 't-b'), row('c', 't-c'), editor];
+  const posts = visitors.map(person => ({ row: person,
+    visit: { key: 'door', path: 'a.ts', scope: 's', at: 1, reason: person === editor ? 'Last edit' : 'Last read' } }));
+  const scene = new Scene();
+  const cast = walkCharacters(scene, springTraveller(group(scene)), .32);
+  const people = walkPeople(undefined, [], visitors, undefined, posts, 'z');
+  expect(people).toHaveLength(3);
+  cast.update(people);
+  const gate = cast.gate!;
+  expect(gate.userData).toMatchObject({ threadId: 't-a', requests: 1 });
+  expect(cast.enter('other', 'z')).toBeUndefined();
+  expect(cast.enter('door', 'unknown')).toBeUndefined();
+  const guest = cast.enter('door', 'z')!;
+  expect(guest.userData.threadId).toBe('t-z');
+  expect(gate.visible).toBe(false);
+  guest.scale.setScalar(.1);
+  expect(cast.enter('door')).toBe(gate);
+  expect(guest.visible).toBe(false);
+  expect(cast.enter('door', 'z')?.scale.x).toBe(.32);
+  expect(cast.enter()).toBeUndefined();
+  expect(guest.visible).toBe(false);
+  dispose(scene);
 });

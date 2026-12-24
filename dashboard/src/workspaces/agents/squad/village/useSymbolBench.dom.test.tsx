@@ -23,6 +23,13 @@ it('reads one edit once at its door, and trusts the building only while its byte
   expect(result.current.attending).toBeUndefined();
   act(() => result.current.show(house('one')));
   expect(result.current.attending?.actorId).toBe('agent');
+  act(() => result.current.show());
+  expect(result.current.attending).toBeUndefined();
+  const roomView = (digest: string) => ({ definition: bench, path: bench.path, digest }) as unknown as InteriorView;
+  act(() => result.current.show(roomView('two')));
+  expect(result.current.attending).toBeUndefined();
+  act(() => result.current.show(roomView('one')));
+  expect(result.current.attending?.actorId).toBe('agent');
   act(() => { void result.current.readPlaces!({ checkoutId: 'c', head: 'h', path: 'src/a.ts' }, new AbortController().signal); });
   expect(result.current.attending).toBeUndefined();
   act(() => result.current.show(house('two')));

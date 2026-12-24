@@ -33,7 +33,8 @@ export function useSymbolBench(posts: readonly ResidentPost[], gate: string | un
     // `asked` identifies the edit. A new roster with the same edit does not repeat the read.
   }, [asked]);
   const show = useCallback<Show>((view, status) => {
-    if (view && 'file' in view) setBuilding({ path: view.file.path, digest: view.file.digest });
+    const source = view && ('file' in view ? view.file : 'definition' in view ? view : undefined);
+    setBuilding(source?.path && source.digest ? { path: source.path, digest: source.digest } : undefined);
     room(view, status);
   }, [room]);
   const readPlaces = useMemo<ProjectWork['readPlaces']>(() => places && ((query, signal) => {

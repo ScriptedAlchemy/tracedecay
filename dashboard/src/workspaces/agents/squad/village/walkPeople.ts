@@ -117,7 +117,7 @@ export function walkPeople(
   assign('traveller', traveller);
   // A thread with evidence at the selected gate belongs there, even if
   // another observed edit also qualifies it for a market stall.
-  const guest = gate.find(row => row.actor.id === attending && available(row)) ?? gate.filter(available).sort(order)[0];
+  const guest = gate.filter(available).sort(order)[0];
   const visitor = guest && residentThread(guest);
   const posted = new Set(posts.map(p => residentThread(p.row)));
   const keepers = shop.filter(row => available(row) && residentThread(row) !== visitor &&
@@ -125,9 +125,10 @@ export function walkPeople(
   assign('fox', keepers[0]);
   assign('rabbit', keepers.find(available));
   assign('gate', guest);
-  // Bound detail on streamed pages. Everyone else stays accessible via the roster.
+  // Reserve a visitor position for the proven editor without changing who owns the gate request.
+  const visitorPriority = (row: Resident) => row.requests ? 4 : row.actor.id === attending ? 3 : priority(row);
   for (const { row } of [...posts].sort((a, b) =>
-    priority(b.row) - priority(a.row) || b.visit.at - a.visit.at || order(a.row, b.row))) {
+    visitorPriority(b.row) - visitorPriority(a.row) || b.visit.at - a.visit.at || order(a.row, b.row))) {
     if (guests >= streetGuests) break;
     assign(`file-${guests}`, row);
   }

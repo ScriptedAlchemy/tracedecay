@@ -257,7 +257,8 @@ export function coastalScene(
   function atBench(view: InteriorView) {
     if (!attending || !('definition' in view)) return;
     // The building and the proof share a digest, so the lines identify the declaration.
-    return attending.path === view.path && attending.line === view.definition.line && attending.endLine === view.definition.endLine ? attending : undefined;
+    return attending.path === view.path && attending.digest === view.digest &&
+      attending.line === view.definition.line && attending.endLine === view.definition.endLine ? attending : undefined;
   }
   let drawn: InteriorView | undefined;
   function pointerRay(x: number, y: number, active: T.Camera) {
@@ -495,10 +496,7 @@ export function coastalScene(
           } else {
             if (!restorePlayer) {
               const scale = actor.scale.clone();
-              restorePlayer = () => {
-                actor.scale.copy(scale);
-                actors.gate?.scale.setScalar(.32);
-              };
+              restorePlayer = () => actor.scale.copy(scale);
               actor.scale.multiplyScalar(root.scale.x);
             }
             if (guest && bench) {
