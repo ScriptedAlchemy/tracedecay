@@ -8,6 +8,7 @@ import type { Tag, WorldView } from './world.ts';
 import { v, walkableLayer } from './models.ts';
 import { requestLandmarkHeight, requestLandmarks } from './requestLandmarks.ts';
 
+export const streetNear = .055;
 const streetSpan = 68;
 const homeSpan = 40;
 const targetLift = .9;
@@ -48,7 +49,7 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
   let street: CameraPose | undefined, drawn: CameraPose | undefined;
   let transition: { from: CameraPose; start: number } | undefined;
   const target = v(), walker = v();
-  let width = 36, fit = 36, last = 0, previousTags = '';
+  let width = 36, fit = 36, limit = Infinity, last = 0, previousTags = '';
   let full = false, dirty = true;
   const picks: Tag[] = [];
   let level: WorldView['level'] = 'home';
@@ -141,11 +142,15 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
     if (place.item.kind === 'pr') return boats.get(id);
     return flowers.get(id);
   }
+  // A panel can turn narrow after the visitor chose a span. Show what fits, and
+  // keep the choice for when the panel is wide again.
+  const shown = () => Math.min(width, limit);
   function frameTarget(aspect: number) {
     const size = bounds.getSize(v());
     // Keep distant pages streamed. Panning or visiting a street can reach any
     // surveyed address without loading the entire registry in a single draw.
-    fit = Math.min(Math.max(52, 74 * aspect), Math.max(size.x + 14, (size.z + 14) * aspect));
+    limit = Math.max(52, 74 * aspect);
+    fit = Math.min(limit, Math.max(size.x + 14, (size.z + 14) * aspect));
     if (!pending && !full) return;
     const request = pending ?? 'fit';
     pending = undefined;
@@ -358,7 +363,7 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
     let radius = 0;
     if (active) {
       frameTarget(aspect);
-      radius = overview(camera, width);
+      radius = overview(camera, shown());
     } else {
       camera.position.copy(street.position);
       camera.quaternion.copy(street.rotation);
@@ -376,11 +381,16 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
         wake();
       }
     }
+    // A tall panel pulls the lens far enough back that a street-sized near
+    // plane can put the beach and the water in the same depth-buffer bin.
+    // Keep the first percent of the view distance clear on a settled map.
+    camera.near = active && !transition ? Math.max(streetNear, camera.position.distanceTo(target) / 100) : streetNear;
     camera.far = active || transition ? Math.max(145, camera.position.y + 2 * radius + 40) : 145;
     camera.updateProjectionMatrix();
     camera.updateMatrixWorld();
     drawn = capture(camera);
-    level = width > streetSpan && pages.length > 12 ? 'district' : width > homeSpan && people.length > 12 ? 'street' : 'home';
+    const span = shown();
+    level = span > streetSpan && pages.length > 12 ? 'district' : span > homeSpan && people.length > 12 ? 'street' : 'home';
     const center = active ? target : walker;
     const nearby = people.flatMap(row => {
       const gate = doors.get(row.actor.id);
@@ -391,7 +401,7 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
     if (residents?.draw(nearby, doors, cast, chosen, affected, dt, paused || stale)) wake();
     if (active) {
       project(camera, path, nearby.length);
-      canvas.dataset.span = width.toFixed(2);
+      canvas.dataset.span = span.toFixed(2);
       canvas.dataset.level = level;
       canvas.dataset.detail = String(nearby.length);
     }
@@ -430,22 +440,38 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
       if (!part) return point;
     }
   }
+  function lensAt(from: T.PerspectiveCamera, span: number) {
+    const camera = new T.PerspectiveCamera().copy(from, false);
+    overview(camera, span);
+    camera.updateProjectionMatrix();
+    camera.updateMatrixWorld();
+    return camera;
+  }
+  // A step or a terrace keeps the grade of the map. A hill or a valley carries
+  // the target along, or a close lens would end up in the ground or far above it.
+  // The target slides along the ray, so whatever is under the cursor stays there.
+  function settle(span: number, cursor = new T.Vector2()) {
+    const ground = terrainAt(new T.Raycaster(v(target.x, target.y + 200, target.z), v(0, -1, 0)));
+    if (!ground || !lens) return;
+    const camera = lensAt(lens, span), ray = new T.Raycaster();
+    ray.setFromCamera(cursor, camera);
+    const slack = (camera.position.y - target.y) / 4;
+    const y = T.MathUtils.clamp(target.y, ground.y + targetLift - slack, ground.y + targetLift + slack);
+    if (y !== target.y) target.addScaledVector(ray.ray.direction, (y - target.y) / ray.ray.direction.y);
+  }
   function zoom(factor: number, cursor?: T.Vector2) {
     if (!active) return;
-    const next = T.MathUtils.clamp(width / factor, 6, fit);
+    const current = shown();
+    const next = T.MathUtils.clamp(current / factor, 6, fit);
     if (next >= fit && !cursor) return reset();
-    if (next === width) return;
+    if (next === current) return;
     const ray = pointerRay(cursor);
     if (ray && cursor && lens) {
       const anchor = terrainAt(ray) ?? planeAt(ray, target.y);
       if (anchor) {
         // The pitch changes with the span. Translate the next lens until its
         // ray crosses the anchor's height at the same world point.
-        const camera = new T.PerspectiveCamera().copy(lens, false);
-        overview(camera, next);
-        camera.updateProjectionMatrix();
-        camera.updateMatrixWorld();
-        ray.setFromCamera(cursor, camera);
+        ray.setFromCamera(cursor, lensAt(lens, next));
         const hit = planeAt(ray, anchor.y);
         if (hit) {
           target.x += anchor.x - hit.x;
@@ -454,6 +480,7 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
         }
       }
     }
+    settle(next, cursor);
     full = false;
     pending = undefined;
     width = next;
@@ -481,6 +508,7 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
         pending = undefined;
         target.x = T.MathUtils.clamp(target.x + a.x - b.x, reach.min.x - 4, reach.max.x + 4);
         target.z = T.MathUtils.clamp(target.z + a.z - b.z, reach.min.z - 4, reach.max.z + 4);
+        settle(shown(), cursorAt(point.x, point.y));
         wake();
       }
     }

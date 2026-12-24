@@ -42,7 +42,7 @@ This reads the two revisions, relevant working changes, workflow pin, runtime, b
 "$walk" full
 ```
 
-Use the [feature map](features/README.md) to choose one focused command or run full for all six drives. Follow [navigate-bramblewick](../navigate-bramblewick/SKILL.md) for a real checkout. Use [the canary guide](../../../plugin/t3/CANARY.md) to qualify a downloaded archive. For live verification open the installed plugin in an isolated development profile. Repeat each affected entry point with visible controls. Check the action, result and reverse path. Identify any host API simulated by the fixture.
+Use the [feature map](features/README.md) to choose one focused command or run full for all seven drives. Follow [navigate-bramblewick](../navigate-bramblewick/SKILL.md) for a real checkout. Use [the canary guide](../../../plugin/t3/CANARY.md) to qualify a downloaded archive. For live verification open the installed plugin in an isolated development profile. Repeat each affected entry point with visible controls. Check the action, result and reverse path. Identify any host API simulated by the fixture.
 
 ## Evidence
 
@@ -60,4 +60,4 @@ The tests close their browsers and temporary hosts. The helper removes its own b
 
 `installedWorldWalk.test.mjs` walks every project by movement keys alone. Set `TOUCH=1` for a finger, or `TRACEDECAY_WALK_CHECKOUTS` to walk real checkouts read only.
 
-Run `"$walk" village`, `"$walk" touch`, `"$walk" rooms`, `"$walk" journey`, `"$walk" travel` or `"$walk" world`. The [runner](scripts/walk.sh) uses the repository canary checker to fail skipped or pending tests. In full mode an assertion failure is retained while the other groups run. Setup failures can stop the run early.
+Run `"$walk" village`, `"$walk" touch`, `"$walk" rooms`, `"$walk" journey`, `"$walk" travel`, `"$walk" terrain` or `"$walk" world`. The [runner](scripts/walk.sh) uses the repository canary checker to fail skipped or pending tests. In full mode an assertion failure is retained while the other groups run. Setup failures can stop the run early.
