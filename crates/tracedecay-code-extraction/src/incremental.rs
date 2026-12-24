@@ -826,6 +826,11 @@ fn parse_with_deadline(
     control: Option<&dyn Fn() -> bool>,
 ) -> Result<ParsedTree, ParseError> {
     let started = Instant::now();
+    if matches!(grammar, recovery::Grammar::ObjectiveC)
+        && crate::grammar_limits::objc_blocks_too_deep(source)
+    {
+        return Err(ParseError::WorkLimit);
+    }
     // Elixir looks through the rest of a blank run at every newline. Skip only
     // complete leading blank lines, preserving the indentation of the first
     // token and the original byte and line coordinates. Ranges persist on a
@@ -1222,6 +1227,22 @@ fn grammar_key<'a>(language_id: &'a str, logical_path: &str) -> &'a str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "lang-objc")]
+    #[test]
+    fn objc_limits_open_blocks_but_ignores_comments_and_literals() {
+        let grammar = ts_provider::try_language("objc").unwrap();
+        let mut parser = parser_for("objc", &grammar).unwrap();
+        let nested = "{-".repeat(5000);
+        assert!(matches!(
+            parse_fresh(&mut parser, "objc", &nested),
+            Err(ParseError::WorkLimit)
+        ));
+        let source = format!("/* {nested} */\n// {nested}\nconst char *text = \"{nested}\";");
+        let tree = parse_fresh(&mut parser, "objc", &source).unwrap();
+        assert!(!tree.root_node().has_error());
+        assert_eq!(tree.root_node().end_byte(), source.len());
+    }
 
     #[cfg(feature = "lang-elixir")]
     #[test]

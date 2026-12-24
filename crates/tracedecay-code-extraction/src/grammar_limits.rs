@@ -55,6 +55,7 @@ pub(crate) fn fit(grammar: Grammar, source: &str) -> Option<Fitted> {
         Grammar::Ruby => fit_ruby(&mut text),
         Grammar::C
         | Grammar::Cpp
+        | Grammar::ObjectiveC
         | Grammar::Elixir
         | Grammar::TypeScript
         | Grammar::Fortran
@@ -363,6 +364,46 @@ fn fit_perl(text: &mut Text<'_>) {
             start = to;
         }
     }
+}
+
+/// Objective-C can repeatedly reduce the entire open block stack before
+/// reporting a syntax error. Bound it before the usual post-parse depth check.
+pub(crate) fn objc_blocks_too_deep(source: &str) -> bool {
+    let mut bytes = source.bytes().peekable();
+    let mut depth = 0usize;
+    while let Some(byte) = bytes.next() {
+        match byte {
+            b'/' if bytes.peek() == Some(&b'/') => {
+                bytes.find(|&b| b == b'\n');
+            }
+            b'/' if bytes.peek() == Some(&b'*') => {
+                bytes.next();
+                while let Some(b) = bytes.next() {
+                    if b == b'*' && bytes.next_if_eq(&b'/').is_some() {
+                        break;
+                    }
+                }
+            }
+            b'"' | b'\'' => {
+                while let Some(b) = bytes.next() {
+                    if b == b'\\' {
+                        bytes.next();
+                    } else if b == byte || b == b'\n' {
+                        break;
+                    }
+                }
+            }
+            b'{' => {
+                depth += 1;
+                if depth > crate::depth::MAX_TREE_DEPTH {
+                    return true;
+                }
+            }
+            b'}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    false
 }
 
 #[cfg(test)]

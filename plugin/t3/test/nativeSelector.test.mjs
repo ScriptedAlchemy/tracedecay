@@ -363,6 +363,26 @@ test('file limits preserve both neighboring declarations and explain omissions',
   assert.equal((await engine.syntax('c.rs')).state, 'not-indexed');
 });
 
+test('deep Objective-C blocks spare neighboring files and can be repaired', async t => {
+  const engine = new CodeEngine('blocks', 'fixture');
+  t.after(() => engine.close());
+  const index = source => engine.index([
+    { path: 'a.rs', source: 'pub fn before() {}' },
+    { path: 'nested.m', source },
+    { path: 'z.rs', source: 'pub fn after() {}' },
+  ]);
+  const names = async () => (await engine.facts(false)).symbols.map(row => row.name).sort();
+  const { coverage } = await index('{-'.repeat(5000));
+  assert.equal(coverage.filesIndexed, 2);
+  assert.deepEqual(coverage.notRead.map(row => row.path), ['nested.m']);
+  assert.match(coverage.notRead[0].reason, /work limit/);
+  assert.deepEqual(await names(), ['after', 'before']);
+
+  const repaired = await index('int recovered(void) { return 42; }');
+  assert.deepEqual(repaired.coverage.notRead, []);
+  assert.deepEqual(await names(), ['after', 'before', 'recovered']);
+});
+
 test('long method chains leave bounded qualified calls alongside other files', async t => {
   const engine = new CodeEngine('chains', 'fixture');
   t.after(() => engine.close());
