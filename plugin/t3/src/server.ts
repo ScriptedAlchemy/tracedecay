@@ -38,7 +38,7 @@ import { ProviderChoice } from './generationModel.ts';
 import { Decision, decisions } from './impact.ts';
 import { issueWork } from './threadWork.ts';
 import { impact, inspectBoat, knowledge } from './impactHost.ts';
-import { fileOrder, toolOrder, unreadGap } from './projection.ts';
+import { fileOrder, linkedWorkGap, toolOrder, unreadGap } from './projection.ts';
 import { collection, landWorker, worker } from './release.ts';
 import { adoptedDecisions, adoptedSummaries } from './adoption/read.ts';
 import { adoptionCollection } from './adoption/store.ts';
@@ -146,10 +146,15 @@ function bounded(thread: ThreadSummary) {
     for (const [list, minimum] of [
       [actors, essential.length], [work, 0], [operations, 0], [actors, 1], [requests, 0],
     ] as const) {
-      if (list === work && work.length > 0 && byteLength(value) > threadDisplayBudget)
-        gaps.push('Some linked work exceeded the thread display budget.');
+      const linked = work.length;
+      if (list === work && linked > 0 && byteLength(value) > threadDisplayBudget) {
+        gaps.push(linkedWorkGap);
+        // The count is never longer than this one, so correcting it below stays within the budget.
+        value.omittedWork = linked;
+      }
       while (list.length > minimum && byteLength(value) > threadDisplayBudget)
         list.length = Math.max(minimum, Math.floor(list.length * 0.8));
+      if (list === work && value.omittedWork) value.omittedWork = linked - work.length;
     }
     if (history.length) {
       const byActor = new Map(actors.map((actor, index) => [actor.id, index]));

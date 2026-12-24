@@ -19,6 +19,7 @@ import { changeStages } from '../../../dashboard/src/workspaces/agents/squad/vil
 import { changeWitness } from '../../../dashboard/src/workspaces/agents/squad/village/changeWitness.ts';
 import { observedTravel } from '../../../dashboard/src/workspaces/agents/squad/village/travel.ts';
 import { squadForProject } from '../src/projection.ts';
+import { stackGaps } from '../src/stackGaps.ts';
 import { worker } from '../src/release.ts';
 import { ThreadSummary } from '../src/schema.ts';
 import { featurePlugin, synchronize } from '../src/server.ts';
@@ -1091,6 +1092,9 @@ test('dismissed, missing, ambiguous and other-thread layers leave gaps without d
     assert.deepEqual(lead.map(item => item.key), ['#1', '#3', '#4', '#5', '#6', '#8', '#10']);
     assert.deepEqual(lead[3].stack, { base: 'main', partial: true, layers: [
       { id: lead[0].id, position: 1 }, { id: lead[3].id, position: 6 },
+    ], gaps: [
+      { first: 2, last: 2, reason: 'dismissed' }, { first: 3, last: 3, reason: 'unlinked' },
+      { first: 4, last: 5, reason: 'unverified' }, { first: 7, last: 7, reason: 'unverified' },
     ] });
     assert.equal(lead[3].snapshot.headBranch, 'layer-5');
     assert.doesNotMatch(JSON.stringify(lead), /hidden-head|layer-[23489]|private-stack-id|different-stack|baseBranch/);
@@ -1128,6 +1132,12 @@ test('large repeated stacks stay bounded, retain the owner and drop references t
     assert.ok(item.stack.partial);
     assert.ok(item.stack.layers.length > 1);
     assert.equal(item.stack.layers.find(layer => layer.id === item.id).position, item.linkKey.number);
+    const open = item.stack.layers.map(layer => layer.position);
+    const closed = item.stack.gaps.flatMap(({ first, last, reason }) => {
+      assert.equal(reason, 'omitted');
+      return Array.from({ length: last - first + 1 }, (_, i) => first + i);
+    });
+    assert.deepEqual([...open, ...closed].sort((a, b) => a - b), numbers);
   }
 
   const crowded = workerStore();
@@ -1138,7 +1148,20 @@ test('large repeated stacks stay bounded, retain the owner and drop references t
   assert.ok(retained.length < many.length);
   assert.deepEqual(retained[0].stack, {
     base: 'main', partial: true, layers: [{ id: retained[0].id, position: 1 }],
+    gaps: [{ first: 2, last: 2, reason: 'omitted' }],
   });
+});
+
+test('stack gaps keep every position and give up only their reasons when there are too many', () => {
+  const gaps = [[6, 'omitted'], [2, 'dismissed'], [3, 'unlinked'], [4, 'unlinked'], [8, 'dismissed']]
+    .map(([position, reason]) => ({ first: position, last: position, reason }));
+  assert.deepEqual(stackGaps(gaps, 3), [
+    { first: 2, last: 2, reason: 'dismissed' }, { first: 3, last: 4, reason: 'unlinked' },
+    { first: 6, last: 6, reason: 'omitted' }, { first: 8, last: 8, reason: 'dismissed' },
+  ]);
+  assert.deepEqual(stackGaps(gaps, 2), [
+    { first: 2, last: 4, reason: 'mixed' }, { first: 6, last: 6, reason: 'omitted' }, { first: 8, last: 8, reason: 'dismissed' },
+  ]);
 });
 
 test('thread work uses canonical PR links and honors saved dismissals', async () => {
@@ -1997,6 +2020,18 @@ test('large saved work lists leave room for active delegates and pending request
   assert.ok(Buffer.byteLength(JSON.stringify(summary)) <= 48000);
   assert.match(summary.gaps.join(' '), /Some linked work exceeded/);
   assert.ok(summary.actors[0].work.length > 0 && summary.actors[0].work.length < issues.length);
+  assert.equal(summary.omittedWork, issues.length - summary.actors[0].work.length);
+  const { coverage } = squadForProject('project', [summary], false);
+  assert.deepEqual([coverage.links, coverage.omittedLinks], ['partial', summary.omittedWork]);
+  const { omittedWork: _omitted, ...complete } = summary;
+  const linksOf = (gap, incomplete = false, saved = false) =>
+    squadForProject('project', [{ ...complete, gaps: [gap] }], incomplete, undefined, undefined, saved).coverage;
+  const tools = linksOf('Some tool history exceeded the thread display budget.');
+  assert.deepEqual([tools.actors, tools.links, tools.omittedLinks], ['partial', 'complete', undefined]);
+  assert.equal(linksOf('Thread metadata is unavailable.').links, 'partial');
+  assert.equal(linksOf('The latest activity in a thread could not be read. TraceDecay is retrying.').links, 'partial');
+  assert.equal(linksOf('Some operations have no known actor.', true).links, 'partial');
+  assert.equal(linksOf('Some operations have no known actor.', false, true).links, 'partial');
   assert.equal(summary.actors.filter(a => a.status === 'running').length, 30);
   assert.equal(summary.operations.filter(o => o.kind === 'subagent').length, 30);
   assert.equal(summary.requests[0].owner.requestId, 'approval-1');

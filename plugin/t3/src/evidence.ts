@@ -16,7 +16,7 @@ import * as Result from 'effect/Result';
 import type { Actor, DeliveryReceipt, FileObservation, ToolObservation } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import { decodeFileItem, fileObservations, refusedEdit, turnItemType, workspacePath, type FileItem } from './fileEvidence.ts';
 import type { ThreadSummary } from './schema.ts';
-import { deliveryOrder, fileOrder, runOutcomes, sameDelivery, threadKey, toolOrder } from './projection.ts';
+import { deliveryOrder, fileOrder, runOutcomes, sameDelivery, threadKey, threadMetadataGap, toolOrder } from './projection.ts';
 import { decodeToolItem, isToolItemType, isWorkspacePreparation, toolObservation, type ToolItem } from './toolEvidence.ts';
 import { checkoutHistory, threadCheckout, threadLinkedWork } from './threadWork.ts';
 
@@ -504,7 +504,7 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   });
 
   const [thread] = yield* read('thread', OrchestrationV2AppThreadJson, false);
-  if (!thread) gaps.add('Thread metadata is unavailable.');
+  if (!thread) gaps.add(threadMetadataGap);
   if (thread && (thread.id !== threadId || thread.projectId !== scope.projectId))
     return yield* new FeatureEvidenceError({ reason: 'invalid-scope' });
   const compaction = yield* latestCompaction(source, revision, gaps);

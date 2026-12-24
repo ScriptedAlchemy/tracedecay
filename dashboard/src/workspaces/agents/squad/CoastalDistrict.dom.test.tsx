@@ -2006,6 +2006,18 @@ it('clears a withdrawn visit but keeps the pier for the same PR', async () => {
   ]));
 });
 
+it('says when linked pull requests can be missing from the harbor', async () => {
+  const work = [harborPullRequest(1)];
+  const { refresh } = harborFixture(work);
+  const controls = await openHarbor();
+  const notice = () => controls.queryByText('Some linked pull requests may be missing');
+  expect(notice()).toBeNull();
+  refresh(work, { actors: 'partial', links: 'complete' });
+  expect(notice()).toBeNull();
+  refresh(work, { actors: 'partial', links: 'partial', omittedLinks: 2 });
+  expect(notice()).toBeTruthy();
+});
+
 it('keeps a globally linked card without reviving a withdrawn local berth', async () => {
   const user = userEvent.setup();
   const a = harborPullRequest(1), b = harborPullRequest(2), c = harborPullRequest(3), d = harborPullRequest(4);

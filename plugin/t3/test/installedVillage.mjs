@@ -718,7 +718,7 @@ villageTest('installed harbor follows native layers and linked issues back to th
   const linkedAt = '2026-12-11T08:00:00Z';
   const stack = {
     kind: 'native', id: 'mill-stack', number: 6, url: 'https://github.com/crew/mill/stacks/6', base: 'trunk',
-    layers: [7, 13, 11, 3].map(number => ({
+    layers: [7, 13, 11, 3, 17].map(number => ({
       number, headBranch: 'layer-' + number, state: number === 7 ? 'closed' : 'open',
     })),
   };
@@ -788,12 +788,13 @@ villageTest('installed harbor follows native layers and linked issues back to th
       assert.equal(await caption.locator('time').first().getAttribute('datetime'), linkedAt);
       const layers = caption.getByRole('group', { name: 'Stack layers' });
       assert.deepEqual(await layers.getByRole('button').allTextContents(), ['1 · PR #7', '4 · PR #3']);
-      assert.match(await layers.textContent(), /Layers 2–3 unavailable/);
+      assert.deepEqual(await layers.locator('span').allTextContents(),
+        ['Layer 2 dismissed', 'Layer 3 not linked here', 'Layer 5 not linked here']);
       await capture('harbor-stack');
       const upper = button('4 · PR #3');
       await activate(upper);
       assert.match(await caption.textContent(), /PR branch layer-3 → Base unavailable/);
-      assert.doesNotMatch(await caption.textContent(), /layer-13|layer-11/);
+      assert.doesNotMatch(await caption.textContent(), /layer-1[137]/);
       await activate(caption.locator('summary'));
       const issue = button('Issue #9 · github.com/crew/yard');
       await activate(issue);
@@ -818,6 +819,49 @@ villageTest('installed harbor follows native layers and linked issues back to th
       if (!page.isClosed()) console.error(await page.evaluate(() => ({
         body: document.body.innerText.slice(0, 2400), focus: document.activeElement?.outerHTML.slice(0, 200),
       })));
+      throw error;
+    }
+  }, links);
+});
+
+villageTest('installed harbor counts the links that a crowded thread could not send', async t => {
+  const linkedAt = '2026-12-11T08:00:00Z';
+  const links = {
+    pullRequests: [{ host: 'github.com', repository: 'crew/mill', number: 7, source: 'manual', linkedAt,
+      url: 'https://github.com/crew/mill/pull/7', stack: null, snapshot: null }],
+    issues: Array.from({ length: 80 }, (_, i) => ({
+      tracker: 'github', host: 'github.com', projectId: 'library', scope: 'crew/mill', key: String(i + 100),
+      displayKey: '#' + (i + 100), title: '🔎'.repeat(270), linkedAt, source: 'manual',
+      url: 'https://github.com/crew/mill/issues/' + (i + 100),
+    })),
+  };
+  await withVillageHost(t, async host => {
+    const { page, touch, errors, reads } = await openThreadPanel(t, host, () => assert.fail('Unexpected source read'));
+    const activate = villageControls(page, touch);
+    const button = name => page.getByRole('button', { name, exact: true });
+    const walk = page.locator('.td-walk');
+    try {
+      await walk.or(button('Walk Bramblewick')).first().waitFor();
+      if (!await walk.count()) await activate(button('Walk Bramblewick'));
+      await activate(button('Harbor'));
+      await walk.getByRole('region', { name: 'Harbor pull requests' })
+        .getByText('Some linked pull requests may be missing', { exact: true }).waitFor();
+      await activate(button('PR #7'));
+      await page.locator('.td-town canvas[data-view="map"]').waitFor();
+      await activate(button('Explore'));
+      const explore = page.getByRole('region', { name: 'Explore', exact: true });
+      const inventory = await explore.getByText(/linked PR in loaded threads/).textContent();
+      const omitted = /^1 linked PR in loaded threads · Some links may be missing · (\d+) links omitted from these threads$/.exec(inventory);
+      assert.ok(omitted, inventory);
+      const loaded = await explore.getByLabel('Visit issue or pull request').locator('option:not([disabled])').count();
+      assert.ok(loaded > 1);
+      assert.equal(loaded + Number(omitted[1]), links.pullRequests.length + links.issues.length);
+      if (process.env.TD_MAP_SHOTS)
+        await page.screenshot({ path: join(process.env.TD_MAP_SHOTS, touch ? 'touch' : 'keyboard', 'harbor-omitted.png') });
+      await Promise.all(reads);
+      assert.deepEqual(errors, []);
+    } catch (error) {
+      if (!page.isClosed()) console.error(await page.evaluate(() => document.body.innerText.slice(0, 2400)));
       throw error;
     }
   }, links);

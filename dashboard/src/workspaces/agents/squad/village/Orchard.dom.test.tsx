@@ -28,14 +28,14 @@ const mirror: PullRequest = {
 };
 
 function view(work: LinkedWork[], stale = false, readChecks = vi.fn(), other?: LinkedWork[],
-  { partialRoster = false, readIssues = vi.fn() } = {}) {
+  { partialRoster = false, readIssues = vi.fn(), links = {} as { partialLinks?: boolean; omittedLinks?: number } } = {}) {
   vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
   const actor = {
     id: 'rowan', name: 'Rowan', threadId: 'rowan', provider: 'codex', link: 'root' as const, parentId: null,
     startedAt: null, endedAt: null, status: null, work,
   };
   const actors = other ? [actor, { ...actor, id: 'ash', name: 'Ash', threadId: 'ash', work: other }] : [actor];
-  return <Village selectedId={null} onSelect={vi.fn()} onUnavailable={vi.fn()} stale={stale} partialRoster={partialRoster}
+  return <Village selectedId={null} onSelect={vi.fn()} onUnavailable={vi.fn()} stale={stale} partialRoster={partialRoster} {...links}
     streets={[actors.map((actor, place) => ({ actor, place, requests: 0, active: [] }))]} discriminators={new Map()} omissions="0 omitted"
     projectWork={{ readIssues, readChecks, linkedHere: ['lower', 'upper'] }} />;
 }
@@ -216,6 +216,38 @@ it('marks unavailable native positions when the visible work set loses a layer',
   expect(document.activeElement).toBe(screen.getByRole('button', { name: 'PR #7 · gitlab.com/crew/mill' }));
 });
 
+it('says why each stack position is closed, above the last open layer too', async () => {
+  const user = userEvent.setup();
+  const gaps = [
+    { first: 2, last: 2, reason: 'dismissed' as const }, { first: 4, last: 5, reason: 'unlinked' as const },
+    { first: 6, last: 6, reason: 'unverified' as const }, { first: 7, last: 9, reason: 'omitted' as const },
+  ];
+  render(view([{ ...lower, stack: { ...stack, gaps } }, upper]));
+  await user.click(screen.getByText('Explore'));
+  await user.selectOptions(screen.getByLabelText('Visit issue or pull request'), lower.id);
+  const layers = screen.getByRole('group', { name: 'Stack layers' });
+  expect(Array.from(layers.children, row => row.textContent)).toEqual([
+    '1 · PR #7', 'Layer 2 dismissed', '3 · PR #9', 'Layers 4–5 not linked here', 'Layer 6 unverified', 'Layers 7–9 not loaded',
+  ]);
+  expect(within(layers).getAllByRole('button')).toHaveLength(2);
+});
+
+it('reports missing links apart from missing agents', async () => {
+  const user = userEvent.setup();
+  const readIssues = vi.fn(async () => ({ issues: [issue], partial: false, observedAt: '2026-12-11T00:00:00Z' }));
+  const roster = { partialRoster: true, readIssues };
+  const { rerender } = render(view([lower], false, undefined, undefined, { ...roster, links: { partialLinks: false } }));
+  await user.click(screen.getByText('Explore'));
+  expect(screen.getByText('1 linked PR in loaded threads')).toBeTruthy();
+  await user.click(screen.getByText('Explore open issues'));
+  expect(screen.getByText(/No link in this squad/)).toBeTruthy();
+  rerender(view([lower], false, undefined, undefined, { ...roster, links: { partialLinks: true, omittedLinks: 3 } }));
+  expect(screen.getByText(/No link observed in loaded residents/)).toBeTruthy();
+  await user.click(screen.getByText('Explore'));
+  expect(screen.getByText('1 linked PR in loaded threads · Some links may be missing · 3 links omitted from these threads')).toBeTruthy();
+  expect(readIssues).toHaveBeenCalledOnce();
+});
+
 it('withdraws a missing selection until its exact link returns in a partial roster', async () => {
   const user = userEvent.setup();
   const readChecks = vi.fn();
@@ -228,7 +260,7 @@ it('withdraws a missing selection until its exact link returns in a partial rost
   expect(selection()).toBeNull();
   expect(screen.queryByText('Inspect checks')).toBeNull();
   await user.click(screen.getByText('Explore'));
-  expect(screen.getByText('1 linked PR in loaded threads · Partial roster')).toBeTruthy();
+  expect(screen.getByText('1 linked PR in loaded threads · Some links may be missing')).toBeTruthy();
   await user.click(screen.getByText('Close Explore'));
   rerender(view([mirror, lower], false, readChecks));
   expect(selection()).toBeTruthy();
