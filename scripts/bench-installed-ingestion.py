@@ -4,7 +4,6 @@ import argparse
 import json
 import math
 import os
-import statistics
 import sys
 import tempfile
 import time
@@ -70,9 +69,15 @@ def trial(mode, cpus, *, check_only=False):
 
 def describe(values):
     """Omit p95 below 40 samples, where nearest rank is the maximum or close to it."""
-    result = dict(n=len(values), median=statistics.median(values), minimum=min(values), maximum=max(values))
-    if len(values) >= 40:
-        result["p95"] = sorted(values)[math.ceil(.95 * len(values)) - 1]
+    ordered = sorted(values)
+    n = len(ordered)
+    if not n:
+        raise ValueError("No measurements to summarize")
+    mid = n // 2
+    median = ordered[mid] if n % 2 else (ordered[mid - 1] + ordered[mid]) / 2
+    result = dict(n=n, median=median, minimum=ordered[0], maximum=ordered[-1])
+    if n >= 40:
+        result["p95"] = ordered[math.ceil(.95 * n) - 1]
     return result
 
 
