@@ -73,7 +73,8 @@ export async function hostCode(t, existingRoot, alias = false, packaged, restart
   });
   const workerRunning = Effect.gen(function* () {
     const workers = yield* host.Workers.FeatureProjectWorkers;
-    const running = workers.statuses().filter(row => row.projectId === projectId && row.status === 'running');
+    const running = workers.statuses().filter(row =>
+      row.projectId === projectId && row.workerId === 'project' && row.status === 'running');
     assert.equal(running.length, 1);
     return running[0];
   });

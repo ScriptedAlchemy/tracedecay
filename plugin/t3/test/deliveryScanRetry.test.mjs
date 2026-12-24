@@ -41,7 +41,8 @@ test('a project event during the message scan leaves a quiet thread readable', {
   }), host.infrastructure);
   let injected = false, waits = 0;
   const ready = Deferred.makeUnsafe();
-  const [worker] = featurePlugin.projectWorkers;
+  const worker = featurePlugin.projectWorkers.find(entry => entry.declaration.localId === 'project');
+  assert.ok(worker);
   const run = Effect.gen(function* () {
     if ((yield* FeatureProjectWorker).project.projectId !== projectId) return yield* worker.run;
     return yield* worker.run.pipe(Effect.updateService(FeatureProjectEvidence, evidence => ({
@@ -58,8 +59,9 @@ test('a project event during the message scan leaves a quiet thread readable', {
         .pipe(Effect.andThen(evidence.awaitChange(cursor))),
     })));
   });
+  const projectWorkers = featurePlugin.projectWorkers.map(entry => entry === worker ? { ...worker, run } : entry);
   const selected = host.Runtime.layerFromSelection({ format: 1, plugins: [{ enabled: true, release }] },
-    async () => ({ featurePlugin: { ...featurePlugin, projectWorkers: [{ ...worker, run }] } }))
+    async () => ({ featurePlugin: { ...featurePlugin, projectWorkers } }))
     .pipe(Layer.provideMerge(host.infrastructure));
   const { outcome } = await host.run(Effect.gen(function* () {
     // The second wait follows the window that holds the project event.
