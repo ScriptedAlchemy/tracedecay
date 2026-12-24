@@ -58,6 +58,6 @@ The tests close their browsers and temporary hosts. The helper removes its own b
 
 ## Helpers
 
-`installedWorldWalk.test.mjs` walks every project by movement keys alone. Set `TOUCH=1` for a finger, or `TRACEDECAY_WALK_CHECKOUTS` to walk real checkouts read only.
+`installedWorldWalk.test.mjs` walks two small projects and a clone of this repository by movement keys alone, there and back. The first project stays active, so this does not cover an active-project switch. It fails on a remounted walk, a rebuilt building, a hidden canvas, a lost context or a jump between frames on screen. A failed walk leaves `<mode>-failure.json` and a last screenshot. Set `TRACEDECAY_WALK_EVIDENCE` to a directory for screenshots and frame times. CI keeps them as `bramblewick-world-walk-<sha>`. Frame times are reported without a budget. Set `TOUCH=1` for a finger, or `TRACEDECAY_WALK_CHECKOUTS` to walk real checkouts read only.
 
 Run `"$walk" village`, `"$walk" touch`, `"$walk" rooms`, `"$walk" journey`, `"$walk" travel`, `"$walk" terrain` or `"$walk" world`. The [runner](scripts/walk.sh) uses the repository canary checker to fail skipped or pending tests. In full mode an assertion failure is retained while the other groups run. Setup failures can stop the run early.

@@ -230,6 +230,9 @@ jobs:
           retention-days: 14
 
       - name: Qualify Node and Electron, then install the canary offline and query it through T3
+        id: canary
+        env:
+          TRACEDECAY_WALK_EVIDENCE: ${{ runner.temp }}/world-walk
         run: |
           candidate=()
           if [[ "$RELEASE_CANDIDATE" == true ]]; then
@@ -243,6 +246,16 @@ jobs:
             echo
             echo "Archive SHA-256 $(cut -d' ' -f1 "$RUNNER_TEMP/canary/SHA256SUMS")"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Retain the walk through every project and its frame times
+        if: ${{ !cancelled() && steps.canary.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: bramblewick-world-walk-${{ github.sha }}
+          path: ${{ runner.temp }}/world-walk/
+          # An earlier failure in the same step can leave no walk to keep.
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Retain the tested macOS arm64 companion
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
