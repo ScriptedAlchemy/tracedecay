@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import childProcess, { execFileSync, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import fs, { chmod, copyFile, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
@@ -8,7 +9,10 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { after, before, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
+import * as Effect from 'effect/Effect';
 import { bundleWorker } from '../bundleWorker.mjs';
+import { folderMark } from '../src/core/repositoryMark.mjs';
+import { queryCheckout } from '../src/core/standaloneIdentity.ts';
 import { nativeAddon } from './engineResources.mjs';
 
 const addon = createRequire(import.meta.url)(nativeAddon);
@@ -168,6 +172,52 @@ test('closing the portable worker interrupts the Git read before publishing a ma
     launch.mock.restore();
     syncBuiltinESMExports();
   }
+});
+
+test('a damaged saved map fails its own read and leaves the portable worker serving', { timeout: 30000 }, async t => {
+  const repo = await project('survivor');
+  const directory = await mkdtemp(join(stage, 'damaged-'));
+  const digest = value => createHash('sha256').update(value).digest('hex');
+  const { checkoutId, commonDirectory } = await Effect.runPromise(queryCheckout(repo.workspaceRoot));
+  // Its digest holds, but the map of this development build ends after its name.
+  const name = digest(JSON.stringify(['fixture', repo.projectId, checkoutId]));
+  const allocation = JSON.stringify(['folders-are-neighbourhoods']);
+  await writeFile(join(directory, 'bramblewick-land-v4.json'), JSON.stringify([[name, digest(name + allocation), allocation]]));
+  await writeFile(join(directory, 'maps-0.json'), '[]');
+  // This repository's own map, whose parts are no list of rows.
+  const stamp = 'a'.repeat(24);
+  const checkout = { id: await Effect.runPromise(folderMark(commonDirectory)), commits: [] };
+  await writeFile(join(directory, 'maps-1.json'), JSON.stringify([['saved', { format: 1, layout: 1, stamp, salt: 'salt', members: [], checkout }]]));
+  await writeFile(join(directory, `map-${stamp}.json`), '{}');
+
+  const child = spawn(process.execPath, [entry], { cwd: stage, env });
+  const exit = once(child, 'exit');
+  t.after(() => { if (child.exitCode === null && !child.signalCode) child.kill('SIGKILL'); });
+  let stderr = '';
+  child.stderr.on('data', bytes => { stderr += bytes; });
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  const send = frame => child.stdin.write(JSON.stringify(frame) + '\n');
+  const ask = async (id, input) => {
+    send({ id, input });
+    const line = await lines.next();
+    assert.equal(line.done, false, stderr);
+    const frame = JSON.parse(line.value);
+    assert.equal(frame.id, id);
+    return frame.value;
+  };
+  const survey = { environmentId: 'fixture', directory: '', offset: 0, branches: false };
+  const open = revision => ({ survey, map: { revision, member: 'project' } });
+  send({ format: 1, project: repo, cache: { directory, retention: 'derived' } });
+  assert.deepEqual(await ask(1, open(0)), { state: 'unavailable' });
+  assert.deepEqual(await ask(2, open(1)), { state: 'unavailable' });
+  assert.equal((await ask(3, input)).nodes[0].name, 'survivor');
+  // Without the damaged row the same read reaches the host, so the row is what failed it.
+  await rm(join(directory, 'bramblewick-land-v4.json'));
+  const { state, need } = await ask(4, open(0));
+  assert.deepEqual({ state, need }, { state: 'map', need: 'save' });
+  child.stdin.end();
+  assert.deepEqual(await exit, [0, null], stderr);
+  assert.equal(stderr, '');
 });
 
 test('closing on the last captured byte releases the file without opening a temporary engine', async t => {

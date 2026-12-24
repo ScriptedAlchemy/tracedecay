@@ -323,6 +323,9 @@ const memberIndex = (rows, environmentId) => new Map(rows.map(({ path, kind, che
   ...(closed && { closed }),
 }]));
 
+/** The project's folder can disappear at any time. That fails the read, not the worker. */
+const physicalFolder = path => Effect.try({ try: () => realpathSync.native(path), catch: error => error });
+
 // A directory census uses Git's index and visible paths, independent of the
 // bounded symbol sample. No file bodies or checkout paths go into a map frame.
 const survey = Effect.fn('TraceDecay.survey')(function* (
@@ -335,13 +338,13 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
   const placed = !branches && !search && !filesOnly;
   const home = homeOf(environmentId, land.projectId, commonDirectory);
   // The host says whether this read names a place in the project. A thread's own worktree does not.
-  const member = selection?.member === 'repository' ? memberKey(realpathSync.native(projectFolder), root) : selection?.member && '';
+  const member = selection?.member === 'repository' ? memberKey(yield* physicalFolder(projectFolder), root) : selection?.member && '';
   const mark = selection && (yield* folderMark(commonDirectory));
   if (selection?.seek !== undefined) return yield* Effect.fail(new MapAsk({ stands: mark === selection.seek }));
   const checkout = placed && selection ? {
     id: mark,
     /** Whether a Git folder still stands anywhere in the project's folder. */
-    seek: id => seekCheckout(realpathSync.native(projectFolder), id),
+    seek: id => Effect.flatMap(physicalFolder(projectFolder), folder => seekCheckout(folder, id)),
     commits: () => markCommits(root),
     holds: commit => holdsCommit(root, commit),
     shallow: () => isShallow(root),
@@ -1322,7 +1325,7 @@ export function createWorker(project, api, editorDocuments, cache, limits = work
   }
   // T3 can register the project by a link. Keys compare physical folders.
   const projectFolder = project.projectFolder ?? project.workspaceRoot;
-  const projectRoot = Effect.sync(() => realpathSync.native(projectFolder));
+  const projectRoot = physicalFolder(projectFolder);
   const readWithheld = withheldCheckouts(projectFolder);
   const identifyMember = Effect.fn('TraceDecay.identifyMember')(function* (root, { environmentId }) {
     const checkout = yield* repository(root).pipe(Effect.orElseSucceed(() => null));

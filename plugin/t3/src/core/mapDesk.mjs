@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { isAbsolute } from 'node:path';
+import * as Cause from 'effect/Cause';
 import * as Effect from 'effect/Effect';
 import { drain } from './codeEngines.mjs';
 import { broughtMap, changesTo, fitsRecords, MapRefused, nameIn, namesOwner, openMap, problemOf, resembles, stampOf, withCommits } from './lastingMap.mjs';
@@ -21,6 +22,14 @@ export class MapAsk extends Error {
     this.reply = { state: 'map', ...reply };
   }
 }
+
+/**
+ * Saved files can be damaged in ways that only show once they are unpacked.
+ * What they make throw fails this read and leaves the worker running. An
+ * interrupted read stays interrupted.
+ */
+const failThrown = Effect.catchCauseIf(cause => Cause.hasDies(cause) && !Cause.hasInterrupts(cause),
+  cause => Effect.fail(Cause.squash(cause)));
 
 function remember(states, id) {
   const state = states.get(id) ?? {};
@@ -180,7 +189,7 @@ function hosted(directory, states) {
           yield* drain(() => writeJson(directory, changesFile(map.stamp), { id, revision, ...changesTo(map, state.saved),
             ...(!head && state.others !== undefined && { others: state.others }) }));
           return yield* Effect.fail(new MapAsk({ need: 'save', id, stamp: map.stamp }));
-        }),
+        }, failThrown),
       };
     });
 
@@ -201,8 +210,8 @@ function hosted(directory, states) {
         if (!chart.owner || resembles(chart.map, paths) && (yield* original(candidate[1])) === 'gone') return chart;
       }
       return yield* settle();
-    }) };
-  });
+    }, failThrown) };
+  }, failThrown);
 }
 
 /** The standalone dashboard's copy. Its file holds one document for each repository. */
