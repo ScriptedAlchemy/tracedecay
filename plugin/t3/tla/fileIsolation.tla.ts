@@ -2,7 +2,7 @@
 // Three independent files cover a failed middle file and both neighbors.
 // For each file, explore success with no work or exactly the available work,
 // one unit too much work, or a parser or facts failure within budget.
-type Input = 0 | 2 | 3 | 'parse failed' | 'facts limit';
+type Input = 'empty' | 'at limit' | 'over limit' | 'parse failed' | 'facts limit';
 type Slot = 0 | 1 | 2;
 type Outcome = 'pending' | 'indexed' | 'parse failed' | 'work limit' | 'facts limit';
 let left: Input;
@@ -16,7 +16,7 @@ const limit = 2;
 
 const step = (i: Slot, input: Input) => {
   if (sealed || result[i] !== 'pending') return;
-  const work = input === 'parse failed' || input === 'facts limit' ? 1 : input;
+  const work = input === 'empty' ? 0 : input === 'at limit' ? 2 : input === 'over limit' ? 3 : 1;
   if (spent[i] < work) {
     if (spent[i] === limit) result[i] = 'work limit';
     else spent[i] += 1;
@@ -34,9 +34,9 @@ export const publish = () => {
   sealed = true;
 };
 
-const survives = (i: Slot, input: Input) => saved[i] === (input === 0 || input === 2);
+const survives = (i: Slot, input: Input) => saved[i] === (input === 'empty' || input === 'at limit');
 const explained = (i: Slot, input: Input) => result[i] ===
-  (input === 'parse failed' || input === 'facts limit' ? input : input > limit ? 'work limit' : 'indexed');
+  (input === 'parse failed' || input === 'facts limit' ? input : input === 'over limit' ? 'work limit' : 'indexed');
 export const oneFailureCannotLoseAnotherFile = () =>
   !sealed || (survives(0, left) && survives(1, middle) && survives(2, right));
 export const eachOmissionHasAReason = () =>

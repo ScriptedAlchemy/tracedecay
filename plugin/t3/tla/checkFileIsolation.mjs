@@ -9,7 +9,7 @@ async function verify(fileName, [step, broken], property) {
   const source = await readFile(new URL(fileName, import.meta.url), 'utf8');
   const run = async model => check({ ...await compile({ fileName, source: model }), workers: 1 });
   const result = await run(source);
-  assert.equal(result.status, 'success', inspect(result.failure ?? result.violation));
+  assert.equal(result.status, 'success', inspect(result.failure ?? result.violation, { depth: null }));
   console.log(fileName, 'explored', result.distinctStates, 'states at depth', result.depth);
   assert.equal(source.split(step).length, 2, 'The broken step must exist exactly once.');
   const counterexample = await run(source.replace(step, broken));
