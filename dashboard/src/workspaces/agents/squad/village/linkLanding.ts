@@ -10,6 +10,7 @@ export interface FollowedLink {
   readonly generation: string | null;
   readonly owners: string;
 }
+export type LinkState = 'verified' | 'withdrawn' | 'unverified';
 export interface LinkReading {
   readonly world: Pick<WorldMap, 'generation' | 'routes'>;
   readonly sample: Sample;
@@ -25,9 +26,9 @@ export function linkOwners(from: string, to: string, sample: Sample) {
 
 /**
  * What the present readings say about a link someone followed. A sample with other owners says nothing,
- * and a truncated one cannot prove that a link is gone.
+ * and a truncated one cannot prove that a link is gone. Without a conclusion the last one stands.
  */
-export function linkState(link: FollowedLink, readings: readonly LinkReading[]) {
+export function linkState(link: FollowedLink, readings: readonly LinkReading[]): LinkState | undefined {
   const covering = readings.filter(({ sample }) => linkOwners(link.from, link.to, sample) === link.owners);
   if (!covering.length || covering.some(({ pending }) => pending)) return undefined;
   const read = covering.filter(({ world }) => world.generation !== null);

@@ -18,7 +18,7 @@ import { folderFacts } from './quarter.ts';
 import { buildingDescription } from './buildingProfile.ts';
 import { useWorldMap } from './useWorldMap.ts';
 import { graphCoverage, roadNames, type WorldRoute } from './worldmap.ts';
-import { linkOwners, linkState, type FollowedLink } from './linkLanding.ts';
+import { linkOwners, linkState, type FollowedLink, type LinkState } from './linkLanding.ts';
 import type { Loading } from './interiors.ts';
 import type { InteriorView } from './program.ts';
 import { Symbols, type SymbolTrip } from './Symbols.tsx';
@@ -729,24 +729,36 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
     graphics.room, projectWork?.readPlaces);
   useLayoutEffect(() => { graphics.attend(attending); }, [graphics, attending]);
   // Where the walker stood when they last followed a link. The link can go away; the way back stays.
+  // `state` is the last conclusion about it, so a reread or another street never hides a withdrawal.
   const [followed, setFollowed] = useScopedState<FollowedLink & {
-    key: string; reader: typeof reader; checkoutId: string; arrival: Pick<FileGate, 'pose' | 'route' | 'look'>; returning?: boolean;
+    key: string; reader: typeof reader; checkoutId: string; sample: readonly RepositoryEntry[]; state?: LinkState;
+    arrival: Pick<FileGate, 'pose' | 'route' | 'look'>;
   } | undefined>(scope, () => undefined);
-  const followedHere = followed && followed.reader === reader && (!value || followed.checkoutId === value.checkoutId);
+  const link = followed && followed.reader === reader && (!value || followed.checkoutId === value.checkoutId) ? followed : undefined;
   useLayoutEffect(() => {
-    if (followed && (!followedHere || (followed.returning && !region.course && doorstep === followed.key))) setFollowed(undefined);
-  }, [followed, followedHere, region.course, doorstep]);
-  const linkNow = followed && followedHere && value && !replay && !rechecking ? linkState(followed, [
-    { world: map, sample, pending: graphPending, truncated: !!graph?.coverage.truncated },
-    { world: beyond.world, sample: gateSample, pending: beyond.graphPending, truncated: !!beyond.graph?.coverage.truncated },
-  ]) : undefined;
+    if (followed && !link) setFollowed(undefined);
+  }, [followed, link]);
+  // Once this street's samples leave the link out, read the sample it was followed in again.
+  const covered = link && [sample, gateSample].some(paths => linkOwners(link.from, link.to, paths) === link.owners);
+  const linkSample = link && !covered && !replay ? link.sample : noEntries;
+  const reread = useWorldMap(scope, scope + '<', value, linkSample, noTraffic, linkSample.length ? readGraph : undefined);
+  const linkRead = !link || !outing || replay || rechecking ? undefined
+    : survey?.error ? 'unverified' : value && linkState(link, [
+      { world: map, sample, pending: graphPending, truncated: !!graph?.coverage.truncated },
+      { world: beyond.world, sample: gateSample, pending: beyond.graphPending, truncated: !!beyond.graph?.coverage.truncated },
+      { world: reread.world, sample: linkSample, pending: reread.graphPending, truncated: !!reread.graph?.coverage.truncated },
+    ]);
+  const linkNow = link && (linkRead ?? link.state);
+  useLayoutEffect(() => {
+    if (link && linkNow && linkNow !== link.state) setFollowed({ ...link, state: linkNow });
+  }, [link, linkNow]);
   function followLink(key: string, route: WorldRoute, from: string, reading: { generation: string | null; sample: readonly RepositoryEntry[] },
     origin?: string) {
     const { pose, route: road, look } = location.bookmark;
     if (!value || !pose || !road || pose.path !== key) return;
     const to = from === route.from ? route.to : route.from;
     setFollowed({ id: route.id, from, to, ...(origin !== undefined && { origin }), generation: reading.generation,
-      owners: linkOwners(from, to, reading.sample), key, reader, checkoutId: value.checkoutId,
+      owners: linkOwners(from, to, reading.sample), sample: reading.sample, key, reader, checkoutId: value.checkoutId,
       arrival: { pose, route: road, ...(look && { look }) } });
   }
   // A withdrawn link takes its controls with it. Keep the keyboard on the walk, but never take it from elsewhere.
@@ -768,7 +780,7 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
     const { activeElement, body } = lost.walk.ownerDocument;
     if (activeElement === body) lost.walk.focus({ preventScroll: true });
   });
-  const landing = followed && (linkNow === 'withdrawn' || linkNow === 'unverified') && <div className="td-coast-pages" {...linkControls}>
+  const landing = followed && !replay && (linkNow === 'withdrawn' || linkNow === 'unverified') && <div className="td-coast-pages" {...linkControls}>
     <small>{(followed.origin === undefined ? `Link between ${followed.from} and ${followed.to}`
       : `Link ${followed.origin} → ${followed.origin === followed.from ? followed.to : followed.from}`) +
       (linkNow === 'withdrawn' ? ' is no longer in the verified graph.' : ' can’t be verified now.')}</small>
@@ -778,12 +790,16 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
         crossing.current = undefined;
         follow?.cancel();
         setRequest(null);
-        setFollowed({ ...followed, returning: true });
         region.go(followed.key, followed.arrival);
       }}>Return to {followed.from}</button>
       : <small>The door you left is not on a loaded street.</small>)}
     <button type="button" onClick={() => setFollowed(undefined)}>Dismiss</button>
   </div>;
+  // Only the walk that Return started completes the return. Stopping or going elsewhere leaves the notice.
+  const walked = { ...region, finish(success: boolean) {
+    if (success && followed && region.course?.arrival === followed.arrival) setFollowed(undefined);
+    region.finish(success);
+  } };
   /** Agents whose latest file stands somewhere inside a folder. */
   const within = (path: string) => !actorsAvailable || replay ? []
     : [owner, ...neighbors].filter(row => row && doorstepFile(row)?.startsWith(path + '/')) as Resident[];
@@ -1241,7 +1257,7 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
     <GuidedWalk opening={opening} unavailable={replay || !!(projectWork?.readMap && !reader)} overview={overview} review={review} plots={stops} graphics={graphics} start={start}
     operator={!journey && operator && operator.actorId === traveller?.actor.id ? operator.state : undefined}
     held={held} carried={stance?.keys} bookmark={location.bookmark} exit={exit} traveller={continuous || !actorsAvailable || replay ? undefined : traveller} boats={boats}
-    village={{ posts: everyone, matched, bench, attending, stand: setDoorstep, workspace, projects: !!projectTravel, graph: gateSample.length ? beyond.world : map, journey, follow, region, settle,
+    village={{ posts: everyone, matched, bench, attending, stand: setDoorstep, workspace, projects: !!projectTravel, graph: gateSample.length ? beyond.world : map, journey, follow, region: walked, settle,
       enterRegion,
       rememberGate: value && !value.source && projectWork?.rememberGate
         ? gate => {

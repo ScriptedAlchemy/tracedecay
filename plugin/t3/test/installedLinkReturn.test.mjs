@@ -10,6 +10,7 @@ import { openPanel } from './openPanel.mjs';
 import { navigationHost } from './projectNavigationHost.mjs';
 
 // Trace an import, commit its removal, read the notice, walk away and return to the same step.
+// Then restore it, follow it again and withdraw it while the walker stands on another street.
 // Real: the installed web remote and its WebGL world, T3's runtime and project worker, the
 // native engine and Git. T3's page shell is reduced to its project list.
 const evidence = process.env.TRACEDECAY_TOUR_EVIDENCE;
@@ -20,17 +21,23 @@ const files = {
   'package.json': '{ "name": "hazel" }\n',
   'main.ts': "import { route } from './routes';\n\nexport const path = route;\n",
   'routes.ts': "export const route = '/hazel';\n",
+  // A street of its own, whose graph sample holds neither end of the link.
+  'lib/notes.ts': "export const notes = 'hazel';\n",
+  'lib/words.ts': "export const words = 'grove';\n",
 };
 const strideMs = 120_000;
 
-test('a withdrawn link leaves a notice, the keyboard and the way back to the same step', { skip, timeout: 420_000 }, async t => {
+test('a withdrawn link leaves a notice, the keyboard and the way back to the same step', { skip, timeout: 780_000 }, async t => {
   const scratch = await realpath(await mkdtemp(join(tmpdir(), 'td-link-return-')));
   t.after(() => rm(scratch, { recursive: true, force: true }));
   const root = join(scratch, id);
   await mkdir(root);
   const git = (...args) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...args],
     { cwd: root, encoding: 'utf8', env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } }).trim();
-  for (const [path, text] of Object.entries(files)) await writeFile(join(root, path), text);
+  for (const [path, text] of Object.entries(files)) {
+    await mkdir(dirname(join(root, path)), { recursive: true });
+    await writeFile(join(root, path), text);
+  }
   git('init', '-q', '-b', 'main');
   git('add', '.');
   git('commit', '-qm', 'start');
@@ -218,6 +225,47 @@ test('a withdrawn link leaves a notice, the keyboard and the way back to the sam
         await notice.waitFor({ state: 'detached' });
         assert.ok(await focused(walk));
         await shot('returned');
+
+        // Restore the import and follow it again. This time it is withdrawn while the walker is on another street.
+        const showAgain = () => page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+        await writeFile(join(root, 'main.ts'), files['main.ts']);
+        git('commit', '-qam', 'Import the route again');
+        await showAgain();
+        await link.waitFor({ timeout: strideMs });
+        await link.locator('summary').click();
+        await trace.click();
+        const followed = await standing(door);
+        /** Walks to a door on a street that loads as the walker nears it. */
+        const visit = async path => {
+          const option = doors.getByRole('option', { name: path, exact: true });
+          await option.waitFor({ state: 'attached', timeout: strideMs });
+          const key = await option.getAttribute('value');
+          await doors.selectOption(key);
+          return standing(key);
+        };
+        await visit('lib/notes.ts');
+        assert.equal(await notice.count(), 0, 'the link is still verified from another street');
+        await visit('lib/words.ts');
+        assert.equal(await notice.count(), 0);
+
+        await writeFile(join(root, 'main.ts'), "export const path = '/hazel';\n");
+        git('commit', '-qam', 'Inline the route again');
+        const last = git('rev-parse', 'HEAD');
+        await showAgain();
+        await notice.waitFor({ timeout: strideMs });
+        assert.ok(imports(last).length, 'the original sample was read at the new commit');
+        for (const graph of imports(last)) assert.deepEqual(graph, { state: 'partial', truncated: false, imports: 0 });
+        await visit('lib/notes.ts');
+        assert.ok(await notice.isVisible(), 'the notice stays on the next door');
+        await shot('withdrawn-away');
+
+        await back.click({ timeout: strideMs });
+        await button('Stop walking').click();
+        assert.ok(await notice.isVisible(), 'stopping the return keeps the notice');
+        await back.click();
+        assert.deepEqual(await standing(door), followed, 'the same step after a withdrawal on another street');
+        await notice.waitFor({ state: 'detached' });
+        await shot('returned-again');
         assert.deepEqual(errors, []);
       } catch (error) {
         await shot('stopped').catch(() => {});
