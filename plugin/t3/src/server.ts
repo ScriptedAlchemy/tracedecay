@@ -47,7 +47,7 @@ import { hostedSummaryHistory } from './lcm/history.ts';
 import { peerActivity, threadActivity } from './peerActivity.ts';
 import { listMembers } from './projectMembers.ts';
 import { MappedPage, MemberIdentity, type surveyInput } from './core/survey.ts';
-import { Checkpoint, ThreadSummary, generationModels, identity, openIssues, readSquad, projectRepositories, projectMembers, projectLand, projectSurvey, threadSurvey, Survey, projectGraph, threadGraph, RepositoryGraph, projectPlaces, threadPlaces, Places } from './schema.ts';
+import { Checkpoint, ThreadSummary, rowFormat, generationModels, identity, openIssues, readSquad, projectRepositories, projectMembers, projectLand, projectSurvey, threadSurvey, Survey, projectGraph, threadGraph, RepositoryGraph, projectPlaces, threadPlaces, Places } from './schema.ts';
 import { activeWorkspace } from './workspaceScope.ts';
 
 const PREFIX = 'thread/';
@@ -217,12 +217,12 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
   const initial = yield* storage.read(collection.localId, CHECKPOINT_KEY);
   const checkpoint = initial.record && (yield* decodeCheckpoint(initial.record.value));
   const cache = context.cache.revision;
-  const saved = checkpoint?.cache === cache ? checkpoint : undefined;
+  const saved = checkpoint?.cache === cache && checkpoint.rowFormat === rowFormat ? checkpoint : undefined;
   let cursor = saved?.cursor ?? null;
   let watermark = saved?.watermark;
   let lastReplayGap = saved?.lastReplayGap;
   let revision = initial.revision;
-  // Rows in this worker's format stay readable during a rebuild. Any others are cleared first.
+  // Rows from this worker's cache stay readable during a rebuild. Any others are cleared first.
   let readable = checkpoint?.cache === cache;
   // Threads whose read failed. Their saved rows say so.
   const unread: Owed = new Map(saved?.unread?.map(id => [id as ThreadId, { dueAt: 0, delay: 100 }]));
@@ -265,7 +265,7 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
   });
   const checkpointChange = (cursor: string | null) => ({
     type: 'put', key: CHECKPOINT_KEY, value: {
-      type: 'checkpoint', cache, cursor,
+      type: 'checkpoint', cache, rowFormat, cursor,
       ...(watermark !== undefined && { watermark }),
       ...(lastReplayGap && { lastReplayGap }),
       ...(unread.size > 0 && { unread: [...unread.keys()] }),

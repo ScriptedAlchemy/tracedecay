@@ -1904,6 +1904,88 @@ test('published replay retains historical observations without assigning them to
   assert.ok([...pruned.actors[0].files, ...pruned.actors[0].tools].every(row => row.checkoutId === null));
 });
 
+test('earlier work names another provider only from a run record that still owns its root', async () => {
+  const change = (eventType, entityId) => ({ subject: 'thread', eventType, entityId });
+  const run = (id, providerInstanceId, rootNodeId, fields = {}) => ({
+    id, threadId: 'lead', ordinal: 1, providerInstanceId, modelSelection: { instanceId: providerInstanceId, model: 'fixture' },
+    providerThreadId: null, userMessageId: 'message-' + id, rootNodeId, activeAttemptId: null, status: 'completed',
+    requestedAt: timestamp, startedAt: timestamp, completedAt: timestamp, checkpointId: null, contextHandoffId: null, ...fields,
+  });
+  const work = ['old', 'replaced', 'missing', 'foreign', 'new'];
+  const node = work.flatMap(name => [executionNode(name + '-root', 'root_turn', null),
+    executionNode(name + '-tool', 'tool_call', name + '-root')]
+    .map(row => ({ ...row, rootNodeId: name + '-root', runId: name, status: 'completed' })));
+  const items = work.flatMap(name => [
+    fileItem(name + '-file', name + '-root', { runId: name, fileName: `src/${name}.ts` }),
+    fileItem(name + '-test', name + '-tool', { runId: name, type: 'command_execution', input: 'pnpm test', exitCode: 0 }),
+  ]);
+  const checkpoint = fileItem('checkpoint', 'old-root', { runId: 'old', type: 'checkpoint', checkpointId: 'checkpoint',
+    scopeId: 'scope', files: [{ path: 'src/checkpoint.ts', kind: 'modified', additions: 1, deletions: 0 }] });
+  const records = { thread: [appThread('lead', { providerInstanceId: 'claude' })], node, 'turn-item': [...items, checkpoint],
+    run: [run('old', 'codex', 'old-root'), run('replaced', 'cursor', 'next-root'),
+      run('foreign', 'codex', 'foreign-root'), run('new', 'claude', 'new-root')] };
+  const recorded = name => [change('run.created', name), change('turn-item.updated', name + '-file'),
+    change('turn-item.updated', name + '-test')];
+  const history = [change('thread.created', 'lead'), ...work.slice(0, -1).flatMap(recorded),
+    change('turn-item.updated', 'checkpoint'), change('thread.provider-switched', 'lead'), ...recorded('new')];
+  const read = async (options, state = records) => {
+    const summary = await Effect.runPromise(readThread(sourceFor('lead', state, false, false, {
+      replaceRecord: (kind, row) => kind === 'run' && row.id === 'foreign' ? { ...row, threadId: 'other' } : row, ...options,
+    }), 'lead'));
+    // The provider must survive the saved row and the merged roster.
+    const saved = Schema.decodeUnknownSync(ThreadSummary)(JSON.parse(JSON.stringify(Schema.encodeSync(ThreadSummary)(summary))));
+    const [actor] = squadForProject('project', [saved], false).actors;
+    assert.equal(actor.tools.length, work.length);
+    const named = row => Object.hasOwn(row, 'provider') ? row.provider : 'current';
+    const files = Object.fromEntries(actor.files.map(row => [row.path.slice(4, -3), named(row)]));
+    assert.equal(files.checkpoint, 'current', 'A checkpoint names no writer');
+    delete files.checkpoint;
+    assert.deepEqual(actor.tools.map(named).map(String).sort(), Object.values(files).map(String).sort());
+    return files;
+  };
+
+  const expected = { old: 'codex', replaced: null, missing: null, foreign: null, new: 'current' };
+  assert.deepEqual(await read({ checkoutChanges: history }), expected);
+  // T3 keeps run records after it prunes their events, so recovery loses no attribution.
+  assert.deepEqual(await read({ changes: history, prunedThroughSequence: history.length - 1 }), expected);
+  assert.deepEqual(await read({ changesError: 'unavailable' }), expected);
+  // A coalesced change can hide a switch.
+  assert.deepEqual(await read({ checkoutChanges: history.map(row => row.eventType === 'thread.provider-switched'
+    ? change('execution-evidence.invalidated', null) : row) }), expected);
+
+  // With no switch in a complete history, no run record is read.
+  const reads = [];
+  const unchanged = history.filter(row => row.eventType !== 'thread.provider-switched');
+  const files = await read({ checkoutChanges: unchanged, reads }, { ...records, run: [] });
+  assert.deepEqual(new Set(Object.values(files)), new Set(['current']));
+  assert.ok(!reads.some(row => row.kind === 'run'));
+});
+
+test('an upgrade rebuilds rows that credited earlier work to the current provider', async () => {
+  const store = workerStore();
+  const records = { thread: [appThread('lead', { providerInstanceId: 'claude' })],
+    node: [{ ...executionNode('root', 'root_turn', null), status: 'completed' }], 'turn-item': [fileItem('edit', 'root')],
+    run: [{ id: 'run', threadId: 'lead', ordinal: 1, providerInstanceId: 'codex',
+      modelSelection: { instanceId: 'codex', model: 'fixture' }, providerThreadId: null, userMessageId: 'message',
+      rootNodeId: 'root', activeAttemptId: null, status: 'completed', requestedAt: timestamp, startedAt: timestamp,
+      completedAt: timestamp, checkpointId: null, contextHandoffId: null }] };
+  const change = (eventType, entityId) => ({ subject: 'thread', eventType, entityId });
+  const source = { checkoutChanges: [change('thread.created', 'lead'), change('run.created', 'run'),
+    change('turn-item.updated', 'edit'), change('thread.provider-switched', 'lead')] };
+  await store.run(['lead'], undefined, { records, source });
+  const rebuilt = store.records.get('thread/lead');
+  assert.equal(rebuilt.actors[0].files[0].provider, 'codex');
+
+  const { provider: _provider, ...unattributed } = rebuilt.actors[0].files[0];
+  store.records.set('thread/lead', { ...rebuilt, actors: [{ ...rebuilt.actors[0], files: [unattributed] }] });
+  const { rowFormat: _format, ...checkpoint } = checkpointOf(store);
+  store.records.set('checkpoint', checkpoint);
+  await store.run(['lead'], undefined, { records, source });
+  assert.equal(store.cursors.at(-1), undefined, 'The saved cursor would skip the unchanged thread');
+  assert.deepEqual(store.records.get('thread/lead'), rebuilt);
+  assert.equal(checkpointOf(store).lastReplayGap, undefined);
+});
+
 test('turn-item replay deduplicates page overlap and reports a missing continuation', async () => {
   const reads = [];
   const records = { thread: [appThread('lead')], node: [executionNode('root', 'root_turn', null)],

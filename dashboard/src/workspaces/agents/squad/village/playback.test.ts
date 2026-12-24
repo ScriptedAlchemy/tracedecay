@@ -226,6 +226,8 @@ it('keeps retained observations pinned across appends and rejects actor or tool 
   expect(retained(pinned, capture([{ ...result, at: later, id: 'next' }, result]))).toBe(true);
   expect(retained(pinned, capture([{ ...result, exitCode: 1 }]))).toBe(false);
   expect(retained(pinned, capture([{ ...result, checkoutId: 'after' }]))).toBe(false);
+  expect(retained(pinned, capture([{ ...result, provider: 'claude' }]))).toBe(false);
+  expect(retained(pinned, capture([{ ...result, provider: null }]))).toBe(false);
   expect(retained(pinned, capture([result], 'worker'))).toBe(false);
   expect(retained(pinned, capture([]))).toBe(false);
 });

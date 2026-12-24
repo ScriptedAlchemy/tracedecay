@@ -623,6 +623,30 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
       : 'Checkout history is incomplete. The checkout for some observations could not be verified.');
     return null;
   });
+  const runRecords = new Map<string, OrchestrationV2Run | null>();
+  const readRun = Effect.fn('TraceDecay.readRun')(function* (id: string) {
+    const known = runRecords.get(id);
+    if (known !== undefined) return known;
+    const json = yield* jsonFor('run', id).pipe(
+      Effect.catch(error => error.reason === 'not-found' ? Effect.succeed(null) : Effect.fail(error)));
+    const decoded = json === null ? undefined : decodeRun(json);
+    const run = decoded && Result.isSuccess(decoded) && decoded.success.id === id && decoded.success.threadId === threadId
+      ? decoded.success : null;
+    runRecords.set(id, run);
+    return run;
+  });
+  // The resident names the provider T3 records now, which can differ from the one that did earlier work.
+  // A restart on another provider keeps the run and can keep its provider thread, but always starts a new root
+  // node. So a run record speaks only for work under its current root, and earlier attempts stay unknown.
+  const earlierProvider = Effect.fn('TraceDecay.earlierProvider')(function* (actorId: string, item: FileItem | ToolItem) {
+    // A delegate's own record names its provider. A checkpoint does not identify a writer.
+    if (actorId !== root || item.type === 'checkpoint') return undefined;
+    if ((yield* binding)?.usedCurrentProvider(item)) return undefined;
+    const rootNodeId = item.nodeId === null ? undefined : byNode.get(item.nodeId)?.rootNodeId;
+    const run = item.runId === null || rootNodeId === undefined ? null : yield* readRun(item.runId);
+    if (run === null || run.rootNodeId !== rootNodeId) return null;
+    return run.providerInstanceId === thread?.providerInstanceId ? undefined : run.providerInstanceId;
+  });
   const activity = yield* toolActivity(source, threadId, revision, nodes, gaps);
   const tools = yield* readHistory('finished-tools', 'tool', isToolItemType, decodeToolItem, previousHistory?.tools, nextHistory.tools);
   const omittedEdits: number[] = [];
@@ -634,7 +658,9 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
       if (actorId === null) continue;
       // A declined edit is not activity, so it cannot leave a hole in the activity history.
       const unread = new Set<string>();
-      const declined = fileObservations(item, workspace, yield* observationCheckout(actorId, item, unread), unread);
+      const provider = yield* earlierProvider(actorId, item);
+      const declined = fileObservations(item, workspace, yield* observationCheckout(actorId, item, unread), unread)
+        .map(row => ({ ...row, ...(provider !== undefined && { provider }) }));
       refusalsByActor.set(actorId, [...refusalsByActor.get(actorId) ?? [], ...declined]);
       continue;
     }
@@ -654,9 +680,11 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
       } else incompleteActors.add(actorId);
     }
     if (observations.length === 0) continue;
+    const provider = yield* earlierProvider(actorId, item);
+    const attributed = observations.map(row => ({ ...row, ...(provider !== undefined && { provider }) }));
     const previous = filesByActor.get(actorId);
-    if (previous) previous.push(...observations);
-    else filesByActor.set(actorId, observations);
+    if (previous) previous.push(...attributed);
+    else filesByActor.set(actorId, attributed);
   }
   for (const observations of filesByActor.values()) observations.sort(fileOrder);
   const refusals = (actorId: string) => {
@@ -678,9 +706,11 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     for (const gap of toolGaps) gaps.add(gap);
     if (!observed || toolGaps.size) incompleteActors.add(actorId);
     if (!observed) continue;
+    const provider = yield* earlierProvider(actorId, item);
+    const attributed = { ...observed, ...(provider !== undefined && { provider }) };
     const previous = toolsByActor.get(actorId);
-    if (previous) previous.push(observed);
-    else toolsByActor.set(actorId, [observed]);
+    if (previous) previous.push(attributed);
+    else toolsByActor.set(actorId, [attributed]);
   }
   for (const observations of toolsByActor.values()) observations.sort(toolOrder);
   const rootFiles = filesByActor.get(root);

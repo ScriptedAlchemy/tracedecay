@@ -36,6 +36,18 @@ change, provider switch or pruned interval can leave an older observation
 with an unknown checkout. The observation keeps its ID and timestamp.
 The separate checkout digest comes from T3's current filesystem binding.
 
+A resident shows the provider that T3 records now. After a transfer, each
+earlier edit and tool result carries its own `provider` field. It names the
+provider from T3's run record if the work belongs to that run's current root
+node. It is `null` if T3 cannot show which provider did the work. A run that
+restarted on another provider keeps its ID and can keep its provider thread, so
+neither identifies the author of work from the replaced attempt. Without the
+field, the current provider did the work. Checkpoints never carry it because
+they do not identify a writer. T3 keeps run records when it prunes events, so a
+worker that was stopped during the transfer reaches the same result. The
+[transfer replay](test/providerTransferReplay.test.mjs) checks this against
+records from T3's own orchestrator.
+
 The [host integration test](test/hostEditLineage.test.mjs) checks that a
 completed tool's edit remains attributable, missing ancestry stays unknown,
 and the parent cannot read its child's item as its own. The roster carries

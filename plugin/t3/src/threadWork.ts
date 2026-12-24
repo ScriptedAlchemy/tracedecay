@@ -24,6 +24,10 @@ const checkoutInvalidations = new Set([
   'thread.created', 'thread.metadata-updated', 'thread.provider-switched', 'thread.deleted',
   'checkpoint.rollback-requested', 'execution-evidence.invalidated', 'thread.invalidated',
 ]);
+// A coalesced invalidation can hide a provider switch.
+const providerInvalidations = new Set([
+  'thread.provider-switched', 'execution-evidence.invalidated', 'thread.invalidated',
+]);
 
 export const checkoutHistory = Effect.fn('TraceDecay.checkoutHistory')(function* (
   source: FeatureEvidence['Service'], { watermark }: FeatureEvidenceWorkspace,
@@ -32,6 +36,7 @@ export const checkoutHistory = Effect.fn('TraceDecay.checkoutHistory')(function*
   // A current path alone cannot place a historical tool call in that checkout.
   let afterSequence = Math.max(0, watermark - 2048);
   let invalidatedAt = afterSequence;
+  let providerChangedAt = afterSequence;
   let threadCreatedAt = 0;
   const runs = new Map<string, number>();
   const items = new Map<string, number>();
@@ -44,7 +49,7 @@ export const checkoutHistory = Effect.fn('TraceDecay.checkoutHistory')(function*
       runs.clear();
       items.clear();
       threadCreatedAt = 0;
-      afterSequence = invalidatedAt = page.prunedThroughSequence;
+      afterSequence = invalidatedAt = providerChangedAt = page.prunedThroughSequence;
       continue;
     }
     if (page.prunedThroughSequence > afterSequence) return;
@@ -54,6 +59,7 @@ export const checkoutHistory = Effect.fn('TraceDecay.checkoutHistory')(function*
       previousSequence = sequence;
       if (subject === 'project' || checkoutInvalidations.has(eventType)) invalidatedAt = sequence;
       if (subject !== 'thread') continue;
+      if (providerInvalidations.has(eventType)) providerChangedAt = sequence;
       if (eventType === 'thread.created') threadCreatedAt = sequence;
       if (entityId === null) continue;
       if (eventType === 'run.created' && !runs.has(entityId)) runs.set(entityId, sequence);
@@ -61,13 +67,16 @@ export const checkoutHistory = Effect.fn('TraceDecay.checkoutHistory')(function*
     }
     if (page.completeness === 'complete') {
       if (page.nextSequence !== watermark) return;
-      const matches = ({ id, runId }: { id: string; runId: string | null }) => {
+      const since = (changedAt: number) => ({ id, runId }: { id: string; runId: string | null }) => {
         const startedAt = runId === null ? threadCreatedAt : runs.get(runId);
         const firstUpdate = items.get(id);
         return startedAt !== undefined && firstUpdate !== undefined && startedAt > 0 &&
-          startedAt >= invalidatedAt && firstUpdate > startedAt;
+          startedAt >= changedAt && firstUpdate > startedAt;
       };
-      return Object.assign(matches, { metadataChanged: invalidatedAt > threadCreatedAt && threadCreatedAt > 0 });
+      return Object.assign(since(invalidatedAt), {
+        metadataChanged: invalidatedAt > threadCreatedAt && threadCreatedAt > 0,
+        usedCurrentProvider: since(providerChangedAt),
+      });
     }
     if (previousSequence === afterSequence || page.nextSequence !== previousSequence || page.nextSequence >= watermark)
       return;
@@ -78,7 +87,7 @@ export const checkoutHistory = Effect.fn('TraceDecay.checkoutHistory')(function*
       runs.clear();
       items.clear();
       threadCreatedAt = 0;
-      afterSequence = invalidatedAt = suffix;
+      afterSequence = invalidatedAt = providerChangedAt = suffix;
     } else afterSequence = page.nextSequence;
   }
 });
