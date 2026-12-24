@@ -37,8 +37,15 @@ fi
 # The ARM64 GNU cargo-bazel needs a newer glibc than the Ubuntu 22.04 release runner.
 # Only a release builds on that runner, so check the pin on every host. Otherwise a
 # rules_rust update passes its pull request and breaks the next ARM64 release.
+# Recovery loads this action from a sparse checkout of the workflow revision.
+# The source being built, including its module and toolchain pins, is at the workspace root.
+module="${GITHUB_WORKSPACE:?}/MODULE.bazel"
+if [[ ! -r "$module" ]]; then
+  echo '::error::Cannot read MODULE.bazel in the source checkout.'
+  exit 1
+fi
 rules_rust=0.76.2
-if ! grep -Fqx "bazel_dep(name = \"rules_rust\", version = \"$rules_rust\")" "$(dirname -- "${BASH_SOURCE[0]}")/../../../MODULE.bazel"; then
+if ! grep -Fqx "bazel_dep(name = \"rules_rust\", version = \"$rules_rust\")" "$module"; then
   printf '::error::MODULE.bazel no longer uses rules_rust %s. Update the version, release asset ID and SHA-256 in %s.\n' \
     "$rules_rust" '.github/actions/setup-bazel/stage_release_distfiles.sh'
   exit 1
