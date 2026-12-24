@@ -236,6 +236,12 @@ class Run:
         self.repo = run_dir / "repo"
         self.profile = run_dir / "profile"
         self.socket = run_dir / "sock" / "d.sock"
+        self.short_socket_dir = None
+        # Darwin has 104 bytes for sun_path, including the terminator. Keep the
+        # clone and profile on TMPDIR even when the socket needs a shorter path.
+        if len(os.fsencode(self.socket)) >= (104 if MACOS else 108):
+            self.short_socket_dir = tempfile.TemporaryDirectory(prefix="tdsock.", dir="/tmp")
+            self.socket = Path(self.short_socket_dir.name) / "d.sock"
         self.out = Path(args.out).resolve()
         self.index_timeout = args.index_timeout
         self.edit_reconcile = not args.skip_edit_reconcile
@@ -339,7 +345,7 @@ class Run:
 
     def lane_daemon_start(self) -> None:
         log("daemon_start")
-        self.socket.parent.mkdir(mode=0o700, parents=True)
+        self.socket.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         start = time.perf_counter()
         self.daemon = subprocess.Popen(
             [self.bin, "daemon", "run", "--socket", str(self.socket)],
@@ -821,7 +827,6 @@ def main() -> int:
     target_revision = target_revision_result.stdout.strip()
     Path(args.out).mkdir(parents=True, exist_ok=True)
 
-    # A Unix socket path is capped near 108 bytes, so keep the run dir short.
     run_dir = Path(tempfile.mkdtemp(prefix="tdhot.", dir=os.environ.get("TMPDIR", "/tmp")))
     run_dir.chmod(0o700)
     run = Run(args, run_dir, target_revision)
@@ -851,6 +856,8 @@ def main() -> int:
             if log_path.exists():
                 shutil.move(str(log_path), run.out / "daemon.log")
         finally:
+            if run.short_socket_dir is not None:
+                run.short_socket_dir.cleanup()
             run.rows.close()
             shutil.rmtree(run_dir, ignore_errors=True)
     summary, markdown = summarize(run.out / "samples.jsonl", meta)

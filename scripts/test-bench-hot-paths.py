@@ -47,7 +47,10 @@ FAKE_TRACEDECAY = textwrap.dedent(
         print("tracedecay 0.0.0-fake")
     elif argv[:2] == ["daemon", "run"]:
         server = socket.socket(socket.AF_UNIX)
-        server.bind(argv[argv.index("--socket") + 1])
+        address = argv[argv.index("--socket") + 1]
+        assert address == os.environ["TRACEDECAY_DAEMON_SOCKET"]
+        server.bind(address)
+        print("socket", address, flush=True)
         server.listen()
         print("benchmark fixture daemon ready", flush=True)
         dies_at = os.environ.get("FAKE_DAEMON_DIES_AT_GENERATION")
@@ -166,8 +169,13 @@ class BenchHotPathsTests(unittest.TestCase):
         return [json.loads(line) for line in (self.out / "samples.jsonl").read_text().splitlines()]
 
     def test_a_full_run_records_every_lane_and_leaves_no_run_directory(self) -> None:
+        self.tmp = self.tmp / ("nested-" * 17)
+        self.tmp.mkdir()
         result = self.bench()
         self.assertEqual(result.returncode, 0, result.stderr)
+        log = (self.out / "daemon.log").read_text()
+        address = next(line.removeprefix("socket ") for line in log.splitlines() if line.startswith("socket "))
+        self.assertFalse(Path(address).parent.exists())
         summary = json.loads((self.out / "summary.json").read_text())
         distributions = {(row["lane"], row["op"]): row for row in summary["distributions"]}
         self.assertEqual(
