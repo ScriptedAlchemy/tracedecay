@@ -6,6 +6,7 @@ import { hillBlock } from '../../src/workspaces/agents/squad/village/hillBlock.t
 import { walkableLayer } from '../../src/workspaces/agents/squad/village/models.ts';
 import { river } from '../../src/workspaces/agents/squad/village/springRoutes.ts';
 import { mountWorld } from '../../src/workspaces/agents/squad/village/world.ts';
+import { compare, rasterize, rayAt, type Pixel } from './pixels.ts';
 
 // The shipped scene, mounted the way CoastalWalk mounts it. The driver resizes
 // the page and points at it. Everything here reads what the GPU drew.
@@ -14,27 +15,7 @@ const front = { workshop: 'worker.ts', hall: 'Local', growth: 1 } as const;
 const coastLayer = 9;
 const coastNames = new Set(['street-hillside', 'street-sea', 'creek-water']);
 
-type Pixel = { x: number; y: number };
 type Frame = { width: number; height: number; colors: Uint8Array };
-
-// Write the world position of the nearest surface into each pixel.
-const position = new T.ShaderMaterial({
-  blending: T.NoBlending,
-  vertexShader: `
-    varying vec3 world;
-    void main() {
-      vec4 at = vec4(position, 1.);
-      #ifdef USE_INSTANCING
-        at = instanceMatrix * at;
-      #endif
-      at = modelMatrix * at;
-      world = at.xyz;
-      gl_Position = projectionMatrix * viewMatrix * at;
-    }`,
-  fragmentShader: `
-    varying vec3 world;
-    void main() { gl_FragColor = vec4(world, 1.); }`,
-});
 
 function mount(reversed: boolean) {
   const canvas = document.createElement('canvas');
@@ -74,61 +55,10 @@ function mount(reversed: boolean) {
     if (!staged) throw new Error('No frame has been presented');
     return staged;
   }
-  /** The world position under every pixel of the presented view, as the GPU rasterizes it. */
-  function drawn(layer: number) {
-    const { scene, camera, frame: { width, height } } = shown();
-    const lens = camera.clone();
-    lens.layers.set(layer);
-    const target = new T.WebGLRenderTarget(width, height, {
-      type: T.FloatType, minFilter: T.NearestFilter, magFilter: T.NearestFilter,
-    });
-    const { background, overrideMaterial } = scene;
-    const color = renderer.getClearColor(new T.Color()), alpha = renderer.getClearAlpha();
-    const texels = new Float32Array(width * height * 4);
-    try {
-      scene.background = null;
-      scene.overrideMaterial = position;
-      renderer.setClearColor(0, 0);
-      renderer.setRenderTarget(target);
-      renderer.render(scene, lens);
-      renderer.readRenderTargetPixels(target, 0, 0, width, height, texels);
-    } finally {
-      renderer.setRenderTarget(null);
-      renderer.setClearColor(color, alpha);
-      Object.assign(scene, { background, overrideMaterial });
-      target.dispose();
-    }
-    return {
-      width, height, lens, scene,
-      at({ x, y }: Pixel) {
-        const i = ((height - 1 - y) * width + x) * 4;
-        return texels[i + 3] ? new T.Vector3(texels[i], texels[i + 1], texels[i + 2]) : undefined;
-      },
-    };
-  }
-  type Drawn = ReturnType<typeof drawn>;
-  function rayAt({ width, height, lens }: Drawn, { x, y }: Pixel) {
-    const ray = new T.Raycaster();
-    ray.setFromCamera(new T.Vector2((x + .5) * 2 / width - 1, 1 - (y + .5) * 2 / height), lens);
-    ray.layers.mask = lens.layers.mask;
-    return ray;
-  }
-  /** Compare the rasterized ground with the ground the pointer picks. */
-  function compare(ground: Drawn) {
-    let samples = 0, covered = 0, mismatched = 0, worst = 0;
-    const visible = (part: T.Object3D | null): boolean => !part || part.visible && visible(part.parent);
-    for (let j = 0; j < 20; j++) for (let i = 0; i < 32; i++) {
-      const pixel = { x: Math.floor((i + .5) * ground.width / 32), y: Math.floor((j + .5) * ground.height / 20) };
-      const gpu = ground.at(pixel);
-      const cpu = rayAt(ground, pixel).intersectObjects(ground.scene.children).find(hit => visible(hit.object))?.point;
-      samples++;
-      if (gpu) covered++;
-      const gap = gpu && cpu ? gpu.distanceTo(cpu) : gpu || cpu ? Infinity : 0;
-      if (gap > .05) mismatched++;
-      else worst = Math.max(worst, gap);
-    }
-    return { samples, covered, mismatched, worst };
-  }
+  const drawn = (layer: number) => {
+    const { scene, camera } = shown();
+    return rasterize({ renderer, scene, camera }, layer);
+  };
   return {
     canvas, gl, world,
     name() {
