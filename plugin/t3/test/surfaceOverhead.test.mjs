@@ -63,6 +63,7 @@ async function prepareCheckouts(root) {
   assert.equal(git(main, 'rev-parse', 'HEAD'), git(source, 'rev-parse', 'HEAD'));
   const tree = git(main, 'ls-tree', '-r', '-l', 'HEAD').split('\n').filter(Boolean);
   return { source: process.env.TD_SURFACE_REPOSITORY ? source : 'typescript-monorepo fixture',
+    evidence: process.env.TD_SURFACE_REPOSITORY ? 'real repository' : 'synthetic fixture',
     head: git(main, 'rev-parse', 'HEAD'), trackedFiles: tree.length,
     trackedBytes: tree.reduce((sum, line) => sum + (Number(line.split(/\s+/)[3]) || 0), 0) };
 }
@@ -223,6 +224,11 @@ measuredTest('hosted, retained standalone and one-shot standalone readers over t
       const surfaces = { hosted, mcp: mcpQuery, cli };
       const order = rotation => Object.keys(surfaces).map((_, index, keys) => keys[(index + rotation) % keys.length]);
       row.mcpReadyMs = mcp.readyMs;
+      // Reading the process table costs the driver CPU, which counts toward T3 alone.
+      const samplingStart = process.cpuUsage();
+      for (let sample = 0; sample < 20; sample++) hostSnapshot();
+      const sampling = process.cpuUsage(samplingStart);
+      row.samplingCpuMs = (sampling.user + sampling.system) / 20_000;
       mark('beforeQueries');
 
       const fresh = { operation: 'freshness' };

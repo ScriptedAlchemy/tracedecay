@@ -142,7 +142,11 @@ export function processSnapshot(pid = process.pid, exclude = new Set()) {
 export const delta = (before, after) => {
   if (!before || !after) return null;
   const pids = snapshot => snapshot.children.map(child => child.pid).join(',');
+  // Children the root reaped, such as Git, leave the live tree. Without them a reader that
+  // runs Git itself looks cheaper than one whose worker does.
+  const total = snapshot => Number.isFinite(snapshot.childCpuMs) ? snapshot.tree.cpuMs + snapshot.childCpuMs : null;
   return { ...Object.fromEntries(counters.map(key => [key, after.tree[key] === null ? null : after.tree[key] - before.tree[key]])),
+    totalCpuMs: total(before) === null || total(after) === null ? null : total(after) - total(before),
     selfCpuMs: after.cpuMs - before.cpuMs, processesChanged: pids(before) !== pids(after) };
 };
 

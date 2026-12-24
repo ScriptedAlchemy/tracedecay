@@ -467,6 +467,44 @@ jobs:
           path: ${{ runner.temp }}/verified/
           if-no-files-found: error
 
+      - name: Compare the installed companion with the standalone package on the same engine
+        if: runner.os == 'Linux'
+        timeout-minutes: 60
+        env:
+          TD_SURFACE_TRIALS: "3"
+          TD_SURFACE_REPORT: ${{ runner.temp }}/overhead/readers.jsonl
+          TD_STANDALONE_TARBALL: ${{ runner.temp }}/overhead/tracedecay-standalone.tgz
+          T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE: ${{ runner.temp }}/overhead/installed/plugin-artifacts
+        run: |
+          # An idle Bazel server would add memory pressure and wakeups to the readings.
+          bazel shutdown
+          work="$RUNNER_TEMP/overhead"
+          mkdir "$work"
+          node plugin/t3/package-standalone.mjs "$work/package" \
+            --addon "$TRACEDECAY_ENGINE_ADDON" --addon-sha256 "$ENGINE_ADDON_SHA256"
+          archive=$(cd "$work/package" && npm pack --ignore-scripts --offline --silent --pack-destination "$work")
+          mv "$work/$archive" "$TD_STANDALONE_TARBALL"
+          node plugin/t3/distribution.mjs install "$T3_ROOT" "$work/installed" \
+            "$COMPANION_SHA256" "$RUNNER_TEMP/verified/companion"
+          export TD_QUALIFY_SHA256="$COMPANION_SHA256"
+          compare=(bash .github/tools/remote-canary/node-test.sh plugin/t3/test/surfaceOverhead.test.mjs)
+          "${compare[@]}"
+          # The pinned T3 checkout is the real repository. Its delivery test would only repeat the one above.
+          TD_SURFACE_REPOSITORY="$T3_ROOT" TD_SURFACE_RECEIPTS=0 \
+            TD_SURFACE_TARGET='{"path":"packages/shared/src/String.ts","symbol":"truncate","testPath":"packages/shared/src/String.test.ts","other":"packages/shared/src/git.ts"}' \
+            "${compare[@]}"
+          node plugin/t3/test/surfaceOverheadReport.mjs "$TD_SURFACE_REPORT" | tee "$work/readers.md"
+          cat "$work/readers.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Retain the overhead samples
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: tracedecay-overhead-${{ matrix.target }}-${{ github.sha }}
+          path: ${{ runner.temp }}/overhead/readers.*
+          if-no-files-found: warn
+          retention-days: 14
+
   companion-candidate:
     name: Assemble the qualified T3 release candidate
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && github.repository == 'ScriptedAlchemy/tracedecay'

@@ -75,6 +75,14 @@ TD_SURFACE_REPORT="$PWD/readers.jsonl" node --test plugin/t3/test/surfaceOverhea
 - `TD_SURFACE_RECEIPTS` defaults to 1,000 unrelated messages. Set it to zero
   for the short history control. The journal records sends without a provider.
 
+The Linux job in `td-remote-t3-bazel.yml` runs this comparison twice with
+three trials: on the synthetic fixture, and on the pinned T3 checkout as a real
+repository. [surfaceOverheadReport.mjs](test/surfaceOverheadReport.mjs) turns
+the samples into the job summary and labels each workload. It subtracts the MCP
+time from the T3 and CLI times within each trial, and refuses a report with a
+missing reader or restart. The job keeps the raw samples for 14 days. The saves
+are synthetic in both workloads, and a shared runner is not an idle machine.
+
 Each phase appends one JSON line. Readers take turns in rotating order after
 each save at unchanged HEAD. Every reader runs the same freshness and symbols
 queries. Their order alternates by trial. `sinceSave` includes the byte check
