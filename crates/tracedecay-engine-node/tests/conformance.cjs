@@ -275,8 +275,10 @@ test('a roster with no readable source explains every file and stays usable', as
 test('files past the transfer budget leave their siblings whole and are named', async t => {
   const engine = new CodeEngine('fixture.transfer', 'checkout');
   t.after(() => engine.close());
-  // About 1.7 MiB of facts each. Every file fits alone, but not all six together.
-  const files = Array.from({ length: 6 }, (_, file) => ({ path: `large${file}.rs`,
+  // Even without signatures, 15,000 functions at 256 bytes plus two
+  // names of at least 190 bytes each exceed the 8 MiB facts budget.
+  const largeFiles = 10;
+  const files = Array.from({ length: largeFiles }, (_, file) => ({ path: `large${file}.rs`,
     source: Array.from({ length: 1500 }, (_, row) => `fn f${file}_${row}_${'a'.repeat(190)}() {}`).join('\n') }));
   files.push({ path: 'small.rs', source: 'pub fn small() {}\nfn caller() { small(); }' });
   const { coverage } = await engine.index(files);
@@ -284,7 +286,8 @@ test('files past the transfer budget leave their siblings whole and are named', 
   assert.deepEqual(coverage.notRead, []);
   const facts = await engine.facts();
   const kept = facts.files.map(row => row.path), left = facts.notRead.map(row => row.path);
-  assert.ok(left.length > 0 && left.length < 6);
+  assert.ok(left.length > 0 && left.length < largeFiles,
+    `expected partial transfer, kept ${kept.length} files and omitted ${left.length}`);
   assert.ok(kept.includes('small.rs'));
   assert.deepEqual([...kept, ...left].sort(), files.map(row => row.path).sort());
   for (const { reason } of facts.notRead) assert.match(reason, /8 MiB transfer budget/);
