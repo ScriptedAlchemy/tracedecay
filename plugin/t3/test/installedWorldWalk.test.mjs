@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
-import { loadavg, tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { cpus, loadavg, tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import * as Effect from 'effect/Effect';
 import { fixtureHost, serverImports } from './fixtureHost.mjs';
 import { openPanel } from './openPanel.mjs';
@@ -18,7 +19,7 @@ import { navigationHost } from './projectNavigationHost.mjs';
 // that many file lookups first, as a busy worker does. `plain` says the file
 // stands on a street with no code and is not on a side avenue.
 const checkouts = process.env.TRACEDECAY_WALK_CHECKOUTS && JSON.parse(process.env.TRACEDECAY_WALK_CHECKOUTS);
-const evidence = process.env.TRACEDECAY_TOUR_EVIDENCE;
+const evidence = process.env.TRACEDECAY_WALK_EVIDENCE || process.env.TRACEDECAY_TOUR_EVIDENCE;
 const installed = process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE && process.env.T3_ROOT;
 const skip = !installed && 'Requires an installed TraceDecay distribution and T3_ROOT.';
 const configureHost = navigationHost(join(import.meta.dirname, 'projectTravelWeb.mjs'));
@@ -28,6 +29,29 @@ const fixtures = [
     'nested/one.ts', 'nested/deep/two.ts'] },
   { id: 'birch', paths: ['Cargo.toml', 'src/lib.rs', 'src/main.rs'] },
 ];
+// The last project is this repository, so the walk also enters and leaves one of a real size.
+const large = 'cedar', largeDoors = 13;
+const isolated = { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+const quantiles = values => {
+  const sorted = [...values].sort((a, b) => a - b), at = q => Math.round(sorted[Math.floor(q * (sorted.length - 1))]);
+  return { count: sorted.length, p50: at(.5), p95: at(.95), p99: at(.99), max: at(1), over50: values.filter(ms => ms > 50).length };
+};
+
+/**
+ * One walk between two doors, from the poses that were drawn. `walkCourse` peaks at .03 units per
+ * millisecond, and at 4.5 times its mean pace on a trip that it bounds to 10.5 seconds. Its clock
+ * adds 100 ms per frame at most, so a slow machine draws longer steps but never outruns that pace.
+ */
+function measure({ poses, frames }, pressed) {
+  const steps = poses.slice(1).map((pose, i) => ({
+    units: Math.hypot(pose.x - poses[i].x, pose.z - poses[i].z), ms: pose.at - Math.max(poses[i].left, pressed),
+  }));
+  const units = steps.reduce((sum, step) => sum + step.units, 0);
+  const pace = 1.5 * Math.max(.03, 4.5 * units / 10_500);
+  return { units: Math.round(units), walkMs: Math.round(poses.at(-1).at - pressed), poses: poses.length,
+    longestStepMs: Math.round(Math.max(0, ...steps.map(step => step.ms))),
+    jumps: steps.filter(step => step.units > pace * (step.ms + 100) + .5), frameMs: quantiles(frames), frames };
+}
 
 async function world(t) {
   if (checkouts) return checkouts.map(row => ({ doors: 14, ...row }));
@@ -41,14 +65,16 @@ async function world(t) {
     }
     for (const args of [['init', '-q', '-b', 'main'], ['add', '.'],
       ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'start']])
-      execFileSync('git', args, { cwd: root, env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
+      execFileSync('git', args, { cwd: root, env: isolated });
   }
-  return fixtures.map(({ id, paths }) => ({ id, root: join(scratch, id), paths }));
+  const source = pathToFileURL(resolve(import.meta.dirname, '../../..')).href;
+  execFileSync('git', ['clone', '-q', '--depth', '1', source, join(scratch, large)], { env: isolated });
+  return [...fixtures, { id: large }].map(({ id, paths }) => ({ id, root: join(scratch, id), paths }));
 }
 
 // T3 admits one plugin host per process. Set TOUCH=1 to walk with a finger.
 for (const mode of [process.env.TOUCH ? 'touch' : 'keyboard']) {
-  test(`${mode} movement alone walks past a full street, into folders, to the next project and back`, { skip, timeout: 420_000 }, async t => {
+  test(`${mode} movement alone walks past a full street, into folders, through every project and back without a break`, { skip, timeout: 600_000 }, async t => {
     const projects = await world(t);
     const store = process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE;
     const { environment } = JSON.parse(await readFile(join(store, 'selection.json'), 'utf8'));
@@ -120,7 +146,8 @@ for (const mode of [process.env.TOUCH ? 'touch' : 'keyboard']) {
         }));
         await page.evaluate(({ identity, scope, rows }) => {
           // Watch completed draws. The ground must be mounted wherever the walker can see it.
-          const log = window.walkLog = { frames: [], gaps: [], draws: 0 };
+          const log = window.walkLog = { frames: [], gaps: [], draws: 0, poses: [], surfaces: [], lostContexts: 0 };
+          const canvases = [];
           let scene;
           window.__THREE_DEVTOOLS__ = new EventTarget();
           window.__THREE_DEVTOOLS__.addEventListener('observe', ({ detail }) => {
@@ -131,9 +158,23 @@ for (const mode of [process.env.TOUCH ? 'touch' : 'keyboard']) {
               if (!camera.isPerspectiveCamera || !renderer.domElement.isConnected) return;
               scene = detail;
               log.draws++;
+              const canvas = renderer.domElement;
+              if (!canvases.includes(canvas)) {
+                canvases.push(canvas);
+                canvas.addEventListener('webglcontextlost', () => { log.lostContexts++; });
+                const gl = renderer.getContext(), info = gl.getExtension('WEBGL_debug_renderer_info');
+                log.renderer = info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : 'unknown';
+              }
               const actor = scene.getObjectByName('actor');
-              if (!actor || actor.position.z < 40 || renderer.domElement.dataset.view === 'map') return;
+              if (!actor || canvas.dataset.view === 'map') return;
               const { x, z } = actor.position;
+              const surface = [canvases.indexOf(canvas), scene.id, actor.id].join('/');
+              if (log.surfaces.at(-1) !== surface) log.surfaces.push(surface);
+              // Water and leaves redraw a walker who stands still. Keep when each pose was first and last drawn.
+              const now = performance.now(), before = log.poses.at(-1);
+              if (before?.x === x && before.z === z) before.left = now;
+              else log.poses.push({ x, z, at: now, left: now });
+              if (z < 40) return;
               const tiles = scene.getObjectsByProperty('name', 'street-hillside').map(({ parent }) => parent.position);
               // Forty units of ground lie each way along the avenue underfoot.
               // The quay, before z = 6, is town and has none.
@@ -202,7 +243,7 @@ for (const mode of [process.env.TOUCH ? 'touch' : 'keyboard']) {
         await page.waitForTimeout(1500);
         await shot('square');
         for (let i = 0; i < 60 && !(await footpath.inputValue()).startsWith('["path"'); i++) await press('right');
-        await page.evaluate(() => { window.walkLog.frames = []; window.walkLog.gaps = []; });
+        await page.evaluate(() => { Object.assign(window.walkLog, { frames: [], gaps: [], poses: [], surfaces: [], lostContexts: 0 }); });
         const load = [loadavg()[0]], started = Date.now();
         await hold('up', () => page.locator('.td-walk[data-zone="Gate"]').waitFor({ timeout: 120_000 }));
         const approachMs = Date.now() - started;
@@ -213,6 +254,8 @@ for (const mode of [process.env.TOUCH ? 'touch' : 'keyboard']) {
         const kinds = new Set();
         async function note() {
           const at = await place(here);
+          // The canvas names a gate once the walker who stopped there has been drawn.
+          await page.waitForFunction(key => [...document.querySelectorAll('canvas')].some(canvas => canvas.dataset.gate === key), here);
           if (seen.has(here)) assert.deepEqual(at, seen.get(here), 'a door moved: ' + here);
           seen.set(here, at);
           visited.push(here);
@@ -221,9 +264,11 @@ for (const mode of [process.env.TOUCH ? 'touch' : 'keyboard']) {
           if ([1, 13].includes(visited.length)) await shot('door-' + visited.length);
           return title;
         }
-        const limit = checkouts ? projects[0].doors : 40;
+        const limit = checkouts ? projects[0].doors : 50;
         const titles = [await note()];
-        const trace = [];
+        const trace = [], trips = [];
+        const projectOf = title => projects.find(({ id }) => title.startsWith(id + ' · '))?.id ?? projects[0].id;
+        let title = titles[0];
         const step = async key => {
           const label = key === 'right' ? 'Walk to next door' : 'Walk to previous door';
           // The street ahead loads while the walker reads the sign.
@@ -233,12 +278,22 @@ for (const mode of [process.env.TOUCH ? 'touch' : 'keyboard']) {
             throw new Error(`No ${label} at ${here} after ${visited.length} doors. Reads: ` +
               JSON.stringify(reads.slice(-6).map(({ operationId, projectId, input, ok, ms }) => ({ operationId, projectId, input, ok, ms }))), { cause: error });
           });
-          trace.push(Date.now() - since);
+          const waitedMs = Date.now() - since;
+          trace.push(waitedMs);
+          const begun = await page.evaluate(() => {
+            const { poses, frames } = window.walkLog;
+            return { pose: poses.length - 1, frame: frames.length, at: performance.now() };
+          });
           await press(key);
           here = await arrive(here);
-          return note();
+          const from = projectOf(title);
+          title = await note();
+          const drawn = await page.evaluate(({ pose, frame }) => ({
+            poses: window.walkLog.poses.slice(pose), frames: window.walkLog.frames.slice(frame) }), begun);
+          trips.push({ from, to: projectOf(title), door: title, waitedMs, ...measure(drawn, begun.at) });
+          return title;
         };
-        while (visited.length < limit && !(!checkouts && titles.some(title => title.includes(projects[1].id + ' · src/main.rs'))))
+        while (visited.length < limit && !(!checkouts && titles.filter(title => projectOf(title) === large).length >= largeDoors))
           titles.push(await step('right'));
         await shot('far-end');
         assert.ok(new Set(visited).size === visited.length, 'the road ahead never loops');
@@ -246,11 +301,16 @@ for (const mode of [process.env.TOUCH ? 'touch' : 'keyboard']) {
         if (!checkouts) {
           for (const path of projects[0].paths) assert.ok(titles.some(title => title === path), 'walked to ' + path);
           assert.ok(titles.includes('nested/deep') && titles.includes('nested/deep/two.ts'), 'walked into the nested folder');
-          assert.ok(titles.some(title => title.startsWith(projects[1].id + ' · ')), 'walked into the second project');
+          for (const path of projects[1].paths) assert.ok(titles.includes(projects[1].id + ' · ' + path), 'walked to ' + path + ' in the second project');
+          assert.equal(titles.filter(title => projectOf(title) === large).length, largeDoors, 'walked past a full street of the large project');
         }
         while (here !== first) await step('left');
         await shot('back-at-first-door');
         assert.equal(here, owner);
+        const journey = await page.evaluate(() => {
+          const { surfaces, lostContexts, renderer } = window.walkLog;
+          return { surfaces: [...surfaces], lostContexts, renderer };
+        });
         if (projects[0].visit) {
           await walk.getByText('Find file', { exact: true }).click();
           await walk.getByRole('textbox', { name: 'Project file path' }).fill(projects[0].visit);
@@ -291,16 +351,30 @@ for (const mode of [process.env.TOUCH ? 'touch' : 'keyboard']) {
         }
         load.push(loadavg()[0]);
         const { frames, gaps, draws } = await page.evaluate(() => window.walkLog);
-        const sorted = [...frames].sort((a, b) => a - b), at = q => Math.round(sorted[Math.floor(q * (sorted.length - 1))]);
+        const crossings = trips.filter(trip => trip.from !== trip.to), along = trips.filter(trip => trip.from === trip.to);
+        const brief = ({ frames, ...trip }) => trip;
         const surveys = reads.filter(read => read.operationId === 'project-map' && read.ms).map(read => read.ms).sort((a, b) => a - b);
         const report = { mode, doors: visited.length, distinct: new Set(visited).size, approachMs, draws, idleFrameMs: idleMs,
-          frameMs: { count: frames.length, p50: at(.5), p95: at(.95), p99: at(.99), max: at(1), over50: frames.filter(ms => ms > 50).length },
+          machine: { platform: process.platform, cpus: cpus().length, renderer: journey.renderer },
+          files: Object.fromEntries(projects.map(({ id, root }) => [id, execFileSync('git', ['ls-files', '-z'],
+            { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28 }).split('\0').length - 1])),
+          frameMs: quantiles(frames), streetFrameMs: quantiles(along.flatMap(trip => trip.frames)),
+          crossingFrameMs: quantiles(crossings.flatMap(trip => trip.frames)),
+          journey, crossings: crossings.map(brief),
           gaps, load, waitedForNextDoorMs: { max: Math.max(...trace), over250: trace.filter(ms => ms > 250).length }, surveyMs: { count: surveys.length, p50: surveys[surveys.length >> 1], max: surveys.at(-1) },
           land: reads.filter(read => read.operationId === 'project-land').map(({ projectId, ok, ms }) => ({ projectId, ok, ms })), titles };
         if (evidence) await writeFile(join(evidence, mode + '-reads.json'), JSON.stringify(reads.map(read => ({ ...read, at: read.at - reads[0].at }))));
-        if (evidence) await writeFile(join(evidence, mode + '-walk.json'), JSON.stringify(report, null, 1));
+        if (evidence) await writeFile(join(evidence, mode + '-walk.json'), JSON.stringify({ ...report, trips: trips.map(brief) }, null, 1));
         t.diagnostic(JSON.stringify({ ...report, titles: titles.length }));
         assert.deepEqual(gaps, [], 'the ground was missing within sight of the walker');
+        assert.equal(journey.surfaces.length, 1, 'one canvas, scene and walker last the whole walk: ' + journey.surfaces.join(', '));
+        assert.equal(journey.lostContexts, 0, 'the walk kept its WebGL context');
+        assert.deepEqual(trips.filter(trip => trip.jumps.length).map(brief), [], 'the walker jumped between two drawn frames');
+        if (!checkouts) assert.deepEqual(crossings.map(({ from, to }) => from + ' to ' + to),
+          ['alder to birch', 'birch to cedar', 'cedar to birch', 'birch to alder']);
+        // Two drawn ends alone would look the same as a cut from one project to the next.
+        for (const { from, to, poses } of crossings)
+          assert.ok(poses >= 7, `only ${poses} poses were drawn from ${from} to ${to}`);
         assert.deepEqual(errors, []);
       });
     }));
