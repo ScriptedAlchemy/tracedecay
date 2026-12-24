@@ -113,6 +113,104 @@ test('invalidating a checkout during a sample leaves the replacement generation 
   assert.equal(result.symbols[0].name, 'replacement');
 });
 
+const checkout = { root: '/a' };
+const sample = (name, functions = 1) => ({ fingerprint: name, files: [{ path: 'lib.rs', sha: name,
+  source: Array.from({ length: functions }, (_, i) => 'pub fn ' + name + (i || '') + '() {}\n').join('') }] });
+const published = pool => Effect.gen(function* () {
+  const slot = yield* pool.peek(checkout.root);
+  const { generation, symbols: [{ name }] } = yield* pool.runNative(slot, engine => engine.impact('lib.rs'));
+  assert.equal(slot.current.indexed.generation, generation, 'the recorded generation is the native one');
+  assert.equal(slot.current.fingerprint, name, 'the recorded roster describes the native generation');
+  return { name, current: slot.current };
+});
+const interrupt = fiber => Effect.runPromise(Fiber.interrupt(fiber).pipe(Effect.andThen(Fiber.await(fiber))));
+
+test('every cancelled successor leaves the published generation ready for the next one', async t => {
+  const { engines: pool, log } = engines(t);
+  await Effect.runPromise(pool.index(checkout, sample('original')));
+  const before = await Effect.runPromise(published(pool));
+  const { index } = CodeEngine.prototype;
+  // The second attempt fails if a slot can cancel only its first job.
+  for (const attempt of [1, 2]) {
+    const started = Promise.withResolvers();
+    const mock = t.mock.method(CodeEngine.prototype, 'index', function (...args) {
+      const job = index.apply(this, args);
+      started.resolve();
+      return job;
+    });
+    const fiber = Effect.runFork(pool.index(checkout, sample('candidate', 4000)));
+    await started.promise;
+    assert.ok(Exit.hasInterrupts(await interrupt(fiber)));
+    await assert.rejects(mock.mock.calls[0].result, { code: 'Cancelled' });
+    mock.mock.restore();
+    const after = await Effect.runPromise(published(pool));
+    assert.equal(after.current, before.current);
+    assert.deepEqual(log, [['open', '/a'], ...Array(attempt).fill(['cancel', '/a'])]);
+  }
+  await Effect.runPromise(pool.index(checkout, sample('successor')));
+  const next = await Effect.runPromise(published(pool));
+  assert.equal(next.name, 'successor');
+  assert.equal(next.current.generation, before.current.generation + 1);
+});
+
+test('an interruption that loses to promotion keeps the successor with its own roster', async t => {
+  const { engines: pool, log } = engines(t);
+  await Effect.runPromise(pool.index(checkout, sample('original')));
+  const { index } = CodeEngine.prototype;
+  const promoted = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const mock = t.mock.method(CodeEngine.prototype, 'index', async function (...args) {
+    const indexed = await index.apply(this, args);
+    promoted.resolve();
+    await release.promise;
+    return indexed;
+  });
+  const fiber = Effect.runFork(pool.index(checkout, sample('successor')));
+  await promoted.promise;
+  const interrupted = interrupt(fiber);
+  release.resolve();
+  assert.ok(Exit.hasInterrupts(await interrupted));
+  mock.mock.restore();
+  assert.equal((await Effect.runPromise(published(pool))).name, 'successor');
+  // Restoring the first bytes must index them again, not reuse the successor.
+  await Effect.runPromise(pool.index(checkout, sample('original')));
+  assert.equal((await Effect.runPromise(published(pool))).name, 'original');
+  assert.deepEqual(log, [['open', '/a'], ['cancel', '/a']]);
+});
+
+test('an interrupted first index closes its engine, and an interrupted sample restores the retained one', async t => {
+  const { engines: pool, log, run } = engines(t);
+  const hold = () => {
+    const started = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    t.mock.method(CodeEngine.prototype, 'index', async () => {
+      started.resolve();
+      await release.promise;
+      throw new Error('stopped');
+    }, { times: 1 });
+    return { started: started.promise, release: release.resolve };
+  };
+  const first = hold();
+  const indexing = Effect.runFork(pool.index(checkout, sample('original')));
+  await first.started;
+  const stopped = interrupt(indexing);
+  first.release();
+  await stopped;
+  assert.equal(run(pool.peek(checkout.root)), undefined);
+  assert.deepEqual(log, [['open', '/a'], ['cancel', '/a'], ['close', '/a']]);
+
+  await Effect.runPromise(pool.index(checkout, sample('original')));
+  const before = await Effect.runPromise(published(pool));
+  const second = hold();
+  const sampling = Effect.runFork(pool.temporary(checkout.root, native => native(engine => engine.index([]))));
+  await second.started;
+  const abandoned = interrupt(sampling);
+  second.release();
+  await abandoned;
+  assert.equal((await Effect.runPromise(published(pool))).current, before.current);
+  assert.deepEqual(log.slice(3), [['open', '/a'], ['cancel', '/a']]);
+});
+
 test('interrupting a temporary read cancels its native work before closing it', async t => {
   const { engines: pool, log } = engines(t);
   let started;

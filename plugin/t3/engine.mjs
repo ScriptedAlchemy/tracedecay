@@ -958,13 +958,11 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       stillBound = sameCheckout(checkout, current);
       return stillBound ? stillSample(root, head, files) : Effect.succeed(false);
     }));
-    return yield* Effect.gen(function* () {
-      const result = yield* readCheckout(checkout, checkoutPath, input, confirmSample, registered.root).pipe(Effect.result);
-      stillBound ??= sameCheckout(checkout, yield* boundCheckout());
-      if (stillBound) return yield* Effect.fromResult(result);
-      yield* engines.release(root);
-      return input.codeLineage ? unavailableLineage(checkoutPath, input.codeLineage.filePath) : unavailable;
-    }).pipe(Effect.onInterrupt(() => engines.release(root)));
+    const result = yield* readCheckout(checkout, checkoutPath, input, confirmSample, registered.root).pipe(Effect.result);
+    stillBound ??= sameCheckout(checkout, yield* boundCheckout());
+    if (stillBound) return yield* Effect.fromResult(result);
+    yield* engines.release(root);
+    return input.codeLineage ? unavailableLineage(checkoutPath, input.codeLineage.filePath) : unavailable;
   });
 
   const readCheckout = Effect.fn('TraceDecay.readCheckout')(function* (checkout, checkoutPath, input, confirmSample, registeredRoot) {
@@ -1047,12 +1045,13 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       return yield* readMapSample(checkout, graph, snapshot, retained, confirmSample);
     }
     const reused = !retained?.directoryOnly && retained?.fingerprint === snapshot.fingerprint;
-    const slot = reused ? previous : yield* engines.index(checkout, snapshot);
+    const sampleSelector = graph ? undefined : { agent: true, path, other, terms, declarations: snapshot.declarations,
+      limited: snapshot.limited, listed: snapshot.listed, failed: snapshot.failed, relevant: snapshot.relevant };
+    const slot = reused ? previous : yield* engines.index(checkout, snapshot, sampleSelector);
     const { current } = slot;
     const native = use => engines.runNative(slot, use);
     // Identical samples can have distinct selectors. Refresh follows the most recent one.
-    if (!graph) Object.assign(current, { agent: true, path, other, terms, declarations: snapshot.declarations, limited: snapshot.limited,
-      listed: snapshot.listed, failed: snapshot.failed, relevant: snapshot.relevant });
+    if (reused && sampleSelector) Object.assign(current, sampleSelector);
     const verifySnapshot = verified(root, snapshot, confirmSample).pipe(Effect.tap(checked => Effect.sync(() => {
       // The retained hint contains no raw source. Render only from checked bytes.
       current.sourceStamps = checked && new Map(checked.files.filter(file => !file.editor).map(({ path, sha, size, stamp }) =>
