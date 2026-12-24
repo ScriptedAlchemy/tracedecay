@@ -9,7 +9,7 @@ import type { mountWorld } from './world.ts';
 import { Doorstep } from './Doorstep.tsx';
 import { homeFor, observations } from './history.ts';
 import { PlaybackBar } from './PlaybackBar.tsx';
-import { RequestLandmark, type ShowRequests } from './RequestLandmark.tsx';
+import { FoldedRequests, RequestLandmark, type ShowRequests } from './RequestLandmark.tsx';
 import {
   pauseReplay, playReplay, reconstruct, replayFrame, retained, timeline, type Replay,
 } from './playback.ts';
@@ -949,27 +949,33 @@ export function Village({
               const page = pages[Number(t.key.slice(7))];
               if (!page) return null;
               const summary = far ? page.area : page;
+              const route = live && !stale && !scrubbing && !replay && !drawerOpen && !exploring &&
+                summary.rows.some(row => row.requestIds?.length) && onShowRequests;
               return (
-                <button
-                  key={t.key}
-                  type="button"
-                  className="td-town-work td-town-pin"
-                  data-roster-match={summary.matches > 0 || undefined}
-                  style={pins.get(t.key)}
-                  onClick={() => walk(page.index, far)}
-                  aria-label={
-                    (far
-                      ? 'Neighborhood of ' + page.area.size + ' residents'
-                      : 'Visit street ' + (page.index + 1)) +
-                    (summary.requests ? `, ${summary.requests} pending request${summary.requests === 1 ? '' : 's'}` : '') +
-                    (summary.matches ? ', ' + matchLabel(summary.matches) : '')
-                  }
-                >
-                  {far ? page.area.size : 'St. ' + (page.index + 1)}
-                  {summary.active > 0 ? ' · ' + summary.active + ' active' : ''}
-                  {summary.requests > 0 ? ' · ! ' + summary.requests : ''}
-                  {summary.matches > 0 && <small>{matchLabel(summary.matches)}</small>}
-                </button>
+                <div key={t.key} className="td-town-folded" style={pins.get(t.key)}>
+                  <button
+                    type="button"
+                    className="td-town-work td-town-pin"
+                    data-roster-match={summary.matches > 0 || undefined}
+                    onClick={() => walk(page.index, far)}
+                    aria-label={
+                      (far
+                        ? 'Neighborhood of ' + page.area.size + ' residents'
+                        : 'Visit street ' + (page.index + 1)) +
+                      (summary.requests ? `, ${summary.requests} pending request${summary.requests === 1 ? '' : 's'}` : '') +
+                      (summary.matches ? ', ' + matchLabel(summary.matches) : '')
+                    }
+                  >
+                    {far ? page.area.size : 'St. ' + (page.index + 1)}
+                    {summary.active > 0 ? ' · ' + summary.active + ' active' : ''}
+                    {/* The button beside it carries the mark and the count. */}
+                    {summary.requests > 0 && !route ? ' · ! ' + summary.requests : ''}
+                    {summary.matches > 0 && <small>{matchLabel(summary.matches)}</small>}
+                  </button>
+                  {route &&
+                    <FoldedRequests rows={summary.rows} names={discriminators} show={route}
+                      place={far ? 'the neighborhood of ' + page.area.size + ' residents' : 'street ' + (page.index + 1)} />}
+                </div>
               );
             })}
           {[...places.values()]

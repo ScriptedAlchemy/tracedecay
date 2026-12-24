@@ -2,7 +2,31 @@ import type { CSSProperties } from 'react';
 import { actorLabel } from '../model.ts';
 import type { Resident } from './residents.ts';
 
-export type ShowRequests = (trigger: HTMLElement, actorId?: string, requestId?: string) => void;
+export type ShowRequests = (trigger: HTMLElement, actorId?: string, requestId?: string,
+  /** Everyone whose requests belong together, in order. */
+  street?: readonly string[]) => void;
+
+/** The same request route when a street's doors are folded into one pin. */
+export function FoldedRequests({ rows, place, names, show }: {
+  rows: readonly Resident[];
+  place: string;
+  names: ReadonlyMap<string, string>;
+  show: ShowRequests;
+}) {
+  const waiting = rows.filter(row => row.requestIds?.length);
+  const first = waiting[0];
+  if (!first) return null;
+  const ids = waiting.flatMap(row => row.requestIds!);
+  const label = ids.length === 1
+    ? `Show the pending request from ${actorLabel(first.actor, names)} in ${place}`
+    : `Show ${ids.length} pending requests in ${place}, starting with ${actorLabel(first.actor, names)}`;
+  return <button type="button" className="td-town-work td-town-request-landmark" data-subject={first.actor.id}
+    aria-label={label} title={label}
+    onClick={event => show(event.currentTarget, first.actor.id, ids.length === 1 ? ids[0] : undefined,
+      waiting.map(row => row.actor.id))}>
+    <span aria-hidden="true">!</span>{ids.length > 1 && <b aria-hidden="true">{ids.length}</b>}
+  </button>;
+}
 
 export function RequestLandmark({ resident, names, at, show }: {
   resident: Resident;
