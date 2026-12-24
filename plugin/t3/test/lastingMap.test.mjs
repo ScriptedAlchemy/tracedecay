@@ -132,7 +132,7 @@ async function world(t) {
   const temp = await realpath(await mkdtemp(join(tmpdir(), 'td-lasting-')));
   t.after(() => rm(temp, { recursive: true, force: true, maxRetries: 3 }));
   const adapter = join(temp, 'unused.cjs');
-  await writeFile(adapter, 'exports.CodeEngine = class { selectProjectCodeV1(){throw Error()} indexRetained(){throw Error()} }');
+  await writeFile(adapter, 'exports.CodeEngine = class { declarationNames(){throw Error()} selectProjectCodeV1(){throw Error()} indexRetained(){throw Error()} }');
   const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=fixture', '-c', 'user.email=test@example.invalid', ...args],
     { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
   const add = async (root, paths) => {

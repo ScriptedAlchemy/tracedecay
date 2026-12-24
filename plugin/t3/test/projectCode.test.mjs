@@ -350,6 +350,25 @@ test('a linked checkout never borrows the main generation or its source evidence
   assert.deepEqual(names(await run({ operation: 'symbols', filePath: 'lib.rs' })), names(main));
 });
 
+test('declaration discovery excludes tracked files that now belong to a nested checkout', async t => {
+  const { root, run, git } = await fixture(t);
+  const member = join(root, 'member');
+  await mkdir(member);
+  await writeFile(join(member, 'private.ts'), 'export function memberOnly() {}\n');
+  git('-C', root, 'add', 'member/private.ts');
+  git('-C', member, 'init', '-q', '-b', 'main');
+  git('-C', member, 'add', 'private.ts');
+  git('-C', member, 'commit', '-qm', 'member');
+  await Promise.all(Array.from({ length: 70 }, (_, i) => writeFile(join(root, i + '.ts'), 'export const x = 1;\n')));
+  const { CodeEngine } = createRequire(import.meta.url)(nativeAddon);
+  const batches = t.mock.method(CodeEngine.prototype, 'declarationNames');
+  await run({ operation: 'status' });
+  const parsed = batches.mock.calls.flatMap(call => call.arguments[0].map(row => row.path));
+  assert.ok(parsed.includes('0.ts'));
+  assert.ok(!parsed.includes('member/private.ts'));
+  assert.deepEqual(names(await run({ operation: 'symbols', name: 'memberOnly' })), []);
+});
+
 test('checkout discovery finds a late method behind misleading mentions and refreshes one edited file', async t => {
   const { root, run } = await fixture(t);
   const file = 'z-last.ts';
