@@ -524,9 +524,10 @@ jobs:
           test ! -e ../bazel-bin
 
       - name: Download the companion this run built and qualified
+        # A release run tests the same attempt's artifact that assembly consumes.
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: tracedecay-t3-${{ matrix.target }}-${{ github.sha }}
+          name: ${{ env.RELEASE_CANDIDATE == 'true' && format('companion-{0}-{1}', github.run_attempt, matrix.target) || format('tracedecay-t3-{0}-{1}', matrix.target, github.sha) }}
           path: ${{ runner.temp }}/verified
 
       - name: Install the companion, restart T3 and isolate projects without network access
@@ -546,7 +547,7 @@ jobs:
   companion-candidate:
     name: Assemble the qualified T3 release candidate
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && github.repository == 'ScriptedAlchemy/tracedecay'
-    needs: [integration, native-search]
+    needs: [integration, native-search, installed-companion]
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     env:

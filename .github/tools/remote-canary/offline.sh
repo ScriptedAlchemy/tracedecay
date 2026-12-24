@@ -1,32 +1,40 @@
 #!/usr/bin/env bash
-# Run a command with loopback as its only network. Linux gets a new network
-# namespace. Windows blocks outbound traffic from this Node executable, which
-# also runs the T3 CLI, the host fixture and the engine worker.
-# The same connection must succeed outside the block and fail inside it.
+# Run a command without outside network access. Linux gets a new network
+# namespace, so every process has only loopback. Windows blocks outbound traffic
+# from this Node executable, which also runs the T3 CLI, the host fixture and the
+# engine worker. Other Windows programs, such as Git, keep their access.
+# A connection to one address must succeed outside the block and fail inside it.
 set -euo pipefail
 (($#)) || { echo 'Pass a command to run offline.' >&2; exit 2; }
 
-connects() {
-  node -e 'const socket = require("node:net").connect(443, "github.com")
+# Print the connected address. Exit 3 only when the connection itself fails.
+probe() {
+  node -e 'const socket = require("node:net").connect(443, process.argv[1])
     socket.setTimeout(10000, () => socket.destroy(Error("timed out")))
-    socket.on("connect", () => process.exit(0))
-    socket.on("error", error => { console.log("Outbound connection: " + (error.code ?? error.message)); process.exit(1) })'
+    socket.on("connect", () => { console.log(socket.remoteAddress); socket.destroy() })
+    socket.on("error", error => { console.error("Outbound connection: " + (error.code ?? error.message)); process.exitCode = 3 })' "$1"
 }
 
 if [[ $1 == --isolated ]]; then
   shift
-  if connects; then
-    echo 'The command can still reach the network.' >&2
-    exit 1
-  fi
-  exec "$@"
+  # The address needs no DNS, so a failed lookup cannot pass as a block.
+  status=0
+  probe "${OFFLINE_ADDRESS:?}" || status=$?
+  case $status in
+    3) exec "$@" ;;
+    0) echo 'The command can still reach the network.' >&2 ;;
+    *) echo "The network probe failed with exit code $status." >&2 ;;
+  esac
+  exit 1
 fi
 
 if [[ ${RUNNER_ENVIRONMENT:-} != github-hosted ]]; then
   echo 'This changes network rules. Run it only on a disposable GitHub-hosted runner.' >&2
   exit 2
 fi
-connects || { echo 'No network before the block, so the block proves nothing.' >&2; exit 1; }
+OFFLINE_ADDRESS=$(probe github.com | tr -d '\r') ||
+  { echo 'No network before the block, so the block proves nothing.' >&2; exit 1; }
+export OFFLINE_ADDRESS
 
 case "$RUNNER_OS" in
   Linux)
@@ -44,7 +52,7 @@ case "$RUNNER_OS" in
     MSYS_NO_PATHCONV=1 powershell -NoProfile -Command '$ErrorActionPreference = "Stop"
       Set-NetFirewallProfile -All -Enabled True
       New-NetFirewallRule -DisplayName $env:OFFLINE_RULE -Direction Outbound -Action Block -Program $env:OFFLINE_NODE `
-        -RemoteAddress "1.0.0.0-126.255.255.255", "128.0.0.0-223.255.255.255", "2000::/3" | Out-Null'
+        -RemoteAddress "1.0.0.0-126.255.255.255", "128.0.0.0-223.255.255.255", "2000::/3", "fc00::/7", "fe80::/10" | Out-Null'
     bash "$0" --isolated "$@"
     ;;
   *)
