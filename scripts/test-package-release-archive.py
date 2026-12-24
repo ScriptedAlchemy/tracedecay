@@ -64,6 +64,17 @@ def main() -> None:
                     entry = archive.getinfo(f"package/{release_package.ENTRY}")
                     assert entry.external_attr >> 16 & 0o777 == 0o755
 
+        # Windows npm pack loses the executable bit even after chmod on the staging file.
+        files = fixtures.package_files("1.2.3")
+        files[release_package.ENTRY] = (files[release_package.ENTRY][0], 0o644)
+        windows = fixtures.write_package(temp / "windows.tgz", "1.2.3", files)
+        refused = package(windows, temp / "broken.zip", "zip")
+        assert refused.returncode != 0 and "not executable" in refused.stderr
+        subprocess.run([sys.executable, PACKAGER.with_name("restore-windows-bin-mode.py"), windows], check=True)
+        assert release_package.package_members(windows) == members
+        assert package(windows, temp / "windows.zip", "zip").returncode == 0
+        assert release_package.archive_members(temp / "windows.zip") == members
+
         # A package for another version is not repacked under this release.
         wrong = package(source, temp / "wrong.tar.gz", "tar.gz", "1.2.4")
         assert wrong.returncode != 0 and "expected @tracedecay/standalone@1.2.4" in wrong.stderr
