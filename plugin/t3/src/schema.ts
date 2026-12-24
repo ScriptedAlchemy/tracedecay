@@ -122,7 +122,7 @@ export const rowFormat = 1;
 export const Checkpoint = Schema.Struct({
   type: Schema.Literal('checkpoint'),
   cache: Schema.String,
-  // Absent on rows that called every earlier edit the current provider's.
+  // Absent while any saved row can still call every earlier edit the current provider's.
   rowFormat: Schema.optionalKey(sequence),
   cursor: Schema.NullOr(Schema.String),
   watermark: Schema.optionalKey(sequence),

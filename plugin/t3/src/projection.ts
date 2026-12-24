@@ -40,6 +40,18 @@ function credited<Row extends FileObservation | ToolObservation>(row: Row, { act
     ? row : { ...row, provider: actor.provider };
 }
 
+/** Rows saved before attribution called all of the thread's work its current provider's. Until T3 is read again, nobody is named. */
+export function withoutAttribution(thread: ThreadSummary): ThreadSummary {
+  const unnamed = <Row extends { readonly provider?: string | null }>(row: Row): Row =>
+    row.provider === undefined ? { ...row, provider: null } : row;
+  return { ...thread, actors: thread.actors.map(actor => actor.id !== threadKey(thread.threadId) ? actor : {
+    ...actor,
+    ...(actor.files && { files: actor.files.map(row => row.kind === 'checkpoint' ? row : unnamed(row)) }),
+    ...(actor.refusals && { refusals: actor.refusals.map(unnamed) }),
+    ...(actor.tools && { tools: actor.tools.map(unnamed) }),
+  }) };
+}
+
 function newer(a: Observation, b: Observation) {
   if (a.watermark !== b.watermark) return a.watermark > b.watermark;
   const left = a.actor.endedAt ?? a.actor.startedAt ?? '';

@@ -38,7 +38,7 @@ import { ProviderChoice } from './generationModel.ts';
 import { Decision, decisions } from './impact.ts';
 import { issueWork } from './threadWork.ts';
 import { impact, inspectBoat, knowledge } from './impactHost.ts';
-import { fileOrder, toolOrder, unreadGap } from './projection.ts';
+import { fileOrder, toolOrder, unreadGap, withoutAttribution } from './projection.ts';
 import { collection, landWorker, worker } from './release.ts';
 import { adoptedDecisions, adoptedSummaries } from './adoption/read.ts';
 import { adoptionCollection } from './adoption/store.ts';
@@ -217,13 +217,15 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
   const initial = yield* storage.read(collection.localId, CHECKPOINT_KEY);
   const checkpoint = initial.record && (yield* decodeCheckpoint(initial.record.value));
   const cache = context.cache.revision;
-  const saved = checkpoint?.cache === cache && checkpoint.rowFormat === rowFormat ? checkpoint : undefined;
-  let cursor = saved?.cursor ?? null;
+  const saved = checkpoint?.cache === cache ? checkpoint : undefined;
+  // The format that every saved row has reached. An older one needs a rebuild, but the replay boundary still holds.
+  let savedFormat = saved ? saved.rowFormat : rowFormat;
+  let cursor = savedFormat === rowFormat ? saved?.cursor ?? null : null;
   let watermark = saved?.watermark;
   let lastReplayGap = saved?.lastReplayGap;
   let revision = initial.revision;
   // Rows from this worker's cache stay readable during a rebuild. Any others are cleared first.
-  let readable = checkpoint?.cache === cache;
+  let readable = saved !== undefined;
   // Threads whose read failed. Their saved rows say so.
   const unread: Owed = new Map(saved?.unread?.map(id => [id as ThreadId, { dueAt: 0, delay: 100 }]));
   // Threads whose message scan was cut short.
@@ -265,7 +267,9 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
   });
   const checkpointChange = (cursor: string | null) => ({
     type: 'put', key: CHECKPOINT_KEY, value: {
-      type: 'checkpoint', cache, rowFormat, cursor,
+      type: 'checkpoint', cache, cursor,
+      // A partial rebuild leaves older rows behind, so only its last commit can raise the format.
+      ...(cursor !== null ? { rowFormat } : savedFormat !== undefined && { rowFormat: savedFormat }),
       ...(watermark !== undefined && { watermark }),
       ...(lastReplayGap && { lastReplayGap }),
       ...(unread.size > 0 && { unread: [...unread.keys()] }),
@@ -275,7 +279,11 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
   const unreadThread = Effect.fn('TraceDecay.unreadThread')(function* (threadId: ThreadId, known: boolean) {
     const { record } = known ? yield* storage.read(collection.localId, PREFIX + threadId) : { record: null };
     const previous = record && (yield* decodeThread(record.value));
-    return encodeThread(previous ? { ...previous, gaps: [...new Set([...previous.gaps, unreadGap])] } : {
+    if (previous) {
+      const carried = { ...previous, gaps: [...new Set([...previous.gaps, unreadGap])] };
+      return savedFormat === rowFormat ? encodeThread(carried) : bounded(withoutAttribution(carried));
+    }
+    return encodeThread({
       type: 'thread', threadId, revision: '', actors: [], operations: [], requests: [], gaps: [unreadGap],
     });
   });
@@ -349,7 +357,7 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
         scans.delete(id);
         if (membership === 'present') {
           const source = yield* evidence.thread(id).pipe(
-            Effect.flatMap((thread) => readThread(thread, id, context.project, history)),
+            Effect.flatMap((thread) => readThread(thread, id, context.project, history, evidence.thread)),
             // A thread that is still being written can change during its read.
             Effect.retry({ times: 2, schedule: Schedule.spaced('100 millis'),
               while: error => isEvidenceError(error) && error.reason === 'stale' }),
@@ -405,6 +413,7 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
       // Another failed retry has nothing to add to the last publication.
       if (rebuild || changed || changes.length > 0 || cursor !== page.cursor)
         yield* publish(checkpointChange(page.cursor), changes, reset);
+      if (page.cursor !== null) savedFormat = rowFormat;
     }
     cursor = page.cursor;
     progress.state = 'ready';

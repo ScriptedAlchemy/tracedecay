@@ -2021,6 +2021,130 @@ test('an upgrade rebuilds rows that credited earlier work to the current provide
   assert.equal(checkpointOf(store).lastReplayGap, undefined);
 });
 
+test('a restart on the same account credits only work that a record can still place', async () => {
+  const change = (eventType, entityId) => ({ subject: 'thread', eventType, entityId });
+  const records = { thread: [appThread('lead')],
+    node: ['old', 'new'].map(name => ({ ...executionNode(name + '-root', 'root_turn', null), rootNodeId: name + '-root' })),
+    'turn-item': ['old', 'new'].map(name => fileItem(name, name + '-root', { fileName: `src/${name}.ts` })),
+    run: [{ id: 'run', threadId: 'lead', ordinal: 1, providerInstanceId: 'codex',
+      modelSelection: { instanceId: 'codex', model: 'fixture' }, providerThreadId: null, userMessageId: 'message',
+      rootNodeId: 'new-root', activeAttemptId: null, status: 'completed', requestedAt: timestamp, startedAt: timestamp,
+      completedAt: timestamp, checkpointId: null, contextHandoffId: null }] };
+  const changes = [change('thread.created', 'lead'), change('run.created', 'run'),
+    change('turn-item.updated', 'old'), change('turn-item.updated', 'new')];
+  const read = async options => {
+    const { actors: [{ files }] } = await Effect.runPromise(readThread(sourceFor('lead', records, false, false, options), 'lead'));
+    return Object.fromEntries(files.map(row => [row.path, row.provider]));
+  };
+  assert.deepEqual(await read({ changes }), { 'src/old.ts': undefined, 'src/new.ts': undefined });
+  // The run no longer names the replaced attempt, so nothing shows that both attempts used one account.
+  assert.deepEqual(await read({ changes, prunedThroughSequence: changes.length - 1 }),
+    { 'src/old.ts': null, 'src/new.ts': undefined });
+});
+
+test('a native subagent without runs takes its provider only from the delegation that created it', async () => {
+  const later = '2026-12-11T01:00:00.000Z';
+  const change = (eventType, entityId) => ({ subject: 'thread', eventType, entityId });
+  const child = appThread('child', { forkedFrom: { type: 'node', nodeId: 'child-1' },
+    lineage: { parentThreadId: 'lead', relationshipToParent: 'subagent', rootThreadId: 'lead' } });
+  const own = { threadId: 'child', runId: null };
+  const node = [{ ...executionNode('child-root', 'root_turn', null), ...own, rootNodeId: 'child-root' },
+    { ...executionNode('child-tool', 'tool_call', 'child-root'), ...own, rootNodeId: 'child-root', status: 'completed' }];
+  const items = [fileItem('early', 'child-root', { ...own, fileName: 'src/early.ts' }),
+    fileItem('late', 'child-root', { ...own, fileName: 'src/late.ts', startedAt: later, completedAt: later, updatedAt: later }),
+    fileItem('check', 'child-tool', { ...own, type: 'command_execution', input: 'pnpm test', exitCode: 0,
+      startedAt: later, completedAt: later, updatedAt: later })];
+  const changes = [change('thread.created', 'child'), ...items.map(({ id }) => change('turn-item.updated', id))];
+  const pruned = { changes, prunedThroughSequence: changes.length - 1 };
+  const read = async (task, options = pruned, thread = child, reader) => {
+    const parent = id => {
+      assert.equal(id, 'lead');
+      return Effect.succeed(sourceFor(id, { thread: [appThread('lead')], subagent: task ? [task] : [] }));
+    };
+    const { actors: [actor] } = await Effect.runPromise(readThread(
+      sourceFor('child', { thread: [thread], node, 'turn-item': items }, false, false, options),
+      'child', undefined, undefined, reader ?? parent));
+    const files = Object.fromEntries(actor.files.map(row => [row.path, row.provider]));
+    assert.equal(actor.tools[0].provider, files['src/late.ts']);
+    return [files['src/early.ts'], files['src/late.ts']];
+  };
+  const task = subagentRecord(1, 'completed', 'child');
+
+  // A restart of the parent keeps the delegation. Neither record needs a run.
+  assert.deepEqual(await read(task), [undefined, undefined]);
+  assert.deepEqual(await read({ ...task, runId: null }), [undefined, undefined]);
+  assert.deepEqual(await read(task, pruned, { ...child, providerInstanceId: 'claude' }), ['codex', 'codex']);
+
+  // Resuming replaces the start time, and another account also replaces the provider. The child thread records neither.
+  const resumed = { ...task, startedAt: later, completedAt: later, updatedAt: later };
+  for (const options of [pruned, { changes }]) {
+    assert.deepEqual(await read(resumed, options), [null, undefined]);
+    assert.deepEqual(await read({ ...resumed, providerInstanceId: 'codex_shadow' }, options), [null, 'codex_shadow']);
+  }
+
+  for (const unproven of [undefined, { ...task, childThreadId: 'other' }, { ...task, childThreadId: null },
+    { ...task, startedAt: null }, { ...task, origin: 'app_owned' }])
+    assert.deepEqual(await read(unproven), [null, null]);
+  const refuse = reason => () => Effect.fail(new FeatureEvidenceError({ reason }));
+  assert.deepEqual(await read(task, pruned, child, refuse('invalid-scope')), [null, null]);
+  // A failed read is not an answer. The worker keeps the thread as unread and tries again.
+  await assert.rejects(read(task, pruned, child, refuse('unavailable')), { reason: 'unavailable' });
+});
+
+test('an attribution upgrade keeps the replay boundary', async () => {
+  const gap = { afterSequence: 3, throughSequence: 7 };
+  for (const [watermark, expected] of [[9, gap], [12, { afterSequence: 9, throughSequence: 12 }]]) {
+    const store = workerStore();
+    const window = through => () => ({ cursor: 'checkpoint-' + through, watermark: through, completeness: 'resync-required', items: [] });
+    await store.run(['one'], undefined, { window: window(9) });
+    const { rowFormat, ...checkpoint } = checkpointOf(store);
+    store.records.set('checkpoint', { ...checkpoint, lastReplayGap: gap });
+    await store.run(['one'], undefined, { window: window(watermark) });
+    assert.equal(store.cursors.at(-1), undefined);
+    assert.deepEqual(checkpointOf(store), { ...checkpoint, rowFormat, cursor: 'checkpoint-' + watermark, watermark, lastReplayGap: expected });
+  }
+});
+
+test('a row that an attribution upgrade cannot read again names no provider for its own work', async () => {
+  const store = workerStore();
+  const records = { thread: [appThread('lead', { providerInstanceId: 'claude' })],
+    node: [executionNode('root', 'root_turn', null), { ...executionNode('tool', 'tool_call', 'root'), status: 'completed' }],
+    subagent: [subagentRecord(1, 'completed', null)],
+    'turn-item': [fileItem('edit', 'root'), fileItem('declined', 'root', { toolNonExecutionKind: 'declined' }),
+      fileItem('test', 'tool', { type: 'command_execution', input: 'pnpm test', exitCode: 0 }),
+      fileItem('delegated', 'child-1', { fileName: 'src/delegated.ts' }),
+      fileItem('checkpoint', 'root', { type: 'checkpoint', checkpointId: 'checkpoint', scopeId: 'scope',
+        files: [{ path: 'src/index.ts', kind: 'modified', additions: 1, deletions: 0 }] })] };
+  await store.run(['lead'], undefined, { records });
+  const before = store.records.get('thread/lead');
+  assert.doesNotMatch(JSON.stringify(before.actors[0].files), /"provider"/);
+  const { rowFormat: _format, ...checkpoint } = checkpointOf(store);
+  store.records.set('checkpoint', checkpoint);
+  const threadSource = id => ({ ...sourceFor(id, records), readWorkspace: Effect.fail(new FeatureEvidenceError({ reason: 'internal' })) });
+  await store.run(['lead'], undefined, { threadSource });
+  const [lead, delegate] = store.records.get('thread/lead').actors;
+  assert.match(store.records.get('thread/lead').gaps.join(' '), /could not be read/);
+  assert.deepEqual(lead.files.map(row => [row.kind, row.provider]).sort(), [['checkpoint', undefined], ['file_change', null]]);
+  assert.deepEqual([...lead.refusals, ...lead.tools].map(row => row.provider), [null, null]);
+  // The delegation itself names the provider for this work.
+  assert.deepEqual(delegate, before.actors[1]);
+  assert.deepEqual(checkpointOf(store).unread, ['lead']);
+});
+
+test('an interrupted attribution upgrade starts over instead of trusting its older rows', async () => {
+  const store = workerStore();
+  const ids = Array.from({ length: 130 }, (_, i) => 'thread-' + i);
+  await store.run(ids);
+  const { rowFormat, ...checkpoint } = checkpointOf(store);
+  store.records.set('checkpoint', checkpoint);
+  await store.run(ids, store.commits.length + 1);
+  assert.equal(checkpointOf(store).cursor, null);
+  assert.equal(checkpointOf(store).rowFormat, undefined);
+  assert.equal(checkpointOf(store).watermark, checkpoint.watermark);
+  await store.run(ids);
+  assert.deepEqual(checkpointOf(store), { ...checkpoint, rowFormat });
+});
+
 test('turn-item replay deduplicates page overlap and reports a missing continuation', async () => {
   const reads = [];
   const records = { thread: [appThread('lead')], node: [executionNode('root', 'root_turn', null)],

@@ -120,6 +120,7 @@ const latestCompaction = Effect.fn('TraceDecay.latestCompaction')(function* (
 
 const maxRunPages = 4;
 const decodeRun = Schema.decodeUnknownResult(Schema.fromJsonString(OrchestrationV2RunJson));
+const decodeSubagent = Schema.decodeUnknownResult(Schema.fromJsonString(OrchestrationV2SubagentJson));
 
 /**
  * How an idle thread's last run ended. T3 renumbers a queued run that starts after newer ones and keeps its ID, so
@@ -286,6 +287,8 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   source: FeatureEvidence['Service'], threadId: ThreadId,
   project?: Pick<FeatureEvidenceWorkspace['scope'], 'environmentId' | 'projectId'>,
   history?: ThreadHistory,
+  /** Reads another thread of the same project. A native subagent's delegation is recorded on its parent. */
+  siblingThread?: (id: ThreadId) => Effect.Effect<FeatureEvidence['Service'], FeatureEvidenceError>,
 ) {
   const workspace = yield* source.readWorkspace;
   const { scope, revision, watermark, threadTitle, threadDeleted, projectDeleted, threadArchived } = workspace;
@@ -308,17 +311,17 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   };
   const jsonFor = Effect.fn('TraceDecay.jsonFor')(function* (
     kind: FeatureEvidenceKind, id: string, select?: (prefix: FeatureEvidenceRecord) => boolean,
-    expectedCharacters?: number, expectedRecordRevision?: string,
+    expectedCharacters?: number, expectedRecordRevision?: string, from = { source, revision },
   ) {
     let offset: number | null = 0;
     let json = '';
     let characters: number | undefined;
     do {
       const limit: number = offset === 0 && select ? itemHeaderCharacters : 8192;
-      const chunk: FeatureEvidenceRecord = yield* source.readRecord({
-        kind, id, revision, offset, limit,
+      const chunk: FeatureEvidenceRecord = yield* from.source.readRecord({
+        kind, id, revision: from.revision, offset, limit,
       });
-      if (chunk.revision !== revision || (expectedRecordRevision !== undefined &&
+      if (chunk.revision !== from.revision || (expectedRecordRevision !== undefined &&
         recordRevision(chunk) !== expectedRecordRevision)) return yield* new FeatureEvidenceError({ reason: 'stale' });
       if (offset === 0 && expectedCharacters !== undefined && chunk.characters !== expectedCharacters) {
         gaps.add(`Some ${kind} records did not match their source identity.`);
@@ -635,12 +638,42 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     runRecords.set(id, run);
     return run;
   });
+  const origin = thread?.lineage.relationshipToParent === 'subagent' && thread.forkedFrom?.type === 'node'
+    ? { parentId: thread.lineage.parentThreadId, taskId: thread.forkedFrom.nodeId } : undefined;
+  // The delegation that created this thread, or null if the parent's own record cannot confirm it.
+  const delegation = yield* Effect.cached(Effect.gen(function* () {
+    if (!siblingThread || !origin || origin.parentId === null) return null;
+    const parent = yield* siblingThread(origin.parentId);
+    const owner = yield* parent.readWorkspace;
+    if (owner.scope.threadId !== origin.parentId || owner.scope.environmentId !== scope.environmentId ||
+      owner.scope.projectId !== scope.projectId) return null;
+    const json = yield* jsonFor('subagent', origin.taskId, undefined, undefined, undefined,
+      { source: parent, revision: owner.revision });
+    const decoded = json === null ? undefined : decodeSubagent(json);
+    if (!decoded || Result.isFailure(decoded)) return null;
+    const task = decoded.success;
+    return task.id === origin.taskId && task.threadId === origin.parentId && task.childThreadId === threadId ? task : null;
+  }).pipe(
+    // A busy parent can change between these reads.
+    Effect.retry({ times: 2, while: error => error.reason === 'stale' }),
+    Effect.catch(error => ['not-found', 'invalid-scope', 'undeclared'].includes(error.reason)
+      ? Effect.succeed(null) : Effect.fail(error)),
+  ));
   // The resident names the provider T3 records now, which can differ from the one that did earlier work.
   // A restart on another provider keeps the run and can keep its provider thread, but always starts a new root
   // node. So a run record speaks only for work under its current root, and earlier attempts stay unknown.
   const earlierProvider = Effect.fn('TraceDecay.earlierProvider')(function* (actorId: string, item: FileItem | ToolItem) {
     // A delegate's own record names its provider. A checkpoint does not identify a writer.
     if (actorId !== root || item.type === 'checkpoint') return undefined;
+    // A native subagent's thread has no runs. If another account resumes the subagent, T3 replaces the provider and
+    // the start time on the delegation and records nothing here. So the delegation speaks only for work since it started.
+    if (item.runId === null && origin) {
+      const task = yield* delegation;
+      if (task?.origin !== 'app_owned') {
+        if (!task?.startedAt || !item.startedAt || DateTime.isLessThan(item.startedAt, task.startedAt)) return null;
+        return task.providerInstanceId === thread?.providerInstanceId ? undefined : task.providerInstanceId;
+      }
+    }
     if ((yield* binding)?.usedCurrentProvider(item)) return undefined;
     const rootNodeId = item.nodeId === null ? undefined : byNode.get(item.nodeId)?.rootNodeId;
     const run = item.runId === null || rootNodeId === undefined ? null : yield* readRun(item.runId);
