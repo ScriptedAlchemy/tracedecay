@@ -60,6 +60,8 @@ test('installed reads of three checkouts reparse only saved files and recover ex
   skip: (!store || !process.env.T3_ROOT) && 'Requires an installed TraceDecay distribution and T3_ROOT.',
   timeout: 180_000,
 }, async t => {
+  // T3 captures the worker executable when it first builds the project layer.
+  const events = await observeWorker(t);
   const { host, workspaceRoot, scratch, git, scope, query, createThread, workerRunning } = await installedHostCode(t);
   for (const [path, source] of Object.entries(added)) await writeFile(join(workspaceRoot, path), source);
   git(workspaceRoot, 'add', '.');
@@ -95,7 +97,6 @@ test('installed reads of three checkouts reparse only saved files and recover ex
   const editDefinition = checkout => save(checkout, definitionPath, source =>
     source.replace(/return ".{5}"/, `return "v${String(++version).padStart(4, '0')}"`));
 
-  const events = await observeWorker(t);
   const samples = [];
   let widest = 0;
   const read = (label, checkout, input = callers) => Effect.gen(function* () {
