@@ -3452,6 +3452,72 @@ it('walks to local and linked tips without rebinding files or guessing residents
   expect(readGraph).toHaveBeenCalledOnce();
 });
 
+/** Enters a neighboring project whose survey names the linked worktree's branch and HEAD from the given checkout. */
+async function enterWorktreeProject(checkoutId: string) {
+  const tip = { name: 'main', worktree: 'home', checkoutId: 'project', current: true, primary: true,
+    prunable: false, at: null, ahead: 0, behind: 0 };
+  const linked = { ...tip, name: 'topic', worktree: 'away', checkoutId: 'away-tree', current: false, primary: false };
+  const places = ['home', 'away'].map(id => ({ id, label: id, group: 'Team' }));
+  render(cloneElement(squad({ startOnFoot: true, readMap: async () => ({ ...projectMap([entry('home.ts')]), tips: [tip, linked] }) }), {
+    projectTravel: { title: 'home', places, currentId: 'home', visit: vi.fn(), picker: null,
+      readRegion: async () => projectMap([entry('away.ts')], 0, { checkoutId, branch: 'topic' }) },
+  }));
+  const walk = await standingWalk(), ui = within(walk);
+  await ui.findByRole('option', { name: 'home.ts' });
+  await waitFor(() => expect(position).toHaveBeenCalled());
+  const landing = chooseFootpath(walk, 'Linked worktree · topic · away');
+  walkTo(walk, 'ArrowUp');
+  const card = () => within(ui.getByRole('region', { name: 'Checkout landing' }));
+  expect(card().queryByRole('button')).toBeNull();
+  walkTo(walk, 'ArrowDown');
+  chooseFootpath(walk, 'Project · away');
+  walkTo(walk, 'ArrowUp');
+  fireEvent.click(ui.getByRole('button', { name: 'Walk into away' }));
+  const door = JSON.stringify(['path', checkoutId, 'away.ts']);
+  const arrive = (road: string) => waitFor(() => {
+    runFrames(3);
+    expect(walk.dataset.road).toBe(road);
+    expect(walk.dataset.zone).toBe('Gate');
+    expect(walk.dataset.follow).toBeUndefined();
+  });
+  await arrive(door);
+  return { walk, ui, card, landing, door, arrive };
+}
+
+it('keeps the keyboard on the walk each way between a worktree landing and its street', async () => {
+  const { walk, ui, landing, door, arrive } = await enterWorktreeProject('away-tree');
+  const distance = () => position.mock.lastCall![0].distance;
+  const press = (key: string, count: number) => {
+    // Send keys where the browser would. Focusing the walk here would hide a lost keyboard.
+    fireEvent.keyDown(document.activeElement!, { key });
+    runFrames(count);
+    fireEvent.keyUp(document.activeElement!, { key });
+  };
+  for (const [name, road] of [['Walk back to worktree landing', landing], ['Walk into worktree · away', door],
+    ['Walk back to worktree landing', landing]] as const) {
+    const control = ui.getByRole('button', { name });
+    control.focus();
+    fireEvent.click(control);
+    await arrive(road);
+    expect(document.activeElement).toBe(walk);
+    const gate = distance();
+    press('ArrowDown', 4);
+    expect(distance()).toBeLessThan(gate);
+    press('ArrowUp', 10);
+    expect(walk.dataset.road).toBe(road);
+    expect(walk.dataset.zone).toBe('Gate');
+  }
+});
+
+it('offers no way into a worktree from a project that only matches its branch and HEAD', async () => {
+  const { walk, ui, card, landing } = await enterWorktreeProject('twin-tree');
+  expect(ui.queryByRole('button', { name: 'Walk back to worktree landing' })).toBeNull();
+  walkTo(walk, 'ArrowDown');
+  chooseFootpath(walk, 'Linked worktree · topic · away', landing);
+  walkTo(walk, 'ArrowUp');
+  expect(card().queryByRole('button')).toBeNull();
+});
+
 it('rejects a branch page from another revision without withdrawing the directory', async () => {
   const readMap = async ({ branches }: MapQuery): Promise<RepositorySurvey> => branches
     ? { ...projectMap([]), head: 'stale', tips: [{ name: 'retired', checkoutId: null, worktree: null, current: false,

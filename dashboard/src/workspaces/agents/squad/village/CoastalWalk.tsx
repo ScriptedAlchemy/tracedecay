@@ -751,6 +751,11 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
     trigger.closest<HTMLElement>('.td-walk')?.focus({ preventScroll: true });
     projectTravel?.visit?.(id);
   }
+  function walkFrom(trigger: HTMLElement, key: string) {
+    // This control goes with its gate. The keyboard stays with the walk.
+    trigger.closest<HTMLElement>('.td-walk')?.focus({ preventScroll: true });
+    region.go(key);
+  }
   function gate(key: string, row: Resident | undefined, guide: (path: string) => void) {
     if (key === 'pier' || key === 'dock') return harbor;
     const site = sites.find(site => site.key === key);
@@ -759,7 +764,7 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
     if (site?.region) {
       const landing = worktreeLanding(landings.tips, region.directories.get(key)?.survey);
       return region.gate(site, <>{agents(site.region.project)}
-        {landing && <button type="button" onClick={() => region.go(landing)}>Walk back to worktree landing</button>}</>);
+        {landing && <button type="button" onClick={event => walkFrom(event.currentTarget, landing)}>Walk back to worktree landing</button>}</>);
     }
     const tip = landings.tips.get(key);
     if (tip && landings.shown) {
@@ -773,7 +778,7 @@ export default function CoastalWalk({ world, bridge, stance, outing, returnGate,
         {observed.map(({ actor }) => <button key={actor.id} type="button" onClick={() => visit(actor.id)}>
           Visit resident · {actorLabel(actor, discriminators)}
         </button>)}
-        {worktree && <button type="button" onClick={() => region.go(worktree.key)}>Walk into worktree · {worktree.project.label}</button>}
+        {worktree && <button type="button" onClick={event => walkFrom(event.currentTarget, worktree.key)}>Walk into worktree · {worktree.project.label}</button>}
       </section>;
     }
     const project = site?.project;
