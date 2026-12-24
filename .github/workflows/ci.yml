@@ -809,6 +809,24 @@ jobs:
           path: ${{ runner.temp }}
       - name: Connect both stock MCP clients to the installed CLI
         run: bash scripts/test-stock-hosts.sh "$RUNNER_TEMP/tracedecay-standalone.tgz"
+      # This Rust release installed its own Pi extension, which called a hook
+      # command the standalone CLI does not have.
+      - name: Download the released Rust CLI that managed Pi
+        env:
+          ARCHIVE_SHA256: 47eb8813c42fd0e45d2e90b41b9972b851d5cc396be0c19b1ef001539ce2e8a2
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/rust-cli.tar.gz"
+          curl -fsSL --retry 3 -o "$archive" \
+            https://github.com/ScriptedAlchemy/tracedecay/releases/download/v1.0.0-beta.137/tracedecay-beta-v1.0.0-beta.137-x86_64-linux.tar.gz
+          sha256sum --check <<<"$ARCHIVE_SHA256  $archive"
+          mkdir "$RUNNER_TEMP/rust-cli"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/rust-cli"
+      - name: Record lifecycle events from stock Pi and upgrade its registration
+        env:
+          TD_STANDALONE_TARBALL: ${{ runner.temp }}/tracedecay-standalone.tgz
+          TD_RUST_CLI: ${{ runner.temp }}/rust-cli/tracedecay
+        run: node --test scripts/test-stock-pi.test.mjs
 
   # Build, install and package the release application on the same changes that
   # previously exercised the shipped binary.
