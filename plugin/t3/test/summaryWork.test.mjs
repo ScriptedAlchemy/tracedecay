@@ -138,7 +138,7 @@ test('a summary that an earlier release redacted stays valid until its messages 
   assert.equal(check([source(1, 'user', original), answer], unmarked), null);
 });
 
-test('an earlier summary that was cut before a masked secret stays valid, and a current one never tolerates a change', () => {
+test('a clipped citation never tolerates a changed digest, even on a record without verbatim', () => {
   const original = 'Keep the decision. '.repeat(60) + 'postgres://app:hunter-2@db.example.test/main';
   const masked = original.replace('postgres://app:hunter-2@', '[TraceDecay redacted: exact credential]');
   const end = 300, answer = source(2, 'assistant', 'Answer');
@@ -147,21 +147,24 @@ test('an earlier summary that was cut before a masked secret stays valid, and a 
     const cited = { ...fields, end };
     return { key: citationKey(cited), ...cited };
   };
-  // The mask lies past the cut, so that release did not count it.
   const coverage = { omittedMessages: 0, clippedMessages: 1, excludedMessages: 0, otherItems: 3 };
-  const check = (question, reply, saved, verbatim) =>
-    revalidateSummarySources(evidence({ sources: [source(1, 'user', question), reply] }), { sources: [cite(saved), answer.citation], coverage, ...(verbatim && raw) });
-  const valid = check(original, answer, masked, false);
-  assert.equal(valid.sources[0].text, original.slice(0, end));
-  assert.equal(valid.handoff, null);
-  assert.equal(check(original, source(2, 'assistant', 'Edited'), masked, false), null, 'a whole message still has to match');
-  assert.equal(check(original.slice(0, end), answer, masked, false), null, 'the message no longer reaches past the cut');
-  assert.ok(check(original, answer, original, true));
-  assert.equal(check(original + ' Edited.', answer, original, true), null);
-  assert.equal(check(original, answer, masked, true), null);
+  for (const marks of [{}, { verbatim: true }, raw]) {
+    const check = (question, reply, saved, counts = coverage) =>
+      revalidateSummarySources(evidence({ sources: [source(1, 'user', question), reply] }), { sources: [cite(saved), answer.citation], coverage: counts, ...marks });
+    const valid = check(original, answer, original);
+    assert.equal(valid.sources[0].text, original.slice(0, end));
+    assert.equal(valid.handoff, null);
+    assert.equal(check(original, source(2, 'assistant', 'Edited'), original), null);
+    assert.equal(check(original + ' Edited.', answer, original), null, 'an edit past the cut');
+    assert.equal(check(original.replace('Keep', 'Drop'), answer, original), null, 'an edit inside the span');
+    assert.equal(check(original.slice(0, end), answer, original), null, 'the message no longer reaches past the cut');
+    // No published release masked text, and a count of masked messages does not excuse a clipped one.
+    assert.equal(check(original, answer, masked), null);
+    assert.equal(check(original, answer, masked, { ...coverage, redactedMessages: 1 }), null);
+  }
 });
 
-// Releases 1.0.0-beta.141 to beta.143 hashed and measured the text after its line endings became LF.
+// Releases 1.0.0-beta.141 to beta.143 hashed, measured and sent the text after its line endings became LF.
 // Only beta.143 marked its records verbatim.
 const lf = text => text.replace(/\r\n?/g, '\n');
 for (const marks of [{}, { verbatim: true }]) {
@@ -175,29 +178,35 @@ for (const marks of [{}, { verbatim: true }]) {
       { sources: [{ key: citationKey(cited), ...cited }, answer.citation], coverage, ...marks, ...format });
   };
 
-  test(`a ${release} citation never expands a span that a carriage return shifted`, () => {
-    for (const text of ['Keep\r\nthe decision 🪴.', 'Keep\rthe decision 🪴.', 'Keep the decision 🪴.\r\n', '🪴\r\n🪴']) {
-      assert.equal(check(text, text), null, JSON.stringify(text));
-      assert.equal(check(text, text, undefined, { citationFormat: 'raw' }), null, 'an LF digest is not a raw digest');
+  test(`a ${release} citation resumes with its LF text and expands to the same held span`, () => {
+    for (const [text, end, held] of [
+      ['Keep\r\nthe decision 🪴.'], ['Keep\rthe decision 🪴.'], ['Keep the decision 🪴.\r\n'], ['🪴\r\r\n\n🪴'],
+      ['Keep the decision 🪴.\nDone.'],
+      // The offset counts LF characters. In the held text it would fall inside the emoji.
+      ['A\r\n🪴 and more', 4, 'A\r\n🪴'],
+      ['A\r\n🪴 and more', 2, 'A\r\n'],
+      ['Keep 🪴 here.\r\nThen continue.', 7, 'Keep 🪴'],
+    ]) {
+      const name = JSON.stringify([text, end]);
+      const valid = check(text, text, end);
+      assert.ok(valid, name);
+      assert.equal(valid.sources[0].text, lf(text).slice(0, end), name);
+      assert.equal(valid.excerpts[0].text, held ?? text, name);
+      for (const rows of [valid.sources, valid.excerpts])
+        assert.deepEqual([rows[0].citation.end, rows[0].citation.digest], [end ?? lf(text).length, digest(lf(text))], name);
+      if (text.includes('\r')) assert.equal(check(text, text, end, { citationFormat: 'raw' }), null, 'an LF digest is not a raw digest');
     }
-    // In LF form this span ends after the first emoji. In the held text it ends inside that emoji.
-    const text = 'A\r\n🪴 and more';
-    assert.equal(lf(text).slice(0, 4), 'A\n🪴');
-    assert.equal(check(text, text, 4), null);
+    assert.equal(check('A\r\n🪴 and more', 'A\r\n🪴 and more', 3), null, 'a span cannot end inside an emoji');
   });
 
-  test(`a ${release} citation stays valid where its offsets still match the held text`, () => {
-    const plain = 'Keep the decision 🪴.\nDone.';
-    assert.equal(check(plain, plain).sources[0].text, plain);
-    assert.equal(check(plain + ' Edited.', plain), null);
-
-    // The carriage return lies past the cut.
-    const text = 'Keep 🪴 here.\r\nThen continue.';
-    const end = 'Keep 🪴'.length;
-    const { text: excerpt, citation } = check(text, text, end).sources[0];
-    assert.deepEqual([excerpt, citation.start, citation.end, citation.digest], ['Keep 🪴', 0, end, digest(lf(text))]);
-    if (marks.verbatim) assert.equal(check(text + ' Edited.', text, end), null, 'an edit past the cut changes the digest');
-    assert.equal(check(text, text, end - 1), null, 'a span cannot end inside an emoji');
+  test(`a ${release} citation is refused after an edit inside or past its span`, () => {
+    const text = 'Keep\r\nthe decision 🪴.\r\nThen continue.';
+    const end = 'Keep\nthe decision 🪴'.length;
+    assert.ok(check(text, text, end));
+    for (const edited of [text.replace('Keep', 'Drop'), text.replace('continue', 'conclude'), text + ' Edited.', text.replace('\r\n', '\r\n\r\n')]) {
+      assert.equal(check(edited, text, end), null, JSON.stringify(edited));
+      assert.equal(check(edited, text), null, JSON.stringify(edited));
+    }
   });
 }
 

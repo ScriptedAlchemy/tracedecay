@@ -25,25 +25,112 @@ test('hosted citations preserve mixed line endings and reject an edit after rest
   assert.equal(app.requests.length, 1);
 });
 
-test('a beta.143 publication is served only while its LF offsets match the held text', async t => {
-  const answer = 'Done 🪴.\nChecked.';
-  const app = enabledFixture(t, { toolCount: 0, texts: { user: 'Keep the decision 🪴.', answer } });
-  await app.drain();
-  for (const [key, value] of app.rows().filter(([, value]) => value.status === 'published')) {
-    const { citationFormat, ...saved } = value;
-    assert.equal(citationFormat, 'raw');
-    assert.equal(saved.verbatim, true);
-    app.put(key, saved);
+const lf = text => text.replace(/\r\n?/g, '\n');
+const releases = { 'beta.141': [], 'beta.143': ['verbatim'] };
+/** Rewrites the saved records as that release wrote them. It had read the messages in LF form. */
+function savedBy(app, release) {
+  let count = 0;
+  for (const [key, value] of app.rows()) {
+    if (value.citationFormat === undefined) continue;
+    const { citationFormat, verbatim, ...saved } = value;
+    assert.deepEqual([citationFormat, verbatim], ['raw', true]);
+    app.put(key, { ...saved, ...(releases[release].includes('verbatim') && { verbatim }) });
+    count++;
   }
-  app.restart();
-  const read = await app.read();
-  assert.equal(read.state, 'ready');
-  assert.equal(read.summary.citationFormat, undefined);
-  // That release saved this same record for a CRLF answer.
-  app.rewriteLastAnswer(answer.replace('\n', '\r\n'));
-  assert.equal((await app.read()).state, 'stale');
-  assert.equal(app.requests.length, 1);
-});
+  assert.ok(count > 0);
+}
+const crlf = {
+  user: 'Keep the decision 🪴.\r\nThen continue.\r\n',
+  answer: Array.from({ length: 530 }, (_, index) => `Line ${String(index).padStart(3, '0')}: the public tests passed again 🪴.`).join('\r\n'),
+};
+const crlfAsLf = { user: lf(crlf.user), answer: lf(crlf.answer) };
+const edits = {
+  'inside the cited span': crlf.answer.replace('Line 000: the public tests passed', 'Line 000: the public tests failed'),
+  'past the cut': crlf.answer.replace('Line 529: the public tests passed', 'Line 529: the public tests failed'),
+};
+
+for (const release of Object.keys(releases)) {
+  test(`a ${release} publication expands to the held CRLF text until that text is edited`, async t => {
+    const texts = { user: 'Keep the decision 🪴.', answer: 'Done 🪴.\r\nChecked.' };
+    const app = enabledFixture(t, { toolCount: 0, texts: { user: texts.user, answer: lf(texts.answer) } });
+    await app.drain();
+    savedBy(app, release);
+    app.rewriteTexts(texts);
+    app.restart();
+    const read = await app.read();
+    assert.equal(read.state, 'ready');
+    assert.equal(read.summary.citationFormat, undefined);
+    const { state, excerpts } = await app.history({ runId: 'run' });
+    assert.equal(state, 'ready');
+    assert.deepEqual(excerpts.map(({ text }) => text), [texts.user, texts.answer]);
+    app.rewriteLastAnswer(texts.answer.replace('Checked', 'Skipped'));
+    assert.equal((await app.read()).state, 'stale');
+    assert.equal((await app.history({ runId: 'run' })).state, 'stale');
+    assert.equal(app.requests.length, 1);
+  });
+
+  test(`an unfinished ${release} plan over CRLF messages keeps its paid step and finishes in LF form`, async t => {
+    const app = enabledFixture(t, { toolCount: 0, texts: crlfAsLf });
+    const { jobs: [next] } = await app.execute();
+    assert.ok(next);
+    savedBy(app, release);
+    app.rewriteTexts(crlf);
+    app.restart();
+    assert.equal(await app.drain(next), 2, 'the second leaf and the rollup remain');
+    assert.equal(app.requests.length, 3);
+    const read = await app.read();
+    assert.equal(read.state, 'ready');
+    assert.equal(read.summary.citationFormat, undefined);
+    assert.equal(read.summary.coverage.clippedMessages, 1);
+    const { end } = read.summary.sources[1];
+    assert.ok(end < crlfAsLf.answer.length);
+    assert.deepEqual(app.requests.slice(0, 2).map(({ rows }) => rows.map(row => row.text)),
+      [[crlfAsLf.user], [crlfAsLf.answer.slice(0, end)]]);
+    const { excerpts } = await app.history({ runId: 'run' });
+    assert.equal(excerpts[0].text, crlf.user);
+    assert.ok(excerpts[1].text.includes('\r\n') && crlf.answer.startsWith(excerpts[1].text));
+  });
+
+  test(`a saved ${release} answer over CRLF messages is published without another request`, async t => {
+    const app = fixture(t, { toolCount: 0, texts: crlfAsLf });
+    app.configure(true, false, false);
+    app.beforeSettlement(() => app.otherWrite());
+    await assert.rejects(app.execute(), error => error instanceof FeatureProjectStorageError && error.reason === 'conflict');
+    app.beforeSettlement(() => {});
+    savedBy(app, release);
+    app.rewriteTexts(crlf);
+    app.restart();
+    await app.execute(first, 2);
+    assert.equal(app.requests.length, 1);
+    assert.equal((await app.read()).state, 'ready');
+  });
+
+  for (const [place, answer] of Object.entries(edits)) {
+    test(`an edit ${place} stops an unfinished ${release} plan and a saved answer`, async t => {
+      assert.notEqual(answer, crlf.answer);
+      const plan = enabledFixture(t, { toolCount: 0, texts: crlfAsLf });
+      const { jobs: [next] } = await plan.execute();
+      savedBy(plan, release);
+      plan.rewriteTexts({ ...crlf, answer });
+      plan.restart();
+      assert.deepEqual((await plan.execute(next)).jobs, []);
+      assert.equal(plan.requests.length, 1);
+      assert.equal((await plan.read()).state, 'empty');
+
+      const saved = fixture(t, { toolCount: 0, texts: crlfAsLf });
+      saved.configure(true, false, false);
+      saved.beforeSettlement(() => saved.otherWrite());
+      await assert.rejects(saved.execute(), error => error instanceof FeatureProjectStorageError && error.reason === 'conflict');
+      saved.beforeSettlement(() => {});
+      savedBy(saved, release);
+      saved.rewriteTexts({ ...crlf, answer });
+      saved.restart();
+      await saved.execute(first, 2);
+      assert.equal(saved.requests.length, 1);
+      assert.equal((await saved.read()).state, 'empty');
+    });
+  }
+}
 
 test('queued leaves and rollups publish expandable ordered citations for each public source', async t => {
   const app = enabledFixture(t);

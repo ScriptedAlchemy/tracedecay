@@ -182,7 +182,7 @@ const lineage = {
   sources: Schema.NonEmptyArray(SummaryCitation).check(Schema.isMaxLength(maxSummarySources)),
   policyVersion: Schema.Literal(summaryPolicyVersion),
   coverage: SummaryCoverage,
-  // The model received the messages without credential masking. Absent on records from releases that masked them.
+  // Written since 1.0.0-beta.143. Older records also left out tool results that quoted a deletion marker.
   verbatim: Schema.optionalKey(Schema.Literal(true)),
   // Digests and offsets refer to the exact host text. Absent through 1.0.0-beta.143, even on verbatim
   // records: those releases replaced CRLF and CR with LF before they hashed and measured a message.

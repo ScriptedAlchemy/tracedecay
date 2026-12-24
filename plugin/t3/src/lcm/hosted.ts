@@ -1161,7 +1161,10 @@ const verifySummarySources = Effect.fn('TraceDecay.verifySummarySources')(functi
   const current = yield* readRunSources(read.workspace, run, read.domain.configuration.enabled && read.domain.configuration.includeTools).pipe(Effect.catch(error =>
     ['invalid-input', 'not-found', 'internal'].includes(error.reason) ? Effect.succeed(null) : Effect.fail(error)));
   const verified = current === null ? null : revalidateSummarySources(current, value);
-  return verified === null ? staleRead : { state: 'ready', completedAt: DateTime.formatIso(run.completedAt), ...verified } as const;
+  if (verified === null) return staleRead;
+  // Readers show the text that T3 holds. Only a resumed plan needs the text its model was given.
+  const { excerpts: sources, ...rest } = verified;
+  return { state: 'ready', completedAt: DateTime.formatIso(run.completedAt), ...rest, sources } as const;
 });
 
 export const validateHostedPublication = Effect.fn('TraceDecay.validateHostedPublication')(function* (read: SummaryRead, value: Published) {
