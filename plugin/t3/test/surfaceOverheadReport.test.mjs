@@ -67,3 +67,32 @@ test('CPU includes a child that the reader started and reaped during the read', 
   // macOS reports no CPU time for reaped children.
   assert.equal(delta(snapshot(100), snapshot(110)).totalCpuMs, null);
 });
+
+function builtinRow() {
+  const pair = (trial, builtin, tracedecay) => [{ trial, name: 'builtin', ...builtin }, { trial, name: 'tracedecay', ...tracedecay }];
+  const answer = (ms, cpuMs, filesIndexed) => ({ ms, cpuMs, filesIndexed, edges: 3, load: 1 });
+  const save = (verdict, state, sinceMs, correctMs) => ({ first: { verdict, state, sinceMs }, correctMs, peakRssKiB: 204800, load: 1 });
+  return { builtin: true, head: 'a'.repeat(40), trackedFiles: 4501, platform: 'linux-x64', cpus: 4, cpuModel: 'Fixture', revision: 'b'.repeat(40),
+    t3Revision: 'c'.repeat(40), builtinRevision: 'c'.repeat(40), samplingCpuMs: 2,
+    cold: { builtin: { correctMs: 60000 }, tracedecay: { correctMs: 900 } },
+    repeat: [...pair(0, answer(900, 900, 3000), answer(900, 900, 50)), ...pair(1, answer(400, 700, 3000), answer(20, 30, 50))],
+    edits: pair(1, save('unknown', 'stale', 410, 5000), save('right', 'partial', 90, 90)) };
+}
+
+test('the built-in reader is reported with its coverage and the state of its first answer', () => {
+  const { workloads, builtins: [item] } = summarize([builtinRow()]);
+  assert.deepEqual(workloads, []);
+  // The first read may still be moving TraceDecay's sample, so it is not an unchanged read.
+  assert.deepEqual([item.repeatMs.builtin.max, item.repeatMs.tracedecay.max], [400, 20]);
+  assert.deepEqual(item.repeatCpuMs, { builtin: 700, tracedecay: 30 });
+  assert.deepEqual(item.filesIndexed, { builtin: 3000, tracedecay: 50 });
+  const text = markdown(summarize([builtinRow()]));
+  assert.match(text, /What that first answer was \| unknown, reported as stale \(1\) \| correct \(1\) \|/);
+  assert.doesNotMatch(text, /Hosted and standalone overhead/);
+});
+
+test('a built-in comparison that lost one reader is refused', () => {
+  const row = builtinRow();
+  assert.throws(() => summarize([{ ...row, edits: row.edits.slice(1) }]), /no builtin sample/);
+  assert.throws(() => summarize([{ ...row, repeat: row.repeat.slice(0, 3) }]), /no tracedecay sample/);
+});

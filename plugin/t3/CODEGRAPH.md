@@ -116,16 +116,19 @@ a causal comparison of transport costs.
 ### Compare with T3's built-in reader
 
 [surfaceOverheadBuiltin.mjs](test/surfaceOverheadBuiltin.mjs) runs the code
-reader built into T3 main beside the installed TraceDecay reader. Both read one
-disposable clone. T3's reader runs in its own process from a T3 main checkout,
-because the pinned host has other module versions. Install that checkout and
-build its server bundle first.
+reader built into T3 beside the installed TraceDecay reader. Both read one
+disposable clone. T3's reader runs in its own process from `T3_BUILTIN_ROOT`,
+which can be the pinned host or another T3 checkout. Install that checkout and
+run `node --run build:bundle` in its `apps/server` first.
 
 ```sh
-T3_MAIN_ROOT=/tmp/t3-main T3_MAIN_BIN=/tmp/t3-main/apps/server/dist/bin.mjs \
+T3_BUILTIN_ROOT=/tmp/t3 T3_BUILTIN_BIN=/tmp/t3/apps/server/dist/bin.mjs \
 TD_SURFACE_REPOSITORY=/tmp/repo TD_SURFACE_TARGET='{"path":"src/file.ts","symbol":"name"}' \
 TD_SURFACE_REPORT="$PWD/builtin.jsonl" node --test plugin/t3/test/surfaceOverheadBuiltin.mjs
 ```
+
+The Linux job in `td-remote-t3-bazel.yml` runs this against the pinned T3, with
+the TraceDecay checkout as the repository.
 
 Set the installed host variables as above. Set `TD_SURFACE_TRIALS` to 1 for a
 short check. Each reader gets its own save. The test asks for the file's symbols
@@ -136,7 +139,9 @@ content as current.
 
 T3 indexes the whole checkout in the background and answers at once from its
 last generation. TraceDecay waits for the selected graph or declaration index.
-Compare the coverage scope and `filesIndexed` before comparing times.
+Compare the coverage scope and `filesIndexed` before comparing times. An
+unchanged read's CPU includes the index check T3 runs after it answers. Its
+latency does not.
 T3's service is called directly, without its RPC layer. TraceDecay's times
 include T3's plugin runtime and authorization.
 
