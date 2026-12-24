@@ -82,7 +82,7 @@ export const makeCodeEngines = ({ open, capacity = retainedCheckouts }) => Effec
         files: supported.length, lastUpdated: indexedAt } };
     return slot.current;
   }, releaseUnpublished);
-  const index = Effect.fn('TraceDecay.indexSample')(function* (checkout, snapshot) {
+  const index = Effect.fn('TraceDecay.indexSample')(function* (checkout, snapshot, selector) {
     const clock = yield* Clock.Clock;
     const slot = yield* retain(checkout.root);
     const { current } = slot;
@@ -91,13 +91,13 @@ export const makeCodeEngines = ({ open, capacity = retainedCheckouts }) => Effec
       if (!current?.directoryOnly && current?.roster.get(path) === sha) unchanged.push({ path, digest: 'sha256:' + sha, pathRank });
       else changed.push({ path, source, pathRank });
     }
-    // Record the roster in the settlement that reports the native promotion. An
+    // Record the roster and selector together on native promotion. An
     // interruption waits for that settlement, so it sees both changes or neither.
     yield* runNative(slot, async engine => {
       const indexed = await (unchanged.length
         ? engine.indexRetained(changed, unchanged, snapshot.head)
         : engine.index(changed, snapshot.head));
-      slot.current = { checkout, indexed, indexedAt: clock.currentTimeMillisUnsafe(), generation: ++generation,
+      slot.current = { ...selector, checkout, indexed, indexedAt: clock.currentTimeMillisUnsafe(), generation: ++generation,
         fingerprint: snapshot.fingerprint, roster: roster(snapshot) };
     });
     return slot;

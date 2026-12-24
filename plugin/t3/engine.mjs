@@ -1040,12 +1040,13 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       return yield* readMapSample(checkout, graph, snapshot, retained, confirmSample);
     }
     const reused = !retained?.directoryOnly && retained?.fingerprint === snapshot.fingerprint;
-    const slot = reused ? previous : yield* engines.index(checkout, snapshot);
+    const sampleSelector = graph ? undefined : { agent: true, path, other, terms, declarations: snapshot.declarations,
+      limited: snapshot.limited, listed: snapshot.listed, failed: snapshot.failed, relevant: snapshot.relevant };
+    const slot = reused ? previous : yield* engines.index(checkout, snapshot, sampleSelector);
     const { current } = slot;
     const native = use => engines.runNative(slot, use);
     // Identical samples can have distinct selectors. Refresh follows the most recent one.
-    if (!graph) Object.assign(current, { agent: true, path, other, terms, declarations: snapshot.declarations, limited: snapshot.limited,
-      listed: snapshot.listed, failed: snapshot.failed, relevant: snapshot.relevant });
+    if (reused && sampleSelector) Object.assign(current, sampleSelector);
     const verifySnapshot = verified(root, snapshot, confirmSample).pipe(Effect.tap(checked => Effect.sync(() => {
       // The retained hint contains no raw source. Render only from checked bytes.
       current.sourceStamps = checked && new Map(checked.files.filter(file => !file.editor).map(({ path, sha, size, stamp }) =>
