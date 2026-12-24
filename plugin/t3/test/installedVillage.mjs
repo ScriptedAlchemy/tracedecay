@@ -271,7 +271,8 @@ villageTest('adjacent installed panels follow their own thread as the project ro
     await expectOwner(next, 'here · Curator');
     const residents = page.getByRole('button', { name: 'Residents', exact: true });
     const expectResidents = async count => {
-      for (const index of [0, 1]) await residents.nth(index).getByText(String(count), { exact: true }).waitFor();
+      // Partial coverage adds a plus sign.
+      for (const index of [0, 1]) await residents.nth(index).getByText(new RegExp('^' + count + '\\+?$')).waitFor();
     };
     await expectResidents(3);
     await host.archiveNeighbour(neighbour.threadId);
