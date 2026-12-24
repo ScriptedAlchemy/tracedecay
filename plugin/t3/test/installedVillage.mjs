@@ -53,6 +53,15 @@ async function confirmRequest(page, before) {
     [{ status: 'completed' }]);
 }
 
+// Scrolls to the text and checks that no other control or panel edge covers it.
+async function assertReadable(text) {
+  await text.scrollIntoViewIfNeeded();
+  assert.equal(await text.evaluate(node => {
+    const { left, top, width, height } = node.getBoundingClientRect();
+    return node.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+  }), true, await text.textContent());
+}
+
 async function openThreadPanel(t, host, readSource, readOperation) {
   const { target, scope, release, entry, workspaceRoot, permissions } = host;
   const { pluginId, releaseId, hostApiVersion } = release;
@@ -790,6 +799,7 @@ villageTest('installed harbor follows native layers and linked issues back to th
       assert.deepEqual(await layers.getByRole('button').allTextContents(), ['1 · PR #7', '4 · PR #3']);
       assert.deepEqual(await layers.locator('span').allTextContents(),
         ['Layer 2 dismissed', 'Layer 3 not linked here', 'Layer 5 not linked here']);
+      for (const gap of await layers.locator('span').all()) await assertReadable(gap);
       await capture('harbor-stack');
       const upper = button('4 · PR #3');
       await activate(upper);
@@ -850,7 +860,9 @@ villageTest('installed harbor counts the links that a crowded thread could not s
       await page.locator('.td-town canvas[data-view="map"]').waitFor();
       await activate(button('Explore'));
       const explore = page.getByRole('region', { name: 'Explore', exact: true });
-      const inventory = await explore.getByText(/linked PR in loaded threads/).textContent();
+      const count = explore.getByText(/linked PR in loaded threads/);
+      await assertReadable(count);
+      const inventory = await count.textContent();
       const omitted = /^1 linked PR in loaded threads · Some links may be missing · (\d+) links omitted from these threads$/.exec(inventory);
       assert.ok(omitted, inventory);
       const loaded = await explore.getByLabel('Visit issue or pull request').locator('option:not([disabled])').count();

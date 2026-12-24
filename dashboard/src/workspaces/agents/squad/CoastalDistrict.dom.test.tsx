@@ -2018,6 +2018,19 @@ it('says when linked pull requests can be missing from the harbor', async () => 
   expect(notice()).toBeTruthy();
 });
 
+it('says that links are missing when no linked pull request loaded', async () => {
+  const { refresh } = harborFixture([]);
+  const walk = await standingWalk();
+  await waitFor(() => expect(position).toHaveBeenCalled());
+  fireEvent.click(within(walk).getByRole('button', { name: 'Harbor' }));
+  const card = () => within(walk).queryByRole('region', { name: 'Harbor pull requests' });
+  expect(card()).toBeNull();
+  refresh([], { actors: 'partial', links: 'partial', omittedLinks: 2 });
+  expect(card()?.textContent).toBe('Example · HarborSome linked pull requests may be missing');
+  refresh([], { actors: 'partial', links: 'complete' });
+  expect(card()).toBeNull();
+});
+
 it('keeps a globally linked card without reviving a withdrawn local berth', async () => {
   const user = userEvent.setup();
   const a = harborPullRequest(1), b = harborPullRequest(2), c = harborPullRequest(3), d = harborPullRequest(4);
