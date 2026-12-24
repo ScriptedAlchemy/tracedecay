@@ -38,7 +38,11 @@ export const forgetWithdrawn = (file: string, history: DatabaseSync | undefined)
     db.exec('DELETE FROM pending');
     return;
   }
-  const stale = new Set(db.prepare('SELECT DISTINCT grantKey FROM pending').all().map(row => row.grantKey));
+  const stale = new Set<string>();
+  for (const { grantKey } of db.prepare('SELECT DISTINCT grantKey FROM pending').iterate()) {
+    if (typeof grantKey !== 'string') throw new Error('invalid marker');
+    stale.add(grantKey);
+  }
   for (const row of history.prepare('SELECT revision FROM tracedecay_capture WHERE revision IS NOT NULL').iterate()) {
     stale.delete(hash(row.revision));
     if (!stale.size) break;

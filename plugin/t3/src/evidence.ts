@@ -309,9 +309,10 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     const type = turnItemType(item.json);
     return type === undefined || type === 'approval_request' || type === 'user_input_request';
   };
+  const currentThread = { source, revision };
   const jsonFor = Effect.fn('TraceDecay.jsonFor')(function* (
     kind: FeatureEvidenceKind, id: string, select?: (prefix: FeatureEvidenceRecord) => boolean,
-    expectedCharacters?: number, expectedRecordRevision?: string, from = { source, revision },
+    expectedCharacters?: number, expectedRecordRevision?: string, from: typeof currentThread = currentThread,
   ) {
     let offset: number | null = 0;
     let json = '';
