@@ -1010,7 +1010,13 @@ async function travel(t, id) {
       /** Visits a project with the picker above the street. */
       async function pick(project) {
         await page.getByRole('combobox', { name: 'Project', exact: true }).selectOption(project.id);
+        const before = visits.length;
         await button('Visit project').tap();
+        // Touch activation can finish after tap returns. Keep the picker in
+        // place until the host accepts this visit before resizing the page.
+        await t.waitFor(() => assert.ok(visits.length > before), { timeout: 20_000 });
+        assert.equal(visits.length, before + 1);
+        assert.deepEqual(visits[before].scope, { environmentId, projectId: project.id });
       }
 
       const gate = street$.getByRole('region', { name: 'Project gate' });
