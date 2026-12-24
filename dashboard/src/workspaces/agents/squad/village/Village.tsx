@@ -949,6 +949,8 @@ export function Village({
               const page = pages[Number(t.key.slice(7))];
               if (!page) return null;
               const summary = far ? page.area : page;
+              const route = live && !stale && !scrubbing && !replay && !drawerOpen && !exploring &&
+                summary.rows.some(row => row.requestIds?.length) && onShowRequests;
               return (
                 <div key={t.key} className="td-town-folded" style={pins.get(t.key)}>
                   <button
@@ -966,11 +968,12 @@ export function Village({
                   >
                     {far ? page.area.size : 'St. ' + (page.index + 1)}
                     {summary.active > 0 ? ' · ' + summary.active + ' active' : ''}
-                    {summary.requests > 0 ? ' · ! ' + summary.requests : ''}
+                    {/* The button beside it carries the mark and the count. */}
+                    {summary.requests > 0 && !route ? ' · ! ' + summary.requests : ''}
                     {summary.matches > 0 && <small>{matchLabel(summary.matches)}</small>}
                   </button>
-                  {live && !stale && !scrubbing && !replay && !drawerOpen && !exploring && onShowRequests &&
-                    <FoldedRequests rows={summary.rows} names={discriminators} show={onShowRequests}
+                  {route &&
+                    <FoldedRequests rows={summary.rows} names={discriminators} show={route}
                       place={far ? 'the neighborhood of ' + page.area.size + ' residents' : 'street ' + (page.index + 1)} />}
                 </div>
               );

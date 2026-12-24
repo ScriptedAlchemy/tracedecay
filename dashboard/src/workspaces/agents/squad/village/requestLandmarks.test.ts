@@ -61,7 +61,7 @@ it('batches one sign per address and retires its buffers only when the address c
 
 it.each([[390, 'street'], [1300, 'district']] as const)(
   'gives each folded street its own space on a %i px map as requests arrive and settle at %s level', (width, level) => {
-    const height = 690;
+    const height = 690, half = width < 500 ? 85 : 100;
     const canvas = {
       clientWidth: width, clientHeight: height, dataset: {},
       addEventListener() {}, removeEventListener() {},
@@ -96,10 +96,10 @@ it.each([[390, 'street'], [1300, 'district']] as const)(
       expect(view.level).toBe(level);
       const pin = view.tags.find(tag => tag.key === 'street:0')!;
       expect(pin, waiting + ' waiting').toBeDefined();
-      expect(pin.x).toBeGreaterThanOrEqual(103);
-      expect(pin.x).toBeLessThanOrEqual(width - 103);
+      expect(pin.x).toBeGreaterThanOrEqual(half + 3);
+      expect(pin.x).toBeLessThanOrEqual(width - half - 3);
       for (const marker of view.tags.filter(tag => tag.key.startsWith('request:'))) {
-        const apart = Math.abs(marker.x - pin.x) >= 100 + 22 || marker.y + 22 <= pin.y || marker.y - 22 >= pin.y + 44;
+        const apart = Math.abs(marker.x - pin.x) >= half + 22 || marker.y + 22 <= pin.y || marker.y - 22 >= pin.y + 44;
         expect(apart, marker.key).toBe(true);
       }
     }
@@ -107,6 +107,74 @@ it.each([[390, 'street'], [1300, 'district']] as const)(
     map.close();
   },
 );
+
+/** Draws streets of four whose doors stand at the given offsets. Other streets have no door in view. */
+function foldedMap(width: number, span: number, center: readonly [number, number],
+  offsets: readonly (readonly [number, number])[], streets: Resident[][]) {
+  const canvas = { clientWidth: width, clientHeight: 690, dataset: {},
+    addEventListener() {}, removeEventListener() {} } as unknown as HTMLCanvasElement;
+  const { gate } = address();
+  const scene = new T.Scene(), root = new T.Group();
+  scene.add(root);
+  const views: WorldView[] = [];
+  const map = coastalMap(canvas, view => views.push(view), vi.fn(), vi.fn(), vi.fn(), vi.fn());
+  map.attach(root, scene);
+  const at = (street: number) => gate.at.clone().add(new T.Vector3(offsets[street]![0], 0, offsets[street]![1]));
+  map.plan(new Map(offsets.map((_, i) => ['door-' + i, { ...gate, at: at(i) }])),
+    new Map(offsets.flatMap((_, i) => streets[i]!.map(row => [row.actor.id, 'door-' + i] as const))));
+  const camera = new T.PerspectiveCamera(50, width / 690);
+  map.position(camera, gate.at, true);
+  map.update(streets, null, false, false, false, new Map(), null);
+  map.restore({ x: gate.at.x + center[0], y: gate.at.y + 1, z: gate.at.z + center[1], width: span });
+  map.frame(camera, 'departure', 0, true, new Map(), new Map());
+  const drawn = (street: number) => {
+    const p = at(street).add(new T.Vector3(0, 1, 0)).project(camera);
+    return Math.round((1 + p.x) * width / 2);
+  };
+  map.close();
+  return { view: views.at(-1)!, drawn };
+}
+
+it('pins a neighborhood at the request waiting on its second street', () => {
+  // Two streets share each neighborhood. Only the second street of the first one waits.
+  const streets = Array.from({ length: 50 }, (_, street) => Array.from({ length: 4 }, (_, place) => ({
+    ...resident(street * 4 + place, street === 1 && place === 2 ? ['pending'] : []),
+    district: 'area-' + Math.floor(street / 2),
+  })));
+  const { view, drawn } = foldedMap(1300, 82, [10, 0], [[0, 0], [20, 0]], streets);
+  expect(view.level).toBe('district');
+  expect(drawn(1) - drawn(0)).toBeGreaterThan(200);
+  expect(view.tags.filter(tag => tag.key.startsWith('street:')))
+    .toEqual([{ key: 'street:0', x: drawn(1), y: expect.any(Number) }]);
+
+  // With the first street out of view, its request does not take the pin away from the second.
+  const both = streets.map((rows, i) => i ? rows : [{ ...rows[0]!, requests: 1, requestIds: ['away'] }, ...rows.slice(1)]);
+  const panned = foldedMap(1300, 82, [100, 0], [[0, 0], [100, 0]], both);
+  expect(panned.drawn(0)).toBeLessThan(0);
+  expect(panned.view.tags.find(tag => tag.key === 'street:0')?.x).toBe(panned.drawn(1));
+});
+
+it.each([2, 5, 12])('keeps a route to each of %i crowded waiting streets on a phone', count => {
+  const streets = Array.from({ length: 50 }, (_, street) => Array.from({ length: 4 }, (_, place) =>
+    ({ ...resident(street * 4 + place, street < count ? ['request-' + place] : []), district: 'area-' + street })));
+  const offsets = Array.from({ length: count }, (_, i) => [i % 4 * 3 - 4.5, Math.floor(i / 4) * 3 - 3] as const);
+  const { view } = foldedMap(390, 54, [0, 0], offsets, streets);
+  expect(view.level).toBe('street');
+  const pins = view.tags.filter(tag => tag.key.startsWith('street:'));
+  expect(new Set(pins.map(tag => tag.key))).toEqual(new Set(offsets.map((_, i) => 'street:' + i)));
+  for (const [i, pin] of pins.entries()) {
+    expect(pin.x, pin.key).toBeGreaterThanOrEqual(88);
+    expect(pin.x, pin.key).toBeLessThanOrEqual(390 - 88);
+    // Clear of the title above and the dock below.
+    expect(pin.y, pin.key).toBeGreaterThanOrEqual(184);
+    expect(pin.y + 44, pin.key).toBeLessThanOrEqual(690 - 110);
+    for (const other of pins.slice(i + 1))
+      expect(Math.abs(pin.x - other.x) >= 170 || Math.abs(pin.y - other.y) >= 44, pin.key + ' ' + other.key).toBe(true);
+    for (const marker of view.tags.filter(tag => tag.key.startsWith('request:')))
+      expect(Math.abs(marker.x - pin.x) >= 85 + 22 || marker.y + 22 <= pin.y || marker.y - 22 >= pin.y + 44,
+        pin.key + ' ' + marker.key).toBe(true);
+  }
+});
 
 it.each([[1, 390, 26], [10, 1300, 26], [50, 390, 54], [200, 1300, 82]])(
   'projects new work at the same walked address with %i residents and a %i px viewport',

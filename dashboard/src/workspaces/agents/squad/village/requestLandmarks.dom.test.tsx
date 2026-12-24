@@ -57,7 +57,18 @@ it('opens the exact request of a folded street without visiting it, and leads wi
     rerender(village([elsewhere, later, waiting]));
     await user.click(route(/^Show 2 pending requests in street 2, starting with resident-7$/)!);
     expect(document.activeElement).toBe(target('thread-waiting'));
+    // Both residents of the street come before the request that was observed first.
+    expect(within(screen.getByRole('region', { name: 'Attention' })).getAllByRole('button', { name: 'Open request' }))
+      .toEqual(['thread-waiting', 'thread-later', 'thread-elsewhere'].map(target));
     await user.keyboard('{Escape}');
+
+    // A neighborhood is pinned at its first street and still opens work from its second.
+    rerender(village([waiting]));
+    act(() => show({ tags: [{ key: 'street:0', x: 180, y: 210 }], level: 'district', detailed: 10, residents: 50 }));
+    await user.click(route(/^Show the pending request from resident-7 in the neighborhood of 50 residents$/)!);
+    expect(document.activeElement).toBe(target('thread-waiting'));
+    await user.keyboard('{Escape}');
+    act(() => show({ tags: [{ key: 'street:1', x: 180, y: 210 }], level: 'street', detailed: 10, residents: 50 }));
 
     rerender(village([elsewhere, waiting], true));
     expect(route(/in street 2/)).toBeNull();

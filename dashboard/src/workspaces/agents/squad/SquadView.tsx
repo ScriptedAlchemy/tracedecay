@@ -533,11 +533,11 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
   );
   const [replaying, setReplaying] = useScopedState(scope, () => false);
   const drawer = replaying ? null : liveDrawer;
-  const [requestActor, setRequestActor] = useScopedState<string | undefined>(scope, () => undefined);
-  if (liveDrawer !== 'requests' && requestActor !== undefined) setRequestActor(undefined);
+  const [requestActors, setRequestActors] = useScopedState<readonly string[] | undefined>(scope, () => undefined);
+  if (liveDrawer !== 'requests' && requestActors !== undefined) setRequestActors(undefined);
   useLayoutEffect(() => {
     if (returning) {
-      setRequestActor(undefined);
+      setRequestActors(undefined);
       drawerControl.current = requestsControl.current;
       setDrawer('requests');
       setRequestTarget(returning);
@@ -682,12 +682,12 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
   const parent = selected?.actor.parentId ? byId.get(selected.actor.parentId)?.actor : undefined;
   const deliveries = selected ? deliveryIndex.get(selected.actor.id) : undefined;
   const selectedRequests = model.requests.filter(request => request.implicated?.actorId === selectedId);
-  const leadId = requestActor ?? selectedId;
-  const leading = leadId === selectedId ? selectedRequests
-    : model.requests.filter(request => request.implicated?.actorId === leadId);
+  const leading = requestActors
+    ? requestActors.flatMap(id => model.requests.filter(request => request.implicated?.actorId === id))
+    : selectedRequests;
   const shownRequests = drawer === 'agent' ? selectedRequests
     : villageAvailable && leading.length
-      ? [...leading, ...model.requests.filter(request => request.implicated?.actorId !== leadId)]
+      ? [...leading, ...model.requests.filter(request => !leading.includes(request))]
       : model.requests;
   const partial = Object.values({ actors: coverage.actors, operations: coverage.operations, requests: coverage.requests })
     .some(value => value !== 'complete');
@@ -805,7 +805,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
                 onSelect={id => { onSelect(id); setDrawer(null); }}
                 requestTriggerRef={requestTriggerRef}
                 pendingRequests={!requestsBlocked && model.requests.length > 0}
-                onShowRequests={(trigger, actorId, id) => {
+                onShowRequests={(trigger, actorId, id, street) => {
                   const lead = actorId ?? selectedId;
                   const target = id
                     ? model.requests.find(request => ownerKey(request) === id && request.implicated?.actorId === actorId)
@@ -813,7 +813,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
                       (actorId === undefined && model.requests.length === 1 ? model.requests[0] : undefined);
                   if (id && (!target || requestsBlocked)) return;
                   drawerControl.current = trigger;
-                  setRequestActor(actorId);
+                  setRequestActors(street ?? (actorId === undefined ? undefined : [actorId]));
                   if (target) setRequestTarget(ownerKey(target));
                   else focusAttentionOnOpen.current = true;
                   setDrawer('requests');
