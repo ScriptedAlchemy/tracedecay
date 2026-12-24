@@ -316,7 +316,10 @@ random IDs, grant-salted file and event identifiers, a sequence number, a proces
 No message or message digest enters the journal. The next successful hook
 for the same grant checks abandoned deliveries against committed run IDs,
 including redactions. Each missing event advances the cursor once and appears
-as a `source-unavailable` gap with a `hook-lost:` run ID. `capture-status`
+as a `source-unavailable` gap with a `hook-lost:` run ID. If the same native
+event is saved later under that grant, the save redacts its gap. An event
+without a native ID carries its journal identifier in its run ID, so a saved
+event is recognized even if the journal was busy. `capture-status`
 lists up to 24 such gaps. `handoff` includes them in its usual recent window.
 
 Replacing a grant invalidates its old markers immediately. If cleanup is

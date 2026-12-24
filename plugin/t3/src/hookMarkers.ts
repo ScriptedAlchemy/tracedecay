@@ -19,7 +19,8 @@ const journal = <A>(file: string, create: boolean, work: (db: DatabaseSync) => A
       if (db.prepare('PRAGMA journal_mode').get()?.journal_mode !== 'delete') throw new Error('journal mode');
       db.exec('PRAGMA secure_delete=ON; BEGIN IMMEDIATE');
       const entries = db.prepare('SELECT sql FROM sqlite_schema').all();
-      if (!entries.length && create) db.exec(schema);
+      // A process stopped while creating the journal leaves a file without a schema.
+      if (!entries.length) db.exec(schema);
       else if (entries.length !== 1 || entries[0]?.sql !== schema) throw new Error('foreign marker file');
       db.prepare('DELETE FROM pending WHERE started < ? OR started > ?').run(Date.now() - lifetime, Date.now());
       return work(db);
@@ -30,8 +31,13 @@ const journal = <A>(file: string, create: boolean, work: (db: DatabaseSync) => A
   }));
 
 // Sweep by live grant so a retry after a crash needs no withdrawn revision.
-// The caller holds a history read transaction until the journal commits.
-export const forgetWithdrawn = (file: string, history: DatabaseSync) => journal(file, false, db => {
+// The caller holds a history read transaction until the journal commits, and
+// passes no history when it has no consent ledger, since no grant is then live.
+export const forgetWithdrawn = (file: string, history: DatabaseSync | undefined) => journal(file, false, db => {
+  if (!history) {
+    db.exec('DELETE FROM pending');
+    return;
+  }
   const stale = new Set(db.prepare('SELECT DISTINCT grantKey FROM pending').all().map(row => row.grantKey));
   for (const row of history.prepare('SELECT revision FROM tracedecay_capture WHERE revision IS NOT NULL').iterate()) {
     stale.delete(hash(row.revision));
@@ -41,27 +47,28 @@ export const forgetWithdrawn = (file: string, history: DatabaseSync) => journal(
   for (const key of stale) remove.run(key);
 });
 
+// An event without a native ID carries its marker's event in its run ID. The
+// history commit alone then proves the delivery, whatever happens to the journal.
+export const anonymousRun = (cursor: number, event: string | undefined) =>
+  'cursor:' + cursor + (event === undefined ? '' : ':hook:' + event);
+const deliveryEvent = (revision: string, runId: string) =>
+  /^[^:]+:cursor:\d+:hook:([a-f0-9]{64})$/u.exec(runId)?.[1] ?? hash([revision, runId]);
+export const lostRunId = (revision: string, runId: string) => 'hook-lost:' + deliveryEvent(revision, runId);
+
 export const markHook = (file: string, identity: string, revision: string,
   runId: string | undefined, afterSequence: number) => journal(file, true, db => {
   const id = randomUUID();
   const grantKey = hash(revision);
   const owner = hash([file, identity, revision]);
-  const event = hash([revision, runId ?? id]);
+  const event = deliveryEvent(revision, runId ?? id);
   db.prepare('DELETE FROM pending WHERE grantKey=? AND owner<>?').run(grantKey, owner);
   db.prepare('INSERT INTO pending VALUES (?,?,?,?,?,?,?)')
     .run(id, grantKey, owner, event, afterSequence, Date.now(), process.pid);
   db.exec('DELETE FROM pending WHERE id IN (SELECT id FROM pending ORDER BY started DESC, id LIMIT -1 OFFSET 256)');
-  return { id, owner, event, revision };
+  return { owner, event };
 });
 
-export type Marker = { id: string; owner: string; event: string; revision: string };
-
-// Anonymous deliveries learn their cursor-based run ID only under the lock.
-export const bindRun = (file: string, marker: Marker, runId: string) => journal(file, false, db => {
-  const event = hash([marker.revision, runId]);
-  db.prepare('UPDATE pending SET event=? WHERE id=?').run(event, marker.id);
-  return { ...marker, event };
-});
+export type Marker = { owner: string; event: string };
 
 function exited(pid: number) {
   try {

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { existsSync, readFileSync, renameSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -412,7 +412,7 @@ test('a pending hook can follow several short writers past its first wait', asyn
 
   const result = await pending;
   assert.equal(result.status, 0, JSON.stringify(result));
-  assert.equal(result.receipt.runId, 'Stop:cursor:' + (grant.cursor + 5));
+  assert.equal(result.receipt.runId.split(':hook:')[0], 'Stop:cursor:' + (grant.cursor + 5));
   assert.equal(result.receipt.cursor, grant.cursor + 6);
   assert.equal(conversation(session, 'capture-status').cursor, result.receipt.cursor);
   assert.deepEqual(recalled(conversation, session, 'after all handoffs'), [result.receipt.runId]);
@@ -663,13 +663,20 @@ sqlite.DatabaseSync = class extends DatabaseSync {
   constructor(file, ...rest) {
     super(file, ...rest);
     this.history = file.pathname === process.env.TRACEDECAY_HOOK_HISTORY;
+    this.markers = file.pathname === process.env.TRACEDECAY_HOOK_HISTORY + '.hooks';
   }
   exec(sql) {
     try {
       const result = super.exec(sql);
       if (this.history && phase === 'rotate' && sql === 'END')
         super.exec("UPDATE tracedecay_capture SET revision=lower(hex(randomblob(32)))");
-      if (this.history && phase === 'committed' && sql === 'COMMIT') stop();
+      if (this.markers && phase === 'creating' && sql.startsWith('CREATE TABLE pending')) stop();
+      // The marker is saved. Keep every later journal access busy.
+      if (this.history && phase?.startsWith('busy') && sql === 'END') {
+        globalThis.holder = new DatabaseSync(process.env.TRACEDECAY_HOOK_HISTORY + '.hooks');
+        globalThis.holder.exec('BEGIN IMMEDIATE');
+      }
+      if (this.history && phase?.endsWith('committed') && sql === 'COMMIT') stop();
       return result;
     } catch (error) {
       if (this.history && phase === 'waiting' && sql === 'BEGIN IMMEDIATE' && error.errcode === 5) stop();
@@ -805,4 +812,106 @@ test('an expired marker or a journal moved with its history cannot create a gap'
   const next = await Effect.runPromise(Effect.scoped(captureHook(root, moved, session.provider,
     Buffer.from(JSON.stringify({ ...event, turn_id: 'after-move' })))));
   assert.equal(next.cursor, grant.cursor + 2);
+});
+
+const dying = phase => ({ NODE_OPTIONS: '--import ' + killHook, TD_KILL_PHASE: phase });
+const loseDelivery = async (history, deliver, event) => {
+  const writer = new DatabaseSync(history);
+  try {
+    writer.exec('BEGIN IMMEDIATE');
+    assert.equal((await deliver(event, undefined, undefined, undefined, dying('waiting'))).status, null);
+  } finally {
+    writer.close();
+  }
+};
+const pendingMarkers = history => {
+  const journal = new DatabaseSync(history + '.hooks', { readOnly: true });
+  try {
+    return journal.prepare('SELECT count(*) AS n FROM pending').get().n;
+  } finally {
+    journal.close();
+  }
+};
+
+test('a journal whose creation was cut off blocks neither withdrawal nor later markers', async t => {
+  const { history, conversation, deliver, base } = await fixture(t);
+  const session = { provider: 'codex', sessionId: 'cut-off-journal' };
+  const event = { ...base, session_id: session.sessionId };
+  for (const operation of ['capture-revoke', 'erase']) {
+    conversation(session, 'capture-grant');
+    await rm(history + '.hooks', { force: true });
+    assert.equal((await deliver(event, undefined, undefined, undefined, dying('creating'))).status, null);
+    assert.equal(statSync(history + '.hooks').size, 0);
+    conversation(session, operation);
+    assert.equal(conversation(session, 'capture-status').state, 'disabled');
+    assert.equal(pendingMarkers(history), 0);
+  }
+  const grant = conversation(session, 'capture-grant');
+  await rm(history + '.hooks');
+  assert.equal((await deliver(event, undefined, undefined, undefined, dying('creating'))).status, null);
+  await loseDelivery(history, deliver, { ...event, turn_id: 'lost' });
+  assert.equal((await deliver({ ...event, turn_id: 'next' })).receipt.cursor, grant.cursor + 2);
+  assert.equal(conversation(session, 'capture-status').gaps.length, 1);
+});
+
+test('erasing a history that lost its consent ledger succeeds and discards its markers', async t => {
+  const { history, conversation, deliver, base } = await fixture(t);
+  const session = { provider: 'codex', sessionId: 'lost-ledger' };
+  conversation(session, 'capture-grant');
+  const event = { ...base, session_id: session.sessionId };
+  assert.equal((await deliver({ ...event, turn_id: 'saved' })).status, 0);
+  await loseDelivery(history, deliver, { ...event, turn_id: 'lost' });
+  assert.equal(pendingMarkers(history), 1);
+  const damaged = new DatabaseSync(history);
+  try {
+    damaged.exec('DROP TABLE tracedecay_capture');
+  } finally {
+    damaged.close();
+  }
+  assert.deepEqual(conversation(session, 'erase'), { erased: 1 });
+  assert.equal(pendingMarkers(history), 0);
+});
+
+test('a journal that turns busy neither loses an event without a native ID nor reports it lost', async t => {
+  const { history, conversation, deliver, base } = await fixture(t);
+  const session = { provider: 'codex', sessionId: 'busy-journal' };
+  const grant = conversation(session, 'capture-grant');
+  const { turn_id, ...event } = { ...base, session_id: session.sessionId };
+  const saved = await deliver({ ...event, last_assistant_message: 'saved while busy' },
+    undefined, undefined, undefined, dying('busy'));
+  assert.equal(saved.status, 0, JSON.stringify(saved));
+  assert.equal(saved.receipt.cursor, grant.cursor + 1);
+  assert.equal((await deliver({ ...event, last_assistant_message: 'committed while busy' },
+    undefined, undefined, undefined, dying('busy-committed'))).status, null);
+  assert.equal(pendingMarkers(history), 2, 'neither delivery could remove its marker');
+  assert.equal((await deliver(event)).receipt.cursor, grant.cursor + 3);
+  assert.equal(conversation(session, 'capture-status').gaps, undefined);
+  assert.equal(pendingMarkers(history), 0);
+  assert.deepEqual(recalled(conversation, session, 'saved while busy'), [saved.receipt.runId]);
+  assert.equal(recalled(conversation, session, 'committed while busy').length, 1);
+  // An event that really was lost is still reported once.
+  await loseDelivery(history, deliver, event);
+  assert.equal((await deliver(event)).receipt.cursor, grant.cursor + 5);
+  assert.equal(conversation(session, 'capture-status').gaps.length, 1);
+});
+
+test('saving a lost native event later removes its gap', async t => {
+  const { history, conversation, deliver, base } = await fixture(t);
+  const session = { provider: 'codex', sessionId: 'sent-again' };
+  const grant = conversation(session, 'capture-grant');
+  const event = { ...base, session_id: session.sessionId, last_assistant_message: 'other reply' };
+  const late = { ...event, turn_id: 'late', last_assistant_message: 'late reply' };
+  await loseDelivery(history, deliver, late);
+  await loseDelivery(history, deliver, { ...event, turn_id: 'never' });
+  assert.equal((await deliver({ ...event, turn_id: 'next' })).receipt.cursor, grant.cursor + 3);
+  const { gaps } = conversation(session, 'capture-status');
+  assert.equal(gaps.length, 2);
+  assert.equal((await deliver(late)).receipt.cursor, grant.cursor + 4);
+  const remaining = conversation(session, 'capture-status').gaps;
+  assert.equal(remaining.length, 1, 'only the event that was never saved stays lost');
+  assert.ok(gaps.some(({ runId }) => runId === remaining[0].runId));
+  assert.deepEqual(conversation(session, 'handoff').gaps, remaining);
+  assert.deepEqual(recalled(conversation, session, 'late reply'), ['Stop:id:late']);
+  assert.equal((await deliver({ ...event, turn_id: 'after' })).receipt.cursor, grant.cursor + 5);
+  assert.deepEqual(conversation(session, 'capture-status').gaps, remaining);
 });
