@@ -52,6 +52,55 @@ it('batches one sign per address and retires its buffers only when the address c
   expect(disposed).toHaveBeenCalledTimes(instances.length);
 });
 
+it.each([[390, 'street'], [1300, 'district']] as const)(
+  'gives each folded street its own space on a %i px map as requests arrive and settle at %s level', (width, level) => {
+    const height = 690;
+    const canvas = {
+      clientWidth: width, clientHeight: height, dataset: {},
+      addEventListener() {}, removeEventListener() {},
+    } as unknown as HTMLCanvasElement;
+    const { gate } = address();
+    const scene = new T.Scene(), root = new T.Group();
+    scene.add(root);
+    const views: WorldView[] = [];
+    const map = coastalMap(canvas, view => views.push(view), vi.fn(), vi.fn(), vi.fn(), vi.fn());
+    map.attach(root, scene);
+    // Fifty streets of four. Each group of four shares one part of the map.
+    const streets = Array.from({ length: 50 }, (_, street) =>
+      Array.from({ length: 4 }, (_, place) => ({ ...resident(street * 4 + place), district: 'area-' + street })));
+    const doors = new Map(streets.flat().map((row, i) => ['door-' + i, {
+      ...gate, at: gate.at.clone().add(new T.Vector3(Math.floor(i / 4) % 10 * 12, 0, Math.floor(i / 40) * 15)),
+    }]));
+    map.plan(doors, new Map(streets.flat().map((row, i) => [row.actor.id, 'door-' + i])));
+    const camera = new T.PerspectiveCamera(50, width / height);
+    map.position(camera, gate.at, true);
+    // The waiting street stands at the left edge, where its wider pin has to slide in.
+    const span = level === 'district' ? 82 : 54;
+    map.restore({ x: gate.at.x + span * .42, y: gate.at.y + 1, z: gate.at.z, width: span });
+    const draw = (waiting: number, stale = false) => {
+      map.update(streets.map((rows, i) => i ? rows : rows.map((row, place) => place < waiting
+        ? { ...row, requests: 1, requestIds: ['request-' + place] } : row)), null, false, false, stale, new Map(), null);
+      map.frame(camera, 'departure', 0, true, new Map(), new Map());
+      return views.at(-1)!;
+    };
+    draw(0);
+    for (const waiting of [1, 4]) {
+      const view = draw(waiting);
+      expect(view.level).toBe(level);
+      const pin = view.tags.find(tag => tag.key === 'street:0')!;
+      expect(pin, waiting + ' waiting').toBeDefined();
+      expect(pin.x).toBeGreaterThanOrEqual(103);
+      expect(pin.x).toBeLessThanOrEqual(width - 103);
+      for (const marker of view.tags.filter(tag => tag.key.startsWith('request:'))) {
+        const apart = Math.abs(marker.x - pin.x) >= 100 + 22 || marker.y + 22 <= pin.y || marker.y - 22 >= pin.y + 44;
+        expect(apart, marker.key).toBe(true);
+      }
+    }
+    expect(draw(4, true).tags.some(tag => tag.key.startsWith('request:'))).toBe(false);
+    map.close();
+  },
+);
+
 it.each([[1, 390, 26], [10, 1300, 26], [50, 390, 54], [200, 1300, 82]])(
   'projects new work at the same walked address with %i residents and a %i px viewport',
   (count, width, span) => {

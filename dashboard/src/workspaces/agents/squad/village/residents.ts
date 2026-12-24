@@ -156,11 +156,12 @@ export function matchLabel(count: number) {
 export function neighborhoods(streets: readonly (readonly Resident[])[], matchIds?: ReadonlySet<string>) {
   const areas = new Map<
     string | null,
-    { first: number; size: number; active: number; requests: number; matches: number; area?: string | undefined }
+    { rows: Resident[]; first: number; size: number; active: number; requests: number; matches: number; area?: string | undefined }
   >();
   return streets.map((rows, index) => {
     const key = rows[0]?.district ?? null;
     const area = areas.get(key) ?? {
+      rows: [],
       first: index,
       size: 0,
       active: 0,
@@ -172,6 +173,7 @@ export function neighborhoods(streets: readonly (readonly Resident[])[], matchId
     const active = rows.filter(working).length;
     const requests = rows.reduce((n, r) => n + r.requests, 0);
     const matches = matchIds ? rows.filter(row => matchIds.has(row.actor.id)).length : 0;
+    area.rows.push(...rows);
     area.matches += matches;
     area.size += rows.length;
     area.active += active;

@@ -203,15 +203,18 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
     type LabelBounds = { x: number; y: number; half: number; top: number; bottom: number };
     const rects: LabelBounds[] = [];
     const requestPins = new Map<string, LabelBounds>();
-    function tag(key: string, at: T.Vector3, half: number, height = 1, offsets = [0]) {
+    function tag(key: string, at: T.Vector3, half: number, height = 1, offsets = [0], folded = false) {
       const p = at.clone();
       p.y += height;
       p.project(camera);
       if (Math.abs(p.z) >= 1) return;
-      const x = Math.round((1 + p.x) * w / 2), y = Math.round((1 - p.y) * h / 2);
+      let x = Math.round((1 + p.x) * w / 2);
+      const y = Math.round((1 - p.y) * h / 2);
       const request = key.startsWith('request:');
-      const attention = request || waiting.has(key);
+      const attention = request || folded || waiting.has(key);
       if (!key.startsWith('gate:') && !request) picks.push({ key, x, y });
+      // The wider folded pin slides in from an edge instead of losing its request.
+      if (folded && x >= 0 && x <= w) x = T.MathUtils.clamp(x, half + 3, w - half - 3);
       if (x < half + 3 || x > w - half - 3) return;
       // On a compact panel the title sits below the host header and the
       // dock can wrap. Keep the request and its resident label clear of both.
@@ -259,7 +262,11 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
         for (const page of [...pages].sort((a, b) => requests(b) - requests(a))) {
           if (level === 'district' && page.area.first !== page.index) continue;
           const at = pinPosition(page.rows);
-          if (at) tag('street:' + page.index, at, 47);
+          if (!at) continue;
+          const { rows } = level === 'district' ? page.area : page;
+          const folded = !stale && !recording && rows.some(row => row.requestIds?.length);
+          if (folded) tag('street:' + page.index, at, 100, 1, [0, 56, -76, 130], true);
+          else tag('street:' + page.index, at, 47);
         }
       }
       if (!chosen && !recording) {

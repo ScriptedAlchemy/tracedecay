@@ -22,6 +22,54 @@ function request(actorId: string, threadId: string): AttentionRequest {
   };
 }
 
+it('opens the exact request of a folded street without visiting it, and leads with that street when several wait', async () => {
+  vi.stubGlobal('IntersectionObserver', class {});
+  vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: true }));
+  try {
+    const user = userEvent.setup();
+    const actors = Array.from({ length: 50 }, (_, i) => resident('resident-' + (i + 1)));
+    // Residents five to eight live on the second street.
+    const elsewhere = request('resident-1', 'thread-elsewhere');
+    const waiting = request('resident-7', 'thread-waiting');
+    const later = request('resident-8', 'thread-later');
+    const open = vi.fn().mockResolvedValue(undefined);
+    const select = vi.fn();
+    const village = (requests: AttentionRequest[], stale = false) => <SquadView onSelect={select} selectedId={null}
+      onInspectFile={vi.fn()} onOpenRequest={open} model={{ scope: 'project', actors, operations: [], requests,
+        coverage: { actors: 'complete', operations: 'complete', requests: 'complete', stale, reasons: [] } }} />;
+    vi.mocked(mountWorld).mockClear();
+    const { rerender } = render(village([elsewhere, waiting]));
+    await waitFor(() => expect(mountWorld).toHaveBeenCalled());
+    const show = vi.mocked(mountWorld).mock.lastCall![1];
+    act(() => show({ tags: [{ key: 'street:1', x: 180, y: 210 }], level: 'street', detailed: 10, residents: 50 }));
+    const route = (name: RegExp) => screen.queryByRole('button', { name });
+
+    expect(route(/^Visit street 2, 1 pending request$/)).toBeTruthy();
+    route(/^Show the pending request from resident-7 in street 2$/)!.focus();
+    await user.keyboard('{Enter}');
+    const target = (thread: string) => within(screen.getByRole('region', { name: 'Attention' }))
+      .getByRole('button', { name: 'Open request', description: new RegExp(thread + '.*question-1') });
+    expect(document.activeElement).toBe(target('thread-waiting'));
+    await user.keyboard('{Enter}');
+    expect(open).toHaveBeenCalledExactlyOnceWith(waiting.owner);
+    await user.keyboard('{Escape}');
+
+    rerender(village([elsewhere, later, waiting]));
+    await user.click(route(/^Show 2 pending requests in street 2, starting with resident-7$/)!);
+    expect(document.activeElement).toBe(target('thread-waiting'));
+    await user.keyboard('{Escape}');
+
+    rerender(village([elsewhere, waiting], true));
+    expect(route(/in street 2/)).toBeNull();
+    rerender(village([elsewhere]));
+    expect(route(/in street 2/)).toBeNull();
+    expect(route(/^Visit street 2$/)).toBeTruthy();
+    expect(select).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it('opens the exact observed request from the map and reaches offscreen work from the keyboard', async () => {
   vi.stubGlobal('IntersectionObserver', class {});
   vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: true }));
