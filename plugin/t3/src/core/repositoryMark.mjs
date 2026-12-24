@@ -2,6 +2,7 @@ import { lstat, readFile } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import * as Effect from 'effect/Effect';
 import { physicalPath } from './checkoutRoot.ts';
+import { drain } from './codeEngines.mjs';
 import { git } from './git.mjs';
 import { digest, readHead } from './workerSources.mjs';
 
@@ -21,7 +22,7 @@ export function memberKey(project, root) {
 /** The physical Git folder. It outlives a move on the same disk, and its worktrees share it. */
 export const folderMark = Effect.fn('TraceDecay.folderMark')(function* (commonDirectory) {
   // The device number is left out. It can change when a drive is mounted again.
-  const { ino, birthtimeNs } = yield* Effect.tryPromise(() => lstat(commonDirectory, { bigint: true }));
+  const { ino, birthtimeNs } = yield* drain(() => lstat(commonDirectory, { bigint: true }));
   return digest(JSON.stringify(['checkout', String(ino), String(birthtimeNs)]));
 });
 
@@ -42,9 +43,10 @@ export const markCommits = Effect.fn('TraceDecay.markCommits')(function* (root) 
 export const isShallow = root => git(root, ['rev-parse', '--is-shallow-repository']).pipe(Effect.map(answer => answer.trim() !== 'false'));
 
 /** Whether a checkout is a linked worktree, whose repository has its main folder elsewhere. */
-export const isLinked = (root, commonDirectory) => Effect.tryPromise(async () => {
+export const isLinked = (root, commonDirectory) => drain(async signal => {
   const pointer = join(root, '.git');
   if ((await lstat(pointer)).isDirectory()) return false;
-  const [, named] = /^gitdir: ([^]+?)[\r\n]*$/.exec(await readFile(pointer, 'utf8')) ?? [];
+  signal.throwIfAborted();
+  const [, named] = /^gitdir: ([^]+?)[\r\n]*$/.exec(await readFile(pointer, { encoding: 'utf8', signal })) ?? [];
   return !named || await physicalPath(resolve(root, named)) !== commonDirectory;
 });

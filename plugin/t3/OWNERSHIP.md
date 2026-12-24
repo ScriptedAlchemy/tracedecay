@@ -30,6 +30,12 @@ because its worker envelope has no field for it. Standalone reads wait their
 turn within `--deadline-ms`, which also defaults to 120 seconds. An
 interrupted read keeps its turn until its native work settles, so two reads
 never index at once through one reader.
+Checkout discovery and map ownership checks run in the same read scope.
+A directory scan uses up to 16 concurrent readers. When one fails, its
+siblings stop taking new folders and close their iterators before the read
+returns. Closing the reader during map publication interrupts the Git
+lookup before the worker can hand changes to the host. A damaged saved map
+fails only the read that opened it, and the worker answers the next one.
 The reader releases file handles and waits for interrupted native work to
 settle before releasing its engine. Each host chooses its own storage and
 generation bindings. A standalone invocation cannot discover or inherit a
