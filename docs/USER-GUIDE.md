@@ -61,6 +61,16 @@ Extract the archive. On Windows use the x86_64 zip. Run
 `node package/plugin/t3/standalone.mjs --list-operations` to inspect the
 installed command set.
 
+### Move Pi from the Rust CLI
+
+The Rust CLI installed its own Pi extension. It calls a hook command that the
+standalone application does not have, so it records nothing after the upgrade.
+Before removing the Rust CLI, run its `tracedecay uninstall --agent pi`. If that
+CLI is already gone, delete `extensions/tracedecay` and `skills/tracedecay-cli`
+from `~/.pi/agent`, or from the directory named by `PI_CODING_AGENT_DIR`. Then
+[install the current extension](../plugin/README-host-bundles.md#install-the-pi-extension)
+and grant capture for each session you want to record.
+
 ## Inspect a change
 
 Run these commands at the root of a Git checkout. Replace the file and

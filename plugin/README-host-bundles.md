@@ -54,12 +54,22 @@ Host delivery omits `--history` and suppresses receipts so the host cannot treat
 Kiro receives an empty JSON object on success. Failures return a nonzero exit code
 and a typed state on stderr in host mode, or stdout in receipt mode.
 
+### Install the Pi extension
+
+Run `pi install <path-to-this-directory>/pi` with `tracedecay` on `PATH`. Pi loads the
+extension and its skill from that directory without copying them, so keep the directory
+in place. After updating it or the CLI, restart Pi.
+
+If the Rust CLI registered Pi, [remove that registration](../docs/USER-GUIDE.md#move-pi-from-the-rust-cli)
+first. Its extension records nothing with the standalone CLI.
+
 ### Check Pi delivery
 
 The Pi extension skips lifecycle delivery when `TRACEDECAY_HOOK_HISTORY` is
 unset. Set it before launching Pi. Use provider `pi` and the Pi session ID
 for both the grant and `capture-status`. The extension gets that ID from the
-session manager. A fresh session needs its own grant.
+session manager. A fresh session needs its own grant. To grant capture
+before a session starts, choose its ID and launch Pi with `--session-id <id>`.
 
 Check `handoff` for `session_start` and `agent_end` gaps after those events
 occur. The extension sends no transcript or assistant text. A grant made
@@ -105,3 +115,5 @@ No host receives the retired daemon guidance, transcript imports, or native diag
 The [isolated CLI test](t3/test/providerHook.test.mjs) replays
 [packaged host captures](../tests/fixtures/packaged_host_events) and negotiates stdio with the standalone executable.
 That test does not establish live registration in any host.
+The [stock Pi test](../scripts/test-stock-pi.test.mjs) installs the extension in Pi itself
+and records both events from a turn answered by a local model.
