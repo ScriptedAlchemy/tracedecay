@@ -16,7 +16,7 @@ import { dashboardLand } from '../src/core/dashboardLand.ts';
 import { dashboardProjectMethods } from '../src/core/dashboardProjectData.mjs';
 import { openDashboardProjects } from '../src/core/dashboardProjects.ts';
 import { memberKey } from '../src/core/repositoryMark.mjs';
-import { seekCheckout } from '../src/core/seekCheckout.mjs';
+import { readFolders, seekCheckout } from '../src/core/seekCheckout.mjs';
 import { makeReadPolicy } from '../src/core/readPolicy.ts';
 import { checkoutMembers, folderCensus, maxMembers, proveMember, withheldCheckouts } from '../src/core/memberCheckouts.mjs';
 import { listMembers } from '../src/projectMembers.ts';
@@ -655,6 +655,24 @@ test('land for a repository inside a project does not list the whole project aga
   assert.equal(listings, 2, 'Once for the page and once for the project');
   assert.equal(sharedRegions(claims).land.size, 3);
   assert.deepEqual(claims.map(([, { gate }]) => gate >= 2 ** 20), [false, true, true]);
+});
+
+test('a failed checkout scan interrupts and drains sibling readers before returning', { timeout: 5000 }, async () => {
+  const started = Promise.withResolvers();
+  let first = true, closed = false;
+  const scan = readFolders(2, async signal => {
+    if (first) {
+      first = false;
+      await started.promise;
+      throw new Error('directory read failed');
+    }
+    started.resolve();
+    await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+    await new Promise(resolve => setImmediate(resolve));
+    closed = true;
+  });
+  await assert.rejects(Effect.runPromise(scan), /directory read failed/);
+  assert.ok(closed);
 });
 
 test('a cancelled read leaves a folder without Git open for the next one', async t => {

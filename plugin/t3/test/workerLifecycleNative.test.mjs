@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import childProcess, { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import fs, { chmod, copyFile, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
@@ -138,6 +138,36 @@ test('closing the portable reader drains an active sample before releasing the c
     await Promise.all([...closing, assert.rejects(query, { name: 'AbortError' })]);
   }
   assert.deepEqual(events, ['cancel', 'settled', 'close', 'returned', 'returned']);
+});
+
+test('closing the portable worker interrupts the Git read before publishing a map', async t => {
+  const repo = await project('map');
+  const directory = await mkdtemp(join(stage, 'map-'));
+  await writeFile(join(directory, 'maps-0.json'), '[]');
+  const worker = api.createWorker(repo, addon, undefined, { directory, retention: 'derived' });
+  t.after(worker.close);
+  const started = Promise.withResolvers();
+  const { execFile } = childProcess;
+  const launch = t.mock.method(childProcess, 'execFile', (file, args, options, callback) => {
+    if (!args.includes('--format=%(refname) %(objectname)')) return execFile(file, args, options, callback);
+    const child = execFile(process.execPath, ['-e', 'setTimeout(() => {}, 2000)'], options, callback);
+    child.once('spawn', () => started.resolve(child));
+    return child;
+  });
+  syncBuiltinESMExports();
+  try {
+    const query = worker.query({ input: {
+      survey: { environmentId: 'fixture', directory: '', offset: 0, branches: false },
+      map: { revision: 0, member: 'project' },
+    } });
+    const child = await Promise.race([started.promise, query.then(() => assert.fail('missing map commit lookup'))]);
+    await Promise.all([assert.rejects(query, { name: 'AbortError' }), worker.close()]);
+    assert.ok(child.killed);
+    assert.deepEqual(await fs.readdir(directory), ['maps-0.json']);
+  } finally {
+    launch.mock.restore();
+    syncBuiltinESMExports();
+  }
 });
 
 test('closing on the last captured byte releases the file without opening a temporary engine', async t => {

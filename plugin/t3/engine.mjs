@@ -341,27 +341,28 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
   const checkout = placed && selection ? {
     id: mark,
     /** Whether a Git folder still stands anywhere in the project's folder. */
-    seek: id => Effect.runPromise(seekCheckout(realpathSync.native(projectFolder), id)),
-    commits: () => Effect.runPromise(markCommits(root)),
-    holds: commit => Effect.runPromise(holdsCommit(root, commit)),
-    shallow: () => Effect.runPromise(isShallow(root)),
-    linked: () => Effect.runPromise(isLinked(root, commonDirectory)),
+    seek: id => seekCheckout(realpathSync.native(projectFolder), id),
+    commits: () => markCommits(root),
+    holds: commit => holdsCommit(root, commit),
+    shallow: () => isShallow(root),
+    linked: () => isLinked(root, commonDirectory),
     /** Whether the project's own folder is a worktree of this repository. */
-    inProjectFolder: () => Effect.runPromise(repository(projectFolder).pipe(
-      Effect.map(own => own?.commonDirectory === commonDirectory), Effect.orElseSucceed(() => false))),
+    inProjectFolder: () => repository(projectFolder).pipe(
+      Effect.map(own => own?.commonDirectory === commonDirectory), Effect.orElseSucceed(() => false)),
   } : undefined;
-  // Ask first. A map that has to be fetched or cannot be read ends the survey before Git lists anything.
-  let chart = placed ? yield* drain(signal => land.desk({ selection, home, folder: commonDirectory, member, checkout, checkouts: async () => {
+  const checkouts = Effect.gen(function* () {
     // The project's own checkout, then its worktrees in Git's order.
-    const listed = (await Effect.runPromise(git(root, ['worktree', 'list', '--porcelain', '-z']), { signal })).split('\0')
+    const listed = (yield* git(root, ['worktree', 'list', '--porcelain', '-z'])).split('\0')
       .filter(line => line.startsWith('worktree ')).map(line => line.slice(9));
     const found = [];
     for (const path of new Set([registeredRoot, ...listed])) {
-      const checkout = await Effect.runPromise(repository(path).pipe(Effect.orElseSucceed(() => null)), { signal });
+      const checkout = yield* repository(path).pipe(Effect.orElseSucceed(() => null));
       if (checkout?.commonDirectory === commonDirectory) found.push(checkoutName(checkout.checkoutId));
     }
     return [...new Set(found)];
-  } }, signal)) : undefined;
+  });
+  // Ask first. A map that has to be fetched or cannot be read ends the survey before Git lists anything.
+  let chart = placed ? yield* land.desk({ selection, home, folder: commonDirectory, member, checkout, checkouts }) : undefined;
   if (!branches && directory) {
     const folder = join(root, directory);
     const valid = yield* Effect.tryPromise(async () =>
@@ -545,7 +546,7 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
       const key = createHash('sha256').update(listed).update('\0').update(deleted).update('\0' + [...members.keys()].join('\0')).digest('hex');
       let current;
       const census = () => current ??= [...paths].filter(admitted);
-      if (chart.resolve) chart = yield* drain(() => chart.resolve(census()));
+      if (chart.resolve) chart = yield* chart.resolve(census());
       const prior = land.current?.home === home && land.current.root === root && land.current.map === chart.map ? land.current : undefined;
       if (prior?.key === key) planned = { ...prior, chart };
       else {
@@ -770,7 +771,7 @@ const workspacePage = Effect.fn('TraceDecay.workspacePage')(function* ({ root, i
   let planned;
   if (!search && !filesOnly) {
     const home = homeOf(environmentId, land.projectId, root), key = digest(JSON.stringify([...paths]));
-    const chart = yield* drain(signal => land.desk({ home }, signal));
+    const chart = yield* land.desk({ home });
     const prior = land.current?.home === home && land.current.map === chart.map ? land.current : undefined;
     planned = prior?.key === key ? { ...prior, chart }
       : { key, home, root, chart, ...placeOn(chart.map, [...paths], { salt: chart.map?.salt ?? chart.salt, history: [] }) };
@@ -871,7 +872,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       if (plan) {
         // Save only after the final checkout and reply checks. The host shows
         // no door before it is saved, or the page says that it is not.
-        const kept = yield* drain(signal => plan.chart.keep(plan.map, signal)).pipe(Effect.catch(error => {
+        const kept = yield* plan.chart.keep(plan.map).pipe(Effect.catch(error => {
           land.current = plan;
           return Effect.fail(error);
         }));
