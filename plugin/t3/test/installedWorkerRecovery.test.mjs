@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, fork } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { enableCompileCache, flushCompileCache } from 'node:module';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
@@ -31,7 +32,7 @@ const summarized = 'summarized';
 const statement = 'The decision stays in a persistent store.';
 const path = 'src/library.ts';
 const note = 'Keep this independent decision through worker recovery.';
-const changed = Array.from({ length: 64 }, (_, i) => 'changed-' + i);
+const changed = ['changed-owner', 'changed-message'];
 const scope = (host, projectId, threadId) => ({ environmentId: host.environmentId, projectId, threadId });
 const git = (cwd, ...args) => execFileSync('git', args, {
   cwd, env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
@@ -145,7 +146,7 @@ function monitorWorker({ awaitChange, checkpointHeld, pages = [] }) {
                     removal: page.items.find(item => item.threadId === moved && item.membership === 'removed')?.sequence ?? null,
                   });
                 }))),
-                awaitChange: cursor => awaitChange(binding.projectId, cursor, evidence.awaitChange(cursor)),
+                awaitChange: cursor => awaitChange(binding.projectId, cursor, evidence.awaitChange(cursor), context),
               };
             },
           },
@@ -214,6 +215,7 @@ async function publishSummary(root) {
 
 async function child(root, mode) {
   if (mode === 'publish') return publishSummary(root);
+  const { OrchestrationEventStore } = await serverImports().load('persistence/OrchestrationEventStore');
   const release = await installedRelease();
   const channels = await Effect.runPromise(Effect.forEach(projectIds, () => Deferred.make()));
   const ready = new Map(projectIds.map((id, index) => [id, channels[index]]));
@@ -222,7 +224,13 @@ async function child(root, mode) {
   const host = await fixtureHost(undefined, b, release, root, monitorWorker({
     pages,
     checkpointHeld: mode === 'interrupt' ? held : undefined,
-    awaitChange: (projectId, cursor, wait) => Deferred.succeed(ready.get(projectId), cursor).pipe(Effect.andThen(wait)),
+    awaitChange: (projectId, cursor, wait, context) => Effect.gen(function* () {
+      // A page with removals can still carry the old prune floor. T3 rejects that
+      // wait, so only the worker's next, rebuilt checkpoint is ready to inspect.
+      const floor = yield* Context.get(context, OrchestrationEventStore).prunedThroughSequence;
+      if (JSON.parse(cursor).prunedThrough === floor) yield* Deferred.succeed(ready.get(projectId), cursor);
+      return yield* wait;
+    }),
   }));
   await host.run(Effect.gen(function* () {
     const runtime = yield* host.Runtime.FeatureRuntime;
@@ -319,7 +327,7 @@ async function checkRecoveryPanel(t, host, release, interval) {
 async function runChild(root, mode, signal, onInterrupt) {
   const worker = fork(fileURLToPath(import.meta.url), [root, mode], {
     execArgv: [], stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
-    env: { ...process.env, TMPDIR: join(root, 'worker-temp') },
+    env: { ...process.env, TMPDIR: join(root, 'worker-temp'), NODE_COMPILE_CACHE: join(root, 'compile-cache') },
   });
   const exited = once(worker, 'exit');
   try {
@@ -482,6 +490,8 @@ if (process.send) {
     skip: (!store || !process.env.T3_ROOT) && 'Requires an installed TraceDecay distribution and T3_ROOT.',
     phases: 2, timeout: 45_000,
   }, async (t, { root, previous }) => {
+    // Share compiled host code across fresh processes, never live modules or plugin state.
+    enableCompileCache(join(root, 'compile-cache'));
     const release = await installedRelease();
     const host = await fixtureHost(t, b, release, root);
     const { load } = serverImports();
@@ -499,6 +509,7 @@ if (process.send) {
       yield* service.pruneEventStore();
       return yield* (yield* events.OrchestrationEventStore).prunedThroughSequence;
     }).pipe(Effect.provide(maintenance.layerFromEventStore)));
+    flushCompileCache();
     if (previous) return verifyRebuild(previous);
     await mkdir(join(root, 'worker-temp'));
     const move = (id, project, eventId, metadata) => ({
@@ -581,10 +592,17 @@ if (process.send) {
     assert.equal(await prune(), boundary);
 
     await writeFile(join(linked, path), 'export function afterRecovery() {}\n');
+    // Cross the 63-change commit boundary with real removals. These threads
+    // exist only while offline, so each cold restart rebuilds just the live roster.
+    const temporary = Array.from({ length: 62 }, (_, i) => thread(b, 'temporary-' + i));
     await writer(write([
       ...Array.from({ length: 107 }, (_, i) => message('unrelated-' + i, stable, 'Unrelated page ' + i)),
       move(moved, c, 'moved-into-c'),
       ...changed.map(id => message('edited-' + id, id, 'Edited offline.')),
+      ...temporary.flatMap(created => [created, {
+        ...created, id: 'deleted-' + created.threadId, type: 'thread.deleted',
+        payload: { ...created.payload, deletedAt: created.occurredAt },
+      }]),
       event('provider-transferred', 'provider-thread.updated', changed[0], provider(adoptee)),
       event('request-resolved', 'runtime-request.updated', changed[0], request('resolved')),
       move(adoptee, b, 'checkout-changed', { worktreePath: linked, branch: 'linked' }),
@@ -600,6 +618,8 @@ if (process.send) {
       assert.equal(partial.checkpoint.cursor, null);
       assert.equal(partial.checkpoint.watermark, boundary);
       assert.equal(partial['thread/' + moved], undefined);
+      assert.notEqual(partial[edited].revision, saved[edited].revision);
+      assert.deepEqual(background(partial[newOwner]), []);
       assert.deepEqual(readDurable(root, b), durable);
       assert.deepEqual(published.expanded, expanded);
     });
@@ -633,6 +653,7 @@ if (process.send) {
     assert.equal(roster[0]['thread/' + moved], undefined);
     assert.equal(roster[1]['thread/' + moved], undefined);
     assert.ok(roster[2]['thread/' + moved]);
+    for (const { threadId } of temporary) assert.equal(roster[1]['thread/' + threadId], undefined);
     t.diagnostic(JSON.stringify({ release: release.releaseId, inventory, boundary, watermark,
       seed, interrupted, recovered, abandonedStages: abandoned.length, remainingStages: remaining.length }));
 
@@ -707,6 +728,7 @@ if (process.send) {
       }, exchange(summarized, 1, DateTime.makeUnsafe(startedAt)).edited]));
       const deleted = await runChild(root, 'deleted', t.signal);
       assert.ok(deleted.pages.some(page => page.projectId === c && page.removal !== null));
+      assert.equal(JSON.parse(deleted.cursor).prunedThrough, watermark);
       assert.deepEqual(deleted.expanded, { state: 'stale' }, 'an edited citation retires the saved summary');
       for (const project of projectIds) assert.equal(readRecords(root, project)['thread/' + moved], undefined);
     }
